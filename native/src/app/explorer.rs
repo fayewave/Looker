@@ -3456,6 +3456,8 @@ impl App {
                     | Hit::ColumnHScroll
                     | Hit::ExplorerThumb
                     | Hit::SidebarGrip
+                    // Its resize edge too.
+                    | Hit::ExplorerGrip
                     | Hit::ExplorerFilter
                     | Hit::ExplorerFilterClear
                     | Hit::ExplorerRename
