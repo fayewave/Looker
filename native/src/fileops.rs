@@ -68,6 +68,11 @@ pub enum Done {
     MetaWritten { results: Vec<(PathBuf, Vec<(crate::metawrite::Field, Option<String>)>, Result<(), String>)> },
     /// An edit saved (app/edit.rs): the photo, the file written (or why not), and whether it was a copy.
     Edited { path: PathBuf, out: Result<PathBuf, String>, copy: bool },
+    /// Virtual files dropped in (`virtualdrop.rs`): what was written, and whether to open it (dropped somewhere
+    /// that isn't a folder: written to a temporary folder first).
+    VirtualDropped { written: crate::virtualdrop::Written, open: bool },
+    /// Shortcuts made in `dest` (Alt-drag, a right-drag's "Create shortcuts here").
+    Shortcuts { dest: PathBuf, made: Vec<PathBuf>, failed: Vec<(PathBuf, String)> },
     /// The list's "Sign in…" for a share: signed in (true), cancelled (false), or why not.
     SignedIn(Result<bool, String>),
     /// Paste edits onto photos picked in the explorer (app/batchedit.rs).
@@ -454,6 +459,38 @@ pub fn transfer_back(pairs: &[(PathBuf, PathBuf)], origin: Origin, owner: Option
     let r = perform(&jobs, false, owner);
     collect(&mut out, &jobs, r, |from, _| tops.contains(&crate::explorer::norm(from)));
     out
+}
+
+/// Explorer's shortcut name for `target`: "name - Shortcut.lnk" (a drive's: "Local Disk (C) - Shortcut.lnk").
+fn shortcut_name(target: &Path) -> String {
+    let name = crate::explorer::folder_name(target).replace([':', '\\'], "");
+    format!("{name} - Shortcut.lnk")
+}
+
+/// Makes a shortcut (`.lnk`) in `dest` to each of `targets`, named as Explorer names them ("name - Shortcut",
+/// then "(2)"…). COM (an STA) must be up on the calling thread.
+pub fn make_shortcuts(targets: &[PathBuf], dest: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
+    use windows::Win32::System::Com::IPersistFile;
+    let (mut made, mut failed) = (Vec::new(), Vec::new());
+    for t in targets {
+        let to = crate::explorer::free_name(dest, &shortcut_name(t));
+        let r = (|| -> windows::core::Result<()> {
+            unsafe {
+                let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+                link.SetPath(&HSTRING::from(t.as_os_str()))?;
+                if let Some(dir) = t.parent() {
+                    let _ = link.SetWorkingDirectory(&HSTRING::from(dir.as_os_str()));
+                }
+                let file: IPersistFile = windows::core::Interface::cast(&link)?;
+                file.Save(&HSTRING::from(to.as_os_str()), true)
+            }
+        })();
+        match r {
+            Ok(()) => made.push(to),
+            Err(e) => failed.push((t.clone(), err(e))),
+        }
+    }
+    (made, failed)
 }
 
 /// Makes "New folder" (or "New folder (2)"…) in `dir`.
@@ -847,6 +884,24 @@ mod tests {
         assert!(t.failed.is_empty(), "{:?}", t.failed);
         assert_eq!(t.pairs, vec![(renamed.clone(), into.join("renamed.png"))]);
         assert!(into.join("renamed.png").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn makes_shortcuts_as_explorer_names_them() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        }
+        let root = std::env::temp_dir().join(format!("looker-lnk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Album")).unwrap();
+        std::fs::write(root.join("a.jpg"), b"x").unwrap();
+        let (made, failed) = make_shortcuts(&[root.join("a.jpg"), root.join("Album")], &root);
+        assert!(failed.is_empty(), "{failed:?}");
+        assert_eq!(made, vec![root.join("a.jpg - Shortcut.lnk"), root.join("Album - Shortcut.lnk")]);
+        assert!(made.iter().all(|p| p.metadata().is_ok_and(|m| m.len() > 0)));
+        let (again, _) = make_shortcuts(&[root.join("a.jpg")], &root);
+        assert_eq!(again, vec![root.join("a.jpg - Shortcut (2).lnk")]);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

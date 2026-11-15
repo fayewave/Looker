@@ -771,6 +771,17 @@ impl App {
                 }
                 WM_RBUTTONDOWN => {
                     let (x, y) = self.dip_from_lparam(lp);
+                    // A right press on a row may become a right-drag (its drop asks what to do).
+                    if self.dialog.is_none() && self.menu.is_none() && !self.page_open() && self.explorer.row_drag.is_none() {
+                        if let Some(Hit::ExplorerRow(vi)) = self.hit(x, y) {
+                            self.explorer_row_press(vi, x, y);
+                            if let Some(d) = self.explorer.row_drag.as_mut() {
+                                d.right = true;
+                            }
+                            self.pressed = Some(Hit::ExplorerRow(vi));
+                            SetCapture(self.hwnd);
+                        }
+                    }
                     if self.dialog.is_none() && self.menu.is_none() && !self.page_open() && self.hit(x, y) == Some(Hit::Viewport) && self.model_active() {
                         SetCapture(self.hwnd);
                         self.pan_drag = Some((x, y, false));
@@ -803,6 +814,20 @@ impl App {
                 WM_RBUTTONUP => {
                     if self.dialog.is_some() || self.page_open() {
                         return Some(LRESULT(0));
+                    }
+                    // A right-drag of rows: dropped on a folder, its menu; one that never moved is a right-click.
+                    if let Some(d) = self.explorer.row_drag.take_if(|d| d.right) {
+                        self.pressed = None;
+                        let _ = ReleaseCapture();
+                        if d.active {
+                            self.invalidate();
+                            if let Some(dest) = d.target.filter(|_| d.archive.is_none() && d.into.is_none()) {
+                                let (x, y) = self.dip_from_lparam(lp);
+                                let pending = super::explorer::PendingDrop { paths: d.paths, dest, virtual_files: None, can_move: true };
+                                self.ask_drop(pending, x, y);
+                            }
+                            return Some(LRESULT(0));
+                        }
                     }
                     // A right-drag that panned a model, or a hold to see its orbit centre: no menu.
                     if let Some((_, _, moved)) = self.pan_drag.take() {
@@ -1160,6 +1185,11 @@ impl App {
                     }
                     Some(LRESULT(0))
                 }
+                // Alt mid-drag makes shortcuts: the card says so, and it doesn't open the window menu.
+                WM_SYSKEYDOWN | WM_SYSKEYUP if VIRTUAL_KEY(wp.0 as u16) == VK_MENU && self.explorer.row_drag.as_ref().is_some_and(|d| d.active) => {
+                    self.invalidate();
+                    Some(LRESULT(0))
+                }
                 // Shift or Ctrl going down or up mid-drag changes Copy to Move on the card.
                 WM_KEYUP if self.explorer.row_drag.as_ref().is_some_and(|d| d.active) => {
                     self.invalidate();
@@ -1305,6 +1335,7 @@ impl App {
                             self.invalidate();
                         }
                         TIMER_FOLDER => self.refresh_folder(),
+                        super::explorer::TIMER_SPRING => self.spring_tick(),
                         slideshow::TIMER_SLIDESHOW => self.on_slideshow_timer(),
                         TIMER_UPDATES => {
                             let _ = KillTimer(Some(self.hwnd), TIMER_UPDATES);
@@ -1404,6 +1435,11 @@ impl App {
                 }
                 crate::explorer::WM_DRAG_OUT => {
                     self.explorer_drag_out();
+                    Some(LRESULT(0))
+                }
+                super::shellwindow::WM_SHELL_SELECT => {
+                    let p = Box::from_raw(lp.0 as *mut PathBuf);
+                    self.reveal_from_shell(*p);
                     Some(LRESULT(0))
                 }
                 crate::explorer::WM_DRIVES => {
@@ -1626,6 +1662,7 @@ impl App {
                     None
                 }
                 WM_DESTROY => {
+                    self.explorer.shell_window = None; // out of the shell's list of folder windows
                     self.leave_video(); // remembers where a long one was; stops the sound now, and traces its counts
                     crate::trace::flush("window closed");
                     PostQuitMessage(0);

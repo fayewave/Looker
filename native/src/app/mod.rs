@@ -32,6 +32,7 @@ mod motionphoto;
 mod page;
 mod rip;
 mod shellitems;
+mod shellwindow;
 mod slideshow;
 mod audio;
 mod subtitles;

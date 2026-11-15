@@ -31,6 +31,10 @@ function New-NativeLayout([string]$Root, [string]$OutDir, [int]$Revision = -1, [
     New-Item -ItemType Directory $OutDir | Out-Null
     New-Item -ItemType Directory (Join-Path $OutDir 'Assets') | Out-Null
     Copy-Item $exe (Join-Path $OutDir 'Looker.exe')
+    # "Open folders in Looker"'s helper (folderhandler.rs copies it out of the package, so it outlives an uninstall).
+    $helper = Join-Path (Split-Path $exe) 'looker-folder.exe'
+    if (-not (Test-Path $helper)) { throw "looker-folder.exe missing: run cargo build --release" }
+    Copy-Item $helper (Join-Path $OutDir 'looker-folder.exe')
     Copy-Item (Join-Path $Root 'native\assets\*.png') (Join-Path $OutDir 'Assets')
     # Per-extension file type icons (scripts/New-FileIcons.ps1).
     Copy-Item (Join-Path $Root 'native\assets\FileIcons') (Join-Path $OutDir 'Assets\FileIcons') -Recurse

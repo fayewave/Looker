@@ -17,6 +17,7 @@ mod describe;
 mod dvd;
 mod engine;
 mod explorer;
+mod virtualdrop;
 mod file_icons;
 mod fileops;
 mod folder;
@@ -73,6 +74,10 @@ fn main() {
     if args.next().is_some_and(|a| a == "--set-open-folders") {
         let on = args.next().is_some_and(|v| v == "on");
         std::process::exit(if folderhandler::set(on).is_ok() { 0 } else { 1 });
+    }
+    if store::packaged() {
+        // "Open folders in Looker": its helper outside the package kept current (folderhandler.rs).
+        let _ = std::thread::Builder::new().name("folder-handler".into()).spawn(folderhandler::refresh);
     }
     let launch = instance::launch();
     let path = match &launch {

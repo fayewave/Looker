@@ -7,8 +7,9 @@
 //!
 //! The drag is an ordinary `RowDrag` with `external` set, so the drawing and the drop's file work are the row
 //! drag's. Moves are Looker's own (`fileops`, undoable), so the source is told it was an optimized move
-//! (`CFSTR_PERFORMEDDROPEFFECT` = none) and deletes nothing. Only real files (`CF_HDROP`): virtual ones (an Outlook
-//! attachment, a picture dragged from a browser) aren't taken yet.
+//! (`CFSTR_PERFORMEDDROPEFFECT` = none) and deletes nothing. Files that aren't on disk yet (a picture from a
+//! browser, an Outlook attachment, a phone's photos) come as virtual files (`virtualdrop.rs`): always copied, written
+//! into the folder on a thread, or into a temporary folder and opened when dropped elsewhere.
 
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -18,9 +19,9 @@ use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
 use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL};
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::System::Ole::{
-    CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium,
+    CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium,
 };
-use windows::Win32::System::SystemServices::{MK_CONTROL, MK_SHIFT, MODIFIERKEYS_FLAGS};
+use windows::Win32::System::SystemServices::{MK_CONTROL, MK_RBUTTON, MK_SHIFT, MODIFIERKEYS_FLAGS};
 use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows::core::{Ref, implement};
 
@@ -118,12 +119,22 @@ impl DropTarget {
 impl IDropTarget_Impl for DropTarget_Impl {
     fn DragEnter(&self, data: Ref<IDataObject>, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
         let allowed = unsafe { *effect };
-        let paths = data.ok().map(|d| unsafe { hdrop_paths(d) }).unwrap_or_default();
+        let mut paths = data.ok().map(|d| unsafe { hdrop_paths(d) }).unwrap_or_default();
+        let virtual_files = paths.is_empty();
+        if virtual_files {
+            // Virtual files: their top-level names stand for them.
+            for it in data.ok().map(crate::virtualdrop::items).unwrap_or_default() {
+                let top = PathBuf::from(it.name.split('\\').next().unwrap_or_default());
+                if !paths.contains(&top) {
+                    paths.push(top);
+                }
+            }
+        }
         let mut e = DROPEFFECT_NONE;
         if let Some(app) = self.app() {
             let (x, y) = self.dip(app, pt);
             if !paths.is_empty() {
-                e = app.drag_in_enter(paths, keys.0, allowed.0, x, y);
+                e = app.drag_in_enter(paths, keys.0, allowed.0, virtual_files, x, y);
             }
         }
         unsafe { *effect = e };
@@ -152,7 +163,7 @@ impl IDropTarget_Impl for DropTarget_Impl {
         let mut moved = false;
         if let Some(app) = self.app() {
             let (x, y) = self.dip(app, pt);
-            (e, moved) = app.drag_in_drop(keys.0, x, y);
+            (e, moved) = app.drag_in_drop(data.ok().ok(), keys.0, x, y);
         }
         if moved {
             // An optimized move: Looker moved the files itself, so the source mustn't delete them.
@@ -207,7 +218,7 @@ unsafe fn performed(data: &IDataObject, effect: DROPEFFECT) {
 }
 
 impl App {
-    fn drag_in_enter(&mut self, paths: Vec<PathBuf>, keys: u32, allowed: u32, x: f32, y: f32) -> DROPEFFECT {
+    fn drag_in_enter(&mut self, paths: Vec<PathBuf>, keys: u32, allowed: u32, virtual_files: bool, x: f32, y: f32) -> DROPEFFECT {
         // Looker's own drag out come back: it may move (the drag out offers other apps copy and link only).
         let mine = crate::clipboard::DRAGGING_OUT.load(Ordering::Relaxed);
         let allowed = if mine { allowed | DROPEFFECT_MOVE.0 } else { allowed };
@@ -220,7 +231,8 @@ impl App {
             opened: Instant::now(),
             archive: None,
             into: None,
-            external: Some(External { keys, allowed, mine }),
+            external: Some(External { keys, allowed, mine, virtual_files }),
+            right: false,
         });
         self.hide_tooltip();
         self.drag_in_over(keys, x, y)
@@ -231,20 +243,6 @@ impl App {
         ext.keys = keys;
         self.mouse = (x, y);
         self.explorer_row_drag(x, y);
-        // Over the list away from a folder row (a file's row, the empty space): the folder showing.
-        if self.explorer.row_drag.as_ref().is_some_and(|d| d.target.is_none()) {
-            let over_list = matches!(self.hit(x, y), Some(Hit::ExplorerList | Hit::ExplorerCard | Hit::ExplorerRow(_)));
-            if let (true, Some(folder)) = (over_list, self.explorer.folder()) {
-                if let Some(d) = self.explorer.row_drag.as_mut() {
-                    let all_here = d.paths.iter().all(|p| p.parent().is_some_and(|q| crate::explorer::same_path(q, &folder)));
-                    let inside = d.paths.iter().any(|p| crate::explorer::within(&folder, p));
-                    if !all_here && !inside {
-                        d.target = Some(folder);
-                        d.target_rect = None;
-                    }
-                }
-            }
-        }
         self.invalidate();
         self.drag_in_effect()
     }
@@ -254,9 +252,15 @@ impl App {
         let Some(d) = self.explorer.row_drag.as_ref() else { return DROPEFFECT_NONE };
         let Some(ext) = d.external else { return DROPEFFECT_NONE };
         match &d.target {
+            // Into an archive: real files only.
+            Some(_) if d.into.is_some() && ext.virtual_files => DROPEFFECT_NONE,
             Some(_) if d.into.is_some() => DROPEFFECT_COPY,
             Some(dest) => {
-                let copy = self.drop_copies(&d.paths, dest);
+                let op = self.drop_op(&d.paths, dest);
+                if op == super::explorer::DropOp::Link {
+                    return if ext.allowed & DROPEFFECT_LINK.0 != 0 { DROPEFFECT_LINK } else { DROPEFFECT_NONE };
+                }
+                let copy = matches!(op, super::explorer::DropOp::Copy | super::explorer::DropOp::Ask);
                 if copy && ext.allowed & DROPEFFECT_COPY.0 != 0 {
                     DROPEFFECT_COPY
                 } else if !copy && ext.allowed & DROPEFFECT_MOVE.0 != 0 {
@@ -279,12 +283,35 @@ impl App {
     }
 
     /// The drop: what the cursor said. Returns the effect for the source and whether Looker moved the files.
-    fn drag_in_drop(&mut self, keys: u32, x: f32, y: f32) -> (DROPEFFECT, bool) {
+    fn drag_in_drop(&mut self, data: Option<&IDataObject>, keys: u32, x: f32, y: f32) -> (DROPEFFECT, bool) {
+        // The keys at the drop no longer hold the button: whether it was the right one is the last move's.
+        let right = self.explorer.row_drag.as_ref().and_then(|d| d.external).is_some_and(|e| e.keys & MK_RBUTTON.0 != 0);
+        let keys = if right { keys | MK_RBUTTON.0 } else { keys };
         let effect = self.drag_in_over(keys, x, y);
+        let op = self.explorer.row_drag.as_ref().and_then(|d| d.target.clone().map(|t| (d.paths.clone(), t))).map(|(p, t)| self.drop_op(&p, &t));
         let Some(d) = self.explorer.row_drag.take() else { return (DROPEFFECT_NONE, false) };
         self.invalidate();
         if effect == DROPEFFECT_NONE {
             return (DROPEFFECT_NONE, false);
+        }
+        let ext = d.external.unwrap_or(External { keys, allowed: 0, mine: false, virtual_files: false });
+        match (op, &d.target, &d.into) {
+            (Some(super::explorer::DropOp::Ask), Some(dest), None) => {
+                // Looker's menu, after the drop: the source is told nothing happened, Looker does the work.
+                let virtual_files = if ext.virtual_files { data.and_then(|data| crate::virtualdrop::agile(data).map(|a| (a, crate::virtualdrop::items(data)))) } else { None };
+                let pending = super::explorer::PendingDrop { paths: d.paths, dest: dest.clone(), virtual_files, can_move: ext.allowed & DROPEFFECT_MOVE.0 != 0 };
+                self.ask_drop(pending, x, y);
+                return (DROPEFFECT_NONE, false);
+            }
+            (Some(super::explorer::DropOp::Link), Some(dest), None) => {
+                self.make_shortcuts(d.paths, dest.clone());
+                return (DROPEFFECT_LINK, false);
+            }
+            _ => {}
+        }
+        if d.external.is_some_and(|e| e.virtual_files) {
+            let Some(data) = data else { return (DROPEFFECT_NONE, false) };
+            return self.virtual_drop(data, d.target);
         }
         match (d.target, d.into) {
             (Some(_), Some(dir)) => {
@@ -301,6 +328,49 @@ impl App {
                 (DROPEFFECT_COPY, false)
             }
         }
+    }
+
+    /// Virtual files dropped: written into `dest` on a thread; dropped where nothing takes them, into a temporary
+    /// folder and then opened (a browser's picture onto the photo).
+    fn virtual_drop(&mut self, data: &IDataObject, dest: Option<PathBuf>) -> (DROPEFFECT, bool) {
+        let items = crate::virtualdrop::items(data);
+        let Some(agile) = crate::virtualdrop::agile(data) else { return (DROPEFFECT_NONE, false) };
+        if items.is_empty() {
+            return (DROPEFFECT_NONE, false);
+        }
+        let open = dest.is_none();
+        let dest = match dest {
+            Some(d) => d,
+            None => {
+                let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+                let t = std::env::temp_dir().join("looker-drop").join(stamp.to_string());
+                if std::fs::create_dir_all(&t).is_err() {
+                    return (DROPEFFECT_NONE, false);
+                }
+                t
+            }
+        };
+        crate::fileops::spawn(self.hwnd, false, move || {
+            let written = crate::virtualdrop::write_from(&agile, &items, &dest);
+            crate::fileops::Done::VirtualDropped { written, open }
+        });
+        (DROPEFFECT_COPY, false)
+    }
+
+    pub(super) fn on_virtual_dropped(&mut self, w: crate::virtualdrop::Written, open: bool) {
+        if open && !w.made.is_empty() {
+            self.dropped(w.made);
+            return;
+        }
+        let n = w.made.len();
+        let items = if n == 1 { crate::explorer::folder_name(&w.made[0]) } else { format!("{n} items") };
+        match w.failed.first() {
+            Some((name, why)) if n == 0 => self.show_toast(format!("Couldn't copy {name}: {why}"), false),
+            Some(_) => self.show_toast(format!("Copied {items} to {} ({} couldn't)", crate::explorer::folder_name(&w.dest), w.failed.len()), false),
+            None if n > 0 => self.show_toast(format!("Copied {items} to {}", crate::explorer::folder_name(&w.dest)), false),
+            None => {}
+        }
+        self.explorer_refresh();
     }
 
     /// A drag in from another app is over somewhere a drop opens it (the card says so).

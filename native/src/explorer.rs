@@ -1209,6 +1209,8 @@ pub const SIGN_IN_ERROR: &str = "This network location wants you to sign in";
 thread_local! {
     /// Set while a network place is being read: its credential errors read as `SIGN_IN_ERROR`.
     static SIGNING_IN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Why the last `wnet_enum` on this thread failed (a Win32 error; 0 when it didn't).
+    static ENUM_ERROR: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// The share a network path is on (`\\server\share`, or what a mapped drive letter points at), for signing in.
@@ -1219,7 +1221,9 @@ pub fn share_root(p: &Path) -> Option<String> {
             return None;
         }
         let mut parts = rest.split(['\\', '/']).filter(|x| !x.is_empty());
-        let (server, share) = (parts.next()?, parts.next()?);
+        let server = parts.next()?;
+        // A computer itself: signing in to it goes through its IPC$ share, as Explorer does.
+        let share = parts.next().unwrap_or("IPC$");
         return Some(format!("\\\\{server}\\{share}"));
     }
     let letter = s.chars().next().filter(|c| c.is_ascii_alphabetic() && s[1..].starts_with(':'))?;
@@ -1245,10 +1249,16 @@ pub const DEEP_CAP: usize = 100_000;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
 fn list_folder(dir: &Path, deep: bool, error: &mut Option<String>) -> Vec<Row> {
-    if is_server(dir) {
-        return server_shares(dir).into_iter().map(share_row).collect();
-    }
     SIGNING_IN.with(|s| s.set(share_root(dir).is_some()));
+    if is_server(dir) {
+        ENUM_ERROR.with(|e| e.set(0));
+        let shares = server_shares(dir);
+        let code = ENUM_ERROR.with(|e| e.get());
+        if shares.is_empty() && code != 0 {
+            *error = Some(read_error(&std::io::Error::from_raw_os_error(code as i32)));
+        }
+        return shares.into_iter().map(share_row).collect();
+    }
     let mut rows = Vec::new();
     let mut stack = vec![(dir.to_path_buf(), true)];
     while let Some((d, top)) = stack.pop() {
@@ -1562,7 +1572,9 @@ fn wnet_enum(scope: windows::Win32::NetworkManagement::WNet::NET_RESOURCE_SCOPE,
     let mut out = Vec::new();
     unsafe {
         let mut h = HANDLE::default();
-        if WNetOpenEnumW(scope, RESOURCETYPE_DISK, usage, under.map(|r| r as *const NETRESOURCEW), &mut h) != NO_ERROR {
+        let r = WNetOpenEnumW(scope, RESOURCETYPE_DISK, usage, under.map(|r| r as *const NETRESOURCEW), &mut h);
+        if r != NO_ERROR {
+            ENUM_ERROR.with(|e| e.set(r.0));
             return out;
         }
         // 16 KB, as the docs suggest; u64s keep the NETRESOURCEW array aligned.
@@ -1576,6 +1588,10 @@ fn wnet_enum(scope: windows::Win32::NetworkManagement::WNet::NET_RESOURCE_SCOPE,
                 continue;
             }
             if r != NO_ERROR {
+                if r.0 != 259 {
+                    // Not ERROR_NO_MORE_ITEMS: it stopped for a reason.
+                    ENUM_ERROR.with(|e| e.set(r.0));
+                }
                 break;
             }
             let items = std::slice::from_raw_parts(buf.as_ptr() as *const NETRESOURCEW, count as usize);
@@ -1717,7 +1733,7 @@ mod tests {
     fn share_roots_of_network_paths() {
         assert_eq!(share_root(Path::new(r"\\nas\photos\2026\june")).as_deref(), Some(r"\\nas\photos"));
         assert_eq!(share_root(Path::new(r"\\nas\photos\")).as_deref(), Some(r"\\nas\photos"));
-        assert_eq!(share_root(Path::new(r"\\nas")), None);
+        assert_eq!(share_root(Path::new(r"\\nas")).as_deref(), Some(r"\\nas\IPC$"));
         assert_eq!(share_root(Path::new(r"\\?\C:\x")), None);
         assert_eq!(share_root(Path::new(r"C:\Users")), None);
     }

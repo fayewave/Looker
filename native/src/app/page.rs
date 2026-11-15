@@ -810,7 +810,7 @@ impl App {
     fn page_general(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
         let r = rows.button_row(g, "Default photo viewer", "Open photos in Looker when you double-click them in File Explorer");
         self.text_button(g, r, "Set as default", Hit::PageLink(link::DEFAULT_APP), ui::Kind::Standard, open);
-        let r = rows.switch_row(g, "Open folders in Looker", "Folders, drives and Win+E open in Looker's explorer instead of File Explorer. Turn this off before uninstalling Looker (or run Looker.exe --set-open-folders off)");
+        let r = rows.switch_row(g, "Open folders in Looker", "Folders, drives and Win+E open in Looker's explorer instead of File Explorer. If Looker is uninstalled, they go back to File Explorer by themselves");
         let on = self.open_folders_on();
         self.switch(g, r, Setting::OpenFolders, on, open);
         let r = rows.switch_row(g, "Remember window size and position", "Off: Looker opens a standard-size window in the middle of the screen");

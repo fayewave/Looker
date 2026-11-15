@@ -159,15 +159,53 @@ pub(super) struct RowDrag {
     pub into: Option<String>,
     /// Files dragged in from another app (`dropin.rs`), not rows.
     pub external: Option<External>,
+    /// Rows dragged with the right button: the drop asks (Copy here, Move here, Create shortcuts here).
+    pub right: bool,
+}
+
+/// What a drop does: copy, move, make shortcuts (Alt, or Ctrl+Shift, as Explorer), or ask (a right-drag).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum DropOp {
+    Copy,
+    Move,
+    Link,
+    Ask,
+}
+
+/// A right-drag's drop waiting on its menu: what, where, the virtual files' data if they aren't on disk, and
+/// whether the source lets them move.
+pub(super) struct PendingDrop {
+    pub paths: Vec<PathBuf>,
+    pub dest: PathBuf,
+    pub virtual_files: Option<(crate::virtualdrop::Agile, Vec<crate::virtualdrop::Item>)>,
+    pub can_move: bool,
 }
 
 /// A drag in from another app: its modifier keys (`MK_*`, as OLE reports them), the effects its source allows
 /// (`DROPEFFECT_*`), and whether it's Looker's own drag out come back.
+/// Spring-loaded folders: a drag resting on a folder opens it; when the drag ends (dropped, cancelled,
+/// out of the window) the explorer goes back to where it started.
+pub(super) struct SpringLoad {
+    /// The drop target the drag rests on, and since when.
+    pub target: Option<PathBuf>,
+    pub since: Instant,
+    /// Where the explorer was before the first folder opened: its tab and place.
+    pub home: Option<(usize, Option<Place>)>,
+}
+
+/// How long a drag rests on a folder before it opens, and how often that's checked.
+pub(super) const SPRING_MS: u128 = 750;
+const MK_CONTROL_BIT: u32 = 0x8;
+const MK_SHIFT_BIT: u32 = 0x4;
+pub const TIMER_SPRING: usize = 19;
+
 #[derive(Clone, Copy)]
 pub(super) struct External {
     pub keys: u32,
     pub allowed: u32,
     pub mine: bool,
+    /// Files that aren't on disk yet (`virtualdrop.rs`): `paths` are their top-level names; always a copy.
+    pub virtual_files: bool,
 }
 
 /// What an archive row drag carries: the archive, its entries' paths, and the folder of it they're shown in (taken
@@ -447,6 +485,10 @@ pub(super) struct Explorer {
     pub(super) selected: HashSet<String>,
     /// After going up, the cursor lands on the folder we came from.
     pub(super) came_from: Option<PathBuf>,
+    /// A file to select once the folder showing is listed ("Show in folder" from another app).
+    pub(super) reveal_next: Option<PathBuf>,
+    /// Looker's window in the shell's list of folder windows (`shellwindow.rs`), while folders open in Looker.
+    pub(super) shell_window: Option<super::shellwindow::Registered>,
     /// Bring this view row into view on the next frame.
     pub(super) reveal: Option<usize>,
     pub(super) scroll: f32,
@@ -474,6 +516,8 @@ pub(super) struct Explorer {
     pub(super) fly_shown: Option<SideSection>,
     /// The sidebar's edge pulled past its narrowest or widest (live, + wider) and the bounce it springs back with.
     pub(super) side_stretch: f32,
+    pub(super) springload: Option<SpringLoad>,
+    pub(super) pending_drop: Option<PendingDrop>,
     pub(super) side_spring: Option<(f32, Instant)>,
     pub(super) side_scroll: f32,
     /// The sidebar's scroll easing (from, to, since), as the list's `anim`.
@@ -593,6 +637,8 @@ impl Explorer {
             anchor: None,
             selected: HashSet::new(),
             came_from: None,
+            reveal_next: None,
+            shell_window: None,
             reveal: None,
             scroll: 0.0,
             anim: None,
@@ -612,6 +658,8 @@ impl Explorer {
             fly_shown: None,
             side_stretch: 0.0,
             side_spring: None,
+            springload: None,
+            pending_drop: None,
             side_scroll: 0.0,
             side_anim: None,
             side_max: 0.0,
@@ -1227,7 +1275,8 @@ impl App {
             // The open photo when it is listed here, else (after going up) the folder we came from.
             let came_from = e.came_from.take();
             let current = self.viewer.current.as_ref().map(|(p, _)| p.clone());
-            let target = [current, came_from].into_iter().flatten().find(|c| e.index_of(c).is_some());
+            let reveal = e.reveal_next.take();
+            let target = [reveal, current, came_from].into_iter().flatten().find(|c| e.index_of(c).is_some());
             e.reveal = target.as_deref().and_then(|t| e.index_of(t));
             if let Some(t) = &target {
                 e.selected = [explorer::norm(t)].into();
@@ -2794,7 +2843,49 @@ impl App {
         if i == self.explorer.active_tab { self.explorer.place.clone() } else { self.explorer.tabs.get(i).and_then(|t| t.place.clone()) }
     }
 
+    /// Keeps Looker's window in the shell's list of folder windows at the folder showing, so another app's "Show in
+    /// folder" finds it and selects the file here (`shellwindow.rs`). Only while folders open in Looker (else that
+    /// belongs to Explorer), only the installed package (or `LOOKER_SHELL_WINDOW` set, for tests).
+    pub(super) fn update_shell_window(&mut self) {
+        let test = std::env::var_os("LOOKER_SHELL_WINDOW").is_some();
+        let wanted = self.explorer_shown() && (test || (crate::store::packaged() && crate::folderhandler::enabled()));
+        let folder = self.explorer.folder().filter(|_| wanted);
+        match (folder, &self.explorer.shell_window) {
+            (None, Some(_)) => self.explorer.shell_window = None,
+            (Some(f), Some(r)) => {
+                if !explorer::same_path(&r.folder(), &f) {
+                    r.navigate(&f);
+                }
+            }
+            (Some(f), None) => self.explorer.shell_window = super::shellwindow::register(self.hwnd, &f),
+            (None, None) => {}
+        }
+    }
+
+    /// "Show in folder" from another app: the file selected in the explorer, its folder opened if it isn't showing.
+    pub(super) fn reveal_from_shell(&mut self, file: PathBuf) {
+        let Some(dir) = file.parent().map(Path::to_path_buf) else { return };
+        let here = self.explorer.folder().is_some_and(|f| explorer::same_path(&f, &dir));
+        if here {
+            if let Some(i) = self.explorer.index_of(&file) {
+                let e = &mut self.explorer;
+                e.cursor = Some(file.clone());
+                e.anchor = Some(file.clone());
+                e.selected = [explorer::norm(&file)].into();
+                e.reveal = Some(i);
+                e.focused = true;
+                self.invalidate();
+                return;
+            }
+        }
+        self.explorer.reveal_next = Some(file);
+        if !here {
+            self.explorer_go(Place::Folder(dir), true);
+        }
+    }
+
     pub(super) fn save_tabs(&mut self) {
+        self.update_shell_window();
         let keys: Vec<String> = (0..self.explorer.tabs.len()).map(|i| self.tab_place(i).map_or_else(|| "::pc".into(), |p| explorer::place_key(&p))).collect();
         let e = &self.explorer;
         let layouts: Vec<explorer::Layout> = (0..e.tabs.len()).map(|i| if i == e.active_tab { e.look.layout } else { e.tabs[i].layout }).collect();
@@ -3431,7 +3522,7 @@ impl App {
     pub(super) fn explorer_row_press(&mut self, vi: usize, x: f32, y: f32) {
         let Some(r) = self.explorer.row(vi).cloned() else { return };
         let paths = if self.explorer.is_selected(&r.path) { self.explorer.targets() } else { vec![r.path] };
-        self.explorer.row_drag = Some(RowDrag { start: (x, y), paths, active: false, target: None, target_rect: None, opened: Instant::now(), archive: None, into: None, external: None });
+        self.explorer.row_drag = Some(RowDrag { start: (x, y), paths, active: false, target: None, target_rect: None, opened: Instant::now(), archive: None, into: None, external: None, right: false });
     }
 
     /// Whether a press at (x, y) on the list starts a selection rectangle rather than a drag of rows: on empty
@@ -3541,8 +3632,96 @@ impl App {
                 d.into = None;
             }
         }
+        // Over the list away from a folder row (a file's row, the empty space): the folder showing (a drag in from
+        // another app, or rows dragged into a folder that sprang open).
+        if self.explorer.row_drag.as_ref().is_some_and(|d| d.target.is_none() && d.archive.is_none()) {
+            let over_list = matches!(self.hit(x, y), Some(Hit::ExplorerList | Hit::ExplorerCard | Hit::ExplorerRow(_)));
+            if let (true, Some(folder)) = (over_list, self.explorer.folder()) {
+                if let Some(d) = self.explorer.row_drag.as_mut() {
+                    let all_here = d.paths.iter().all(|p| p.parent().is_some_and(|q| explorer::same_path(q, &folder)));
+                    let inside = d.paths.iter().any(|p| explorer::within(&folder, p));
+                    if !all_here && !inside {
+                        d.target = Some(folder);
+                        d.target_rect = None;
+                    }
+                }
+            }
+        }
         if started {
             self.hide_tooltip();
+        }
+        self.spring_follow();
+        self.invalidate();
+    }
+
+    /// A drag moved: the folder it rests on starts its spring-loading time again when it changes.
+    fn spring_follow(&mut self) {
+        // Not the folder showing (the list's own drop target).
+        let showing = self.explorer.folder();
+        let target = self
+            .explorer
+            .row_drag
+            .as_ref()
+            .filter(|d| d.archive.is_none() && d.into.is_none())
+            .and_then(|d| d.target.clone())
+            .filter(|t| showing.as_ref().is_none_or(|f| !explorer::same_path(f, t)));
+        let same = self.explorer.springload.as_ref().is_some_and(|s| s.target == target);
+        if same {
+            return;
+        }
+        match &mut self.explorer.springload {
+            Some(s) => {
+                s.target = target;
+                s.since = Instant::now();
+            }
+            None if target.is_some() => self.explorer.springload = Some(SpringLoad { target, since: Instant::now(), home: None }),
+            None => return,
+        }
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_SPRING, 120, None);
+        }
+    }
+
+    /// `TIMER_SPRING`: a drag rested long enough on a folder opens it (a tab comes to the front); once the drag is
+    /// over, back to where it started.
+    pub(super) fn spring_tick(&mut self) {
+        let dragging = self.explorer.row_drag.as_ref().is_some_and(|d| d.active);
+        let Some(s) = &mut self.explorer.springload else {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_SPRING);
+            }
+            return;
+        };
+        if !dragging {
+            let home = s.home.take();
+            self.explorer.springload = None;
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_SPRING);
+            }
+            if let Some((tab, place)) = home {
+                if tab != self.explorer.active_tab && tab < self.explorer.tabs.len() {
+                    self.switch_tab(tab);
+                }
+                if let Some(p) = place.filter(|p| self.explorer.place.as_ref().is_none_or(|q| !q.same(p))) {
+                    self.explorer_go(p, false);
+                }
+            }
+            return;
+        }
+        let Some(target) = s.target.clone().filter(|_| s.since.elapsed().as_millis() >= SPRING_MS) else { return };
+        s.target = None;
+        if s.home.is_none() {
+            s.home = Some((self.explorer.active_tab, self.explorer.place.clone()));
+        }
+        match self.hit(self.mouse.0, self.mouse.1) {
+            Some(Hit::Tab(i) | Hit::TabClose(i)) => self.switch_tab(i as usize),
+            _ => self.explorer_go(Place::Folder(target.clone()), false),
+        }
+        // Under the pointer now is the opened folder: a drop goes into it (until the pointer moves on).
+        if let Some(d) = self.explorer.row_drag.as_mut() {
+            let ok = !d.paths.iter().all(|p| p.parent().is_some_and(|q| explorer::same_path(q, &target))) && !d.paths.iter().any(|p| explorer::within(&target, p));
+            d.target = ok.then_some(target);
+            d.target_rect = None;
         }
         self.invalidate();
     }
@@ -3594,18 +3773,97 @@ impl App {
                 // Files onto an archive: added to it.
                 self.archive_drop_in(d.paths, dir);
             } else {
-                let copy = self.drop_copies(&d.paths, &dest);
-                self.explorer_transfer(d.paths, dest, copy);
+                match self.drop_op(&d.paths, &dest) {
+                    DropOp::Link => self.make_shortcuts(d.paths, dest),
+                    op => self.explorer_transfer(d.paths, dest, op == DropOp::Copy),
+                }
             }
         }
         self.invalidate();
         true
     }
 
+    /// What a drop of `paths` into `dest` does now: a right-drag asks; Alt, or Ctrl+Shift, makes shortcuts (not of
+    /// files that aren't on disk); else `drop_copies`.
+    pub(super) fn drop_op(&self, paths: &[PathBuf], dest: &Path) -> DropOp {
+        let d = self.explorer.row_drag.as_ref();
+        let ext = d.and_then(|d| d.external);
+        let (right, alt, ctrl, shift) = match ext {
+            Some(e) => (e.keys & 0x2 != 0, e.keys & 0x20 != 0, e.keys & MK_CONTROL_BIT != 0, e.keys & MK_SHIFT_BIT != 0),
+            None => unsafe {
+                (d.is_some_and(|d| d.right), GetKeyState(VK_MENU.0 as i32) < 0, GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_SHIFT.0 as i32) < 0)
+            },
+        };
+        if right {
+            return DropOp::Ask;
+        }
+        if (alt || (ctrl && shift)) && !ext.is_some_and(|e| e.virtual_files) {
+            return DropOp::Link;
+        }
+        if self.drop_copies(paths, dest) { DropOp::Copy } else { DropOp::Move }
+    }
+
+    /// Shortcuts to `paths` in `dest`, on a thread.
+    pub(super) fn make_shortcuts(&mut self, paths: Vec<PathBuf>, dest: PathBuf) {
+        crate::fileops::spawn(self.hwnd, true, move || {
+            let (made, failed) = crate::fileops::make_shortcuts(&paths, &dest);
+            crate::fileops::Done::Shortcuts { dest, made, failed }
+        });
+    }
+
+    pub(super) fn on_shortcuts(&mut self, dest: PathBuf, made: Vec<PathBuf>, failed: Vec<(PathBuf, String)>) {
+        let n = made.len();
+        let what = if n == 1 { "a shortcut".to_string() } else { format!("{n} shortcuts") };
+        match failed.first() {
+            Some((p, why)) if n == 0 => self.show_toast(format!("Couldn't make a shortcut to {}: {why}", explorer::folder_name(p)), false),
+            Some(_) => self.show_toast(format!("Made {what} in {} ({} couldn't)", explorer::folder_name(&dest), failed.len()), false),
+            None if n > 0 => self.show_toast(format!("Made {what} in {}", explorer::folder_name(&dest)), false),
+            None => {}
+        }
+        self.explorer_refresh();
+    }
+
+    /// A right-drag dropped: Explorer's menu of what to do, in Looker's style.
+    pub(super) fn ask_drop(&mut self, pending: PendingDrop, x: f32, y: f32) {
+        use super::explorer_ops::item;
+        use super::menus::Action;
+        use crate::ui::Entry;
+        let virt = pending.virtual_files.is_some();
+        let e = vec![
+            Entry::Heading(format!("Into {}", explorer::folder_name(&pending.dest))),
+            item(Action::DropHere(0), 0xE8C8, "Copy here", None, true),
+            item(Action::DropHere(1), 0xE8DE, "Move here", None, pending.can_move && !virt),
+            item(Action::DropHere(2), 0xE71B, "Create shortcuts here", None, !virt),
+            Entry::Separator,
+            item(Action::DropHere(3), 0xE711, "Cancel", None, true),
+        ];
+        self.explorer.pending_drop = Some(pending);
+        self.show_menu(super::menus::MenuKind::DropHere, e, x, y);
+    }
+
+    /// The right-drag menu's pick.
+    pub(super) fn drop_here(&mut self, action: super::menus::Action) {
+        use super::menus::Action;
+        let Some(p) = self.explorer.pending_drop.take() else { return };
+        match (action, p.virtual_files) {
+            (Action::DropHere(0), Some((agile, items))) => {
+                let dest = p.dest;
+                crate::fileops::spawn(self.hwnd, false, move || {
+                    let written = crate::virtualdrop::write_from(&agile, &items, &dest);
+                    crate::fileops::Done::VirtualDropped { written, open: false }
+                });
+            }
+            (Action::DropHere(0), None) => self.explorer_transfer(p.paths, p.dest, true),
+            (Action::DropHere(1), None) => self.explorer_transfer(p.paths, p.dest, false),
+            (Action::DropHere(2), None) => self.make_shortcuts(p.paths, p.dest),
+            _ => {}
+        }
+    }
+
     /// Explorer's rules: Ctrl copies, Shift moves, and across drives it copies.
     pub(super) fn drop_copies(&self, paths: &[PathBuf], dest: &Path) -> bool {
         let (ctrl, shift) = self.drag_in_keys().unwrap_or_else(|| unsafe { (GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_SHIFT.0 as i32) < 0) });
-        if ctrl {
+        if ctrl || self.explorer.row_drag.as_ref().and_then(|d| d.external).is_some_and(|e| e.virtual_files) {
             return true;
         }
         if shift {

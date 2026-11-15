@@ -1502,7 +1502,12 @@ impl App {
             // Into an archive: "Add to photos.zip" (or its folder); out of one: "Extract to …".
             (Some(dir), _) => format!("Add to {}{}", explorer::folder_name(dest), if dir.is_empty() { String::new() } else { format!(" \u{203A} {}", dir.replace('/', " \u{203A} ")) }),
             (None, true) => format!("Extract to {}", explorer::folder_name(dest)),
-            (None, false) => format!("{} to {}", if self.drop_copies(&paths, dest) { "Copy" } else { "Move" }, explorer::folder_name(dest)),
+            (None, false) => match self.drop_op(&paths, dest) {
+                super::explorer::DropOp::Copy => format!("Copy to {}", explorer::folder_name(dest)),
+                super::explorer::DropOp::Move => format!("Move to {}", explorer::folder_name(dest)),
+                super::explorer::DropOp::Link => format!("Create shortcut in {}", explorer::folder_name(dest)),
+                super::explorer::DropOp::Ask => format!("Copy, move or link to {}\u{2026}", explorer::folder_name(dest)),
+            },
         });
         // Dragged in from another app, over the photo or the landing page: a drop opens it.
         let action = action.or_else(|| self.drag_in_opens().then(|| "Open".to_string()));

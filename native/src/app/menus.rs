@@ -76,6 +76,8 @@ pub(super) enum Action {
     Group(crate::explorer::Group),
     ToggleSubfolders,
     ToggleHidden,
+    /// A right-drag's drop menu: copy (0), move (1), shortcuts (2), cancel (3).
+    DropHere(u8),
     /// The date columns' options: 0 the date, 1 the time, 2 a two-digit year.
     DateOption(u8),
     NewTab,
@@ -574,6 +576,7 @@ impl App {
                 self.run_explorer_action(action, k)
             }
             Some(MenuKind::Recent(path)) => self.remove_recent(&path),
+            Some(MenuKind::DropHere) => self.drop_here(action),
             Some(MenuKind::Archive) => self.archive_action(action),
             Some(MenuKind::Info(i)) => self.info_action(action, i),
             Some(MenuKind::InfoAdd) => {
@@ -742,6 +745,8 @@ pub(super) enum MenuKind {
     VideoSettings,
     /// The menu off the video bar's times: Timecode or Frames.
     VideoTime,
+    /// A right-drag's drop: Copy here, Move here, Create shortcuts here (`explorer::PendingDrop`).
+    DropHere,
     /// The text editor's right-click menu.
     Text,
     /// The text editor's menu bar: File, Edit or View.

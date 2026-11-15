@@ -817,6 +817,7 @@ impl App {
         let paths = entries.iter().map(|p| a.path.join(p.replace('/', "\\"))).collect();
         let src = super::explorer::ArchiveSource { archive: a.path.clone(), entries, strip: a.dir.clone() };
         self.explorer.row_drag = Some(super::explorer::RowDrag {
+            right: false,
             start: (x, y),
             paths,
             active: false,

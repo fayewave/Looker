@@ -8,8 +8,12 @@
 //!
 //! A packaged app's own registry writes go to its private copy of HKCU, which Explorer never sees (tested
 //! 2026-11-15), but a process it starts runs outside that: so the writes are `reg.exe`'s. Reads are Looker's own
-//! (its view merges the real HKCU, and Looker never writes these keys itself). The keys outlive an uninstall,
-//! pointing at a Looker that's gone, so the setting says to turn it off first.
+//! (its view merges the real HKCU, and Looker never writes these keys itself).
+//!
+//! The keys outlive an uninstall, so they don't name Looker itself but `looker-folder.exe` (`src/bin`), copied out of
+//! the package to `%LOCALAPPDATA%\Programs\Looker` (by a `cmd` of its own: the package's own file writes there would
+//! be its private copy, gone with it): it starts Looker, or with Looker gone switches this off and opens Explorer.
+//! `refresh` (each packaged start) keeps that copy current and moves keys written before it to it.
 
 use std::path::PathBuf;
 
@@ -37,6 +41,44 @@ fn exe() -> Option<PathBuf> {
         return shared.exists().then_some(shared);
     }
     std::env::current_exe().ok()
+}
+
+/// `looker-folder.exe` where the keys can name it: copied out of the package (refreshed each time, as an update may
+/// have changed it), or beside a dev build. None when that didn't work (the keys then name Looker itself).
+fn helper() -> Option<PathBuf> {
+    let beside = std::env::current_exe().ok()?.parent()?.join("looker-folder.exe");
+    if !crate::store::packaged() {
+        return beside.exists().then_some(beside);
+    }
+    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"Programs\Looker");
+    let to = dir.join("looker-folder.exe");
+    if beside.exists() {
+        use std::os::windows::process::CommandExt;
+        let system = std::env::var_os("SystemRoot").map_or(PathBuf::from(r"C:\Windows"), PathBuf::from);
+        // cmd's own quoting (raw), outside the package so the copy is the real file.
+        let line = format!("/d /c \"(if not exist \"{}\" mkdir \"{}\") & copy /y \"{}\" \"{}\"\"", dir.display(), dir.display(), beside.display(), to.display());
+        let _ = std::process::Command::new(system.join(r"System32\cmd.exe"))
+            .raw_arg(line)
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    to.exists().then_some(to)
+}
+
+/// Each packaged start, off the UI thread: while it's on, the helper copied out again and keys written before it
+/// (naming Looker's alias directly) moved to it.
+pub fn refresh() {
+    if !crate::store::packaged() || !enabled() {
+        return;
+    }
+    let Some(h) = helper() else { return };
+    let command = read(&format!(r"{DIR}\{VERB}\command"), None).unwrap_or_default();
+    if !command.to_lowercase().contains(&h.to_string_lossy().to_lowercase()) {
+        let _ = enable();
+    }
 }
 
 /// A string value under HKCU (`None` for the key's default), if it's there.
@@ -105,7 +147,12 @@ pub fn set(on: bool) -> Result<(), String> {
 fn enable() -> Result<(), String> {
     let exe = exe().ok_or("Looker's app alias wasn't found")?;
     let exe = exe.to_string_lossy();
-    let open = format!("\"{exe}\" --folder \"%1\"");
+    // Through the helper when it's there (it outlives an uninstall), else Looker itself.
+    let run = match helper() {
+        Some(h) => format!("\"{}\" \"{exe}\"", h.display()),
+        None => format!("\"{exe}\""),
+    };
+    let open = format!("{run} --folder \"%1\"");
     let icon = format!("{exe},0");
     let mut ok = true;
     for base in [DIR, DRIVE] {
@@ -127,7 +174,7 @@ fn enable() -> Result<(), String> {
         ok &= reg(&["add", &hkcu(&verb), "/v", "LookerExplorerKey", "/d", was, "/f"]);
     }
     let command = hkcu(&format!(r"{EXPLORER}\shell\opennewwindow\command"));
-    ok &= reg(&["add", &command, "/ve", "/d", &format!("\"{exe}\" --explorer"), "/f"]);
+    ok &= reg(&["add", &command, "/ve", "/d", &format!("{run} --explorer"), "/f"]);
     ok &= reg(&["add", &command, "/v", "DelegateExecute", "/d", "", "/f"]);
     if !ok || !enabled() {
         let _ = disable();
