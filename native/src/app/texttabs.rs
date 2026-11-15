@@ -417,9 +417,11 @@ impl App {
         if self.text.active > i || self.text.active >= self.text.docs.len() {
             self.text.active = self.text.active.saturating_sub(1);
         }
+        // The last tab closes the editor: the viewer goes empty (2026-11-15; it used to open "Untitled").
         if self.text.docs.is_empty() {
+            self.save_session(false);
             if self.text.shown {
-                self.text_new_tab();
+                self.close_to_empty();
             }
             return;
         }

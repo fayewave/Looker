@@ -793,6 +793,9 @@ pub struct App {
     update: crate::store::UpdateStatus,
     /// Covering the photo while the explorer's cursor is on a file Looker can't show.
     placeholder: Option<Placeholder>,
+    /// Nothing open, but not the home page: the editor's last tab was closed. The photo's area is
+    /// the bare page; the explorer stays where it was. Opening anything (or Home) ends it.
+    empty: bool,
     /// The 3D model on screen, while the current file is one.
     model: Option<model::ModelView>,
     video: Option<video::VideoView>,
@@ -975,6 +978,7 @@ impl App {
     }
 
     fn show_path(&mut self, path: PathBuf) {
+        self.empty = false;
         self.begin_navigation();
         let stamp = crate::engine::stamp(&path);
         let out = self.viewer.show(path, stamp, self.gfx.as_ref());
@@ -1216,7 +1220,25 @@ impl App {
         self.show_path(path);
     }
 
+    /// The empty state: no file in the viewer, the photo's area bare, the explorer and its folder as they were.
+    pub(super) fn close_to_empty(&mut self) {
+        self.stop_slideshow();
+        self.begin_navigation();
+        self.viewer.close();
+        self.placeholder = None;
+        self.info = None;
+        self.view.clear();
+        self.empty = true;
+        self.sync_model();
+        self.sync_video();
+        unsafe {
+            let _ = SetWindowTextW(self.hwnd, w!("Looker"));
+        }
+        self.invalidate();
+    }
+
     fn close(&mut self) {
+        self.empty = false;
         self.stop_slideshow();
         self.begin_navigation();
         self.viewer.close();
@@ -1624,6 +1646,7 @@ pub fn run(path: Option<PathBuf>, launch_keys: Vec<Key>, settings: Settings, pla
             update: Default::default(),
             missing_extension: None,
             placeholder: None,
+            empty: false,
             model: None,
             video: None,
             motion: None,

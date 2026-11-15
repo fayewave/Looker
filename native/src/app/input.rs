@@ -1080,7 +1080,7 @@ impl App {
                     // The home page scrolls its recent files, but not from over the explorer card beside it (it took
                     // every wheel).
                     if self.viewer.current.is_none() {
-                        if !(self.explorer_shown() && contains(&self.explorer_rect(), x, y)) {
+                        if !self.empty && !(self.explorer_shown() && contains(&self.explorer_rect(), x, y)) {
                             self.scroll_landing(delta as f32);
                         }
                         return Some(LRESULT(0));

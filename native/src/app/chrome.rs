@@ -767,7 +767,10 @@ impl App {
         if self.viewer.current.is_none() {
             // The home screen's page carries no tint: the theme's page colour as a grey.
             g.begin_ui(Some(theme::plain(self.theme().content)));
-            self.draw_landing(g);
+            // Emptied (the editor's last tab closed): the page alone.
+            if !self.empty {
+                self.draw_landing(g);
+            }
             return;
         }
         let bg = self.photo_layer();
