@@ -918,8 +918,6 @@ impl App {
                     out.push((Some(0xE721u16), format!("Searching {} folders", s.scanned)));
                 } else if s.capped {
                     out.push((Some(0xE721u16), format!("First {}", crate::search::CAP)));
-                } else if s.source == crate::search::Source::SearchApp {
-                    out.push((Some(0xE721u16), "Another app".to_string()));
                 } else if s.source == crate::search::Source::Index {
                     out.push((Some(0xE721u16), "Index".to_string()));
                 } else {

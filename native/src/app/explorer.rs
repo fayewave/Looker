@@ -188,7 +188,7 @@ pub(super) struct SearchState {
     pub scanned: u64,
     pub done: bool,
     pub capped: bool,
-    /// Who answered: the search app, Looker's index, or the walk.
+    /// Who answered: Looker's index, or the walk.
     pub source: crate::search::Source,
 }
 
@@ -3137,10 +3137,8 @@ impl App {
         self.update_shell_window();
         if self.explorer_shown() {
             crate::shellmenu::warm();
-            // Looker's own search index, built in the background, when the search app isn't there to ask.
-            if !crate::search::everything_running() {
-                crate::index::ensure_started();
-            }
+            // Looker's own search index, built in the background.
+            crate::index::ensure_started();
         }
         let keys: Vec<String> = (0..self.explorer.tabs.len()).map(|i| self.tab_place(i).map_or_else(|| "::pc".into(), |p| explorer::place_key(&p))).collect();
         let e = &self.explorer;

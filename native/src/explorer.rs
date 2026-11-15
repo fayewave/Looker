@@ -1217,7 +1217,7 @@ pub(crate) fn row_for(path: PathBuf, md: &std::fs::Metadata) -> Row {
     row_from(path, md.is_dir(), md.file_attributes(), if md.is_dir() { 0 } else { md.len() }, md.last_write_time(), md.creation_time())
 }
 
-/// A row from what's known of a file without opening it (a listing's metadata, a search's answer).
+/// A row from what's known of a file without opening it (a listing's metadata).
 pub(crate) fn row_from(path: PathBuf, dir: bool, attrs: u32, size: u64, stamp: u64, created: u64) -> Row {
     let cloud = attrs & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) != 0;
     let name = folder_name(&path);

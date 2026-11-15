@@ -1,6 +1,6 @@
-//! Looker's own index of every file name on the local drives, for instant search when the search app isn't running
-//! (`search.rs` asks the search app, then this, then walks). No administrator rights: the master file table that
-//! the search app reads needs a raw volume handle, which only admins get, so this is built by walking each drive once in
+//! Looker's own index of every file name on the local drives, for instant search (`search.rs` asks this, then walks).
+//! No administrator rights: reading the master file table directly needs a raw volume handle, which only admins get,
+//! so this is built by walking each drive once in
 //! the background (threads in background mode: low CPU and I/O priority, so a game doesn't notice), then kept
 //! current from Windows' change notifications on each drive (`ReadDirectoryChangesW` on its root, whole tree), which
 //! any app may ask for. A notification buffer that overflows (a huge burst) re-walks that drive.
