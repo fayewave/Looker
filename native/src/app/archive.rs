@@ -413,12 +413,11 @@ impl App {
         }
         ui::card(g, card);
         self.hits.add(Hit::ArchiveCard, card);
-        // Without the keyboard, what's in it dimmed, its selection grey and its cursor hidden.
+        // Never dimmed without the keyboard (2026-11-15; it was, 2026-11-12), as the explorer and the editor:
+        // its selection turns grey and its cursor hides instead.
         let focused = self.archive.as_ref().is_some_and(|a| a.focused) && !self.explorer.focused && !self.text_focused();
         let keys = self.fades.get(Hit::ArchiveCard, focused);
-        g.push_fade(ui::panel_opacity(keys), 1.0, 0.0, 0.0);
         self.draw_archive_content(g, keys);
-        g.pop_fade();
     }
 
     fn draw_archive_content(&mut self, g: &Gfx, keys: f32) {

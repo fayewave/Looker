@@ -475,15 +475,9 @@ pub fn card(g: &Gfx, r: D2D_RECT_F) {
 /// How strong the accent on the tab in front of a card with the keyboard is (half the full accent).
 pub const FOCUS_STRENGTH: f32 = 0.5;
 
-/// The panel with the keyboard (the explorer, the text editor, an archive) isn't outlined: the
-/// others are dimmed, their selection grey and their cursor hidden. `k` is the panel's keyboard fade, 1 with it.
-/// How bright a panel without the keyboard draws what's in its card.
-pub const INACTIVE: f32 = 0.75;
-
-/// The opacity of a panel's content (inside its card): `INACTIVE` without the keyboard, easing to 1 with it.
-pub fn panel_opacity(k: f32) -> f32 {
-    INACTIVE + (1.0 - INACTIVE) * k.clamp(0.0, 1.0)
-}
+/// The panel with the keyboard (the explorer, the text editor, an archive) isn't outlined, and
+/// none is dimmed without it (2026-11-13 to -15): the others' selection is grey and their cursor hidden. `k` is the
+/// panel's keyboard fade, 1 with it.
 
 /// A selected row's fill: the accent tint while its panel has the keyboard, a neutral grey without.
 pub fn selected_fill(k: f32) -> D2D1_COLOR_F {
