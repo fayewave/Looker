@@ -26,6 +26,36 @@ pub enum Lang {
     KeyValues,
     Csv,
     Tsv,
+    /// JSON with comments and trailing commas (VS Code's settings).
+    Jsonc,
+    /// Code (code.rs): coloured, and checked for brackets and strings where the language allows (`checked`).
+    Html,
+    Css,
+    /// SCSS and LESS: CSS with // comments.
+    Scss,
+    Rust,
+    Python,
+    JavaScript,
+    /// JSX and TSX: JavaScript/TypeScript, but their markup's text (apostrophes) isn't checked.
+    Jsx,
+    TypeScript,
+    Tsx,
+    C,
+    Cpp,
+    CSharp,
+    Java,
+    Kotlin,
+    Swift,
+    Go,
+    Php,
+    Lua,
+    Ruby,
+    Shell,
+    PowerShell,
+    Batch,
+    Sql,
+    /// HLSL and GLSL.
+    Shader,
 }
 
 impl Lang {
@@ -40,6 +70,68 @@ impl Lang {
             "vdf" | "vmt" | "qc" => Lang::KeyValues,
             "csv" => Lang::Csv,
             "tsv" => Lang::Tsv,
+            "jsonc" => Lang::Jsonc,
+            "xaml" => Lang::Xml,
+            "html" | "htm" => Lang::Html,
+            "css" => Lang::Css,
+            "scss" | "less" => Lang::Scss,
+            "rs" => Lang::Rust,
+            "py" | "pyw" => Lang::Python,
+            "js" | "mjs" | "cjs" => Lang::JavaScript,
+            "jsx" => Lang::Jsx,
+            "ts" | "mts" | "cts" => Lang::TypeScript,
+            "tsx" => Lang::Tsx,
+            "c" | "h" => Lang::C,
+            "cpp" | "cc" | "cxx" | "hpp" | "hxx" | "hh" => Lang::Cpp,
+            "cs" => Lang::CSharp,
+            "java" => Lang::Java,
+            "kt" | "kts" => Lang::Kotlin,
+            "swift" => Lang::Swift,
+            "go" => Lang::Go,
+            "php" => Lang::Php,
+            "lua" => Lang::Lua,
+            "rb" => Lang::Ruby,
+            "sh" | "bash" | "zsh" => Lang::Shell,
+            "ps1" | "psm1" | "psd1" => Lang::PowerShell,
+            "bat" | "cmd" => Lang::Batch,
+            "sql" => Lang::Sql,
+            "hlsl" | "glsl" => Lang::Shader,
+            _ => return None,
+        })
+    }
+
+    /// Checked at all: the data formats fully, code for its brackets and strings (not where markup, heredocs,
+    /// `case` patterns or regexes make that guesswork).
+    pub fn checked(self) -> bool {
+        !matches!(self, Lang::Html | Lang::Php | Lang::Ruby | Lang::Shell | Lang::Batch | Lang::Jsx | Lang::Tsx)
+    }
+
+    /// Checked by a real parser (else only brackets and strings).
+    pub fn full_check(self) -> bool {
+        matches!(self, Lang::Json | Lang::Jsonc | Lang::Xml | Lang::Yaml | Lang::Toml | Lang::Ini | Lang::KeyValues | Lang::Csv | Lang::Tsv)
+    }
+
+    fn spec(self) -> Option<&'static crate::code::Spec> {
+        use crate::code::*;
+        Some(match self {
+            Lang::Rust => &RUST,
+            Lang::Python => &PYTHON,
+            Lang::JavaScript | Lang::Jsx => &JAVASCRIPT,
+            Lang::TypeScript | Lang::Tsx => &TYPESCRIPT,
+            Lang::C => &C,
+            Lang::Cpp => &CPP,
+            Lang::CSharp => &CSHARP,
+            Lang::Java => &JAVA,
+            Lang::Kotlin => &KOTLIN,
+            Lang::Swift => &SWIFT,
+            Lang::Go => &GO,
+            Lang::Php => &PHP,
+            Lang::Lua => &LUA,
+            Lang::Ruby => &RUBY,
+            Lang::Shell => &SHELL,
+            Lang::PowerShell => &POWERSHELL,
+            Lang::Sql => &SQL,
+            Lang::Shader => &SHADER,
             _ => return None,
         })
     }
@@ -54,6 +146,31 @@ impl Lang {
             Lang::KeyValues => "KeyValues",
             Lang::Csv => "CSV",
             Lang::Tsv => "TSV",
+            Lang::Jsonc => "JSON with comments",
+            Lang::Html => "HTML",
+            Lang::Css => "CSS",
+            Lang::Scss => "SCSS",
+            Lang::Rust => "Rust",
+            Lang::Python => "Python",
+            Lang::JavaScript => "JavaScript",
+            Lang::Jsx => "JSX",
+            Lang::TypeScript => "TypeScript",
+            Lang::Tsx => "TSX",
+            Lang::C => "C",
+            Lang::Cpp => "C++",
+            Lang::CSharp => "C#",
+            Lang::Java => "Java",
+            Lang::Kotlin => "Kotlin",
+            Lang::Swift => "Swift",
+            Lang::Go => "Go",
+            Lang::Php => "PHP",
+            Lang::Lua => "Lua",
+            Lang::Ruby => "Ruby",
+            Lang::Shell => "Shell",
+            Lang::PowerShell => "PowerShell",
+            Lang::Batch => "Batch",
+            Lang::Sql => "SQL",
+            Lang::Shader => "Shader",
         }
     }
 }
@@ -77,6 +194,10 @@ pub enum Tok {
     Col(u8),
     /// A CSV/TSV header row's column.
     Head(u8),
+    /// Code's keywords, types and called names.
+    Keyword,
+    Type,
+    Func,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -92,15 +213,28 @@ pub type State = u32;
 /// One line's spans (`u` without its line break), from the state the line before left; returns the state it
 /// leaves.
 pub fn lex(lang: Lang, u: &[u16], st: State, out: &mut Vec<Span>) -> State {
+    lex_checked(lang, u, st, out, None)
+}
+
+/// `lex`, noting strings code leaves open where its language doesn't let them run on.
+pub fn lex_checked(lang: Lang, u: &[u16], st: State, out: &mut Vec<Span>, issues: Option<&mut Vec<(usize, &'static str)>>) -> State {
+    if let Some(spec) = lang.spec() {
+        return crate::code::lex(spec, u, st, out, issues);
+    }
     match lang {
-        Lang::Json => json(u, st, out),
-        Lang::Xml => xml(u, st, out),
+        Lang::Json | Lang::Jsonc => json(u, st, out),
+        Lang::Xml => xml(u, st, false, out),
+        Lang::Html => xml(u, st, true, out),
+        Lang::Css => crate::code::css(u, st, false, out),
+        Lang::Scss => crate::code::css(u, st, true, out),
+        Lang::Batch => crate::code::batch(u, out),
         Lang::Yaml => yaml(u, st, out),
         Lang::Toml => toml_line(u, st, out),
         Lang::Ini => ini(u, out),
         Lang::KeyValues => keyvalues(u, out),
         Lang::Csv => csv(u, st, b',', out),
         Lang::Tsv => csv(u, st, b'\t', out),
+        _ => 0,
     }
 }
 
@@ -287,16 +421,31 @@ const X_CDATA: State = 2;
 const X_TAG: State = 3;
 const X_DQ: State = 4;
 const X_SQ: State = 5;
+/// HTML: inside a <script> or <style> tag, then its raw text (no tags in it).
+const X_TAG_SCRIPT: State = 6;
+const X_TAG_STYLE: State = 7;
+const X_RAW_SCRIPT: State = 8;
+const X_RAW_STYLE: State = 9;
 
 fn xml_name(c: u16) -> bool {
     !ws(c) && !b"<>/=?!\"'".iter().any(|&x| c == x as u16)
 }
 
-fn xml(u: &[u16], mut st: State, out: &mut Vec<Span>) -> State {
+fn xml(u: &[u16], mut st: State, html: bool, out: &mut Vec<Span>) -> State {
     let n = u.len();
     let mut i = 0;
     while i < n {
         match st {
+            X_RAW_SCRIPT | X_RAW_STYLE => {
+                let end: &[u8] = if st == X_RAW_SCRIPT { b"</script" } else { b"</style" };
+                match (i..n).find(|&j| j + end.len() <= n && end.iter().enumerate().all(|(k, &c)| u[j + k] < 128 && (u[j + k] as u8).eq_ignore_ascii_case(&c))) {
+                    Some(e) => {
+                        i = e;
+                        st = 0;
+                    }
+                    None => return st,
+                }
+            }
             X_COMMENT => match find(u, i, b"-->") {
                 Some(e) => {
                     push(out, i, e + 3, Tok::Comment);
@@ -334,14 +483,18 @@ fn xml(u: &[u16], mut st: State, out: &mut Vec<Span>) -> State {
                     }
                 }
             }
-            X_TAG => {
+            X_TAG | X_TAG_SCRIPT | X_TAG_STYLE => {
                 let c = u[i];
                 if ws(c) {
                     i += 1;
                 } else if c == b'>' as u16 {
                     push(out, i, i + 1, Tok::Punct);
                     i += 1;
-                    st = 0;
+                    st = match st {
+                        X_TAG_SCRIPT => X_RAW_SCRIPT,
+                        X_TAG_STYLE => X_RAW_STYLE,
+                        _ => 0,
+                    };
                 } else if starts(u, i, b"/>") || starts(u, i, b"?>") {
                     push(out, i, i + 2, Tok::Punct);
                     i += 2;
@@ -406,7 +559,14 @@ fn xml(u: &[u16], mut st: State, out: &mut Vec<Span>) -> State {
                     i += 1;
                 }
                 push(out, s, i, Tok::Tag);
-                st = X_TAG;
+                let name = lower(&u[s..i]);
+                st = if html && open == 1 && name == "script" {
+                    X_TAG_SCRIPT
+                } else if html && open == 1 && name == "style" {
+                    X_TAG_STYLE
+                } else {
+                    X_TAG
+                };
             }
         }
     }
@@ -964,6 +1124,9 @@ pub fn check(lang: Lang, text: &str) -> Vec<Problem> {
         Lang::Ini => check_ini(text),
         Lang::Csv => check_csv(text, b','),
         Lang::Tsv => check_csv(text, b'\t'),
+        Lang::Jsonc => check_jsonc(text).into_iter().collect(),
+        l if l.checked() => check_code(l, text),
+        _ => Vec::new(),
     };
     v.sort_by_key(|p| p.a);
     v
@@ -1064,6 +1227,153 @@ fn check_json(text: &str) -> Option<Problem> {
         m => sentence(m),
     };
     Some(if e.is_eof() { problem_at_end(text, message) } else { problem_at(text, byte, message) })
+}
+
+/// JSON with comments and trailing commas: those blanked (byte for byte, so positions hold), then JSON's check.
+fn check_jsonc(text: &str) -> Option<Problem> {
+    let mut bytes = text.as_bytes().to_vec();
+    // Comment spans and the punctuation, in UTF-16 units of the whole text.
+    let u: Vec<u16> = text.encode_utf16().collect();
+    let mut blank: Vec<(usize, usize)> = Vec::new();
+    let mut puncts: Vec<(usize, u16)> = Vec::new();
+    let (mut st, mut start, mut out) = (0, 0, Vec::new());
+    for line in u.split(|&c| c == b'\n' as u16) {
+        out.clear();
+        st = json(line, st, &mut out);
+        for sp in &out {
+            match sp.tok {
+                Tok::Comment => blank.push((start + sp.a, start + sp.b)),
+                Tok::Punct => puncts.push((start + sp.a, line[sp.a])),
+                _ => {}
+            }
+        }
+        start += line.len() + 1;
+    }
+    for w in puncts.windows(2) {
+        if w[0].1 == b',' as u16 && (w[1].1 == b']' as u16 || w[1].1 == b'}' as u16) {
+            blank.push((w[0].0, w[0].0 + 1));
+        }
+    }
+    // UTF-16 ranges to bytes, in one pass.
+    let mut marks: Vec<(usize, bool)> = blank.iter().flat_map(|&(a, b)| [(a, true), (b, false)]).collect();
+    marks.sort();
+    let (mut k, mut unit, mut depth) = (0, 0, 0);
+    for (byte, ch) in text.char_indices() {
+        while k < marks.len() && marks[k].0 <= unit {
+            depth += if marks[k].1 { 1 } else { -1 };
+            k += 1;
+        }
+        if depth > 0 && ch != '\n' {
+            bytes[byte..byte + ch.len_utf8()].fill(b' ');
+        }
+        unit += ch.len_utf16();
+    }
+    let blanked = String::from_utf8(bytes).ok()?;
+    let mut p = check_json(&blanked)?;
+    // Its positions are UTF-16 of the blanked text: back to the original's through the bytes.
+    let to_byte = |s: &str, units: usize| -> usize {
+        let mut n = 0;
+        for (b, c) in s.char_indices() {
+            if n >= units {
+                return b;
+            }
+            n += c.len_utf16();
+        }
+        s.len()
+    };
+    let (ba, bb) = (to_byte(&blanked, p.a), to_byte(&blanked, p.b));
+    p.a = u16_of_byte(text, ba);
+    p.b = u16_of_byte(text, bb);
+    if p.message == "Comments aren't allowed in JSON" {
+        p.message = "Expected a value".into();
+    }
+    Some(p)
+}
+
+/// Code: brackets that don't pair up, and strings and comments left open.
+fn check_code(lang: Lang, text: &str) -> Vec<Problem> {
+    let u: Vec<u16> = text.encode_utf16().collect();
+    let mut probs = Vec::new();
+    let mut stack: Vec<(usize, u16, usize)> = Vec::new();
+    let mut bracket_error = false;
+    let (mut st, mut start, mut out, mut issues) = (first_state(lang), 0, Vec::new(), Vec::new());
+    // Where the comment or string still open began.
+    let mut opened_at = None;
+    // C's #if branches: brackets after an #else or #elif (to its #endif) don't count, each branch opening the same
+    // block being common; and macros can open and close blocks, so what's found is a warning there.
+    let preproc = matches!(lang, Lang::C | Lang::Cpp | Lang::CSharp | Lang::Shader);
+    let mut branches: Vec<bool> = Vec::new();
+    for (li, line) in u.split(|&c| c == b'\n' as u16).enumerate() {
+        out.clear();
+        issues.clear();
+        if preproc {
+            let t = String::from_utf16_lossy(line);
+            let t = t.trim_start();
+            if let Some(d) = t.strip_prefix('#').map(|d| d.trim_start()) {
+                if d.starts_with("if") {
+                    branches.push(false);
+                } else if d.starts_with("el") {
+                    if let Some(b) = branches.last_mut() {
+                        *b = true;
+                    }
+                } else if d.starts_with("endif") {
+                    branches.pop();
+                }
+            }
+        }
+        let skipping = branches.iter().any(|&b| b);
+        let before = crate::code::open_kind(st);
+        let next = lex_checked(lang, line, st, &mut out, Some(&mut issues));
+        for &(p, msg) in &issues {
+            if probs.len() < 50 {
+                probs.push(Problem { a: start + p, b: start + line.len(), message: msg.into(), warning: false });
+            }
+        }
+        if !bracket_error && !skipping {
+            for sp in out.iter().filter(|s| s.tok == Tok::Punct && s.b == s.a + 1) {
+                let c = line[sp.a];
+                let pos = start + sp.a;
+                if let Some(&(o, _)) = BRACKETS.iter().find(|b| b.0 == c) {
+                    stack.push((pos, o, li));
+                } else if let Some(&(o, _)) = BRACKETS.iter().find(|b| b.1 == c) {
+                    let close = char::from_u32(c as u32).unwrap_or('?');
+                    match stack.pop() {
+                        None => {
+                            probs.push(Problem { a: pos, b: pos + 1, message: format!("This {close} has nothing to close"), warning: preproc });
+                            bracket_error = true;
+                        }
+                        Some((_, open, ol)) if open != o => {
+                            let open = char::from_u32(open as u32).unwrap_or('?');
+                            probs.push(Problem { a: pos, b: pos + 1, message: format!("This {close} doesn't match the {open} on line {}", ol + 1), warning: preproc });
+                            bracket_error = true;
+                        }
+                        _ => {}
+                    }
+                    if bracket_error {
+                        break;
+                    }
+                }
+            }
+        }
+        let after = crate::code::open_kind(next);
+        if before.is_none() && after.is_some() {
+            opened_at = out.last().map(|s| start + s.a);
+        } else if after.is_none() {
+            opened_at = None;
+        }
+        st = next;
+        start += line.len() + 1;
+    }
+    if let (Some(kind), Some(a)) = (crate::code::open_kind(st), opened_at) {
+        probs.push(Problem { a, b: a + 2, message: format!("This {kind} is never closed"), warning: false });
+    }
+    if !bracket_error {
+        if let Some(&(a, o, _)) = stack.last() {
+            let open = char::from_u32(o as u32).unwrap_or('?');
+            probs.push(Problem { a, b: a + 1, message: format!("This {open} is never closed"), warning: preproc });
+        }
+    }
+    probs
 }
 
 fn check_xml(text: &str) -> Option<Problem> {
@@ -1537,6 +1847,74 @@ mod tests {
         assert!(line >= 2, "{line} {msg}");
         let (line, _, msg) = one(Lang::Yaml, "a:\n  b: 1\n c: 2\n");
         assert_eq!(line, 3, "{msg}");
+    }
+
+    #[test]
+    fn checks_code() {
+        assert!(check(Lang::Rust, "fn main() {\n    let v = vec![1, 2];\n    // {\n    let s = \"(\";\n}\n").is_empty());
+        let (line, at, msg) = one(Lang::Rust, "fn main() {\n    let v = (1, 2];\n}\n");
+        assert_eq!((line, at.as_str(), msg.as_str()), (2, "]", "This ] doesn't match the ( on line 2"));
+        let (line, at, msg) = one(Lang::JavaScript, "function f() {\n  if (x) {\n    go();\n}\n");
+        assert_eq!((line, at.as_str(), msg.as_str()), (1, "{", "This { is never closed"));
+        let p = check(Lang::Python, "x = [1, 2\ny = 'open\n");
+        assert!(p.iter().any(|p| p.a == 14 && p.message == "This string is never closed"), "{p:?}");
+        assert!(p.iter().any(|p| p.a == 4 && p.message == "This [ is never closed"), "{p:?}");
+        let (line, _, msg) = one(Lang::C, "int x; /* never\n closed\n");
+        assert_eq!((line, msg.as_str()), (1, "This comment is never closed"));
+        assert!(check(Lang::Css, "@media (max-width: 600px) {\n  li:not(.a)[x] { color: red; }\n}\n").is_empty());
+        let (line, at, _) = one(Lang::Css, "a { color: red; }\n}\n");
+        assert_eq!((line, at.as_str()), (2, "}"));
+        assert!(check(Lang::Shell, "case $x in a) echo;; esac").is_empty());
+        assert!(check(Lang::C, "#if A\nint x[] = {\n#else\nint x[2] = {\n#endif\n  1, 2 };\n").is_empty());
+        assert!(check(Lang::Rust, "#[implement(\n    IFoo,\n    IBar\n)]\nstruct S;\n").is_empty());
+        let p = check(Lang::C, "void f() {\n");
+        assert!(p.len() == 1 && p[0].warning);
+        assert!(check(Lang::Jsonc, "{\n  // note\n  \"a\": [1, 2,],\n  /* b */ \"b\": 2,\n}\n").is_empty());
+        let (line, _, _) = one(Lang::Jsonc, "{\n  // é note\n  \"a\": 1\n  \"b\": 2\n}");
+        assert_eq!(line, 4);
+    }
+
+    /// Every code file under LOOKER_CODE checked: lists what it finds (real code should come back clean).
+    #[test]
+    #[ignore]
+    fn checks_real_code() {
+        let Ok(root) = std::env::var("LOOKER_CODE") else { return };
+        let mut stack = vec![std::path::PathBuf::from(root)];
+        let (mut files, mut flagged) = (0, 0);
+        while let Some(d) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                let p = e.path();
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if p.is_dir() {
+                    if !name.starts_with('.') && !matches!(name, "node_modules" | "target" | "dist" | "build" | "vcpkg") {
+                        stack.push(p);
+                    }
+                    continue;
+                }
+                let Some(lang) = Lang::of(&p).filter(|l| l.checked() && !l.full_check()) else { continue };
+                let Ok(text) = std::fs::read_to_string(&p) else { continue };
+                let text = text.replace("\r\n", "\n");
+                files += 1;
+                let probs = check(lang, &text);
+                if let Some(pr) = probs.first() {
+                    flagged += 1;
+                    let u: Vec<u16> = text.encode_utf16().collect();
+                    let line = u[..pr.a.min(u.len())].iter().filter(|&&c| c == b'\n' as u16).count() + 1;
+                    println!("{}:{line}: {} ({} in all)", p.display(), pr.message, probs.len());
+                }
+            }
+        }
+        println!("{files} files, {flagged} flagged");
+    }
+
+    #[test]
+    fn html_raw_text() {
+        let v = spans(Lang::Html, &["<script>if (a < b) { x(); }", "</script><p class=\"x\">Hi</p>"]);
+        assert!(!v[0].iter().any(|(x, t)| x == "b" && *t == Tok::Tag));
+        assert!(has(&v[1], "script", Tok::Tag));
+        assert!(has(&v[1], "class", Tok::Attr));
+        assert!(has(&v[1], "p", Tok::Tag));
     }
 
     #[test]

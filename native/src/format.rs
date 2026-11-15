@@ -89,6 +89,10 @@ pub const ALL: &[Format] = &[
     Format::Archive,
 ];
 
+/// Code Looker opens as text but can't register for: Windows reserves these types (they run when opened), so
+/// they're not in the manifest or EXTENSIONS and open from Looker's own explorer, a drop or File > Open.
+pub const UNREGISTERED: &[&str] = &["js", "py", "pyw", "ps1", "psm1", "bat", "cmd", "rb", "xaml"];
+
 /// Every extension Looker opens (lower case, no dot). Must equal the manifest FTA list.
 pub const EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "jpe", "jfif", "png", "apng", "bmp", "dib", "gif", "tif", "tiff", "webp", "ico", "cur", "jxr", "wdp",
@@ -104,6 +108,9 @@ pub const EXTENSIONS: &[&str] = &[
     // Text: plain, Markdown, logs and settings, Source's configs and model scripts, data, subtitles, NFOs.
     "txt", "md", "markdown", "log", "ini", "cfg", "vdf", "qc", "json", "xml", "csv", "tsv", "yaml", "yml", "toml", "srt", "vtt",
     "nfo", "ass", "ssa",
+    // Code (2026-11-15), coloured and checked in the text editor. The ones Windows reserves are in UNREGISTERED.
+    "jsonc", "html", "htm", "css", "scss", "less", "rs", "mjs", "cjs", "jsx", "tsx", "c", "h", "cpp", "cc", "cxx", "hpp", "hxx",
+    "hh", "cs", "java", "kt", "kts", "swift", "go", "php", "lua", "sh", "bash", "zsh", "psd1", "sql", "hlsl", "glsl",
     // Video.
     "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "mxf", "mts", "m2ts", "mpg", "mpeg", "3gp", "ts",
     "flv", "ogv", "m2v", "vob",
@@ -221,7 +228,10 @@ pub fn from_extension(ext: Option<&str>) -> Format {
         "mtl" => Format::Mtl,
         // Source materials are KeyValues text: read and edited as text.
         "txt" | "vmt" | "md" | "markdown" | "log" | "ini" | "cfg" | "vdf" | "qc" | "json" | "xml" | "csv" | "tsv" | "yaml" | "yml"
-        | "toml" | "srt" | "vtt" | "nfo" | "ass" | "ssa" => Format::Text,
+        | "toml" | "srt" | "vtt" | "nfo" | "ass" | "ssa" | "jsonc" | "html" | "htm" | "css" | "scss" | "less" | "rs" | "mjs" | "cjs" | "jsx"
+        | "tsx" | "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hxx" | "hh" | "cs" | "java" | "kt" | "kts" | "swift" | "go" | "php" | "lua"
+        | "sh" | "bash" | "zsh" | "psd1" | "sql" | "hlsl" | "glsl" | "js" | "py" | "pyw" | "ps1" | "psm1" | "bat" | "cmd" | "rb"
+        | "xaml" => Format::Text,
         "vtf" => Format::Vtf,
         "obj" | "stl" | "ply" | "3mf" | "gltf" | "glb" | "vmf" => Format::Model,
         "mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi" | "wmv" | "mxf" | "mts" | "m2ts" | "mpg" | "mpeg" | "3gp" | "ts" | "flv" | "ogv"

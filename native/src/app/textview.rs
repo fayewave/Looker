@@ -272,12 +272,31 @@ pub(super) struct TextView {
 }
 
 /// Code's colours, by `syn_index`: key, string, number, literal, punctuation, comment, tag, attribute,
-/// section, then CSV's columns 1-5 (column 0 is the text's own colour).
-const SYN_COLOURS: usize = 14;
+/// section, keyword, type, called name, then CSV's columns 1-5 (column 0 is the text's own colour).
+const SYN_COLOURS: usize = 17;
 
 fn syn_colours(t: &theme::Theme) -> [windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F; SYN_COLOURS] {
     let (key, string, number, lit, tag) = if t.dark { (0x8CC4FF, 0xB5D98C, 0xF0B46E, 0xD7A2F2, 0x7FD4D4) } else { (0x1F5FBF, 0x3D7A1E, 0xA35200, 0x8A3FB8, 0x137070) };
-    [rgb(key), rgb(string), rgb(number), rgb(lit), gfx::rgba(t.text, 0.55), gfx::rgba(t.text, 0.45), rgb(tag), rgb(key), rgb(tag), rgb(key), rgb(string), rgb(number), rgb(lit), rgb(tag)]
+    let (keyword, func) = if t.dark { (0xEE8FB4, 0xF0D58C) } else { (0xB0306A, 0x7A5C00) };
+    [
+        rgb(key),
+        rgb(string),
+        rgb(number),
+        rgb(lit),
+        gfx::rgba(t.text, 0.55),
+        gfx::rgba(t.text, 0.45),
+        rgb(tag),
+        rgb(key),
+        rgb(tag),
+        rgb(keyword),
+        rgb(tag),
+        rgb(func),
+        rgb(key),
+        rgb(string),
+        rgb(number),
+        rgb(lit),
+        rgb(tag),
+    ]
 }
 
 fn syn_index(t: Tok) -> Option<usize> {
@@ -291,8 +310,11 @@ fn syn_index(t: Tok) -> Option<usize> {
         Tok::Tag => 6,
         Tok::Attr => 7,
         Tok::Section => 8,
+        Tok::Keyword => 9,
+        Tok::Type => 10,
+        Tok::Func => 11,
         Tok::Col(0) | Tok::Head(0) => return None,
-        Tok::Col(k) | Tok::Head(k) => 8 + k as usize,
+        Tok::Col(k) | Tok::Head(k) => 11 + k as usize,
     })
 }
 
@@ -1704,7 +1726,8 @@ impl App {
         let Some(tv) = self.text.cur_mut() else { return };
         let Some(lang) = tv.lang().filter(|_| !tv.read_only && tv.problems_key.1 == tv.lang()) else { return };
         let (glyph, colour, label) = match tv.problems.first().cloned() {
-            None => (0xE930u16, rgb(t.label), format!("Valid {}", lang.name())),
+            None if lang.full_check() => (0xE930u16, rgb(t.label), format!("Valid {}", lang.name())),
+            None => (0xE930u16, rgb(t.label), "Brackets and quotes OK".to_string()),
             Some(p) => {
                 let line = tv.line_of(p.a.min(tv.edit.units().len())) + 1;
                 let more = if tv.problems.len() > 1 { format!("  (+{} more)", tv.problems.len() - 1) } else { String::new() };
@@ -1747,7 +1770,7 @@ impl App {
             }
         }
         let Some(tv) = docs.get_mut(*active) else { return };
-        let Some(lang) = tv.lang().filter(|_| !tv.read_only) else { return };
+        let Some(lang) = tv.lang().filter(|l| !tv.read_only && l.checked()) else { return };
         let key = (tv.version, Some(lang));
         if tv.check_sent == key {
             return;

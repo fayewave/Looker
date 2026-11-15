@@ -17,6 +17,10 @@ $block = [regex]::Match($formatRs, 'pub const EXTENSIONS: &\[&str\] = &\[(.*?)\]
 $block = ($block -split "`n" | ForEach-Object { ($_ -replace '//.*$', '') }) -join "`n"
 $exts = [regex]::Matches($block, '"([a-z0-9-]+)"') | ForEach-Object { $_.Groups[1].Value }
 if ($exts.Count -lt 50) { throw "Couldn't read format::EXTENSIONS ($($exts.Count) found)." }
+# format::UNREGISTERED: types Windows won't let an app register (they run when opened). They get icons for Looker's
+# own explorer, but no association.
+$unreg = [regex]::Matches([regex]::Match($formatRs, 'pub const UNREGISTERED: &\[&str\] = &\[(.*?)\];', 'Singleline').Groups[1].Value, '"([a-z0-9-]+)"') | ForEach-Object { $_.Groups[1].Value }
+$iconExts = @($exts) + @($unreg)
 
 # Render through headless Chrome (Edge's headless mode printed nothing here, 2026-11-10).
 $browser = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
@@ -36,14 +40,14 @@ if (-not $m.Success -or $m.Groups[1].Value -notmatch '^\{') { throw "Rendering f
 $data = [Net.WebUtility]::HtmlDecode($m.Groups[1].Value) | ConvertFrom-Json
 
 $rendered = @($data.icons.PSObject.Properties.Name)
-$missing = $exts | Where-Object { $_ -notin $rendered }
-$extra = $rendered | Where-Object { $_ -notin $exts }
+$missing = $iconExts | Where-Object { $_ -notin $rendered }
+$extra = $rendered | Where-Object { $_ -notin $iconExts }
 if ($missing -or $extra) { throw "icons.js KIND_OF doesn't match format::EXTENSIONS. Missing: $missing. Extra: $extra." }
 
 # Empty the folder rather than delete it: Dropbox holds the folder itself open.
 New-Item -ItemType Directory $outDir -Force | Out-Null
 Get-ChildItem $outDir -File | Remove-Item -Force
-foreach ($e in $exts) {
+foreach ($e in $iconExts) {
     foreach ($p in $data.icons.$e.PSObject.Properties) {
         $bytes = [Convert]::FromBase64String(($p.Value -replace '^data:image/png;base64,', ''))
         [IO.File]::WriteAllBytes((Join-Path $outDir "$e.targetsize-$($p.Name).png"), $bytes)
@@ -76,7 +80,7 @@ Set-Content $manifestPath $manifest -NoNewline
 # A gallery of every icon, self-contained (the PNGs embedded) so it opens anywhere.
 $gallerySizes = '16', '24', '32', '48', '64', '256'
 $png = [ordered]@{}
-foreach ($e in $exts) {
+foreach ($e in $iconExts) {
     $png[$e] = [ordered]@{}
     foreach ($s in $gallerySizes) { $png[$e][$s] = $data.icons.$e.$s }
 }

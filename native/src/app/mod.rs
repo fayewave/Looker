@@ -1235,7 +1235,7 @@ impl App {
     fn open_dialog(&mut self) {
         unsafe {
             let Ok(dlg) = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) else { return };
-            let pattern = HSTRING::from(format::EXTENSIONS.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";"));
+            let pattern = HSTRING::from(format::EXTENSIONS.iter().chain(format::UNREGISTERED).map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";"));
             let filters = [COMDLG_FILTERSPEC { pszName: w!("Images"), pszSpec: PCWSTR(pattern.as_ptr()) }];
             let _ = dlg.SetFileTypes(&filters);
             if dlg.Show(Some(self.hwnd)).is_err() {

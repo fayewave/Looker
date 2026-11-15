@@ -14,6 +14,7 @@ const KIND_OF = {
   icon: "ico cur",
   vector: "svg svgz",
   doc: "pdf txt vmt md markdown log ini cfg vdf qc json xml csv tsv yaml yml toml srt vtt nfo ass ssa",
+  code: "jsonc html htm css scss less rs mjs cjs jsx tsx c h cpp cc cxx hpp hxx hh cs java kt kts swift go php lua sh bash zsh psd1 sql hlsl glsl js py pyw ps1 psm1 bat cmd rb xaml",
   layers: "psd psb xcf",
   raw: "cr2 cr3 crw nef nrw arw sr2 srf dng orf raf rw2 pef srw 3fr fff rwl iiq mrw dcr kdc erf mef",
   model: "obj stl ply 3mf gltf glb vmf",
@@ -26,6 +27,7 @@ const TYPE_NAME = {
   photo: e => ({ EXR: "OpenEXR image", HDR: "Radiance HDR image" })[e] || `${e} image`, anim: e => `${e} animation`, icon: e => e === "CUR" ? "Cursor" : "Icon",
   vector: e => e === "SVGZ" ? "Compressed SVG image" : "SVG image", doc: e => ({ PDF: "PDF document", TXT: "Text document", VMT: "VMT Source material", MD: "Markdown document", MARKDOWN: "Markdown document", LOG: "Log file", INI: "Configuration settings", CFG: "Configuration file", VDF: "Valve data file", QC: "QC model script", JSON: "JSON file", XML: "XML document", CSV: "CSV spreadsheet", TSV: "TSV spreadsheet", YAML: "YAML file", YML: "YAML file", TOML: "TOML file", SRT: "SRT subtitles", VTT: "WebVTT subtitles", NFO: "NFO info file", ASS: "ASS subtitles", SSA: "SSA subtitles" })[e] || `${e} file`, layers: e => `${e} layered image`, raw: e => `${e} camera RAW`,
   model: e => e === "VMF" ? "VMF Hammer map" : `${e} 3D model`,
+  code: e => ({ JSONC: "JSON with comments", HTML: "HTML document", HTM: "HTML document", CSS: "CSS stylesheet", SCSS: "SCSS stylesheet", LESS: "LESS stylesheet", RS: "Rust source file", MJS: "JavaScript module", CJS: "JavaScript file", JS: "JavaScript file", JSX: "JSX source file", TSX: "TSX source file", C: "C source file", H: "C header file", CPP: "C++ source file", CC: "C++ source file", CXX: "C++ source file", HPP: "C++ header file", HXX: "C++ header file", HH: "C++ header file", CS: "C# source file", JAVA: "Java source file", KT: "Kotlin source file", KTS: "Kotlin script", SWIFT: "Swift source file", GO: "Go source file", PHP: "PHP script", LUA: "Lua script", SH: "Shell script", BASH: "Bash script", ZSH: "Zsh script", PSD1: "PowerShell data file", PS1: "PowerShell script", PSM1: "PowerShell module", SQL: "SQL script", HLSL: "HLSL shader", GLSL: "GLSL shader", PY: "Python script", PYW: "Python script", BAT: "Batch file", CMD: "Command script", RB: "Ruby script", XAML: "XAML document" })[e] || `${e} source file`,
   material: () => "MTL material library", video: e => ({ TS: "MPEG-TS video", VOB: "DVD video", M2V: "MPEG-2 video", M2T: "MPEG-TS video", TRP: "MPEG-TS video", TP: "MPEG-TS video", M1V: "MPEG-1 video", MPV: "MPEG video", MPE: "MPEG video", M2P: "MPEG-PS video", RM: "RealMedia video", RMVB: "RealMedia video", "DVR-MS": "DVR-MS recording", WTV: "Windows recorded TV", Y4M: "YUV4MPEG video", "264": "H.264 video stream", H264: "H.264 video stream", "265": "HEVC video stream", HEVC: "HEVC video stream", OBU: "AV1 video stream", IVF: "IVF video", BIK: "Bink video", SMK: "Smacker video" })[e] || `${e} video`,
   archive: e => ({ ZIP: "ZIP archive", "7Z": "7-Zip archive", RAR: "RAR archive", TAR: "TAR archive", ISO: "Disc image", CAB: "Cabinet file", CBZ: "Comic book archive", CBR: "Comic book archive", CB7: "Comic book archive", GZ: "Gzip archive", TGZ: "Gzip archive", BZ2: "Bzip2 archive", XZ: "XZ archive", ZST: "Zstandard archive" })[e] || `${e} archive`,
   audio: e => ({ RA: "RealAudio", THD: "Dolby TrueHD audio", MLP: "MLP audio", DSF: "DSD audio", DFF: "DSD audio", SHN: "Shorten audio", MPC: "Musepack audio", AU: "AU audio", SND: "AU audio", VOC: "Creative Voice audio", MID: "MIDI music", MIDI: "MIDI music", RMI: "MIDI music", KAR: "Karaoke MIDI music", XM: "XM module", IT: "Impulse Tracker module", S3M: "S3M module", MPTM: "OpenMPT module", STM: "STM module", "669": "669 module", MTM: "MTM module", MED: "MED module", OKT: "Oktalyzer module", FAR: "Farandole module", ULT: "UltraTracker module", UMX: "Unreal music", MO3: "MO3 module", DMF: "DMF module", AMF: "AMF module", PSM: "PSM module", J2B: "Jazz2 music", DSM: "DSM module" })[e] || `${e} audio`,
@@ -111,6 +113,14 @@ const DRAW = {
     // Three even lines, the last shorter, as the small icon has (five uneven ones looked random).
     const line = (y, w) => `<rect x="80" y="${y}" width="${w}" height="16" rx="8" fill="${INK}"/>`;
     return s + line(82, 108) + line(116, 108) + line(150, 72);
+  },
+  // The page, as doc's, with </> on it.
+  code: (ext, small) => {
+    const s = `<path d="M50 10 H166 L218 62 V232 Q218 246 204 246 H64 Q50 246 50 232 V24 Q50 10 64 10 Z" fill="${RED}"/>
+      <path d="M166 10 V50 Q166 62 178 62 H218 Z" fill="${DARK}"/>`;
+    const g = (d, w) => `<path d="${d}" fill="none" stroke="${INK}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;
+    if (small) return s + g("M106 112 L76 148 L106 184 M162 112 L192 148 L162 184", 22) + g("M144 100 L124 196", 18);
+    return s + g("M104 82 L78 112 L104 142 M164 82 L190 112 L164 142", 15) + g("M144 72 L124 152", 12);
   },
   model: () => `<g stroke-linejoin="round" stroke-width="10">
     <path d="M128 20 L228 74 L128 128 L28 74 Z" fill="${LIGHT}" stroke="${LIGHT}"/>

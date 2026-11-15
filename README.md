@@ -76,6 +76,9 @@ it keeps itself up to date.
   printing; big files scroll smoothly, and open tabs come back next time.
 - JSON, XML, YAML, TOML, INI, CSV and Valve KeyValues files are colour-coded and checked as you type: a mistake
   gets a squiggle and a message saying what's wrong, and matching brackets light up.
+- Code is colour-coded too, with unmatched brackets and unclosed strings flagged: Rust, Python, JavaScript,
+  TypeScript, C, C++, C#, Java, Kotlin, Swift, Go, PHP, Lua, Ruby, shell, PowerShell, batch, SQL, HTML, CSS and
+  shaders.
 - Works with screen readers.
 
 <img src="brand/screenshots/readme-light.jpg" alt="The Light theme, with the file explorer beside the photo" width="700">
@@ -306,6 +309,7 @@ Browse what's inside, open a file, extract all or a selection.
 | Logs | `.log` |
 | Settings | `.ini` `.cfg` `.toml` `.yaml` `.yml` |
 | Data | `.json` `.xml` `.csv` `.tsv` |
+| Code | `.rs` `.py` `.js` `.ts` `.c` `.cpp` `.h` `.cs` `.java` `.kt` `.swift` `.go` `.php` `.lua` `.rb` `.sh` `.ps1` `.bat` `.sql` `.html` `.css` and more |
 | Subtitles (as text) | `.srt` `.vtt` `.ass` `.ssa` |
 | NFO | `.nfo` |
 | Valve Source configs, materials, maps and model scripts | `.vdf` `.vmt` `.vmf` `.qc` |

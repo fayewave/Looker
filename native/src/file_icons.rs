@@ -66,7 +66,7 @@ mod tests {
         unsafe {
             let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
         }
-        for e in crate::format::EXTENSIONS {
+        for e in crate::format::EXTENSIONS.iter().chain(crate::format::UNREGISTERED) {
             let e = e.trim_start_matches('.');
             for px in [16, 20, 96] {
                 let i = super::icon(e, px).unwrap_or_else(|| panic!("{e} at {px}"));

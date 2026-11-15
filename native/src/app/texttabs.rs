@@ -452,7 +452,7 @@ impl App {
         let picked = unsafe {
             (|| -> Option<PathBuf> {
                 let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-                let exts: Vec<String> = format::EXTENSIONS.iter().filter(|e| format::from_extension(Some(e)) == format::Format::Text).map(|e| format!("*.{e}")).collect();
+                let exts: Vec<String> = format::EXTENSIONS.iter().chain(format::UNREGISTERED).filter(|e| format::from_extension(Some(e)) == format::Format::Text).map(|e| format!("*.{e}")).collect();
                 let pattern = HSTRING::from(exts.join(";"));
                 let filters = [COMDLG_FILTERSPEC { pszName: w!("Text documents"), pszSpec: PCWSTR(pattern.as_ptr()) }];
                 let _ = dlg.SetFileTypes(&filters);

@@ -10,6 +10,7 @@
 mod app;
 mod audio;
 mod clipboard;
+mod code;
 mod colour;
 mod decode;
 mod describe;
