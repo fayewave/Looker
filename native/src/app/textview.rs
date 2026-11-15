@@ -1367,9 +1367,9 @@ impl App {
         g.fill_round(r.card, 9.0, rgb(t.sidebar));
         ui::stroke(g, r.card, 9.0, rgb(t.divider));
         self.hits.add(Hit::TextView, D2D_RECT_F { left: r.card.left, right: r.track.left - 2.0, top: r.gutter.top - PAD / 2.0, bottom: r.foot.top });
-        // Without the keyboard, dimmed; the selection goes grey on its own (below).
-        let keys = self.fades.get(Hit::TextTab(u16::MAX), focused_any);
-        g.push_fade(ui::panel_opacity(keys), 1.0, 0.0, 0.0);
+        // Not dimmed without the keyboard (2026-11-15; it was from 2026-11-12): only the selection goes grey
+        // (below) and the front tab's outline goes out.
+        g.push_fade(1.0, 1.0, 0.0, 0.0);
         if self.draw_text_rows(g, r.card) {
             self.invalidate();
         }
