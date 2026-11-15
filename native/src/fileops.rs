@@ -76,7 +76,7 @@ pub enum Done {
     /// The Recycle Bin's Restore, Delete permanently or Empty (`shellplace.rs`): what was done, and how it went.
     BinDone { what: &'static str, result: Result<(), String> },
     /// A phone's file copied to a temporary folder to open it (`shellplace::fetch`).
-    Fetched(Result<PathBuf, String>),
+    Fetched(Result<(PathBuf, PathBuf), String>),
     /// The list's "Sign in…" for a share: signed in (true), cancelled (false), or why not.
     SignedIn(Result<bool, String>),
     /// Paste edits onto photos picked in the explorer (app/batchedit.rs).
@@ -175,7 +175,57 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, String> {
 }
 
 /// Renames a file or folder. A folder's name is taken as typed (no extension carried over).
+/// A path that's the shell's name for an item with no file (a phone's), not a file path.
+pub fn is_shell_name(p: &Path) -> bool {
+    p.to_string_lossy().starts_with("::")
+}
+
+/// A phone's item renamed through the copy engine. Its shell name (an object id) stays as it was.
+fn rename_shell(path: &Path, new_name: &str) -> Result<PathBuf, String> {
+    let name = new_name.trim();
+    if name.is_empty() {
+        return Err("A name can't be empty".into());
+    }
+    let r = (|| -> windows::core::Result<()> {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            op.SetOperationFlags(FOF_NO_UI)?;
+            let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None)?;
+            op.RenameItem(&item, &HSTRING::from(name), None)?;
+            op.PerformOperations()?;
+            if op.GetAnyOperationsAborted()?.as_bool() { Err(windows::Win32::Foundation::E_ABORT.into()) } else { Ok(()) }
+        }
+    })();
+    r.map(|_| path.to_path_buf()).map_err(|e| format!("Couldn't rename: {}", err(e)))
+}
+
+/// "New folder" in a phone's folder, through the copy engine (it numbers a taken name). The new folder's shell name.
+fn new_folder_shell(dir: &Path) -> Result<PathBuf, String> {
+    let done = Arc::new(Mutex::new(Vec::new()));
+    let r = (|| -> windows::core::Result<()> {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            op.SetOperationFlags(FILEOPERATION_FLAGS(FOF_NO_UI.0 | FOF_RENAMEONCOLLISION.0))?;
+            let sink: IFileOperationProgressSink = Sink { done: done.clone() }.into();
+            let cookie = op.Advise(&sink)?;
+            let folder: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(dir.as_os_str()), None)?;
+            op.NewItem(&folder, 0x10, &HSTRING::from("New folder"), PCWSTR::null(), None)?;
+            let r = op.PerformOperations();
+            let _ = op.Unadvise(cookie);
+            r
+        }
+    })();
+    r.map_err(|e| format!("Couldn't make a folder: {}", err(e)))?;
+    let made = done.lock().unwrap().iter().find_map(|f| f.to.clone().filter(|_| f.hr.is_ok()));
+    made.ok_or_else(|| "Couldn't make a folder here".into())
+}
+
 pub fn rename_item(path: &Path, new_name: &str) -> Result<PathBuf, String> {
+    if is_shell_name(path) {
+        return rename_shell(path, new_name);
+    }
     if !path.is_dir() {
         return rename(path, new_name);
     }
@@ -292,7 +342,10 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
     fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> windows::core::Result<()> {
         Ok(())
     }
-    fn PostNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: &PCWSTR, _: u32, _: HRESULT, _: Ref<IShellItem>) -> windows::core::Result<()> {
+    fn PostNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: &PCWSTR, _: u32, hr: HRESULT, made: Ref<IShellItem>) -> windows::core::Result<()> {
+        if let Ok(mut done) = self.done.lock() {
+            done.push(Finished { from: PathBuf::new(), to: item_path(made.as_ref()), hr });
+        }
         Ok(())
     }
     fn UpdateProgress(&self, _: u32, _: u32) -> windows::core::Result<()> {
@@ -501,6 +554,9 @@ pub fn make_shortcuts(targets: &[PathBuf], dest: &Path) -> (Vec<(PathBuf, PathBu
 
 /// Makes "New folder" (or "New folder (2)"…) in `dir`.
 pub fn new_folder(dir: &Path) -> Result<PathBuf, String> {
+    if is_shell_name(dir) {
+        return new_folder_shell(dir);
+    }
     let p = crate::explorer::free_name(dir, "New folder");
     std::fs::create_dir(&p).map(|_| p).map_err(|e| format!("Couldn't make a folder: {e}"))
 }
@@ -909,6 +965,23 @@ mod tests {
         assert!(made.iter().all(|p| p.metadata().is_ok_and(|m| m.len() > 0)));
         let (again, _) = make_shortcuts(&[root.join("a.jpg")], &root);
         assert_eq!(again, vec![(root.join("a.jpg"), root.join("a.jpg - Shortcut (2).lnk"))]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The copy engine's new folder (numbered on a clash) and rename, as a phone's folder gets them: run here on a
+    /// scratch folder, which the shell takes by the same kind of name.
+    #[test]
+    fn makes_and_renames_through_the_copy_engine() {
+        let root = std::env::temp_dir().join(format!("looker-shellnew-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let a = new_folder_shell(&root).unwrap();
+        assert_eq!(a, root.join("New folder"));
+        let b = new_folder_shell(&root).unwrap();
+        assert_eq!(b, root.join("New folder (2)"));
+        rename_shell(&b, "Holiday").unwrap();
+        assert!(root.join("Holiday").is_dir() && !b.exists());
+        assert!(rename_shell(&a, "  ").is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

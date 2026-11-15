@@ -1523,6 +1523,7 @@ impl App {
             // Into an archive: "Add to photos.zip" (or its folder); out of one: "Extract to …".
             (Some(dir), _) => format!("Add to {}{}", explorer::folder_name(dest), if dir.is_empty() { String::new() } else { format!(" \u{203A} {}", dir.replace('/', " \u{203A} ")) }),
             (None, true) => format!("Extract to {}", explorer::folder_name(dest)),
+            (None, false) if explorer::is_bin_target(dest) => "Move to Recycle Bin".to_string(),
             (None, false) => match self.drop_op(&paths, dest) {
                 super::explorer::DropOp::Copy => format!("Copy to {}", explorer::folder_name(dest)),
                 super::explorer::DropOp::Move => format!("Move to {}", explorer::folder_name(dest)),

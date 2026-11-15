@@ -255,6 +255,10 @@ impl App {
             // Into an archive: real files only.
             Some(_) if d.into.is_some() && ext.virtual_files => DROPEFFECT_NONE,
             Some(_) if d.into.is_some() => DROPEFFECT_COPY,
+            // Onto the Recycle Bin: real files the source lets go of (it's a move to the bin).
+            Some(dest) if crate::explorer::is_bin_target(dest) => {
+                if !ext.virtual_files && ext.allowed & DROPEFFECT_MOVE.0 != 0 { DROPEFFECT_MOVE } else { DROPEFFECT_NONE }
+            }
             Some(dest) => {
                 let op = self.drop_op(&d.paths, dest);
                 if op == super::explorer::DropOp::Link {
@@ -295,6 +299,11 @@ impl App {
             return (DROPEFFECT_NONE, false);
         }
         let ext = d.external.unwrap_or(External { keys, allowed: 0, mine: false, virtual_files: false });
+        if d.target.as_deref().is_some_and(crate::explorer::is_bin_target) {
+            // Looker recycles them itself (undo-able through the bin): the source deletes nothing.
+            self.recycle_many(d.paths, None);
+            return (DROPEFFECT_MOVE, true);
+        }
         match (op, &d.target, &d.into) {
             (Some(super::explorer::DropOp::Ask), Some(dest), None) => {
                 // Looker's menu, after the drop: the source is told nothing happened, Looker does the work.

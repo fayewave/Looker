@@ -1064,6 +1064,10 @@ impl App {
     }
 
     fn step(&mut self, delta: isize) {
+        // A phone's picture: the next one in the phone folder's list.
+        if self.device_step(delta) {
+            return;
+        }
         // The strip listing every file: ←/→ go through the others too (the slideshow stays on photos).
         if !self.slideshow.stepping {
             if let Some(cur) = self.strip_selected().filter(|_| self.strip_lists_all()) {

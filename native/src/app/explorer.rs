@@ -485,6 +485,8 @@ pub(super) struct Explorer {
     pub(super) selected: HashSet<String>,
     /// After going up, the cursor lands on the folder we came from.
     pub(super) came_from: Option<PathBuf>,
+    /// A phone's picture open in the viewer: its copy in the temporary folder, and the phone's item it came from.
+    pub(super) device_open: Option<(PathBuf, PathBuf)>,
     /// A file to select once the folder showing is listed ("Show in folder" from another app).
     pub(super) reveal_next: Option<PathBuf>,
     /// Looker's window in the shell's list of folder windows (`shellwindow.rs`), while folders open in Looker.
@@ -637,6 +639,7 @@ impl Explorer {
             anchor: None,
             selected: HashSet::new(),
             came_from: None,
+            device_open: None,
             reveal_next: None,
             shell_window: None,
             reveal: None,
@@ -1255,8 +1258,14 @@ impl App {
         }
         e.refilter();
         if e.watcher.is_none() {
-            if let Place::Folder(f) = &l.place {
-                e.watcher = Watcher::start(f, self.hwnd, explorer::WM_EXPLORER_CHANGED, e.look.subfolders);
+            match &l.place {
+                Place::Folder(f) => e.watcher = Watcher::start(f, self.hwnd, explorer::WM_EXPLORER_CHANGED, e.look.subfolders),
+                // The Recycle Bin: every drive's bin folder, so anything recycled anywhere (or emptied) shows.
+                Place::RecycleBin => {
+                    let bins: Vec<PathBuf> = explorer::drives_labelled(false).iter().map(|d| d.path.join("$Recycle.Bin")).filter(|b| b.exists()).collect();
+                    e.watcher = Watcher::start_many(&bins, self.hwnd, explorer::WM_EXPLORER_CHANGED, true);
+                }
+                _ => {}
             }
         }
         e.place = Some(l.place);
@@ -1566,6 +1575,15 @@ impl App {
         }
     }
 
+    /// Where pasted, dropped and new things go in the place showing: its folder, or a phone's folder (the shell's
+    /// name for it, which the copy engine takes as a path).
+    pub(super) fn write_dest(&self) -> Option<PathBuf> {
+        match &self.explorer.place {
+            Some(Place::Shell(chain)) => chain.last().map(|(p, _)| PathBuf::from(p)),
+            _ => self.explorer.folder(),
+        }
+    }
+
     /// Where a folder row leads: its folder, or on a phone or camera (and This PC's device rows) the device's folder.
     pub(super) fn row_place(&self, r: &Row) -> Place {
         if r.is_device() {
@@ -1579,11 +1597,56 @@ impl App {
         Place::Folder(r.path.clone())
     }
 
-    pub(super) fn on_fetched(&mut self, r: Result<PathBuf, String>) {
+    pub(super) fn on_fetched(&mut self, r: Result<(PathBuf, PathBuf), String>) {
         match r {
-            Ok(p) => self.open_file(p),
+            Ok((item, file)) => {
+                self.explorer.device_open = Some((file.clone(), item));
+                self.open_file(file);
+                // The next picture comes off the device ahead of ← / → (`device_step`).
+                self.device_prefetch(1);
+            }
             Err(why) => self.show_toast(format!("Couldn't copy it from the device: {why}"), false),
         }
+    }
+
+    /// The phone's pictures in the list's order, and where the one open is among them.
+    fn device_pictures(&self, showing: bool) -> Option<(Vec<usize>, usize)> {
+        let (file, item) = self.explorer.device_open.as_ref()?;
+        if showing && !self.current_path().is_some_and(|c| explorer::same_path(c, file)) {
+            return None;
+        }
+        let pics: Vec<usize> = (0..self.explorer.view.len()).filter(|&vi| self.explorer.row(vi).is_some_and(|r| r.is_device() && r.kind == Kind::Image)).collect();
+        let at = pics.iter().position(|&vi| self.explorer.row(vi).is_some_and(|r| explorer::same_path(&r.path, item)))?;
+        Some((pics, at))
+    }
+
+    /// ← / → on a phone's picture: the one before or after it in the phone folder's list (copied off as it's
+    /// reached). False when the photo open isn't a phone's.
+    pub(super) fn device_step(&mut self, delta: isize) -> bool {
+        let Some((pics, at)) = self.device_pictures(true) else { return false };
+        let n = pics.len() as isize;
+        if n >= 2 {
+            let to = ((at as isize + delta) % n + n) % n;
+            self.explorer_pick(pics[to as usize]);
+        }
+        true
+    }
+
+    /// Copies the picture `delta` from the open one off the device in the background (into the same temporary folder,
+    /// where `fetch` finds it ready).
+    fn device_prefetch(&mut self, delta: isize) {
+        // (Right after opening, the viewer may not show it yet.)
+        let Some((pics, at)) = self.device_pictures(false) else { return };
+        let n = pics.len() as isize;
+        if n < 2 {
+            return;
+        }
+        let Some(r) = self.explorer.row(pics[((at as isize + delta) % n + n) as usize % n as usize]).cloned() else { return };
+        let Some(dir) = self.explorer.device_open.as_ref().and_then(|(f, _)| f.parent().map(Path::to_path_buf)) else { return };
+        let parsing = r.path.to_string_lossy().into_owned();
+        let _ = std::thread::Builder::new().name("device-prefetch".into()).spawn(move || {
+            let _ = crate::shellplace::fetch(&parsing, &r.name, &dir);
+        });
     }
 
     /// Runs one of the Recycle Bin's operations on an STA thread (the shell may ask about a name clash).
@@ -1788,8 +1851,13 @@ impl App {
                 h.finish()
             }));
             let name = r.name.clone();
-            self.show_toast(format!("Copying {name} from the device\u{2026}"), false);
-            crate::fileops::spawn(self.hwnd, false, move || crate::fileops::Done::Fetched(crate::shellplace::fetch(&parsing, &name, &dir)));
+            let cached = dir.join(&name).exists();
+            if !cached {
+                self.show_toast(format!("Copying {name} from the device\u{2026}"), false);
+            }
+            crate::fileops::spawn(self.hwnd, false, move || {
+                crate::fileops::Done::Fetched(crate::shellplace::fetch(&parsing, &name, &dir).map(|p| (PathBuf::from(parsing), p)))
+            });
             self.invalidate();
             return;
         }
@@ -3738,7 +3806,7 @@ impl App {
         // another app, or rows dragged into a folder that sprang open).
         if self.explorer.row_drag.as_ref().is_some_and(|d| d.target.is_none() && d.archive.is_none()) {
             let over_list = matches!(self.hit(x, y), Some(Hit::ExplorerList | Hit::ExplorerCard | Hit::ExplorerRow(_)));
-            if let (true, Some(folder)) = (over_list, self.explorer.folder()) {
+            if let (true, Some(folder)) = (over_list, self.write_dest()) {
                 if let Some(d) = self.explorer.row_drag.as_mut() {
                     let all_here = d.paths.iter().all(|p| p.parent().is_some_and(|q| explorer::same_path(q, &folder)));
                     let inside = d.paths.iter().any(|p| explorer::within(&folder, p));
@@ -3766,6 +3834,7 @@ impl App {
             .as_ref()
             .filter(|d| d.archive.is_none() && d.into.is_none())
             .and_then(|d| d.target.clone())
+            .filter(|t| !explorer::is_bin_target(t))
             .filter(|t| showing.as_ref().is_none_or(|f| !explorer::same_path(f, t)));
         let same = self.explorer.springload.as_ref().is_some_and(|s| s.target == target);
         if same {
@@ -3841,6 +3910,8 @@ impl App {
             Hit::Crumb(i) => explorer::crumbs(self.explorer.place.as_ref()?).get(i)?.folder()?.to_path_buf(),
             Hit::SideRow(i) => match &self.sidebar_items().get(i)?.target {
                 SideTarget::Place(Place::Folder(p)) => p.clone(),
+                // The Recycle Bin: a drop recycles (not what's already in it, which can't be dragged).
+                SideTarget::Place(Place::RecycleBin) => PathBuf::from(explorer::BIN_TARGET),
                 _ => return None,
             },
             // Another tab's folder (VEIL Transient's: drop onto a tab).
@@ -3874,6 +3945,8 @@ impl App {
             } else if let Some(dir) = d.into {
                 // Files onto an archive: added to it.
                 self.archive_drop_in(d.paths, dir);
+            } else if explorer::is_bin_target(&dest) {
+                self.recycle_many(d.paths, None);
             } else {
                 match self.drop_op(&d.paths, &dest) {
                     DropOp::Link => self.make_shortcuts(d.paths, dest, crate::fileops::Origin::User),

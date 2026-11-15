@@ -327,6 +327,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("looker-bin-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        // The bin's folders can be watched (the list's live updates).
+        let bins: Vec<PathBuf> = crate::explorer::drives_labelled(false).iter().map(|d| d.path.join("$Recycle.Bin")).filter(|b| b.exists()).collect();
+        assert!(!bins.is_empty());
+        assert!(crate::explorer::Watcher::start_many(&bins, HWND::default(), 0, true).is_some(), "{bins:?}");
         let (a, b) = (dir.join("looker-restore-me.txt"), dir.join("looker-delete-me.txt"));
         std::fs::write(&a, b"a").unwrap();
         std::fs::write(&b, b"b").unwrap();
@@ -343,5 +347,17 @@ mod tests {
         let rows = recycle_bin(&mut err);
         assert!(!rows.iter().any(|r| r.path == ra.path || r.path == rb.path));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Deletes for good whatever a test left in the bin under a name starting `looker-test-` (and nothing else).
+    #[test]
+    #[ignore]
+    fn forgets_test_leftovers() {
+        let mut err = None;
+        let ours: Vec<PathBuf> = recycle_bin(&mut err).into_iter().filter(|r| r.name.starts_with("looker-test-")).map(|r| r.path).collect();
+        println!("test leftovers in the bin: {}", ours.len());
+        if !ours.is_empty() {
+            delete_forever(&ours, 0).unwrap();
+        }
     }
 }

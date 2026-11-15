@@ -169,7 +169,7 @@ impl App {
 
     /// Ctrl+V: the clipboard's files into the folder showing (or `into`): a copy copies, a cut moves.
     pub(super) fn explorer_paste(&mut self, into: Option<PathBuf>) {
-        let Some(dest) = into.or_else(|| self.explorer.folder()) else {
+        let Some(dest) = into.or_else(|| self.write_dest()) else {
             self.show_toast("Open a folder to paste into", false);
             return;
         };
@@ -234,7 +234,7 @@ impl App {
 
     /// Ctrl+Shift+N: "New folder" in the folder showing, its name ready to type once it's listed.
     pub(super) fn explorer_new_folder(&mut self) {
-        let Some(dir) = self.explorer.folder() else {
+        let Some(dir) = self.write_dest() else {
             self.show_toast("Open a folder to make one in", false);
             return;
         };
@@ -243,12 +243,13 @@ impl App {
 
     /// F2: the row's name becomes a text box, the name without its extension selected (a folder: all of it).
     pub(super) fn explorer_begin_rename(&mut self, path: PathBuf) {
-        if matches!(self.explorer.place, Some(Place::RecycleBin | Place::Shell(_))) {
+        if self.explorer.place == Some(Place::RecycleBin) {
             return;
         }
         let Some(vi) = self.explorer.index_of(&path) else { return };
         let is_dir = self.explorer.row(vi).is_some_and(|r| r.is_folder());
-        let name = explorer::folder_name(&path);
+        // A phone's item: its name, not its shell name's last part (an object id).
+        let name = self.explorer.row(vi).filter(|r| r.is_device()).map_or_else(|| explorer::folder_name(&path), |r| r.name.clone());
         let mut edit = TextEdit::new(&name);
         let end = match name.rfind('.') {
             Some(dot) if dot > 0 && !is_dir => name[..dot].encode_utf16().count(),
@@ -297,7 +298,9 @@ impl App {
                     self.explorer.selected = [explorer::norm(&to)].into();
                 }
                 self.on_renamed(from.clone(), Ok(to.clone()));
-                self.record(Step::Rename(from, to), origin);
+                if !fileops::is_shell_name(&to) {
+                    self.record(Step::Rename(from, to), origin);
+                }
                 if origin != Origin::User {
                     self.show_toast(if origin == Origin::Undo { "Undid the rename" } else { "Redid the rename" }, false);
                 }
@@ -410,7 +413,9 @@ impl App {
             Done::RenamedItem { from, to, origin } => self.on_renamed_item(from, to, origin),
             Done::RecycledMany { paths, undo } => self.on_recycled_many(paths, undo),
             Done::NewFolder { path: Ok(p), origin } => {
-                self.record(Step::NewFolder(p.clone()), origin);
+                if !fileops::is_shell_name(&p) {
+                    self.record(Step::NewFolder(p.clone()), origin);
+                }
                 match origin {
                     Origin::User => self.explorer.pending_rename = Some(p),
                     Origin::Redo => self.show_toast("Made the folder again", false),

@@ -102,6 +102,13 @@ pub enum Place {
 
 pub const RECYCLE_BIN_NAME: &str = "Recycle Bin";
 
+/// A drag's target when it's over the Recycle Bin's sidebar row: a drop there recycles what's dragged.
+pub const BIN_TARGET: &str = "::recyclebin";
+
+pub fn is_bin_target(p: &Path) -> bool {
+    p.as_os_str() == BIN_TARGET
+}
+
 impl Place {
     pub fn name(&self) -> String {
         match self {
@@ -1743,32 +1750,56 @@ unsafe impl Send for Watcher {}
 impl Watcher {
     /// Watches `folder` (and everything under it with `subtree`), posting `msg` on each change.
     pub fn start(folder: &Path, hwnd: HWND, msg: u32, subtree: bool) -> Option<Watcher> {
+        Self::start_many(std::slice::from_ref(&folder.to_path_buf()), hwnd, msg, subtree)
+    }
+
+    /// Watches every one of `folders` that can be watched (the Recycle Bin's: each drive's `$Recycle.Bin`), one
+    /// thread for all. None when none can.
+    pub fn start_many(folders: &[PathBuf], hwnd: HWND, msg: u32, subtree: bool) -> Option<Watcher> {
         let filter = FILE_NOTIFY_CHANGE(
             FILE_NOTIFY_CHANGE_FILE_NAME.0 | FILE_NOTIFY_CHANGE_DIR_NAME.0 | FILE_NOTIFY_CHANGE_LAST_WRITE.0 | FILE_NOTIFY_CHANGE_SIZE.0,
         );
-        let change = unsafe { FindFirstChangeNotificationW(&HSTRING::from(folder.as_os_str()), subtree, filter).ok()? };
-        let Ok(stop) = (unsafe { CreateEventW(None, true, false, PCWSTR::null()) }) else {
-            unsafe {
-                let _ = FindCloseChangeNotification(change);
+        let changes: Vec<isize> = folders
+            .iter()
+            .filter_map(|f| unsafe { FindFirstChangeNotificationW(&HSTRING::from(f.as_os_str()), subtree, filter).ok() })
+            .map(|h| h.0 as isize)
+            .take(63) // WaitForMultipleObjects' limit, with the stop event
+            .collect();
+        if changes.is_empty() {
+            return None;
+        }
+        let close = |changes: &[isize]| {
+            for c in changes {
+                unsafe {
+                    let _ = FindCloseChangeNotification(HANDLE(*c as _));
+                }
             }
+        };
+        let Ok(stop) = (unsafe { CreateEventW(None, true, false, PCWSTR::null()) }) else {
+            close(&changes);
             return None;
         };
-        let (change_raw, stop_raw, hwnd_raw) = (change.0 as isize, stop.0 as isize, hwnd.0 as isize);
+        let (stop_raw, hwnd_raw) = (stop.0 as isize, hwnd.0 as isize);
         let thread = std::thread::Builder::new()
             .name("watch".into())
             .spawn(move || unsafe {
-                let handles = [HANDLE(change_raw as _), HANDLE(stop_raw as _)];
+                let mut handles: Vec<HANDLE> = changes.iter().map(|c| HANDLE(*c as _)).collect();
+                handles.push(HANDLE(stop_raw as _));
+                let n = changes.len() as u32;
                 loop {
-                    let r = WaitForMultipleObjects(&handles, false, INFINITE);
-                    if r != WAIT_OBJECT_0 {
+                    let r = WaitForMultipleObjects(&handles, false, INFINITE).0;
+                    let i = r.wrapping_sub(WAIT_OBJECT_0.0);
+                    if i >= n {
                         break; // stop, or an error
                     }
                     let _ = PostMessageW(Some(HWND(hwnd_raw as _)), msg, WPARAM(0), LPARAM(0));
-                    if FindNextChangeNotification(handles[0]).is_err() {
+                    if FindNextChangeNotification(handles[i as usize]).is_err() {
                         break;
                     }
                 }
-                let _ = FindCloseChangeNotification(handles[0]);
+                for h in &handles[..n as usize] {
+                    let _ = FindCloseChangeNotification(*h);
+                }
             })
             .ok()?;
         Some(Watcher { stop, thread: Some(thread) })

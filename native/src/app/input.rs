@@ -823,6 +823,10 @@ impl App {
                         if d.active {
                             self.invalidate();
                             if let Some(dest) = d.target.filter(|_| d.archive.is_none() && d.into.is_none()) {
+                                if crate::explorer::is_bin_target(&dest) {
+                                    self.recycle_many(d.paths, None);
+                                    return Some(LRESULT(0));
+                                }
                                 let (x, y) = self.dip_from_lparam(lp);
                                 let pending = super::explorer::PendingDrop { paths: d.paths, dest, virtual_files: None, can_move: true };
                                 self.ask_drop(pending, x, y);
