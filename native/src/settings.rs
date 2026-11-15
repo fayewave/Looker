@@ -553,7 +553,7 @@ pub fn format(s: &Settings) -> String {
         out.push_str(&format!("tab={t}\n"));
     }
     out.push_str(&format!("tab_active={}\n", s.tab_active));
-    out.push_str(&format!("tab_layouts={}\n", s.tab_layouts.iter().map(|l| if *l == crate::explorer::Layout::Columns { "columns" } else { "list" }).collect::<Vec<_>>().join(",")));
+    out.push_str(&format!("tab_layouts={}\n", s.tab_layouts.iter().map(|l| l.key()).collect::<Vec<_>>().join(",")));
     out.push_str(&format!(
         "explorer_dates={}{}{}{}{}\n",
         if s.date_show_date { "d" } else { "" },

@@ -773,14 +773,59 @@ pub struct View {
 
 pub const HEIGHT_MAX: u8 = 4;
 
-/// How the explorer lays a folder out: the list (details, VEIL Transient's), or columns (the column view: every
-/// folder down from where you started in a column of its own).
+/// How the explorer lays a folder out: the list (Details, VEIL Transient's, its rows 1-4 tall: `View::height`), columns
+/// (the column view: every folder down from where you started in a column of its own), or
+/// one of Explorer's other views: List (names flowing down, then across), Small icons (names in rows), Tiles, and
+/// Medium, Large and Extra large icons (thumbnails in a grid). Ctrl+wheel steps through them by size (`ZOOM`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Layout {
     #[default]
     List,
     Columns,
+    Compact,
+    SmallIcons,
+    Tiles,
+    Icons(IconSize),
 }
+
+/// The icon views' picture sizes (DIPs): bigger than Explorer's 48/96/256 at the small end, since they're photos.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IconSize {
+    Medium,
+    Large,
+    ExtraLarge,
+}
+
+impl IconSize {
+    pub fn px(self) -> f32 {
+        match self {
+            IconSize::Medium => 96.0,
+            IconSize::Large => 160.0,
+            IconSize::ExtraLarge => 256.0,
+        }
+    }
+}
+
+/// One step of Ctrl+wheel: a view, or Details at a height.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Zoom {
+    View(Layout),
+    Details(u8),
+}
+
+/// Ctrl+wheel's steps, smallest to largest (wheel up: bigger, as Explorer's).
+pub const ZOOM: [Zoom; 10] = [
+    Zoom::View(Layout::SmallIcons),
+    Zoom::View(Layout::Compact),
+    Zoom::Details(1),
+    Zoom::Details(2),
+    Zoom::Details(3),
+    Zoom::Details(4),
+    Zoom::View(Layout::Tiles),
+    Zoom::View(Layout::Icons(IconSize::Medium)),
+    Zoom::View(Layout::Icons(IconSize::Large)),
+    Zoom::View(Layout::Icons(IconSize::ExtraLarge)),
+];
 
 /// Column view's default column width, and how narrow and wide a column can be dragged.
 pub const COLUMN_W: f32 = 240.0;
@@ -788,18 +833,60 @@ pub const COLUMN_MIN: f32 = 120.0;
 pub const COLUMN_MAX: f32 = 900.0;
 
 impl Layout {
-    /// "list", or "columns 240" (with the column width).
-    pub fn format(self, column_w: f32) -> String {
+    /// Its word in the settings file: "list", "columns", "compact", "small", "tiles", "icons-m", "icons-l", "icons-xl".
+    pub fn key(self) -> &'static str {
         match self {
-            Layout::List => format!("list {}", column_w.round()),
-            Layout::Columns => format!("columns {}", column_w.round()),
+            Layout::List => "list",
+            Layout::Columns => "columns",
+            Layout::Compact => "compact",
+            Layout::SmallIcons => "small",
+            Layout::Tiles => "tiles",
+            Layout::Icons(IconSize::Medium) => "icons-m",
+            Layout::Icons(IconSize::Large) => "icons-l",
+            Layout::Icons(IconSize::ExtraLarge) => "icons-xl",
         }
+    }
+
+    pub fn from_key(k: &str) -> Layout {
+        match k {
+            "columns" => Layout::Columns,
+            "compact" => Layout::Compact,
+            "small" => Layout::SmallIcons,
+            "tiles" => Layout::Tiles,
+            "icons-m" => Layout::Icons(IconSize::Medium),
+            "icons-l" => Layout::Icons(IconSize::Large),
+            "icons-xl" => Layout::Icons(IconSize::ExtraLarge),
+            _ => Layout::List,
+        }
+    }
+
+    /// "list 240": its word and the column width.
+    pub fn format(self, column_w: f32) -> String {
+        format!("{} {}", self.key(), column_w.round())
     }
 
     pub fn parse(s: &str) -> (Layout, f32) {
         let (k, w) = s.split_once(' ').unwrap_or((s, ""));
-        let layout = if k == "columns" { Layout::Columns } else { Layout::List };
-        (layout, w.parse::<f32>().map_or(COLUMN_W, |w| w.clamp(COLUMN_MIN, COLUMN_MAX)))
+        (Layout::from_key(k), w.parse::<f32>().map_or(COLUMN_W, |w| w.clamp(COLUMN_MIN, COLUMN_MAX)))
+    }
+
+    /// Its name in the Layout menu, and its glyph.
+    pub fn label(self) -> (&'static str, u16) {
+        match self {
+            Layout::List => ("Details", 0xE8FD),
+            Layout::Columns => ("Columns", 0xE89A),
+            Layout::Compact => ("List", 0xE8A4),
+            Layout::SmallIcons => ("Small icons", 0xE80A),
+            Layout::Tiles => ("Tiles", 0xECA5),
+            Layout::Icons(IconSize::Medium) => ("Medium icons", 0xE8A9),
+            Layout::Icons(IconSize::Large) => ("Large icons", 0xE8A9),
+            Layout::Icons(IconSize::ExtraLarge) => ("Extra large icons", 0xE8A9),
+        }
+    }
+
+    /// Laid out as a grid of cells (not Details' rows or the columns).
+    pub fn is_grid(self) -> bool {
+        !matches!(self, Layout::List | Layout::Columns)
     }
 }
 

@@ -576,6 +576,8 @@ pub(super) struct Explorer {
     /// column's span), for it.
     pub(super) marquee: Option<Marquee>,
     pub(super) list_geom: Option<(D2D_RECT_F, f32, (f32, f32))>,
+    /// A grid view's shape this frame (`explorer_grid.rs`); None in Details and the columns.
+    pub(super) grid: Option<super::explorer_grid::Grid>,
     /// The hovered row's cells whose text is cut off (their rect and full text), the cell the pointer was last over,
     /// and the tabs whose titles are cut off: for full-text tooltips.
     pub(super) cell_tips: Vec<(D2D_RECT_F, String)>,
@@ -701,6 +703,7 @@ impl Explorer {
             side_row_drag: None,
             marquee: None,
             list_geom: None,
+            grid: None,
             cell_tips: Vec::new(),
             tip_cell: None,
             row_pos: HashMap::new(),
@@ -1214,7 +1217,7 @@ impl App {
         let serial = self.explorer.serial;
         let sort = self.explorer.look.sort;
         let group = self.explorer.look.group;
-        let deep = self.explorer.look.subfolders && self.explorer.look.layout == explorer::Layout::List && matches!(place, Place::Folder(_));
+        let deep = self.explorer.look.subfolders && self.explorer.look.layout != explorer::Layout::Columns && matches!(place, Place::Folder(_));
         let tagged = match &place {
             Place::Collection(c) => self.explorer.tags.in_collection(*c),
             _ => Vec::new(),
@@ -2229,8 +2232,9 @@ impl App {
                     }
                 }
             }
-            (EField::Filter, VK_UP) => self.explorer_move(-1),
-            (EField::Filter, VK_DOWN) => self.explorer_move(1),
+            (EField::Filter, VK_UP | VK_DOWN) => {
+                self.explorer_arrow(vk);
+            }
             (EField::Rename, VK_ESCAPE) => self.explorer_finish_rename(false),
             (EField::Rename, VK_RETURN) => self.explorer_finish_rename(true),
             (EField::Path, VK_ESCAPE) => self.close_popup(),
@@ -3786,11 +3790,19 @@ impl App {
     /// Whether a press at (x, y) on the list starts a selection rectangle rather than a drag of rows: on empty
     /// space, or on a row away from its Name column (Windows' details view, VEIL Transient's).
     pub(super) fn marquee_starts_at(&self, x: f32, row: bool) -> bool {
+        // A grid: from empty space only (a cell is all name).
+        if self.explorer.grid.is_some() {
+            return !row;
+        }
         let Some((_, _, (n0, n1))) = self.explorer.list_geom else { return false };
         !row || x < n0 || x > n1
     }
 
     pub(super) fn marquee_press(&mut self, x: f32, y: f32) {
+        if let Some(g) = self.explorer.grid {
+            self.grid_marquee_press(g, x, y);
+            return;
+        }
         let Some((list, _, _)) = self.explorer.list_geom else { return };
         let (scroll, _) = self.explorer.scroll_now();
         let add = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 };
@@ -3801,6 +3813,10 @@ impl App {
     /// The pointer moved with the rectangle held: past a few DIPs it selects what it crosses (scrolling the list
     /// when it's dragged past its top or bottom).
     pub(super) fn marquee_move(&mut self, x: f32, y: f32) {
+        if let Some(g) = self.explorer.grid {
+            self.grid_marquee_move(g, x, y);
+            return;
+        }
         let Some((list, rh, _)) = self.explorer.list_geom else { return };
         let (scroll, _) = self.explorer.scroll_now();
         let Some(m) = &mut self.explorer.marquee else { return };
@@ -4362,6 +4378,10 @@ impl App {
             // Column view: Left and Right go between the columns.
             VK_LEFT if self.columns_on() => self.column_left(),
             VK_RIGHT if self.columns_on() => self.column_right(),
+            // A grid view: Left and Right along its lines.
+            VK_LEFT | VK_RIGHT if self.explorer.grid.is_some() => {
+                self.explorer_arrow(vk);
+            }
             VK_HOME => self.explorer_jump(false),
             VK_END => self.explorer_jump(true),
             VK_ESCAPE => {

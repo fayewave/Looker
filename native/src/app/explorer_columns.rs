@@ -537,7 +537,7 @@ impl App {
                     self.columns_reset(true);
                 }
             }
-            Layout::List => {
+            _ => {
                 self.explorer.cols.clear();
                 self.sync_viewer_sort();
             }

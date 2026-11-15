@@ -20,6 +20,7 @@ pub(crate) use extract::ExtractResult;
 mod explorer_columns;
 mod explorer_ops;
 mod explorer_view;
+mod explorer_grid;
 mod info;
 mod info_edit;
 mod info_many;

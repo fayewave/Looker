@@ -1,0 +1,394 @@
+//! Explorer's other views: List (names flowing down, then across, scrolling sideways), Small
+//! icons (names in rows), Tiles (a picture with the name, type and size beside it), and Medium, Large and Extra large
+//! icons (thumbnails in a grid, the name under each). All are a grid of cells (`Grid`); Details (the list, its rows
+//! 1-4 tall) and the columns are drawn elsewhere. Ctrl+wheel steps through them all by size (`explorer::ZOOM`).
+//!
+//! The cells are the list's rows by another shape: each records the same `Hit::ExplorerRow(vi)`, so clicks, drags,
+//! menus, type-ahead and the drag label work as in the list. What the shape changes is here: the arrow keys (Left
+//! and Right move along a line, Up and Down across), the selection rectangle and keeping the cursor in view.
+
+use super::explorer::EField;
+use super::explorer_view::{FILTER_H, RowLook, row_h, row_look};
+use super::*;
+use crate::explorer::{self, Kind, Layout, Zoom};
+
+/// A grid's shape this frame: where it is, its cells' size, how many in a line, and which way lines go (`across`:
+/// Explorer's List, filling down then across and scrolling sideways; else filling across then down).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Grid {
+    pub list: D2D_RECT_F,
+    pub cw: f32,
+    pub ch: f32,
+    pub per: usize,
+    pub across: bool,
+}
+
+impl Grid {
+    fn line_len(&self) -> f32 {
+        if self.across { self.cw } else { self.ch }
+    }
+
+    fn view_len(&self) -> f32 {
+        if self.across { self.list.right - self.list.left } else { self.list.bottom - self.list.top }
+    }
+
+    fn content_len(&self, n: usize) -> f32 {
+        n.div_ceil(self.per.max(1)) as f32 * self.line_len()
+    }
+
+    /// Cell `i`, `scroll` along the lines.
+    pub fn cell(&self, i: usize, scroll: f32) -> D2D_RECT_F {
+        let (line, pos) = (i / self.per.max(1), i % self.per.max(1));
+        let (x, y) = if self.across {
+            (self.list.left + line as f32 * self.cw - scroll, self.list.top + pos as f32 * self.ch)
+        } else {
+            (self.list.left + pos as f32 * self.cw, self.list.top + line as f32 * self.ch - scroll)
+        };
+        rect(x, y, self.cw, self.ch)
+    }
+
+    /// A point in the grid's content (scroll included), from one on screen.
+    fn content_point(&self, x: f32, y: f32, scroll: f32) -> (f32, f32) {
+        if self.across { (x - self.list.left + scroll, y - self.list.top) } else { (x - self.list.left, y - self.list.top + scroll) }
+    }
+
+    /// The cells a rectangle in content coordinates crosses.
+    fn cells_in(&self, x0: f32, y0: f32, x1: f32, y1: f32, n: usize) -> Vec<usize> {
+        let (a0, a1, b0, b1) = if self.across { (x0, x1, y0, y1) } else { (y0, y1, x0, x1) };
+        let (line_len, pos_len) = if self.across { (self.cw, self.ch) } else { (self.ch, self.cw) };
+        let lines = n.div_ceil(self.per.max(1));
+        let first_line = (a0 / line_len).floor().max(0.0) as usize;
+        let last_line = ((a1 / line_len).floor().max(0.0) as usize).min(lines.saturating_sub(1));
+        let first_pos = (b0 / pos_len).floor().max(0.0) as usize;
+        let last_pos = ((b1 / pos_len).floor().max(0.0) as usize).min(self.per.saturating_sub(1));
+        let mut out = Vec::new();
+        if a1 < 0.0 || b1 < 0.0 || lines == 0 {
+            return out;
+        }
+        for line in first_line..=last_line {
+            for pos in first_pos..=last_pos {
+                let i = line * self.per + pos;
+                if i < n {
+                    out.push(i);
+                }
+            }
+        }
+        out
+    }
+
+    /// How far an arrow key moves the cursor.
+    pub fn step(&self, vk: VIRTUAL_KEY) -> isize {
+        let per = self.per.max(1) as isize;
+        match (vk, self.across) {
+            (VK_LEFT, false) | (VK_UP, true) => -1,
+            (VK_RIGHT, false) | (VK_DOWN, true) => 1,
+            (VK_UP, false) | (VK_LEFT, true) => -per,
+            (VK_DOWN, false) | (VK_RIGHT, true) => per,
+            _ => 0,
+        }
+    }
+}
+
+impl App {
+    /// Ctrl+wheel over the explorer: the next view bigger (`up`) or smaller, Details' heights among them (as
+    /// Explorer's, with Looker's taller rows). Column view steps its rows' height only.
+    pub(super) fn explorer_zoom(&mut self, up: bool) {
+        let look = &self.explorer.look;
+        if look.layout == Layout::Columns {
+            let h = (look.height as i32 + if up { 1 } else { -1 }).clamp(1, explorer::HEIGHT_MAX as i32) as u8;
+            self.set_row_height(h);
+            return;
+        }
+        let now = if look.layout == Layout::List { Zoom::Details(look.height) } else { Zoom::View(look.layout) };
+        let at = explorer::ZOOM.iter().position(|z| *z == now).unwrap_or(2);
+        let to = if up { (at + 1).min(explorer::ZOOM.len() - 1) } else { at.saturating_sub(1) };
+        if to == at {
+            return;
+        }
+        match explorer::ZOOM[to] {
+            Zoom::Details(h) => {
+                self.set_layout(Layout::List);
+                self.set_row_height(h);
+            }
+            Zoom::View(l) => self.set_layout(l),
+        }
+        // The cursor's row stays in sight in its new shape.
+        self.explorer.reveal = self.explorer.cursor.as_deref().and_then(|c| self.explorer.index_of(c));
+        self.invalidate();
+    }
+
+    /// An arrow key in the explorer: in a grid, along or across its lines; in Details, Up and Down a row. False when
+    /// it does nothing here (Left and Right in Details).
+    pub(super) fn explorer_arrow(&mut self, vk: VIRTUAL_KEY) -> bool {
+        let d = match self.explorer.grid {
+            Some(g) => g.step(vk),
+            None => match vk {
+                VK_UP => -1,
+                VK_DOWN => 1,
+                _ => 0,
+            },
+        };
+        if d == 0 {
+            return false;
+        }
+        self.explorer_move(d);
+        true
+    }
+
+    /// The grid's selection rectangle: pressed (in content coordinates, scroll included).
+    pub(super) fn grid_marquee_press(&mut self, g: Grid, x: f32, y: f32) {
+        let (scroll, _) = self.explorer.scroll_now();
+        let add = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 };
+        let before = if add { self.explorer.targets() } else { Vec::new() };
+        self.explorer.marquee = Some(super::explorer::Marquee { start: g.content_point(x, y, scroll), pointer: (x, y), active: false, add, before });
+    }
+
+    /// The grid's selection rectangle moved: the cells it crosses are selected (the grid scrolling when it's dragged
+    /// past the edge its lines run to).
+    pub(super) fn grid_marquee_move(&mut self, g: Grid, x: f32, y: f32) {
+        let (scroll, _) = self.explorer.scroll_now();
+        let Some(m) = &mut self.explorer.marquee else { return };
+        m.pointer = (x, y);
+        let (sx, sy) = m.start;
+        if !m.active {
+            let (px, py) = g.content_point(x, y, scroll);
+            if (px - sx).abs() + (py - sy).abs() <= 5.0 {
+                return;
+            }
+            m.active = true;
+        }
+        let out = if g.across {
+            if x < g.list.left { x - g.list.left } else if x > g.list.right { x - g.list.right } else { 0.0 }
+        } else if y < g.list.top {
+            y - g.list.top
+        } else if y > g.list.bottom {
+            y - g.list.bottom
+        } else {
+            0.0
+        };
+        if out != 0.0 {
+            let e = &mut self.explorer;
+            let (now, _) = e.scroll_now();
+            e.anim = None;
+            e.scroll = (now + out * 0.5).clamp(0.0, e.max_scroll.max(0.0));
+        }
+        let (scroll, _) = self.explorer.scroll_now();
+        let Some(m) = &self.explorer.marquee else { return };
+        let (px, py) = g.content_point(x.clamp(g.list.left, g.list.right), y.clamp(g.list.top, g.list.bottom), scroll);
+        let n = self.explorer.view.len();
+        let hits = g.cells_in(sx.min(px), sy.min(py), sx.max(px), sy.max(py), n);
+        let mut picked: Vec<PathBuf> = if m.add { m.before.clone() } else { Vec::new() };
+        picked.extend(hits.iter().filter_map(|&vi| self.explorer.row(vi).map(|r| r.path.clone())));
+        let cursor = hits.last().and_then(|&vi| self.explorer.row(vi).map(|r| r.path.clone()));
+        let e = &mut self.explorer;
+        e.selected = picked.iter().map(|p| explorer::norm(p)).collect();
+        if let Some(c) = cursor {
+            e.cursor = Some(c);
+        }
+        self.invalidate();
+    }
+
+    /// The grid views: cells laid out for the view, the same row states as the list (pressed, selected, several
+    /// selected, hovered, the cursor), the filter and count under it. True while anything moves.
+    pub(super) fn draw_grid(&mut self, g: &Gfx, body: D2D_RECT_F) -> bool {
+        let t = theme::t();
+        let layout = self.explorer.look.layout;
+        let wide_footer = body.right - body.left >= 420.0;
+        let footer_h = FILTER_H + 16.0;
+        let list = D2D_RECT_F { left: body.left + 8.0, top: body.top + 6.0, right: body.right - 14.0, bottom: body.bottom - footer_h - if layout == Layout::Compact { 10.0 } else { 0.0 } };
+        let (lw, lh) = ((list.right - list.left).max(1.0), (list.bottom - list.top).max(1.0));
+        self.hits.add(Hit::ExplorerList, D2D_RECT_F { left: body.left, right: body.right, top: list.top, bottom: body.bottom - footer_h });
+        self.explorer.cell_tips.clear();
+        // Each view's cell: Explorer's List a fixed width down the height; the rest spread to fill the width.
+        let rh = row_h();
+        let (cw, ch, across) = match layout {
+            Layout::Compact => (240.0, rh, true),
+            Layout::SmallIcons => (220.0, rh, false),
+            Layout::Tiles => (280.0, 72.0, false),
+            Layout::Icons(s) => (s.px() + 28.0, s.px() + 52.0, false),
+            _ => (220.0, rh, false),
+        };
+        let (per, cw) = if across {
+            (((lh / ch).floor() as usize).max(1), cw)
+        } else {
+            let per = ((lw / cw).floor() as usize).max(1);
+            (per, lw / per as f32)
+        };
+        let grid = Grid { list, cw, ch, per, across };
+        self.explorer.grid = Some(grid);
+        // Details' geometry isn't this frame's (its selection rectangle and press rules go by `grid`).
+        self.explorer.list_geom = Some((list, ch, (list.left, list.right)));
+        let n = self.explorer.view.len();
+        let content = grid.content_len(n);
+        let view = grid.view_len();
+        self.explorer.max_scroll = (content - view).max(0.0);
+        if let Some(i) = self.explorer.reveal.take() {
+            let line = (i / per) as f32 * grid.line_len();
+            let (cur, _) = self.explorer.scroll_now();
+            let to = if line < cur { line } else if line + grid.line_len() > cur + view { line + grid.line_len() - view } else { cur };
+            self.explorer.anim = None;
+            self.explorer.scroll = to.clamp(0.0, self.explorer.max_scroll);
+        }
+        let (scroll, moving) = self.explorer.scroll_now();
+        let scroll = scroll.clamp(0.0, self.explorer.max_scroll);
+        let line_len = grid.line_len();
+        let first = ((scroll / line_len).floor() as usize) * per;
+        let last = ((((scroll + view) / line_len).ceil() as usize + 1) * per).min(n);
+        let keys = self.fades.get(Hit::Tab(u8::MAX), self.explorer.focused);
+        let target = self.explorer.row_drag.as_ref().filter(|d| d.active).and_then(|d| d.target.clone());
+        let hover_tint = theme::mix(t.sidebar, t.accent, 0.2);
+        let mut lazy_wanted = Vec::new();
+
+        g.push_clip(D2D_RECT_F { left: body.left, right: body.right, ..list });
+        if n == 0 {
+            self.draw_empty(g, list);
+        }
+        for vi in first..last {
+            let Some(r) = self.explorer.row(vi).cloned() else { break };
+            let cell = grid.cell(vi, scroll);
+            let cell = rect(g.snap(cell.left), g.snap(cell.top), cell.right - cell.left, cell.bottom - cell.top);
+            let shape = D2D_RECT_F { left: cell.left + 2.0, top: cell.top + 1.0, right: cell.right - 2.0, bottom: cell.bottom - 1.0 };
+            let visible = D2D_RECT_F {
+                left: shape.left.max(list.left),
+                top: shape.top.max(list.top),
+                right: shape.right.min(list.right),
+                bottom: shape.bottom.min(list.bottom),
+            };
+            if visible.bottom > visible.top && visible.right > visible.left {
+                self.hits.add(Hit::ExplorerRow(vi), visible);
+            }
+            let selected = self.explorer.is_selected(&r.path);
+            let cursor = self.explorer.cursor.as_deref().is_some_and(|c| explorer::same_path(c, &r.path));
+            let hovered = self.hover == Some(Hit::ExplorerRow(vi)) && target.is_none();
+            let hover = self.fades.hover(Hit::ExplorerRow(vi), hovered);
+            let pressed = hovered && self.pressed == Some(Hit::ExplorerRow(vi)) && !self.explorer.row_drag.as_ref().is_some_and(|d| d.active);
+            let solid = self.fades.get(Hit::RowSolid(vi), selected && self.explorer.selected.len() > 1) * keys;
+            let is_target = target.as_deref().is_some_and(|p| explorer::same_path(p, &r.path));
+            const SOLID: f32 = 0.6;
+            if pressed {
+                g.fill_round(shape, 5.0, gfx::rgba(t.accent, SOLID));
+            } else if solid > 0.01 {
+                if solid < 0.99 && selected {
+                    g.fill_round(shape, 5.0, ui::selected_fill(keys));
+                }
+                g.fill_round(shape, 5.0, gfx::rgba(t.accent, solid * SOLID));
+            } else if selected || is_target {
+                g.fill_round(shape, 5.0, if is_target { rgb(t.selected) } else { ui::selected_fill(keys) });
+            } else if hover > 0.0 {
+                g.fill_round(shape, 5.0, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint });
+            }
+            let lit = pressed || solid > 0.5;
+            if !lit {
+                if is_target {
+                    ui::stroke(g, shape, 5.0, rgb(t.accent));
+                } else if cursor && keys > hover {
+                    ui::stroke(g, shape, 5.0, gfx::rgba(t.accent, keys));
+                } else if hover > 0.0 {
+                    ui::stroke(g, shape, 5.0, gfx::rgba(t.accent, hover));
+                }
+            }
+            let faded = if r.kind == Kind::Other || r.hidden || self.explorer.is_cut(&r.path) { 0.45 } else { 1.0 };
+            let ink = |c: u32| if lit { rgb(t.on_accent) } else { gfx::rgba(c, faded) };
+            let meta = self.explorer.meta.get(&explorer::norm(&r.path)).cloned();
+            let renaming = self.explorer.rename.as_ref().is_some_and(|(p, _)| explorer::same_path(p, &r.path));
+            // Where the picture and the name go in this view.
+            let (ib, name_r, more) = match layout {
+                Layout::Icons(s) => {
+                    let px = s.px();
+                    let ib = rect(cell.left + (cell.right - cell.left - px) / 2.0, cell.top + 6.0, px, px);
+                    (ib, rect(cell.left + 6.0, ib.bottom + 4.0, cell.right - cell.left - 12.0, 36.0), false)
+                }
+                Layout::Tiles => {
+                    let ib = rect(cell.left + 10.0, cell.top + (ch - 52.0) / 2.0, 52.0, 52.0);
+                    (ib, rect(ib.right + 10.0, cell.top + 10.0, cell.right - ib.right - 18.0, 18.0), true)
+                }
+                _ => {
+                    let ib = rect(cell.left + 8.0, cell.top + (ch - 18.0) / 2.0, 22.0, 18.0);
+                    (ib, rect(ib.right + 8.0, cell.top, cell.right - ib.right - 14.0, ch), false)
+                }
+            };
+            let icon_h = ib.bottom - ib.top;
+            let RowLook { badge, is_audio, is_text, .. } = row_look(&r, icon_h);
+            if r.kind == Kind::Image && !is_audio {
+                if !is_text {
+                    let want = (((ib.right - ib.left) * self.scale() / 64.0).ceil() as u32 * 64).clamp(64, 256);
+                    self.thumbs.want(&r.path, r.stamp, want, r.cloud, selected);
+                }
+                if badge {
+                    lazy_wanted.push((r.path.clone(), r.stamp, r.cloud));
+                }
+            }
+            let cap = if matches!(layout, Layout::Icons(_) | Layout::Tiles) { 256.0 } else { 48.0 };
+            self.draw_row_icon_sized(g, &r, ib, lit, faded, meta.as_ref(), cap);
+            if renaming {
+                let fr = rect(name_r.left - 2.0, name_r.top + if matches!(layout, Layout::Icons(_)) { 0.0 } else { (name_r.bottom - name_r.top - 22.0) / 2.0 }, name_r.right - name_r.left + 4.0, 22.0);
+                self.hits.add(Hit::ExplorerRename, fr);
+                let focused_field = self.explorer.field == Some(EField::Rename);
+                if let Some((_, f)) = self.explorer.rename.as_mut() {
+                    let caret = f.draw(g, fr, theme::t(), focused_field, 0.0, None);
+                    if focused_field {
+                        self.caret_rect = caret;
+                    }
+                }
+            } else {
+                match layout {
+                    // Under the picture, centred, two lines at most.
+                    Layout::Icons(_) => g.text(&wide(&r.name), &g.fonts.body_wrap, name_r, ink(t.text), Align::Center),
+                    _ => g.text(&wide(&r.name), &g.fonts.body, name_r, ink(t.text), Align::Left),
+                }
+            }
+            // Tiles: the type, then the size (a file) or the date (a folder), dimmer.
+            if more {
+                let second = r.type_name();
+                let third = if r.is_folder() { super::explorer_view::cell_text(&r, explorer::ColKind::Modified, meta.as_ref()) } else { format_bytes(r.size) };
+                g.text(&wide(&second), &g.fonts.body, rect(name_r.left, name_r.bottom + 1.0, name_r.right - name_r.left, 18.0), ink(t.placeholder), Align::Left);
+                g.text_tabular(&wide(&third), &g.fonts.body, rect(name_r.left, name_r.bottom + 19.0, name_r.right - name_r.left, 18.0), ink(t.placeholder), Align::Left);
+            }
+            // Its tags, at the cell's top right.
+            let tag = self.explorer.tags.get(&r.path);
+            let mut tx = cell.right - 8.0;
+            if tag.favourite {
+                g.text(&[0xE735], &g.fonts.small_icons, rect(tx - 14.0, cell.top + 4.0, 14.0, 14.0), rgb(0xF2C94C), Align::Center);
+                tx -= 18.0;
+            }
+            if let Some(ci) = tag.colour {
+                g.fill_round(rect(tx - 9.0, cell.top + 7.0, 8.0, 8.0), 4.0, rgb(explorer::COLOURS[ci as usize].1));
+            }
+            if hovered {
+                self.explorer.cell_tips.push((shape, r.name.clone()));
+            }
+        }
+        g.pop_clip();
+        if !lazy_wanted.is_empty() {
+            self.want_meta(&lazy_wanted);
+        }
+        // The selection rectangle, from its press (in the grid's content) to the pointer.
+        if let Some(m) = self.explorer.marquee.as_ref().filter(|m| m.active) {
+            let (x0, y0) = if across { (m.start.0 - scroll + list.left, m.start.1 + list.top) } else { (m.start.0 + list.left, m.start.1 - scroll + list.top) };
+            let (x1, y1) = m.pointer;
+            let r = D2D_RECT_F { left: x0.min(x1).max(list.left), top: y0.min(y1).max(list.top), right: x0.max(x1).min(list.right), bottom: y0.max(y1).min(list.bottom) };
+            if r.right > r.left && r.bottom > r.top {
+                g.fill(r, gfx::rgba(t.accent, 0.14));
+                g.outline_round(r, 0.0, rgb(t.accent), g.px());
+            }
+        }
+        // The scrollbar: down the right (dragged as the list's), or along the bottom for List (shown only).
+        if self.explorer.max_scroll > 0.0 {
+            if across {
+                let thumb_w = (view * view / content).max(28.0);
+                let tx = list.left + (view - thumb_w) * scroll / self.explorer.max_scroll;
+                ui::scroll_thumb(g, rect(tx, list.bottom + 4.0, thumb_w, ui::SCROLL_W), 0.0);
+            } else {
+                let track = rect(body.right - 12.0, list.top, 12.0, view);
+                self.hits.add(Hit::ExplorerThumb, track);
+                let thumb_h = (view * view / content).max(28.0);
+                let ty = list.top + (view - thumb_h) * scroll / self.explorer.max_scroll;
+                let held = self.explorer.thumb_drag.is_some();
+                let lit = self.fades.hover(Hit::ExplorerThumb, held || self.hover == Some(Hit::ExplorerThumb));
+                ui::scroll_thumb(g, rect(body.right - 4.0 - ui::SCROLL_W, ty, ui::SCROLL_W, thumb_h), lit);
+            }
+        }
+        self.draw_footer(g, body, body.bottom - footer_h, wide_footer);
+        moving
+    }
+}

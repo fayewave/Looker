@@ -24,7 +24,7 @@ use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1D
 use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
 use windows::Win32::UI::Shell::{
     FOLDERID_ComputerFolder, KF_FLAG_DEFAULT, SHFILEINFOW, SHGFI_FLAGS, SHGFI_PIDL, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW,
-    SHGetImageList, SHGetKnownFolderIDList, SHParseDisplayName, SHIL_EXTRALARGE, SHIL_LARGE, SHIL_SMALL, Shell_GetCachedImageIndexW,
+    SHGetImageList, SHGetKnownFolderIDList, SHParseDisplayName, SHIL_EXTRALARGE, SHIL_JUMBO, SHIL_LARGE, SHIL_SMALL, Shell_GetCachedImageIndexW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO, PostMessageW, WM_APP};
 use windows::core::PCWSTR;
@@ -140,14 +140,15 @@ pub fn get(kind: &Kind, px: u32) -> Lookup {
     Lookup::Pending
 }
 
-/// The system image lists (small, large, extra-large: 16, 32 and 48 px at 100 %, scaled with the system DPI)
+/// The system image lists (small, large, extra-large, jumbo: 16, 32, 48 and 256 px at 100 %, scaled with the system DPI)
 /// and the size each holds.
 struct Lists(Vec<(IImageList, u32)>);
 
 impl Lists {
     fn open() -> Lists {
         let mut out = Vec::new();
-        for id in [SHIL_SMALL, SHIL_LARGE, SHIL_EXTRALARGE] {
+        // Jumbo (256) too, for the explorer's large icon views.
+        for id in [SHIL_SMALL, SHIL_LARGE, SHIL_EXTRALARGE, SHIL_JUMBO] {
             unsafe {
                 if let Ok(l) = SHGetImageList::<IImageList>(id as i32) {
                     let (mut cx, mut cy) = (0, 0);

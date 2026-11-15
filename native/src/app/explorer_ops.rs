@@ -732,7 +732,7 @@ impl App {
         }
         e.push(Entry::Separator);
         // Column view lists each folder alone.
-        e.push(ticked(Action::ToggleSubfolders, 0xE8B7, "Include subfolders", v.subfolders, folder && v.layout == Layout::List));
+        e.push(ticked(Action::ToggleSubfolders, 0xE8B7, "Include subfolders", v.subfolders, folder && v.layout != Layout::Columns));
         // Every folder's, not the view's (as Explorer's): AppData, .git and the like.
         e.push(ticked(Action::ToggleHidden, 0xE890, "Hidden files", self.settings.explorer_hidden, true));
         let h = v.height;
@@ -783,10 +783,26 @@ impl App {
         let ticked = |action, glyph, label: &str, on: bool| {
             Entry::Item(MenuItem { icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel: None, check: Some(on), enabled: true, current: false })
         };
-        let e = vec![
-            ticked(Action::Layout(Layout::List), 0xE8FD, "List", l == Layout::List),
-            ticked(Action::Layout(Layout::Columns), 0xE89A, "Columns", l == Layout::Columns),
-        ];
+        // Explorer's views, smallest to largest (Ctrl+wheel steps through them, Details' heights too), then columns.
+        use crate::explorer::IconSize;
+        let mut e = vec![Entry::Heading("View".into())];
+        for v in [
+            Layout::Icons(IconSize::ExtraLarge),
+            Layout::Icons(IconSize::Large),
+            Layout::Icons(IconSize::Medium),
+            Layout::SmallIcons,
+            Layout::Compact,
+            Layout::List,
+            Layout::Tiles,
+        ] {
+            let (label, glyph) = v.label();
+            e.push(ticked(Action::Layout(v), glyph, label, l == v));
+        }
+        e.push(Entry::Separator);
+        let (label, glyph) = Layout::Columns.label();
+        e.push(ticked(Action::Layout(Layout::Columns), glyph, label, l == Layout::Columns));
+        e.push(Entry::Separator);
+        e.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::Layout(l), glyph: None, label: "Ctrl+wheel: smaller or bigger".into(), accel: None, check: None, enabled: false, current: false }));
         self.show_menu_below(MenuKind::Layout, e, anchor);
     }
 

@@ -1103,6 +1103,17 @@ impl App {
                         self.scroll_sidebar(delta as f32);
                         return Some(LRESULT(0));
                     }
+                    // Ctrl+wheel over the explorer's files: the view smaller or bigger (Explorer's).
+                    // (Ctrl as the wheel message carries it: MK_CONTROL in its low word.)
+                    if (wp.0 & 0x8 != 0 || GetKeyState(VK_CONTROL.0 as i32) < 0)
+                        && matches!(
+                            self.hit(x, y),
+                            Some(Hit::ExplorerList | Hit::ExplorerRow(_) | Hit::ColumnRow(..) | Hit::ColumnPane(_) | Hit::ColHeader(_) | Hit::ExplorerCard)
+                        )
+                    {
+                        self.explorer_zoom(delta > 0.0);
+                        return Some(LRESULT(0));
+                    }
                     // Column view: Shift (or the scrollbar under them) scrolls the columns sideways; a column
                     // without the keys scrolls by itself.
                     if self.columns_on() {
@@ -1313,8 +1324,9 @@ impl App {
                         }
                         VK_DELETE => self.confirm_delete(true),
                         VK_F2 => self.begin_rename(true),
-                        VK_UP if self.explorer_shown() => self.explorer_move(-1),
-                        VK_DOWN if self.explorer_shown() => self.explorer_move(1),
+                        VK_UP | VK_DOWN if self.explorer_shown() => {
+                            self.explorer_arrow(vk);
+                        }
                         VK_RETURN if self.explorer_shown() => {
                             if !self.explorer_enter() {
                                 return None;

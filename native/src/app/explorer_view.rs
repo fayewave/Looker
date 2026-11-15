@@ -261,8 +261,11 @@ impl App {
         let main = D2D_RECT_F { top: strip_bottom, ..main };
         let top = self.draw_nav(g, main);
         let body = D2D_RECT_F { top, ..main };
+        self.explorer.grid = None;
         if self.columns_on() {
             moving |= self.draw_columns(g, body);
+        } else if self.explorer.look.layout.is_grid() {
+            moving |= self.draw_grid(g, body);
         } else {
             moving |= self.draw_list(g, body);
         }
@@ -392,7 +395,7 @@ impl App {
         // Layout, beside it: its glyph is the layout showing.
         rx -= NAV + 2.0;
         let layout_open = matches!(self.menu, Some((menus::MenuKind::Layout, _)));
-        let glyph = if self.explorer.look.layout == explorer::Layout::Columns { 0xE89A } else { 0xE8FD };
+        let glyph = self.explorer.look.layout.label().1;
         self.nav_button(g, rect(rx, y, NAV, NAV), Hit::ExplorerLayout, glyph, true, layout_open);
         // The crumbs always have a row of their own under the buttons.
         let (cx0, cx1, cy) = (main.left + 8.0, main.right - 8.0, y + NAV + 4.0);
@@ -596,34 +599,7 @@ impl App {
 
         g.push_clip(D2D_RECT_F { left: body.left, right: body.right, ..list });
         if n == 0 {
-            let loading = self.explorer.loading.is_some_and(|t| t.elapsed().as_millis() >= LOADING_MS as u128 - 20);
-            let msg = if self.explorer.place.is_none() || (self.explorer.loading.is_some() && !loading) {
-                ""
-            } else if loading {
-                "Loading\u{2026}"
-            } else if let Some(e) = self.explorer.error.as_deref() {
-                e
-            } else if matches!(self.explorer.place, Some(Place::Search(..))) {
-                if self.explorer.search.as_ref().is_some_and(|s| !s.done) { "Searching\u{2026}" } else { "Nothing found" }
-            } else if !self.explorer.filter.edit.units().is_empty() {
-                if self.searchable_root().is_some() { "Nothing here matches: press Enter to search subfolders" } else { "Nothing matches the filter" }
-            } else if matches!(self.explorer.place, Some(Place::Collection(_))) {
-                "Nothing tagged with this yet"
-            } else if self.explorer.place == Some(Place::RecycleBin) {
-                "The Recycle Bin is empty"
-            } else {
-                "This folder is empty"
-            };
-            g.text(&wide(msg), &g.fonts.body, rect(list.left, list.top + 12.0, list.right - list.left, 24.0), rgb(t.placeholder), Align::Center);
-            if msg == explorer::SIGN_IN_ERROR {
-                let label = "Sign in\u{2026}";
-                let bw = (g.measure(&wide(label), &g.fonts.body) + 32.0).ceil().max(120.0);
-                let b = rect(g.snap((list.left + list.right - bw) / 2.0), g.snap(list.top + 46.0), bw, 30.0);
-                self.hits.add(Hit::ExplorerSignIn, b);
-                let st = self.state(Hit::ExplorerSignIn, true);
-                let fg = crate::ui::button_frame(g, b, crate::ui::Kind::Standard, &st);
-                g.text(&wide(label), &g.fonts.body, b, fg, Align::Center);
-            }
+            self.draw_empty(g, list);
         }
         for vi in first..last {
             let Some(r) = self.explorer.row(vi).cloned() else { break };
@@ -774,10 +750,49 @@ impl App {
         moving || cols_moving
     }
 
+    /// The list's empty space: why it's empty (loading, an error, nothing matching), and Sign in for a share.
+    pub(super) fn draw_empty(&mut self, g: &Gfx, list: D2D_RECT_F) {
+        let t = theme::t();
+        let loading = self.explorer.loading.is_some_and(|t| t.elapsed().as_millis() >= LOADING_MS as u128 - 20);
+        let msg = if self.explorer.place.is_none() || (self.explorer.loading.is_some() && !loading) {
+            ""
+        } else if loading {
+            "Loading\u{2026}"
+        } else if let Some(e) = self.explorer.error.as_deref() {
+            e
+        } else if matches!(self.explorer.place, Some(Place::Search(..))) {
+            if self.explorer.search.as_ref().is_some_and(|s| !s.done) { "Searching\u{2026}" } else { "Nothing found" }
+        } else if !self.explorer.filter.edit.units().is_empty() {
+            if self.searchable_root().is_some() { "Nothing here matches: press Enter to search subfolders" } else { "Nothing matches the filter" }
+        } else if matches!(self.explorer.place, Some(Place::Collection(_))) {
+            "Nothing tagged with this yet"
+        } else if self.explorer.place == Some(Place::RecycleBin) {
+            "The Recycle Bin is empty"
+        } else {
+            "This folder is empty"
+        };
+        g.text(&wide(msg), &g.fonts.body, rect(list.left, list.top + 12.0, list.right - list.left, 24.0), rgb(t.placeholder), Align::Center);
+        if msg == explorer::SIGN_IN_ERROR {
+            let label = "Sign in\u{2026}";
+            let bw = (g.measure(&wide(label), &g.fonts.body) + 32.0).ceil().max(120.0);
+            let b = rect(g.snap((list.left + list.right - bw) / 2.0), g.snap(list.top + 46.0), bw, 30.0);
+            self.hits.add(Hit::ExplorerSignIn, b);
+            let st = self.state(Hit::ExplorerSignIn, true);
+            let fg = crate::ui::button_frame(g, b, crate::ui::Kind::Standard, &st);
+            g.text(&wide(label), &g.fonts.body, b, fg, Align::Center);
+        }
+    }
+
     /// A row's picture in `ib`: its thumbnail (with a play badge, and a video's length when there's room), else
     /// Looker's red icon for the type, Windows' icon for a folder, drive or file Looker can't open, else a glyph.
     /// `lit`: on the solid accent (everything white); `faded`: a cut or unsupported file's opacity.
     pub(super) fn draw_row_icon(&mut self, g: &Gfx, r: &explorer::Row, ib: D2D_RECT_F, lit: bool, faded: f32, meta: Option<&Meta>) {
+        self.draw_row_icon_sized(g, r, ib, lit, faded, meta, 48.0);
+    }
+
+    /// `draw_row_icon` with type and folder icons up to `cap` DIPs (the grid views' big cells; the list keeps 48, its
+    /// folders 16).
+    pub(super) fn draw_row_icon_sized(&mut self, g: &Gfx, r: &explorer::Row, ib: D2D_RECT_F, lit: bool, faded: f32, meta: Option<&Meta>, cap: f32) {
         let t = theme::t();
         let icon_h = ib.bottom - ib.top;
         let ink = |c: u32| if lit { rgb(t.on_accent) } else { gfx::rgba(c, faded) };
@@ -786,7 +801,7 @@ impl App {
         if is_text {
             // Looker's red icon for the type, rather than a picture of the page.
             if let Some(e) = r.path.extension().map(|e| e.to_string_lossy().to_lowercase()) {
-                let dip = if icon_h >= 32.0 { icon_h.min(48.0).floor() } else { SHELL_ICON };
+                let dip = if icon_h >= 32.0 { icon_h.min(cap).floor() } else { SHELL_ICON };
                 drew = shell_icon_at(g, &shell_icons::Kind::Extension(e), ib, dip, if lit { 1.0 } else { faded.max(0.8) }, lit.then_some(t.on_accent));
             }
             if !drew && is_audio {
@@ -810,7 +825,7 @@ impl App {
             // No thumbnail (yet, or ever): Looker's red icon for the type, not a grey photo glyph.
             //  The thumbnail takes over when it arrives.
             if let Some(e) = r.path.extension().map(|e| e.to_string_lossy().to_lowercase()) {
-                let dip = if icon_h >= 32.0 { icon_h.min(48.0).floor() } else { SHELL_ICON };
+                let dip = if icon_h >= 32.0 { icon_h.min(cap).floor() } else { SHELL_ICON };
                 if let Some(icon) = crate::file_icons::icon(&e, (dip * g.dpi / 96.0).round() as u32) {
                     g.draw_icon(&icon, ib, dip, if lit { 1.0 } else { faded.max(0.8) }, lit.then_some(t.on_accent));
                     drew = true;
@@ -820,13 +835,15 @@ impl App {
         if !drew && r.kind == Kind::Other {
             // A file Looker can't open: Windows' icon for its type.
             if let Some(e) = r.path.extension().map(|e| e.to_string_lossy().to_lowercase()) {
-                let dip = if icon_h >= 32.0 { icon_h.min(48.0).floor() } else { SHELL_ICON };
+                let dip = if icon_h >= 32.0 { icon_h.min(cap).floor() } else { SHELL_ICON };
                 drew = shell_icon_at(g, &shell_icons::Kind::Extension(e), ib, dip, if lit { 1.0 } else { faded.max(0.8) }, lit.then_some(t.on_accent));
             }
         }
         if !drew && r.is_folder() {
-            // Windows' icon; on the solid accent recoloured white, as VEIL Transient does a picked folder.
-            drew = shell_icon(g, &row_icon(r), ib, if lit { 1.0 } else { faded }, lit.then_some(t.on_accent));
+            // Windows' icon; on the solid accent recoloured white, as VEIL Transient does a picked folder. Big cells get it
+            // big (the jumbo list goes to 256).
+            let dip = if cap > 48.0 && icon_h >= 32.0 { icon_h.min(cap).floor() } else { SHELL_ICON };
+            drew = shell_icon_at(g, &row_icon(r), ib, dip, if lit { 1.0 } else { faded }, lit.then_some(t.on_accent));
         }
         if !drew {
             let (glyph, tint) = match r.kind {
