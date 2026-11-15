@@ -825,6 +825,7 @@ impl App {
             opened: std::time::Instant::now(),
             archive: Some(src),
             into: None,
+            external: None,
         });
     }
 

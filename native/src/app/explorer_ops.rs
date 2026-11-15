@@ -429,6 +429,8 @@ impl App {
         let folder = single && r.is_folder();
         let can_paste = clipboard_has_files();
         let mut e = Vec::new();
+        // Windows' rows Looker shows its own of here (shellmenu.rs leaves out the ones it always has).
+        let mut skip: Vec<&'static str> = Vec::new();
         if single {
             match r.kind {
                 Kind::Folder | Kind::Drive => {
@@ -444,6 +446,7 @@ impl App {
                     // A still picture: Edit opens it in edit mode.
                     if super::edit::editable_format(&r.path) {
                         e.push(item(Action::Edit, 0xE70F, "Edit", None, true));
+                        skip.push("edit");
                     }
                 }
                 Kind::Other => e.push(item(Action::OpenItem, 0xE8A7, "Preview", None, true)),
@@ -460,6 +463,7 @@ impl App {
             e.push(item(Action::Share, 0xE72D, "Share\u{2026}", None, true));
             if paths.iter().all(|p| crate::print::printable(p)) {
                 e.push(item(Action::Print, 0xE749, "Print\u{2026}", None, true));
+                skip.push("print");
             }
         }
         if single || files {
@@ -505,7 +509,8 @@ impl App {
         e.push(item(Action::CopyPath, 0xE71B, "Copy path", None, single));
         e.push(item(Action::Reveal, 0xEC50, "Reveal in Explorer\u{2026}", None, true));
         e.push(item(Action::Properties, 0xE946, "Properties", None, single));
-        self.show_menu(MenuKind::Rows(paths), e, x, y);
+        let target = crate::shellmenu::Target::Items(paths.clone(), skip);
+        self.show_menu_with_shell(MenuKind::Rows(paths), e, x, y, target);
     }
 
     /// The list's own menu, away from any row.
@@ -528,8 +533,10 @@ impl App {
             e.push(Entry::Separator);
             e.push(item(Action::RipDvd, 0xE958, "Rip DVD\u{2026}", None, self.ripping.is_none()));
         }
-        e.shrink_to_fit();
-        self.show_menu(MenuKind::ExplorerBg, e, x, y);
+        match self.explorer.folder() {
+            Some(f) => self.show_menu_with_shell(MenuKind::ExplorerBg, e, x, y, crate::shellmenu::Target::Background(f)),
+            None => self.show_menu(MenuKind::ExplorerBg, e, x, y),
+        }
     }
 
     /// A sidebar row's menu.
@@ -549,7 +556,13 @@ impl App {
             e.push(item(Action::Reveal, 0xEC50, "Reveal in Explorer\u{2026}", None, true));
             e.push(item(Action::Properties, 0xE946, "Properties", None, true));
         }
-        self.show_menu(MenuKind::Side(p), e, x, y);
+        match &p {
+            Place::Folder(f) => {
+                let target = crate::shellmenu::Target::Items(vec![f.clone()], Vec::new());
+                self.show_menu_with_shell(MenuKind::Side(p.clone()), e, x, y, target);
+            }
+            _ => self.show_menu(MenuKind::Side(p), e, x, y),
+        }
     }
 
     /// The History drop-down, as VEIL Transient's: Back and Forward's places, oldest first, each with its icon,
@@ -860,6 +873,7 @@ impl App {
                 }
             }
             (Action::Share, MenuKind::Rows(_)) => self.share(paths),
+            (Action::Shell(i), _) => self.shell_pick(i),
             (Action::Print, MenuKind::Rows(_)) => self.print(paths),
             (Action::Properties, _) => {
                 if let Some(p) = first {

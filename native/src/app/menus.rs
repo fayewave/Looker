@@ -123,6 +123,8 @@ pub(super) enum Action {
     ArchiveSelectAll,
     /// Open with (shellverbs.rs): the app at this place in the list for the file's type, or Windows' picker.
     OpenWith(u8),
+    /// One of Windows' own rows (`shellitems.rs`), by its place in the open menu.
+    Shell(u16),
     ChooseApp,
     /// Windows' share sheet, and its Print Pictures dialog (photos).
     Share,
@@ -311,6 +313,7 @@ impl App {
     /// Takes the open menu away, leaving it to play its opening backwards (`menus_out`); its kind.
     pub(super) fn retire_menu(&mut self) -> Option<MenuKind> {
         let (kind, mut m) = self.menu.take()?;
+        self.shell_menu_closed();
         m.close();
         self.menus_out.push(m);
         Some(kind)

@@ -142,6 +142,17 @@ pub(super) struct RowDrag {
     pub archive: Option<ArchiveSource>,
     /// Over an archive's card: the folder of it a drop adds the files to (`target` is the archive).
     pub into: Option<String>,
+    /// Files dragged in from another app (`dropin.rs`), not rows.
+    pub external: Option<External>,
+}
+
+/// A drag in from another app: its modifier keys (`MK_*`, as OLE reports them), the effects its source allows
+/// (`DROPEFFECT_*`), and whether it's Looker's own drag out come back.
+#[derive(Clone, Copy)]
+pub(super) struct External {
+    pub keys: u32,
+    pub allowed: u32,
+    pub mine: bool,
 }
 
 /// What an archive row drag carries: the archive, its entries' paths, and the folder of it they're shown in (taken
@@ -3255,7 +3266,7 @@ impl App {
     pub(super) fn explorer_row_press(&mut self, vi: usize, x: f32, y: f32) {
         let Some(r) = self.explorer.row(vi).cloned() else { return };
         let paths = if self.explorer.is_selected(&r.path) { self.explorer.targets() } else { vec![r.path] };
-        self.explorer.row_drag = Some(RowDrag { start: (x, y), paths, active: false, target: None, target_rect: None, opened: Instant::now(), archive: None, into: None });
+        self.explorer.row_drag = Some(RowDrag { start: (x, y), paths, active: false, target: None, target_rect: None, opened: Instant::now(), archive: None, into: None, external: None });
     }
 
     /// Whether a press at (x, y) on the list starts a selection rectangle rather than a drag of rows: on empty
@@ -3338,7 +3349,8 @@ impl App {
         }
         // Out of the window: Windows' own drag takes the rows to another app (VEIL Transient's).
         let (w, h) = (self.client_w as f32 / self.scale(), self.client_h as f32 / self.scale());
-        if x < 0.0 || y < 0.0 || x >= w || y >= h {
+        let external = self.explorer.row_drag.as_ref().is_some_and(|d| d.external.is_some());
+        if !external && (x < 0.0 || y < 0.0 || x >= w || y >= h) {
             unsafe {
                 let _ = PostMessageW(Some(self.hwnd), explorer::WM_DRAG_OUT, WPARAM(0), LPARAM(0));
             }
@@ -3427,7 +3439,7 @@ impl App {
 
     /// Explorer's rules: Ctrl copies, Shift moves, and across drives it copies.
     pub(super) fn drop_copies(&self, paths: &[PathBuf], dest: &Path) -> bool {
-        let (ctrl, shift) = unsafe { (GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_SHIFT.0 as i32) < 0) };
+        let (ctrl, shift) = self.drag_in_keys().unwrap_or_else(|| unsafe { (GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_SHIFT.0 as i32) < 0) });
         if ctrl {
             return true;
         }

@@ -10,6 +10,7 @@ mod batchedit;
 mod chrome;
 mod clean;
 mod document;
+mod dropin;
 mod edit;
 mod explorer;
 mod extract;
@@ -29,6 +30,7 @@ mod model;
 mod motionphoto;
 mod page;
 mod rip;
+mod shellitems;
 mod slideshow;
 mod audio;
 mod subtitles;
@@ -724,6 +726,8 @@ pub struct App {
     hits: ui::Hits<Hit>,
     fades: ui::Fades<Hit>,
     menu: Option<(menus::MenuKind, ui::Menu<menus::Action>)>,
+    /// Windows' own rows in the explorer's menus (`shellitems.rs`).
+    shell: shellitems::ShellRows,
     /// Menus closing (`retire_menu`), drawn until they've shrunk away.
     menus_out: Vec<ui::Menu<menus::Action>>,
     /// The text editor's documents, one a tab (texttabs.rs, textview.rs).
@@ -1504,6 +1508,11 @@ impl App {
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         let app = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut App;
+        if !app.is_null() && msg == dropin::WM_TEST_DROP {
+            let scale = (*app).scale();
+            dropin::test_drop(hwnd, wp, lp, scale);
+            return LRESULT(0);
+        }
         if !app.is_null() {
             if let Some(r) = (*app).handle(msg, wp, lp) {
                 return r;
@@ -1606,6 +1615,7 @@ pub fn run(path: Option<PathBuf>, launch_keys: Vec<Key>, settings: Settings, pla
             hits: ui::Hits::new(),
             fades: ui::Fades::new(),
             menu: None,
+            shell: Default::default(),
             menus_out: Vec::new(),
             text: texttabs::TextDocs::new(),
             print_devmode: (HGLOBAL::default(), HGLOBAL::default()),
@@ -1718,6 +1728,7 @@ pub fn run(path: Option<PathBuf>, launch_keys: Vec<Key>, settings: Settings, pla
         let app_ptr = Box::into_raw(app);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize);
         let app = &mut *app_ptr;
+        dropin::register(hwnd);
         // Re-run the frame calculation now that the handler is attached (drops the system caption).
         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE);
 

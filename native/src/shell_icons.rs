@@ -50,6 +50,8 @@ pub enum Kind {
     Location(String, i32),
     /// A picture file (a packaged app's PNG logo), read through WIC and scaled to fit.
     Picture(PathBuf),
+    /// An icon handed over ready-made (a shell menu item's bitmap, `give`), by a hash of its pixels.
+    Given(u64),
 }
 
 pub struct Icon {
@@ -79,6 +81,20 @@ struct Shared {
 
 static SHARED: OnceLock<Shared> = OnceLock::new();
 
+/// Icons handed over ready-made, by a hash of their pixels: the same few menu icons come back on every right-click,
+/// so one copy of each is kept (and the drawing's bitmap cache, keyed by the `Arc`, gets no duplicates).
+static GIVEN: Mutex<Option<HashMap<u64, Arc<Icon>>>> = Mutex::new(None);
+
+/// Keeps a ready-made icon and names it, for a `MenuItem`'s `icon` (drawn at whatever size the menu asks).
+pub fn give(icon: Icon) -> Kind {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (icon.w, icon.h, &icon.bgra).hash(&mut h);
+    let key = h.finish();
+    GIVEN.lock().unwrap().get_or_insert_with(HashMap::new).entry(key).or_insert_with(|| Arc::new(icon));
+    Kind::Given(key)
+}
+
 /// The window to wake when icons arrive.
 pub fn init(hwnd: HWND) {
     let sh = SHARED.get_or_init(|| Shared { state: Mutex::new(State::default()), cv: Condvar::new(), hwnd: AtomicIsize::new(0) });
@@ -96,6 +112,12 @@ pub enum Lookup {
 /// The icon `px` device pixels across if it's ready; otherwise asks for it. Never waits: drawing calls this
 /// every frame.
 pub fn get(kind: &Kind, px: u32) -> Lookup {
+    if let Kind::Given(key) = kind {
+        return match GIVEN.lock().unwrap().as_ref().and_then(|m| m.get(key)) {
+            Some(i) => Lookup::Ready(i.clone()),
+            None => Lookup::Missing,
+        };
+    }
     let Some(sh) = SHARED.get() else { return Lookup::Missing };
     let Ok(mut st) = sh.state.try_lock() else { return Lookup::Pending };
     let key = (kind.clone(), px);
@@ -220,7 +242,7 @@ fn icon_index(kind: &Kind) -> Option<i32> {
                 let i = Shell_GetCachedImageIndexW(&windows::core::HSTRING::from(file.as_str()), *index, 0);
                 return (i >= 0).then_some(i);
             }
-            Kind::Picture(_) => return None,
+            Kind::Picture(_) | Kind::Given(_) => return None,
         };
         (ok != 0).then_some(sfi.iIcon)
     }

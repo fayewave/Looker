@@ -151,17 +151,26 @@ pub fn set_files(hwnd: HWND, paths: &[std::path::PathBuf], cut: bool) -> Option<
 /// Blocks in the system's drag loop until the drop or a cancel; it pumps messages, so the window keeps painting.
 /// The UI thread is a single-threaded apartment already; OLE is set up on first use.
 pub fn drag_files(hwnd: HWND, paths: &[std::path::PathBuf]) {
-    use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_LINK, IDropSource, OleInitialize};
+    use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_LINK, IDropSource};
+    use windows::Win32::UI::Shell::SHDoDragDrop;
+    ole_init();
+    if let Some(data) = shell_data(paths) {
+        DRAGGING_OUT.store(true, std::sync::atomic::Ordering::Relaxed);
+        unsafe {
+            let _ = SHDoDragDrop(Some(hwnd), &data, None::<&IDropSource>, DROPEFFECT_COPY | DROPEFFECT_LINK);
+        }
+        DRAGGING_OUT.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// A shell data object for files, as Explorer makes for a drag (ID lists, CF_HDROP and the rest on demand).
+pub fn shell_data(paths: &[std::path::PathBuf]) -> Option<windows::Win32::System::Com::IDataObject> {
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
-    use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHCreateDataObject, SHDoDragDrop};
-    static OLE: std::sync::Once = std::sync::Once::new();
-    OLE.call_once(|| unsafe {
-        let _ = OleInitialize(None);
-    });
+    use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHCreateDataObject};
     unsafe {
         let pidls: Vec<*mut ITEMIDLIST> = paths.iter().map(|p| ILCreateFromPathW(&windows::core::HSTRING::from(p.as_os_str()))).filter(|p| !p.is_null()).collect();
         if pidls.is_empty() {
-            return;
+            return None;
         }
         let consts: Vec<*const ITEMIDLIST> = pidls.iter().map(|&p| p as *const _).collect();
         // Absolute ID lists, under the desktop's (the empty one: a lone zero terminator).
@@ -170,11 +179,19 @@ pub fn drag_files(hwnd: HWND, paths: &[std::path::PathBuf]) {
         for p in pidls {
             ILFree(Some(p));
         }
-        if let Ok(data) = data {
-            let data: windows::Win32::System::Com::IDataObject = data;
-            let _ = SHDoDragDrop(Some(hwnd), &data, None::<&IDropSource>, DROPEFFECT_COPY | DROPEFFECT_LINK);
-        }
+        data.ok()
     }
+}
+
+/// Looker's own drag out is under way: coming back into the window (`app/dropin.rs`) it may move.
+pub static DRAGGING_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// OLE on the UI thread (drag and drop), once. The thread is a single-threaded apartment already.
+pub fn ole_init() {
+    static OLE: std::sync::Once = std::sync::Once::new();
+    OLE.call_once(|| unsafe {
+        let _ = windows::Win32::System::Ole::OleInitialize(None);
+    });
 }
 
 /// The clipboard's file list, from Looker, Explorer or any app, and whether it was cut (a paste moves).

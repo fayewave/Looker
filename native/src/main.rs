@@ -37,6 +37,7 @@ mod print;
 mod player;
 mod settings;
 mod shell_icons;
+mod shellmenu;
 mod shellverbs;
 mod spell;
 mod store;

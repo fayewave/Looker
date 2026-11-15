@@ -1021,6 +1021,29 @@ impl App {
                     if self.dialog.is_some() {
                         return Some(LRESULT(0));
                     }
+                    // Over an open menu taller than the window: the wheel scrolls it (its submenu if over that).
+                    let (mx, my) = self.screen_to_dip(lp);
+                    if matches!(self.hit(mx, my), Some(Hit::MenuSurface | Hit::MenuItem(_) | Hit::MenuSwatch(..))) {
+                        let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f32;
+                        let dy = -delta / 120.0 * ui::menu_row() * 3.0;
+                        if let Some((_, m)) = self.menu.as_mut() {
+                            let in_sub = m.sub.as_ref().is_some_and(|(_, s)| ui::contains(&s.bounds(), mx, my));
+                            let moved = match (in_sub, m.sub.as_mut()) {
+                                (true, Some((_, s))) => s.scroll_by(dy),
+                                _ => {
+                                    let moved = m.scroll_by(dy);
+                                    if moved {
+                                        m.close_sub();
+                                    }
+                                    moved
+                                }
+                            };
+                            if moved {
+                                self.invalidate();
+                            }
+                        }
+                        return Some(LRESULT(0));
+                    }
                     self.close_menu();
                     self.hide_tooltip();
                     let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f64;
@@ -1422,6 +1445,11 @@ impl App {
                     }
                     DragFinish(drop);
                     self.dropped(paths);
+                    Some(LRESULT(0))
+                }
+                crate::shellmenu::WM_SHELL_MENU => {
+                    let b = Box::from_raw(lp.0 as *mut crate::shellmenu::Built);
+                    self.on_shell_menu(*b);
                     Some(LRESULT(0))
                 }
                 crate::store::WM_UPDATE_STATUS => {

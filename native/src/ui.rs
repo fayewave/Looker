@@ -972,7 +972,7 @@ impl Toast {
 
 // --- Menus -------------------------------------------------------------------------------------------
 
-fn menu_row() -> f32 { crate::gfx::tsr(25.0) }
+pub fn menu_row() -> f32 { crate::gfx::tsr(25.0) }
 const MENU_SEP: f32 = 11.0;
 const MENU_PAD_TOP: f32 = 4.0;
 const MENU_PAD_BOTTOM: f32 = 6.0;
@@ -1066,6 +1066,18 @@ pub struct Menu<A> {
     closing: Option<(Instant, f32)>,
     /// The submenu that closed last, drawn while it fades out.
     sub_out: Option<Box<Menu<A>>>,
+    /// Taller than the window: how tall it's drawn, and how far its rows are scrolled (the wheel, the keyboard's
+    /// cursor). Windows' own rows (`shellmenu`) made the explorer's menus that long.
+    max_h: Option<f32>,
+    pub scroll: f32,
+}
+
+/// The strip at a scrolled menu's top or bottom with a chevron saying there's more that way.
+const MENU_MORE: f32 = 14.0;
+
+/// The most a menu may be tall inside `bounds` before it scrolls.
+fn menu_room(bounds: D2D_RECT_F) -> f32 {
+    (bounds.bottom - bounds.top - 8.0).max(menu_row() * 4.0)
 }
 
 impl<A: Copy> Menu<A> {
@@ -1091,7 +1103,56 @@ impl<A: Copy> Menu<A> {
     }
 
     fn make(entries: Vec<Entry<A>>, x: f32, y: f32, width: f32, origin: (f32, f32)) -> Menu<A> {
-        Menu { entries, x, y, width, cursor: None, origin, opened: Instant::now(), sub: None, closing: None, sub_out: None }
+        Menu { entries, x, y, width, cursor: None, origin, opened: Instant::now(), sub: None, closing: None, sub_out: None, max_h: None, scroll: 0.0 }
+    }
+
+    /// Caps it at `room` tall (scrolling the rest).
+    fn capped(mut self, room: f32) -> Self {
+        self.max_h = (Self::height_of(&self.entries) > room).then_some(room);
+        self.scroll = self.scroll.clamp(0.0, self.max_scroll());
+        self
+    }
+
+    fn max_scroll(&self) -> f32 {
+        (Self::height_of(&self.entries) - self.height()).max(0.0)
+    }
+
+    /// Scrolls its rows by `dy` DIPs (down for positive); false when it can't go that way (or doesn't scroll).
+    pub fn scroll_by(&mut self, dy: f32) -> bool {
+        let s = (self.scroll + dy).clamp(0.0, self.max_scroll());
+        let moved = (s - self.scroll).abs() > 0.01;
+        self.scroll = s;
+        moved
+    }
+
+    /// Where rows show, top and bottom: the panel less the chevron strips of a scrolled menu.
+    fn view(&self) -> (f32, f32) {
+        let b = self.bounds();
+        let top = if self.scroll > 0.5 { b.top + MENU_MORE } else { b.top };
+        let bottom = if self.scroll < self.max_scroll() - 0.5 { b.bottom - MENU_MORE } else { b.bottom };
+        (top, bottom)
+    }
+
+    /// A row's rect cut to the part that shows; None when hardly any of it does.
+    fn shown(&self, r: D2D_RECT_F) -> Option<D2D_RECT_F> {
+        let (top, bottom) = self.view();
+        let r = D2D_RECT_F { top: r.top.max(top), bottom: r.bottom.min(bottom), ..r };
+        (r.bottom - r.top > 4.0).then_some(r)
+    }
+
+    /// Scrolls so entry `i` shows whole.
+    fn reveal(&mut self, i: usize) {
+        if self.max_h.is_none() {
+            return;
+        }
+        let y: f32 = MENU_PAD_TOP + self.entries.iter().take(i).map(entry_h).sum::<f32>();
+        let h = self.entries.get(i).map_or(0.0, entry_h);
+        if y - MENU_MORE < self.scroll {
+            self.scroll = y - MENU_MORE;
+        } else if y + h + MENU_MORE > self.scroll + self.height() {
+            self.scroll = y + h + MENU_MORE - self.height();
+        }
+        self.scroll = self.scroll.clamp(0.0, self.max_scroll());
     }
 
     /// Entry `i` opens a submenu.
@@ -1105,7 +1166,8 @@ impl<A: Copy> Menu<A> {
         let Some((_, row)) = self.item_rects().into_iter().find(|(k, _)| *k == i) else { return };
         let entries = entries.clone();
         let width = Self::natural_width(g, &entries);
-        let h = Self::height_of(&entries);
+        let room = menu_room(bounds);
+        let h = Self::height_of(&entries).min(room);
         let panel = self.bounds();
         let (mut x, mut ox) = (panel.right - 2.0, panel.right - 2.0);
         if x + width > bounds.right - 4.0 {
@@ -1114,7 +1176,7 @@ impl<A: Copy> Menu<A> {
         }
         let y = (row.top - MENU_PAD_TOP).min(bounds.bottom - 4.0 - h).max(bounds.top + 4.0);
         self.close_sub();
-        self.sub = Some((i, Box::new(Self::make(entries, x, y, width, (ox, y)))));
+        self.sub = Some((i, Box::new(Self::make(entries, x, y, width, (ox, y)).capped(room))));
     }
 
     /// Closes the submenu, which then plays its opening backwards.
@@ -1133,6 +1195,37 @@ impl<A: Copy> Menu<A> {
         self.close_sub();
     }
 
+    /// New entries for the open menu (rows that arrived late: Windows' own items, `shellmenu`), the menu kept
+    /// where it is, as wide as the widest of old and new, and nudged up if it now runs off the bottom. An open
+    /// submenu closes (its entry may have moved).
+    pub fn regrow(&mut self, g: &Gfx, entries: Vec<Entry<A>>, bounds: D2D_RECT_F) {
+        if self.closing.is_some() {
+            return;
+        }
+        self.close_sub();
+        let width = Self::natural_width(g, &entries).max(self.width);
+        if self.x + width > bounds.right - 4.0 {
+            self.x = (bounds.right - 4.0 - width).max(bounds.left + 4.0);
+        }
+        self.width = width;
+        self.entries = entries;
+        // Where it is, if there's room below for ten rows or all of it: the new rows run on down and scroll, and
+        // nothing already there moves from under the pointer. Else nudged up, as tall as the window allows.
+        let content = Self::height_of(&self.entries);
+        let below = bounds.bottom - 4.0 - self.y;
+        if content <= below {
+            self.max_h = None;
+        } else if below >= content.min(menu_row() * 10.0) {
+            self.max_h = Some(below);
+        } else {
+            let room = menu_room(bounds);
+            self.max_h = (content > room).then_some(room);
+            self.y = (bounds.bottom - 4.0 - self.height()).max(bounds.top + 4.0);
+        }
+        self.scroll = self.scroll.clamp(0.0, self.max_scroll());
+        self.cursor = self.cursor.filter(|&c| c < self.entries.len());
+    }
+
     /// Done closing: nothing left to draw.
     pub fn gone(&self) -> bool {
         self.closing.is_some_and(|(at, _)| motion::progress(at) >= 1.0) && self.sub_out.as_ref().is_none_or(|s| s.gone())
@@ -1149,7 +1242,8 @@ impl<A: Copy> Menu<A> {
     /// A menu with its top-left at (x, y) (the pointer), flipped to stay inside `bounds`.
     pub fn open(g: &Gfx, entries: Vec<Entry<A>>, x: f32, y: f32, bounds: D2D_RECT_F) -> Menu<A> {
         let width = Self::natural_width(g, &entries);
-        let h = Self::height_of(&entries);
+        let room = menu_room(bounds);
+        let h = Self::height_of(&entries).min(room);
         let (mut mx, mut my, mut ox, mut oy) = (x, y, x, y);
         if mx + width > bounds.right - 4.0 {
             mx = (x - width).max(bounds.left + 4.0);
@@ -1159,14 +1253,15 @@ impl<A: Copy> Menu<A> {
             my = (y - h).max(bounds.top + 4.0);
             oy = my + h;
         }
-        Self::make(entries, mx, my, width, (ox, oy))
+        Self::make(entries, mx, my, width, (ox, oy)).capped(room)
     }
 
     /// A menu hanging 4 DIPs below `anchor` (a drop-down, the sort button), at least as wide as it; above it
     /// when there's no room below.
     pub fn below(g: &Gfx, entries: Vec<Entry<A>>, anchor: D2D_RECT_F, bounds: D2D_RECT_F) -> Menu<A> {
         let width = Self::natural_width(g, &entries).max((anchor.right - anchor.left).ceil());
-        let h = Self::height_of(&entries);
+        let room = menu_room(bounds);
+        let h = Self::height_of(&entries).min(room);
         let (mut x, mut ox) = (anchor.left, anchor.left);
         if x + width > bounds.right - 4.0 {
             x = (anchor.right - width).max(bounds.left + 4.0);
@@ -1177,7 +1272,8 @@ impl<A: Copy> Menu<A> {
         } else {
             (anchor.bottom + 4.0, anchor.bottom + 4.0)
         };
-        Self::make(entries, x, y, width, (ox, oy))
+        let y = y.min(bounds.bottom - 4.0 - h).max(bounds.top + 4.0);
+        Self::make(entries, x, y, width, (ox, oy)).capped(room)
     }
 
     fn height_of(entries: &[Entry<A>]) -> f32 {
@@ -1185,7 +1281,8 @@ impl<A: Copy> Menu<A> {
     }
 
     pub fn height(&self) -> f32 {
-        Self::height_of(&self.entries)
+        let h = Self::height_of(&self.entries);
+        self.max_h.map_or(h, |m| m.min(h))
     }
 
     pub fn bounds(&self) -> D2D_RECT_F {
@@ -1203,12 +1300,14 @@ impl<A: Copy> Menu<A> {
 
     /// Item rects, by entry index.
     pub fn item_rects(&self) -> Vec<(usize, D2D_RECT_F)> {
-        let mut y = self.y + MENU_PAD_TOP;
+        let mut y = self.y + MENU_PAD_TOP - self.scroll;
         let mut out = Vec::new();
         for (i, e) in self.entries.iter().enumerate() {
             match e {
                 Entry::Item(_) | Entry::Sub(..) => {
-                    out.push((i, rect(self.x + MENU_INSET, y, self.width - MENU_INSET * 2.0, menu_row())));
+                    if let Some(r) = self.shown(rect(self.x + MENU_INSET, y, self.width - MENU_INSET * 2.0, menu_row())) {
+                        out.push((i, r));
+                    }
                     y += menu_row();
                 }
                 e => y += entry_h(e),
@@ -1219,7 +1318,7 @@ impl<A: Copy> Menu<A> {
 
     /// Each swatch's rect: (entry, swatch, rect). A stepper's minus and plus count as its swatches 0 and 1.
     pub fn swatch_rects(&self) -> Vec<(usize, usize, D2D_RECT_F)> {
-        let mut y = self.y + MENU_PAD_TOP;
+        let mut y = self.y + MENU_PAD_TOP - self.scroll;
         let mut out = Vec::new();
         for (i, e) in self.entries.iter().enumerate() {
             if let Entry::Swatches(s) = e {
@@ -1293,6 +1392,7 @@ impl<A: Copy> Menu<A> {
             (Some(p), false) => (p + items.len() - 1) % items.len(),
         };
         self.cursor = Some(items[next]);
+        self.reveal(items[next]);
     }
 
     /// Draws the menu. `hover` is the entry under the pointer, `swatch` the swatch.
@@ -1313,7 +1413,9 @@ impl<A: Copy> Menu<A> {
         let icons = self.entries.iter().any(|e| matches!(e, Entry::Item(i) if i.glyph.is_some()) || matches!(e, Entry::Sub(Some(_), ..)));
         let checks = self.entries.iter().any(|e| matches!(e, Entry::Item(i) if i.check.is_some()));
         let label_x = if icons { MENU_LABEL_X_ICONS } else { MENU_LABEL_X };
-        let mut y = panel.top + MENU_PAD_TOP;
+        let mut y = panel.top + MENU_PAD_TOP - self.scroll;
+        let (view_top, view_bottom) = self.view();
+        g.push_clip(rect(panel.left, view_top, panel.right - panel.left, view_bottom - view_top));
         for (i, en) in self.entries.iter().enumerate() {
             let it = match en {
                 Entry::Sub(glyph, text, _) => {
@@ -1419,6 +1521,14 @@ impl<A: Copy> Menu<A> {
                 label(g, a, &g.fonts.caption, rect(right - 200.0, y, 200.0, menu_row()), hc, Align::Right);
             }
             y += menu_row();
+        }
+        g.pop_clip();
+        // Scrolled: a chevron at the end there's more of.
+        if view_top > panel.top {
+            g.text(&[0xE70E], &g.fonts.caption_icons, rect(panel.left, panel.top + 1.0, panel.right - panel.left, MENU_MORE), rgb(raised.icon), Align::Center);
+        }
+        if view_bottom < panel.bottom {
+            g.text(&[0xE70D], &g.fonts.caption_icons, rect(panel.left, view_bottom - 1.0, panel.right - panel.left, MENU_MORE), rgb(raised.icon), Align::Center);
         }
         g.pop_fade();
     }
