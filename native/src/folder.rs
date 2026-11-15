@@ -10,8 +10,6 @@ use windows::core::HSTRING;
 
 use crate::format::is_supported;
 
-const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
-const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
 const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
 const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x40000;
 const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x400000;
@@ -183,7 +181,7 @@ pub fn list(folder: &Path, sort: Sort) -> Listing {
                 continue;
             }
             let attrs = md.file_attributes();
-            if attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0 {
+            if crate::explorer::left_out(attrs) {
                 continue;
             }
             let path = e.path();

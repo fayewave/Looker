@@ -32,11 +32,28 @@ pub const WM_SUBFOLDERS: u32 = WM_APP + 20;
 pub const WM_DIMENSIONS: u32 = WM_APP + 21;
 /// Rows dragged out of the window: Windows' own drag takes them (run after the mouse message that saw it).
 pub const WM_DRAG_OUT: u32 = WM_APP + 22;
+/// The drives with their labels, read off the UI thread (boxed `Vec<Row>`).
+pub const WM_DRIVES: u32 = WM_APP + 25;
 
 const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
 const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
 const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
+
+static SHOW_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The view menu's Hidden files (one setting for every folder, as Explorer's): read by every listing thread.
+pub fn set_show_hidden(on: bool) {
+    SHOW_HIDDEN.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Left out of a listing: hidden and system files unless Hidden files is on, and Windows' protected files
+/// (hidden *and* system: desktop.ini, Thumbs.db, $RECYCLE.BIN, System Volume Information) always, as Explorer
+/// does by default.
+pub fn left_out(attrs: u32) -> bool {
+    let hs = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
+    if SHOW_HIDDEN.load(std::sync::atomic::Ordering::Relaxed) { attrs & hs == hs } else { attrs & hs != 0 }
+}
 const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x40000;
 const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x400000;
 const DRIVE_REMOVABLE: u32 = 2;
@@ -200,6 +217,8 @@ pub struct Row {
     /// A folder Windows marks as customised (read-only, as Desktop, Downloads and any folder with a
     /// `desktop.ini` are) and not a cloud placeholder: its icon is looked up by path (`shell_icons`).
     pub custom_icon: bool,
+    /// Hidden (or system), listed only with Hidden files on: drawn faded, as Explorer.
+    pub hidden: bool,
 }
 
 impl Row {
@@ -221,7 +240,7 @@ impl Row {
 
     #[cfg(test)]
     fn test(name: &str, kind: Kind, stamp: u64, size: u64) -> Row {
-        Row { path: PathBuf::from(name), name: name.into(), name_h: HSTRING::from(name), kind, stamp, created: 0, size, cloud: false, custom_icon: false }
+        Row { path: PathBuf::from(name), name: name.into(), name_h: HSTRING::from(name), kind, stamp, created: 0, size, cloud: false, custom_icon: false, hidden: false }
     }
 }
 
@@ -1135,6 +1154,7 @@ fn row_for(path: PathBuf, md: &std::fs::Metadata) -> Row {
         size: if md.is_dir() { 0 } else { md.len() },
         cloud,
         custom_icon: md.is_dir() && attrs & FILE_ATTRIBUTE_READONLY != 0 && !cloud,
+        hidden: attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0,
         path,
     }
 }
@@ -1166,6 +1186,11 @@ pub fn list_checked(place: &Place, sort: Sort, group: Group, tagged: &[PathBuf],
 /// Why a folder couldn't be read, for the list's empty space.
 pub fn read_error(e: &std::io::Error) -> String {
     match e.raw_os_error() {
+        // Access denied, a wrong or expired password, an unknown user, a locked account: on a share, worth
+        // signing in (the list offers Windows' credential prompt, `sign_in`).
+        Some(5 | 86 | 1244 | 1326 | 1327 | 1330 | 1331 | 1907 | 1909 | 2202) if SIGNING_IN.with(|s| s.get()) => {
+            SIGN_IN_ERROR.into()
+        }
         Some(2 | 3) => "This folder isn't there any more".into(),
         Some(5) => "You don't have permission to open this folder".into(),
         Some(21) => "This drive isn't ready".into(),
@@ -1178,6 +1203,44 @@ pub fn read_error(e: &std::io::Error) -> String {
     }
 }
 
+/// The list's message for a share that wants a user name and password; a "Sign in…" button goes under it.
+pub const SIGN_IN_ERROR: &str = "This network location wants you to sign in";
+
+thread_local! {
+    /// Set while a network place is being read: its credential errors read as `SIGN_IN_ERROR`.
+    static SIGNING_IN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The share a network path is on (`\\server\share`, or what a mapped drive letter points at), for signing in.
+pub fn share_root(p: &Path) -> Option<String> {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix("\\\\") {
+        if rest.starts_with(['?', '.']) {
+            return None;
+        }
+        let mut parts = rest.split(['\\', '/']).filter(|x| !x.is_empty());
+        let (server, share) = (parts.next()?, parts.next()?);
+        return Some(format!("\\\\{server}\\{share}"));
+    }
+    let letter = s.chars().next().filter(|c| c.is_ascii_alphabetic() && s[1..].starts_with(':'))?;
+    let root = HSTRING::from(format!("{letter}:\\"));
+    (unsafe { GetDriveTypeW(&root) } == DRIVE_REMOTE).then(|| mapped_to(letter)).flatten()
+}
+
+/// Windows' credential prompt for `share` (`WNetAddConnection3`, interactive), owned by `owner`; blocks until
+/// it's answered, so never on the UI thread. Ok(false) when the user cancelled.
+pub fn sign_in(owner: isize, share: &str) -> Result<bool, String> {
+    use windows::Win32::NetworkManagement::WNet::{CONNECT_INTERACTIVE, CONNECT_PROMPT, NETRESOURCEW, RESOURCETYPE_DISK, WNetAddConnection3W};
+    let mut remote: Vec<u16> = share.encode_utf16().chain(Some(0)).collect();
+    let res = NETRESOURCEW { dwType: RESOURCETYPE_DISK, lpRemoteName: windows::core::PWSTR(remote.as_mut_ptr()), ..Default::default() };
+    let r = unsafe { WNetAddConnection3W(Some(windows::Win32::Foundation::HWND(owner as _)), &res, None, None, CONNECT_INTERACTIVE | CONNECT_PROMPT) };
+    match r.0 {
+        0 => Ok(true),
+        1223 => Ok(false), // ERROR_CANCELLED
+        code => Err(read_error(&std::io::Error::from_raw_os_error(code as i32))),
+    }
+}
+
 pub const DEEP_CAP: usize = 100_000;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
@@ -1185,6 +1248,7 @@ fn list_folder(dir: &Path, deep: bool, error: &mut Option<String>) -> Vec<Row> {
     if is_server(dir) {
         return server_shares(dir).into_iter().map(share_row).collect();
     }
+    SIGNING_IN.with(|s| s.set(share_root(dir).is_some()));
     let mut rows = Vec::new();
     let mut stack = vec![(dir.to_path_buf(), true)];
     while let Some((d, top)) = stack.pop() {
@@ -1200,8 +1264,8 @@ fn list_folder(dir: &Path, deep: bool, error: &mut Option<String>) -> Vec<Row> {
         for e in rd.flatten() {
             let Ok(md) = e.metadata() else { continue };
             let attrs = md.file_attributes();
-            if attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0 {
-                continue; // desktop.ini, Thumbs.db, $RECYCLE.BIN: Explorer hides them too
+            if left_out(attrs) {
+                continue;
             }
             if md.is_dir() {
                 if deep && attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
@@ -1223,7 +1287,7 @@ fn list_folder(dir: &Path, deep: bool, error: &mut Option<String>) -> Vec<Row> {
 /// A computer's share as a folder row (nothing read from it: it may be slow or need signing in to).
 fn share_row(path: PathBuf) -> Row {
     let name = folder_name(&path);
-    Row { name_h: HSTRING::from(name.as_str()), name, path, kind: Kind::Folder, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false }
+    Row { name_h: HSTRING::from(name.as_str()), name, path, kind: Kind::Folder, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false }
 }
 
 /// A folder's visible subfolders, in natural order (a tree's children, a crumb's menu); a computer's shares.
@@ -1234,7 +1298,7 @@ pub fn subfolders(dir: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = match std::fs::read_dir(dir) {
         Ok(rd) => rd
             .flatten()
-            .filter(|e| e.metadata().is_ok_and(|m| m.is_dir() && m.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) == 0))
+            .filter(|e| e.metadata().is_ok_and(|m| m.is_dir() && !left_out(m.file_attributes())))
             .map(|e| e.path())
             .collect(),
         Err(_) => Vec::new(),
@@ -1252,7 +1316,7 @@ pub fn entries(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
             let Ok(md) = e.metadata() else { continue };
-            if md.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0 {
+            if left_out(md.file_attributes()) {
                 continue;
             }
             let p = e.path();
@@ -1279,6 +1343,12 @@ pub fn split_typed(text: &str) -> (String, String) {
 
 /// "Local Disk (C:)" and friends, by letter. Not-ready drives (an empty card reader) keep the generic label.
 pub fn drives() -> Vec<Row> {
+    drives_labelled(true)
+}
+
+/// The drives; `labels` false skips asking each volume (an optical drive spinning up, a sleeping disk) and
+/// names them "Local Disk (C:)" and so on.
+pub fn drives_labelled(labels: bool) -> Vec<Row> {
     let mask = unsafe { GetLogicalDrives() };
     let mut rows = Vec::new();
     for i in 0..26u32 {
@@ -1299,15 +1369,15 @@ pub fn drives() -> Vec<Row> {
                 },
                 None => format!("Network Drive ({letter}:)"),
             };
-            rows.push(Row { name_h: HSTRING::from(name.as_str()), name, path: PathBuf::from(root), kind: Kind::Drive, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false });
+            rows.push(Row { name_h: HSTRING::from(name.as_str()), name, path: PathBuf::from(root), kind: Kind::Drive, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false });
             continue;
         }
         let mut label = [0u16; 261];
-        let ok = unsafe { GetVolumeInformationW(&root_h, Some(&mut label), None, None, None, None).is_ok() };
+        let ok = labels && unsafe { GetVolumeInformationW(&root_h, Some(&mut label), None, None, None, None).is_ok() };
         let label = if ok { String::from_utf16_lossy(&label[..label.iter().position(|&c| c == 0).unwrap_or(0)]) } else { String::new() };
         let label = if label.is_empty() { if kind == DRIVE_REMOVABLE { "Removable Disk".into() } else { "Local Disk".into() } } else { label };
         let name = format!("{label} ({letter}:)");
-        rows.push(Row { name_h: HSTRING::from(name.as_str()), name, path: PathBuf::from(root), kind: Kind::Drive, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false });
+        rows.push(Row { name_h: HSTRING::from(name.as_str()), name, path: PathBuf::from(root), kind: Kind::Drive, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false });
     }
     rows
 }
@@ -1642,6 +1712,43 @@ impl Drop for Watcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn share_roots_of_network_paths() {
+        assert_eq!(share_root(Path::new(r"\\nas\photos\2026\june")).as_deref(), Some(r"\\nas\photos"));
+        assert_eq!(share_root(Path::new(r"\\nas\photos\")).as_deref(), Some(r"\\nas\photos"));
+        assert_eq!(share_root(Path::new(r"\\nas")), None);
+        assert_eq!(share_root(Path::new(r"\\?\C:\x")), None);
+        assert_eq!(share_root(Path::new(r"C:\Users")), None);
+    }
+
+    /// Hidden files: left out, or listed with the toggle on; Windows' protected files (hidden and system) never.
+    #[test]
+    fn hidden_files_follow_the_toggle() {
+        use windows::Win32::Storage::FileSystem::{FILE_FLAGS_AND_ATTRIBUTES, SetFileAttributesW};
+        let dir = std::env::temp_dir().join(format!("looker-hidden-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        for f in ["a.png", "secret.png", "desktop.ini"] {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        let set = |name: &str, attrs: u32| unsafe {
+            SetFileAttributesW(&HSTRING::from(dir.join(name).as_os_str()), FILE_FLAGS_AND_ATTRIBUTES(attrs)).unwrap();
+        };
+        set(".git", FILE_ATTRIBUTE_HIDDEN);
+        set("secret.png", FILE_ATTRIBUTE_HIDDEN);
+        set("desktop.ini", FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
+        let names = |(folders, files): (Vec<PathBuf>, Vec<PathBuf>)| folders.iter().chain(&files).map(|p| folder_name(p)).collect::<Vec<_>>();
+        set_show_hidden(false);
+        assert_eq!(names(entries(&dir)), vec!["a.png"]);
+        set_show_hidden(true);
+        assert_eq!(names(entries(&dir)), vec![".git", "a.png", "secret.png"]);
+        let mut err = None;
+        let rows = list_folder(&dir, false, &mut err);
+        assert!(rows.iter().any(|r| r.name == "secret.png" && r.hidden) && rows.iter().any(|r| r.name == "a.png" && !r.hidden));
+        set_show_hidden(false);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn same_path_folds_case_and_trailing_separators() {

@@ -590,6 +590,15 @@ impl App {
                 "This folder is empty"
             };
             g.text(&wide(msg), &g.fonts.body, rect(list.left, list.top + 12.0, list.right - list.left, 24.0), rgb(t.placeholder), Align::Center);
+            if msg == explorer::SIGN_IN_ERROR {
+                let label = "Sign in\u{2026}";
+                let bw = (g.measure(&wide(label), &g.fonts.body) + 32.0).ceil().max(120.0);
+                let b = rect(g.snap((list.left + list.right - bw) / 2.0), g.snap(list.top + 46.0), bw, 30.0);
+                self.hits.add(Hit::ExplorerSignIn, b);
+                let st = self.state(Hit::ExplorerSignIn, true);
+                let fg = crate::ui::button_frame(g, b, crate::ui::Kind::Standard, &st);
+                g.text(&wide(label), &g.fonts.body, b, fg, Align::Center);
+            }
         }
         for vi in first..last {
             let Some(r) = self.explorer.row(vi).cloned() else { break };
@@ -638,7 +647,7 @@ impl App {
                     ui::stroke(g, row, 4.0, gfx::rgba(t.accent, hover));
                 }
             }
-            let faded = if r.kind == Kind::Other || self.explorer.is_cut(&r.path) { 0.45 } else { 1.0 };
+            let faded = if r.kind == Kind::Other || r.hidden || self.explorer.is_cut(&r.path) { 0.45 } else { 1.0 };
             // On the solid accent everything is white.
             let ink = |c: u32| if lit { rgb(t.on_accent) } else { gfx::rgba(c, faded) };
             let RowLook { badge, is_audio, is_text, .. } = row_look(&r, icon_h);

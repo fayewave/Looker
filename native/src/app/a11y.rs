@@ -453,6 +453,7 @@ impl App {
             }
             Hit::AudioPrev | Hit::AudioNext | Hit::AudioLoop | Hit::TextButton(_) | Hit::TextFoot(_) | Hit::TextTabNew | Hit::TextTabClose(_) => named(self, "Button"),
             Hit::ExplorerBack | Hit::ExplorerForward | Hit::ExplorerUp | Hit::ExplorerHistory | Hit::ExplorerBookmarks | Hit::ExplorerCollections | Hit::ExplorerGroup | Hit::ExplorerLayout | Hit::ExplorerBrowse | Hit::CrumbMore => named(self, "Button"),
+            Hit::ExplorerSignIn => Info::button("Sign in"),
             Hit::RailIcon(_) => named(self, "Section"),
             Hit::PageClose => Info::button("Close Settings").help("Esc"),
             Hit::PageLink(_) | Hit::PickerDone | Hit::PickerCancel | Hit::LandingFolder | Hit::RecentClear | Hit::GetExtension | Hit::DefaultHint | Hit::ArchiveBack | Hit::ArchiveForward | Hit::ArchiveUp | Hit::ArchiveExtractAll | Hit::ArchiveExtractTo | Hit::ArchiveCancel | Hit::AudioClear | Hit::RipCancel | Hit::ExtractCancel | Hit::PasteCancel | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::PathClear | Hit::ExplorerFilterClear | Hit::DialogFieldClear => {

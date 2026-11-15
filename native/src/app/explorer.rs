@@ -990,6 +990,33 @@ impl App {
         self.explorer.browse.set([on as u8 as f32], Instant::now());
         self.explorer.focused = on;
         self.layout_changed();
+        self.update_restart();
+    }
+
+    /// What Windows starts again after a crash or a hang (`RegisterApplicationRestart`, once Looker has run a
+    /// minute): browse mode with the tabs as saved (`--explorer`), else the file showing. Explorer users lose
+    /// little, as tabs are saved on every navigation. Only the installed package: a dev or test run that
+    /// crashed must not come back (in front of a game).
+    pub(super) fn update_restart(&mut self) {
+        use windows::Win32::System::Recovery::{RESTART_NO_PATCH, RESTART_NO_REBOOT, RegisterApplicationRestart};
+        static LAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        if !crate::store::packaged() || std::env::var_os("LOOKER_NEW_INSTANCE").is_some() {
+            return;
+        }
+        let args = if self.browsing() {
+            "--explorer".to_string()
+        } else {
+            self.current_path().map(|p| format!("\"{}\"", p.display())).unwrap_or_default()
+        };
+        let Ok(mut last) = LAST.lock() else { return };
+        if last.as_deref() == Some(args.as_str()) {
+            return;
+        }
+        let wide: Vec<u16> = args.encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            let _ = RegisterApplicationRestart(windows::core::PCWSTR(wide.as_ptr()), RESTART_NO_PATCH | RESTART_NO_REBOOT);
+        }
+        *last = Some(args);
     }
 
     /// Opened as the file manager (`folderhandler.rs`: a folder or drive opened in Windows, or Win+E, with "Open
@@ -1020,6 +1047,7 @@ impl App {
             self.toggle_browse();
         }
         self.explorer.focused = true;
+        self.update_restart();
         self.invalidate();
     }
 
@@ -1029,6 +1057,7 @@ impl App {
             self.settings.explorer_width = 0.0;
             settings::save(&self.settings);
             self.layout_changed();
+            self.update_restart();
         }
     }
 
@@ -1459,6 +1488,36 @@ impl App {
         self.explorer.watcher = None;
         self.store_view();
         self.relist();
+    }
+
+    /// The empty list's "Sign in…": Windows' credential prompt for the share, then the folder read again.
+    pub(super) fn explorer_sign_in(&mut self) {
+        let Some(share) = self.explorer.folder().as_deref().and_then(explorer::share_root) else { return };
+        let owner = self.hwnd.0 as isize;
+        crate::fileops::spawn(self.hwnd, true, move || crate::fileops::Done::SignedIn(explorer::sign_in(owner, &share)));
+    }
+
+    pub(super) fn on_signed_in(&mut self, r: Result<bool, String>) {
+        match r {
+            Ok(true) => {
+                if let Some(p) = self.explorer.place.clone() {
+                    self.explorer_list(p, false);
+                }
+            }
+            Ok(false) => {}
+            Err(why) => self.show_toast(format!("Couldn't sign in: {why}"), false),
+        }
+    }
+
+    /// Hidden files, for every folder: the list, the trees and the columns read again.
+    pub(super) fn toggle_hidden(&mut self) {
+        self.settings.explorer_hidden = !self.settings.explorer_hidden;
+        settings::save(&self.settings);
+        explorer::set_show_hidden(self.settings.explorer_hidden);
+        self.explorer.children.retain(|k, _| k == NET_KEY);
+        self.relist();
+        self.columns_refresh();
+        self.invalidate();
     }
 
     pub(super) fn set_explorer_group(&mut self, g: Group) {
@@ -2236,12 +2295,45 @@ impl App {
     }
 
     /// Places' folders and drives, and the mapped network drives, read once (again after F5).
+    /// The drives' labels are read on a thread (asking a volume can stall for seconds: an optical drive spinning
+    /// up, a sleeping disk): waited for briefly so the sidebar doesn't change under the eye, else shown with
+    /// plain labels and filled in when they come (`on_drives`).
     fn read_places(&mut self) {
-        if self.explorer.places.is_none() {
-            let drives = explorer::drives();
+        if self.explorer.places.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let hwnd = self.hwnd.0 as isize;
+        let spawned = std::thread::Builder::new()
+            .name("drives".into())
+            .spawn(move || {
+                let drives = explorer::drives();
+                let _ = tx.send(drives.clone());
+                let ptr = Box::into_raw(Box::new(drives));
+                unsafe {
+                    if PostMessageW(Some(HWND(hwnd as _)), explorer::WM_DRIVES, WPARAM(0), LPARAM(ptr as isize)).is_err() {
+                        drop(Box::from_raw(ptr));
+                    }
+                }
+            })
+            .is_ok();
+        let drives = spawned
+            .then(|| rx.recv_timeout(std::time::Duration::from_millis(60)).ok())
+            .flatten()
+            .unwrap_or_else(|| explorer::drives_labelled(false));
+        self.explorer.net_drives = explorer::network_drives_of(&drives);
+        self.explorer.places = Some((explorer::known_places(), drives));
+        self.explorer.cloud = explorer::cloud_places();
+    }
+
+    /// The drives with their labels, from `read_places`' thread: swapped in when they differ.
+    pub(super) fn on_drives(&mut self, drives: Vec<Row>) {
+        let Some((_, old)) = &mut self.explorer.places else { return };
+        let same = old.len() == drives.len() && old.iter().zip(&drives).all(|(a, b)| a.name == b.name && a.path == b.path);
+        if !same {
+            *old = drives.clone();
             self.explorer.net_drives = explorer::network_drives_of(&drives);
-            self.explorer.places = Some((explorer::known_places(), drives));
-            self.explorer.cloud = explorer::cloud_places();
+            self.invalidate();
         }
     }
 
@@ -3623,6 +3715,7 @@ impl App {
                 Hit::ExplorerCard
                     | Hit::ExplorerList
                     | Hit::ExplorerRow(_)
+                    | Hit::ExplorerSignIn
                     | Hit::ExplorerBack
                     | Hit::ExplorerForward
                     | Hit::ExplorerUp

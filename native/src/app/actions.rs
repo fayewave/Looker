@@ -678,6 +678,7 @@ impl App {
             Done::Ripped { out, result } => self.on_ripped(out, result),
             Done::Extracted(r) => self.on_extracted(r),
             Done::EditsPasted(r) => self.on_edits_pasted(r),
+            Done::SignedIn(r) => self.on_signed_in(r),
             other => self.on_explorer_file_op(other),
         }
     }

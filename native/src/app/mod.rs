@@ -243,6 +243,8 @@ enum Hit {
     ExplorerCard,
     ExplorerList,
     ExplorerRow(usize),
+    /// The empty list's "Sign in…" under a share's credential error.
+    ExplorerSignIn,
     ExplorerGrip,
     ExplorerBack,
     ExplorerForward,
@@ -955,6 +957,7 @@ impl App {
             settings::save(&self.settings);
         }
         self.trail.record(&path);
+        self.update_restart();
         // Open with's apps for this type, found off the UI thread so the menu opens at once.
         crate::shellverbs::warm(&path);
         self.explorer_follow();

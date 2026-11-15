@@ -455,6 +455,7 @@ impl App {
                             | Hit::AudioClear
                             | Hit::ModelCube
                             | Hit::ExplorerBack
+                            | Hit::ExplorerSignIn
                             | Hit::ExplorerForward
                             | Hit::Crumb(_)
                             | Hit::CrumbMore
@@ -721,6 +722,7 @@ impl App {
                             Some(Hit::StripCell(i)) => self.open_strip_item(i),
                             Some(Hit::ExplorerRow(i)) => self.explorer_click(i),
                             Some(Hit::ExplorerBack) => self.explorer_back(),
+                            Some(Hit::ExplorerSignIn) => self.explorer_sign_in(),
                             Some(Hit::ExplorerForward) => self.explorer_forward(),
                             Some(Hit::Crumb(i)) => self.crumb_click(i),
                             Some(Hit::CrumbMore) => self.open_crumb_menu(),
@@ -1402,6 +1404,11 @@ impl App {
                 }
                 crate::explorer::WM_DRAG_OUT => {
                     self.explorer_drag_out();
+                    Some(LRESULT(0))
+                }
+                crate::explorer::WM_DRIVES => {
+                    let d = Box::from_raw(lp.0 as *mut Vec<crate::explorer::Row>);
+                    self.on_drives(*d);
                     Some(LRESULT(0))
                 }
                 crate::explorer::WM_SUBFOLDERS => {

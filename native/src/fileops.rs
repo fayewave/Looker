@@ -68,6 +68,8 @@ pub enum Done {
     MetaWritten { results: Vec<(PathBuf, Vec<(crate::metawrite::Field, Option<String>)>, Result<(), String>)> },
     /// An edit saved (app/edit.rs): the photo, the file written (or why not), and whether it was a copy.
     Edited { path: PathBuf, out: Result<PathBuf, String>, copy: bool },
+    /// The list's "Sign in…" for a share: signed in (true), cancelled (false), or why not.
+    SignedIn(Result<bool, String>),
     /// Paste edits onto photos picked in the explorer (app/batchedit.rs).
     EditsPasted(crate::app::PasteResult),
 }
@@ -810,6 +812,41 @@ mod tests {
         // Something gone since: a failure, not a panic.
         let t = transfer(&[src.join("missing.txt")], &dest, true, Origin::User, None);
         assert!(t.pairs.is_empty() && t.failed.len() == 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Paths past 260 characters (the manifest's longPathAware): listed, decoded through WIC, renamed, copied
+    /// through the copy engine.
+    #[test]
+    fn long_paths_work() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        }
+        let root = std::env::temp_dir().join(format!("looker-long-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut deep = root.clone();
+        while deep.as_os_str().len() < 300 {
+            deep.push("a folder name that goes on for a while");
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        let png = deep.join("photo.png");
+        image::RgbaImage::from_pixel(4, 3, image::Rgba([200, 30, 30, 255])).save(&png).unwrap();
+        assert!(png.as_os_str().len() > 300);
+
+        let (_, files) = crate::explorer::entries(&deep);
+        assert_eq!(files, vec![png.clone()]);
+        let f = wic().unwrap();
+        let d = crate::imaging::decode(&f, &png, 64, 64, true);
+        assert!(d.is_ok(), "{:?}", d.err());
+
+        let renamed = rename(&png, "renamed").unwrap();
+        assert!(renamed.exists());
+        let into = deep.join("into");
+        std::fs::create_dir(&into).unwrap();
+        let t = transfer(std::slice::from_ref(&renamed), &into, true, Origin::User, None);
+        assert!(t.failed.is_empty(), "{:?}", t.failed);
+        assert_eq!(t.pairs, vec![(renamed.clone(), into.join("renamed.png"))]);
+        assert!(into.join("renamed.png").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

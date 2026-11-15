@@ -761,7 +761,7 @@ impl App {
                     ui::stroke(g, row, 4.0, gfx::rgba(t.accent, hover));
                 }
             }
-            let faded = if r.kind == Kind::Other || self.explorer.is_cut(&r.path) { 0.45 } else { 1.0 };
+            let faded = if r.kind == Kind::Other || r.hidden || self.explorer.is_cut(&r.path) { 0.45 } else { 1.0 };
             let ink = |c: u32| if lit { rgb(t.on_accent) } else { gfx::rgba(c, faded) };
             let look = super::explorer_view::row_look(&r, icon_h);
             if r.kind == Kind::Image && !look.is_audio {
