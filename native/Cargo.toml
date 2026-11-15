@@ -10,12 +10,16 @@ hayro-jpeg2000 = "0.4.0"
 image = { version = "0.25.10", default-features = false, features = ["gif", "png", "webp", "tga", "pnm", "qoi", "ico", "dds", "exr", "hdr"] }
 jxl-oxide = { version = "0.12.6", features = ["moxcms"] }
 kamadak-exif = "0.6.1"
+roxmltree = "0.21.2"
+serde = "1.0.229"
 serde_json = "1"
+toml = { version = "1.2.1", default-features = false, features = ["parse", "serde"] }
 windows-collections = "0.3"
 windows-core = "0.62"
 windows-future = "0.3"
 windows-numerics = "0.3"
 xcf = "0.4.0"
+yaml-rust2 = { version = "0.13.0", default-features = false }
 # 3MF models are zips (deflate only).
 zip = { version = "2", default-features = false, features = ["deflate"] }
 

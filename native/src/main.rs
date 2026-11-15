@@ -40,6 +40,7 @@ mod shellverbs;
 mod spell;
 mod store;
 mod subs;
+mod syntax;
 mod substyle;
 mod tags;
 mod textedit;

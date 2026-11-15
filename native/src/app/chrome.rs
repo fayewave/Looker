@@ -336,6 +336,7 @@ impl App {
             Hit::TextButton(7) => "Replace (Ctrl+H)",
             Hit::TextFoot(0) => "Encoding",
             Hit::TextFoot(1) => "Line endings",
+            Hit::TextFoot(3) => "Go to the next problem",
             Hit::TextTabNew => "New tab (Ctrl+N)",
             Hit::TextTabClose(_) => "Close tab (Ctrl+W)",
             Hit::AudioPrev => "Previous file (\u{2190})",

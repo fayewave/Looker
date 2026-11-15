@@ -70,13 +70,15 @@ pub struct TextEdit {
     undo: Vec<Step>,
     redo: Vec<Step>,
     last: Kind,
+    /// The lowest position changed since `take_changed_from` last asked (the text's colouring is good before it).
+    changed_from: usize,
 }
 
 impl TextEdit {
     pub fn new(s: &str) -> TextEdit {
         let text: Vec<u16> = s.encode_utf16().collect();
         let end = text.len();
-        TextEdit { text, caret: end, anchor: end, undo: Vec::new(), redo: Vec::new(), last: Kind::Other }
+        TextEdit { text, caret: end, anchor: end, undo: Vec::new(), redo: Vec::new(), last: Kind::Other, changed_from: 0 }
     }
 
     pub fn text(&self) -> String {
@@ -219,6 +221,7 @@ impl TextEdit {
     /// `a..b` becomes `with`, the caret after it; recorded in the open undo step.
     fn replace(&mut self, a: usize, b: usize, with: &[u16]) {
         let removed: Vec<u16> = self.text.splice(a..b, with.iter().copied()).collect();
+        self.changed_from = self.changed_from.min(a);
         self.caret = a + with.len();
         self.anchor = self.caret;
         if let Some(step) = self.undo.last_mut() {
@@ -354,10 +357,16 @@ impl TextEdit {
         self.replace(0, n, &[]);
     }
 
+    /// The lowest position changed since the last call (usize::MAX: nothing; 0 for a new text).
+    pub fn take_changed_from(&mut self) -> usize {
+        std::mem::replace(&mut self.changed_from, usize::MAX)
+    }
+
     pub fn undo(&mut self) -> bool {
         let Some(step) = self.undo.pop() else { return false };
         for c in step.changes.iter().rev() {
             self.text.splice(c.at..c.at + c.inserted.len(), c.removed.iter().copied());
+            self.changed_from = self.changed_from.min(c.at);
         }
         (self.caret, self.anchor) = step.before;
         self.redo.push(step);
@@ -369,6 +378,7 @@ impl TextEdit {
         let Some(step) = self.redo.pop() else { return false };
         for c in &step.changes {
             self.text.splice(c.at..c.at + c.removed.len(), c.inserted.iter().copied());
+            self.changed_from = self.changed_from.min(c.at);
         }
         (self.caret, self.anchor) = step.after;
         self.undo.push(step);

@@ -74,6 +74,8 @@ it keeps itself up to date.
 
 - Text files open in a tabbed editor with a File/Edit/View menu bar, find and replace, spell check, Markdown and
   printing; big files scroll smoothly, and open tabs come back next time.
+- JSON, XML, YAML, TOML, INI, CSV and Valve KeyValues files are colour-coded and checked as you type: a mistake
+  gets a squiggle and a message saying what's wrong, and matching brackets light up.
 - Works with screen readers.
 
 <img src="brand/screenshots/readme-light.jpg" alt="The Light theme, with the file explorer beside the photo" width="700">

@@ -1444,7 +1444,7 @@ impl App {
                     self.on_model_loaded(*l);
                     Some(LRESULT(0))
                 }
-                crate::spell::WM_SPELLED => {
+                crate::spell::WM_SPELLED | crate::syntax::WM_CHECKED => {
                     self.invalidate();
                     Some(LRESULT(0))
                 }

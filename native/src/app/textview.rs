@@ -22,6 +22,7 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::Interface;
 
 use super::*;
+use crate::syntax::{Lang, Problem, Tok};
 use crate::textedit::{Move, TextEdit};
 use crate::ui::{Entry, TextField};
 use super::texttabs::FontSpec;
@@ -204,6 +205,19 @@ pub(super) struct TextView {
     md_view: bool,
     /// Markdown's colours (markup dimmed, links and list markers in the accent, code), on the window's device.
     md_brushes: Option<[ID2D1SolidColorBrush; 3]>,
+    /// Code (syntax.rs): each line's starting lexer state, as far as it's been worked out, for `syn_version` and
+    /// `syn_lang` (an edit keeps the states before its line).
+    syn_states: Vec<crate::syntax::State>,
+    syn_version: u64,
+    syn_lang: Option<Lang>,
+    /// The colours as brushes (`syn_index`), made for the theme in the key (`syn_key`).
+    syn_brushes: Option<(u64, Vec<windows::core::IUnknown>)>,
+    /// The checker's problems and what they're of (version, language); what was last sent to it.
+    problems: Vec<Problem>,
+    problems_key: (u64, Option<Lang>),
+    check_sent: (u64, Option<Lang>),
+    /// The brackets matching at the caret, for (version, caret).
+    brackets: Option<((u64, usize), Option<(usize, usize)>)>,
     edit: TextEdit,
     pub(super) encoding: Encoding,
     pub(super) eol: Eol,
@@ -255,6 +269,50 @@ pub(super) struct TextView {
     /// put a line break into the text).
     swallow_enter: bool,
     error: Option<String>,
+}
+
+/// Code's colours, by `syn_index`: key, string, number, literal, punctuation, comment, tag, attribute,
+/// section, then CSV's columns 1-5 (column 0 is the text's own colour).
+const SYN_COLOURS: usize = 14;
+
+fn syn_colours(t: &theme::Theme) -> [windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F; SYN_COLOURS] {
+    let (key, string, number, lit, tag) = if t.dark { (0x8CC4FF, 0xB5D98C, 0xF0B46E, 0xD7A2F2, 0x7FD4D4) } else { (0x1F5FBF, 0x3D7A1E, 0xA35200, 0x8A3FB8, 0x137070) };
+    [rgb(key), rgb(string), rgb(number), rgb(lit), gfx::rgba(t.text, 0.55), gfx::rgba(t.text, 0.45), rgb(tag), rgb(key), rgb(tag), rgb(key), rgb(string), rgb(number), rgb(lit), rgb(tag)]
+}
+
+fn syn_index(t: Tok) -> Option<usize> {
+    Some(match t {
+        Tok::Key => 0,
+        Tok::Str => 1,
+        Tok::Num => 2,
+        Tok::Lit => 3,
+        Tok::Punct => 4,
+        Tok::Comment => 5,
+        Tok::Tag => 6,
+        Tok::Attr => 7,
+        Tok::Section => 8,
+        Tok::Col(0) | Tok::Head(0) => return None,
+        Tok::Col(k) | Tok::Head(k) => 8 + k as usize,
+    })
+}
+
+/// `s` cut with an ellipsis to fit `w` DIPs.
+fn fit_text(g: &Gfx, s: &str, fmt: &IDWriteTextFormat, w: f32) -> String {
+    if g.measure(&wide(s), fmt) <= w {
+        return s.to_string();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let (mut lo, mut hi) = (0, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let t: String = chars[..mid].iter().collect::<String>() + "\u{2026}";
+        if g.measure(&wide(&t), fmt) <= w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    chars[..lo].iter().collect::<String>().trim_end().to_string() + "\u{2026}"
 }
 
 fn decode_text(b: &[u8]) -> (String, Encoding) {
@@ -356,6 +414,14 @@ impl TextView {
             fences_version: u64::MAX,
             md_view: false,
             md_brushes: None,
+            syn_states: Vec::new(),
+            syn_version: u64::MAX,
+            syn_lang: None,
+            syn_brushes: None,
+            problems: Vec::new(),
+            problems_key: (u64::MAX, None),
+            check_sent: (u64::MAX, None),
+            brackets: None,
             edit,
             encoding,
             eol,
@@ -487,7 +553,161 @@ impl TextView {
 
     pub(super) fn device_lost(&mut self) {
         self.md_brushes = None;
+        self.syn_brushes = None;
         self.drop_layouts();
+    }
+
+    /// A code file's language (coloured and checked), by its name.
+    pub(super) fn lang(&self) -> Option<Lang> {
+        if self.untitled > 0 { None } else { Lang::of(&self.path) }
+    }
+
+    /// The lexer state line `i` starts in, working out the lines before it that aren't known yet.
+    fn syn_state(&mut self, i: usize, lang: Lang) -> crate::syntax::State {
+        if self.syn_lang != Some(lang) {
+            self.syn_states.clear();
+            self.syn_lang = Some(lang);
+            self.syn_version = self.version;
+            self.edit.take_changed_from();
+        }
+        if self.syn_version != self.version {
+            let from = self.edit.take_changed_from();
+            if from != usize::MAX {
+                let l = self.line_of(from.min(self.edit.units().len()));
+                self.syn_states.truncate(l + 1);
+            }
+            self.syn_version = self.version;
+        }
+        if self.syn_states.is_empty() {
+            self.syn_states.push(crate::syntax::first_state(lang));
+        }
+        let mut out = Vec::new();
+        while self.syn_states.len() <= i {
+            let k = self.syn_states.len() - 1;
+            let (a, b) = self.line_range(k);
+            let st = self.syn_states[k];
+            out.clear();
+            let next = crate::syntax::lex(lang, &self.edit.units()[a..b], st, &mut out);
+            self.syn_states.push(next);
+        }
+        self.syn_states[i]
+    }
+
+    /// Line `i`'s coloured spans (from its start).
+    fn syn_spans(&mut self, i: usize, lang: Lang) -> Vec<crate::syntax::Span> {
+        let st = self.syn_state(i, lang);
+        let (a, b) = self.line_range(i);
+        let mut out = Vec::new();
+        crate::syntax::lex(lang, &self.edit.units()[a..b], st, &mut out);
+        out
+    }
+
+    /// The brushes for the theme in use, made again (and the lines laid out again) when it changes.
+    fn syn_palette(&mut self, g: &Gfx) {
+        let t = theme::t();
+        let key = ((t.text as u64) << 1) | t.dark as u64 | ((t.sidebar as u64) << 32);
+        if self.syn_brushes.as_ref().is_some_and(|b| b.0 == key) {
+            return;
+        }
+        let v: Vec<windows::core::IUnknown> = syn_colours(t).iter().filter_map(|c| unsafe { g.dev.dc.CreateSolidColorBrush(c, None).ok().and_then(|b| b.cast().ok()) }).collect();
+        if v.len() == SYN_COLOURS {
+            self.syn_brushes = Some((key, v));
+            self.drop_layouts();
+        }
+    }
+
+    /// Code's colours on line `i`'s layout: comments in italics, a CSV's header row bold.
+    fn style_code(&mut self, l: &IDWriteTextLayout, i: usize, lang: Lang) {
+        let Some((_, brushes)) = self.syn_brushes.clone() else { return };
+        for s in self.syn_spans(i, lang) {
+            let r = DWRITE_TEXT_RANGE { startPosition: s.a as u32, length: (s.b - s.a) as u32 };
+            unsafe {
+                if let Some(k) = syn_index(s.tok) {
+                    let _ = l.SetDrawingEffect(&brushes[k], r);
+                }
+                match s.tok {
+                    Tok::Comment => {
+                        let _ = l.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, r);
+                    }
+                    Tok::Head(_) | Tok::Section => {
+                        let _ = l.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, r);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// The bracket at the caret (just after it, else just before) and the one it pairs with, if any; brackets
+    /// inside strings and comments don't count.
+    fn bracket_pair(&mut self, lang: Lang) -> Option<(usize, usize)> {
+        let key = (self.version, self.edit.caret());
+        if let Some((k, v)) = self.brackets {
+            if k == key {
+                return v;
+            }
+        }
+        let v = self.find_brackets(lang);
+        self.brackets = Some((key, v));
+        v
+    }
+
+    fn find_brackets(&mut self, lang: Lang) -> Option<(usize, usize)> {
+        let caret = self.edit.caret();
+        let len = self.edit.units().len();
+        for pos in [Some(caret), caret.checked_sub(1)].into_iter().flatten() {
+            if pos >= len {
+                continue;
+            }
+            let c = self.edit.units()[pos];
+            let Some((open, close, forward)) = crate::syntax::BRACKETS.iter().find_map(|&(o, cl)| if c == o { Some((o, cl, true)) } else if c == cl { Some((o, cl, false)) } else { None }) else { continue };
+            let line = self.line_of(pos);
+            let brackets_on = |tv: &mut TextView, li: usize| -> Vec<usize> {
+                let a = tv.line_range(li).0;
+                let spans = tv.syn_spans(li, lang);
+                let u = tv.edit.units();
+                spans.iter().filter(|s| s.tok == Tok::Punct && s.b == s.a + 1).map(|s| a + s.a).filter(|&p| u[p] == open || u[p] == close).collect()
+            };
+            if !brackets_on(self, line).contains(&pos) {
+                continue;
+            }
+            let n = self.line_count();
+            let mut depth = 0i32;
+            let mut li = line;
+            for _ in 0..20_000 {
+                let mut ps = brackets_on(self, li);
+                if forward {
+                    ps.retain(|&p| p >= pos);
+                } else {
+                    ps.retain(|&p| p <= pos);
+                    ps.reverse();
+                }
+                for p in ps {
+                    let u = self.edit.units()[p];
+                    depth += if (u == open) == forward { 1 } else { -1 };
+                    if depth == 0 {
+                        return Some(if forward { (pos, p) } else { (p, pos) });
+                    }
+                }
+                if forward {
+                    li += 1;
+                    if li >= n {
+                        break;
+                    }
+                } else if li == 0 {
+                    break;
+                } else {
+                    li -= 1;
+                }
+            }
+            return None;
+        }
+        None
+    }
+
+    /// The problems drawn now: the checker's for this very text (an edit hides them until it has looked again).
+    fn live_problems(&self) -> &[Problem] {
+        if self.problems_key == (self.version, self.lang()) { &self.problems } else { &[] }
     }
 
     /// Which lines are inside a ``` fence (worked out again when the text changes).
@@ -754,6 +974,8 @@ impl TextView {
             let l = unsafe { g.text.dwrite.CreateTextLayout(&self.edit.units()[a..b], &fmt, if wrap { width.max(1.0) } else { 1.0e6 }, 1.0e6).ok()? };
             if self.md_view {
                 self.style_markdown(g, &l, i);
+            } else if let Some(lang) = self.lang() {
+                self.style_code(&l, i, lang);
             }
             let mut m = DWRITE_TEXT_METRICS::default();
             unsafe {
@@ -1044,6 +1266,9 @@ impl App {
             tv.md_view = md_view;
             tv.drop_layouts();
         }
+        if tv.lang().is_some() {
+            tv.syn_palette(g);
+        }
         tv.update_matches();
         let mut tops = tv.tops(g, width, wrap, Some((tv.scroll, tv.scroll + view_h)));
         // The caret into view after a key or an edit.
@@ -1079,6 +1304,7 @@ impl App {
         let fmt = tv.format(g, wrap);
         let spell_lines = (first, tops.partition_point(|&y| y < scroll + view_h).min(n));
         self.text_spell_lines(spell_lines.0, spell_lines.1);
+        self.text_check();
 
         // The card, as the explorer's and the info card's, with their shadow.
         ui::shadow(g, r.card, 9.0);
@@ -1112,6 +1338,29 @@ impl App {
             i += 1;
         }
         let match_first = tv.matches.partition_point(|m| m.1 <= tv.starts.get(first).copied().unwrap_or(0));
+        let lang = tv.lang();
+        let brackets = match lang {
+            Some(l) if focused_text && !tv.edit.has_selection() => tv.bracket_pair(l),
+            _ => None,
+        };
+        let problems: Vec<Problem> = tv.live_problems().to_vec();
+        let error_c = rgb(0xE5484D);
+        let warn_c = rgb(t.warn);
+        // Lines with a problem on them (their numbers go red): (line, warning only).
+        let mut bad_lines: Vec<(usize, bool)> = Vec::new();
+        let squiggle = |x0: f32, x1: f32, base: f32, c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F| {
+            let mut pts = Vec::new();
+            let mut x = x0;
+            let mut up = false;
+            while x <= x1 {
+                pts.push((x, if up { base - 1.5 } else { base + 0.5 }));
+                x += 2.0;
+                up = !up;
+            }
+            if pts.len() > 1 {
+                g.polyline(&pts, c, 1.0);
+            }
+        };
         for &i in &visible {
             let (a, b) = tv.line_range(i);
             let has_nl = i + 1 < n;
@@ -1162,24 +1411,46 @@ impl App {
                     g.fill(rect(ox + ex, y + et, ch_w * 0.6, eh.max(row)), sel);
                 }
             }
+            // The bracket at the caret and its partner, boxed.
+            if let Some((p, q)) = brackets {
+                for k in [p, q] {
+                    if k >= a && k < b {
+                        for m in ranges(k - a, k - a + 1) {
+                            g.fill(rect(ox + m.left, y + m.top, m.width, m.height), gfx::rgba(t.text, 0.20));
+                        }
+                    }
+                }
+            }
             g.draw_layout(&l, ox, y, rgb(t.text));
             // Spelling mistakes: a red squiggle under each.
             if spell_on {
                 for m in tv.spell.get(&i).cloned().unwrap_or_default() {
                     for h in ranges(m.start.min(b - a), m.end.min(b - a)) {
-                        let (x0, x1, base) = (ox + h.left, ox + h.left + h.width, y + h.top + h.height - 1.5);
-                        let mut pts = Vec::new();
-                        let mut x = x0;
-                        let mut up = false;
-                        while x <= x1 {
-                            pts.push((x, if up { base - 1.5 } else { base + 0.5 }));
-                            x += 2.0;
-                            up = !up;
-                        }
-                        if pts.len() > 1 {
-                            g.polyline(&pts, rgb(0xE5484D), 1.0);
-                        }
+                        squiggle(ox + h.left, ox + h.left + h.width, y + h.top + h.height - 1.5, error_c);
                     }
+                }
+            }
+            // Code's problems: red (errors) or amber (warnings) squiggles; a point one character wide.
+            let from = problems.partition_point(|p| p.b.max(p.a + 1) <= a);
+            for p in problems[from..].iter().take_while(|p| p.a <= b) {
+                let c = if p.warning { warn_c } else { error_c };
+                match bad_lines.last_mut() {
+                    Some((li, w)) if *li == i => *w &= p.warning,
+                    _ => bad_lines.push((i, p.warning)),
+                }
+                let (pa, pb) = (p.a.max(a) - a, p.b.min(b).max(p.a.max(a)) - a);
+                if pa < pb {
+                    for h in ranges(pa, pb) {
+                        squiggle(ox + h.left, ox + h.left + h.width, y + h.top + h.height - 1.5, c);
+                    }
+                } else {
+                    let (x, top, h) = unsafe {
+                        let (mut x, mut yy) = (0.0f32, 0.0f32);
+                        let mut m = DWRITE_HIT_TEST_METRICS::default();
+                        let _ = l.HitTestTextPosition(pa as u32, false, &mut x, &mut yy, &mut m);
+                        (x, m.top, m.height.max(row))
+                    };
+                    squiggle(ox + x, ox + x + ch_w.max(6.0), y + top + h - 1.5, c);
                 }
             }
         }
@@ -1206,7 +1477,12 @@ impl App {
             g.push_clip(r.gutter);
             for &i in &visible {
                 let nr = rect(r.gutter.left, oy + tops[i], r.gutter.right - r.gutter.left - 12.0, row);
-                g.text_tabular(&wide(&(i + 1).to_string()), fmt, nr, rgb(if i == caret_line { t.label } else { t.placeholder }), Align::Right);
+                let c = match bad_lines.iter().find(|b| b.0 == i) {
+                    Some((_, true)) => warn_c,
+                    Some(_) => error_c,
+                    None => rgb(if i == caret_line { t.label } else { t.placeholder }),
+                };
+                g.text_tabular(&wide(&(i + 1).to_string()), fmt, nr, c, Align::Right);
             }
             g.pop_clip();
         }
@@ -1218,6 +1494,16 @@ impl App {
             let track_h = r.track.bottom - r.track.top;
             let thumb_h = (track_h * view_h / total_h).max(28.0);
             let ty = r.track.top + (track_h - thumb_h) * scroll / max_scroll;
+            // Where the problems are, marked on the track.
+            let mut last_y = f32::MIN;
+            for p in problems.iter().take(2000) {
+                let li = tv.line_of(p.a.min(tv.edit.units().len()));
+                let my = (r.track.top + track_h * tops.get(li).copied().unwrap_or(0.0) / total_h.max(1.0)).round();
+                if my - last_y >= 2.0 {
+                    g.fill(rect(r.track.left, my, ui::SCROLL_W, 2.0), if p.warning { warn_c } else { error_c });
+                    last_y = my;
+                }
+            }
             self.hits.add(Hit::TextScroll, D2D_RECT_F { left: r.track.left - 2.0, right: r.track.right + 2.0, ..r.track });
             let lit = self.fades.hover(Hit::TextScroll, held || self.hover == Some(Hit::TextScroll));
             ui::scroll_thumb(g, rect(r.track.left, ty, ui::SCROLL_W, thumb_h), lit);
@@ -1408,10 +1694,85 @@ impl App {
             let fg = ui::quiet_frame(g, cr, ui::Kind::Standard, &st);
             g.text(&wide(&label), &g.fonts.caption, cr, fg, Align::Center);
         }
+        let mut note_left = x;
         if let Some(note) = note {
             let w = g.measure(&wide(&note), &g.fonts.caption).ceil() + 12.0;
+            note_left = x - w - 4.0;
             g.text(&wide(&note), &g.fonts.caption, rect(x - w - 4.0, ft, w, FOOT_H), rgb(if self.text.cur().is_some_and(|tv| tv.disk_changed) { t.warn } else { t.label }), Align::Center);
         }
+        // A code file's check: "Valid JSON", or its first problem (a button to the next one).
+        let Some(tv) = self.text.cur_mut() else { return };
+        let Some(lang) = tv.lang().filter(|_| !tv.read_only && tv.problems_key.1 == tv.lang()) else { return };
+        let (glyph, colour, label) = match tv.problems.first().cloned() {
+            None => (0xE930u16, rgb(t.label), format!("Valid {}", lang.name())),
+            Some(p) => {
+                let line = tv.line_of(p.a.min(tv.edit.units().len())) + 1;
+                let more = if tv.problems.len() > 1 { format!("  (+{} more)", tv.problems.len() - 1) } else { String::new() };
+                let any_error = tv.problems.iter().any(|p| !p.warning);
+                (if any_error { 0xE783 } else { 0xE7BA }, rgb(if any_error { 0xE5484D } else { t.warn }), format!("Line {line}: {}{more}", p.message))
+            }
+        };
+        let clickable = glyph != 0xE930;
+        let sx = fr.left + g.measure_tabular(&wide(&left), &g.fonts.caption).ceil() + 20.0;
+        let avail = note_left - 8.0 - sx - 30.0;
+        if avail < 40.0 {
+            return;
+        }
+        let label = fit_text(g, &label, &g.fonts.caption, avail);
+        let w = g.measure(&wide(&label), &g.fonts.caption).ceil() + 30.0;
+        let br = rect(sx, ft + 3.0, w, FOOT_H - 6.0);
+        let fg = if clickable {
+            let hit = Hit::TextFoot(3);
+            self.hits.add(hit, br);
+            let st = self.state(hit, true);
+            ui::quiet_frame(g, br, ui::Kind::Standard, &st)
+        } else {
+            rgb(t.label)
+        };
+        g.text(&[glyph], &g.fonts.caption_icons, rect(br.left + 6.0, br.top, 16.0, br.bottom - br.top), colour, Align::Center);
+        g.text(&wide(&label), &g.fonts.caption, D2D_RECT_F { left: br.left + 24.0, ..br }, fg, Align::Left);
+    }
+
+    /// The checker's results filed with their documents, and the document shown sent to it when its text (or
+    /// language) has changed since.
+    fn text_check(&mut self) {
+        let hwnd = self.hwnd;
+        let super::texttabs::TextDocs { docs, active, checker, .. } = &mut self.text;
+        if let Some(c) = checker.as_ref() {
+            for d in c.take() {
+                if let Some(tv) = docs.iter_mut().find(|t| t.id == d.doc) {
+                    tv.problems = d.problems;
+                    tv.problems_key = (d.version, tv.check_sent.1);
+                }
+            }
+        }
+        let Some(tv) = docs.get_mut(*active) else { return };
+        let Some(lang) = tv.lang().filter(|_| !tv.read_only) else { return };
+        let key = (tv.version, Some(lang));
+        if tv.check_sent == key {
+            return;
+        }
+        // Typing waits for a pause; a file just opened is checked at once.
+        let wait = tv.check_sent.0 != u64::MAX && tv.check_sent.1 == Some(lang);
+        tv.check_sent = key;
+        let job = crate::syntax::Job { doc: tv.id, version: tv.version, lang, text: tv.edit.text(), wait };
+        checker.get_or_insert_with(|| crate::syntax::Checker::start(hwnd)).want(job);
+    }
+
+    /// The foot's problem button: the caret to the next problem after it (round to the first), selecting it.
+    fn text_next_problem(&mut self) {
+        let Some(tv) = self.text.cur_mut() else { return };
+        let caret = tv.edit.caret();
+        let n = tv.edit.units().len();
+        let Some(p) = tv.problems.iter().find(|p| p.a > caret).or(tv.problems.first()).cloned() else { return };
+        tv.edit.select(p.a.min(n), p.b.min(n));
+        tv.focus = Focus::Text;
+        tv.reveal = true;
+        tv.goal_x = None;
+        tv.caret_on = true;
+        self.set_ime(true);
+        self.restart_caret();
+        self.invalidate();
     }
 
     // --- The mouse ----------------------------------------------------------------------------------
@@ -1663,6 +2024,7 @@ impl App {
         let Some(r) = self.hits.rect_of(Hit::TextFoot(i)) else { return };
         match i {
             2 => self.text_action(TextAct::Wrap),
+            3 => self.text_next_problem(),
             0 | 1 => {
                 let Some(tv) = self.text.cur() else { return };
                 let e: Vec<Entry<menus::Action>> = if i == 0 {
