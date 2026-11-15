@@ -78,7 +78,7 @@ it keeps itself up to date.
   gets a squiggle and a message saying what's wrong, and matching brackets light up.
 - Code is colour-coded too, with unmatched brackets and unclosed strings flagged: Rust, Python, JavaScript,
   TypeScript, C, C++, C#, Java, Kotlin, Swift, Go, PHP, Lua, Ruby, shell, PowerShell, batch, SQL, HTML, CSS and
-  shaders.
+  shaders. Code blocks in Markdown are coloured in the language they name.
 - Works with screen readers.
 
 <img src="brand/screenshots/readme-light.jpg" alt="The Light theme, with the file explorer beside the photo" width="700">

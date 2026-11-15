@@ -202,6 +202,8 @@ pub(super) struct TextView {
     /// Markdown: whether each line is inside a code fence, for `fences_version`; formatting on.
     fences: Vec<bool>,
     fences_version: u64,
+    /// Markdown: each fenced line's language (from its fence's ```rust) and the lexer state it starts in.
+    fence_code: Vec<Option<(Lang, crate::syntax::State)>>,
     md_view: bool,
     /// Markdown's colours (markup dimmed, links and list markers in the accent, code), on the window's device.
     md_brushes: Option<[ID2D1SolidColorBrush; 3]>,
@@ -297,6 +299,27 @@ fn syn_colours(t: &theme::Theme) -> [windows::Win32::Graphics::Direct2D::Common:
         rgb(lit),
         rgb(tag),
     ]
+}
+
+/// Coloured spans onto a line's layout: comments in italics, a CSV's header and sections bold.
+fn apply_spans(l: &IDWriteTextLayout, spans: &[crate::syntax::Span], brushes: &[windows::core::IUnknown]) {
+    for s in spans {
+        let r = DWRITE_TEXT_RANGE { startPosition: s.a as u32, length: (s.b - s.a) as u32 };
+        unsafe {
+            if let Some(k) = syn_index(s.tok) {
+                let _ = l.SetDrawingEffect(&brushes[k], r);
+            }
+            match s.tok {
+                Tok::Comment => {
+                    let _ = l.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, r);
+                }
+                Tok::Head(_) | Tok::Section => {
+                    let _ = l.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, r);
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 fn syn_index(t: Tok) -> Option<usize> {
@@ -433,6 +456,7 @@ impl TextView {
             spell_version: u64::MAX,
             suggest: None,
             fences: Vec::new(),
+            fence_code: Vec::new(),
             fences_version: u64::MAX,
             md_view: false,
             md_brushes: None,
@@ -641,23 +665,8 @@ impl TextView {
     /// Code's colours on line `i`'s layout: comments in italics, a CSV's header row bold.
     fn style_code(&mut self, l: &IDWriteTextLayout, i: usize, lang: Lang) {
         let Some((_, brushes)) = self.syn_brushes.clone() else { return };
-        for s in self.syn_spans(i, lang) {
-            let r = DWRITE_TEXT_RANGE { startPosition: s.a as u32, length: (s.b - s.a) as u32 };
-            unsafe {
-                if let Some(k) = syn_index(s.tok) {
-                    let _ = l.SetDrawingEffect(&brushes[k], r);
-                }
-                match s.tok {
-                    Tok::Comment => {
-                        let _ = l.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, r);
-                    }
-                    Tok::Head(_) | Tok::Section => {
-                        let _ = l.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, r);
-                    }
-                    _ => {}
-                }
-            }
-        }
+        let spans = self.syn_spans(i, lang);
+        apply_spans(l, &spans, &brushes);
     }
 
     /// The bracket at the caret (just after it, else just before) and the one it pairs with, if any; brackets
@@ -733,20 +742,38 @@ impl TextView {
     }
 
     /// Which lines are inside a ``` fence (worked out again when the text changes).
+    /// Which lines are inside a ``` fence, and for a fence naming its language the state each of its lines starts
+    /// in (worked out again when the text changes: the code is lexed through once).
     fn fences(&mut self) -> &[bool] {
         if self.fences_version != self.version {
             let n = self.line_count();
             let mut inside = false;
+            let mut lang = None;
+            let mut st = 0;
+            let mut out = Vec::new();
             let mut v = Vec::with_capacity(n);
+            let mut code = Vec::with_capacity(n);
             for i in 0..n {
                 let (a, b) = self.line_range(i);
-                let fence = self.edit.units()[a..b].iter().skip_while(|&&c| c == b' ' as u16).take(3).eq([b'`' as u16; 3].iter());
+                let u = &self.edit.units()[a..b];
+                let lead = u.iter().take_while(|&&c| c == b' ' as u16).count();
+                let fence = u[lead..].iter().take(3).eq([b'`' as u16; 3].iter());
                 v.push(inside || fence);
                 if fence {
                     inside = !inside;
+                    lang = if inside { crate::syntax::fence_lang(&u[lead + 3..]) } else { None };
+                    st = lang.map_or(0, crate::syntax::first_state);
+                    code.push(None);
+                } else if let Some(l) = lang.filter(|_| inside) {
+                    code.push(Some((l, st)));
+                    out.clear();
+                    st = crate::syntax::lex(l, u, st, &mut out);
+                } else {
+                    code.push(None);
                 }
             }
             self.fences = v;
+            self.fence_code = code;
             self.fences_version = self.version;
         }
         &self.fences
@@ -779,6 +806,13 @@ impl TextView {
                 let _ = l.SetDrawingEffect(&code, r(0, u.len()));
                 if u.iter().skip_while(|&&c| c == b' ' as u16).take(3).eq([b'`' as u16; 3].iter()) {
                     let _ = l.SetDrawingEffect(&dim, r(0, u.len()));
+                    return;
+                }
+                // A fence naming its language: coloured as that language's file is.
+                if let (Some(Some((lang, st))), Some((_, brushes))) = (self.fence_code.get(i).copied(), self.syn_brushes.clone()) {
+                    let mut spans = Vec::new();
+                    crate::syntax::lex(lang, &u, st, &mut spans);
+                    apply_spans(l, &spans, &brushes);
                 }
                 return;
             }
@@ -1288,7 +1322,7 @@ impl App {
             tv.md_view = md_view;
             tv.drop_layouts();
         }
-        if tv.lang().is_some() {
+        if tv.lang().is_some() || tv.md_view {
             tv.syn_palette(g);
         }
         tv.update_matches();

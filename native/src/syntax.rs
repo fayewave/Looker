@@ -238,6 +238,35 @@ pub fn lex_checked(lang: Lang, u: &[u16], st: State, out: &mut Vec<Span>, issues
     }
 }
 
+/// The language a Markdown fence's info string names (```rust, ```py, ```c++ {.class}), by name or extension.
+pub fn fence_lang(info: &[u16]) -> Option<Lang> {
+    let info = String::from_utf16_lossy(info);
+    let word = info.trim().trim_start_matches(['{', '.']).split(|c: char| c.is_whitespace() || c == ',' || c == '{' || c == '}').next()?.to_ascii_lowercase();
+    let ext = match word.as_str() {
+        "" => return None,
+        "rust" => "rs",
+        "python" | "python3" | "py3" => "py",
+        "javascript" | "node" | "js" => "js",
+        "typescript" => "ts",
+        "csharp" | "c#" => "cs",
+        "c++" => "cpp",
+        "objc" | "objective-c" => "c",
+        "shell" | "bash" | "zsh" | "sh" => "sh",
+        "powershell" | "pwsh" | "ps" => "ps1",
+        "batch" | "bat" | "cmd" | "dos" => "bat",
+        "golang" => "go",
+        "kotlin" => "kt",
+        "ruby" => "rb",
+        "svg" | "xhtml" | "plist" => "xml",
+        "json5" => "jsonc",
+        "yml" => "yaml",
+        "vdf" | "keyvalues" | "vmt" => "vdf",
+        "dosini" | "conf" | "properties" => "ini",
+        w => w,
+    };
+    Lang::of(Path::new(&format!("x.{ext}")))
+}
+
 /// The brackets a caret matches: (open, close).
 pub const BRACKETS: [(u16, u16); 3] = [(b'(' as u16, b')' as u16), (b'[' as u16, b']' as u16), (b'{' as u16, b'}' as u16)];
 
@@ -1676,6 +1705,21 @@ mod tests {
 
     fn has(v: &[(String, Tok)], s: &str, t: Tok) -> bool {
         v.iter().any(|(x, k)| x == s && *k == t)
+    }
+
+    #[test]
+    fn fence_languages() {
+        let f = |s: &str| fence_lang(&s.encode_utf16().collect::<Vec<u16>>());
+        assert_eq!(f("rust"), Some(Lang::Rust));
+        assert_eq!(f(" Python "), Some(Lang::Python));
+        assert_eq!(f("c++ {.numberLines}"), Some(Lang::Cpp));
+        assert_eq!(f("{.json}"), Some(Lang::Json));
+        assert_eq!(f("ts"), Some(Lang::TypeScript));
+        assert_eq!(f("powershell"), Some(Lang::PowerShell));
+        assert_eq!(f("yml"), Some(Lang::Yaml));
+        assert_eq!(f(""), None);
+        assert_eq!(f("text"), None);
+        assert_eq!(f("mermaid"), None);
     }
 
     #[test]
