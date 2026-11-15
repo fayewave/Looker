@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use super::explorer::{EField, FOLDER_TINT, Meta, SideTarget};
 use super::*;
+use super::explorer::LOADING_MS;
 use crate::explorer::{self, ColKind, Kind, Place};
 use crate::shell_icons;
 
@@ -574,8 +575,13 @@ impl App {
 
         g.push_clip(D2D_RECT_F { left: body.left, right: body.right, ..list });
         if n == 0 {
-            let msg = if self.explorer.place.is_none() {
+            let loading = self.explorer.loading.is_some_and(|t| t.elapsed().as_millis() >= LOADING_MS as u128 - 20);
+            let msg = if self.explorer.place.is_none() || (self.explorer.loading.is_some() && !loading) {
                 ""
+            } else if loading {
+                "Loading\u{2026}"
+            } else if let Some(e) = self.explorer.error.as_deref() {
+                e
             } else if !self.explorer.filter.edit.units().is_empty() {
                 "Nothing matches the filter"
             } else if matches!(self.explorer.place, Some(Place::Collection(_))) {

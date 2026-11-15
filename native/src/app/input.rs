@@ -1298,6 +1298,10 @@ impl App {
                         TIMER_CARET => self.blink_caret(),
                         textview::TIMER_TEXT => self.text_poll(),
                         TIMER_EXPLORER => self.explorer_refresh(),
+                        explorer::TIMER_LOADING => {
+                            let _ = KillTimer(Some(self.hwnd), explorer::TIMER_LOADING);
+                            self.invalidate();
+                        }
                         TIMER_FOLDER => self.refresh_folder(),
                         slideshow::TIMER_SLIDESHOW => self.on_slideshow_timer(),
                         TIMER_UPDATES => {

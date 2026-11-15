@@ -77,7 +77,13 @@ pub(super) struct Listed {
     pub refresh: bool,
     /// Column view: the column (by `Pane::id`) this is for, when it isn't the one with the keys.
     pub pane: Option<u64>,
+    /// Why the folder couldn't be read (shown in the list's empty space).
+    pub error: Option<String>,
 }
+
+/// After this long still listing, the list says "Loading…" (sooner, quick folders flickered it).
+pub(super) const TIMER_LOADING: usize = 18;
+pub(super) const LOADING_MS: u32 = 300;
 
 /// What a folder's subfolders were listed for.
 pub(super) enum SubFor {
@@ -125,6 +131,15 @@ pub(super) enum EField {
     Filter,
     Rename,
     Path,
+}
+
+/// Logs how long it lived (`trace::perf`), when dropped.
+pub(super) struct PerfSpan(pub std::time::Instant, pub &'static str);
+
+impl Drop for PerfSpan {
+    fn drop(&mut self) {
+        crate::trace::perf(format!("{}: {:.1} ms", self.1, self.0.elapsed().as_secs_f64() * 1e3));
+    }
 }
 
 /// Rows being dragged with the mouse.
@@ -414,6 +429,10 @@ pub(super) struct ColResize {
 
 pub(super) struct Explorer {
     pub(super) place: Option<Place>,
+    /// Listing a new place (not a re-list) since then: a slow one (a network share, a sleeping drive) says so.
+    pub(super) loading: Option<Instant>,
+    /// Why the place showing couldn't be read.
+    pub(super) error: Option<String>,
     pub(super) rows: Vec<Row>,
     /// The rows the filter lets through, as indices into `rows`. Hits and the cursor work in these.
     pub(super) view: Vec<usize>,
@@ -563,6 +582,8 @@ impl Explorer {
     pub fn new() -> Explorer {
         Explorer {
             place: None,
+            loading: None,
+            error: None,
             rows: Vec::new(),
             view: Vec::new(),
             serial: 0,
@@ -1088,6 +1109,13 @@ impl App {
     }
 
     pub(super) fn explorer_list(&mut self, place: Place, refresh: bool) {
+        if !refresh {
+            self.explorer.loading = Some(Instant::now());
+            self.explorer.error = None;
+            unsafe {
+                SetTimer(Some(self.hwnd), TIMER_LOADING, LOADING_MS, None);
+            }
+        }
         self.explorer.serial += 1;
         let serial = self.explorer.serial;
         let sort = self.explorer.look.sort;
@@ -1102,8 +1130,8 @@ impl App {
         std::thread::Builder::new()
             .name("explorer".into())
             .spawn(move || {
-                let rows = explorer::list(&place, sort, group, &tagged, deep);
-                let ptr = Box::into_raw(Box::new(Listed { serial, place, rows, refresh, pane: None }));
+                let (rows, error) = explorer::list_checked(&place, sort, group, &tagged, deep);
+                let ptr = Box::into_raw(Box::new(Listed { serial, place, rows, refresh, pane: None, error }));
                 unsafe {
                     if PostMessageW(Some(HWND(hwnd as _)), explorer::WM_EXPLORER_LISTED, WPARAM(0), LPARAM(ptr as isize)).is_err() {
                         drop(Box::from_raw(ptr));
@@ -1114,6 +1142,7 @@ impl App {
     }
 
     pub(super) fn on_explorer_listed(&mut self, l: Listed) {
+        let _t = crate::trace::perf_on().then(|| PerfSpan(std::time::Instant::now(), "on_explorer_listed"));
         if let Some(id) = l.pane {
             self.on_column_listed(id, l.rows);
             return;
@@ -1122,6 +1151,8 @@ impl App {
             return; // superseded
         }
         self.explorer.cols.active_listed = true;
+        self.explorer.loading = None;
+        self.explorer.error = l.error.clone();
         // The covering file was renamed or deleted: the photo underneath comes back.
         if self.placeholder.as_ref().is_some_and(|p| !p.path.exists()) {
             self.placeholder = None;
@@ -1132,10 +1163,19 @@ impl App {
             rows.retain(|r| r.kind != Kind::Other);
         }
         let e = &mut self.explorer;
-        e.rows = rows;
-        // Selected rows that went (deleted, moved away) drop out of the selection.
-        let present: HashSet<String> = e.rows.iter().map(|r| explorer::norm(&r.path)).collect();
-        e.selected.retain(|k| present.contains(k));
+        // The old rows are freed on a thread of their own (100,000 of them took milliseconds).
+        let old = std::mem::replace(&mut e.rows, rows);
+        if old.len() > 2000 {
+            let _ = std::thread::Builder::new().name("drop-rows".into()).spawn(move || drop(old));
+        }
+        // Selected rows that went (deleted, moved away) drop out of the selection: a few looked for, a lot by key.
+        if e.selected.len() > 64 {
+            let present: HashSet<String> = e.rows.iter().map(|r| explorer::norm(&r.path)).collect();
+            e.selected.retain(|k| present.contains(k));
+        } else if !e.selected.is_empty() {
+            let rows = &e.rows;
+            e.selected.retain(|k| rows.iter().any(|r| explorer::same_path(&r.path, Path::new(k))));
+        }
         e.refilter();
         if e.watcher.is_none() {
             if let Place::Folder(f) = &l.place {
@@ -1178,7 +1218,9 @@ impl App {
     pub(super) fn on_explorer_changed(&mut self) {
         if self.explorer.watcher.is_some() {
             unsafe {
-                SetTimer(Some(self.hwnd), TIMER_EXPLORER, REFRESH_MS, None);
+                // A very big folder waits longer for the burst to settle: each re-list reads it all again.
+                let wait = if self.explorer.rows.len() > 20_000 { REFRESH_MS * 4 } else { REFRESH_MS };
+                SetTimer(Some(self.hwnd), TIMER_EXPLORER, wait, None);
             }
         }
     }

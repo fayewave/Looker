@@ -61,3 +61,30 @@ pub fn flush(reason: &str) {
     out.push_str(&format!("-- flushed: {reason}\n"));
     let _ = f.write_all(out.as_bytes());
 }
+
+/// Performance log for checking the explorer and friends against big or slow folders: with
+/// `LOOKER_PERF_LOG=<file>` set, `perf` lines go straight to that file (ms since process start, the thread, what),
+/// and the window procedure logs every message that kept the UI thread longer than 30 ms. Off otherwise.
+static PERF: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
+
+fn perf_file() -> Option<&'static Mutex<std::fs::File>> {
+    PERF.get_or_init(|| {
+        let path = std::env::var_os("LOOKER_PERF_LOG")?;
+        std::fs::OpenOptions::new().create(true).append(true).open(path).ok().map(Mutex::new)
+    })
+    .as_ref()
+}
+
+pub fn perf_on() -> bool {
+    perf_file().is_some()
+}
+
+pub fn perf(what: impl AsRef<str>) {
+    let Some(f) = perf_file() else { return };
+    let t = now_ms();
+    let thread = std::thread::current();
+    let name = thread.name().unwrap_or("?").to_string();
+    if let Ok(mut f) = f.lock() {
+        let _ = writeln!(f, "{t:9.1}  [{name}] {}", what.as_ref());
+    }
+}

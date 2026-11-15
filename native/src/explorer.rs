@@ -145,6 +145,22 @@ pub fn folder_name(p: &Path) -> String {
 
 /// Case-insensitive and blind to a trailing separator, like Windows paths.
 pub fn same_path(a: &Path, b: &Path) -> bool {
+    // Without allocating where it can (a 100,000-row folder looked its cursor up in 30 ms the slow way): ASCII paths
+    // compare byte for byte ignoring case; anything else goes through `norm`'s full case folding.
+    fn trim(s: &[u8]) -> &[u8] {
+        let mut s = s;
+        while let [rest @ .., b'\\' | b'/'] = s {
+            s = rest;
+        }
+        s
+    }
+    let (x, y) = (trim(a.as_os_str().as_encoded_bytes()), trim(b.as_os_str().as_encoded_bytes()));
+    if x.len() == y.len() && x.eq_ignore_ascii_case(y) {
+        return true;
+    }
+    if x.is_ascii() && y.is_ascii() {
+        return false;
+    }
     norm(a) == norm(b)
 }
 
@@ -1129,26 +1145,58 @@ fn row_for(path: PathBuf, md: &std::fs::Metadata) -> Row {
 /// own subfolders still listed but theirs not; links (junctions) aren't followed, and it stops at
 /// [`DEEP_CAP`] rows.
 pub fn list(place: &Place, sort: Sort, group: Group, tagged: &[PathBuf], deep: bool) -> Vec<Row> {
+    list_checked(place, sort, group, tagged, deep).0
+}
+
+/// `list`, and why the folder couldn't be read when it couldn't (offline, no permission, gone), as a sentence.
+pub fn list_checked(place: &Place, sort: Sort, group: Group, tagged: &[PathBuf], deep: bool) -> (Vec<Row>, Option<String>) {
+    let t = std::time::Instant::now();
+    let mut error = None;
     let mut rows = match place {
         Place::Computer => drives(),
-        Place::Folder(dir) => list_folder(dir, deep),
+        Place::Folder(dir) => list_folder(dir, deep, &mut error),
         Place::Collection(_) => tagged.iter().filter_map(|p| std::fs::metadata(p).ok().map(|md| row_for(p.clone(), &md))).collect(),
     };
+    let read = t.elapsed();
     sort_rows(&mut rows, sort, group);
-    rows
+    crate::trace::perf(format!("list {}: {} rows, read {:.1} ms, sort {:.1} ms", place.name(), rows.len(), read.as_secs_f64() * 1e3, (t.elapsed() - read).as_secs_f64() * 1e3));
+    (rows, error)
+}
+
+/// Why a folder couldn't be read, for the list's empty space.
+pub fn read_error(e: &std::io::Error) -> String {
+    match e.raw_os_error() {
+        Some(2 | 3) => "This folder isn't there any more".into(),
+        Some(5) => "You don't have permission to open this folder".into(),
+        Some(21) => "This drive isn't ready".into(),
+        // Bad net path or name, network unreachable or gone, no such device on the network.
+        Some(51 | 53 | 59 | 64 | 67 | 1203 | 1231 | 1232) => "Can't reach this network location".into(),
+        _ => {
+            let s = e.to_string();
+            s.split(" (os error").next().unwrap_or(&s).trim().trim_end_matches('.').to_string()
+        }
+    }
 }
 
 pub const DEEP_CAP: usize = 100_000;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
-fn list_folder(dir: &Path, deep: bool) -> Vec<Row> {
+fn list_folder(dir: &Path, deep: bool, error: &mut Option<String>) -> Vec<Row> {
     if is_server(dir) {
         return server_shares(dir).into_iter().map(share_row).collect();
     }
     let mut rows = Vec::new();
     let mut stack = vec![(dir.to_path_buf(), true)];
     while let Some((d, top)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        let rd = match std::fs::read_dir(&d) {
+            Ok(rd) => rd,
+            Err(e) => {
+                if top {
+                    *error = Some(read_error(&e));
+                }
+                continue;
+            }
+        };
         for e in rd.flatten() {
             let Ok(md) = e.metadata() else { continue };
             let attrs = md.file_attributes();
@@ -1594,6 +1642,18 @@ impl Drop for Watcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_path_folds_case_and_trailing_separators() {
+        let p = |s: &str| PathBuf::from(s);
+        assert!(same_path(&p(r"C:\Photos\IMG_1.JPG"), &p(r"c:\photos\img_1.jpg")));
+        assert!(same_path(&p(r"C:\Photos\"), &p(r"C:\Photos")));
+        assert!(!same_path(&p(r"C:\Photos\a.jpg"), &p(r"C:\Photos\b.jpg")));
+        assert!(!same_path(&p(r"C:\Photos\a.jpg"), &p(r"C:\Photos\a.jpgx")));
+        // Beyond ASCII: full case folding.
+        assert!(same_path(&p(r"C:\Ärger\Été.jpg"), &p(r"c:\ärger\été.JPG")));
+        assert!(!same_path(&p(r"C:\Ärger\a.jpg"), &p(r"C:\Arger\a.jpg")));
+    }
 
     fn names(rows: &[Row]) -> Vec<&str> {
         rows.iter().map(|r| r.name.as_str()).collect()

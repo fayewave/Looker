@@ -1522,7 +1522,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return LRESULT(0);
         }
         if !app.is_null() {
-            if let Some(r) = (*app).handle(msg, wp, lp) {
+            let t = crate::trace::perf_on().then(std::time::Instant::now);
+            let r = (*app).handle(msg, wp, lp);
+            if let Some(t) = t {
+                let ms = t.elapsed().as_secs_f64() * 1e3;
+                if ms > 30.0 {
+                    crate::trace::perf(format!("message 0x{msg:04X} held the UI thread {ms:.1} ms"));
+                }
+            }
+            if let Some(r) = r {
                 return r;
             }
         }

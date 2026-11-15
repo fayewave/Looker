@@ -316,7 +316,7 @@ impl App {
             .name("explorer-column".into())
             .spawn(move || {
                 let rows = explorer::list(&place, sort, group, &tagged, false);
-                let ptr = Box::into_raw(Box::new(Listed { serial: 0, place, rows, refresh: false, pane: Some(id) }));
+                let ptr = Box::into_raw(Box::new(Listed { serial: 0, place, rows, refresh: false, pane: Some(id), error: None }));
                 unsafe {
                     if PostMessageW(Some(HWND(hwnd as _)), explorer::WM_EXPLORER_LISTED, WPARAM(0), LPARAM(ptr as isize)).is_err() {
                         drop(Box::from_raw(ptr));
