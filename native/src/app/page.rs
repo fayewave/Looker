@@ -825,7 +825,7 @@ impl App {
         // What it holds now, once it holds anything.
         let mb = crate::index::bytes() >> 20;
         let held = if mb > 0 { format!(" Now {mb} MB.") } else { String::new() };
-        let desc = format!("Looker keeps an index of your drives' file names for instant search, built in the background (about 40 MB per million files).{held} Off: searches read the folders");
+        let desc = format!("Looker keeps an index of your drives' file names for instant search: built in the background, saved so it's ready at once next time (about 30 MB per million files, in memory and on disk).{held} Off: searches read the folders");
         let r = rows.switch_row(g, "Search index", &desc);
         self.switch(g, r, Setting::SearchIndex, self.settings.search_index, open);
         let r = rows.switch_row(g, "Remember window size and position", "Off: Looker opens a standard-size window in the middle of the screen");
