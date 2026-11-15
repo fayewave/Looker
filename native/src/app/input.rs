@@ -1447,6 +1447,11 @@ impl App {
                     self.reveal_from_shell(*p);
                     Some(LRESULT(0))
                 }
+                crate::search::WM_SEARCH => {
+                    let b = Box::from_raw(lp.0 as *mut crate::search::Batch);
+                    self.on_search_batch(*b);
+                    Some(LRESULT(0))
+                }
                 crate::explorer::WM_DRIVES => {
                     let d = Box::from_raw(lp.0 as *mut Vec<crate::explorer::Row>);
                     self.on_drives(*d);

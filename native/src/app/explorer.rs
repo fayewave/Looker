@@ -183,6 +183,13 @@ pub(super) struct PendingDrop {
 
 /// A drag in from another app: its modifier keys (`MK_*`, as OLE reports them), the effects its source allows
 /// (`DROPEFFECT_*`), and whether it's Looker's own drag out come back.
+/// A search's progress (`search.rs`).
+pub(super) struct SearchState {
+    pub scanned: u64,
+    pub done: bool,
+    pub capped: bool,
+}
+
 /// Spring-loaded folders: a drag resting on a folder opens it; when the drag ends (dropped, cancelled,
 /// out of the window) the explorer goes back to where it started.
 pub(super) struct SpringLoad {
@@ -485,6 +492,8 @@ pub(super) struct Explorer {
     pub(super) selected: HashSet<String>,
     /// After going up, the cursor lands on the folder we came from.
     pub(super) came_from: Option<PathBuf>,
+    /// The search the results showing came from: folders read, finished, stopped at the cap.
+    pub(super) search: Option<SearchState>,
     /// A phone's picture open in the viewer: its copy in the temporary folder, and the phone's item it came from.
     pub(super) device_open: Option<(PathBuf, PathBuf)>,
     /// A file to select once the folder showing is listed ("Show in folder" from another app).
@@ -639,6 +648,7 @@ impl Explorer {
             anchor: None,
             selected: HashSet::new(),
             came_from: None,
+            search: None,
             device_open: None,
             reveal_next: None,
             shell_window: None,
@@ -1189,6 +1199,8 @@ impl App {
     }
 
     pub(super) fn explorer_list(&mut self, place: Place, refresh: bool) {
+        // A search still walking for the results being left (or refreshed) stops.
+        crate::search::stop();
         if !refresh {
             self.explorer.loading = Some(Instant::now());
             self.explorer.error = None;
@@ -1268,7 +1280,23 @@ impl App {
                 _ => {}
             }
         }
-        e.place = Some(l.place);
+        let searching = matches!(l.place, Place::Search(..));
+        e.place = Some(l.place.clone());
+        if let Place::Search(root, q) = &l.place {
+            let roots: Vec<PathBuf> = match &**root {
+                Place::Folder(f) => vec![f.clone()],
+                // This PC: every local drive (a mapped network drive is searched from inside it: walking a share is slow).
+                _ => {
+                    let drives = explorer::drives_labelled(false);
+                    let remote = explorer::network_drives_of(&drives);
+                    drives.into_iter().filter(|d| !remote.iter().any(|r| r.path == d.path)).map(|d| d.path).collect()
+                }
+            };
+            e.search = Some(SearchState { scanned: 0, done: false, capped: false });
+            crate::search::start(self.hwnd, e.serial as u64, roots, crate::search::Query::parse(q));
+        } else if !searching {
+            e.search = None;
+        }
         if let Some(p) = e.pending_rename.take() {
             if let Some(i) = e.index_of(&p) {
                 e.cursor = Some(p.clone());
@@ -1439,6 +1467,10 @@ impl App {
             Some(i) => self.settings.views[i].view.clone(),
             None => {
                 let mut v = self.settings.default_view();
+                // Search results show the folder each is in.
+                if matches!(place, Place::Search(..)) && !v.columns.iter().any(|(c, _)| *c == ColKind::Parent) {
+                    v.columns.insert(1.min(v.columns.len()), (ColKind::Parent, 160.0));
+                }
                 // The Recycle Bin shows where each item came from (its Original location), as Explorer's does.
                 if *place == Place::RecycleBin && !v.columns.iter().any(|(c, _)| *c == ColKind::Parent) {
                     let at = v.columns.iter().position(|(c, _)| *c == ColKind::Modified).map_or(v.columns.len(), |i| i + 1);
@@ -1687,6 +1719,53 @@ impl App {
             (_, Err(why)) => self.show_toast(format!("Couldn't {what}: {why}"), false),
         }
         self.explorer_refresh();
+    }
+
+    /// Where Enter in the filter searches: the folder showing, This PC (every drive), or a search's own place again.
+    pub(super) fn searchable_root(&self) -> Option<Place> {
+        match self.explorer.place.as_ref()? {
+            Place::Folder(f) if !explorer::is_server(f) => Some(Place::Folder(f.clone())),
+            Place::Computer => Some(Place::Computer),
+            Place::Search(root, _) => Some((**root).clone()),
+            _ => None,
+        }
+    }
+
+    /// Enter in the filter: its words searched for under the place showing, the results a place of their own (Back
+    /// returns), the words kept in the filter (its field words, `camera:` and the like, then narrow the results).
+    pub(super) fn explorer_search(&mut self) {
+        let Some(root) = self.searchable_root() else { return };
+        let q = self.explorer.filter.edit.text().trim().to_string();
+        if q.is_empty() {
+            return;
+        }
+        if crate::search::Query::parse(&q).is_empty() {
+            self.show_toast("Type part of a name (or ext:jpg) to search for", false);
+            return;
+        }
+        self.explorer_go(Place::Search(Box::new(root), q.clone()), true);
+        self.explorer.filter.edit = crate::textedit::TextEdit::new(&q);
+        self.explorer.refilter();
+        self.invalidate();
+    }
+
+    /// A batch of results for the search showing.
+    pub(super) fn on_search_batch(&mut self, b: crate::search::Batch) {
+        let e = &mut self.explorer;
+        if b.serial != e.serial as u64 || !matches!(e.place, Some(Place::Search(..))) {
+            return;
+        }
+        if let Some(s) = e.search.as_mut() {
+            s.scanned = b.scanned;
+            s.done = b.done;
+            s.capped = b.capped;
+        }
+        if !b.rows.is_empty() {
+            e.rows.extend(b.rows);
+            let (sort, group) = (e.look.sort, e.look.group);
+            e.resort(sort, group);
+        }
+        self.invalidate();
     }
 
     /// Hidden files, for every folder: the list, the trees and the columns read again.
@@ -2134,6 +2213,10 @@ impl App {
                     self.explorer.filter.edit.clear();
                     self.explorer_filter_changed();
                 }
+            }
+            (EField::Filter, VK_RETURN) if !self.explorer.filter.edit.units().is_empty() && self.searchable_root().is_some() => {
+                self.explorer_blur_field();
+                self.explorer_search();
             }
             (EField::Filter, VK_RETURN) => {
                 self.explorer_blur_field();

@@ -76,6 +76,8 @@ pub(super) enum Action {
     Group(crate::explorer::Group),
     ToggleSubfolders,
     ToggleHidden,
+    /// A search result's: its folder opened with it selected.
+    OpenLocation,
     /// The Recycle Bin's: put the picked items back, delete them for good, put everything back, empty it.
     Restore,
     DeleteForever,

@@ -86,6 +86,7 @@ pub(super) fn place_icon(p: &Place) -> Option<shell_icons::Kind> {
         Place::RecycleBin => Some(shell_icons::Kind::Shell(crate::shellplace::RECYCLE_BIN_PARSING.into())),
         Place::Shell(chain) if chain.len() == 1 => Some(shell_icons::Kind::Shell(chain[0].0.clone())),
         Place::Shell(_) => Some(shell_icons::Kind::Folder),
+        Place::Search(..) => None,
     }
 }
 
@@ -336,6 +337,7 @@ impl App {
                     Some(Place::Folder(f)) => TabIcon::Shell(shell_icons::Kind::Path(f.clone()), 0xE8D5, FOLDER_TINT),
                     Some(Place::RecycleBin) => TabIcon::Shell(shell_icons::Kind::Shell(crate::shellplace::RECYCLE_BIN_PARSING.into()), 0xE74D, t.icon),
                     Some(p @ Place::Shell(_)) => TabIcon::Shell(place_icon(p).unwrap_or(shell_icons::Kind::Folder), 0xE8EA, t.icon),
+                    Some(Place::Search(..)) => TabIcon::Glyph(0xE721, t.icon),
                 };
                 let title = place.as_ref().map_or_else(|| explorer::COMPUTER_NAME.to_string(), Place::name);
                 TabSpec { id: self.explorer.tabs[k].id, title, icon, dirty: false }
@@ -601,8 +603,10 @@ impl App {
                 "Loading\u{2026}"
             } else if let Some(e) = self.explorer.error.as_deref() {
                 e
+            } else if matches!(self.explorer.place, Some(Place::Search(..))) {
+                if self.explorer.search.as_ref().is_some_and(|s| !s.done) { "Searching\u{2026}" } else { "Nothing found" }
             } else if !self.explorer.filter.edit.units().is_empty() {
-                "Nothing matches the filter"
+                if self.searchable_root().is_some() { "Nothing here matches: press Enter to search subfolders" } else { "Nothing matches the filter" }
             } else if matches!(self.explorer.place, Some(Place::Collection(_))) {
                 "Nothing tagged with this yet"
             } else if self.explorer.place == Some(Place::RecycleBin) {
@@ -868,7 +872,9 @@ impl App {
         });
         if empty && !focused {
             let n = self.explorer.rows.len();
-            let ph = format!("Filter {}\u{2026}   Ctrl+F", if n == 1 { "1 item".to_string() } else { format!("{n} items") });
+            let what = if n == 1 { "1 item".to_string() } else { format!("{n} items") };
+            // Enter searches under the place showing (`explorer_search`).
+            let ph = if self.searchable_root().is_some() { format!("Filter {what}, Enter searches subfolders   Ctrl+F") } else { format!("Filter {what}\u{2026}   Ctrl+F") };
             g.text(&wide(&ph), &g.fonts.body, rect(text_r.left + 9.0, fr.top, text_r.right - text_r.left - 12.0, FILTER_H), rgb(t.placeholder), Align::Left);
         } else {
             let caret = self.explorer.filter.draw_text(g, text_r, t, focused, clear);
@@ -905,6 +911,14 @@ impl App {
         } else {
             if rows.len() < e.rows.len() {
                 out.push((Some(0xE71Cu16), format!("{} of {}", rows.len(), e.rows.len())));
+            }
+            // A search still walking (`search.rs`), or stopped at its cap.
+            if let Some(s) = e.search.as_ref().filter(|_| matches!(e.place, Some(Place::Search(..)))) {
+                if !s.done {
+                    out.push((Some(0xE721u16), format!("Searching {} folders", s.scanned)));
+                } else if s.capped {
+                    out.push((Some(0xE721u16), format!("First {}", crate::search::CAP)));
+                }
             }
             // A field filter still reading the files' details.
             if e.search_fields && e.search_unread > 0 {

@@ -187,7 +187,7 @@ impl App {
         let holds = |p: &Pane| match &p.place {
             Place::Computer => true,
             Place::Folder(f) => explorer::within(to, f),
-            Place::Collection(_) | Place::RecycleBin | Place::Shell(_) => false,
+            Place::Collection(_) | Place::RecycleBin | Place::Shell(_) | Place::Search(..) => false,
         };
         let Some(i) = panes.iter().rposition(holds) else { return false };
         self.explorer.cols.base = self.explorer.cols.base.min(i);

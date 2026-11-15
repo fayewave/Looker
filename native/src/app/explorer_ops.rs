@@ -493,6 +493,10 @@ impl App {
         let folder = single && r.is_folder();
         let can_paste = clipboard_has_files();
         let mut e = Vec::new();
+        if single && matches!(self.explorer.place, Some(Place::Search(..))) {
+            e.push(item(Action::OpenLocation, 0xE838, "Open file location", None, true));
+            e.push(Entry::Separator);
+        }
         // Windows' rows Looker shows its own of here (shellmenu.rs leaves out the ones it always has).
         let mut skip: Vec<&'static str> = Vec::new();
         if single {
@@ -664,6 +668,7 @@ impl App {
                     Place::Collection(_) => 0xE8EC,
                     Place::RecycleBin => 0xE74D,
                     Place::Shell(_) => 0xE8EA,
+                    Place::Search(..) => 0xE721,
                 };
                 Entry::Item(MenuItem { icon: super::explorer_view::place_icon(p), tint: None, action: Action::HistoryJump(i), glyph: Some(glyph), label: p.name(), accel: None, check: None, enabled: true, current: Some(i) == at })
             })
@@ -899,6 +904,11 @@ impl App {
         };
         let first = paths.first().cloned();
         match (a, kind) {
+            (Action::OpenLocation, MenuKind::Rows(_)) => {
+                if let Some(p) = first {
+                    self.reveal_from_shell(p);
+                }
+            }
             (Action::Restore, MenuKind::Rows(_)) => self.bin_restore(paths),
             (Action::DeleteForever, MenuKind::Rows(_)) => self.ask_delete_forever(paths),
             (Action::RestoreAll, _) => {

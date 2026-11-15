@@ -40,6 +40,7 @@ mod player;
 mod settings;
 mod shell_icons;
 mod shellmenu;
+mod search;
 mod shellplace;
 mod shellverbs;
 mod spell;

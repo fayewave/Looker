@@ -98,6 +98,8 @@ pub enum Place {
     /// A folder on a phone or camera: the chain from the device down, each the shell's name for it and its display
     /// name (the names aren't in the shell's: those are object ids).
     Shell(Vec<(String, String)>),
+    /// A search's results (`search.rs`): what for, under which place (a folder, or This PC for every drive).
+    Search(Box<Place>, String),
 }
 
 pub const RECYCLE_BIN_NAME: &str = "Recycle Bin";
@@ -117,6 +119,7 @@ impl Place {
             Place::Collection(c) => c.name(),
             Place::RecycleBin => RECYCLE_BIN_NAME.into(),
             Place::Shell(chain) => chain.last().map(|c| c.1.clone()).unwrap_or_default(),
+            Place::Search(root, q) => format!("\u{201C}{q}\u{201D} in {}", root.name()),
         }
     }
 
@@ -146,6 +149,7 @@ impl Place {
             Place::RecycleBin => Some(Place::Computer),
             Place::Shell(chain) if chain.len() > 1 => Some(Place::Shell(chain[..chain.len() - 1].to_vec())),
             Place::Shell(_) => Some(Place::Computer),
+            Place::Search(root, _) => Some((**root).clone()),
             _ => None,
         }
     }
@@ -159,6 +163,7 @@ pub fn place_key(p: &Place) -> String {
         Place::Collection(Collection::Favourites) => "::favourites".into(),
         Place::Collection(Collection::Colour(i)) => format!("::colour:{i}"),
         Place::RecycleBin => "::recyclebin".into(),
+        Place::Search(root, q) => format!("::search:{}\u{1F}{q}", place_key(root)),
         Place::Shell(chain) => format!("::shell:{}", chain.iter().map(|(p, n)| format!("{p}\u{1F}{n}")).collect::<Vec<_>>().join("\u{1E}")),
     }
 }
@@ -169,6 +174,10 @@ pub fn place_from_key(s: &str) -> Option<Place> {
         "::pc" => Some(Place::Computer),
         "::favourites" => Some(Place::Collection(Collection::Favourites)),
         "::recyclebin" => Some(Place::RecycleBin),
+        _ if s.starts_with("::search:") => {
+            let (root, q) = s["::search:".len()..].rsplit_once('\u{1F}')?;
+            Some(Place::Search(Box::new(place_from_key(root)?), q.to_string()))
+        }
         _ if s.starts_with("::shell:") => {
             let chain: Vec<(String, String)> =
                 s["::shell:".len()..].split('\u{1E}').filter_map(|pair| pair.split_once('\u{1F}').map(|(p, n)| (p.to_string(), n.to_string()))).collect();
@@ -818,6 +827,7 @@ pub fn view_key(place: &Place) -> PathBuf {
         Place::Collection(Collection::Colour(c)) => PathBuf::from(format!("::colour{c}")),
         Place::RecycleBin => PathBuf::from("::recyclebin"),
         Place::Shell(_) => PathBuf::from("::device"),
+        Place::Search(..) => PathBuf::from("::search"),
     }
 }
 
@@ -1094,6 +1104,11 @@ pub fn crumbs(place: &Place) -> Vec<Place> {
     if let Place::Collection(_) = place {
         return vec![place.clone()];
     }
+    if let Place::Search(root, _) = place {
+        let mut out = crumbs(root);
+        out.push(place.clone());
+        return out;
+    }
     let mut out = vec![Place::Computer];
     match place {
         Place::RecycleBin => out.push(Place::RecycleBin),
@@ -1198,7 +1213,7 @@ pub fn free_name(folder: &Path, name: &str) -> PathBuf {
 
 // --- Disk ----------------------------------------------------------------------------------------------
 
-fn row_for(path: PathBuf, md: &std::fs::Metadata) -> Row {
+pub(crate) fn row_for(path: PathBuf, md: &std::fs::Metadata) -> Row {
     let attrs = md.file_attributes();
     let cloud = attrs & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) != 0;
     let name = folder_name(&path);
@@ -1246,6 +1261,8 @@ pub fn list_checked(place: &Place, sort: Sort, group: Group, tagged: &[PathBuf],
         Place::Folder(dir) => list_folder(dir, deep, &mut error),
         Place::RecycleBin => crate::shellplace::recycle_bin(&mut error),
         Place::Shell(chain) => chain.last().map_or_else(Vec::new, |(p, _)| crate::shellplace::list(p, &mut error)),
+        // Streamed in by `search.rs` once the (empty) list is up.
+        Place::Search(..) => Vec::new(),
         Place::Collection(_) => tagged.iter().filter_map(|p| std::fs::metadata(p).ok().map(|md| row_for(p.clone(), &md))).collect(),
     };
     let read = t.elapsed();
@@ -1317,7 +1334,6 @@ pub fn sign_in(owner: isize, share: &str) -> Result<bool, String> {
 }
 
 pub const DEEP_CAP: usize = 100_000;
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
 fn list_folder(dir: &Path, deep: bool, error: &mut Option<String>) -> Vec<Row> {
     SIGNING_IN.with(|s| s.set(share_root(dir).is_some()));
@@ -1349,7 +1365,8 @@ fn list_folder(dir: &Path, deep: bool, error: &mut Option<String>) -> Vec<Row> {
                 continue;
             }
             if md.is_dir() {
-                if deep && attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+                // Not through links (they can loop); cloud folders are reparse points too, but not links.
+                if deep && !e.file_type().is_ok_and(|t| t.is_symlink()) {
                     stack.push((e.path(), false));
                 }
                 if !top {
