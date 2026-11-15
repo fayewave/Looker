@@ -77,7 +77,9 @@ impl App {
         if paths.is_empty() {
             return;
         }
-        fileops::spawn(self.hwnd, false, move || Done::Transferred(fileops::transfer(&paths, &dest, copy, Origin::User)));
+        // An STA: Windows' copy engine shows its progress window and asks about name clashes, owned by ours.
+        let owner = Some(self.hwnd.0 as isize);
+        fileops::spawn(self.hwnd, true, move || Done::Transferred(fileops::transfer(&paths, &dest, copy, Origin::User, owner)));
     }
 
     fn on_transferred(&mut self, t: Transfer) {
@@ -95,6 +97,9 @@ impl App {
         let dest = t.pairs.first().and_then(|(_, to)| to.parent()).map(explorer::folder_name).unwrap_or_default();
         let verb = if t.copy { "copy" } else { "move" };
         let msg = match t.origin {
+            // Cancelled in Windows' progress window: what went before stays (and can be undone).
+            _ if t.stopped && n == 0 => String::new(),
+            _ if t.stopped => format!("Stopped after {} {}", if t.copy { "copying" } else { "moving" }, items(n)),
             Origin::User if t.copy => format!("Copied {} to {dest}", items(n)),
             Origin::User => format!("Moved {} to {dest}", items(n)),
             Origin::Undo => format!("Undid the {verb}"),
@@ -115,7 +120,7 @@ impl App {
         match t.failed.first() {
             Some((p, why)) if n == 0 => self.show_toast(format!("Couldn't {verb} {}: {why}", explorer::folder_name(p)), false),
             Some(_) => self.show_toast(format!("{msg} ({} couldn't)", t.failed.len()), false),
-            None if n > 0 => self.show_toast(msg, false),
+            None if !msg.is_empty() => self.show_toast(msg, false),
             None => {}
         }
         self.explorer_refresh();
@@ -322,8 +327,9 @@ impl App {
     /// Does a step the other way: a move goes back, a copy's copies are recycled (or made again, redoing it),
     /// a rename goes back, a new folder is removed while it's empty (or made again).
     fn replay(&mut self, step: Step, origin: Origin) {
+        let owner = Some(self.hwnd.0 as isize);
         match step {
-            Step::Move(pairs) => fileops::spawn(self.hwnd, false, move || Done::Transferred(fileops::transfer_back(&pairs, origin))),
+            Step::Move(pairs) => fileops::spawn(self.hwnd, true, move || Done::Transferred(fileops::transfer_back(&pairs, origin, owner))),
             Step::Copy(pairs) if origin == Origin::Undo => {
                 let copies = pairs.iter().map(|(_, c)| c.clone()).collect();
                 self.recycle_many(copies, Some((pairs, origin)));
@@ -331,7 +337,7 @@ impl App {
             Step::Copy(pairs) => {
                 let Some(dest) = pairs.first().and_then(|(_, c)| c.parent()).map(Path::to_path_buf) else { return };
                 let srcs: Vec<PathBuf> = pairs.into_iter().map(|(s, _)| s).collect();
-                fileops::spawn(self.hwnd, false, move || Done::Transferred(fileops::transfer(&srcs, &dest, true, origin)));
+                fileops::spawn(self.hwnd, true, move || Done::Transferred(fileops::transfer(&srcs, &dest, true, origin, owner)));
             }
             Step::NewFolder(p) if origin == Origin::Undo => {
                 fileops::spawn(self.hwnd, false, move || {
