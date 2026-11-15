@@ -40,6 +40,7 @@ mod player;
 mod settings;
 mod shell_icons;
 mod shellmenu;
+mod index;
 mod search;
 mod shellplace;
 mod shellverbs;
@@ -97,6 +98,7 @@ fn main() {
     }
     let settings = settings::load();
     explorer::set_show_hidden(settings.explorer_hidden);
+    index::set_enabled(settings.search_index);
     gfx::preset_text_scale(settings.text_scale);
     let placement = app::initial_placement(&settings);
     // Before the launch decode: it decodes for the colour space of the monitor the window opens on.

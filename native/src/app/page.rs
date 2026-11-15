@@ -64,6 +64,8 @@ pub(super) enum Setting {
     Passthrough,
     /// Open folders in Looker (`folderhandler.rs`).
     OpenFolders,
+    /// The search index (`index.rs`).
+    SearchIndex,
     /// The Subtitle styles card's (`substyle.rs`): the style in use's font, weight, box, italics, file colours.
     SubFont,
     SubWeight,
@@ -553,6 +555,13 @@ impl App {
                 self.toggle_open_folders();
                 return;
             }
+            Setting::SearchIndex => {
+                s.search_index = !s.search_index;
+                crate::index::set_enabled(s.search_index);
+                if s.search_index && self.explorer_shown() && !crate::search::everything_running() {
+                    crate::index::ensure_started();
+                }
+            }
             Setting::VideoAutoplay => s.video_autoplay = !s.video_autoplay,
             Setting::VideoMuted => s.video_start_muted = !s.video_start_muted,
             Setting::VideoResume => s.video_resume = !s.video_resume,
@@ -813,6 +822,12 @@ impl App {
         let r = rows.switch_row(g, "Open folders in Looker", "Folders, drives and Win+E open in Looker's explorer instead of File Explorer. If Looker is uninstalled, they go back to File Explorer by themselves");
         let on = self.open_folders_on();
         self.switch(g, r, Setting::OpenFolders, on, open);
+        // What it holds now, when it holds anything (it's never built while the search app runs).
+        let mb = crate::index::bytes() >> 20;
+        let held = if mb > 0 { format!(" Now {mb} MB.") } else { String::new() };
+        let desc = format!("When the search app isn't running, Looker keeps an index of your drives' file names for instant search, built in the background (about 40 MB per million files).{held} Off: searches read the folders");
+        let r = rows.switch_row(g, "Search index", &desc);
+        self.switch(g, r, Setting::SearchIndex, self.settings.search_index, open);
         let r = rows.switch_row(g, "Remember window size and position", "Off: Looker opens a standard-size window in the middle of the screen");
         self.switch(g, r, Setting::Window, self.settings.remember_window, open);
         let r = rows.switch_row(g, "Show recent files on Home", "Turning this off also clears the list");

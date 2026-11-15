@@ -29,8 +29,21 @@ pub struct Batch {
     pub scanned: u64,
     pub done: bool,
     pub capped: bool,
-    /// the search app answered (the whole PC's index, instantly), not the walk.
-    pub search_app: bool,
+    /// Who answered: the search app, Looker's index, or the walk.
+    pub source: Source,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Source {
+    Walk,
+    SearchApp,
+    Index,
+}
+
+/// The search app is running (its window is there): searches go to it, and Looker needn't index.
+pub fn everything_running() -> bool {
+    let found = unsafe { windows::Win32::UI::WindowsAndMessaging::FindWindowW(windows::core::w!("SEARCH_APP_TASKBAR_NOTIFICATION"), windows::core::PCWSTR::null()).is_ok() };
+    found && std::env::var_os("LOOKER_NO_SEARCH_APP").is_none()
 }
 
 /// The search running (its serial); 0 when none. Workers stop when it changes.
@@ -99,10 +112,15 @@ pub fn start(hwnd: HWND, serial: u64, roots: Vec<PathBuf>, query: Query) {
     CURRENT.store(serial, Ordering::Relaxed);
     let hwnd_raw = hwnd.0 as isize;
     let _ = std::thread::Builder::new().name("search-start".into()).spawn(move || {
-        if let Some(rows) = search_app::search(&roots, &query) {
+        let answer = search_app::search(&roots, &query).map(|r| (r, Source::SearchApp)).or_else(|| {
+            // Without the search app: Looker's own index once it's built (it starts now if it hasn't), else the walk.
+            crate::index::ensure_started();
+            crate::index::search(&roots, &query).map(|r| (r, Source::Index))
+        });
+        if let Some((rows, source)) = answer {
             if CURRENT.load(Ordering::Relaxed) == serial {
                 let capped = rows.len() >= CAP;
-                let b = Batch { serial, rows, scanned: 0, done: true, capped, search_app: true };
+                let b = Batch { serial, rows, scanned: 0, done: true, capped, source };
                 let ptr = Box::into_raw(Box::new(b));
                 unsafe {
                     if PostMessageW(Some(HWND(hwnd_raw as _)), WM_SEARCH, WPARAM(0), LPARAM(ptr as isize)).is_err() {
@@ -145,7 +163,7 @@ fn walk_all(hwnd: HWND, serial: u64, roots: Vec<PathBuf>, query: Query) {
                 scanned: shared.scanned.load(Ordering::Relaxed),
                 done,
                 capped: shared.total.load(Ordering::Relaxed) >= CAP,
-                search_app: false,
+                source: Source::Walk,
             };
             let ptr = Box::into_raw(Box::new(b));
             unsafe {

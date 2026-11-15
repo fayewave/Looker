@@ -188,8 +188,8 @@ pub(super) struct SearchState {
     pub scanned: u64,
     pub done: bool,
     pub capped: bool,
-    /// the search app answered (its index), not the walk.
-    pub search_app: bool,
+    /// Who answered: the search app, Looker's index, or the walk.
+    pub source: crate::search::Source,
 }
 
 /// Spring-loaded folders: a drag resting on a folder opens it; when the drag ends (dropped, cancelled,
@@ -1294,7 +1294,7 @@ impl App {
                     drives.into_iter().filter(|d| !remote.iter().any(|r| r.path == d.path)).map(|d| d.path).collect()
                 }
             };
-            e.search = Some(SearchState { scanned: 0, done: false, capped: false, search_app: false });
+            e.search = Some(SearchState { scanned: 0, done: false, capped: false, source: crate::search::Source::Walk });
             crate::search::start(self.hwnd, e.serial as u64, roots, crate::search::Query::parse(q));
         } else if !searching {
             e.search = None;
@@ -1761,7 +1761,7 @@ impl App {
             s.scanned = b.scanned;
             s.done = b.done;
             s.capped = b.capped;
-            s.everything = b.everything;
+            s.source = b.source;
         }
         if !b.rows.is_empty() {
             e.rows.extend(b.rows);
@@ -3137,6 +3137,10 @@ impl App {
         self.update_shell_window();
         if self.explorer_shown() {
             crate::shellmenu::warm();
+            // Looker's own search index, built in the background, when the search app isn't there to ask.
+            if !crate::search::everything_running() {
+                crate::index::ensure_started();
+            }
         }
         let keys: Vec<String> = (0..self.explorer.tabs.len()).map(|i| self.tab_place(i).map_or_else(|| "::pc".into(), |p| explorer::place_key(&p))).collect();
         let e = &self.explorer;
