@@ -20,6 +20,7 @@ mod explorer;
 mod file_icons;
 mod fileops;
 mod folder;
+mod folderhandler;
 mod format;
 mod gfx;
 mod imaging;
@@ -56,7 +57,7 @@ mod viewer;
 mod waveform;
 mod yuv;
 
-use std::path::PathBuf;
+
 
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
@@ -66,8 +67,19 @@ fn main() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
-    let path = std::env::args_os().nth(1).map(PathBuf::from).filter(|p| p.is_file());
-    if !instance::claim_or_forward(path.as_deref()) {
+    // `--set-open-folders on|off`: "Open folders in Looker" switched without a window (scripts, and before an
+    // uninstall); exit code 0 when it took.
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|a| a == "--set-open-folders") {
+        let on = args.next().is_some_and(|v| v == "on");
+        std::process::exit(if folderhandler::set(on).is_ok() { 0 } else { 1 });
+    }
+    let launch = instance::launch();
+    let path = match &launch {
+        instance::Launch::File(p) => p.clone(),
+        _ => None,
+    };
+    if !instance::claim_or_forward(&launch) {
         trace::mark("handed to the running instance");
         return;
     }
@@ -127,5 +139,5 @@ fn main() {
         })
         .expect("spawn gfx init");
 
-    app::run(path, launch_keys, settings, placement, pool, gfx_thread);
+    app::run(path, launch, launch_keys, settings, placement, pool, gfx_thread);
 }

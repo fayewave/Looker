@@ -1447,6 +1447,10 @@ impl App {
                     self.dropped(paths);
                     Some(LRESULT(0))
                 }
+                folders::WM_FOLDER_HANDLER => {
+                    self.on_open_folders_set(wp.0 == 1, lp.0 == 1);
+                    Some(LRESULT(0))
+                }
                 crate::shellmenu::WM_SHELL_MENU => {
                     let b = Box::from_raw(lp.0 as *mut crate::shellmenu::Built);
                     self.on_shell_menu(*b);

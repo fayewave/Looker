@@ -971,6 +971,37 @@ impl App {
         self.layout_changed();
     }
 
+    /// Opened as the file manager (`folderhandler.rs`: a folder or drive opened in Windows, or Win+E, with "Open
+    /// folders in Looker" on): browse mode, at the folder in a tab of its own (the tab already there brought to the
+    /// front). Win+E is a new tab at This PC while Looker runs; launching Looker, the tabs as they were left.
+    pub(super) fn open_as_explorer(&mut self, folder: Option<PathBuf>, running: bool) {
+        if self.dialog.is_some() {
+            self.dialog_choose(super::actions::Choice::Cancel);
+        }
+        self.make_way();
+        if !self.settings.explorer_visible {
+            self.toggle_explorer();
+        }
+        self.load_tabs();
+        match folder {
+            Some(f) => {
+                let place = Place::Folder(f);
+                let n = self.explorer.tabs.len();
+                match (0..n).find(|&i| self.tab_place(i).is_some_and(|p| p.same(&place))) {
+                    Some(i) => self.switch_tab(i),
+                    None => self.new_tab(Some(place)),
+                }
+            }
+            None if running => self.new_tab(Some(Place::Computer)),
+            None => {}
+        }
+        if !self.browsing() {
+            self.toggle_browse();
+        }
+        self.explorer.focused = true;
+        self.invalidate();
+    }
+
     pub(super) fn leave_browse(&mut self) {
         if self.browsing() {
             self.explorer.browse.set([0.0], Instant::now());

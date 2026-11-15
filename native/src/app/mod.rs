@@ -12,6 +12,7 @@ mod clean;
 mod document;
 mod dropin;
 mod edit;
+mod folders;
 mod explorer;
 mod extract;
 pub(crate) use batchedit::PasteResult;
@@ -728,6 +729,8 @@ pub struct App {
     menu: Option<(menus::MenuKind, ui::Menu<menus::Action>)>,
     /// Windows' own rows in the explorer's menus (`shellitems.rs`).
     shell: shellitems::ShellRows,
+    /// Whether folders open in Looker (`folderhandler.rs`), as last read or as asked for while it's being changed.
+    open_folders: Option<bool>,
     /// Menus closing (`retire_menu`), drawn until they've shrunk away.
     menus_out: Vec<ui::Menu<menus::Action>>,
     /// The text editor's documents, one a tab (texttabs.rs, textview.rs).
@@ -1179,7 +1182,12 @@ impl App {
     }
 
     /// Another launch handed its file over (single instance): whatever was in the way gives way to it.
-    fn activated(&mut self, path: Option<PathBuf>) {
+    fn activated(&mut self, launch: crate::instance::Launch) {
+        let path = match launch {
+            crate::instance::Launch::File(p) => p,
+            crate::instance::Launch::Folder(f) => return self.open_as_explorer(Some(f), true),
+            crate::instance::Launch::Explorer => return self.open_as_explorer(None, true),
+        };
         let Some(path) = path.filter(|p| p.is_file()) else { return };
         if self.dialog.is_some() {
             self.dialog_choose(actions::Choice::Cancel);
@@ -1545,7 +1553,7 @@ fn load_icon(bytes: &[u8], size: i32) -> Option<HICON> {
     unsafe { CreateIconFromResourceEx(&bytes[off..off + len], true, 0x0003_0000, size, size, LR_DEFAULTCOLOR).ok() }
 }
 
-pub fn run(path: Option<PathBuf>, launch_keys: Vec<Key>, settings: Settings, placement: Placement, pool: Arc<Pool>, gfx_thread: std::thread::JoinHandle<Option<(gfx::Sendable<(gfx::Device, gfx::Text)>, Option<Decoded>)>>) {
+pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: Vec<Key>, settings: Settings, placement: Placement, pool: Arc<Pool>, gfx_thread: std::thread::JoinHandle<Option<(gfx::Sendable<(gfx::Device, gfx::Text)>, Option<Decoded>)>>) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         let instance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
@@ -1616,6 +1624,7 @@ pub fn run(path: Option<PathBuf>, launch_keys: Vec<Key>, settings: Settings, pla
             fades: ui::Fades::new(),
             menu: None,
             shell: Default::default(),
+            open_folders: None,
             menus_out: Vec::new(),
             text: texttabs::TextDocs::new(),
             print_devmode: (HGLOBAL::default(), HGLOBAL::default()),
@@ -1743,6 +1752,12 @@ pub fn run(path: Option<PathBuf>, launch_keys: Vec<Key>, settings: Settings, pla
             if let Some(f) = folder {
                 app.list_folder_async(f);
             }
+        }
+        // Win+E or a folder opened in Windows ("Open folders in Looker"): the explorer, in browse mode.
+        match launch {
+            crate::instance::Launch::Folder(f) => app.open_as_explorer(Some(f), false),
+            crate::instance::Launch::Explorer => app.open_as_explorer(None, false),
+            crate::instance::Launch::File(_) => {}
         }
         pool.set_window(hwnd);
         app.render();

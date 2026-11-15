@@ -62,6 +62,8 @@ pub(super) enum Setting {
     StripOther,
     CleanClick,
     Passthrough,
+    /// Open folders in Looker (`folderhandler.rs`).
+    OpenFolders,
     /// The Subtitle styles card's (`substyle.rs`): the style in use's font, weight, box, italics, file colours.
     SubFont,
     SubWeight,
@@ -547,6 +549,10 @@ impl App {
                 self.toggle_passthrough();
                 return;
             }
+            Setting::OpenFolders => {
+                self.toggle_open_folders();
+                return;
+            }
             Setting::VideoAutoplay => s.video_autoplay = !s.video_autoplay,
             Setting::VideoMuted => s.video_start_muted = !s.video_start_muted,
             Setting::VideoResume => s.video_resume = !s.video_resume,
@@ -804,6 +810,9 @@ impl App {
     fn page_general(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
         let r = rows.button_row(g, "Default photo viewer", "Open photos in Looker when you double-click them in File Explorer");
         self.text_button(g, r, "Set as default", Hit::PageLink(link::DEFAULT_APP), ui::Kind::Standard, open);
+        let r = rows.switch_row(g, "Open folders in Looker", "Folders, drives and Win+E open in Looker's explorer instead of File Explorer. Turn this off before uninstalling Looker (or run Looker.exe --set-open-folders off)");
+        let on = self.open_folders_on();
+        self.switch(g, r, Setting::OpenFolders, on, open);
         let r = rows.switch_row(g, "Remember window size and position", "Off: Looker opens a standard-size window in the middle of the screen");
         self.switch(g, r, Setting::Window, self.settings.remember_window, open);
         let r = rows.switch_row(g, "Show recent files on Home", "Turning this off also clears the list");
