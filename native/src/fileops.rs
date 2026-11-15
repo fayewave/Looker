@@ -53,9 +53,9 @@ pub enum Done {
     RenamedItem { from: PathBuf, to: Result<PathBuf, String>, origin: Origin },
     /// The explorer's moves and copies (drag and drop, paste), and their undos.
     Transferred(Transfer),
-    /// The explorer's delete of a selection: each path and whether it went. `undo_copy`: these were the copies
-    /// a copy made, recycled to undo it (their pairs, to redo).
-    RecycledMany { paths: Vec<(PathBuf, bool)>, undo_copy: Option<(Vec<(PathBuf, PathBuf)>, Origin)> },
+    /// The explorer's delete of a selection: each path and whether it went. `undo`: these were what a copy (or
+    /// shortcuts, `true`) made, recycled to undo it (their pairs, to redo).
+    RecycledMany { paths: Vec<(PathBuf, bool)>, undo: Option<(Vec<(PathBuf, PathBuf)>, Origin, bool)> },
     /// "New folder", and its undo (`removed`).
     NewFolder { path: Result<PathBuf, String>, origin: Origin },
     FolderRemoved { path: PathBuf, ok: bool, origin: Origin },
@@ -72,7 +72,7 @@ pub enum Done {
     /// that isn't a folder: written to a temporary folder first).
     VirtualDropped { written: crate::virtualdrop::Written, open: bool },
     /// Shortcuts made in `dest` (Alt-drag, a right-drag's "Create shortcuts here").
-    Shortcuts { dest: PathBuf, made: Vec<PathBuf>, failed: Vec<(PathBuf, String)> },
+    Shortcuts { dest: PathBuf, made: Vec<(PathBuf, PathBuf)>, failed: Vec<(PathBuf, String)>, origin: Origin },
     /// The list's "Sign in…" for a share: signed in (true), cancelled (false), or why not.
     SignedIn(Result<bool, String>),
     /// Paste edits onto photos picked in the explorer (app/batchedit.rs).
@@ -469,7 +469,7 @@ fn shortcut_name(target: &Path) -> String {
 
 /// Makes a shortcut (`.lnk`) in `dest` to each of `targets`, named as Explorer names them ("name - Shortcut",
 /// then "(2)"…). COM (an STA) must be up on the calling thread.
-pub fn make_shortcuts(targets: &[PathBuf], dest: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
+pub fn make_shortcuts(targets: &[PathBuf], dest: &Path) -> (Vec<(PathBuf, PathBuf)>, Vec<(PathBuf, String)>) {
     use windows::Win32::System::Com::IPersistFile;
     let (mut made, mut failed) = (Vec::new(), Vec::new());
     for t in targets {
@@ -486,7 +486,7 @@ pub fn make_shortcuts(targets: &[PathBuf], dest: &Path) -> (Vec<PathBuf>, Vec<(P
             }
         })();
         match r {
-            Ok(()) => made.push(to),
+            Ok(()) => made.push((t.clone(), to)),
             Err(e) => failed.push((t.clone(), err(e))),
         }
     }
@@ -898,10 +898,11 @@ mod tests {
         std::fs::write(root.join("a.jpg"), b"x").unwrap();
         let (made, failed) = make_shortcuts(&[root.join("a.jpg"), root.join("Album")], &root);
         assert!(failed.is_empty(), "{failed:?}");
+        let made: Vec<PathBuf> = made.into_iter().map(|(_, l)| l).collect();
         assert_eq!(made, vec![root.join("a.jpg - Shortcut.lnk"), root.join("Album - Shortcut.lnk")]);
         assert!(made.iter().all(|p| p.metadata().is_ok_and(|m| m.len() > 0)));
         let (again, _) = make_shortcuts(&[root.join("a.jpg")], &root);
-        assert_eq!(again, vec![root.join("a.jpg - Shortcut (2).lnk")]);
+        assert_eq!(again, vec![(root.join("a.jpg"), root.join("a.jpg - Shortcut (2).lnk"))]);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

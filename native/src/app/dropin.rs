@@ -304,7 +304,7 @@ impl App {
                 return (DROPEFFECT_NONE, false);
             }
             (Some(super::explorer::DropOp::Link), Some(dest), None) => {
-                self.make_shortcuts(d.paths, dest.clone());
+                self.make_shortcuts(d.paths, dest.clone(), crate::fileops::Origin::User);
                 return (DROPEFFECT_LINK, false);
             }
             _ => {}

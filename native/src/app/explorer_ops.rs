@@ -23,6 +23,8 @@ pub(super) enum Step {
     Copy(Vec<(PathBuf, PathBuf)>),
     NewFolder(PathBuf),
     Rename(PathBuf, PathBuf),
+    /// Shortcuts made (Alt-drag, a right-drag's menu): each target and its `.lnk`.
+    Shortcuts(Vec<(PathBuf, PathBuf)>),
 }
 
 impl Step {
@@ -33,6 +35,7 @@ impl Step {
             Step::Copy(_) => "copy",
             Step::NewFolder(_) => "new folder",
             Step::Rename(..) => "rename",
+            Step::Shortcuts(_) => "shortcuts",
         }
     }
 }
@@ -59,6 +62,10 @@ fn clipboard_has_files() -> bool {
 }
 
 impl App {
+    pub(super) fn record_step(&mut self, step: Step, origin: Origin) {
+        self.record(step, origin);
+    }
+
     fn record(&mut self, step: Step, origin: Origin) {
         let e = &mut self.explorer;
         match origin {
@@ -174,23 +181,27 @@ impl App {
         }
     }
 
-    pub(super) fn recycle_many(&mut self, paths: Vec<PathBuf>, undo_copy: Option<(Vec<(PathBuf, PathBuf)>, Origin)>) {
+    pub(super) fn recycle_many(&mut self, paths: Vec<PathBuf>, undo: Option<(Vec<(PathBuf, PathBuf)>, Origin, bool)>) {
         let owner = self.hwnd.0 as isize;
         fileops::spawn(self.hwnd, true, move || {
             let paths = paths.into_iter().map(|p| { let ok = fileops::recycle(&p, owner); (p, ok) }).collect();
-            Done::RecycledMany { paths, undo_copy }
+            Done::RecycledMany { paths, undo }
         });
     }
 
-    fn on_recycled_many(&mut self, paths: Vec<(PathBuf, bool)>, undo_copy: Option<(Vec<(PathBuf, PathBuf)>, Origin)>) {
+    fn on_recycled_many(&mut self, paths: Vec<(PathBuf, bool)>, undo: Option<(Vec<(PathBuf, PathBuf)>, Origin, bool)>) {
         let gone = paths.iter().filter(|(_, ok)| *ok).count();
         for (p, ok) in paths {
             if ok {
                 self.on_recycled(p, true);
             }
         }
-        match undo_copy {
-            Some((pairs, origin)) => {
+        match undo {
+            Some((pairs, origin, true)) => {
+                self.record(Step::Shortcuts(pairs), origin);
+                self.show_toast("Undid the shortcuts", false);
+            }
+            Some((pairs, origin, false)) => {
                 self.record(Step::Copy(pairs), origin);
                 self.show_toast("Undid the copy", false);
             }
@@ -332,12 +343,21 @@ impl App {
             Step::Move(pairs) => fileops::spawn(self.hwnd, true, move || Done::Transferred(fileops::transfer_back(&pairs, origin, owner))),
             Step::Copy(pairs) if origin == Origin::Undo => {
                 let copies = pairs.iter().map(|(_, c)| c.clone()).collect();
-                self.recycle_many(copies, Some((pairs, origin)));
+                self.recycle_many(copies, Some((pairs, origin, false)));
             }
             Step::Copy(pairs) => {
                 let Some(dest) = pairs.first().and_then(|(_, c)| c.parent()).map(Path::to_path_buf) else { return };
                 let srcs: Vec<PathBuf> = pairs.into_iter().map(|(s, _)| s).collect();
                 fileops::spawn(self.hwnd, true, move || Done::Transferred(fileops::transfer(&srcs, &dest, true, origin, owner)));
+            }
+            Step::Shortcuts(pairs) if origin == Origin::Undo => {
+                let links = pairs.iter().map(|(_, l)| l.clone()).collect();
+                self.recycle_many(links, Some((pairs, origin, true)));
+            }
+            Step::Shortcuts(pairs) => {
+                let Some(dest) = pairs.first().and_then(|(_, l)| l.parent()).map(Path::to_path_buf) else { return };
+                let targets = pairs.into_iter().map(|(t, _)| t).collect();
+                self.make_shortcuts(targets, dest, origin);
             }
             Step::NewFolder(p) if origin == Origin::Undo => {
                 fileops::spawn(self.hwnd, false, move || {
@@ -366,7 +386,7 @@ impl App {
         match done {
             Done::Transferred(t) => self.on_transferred(t),
             Done::RenamedItem { from, to, origin } => self.on_renamed_item(from, to, origin),
-            Done::RecycledMany { paths, undo_copy } => self.on_recycled_many(paths, undo_copy),
+            Done::RecycledMany { paths, undo } => self.on_recycled_many(paths, undo),
             Done::NewFolder { path: Ok(p), origin } => {
                 self.record(Step::NewFolder(p.clone()), origin);
                 match origin {
@@ -515,7 +535,7 @@ impl App {
         e.push(item(Action::CopyPath, 0xE71B, "Copy path", None, single));
         e.push(item(Action::Reveal, 0xEC50, "Reveal in Explorer\u{2026}", None, true));
         e.push(item(Action::Properties, 0xE946, "Properties", None, single));
-        let target = crate::shellmenu::Target::Items(paths.clone(), skip);
+        let target = crate::shellmenu::Target::Items(paths.clone(), skip.into_iter().map(String::from).collect());
         self.show_menu_with_shell(MenuKind::Rows(paths), e, x, y, target);
     }
 

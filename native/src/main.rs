@@ -68,6 +68,11 @@ fn main() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
+    // `--shell-menu-host`: Windows' right-click menus built in a process of their own (shellmenu.rs).
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--shell-menu-host") {
+        shellmenu::host_main();
+        return;
+    }
     // `--set-open-folders on|off`: "Open folders in Looker" switched without a window (scripts, and before an
     // uninstall); exit code 0 when it took.
     let mut args = std::env::args_os().skip(1);

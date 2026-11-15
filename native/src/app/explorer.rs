@@ -2886,6 +2886,9 @@ impl App {
 
     pub(super) fn save_tabs(&mut self) {
         self.update_shell_window();
+        if self.explorer_shown() {
+            crate::shellmenu::warm();
+        }
         let keys: Vec<String> = (0..self.explorer.tabs.len()).map(|i| self.tab_place(i).map_or_else(|| "::pc".into(), |p| explorer::place_key(&p))).collect();
         let e = &self.explorer;
         let layouts: Vec<explorer::Layout> = (0..e.tabs.len()).map(|i| if i == e.active_tab { e.look.layout } else { e.tabs[i].layout }).collect();
@@ -3774,7 +3777,7 @@ impl App {
                 self.archive_drop_in(d.paths, dir);
             } else {
                 match self.drop_op(&d.paths, &dest) {
-                    DropOp::Link => self.make_shortcuts(d.paths, dest),
+                    DropOp::Link => self.make_shortcuts(d.paths, dest, crate::fileops::Origin::User),
                     op => self.explorer_transfer(d.paths, dest, op == DropOp::Copy),
                 }
             }
@@ -3804,16 +3807,26 @@ impl App {
     }
 
     /// Shortcuts to `paths` in `dest`, on a thread.
-    pub(super) fn make_shortcuts(&mut self, paths: Vec<PathBuf>, dest: PathBuf) {
+    pub(super) fn make_shortcuts(&mut self, paths: Vec<PathBuf>, dest: PathBuf, origin: crate::fileops::Origin) {
         crate::fileops::spawn(self.hwnd, true, move || {
             let (made, failed) = crate::fileops::make_shortcuts(&paths, &dest);
-            crate::fileops::Done::Shortcuts { dest, made, failed }
+            crate::fileops::Done::Shortcuts { dest, made, failed, origin }
         });
     }
 
-    pub(super) fn on_shortcuts(&mut self, dest: PathBuf, made: Vec<PathBuf>, failed: Vec<(PathBuf, String)>) {
+    /// Shortcuts made: on the undo list (or the redo list, undoing), and said.
+    pub(super) fn on_shortcuts(&mut self, dest: PathBuf, made: Vec<(PathBuf, PathBuf)>, failed: Vec<(PathBuf, String)>, origin: crate::fileops::Origin) {
+        use crate::fileops::Origin;
         let n = made.len();
         let what = if n == 1 { "a shortcut".to_string() } else { format!("{n} shortcuts") };
+        if n > 0 {
+            self.record_step(super::explorer_ops::Step::Shortcuts(made), origin);
+        }
+        if origin == Origin::Redo && failed.is_empty() {
+            self.show_toast("Redid the shortcuts", false);
+            self.explorer_refresh();
+            return;
+        }
         match failed.first() {
             Some((p, why)) if n == 0 => self.show_toast(format!("Couldn't make a shortcut to {}: {why}", explorer::folder_name(p)), false),
             Some(_) => self.show_toast(format!("Made {what} in {} ({} couldn't)", explorer::folder_name(&dest), failed.len()), false),
@@ -3855,7 +3868,7 @@ impl App {
             }
             (Action::DropHere(0), None) => self.explorer_transfer(p.paths, p.dest, true),
             (Action::DropHere(1), None) => self.explorer_transfer(p.paths, p.dest, false),
-            (Action::DropHere(2), None) => self.make_shortcuts(p.paths, p.dest),
+            (Action::DropHere(2), None) => self.make_shortcuts(p.paths, p.dest, crate::fileops::Origin::User),
             _ => {}
         }
     }

@@ -12,10 +12,13 @@
 //! Asking the shell is slow (its extensions: Dropbox's took 280 ms warm, 1.3 s cold, and the New submenu 400 ms),
 //! so it all runs on a thread of its own, a single-threaded apartment with a message loop as the extensions expect,
 //! which keeps the latest menu and runs picks on it: `request` posts the rows back as `WM_SHELL_MENU`, `invoke`
-//! runs one. Looker's own items show at once and these join them when they arrive (`app/shellitems.rs`).
+//! runs one. Looker's own items show at once and these join them when they arrive (`app/shellitems.rs`). That
+//! thread runs in a process of its own (see "Where the extensions run" below), so an extension that crashes or
+//! hangs costs a menu's rows, not Looker.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, RECT, WPARAM};
@@ -51,23 +54,40 @@ const DEPTH: u32 = 4;
 pub const WM_SHELL_MENU: u32 = WM_APP + 42;
 
 /// What a menu is for.
+#[derive(Clone, Debug, PartialEq)]
 pub enum Target {
     /// Files, folders or drives, with more verbs to leave out (Edit, Print when Looker shows its own).
-    Items(Vec<PathBuf>, Vec<&'static str>),
+    Items(Vec<PathBuf>, Vec<String>),
     /// A folder's background (the list away from any row).
     Background(PathBuf),
 }
 
-/// The rows for request `req` (none when the shell had no menu).
+/// The rows for request `req` (none when the shell had no menu, or its host process died or hung).
 pub struct Built {
     pub req: u64,
     pub nodes: Vec<Node>,
 }
 
+#[derive(Debug, PartialEq)]
 enum Job {
     Build { req: u64, target: Target, extended: bool, hwnd: isize },
     Invoke { req: u64, id: u16, at: (i32, i32), ctrl: bool, shift: bool, hwnd: isize },
 }
+
+// --- Where the extensions run ---------------------------------------------------------------------------------
+//
+// Other apps' code (Dropbox's, Git's, 7-Zip's...) is loaded to build these menus, as Explorer loads it. A crash in
+// one would take Looker down with every explorer tab, so it runs in a process of its own: `looker.exe
+// --shell-menu-host` (`host_main`), started on the first menu and kept, which does what the menu thread did
+// (`worker`) and talks over its stdin/stdout (`wire`). Looker's side (`client_send`) starts it again after it dies,
+// and kills it when a menu takes over 10 s (a hung extension). Should it not start, the menus run in Looker as before.
+
+/// This process is the menu host: `post` writes to stdout instead of posting to the window.
+static HOST: AtomicBool = AtomicBool::new(false);
+/// The host couldn't be started (or `LOOKER_SHELL_INPROC` is set): menus run in Looker's own thread.
+static IN_PROCESS: AtomicBool = AtomicBool::new(false);
+/// How long a menu may take before its host is taken for hung and killed.
+const HUNG: std::time::Duration = std::time::Duration::from_secs(10);
 
 struct Queue {
     jobs: Mutex<VecDeque<Job>>,
@@ -85,7 +105,8 @@ fn queue() -> &'static Queue {
     })
 }
 
-fn push(job: Job) {
+/// To this process's own menu thread.
+fn push_local(job: Job) {
     let q = queue();
     {
         let mut jobs = q.jobs.lock().unwrap();
@@ -97,6 +118,18 @@ fn push(job: Job) {
     }
     unsafe {
         let _ = windows::Win32::System::Threading::SetEvent(HANDLE(q.event as _));
+    }
+}
+
+fn push(job: Job) {
+    if HOST.load(Ordering::Relaxed) || IN_PROCESS.load(Ordering::Relaxed) || std::env::var_os("LOOKER_SHELL_INPROC").is_some() {
+        push_local(job);
+        return;
+    }
+    if let Err(job) = client_send(job) {
+        crate::trace::mark("shell menu host didn't start: menus run in Looker");
+        IN_PROCESS.store(true, Ordering::Relaxed);
+        push_local(job);
     }
 }
 
@@ -143,7 +176,10 @@ fn worker() {
                 current = None; // the old menu goes first (its extensions let go)
                 let hwnd = HWND(hwnd as _);
                 let built = match &target {
-                    Target::Items(paths, skip) => for_items(hwnd, paths, extended, skip),
+                    Target::Items(paths, skip) => {
+                        let skip: Vec<&str> = skip.iter().map(String::as_str).collect();
+                        for_items(hwnd, paths, extended, &skip)
+                    }
                     Target::Background(folder) => for_background(hwnd, folder, extended),
                 };
                 let nodes = match built {
@@ -166,12 +202,463 @@ fn worker() {
     }
 }
 
+/// The rows to the window (in Looker), or down the pipe to Looker (in the host).
 fn post(hwnd: HWND, built: Built) {
+    if HOST.load(Ordering::Relaxed) {
+        static OUT: Mutex<()> = Mutex::new(());
+        let _g = OUT.lock();
+        let mut out = std::io::stdout().lock();
+        if wire::write_frame(&mut out, &wire::built(&built)).is_err() {
+            std::process::exit(0); // Looker is gone
+        }
+        return;
+    }
+    post_to_window(hwnd, built);
+}
+
+fn post_to_window(hwnd: HWND, built: Built) {
+    #[cfg(test)]
+    if let Some(tx) = TEST_SINK.lock().unwrap().as_ref() {
+        let _ = tx.send(built);
+        return;
+    }
     let b = Box::into_raw(Box::new(built));
     unsafe {
         if PostMessageW(Some(hwnd), WM_SHELL_MENU, WPARAM(0), LPARAM(b as isize)).is_err() {
             drop(Box::from_raw(b));
         }
+    }
+}
+
+#[cfg(test)]
+static TEST_SINK: Mutex<Option<std::sync::mpsc::Sender<Built>>> = Mutex::new(None);
+
+/// `looker.exe --shell-menu-host`: the menu thread in a process of its own, fed from stdin until Looker closes it.
+pub fn host_main() {
+    HOST.store(true, Ordering::Relaxed);
+    let _ = queue();
+    let mut input = std::io::stdin().lock();
+    while let Some(frame) = wire::read_frame(&mut input) {
+        if let Some(job) = wire::job_from(&frame) {
+            push_local(job);
+        }
+    }
+    std::process::exit(0);
+}
+
+/// Looker's side of the host: the process, its stdin, which start of it this is, and the menu it's working on
+/// (request, window, since when).
+struct Client {
+    child: Option<std::process::Child>,
+    stdin: Option<std::process::ChildStdin>,
+    life: u64,
+    pending: Option<(u64, isize, std::time::Instant)>,
+    /// The menu being built, to build here instead should hosts keep failing.
+    last: Option<Job>,
+    /// This host has answered a menu; hosts in a row that ended without answering any.
+    answered: bool,
+    dud: u32,
+}
+
+static CLIENT: Mutex<Client> = Mutex::new(Client { child: None, stdin: None, life: 0, pending: None, last: None, answered: false, dud: 0 });
+
+/// Starts the host (and its reader), unless it's running.
+fn ensure_host(c: &mut Client) -> bool {
+    if c.child.as_mut().is_some_and(|ch| ch.try_wait().is_ok_and(|s| s.is_none())) && c.stdin.is_some() {
+        return true;
+    }
+    use std::os::windows::process::CommandExt;
+    // (Tests run from the test binary: they name Looker's exe.)
+    let Some(exe) = std::env::var_os("LOOKER_SHELL_HOST_EXE").map(PathBuf::from).or_else(|| std::env::current_exe().ok()) else { return false };
+    let spawned = std::process::Command::new(exe)
+        .arg("--shell-menu-host")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .spawn();
+    let Ok(mut child) = spawned else { return false };
+    let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let _ = child.kill();
+        return false;
+    };
+    c.life += 1;
+    c.answered = false;
+    let life = c.life;
+    c.child = Some(child);
+    c.stdin = Some(stdin);
+    let _ = std::thread::Builder::new().name("shell-menu-host".into()).spawn(move || read_host(life, stdout));
+    static WATCHDOG: std::sync::Once = std::sync::Once::new();
+    WATCHDOG.call_once(|| {
+        let _ = std::thread::Builder::new().name("shell-menu-watchdog".into()).spawn(watchdog);
+    });
+    true
+}
+
+/// Starts the host ahead of the first menu (the explorer is showing), so that menu waits only for the extensions.
+pub fn warm() {
+    if IN_PROCESS.load(Ordering::Relaxed) || std::env::var_os("LOOKER_SHELL_INPROC").is_some() {
+        return;
+    }
+    if let Ok(mut c) = CLIENT.try_lock() {
+        if c.child.is_none() && !ensure_host(&mut c) {
+            IN_PROCESS.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Hands `job` to the host; Err(job) when it can't be started.
+fn client_send(job: Job) -> Result<(), Job> {
+    let mut c = CLIENT.lock().unwrap();
+    for _ in 0..2 {
+        if !ensure_host(&mut c) {
+            return Err(job);
+        }
+        let frame = wire::job(&job);
+        let ok = c.stdin.as_mut().is_some_and(|s| wire::write_frame(s, &frame).is_ok());
+        if ok {
+            match &job {
+                Job::Build { req, hwnd, .. } => c.pending = Some((*req, *hwnd, std::time::Instant::now())),
+                Job::Invoke { .. } => {
+                    // A verb that opens a window (Properties, an editor) may bring it to the front.
+                    if let Some(pid) = c.child.as_ref().map(|ch| ch.id()) {
+                        unsafe {
+                            let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid);
+                        }
+                    }
+                }
+            }
+            if matches!(job, Job::Build { .. }) {
+                c.last = Some(job);
+            }
+            return Ok(());
+        }
+        // Its pipe broke (it died): start it again and try once more.
+        if let Some(mut ch) = c.child.take() {
+            let _ = ch.kill();
+        }
+        c.stdin = None;
+    }
+    Err(job)
+}
+
+/// The host's answers, to the window that asked. When it ends (crashed, killed as hung), the menu it was building
+/// gets no shell rows, and the next one starts it again.
+fn read_host(life: u64, mut out: std::process::ChildStdout) {
+    while let Some(frame) = wire::read_frame(&mut out) {
+        let Some(built) = wire::built_from(&frame) else { continue };
+        let hwnd = {
+            let mut c = CLIENT.lock().unwrap();
+            if c.life != life {
+                return;
+            }
+            let hwnd = c.pending.map(|p| p.1);
+            if c.pending.is_some_and(|p| p.0 == built.req) {
+                c.pending = None;
+            }
+            c.answered = true;
+            c.dud = 0;
+            hwnd
+        };
+        if let Some(h) = hwnd {
+            post_to_window(HWND(h as _), built);
+        }
+    }
+    let (pending, last, give_up) = {
+        let mut c = CLIENT.lock().unwrap();
+        if c.life != life {
+            return;
+        }
+        if let Some(mut ch) = c.child.take() {
+            let _ = ch.kill();
+            let _ = ch.wait();
+        }
+        c.stdin = None;
+        if !c.answered {
+            c.dud += 1;
+        }
+        (c.pending.take(), c.last.take(), c.dud >= 2)
+    };
+    crate::trace::mark("shell menu host ended");
+    if give_up {
+        // Hosts that end before answering anything (they can't start here): the menus are built in Looker, this
+        // one too.
+        crate::trace::mark("shell menu hosts keep failing: menus run in Looker");
+        IN_PROCESS.store(true, Ordering::Relaxed);
+        if let (Some(_), Some(job)) = (pending, last) {
+            push_local(job);
+        }
+        return;
+    }
+    if let Some((req, hwnd, _)) = pending {
+        post_to_window(HWND(hwnd as _), Built { req, nodes: Vec::new() });
+    }
+}
+
+/// A menu the host hasn't answered in `HUNG`: an extension hangs, so the host goes (`read_host` then answers it
+/// with no rows).
+fn watchdog() {
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let mut c = CLIENT.lock().unwrap();
+        if c.pending.is_some_and(|p| p.2.elapsed() > HUNG) {
+            crate::trace::mark("shell menu host hung: killed");
+            if let Some(ch) = c.child.as_mut() {
+                let _ = ch.kill();
+            }
+        }
+    }
+}
+
+/// The pipe's format: frames of a u32 length and that many bytes; jobs and menus in little-endian fields, strings
+/// as UTF-16 with a u32 count.
+mod wire {
+    use super::{Built, Job, Node, Target};
+    use crate::shell_icons::Icon;
+    use std::io::{Read, Write};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::path::PathBuf;
+
+    const MAX: usize = 64 << 20;
+
+    pub fn write_frame(w: &mut impl Write, body: &[u8]) -> std::io::Result<()> {
+        w.write_all(&(body.len() as u32).to_le_bytes())?;
+        w.write_all(body)?;
+        w.flush()
+    }
+
+    pub fn read_frame(r: &mut impl Read) -> Option<Vec<u8>> {
+        let mut len = [0u8; 4];
+        r.read_exact(&mut len).ok()?;
+        let len = u32::from_le_bytes(len) as usize;
+        if len > MAX {
+            return None;
+        }
+        let mut body = vec![0u8; len];
+        r.read_exact(&mut body).ok()?;
+        Some(body)
+    }
+
+    #[derive(Default)]
+    struct W(Vec<u8>);
+
+    impl W {
+        fn u8(&mut self, v: u8) {
+            self.0.push(v);
+        }
+        fn u16(&mut self, v: u16) {
+            self.0.extend_from_slice(&v.to_le_bytes());
+        }
+        fn u32(&mut self, v: u32) {
+            self.0.extend_from_slice(&v.to_le_bytes());
+        }
+        fn u64(&mut self, v: u64) {
+            self.0.extend_from_slice(&v.to_le_bytes());
+        }
+        fn i64(&mut self, v: i64) {
+            self.0.extend_from_slice(&v.to_le_bytes());
+        }
+        fn wide(&mut self, s: &[u16]) {
+            self.u32(s.len() as u32);
+            for c in s {
+                self.u16(*c);
+            }
+        }
+        fn str(&mut self, s: &str) {
+            self.wide(&s.encode_utf16().collect::<Vec<_>>());
+        }
+        fn path(&mut self, p: &std::path::Path) {
+            self.wide(&p.as_os_str().encode_wide().collect::<Vec<_>>());
+        }
+        fn bytes(&mut self, b: &[u8]) {
+            self.u32(b.len() as u32);
+            self.0.extend_from_slice(b);
+        }
+    }
+
+    struct R<'a>(&'a [u8]);
+
+    impl R<'_> {
+        fn take(&mut self, n: usize) -> Option<&[u8]> {
+            if self.0.len() < n {
+                return None;
+            }
+            let (a, b) = self.0.split_at(n);
+            self.0 = b;
+            Some(a)
+        }
+        fn u8(&mut self) -> Option<u8> {
+            Some(self.take(1)?[0])
+        }
+        fn u16(&mut self) -> Option<u16> {
+            Some(u16::from_le_bytes(self.take(2)?.try_into().ok()?))
+        }
+        fn u32(&mut self) -> Option<u32> {
+            Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+        }
+        fn u64(&mut self) -> Option<u64> {
+            Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
+        }
+        fn i64(&mut self) -> Option<i64> {
+            Some(i64::from_le_bytes(self.take(8)?.try_into().ok()?))
+        }
+        fn wide(&mut self) -> Option<Vec<u16>> {
+            let n = self.u32()? as usize;
+            let b = self.take(n.checked_mul(2)?)?;
+            Some(b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect())
+        }
+        fn str(&mut self) -> Option<String> {
+            Some(String::from_utf16_lossy(&self.wide()?))
+        }
+        fn path(&mut self) -> Option<PathBuf> {
+            Some(PathBuf::from(std::ffi::OsString::from_wide(&self.wide()?)))
+        }
+        fn bytes(&mut self) -> Option<Vec<u8>> {
+            let n = self.u32()? as usize;
+            Some(self.take(n)?.to_vec())
+        }
+    }
+
+    pub fn job(j: &Job) -> Vec<u8> {
+        let mut w = W::default();
+        match j {
+            Job::Build { req, target, extended, hwnd } => {
+                w.u8(0);
+                w.u64(*req);
+                w.u8(*extended as u8);
+                w.i64(*hwnd as i64);
+                match target {
+                    Target::Items(paths, skip) => {
+                        w.u8(0);
+                        w.u32(paths.len() as u32);
+                        for p in paths {
+                            w.path(p);
+                        }
+                        w.u32(skip.len() as u32);
+                        for s in skip {
+                            w.str(s);
+                        }
+                    }
+                    Target::Background(folder) => {
+                        w.u8(1);
+                        w.path(folder);
+                    }
+                }
+            }
+            Job::Invoke { req, id, at, ctrl, shift, hwnd } => {
+                w.u8(1);
+                w.u64(*req);
+                w.u16(*id);
+                w.u32(at.0 as u32);
+                w.u32(at.1 as u32);
+                w.u8(*ctrl as u8);
+                w.u8(*shift as u8);
+                w.i64(*hwnd as i64);
+            }
+        }
+        w.0
+    }
+
+    pub fn job_from(b: &[u8]) -> Option<Job> {
+        let mut r = R(b);
+        match r.u8()? {
+            0 => {
+                let req = r.u64()?;
+                let extended = r.u8()? != 0;
+                let hwnd = r.i64()? as isize;
+                let target = match r.u8()? {
+                    0 => {
+                        let n = r.u32()? as usize;
+                        let paths = (0..n).map(|_| r.path()).collect::<Option<Vec<_>>>()?;
+                        let n = r.u32()? as usize;
+                        let skip = (0..n).map(|_| r.str()).collect::<Option<Vec<_>>>()?;
+                        Target::Items(paths, skip)
+                    }
+                    _ => Target::Background(r.path()?),
+                };
+                Some(Job::Build { req, target, extended, hwnd })
+            }
+            _ => {
+                let req = r.u64()?;
+                let id = r.u16()?;
+                let at = (r.u32()? as i32, r.u32()? as i32);
+                let ctrl = r.u8()? != 0;
+                let shift = r.u8()? != 0;
+                let hwnd = r.i64()? as isize;
+                Some(Job::Invoke { req, id, at, ctrl, shift, hwnd })
+            }
+        }
+    }
+
+    fn nodes(w: &mut W, nodes: &[Node]) {
+        w.u32(nodes.len() as u32);
+        for n in nodes {
+            match n {
+                Node::Separator => w.u8(0),
+                Node::Item { id, verb, label, enabled, checked, icon } => {
+                    w.u8(1);
+                    w.u16(*id);
+                    w.str(verb);
+                    w.str(label);
+                    w.u8(*enabled as u8);
+                    w.u8(*checked as u8);
+                    match icon {
+                        Some(i) => {
+                            w.u8(1);
+                            w.u32(i.w);
+                            w.u32(i.h);
+                            w.bytes(&i.bgra);
+                        }
+                        None => w.u8(0),
+                    }
+                }
+                Node::Sub { label, children } => {
+                    w.u8(2);
+                    w.str(label);
+                    self::nodes(w, children);
+                }
+            }
+        }
+    }
+
+    fn nodes_from(r: &mut R, depth: u32) -> Option<Vec<Node>> {
+        if depth > 16 {
+            return None;
+        }
+        let n = r.u32()? as usize;
+        let mut out = Vec::with_capacity(n.min(1024));
+        for _ in 0..n {
+            out.push(match r.u8()? {
+                0 => Node::Separator,
+                1 => {
+                    let id = r.u16()?;
+                    let verb = r.str()?;
+                    let label = r.str()?;
+                    let enabled = r.u8()? != 0;
+                    let checked = r.u8()? != 0;
+                    let icon = match r.u8()? {
+                        0 => None,
+                        _ => Some(Icon { w: r.u32()?, h: r.u32()?, bgra: r.bytes()? }),
+                    };
+                    Node::Item { id, verb, label, enabled, checked, icon }
+                }
+                _ => Node::Sub { label: r.str()?, children: nodes_from(r, depth + 1)? },
+            });
+        }
+        Some(out)
+    }
+
+    pub fn built(b: &Built) -> Vec<u8> {
+        let mut w = W::default();
+        w.u64(b.req);
+        nodes(&mut w, &b.nodes);
+        w.0
+    }
+
+    pub fn built_from(b: &[u8]) -> Option<Built> {
+        let mut r = R(b);
+        let req = r.u64()?;
+        Some(Built { req, nodes: nodes_from(&mut r, 0)? })
     }
 }
 
@@ -606,6 +1093,66 @@ impl WideNul for std::ffi::OsStr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jobs_and_menus_cross_the_pipe() {
+        let jobs = [
+            Job::Build { req: 7, target: Target::Items(vec![PathBuf::from(r"C:\a b\é.jpg"), PathBuf::from(r"D:\x")], vec!["edit".into()]), extended: true, hwnd: 0x1234 },
+            Job::Build { req: 8, target: Target::Background(PathBuf::from(r"C:\Users")), extended: false, hwnd: -5 },
+            Job::Invoke { req: 9, id: 42, at: (-100, 2000), ctrl: true, shift: false, hwnd: 77 },
+        ];
+        for j in jobs {
+            assert_eq!(wire::job_from(&wire::job(&j)), Some(j));
+        }
+        let built = Built {
+            req: 3,
+            nodes: vec![
+                Node::Item { id: 5, verb: "sendto".into(), label: "Tom & Jerry".into(), enabled: true, checked: false, icon: Some(Icon { w: 1, h: 1, bgra: vec![1, 2, 3, 4] }) },
+                Node::Separator,
+                Node::Sub { label: "New".into(), children: vec![Node::Item { id: 6, verb: String::new(), label: "Folder".into(), enabled: false, checked: true, icon: None }] },
+            ],
+        };
+        let back = wire::built_from(&wire::built(&built)).unwrap();
+        assert_eq!(back.req, 3);
+        assert_eq!(count_icons(&back.nodes), 1);
+        assert!(matches!(&back.nodes[2], Node::Sub { label, children } if label == "New" && matches!(&children[0], Node::Item { id: 6, enabled: false, checked: true, .. })));
+        let mut buf = Vec::new();
+        wire::write_frame(&mut buf, b"abc").unwrap();
+        assert_eq!(wire::read_frame(&mut buf.as_slice()).as_deref(), Some(&b"abc"[..]));
+        assert!(wire::built_from(&[1, 2]).is_none());
+    }
+
+    /// Menus built in the host process (`LOOKER_SHELL_HOST_EXE`, else the built looker.exe): one arrives, the host
+    /// is killed (as a crashing extension would end it), and the next menu still arrives from a new one. Run:
+    /// `cargo test --release -- --ignored --nocapture menus_survive_the_host`.
+    #[test]
+    #[ignore]
+    fn menus_survive_the_host() {
+        if std::env::var_os("LOOKER_SHELL_HOST_EXE").is_none() {
+            let exe = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join(r"Looker\native-target\release\looker.exe");
+            unsafe { std::env::set_var("LOOKER_SHELL_HOST_EXE", exe) };
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        *TEST_SINK.lock().unwrap() = Some(tx);
+        let file = std::env::current_dir().unwrap().join("src").join("shellmenu.rs");
+        let ask = |req: u64| {
+            let t = std::time::Instant::now();
+            request(HWND::default(), req, Target::Items(vec![file.clone()], Vec::new()), false);
+            let b = rx.recv_timeout(std::time::Duration::from_secs(15)).expect("an answer");
+            println!("menu {req}: {} rows in {:.0} ms", b.nodes.len(), t.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(b.req, req);
+            b
+        };
+        assert!(!ask(1).nodes.is_empty());
+        assert!(!ask(2).nodes.is_empty());
+        let pid = CLIENT.lock().unwrap().child.as_ref().map(|c| c.id()).unwrap();
+        CLIENT.lock().unwrap().child.as_mut().unwrap().kill().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!ask(3).nodes.is_empty());
+        let pid2 = CLIENT.lock().unwrap().child.as_ref().map(|c| c.id()).unwrap();
+        assert_ne!(pid, pid2, "a new host");
+        assert!(!IN_PROCESS.load(Ordering::Relaxed));
+    }
 
     #[test]
     fn labels_lose_accelerators() {

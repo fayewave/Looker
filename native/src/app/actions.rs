@@ -679,7 +679,7 @@ impl App {
             Done::Extracted(r) => self.on_extracted(r),
             Done::EditsPasted(r) => self.on_edits_pasted(r),
             Done::SignedIn(r) => self.on_signed_in(r),
-            Done::Shortcuts { dest, made, failed } => self.on_shortcuts(dest, made, failed),
+            Done::Shortcuts { dest, made, failed, origin } => self.on_shortcuts(dest, made, failed, origin),
             Done::VirtualDropped { written, open } => self.on_virtual_dropped(written, open),
             other => self.on_explorer_file_op(other),
         }
