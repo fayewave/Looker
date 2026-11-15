@@ -188,6 +188,8 @@ pub(super) struct SearchState {
     pub scanned: u64,
     pub done: bool,
     pub capped: bool,
+    /// the search app answered (its index), not the walk.
+    pub search_app: bool,
 }
 
 /// Spring-loaded folders: a drag resting on a folder opens it; when the drag ends (dropped, cancelled,
@@ -1292,7 +1294,7 @@ impl App {
                     drives.into_iter().filter(|d| !remote.iter().any(|r| r.path == d.path)).map(|d| d.path).collect()
                 }
             };
-            e.search = Some(SearchState { scanned: 0, done: false, capped: false });
+            e.search = Some(SearchState { scanned: 0, done: false, capped: false, search_app: false });
             crate::search::start(self.hwnd, e.serial as u64, roots, crate::search::Query::parse(q));
         } else if !searching {
             e.search = None;
@@ -1759,6 +1761,7 @@ impl App {
             s.scanned = b.scanned;
             s.done = b.done;
             s.capped = b.capped;
+            s.everything = b.everything;
         }
         if !b.rows.is_empty() {
             e.rows.extend(b.rows);

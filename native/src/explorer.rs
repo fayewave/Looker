@@ -1214,10 +1214,14 @@ pub fn free_name(folder: &Path, name: &str) -> PathBuf {
 // --- Disk ----------------------------------------------------------------------------------------------
 
 pub(crate) fn row_for(path: PathBuf, md: &std::fs::Metadata) -> Row {
-    let attrs = md.file_attributes();
+    row_from(path, md.is_dir(), md.file_attributes(), if md.is_dir() { 0 } else { md.len() }, md.last_write_time(), md.creation_time())
+}
+
+/// A row from what's known of a file without opening it (a listing's metadata, a search's answer).
+pub(crate) fn row_from(path: PathBuf, dir: bool, attrs: u32, size: u64, stamp: u64, created: u64) -> Row {
     let cloud = attrs & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) != 0;
     let name = folder_name(&path);
-    let kind = if md.is_dir() {
+    let kind = if dir {
         Kind::Folder
     } else if is_supported(&path) {
         Kind::Image
@@ -1228,11 +1232,11 @@ pub(crate) fn row_for(path: PathBuf, md: &std::fs::Metadata) -> Row {
         name_h: HSTRING::from(name.as_str()),
         name,
         kind,
-        stamp: md.last_write_time(),
-        created: md.creation_time(),
-        size: if md.is_dir() { 0 } else { md.len() },
+        stamp,
+        created,
+        size: if dir { 0 } else { size },
         cloud,
-        custom_icon: md.is_dir() && attrs & FILE_ATTRIBUTE_READONLY != 0 && !cloud,
+        custom_icon: dir && attrs & FILE_ATTRIBUTE_READONLY != 0 && !cloud,
         hidden: attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0,
         shell: None,
         path,

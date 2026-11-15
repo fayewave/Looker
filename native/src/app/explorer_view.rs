@@ -918,6 +918,8 @@ impl App {
                     out.push((Some(0xE721u16), format!("Searching {} folders", s.scanned)));
                 } else if s.capped {
                     out.push((Some(0xE721u16), format!("First {}", crate::search::CAP)));
+                } else if s.everything {
+                    out.push((Some(0xE721u16), "Another app".to_string()));
                 }
             }
             // A field filter still reading the files' details.

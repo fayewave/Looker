@@ -29,6 +29,8 @@ pub struct Batch {
     pub scanned: u64,
     pub done: bool,
     pub capped: bool,
+    /// the search app answered (the whole PC's index, instantly), not the walk.
+    pub search_app: bool,
 }
 
 /// The search running (its serial); 0 when none. Workers stop when it changes.
@@ -42,8 +44,8 @@ pub fn stop() {
 /// What a name must have: every word, and the `ext:` words' extensions.
 #[derive(Clone, Debug, Default)]
 pub struct Query {
-    words: Vec<String>,
-    exts: Vec<String>,
+    pub(crate) words: Vec<String>,
+    pub(crate) exts: Vec<String>,
 }
 
 impl Query {
@@ -91,9 +93,31 @@ struct Shared {
     finished: AtomicBool,
 }
 
-/// Starts search `serial` for `query` under each of `roots`; batches go to `hwnd` as `WM_SEARCH`.
+/// Starts search `serial` for `query` under each of `roots`; batches go to `hwnd` as `WM_SEARCH`. Asks the search app
+/// first when it's running (`search_app::search`: the whole answer at once, from its live index); walks otherwise.
 pub fn start(hwnd: HWND, serial: u64, roots: Vec<PathBuf>, query: Query) {
     CURRENT.store(serial, Ordering::Relaxed);
+    let hwnd_raw = hwnd.0 as isize;
+    let _ = std::thread::Builder::new().name("search-start".into()).spawn(move || {
+        if let Some(rows) = search_app::search(&roots, &query) {
+            if CURRENT.load(Ordering::Relaxed) == serial {
+                let capped = rows.len() >= CAP;
+                let b = Batch { serial, rows, scanned: 0, done: true, capped, search_app: true };
+                let ptr = Box::into_raw(Box::new(b));
+                unsafe {
+                    if PostMessageW(Some(HWND(hwnd_raw as _)), WM_SEARCH, WPARAM(0), LPARAM(ptr as isize)).is_err() {
+                        drop(Box::from_raw(ptr));
+                    }
+                }
+            }
+            return;
+        }
+        walk_all(HWND(hwnd_raw as _), serial, roots, query);
+    });
+}
+
+/// The plain walk (no search app).
+fn walk_all(hwnd: HWND, serial: u64, roots: Vec<PathBuf>, query: Query) {
     let shared = Arc::new(Shared {
         queue: Mutex::new(roots.into_iter().collect()),
         wake: Condvar::new(),
@@ -121,6 +145,7 @@ pub fn start(hwnd: HWND, serial: u64, roots: Vec<PathBuf>, query: Query) {
                 scanned: shared.scanned.load(Ordering::Relaxed),
                 done,
                 capped: shared.total.load(Ordering::Relaxed) >= CAP,
+                search_app: false,
             };
             let ptr = Box::into_raw(Box::new(b));
             unsafe {
@@ -207,6 +232,172 @@ fn walk(serial: u64, s: &Shared, q: &Query) {
     }
 }
 
+/// another search app, when it's running: its own window answers queries over `WM_COPYDATA`
+/// (`its header`'s QUERY2 / LIST2), into a message-only window of this thread's. No DLL.
+mod search_app {
+    use std::path::PathBuf;
+
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, HWND_MESSAGE, MSG, MWMO_INPUTAVAILABLE,
+        MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT, RegisterClassW, SendMessageTimeoutW, SMTO_ABORTIFHUNG,
+        TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COPYDATA, WNDCLASSW,
+    };
+    use windows::core::{PCWSTR, w};
+
+    use super::{CAP, Query};
+    use crate::explorer::Row;
+
+    const QUERY2W: usize = 18; // SEARCH_APP_IPC_COPYDATA_QUERY2W
+    const REPLY: usize = 0x4C4B_5352; // our reply's copydata id
+    const REQUEST_FULL_PATH: u32 = 0x4;
+    const REQUEST_SIZE: u32 = 0x10;
+    const REQUEST_DATE_CREATED: u32 = 0x20;
+    const REQUEST_DATE_MODIFIED: u32 = 0x40;
+    const REQUEST_ATTRIBUTES: u32 = 0x100;
+    const ITEM_FOLDER: u32 = 0x1;
+    const SORT_NAME: u32 = 1;
+
+    thread_local! {
+        static ANSWER: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        if msg == WM_COPYDATA {
+            let cds = unsafe { &*(lp.0 as *const COPYDATASTRUCT) };
+            if cds.dwData == REPLY && !cds.lpData.is_null() {
+                let bytes = unsafe { std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize) }.to_vec();
+                ANSWER.with(|a| *a.borrow_mut() = Some(bytes));
+                return LRESULT(1);
+            }
+        }
+        unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+    }
+
+    /// The query in the search app's syntax: the folder as a path term (a backslash makes it match paths), each word
+    /// quoted (taken literally), the extensions as `ext:`.
+    pub fn text(roots: &[PathBuf], q: &Query) -> String {
+        let mut parts = Vec::new();
+        if roots.len() == 1 {
+            let r = roots[0].to_string_lossy();
+            let r = if r.ends_with('\\') { r.into_owned() } else { format!("{r}\\") };
+            parts.push(format!("\"{r}\""));
+        }
+        parts.extend(q.words.iter().map(|w| format!("\"{}\"", w.replace('"', ""))));
+        if !q.exts.is_empty() {
+            parts.push(format!("ext:{}", q.exts.join(";")));
+        }
+        parts.join(" ")
+    }
+
+    /// The matches under `roots` (one root, or every drive), or None when the search app isn't running or doesn't answer.
+    pub fn search(roots: &[PathBuf], q: &Query) -> Option<Vec<Row>> {
+        if std::env::var_os("LOOKER_NO_SEARCH_APP").is_some() {
+            return None;
+        }
+        unsafe {
+            let ev = FindWindowW(w!("SEARCH_APP_TASKBAR_NOTIFICATION"), PCWSTR::null()).ok()?;
+            let class = WNDCLASSW { lpfnWndProc: Some(proc), lpszClassName: w!("LookerSearchAppReply"), ..Default::default() };
+            RegisterClassW(&class); // again on a later search: refused, the class is there
+            let me = CreateWindowExW(WINDOW_EX_STYLE(0), w!("LookerSearchAppReply"), PCWSTR::null(), WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None).ok()?;
+            let text: Vec<u16> = text(roots, q).encode_utf16().chain(Some(0)).collect();
+            // SEARCH_APP_IPC_QUERY2: reply window, reply id, search flags, offset, max, request flags, sort; then the text.
+            let fields = [me.0 as usize as u32, REPLY as u32, 0, 0, CAP as u32, REQUEST_FULL_PATH | REQUEST_SIZE | REQUEST_DATE_CREATED | REQUEST_DATE_MODIFIED | REQUEST_ATTRIBUTES, SORT_NAME];
+            let mut buf: Vec<u8> = fields.iter().flat_map(|f| f.to_le_bytes()).collect();
+            buf.extend(text.iter().flat_map(|c| c.to_le_bytes()));
+            let cds = COPYDATASTRUCT { dwData: QUERY2W, cbData: buf.len() as u32, lpData: buf.as_mut_ptr() as *mut _ };
+            ANSWER.with(|a| *a.borrow_mut() = None);
+            let mut sent = 0usize;
+            let ok = SendMessageTimeoutW(ev, WM_COPYDATA, WPARAM(me.0 as usize), LPARAM(&cds as *const _ as isize), SMTO_ABORTIFHUNG, 3000, Some(&mut sent)).0 != 0 && sent != 0;
+            let t = std::time::Instant::now();
+            while ok && ANSWER.with(|a| a.borrow().is_none()) && t.elapsed() < std::time::Duration::from_secs(10) {
+                MsgWaitForMultipleObjectsEx(None, 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            let _ = DestroyWindow(me);
+            let answer = ANSWER.with(|a| a.borrow_mut().take())?;
+            parse(&answer)
+        }
+    }
+
+    /// SEARCH_APP_IPC_LIST2: total, count, offset, request flags, sort; then (flags, data offset) per item; each item's
+    /// data, in request-flag order: the full path (u32 length, the UTF-16 text, a 0), size (u64), created, modified
+    /// (FILETIMEs), attributes (u32).
+    pub fn parse(b: &[u8]) -> Option<Vec<Row>> {
+        let u32_at = |o: usize| b.get(o..o + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap()));
+        let u64_at = |o: usize| b.get(o..o + 8).map(|s| u64::from_le_bytes(s.try_into().unwrap()));
+        let count = u32_at(4)? as usize;
+        let flags = u32_at(12)?;
+        if flags & REQUEST_FULL_PATH == 0 {
+            return None;
+        }
+        let mut rows = Vec::with_capacity(count.min(CAP));
+        // The same file can come twice (a folder the search app indexes as well as its drive).
+        let mut seen = std::collections::HashSet::new();
+        // Folders left out (hidden, with Hidden files off), as the walk never goes into them: by path, asked once each.
+        let mut folder_out: std::collections::HashMap<PathBuf, bool> = std::collections::HashMap::new();
+        let mut inside_left_out = |p: &std::path::Path| {
+            for dir in p.ancestors().skip(1) {
+                if dir.parent().is_none() {
+                    break; // the drive root
+                }
+                let out = *folder_out.entry(dir.to_path_buf()).or_insert_with(|| {
+                    let a = unsafe { windows::Win32::Storage::FileSystem::GetFileAttributesW(&windows::core::HSTRING::from(dir.as_os_str())) };
+                    a != u32::MAX && crate::explorer::left_out(a)
+                });
+                if out {
+                    return true;
+                }
+            }
+            false
+        };
+        for i in 0..count.min(CAP) {
+            let item = 20 + i * 8;
+            let (iflags, mut p) = (u32_at(item)?, u32_at(item + 4)? as usize);
+            let len = u32_at(p)? as usize;
+            let text = b.get(p + 4..p + 4 + len * 2)?;
+            let path: Vec<u16> = text.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            p += 4 + (len + 1) * 2;
+            let mut size = 0;
+            if flags & REQUEST_SIZE != 0 {
+                size = u64_at(p)?;
+                p += 8;
+            }
+            let mut created = 0;
+            if flags & REQUEST_DATE_CREATED != 0 {
+                created = u64_at(p)?;
+                p += 8;
+            }
+            let mut stamp = 0;
+            if flags & REQUEST_DATE_MODIFIED != 0 {
+                stamp = u64_at(p)?;
+                p += 8;
+            }
+            let attrs = if flags & REQUEST_ATTRIBUTES != 0 { u32_at(p)? } else { 0 };
+            if crate::explorer::left_out(attrs) {
+                continue;
+            }
+            let dir = iflags & ITEM_FOLDER != 0;
+            if !seen.insert(String::from_utf16_lossy(&path).to_lowercase()) {
+                continue;
+            }
+            let path = PathBuf::from(String::from_utf16_lossy(&path));
+            if inside_left_out(&path) {
+                continue;
+            }
+            // the search app's unknown size or date is all ones.
+            let clean = |v: u64| if v == u64::MAX { 0 } else { v };
+            rows.push(crate::explorer::row_from(path, dir, attrs, clean(size), clean(stamp), clean(created)));
+        }
+        Some(rows)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,5 +476,25 @@ mod tests {
         for r in found.iter().take(5) {
             println!("  {}", r.path.display());
         }
+    }
+
+    /// Asks the running search app (if it is) for this repo's plan file. Run: `cargo test --release -- --ignored
+    /// --nocapture asks_the_search_app`.
+    #[test]
+    #[ignore]
+    fn asks_the_search_app() {
+        let roots = vec![PathBuf::from(r"F:\Dev\looker")];
+        let q = Query::parse("explorer-plan");
+        println!("query: {}", search_app::text(&roots, &q));
+        let t = std::time::Instant::now();
+        let rows = search_app::search(&roots, &q).expect("it answered");
+        println!("{} rows in {:.1} ms", rows.len(), t.elapsed().as_secs_f64() * 1000.0);
+        for r in rows.iter().take(5) {
+            println!("  {} | {} bytes | {:?} | stamp {}", r.path.display(), r.size, r.kind, r.stamp);
+        }
+        assert_eq!(rows.iter().filter(|r| r.name.eq_ignore_ascii_case("EXPLORER-PLAN.md")).count(), 1);
+        let t = std::time::Instant::now();
+        let all = search_app::search(&[], &Query::parse("readme ext:md")).expect("it answered");
+        println!("whole PC 'readme ext:md': {} rows in {:.1} ms", all.len(), t.elapsed().as_secs_f64() * 1000.0);
     }
 }
