@@ -25,6 +25,9 @@ pub(super) enum DialogKind {
     Delete(PathBuf),
     /// The explorer's Delete on a selection.
     DeleteMany(Vec<PathBuf>),
+    /// Recycle Bin items deleted for good, and the whole bin emptied (`shellplace.rs`).
+    DeleteForever(Vec<PathBuf>),
+    EmptyBin,
     Rename(PathBuf),
     Reset,
     /// Save as default in the Folders and files menu (it replaces every saved view).
@@ -570,6 +573,8 @@ impl App {
                 });
             }
             DialogKind::DeleteMany(paths) => self.recycle_many(paths, None),
+            DialogKind::DeleteForever(paths) => self.bin_op("delete", move |owner| crate::shellplace::delete_forever(&paths, owner)),
+            DialogKind::EmptyBin => self.bin_op("empty", crate::shellplace::empty),
             DialogKind::Delete(path) => {
                 let owner = self.hwnd.0 as isize;
                 fileops::spawn(self.hwnd, true, move || {
@@ -679,6 +684,8 @@ impl App {
             Done::Extracted(r) => self.on_extracted(r),
             Done::EditsPasted(r) => self.on_edits_pasted(r),
             Done::SignedIn(r) => self.on_signed_in(r),
+            Done::BinDone { what, result } => self.on_bin_done(what, result),
+            Done::Fetched(r) => self.on_fetched(r),
             Done::Shortcuts { dest, made, failed, origin } => self.on_shortcuts(dest, made, failed, origin),
             Done::VirtualDropped { written, open } => self.on_virtual_dropped(written, open),
             other => self.on_explorer_file_op(other),

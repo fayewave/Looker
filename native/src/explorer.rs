@@ -93,7 +93,14 @@ pub enum Place {
     Computer,
     Folder(PathBuf),
     Collection(Collection),
+    /// The Recycle Bin (every drive's), read through the shell.
+    RecycleBin,
+    /// A folder on a phone or camera: the chain from the device down, each the shell's name for it and its display
+    /// name (the names aren't in the shell's: those are object ids).
+    Shell(Vec<(String, String)>),
 }
+
+pub const RECYCLE_BIN_NAME: &str = "Recycle Bin";
 
 impl Place {
     pub fn name(&self) -> String {
@@ -101,6 +108,8 @@ impl Place {
             Place::Computer => COMPUTER_NAME.into(),
             Place::Folder(p) => folder_name(p),
             Place::Collection(c) => c.name(),
+            Place::RecycleBin => RECYCLE_BIN_NAME.into(),
+            Place::Shell(chain) => chain.last().map(|c| c.1.clone()).unwrap_or_default(),
         }
     }
 
@@ -127,6 +136,9 @@ impl Place {
                 Some(q) => Place::Folder(q.to_path_buf()),
                 None => unc_server(p).map_or(Place::Computer, Place::Folder),
             }),
+            Place::RecycleBin => Some(Place::Computer),
+            Place::Shell(chain) if chain.len() > 1 => Some(Place::Shell(chain[..chain.len() - 1].to_vec())),
+            Place::Shell(_) => Some(Place::Computer),
             _ => None,
         }
     }
@@ -139,6 +151,8 @@ pub fn place_key(p: &Place) -> String {
         Place::Computer => "::pc".into(),
         Place::Collection(Collection::Favourites) => "::favourites".into(),
         Place::Collection(Collection::Colour(i)) => format!("::colour:{i}"),
+        Place::RecycleBin => "::recyclebin".into(),
+        Place::Shell(chain) => format!("::shell:{}", chain.iter().map(|(p, n)| format!("{p}\u{1F}{n}")).collect::<Vec<_>>().join("\u{1E}")),
     }
 }
 
@@ -147,6 +161,12 @@ pub fn place_from_key(s: &str) -> Option<Place> {
         "" => None,
         "::pc" => Some(Place::Computer),
         "::favourites" => Some(Place::Collection(Collection::Favourites)),
+        "::recyclebin" => Some(Place::RecycleBin),
+        _ if s.starts_with("::shell:") => {
+            let chain: Vec<(String, String)> =
+                s["::shell:".len()..].split('\u{1E}').filter_map(|pair| pair.split_once('\u{1F}').map(|(p, n)| (p.to_string(), n.to_string()))).collect();
+            (!chain.is_empty()).then_some(Place::Shell(chain))
+        }
         _ => match s.strip_prefix("::colour:") {
             Some(n) => n.parse::<u8>().ok().filter(|&i| (i as usize) < COLOURS.len()).map(|i| Place::Collection(Collection::Colour(i))),
             None if s.starts_with("::") => None,
@@ -219,9 +239,39 @@ pub struct Row {
     pub custom_icon: bool,
     /// Hidden (or system), listed only with Hidden files on: drawn faded, as Explorer.
     pub hidden: bool,
+    /// Read through the shell (`shellplace.rs`): a Recycle Bin item, a phone's file or folder.
+    pub shell: Option<Box<ShellRow>>,
+}
+
+/// What the shell says of a row that isn't a plain file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShellRow {
+    /// Its desktop-absolute parsing name: how the shell finds it again.
+    pub parsing: String,
+    /// A recycled item's original folder (the Recycle Bin's "Original location").
+    pub from: Option<PathBuf>,
 }
 
 impl Row {
+    /// A row the shell listed (`shellplace.rs`).
+    pub fn shell(path: PathBuf, name: String, kind: Kind, stamp: u64, created: u64, size: u64, shell: ShellRow) -> Row {
+        Row { name_h: HSTRING::from(name.as_str()), name, path, kind, stamp, created, size, cloud: false, custom_icon: false, hidden: false, shell: Some(Box::new(shell)) }
+    }
+
+    /// A phone's or camera's item: no file, its path is the shell's name for it (opened by copying it first).
+    pub fn is_device(&self) -> bool {
+        self.shell.as_ref().is_some_and(|s| s.parsing.as_str() == self.path.as_os_str())
+    }
+
+    /// The folder it's in as the user knows it: a recycled item's original one.
+    pub fn shown_parent(&self) -> Option<PathBuf> {
+        match self.shell.as_ref().and_then(|s| s.from.clone()) {
+            Some(f) => Some(f),
+            None if self.is_device() => None,
+            None => self.path.parent().map(Path::to_path_buf),
+        }
+    }
+
     pub fn is_folder(&self) -> bool {
         matches!(self.kind, Kind::Drive | Kind::Folder)
     }
@@ -240,7 +290,7 @@ impl Row {
 
     #[cfg(test)]
     fn test(name: &str, kind: Kind, stamp: u64, size: u64) -> Row {
-        Row { path: PathBuf::from(name), name: name.into(), name_h: HSTRING::from(name), kind, stamp, created: 0, size, cloud: false, custom_icon: false, hidden: false }
+        Row { path: PathBuf::from(name), name: name.into(), name_h: HSTRING::from(name), kind, stamp, created: 0, size, cloud: false, custom_icon: false, hidden: false, shell: None }
     }
 }
 
@@ -759,6 +809,8 @@ pub fn view_key(place: &Place) -> PathBuf {
         Place::Computer => PathBuf::from("::computer"),
         Place::Collection(Collection::Favourites) => PathBuf::from("::favourites"),
         Place::Collection(Collection::Colour(c)) => PathBuf::from(format!("::colour{c}")),
+        Place::RecycleBin => PathBuf::from("::recyclebin"),
+        Place::Shell(_) => PathBuf::from("::device"),
     }
 }
 
@@ -1036,6 +1088,11 @@ pub fn crumbs(place: &Place) -> Vec<Place> {
         return vec![place.clone()];
     }
     let mut out = vec![Place::Computer];
+    match place {
+        Place::RecycleBin => out.push(Place::RecycleBin),
+        Place::Shell(chain) => out.extend((1..=chain.len()).map(|n| Place::Shell(chain[..n].to_vec()))),
+        _ => {}
+    }
     if let Place::Folder(p) = place {
         if is_server(p) {
             out.push(place.clone());
@@ -1155,6 +1212,7 @@ fn row_for(path: PathBuf, md: &std::fs::Metadata) -> Row {
         cloud,
         custom_icon: md.is_dir() && attrs & FILE_ATTRIBUTE_READONLY != 0 && !cloud,
         hidden: attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0,
+        shell: None,
         path,
     }
 }
@@ -1173,8 +1231,14 @@ pub fn list_checked(place: &Place, sort: Sort, group: Group, tagged: &[PathBuf],
     let t = std::time::Instant::now();
     let mut error = None;
     let mut rows = match place {
-        Place::Computer => drives(),
+        Place::Computer => {
+            let mut d = drives();
+            d.extend(crate::shellplace::devices());
+            d
+        }
         Place::Folder(dir) => list_folder(dir, deep, &mut error),
+        Place::RecycleBin => crate::shellplace::recycle_bin(&mut error),
+        Place::Shell(chain) => chain.last().map_or_else(Vec::new, |(p, _)| crate::shellplace::list(p, &mut error)),
         Place::Collection(_) => tagged.iter().filter_map(|p| std::fs::metadata(p).ok().map(|md| row_for(p.clone(), &md))).collect(),
     };
     let read = t.elapsed();
@@ -1297,7 +1361,7 @@ fn list_folder(dir: &Path, deep: bool, error: &mut Option<String>) -> Vec<Row> {
 /// A computer's share as a folder row (nothing read from it: it may be slow or need signing in to).
 fn share_row(path: PathBuf) -> Row {
     let name = folder_name(&path);
-    Row { name_h: HSTRING::from(name.as_str()), name, path, kind: Kind::Folder, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false }
+    Row { name_h: HSTRING::from(name.as_str()), name, path, kind: Kind::Folder, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false, shell: None }
 }
 
 /// A folder's visible subfolders, in natural order (a tree's children, a crumb's menu); a computer's shares.
@@ -1379,7 +1443,7 @@ pub fn drives_labelled(labels: bool) -> Vec<Row> {
                 },
                 None => format!("Network Drive ({letter}:)"),
             };
-            rows.push(Row { name_h: HSTRING::from(name.as_str()), name, path: PathBuf::from(root), kind: Kind::Drive, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false });
+            rows.push(Row { name_h: HSTRING::from(name.as_str()), name, path: PathBuf::from(root), kind: Kind::Drive, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false, shell: None });
             continue;
         }
         let mut label = [0u16; 261];
@@ -1387,7 +1451,7 @@ pub fn drives_labelled(labels: bool) -> Vec<Row> {
         let label = if ok { String::from_utf16_lossy(&label[..label.iter().position(|&c| c == 0).unwrap_or(0)]) } else { String::new() };
         let label = if label.is_empty() { if kind == DRIVE_REMOVABLE { "Removable Disk".into() } else { "Local Disk".into() } } else { label };
         let name = format!("{label} ({letter}:)");
-        rows.push(Row { name_h: HSTRING::from(name.as_str()), name, path: PathBuf::from(root), kind: Kind::Drive, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false });
+        rows.push(Row { name_h: HSTRING::from(name.as_str()), name, path: PathBuf::from(root), kind: Kind::Drive, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false, shell: None });
     }
     rows
 }

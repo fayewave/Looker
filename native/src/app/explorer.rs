@@ -1428,7 +1428,15 @@ impl App {
     pub(super) fn view_for(&self, place: &Place) -> explorer::View {
         match explorer::saved_for(&self.settings.views, &explorer::view_key(place)) {
             Some(i) => self.settings.views[i].view.clone(),
-            None => self.settings.default_view(),
+            None => {
+                let mut v = self.settings.default_view();
+                // The Recycle Bin shows where each item came from (its Original location), as Explorer's does.
+                if *place == Place::RecycleBin && !v.columns.iter().any(|(c, _)| *c == ColKind::Parent) {
+                    let at = v.columns.iter().position(|(c, _)| *c == ColKind::Modified).map_or(v.columns.len(), |i| i + 1);
+                    v.columns.insert(at, (ColKind::Parent, 200.0));
+                }
+                v
+            }
         }
     }
 
@@ -1556,6 +1564,66 @@ impl App {
             Ok(false) => {}
             Err(why) => self.show_toast(format!("Couldn't sign in: {why}"), false),
         }
+    }
+
+    /// Where a folder row leads: its folder, or on a phone or camera (and This PC's device rows) the device's folder.
+    pub(super) fn row_place(&self, r: &Row) -> Place {
+        if r.is_device() {
+            let mut chain = match &self.explorer.place {
+                Some(Place::Shell(c)) => c.clone(),
+                _ => Vec::new(),
+            };
+            chain.push((r.path.to_string_lossy().into_owned(), r.name.clone()));
+            return Place::Shell(chain);
+        }
+        Place::Folder(r.path.clone())
+    }
+
+    pub(super) fn on_fetched(&mut self, r: Result<PathBuf, String>) {
+        match r {
+            Ok(p) => self.open_file(p),
+            Err(why) => self.show_toast(format!("Couldn't copy it from the device: {why}"), false),
+        }
+    }
+
+    /// Runs one of the Recycle Bin's operations on an STA thread (the shell may ask about a name clash).
+    pub(super) fn bin_op(&mut self, what: &'static str, op: impl FnOnce(isize) -> Result<(), String> + Send + 'static) {
+        let owner = self.hwnd.0 as isize;
+        crate::fileops::spawn(self.hwnd, true, move || crate::fileops::Done::BinDone { what, result: op(owner) });
+    }
+
+    pub(super) fn bin_restore(&mut self, files: Vec<PathBuf>) {
+        if !files.is_empty() {
+            self.bin_op("restore", move |owner| crate::shellplace::restore(&files, owner));
+        }
+    }
+
+    pub(super) fn ask_delete_forever(&mut self, files: Vec<PathBuf>) {
+        let n = files.len();
+        if n == 0 {
+            return;
+        }
+        let name = self.explorer.rows.iter().find(|r| files.first().is_some_and(|f| explorer::same_path(f, &r.path))).map(|r| r.name.clone()).unwrap_or_default();
+        let body = if n == 1 { format!("Delete \u{201C}{name}\u{201D} for good? This can't be undone.") } else { format!("Delete these {n} items for good? This can't be undone.") };
+        let buttons = vec![ui::DialogButton::new("Delete", super::actions::Choice::Confirm), ui::DialogButton::new("Cancel", super::actions::Choice::Cancel)];
+        self.open_dialog_ui(super::actions::DialogKind::DeleteForever(files), ui::Dialog::new("Delete permanently".into(), body, buttons, 1, true));
+    }
+
+    pub(super) fn ask_empty_bin(&mut self) {
+        let body = "Delete everything in the Recycle Bin for good? This can't be undone.".to_string();
+        let buttons = vec![ui::DialogButton::new("Empty", super::actions::Choice::Confirm), ui::DialogButton::new("Cancel", super::actions::Choice::Cancel)];
+        self.open_dialog_ui(super::actions::DialogKind::EmptyBin, ui::Dialog::new("Empty Recycle Bin".into(), body, buttons, 1, true));
+    }
+
+    pub(super) fn on_bin_done(&mut self, what: &'static str, result: Result<(), String>) {
+        match (what, result) {
+            ("restore", Ok(())) => self.show_toast("Restored", false),
+            ("delete", Ok(())) => self.show_toast("Deleted for good", false),
+            ("empty", Ok(())) => self.show_toast("Emptied the Recycle Bin", false),
+            (_, Ok(())) => {}
+            (_, Err(why)) => self.show_toast(format!("Couldn't {what}: {why}"), false),
+        }
+        self.explorer_refresh();
     }
 
     /// Hidden files, for every folder: the list, the trees and the columns read again.
@@ -1705,6 +1773,26 @@ impl App {
     /// The cursor onto view row `vi`, selecting it alone; images open, other files cover the photo.
     pub(super) fn explorer_pick(&mut self, vi: usize) {
         let Some(r) = self.explorer.row(vi).cloned() else { return };
+        // A phone's file: copied to a temporary folder first, then opened (`on_fetched`).
+        if r.is_device() && !r.is_folder() {
+            let e = &mut self.explorer;
+            e.cursor = Some(r.path.clone());
+            e.anchor = Some(r.path.clone());
+            e.selected = [explorer::norm(&r.path)].into();
+            e.reveal = Some(vi);
+            let parsing = r.path.to_string_lossy().into_owned();
+            let dir = std::env::temp_dir().join("looker-device").join(format!("{:016x}", {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                r.path.parent().hash(&mut h);
+                h.finish()
+            }));
+            let name = r.name.clone();
+            self.show_toast(format!("Copying {name} from the device\u{2026}"), false);
+            crate::fileops::spawn(self.hwnd, false, move || crate::fileops::Done::Fetched(crate::shellplace::fetch(&parsing, &name, &dir)));
+            self.invalidate();
+            return;
+        }
         let e = &mut self.explorer;
         e.cursor = Some(r.path.clone());
         e.anchor = Some(r.path.clone());
@@ -1773,7 +1861,8 @@ impl App {
             self.explorer_pick(vi);
             self.column_right();
         } else if r.is_folder() {
-            self.explorer_go(Place::Folder(r.path), true);
+            let place = self.row_place(&r);
+            self.explorer_go(place, true);
         } else {
             // Browse mode stays as it is (it used to drop back to the card).
             self.explorer_pick(vi);
@@ -2083,7 +2172,7 @@ impl App {
             None => {
                 let drives = self.explorer.places.as_ref().map(|(_, d)| d.clone()).unwrap_or_else(explorer::drives);
                 if let Some(pp) = &mut self.explorer.path_edit {
-                    pp.entries = drives.into_iter().map(|d| (d.path, true)).collect();
+                    pp.entries = drives.into_iter().filter(|d| !d.is_device()).map(|d| (d.path, true)).collect();
                 }
                 self.popup_filter();
             }
@@ -2310,11 +2399,16 @@ impl App {
                     }
                     out.push(SideItem { depth: 1, glyph: 0xE7F8, tint: None, label: explorer::COMPUTER_NAME.into(), target: SideTarget::Place(Place::Computer), node: None, expanded: false });
                     for d in drives {
-                        // Mapped network drives go under Network.
-                        if !self.explorer.net_drives.iter().any(|n| n.path == d.path) {
+                        if d.is_device() {
+                            // A phone or camera: its folders open in the list (no tree: reading one is slow).
+                            let chain = vec![(d.path.to_string_lossy().into_owned(), d.name.clone())];
+                            out.push(SideItem { depth: 1, glyph: 0xE8EA, tint: None, label: d.name.clone(), target: SideTarget::Place(Place::Shell(chain)), node: None, expanded: false });
+                        } else if !self.explorer.net_drives.iter().any(|n| n.path == d.path) {
+                            // Mapped network drives go under Network.
                             self.push_tree(&mut out, "d", &d.path, d.name.clone(), 0xEDA2, 1);
                         }
                     }
+                    out.push(SideItem { depth: 1, glyph: 0xE74D, tint: None, label: explorer::RECYCLE_BIN_NAME.into(), target: SideTarget::Place(Place::RecycleBin), node: None, expanded: false });
                 }
                 SideSection::Network => {
                     // As Explorer's Network: the mapped drives, then the computers Windows finds (each opening
@@ -2356,7 +2450,8 @@ impl App {
         let spawned = std::thread::Builder::new()
             .name("drives".into())
             .spawn(move || {
-                let drives = explorer::drives();
+                let mut drives = explorer::drives();
+                drives.extend(crate::shellplace::devices());
                 let _ = tx.send(drives.clone());
                 let ptr = Box::into_raw(Box::new(drives));
                 unsafe {
@@ -3523,6 +3618,10 @@ impl App {
 
     /// A press on a row may become a drag of it (and the rest of the selection, if it's selected).
     pub(super) fn explorer_row_press(&mut self, vi: usize, x: f32, y: f32) {
+        // Nothing drags out of the Recycle Bin (its files carry the bin's names: Restore puts them back).
+        if self.explorer.place == Some(Place::RecycleBin) {
+            return;
+        }
         let Some(r) = self.explorer.row(vi).cloned() else { return };
         let paths = if self.explorer.is_selected(&r.path) { self.explorer.targets() } else { vec![r.path] };
         self.explorer.row_drag = Some(RowDrag { start: (x, y), paths, active: false, target: None, target_rect: None, opened: Instant::now(), archive: None, into: None, external: None, right: false });
@@ -4145,8 +4244,8 @@ fn sort_key(r: &Row, c: ColKind, m: Option<&Meta>) -> SortKey {
         ColKind::Extension => text(r.path.extension().map(|e| e.to_string_lossy().to_lowercase()).filter(|_| !r.is_folder())),
         ColKind::Type => SortKey::Text(r.type_name()),
         ColKind::Size => if r.is_folder() { SortKey::None } else { SortKey::Num(r.size as f64) },
-        ColKind::Parent => text(r.path.parent().map(explorer::folder_name)),
-        ColKind::Path => text(r.path.parent().map(|p| p.to_string_lossy().into_owned())),
+        ColKind::Parent => text(r.shown_parent().map(|p| explorer::folder_name(&p))),
+        ColKind::Path => text(r.shown_parent().map(|p| p.to_string_lossy().into_owned())),
         ColKind::Modified => SortKey::Num(r.stamp as f64),
         ColKind::Created => SortKey::Num(r.created as f64),
         ColKind::Taken => m.and_then(|m| m.taken).map_or(SortKey::None, |t| {

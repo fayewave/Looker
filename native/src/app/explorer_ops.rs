@@ -58,7 +58,12 @@ pub(super) fn item(action: Action, glyph: u16, label: &str, accel: Option<&'stat
 }
 
 fn clipboard_has_files() -> bool {
-    unsafe { windows::Win32::System::DataExchange::IsClipboardFormatAvailable(windows::Win32::System::Ole::CF_HDROP.0 as u32).is_ok() }
+    use windows::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
+    unsafe {
+        // Files, or shell items (a phone's, copied in Looker or Explorer).
+        IsClipboardFormatAvailable(windows::Win32::System::Ole::CF_HDROP.0 as u32).is_ok()
+            || IsClipboardFormatAvailable(RegisterClipboardFormatW(windows::core::w!("Shell IDList Array"))).is_ok()
+    }
 }
 
 impl App {
@@ -139,11 +144,21 @@ impl App {
     /// Ctrl+C / Ctrl+X: the selection onto the clipboard as files. Cut rows show faded until they're pasted
     /// or something else goes on the clipboard.
     pub(super) fn explorer_clip(&mut self, cut: bool) {
+        // Recycled items leave the bin by Restore (their files there have the bin's own names).
+        if self.explorer.place == Some(Place::RecycleBin) {
+            self.show_toast("Restore items to use them again", false);
+            return;
+        }
         let paths = self.explorer.targets();
         if paths.is_empty() {
             return;
         }
-        match clipboard::set_files(self.hwnd, &paths, cut) {
+        let set = if paths.iter().any(|p| p.to_string_lossy().starts_with("::")) {
+            clipboard::set_shell_items(&paths)
+        } else {
+            clipboard::set_files(self.hwnd, &paths, cut)
+        };
+        match set {
             Some(seq) => {
                 self.explorer.cut = cut.then(|| (paths.iter().map(|p| explorer::norm(p)).collect(), seq));
                 self.show_toast(format!("{} {}", if cut { "Cut" } else { "Copied" }, items(paths.len())), false);
@@ -170,6 +185,10 @@ impl App {
     /// Del: the selection to the Recycle Bin, after asking (one item asks as the viewer's Delete does).
     pub(super) fn explorer_delete(&mut self) {
         let paths = self.explorer.targets();
+        if self.explorer.place == Some(Place::RecycleBin) {
+            self.ask_delete_forever(paths);
+            return;
+        }
         match paths.len() {
             0 => {}
             1 => self.confirm_delete_path(paths[0].clone(), true),
@@ -224,6 +243,9 @@ impl App {
 
     /// F2: the row's name becomes a text box, the name without its extension selected (a folder: all of it).
     pub(super) fn explorer_begin_rename(&mut self, path: PathBuf) {
+        if matches!(self.explorer.place, Some(Place::RecycleBin | Place::Shell(_))) {
+            return;
+        }
         let Some(vi) = self.explorer.index_of(&path) else { return };
         let is_dir = self.explorer.row(vi).is_some_and(|r| r.is_folder());
         let name = explorer::folder_name(&path);
@@ -450,6 +472,17 @@ impl App {
         }
         self.explorer.cursor = Some(r.path.clone());
         let paths = self.explorer.targets();
+        if self.explorer.place == Some(Place::RecycleBin) {
+            let open = if r.kind == Kind::Image { "Open" } else { "Preview" };
+            let e = vec![
+                item(Action::Restore, 0xE7A7, "Restore", None, true),
+                item(Action::DeleteForever, 0xE74D, "Delete permanently\u{2026}", Some("Del"), true),
+                Entry::Separator,
+                item(Action::OpenItem, 0xE8A7, open, Some("Enter"), paths.len() == 1 && !r.is_folder()),
+            ];
+            self.show_menu(MenuKind::Rows(paths), e, x, y);
+            return;
+        }
         let n = paths.len();
         let single = n == 1;
         let folder = single && r.is_folder();
@@ -542,6 +575,18 @@ impl App {
     /// The list's own menu, away from any row.
     pub(super) fn explorer_bg_menu(&mut self, x: f32, y: f32) {
         self.explorer.focused = true;
+        if self.explorer.place == Some(Place::RecycleBin) {
+            let any = !self.explorer.rows.is_empty();
+            let e = vec![
+                item(Action::RestoreAll, 0xE7A7, "Restore all items", None, any),
+                item(Action::EmptyBin, 0xE74D, "Empty Recycle Bin\u{2026}", None, any),
+                Entry::Separator,
+                item(Action::SelectAll, 0xE8B3, "Select all", Some("Ctrl+A"), any),
+                item(Action::Refresh, 0xE72C, "Refresh", Some("F5"), true),
+            ];
+            self.show_menu(MenuKind::ExplorerBg, e, x, y);
+            return;
+        }
         let folder = self.explorer.folder().is_some();
         let undo = self.explorer.undo.last().map(|s| format!("Undo {}", s.what()));
         let redo = self.explorer.redo.last().map(|s| format!("Redo {}", s.what()));
@@ -570,6 +615,11 @@ impl App {
         let items_ = self.sidebar_items();
         let Some(SideTarget::Place(p)) = items_.get(i).map(|it| it.target.clone()) else { return };
         let mut e = vec![item(Action::OpenItem, 0xE8B7, "Open", None, true)];
+        if p == Place::RecycleBin {
+            e.push(item(Action::OpenInNewTab, 0xE8A0, "Open in new tab", None, true));
+            e.push(Entry::Separator);
+            e.push(item(Action::EmptyBin, 0xE74D, "Empty Recycle Bin\u{2026}", None, true));
+        }
         if let Place::Folder(f) = &p {
             e.push(item(Action::OpenInViewer, 0xE8A7, "Open in the viewer", None, true));
             e.push(item(Action::OpenInNewTab, 0xE8A0, "Open in new tab", None, true));
@@ -607,6 +657,8 @@ impl App {
                     Place::Folder(_) => 0xE8B7,
                     Place::Collection(crate::explorer::Collection::Favourites) => 0xE734,
                     Place::Collection(_) => 0xE8EC,
+                    Place::RecycleBin => 0xE74D,
+                    Place::Shell(_) => 0xE8EA,
                 };
                 Entry::Item(MenuItem { icon: super::explorer_view::place_icon(p), tint: None, action: Action::HistoryJump(i), glyph: Some(glyph), label: p.name(), accel: None, check: None, enabled: true, current: Some(i) == at })
             })
@@ -842,6 +894,14 @@ impl App {
         };
         let first = paths.first().cloned();
         match (a, kind) {
+            (Action::Restore, MenuKind::Rows(_)) => self.bin_restore(paths),
+            (Action::DeleteForever, MenuKind::Rows(_)) => self.ask_delete_forever(paths),
+            (Action::RestoreAll, _) => {
+                let all: Vec<PathBuf> = self.explorer.rows.iter().map(|r| r.path.clone()).collect();
+                self.bin_restore(all);
+            }
+            (Action::EmptyBin, _) => self.ask_empty_bin(),
+            (Action::OpenInNewTab, MenuKind::Side(Place::RecycleBin)) => self.new_tab(Some(Place::RecycleBin)),
             (Action::HistoryJump(i), _) => self.explorer_history_jump(i),
             (Action::Group(g), _) => self.set_explorer_group(g),
             (Action::OpenItem, MenuKind::Side(p)) => self.explorer_crumb(p),

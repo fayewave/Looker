@@ -67,7 +67,14 @@ pub(super) fn shell_icon_at(g: &Gfx, kind: &shell_icons::Kind, r: D2D_RECT_F, di
 /// The icon a listed folder or drive gets: drives and customised folders (Desktop, Downloads, …) their own, by
 /// path; any other folder the one folder icon, never read from disk.
 fn row_icon(r: &explorer::Row) -> shell_icons::Kind {
-    if r.kind == Kind::Drive || r.custom_icon { shell_icons::Kind::Path(r.path.clone()) } else { shell_icons::Kind::Folder }
+    if r.is_device() && r.kind == Kind::Drive {
+        // A phone or camera: its own icon, by the shell's name for it.
+        shell_icons::Kind::Shell(r.path.to_string_lossy().into_owned())
+    } else if r.kind == Kind::Drive || r.custom_icon {
+        shell_icons::Kind::Path(r.path.clone())
+    } else {
+        shell_icons::Kind::Folder
+    }
 }
 
 /// A place's icon (a tab's, a sidebar row's): a folder by path, This PC.
@@ -76,6 +83,9 @@ pub(super) fn place_icon(p: &Place) -> Option<shell_icons::Kind> {
         Place::Folder(f) => Some(shell_icons::Kind::Path(f.clone())),
         Place::Computer => Some(shell_icons::Kind::Computer),
         Place::Collection(_) => None,
+        Place::RecycleBin => Some(shell_icons::Kind::Shell(crate::shellplace::RECYCLE_BIN_PARSING.into())),
+        Place::Shell(chain) if chain.len() == 1 => Some(shell_icons::Kind::Shell(chain[0].0.clone())),
+        Place::Shell(_) => Some(shell_icons::Kind::Folder),
     }
 }
 
@@ -87,8 +97,8 @@ pub(super) fn cell_text(r: &explorer::Row, c: ColKind, m: Option<&Meta>) -> Stri
         ColKind::Extension if !r.is_folder() => r.path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default(),
         ColKind::Type => r.type_name(),
         ColKind::Size if !r.is_folder() => format_bytes(r.size),
-        ColKind::Parent => r.path.parent().map(explorer::folder_name).unwrap_or_default(),
-        ColKind::Path => r.path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        ColKind::Parent => r.shown_parent().map(|p| explorer::folder_name(&p)).unwrap_or_default(),
+        ColKind::Path => r.shown_parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
         ColKind::Modified if r.kind != Kind::Drive => ft(r.stamp),
         ColKind::Created if r.kind != Kind::Drive => ft(r.created),
         ColKind::Taken => m.and_then(|m| m.taken).map_or(String::new(), |t| {
@@ -324,6 +334,8 @@ impl App {
                     Some(Place::Collection(explorer::Collection::Colour(c))) => TabIcon::Dot(explorer::COLOURS[*c as usize].1),
                     Some(Place::Computer) | None => TabIcon::Shell(shell_icons::Kind::Computer, 0xE7F8, t.icon),
                     Some(Place::Folder(f)) => TabIcon::Shell(shell_icons::Kind::Path(f.clone()), 0xE8D5, FOLDER_TINT),
+                    Some(Place::RecycleBin) => TabIcon::Shell(shell_icons::Kind::Shell(crate::shellplace::RECYCLE_BIN_PARSING.into()), 0xE74D, t.icon),
+                    Some(p @ Place::Shell(_)) => TabIcon::Shell(place_icon(p).unwrap_or(shell_icons::Kind::Folder), 0xE8EA, t.icon),
                 };
                 let title = place.as_ref().map_or_else(|| explorer::COMPUTER_NAME.to_string(), Place::name);
                 TabSpec { id: self.explorer.tabs[k].id, title, icon, dirty: false }
@@ -523,7 +535,14 @@ impl App {
             });
             let arrow = if sorted.is_some() { 14.0 } else { 0.0 };
             let lr = rect(c.x + 8.0, hy, (c.w - 12.0 - arrow).max(0.0), HEADER);
-            g.text(&wide(c.kind.label()), &g.fonts.body, lr, colour, Align::Left);
+            // The Recycle Bin's columns are named as Explorer's are there.
+            let label = match (c.kind, self.explorer.place == Some(Place::RecycleBin)) {
+                (ColKind::Parent, true) => "Original location",
+                (ColKind::Path, true) => "Original path",
+                (ColKind::Modified, true) => "Date deleted",
+                (k, _) => k.label(),
+            };
+            g.text(&wide(label), &g.fonts.body, lr, colour, Align::Left);
             if let Some(desc) = sorted {
                 g.text(&[if desc { 0xE74B } else { 0xE74A }], &g.fonts.small_icons, rect(hb.right - 14.0, hy, 12.0, HEADER), colour, Align::Center);
             }
@@ -586,6 +605,8 @@ impl App {
                 "Nothing matches the filter"
             } else if matches!(self.explorer.place, Some(Place::Collection(_))) {
                 "Nothing tagged with this yet"
+            } else if self.explorer.place == Some(Place::RecycleBin) {
+                "The Recycle Bin is empty"
             } else {
                 "This folder is empty"
             };

@@ -777,9 +777,9 @@ impl App {
                             self.explorer_row_press(vi, x, y);
                             if let Some(d) = self.explorer.row_drag.as_mut() {
                                 d.right = true;
+                                self.pressed = Some(Hit::ExplorerRow(vi));
+                                SetCapture(self.hwnd);
                             }
-                            self.pressed = Some(Hit::ExplorerRow(vi));
-                            SetCapture(self.hwnd);
                         }
                     }
                     if self.dialog.is_none() && self.menu.is_none() && !self.page_open() && self.hit(x, y) == Some(Hit::Viewport) && self.model_active() {
@@ -799,7 +799,8 @@ impl App {
                         Some(Hit::TextTab(i) | Hit::TextTabClose(i)) => self.text_close_tab(i as usize),
                         Some(Hit::ExplorerRow(i)) => {
                             if let Some(r) = self.explorer.row(i).filter(|r| r.is_folder()).cloned() {
-                                self.new_tab(Some(crate::explorer::Place::Folder(r.path)));
+                                let place = self.row_place(&r);
+                                self.new_tab(Some(place));
                             }
                         }
                         Some(Hit::ColumnRow(p, i)) => {

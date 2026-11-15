@@ -76,6 +76,11 @@ pub(super) enum Action {
     Group(crate::explorer::Group),
     ToggleSubfolders,
     ToggleHidden,
+    /// The Recycle Bin's: put the picked items back, delete them for good, put everything back, empty it.
+    Restore,
+    DeleteForever,
+    RestoreAll,
+    EmptyBin,
     /// A right-drag's drop menu: copy (0), move (1), shortcuts (2), cancel (3).
     DropHere(u8),
     /// The date columns' options: 0 the date, 1 the time, 2 a two-digit year.

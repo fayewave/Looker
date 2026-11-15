@@ -73,6 +73,10 @@ pub enum Done {
     VirtualDropped { written: crate::virtualdrop::Written, open: bool },
     /// Shortcuts made in `dest` (Alt-drag, a right-drag's "Create shortcuts here").
     Shortcuts { dest: PathBuf, made: Vec<(PathBuf, PathBuf)>, failed: Vec<(PathBuf, String)>, origin: Origin },
+    /// The Recycle Bin's Restore, Delete permanently or Empty (`shellplace.rs`): what was done, and how it went.
+    BinDone { what: &'static str, result: Result<(), String> },
+    /// A phone's file copied to a temporary folder to open it (`shellplace::fetch`).
+    Fetched(Result<PathBuf, String>),
     /// The list's "Sign in…" for a share: signed in (true), cancelled (false), or why not.
     SignedIn(Result<bool, String>),
     /// Paste edits onto photos picked in the explorer (app/batchedit.rs).
@@ -234,7 +238,9 @@ struct Sink {
 
 fn item_path(item: Option<&IShellItem>) -> Option<PathBuf> {
     unsafe {
-        let p = item?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        // A phone's item has no file path: the shell's name for it, as Looker's rows carry it.
+        let item = item?;
+        let p = item.GetDisplayName(SIGDN_FILESYSPATH).or_else(|_| item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING)).ok()?;
         let s = p.to_string().ok();
         CoTaskMemFree(Some(p.0 as *const _));
         s.map(PathBuf::from)
