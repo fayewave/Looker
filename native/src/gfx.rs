@@ -713,6 +713,7 @@ impl Gfx {
             let dc = &self.dev.dc;
             dc.SetTarget(target);
             self.marking.set(false);
+            self.dump_ui(&o.bitmap);
             // The UI's replacing fills replace the photo layer under them too (`mark_copy`).
             let copies = std::mem::take(&mut *self.copies.borrow_mut());
             if !copies.is_empty() {
@@ -762,7 +763,101 @@ impl Gfx {
                 crate::trace::mark(format!("UI layer not laid over: {e}"));
             }
             self.dev.dc.EndDraw(None, None)?;
+            self.dump_frame();
             self.swap.Present(1, DXGI_PRESENT(0)).ok()
+        }
+    }
+
+    /// Test hook beside `dump_frame`: the HDR path's 8-bit UI layer's alpha, as `<file>-ui.png`.
+    fn dump_ui(&self, ui: &ID2D1Bitmap1) {
+        static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        let Some(path) = std::env::var_os("LOOKER_TEST_FRAME_DUMP").map(std::path::PathBuf::from) else { return };
+        {
+            let mut last = LAST.lock().unwrap();
+            if last.is_some_and(|t| t.elapsed().as_millis() < 500) {
+                return;
+            }
+            *last = Some(std::time::Instant::now());
+        }
+        unsafe {
+            let size = ui.GetPixelSize();
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: self.dpi,
+                dpiY: self.dpi,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                colorContext: std::mem::ManuallyDrop::new(None),
+            };
+            let Ok(cpu) = self.dev.dc.CreateBitmap(size, None, 0, &props) else { return };
+            if cpu.CopyFromBitmap(None, ui, None).is_err() {
+                return;
+            }
+            let Ok(map) = cpu.Map(D2D1_MAP_OPTIONS_READ) else { return };
+            let (w, h) = (size.width as usize, size.height as usize);
+            let mut grey = vec![0u8; w * h];
+            for y in 0..h {
+                let row = map.bits.add(y * map.pitch as usize);
+                for x in 0..w {
+                    grey[y * w + x] = *row.add(x * 4 + 3);
+                }
+            }
+            let _ = cpu.Unmap();
+            let out = path.with_file_name(format!("{}-ui.png", path.file_stem().unwrap_or_default().to_string_lossy()));
+            let _ = image::GrayImage::from_raw(w as u32, h as u32, grey).map(|i| i.save(out));
+        }
+    }
+
+    /// Test hook: `LOOKER_TEST_FRAME_DUMP=<file.png>` writes the frame as presented, its alpha as grey (how much
+    /// of Windows' backdrop shows through: white solid, black clear), at most twice a second. Captures can't show
+    /// it (the backdrop is DWM's).
+    fn dump_frame(&self) {
+        use std::sync::OnceLock;
+        use windows::Win32::Graphics::Direct3D11::{D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING};
+        static PATH: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+        static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        let Some(path) = PATH.get_or_init(|| std::env::var_os("LOOKER_TEST_FRAME_DUMP").map(std::path::PathBuf::from)) else { return };
+        {
+            let mut last = LAST.lock().unwrap();
+            if last.is_some_and(|t| t.elapsed().as_millis() < 500) {
+                return;
+            }
+            *last = Some(std::time::Instant::now());
+        }
+        let r = (|| -> Result<()> {
+            unsafe {
+                let back: ID3D11Texture2D = self.swap.GetBuffer(0)?;
+                let mut desc = D3D11_TEXTURE2D_DESC::default();
+                back.GetDesc(&mut desc);
+                let sd = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, ..desc };
+                let mut staging = None;
+                self.dev.d3d.CreateTexture2D(&sd, None, Some(&mut staging))?;
+                let staging = staging.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+                let ctx = self.dev.d3d.GetImmediateContext()?;
+                ctx.CopyResource(&staging, &back);
+                let mut map = Default::default();
+                ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+                let (w, h) = (desc.Width as usize, desc.Height as usize);
+                let fp16 = desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+                let mut grey = vec![0u8; w * h];
+                for y in 0..h {
+                    let row = map.pData as *const u8;
+                    let row = row.add(y * map.RowPitch as usize);
+                    for x in 0..w {
+                        grey[y * w + x] = if fp16 {
+                            let a = *(row.add(x * 8 + 6) as *const u16);
+                            (half_to_f32(a).clamp(0.0, 1.0) * 255.0).round() as u8
+                        } else {
+                            *row.add(x * 4 + 3)
+                        };
+                    }
+                }
+                ctx.Unmap(&staging, 0);
+                let _ = image::GrayImage::from_raw(w as u32, h as u32, grey).map(|i| i.save(path));
+                Ok(())
+            }
+        })();
+        if let Err(e) = r {
+            crate::trace::mark(format!("frame dump failed: {e}"));
         }
     }
 
@@ -1384,6 +1479,12 @@ impl Gfx {
     /// pop at the end.
     fn edge_pass(&self, color: D2D1_COLOR_F) -> Option<D2D1_COLOR_F> {
         if color.a <= 0.95 {
+            return None;
+        }
+        // Never while drawing replaces what's under it (`fill_copy`, `copy_blend`): the second pass doesn't pile
+        // on the first, it replaces it at its own, lower opacity. Under HDR the glass surfaces' opacity (0.976)
+        // crossed the threshold and every light one (a selected row) came out half see-through.
+        if unsafe { self.dev.dc.GetPrimitiveBlend() } == D2D1_PRIMITIVE_BLEND_COPY {
             return None;
         }
         let t = crate::theme::t();
@@ -2867,4 +2968,15 @@ fn bounds(m: &windows_numerics::Matrix3x2, r: D2D_RECT_F) -> D2D_RECT_F {
     let p = |x: f32, y: f32| (x * m.M11 + y * m.M21 + m.M31, x * m.M12 + y * m.M22 + m.M32);
     let (a, b) = (p(r.left, r.top), p(r.right, r.bottom));
     D2D_RECT_F { left: a.0.min(b.0), top: a.1.min(b.1), right: a.0.max(b.0), bottom: a.1.max(b.1) }
+}
+
+/// An IEEE half float's value (the scRGB swap chain's channels).
+fn half_to_f32(h: u16) -> f32 {
+    let (sign, exp, frac) = ((h >> 15) as u32, ((h >> 10) & 0x1F) as i32, (h & 0x3FF) as f32);
+    let v = match exp {
+        0 => frac / 1024.0 * 2f32.powi(-14),
+        31 => f32::INFINITY,
+        e => (1.0 + frac / 1024.0) * 2f32.powi(e - 15),
+    };
+    if sign == 1 { -v } else { v }
 }
