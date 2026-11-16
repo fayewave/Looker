@@ -1150,9 +1150,9 @@ fn quarter_turns(turns: u8, cx: f32, cy: f32) -> windows_numerics::Matrix3x2 {
     }
 }
 
-/// The app icon's plate turned to `colour`, its white eyes kept (the mark in the logo's colour).
-/// Each pixel is the plate's colour (the icon's commonest opaque one) over white at some coverage: the channel where
-/// the plate is darkest says how much.
+/// The app icon's plate turned to `colour` and its white eyes cut out, the title bar showing through
+/// (the mark in the logo's colour, no white inside it). Each pixel is the plate's colour (the icon's commonest opaque
+/// one) over white at some coverage: the channel where the plate is darkest says how much, which becomes its alpha.
 fn tinted_icon(g: &Gfx, i: &crate::imaging::Decoded, colour: u32) -> Option<ID2D1Bitmap1> {
     let mut px = i.frames[0].pixels.clone();
     let mut counts = std::collections::HashMap::new();
@@ -1171,9 +1171,11 @@ fn tinted_icon(g: &Gfx, i: &crate::imaging::Decoded, colour: u32) -> Option<ID2D
         }
         // Premultiplied: back to straight to measure, multiplied again after.
         let k = ((255.0 - p[ch] as f32 * 255.0 / a) / span).clamp(0.0, 1.0);
+        let alpha = (a * k).round();
         for c in 0..3 {
-            p[c] = ((to[c] * k + 255.0 * (1.0 - k)) * a / 255.0).round().min(a) as u8;
+            p[c] = (to[c] * alpha / 255.0).round().min(alpha) as u8;
         }
+        p[3] = alpha as u8;
     }
     g.bitmap(i.width, i.height, &px).ok()
 }
