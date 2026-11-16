@@ -600,13 +600,16 @@ impl App {
         }
         // Looker's wordmark beside it (the file's name is under the toolbar now: `draw_file_name`), in the sidebar's
         // top corner while the explorer's out (its tabs take the rest of the row), when it fits; with the explorer
-        // closed the toolbar takes the row after the icon. Dimmed with the window inactive, as the title was.
+        // closed the toolbar takes the row after the icon. Never dimmed, as the icon isn't.
         if let (Some(r), Some(bmp)) = (self.explorer.title_right, self.title_wordmark(g)) {
             let size = unsafe { bmp.GetPixelSize() };
             let h = super::landing::TITLE_WORDMARK_H;
             let ww = h * size.width as f32 / size.height.max(1) as f32;
             if 44.0 + ww <= r - 8.0 {
-                g.draw_bitmap(&bmp, rect(44.0, g.snap((TITLE_H - h) / 2.0), ww, h), if self.active { 1.0 } else { 0.55 });
+                // Optically centred on the icon, not by its box: "ooker" (lowercase, sitting on the baseline) carries
+                // the weight, so its box centred reads low. An eighth of its height up puts the
+                // weight of capitals and lowercase on the icon's middle.
+                g.draw_bitmap(&bmp, rect(44.0, g.snap((TITLE_H - h) / 2.0 - h * 0.125), ww, h), 1.0);
             }
         }
 

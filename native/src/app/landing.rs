@@ -15,7 +15,7 @@ pub(super) const WM_RECENTS: u32 = WM_APP + 10;
 static WORDMARK: &[u8] = include_bytes!("../../assets/Brand/looker_wordmark.svg");
 const WORDMARK_H: f32 = 52.0;
 /// The wordmark in the title bar's row (in place of the word "Looker").
-pub(super) const TITLE_WORDMARK_H: f32 = 18.0;
+pub(super) const TITLE_WORDMARK_H: f32 = 16.0; // the icon's height: the wordmark's ink fills its box, as the icon's does
 const COLUMN_W: f32 = 480.0;
 fn row_h() -> f32 { crate::gfx::tsr(42.0) }
 const THUMB_W: f32 = 48.0;
