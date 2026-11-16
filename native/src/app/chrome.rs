@@ -13,8 +13,9 @@ impl App {
         let (w, h) = self.size_dip();
         if self.chrome() {
             // Clean view gives the bars' room to the photo as they fade (`clean_k`).
-            let (top, status) = (TITLE_H * self.clean_k, status_h() * self.clean_k);
-            D2D_RECT_F { left: 0.0, top, right: w, bottom: (h - status).max(top) }
+            // The status row sits under the photo's column only: the cards run to the bottom.
+            let top = TITLE_H * self.clean_k;
+            D2D_RECT_F { left: 0.0, top, right: w, bottom: h.max(top) }
         } else {
             D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h.max(1.0) }
         }
@@ -99,7 +100,8 @@ impl App {
         let bar = if self.chrome() { TOOLBAR_H * self.clean_k } else { 0.0 };
         let top = (v.top + bar + pad).min(v.bottom - 1.0);
         // The strip sits under the photo's column only: the cards run down past it.
-        let bottom = (v.bottom - pad - self.bottom_inset()).max(top + 1.0);
+        let status = if self.chrome() { status_h() * self.clean_k } else { 0.0 };
+        let bottom = (v.bottom - status - pad - self.bottom_inset()).max(top + 1.0);
         D2D_RECT_F { left, top, right: (v.right - self.right_inset()).max(left + 1.0), bottom }
     }
 
@@ -460,10 +462,11 @@ impl App {
     /// Explorer…" link's rect. A narrow window drops parts (the date first, the format last), then the link.
     pub(super) fn status_line(&self, g: &Gfx) -> (String, Option<D2D_RECT_F>) {
         const LINK: &str = STATUS_LINK;
-        let (w, h) = self.size_dip();
+        let (_, h) = self.size_dip();
+        let (span_l, span_r) = self.toolbar_span();
         let parts = self.status_parts();
         let counter = self.status_rank().map_or(0.0, |s| g.measure_tabular(&wide(&s), &g.fonts.caption) + 24.0);
-        let room = (w - SIDE_PAD * 2.0 - counter).max(0.0);
+        let room = (span_r - span_l - counter).max(0.0);
         let lw = g.measure_tabular(&wide(LINK), &g.fonts.caption);
         let can_link = self.viewer.current.is_some();
         let join = |keep_below: u8| parts.iter().filter(|(p, _)| *p < keep_below).map(|(_, s)| s.as_str()).collect::<Vec<_>>().join("   ·   ");
@@ -477,7 +480,7 @@ impl App {
                 let need = tw + if with_link { 16.0 + lw } else { 0.0 };
                 if need <= room {
                     // A little wider than its measured text: exactly as wide, rounding cut its last letter off.
-                    let link = with_link.then(|| rect(SIDE_PAD + tw + 16.0, h - status_h(), lw + 4.0, status_h()));
+                    let link = with_link.then(|| rect(span_l + tw + 16.0, h - status_h(), lw + 4.0, status_h()));
                     return (text, link);
                 }
             }
@@ -748,7 +751,7 @@ impl App {
     }
 
     pub(super) fn draw_status(&mut self, g: &Gfx) {
-        let (w, h) = self.size_dip();
+        let (_, h) = self.size_dip();
         // A photo's camera and exposure come from its EXIF (read once per file, as the info card does).
         if self.placeholder.is_none() && self.viewer.current_entry().is_some_and(|c| !matches!(c.format, format::Format::Video | format::Format::Audio | format::Format::Model | format::Format::Text)) {
             self.request_exif();
@@ -764,7 +767,8 @@ impl App {
         // The title bar's colour (dimmed with it when the window isn't active).
         let label = if self.active { rgb(theme::t().text) } else { rgb(theme::t().placeholder) };
         let counter_w = rank.as_ref().map_or(0.0, |s| g.measure_tabular(&wide(s), &g.fonts.caption) + 24.0);
-        g.text_tabular(&wide(&text), &g.fonts.caption, rect(SIDE_PAD, y, (w - SIDE_PAD * 2.0 - counter_w).max(0.0), row_h), label, Align::Left);
+        let (span_l, span_r) = self.toolbar_span();
+        g.text_tabular(&wide(&text), &g.fonts.caption, rect(span_l, y, (span_r - span_l - counter_w).max(0.0), row_h), label, Align::Left);
         if let Some(r) = link {
             self.hits.add(Hit::Reveal, r);
             let st = self.state(Hit::Reveal, true);
@@ -772,7 +776,7 @@ impl App {
             g.text_tabular(&wide(STATUS_LINK), &g.fonts.caption, r, ui::link_color(st.hover), Align::Left);
         }
         if let Some(text) = rank {
-            g.text_tabular(&wide(&text), &g.fonts.caption, rect(SIDE_PAD, y, (w - SIDE_PAD * 2.0).max(0.0), row_h), label, Align::Right);
+            g.text_tabular(&wide(&text), &g.fonts.caption, rect(span_l, y, (span_r - span_l).max(0.0), row_h), label, Align::Right);
         }
     }
 
@@ -899,7 +903,8 @@ impl App {
         // gradient under it; the title bar and toolbar keep theirs (the status row only).
         let solid = self.chrome() && self.settings.bars_opaque;
         if solid {
-            g.fill(D2D_RECT_F { top: self.content_bottom(), ..bg }, rgb(t.bar));
+            let (w, _) = self.size_dip();
+            g.fill(D2D_RECT_F { top: self.content_bottom(), left: self.left_inset(), right: w - self.right_inset(), ..bg }, rgb(t.bar));
         }
         if self.chrome() {
             let buttons_bottom = Self::toolbar_y() + BUTTON_H;

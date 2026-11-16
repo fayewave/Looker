@@ -76,7 +76,12 @@ fn shape_for(shapes: &HashMap<String, (String, f32)>, kind_key: &str) -> (String
         return v.clone();
     }
     match generic_key(kind_key) {
-        Some(g) => shapes.get(&g).cloned().unwrap_or((FILE_GUESS.to_string(), 0.0)),
+        // As wide as the widest file menu of any type (so a type met for the first time doesn't widen).
+        Some(g) => {
+            let shape = shapes.get(&g).map_or(FILE_GUESS.to_string(), |v| v.0.clone());
+            let width = shapes.iter().filter(|(k, _)| generic_key(k).as_deref() == Some(g.as_str())).map(|(_, v)| v.1).fold(0.0, f32::max);
+            (shape, width)
+        }
         None => (SHAPE_GUESS.to_string(), 0.0),
     }
 }
@@ -260,7 +265,10 @@ impl App {
             let kind_key = self.shell.kind_key.clone();
             let shapes = self.shell.shapes.get_or_insert_with(read_shapes);
             let mut changed = false;
+            // The width only grows (it still popped wider): the widest this kind's menu has been,
+            // anywhere (some folders add longer rows), and for any file the widest of every type's.
             for k in std::iter::once(kind_key.clone()).chain(generic_key(&kind_key)) {
+                let width = shapes.get(&k).map_or(width, |v| v.1.max(width));
                 if shapes.get(&k).is_none_or(|(s, w)| *s != shape || (w - width).abs() > 0.5) {
                     shapes.insert(k, (shape.clone(), width));
                     changed = true;
