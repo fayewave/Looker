@@ -16,6 +16,34 @@ pub struct SavedWindow {
     pub maximized: bool,
 }
 
+/// One preview's height, info card and strip: `Settings` holds the pane with the keys' in its own fields and the
+/// other pane's here (`panels2`; app/previews.rs swaps them with the panes).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Panels {
+    pub preview_h: f32,
+    pub info_visible: bool,
+    pub info_width: f32,
+    pub strip_visible: bool,
+    pub strip_height: f32,
+}
+
+impl Panels {
+    /// The pane with the keys' (`s`'s own fields).
+    pub fn of(s: &Settings) -> Panels {
+        Panels { preview_h: s.preview_h, info_visible: s.info_visible, info_width: s.info_width, strip_visible: s.strip_visible, strip_height: s.strip_height }
+    }
+
+    /// Trades places with `s`'s own fields.
+    pub fn swap_with(&mut self, s: &mut Settings) {
+        use std::mem::swap;
+        swap(&mut self.preview_h, &mut s.preview_h);
+        swap(&mut self.info_visible, &mut s.info_visible);
+        swap(&mut self.info_width, &mut s.info_width);
+        swap(&mut self.strip_visible, &mut s.strip_visible);
+        swap(&mut self.strip_height, &mut s.strip_height);
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
     pub window: Option<SavedWindow>,
@@ -87,6 +115,9 @@ pub struct Settings {
     pub preview_closed2: bool,
     /// Browse mode's preview, under the list: its share of the window's height (its top edge drags).
     pub preview_h: f32,
+    /// The other of two panes' preview's height, info card and strip (each pane has its own: app/previews.rs);
+    /// `preview_h`, `info_*` and `strip_*` are the pane with the keys'.
+    pub panels2: Panels,
     /// The explorer's columns, in order, with their widths (Name's is 0: it takes what's left).
     pub explorer_columns: Vec<(crate::explorer::ColKind, f32)>,
     /// The explorer's sidebar column's width, as its edge was last dragged.
@@ -213,6 +244,7 @@ impl Settings {
         next.preview_h = self.preview_h;
         next.strip_visible = self.strip_visible;
         next.strip_height = self.strip_height;
+        next.panels2 = self.panels2;
         *self = next;
     }
 
@@ -288,7 +320,7 @@ impl Backdrop {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, bars_opaque: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_other_files: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: 0.45, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, explorer_subfolders: false, explorer_hidden: false, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, date_show_date: true, date_show_time: true, date_two_digit_year: false, date_pad: true, date_align: true, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, text_scale: 1.0, ui_scale: 1.0, click_hides_ui: false }
+        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, bars_opaque: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_other_files: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: 0.45, panels2: Panels { preview_h: 0.45, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, explorer_subfolders: false, explorer_hidden: false, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, date_show_date: true, date_show_time: true, date_two_digit_year: false, date_pad: true, date_align: true, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, text_scale: 1.0, ui_scale: 1.0, click_hides_ui: false }
     }
 }
 
@@ -415,6 +447,8 @@ pub fn parse(text: &str) -> Settings {
     // The first style line replaces the presets; before styles, `subtitle_size` was the one setting.
     let (mut styles_read, mut legacy_size, mut styles_v) = (false, None, 1);
     let mut accent_v = 1;
+    // A file from before each pane had its own panels: the second pane's start as the first's.
+    let mut panels2_read = false;
     for line in text.lines() {
         let Some((k, v)) = line.split_once('=') else { continue };
         let v = v.trim();
@@ -503,6 +537,14 @@ pub fn parse(text: &str) -> Settings {
             "preview_closed" => s.preview_closed = v == "1",
             "preview_closed2" => s.preview_closed2 = v == "1",
             "preview_h" => s.preview_h = v.parse::<f32>().map_or(0.45, |f| f.clamp(0.1, 0.9)),
+            "preview_h2" => {
+                s.panels2.preview_h = v.parse::<f32>().map_or(0.45, |f| f.clamp(0.1, 0.9));
+                panels2_read = true;
+            }
+            "info_visible2" => s.panels2.info_visible = v == "1",
+            "info_width2" => s.panels2.info_width = v.parse::<f32>().map_or(INFO_WIDTH, |w| w.clamp(INFO_MIN, INFO_MAX)),
+            "strip_visible2" => s.panels2.strip_visible = v == "1",
+            "strip_height2" => s.panels2.strip_height = v.parse::<f32>().map_or(STRIP_HEIGHT, |h| h.clamp(STRIP_MIN, STRIP_MAX)),
             "explorer_columns" => s.explorer_columns = crate::explorer::ColKind::parse_list(v),
             "explorer_subfolders" => s.explorer_subfolders = v == "1",
             "explorer_hidden" => s.explorer_hidden = v == "1",
@@ -553,6 +595,9 @@ pub fn parse(text: &str) -> Settings {
     // read and written, for the viewer's settings).
     let _ = accent_v;
     s.accent = crate::theme::Accent::DEFAULT;
+    if !panels2_read {
+        s.panels2 = Panels::of(&s);
+    }
     s
 }
 
@@ -638,6 +683,12 @@ pub fn format(s: &Settings) -> String {
     out.push_str(&format!("preview_closed={}\n", s.preview_closed as u8));
     out.push_str(&format!("preview_closed2={}\n", s.preview_closed2 as u8));
     out.push_str(&format!("preview_h={:.3}\n", s.preview_h));
+    let p = &s.panels2;
+    out.push_str(&format!("preview_h2={:.3}\n", p.preview_h));
+    out.push_str(&format!("info_visible2={}\n", p.info_visible as i32));
+    out.push_str(&format!("info_width2={}\n", p.info_width.round()));
+    out.push_str(&format!("strip_visible2={}\n", p.strip_visible as i32));
+    out.push_str(&format!("strip_height2={}\n", p.strip_height.round()));
     out.push_str(&format!("explorer_subfolders={}\n", s.explorer_subfolders as i32));
     out.push_str(&format!("explorer_hidden={}\n", s.explorer_hidden as i32));
     out.push_str(&format!("search_index={}\n", s.search_index as i32));
@@ -864,6 +915,7 @@ accent_custom=123456
             preview_closed: true,
             preview_closed2: false,
             preview_h: 0.3,
+            panels2: Panels { preview_h: 0.6, info_visible: false, info_width: 380.0, strip_visible: false, strip_height: 140.0 },
             explorer_columns: vec![(crate::explorer::ColKind::Name, 0.0), (crate::explorer::ColKind::Taken, 150.0)],
             sidebar_width: 260.0,
             sidebar_rail: true,

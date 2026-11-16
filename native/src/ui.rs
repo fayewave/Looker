@@ -543,7 +543,8 @@ pub const FOCUS_STRENGTH: f32 = 0.5;
 /// A selected row's fill: the accent tint while its panel has the keyboard, a neutral grey without.
 pub fn selected_fill(k: f32) -> D2D1_COLOR_F {
     let t = theme::t();
-    let (a, b) = (theme::mix(t.sidebar, t.ink, 0.14), rgb(t.selected));
+    let d = theme::glass_dim();
+    let (a, b) = (theme::mix(t.sidebar, t.ink, 0.14 * d), rgb(theme::dim(t.selected, d)));
     let k = k.clamp(0.0, 1.0);
     D2D1_COLOR_F { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k, a: 1.0 }
 }

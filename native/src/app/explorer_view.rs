@@ -231,7 +231,7 @@ impl App {
         let band = below && band_top < card.bottom;
         // Two panes side by side: the other pane's preview has a band of its own under it (app/previews.rs).
         let other_top = (below && self.other_band_shown())
-            .then(|| self.dual.as_ref().map(|d| (card.bottom - self.preview_band_h() * (1.0 - d.other.full.value(Instant::now())[0])).round()))
+            .then(|| self.dual.as_ref().map(|d| (card.bottom - self.other_band_h() * (1.0 - d.other.full.value(Instant::now())[0])).round()))
             .flatten()
             .filter(|t| *t < card.bottom);
         let frame = D2D_RECT_F { left: card.left - OFF, top: card.top - OFF, right: card.right + OFF * gone, bottom: card.bottom + OFF };
@@ -314,6 +314,7 @@ impl App {
             moving |= self.draw_sidebar(g, D2D_RECT_F { right: inner.left + full_w.max(side_w), ..side_body }, None);
             g.pop_fade();
         }
+        self.explorer.rail_folded = open < 0.5;
         if open < 1.0 {
             g.push_fade(1.0 - open, 1.0, 0.0, 0.0);
             moving |= self.draw_rail(g, side_body, open < 0.5);
@@ -620,7 +621,7 @@ impl App {
         // Each header as VEIL Transient's: a box stopping 4 DIPs short of the edges either side; hovered, the hover
         // tint with an accent outline; pressed (or its menu open), solid accent with white text. Titles all sit
         // left, the sort arrow at the column's right edge.
-        let hover_tint = theme::mix(t.sidebar, t.accent, 0.2);
+        let hover_tint = theme::mix(t.sidebar, t.accent, 0.2 * theme::glass_dim());
         let header_dragging = self.explorer.header_drag.as_ref().is_some_and(|d| d.active);
         for c in &cols {
             let r = rect(c.x, hy, c.w, HEADER);
@@ -758,7 +759,7 @@ impl App {
                 }
                 g.fill_round(fr, 4.0, gfx::rgba(t.accent, solid * SOLID));
             } else if selected || is_target {
-                ui::surface(g, row, 4.0, if is_target { rgb(t.selected) } else { ui::selected_fill(keys) }, theme::glass_card());
+                ui::surface(g, row, 4.0, if is_target { rgb(theme::dim(t.selected, theme::glass_dim())) } else { ui::selected_fill(keys) }, theme::glass_card());
             } else if hover > 0.0 {
                 ui::surface_over(g, row, 4.0, base, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_card());
             }
@@ -1339,7 +1340,7 @@ impl App {
             }
         }
 
-        let hover_tint = theme::mix(t.sidebar, t.accent, 0.2);
+        let hover_tint = theme::mix(t.sidebar, t.accent, 0.2 * theme::glass_dim());
         g.push_clip(r);
         if let (Some(di), Some(sy)) = (dragged, slot) {
             let sr = rect(r.left + 6.0, origin + sy + 4.0, r.right - r.left - 12.0, blocks[di].3 - 6.0);
@@ -1411,7 +1412,7 @@ impl App {
                     let is_target = false;
                     let hover = self.fades.hover(Hit::SideRow(i), self.hover == Some(Hit::SideRow(i)) && target.is_none());
                     if current || is_target {
-                        ui::surface(g, row, 4.0, rgb(t.selected), theme::glass_pane());
+                        ui::surface(g, row, 4.0, rgb(theme::dim(t.selected, theme::glass_dim())), theme::glass_pane());
                         if is_target {
                             ui::stroke(g, row, 4.0, rgb(t.accent));
                         }

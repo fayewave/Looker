@@ -102,6 +102,10 @@ pub(super) struct Dual {
     pub preview: Box<super::previews::Preview>,
     /// The other pane's preview is closed (`Settings::preview_closed` is the pane with the keys').
     pub other_closed: bool,
+    /// The other pane's preview's height, info card and strip (`Settings`' own fields are the pane with the keys'),
+    /// and how far its card and strip are slid in.
+    pub other_panels: crate::settings::Panels,
+    pub other_slides: (ui::Slide, ui::Slide),
 }
 
 /// A dragged tab's targets, tint and floating card, kept between frames.
@@ -426,6 +430,8 @@ impl App {
             other_hover: None,
             preview: super::previews::Preview::new(self),
             other_closed: true,
+            other_panels: crate::settings::Panels::of(&self.settings),
+            other_slides: (ui::Slide::new(self.settings.info_visible), ui::Slide::new(self.settings.strip_visible)),
         });
         self.focus_other();
         self.unpark_tab(0);
@@ -512,6 +518,9 @@ impl App {
         if second_had_keys {
             let s = &mut self.settings;
             std::mem::swap(&mut s.preview_closed, &mut s.preview_closed2);
+            let mut p = s.panels2;
+            p.swap_with(s);
+            s.panels2 = p;
             self.explorer.full = Ease::at([if s.preview_closed { 1.0 } else { 0.0 }]).over(EDGE_SECS);
         }
         other.full = Ease::at([if self.settings.preview_closed2 { 1.0 } else { 0.0 }]).over(EDGE_SECS);
@@ -531,6 +540,8 @@ impl App {
             other_hover: None,
             preview: super::previews::Preview::new(self),
             other_closed: self.settings.preview_closed2,
+            other_panels: self.settings.panels2,
+            other_slides: (ui::Slide::new(self.settings.panels2.info_visible), ui::Slide::new(self.settings.panels2.strip_visible)),
         });
         self.with_other(|a| a.unpark_tab(active));
         self.focus_second = second_had_keys;

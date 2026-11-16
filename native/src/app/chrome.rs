@@ -592,7 +592,7 @@ impl App {
             .draw_other_band(|a| {
                 a.draw_viewport_ui(&mut g, ui_k);
                 g.push_fade(ui_k, 1.0, 0.0, 0.0);
-                // Its own info card and strip (the toggles are the window's).
+                // Its own info card and strip (each preview's own: `Dual::other_panels`).
                 let panels = a.edit.is_none() && (a.draw_info(&g) | a.draw_strip(&g));
                 if a.viewer.current.is_some() && a.placeholder.is_none() {
                     if ui_on {
@@ -972,6 +972,9 @@ impl App {
     /// What goes over the preview's photo, in the UI layer (after `draw_viewport_photo` and `Gfx::begin_ui`).
     pub(super) fn draw_viewport_ui(&mut self, g: &mut Gfx, ui_k: f32) {
         if self.viewer.current.is_none() {
+            // A preview that hasn't shown a file yet still shows a folder (or unknown file) picked in its list: one
+            // of two previews after a restart showed nothing there.
+            self.draw_placeholder(g);
             return;
         }
         let bg = self.photo_layer();

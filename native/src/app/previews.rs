@@ -168,6 +168,10 @@ impl App {
         std::mem::swap(&mut self.explorer.band_span, &mut d.other.band_span);
         std::mem::swap(&mut self.explorer.preview_drag, &mut d.other.preview_drag);
         std::mem::swap(&mut self.settings.preview_closed, &mut d.other_closed);
+        // Each preview's own height, info card and strip (resizing or opening one changed both).
+        d.other_panels.swap_with(&mut self.settings);
+        std::mem::swap(&mut self.slides.info, &mut d.other_slides.0);
+        std::mem::swap(&mut self.slides.strip, &mut d.other_slides.1);
         d.preview.swap(self);
     }
 
@@ -187,7 +191,7 @@ impl App {
         let (l, r) = d.other.band_span?;
         let (_, h) = self.size_dip();
         let gone = d.other.full.value(Instant::now())[0];
-        let top = (h - self.preview_band_h() * (1.0 - gone)).round();
+        let top = (h - self.other_band_h() * (1.0 - gone)).round();
         Some(D2D_RECT_F { left: l, top, right: r, bottom: h })
     }
 

@@ -31,7 +31,6 @@ pub(super) enum Action {
     /// each photo, over it or (true) as copies (app/batchedit.rs).
     PasteEdits(bool),
     Reveal,
-    ToggleExplorer,
     ToggleStrip,
     ToggleInfo,
     ToggleCheckerboard,
@@ -245,8 +244,8 @@ impl App {
                 current: false,
             }));
         }
+        // No File explorer toggle: in Looker Explorer the explorer is always there.
         e.extend([
-            toggle(Action::ToggleExplorer, 0xE8B7, "File explorer", "Ctrl+E", has || self.home_explorer(), self.explorer_shown()),
             toggle(Action::ToggleStrip, 0xE90E, "Thumbnail strip", "Ctrl+Shift+T", has, self.strip_shown()),
             toggle(Action::ToggleInfo, 0xE946, "Info panel", "Ctrl+I", has, self.info_shown()),
         ]);
@@ -297,7 +296,7 @@ impl App {
         let mut out: Vec<Entry<Action>> = Vec::new();
         for e in self.context_entries() {
             match &e {
-                Entry::Item(m) if matches!(m.action, Action::RotateRight | Action::Edit | Action::Delete | Action::ToggleExplorer | Action::ToggleStrip | Action::ToggleInfo) => {}
+                Entry::Item(m) if matches!(m.action, Action::RotateRight | Action::Edit | Action::Delete | Action::ToggleStrip | Action::ToggleInfo) => {}
                 Entry::Separator if matches!(out.last(), None | Some(Entry::Separator)) => {}
                 _ => out.push(e),
             }
@@ -544,7 +543,6 @@ impl App {
                 | Action::SubDelay(_)
                 | Action::SubStyle(_)
                 | Action::ToggleCheckerboard
-                | Action::ToggleExplorer
                 | Action::ToggleStrip
                 | Action::ToggleInfo
         );
@@ -686,7 +684,6 @@ impl App {
                 self.invalidate();
             }
             Action::ToggleStrip => self.toggle_strip(),
-            Action::ToggleExplorer => self.toggle_explorer(),
             Action::AudioTrack(s) => self.set_audio_track(s),
             Action::VideoTrack(s) => self.set_video_track(s),
             Action::ToggleVideoLoop => self.toggle_video_loop(),

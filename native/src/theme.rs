@@ -483,6 +483,18 @@ const GLASS_DARKEN: f32 = 0.4;
 
 /// `t` for drawing over Acrylic: in the dark themes the background fills (the page, cards, sidebar, strip, stripes and bars) darker by
 /// `GLASS_DARKEN`, at their hue; the light themes as they are.
+/// How far the glass variant darkened the dark themes' backgrounds this frame (`GLASS_DARKEN`), else 1: what's
+/// mixed onto them (the rows' hover and selection) is scaled by it too, or it reads light grey against them
+/// ("very glassy but also grey" while the window was active).
+pub fn glass_dim() -> f32 {
+    if glass() && t().dark { GLASS_DARKEN } else { 1.0 }
+}
+
+/// `c` at `k` of its luminance, its hue kept.
+pub fn dim(c: u32, k: f32) -> u32 {
+    if k >= 1.0 { c } else { relight(c, luminance(c) * k) }
+}
+
 fn glass_variant(t: &Theme) -> Theme {
     let mut g = *t;
     if g.dark {

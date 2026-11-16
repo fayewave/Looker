@@ -161,6 +161,10 @@ impl App {
                     if y < TITLE_H && matches!(h, None | Some(Hit::Viewport | Hit::ExplorerCard)) {
                         return Some(LRESULT(HTCAPTION as isize));
                     }
+                    // The sidebar folded to its icon strip: its empty space drags the window, as the title bar does.
+                    if self.explorer.rail_folded && self.explorer_shown() && x < self.side_edge() && matches!(h, None | Some(Hit::Viewport | Hit::ExplorerCard)) {
+                        return Some(LRESULT(HTCAPTION as isize));
+                    }
                     // The toolbar's empty space between its buttons drags the window too, and
                     // the gap above the cards, unless something over it takes the click (a menu or dialog closing,
                     // Settings).
@@ -240,6 +244,16 @@ impl App {
                         self.tracking = true;
                     }
                     self.set_cap_hover(None);
+                    // The title bar's icon: a click opens Looker's menu, a drag moves the window.
+                    if self.pressed == Some(Hit::TitleLogo) && (x - self.press_at.0).abs() + (y - self.press_at.1).abs() > 4.0 {
+                        self.pressed = None;
+                        let _ = ReleaseCapture();
+                        let mut pt = POINT::default();
+                        let _ = GetCursorPos(&mut pt);
+                        let lp = LPARAM(((pt.y as u16 as isize) << 16) | (pt.x as u16 as isize));
+                        SendMessageW(self.hwnd, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(lp));
+                        return Some(LRESULT(0));
+                    }
                     if self.text_drag.is_some() {
                         self.field_drag(x);
                     }

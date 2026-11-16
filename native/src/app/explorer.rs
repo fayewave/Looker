@@ -588,6 +588,8 @@ pub(super) struct Explorer {
     /// Where the list side starts (the sidebar's edge), as last drawn: browse mode's preview sits under the list,
     /// from here to the window's right.
     pub(super) side_edge: Option<f32>,
+    /// The sidebar was last drawn folded to its icon strip: its empty space drags the window (WM_NCHITTEST).
+    pub(super) rail_folded: bool,
     /// The preview's band under the list, left and right, as last drawn: under the pane with the keys only when
     /// two sit side by side, else the whole list side.
     pub(super) band_span: Option<(f32, f32)>,
@@ -732,6 +734,7 @@ impl Explorer {
             grid: None,
             title_right: None,
             side_edge: None,
+            rail_folded: false,
             band_span: None,
             preview_drag: None,
             zoom_fade: None,
@@ -1104,9 +1107,19 @@ impl App {
 
     /// The preview's full height under the list (its share of the window, kept clear of both ends).
     pub(super) fn preview_band_h(&self) -> f32 {
+        self.band_h_for(self.settings.preview_h)
+    }
+
+    /// The other of two panes' preview's height (each has its own: `Dual::other_panels`).
+    pub(super) fn other_band_h(&self) -> f32 {
+        self.band_h_for(self.dual.as_ref().map_or(self.settings.preview_h, |d| d.other_panels.preview_h))
+    }
+
+    /// A preview's height under its list for its share of the window's height.
+    fn band_h_for(&self, share: f32) -> f32 {
         let (_, h) = self.size_dip();
         let max = (h - TITLE_H - LIST_ABOVE_MIN).max(PREVIEW_BAND_MIN);
-        (h * self.settings.preview_h).clamp(PREVIEW_BAND_MIN, max).round()
+        (h * share).clamp(PREVIEW_BAND_MIN, max).round()
     }
 
     /// The top of the preview under the list, as much of it as has slid up (the window's bottom while closed).
@@ -3547,16 +3560,18 @@ impl App {
         // `preview_closed` is the pane with the keys' (it swaps with the panes), so which pane that is goes too.
         let live = self.dual.as_ref().filter(|d| !d.closing_now());
         let closed2 = live.map_or(self.settings.preview_closed2, |d| d.other_closed);
+        let panels2 = live.map_or(self.settings.panels2, |d| d.other_panels);
         let focus = live.map_or(0, |d| (!d.live_first) as u8);
         let s = &self.settings;
-        let now = (&first.0, first.1, &first.2, &second.0, second.1, &second.2, split, share, closed2, focus);
-        if now != (&s.tabs, s.tab_active, &s.tab_layouts, &s.tabs2, s.tab_active2, &s.tab_layouts2, s.split, s.split_share, s.preview_closed2, s.pane_focus) {
+        let now = (&first.0, first.1, &first.2, &second.0, second.1, &second.2, split, share, closed2, focus, panels2);
+        if now != (&s.tabs, s.tab_active, &s.tab_layouts, &s.tabs2, s.tab_active2, &s.tab_layouts2, s.split, s.split_share, s.preview_closed2, s.pane_focus, s.panels2) {
             let s = &mut self.settings;
             (s.tabs, s.tab_active, s.tab_layouts) = first;
             (s.tabs2, s.tab_active2, s.tab_layouts2) = second;
             s.split = split;
             s.split_share = share;
             s.preview_closed2 = closed2;
+            s.panels2 = panels2;
             s.pane_focus = focus;
             settings::save(&self.settings);
         }
