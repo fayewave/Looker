@@ -83,7 +83,10 @@ const TITLE_H: f32 = 32.0;
 /// The toolbar's room above the photo (it sits over the photo's column, between the explorer and
 /// info cards, level with their tops, not across the window under the title bar): the cards' margin, then its
 /// buttons.
-const TOOLBAR_H: f32 = TOOLBAR_GAP + BUTTON_H;
+const TOOLBAR_H: f32 = TOOLBAR_GAP + BUTTON_H + NAME_H;
+/// Under the toolbar's buttons, the file's name, centred over the photo's column (moved out of
+/// the title bar, which keeps the icon, "Looker" and Windows' buttons across the window).
+const NAME_H: f32 = 26.0;
 /// From the title bar to the toolbar's buttons: the cards' margin, so the buttons' tops line up with theirs.
 const TOOLBAR_GAP: f32 = 12.0;
 /// The photo's room is this far off the toolbar and the status row (or strip): the cards' margin, so it's even all round.

@@ -588,10 +588,9 @@ impl App {
             let y = g.snap((TITLE_H - 16.0) / 2.0);
             g.draw_bitmap(icon, rect(x, y, 16.0, 16.0), 1.0);
         }
-        // "photo.jpg - Looker" with a file up, as the window's own title is.
-        let title = self.placeholder.as_ref().map(|p| p.path.as_path()).or(self.current_path()).map(|p| format!("{} - Looker", file_name(p))).unwrap_or_else(|| "Looker".into());
+        // "Looker": the file's name is under the toolbar now (`draw_file_name`).
         let fg = if self.active { rgb(t.text) } else { rgb(t.placeholder) };
-        g.text(&wide(&title), &g.fonts.body, rect(44.0, 0.0, (w - 44.0 - CAPTION_W * 3.0 - 16.0).max(0.0), TITLE_H), fg, Align::Left);
+        g.text(&wide("Looker"), &g.fonts.body, rect(44.0, 0.0, (w - 44.0 - CAPTION_W * 3.0 - 16.0).max(0.0), TITLE_H), fg, Align::Left);
 
         for (c, glyph) in [
             (Caption::Min, 0xE921u16),
@@ -646,7 +645,18 @@ impl App {
         format!("Sorted by {field}, {order}")
     }
 
+    /// The file's name under the toolbar's buttons, centred over the photo's column (cut short with an ellipsis).
+    fn draw_file_name(&self, g: &Gfx) {
+        let Some(path) = self.placeholder.as_ref().map(|p| p.path.as_path()).or(self.current_path()) else { return };
+        let t = theme::t();
+        let (l, r) = self.toolbar_span();
+        let fg = if self.active { rgb(t.text) } else { rgb(t.placeholder) };
+        let y = Self::toolbar_y() + BUTTON_H;
+        ui::label(g, &file_name(path), &g.fonts.body, rect(l, y + 2.0, (r - l).max(0.0), NAME_H - 2.0), fg, Align::Center);
+    }
+
     pub(super) fn draw_toolbar(&mut self, g: &Gfx) {
+        self.draw_file_name(g);
         let t = theme::t();
         let tools = self.tool_rects();
         // The buttons float on the photo: the page colour under their (translucent) boxes keeps them looking the
@@ -907,7 +917,7 @@ impl App {
             g.fill(D2D_RECT_F { top: self.content_bottom(), left: self.left_inset(), right: w - self.right_inset(), ..bg }, rgb(t.bar));
         }
         if self.chrome() {
-            let buttons_bottom = Self::toolbar_y() + BUTTON_H;
+            let buttons_bottom = Self::toolbar_y() + BUTTON_H + NAME_H;
             g.fill_vgradient(D2D_RECT_F { bottom: bg.top + buttons_bottom, ..bg }, &edge_out);
         }
         // The status text: 12 px, centred in its row (~16 px line).
