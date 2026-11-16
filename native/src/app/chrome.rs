@@ -337,6 +337,7 @@ impl App {
             Hit::Tool(Tool::Strip) => "Thumbnails (Ctrl+Shift+T)",
             Hit::Tool(Tool::Info) => "Info panel (Ctrl+I)",
             Hit::Tool(Tool::Settings) => "Settings (Ctrl+,)",
+            Hit::TitleLogo => "Looker",
             Hit::Reveal => "Show this file in File Explorer",
             Hit::InfoPath => "Show in File Explorer",
             Hit::InfoRow(_) => "Click to copy",
@@ -591,26 +592,38 @@ impl App {
             self.icon = self.icon_pixels.as_ref().and_then(|i| tinted_icon(g, i, t.accent));
             self.icon_tint = t.accent;
         }
+        // Looker's wordmark beside the icon (the file's name is under the toolbar now: `draw_file_name`), in the
+        // sidebar's top corner while the explorer's out (its tabs take the rest of the row), when it fits; with the
+        // explorer closed, up to Windows' buttons. Never dimmed, as the icon isn't.
+        let (w, _) = self.size_dip();
+        let room = self.explorer.title_right.unwrap_or(w - CAPTION_W * 3.0 - 16.0);
+        let h = super::landing::TITLE_WORDMARK_H;
+        let wordmark = self.title_wordmark(g).and_then(|bmp| {
+            let size = unsafe { bmp.GetPixelSize() };
+            let ww = h * size.width as f32 / size.height.max(1) as f32;
+            (44.0 + ww <= room - 8.0).then_some((bmp, ww))
+        });
+        // The icon and wordmark are a button: Looker's menu, with a hover highlight, held lit
+        // while its menu is open.
+        let right = wordmark.as_ref().map_or(32.0, |(_, ww)| 44.0 + ww) + 8.0;
+        let button = rect(8.0, 3.0, right - 8.0, TITLE_H - 6.0);
+        self.hits.add(Hit::TitleLogo, button);
+        let open = matches!(self.menu, Some((menus::MenuKind::Logo, _)));
+        let mut st = self.state(Hit::TitleLogo, true);
+        if open {
+            st.hover = 1.0;
+        }
+        ui::button_frame(g, button, ui::Kind::Subtle, &st);
         if let Some(icon) = &self.icon {
             let x = g.snap(16.0);
             let y = g.snap((TITLE_H - 16.0) / 2.0);
             g.draw_bitmap(icon, rect(x, y, 16.0, 16.0), 1.0);
         }
-        // Looker's wordmark beside it (the file's name is under the toolbar now: `draw_file_name`), in the sidebar's
-        // top corner while the explorer's out (its tabs take the rest of the row), when it fits; with the explorer
-        // closed, up to Windows' buttons. Never dimmed, as the icon isn't.
-        let (w, _) = self.size_dip();
-        let r = self.explorer.title_right.unwrap_or(w - CAPTION_W * 3.0 - 16.0);
-        if let Some(bmp) = self.title_wordmark(g) {
-            let size = unsafe { bmp.GetPixelSize() };
-            let h = super::landing::TITLE_WORDMARK_H;
-            let ww = h * size.width as f32 / size.height.max(1) as f32;
-            if 44.0 + ww <= r - 8.0 {
-                // Optically centred on the icon, not by its box: "ooker" (lowercase, sitting on the baseline) carries
-                // the weight, so its box centred reads low. Up a sixteenth of its height (1 DIP;
-                // an eighth read too high).
-                g.draw_bitmap(&bmp, rect(44.0, g.snap((TITLE_H - h) / 2.0 - h * 0.0625), ww, h), 1.0);
-            }
+        if let Some((bmp, ww)) = wordmark {
+            // Optically centred on the icon, not by its box: "ooker" (lowercase, sitting on the baseline) carries
+            // the weight, so its box centred reads low. Up a sixteenth of its height (1 DIP;
+            // an eighth read too high).
+            g.draw_bitmap(&bmp, rect(44.0, g.snap((TITLE_H - h) / 2.0 - h * 0.0625), ww, h), 1.0);
         }
 
         for (c, glyph) in [
@@ -1136,14 +1149,16 @@ fn quarter_turns(turns: u8, cx: f32, cy: f32) -> windows_numerics::Matrix3x2 {
     }
 }
 
-/// The app icon's red (#F52524) turned to `colour`, its black eyes kept (the mark in the accent).
-/// Each pixel is red over black at some coverage, so the brightest channel over the red's says how much.
+/// The app icon's colour turned to `colour`, its black eyes kept (the mark in the accent). Each
+/// pixel is the icon's colour over black at some coverage, so its brightest channel over the colour's own says how
+/// much (the colour's own: the brightest of any opaque pixel).
 fn tinted_icon(g: &Gfx, i: &crate::imaging::Decoded, colour: u32) -> Option<ID2D1Bitmap1> {
     let (r, gr, b) = ((colour >> 16) as u8 as f32, (colour >> 8) as u8 as f32, colour as u8 as f32);
     let mut px = i.frames[0].pixels.clone();
+    let full = px.chunks_exact(4).filter(|p| p[3] == 255).map(|p| p[0].max(p[1]).max(p[2])).max().unwrap_or(255).max(1) as f32;
     for p in px.chunks_exact_mut(4) {
-        // Premultiplied BGRA: scaling the accent by the red's share stays premultiplied.
-        let k = (p[0].max(p[1]).max(p[2]) as f32 / 245.0).min(1.0);
+        // Premultiplied BGRA: scaling the accent by the colour's share stays premultiplied.
+        let k = (p[0].max(p[1]).max(p[2]) as f32 / full).min(1.0);
         let a = p[3] as f32;
         p[0] = (b * k).min(a).round() as u8;
         p[1] = (gr * k).min(a).round() as u8;

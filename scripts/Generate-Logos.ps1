@@ -22,7 +22,10 @@ param(
     [string]$OutDir = (Join-Path $PSScriptRoot '..\native\assets'),
     [string]$MarkSvg = (Join-Path $PSScriptRoot '..\brand\slices\looker_v3_icon.svg'),
     [string]$WordmarkSvg = (Join-Path $PSScriptRoot '..\brand\slices\looker_v3_wordmark.svg'),
-    [string]$FullSvg = (Join-Path $PSScriptRoot '..\brand\slices\looker_v3_full.svg')
+    [string]$FullSvg = (Join-Path $PSScriptRoot '..\brand\slices\looker_v3_full.svg'),
+    # The mark's colour (hex): Sky as Looker draws it in the default theme (2026-11-16; it was the SVG's own red).
+    # Empty: the mark SVG's fill.
+    [string]$Fill = 'A5C3E8'
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -43,6 +46,10 @@ $pathData = $pathMatches[0].Groups[1].Value
 $fillColor = [System.Drawing.Color]::FromArgb(255, 255, 2, 0)
 if ($pathMatches[0].Value -match 'fill:\s*rgb\((\d+),\s*(\d+),\s*(\d+)\)') {
     $fillColor = [System.Drawing.Color]::FromArgb(255, [int]$Matches[1], [int]$Matches[2], [int]$Matches[3])
+}
+
+if ($Fill) {
+    $fillColor = [System.Drawing.Color]::FromArgb(255, [Convert]::ToInt32($Fill.Substring(0, 2), 16), [Convert]::ToInt32($Fill.Substring(2, 2), 16), [Convert]::ToInt32($Fill.Substring(4, 2), 16))
 }
 
 # Compose every ancestor matrix() in document order (outermost first). The export nests one <g> per
@@ -194,6 +201,8 @@ foreach ($sc in $scales) {
     Render-Icon (S 620 $sc) (S 300 $sc) (S 300 $sc * 0.5)       (Join-Path $OutDir "SplashScreen.scale-$sc.png")
     Render-Icon (S 24 $sc)  (S 24 $sc)  (S 24 $sc)              (Join-Path $OutDir "LockScreenLogo.scale-$sc.png")
 }
+# The manifest's <Logo> file itself (makepri picks the scales; this is the unqualified fallback).
+Copy-Item (Join-Path $OutDir 'StoreLogo.scale-100.png') (Join-Path $OutDir 'StoreLogo.png') -Force
 
 Write-Host "Taskbar / shell targetsizes:"
 $targets = @(16, 20, 24, 32, 40, 48, 64, 256)

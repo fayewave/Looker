@@ -1,9 +1,11 @@
-// Looker's file-type icons: one solid red icon per kind of file, with a tag naming the extension at 48 px and up.
+// Looker's file-type icons: one solid Sky icon per kind of file, with a tag naming the extension at 48 px and up.
 // Drawn at 256 units; at 32 px and under each kind has a simpler form. The design is
 // brand/mockups/file-icons-kinds.html (picked 2026-11-10). scripts/New-FileIcons.ps1 renders every extension at
 // every target size through render.html and writes the manifest's file type associations.
 
-const RED = "#F52524", DARK = "#B81716", DEEP = "#8C100F", LIGHT = "#FF6B5E", INK = "#fff";
+// Sky, as Looker draws its default accent (2026-11-16; Looker's red before: #F52524, #B81716, #8C100F,
+// #FF6B5E with white ink). The ink is the theme's text-on-Sky navy: white on this pale blue barely reads.
+const ACCENT = "#A5C3E8", DARK = "#7A9DCB", DEEP = "#557AA8", LIGHT = "#D2E2F6", INK = "#0F213A", SHINE = "#EAF2FC";
 const FONT = "'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif";
 const MARK = "M7348.97,461.776L7348.97,1039.201C7348.97,1080.513 7315.431,1114.053 7274.119,1114.053L6696.694,1114.053C6655.382,1114.053 6621.842,1080.513 6621.842,1039.201L6621.842,461.776C6621.842,420.464 6655.382,386.925 6696.694,386.925L7274.119,386.925C7315.431,386.925 7348.97,420.464 7348.97,461.776ZM6883.284,877.256C6865.955,842.158 6855.645,798.189 6855.645,750.489C6855.645,702.789 6865.955,658.819 6883.273,623.717C6887.908,614.577 6886.264,603.507 6879.173,596.109C6872.082,588.712 6861.091,586.601 6851.764,590.845C6775.266,625.075 6707.829,683.821 6707.829,750.489C6707.829,817.157 6775.266,875.902 6851.759,910.143C6861.09,914.389 6872.087,912.277 6879.181,904.876C6886.276,897.475 6887.921,886.399 6883.284,877.256ZM7087.529,623.722C7104.857,658.819 7115.168,702.789 7115.168,750.489C7115.168,798.189 7104.857,842.158 7087.539,877.261C7082.904,886.4 7084.549,897.47 7091.64,904.868C7098.731,912.266 7109.722,914.377 7119.049,910.132C7195.547,875.902 7262.983,817.157 7262.983,750.489C7262.983,683.821 7195.547,625.075 7119.054,590.835C7109.722,586.588 7098.726,588.7 7091.631,596.101C7084.537,603.503 7082.892,614.578 7087.529,623.722Z";
 
@@ -59,15 +61,15 @@ function scene(x, y, w, h, small) {
 }
 
 const DRAW = {
-  photo: (ext, small) => `<rect x="12" y="32" width="232" height="192" rx="26" fill="${RED}"/>` + scene(12, 32, 232, 192, small),
-  raw: (ext, small) => `<path d="M82 70 L98 40 Q103 30 115 30 H141 Q153 30 158 40 L174 70 Z" fill="${RED}" stroke="${RED}" stroke-width="8" stroke-linejoin="round"/>
-    <rect x="10" y="66" width="236" height="164" rx="30" fill="${RED}"/>
-    <circle cx="128" cy="150" r="${small ? 60 : 58}" fill="${INK}"/><circle cx="128" cy="150" r="${small ? 34 : 38}" fill="${RED}"/>
+  photo: (ext, small) => `<rect x="12" y="32" width="232" height="192" rx="26" fill="${ACCENT}"/>` + scene(12, 32, 232, 192, small),
+  raw: (ext, small) => `<path d="M82 70 L98 40 Q103 30 115 30 H141 Q153 30 158 40 L174 70 Z" fill="${ACCENT}" stroke="${ACCENT}" stroke-width="8" stroke-linejoin="round"/>
+    <rect x="10" y="66" width="236" height="164" rx="30" fill="${ACCENT}"/>
+    <circle cx="128" cy="150" r="${small ? 60 : 58}" fill="${INK}"/><circle cx="128" cy="150" r="${small ? 34 : 38}" fill="${ACCENT}"/>
     ${small ? "" : `<circle cx="114" cy="136" r="10" fill="${INK}"/><rect x="196" y="88" width="30" height="16" rx="6" fill="${INK}"/>`}`,
   video: (ext, small) => {
     const holes = small ? [62, 118, 174] : [58, 96, 134, 172];
     const hs = small ? 26 : 18;
-    let s = `<rect x="8" y="36" width="240" height="184" rx="26" fill="${RED}"/>`;
+    let s = `<rect x="8" y="36" width="240" height="184" rx="26" fill="${ACCENT}"/>`;
     for (const y of holes) s += `<rect x="${small ? 18 : 22}" y="${y + (small ? 0 : 4)}" width="${hs}" height="${hs}" rx="5" fill="${INK}"/><rect x="${small ? 212 : 216}" y="${y + (small ? 0 : 4)}" width="${hs}" height="${hs}" rx="5" fill="${INK}"/>`;
     const t = small ? "M95 84 L171 128 L95 172 Z" : "M101 94 L165 128 L101 162 Z";
     return s + `<path d="${t}" fill="${INK}" stroke="${INK}" stroke-width="14" stroke-linejoin="round"/>`;
@@ -80,7 +82,7 @@ const DRAW = {
     const hs = [0.4, 0.75, 1, 0.75, 0.4];
     const bw = small ? 26 : 22, pitch = small ? 38 : 36;
     const x0 = 128 - ((hs.length - 1) * pitch + bw) / 2, top = 128, amp = small ? 82 : 78;
-    let s = `<rect x="12" y="12" width="232" height="232" rx="30" fill="${RED}"/>`;
+    let s = `<rect x="12" y="12" width="232" height="232" rx="30" fill="${ACCENT}"/>`;
     hs.forEach((h, i) => {
       const half = Math.max(bw / 2, h * amp);
       s += `<rect x="${(x0 + i * pitch).toFixed(1)}" y="${(top - half).toFixed(1)}" width="${bw}" height="${(half * 2).toFixed(1)}" rx="${bw / 2}" fill="${INK}"/>`;
@@ -88,10 +90,10 @@ const DRAW = {
     return s;
   },
   anim: (ext, small) => `<rect x="${small ? 56 : 52}" y="16" width="${small ? 188 : 192}" height="160" rx="24" fill="${DARK}"/>
-    ${small ? "" : `<rect x="32" y="36" width="192" height="160" rx="24" fill="${RED}" opacity=".75"/>`}
-    <rect x="12" y="${small ? 72 : 60}" width="${small ? 196 : 192}" height="${small ? 172 : 176}" rx="24" fill="${RED}"/>` + scene(12, small ? 72 : 60, small ? 196 : 192, small ? 172 : 176, small),
+    ${small ? "" : `<rect x="32" y="36" width="192" height="160" rx="24" fill="${ACCENT}" opacity=".75"/>`}
+    <rect x="12" y="${small ? 72 : 60}" width="${small ? 196 : 192}" height="${small ? 172 : 176}" rx="24" fill="${ACCENT}"/>` + scene(12, small ? 72 : 60, small ? 196 : 192, small ? 172 : 176, small),
   vector: (ext, small) => {
-    let s = `<rect x="14" y="14" width="228" height="228" rx="30" fill="${RED}"/>`;
+    let s = `<rect x="14" y="14" width="228" height="228" rx="30" fill="${ACCENT}"/>`;
     if (!small) s += `<path d="M58 186 L92 84 M198 70 L164 172" stroke="${INK}" stroke-width="6" opacity=".7"/><circle cx="92" cy="84" r="11" fill="${INK}"/><circle cx="164" cy="172" r="11" fill="${INK}"/>`;
     s += `<path d="M58 186 C92 84 164 172 198 70" fill="none" stroke="${INK}" stroke-width="${small ? 22 : 14}" stroke-linecap="round"/>`;
     const a = small ? 46 : 32;
@@ -102,10 +104,10 @@ const DRAW = {
     const gap = small ? 52 : 44;
     return `<path d="${d(128 + gap)}" fill="${DEEP}" stroke="${DEEP}" stroke-width="10" stroke-linejoin="round"/>
       <path d="${d(128)}" fill="${DARK}" stroke="${DARK}" stroke-width="10" stroke-linejoin="round"/>
-      <path d="${d(128 - gap)}" fill="${RED}" stroke="${RED}" stroke-width="10" stroke-linejoin="round"/>`;
+      <path d="${d(128 - gap)}" fill="${ACCENT}" stroke="${ACCENT}" stroke-width="10" stroke-linejoin="round"/>`;
   },
   doc: (ext, small) => {
-    const s = `<path d="M50 10 H166 L218 62 V232 Q218 246 204 246 H64 Q50 246 50 232 V24 Q50 10 64 10 Z" fill="${RED}"/>
+    const s = `<path d="M50 10 H166 L218 62 V232 Q218 246 204 246 H64 Q50 246 50 232 V24 Q50 10 64 10 Z" fill="${ACCENT}"/>
       <path d="M166 10 V50 Q166 62 178 62 H218 Z" fill="${DARK}"/>`;
     if (small) return s + `<rect x="80" y="104" width="108" height="20" rx="8" fill="${INK}"/><rect x="80" y="146" width="108" height="20" rx="8" fill="${INK}"/><rect x="80" y="188" width="72" height="20" rx="8" fill="${INK}"/>`;
     // Lines of text down the page; the extension is the black tag at the bottom right, as on every other kind
@@ -116,7 +118,7 @@ const DRAW = {
   },
   // The page, as doc's, with </> on it.
   code: (ext, small) => {
-    const s = `<path d="M50 10 H166 L218 62 V232 Q218 246 204 246 H64 Q50 246 50 232 V24 Q50 10 64 10 Z" fill="${RED}"/>
+    const s = `<path d="M50 10 H166 L218 62 V232 Q218 246 204 246 H64 Q50 246 50 232 V24 Q50 10 64 10 Z" fill="${ACCENT}"/>
       <path d="M166 10 V50 Q166 62 178 62 H218 Z" fill="${DARK}"/>`;
     const g = (d, w) => `<path d="${d}" fill="none" stroke="${INK}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;
     if (small) return s + g("M106 112 L76 148 L106 184 M162 112 L192 148 L162 184", 22) + g("M144 100 L124 196", 18);
@@ -124,25 +126,25 @@ const DRAW = {
   },
   model: () => `<g stroke-linejoin="round" stroke-width="10">
     <path d="M128 20 L228 74 L128 128 L28 74 Z" fill="${LIGHT}" stroke="${LIGHT}"/>
-    <path d="M28 74 L128 128 L128 238 L28 184 Z" fill="${RED}" stroke="${RED}"/>
+    <path d="M28 74 L128 128 L128 238 L28 184 Z" fill="${ACCENT}" stroke="${ACCENT}"/>
     <path d="M228 74 L128 128 L128 238 L228 184 Z" fill="${DARK}" stroke="${DARK}"/></g>`,
   material: (ext, small) => `<defs><radialGradient id="sph" cx="38%" cy="32%" r="72%">
-    <stop offset="0" stop-color="#FF9A8F"/><stop offset=".35" stop-color="${RED}"/><stop offset="1" stop-color="${DEEP}"/></radialGradient></defs>
+    <stop offset="0" stop-color="${SHINE}"/><stop offset=".35" stop-color="${ACCENT}"/><stop offset="1" stop-color="${DEEP}"/></radialGradient></defs>
     ${small ? "" : `<ellipse cx="128" cy="230" rx="84" ry="12" fill="${DEEP}" opacity=".35"/>`}
     <circle cx="128" cy="${small ? 128 : 120}" r="${small ? 116 : 104}" fill="url(#sph)"/>
     ${small ? "" : `<ellipse cx="92" cy="82" rx="22" ry="14" fill="#fff" opacity=".55" transform="rotate(-30 92 82)"/>`}`,
   // A box with a zipper down the middle and its pull (archives).
   archive: (ext, small) => {
-    let s = `<rect x="24" y="12" width="208" height="232" rx="28" fill="${RED}"/>`;
+    let s = `<rect x="24" y="12" width="208" height="232" rx="28" fill="${ACCENT}"/>`;
     const tw = small ? 22 : 18, th = small ? 16 : 12, step = small ? 32 : 24, last = small ? 118 : 130;
     for (let y = 12, i = 0; y < last; y += step / 2, i++) s += `<rect x="${i % 2 ? 128 : 128 - tw}" y="${y}" width="${tw}" height="${th}" fill="${INK}"/>`;
     const pw = small ? 52 : 44, ph = small ? 72 : 64, py = last + 4;
     s += `<rect x="${128 - pw / 2}" y="${py}" width="${pw}" height="${ph}" rx="10" fill="${INK}"/>`;
-    s += `<rect x="${128 - pw / 4}" y="${py + ph * 0.45}" width="${pw / 2}" height="${ph * 0.3}" rx="5" fill="${RED}"/>`;
+    s += `<rect x="${128 - pw / 4}" y="${py + ph * 0.45}" width="${pw / 2}" height="${ph * 0.3}" rx="5" fill="${ACCENT}"/>`;
     return s;
   },
   icon: (ext, small) => {
-    let s = `<rect x="12" y="12" width="232" height="232" rx="26" fill="${RED}"/>`;
+    let s = `<rect x="12" y="12" width="232" height="232" rx="26" fill="${ACCENT}"/>`;
     const n = small ? 4 : 6, c = 176 / n;
     for (let r = 0; r < n; r++) for (let q = 0; q < n; q++) if ((r + q) % 2 === 0) s += `<rect x="${40 + q * c}" y="${40 + r * c}" width="${c}" height="${c}" fill="${INK}"/>`;
     return s;

@@ -266,6 +266,8 @@ enum Hit {
     ExplorerGroup,
     /// The Layout button: List or Columns, for the tab in front.
     ExplorerLayout,
+    /// The title bar's icon and wordmark: Looker's menu.
+    TitleLogo,
     Crumb(usize),
     CrumbChevron(usize),
     CrumbMore,

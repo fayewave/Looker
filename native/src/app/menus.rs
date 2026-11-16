@@ -8,6 +8,8 @@ use crate::ui::{Entry, Menu, MenuItem};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Action {
+    /// Looker's menu (the title bar's icon): open Settings.
+    OpenSettings,
     RotateRight,
     RotateLeft,
     CopyImage,
@@ -707,6 +709,11 @@ impl App {
             Action::SubDelay(d) => self.subtitle_delay(d),
             Action::SubStyle(i) => self.pick_subtitle_style(i),
             Action::SubStyles => self.open_sub_styles(),
+            Action::OpenSettings => {
+                if !self.page_open() {
+                    self.open_page();
+                }
+            }
             _ => {}
         }
     }
@@ -766,6 +773,8 @@ pub(super) enum MenuKind {
     Info(Option<usize>),
     /// The info card's "+ Add a field".
     InfoAdd,
+    /// The title bar's icon and wordmark.
+    Logo,
 }
 
 /// Which row of drop-down buttons `h` belongs to, if it opens a drop-down. While one of a row's drop-downs is
@@ -792,6 +801,7 @@ impl App {
                 MenuKind::Jump(true, _) => Some(Hit::ExplorerCollections),
                 MenuKind::Group => Some(Hit::ExplorerGroup),
                 MenuKind::Layout => Some(Hit::ExplorerLayout),
+                MenuKind::Logo => Some(Hit::TitleLogo),
                 MenuKind::Crumbs(_) => Some(Hit::CrumbMore),
                 MenuKind::VideoSettings => Some(Hit::VideoSettings),
                 MenuKind::VideoTime => Some(Hit::VideoTime),
@@ -829,6 +839,22 @@ impl App {
             Hit::TextFoot(i) => self.text_foot_click(i),
             _ => {}
         }
+        self.invalidate();
+    }
+}
+
+impl App {
+    /// The title bar's icon and wordmark: Looker's menu (Settings, for now), under it.
+    pub(super) fn logo_menu(&mut self, anchor: D2D_RECT_F) {
+        if matches!(self.menu, Some((MenuKind::Logo, _))) {
+            self.close_menu();
+            return;
+        }
+        let Some(g) = &self.gfx else { return };
+        let (w, h) = self.size_dip();
+        let entries = vec![item(Action::OpenSettings, 0xE713, "Settings", Some("Ctrl+,"), true)];
+        self.menu = Some((MenuKind::Logo, Menu::below(g, entries, anchor, rect(0.0, 0.0, w, h))));
+        self.hide_tooltip();
         self.invalidate();
     }
 }

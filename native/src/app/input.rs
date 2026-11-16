@@ -468,6 +468,7 @@ impl App {
                             | Hit::ExplorerCollections
                             | Hit::ExplorerGroup
                             | Hit::ExplorerLayout
+                            | Hit::TitleLogo
                             | Hit::CrumbChevron(_)
                             | Hit::ColHeader(_)
                             | Hit::ExplorerFilterClear
@@ -677,6 +678,7 @@ impl App {
                             Some(Hit::ExplorerCollections) => self.explorer_jump_menu(true, r.unwrap_or_default()),
                             Some(Hit::ExplorerGroup) => self.explorer_group_menu(r.unwrap_or_default()),
                             Some(Hit::ExplorerLayout) => self.explorer_layout_menu(r.unwrap_or_default()),
+                            Some(Hit::TitleLogo) => self.logo_menu(r.unwrap_or_default()),
                             Some(Hit::RailIcon(s)) => self.rail_click(s),
                             Some(Hit::CrumbChevron(i)) => self.crumb_popup(i + 1, r.unwrap_or_default()),
                             Some(Hit::CrumbPopupRow(i)) => self.popup_pick(i),
