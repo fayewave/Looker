@@ -607,9 +607,9 @@ impl App {
             let ww = h * size.width as f32 / size.height.max(1) as f32;
             if 44.0 + ww <= r - 8.0 {
                 // Optically centred on the icon, not by its box: "ooker" (lowercase, sitting on the baseline) carries
-                // the weight, so its box centred reads low. An eighth of its height up puts the
-                // weight of capitals and lowercase on the icon's middle.
-                g.draw_bitmap(&bmp, rect(44.0, g.snap((TITLE_H - h) / 2.0 - h * 0.125), ww, h), 1.0);
+                // the weight, so its box centred reads low. Up a sixteenth of its height (1 DIP;
+                // an eighth read too high).
+                g.draw_bitmap(&bmp, rect(44.0, g.snap((TITLE_H - h) / 2.0 - h * 0.0625), ww, h), 1.0);
             }
         }
 
