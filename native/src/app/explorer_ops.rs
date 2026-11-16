@@ -505,6 +505,7 @@ impl App {
                     e.push(item(Action::OpenItem, 0xE8B7, "Open", Some("Enter"), true));
                     e.push(item(Action::OpenInViewer, 0xE8A7, "Open in the viewer", None, r.kind == Kind::Folder));
                     e.push(item(Action::OpenInNewTab, 0xE8A0, "Open in new tab", Some("Middle-click"), r.kind == Kind::Folder));
+                    e.push(item(Action::OpenInNewWindow, 0xE78B, "Open in new window", None, r.kind == Kind::Folder));
                     if crate::dvd::is_dvd(&r.path) {
                         e.push(item(Action::RipDvd, 0xE958, "Rip DVD\u{2026}", None, self.ripping.is_none()));
                     }
@@ -626,12 +627,14 @@ impl App {
         let mut e = vec![item(Action::OpenItem, 0xE8B7, "Open", None, true)];
         if p == Place::RecycleBin {
             e.push(item(Action::OpenInNewTab, 0xE8A0, "Open in new tab", None, true));
+            e.push(item(Action::OpenInNewWindow, 0xE78B, "Open in new window", None, true));
             e.push(Entry::Separator);
             e.push(item(Action::EmptyBin, 0xE74D, "Empty Recycle Bin\u{2026}", None, true));
         }
         if let Place::Folder(f) = &p {
             e.push(item(Action::OpenInViewer, 0xE8A7, "Open in the viewer", None, true));
             e.push(item(Action::OpenInNewTab, 0xE8A0, "Open in new tab", None, true));
+            e.push(item(Action::OpenInNewWindow, 0xE78B, "Open in new window", None, true));
             e.push(Entry::Separator);
             let marked = self.settings.is_bookmarked(f);
             e.push(item(Action::Bookmark, if marked { 0xE840 } else { 0xE718 }, if marked { "Remove bookmark" } else { "Bookmark" }, None, true));
@@ -814,6 +817,7 @@ impl App {
             item(Action::NewTab, 0xE710, "New tab", Some("Ctrl+T"), true),
             item(Action::CloseTab, 0xE711, "Close tab", Some("Ctrl+W"), n > 1),
             item(Action::CloseOtherTabs, 0xE8BB, "Close other tabs", None, n > 1),
+            item(Action::MoveTabToWindow, 0xE78B, "Move to new window", None, n > 1),
         ];
         if let Some(Place::Folder(f)) = self.tab_place(i) {
             let marked = self.settings.is_bookmarked(&f);
@@ -1046,6 +1050,13 @@ impl App {
                     self.new_tab(Some(Place::Folder(f)));
                 }
             }
+            (Action::OpenInNewWindow, MenuKind::Side(p)) => self.new_window(Some(p)),
+            (Action::OpenInNewWindow, _) => {
+                if let Some(f) = first.filter(|f| f.is_dir()) {
+                    self.new_window(Some(Place::Folder(f)));
+                }
+            }
+            (Action::MoveTabToWindow, MenuKind::Tab(i)) => self.move_tab_to_window(i),
             (Action::RowHeight(h), _) => self.set_row_height(h),
             (Action::SavedView(s), _) => self.set_saved_view(s),
             (Action::SetDefaultView, _) => self.confirm_default_view(),

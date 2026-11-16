@@ -170,6 +170,24 @@ pub const UI_SCALES: (f32, f32, f32) = (0.75, 1.5, 0.05);
 
 impl Settings {
     /// The subtitle style in use.
+    /// Another window's settings, keeping this window's own: its placement, its tabs, which panels show and their
+    /// sizes, browse mode (app/multi.rs).
+    pub fn adopt_shared(&mut self, from: &Settings) {
+        let mut next = from.clone();
+        next.window = self.window;
+        next.tabs = std::mem::take(&mut self.tabs);
+        next.tab_active = self.tab_active;
+        next.tab_layouts = std::mem::take(&mut self.tab_layouts);
+        next.info_visible = self.info_visible;
+        next.info_width = self.info_width;
+        next.explorer_visible = self.explorer_visible;
+        next.explorer_width = self.explorer_width;
+        next.browse_share = self.browse_share;
+        next.strip_visible = self.strip_visible;
+        next.strip_height = self.strip_height;
+        *self = next;
+    }
+
     pub fn sub_style(&self) -> &crate::substyle::SubStyle {
         &self.subtitle_styles[self.subtitle_style.min(self.subtitle_styles.len() - 1)]
     }
@@ -686,6 +704,7 @@ pub fn save(s: &Settings) {
     if std::fs::write(&tmp, format(s)).is_ok() {
         let _ = std::fs::rename(&tmp, &f);
     }
+    crate::app::multi::saved(s);
 }
 
 #[cfg(test)]
@@ -703,6 +722,23 @@ mod tests {
         assert_eq!(parse("accent=sky\naccent_v=3\n").accent, Accent::Sky);
         let s = Settings { accent: Accent::Crimson, ..Settings::default() };
         assert_eq!(parse(&format(&s)).accent, Accent::Crimson);
+    }
+
+    /// A window taking another's save keeps its own placement, tabs and panels (app/multi.rs).
+    #[test]
+    fn adopting_keeps_the_window_own() {
+        use crate::theme::Accent;
+        let mut mine = Settings { tabs: vec!["C:\\a".into(), "C:\\b".into()], tab_active: 1, explorer_visible: true, explorer_width: 0.0, ..Settings::default() };
+        mine.window = Some(SavedWindow { left: 1, top: 2, right: 3, bottom: 4, maximized: false });
+        let theirs = Settings { accent: Accent::Lime, tabs: vec!["::pc".into()], explorer_visible: false, explorer_width: 400.0, bookmarks: vec!["D:\\x".into()], ..Settings::default() };
+        mine.adopt_shared(&theirs);
+        assert_eq!(mine.accent, Accent::Lime);
+        assert_eq!(mine.bookmarks, theirs.bookmarks);
+        assert_eq!(mine.tabs.len(), 2);
+        assert_eq!(mine.tab_active, 1);
+        assert!(mine.explorer_visible);
+        assert_eq!(mine.explorer_width, 0.0);
+        assert_eq!(mine.window.map(|w| w.left), Some(1));
     }
 
     #[test]

@@ -62,8 +62,8 @@ pub fn printable(path: &std::path::Path) -> bool {
 
 /// What's being printed now: set before the dialog opens, read when it asks for a task (`PrintTaskRequested`).
 static JOB: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-/// The window whose `PrintTaskRequested` is hooked (once per window).
-static HOOKED: Mutex<isize> = Mutex::new(0);
+/// The windows whose `PrintTaskRequested` is hooked (once per window: several windows, app/multi.rs).
+static HOOKED: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
 /// Windows' print dialog for these files (photos and PDFs, a page a photo).
 pub fn print(hwnd: HWND, paths: Vec<PathBuf>) -> std::result::Result<(), String> {
@@ -74,7 +74,7 @@ pub fn print(hwnd: HWND, paths: Vec<PathBuf>) -> std::result::Result<(), String>
     let err = |e: windows::core::Error| format!("Couldn't open Print: {}", e.message());
     let interop = windows::core::factory::<PrintManager, IPrintManagerInterop>().map_err(err)?;
     let mut hooked = HOOKED.lock().unwrap();
-    if *hooked != hwnd.0 as isize {
+    if !hooked.contains(&(hwnd.0 as isize)) {
         let manager: PrintManager = unsafe { interop.GetForWindow(hwnd) }.map_err(err)?;
         manager
             .PrintTaskRequested(&TypedEventHandler::<PrintManager, PrintTaskRequestedEventArgs>::new(|_, args| {
@@ -86,7 +86,7 @@ pub fn print(hwnd: HWND, paths: Vec<PathBuf>) -> std::result::Result<(), String>
                 Ok(())
             }))
             .map_err(err)?;
-        *hooked = hwnd.0 as isize;
+        hooked.push(hwnd.0 as isize);
     }
     drop(hooked);
     let _shown: IAsyncOperation<bool> = unsafe { interop.ShowPrintUIForWindowAsync(hwnd) }.map_err(err)?;

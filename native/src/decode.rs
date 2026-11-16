@@ -5,8 +5,8 @@
 
 use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory2, IWICImagingFactory};
@@ -41,6 +41,10 @@ pub struct Pool {
     wake: Condvar,
     results: Mutex<Vec<Done>>,
     hwnd: AtomicIsize,
+    /// The colour space its window's monitor wants (each window has a pool of its own: app/multi.rs).
+    output: RwLock<Arc<crate::colour::Output>>,
+    /// Its window closed: the workers end.
+    stopped: AtomicBool,
 }
 
 impl Pool {
@@ -50,6 +54,8 @@ impl Pool {
             wake: Condvar::new(),
             results: Mutex::new(Vec::new()),
             hwnd: AtomicIsize::new(0),
+            output: RwLock::new(crate::colour::current()),
+            stopped: AtomicBool::new(false),
         });
         for i in 0..workers {
             let p = pool.clone();
@@ -67,6 +73,30 @@ impl Pool {
         if !self.results.lock().unwrap().is_empty() {
             self.notify();
         }
+    }
+
+    /// The space decodes are made for now, with its generation.
+    pub fn output(&self) -> Arc<crate::colour::Output> {
+        self.output.read().unwrap().clone()
+    }
+
+    /// Switches the space decodes are made for; false when it is already this one.
+    pub fn set_space(&self, space: crate::colour::Space) -> bool {
+        let mut o = self.output.write().unwrap();
+        if o.space == space {
+            return false;
+        }
+        crate::trace::mark(format!("colour: {}", crate::colour::describe(&space)));
+        *o = crate::colour::output(space);
+        true
+    }
+
+    /// Its window is gone: queued jobs are dropped and the workers end once their decode (if any) is done.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.hwnd.store(0, Ordering::Release);
+        self.queue.lock().unwrap().clear();
+        self.wake.notify_all();
     }
 
     pub fn submit(&self, job: Job) {
@@ -143,6 +173,9 @@ impl Pool {
             let job = {
                 let mut q = self.queue.lock().unwrap();
                 loop {
+                    if self.stopped.load(Ordering::Acquire) {
+                        return;
+                    }
                     if let Some(j) = q.pop_front() {
                         break j;
                     }
@@ -155,7 +188,7 @@ impl Pool {
             // The placeholder tier is a still first frame, even for an animation.
             let still = job.key.bucket == engine::LOW;
             let result = match &factory {
-                Some(f) => crate::imaging::decode_for_screen(f, &job.key.path, bw, bh, still, &crate::colour::current()),
+                Some(f) => crate::imaging::decode_for_screen(f, &job.key.path, bw, bh, still, &self.output()),
                 None => Err("WIC is unavailable".into()),
             }
             .map(|mut d| {

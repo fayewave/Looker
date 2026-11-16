@@ -12,7 +12,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -76,7 +75,8 @@ struct State {
 struct Shared {
     state: Mutex<State>,
     cv: Condvar,
-    hwnd: AtomicIsize,
+    /// Every Looker window (app/multi.rs): any of them may be drawing the icon.
+    hwnds: Mutex<Vec<isize>>,
 }
 
 static SHARED: OnceLock<Shared> = OnceLock::new();
@@ -95,10 +95,17 @@ pub fn give(icon: Icon) -> Kind {
     Kind::Given(key)
 }
 
-/// The window to wake when icons arrive.
+/// A window to wake when icons arrive (each Looker window, as it opens).
 pub fn init(hwnd: HWND) {
-    let sh = SHARED.get_or_init(|| Shared { state: Mutex::new(State::default()), cv: Condvar::new(), hwnd: AtomicIsize::new(0) });
-    sh.hwnd.store(hwnd.0 as isize, Ordering::Release);
+    let sh = SHARED.get_or_init(|| Shared { state: Mutex::new(State::default()), cv: Condvar::new(), hwnds: Mutex::new(Vec::new()) });
+    sh.hwnds.lock().unwrap().push(hwnd.0 as isize);
+}
+
+/// A window closed: not woken any more.
+pub fn forget(hwnd: HWND) {
+    if let Some(sh) = SHARED.get() {
+        sh.hwnds.lock().unwrap().retain(|&h| h != hwnd.0 as isize);
+    }
 }
 
 pub enum Lookup {
@@ -199,8 +206,7 @@ fn worker() {
             st.queued.remove(&key);
             st.done.insert(key, icon);
         }
-        let h = sh.hwnd.load(Ordering::Acquire);
-        if h != 0 {
+        for h in sh.hwnds.lock().unwrap().clone() {
             unsafe {
                 let _ = PostMessageW(Some(HWND(h as _)), WM_SHELL_ICONS, WPARAM(0), LPARAM(0));
             }

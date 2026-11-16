@@ -10,6 +10,11 @@ use crate::ui::{Entry, Menu, MenuItem};
 pub(super) enum Action {
     /// Looker's menu (the title bar's icon): open Settings.
     OpenSettings,
+    /// Looker's menu and Ctrl+N: a new window (app/multi.rs).
+    NewWindow,
+    /// The explorer's: this folder in a new window; a tab's: the tab moved to a new window.
+    OpenInNewWindow,
+    MoveTabToWindow,
     RotateRight,
     RotateLeft,
     CopyImage,
@@ -714,6 +719,7 @@ impl App {
                     self.open_page();
                 }
             }
+            Action::NewWindow => self.new_window(None),
             _ => {}
         }
     }
@@ -852,7 +858,11 @@ impl App {
         }
         let Some(g) = &self.gfx else { return };
         let (w, h) = self.size_dip();
-        let entries = vec![item(Action::OpenSettings, 0xE713, "Settings", Some("Ctrl+,"), true)];
+        let entries = vec![
+            item(Action::NewWindow, 0xE78B, "New window", Some("Ctrl+N"), true),
+            Entry::Separator,
+            item(Action::OpenSettings, 0xE713, "Settings", Some("Ctrl+,"), true),
+        ];
         self.menu = Some((MenuKind::Logo, Menu::below(g, entries, anchor, rect(0.0, 0.0, w, h))));
         self.hide_tooltip();
         self.invalidate();

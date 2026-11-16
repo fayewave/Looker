@@ -1,5 +1,6 @@
 //! Single instance: a second launch (a double-clicked photo while Looker is open) hands its file to the
-//! running window, brings that window to the front and exits, so there is only ever one Looker. Runs first
+//! running Looker (its window in front), brings that window to the front and exits, so there is only ever one
+//! Looker process; Win+E or a launch with nothing to open asks it for a new window (app/multi.rs). Runs first
 //! in `main`, before any decode starts: a named mutex costs microseconds, and only the losing launch looks
 //! for the window.
 //!
@@ -14,7 +15,7 @@ use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, IsIconic, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow, ShowWindow, WM_COPYDATA,
+    AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, IsIconic, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow, ShowWindow, WM_COPYDATA,
 };
 use windows::core::w;
 
@@ -118,12 +119,22 @@ fn forward(kind: usize, payload: &[u16]) -> Forward {
         if hwnd.is_invalid() {
             return Forward::NoWindow;
         }
+        // This process is the one the user just launched: Looker may take the foreground (a new window, multi.rs).
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid != 0 {
+            let _ = AllowSetForegroundWindow(pid);
+        }
         let cds = COPYDATASTRUCT { dwData: kind, cbData: (payload.len() * 2) as u32, lpData: payload.as_ptr() as _ };
         let mut answer = 0usize;
         let sent = SendMessageTimeoutW(hwnd, WM_COPYDATA, WPARAM(0), LPARAM(&cds as *const _ as isize), SMTO_ABORTIFHUNG, 3000, Some(&mut answer));
-        // 1 = taken; 0 = the window exists but its app isn't attached yet.
-        if sent.0 == 0 || answer != 1 {
+        // 1 = taken; 2 = taken, and a new window opens for it (app/multi.rs); 0 = the window exists but its app
+        // isn't attached yet.
+        if sent.0 == 0 || (answer != 1 && answer != 2) {
             return Forward::Refused;
+        }
+        if answer == 2 {
+            return Forward::Taken; // the new window comes forward itself (the foreground was allowed before sending)
         }
         // This process is the one the user just launched, so it may hand the foreground over.
         if IsIconic(hwnd).as_bool() {

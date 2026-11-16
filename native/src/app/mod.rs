@@ -28,6 +28,7 @@ mod landing;
 mod strip;
 mod input;
 mod menus;
+pub(crate) mod multi;
 mod model;
 mod motionphoto;
 mod page;
@@ -1206,9 +1207,13 @@ impl App {
         let path = match launch {
             crate::instance::Launch::File(p) => p,
             crate::instance::Launch::Folder(f) => return self.open_as_explorer(Some(f), true),
-            crate::instance::Launch::Explorer => return self.open_as_explorer(None, true),
+            // Win+E, or Looker started again with nothing to open: a new window, as Explorer (multi.rs).
+            crate::instance::Launch::Explorer => return self.new_window(Some(crate::explorer::Place::Computer)),
         };
-        let Some(path) = path.filter(|p| p.is_file()) else { return };
+        let Some(path) = path else { return self.new_window(None) };
+        if !path.is_file() {
+            return;
+        }
         if self.dialog.is_some() {
             self.dialog_choose(actions::Choice::Cancel);
         }
@@ -1486,7 +1491,7 @@ impl App {
             let m = monitor.0 as isize;
             std::thread::spawn(move || crate::colour::refresh_peak(HMONITOR(m as _)));
         }
-        crate::colour::set(space.clone());
+        self.viewer.pool.set_space(space.clone());
         let Some(g) = &mut self.gfx else { return };
         if *g.space() == space {
             return;
@@ -1536,7 +1541,21 @@ impl App {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
+        // A window asked for another: opened with no App borrowed, as creating it sends messages back (multi.rs).
+        if msg == multi::WM_NEW_WINDOW {
+            multi::open(Box::from_raw(lp.0 as *mut multi::NewWindow));
+            return LRESULT(0);
+        }
         let app = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut App;
+        // Gone while other windows stay: its App goes, and its decode workers end. (The last one's process ends.)
+        if msg == WM_NCDESTROY && !app.is_null() {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            if multi::count() > 0 {
+                (*app).viewer.pool.stop();
+                drop(Box::from_raw(app));
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
         if !app.is_null() && msg == dropin::WM_TEST_DROP {
             let scale = (*app).scale();
             dropin::test_drop(hwnd, wp, lp, scale);
@@ -1544,7 +1563,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         if !app.is_null() {
             let t = crate::trace::perf_on().then(std::time::Instant::now);
+            let before = multi::enter(hwnd);
             let r = (*app).handle(msg, wp, lp);
+            multi::leave(before);
             if let Some(t) = t {
                 let ms = t.elapsed().as_secs_f64() * 1e3;
                 if ms > 30.0 {
@@ -1582,24 +1603,33 @@ fn load_icon(bytes: &[u8], size: i32) -> Option<HICON> {
     unsafe { CreateIconFromResourceEx(&bytes[off..off + len], true, 0x0003_0000, size, size, LR_DEFAULTCOLOR).ok() }
 }
 
-pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: Vec<Key>, settings: Settings, placement: Placement, pool: Arc<Pool>, gfx_thread: std::thread::JoinHandle<Option<(gfx::Sendable<(gfx::Device, gfx::Text)>, Option<Decoded>)>>) {
+/// The first frame's device and fonts: made on a thread while the first window is created, or now (later windows).
+pub type GfxReady = Option<(gfx::Sendable<(gfx::Device, gfx::Text)>, Option<Decoded>)>;
+
+enum GfxSource {
+    Thread(std::thread::JoinHandle<GfxReady>),
+    Now,
+}
+
+/// What a window opens with.
+struct Opening {
+    path: Option<PathBuf>,
+    launch: crate::instance::Launch,
+    launch_keys: Vec<Key>,
+    settings: Settings,
+    placement: Placement,
+    pool: Arc<Pool>,
+    gfx: GfxSource,
+    /// A window opened from another: where its explorer opens (multi.rs).
+    place: Option<crate::explorer::Place>,
+    /// The process's first window: it alone checks for updates and writes the startup trace.
+    first: bool,
+}
+
+/// Creates a Looker window, draws its first frame and shows it. Its `App` lives in the window's user data.
+fn open_window(o: Opening) -> Option<*mut App> {
+    let Opening { path, launch, launch_keys, settings, placement, pool, gfx: gfx_source, place, first } = o;
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        let instance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
-        let dpi = placement.dpi;
-        let class = WNDCLASSEXW {
-            cbSize: size_of::<WNDCLASSEXW>() as u32,
-            style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
-            lpfnWndProc: Some(wndproc),
-            hInstance: instance,
-            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
-            lpszClassName: w!("LookerWindow"),
-            hIcon: load_icon(APP_ICON, GetSystemMetricsForDpi(SM_CXICON, dpi)).unwrap_or_default(),
-            hIconSm: load_icon(APP_ICON, GetSystemMetricsForDpi(SM_CXSMICON, dpi)).unwrap_or_default(),
-            ..Default::default()
-        };
-        RegisterClassExW(&class);
         let r = placement.rect;
         let title = path.as_ref().map(|p| file_name(p)).unwrap_or_else(|| "Looker".into());
         let hwnd = CreateWindowExW(
@@ -1613,10 +1643,10 @@ pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: 
             r.bottom - r.top,
             None,
             None,
-            Some(instance),
+            Some(HINSTANCE(GetModuleHandleW(None).unwrap_or_default().0)),
             None,
         )
-        .expect("CreateWindowExW");
+        .ok()?;
         let mut settings = settings;
         settings.follow_windows(); // Match Windows: the dark or light pick, as Windows is now
         theme::set_accent(settings.accent);
@@ -1627,9 +1657,10 @@ pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: 
         crate::trace::mark("window created");
         crate::shell_icons::init(hwnd);
         DragAcceptFiles(hwnd, true); // files and folders dropped from Explorer
-        if crate::store::packaged() {
+        if first && crate::store::packaged() {
             SetTimer(Some(hwnd), TIMER_UPDATES, 1500, None);
         }
+        multi::add(hwnd);
 
         let mut client = RECT::default();
         let _ = GetClientRect(hwnd, &mut client);
@@ -1749,9 +1780,22 @@ pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: 
         );
         app.viewer.set_fit_box(bw, bh);
 
-        if let Some(Some((ready, icon))) = gfx_thread.join().ok() {
+        let ready = match gfx_source {
+            GfxSource::Thread(t) => t.join().ok().flatten(),
+            // A later window: the GPU driver is loaded already, so the hardware device costs little (multi.rs).
+            GfxSource::Now => {
+                let icon_px = (16.0 * dpi as f32 / 96.0).round() as u32;
+                let dev = gfx::create_device(false).or_else(|_| gfx::create_device(true));
+                dev.and_then(|d| gfx::init_text().map(|t| (d, t)))
+                    .ok()
+                    .map(|r| (gfx::Sendable(r), crate::imaging::wic::decode_icon(APP_ICON, icon_px).ok()))
+            }
+        };
+        let mut on_warp = true;
+        if let Some((ready, icon)) = ready {
             let (dev, text) = ready.0;
-            match Gfx::attach(dev, text, hwnd, app.client_w, app.client_h, app.ui_dpi(), crate::colour::current().space.clone()) {
+            on_warp = dev.warp;
+            match Gfx::attach(dev, text, hwnd, app.client_w, app.client_h, app.ui_dpi(), app.viewer.pool.output().space.clone()) {
                 Ok(g) => {
                     app.icon_pixels = icon;
                     app.gfx = Some(g);
@@ -1786,13 +1830,52 @@ pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: 
             crate::instance::Launch::Explorer => app.open_as_explorer(None, false),
             crate::instance::Launch::File(_) => {}
         }
+        // A window opened from another (New window, Open in new window, Win+E while running): its own explorer.
+        if let Some(place) = place {
+            app.open_window_at(place);
+        }
         pool.set_window(hwnd);
         app.render();
         crate::trace::mark("first frame presented");
-        let _ = ShowWindow(hwnd, if placement.maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
+        if !first && multi::test_run() {
+            // A test's second window opens behind everything, never in front of the user (multi.rs).
+            let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        } else {
+            let _ = ShowWindow(hwnd, if placement.maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
+        }
         crate::trace::mark("window shown");
-        app.start_gpu_device();
-        SetTimer(Some(hwnd), TIMER_TRACE, 1500, None);
+        if on_warp {
+            app.start_gpu_device();
+        }
+        if first {
+            SetTimer(Some(hwnd), TIMER_TRACE, 1500, None);
+        }
+        Some(app_ptr)
+    }
+}
+
+pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: Vec<Key>, settings: Settings, placement: Placement, pool: Arc<Pool>, gfx_thread: std::thread::JoinHandle<GfxReady>) {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let instance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
+        let dpi = placement.dpi;
+        let class = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
+            lpfnWndProc: Some(wndproc),
+            hInstance: instance,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
+            lpszClassName: w!("LookerWindow"),
+            hIcon: load_icon(APP_ICON, GetSystemMetricsForDpi(SM_CXICON, dpi)).unwrap_or_default(),
+            hIconSm: load_icon(APP_ICON, GetSystemMetricsForDpi(SM_CXSMICON, dpi)).unwrap_or_default(),
+            ..Default::default()
+        };
+        RegisterClassExW(&class);
+        let opened = open_window(Opening { path, launch, launch_keys, settings, placement, pool, gfx: GfxSource::Thread(gfx_thread), place: None, first: true });
+        if opened.is_none() {
+            panic!("CreateWindowExW");
+        }
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {

@@ -55,6 +55,15 @@ pub(super) struct Thumbs {
     wanted: Vec<(thumbs::Job, bool)>,
 }
 
+impl Drop for Thumbs {
+    /// A window closing (app/multi.rs): its thumbnail workers end.
+    fn drop(&mut self) {
+        if let Some(p) = &self.pool {
+            p.stop();
+        }
+    }
+}
+
 impl Thumbs {
     pub fn new() -> Thumbs {
         Thumbs {

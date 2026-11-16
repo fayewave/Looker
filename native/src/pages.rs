@@ -107,6 +107,8 @@ struct Queue {
     wanted: Vec<Request>,
     /// The page being rendered now (a fresh `want` doesn't ask for it twice).
     running: Option<(Key, usize)>,
+    /// Its window closed: the worker ends.
+    quit: bool,
 }
 
 struct Shared {
@@ -126,7 +128,7 @@ const IDLE_CLOSE: Duration = Duration::from_secs(3);
 impl Renderer {
     pub fn start(hwnd: HWND) -> Renderer {
         let shared = Arc::new(Shared {
-            queue: Mutex::new(Queue { wanted: Vec::new(), running: None }),
+            queue: Mutex::new(Queue { wanted: Vec::new(), running: None, quit: false }),
             wake: Condvar::new(),
             results: Mutex::new(Vec::new()),
             hwnd: hwnd.0 as isize,
@@ -153,6 +155,13 @@ impl Renderer {
     }
 }
 
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        self.shared.queue.lock().unwrap().quit = true;
+        self.shared.wake.notify_all();
+    }
+}
+
 fn worker(s: &Shared) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -165,6 +174,9 @@ fn worker(s: &Shared) {
             let mut q = s.queue.lock().unwrap();
             q.running = None;
             loop {
+                if q.quit {
+                    return;
+                }
                 if !q.wanted.is_empty() {
                     let r = q.wanted.remove(0);
                     q.running = Some((r.key.clone(), r.page));

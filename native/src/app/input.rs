@@ -1245,6 +1245,11 @@ impl App {
                     if self.text_focused() && !self.page_open() && self.text_key(vk, shift, ctrl) {
                         return Some(LRESULT(0));
                     }
+                    // Ctrl+N: a new window (the text editor's Ctrl+N, a new document, went first).
+                    if vk == VK_N && ctrl && !shift && !self.page_open() {
+                        self.new_window(None);
+                        return Some(LRESULT(0));
+                    }
                     // Over a text file the zoom keys size its text (the still under it isn't shown).
                     if ctrl && self.text_shown() && !self.page_open() && self.text_zoom_key(vk) {
                         return Some(LRESULT(0));
@@ -1534,9 +1539,11 @@ impl App {
                 }
                 WM_COPYDATA => {
                     let cds = &*(lp.0 as *const windows::Win32::System::DataExchange::COPYDATASTRUCT);
-                    let Some(path) = crate::instance::received(cds) else { return None };
-                    self.activated(path);
-                    Some(LRESULT(1))
+                    let Some(launch) = crate::instance::received(cds) else { return None };
+                    // 2: a new window opens, so the launch shouldn't bring this one forward (instance.rs).
+                    let window = matches!(launch, crate::instance::Launch::Explorer | crate::instance::Launch::File(None));
+                    self.activated(launch);
+                    Some(LRESULT(if window { 2 } else { 1 }))
                 }
                 crate::pages::WM_PAGE_RENDERED => {
                     self.on_pages_rendered();
@@ -1656,6 +1663,10 @@ impl App {
                     None
                 }
                 // Windows went dark or light: a theme that matches Windows follows it.
+                multi::WM_SETTINGS_SYNC => {
+                    self.on_settings_sync();
+                    Some(LRESULT(0))
+                }
                 WM_SETTINGCHANGE if lp.0 != 0 => {
                     let area = windows::core::PCWSTR(lp.0 as *const u16).to_string().unwrap_or_default();
                     if area == "ImmersiveColorSet" && self.settings.follow_windows() {
@@ -1688,8 +1699,13 @@ impl App {
                 WM_DESTROY => {
                     self.explorer.shell_window = None; // out of the shell's list of folder windows
                     self.leave_video(); // remembers where a long one was; stops the sound now, and traces its counts
-                    crate::trace::flush("window closed");
-                    PostQuitMessage(0);
+                    crate::shell_icons::forget(self.hwnd);
+                    let _ = windows::Win32::System::Ole::RevokeDragDrop(self.hwnd);
+                    // The last window ends the process; another's App is dropped in WM_NCDESTROY (multi.rs).
+                    if multi::remove(self.hwnd) == 0 {
+                        crate::trace::flush("window closed");
+                        PostQuitMessage(0);
+                    }
                     Some(LRESULT(0))
                 }
                 _ => None,

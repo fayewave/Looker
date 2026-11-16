@@ -9,7 +9,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use windows::Win32::Foundation::{HWND, LPARAM, SIZE, WPARAM};
@@ -47,6 +47,8 @@ pub struct Pool {
     wake: Condvar,
     results: Mutex<Vec<Done>>,
     hwnd: AtomicIsize,
+    /// Its window closed: the workers end.
+    stopped: AtomicBool,
 }
 
 impl Pool {
@@ -56,12 +58,21 @@ impl Pool {
             wake: Condvar::new(),
             results: Mutex::new(Vec::new()),
             hwnd: AtomicIsize::new(hwnd.0 as isize),
+            stopped: AtomicBool::new(false),
         });
         for i in 0..WORKERS {
             let p = pool.clone();
             std::thread::Builder::new().name(format!("thumb{i}")).spawn(move || p.worker()).ok();
         }
         pool
+    }
+
+    /// Its window is gone: queued jobs are dropped and the workers end.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.hwnd.store(0, Ordering::Release);
+        self.queue.lock().unwrap().clear();
+        self.wake.notify_all();
     }
 
     pub fn submit(&self, job: Job) {
@@ -95,6 +106,9 @@ impl Pool {
             let job = {
                 let mut q = self.queue.lock().unwrap();
                 loop {
+                    if self.stopped.load(Ordering::Acquire) {
+                        return;
+                    }
                     if let Some(j) = q.pop_front() {
                         break j;
                     }

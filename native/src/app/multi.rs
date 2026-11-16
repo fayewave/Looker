@@ -1,0 +1,211 @@
+//! Several windows (2026-11-16): a file manager opens as many as you want. They all live in this one process, on
+//! its UI thread, each with an `App` of its own in its window's user data, so they share the search index, the
+//! shell-menu host, the icon caches and the settings, and a new one opens in a few milliseconds.
+//!
+//! - Ctrl+N and Looker's menu open one at the folder showing, the explorer's menus open a folder in one, a tab's
+//!   menu moves the tab to one; a launch while Looker runs with nothing to open (Start, the taskbar's middle-click)
+//!   and Win+E open one too, as Explorer does. A file opened from Windows goes to the window in front.
+//! - A window asks for another by posting itself [`WM_NEW_WINDOW`]; `wndproc` opens it before borrowing its App, as
+//!   creating and showing a window sends messages back to the one that asked.
+//! - Each window has its own decode pool (it takes the results it asked for) and so its own colour space, for the
+//!   monitor it is on. A window that closes while others stay drops its App and stops its workers; the last one
+//!   ends the process as before.
+//! - Settings are one file: after any window saves, the others take the shared part (`Settings::adopt_shared`),
+//!   keeping their own placement, tabs and panels, so a later save from them doesn't put old values back. The
+//!   placement and tabs on disk are the last saved, so the window closed last is what the next launch restores.
+
+use std::cell::Cell;
+use std::sync::Mutex;
+
+use super::*;
+use crate::explorer::Place;
+
+/// Posted by a window to itself with a boxed [`NewWindow`] in lparam.
+pub(super) const WM_NEW_WINDOW: u32 = WM_APP + 45;
+/// Posted to the other windows after one saved the settings: take the shared ones.
+pub(super) const WM_SETTINGS_SYNC: u32 = WM_APP + 46;
+
+/// Every open Looker window, as integers.
+static WINDOWS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+/// The settings as last saved, for the other windows to take.
+static SAVED: Mutex<Option<Settings>> = Mutex::new(None);
+
+thread_local! {
+    /// The window whose message is being handled (it saved the settings itself, so it isn't sent them back).
+    static HANDLING: Cell<isize> = const { Cell::new(0) };
+}
+
+pub(super) fn add(hwnd: HWND) {
+    WINDOWS.lock().unwrap().push(hwnd.0 as isize);
+}
+
+/// The window is going; how many stay.
+pub(super) fn remove(hwnd: HWND) -> usize {
+    let mut w = WINDOWS.lock().unwrap();
+    w.retain(|&h| h != hwnd.0 as isize);
+    w.len()
+}
+
+pub(super) fn count() -> usize {
+    WINDOWS.lock().unwrap().len()
+}
+
+/// Marks `hwnd` as the window handling a message; returns the one before (messages nest).
+pub(super) fn enter(hwnd: HWND) -> isize {
+    HANDLING.replace(hwnd.0 as isize)
+}
+
+pub(super) fn leave(before: isize) {
+    HANDLING.set(before);
+}
+
+/// `settings::save` wrote the file: the other windows take the shared settings.
+pub(crate) fn saved(s: &Settings) {
+    let me = HANDLING.get();
+    let others: Vec<isize> = WINDOWS.lock().unwrap().iter().copied().filter(|&h| h != me).collect();
+    if others.is_empty() {
+        return;
+    }
+    *SAVED.lock().unwrap() = Some(s.clone());
+    for h in others {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(h as _)), WM_SETTINGS_SYNC, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// A window to open.
+pub(super) struct NewWindow {
+    settings: Settings,
+    placement: Placement,
+    place: Place,
+}
+
+/// Opens the window asked for (`wndproc`, with no App borrowed).
+pub(super) fn open(req: Box<NewWindow>) {
+    let NewWindow { settings, placement, place } = *req;
+    let workers = std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1).clamp(2, 4));
+    let pool = Pool::start(workers);
+    let monitor = unsafe { MonitorFromRect(&placement.rect, MONITOR_DEFAULTTONEAREST) };
+    pool.set_space(crate::colour::query(monitor));
+    let opening = super::Opening {
+        path: None,
+        launch: crate::instance::Launch::File(None),
+        launch_keys: Vec::new(),
+        settings,
+        placement,
+        pool,
+        gfx: super::GfxSource::Now,
+        place: Some(place),
+        first: false,
+    };
+    match super::open_window(opening) {
+        Some(app) if !test_run() => unsafe {
+            let _ = SetForegroundWindow((*app).hwnd);
+        },
+        Some(_) => {}
+        None => crate::trace::mark("new window: CreateWindowExW failed"),
+    }
+}
+
+/// A test run (`LOOKER_NEW_INSTANCE`, which the test driver sets): new windows open behind everything.
+pub(super) fn test_run() -> bool {
+    std::env::var_os("LOOKER_NEW_INSTANCE").is_some()
+}
+
+impl App {
+    /// A new window with the explorer at `place`; by default where this one's explorer is (as Explorer's Ctrl+N),
+    /// else the photo's folder, else This PC.
+    pub(super) fn new_window(&mut self, place: Option<Place>) {
+        let place = place
+            .or_else(|| self.explorer.place.clone())
+            .or_else(|| self.current_path().and_then(Path::parent).map(|f| Place::Folder(f.to_path_buf())))
+            .unwrap_or(Place::Computer);
+        let placement = self.cascade();
+        let mut settings = self.settings.clone();
+        // It starts with one tab, at the place.
+        settings.tabs.clear();
+        settings.tab_active = 0;
+        settings.tab_layouts.clear();
+        let r = placement.rect;
+        settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
+        let req = Box::into_raw(Box::new(NewWindow { settings, placement, place }));
+        unsafe {
+            if PostMessageW(Some(self.hwnd), WM_NEW_WINDOW, WPARAM(0), LPARAM(req as isize)).is_err() {
+                drop(Box::from_raw(req));
+            }
+        }
+    }
+
+    /// Where a new window opens: this one's size, a title bar's height down and right (back to the work area's
+    /// top left when that runs off it), maximized if this one is.
+    fn cascade(&self) -> Placement {
+        unsafe {
+            let monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(monitor, &mut mi);
+            let work = mi.rcWork;
+            let maximized = self.fullscreen.is_none() && IsZoomed(self.hwnd).as_bool();
+            let mut r = self.normal_rect;
+            let step = (TITLE_H * self.dpi as f32 / 96.0).round() as i32;
+            r.left += step;
+            r.top += step;
+            r.right += step;
+            r.bottom += step;
+            if r.right > work.right || r.bottom > work.bottom {
+                let (w, h) = ((r.right - r.left).min(work.right - work.left), (r.bottom - r.top).min(work.bottom - work.top));
+                r = RECT { left: work.left, top: work.top, right: work.left + w, bottom: work.top + h };
+            }
+            Placement { rect: r, dpi: self.dpi, maximized, work, ui: self.settings.ui_scale }
+        }
+    }
+
+    /// A new window's first moments: browse mode at the place, already there (no slide in).
+    pub(super) fn open_window_at(&mut self, place: Place) {
+        self.explorer_go(place, true);
+        self.open_as_explorer(None, false);
+        self.explorer.browse.jump([1.0]);
+        let shown = self.explorer_shown();
+        self.slides.explorer.snap(shown);
+    }
+
+    /// Tab `i` leaves for a window of its own.
+    pub(super) fn move_tab_to_window(&mut self, i: usize) {
+        if self.explorer.tabs.len() < 2 {
+            return;
+        }
+        let place = self.tab_place(i);
+        self.close_tab(i);
+        self.new_window(Some(place.unwrap_or(Place::Computer)));
+    }
+
+    /// Another window saved the settings: the shared ones are taken, and what they change is put in use here.
+    pub(super) fn on_settings_sync(&mut self) {
+        let Some(s) = SAVED.lock().unwrap().clone() else { return };
+        let old = self.settings.clone();
+        self.settings.adopt_shared(&s);
+        if self.settings == old {
+            return;
+        }
+        let new = &self.settings;
+        let (theme, colours, hidden, cache) = (
+            old.theme != new.theme,
+            (old.theme, old.accent, old.accent_custom) != (new.theme, new.accent, new.accent_custom),
+            old.explorer_hidden != new.explorer_hidden,
+            old.cache_mb != new.cache_mb,
+        );
+        if theme {
+            self.viewer.theme_changed();
+        }
+        if colours {
+            self.apply_theme();
+        }
+        if hidden {
+            self.hidden_changed();
+        }
+        if cache {
+            self.viewer.set_budget((self.settings.cache_mb as usize) << 20);
+        }
+        self.invalidate();
+    }
+}

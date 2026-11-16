@@ -1811,6 +1811,11 @@ impl App {
         self.settings.explorer_hidden = !self.settings.explorer_hidden;
         settings::save(&self.settings);
         explorer::set_show_hidden(self.settings.explorer_hidden);
+        self.hidden_changed();
+    }
+
+    /// Hidden files were switched (here or in another window): what shows reads again.
+    pub(super) fn hidden_changed(&mut self) {
         self.explorer.children.retain(|k, _| k == NET_KEY);
         self.relist();
         self.columns_refresh();

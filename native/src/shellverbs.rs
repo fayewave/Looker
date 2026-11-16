@@ -209,8 +209,8 @@ pub fn choose_app(hwnd: HWND, path: &Path) {
 
 /// What the share sheet is sharing: set before it's shown, read when it asks (`DataRequested`).
 static SHARING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-/// The window whose `DataRequested` is hooked (once per window).
-static HOOKED: Mutex<isize> = Mutex::new(0);
+/// The windows whose `DataRequested` is hooked (once per window: several windows, app/multi.rs).
+static HOOKED: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
 /// Windows' share sheet (Nearby Share, Mail, Phone Link, apps) for these files.
 pub fn share(hwnd: HWND, paths: Vec<PathBuf>) -> Result<(), String> {
@@ -221,7 +221,7 @@ pub fn share(hwnd: HWND, paths: Vec<PathBuf>) -> Result<(), String> {
     let err = |e: windows::core::Error| format!("Couldn't open Share: {}", e.message());
     let interop = windows::core::factory::<DataTransferManager, IDataTransferManagerInterop>().map_err(err)?;
     let mut hooked = HOOKED.lock().unwrap();
-    if *hooked != hwnd.0 as isize {
+    if !hooked.contains(&(hwnd.0 as isize)) {
         let manager: DataTransferManager = unsafe { interop.GetForWindow(hwnd) }.map_err(err)?;
         manager
             .DataRequested(&TypedEventHandler::<DataTransferManager, DataRequestedEventArgs>::new(|_, args| {
@@ -231,7 +231,7 @@ pub fn share(hwnd: HWND, paths: Vec<PathBuf>) -> Result<(), String> {
                 Ok(())
             }))
             .map_err(err)?;
-        *hooked = hwnd.0 as isize;
+        hooked.push(hwnd.0 as isize);
     }
     drop(hooked);
     unsafe { interop.ShowShareUIForWindow(hwnd) }.map_err(err)

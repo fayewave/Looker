@@ -194,7 +194,7 @@ pub enum Removed {
 
 pub struct Viewer {
     hwnd: HWND,
-    pool: Arc<Pool>,
+    pub pool: Arc<Pool>,
     cache: Lru<Key, Rc<Entry>>,
     /// Submitted and not yet back (queued or running).
     pending: HashSet<Key>,
@@ -636,7 +636,7 @@ impl Viewer {
             let is_current = self.current.as_ref().is_some_and(|(p, s)| *p == done.key.path && *s == done.key.stamp);
             match done.result {
                 // Decoded for the colour space before the last change: again, if it's still wanted.
-                Ok(img) if img.generation != crate::colour::current().generation => {
+                Ok(img) if img.generation != self.pool.output().generation => {
                     if is_current {
                         self.request(done.key, Duration::ZERO);
                     }
