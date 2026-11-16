@@ -244,33 +244,29 @@ pub const EXPLORER_MIN: f32 = 450.0;
 pub const INFO_MAX: f32 = 640.0;
 
 /// What Windows draws behind the window where Looker's frame is see-through (Settings > Appearance).
-/// Acrylic is glass: a blur of whatever is behind the window (other windows, a live wallpaper). Mica only tints
-/// from Windows' own desktop wallpaper, never what's behind: with a live wallpaper app drawing the desktop (the author's
-/// Wallpaper Engine, Windows' own background a solid black) it's a flat grey, which is why "Mica" looked like
-/// nothing at all (2026-11-16, compared over a colourful window: `scripts/test/wgc-shot`'s notes).
+/// Acrylic is glass: a blur of whatever is behind the window (other windows, a live wallpaper). Mica was offered
+/// too until 3.0.27.0 (the author removed it): it only tints from Windows' own desktop wallpaper, never what's behind,
+/// so with a live wallpaper app drawing the desktop it was a flat grey. A saved `mica` reads as Acrylic.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Backdrop {
     Off,
     Acrylic,
-    Mica,
 }
 
 impl Backdrop {
     /// As the Settings drop-down lists them.
-    pub const ALL: [Backdrop; 3] = [Backdrop::Off, Backdrop::Acrylic, Backdrop::Mica];
+    pub const ALL: [Backdrop; 2] = [Backdrop::Off, Backdrop::Acrylic];
 
     pub fn key(self) -> &'static str {
         match self {
             Backdrop::Off => "off",
             Backdrop::Acrylic => "acrylic",
-            Backdrop::Mica => "mica",
         }
     }
 
     pub fn from_key(k: &str) -> Backdrop {
         match k {
             "off" => Backdrop::Off,
-            "mica" => Backdrop::Mica,
             _ => Backdrop::Acrylic,
         }
     }
@@ -279,7 +275,6 @@ impl Backdrop {
         match self {
             Backdrop::Off => "Off",
             Backdrop::Acrylic => "Acrylic",
-            Backdrop::Mica => "Mica",
         }
     }
 }
@@ -841,7 +836,7 @@ mod tests {
             accent_custom: 0x123456,
             checkerboard: false,
             checkerboard_video: true,
-            backdrop: Backdrop::Mica,
+            backdrop: Backdrop::Off,
             cache_mb: 1024,
             recents_enabled: true,
             recents: vec![PathBuf::from(r"C:\a b\one.jpg"), PathBuf::from(r"D:\two.png")],

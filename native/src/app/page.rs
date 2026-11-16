@@ -896,7 +896,7 @@ impl App {
         self.text_size_stepper(g, right_part(r, 120.0, 30.0), open);
         let r = rows.row_room(g, "Interface size", "Everything bigger or smaller: text, icons, buttons and panels. Photos at 100% still show every pixel as one", 144.0, 0.0);
         self.ui_scale_stepper(g, right_part(r, 120.0, 30.0), open);
-        let r = rows.row(g, "Window backdrop", "Acrylic: frosted glass, blurring what's behind the window. Mica: a faint tint from Windows' own desktop picture. Off: solid colours");
+        let r = rows.row(g, "Window backdrop", "Acrylic: frosted glass, blurring what's behind the window. Off: solid colours");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Backdrop, open);
         let r = rows.switch_row(g, "Solid status bar", "A solid bar behind the file details at the bottom. Off: they sit on the photo");
         self.switch(g, r, Setting::BarsOpaque, self.settings.bars_opaque, open);
@@ -1166,19 +1166,18 @@ pub(super) fn apply_frame_colours(hwnd: HWND) {
     }
 }
 
-/// Windows' Mica behind the window, or not: Windows draws it (only its own compositor reads the wallpaper) wherever
+/// Windows' Acrylic behind the window, or not (the code's "Mica" names mean this backdrop): Windows draws it wherever
 /// Looker's frame is see-through. The window has no GDI surface (`WS_EX_NOREDIRECTIONBITMAP`, `open_window`), so
 /// nothing covers it, and the frame isn't extended: extended (-1), Windows draws its own caption buttons there,
 /// which showed through the tab strip beside Looker's, and kept its title row solid; extended from one side only,
 /// it drew its plain frame colour, not Mica (Windows Graphics Capture of each, 2026-11-16). False when Windows has
 /// no system backdrop (before Windows 11 22H2): then nothing changed.
 pub(super) fn set_backdrop(hwnd: HWND, want: settings::Backdrop) -> bool {
-    use windows::Win32::Graphics::Dwm::{DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE};
+    use windows::Win32::Graphics::Dwm::{DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE};
     unsafe {
         let kind = match want {
             settings::Backdrop::Off => DWMSBT_NONE,
             settings::Backdrop::Acrylic => DWMSBT_TRANSIENTWINDOW,
-            settings::Backdrop::Mica => DWMSBT_MAINWINDOW,
         };
         let ok = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &kind as *const _ as _, size_of_val(&kind) as u32).is_ok();
         want != settings::Backdrop::Off && ok

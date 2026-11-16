@@ -448,32 +448,32 @@ fn relight(c: u32, y: f32) -> u32 {
 }
 
 /// Every theme, plain and raised (in `ThemeId` order), in accent `a`: the fixed ones worked out once.
-fn themes(a: Accent) -> &'static [[Theme; 4]; 2] {
+fn themes(a: Accent) -> &'static [[Theme; 4]; 3] {
     if a == Accent::Custom {
         return custom_themes(custom());
     }
-    static TABLE: std::sync::OnceLock<[[[Theme; 4]; 2]; 6]> = std::sync::OnceLock::new();
+    static TABLE: std::sync::OnceLock<[[[Theme; 4]; 3]; 6]> = std::sync::OnceLock::new();
     // Blue's colours are worked out from `BLUE` as a Custom one would be (lightened to read in the dark themes).
     &TABLE.get_or_init(|| std::array::from_fn(|i| if i < HUES.len() { build(Accent::ALL[i], &HUES[i]) } else { build(Accent::Blue, &custom_hue(BLUE)) }))[a as usize]
 }
 
 /// The themes for a Custom colour, worked out the first time it's asked for and kept (only the colours actually
 /// picked, or dragged through in the picker).
-fn custom_themes(c: u32) -> &'static [[Theme; 4]; 2] {
-    static CACHE: std::sync::Mutex<Vec<(u32, &'static [[Theme; 4]; 2])>> = std::sync::Mutex::new(Vec::new());
+fn custom_themes(c: u32) -> &'static [[Theme; 4]; 3] {
+    static CACHE: std::sync::Mutex<Vec<(u32, &'static [[Theme; 4]; 3])>> = std::sync::Mutex::new(Vec::new());
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, t)) = cache.iter().find(|(k, _)| *k == c) {
         return t;
     }
-    let t: &'static [[Theme; 4]; 2] = Box::leak(Box::new(build(Accent::Custom, &custom_hue(c))));
+    let t: &'static [[Theme; 4]; 3] = Box::leak(Box::new(build(Accent::Custom, &custom_hue(c))));
     cache.push((c, t));
     t
 }
 
-/// The four themes, plain and raised, in `ThemeId` order, in `h`.
-fn build(a: Accent, h: &Hue) -> [[Theme; 4]; 2] {
+/// The four themes, plain, raised and over Acrylic (`glass_variant`), in `ThemeId` order, in `h`.
+fn build(a: Accent, h: &Hue) -> [[Theme; 4]; 3] {
     let bases = [[BLACK, DARK, LIGHT, PAPER], [BLACK_RAISED, DARK_RAISED, LIGHT_RAISED, PAPER_RAISED]];
-    bases.map(|row| {
+    let [plain, raised] = bases.map(|row| {
         let mut i = 0u8;
         row.map(|base| {
             let id = ThemeId::from_u8(i);
@@ -482,7 +482,25 @@ fn build(a: Accent, h: &Hue) -> [[Theme; 4]; 2] {
             tint_backgrounds(&mut t);
             t
         })
-    })
+    });
+    let glass = plain.map(|t| glass_variant(&t));
+    [plain, raised, glass]
+}
+
+/// How light the dark themes' background fills are over Acrylic, as a share of their luminance: the blur showing
+/// through lifts the whole window, so they start darker.
+const GLASS_DARKEN: f32 = 0.4;
+
+/// `t` for drawing over Acrylic: in the dark themes the background fills (`tint_backgrounds`' set) darker by
+/// `GLASS_DARKEN`, at their hue; the light themes as they are.
+fn glass_variant(t: &Theme) -> Theme {
+    let mut g = *t;
+    if g.dark {
+        for c in [&mut g.content, &mut g.sidebar, &mut g.stripe, &mut g.pane, &mut g.bar] {
+            *c = relight(*c, luminance(*c) * GLASS_DARKEN);
+        }
+    }
+    g
 }
 
 /// How far the background fills lean to the accent ("verryyy slightly"), as a share of the
@@ -631,59 +649,45 @@ pub fn windows_light() -> bool {
     ok && v != 0
 }
 
-/// The theme in use.
+/// The theme in use: while Acrylic shows (`glass`), the dark themes' glass row (`glass_variant`).
 pub fn t() -> &'static Theme {
-    id().theme()
+    if glass() { &themes(accent())[2][id() as usize] } else { id().theme() }
 }
 
-/// Mica showing this frame (Settings > Appearance, and Windows draws it: not in fullscreen): the page and the
+/// Acrylic showing this frame (Settings > Appearance, and Windows draws it: not in fullscreen): the page and the
 /// explorer's surfaces are see-through over Windows' backdrop (`page_alpha`, `glass_card`, `glass_pane`), each
 /// drawn replacing what's under it (`Gfx::fill_copy`) so one never piles onto another. Set per window per frame.
 static GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The backdrop is Acrylic (the blur): Looker's surfaces go more solid over it (`ACRYLIC`; 2026-11-16:
-/// darker), Mica keeps `MICA`.
-static ACRYLIC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub fn set_glass(on: bool, acrylic: bool) {
+pub fn set_glass(on: bool) {
     GLASS.store(on, Ordering::Relaxed);
-    ACRYLIC.store(acrylic, Ordering::Relaxed);
 }
 
 pub fn glass() -> bool {
     GLASS.load(Ordering::Relaxed)
 }
 
-/// See-through surfaces' opacities over one backdrop.
-struct GlassAlpha {
-    /// The page (behind the photo, around the cards).
-    page: f32,
-    /// The explorer's card (its list, the tabs, the rows' fills).
-    card: f32,
-    /// The explorer's sidebar and tab strip, a step more solid than the list, as `pane` is a step apart.
-    pane: f32,
-}
-
-const MICA: GlassAlpha = GlassAlpha { page: 0.5, card: 0.6, pane: 0.72 };
-/// Acrylic's blur is brighter than Mica's flat tint: the theme's surfaces cover more of it.
-const ACRYLIC_ALPHA: GlassAlpha = GlassAlpha { page: 0.86, card: 0.9, pane: 0.94 };
-
-fn glass_alpha() -> &'static GlassAlpha {
-    if ACRYLIC.load(Ordering::Relaxed) { &ACRYLIC_ALPHA } else { &MICA }
-}
+/// Over Acrylic: the page's opacity (behind the photo, around the cards). Acrylic's blur is bright: the theme's
+/// surfaces cover most of it (darker, then darker still).
+const GLASS_PAGE: f32 = 0.86;
+/// Over Acrylic: the explorer's card (its list, the tabs, the rows' fills).
+const GLASS_CARD: f32 = 0.9;
+/// Over Acrylic: the explorer's sidebar and tab strip, a step more solid than the list, as `pane` is a step apart.
+const GLASS_PANE: f32 = 0.94;
 
 /// The explorer's card's opacity over the backdrop (its list, the tabs, the rows' fills).
 pub fn glass_card() -> f32 {
-    glass_alpha().card
+    GLASS_CARD
 }
 
 /// The explorer's sidebar and tab strip's opacity over the backdrop.
 pub fn glass_pane() -> f32 {
-    glass_alpha().pane
+    GLASS_PANE
 }
 
 /// The page's opacity this frame: see-through over the backdrop, else solid.
 pub fn page_alpha() -> f32 {
-    if glass() { glass_alpha().page } else { 1.0 }
+    if glass() { GLASS_PAGE } else { 1.0 }
 }
 
 /// The theme in use, raised (popups).
@@ -725,16 +729,16 @@ mod tests {
     /// Some colours that could be picked for Custom, awkward ones included (VEIL's screenshot app's).
     const CUSTOMS: [u32; 8] = [0x000000, 0xFFFFFF, 0x808080, 0xFFFF00, 0x000080, 0x00FF00, 0xFF00FF, 0x7A6040];
 
-    /// Every theme in every accent (Custom in all sorts of colours), plain and raised, keeps its contrast.
+    /// Every theme in every accent (Custom in all sorts of colours), plain, raised and over Acrylic, keeps its contrast.
     #[test]
     fn every_accent_keeps_contrast() {
-        let mut all: Vec<(String, &[[Theme; 4]; 2])> = Accent::ALL[..6].iter().map(|a| (a.name().to_string(), themes(*a))).collect();
+        let mut all: Vec<(String, &[[Theme; 4]; 3])> = Accent::ALL[..6].iter().map(|a| (a.name().to_string(), themes(*a))).collect();
         all.extend(CUSTOMS.iter().map(|c| (format!("Custom {c:06X}"), custom_themes(*c))));
         for (name, set) in all {
             for (raised, row) in set.iter().enumerate() {
                 for id in ThemeId::ALL {
                     let t = &row[id as usize];
-                    let at = format!("{} in {name}{}", id.name(), if raised == 1 { ", raised" } else { "" });
+                    let at = format!("{} in {name}{}", id.name(), match raised { 1 => ", raised", 2 => ", over Acrylic", _ => "" });
                     for bg in [t.content, t.sidebar, t.popup, t.field] {
                         assert!(contrast(t.text, bg) >= 7.0, "{at}: text on {bg:06X}");
                         assert!(contrast(t.label, bg) >= 4.5, "{at}: label on {bg:06X}");
