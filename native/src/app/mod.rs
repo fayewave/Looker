@@ -905,7 +905,8 @@ impl App {
         self.viewer.current.as_ref().map(|(p, _)| p.as_path())
     }
 
-    /// Whether the file showing may be opened in Looker's own process too (its player, its 3D mesh): Some(true)
+    /// Whether the file showing may be opened in Looker's own process too (its 3D mesh; players read in hosts' sessions
+    /// and only refuse a file that crashed one): Some(true)
     /// once its still came back from a decode host, whatever it said (or decodes run in Looker anyway), Some(false)
     /// when it crashed or hung the host, None while the still is on its way. The host's read is the canary
     /// (decodehost.rs).
@@ -1491,6 +1492,10 @@ impl App {
             let _ = g.commit_swap();
         }
         crate::trace::mark("switched to the hardware device");
+        // A playback host made ready on this GPU in the background, so the first video doesn't wait for one.
+        if let Some(g) = &self.gfx {
+            crate::mediahost::warm(g.d3d());
+        }
     }
 
     /// The preview's bitmaps were made on the device just replaced: made again on the new one.

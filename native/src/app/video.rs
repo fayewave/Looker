@@ -562,14 +562,11 @@ impl App {
         let vouched = self.host_vouches();
         let Some(v) = self.video.as_mut().filter(|v| !v.failed) else { return };
         if v.player.is_none() {
-            // Opened in Looker only once a decode host has read it without crashing (its still).
-            match vouched {
-                None => return,
-                Some(false) => {
-                    v.failed = true;
-                    return;
-                }
-                Some(true) => {}
+            // The player's decoder is a decode host's session (mediahost.rs), so it opens at once; only a file that
+            // already crashed one is refused.
+            if vouched == Some(false) {
+                v.failed = true;
+                return;
             }
             // The first ~200 ms after launch draw on WARP: wait for the hardware device to decode on its GPU.
             if !v.audio && g.is_warp() && !HW_FAILED.load(Ordering::Relaxed) {

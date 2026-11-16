@@ -236,7 +236,7 @@ impl Session {
         if !active() {
             return Err(None);
         }
-        let stamp = crate::engine::stamp(path);
+        let stamp = if path.as_os_str().is_empty() { 0 } else { crate::engine::stamp(path) };
         if let Some(why) = crashed(path, stamp) {
             return Err(Some(why.to_string()));
         }
@@ -942,6 +942,8 @@ pub fn host_main(sta: bool) {
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
     use windows::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX, SetErrorMode};
     HOST.store(true, Ordering::Relaxed);
+    // (main's own mark stays here: Looker's trace has its own.)
+    let _ = crate::trace::take();
     unsafe {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
         let _ = CoInitializeEx(None, if sta { COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE } else { COINIT_MULTITHREADED });
@@ -959,11 +961,15 @@ pub fn host_main(sta: bool) {
         let mut r = wire::R(&frame);
         let (Some(kind), Some(cancel)) = (r.u8(), r.u64()) else { break };
         // Playback's sessions (mediahost.rs) answer call by call until closed.
-        if kind == crate::mediahost::SESSION_VIDEO || kind == crate::mediahost::SESSION_AUDIO {
+        if kind == crate::mediahost::SESSION_VIDEO || kind == crate::mediahost::SESSION_AUDIO || kind == crate::mediahost::SESSION_WARM {
             if kind == crate::mediahost::SESSION_VIDEO {
                 crate::mediahost::serve_video(&mut r, &mut input, cancel);
-            } else {
+            } else if kind == crate::mediahost::SESSION_AUDIO {
                 crate::mediahost::serve_audio(&mut r, &mut input, cancel);
+            } else {
+                crate::mediahost::serve_warm(&mut r);
+                // Looker closes it at once.
+                let _ = wire::read_frame(&mut input);
             }
             if cancel != 0 {
                 unsafe {

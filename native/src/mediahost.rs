@@ -32,6 +32,8 @@ use crate::imaging::video::{Chapter, Info, Item, LvFrame, Pass, Picture, TEXTURE
 
 pub const SESSION_VIDEO: u8 = 14;
 pub const SESSION_AUDIO: u8 = 15;
+/// A session that only gets the host ready (its device made, the shim loaded) and closes: `warm`.
+pub const SESSION_WARM: u8 = 16;
 
 /// Session calls.
 const NEXT: u8 = 1;
@@ -363,6 +365,38 @@ fn tracks(r: &mut wire::R) -> Option<Vec<Track>> {
         v.push(wire::pod(&r.bytes()?)?);
     }
     Some(v)
+}
+
+/// Gets a playback host ready on the window's GPU in the background (once per process): its D3D11 device made and
+/// the shim loaded, so the first video opens without that (~0.2 s).
+pub fn warm(dev: &ID3D11Device) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    if !crate::decodehost::active() {
+        return;
+    }
+    let Some(luid) = (unsafe { dev.cast::<IDXGIDevice>().ok().and_then(|d| d.GetAdapter().ok()).and_then(|a| a.GetDesc().ok()) }).map(|d| d.AdapterLuid) else { return };
+    ONCE.call_once(|| {
+        let _ = std::thread::Builder::new().name("media-warm".into()).spawn(move || {
+            let fields = |w: &mut wire::W| {
+                w.u32(luid.LowPart);
+                w.i32(luid.HighPart);
+            };
+            // Opened and closed at once: the host goes back to the media set, ready.
+            let _ = Session::open(SESSION_WARM, Path::new(""), &fields);
+        });
+    });
+}
+
+/// The host's side of `warm`.
+pub fn serve_warm(r: &mut wire::R) {
+    if let (Some(_), Some(low), Some(high)) = (r.path(), r.u32(), r.i32()) {
+        let _ = device_on(LUID { LowPart: low, HighPart: high });
+        // Loads looker_video.dll (and FFmpeg's): the probe of nothing fails after that.
+        let _ = crate::imaging::video::probe(Path::new(""));
+    }
+    let mut w = wire::answer();
+    w.u8(0);
+    let _ = wire::write_frame(&mut std::io::stdout().lock(), &w.0);
 }
 
 // --- Looker's side: the audio reader ----------------------------------------------------------------------------
