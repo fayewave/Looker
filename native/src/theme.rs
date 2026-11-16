@@ -7,7 +7,7 @@
 //! switches, their hairlines) and all text and icons are neutral greys, as the old Looker's were, so nothing but
 //! the accent shows colour. Paper is warm all through, as VEIL's screenshot app's.
 //!
-//! Each theme comes in any of VEIL's screenshot app's accents (Orchid, Lime, Sky, Crimson, White, or Custom: any colour
+//! Each theme comes in any of VEIL's screenshot app's accents (Orchid, Lime, Crimson, or Custom: any colour
 //! picked), Crimson, Looker's red, the default. The tokens below are Crimson's as drawn; `derive` works out the
 //! others the way VEIL's screenshot app does, from a few colours each (`HUES`, or `custom_hue`): the accent itself, the fills
 //! made from it (a text selection, a picked control) in its hue at the same luminance, and the page's tint turned
@@ -105,8 +105,9 @@ impl Accent {
     /// Blue (2026-11-16, Looker Explorer 3.x; Sky for a day before, Looker's red, Crimson, before that).
     pub const DEFAULT: Accent = Accent::Blue;
     /// The order the Appearance page shows them in: Looker's red first. `ALL` keeps `HUES`'s.
-    /// White isn't offered any more; a setting of it reads as the default (`parse`).
-    pub const PICKER: [Accent; 6] = [Accent::Blue, Accent::Crimson, Accent::Orchid, Accent::Lime, Accent::Sky, Accent::Custom];
+    /// White isn't offered any more, nor Sky; a setting of either reads as the
+    /// default (`parse`). Both stay in `ALL`, whose order indexes `HUES`.
+    pub const PICKER: [Accent; 5] = [Accent::Blue, Accent::Crimson, Accent::Orchid, Accent::Lime, Accent::Custom];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -121,7 +122,7 @@ impl Accent {
     }
 
     pub fn parse(s: &str) -> Option<Accent> {
-        Accent::ALL.into_iter().filter(|a| *a != Accent::White).find(|a| a.name().eq_ignore_ascii_case(s))
+        Accent::ALL.into_iter().filter(|a| !matches!(a, Accent::White | Accent::Sky)).find(|a| a.name().eq_ignore_ascii_case(s))
     }
 
     /// Its accent colour in `theme`, for the picker's swatches.
@@ -182,6 +183,7 @@ pub struct Theme {
     pub accent_fill: u32,
     pub hover_fill: u32,
     /// A picked row or toggle, under its accent outline.
+    #[allow(dead_code)] // a pressed row's fill: the home page's recent files were its only use
     pub row_select: u32,
     #[allow(dead_code)]
     pub warn: u32,

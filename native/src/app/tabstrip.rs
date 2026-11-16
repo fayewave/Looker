@@ -265,9 +265,10 @@ impl App {
             if on {
                 g.fill_tab(body, 7.0, 4.0, rgb(t.sidebar));
                 g.stroke_tab(body, 7.0, 4.0, rgb(t.divider));
-                // Lit, the accent on its top half only, fading down its sides before the flares.
+                // Lit, the accent over the top, easing down its sides and round the flares a little way into
+                // the card (2026-11-16; it stopped above the flares since 2026-11-12).
                 if lit > 0.0 {
-                    g.stroke_tab_fade(body, 7.0, 4.0, gfx::rgba(t.accent, lit * ui::FOCUS_STRENGTH), 0.2, 0.85);
+                    g.stroke_tab_accent(body, 7.0, 4.0, gfx::rgba(t.accent, lit * ui::FOCUS_STRENGTH), 0.2, 0.45, 8.0);
                 }
             } else if hot || is_dragged {
                 if is_dragged {

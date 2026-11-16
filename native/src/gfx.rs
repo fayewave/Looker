@@ -1550,30 +1550,58 @@ impl Gfx {
         self.paint(color, |b| unsafe { self.dev.dc.DrawGeometry(&geo, b, w, None) });
     }
 
-    /// `stroke_tab` fading down the tab: `color` from the top to `solid` of the way down, gone by `gone` (0..1 of
-    /// the tab's height), so the sides fade out before the flares.
-    pub fn stroke_tab_fade(&self, r: D2D_RECT_F, top: f32, flare: f32, color: D2D1_COLOR_F, solid: f32, gone: f32) {
+    /// The tab in front's accent (it stopped short of the flares; they wanted it round the corner
+    /// into the card): `color` over the top, easing down the sides to `mid` of its strength where the flares start,
+    /// then round each flare and `tail` DIPs out along the bottom, fading to nothing.
+    pub fn stroke_tab_accent(&self, r: D2D_RECT_F, top: f32, flare: f32, color: D2D1_COLOR_F, solid: f32, mid: f32, tail: f32) {
         let h = self.px() / 2.0;
         let r = self.snap_rect(r);
         let r = D2D_RECT_F { left: r.left + h, top: r.top + h, right: r.right - h, bottom: r.bottom - h };
-        let Some(geo) = self.tab_path(r, top, flare, false, h) else { return };
-        // Eased (smoothstep), not straight: a straight ramp on a hairline looked like it stopped suddenly.
-        let stops: Vec<D2D1_GRADIENT_STOP> = (0..=12)
-            .map(|i| {
-                let u = i as f32 / 12.0;
-                let k = 1.0 - u * u * (3.0 - 2.0 * u);
-                D2D1_GRADIENT_STOP { position: solid + (gone - solid) * u, color: D2D1_COLOR_F { a: color.a * k, ..color } }
-            })
-            .collect();
+        let w = self.px();
+        let ease = |u: f32| u * u * (3.0 - 2.0 * u);
+        let p = |x: f32, y: f32| windows_numerics::Vector2 { X: x, Y: y };
         unsafe {
             let rt: &ID2D1RenderTarget = &self.dev.dc;
-            let Ok(coll) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
-            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                startPoint: windows_numerics::Vector2 { X: r.left, Y: r.top },
-                endPoint: windows_numerics::Vector2 { X: r.left, Y: r.bottom },
+            let Ok(factory) = self.dev.dc.GetFactory() else { return };
+            let stroke = |geo: &ID2D1PathGeometry, from: windows_numerics::Vector2, to: windows_numerics::Vector2, stops: &[D2D1_GRADIENT_STOP]| {
+                let Ok(coll) = rt.CreateGradientStopCollection(stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: from, endPoint: to };
+                if let Ok(b) = self.dev.dc.CreateLinearGradientBrush(&props, None, &coll) {
+                    self.dev.dc.DrawGeometry(geo, &b, w, None);
+                }
             };
-            if let Ok(b) = self.dev.dc.CreateLinearGradientBrush(&props, None, &coll) {
-                self.dev.dc.DrawGeometry(&geo, &b, self.px(), None);
+            let fade = |a0: f32, a1: f32, p0: f32, p1: f32| -> Vec<D2D1_GRADIENT_STOP> {
+                (0..=12)
+                    .map(|i| {
+                        let u = i as f32 / 12.0;
+                        D2D1_GRADIENT_STOP { position: p0 + (p1 - p0) * u, color: D2D1_COLOR_F { a: color.a * (a0 + (a1 - a0) * ease(u)), ..color } }
+                    })
+                    .collect()
+            };
+            // The top and the sides, down to where the flares start.
+            let Some(body) = self.tab_path(D2D_RECT_F { bottom: r.bottom - flare, ..r }, top, 0.0, false, h) else { return };
+            let solid = solid.clamp(0.0, 0.99);
+            stroke(&body, p(r.left, r.top), p(r.left, r.bottom - flare), &fade(1.0, mid, solid, 1.0));
+            // Each flare and its tail, fading outwards.
+            for (edge, dir, sweep) in [(r.left, -1.0f32, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE), (r.right, 1.0, D2D1_SWEEP_DIRECTION_CLOCKWISE)] {
+                let Ok(geo) = factory.CreatePathGeometry() else { return };
+                let Ok(sink) = geo.Open() else { return };
+                sink.BeginFigure(p(edge, r.bottom - flare), D2D1_FIGURE_BEGIN_HOLLOW);
+                if flare > 0.0 {
+                    sink.AddArc(&D2D1_ARC_SEGMENT {
+                        point: p(edge + dir * flare, r.bottom),
+                        size: D2D_SIZE_F { width: flare, height: flare },
+                        rotationAngle: 0.0,
+                        sweepDirection: sweep,
+                        arcSize: D2D1_ARC_SIZE_SMALL,
+                    });
+                }
+                sink.AddLine(p(edge + dir * (flare + tail), r.bottom));
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                if sink.Close().is_err() {
+                    return;
+                }
+                stroke(&geo, p(edge, r.bottom), p(edge + dir * (flare + tail), r.bottom), &fade(mid, 0.0, 0.0, 1.0));
             }
         }
     }

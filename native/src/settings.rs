@@ -261,10 +261,6 @@ impl Settings {
         true
     }
 
-    pub fn remove_recent(&mut self, path: &std::path::Path) {
-        self.recents.retain(|r| !same_file(r, path));
-    }
-
     /// The explorer listed a folder: to the front of its History. False when it was already first.
     pub fn push_visited(&mut self, path: &std::path::Path) -> bool {
         if self.visited.first().is_some_and(|f| same_file(f, path)) {
@@ -749,7 +745,8 @@ mod tests {
         assert_eq!(parse("accent=sky\naccent_v=2\n").accent, Accent::Blue);
         assert_eq!(parse("accent=lime\n").accent, Accent::Lime);
         assert_eq!(parse("accent=crimson\naccent_v=2\n").accent, Accent::Crimson);
-        assert_eq!(parse("accent=sky\naccent_v=3\n").accent, Accent::Sky);
+        // Sky isn't offered since 3.0.18.0: a file's Sky reads as the default.
+        assert_eq!(parse("accent=sky\naccent_v=3\n").accent, Accent::Blue);
         let s = Settings { accent: Accent::Crimson, ..Settings::default() };
         assert_eq!(parse(&format(&s)).accent, Accent::Crimson);
     }

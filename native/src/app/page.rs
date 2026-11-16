@@ -512,7 +512,6 @@ impl App {
                 s.recents_enabled = !s.recents_enabled;
                 if !s.recents_enabled {
                     s.recents.clear(); // off means off: nothing lingers in the file either
-                    self.landing.stale();
                 }
             }
             Setting::Window => {
@@ -595,7 +594,6 @@ impl App {
             self.viewer.theme_changed();
         }
         apply_frame_colours(self.hwnd);
-        self.landing.stale();
         self.invalidate();
     }
 
@@ -646,12 +644,6 @@ impl App {
         }
         self.update = UpdateStatus::Checking;
         crate::store::check_updates(self.hwnd);
-        self.invalidate();
-    }
-
-    pub(super) fn dismiss_default_hint(&mut self) {
-        self.settings.default_hint_dismissed = true;
-        settings::save(&self.settings);
         self.invalidate();
     }
 

@@ -660,7 +660,7 @@ impl App {
                 self.apply(out);
                 self.current_changed();
             }
-            Removed::Emptied => self.close(),
+            Removed::Emptied => self.close_to_empty(),
         }
     }
 

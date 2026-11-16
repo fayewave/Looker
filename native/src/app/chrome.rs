@@ -139,7 +139,6 @@ impl App {
     /// one box (`joined`).
     pub(super) fn tool_group(t: Tool) -> u8 {
         match t {
-            Tool::Home => 0,
             Tool::Previous | Tool::Next => 1,
             Tool::ZoomOut | Tool::Zoom | Tool::Fit | Tool::ZoomIn => 2,
             Tool::Rotate | Tool::Edit | Tool::Delete | Tool::More => 3,
@@ -163,8 +162,8 @@ impl App {
             Drop(&'static [Tool]),
             SortLabel,
         }
-        // The photo's column can be narrow beside both cards: then Edit, Home and Previous/Next go too.
-        const GIVE: [Give; 9] = [
+        // The photo's column can be narrow beside both cards: then Edit and Previous/Next go too.
+        const GIVE: [Give; 8] = [
             Give::Drop(&[Tool::ZoomOut, Tool::ZoomIn]),
             Give::Drop(&[Tool::Fullscreen]),
             Give::Drop(&[Tool::Rotate]),
@@ -172,7 +171,6 @@ impl App {
             Give::Drop(&[Tool::Zoom]),
             Give::Drop(&[Tool::Delete]),
             Give::Drop(&[Tool::Edit]),
-            Give::Drop(&[Tool::Home]),
             Give::Drop(&[Tool::Previous, Tool::Next]),
         ];
         let gap = |a: Tool, b: Tool| {
@@ -293,7 +291,6 @@ impl App {
             Hit::StripCell(i) => self.strip_tooltip(i),
             // A text tab: its file's path (an untitled one, its name).
             Hit::TextTab(i) => self.text.docs.get(i as usize).map(|d| if d.untitled > 0 { d.title() } else { d.path.to_string_lossy().into_owned() }),
-            Hit::RecentRow(i) => self.recent_path(i).map(|p| p.to_string_lossy().into_owned()),
             Hit::InfoRow(i) if self.info_row_field(i).is_some() => Some("Click to copy, double-click to edit".to_string()),
             Hit::Tool(Tool::Sort) => Some(self.sort_tooltip()),
             Hit::Tool(Tool::Zoom) if self.model_active() => Some("Drag left or right to zoom, click to reset the view".to_string()),
@@ -338,7 +335,6 @@ impl App {
             Hit::Tool(Tool::Delete) => "Delete (Del)",
             Hit::Tool(Tool::Sort) => "Sort",
             Hit::Tool(Tool::SaveRotation) => "Save the rotation to the file (Ctrl+S)",
-            Hit::Tool(Tool::Home) => "Home",
             Hit::Tool(Tool::Explorer) => "File explorer (Ctrl+E)",
             Hit::Tool(Tool::Strip) => "Thumbnails (Ctrl+Shift+T)",
             Hit::Tool(Tool::Info) => "Info panel (Ctrl+I)",
@@ -354,7 +350,6 @@ impl App {
             Hit::InfoAdd => "Add a field this photo doesn't have yet",
             Hit::InfoStar(_) => "Set the rating (the same star again clears it)",
             Hit::PagePrevious => "Previous page (Page Up)",
-            Hit::DefaultHintClose => "Don't show this again",
             Hit::PageNext => "Next page (Page Down)",
             Hit::VideoPlay => "Play or pause (Space)",
             Hit::VideoStop => "Stop",
@@ -836,12 +831,8 @@ impl App {
         let v = self.viewport();
         self.hits.add(Hit::Viewport, v);
         if self.viewer.current.is_none() {
-            // The home screen's page carries no tint: the theme's page colour as a grey.
+            // Nothing showing (no home page since 3.0.18.0): the bare page, the theme's page colour as a grey.
             g.begin_ui(Some(theme::plain(self.theme().content)));
-            // Emptied (the editor's last tab closed): the page alone.
-            if !self.empty {
-                self.draw_landing(g);
-            }
             return;
         }
         let bg = self.photo_layer();

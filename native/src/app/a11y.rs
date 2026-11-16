@@ -431,7 +431,6 @@ impl App {
                 let role = if self.video_shown() { UIA_PaneControlTypeId } else { UIA_ImageControlTypeId };
                 Info { focusable: true, invoke: false, ..Info::new(role, name) }
             }
-            Hit::Open => Info::button(format!("Zoom {}", inside())).help("Fit or 100 %"),
             Hit::Tool(Tool::Zoom) => Info { value: Some(inside()), ..Info::button("Zoom") }.help("Fit or 100 %; drag left or right to zoom"),
             Hit::TabNew | Hit::TabClose(_) => match self.explorer_tooltip(h) {
                 Some(t) => {
@@ -441,7 +440,7 @@ impl App {
                 None => Info::button(if h == Hit::TabNew { "New tab" } else { "Close tab" }),
             },
             Hit::Tool(_) | Hit::Reveal | Hit::InfoPath | Hit::InfoEdit(_) | Hit::InfoSave | Hit::InfoDiscard | Hit::InfoAdd => named(self, "Button"),
-            Hit::PagePrevious | Hit::PageNext | Hit::DefaultHintClose | Hit::VideoPlay | Hit::VideoStop | Hit::VideoMute | Hit::VideoSettings | Hit::VideoTime | Hit::VideoFullscreen | Hit::MotionBadge => {
+            Hit::PagePrevious | Hit::PageNext | Hit::VideoPlay | Hit::VideoStop | Hit::VideoMute | Hit::VideoSettings | Hit::VideoTime | Hit::VideoFullscreen | Hit::MotionBadge => {
                 let mut i = named(self, "Button");
                 if h == Hit::VideoPlay {
                     let playing = self.player_ref().is_some_and(|p| p.playing());
@@ -458,7 +457,7 @@ impl App {
             Hit::ExplorerSignIn => Info::button("Sign in"),
             Hit::RailIcon(_) => named(self, "Section"),
             Hit::PageClose => Info::button("Close Settings").help("Esc"),
-            Hit::PageLink(_) | Hit::PickerDone | Hit::PickerCancel | Hit::LandingFolder | Hit::RecentClear | Hit::GetExtension | Hit::DefaultHint | Hit::ArchiveBack | Hit::ArchiveForward | Hit::ArchiveUp | Hit::ArchiveExtractAll | Hit::ArchiveExtractTo | Hit::ArchiveCancel | Hit::AudioClear | Hit::RipCancel | Hit::ExtractCancel | Hit::PasteCancel | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::PathClear | Hit::ExplorerFilterClear | Hit::DialogFieldClear => {
+            Hit::PageLink(_) | Hit::PickerDone | Hit::PickerCancel | Hit::GetExtension | Hit::ArchiveBack | Hit::ArchiveForward | Hit::ArchiveUp | Hit::ArchiveExtractAll | Hit::ArchiveExtractTo | Hit::ArchiveCancel | Hit::AudioClear | Hit::RipCancel | Hit::ExtractCancel | Hit::PasteCancel | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::PathClear | Hit::ExplorerFilterClear | Hit::DialogFieldClear => {
                 let fallback = match h {
                     Hit::ArchiveBack => "Back",
                     Hit::ArchiveForward => "Forward",
@@ -512,10 +511,6 @@ impl App {
             Hit::PickerSv => Info { invoke: false, ..Info::new(UIA_SliderControlTypeId, "Saturation and brightness") },
             Hit::PickerHue => Info { invoke: false, ..Info::new(UIA_SliderControlTypeId, "Hue") },
             Hit::PickerHex => Info::edit("Hex colour", inside()),
-            Hit::RecentRow(i) => {
-                let name = self.recent_path(i).map(|p| file_name(&p)).unwrap_or_else(|| inside());
-                Info::item(UIA_ListItemControlTypeId, name, false).help(inside())
-            }
             Hit::MenuItem(i) => {
                 let entries = match &self.menu {
                     Some((_, m)) if i >= ui::MENU_SUB => &m.sub.as_ref()?.1.entries,

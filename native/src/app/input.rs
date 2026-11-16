@@ -365,6 +365,7 @@ impl App {
                     self.mouse = (x, y);
                     let h = self.hit(x, y);
                     self.set_hover(h);
+                    self.other_pane_hover(x, y);
                     self.menu_bar_hover();
                     // The waveform's pointer line follows the pointer: playing, the vsync redraws it anyway;
                     // stopped, only this does (it froze and jumped otherwise).
@@ -380,6 +381,7 @@ impl App {
                         self.invalidate(); // a playing video's bar goes
                     }
                     self.set_hover(None);
+                    self.other_pane_hover(0.0, 0.0); // hover is None now: clears the other pane's
                     self.hide_tooltip();
                     Some(LRESULT(0))
                 }
@@ -424,10 +426,6 @@ impl App {
                             | Hit::InfoAdd
                             | Hit::InfoSave
                             | Hit::InfoDiscard
-                            | Hit::Open
-                            | Hit::LandingFolder
-                            | Hit::RecentRow(_)
-                            | Hit::RecentClear
                             | Hit::DialogButton(_)
                             | Hit::DialogFieldClear
                             | Hit::PageNav(_)
@@ -442,8 +440,6 @@ impl App {
                             | Hit::StyleColour(_)
                             | Hit::StyleScene(_)
                             | Hit::GetExtension
-                            | Hit::DefaultHint
-                            | Hit::DefaultHintClose
                             | Hit::PagePrevious
                             | Hit::PageNext
                             | Hit::TextButton(_)
@@ -743,7 +739,6 @@ impl App {
                             Some(Hit::ExplorerForward) => self.explorer_forward(),
                             Some(Hit::Crumb(i)) => self.crumb_click(i),
                             Some(Hit::CrumbMore) => self.open_crumb_menu(),
-                            Some(Hit::Open) => self.open_dialog(),
                             Some(Hit::PageClose) => self.close_page(),
                             Some(Hit::PageNav(i)) => self.page_section(i as usize),
                             Some(Hit::ThemeChip(i)) => self.pick_theme(i as usize),
@@ -755,12 +750,7 @@ impl App {
                             Some(Hit::StyleStep(n, k @ (0 | 1))) => self.style_step(n, k),
                             Some(Hit::StyleColour(i)) => self.open_style_picker(i as usize),
                             Some(Hit::StyleScene(i)) => self.style_scene(i),
-                            Some(Hit::LandingFolder) => self.open_folder_dialog(),
-                            Some(Hit::RecentRow(i)) => self.open_recent(i),
-                            Some(Hit::RecentClear) => self.clear_recents(),
-                            Some(Hit::DefaultHint) => self.page_link(page::link::DEFAULT_APP),
                             Some(Hit::GetExtension) => self.get_extension(),
-                            Some(Hit::DefaultHintClose) => self.dismiss_default_hint(),
                             Some(Hit::MenuItem(i)) => self.activate_menu(i),
                             Some(Hit::DialogButton(i)) => self.dialog_click(i),
                             Some(Hit::DialogChoice(i, j)) => self.dialog_pick(i, j),
@@ -884,10 +874,6 @@ impl App {
                         Some(Hit::TextView) => {
                             self.close_menu();
                             self.text_menu(x, y);
-                        }
-                        Some(Hit::RecentRow(i)) => {
-                            self.close_menu();
-                            self.open_recent_menu(i, x, y);
                         }
                         Some(h @ (Hit::InfoRow(_) | Hit::InfoPath | Hit::InfoCard)) => {
                             self.close_menu();
@@ -1171,12 +1157,7 @@ impl App {
                         self.scroll_explorer(delta as f32);
                         return Some(LRESULT(0));
                     }
-                    // The home page scrolls its recent files, but not from over the explorer card beside it (it took
-                    // every wheel).
                     if self.viewer.current.is_none() {
-                        if !self.empty && !(self.explorer_shown() && contains(&self.explorer_rect(), x, y)) {
-                            self.scroll_landing(delta as f32);
-                        }
                         return Some(LRESULT(0));
                     }
                     if self.hit(x, y).is_some_and(video::is_bar_hit) {
@@ -1612,11 +1593,6 @@ impl App {
                 }
                 crate::shell_icons::WM_SHELL_ICONS => {
                     self.invalidate();
-                    Some(LRESULT(0))
-                }
-                landing::WM_RECENTS => {
-                    let list = Box::from_raw(lp.0 as *mut Vec<landing::Recent>);
-                    self.on_recents(*list);
                     Some(LRESULT(0))
                 }
                 info_many::WM_EXIF_MANY => {

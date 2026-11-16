@@ -1137,6 +1137,10 @@ impl App {
         if self.viewer.current.is_none() && !self.home_explorer() {
             return;
         }
+        // With nothing open the explorer is all there is (no home page since 3.0.18.0): it stays.
+        if self.viewer.current.is_none() && self.settings.explorer_visible {
+            return;
+        }
         self.settings.explorer_visible = !self.settings.explorer_visible;
         settings::save(&self.settings);
         if !self.settings.explorer_visible {
@@ -1155,9 +1159,9 @@ impl App {
             // it follows the photo only if the photo has moved to another folder since.
             let before = self.explorer.place.clone();
             self.explorer_follow();
-            // On the home page, with no photo to follow: the folder last listed, else This PC.
+            // With no photo to follow: where it was last.
             if self.explorer.place.is_none() {
-                let start = self.settings.visited.first().cloned().map_or(Place::Computer, Place::Folder);
+                let start = self.start_place();
                 self.explorer_go(start, true);
             }
             let stayed = match (&before, &self.explorer.place) {
@@ -1232,6 +1236,8 @@ impl App {
             self.dialog_choose(super::actions::Choice::Cancel);
         }
         self.make_way();
+        // Read first: restoring a second pane saves the tabs, the first's place still unset.
+        let start = self.start_place();
         if !self.settings.explorer_visible {
             self.toggle_explorer();
         }
@@ -1248,12 +1254,26 @@ impl App {
             None if running => self.new_tab(Some(Place::Computer)),
             None => {}
         }
+        if self.explorer.place.is_none() {
+            self.explorer_go(start, true);
+        }
         if !self.browsing() {
             self.toggle_browse();
         }
         self.explorer.focused = true;
         self.update_restart();
         self.invalidate();
+    }
+
+    /// Where the explorer opens with nothing to follow (Looker opens to the folder last viewed):
+    /// the front tab as saved, else the folder last listed, else This PC.
+    pub(super) fn start_place(&self) -> Place {
+        self.settings
+            .tabs
+            .get(self.settings.tab_active)
+            .and_then(|k| explorer::place_from_key(k))
+            .or_else(|| self.settings.visited.first().cloned().map(Place::Folder))
+            .unwrap_or(Place::Computer)
     }
 
     pub(super) fn leave_browse(&mut self) {

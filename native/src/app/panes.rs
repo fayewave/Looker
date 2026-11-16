@@ -9,7 +9,8 @@
 //! state waits in `Dual::other` and is swapped in field by field (`explorer::swap_pane`) to draw it, to give it the
 //! keys (a press in it, Tab), or to hand it what arrives for it in the background (`with_other`: its listing, its
 //! search, its folder changing, recognised by `Explorer::pane_key`, the top bits of its serials). It draws with
-//! fades of its own and no hover; its hits fold into one `Hit::OtherPane`.
+//! fades of its own; its hits fold into one `Hit::OtherPane` (its hover is `Dual::other_hover`, looked up in its own
+//! hits as last drawn: 2026-11-16, it had none).
 //!
 //! A new pane slides in from its side while the other narrows (`Dual::open`); a pane whose last tab leaves folds
 //! away the same way. The splitter between them resizes them (double-click: halves). Saved with the tabs
@@ -95,6 +96,8 @@ pub(super) struct Dual {
     /// The other pane's own hits, last drawn (folded into `Hit::OtherPane` for presses): the title bar's row asks
     /// them whether a press there is on its strip's empty space, which drags the window at once.
     other_hits: Vec<(Hit, D2D_RECT_F)>,
+    /// What the pointer is over in the other pane (lit while it draws).
+    other_hover: Option<Hit>,
 }
 
 /// A dragged tab's targets, tint and floating card, kept between frames.
@@ -179,6 +182,16 @@ impl App {
     pub(super) fn other_pane_hit(&self, x: f32, y: f32) -> Option<Hit> {
         let d = self.dual.as_ref()?;
         d.other_hits.iter().rev().find(|(_, r)| contains(r, x, y)).map(|&(h, _)| h)
+    }
+
+    /// The pointer moved: what it's over in the other pane, redrawn when that changes.
+    pub(super) fn other_pane_hover(&mut self, x: f32, y: f32) {
+        let h = if self.hover == Some(Hit::OtherPane) && self.menu.is_none() { self.other_pane_hit(x, y) } else { None };
+        let Some(d) = self.dual.as_mut() else { return };
+        if d.other_hover != h {
+            d.other_hover = h;
+            self.invalidate();
+        }
     }
 
     /// A press over the other pane: it takes the keys, and the press goes on to what's under it there.
@@ -270,7 +283,7 @@ impl App {
         moving
     }
 
-    /// The other pane, swapped in to draw (no hover, its own fades, not lit), its hits folded into one.
+    /// The other pane, swapped in to draw (its own hover and fades, not lit), its hits folded into one.
     fn draw_other_pane(&mut self, g: &Gfx, lay: D2D_RECT_F, shown: D2D_RECT_F, frame_inner: D2D_RECT_F, fade: f32) -> bool {
         // A tab dragged in the pane with the keys: this pane's strip opens a slot for it while it's over it.
         let incoming = self.tab_drag_pointer();
@@ -282,6 +295,7 @@ impl App {
         self.fades.instant_out = true;
         self.dual = Some(d);
         let (hover, pressed, focused, menu) = (self.hover.take(), self.pressed.take(), self.explorer.focused, self.menu.take());
+        self.hover = if hover == Some(Hit::OtherPane) { self.dual.as_ref().and_then(|d| d.other_hover) } else { None };
         self.explorer.focused = false;
         let n = self.hits.len();
         g.push_clip(shown);
@@ -341,6 +355,7 @@ impl App {
             rects: [D2D_RECT_F::default(); 2],
             room: D2D_RECT_F::default(),
             other_hits: Vec::new(),
+            other_hover: None,
         });
         self.focus_other();
         self.unpark_tab(0);
@@ -434,6 +449,7 @@ impl App {
             rects: [D2D_RECT_F::default(); 2],
             room: D2D_RECT_F::default(),
             other_hits: Vec::new(),
+            other_hover: None,
         });
         self.with_other(|a| a.unpark_tab(active));
     }

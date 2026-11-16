@@ -41,8 +41,6 @@ pub(super) enum Action {
     OpenItem,
     /// A crumb folded into "…".
     Crumb(usize),
-    /// The landing page: forget one recent file.
-    RemoveRecent,
     /// A ComboBox's item, by index.
     Choose(usize),
     /// The video bar's Settings menu: loop on/off.
@@ -351,17 +349,6 @@ impl App {
         self.invalidate();
     }
 
-    /// A recent file's menu on the landing page.
-    pub(super) fn open_recent_menu(&mut self, i: usize, x: f32, y: f32) {
-        let Some(path) = self.recent_path(i) else { return };
-        let entries = vec![item(Action::RemoveRecent, 0xE711, "Remove from recent", None, true)];
-        let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((MenuKind::Recent(path), Menu::open(g, entries, x, y, rect(0.0, 0.0, w, h))));
-        self.hide_tooltip();
-        self.invalidate();
-    }
-
     /// The info card's right-click menu: copy this property (or show the file, on its path), or copy them all.
     pub(super) fn open_info_menu(&mut self, i: Option<usize>, x: f32, y: f32) {
         let mut entries = Vec::new();
@@ -592,7 +579,6 @@ impl App {
             Some(k @ (MenuKind::Layout | MenuKind::Rows(_) | MenuKind::ExplorerBg | MenuKind::Side(_) | MenuKind::History | MenuKind::Group | MenuKind::Columns(_) | MenuKind::ColumnEdge(_) | MenuKind::Tab(_))) => {
                 self.run_explorer_action(action, k)
             }
-            Some(MenuKind::Recent(path)) => self.remove_recent(&path),
             Some(MenuKind::DropHere) => self.drop_here(action),
             Some(MenuKind::Archive) => self.archive_action(action),
             Some(MenuKind::Info(i)) => self.info_action(action, i),
@@ -760,8 +746,6 @@ pub(super) enum MenuKind {
     Crumbs(Vec<crate::explorer::Place>),
     /// The card's Bookmarks (false) or Collections (true) drop-down, holding these places.
     Jump(bool, Vec<crate::explorer::Place>),
-    /// A recent file on the landing page.
-    Recent(PathBuf),
     /// A Settings drop-down.
     Combo(page::Setting),
     /// The video bar's Settings menu: speed, loop and Timecode/Frames.

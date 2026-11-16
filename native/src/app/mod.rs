@@ -153,7 +153,6 @@ enum Tool {
     More,
     Sort,
     SaveRotation,
-    Home,
     Explorer,
     Strip,
     Info,
@@ -162,10 +161,9 @@ enum Tool {
     ClosePreview,
 }
 
-/// The toolbar: getting around and the photo at the left (Home, Previous/Next, the zoom control,
+/// The toolbar: getting around and the photo at the left (Previous/Next, the zoom control,
 /// Rotate, Delete, ⋯), how it's seen at the right (Sort, the panel switches, Fullscreen, Settings).
 const LEFT_TOOLS: &[(Tool, u16)] = &[
-    (Tool::Home, 0xE80F),
     (Tool::Previous, 0xE76B),
     (Tool::Next, 0xE76C),
     (Tool::ZoomOut, 0xE738),
@@ -190,8 +188,6 @@ const RIGHT_TOOLS: &[(Tool, u16)] = &[
 enum Hit {
     Tool(Tool),
     Reveal,
-    /// The status row's zoom percentage: a click toggles fit and 100 %, as a double-click on the photo does.
-    Open,
     Viewport,
     /// The Settings card: the window under it (modal: a press there puts it away), the card, a section in its
     /// sidebar (and the id the picked one's wash eases under), its close button, its scrollbar, a drop-down, a
@@ -234,10 +230,6 @@ enum Hit {
     StyleStep(u8, u8),
     StyleColour(u8),
     StyleScene(u8),
-    /// The landing page: "Open a folder", a recent file by index, and Clear (Open is "Open a file").
-    LandingFolder,
-    RecentRow(usize),
-    RecentClear,
     /// An entry of the open menu, by index.
     MenuItem(usize),
     /// The menu's padding and separators: inside the menu, but nothing to click.
@@ -342,9 +334,6 @@ enum Hit {
     InfoDiscard,
     /// "Get it from the Microsoft Store" under "Can't display this file", when a Windows extension is missing.
     GetExtension,
-    /// The landing page's "Set Looker as your default photo viewer" and its X.
-    DefaultHint,
-    DefaultHintClose,
     /// A video's controls bar: the pill, play/pause, the seek bar, mute, the volume slider, Settings (speed, loop).
     VideoBar,
     VideoPlay,
@@ -828,9 +817,6 @@ pub struct App {
     update: crate::store::UpdateStatus,
     /// Covering the photo while the explorer's cursor is on a file Looker can't show.
     placeholder: Option<Placeholder>,
-    /// Nothing open, but not the home page: the editor's last tab was closed. The photo's area is
-    /// the bare page; the explorer stays where it was. Opening anything (or Home) ends it.
-    empty: bool,
     /// The 3D model on screen, while the current file is one.
     model: Option<model::ModelView>,
     video: Option<video::VideoView>,
@@ -1016,7 +1002,6 @@ impl App {
     }
 
     fn show_path(&mut self, path: PathBuf) {
-        self.empty = false;
         self.begin_navigation();
         let stamp = crate::engine::stamp(&path);
         let out = self.viewer.show(path, stamp, self.gfx.as_ref());
@@ -1173,7 +1158,8 @@ impl App {
             if self.viewer.index.is_none() {
                 let n = self.viewer.image_count();
                 if n == 0 {
-                    self.close();
+                    self.folder_watch = None;
+                    self.close_to_empty();
                     return;
                 }
                 if let Some(i) = before {
@@ -1280,29 +1266,14 @@ impl App {
         self.placeholder = None;
         self.info = None;
         self.view.clear();
-        self.empty = true;
         self.sync_model();
         self.sync_video();
         unsafe {
             let _ = SetWindowTextW(self.hwnd, w!("Looker"));
         }
-        self.invalidate();
-    }
-
-    fn close(&mut self) {
-        self.empty = false;
-        self.stop_slideshow();
-        self.begin_navigation();
-        self.viewer.close();
-        self.model = None;
-        self.explorer = explorer::Explorer::new();
-        self.dual = None;
-        self.folder_watch = None;
-        self.landing.stale();
-        self.info = None;
-        self.view.clear();
-        unsafe {
-            let _ = SetWindowTextW(self.hwnd, w!("Looker"));
+        // Nothing open: the explorer is what shows.
+        if !self.settings.explorer_visible {
+            self.toggle_explorer();
         }
         self.invalidate();
     }
@@ -1400,7 +1371,6 @@ impl App {
             Tool::Zoom => self.status_zoom_click(),
             Tool::More => self.toggle_more_menu(),
             Tool::Fullscreen => self.toggle_fullscreen(),
-            Tool::Home => self.close(),
             Tool::Sort => self.toggle_sort_menu(),
             Tool::Rotate => self.rotate_preview(true),
             Tool::Edit => self.begin_edit(),
@@ -1744,7 +1714,6 @@ fn open_window(o: Opening) -> Option<*mut App> {
             update: Default::default(),
             missing_extension: None,
             placeholder: None,
-            empty: false,
             model: None,
             video: None,
             motion: None,
@@ -1847,6 +1816,8 @@ fn open_window(o: Opening) -> Option<*mut App> {
         match launch {
             crate::instance::Launch::Folder(f) => app.open_as_explorer(Some(f), false),
             crate::instance::Launch::Explorer => app.open_as_explorer(None, false),
+            // A bare launch: no home page any more, the explorer at the folder last viewed.
+            crate::instance::Launch::File(None) if place.is_none() => app.open_as_explorer(None, false),
             crate::instance::Launch::File(_) => {}
         }
         // A window opened from another (New window, Open in new window, Win+E while running): its own explorer.
