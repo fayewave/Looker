@@ -159,7 +159,7 @@ impl App {
 
     /// The wordmark `TITLE_WORDMARK_H` tall, for the title bar's row.
     pub(super) fn title_wordmark(&mut self, g: &Gfx) -> Option<ID2D1Bitmap1> {
-        let colour = theme::t().accent;
+        let colour = theme::logo_colour();
         if let Some((dpi, c, bmp)) = &self.landing.title_wordmark {
             if *dpi == g.dpi && *c == colour {
                 return Some(bmp.clone());
@@ -171,7 +171,7 @@ impl App {
     }
 
     pub(super) fn landing_wordmark(&mut self, g: &Gfx) -> Option<ID2D1Bitmap1> {
-        let colour = theme::t().accent;
+        let colour = theme::logo_colour();
         if let Some((dpi, c, bmp)) = &self.landing.wordmark {
             if *dpi == g.dpi && *c == colour {
                 return Some(bmp.clone());
@@ -314,7 +314,7 @@ impl App {
     }
 }
 
-/// The wordmark `h` pixels tall in `colour` (the accent): the SVG's red swapped before rendering.
+/// The wordmark `h` pixels tall in `colour` (`theme::logo_colour`): the SVG's red swapped before rendering.
 fn wordmark_bitmap(g: &Gfx, h: u32, colour: u32) -> Option<ID2D1Bitmap1> {
     let svg = String::from_utf8_lossy(WORDMARK).replace("#F52524", &format!("#{colour:06X}"));
     let f: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER).ok()? };

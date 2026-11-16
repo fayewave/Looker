@@ -44,7 +44,7 @@ pub struct Settings {
     /// The status row filled with the theme's bar colour instead of floating see-through on the photo (the key
     /// keeps its first name: it covered the title bar too at first).
     pub bars_opaque: bool,
-    /// The accent colour (VEIL's screenshot app's set; Sky the default since 3.0.6.0, Crimson before) and Custom's colour.
+    /// The accent colour (VEIL's screenshot app's set and Looker's Blue, the default since 3.0.8.0; Sky in 3.0.6.0-3.0.7.0, Crimson before) and Custom's colour.
     pub accent: crate::theme::Accent,
     pub accent_custom: u32,
     /// The checkerboard behind the image (default on); off, the viewport is the theme's plain background.
@@ -459,8 +459,8 @@ pub fn parse(text: &str) -> Settings {
         crate::substyle::migrate_sizes(&mut s.subtitle_styles);
     }
     s.subtitle_style = s.subtitle_style.min(s.subtitle_styles.len() - 1);
-    // Version 2 made Sky the default: Crimson, the old default every file wrote, follows once.
-    if accent_v < 2 && s.accent == crate::theme::Accent::Crimson {
+    // Version 2 made Sky the default, version 3 Blue: the default a file wrote then follows once.
+    if (accent_v < 2 && s.accent == crate::theme::Accent::Crimson) || (accent_v < 3 && s.accent == crate::theme::Accent::Sky) {
         s.accent = crate::theme::Accent::DEFAULT;
     }
     s
@@ -518,7 +518,7 @@ pub fn format(s: &Settings) -> String {
     out.push_str(&format!("theme_light={}\n", s.theme_light.name().to_lowercase()));
     out.push_str(&format!("bars_opaque={}\n", s.bars_opaque as i32));
     out.push_str(&format!("accent={}\n", s.accent.name().to_lowercase()));
-    out.push_str("accent_v=2\n");
+    out.push_str("accent_v=3\n");
     out.push_str(&format!("accent_custom={:06X}\n", s.accent_custom));
     out.push_str(&format!("checkerboard={}\n", s.checkerboard as i32));
     out.push_str(&format!("checkerboard_video={}\n", s.checkerboard_video as i32));
@@ -692,13 +692,15 @@ pub fn save(s: &Settings) {
 mod tests {
     use super::*;
 
-    /// Crimson, the old default every file wrote, becomes Sky once; picked again after that, it stays.
+    /// An old default a file wrote (Crimson, then Sky) becomes Blue once; picked again after that, it stays.
     #[test]
-    fn crimson_follows_the_new_default_once() {
+    fn old_defaults_follow_the_new_one_once() {
         use crate::theme::Accent;
-        assert_eq!(parse("accent=crimson\n").accent, Accent::Sky);
+        assert_eq!(parse("accent=crimson\n").accent, Accent::Blue);
+        assert_eq!(parse("accent=sky\naccent_v=2\n").accent, Accent::Blue);
         assert_eq!(parse("accent=lime\n").accent, Accent::Lime);
         assert_eq!(parse("accent=crimson\naccent_v=2\n").accent, Accent::Crimson);
+        assert_eq!(parse("accent=sky\naccent_v=3\n").accent, Accent::Sky);
         let s = Settings { accent: Accent::Crimson, ..Settings::default() };
         assert_eq!(parse(&format(&s)).accent, Accent::Crimson);
     }
@@ -720,7 +722,7 @@ mod tests {
             theme_dark: crate::theme::ThemeId::Dark,
             theme_light: crate::theme::ThemeId::Paper,
             bars_opaque: true,
-            accent: crate::theme::Accent::Sky,
+            accent: crate::theme::Accent::Lime,
             accent_custom: 0x123456,
             checkerboard: false,
             checkerboard_video: true,

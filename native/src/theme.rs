@@ -84,17 +84,28 @@ pub enum Accent {
     Sky,
     Crimson,
     White,
+    /// Looker's blue (`BLUE`, 2026-11-16, from their logo concept): the mark's and wordmark's colour too.
+    Blue,
     /// Any colour, picked in Settings (`set_custom`).
     Custom,
 }
 
+/// Looker's blue as the author picked it (the "vibrant blue & white" logo concept, 2026-11-16): the mark's plate and the
+/// wordmark, and Blue's accent in the light themes; the dark themes lighten it to read on their pages.
+pub const BLUE: u32 = 0x0006F0;
+
+/// The colour the mark and wordmark are drawn in: Looker's blue as picked while the accent is Blue, else the accent.
+pub fn logo_colour() -> u32 {
+    if accent() == Accent::Blue { BLUE } else { t().accent }
+}
+
 impl Accent {
-    pub const ALL: [Accent; 6] = [Accent::Orchid, Accent::Lime, Accent::Sky, Accent::Crimson, Accent::White, Accent::Custom];
-    /// Sky (2026-11-16, Looker Explorer 3.x; it was Looker's red, Crimson).
-    pub const DEFAULT: Accent = Accent::Sky;
+    pub const ALL: [Accent; 7] = [Accent::Orchid, Accent::Lime, Accent::Sky, Accent::Crimson, Accent::White, Accent::Blue, Accent::Custom];
+    /// Blue (2026-11-16, Looker Explorer 3.x; Sky for a day before, Looker's red, Crimson, before that).
+    pub const DEFAULT: Accent = Accent::Blue;
     /// The order the Appearance page shows them in: Looker's red first. `ALL` keeps `HUES`'s.
     /// White isn't offered any more; a setting of it reads as the default (`parse`).
-    pub const PICKER: [Accent; 5] = [Accent::Crimson, Accent::Orchid, Accent::Lime, Accent::Sky, Accent::Custom];
+    pub const PICKER: [Accent; 6] = [Accent::Blue, Accent::Crimson, Accent::Orchid, Accent::Lime, Accent::Sky, Accent::Custom];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -103,6 +114,7 @@ impl Accent {
             Accent::Sky => "Sky",
             Accent::Crimson => "Crimson",
             Accent::White => "White",
+            Accent::Blue => "Blue",
             Accent::Custom => "Custom",
         }
     }
@@ -436,8 +448,9 @@ fn themes(a: Accent) -> &'static [[Theme; 4]; 2] {
     if a == Accent::Custom {
         return custom_themes(custom());
     }
-    static TABLE: std::sync::OnceLock<[[[Theme; 4]; 2]; 5]> = std::sync::OnceLock::new();
-    &TABLE.get_or_init(|| std::array::from_fn(|i| build(Accent::ALL[i], &HUES[i])))[a as usize]
+    static TABLE: std::sync::OnceLock<[[[Theme; 4]; 2]; 6]> = std::sync::OnceLock::new();
+    // Blue's colours are worked out from `BLUE` as a Custom one would be (lightened to read in the dark themes).
+    &TABLE.get_or_init(|| std::array::from_fn(|i| if i < HUES.len() { build(Accent::ALL[i], &HUES[i]) } else { build(Accent::Blue, &custom_hue(BLUE)) }))[a as usize]
 }
 
 /// The themes for a Custom colour, worked out the first time it's asked for and kept (only the colours actually
@@ -639,7 +652,7 @@ mod tests {
     /// Every theme in every accent (Custom in all sorts of colours), plain and raised, keeps its contrast.
     #[test]
     fn every_accent_keeps_contrast() {
-        let mut all: Vec<(String, &[[Theme; 4]; 2])> = Accent::ALL[..5].iter().map(|a| (a.name().to_string(), themes(*a))).collect();
+        let mut all: Vec<(String, &[[Theme; 4]; 2])> = Accent::ALL[..6].iter().map(|a| (a.name().to_string(), themes(*a))).collect();
         all.extend(CUSTOMS.iter().map(|c| (format!("Custom {c:06X}"), custom_themes(*c))));
         for (name, set) in all {
             for (raised, row) in set.iter().enumerate() {
@@ -668,7 +681,8 @@ mod tests {
     fn crimson_is_as_drawn() {
         assert_eq!(themes(Accent::Crimson)[0][ThemeId::Dark as usize].content, DARK.content);
         assert_eq!(themes(Accent::Crimson)[0][ThemeId::Black as usize].accent, 0xF52524);
-        assert_eq!(Accent::DEFAULT, Accent::Sky);
+        assert_eq!(Accent::DEFAULT, Accent::Blue);
+        assert_eq!(themes(Accent::Blue)[0][ThemeId::Light as usize].accent, BLUE);
     }
 
     #[test]

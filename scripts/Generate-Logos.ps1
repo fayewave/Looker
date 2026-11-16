@@ -23,9 +23,11 @@ param(
     [string]$MarkSvg = (Join-Path $PSScriptRoot '..\brand\slices\looker_v3_icon.svg'),
     [string]$WordmarkSvg = (Join-Path $PSScriptRoot '..\brand\slices\looker_v3_wordmark.svg'),
     [string]$FullSvg = (Join-Path $PSScriptRoot '..\brand\slices\looker_v3_full.svg'),
-    # The mark's colour (hex): Sky as Looker draws it in the default theme (2026-11-16; it was the SVG's own red).
-    # Empty: the mark SVG's fill.
-    [string]$Fill = 'A5C3E8'
+    # The mark's colour (hex): Looker's blue, theme::BLUE (2026-11-16; Sky A5C3E8 for a day, the SVG's own red
+    # before). Empty: the mark SVG's fill.
+    [string]$Fill = '0006F0',
+    # The plate under the mark, which shows through its eye cut-outs (hex): white with the blue (black before).
+    [string]$Plate = 'FFFFFF'
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -153,7 +155,7 @@ function Draw-Icon([System.Drawing.Graphics]$g, [double]$x, [double]$y, [double]
     $s = $size / [Math]::Max($vbW, $vbH)
     $g.ScaleTransform([float]$s, [float]$s)
     $g.TranslateTransform([float](-$vbX), [float](-$vbY))
-    $plate = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::Black)
+    $plate = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, [Convert]::ToInt32($Plate.Substring(0, 2), 16), [Convert]::ToInt32($Plate.Substring(2, 2), 16), [Convert]::ToInt32($Plate.Substring(4, 2), 16)))
     $g.FillPath($plate, $platePath)
     $plate.Dispose()
     $brush = New-Object System.Drawing.SolidBrush($fillColor)

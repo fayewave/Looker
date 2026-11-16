@@ -588,9 +588,10 @@ impl App {
 
     pub(super) fn draw_title(&mut self, g: &Gfx) {
         let t = theme::t();
-        if self.icon_tint != t.accent {
-            self.icon = self.icon_pixels.as_ref().and_then(|i| tinted_icon(g, i, t.accent));
-            self.icon_tint = t.accent;
+        let logo = theme::logo_colour();
+        if self.icon_tint != logo {
+            self.icon = self.icon_pixels.as_ref().and_then(|i| tinted_icon(g, i, logo));
+            self.icon_tint = logo;
         }
         // Looker's wordmark beside the icon (the file's name is under the toolbar now: `draw_file_name`), in the
         // sidebar's top corner while the explorer's out (its tabs take the rest of the row), when it fits; with the
@@ -1149,20 +1150,30 @@ fn quarter_turns(turns: u8, cx: f32, cy: f32) -> windows_numerics::Matrix3x2 {
     }
 }
 
-/// The app icon's colour turned to `colour`, its black eyes kept (the mark in the accent). Each
-/// pixel is the icon's colour over black at some coverage, so its brightest channel over the colour's own says how
-/// much (the colour's own: the brightest of any opaque pixel).
+/// The app icon's plate turned to `colour`, its white eyes kept (the mark in the logo's colour).
+/// Each pixel is the plate's colour (the icon's commonest opaque one) over white at some coverage: the channel where
+/// the plate is darkest says how much.
 fn tinted_icon(g: &Gfx, i: &crate::imaging::Decoded, colour: u32) -> Option<ID2D1Bitmap1> {
-    let (r, gr, b) = ((colour >> 16) as u8 as f32, (colour >> 8) as u8 as f32, colour as u8 as f32);
     let mut px = i.frames[0].pixels.clone();
-    let full = px.chunks_exact(4).filter(|p| p[3] == 255).map(|p| p[0].max(p[1]).max(p[2])).max().unwrap_or(255).max(1) as f32;
+    let mut counts = std::collections::HashMap::new();
+    for p in px.chunks_exact(4).filter(|p| p[3] == 255) {
+        *counts.entry([p[0], p[1], p[2]]).or_insert(0u32) += 1;
+    }
+    let plate = counts.into_iter().max_by_key(|(_, n)| *n).map_or([255, 255, 255], |(c, _)| c);
+    let ch = (0..3).min_by_key(|&k| plate[k]).unwrap_or(2);
+    let span = (255.0 - plate[ch] as f32).max(1.0);
+    // BGRA, like the pixels.
+    let to = [colour as u8 as f32, (colour >> 8) as u8 as f32, (colour >> 16) as u8 as f32];
     for p in px.chunks_exact_mut(4) {
-        // Premultiplied BGRA: scaling the accent by the colour's share stays premultiplied.
-        let k = (p[0].max(p[1]).max(p[2]) as f32 / full).min(1.0);
         let a = p[3] as f32;
-        p[0] = (b * k).min(a).round() as u8;
-        p[1] = (gr * k).min(a).round() as u8;
-        p[2] = (r * k).min(a).round() as u8;
+        if a == 0.0 {
+            continue;
+        }
+        // Premultiplied: back to straight to measure, multiplied again after.
+        let k = ((255.0 - p[ch] as f32 * 255.0 / a) / span).clamp(0.0, 1.0);
+        for c in 0..3 {
+            p[c] = ((to[c] * k + 255.0 * (1.0 - k)) * a / 255.0).round().min(a) as u8;
+        }
     }
     g.bitmap(i.width, i.height, &px).ok()
 }
