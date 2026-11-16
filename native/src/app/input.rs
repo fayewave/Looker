@@ -1418,6 +1418,21 @@ impl App {
                                 }
                             }
                         }
+                        viewer::TIMER_STALE | viewer::TIMER_STALE2 => {
+                            let id = wp.0;
+                            let changed = if self.viewer.stale_timer == id {
+                                Some(self.viewer.on_stale_timer())
+                            } else {
+                                self.with_other(|a| (a.viewer.stale_timer == id).then(|| a.viewer.on_stale_timer())).flatten()
+                            };
+                            match changed {
+                                Some(true) => self.invalidate(),
+                                Some(false) => {}
+                                None => {
+                                    let _ = KillTimer(Some(self.hwnd), id);
+                                }
+                            }
+                        }
                         viewer::TIMER_SETTLE => {
                             self.viewer.on_settle_timer();
                             self.with_other(|a| a.viewer.on_settle_timer());

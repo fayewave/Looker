@@ -941,7 +941,7 @@ impl App {
 
     /// The photo is on screen to zoom and pan: there is one, and no file Looker can't open covers it.
     pub(super) fn photo_up(&self) -> bool {
-        self.view.has_content() && self.placeholder.is_none()
+        self.view.has_content() && self.placeholder.is_none() && !(self.viewer.shown.is_none() && (self.viewer.error.is_some() || self.viewer.loading()))
     }
 
     /// What the file actions (rename, delete, copy path, reveal) act on: the file covering the photo, else the

@@ -992,6 +992,11 @@ impl App {
         if self.viewer.shown.is_none() && self.viewer.error.is_some() && !self.archive_shown() && self.placeholder.is_none() {
             self.draw_cant_display(g);
         }
+        // Still decoding past the moment the last file's picture stays up (`Viewer::on_stale_timer`). Not for what
+        // draws its own view over the photo (a video's player, a document, an archive, text, a model).
+        if self.viewer.loading() && self.placeholder.is_none() && !self.archive_shown() && !self.video_shown() && !self.text_shown() && self.model.is_none() {
+            g.text(&wide("Loading\u{2026}"), &g.fonts.body, self.image_area(), rgb(theme::t().label), Align::Center);
+        }
         self.draw_placeholder(g);
         if ui_k > 0.0 {
             g.push_fade(ui_k, 1.0, 0.0, 0.0);

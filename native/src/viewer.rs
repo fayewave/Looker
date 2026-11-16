@@ -32,6 +32,10 @@ pub const TIMER_SETTLE: usize = 4;
 pub const TIMER_ANIM: usize = 3;
 /// The second preview's viewer's animation timer (app/previews.rs).
 pub const TIMER_ANIM2: usize = 20;
+/// The previous file's picture, kept up while the next one decodes, goes after `STALE_MS` (each viewer its own).
+pub const TIMER_STALE: usize = 21;
+pub const TIMER_STALE2: usize = 22;
+const STALE_MS: u32 = 400;
 const BURST_WINDOW: Duration = Duration::from_millis(200);
 const LOW_SETTLE: Duration = Duration::from_millis(50);
 const SHARP_SETTLE: Duration = Duration::from_millis(120);
@@ -215,6 +219,8 @@ pub struct Viewer {
     pub anim_frame: usize,
     /// Its animation timer's id: each preview's viewer has its own.
     pub anim_timer: usize,
+    /// Its stale-picture timer's id (`TIMER_STALE`/`TIMER_STALE2`).
+    pub stale_timer: usize,
     /// Space stopped the animation on its current frame.
     anim_paused: bool,
     forward: bool,
@@ -242,6 +248,7 @@ impl Viewer {
             error: None,
             anim_frame: 0,
             anim_timer: TIMER_ANIM,
+            stale_timer: TIMER_STALE,
             anim_paused: false,
             forward: true,
             last_nav: None,
@@ -351,7 +358,34 @@ impl Viewer {
             self.request(Key::new(&path, stamp, self.sharp), if burst { SHARP_SETTLE } else { Duration::ZERO });
         }
         self.schedule_preloads();
+        // The last file's picture stays up while this one decodes (no flash between photos), but not for long: under
+        // this file's name it would pass for it (a slow file, a network share).
+        unsafe {
+            if self.current_entry().is_none() && self.error.is_none() && self.shown.is_some() {
+                SetTimer(Some(self.hwnd), self.stale_timer, STALE_MS, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), self.stale_timer);
+            }
+        }
         out
+    }
+
+    /// `STALE_MS` after a `show`: the last file's picture, still up, goes (the page and "Loading…" instead).
+    /// True when that changed what's drawn.
+    pub fn on_stale_timer(&mut self) -> bool {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), self.stale_timer);
+        }
+        if self.current.is_some() && self.current_entry().is_none() && self.error.is_none() && self.shown.is_some() {
+            self.shown = None;
+            return true;
+        }
+        false
+    }
+
+    /// The current file is still decoding, nothing of it up yet ("Loading…").
+    pub fn loading(&self) -> bool {
+        self.current.is_some() && self.shown.is_none() && self.error.is_none()
     }
 
     pub fn close(&mut self) {

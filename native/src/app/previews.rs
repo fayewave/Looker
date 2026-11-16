@@ -58,6 +58,7 @@ impl Preview {
         pool.set_space(app.viewer.pool.output().space.clone());
         let mut viewer = Viewer::new(app.hwnd, pool);
         viewer.anim_timer = crate::viewer::TIMER_ANIM2;
+        viewer.stale_timer = crate::viewer::TIMER_STALE2;
         viewer.set_budget(((app.settings.cache_mb as usize) << 20) / 2);
         Box::new(Preview {
             viewer,
