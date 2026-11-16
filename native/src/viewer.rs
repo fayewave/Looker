@@ -30,6 +30,8 @@ use crate::pages::Layout;
 
 pub const TIMER_SETTLE: usize = 4;
 pub const TIMER_ANIM: usize = 3;
+/// The second preview's viewer's animation timer (app/previews.rs).
+pub const TIMER_ANIM2: usize = 20;
 const BURST_WINDOW: Duration = Duration::from_millis(200);
 const LOW_SETTLE: Duration = Duration::from_millis(50);
 const SHARP_SETTLE: Duration = Duration::from_millis(120);
@@ -211,6 +213,8 @@ pub struct Viewer {
     pub shown: Option<Rc<Entry>>,
     pub error: Option<String>,
     pub anim_frame: usize,
+    /// Its animation timer's id: each preview's viewer has its own.
+    pub anim_timer: usize,
     /// Space stopped the animation on its current frame.
     anim_paused: bool,
     forward: bool,
@@ -237,6 +241,7 @@ impl Viewer {
             shown: None,
             error: None,
             anim_frame: 0,
+            anim_timer: TIMER_ANIM,
             anim_paused: false,
             forward: true,
             last_nav: None,
@@ -705,7 +710,7 @@ impl Viewer {
         self.anim_paused = !self.anim_paused;
         if self.anim_paused {
             unsafe {
-                let _ = KillTimer(Some(self.hwnd), TIMER_ANIM);
+                let _ = KillTimer(Some(self.hwnd), self.anim_timer);
             }
         } else {
             self.arm_animation();
@@ -717,7 +722,7 @@ impl Viewer {
         self.anim_frame = 0;
         self.anim_paused = false;
         unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_ANIM);
+            let _ = KillTimer(Some(self.hwnd), self.anim_timer);
         }
         self.arm_animation();
     }
@@ -731,14 +736,14 @@ impl Viewer {
         if frames.len() > 1 {
             let delay = frames[self.anim_frame % frames.len()].1.max(10);
             unsafe {
-                SetTimer(Some(self.hwnd), TIMER_ANIM, delay, None);
+                SetTimer(Some(self.hwnd), self.anim_timer, delay, None);
             }
         }
     }
 
     pub fn next_frame(&mut self) -> bool {
         unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_ANIM);
+            let _ = KillTimer(Some(self.hwnd), self.anim_timer);
         }
         let Some(n) = self.current_entry().map(|e| e.frames.borrow().len()) else { return false };
         if n < 2 {

@@ -183,7 +183,8 @@ impl App {
         d.live_first = !d.live_first;
         self.dual = Some(d);
         self.explorer.focused = true;
-        self.update_shell_window();
+        // Saved at once: `preview_closed` now speaks for this pane (`save_tabs` notes which).
+        self.save_tabs();
         self.invalidate();
     }
 
@@ -505,6 +506,14 @@ impl App {
             .collect();
         other.set_next_tab_id(other.tabs.len() as u64);
         let active = self.settings.tab_active2.min(other.tabs.len() - 1);
+        // Saved with the second pane's keys: `preview_closed` was the second's, so the first (with the keys for now)
+        // takes `preview_closed2`, and the second pane gets the keys back below.
+        let second_had_keys = self.settings.pane_focus == 1;
+        if second_had_keys {
+            let s = &mut self.settings;
+            std::mem::swap(&mut s.preview_closed, &mut s.preview_closed2);
+            self.explorer.full = Ease::at([if s.preview_closed { 1.0 } else { 0.0 }]).over(EDGE_SECS);
+        }
         other.full = Ease::at([if self.settings.preview_closed2 { 1.0 } else { 0.0 }]).over(EDGE_SECS);
         self.dual = Some(Dual {
             other,
@@ -524,6 +533,7 @@ impl App {
             other_closed: self.settings.preview_closed2,
         });
         self.with_other(|a| a.unpark_tab(active));
+        self.focus_second = second_had_keys;
     }
 
     /// The settings' view of the panes, for `save_tabs`: (first pane's tabs, active, layouts) for the second pane, and

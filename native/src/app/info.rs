@@ -59,6 +59,19 @@ pub(super) struct Card {
 }
 
 impl Card {
+    /// Trades what it shows (a file's metadata, the scroll, a selection's summary) with another preview's card
+    /// (app/previews.rs); the width, its drag and the edits waiting are the window's.
+    pub(super) fn swap_view(&mut self, o: &mut Card) {
+        use std::mem::swap;
+        swap(&mut self.exif, &mut o.exif);
+        swap(&mut self.loading, &mut o.loading);
+        swap(&mut self.scroll, &mut o.scroll);
+        swap(&mut self.anim, &mut o.anim);
+        swap(&mut self.max_scroll, &mut o.max_scroll);
+        swap(&mut self.shown, &mut o.shown);
+        swap(&mut self.many, &mut o.many);
+    }
+
     pub fn new() -> Card {
         Card { exif: None, loading: None, scroll: 0.0, anim: None, max_scroll: 0.0, drag: None, settle: None, stretch: 0.0, spring: None, shown: None, many: Default::default(), edits: Default::default() }
     }
@@ -132,10 +145,6 @@ impl App {
 
     /// What the card takes from the right of the viewport (its width, margins included).
     pub(super) fn right_inset(&self) -> f32 {
-        // The other pane's preview has no info card beside it.
-        if self.other_band {
-            return self.band_right_gap();
-        }
         self.info_w() * self.slides.info.value() + self.band_right_gap()
     }
 
@@ -170,7 +179,11 @@ impl App {
 
     /// Slid out to the right by however much of it is hidden.
     fn info_card_rect(&self) -> D2D_RECT_F {
-        let v = self.viewport();
+        let mut v = self.viewport();
+        // Under one of two panes side by side, its band's right edge (it was the window's: under the other band).
+        if self.preview_below() {
+            v.right = v.right.min(self.band_span().1);
+        }
         let w = self.info_w();
         let dx = w * (1.0 - self.slides.info.value());
         // Stretched or bouncing at a limit, its far side goes with it a third as much, as the explorer's does.
@@ -214,6 +227,17 @@ impl App {
     }
 
     pub(super) fn on_exif(&mut self, r: ExifResult) {
+        // Asked for by the other pane's preview (app/previews.rs): its card takes it.
+        let asked = |a: &App| a.info_card.loading.as_ref().is_some_and(|(p, s)| *p == r.path && *s == r.stamp);
+        if !asked(self) && self.with_other(|a| asked(a)).unwrap_or(false) {
+            self.with_other(|a| a.take_exif(r));
+            self.invalidate();
+            return;
+        }
+        self.take_exif(r);
+    }
+
+    fn take_exif(&mut self, r: ExifResult) {
         if self.info_card.loading.as_ref().is_some_and(|(p, s)| *p == r.path && *s == r.stamp) {
             self.info_card.loading = None;
         }

@@ -175,10 +175,6 @@ impl App {
 
     /// What the strip takes from the bottom of the viewport.
     pub(super) fn bottom_inset(&self) -> f32 {
-        // The other pane's preview has no strip under it.
-        if self.other_band {
-            return 0.0;
-        }
         self.settings.strip_height * self.slides.strip.value()
     }
 

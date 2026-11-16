@@ -126,6 +126,9 @@ pub struct Settings {
     pub tab_layouts2: Vec<crate::explorer::Layout>,
     pub split: u8,
     pub split_share: f32,
+    /// Which of two panes had the keys (0 the first, 1 the second): `preview_closed` is that pane's,
+    /// `preview_closed2` the other's.
+    pub pane_focus: u8,
     /// How the explorer's date columns read (VEIL Transient's Date and Time options): the date, the time, and the
     /// year in two digits.
     pub date_show_date: bool,
@@ -199,6 +202,7 @@ impl Settings {
         next.tab_layouts2 = std::mem::take(&mut self.tab_layouts2);
         next.split = self.split;
         next.split_share = self.split_share;
+        next.pane_focus = self.pane_focus;
         next.info_visible = self.info_visible;
         next.info_width = self.info_width;
         next.explorer_visible = self.explorer_visible;
@@ -284,7 +288,7 @@ impl Backdrop {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, bars_opaque: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_other_files: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: 0.45, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, explorer_subfolders: false, explorer_hidden: false, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, date_show_date: true, date_show_time: true, date_two_digit_year: false, date_pad: true, date_align: true, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, text_scale: 1.0, ui_scale: 1.0, click_hides_ui: false }
+        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, bars_opaque: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_other_files: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: 0.45, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, explorer_subfolders: false, explorer_hidden: false, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, date_show_date: true, date_show_time: true, date_two_digit_year: false, date_pad: true, date_align: true, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, text_scale: 1.0, ui_scale: 1.0, click_hides_ui: false }
     }
 }
 
@@ -520,6 +524,7 @@ pub fn parse(text: &str) -> Settings {
             "tab_layouts2" => s.tab_layouts2 = v.split(',').filter(|k| !k.is_empty()).take(64).map(|k| crate::explorer::Layout::parse(k).0).collect(),
             "split" => s.split = v.parse::<u8>().unwrap_or(0).min(2),
             "split_share" => s.split_share = v.parse::<f32>().map_or(0.5, |f| f.clamp(0.1, 0.9)),
+            "pane_focus" => s.pane_focus = (v == "1") as u8,
             "tab_layouts" => s.tab_layouts = v.split(',').filter(|k| !k.is_empty()).take(64).map(|k| crate::explorer::Layout::parse(k).0).collect(),
             "explorer_dates" => {
                 s.date_show_date = v.contains('d');
@@ -657,6 +662,7 @@ pub fn format(s: &Settings) -> String {
     out.push_str(&format!("tab_layouts2={}\n", s.tab_layouts2.iter().map(|l| l.key()).collect::<Vec<_>>().join(",")));
     out.push_str(&format!("split={}\n", s.split));
     out.push_str(&format!("split_share={:.3}\n", s.split_share));
+    out.push_str(&format!("pane_focus={}\n", s.pane_focus));
     out.push_str(&format!(
         "explorer_dates={}{}{}{}{}\n",
         if s.date_show_date { "d" } else { "" },
@@ -887,6 +893,7 @@ mod tests {
             tab_layouts2: vec![crate::explorer::Layout::List, crate::explorer::Layout::Columns],
             split: 2,
             split_share: 0.375,
+            pane_focus: 1,
             date_show_date: false,
             date_show_time: true,
             date_two_digit_year: true,

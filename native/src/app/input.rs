@@ -1402,9 +1402,20 @@ impl App {
                                 self.invalidate();
                             }
                         }
-                        viewer::TIMER_ANIM => {
-                            if self.viewer.next_frame() {
-                                self.invalidate();
+                        viewer::TIMER_ANIM | viewer::TIMER_ANIM2 => {
+                            // Whichever preview's viewer it is (app/previews.rs); a stray one (its preview gone) stops.
+                            let id = wp.0;
+                            let stepped = if self.viewer.anim_timer == id {
+                                Some(self.viewer.next_frame())
+                            } else {
+                                self.with_other(|a| (a.viewer.anim_timer == id).then(|| a.viewer.next_frame())).flatten()
+                            };
+                            match stepped {
+                                Some(true) => self.invalidate(),
+                                Some(false) => {}
+                                None => {
+                                    let _ = KillTimer(Some(self.hwnd), id);
+                                }
                             }
                         }
                         viewer::TIMER_SETTLE => {
@@ -1484,6 +1495,10 @@ impl App {
                         self.with_other(|a| a.on_explorer_listed(*l));
                     } else {
                         self.on_explorer_listed(*l);
+                        // Restored with the second pane's keys (`restore_dual`): now the first pane has its place.
+                        if std::mem::take(&mut self.focus_second) {
+                            self.focus_other();
+                        }
                     }
                     Some(LRESULT(0))
                 }

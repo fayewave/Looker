@@ -3529,16 +3529,20 @@ impl App {
             None => (live, (Vec::new(), 0, Vec::new()), 0, self.settings.split_share),
         };
         // The other pane's preview open or closed (each pane has its own: app/previews.rs).
-        let closed2 = self.dual.as_ref().filter(|d| !d.closing_now()).map_or(self.settings.preview_closed2, |d| d.other_closed);
+        // `preview_closed` is the pane with the keys' (it swaps with the panes), so which pane that is goes too.
+        let live = self.dual.as_ref().filter(|d| !d.closing_now());
+        let closed2 = live.map_or(self.settings.preview_closed2, |d| d.other_closed);
+        let focus = live.map_or(0, |d| (!d.live_first) as u8);
         let s = &self.settings;
-        let now = (&first.0, first.1, &first.2, &second.0, second.1, &second.2, split, share, closed2);
-        if now != (&s.tabs, s.tab_active, &s.tab_layouts, &s.tabs2, s.tab_active2, &s.tab_layouts2, s.split, s.split_share, s.preview_closed2) {
+        let now = (&first.0, first.1, &first.2, &second.0, second.1, &second.2, split, share, closed2, focus);
+        if now != (&s.tabs, s.tab_active, &s.tab_layouts, &s.tabs2, s.tab_active2, &s.tab_layouts2, s.split, s.split_share, s.preview_closed2, s.pane_focus) {
             let s = &mut self.settings;
             (s.tabs, s.tab_active, s.tab_layouts) = first;
             (s.tabs2, s.tab_active2, s.tab_layouts2) = second;
             s.split = split;
             s.split_share = share;
             s.preview_closed2 = closed2;
+            s.pane_focus = focus;
             settings::save(&self.settings);
         }
     }

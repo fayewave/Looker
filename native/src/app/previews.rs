@@ -45,6 +45,8 @@ pub(super) struct Preview {
     renderer: crate::pages::Renderer,
     pages_wanted: bool,
     page_failed: std::collections::HashSet<(Key, usize)>,
+    /// What its info card shows (the file's metadata, scroll); edits waiting stay the window's.
+    card: info::Card,
 }
 
 impl Preview {
@@ -55,6 +57,7 @@ impl Preview {
         pool.set_window(app.hwnd);
         pool.set_space(app.viewer.pool.output().space.clone());
         let mut viewer = Viewer::new(app.hwnd, pool);
+        viewer.anim_timer = crate::viewer::TIMER_ANIM2;
         viewer.set_budget(((app.settings.cache_mb as usize) << 20) / 2);
         Box::new(Preview {
             viewer,
@@ -90,6 +93,7 @@ impl Preview {
             renderer: crate::pages::Renderer::start(app.hwnd),
             pages_wanted: false,
             page_failed: Default::default(),
+            card: info::Card::new(),
         })
     }
 
@@ -129,6 +133,7 @@ impl Preview {
         swap(&mut self.renderer, &mut app.renderer);
         swap(&mut self.pages_wanted, &mut app.pages_wanted);
         swap(&mut self.page_failed, &mut app.page_failed);
+        self.card.swap_view(&mut app.info_card);
     }
 
     /// Its folder is being watched for changes (the folder timer runs for it too).

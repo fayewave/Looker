@@ -794,6 +794,9 @@ pub struct App {
     drawing_other: bool,
     /// The other pane's preview is swapped in (app/previews.rs): its band has no info card or strip beside it.
     other_band: bool,
+    /// The panes came back from a save made with the second pane's keys: it gets them once the first pane has
+    /// listed its place (`restore_dual`; sooner, the tabs would be saved with the first pane nowhere).
+    focus_second: bool,
     /// A dragged tab's drop targets (panes.rs).
     tab_drop: panes::TabDropUi,
     /// "Open folder": show this folder's first image once its listing lands.
@@ -1747,6 +1750,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             dual: None,
             drawing_other: false,
             other_band: false,
+            focus_second: false,
             tab_drop: Default::default(),
             pending_folder: None,
             pending_cover: None,

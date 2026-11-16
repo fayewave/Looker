@@ -592,6 +592,8 @@ impl App {
             .draw_other_band(|a| {
                 a.draw_viewport_ui(&mut g, ui_k);
                 g.push_fade(ui_k, 1.0, 0.0, 0.0);
+                // Its own info card and strip (the toggles are the window's).
+                let panels = a.edit.is_none() && (a.draw_info(&g) | a.draw_strip(&g));
                 if a.viewer.current.is_some() && a.placeholder.is_none() {
                     if ui_on {
                         a.draw_page_bar(&g);
@@ -608,7 +610,7 @@ impl App {
                     a.draw_status(&g);
                 }
                 g.pop_fade();
-                a.view.animating() || a.video_animating() || a.audio_animating() || a.archive_animating() || a.model_animating() || a.fade.is_some()
+                panels || a.view.animating() || a.video_animating() || a.audio_animating() || a.archive_animating() || a.model_animating() || a.fade.is_some()
             })
             .unwrap_or(false);
         if editing {
