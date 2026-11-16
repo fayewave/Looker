@@ -80,23 +80,20 @@ use crate::view::View;
 
 /// The standard Windows 11 caption height (the C# app's compact TitleBar), caption buttons 46 × 32.
 const TITLE_H: f32 = 32.0;
-/// The toolbar's room above the photo (it sits over the photo's column, between the explorer and
-/// info cards, level with their tops, not across the window under the title bar): the cards' margin, then its
-/// buttons.
-const TOOLBAR_H: f32 = TOOLBAR_GAP + BUTTON_H + NAME_H;
+/// The room above the photo under the title bar's row: the file's name. The toolbar itself sits in the title bar's
+/// row over the photo's column (no empty row there; the explorer's tabs are the row on the left).
+const TOOLBAR_H: f32 = NAME_H;
 /// Under the toolbar's buttons, the file's name, centred over the photo's column (moved out of
 /// the title bar, which keeps the icon, "Looker" and Windows' buttons across the window).
 const NAME_H: f32 = 26.0;
-/// From the title bar to the toolbar's buttons: the cards' margin, so the buttons' tops line up with theirs.
-const TOOLBAR_GAP: f32 = 12.0;
 /// The photo's room is this far off the toolbar and the status row (or strip): the cards' margin, so it's even all round.
 const PREVIEW_PAD: f32 = 12.0;
 fn status_h() -> f32 { crate::gfx::tsr(28.0) }
 const CAPTION_W: f32 = 46.0;
-/// The toolbar's boxed buttons, as VEIL's screenshot app's: 32 square, 4 apart within a group, 12 between groups, 16 from
-/// the window's edges.
+/// The toolbar's boxed buttons, as VEIL's screenshot app's: 32 wide, 4 apart within a group, 12 between groups, 16 from the
+/// window's edges; 28 tall, to sit in the 32 of the title bar's row.
 const BUTTON_W: f32 = 32.0;
-const BUTTON_H: f32 = 32.0;
+const BUTTON_H: f32 = 28.0;
 const BAR_GAP: f32 = 4.0;
 /// Between the toolbar's groups: the same small gap as inside them (it was 12).
 const BAR_APART: f32 = BAR_GAP;

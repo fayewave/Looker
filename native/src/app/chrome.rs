@@ -115,17 +115,28 @@ impl App {
         rect(w - CAPTION_W * i, 0.0, CAPTION_W, TITLE_H)
     }
 
-    /// The toolbar's buttons' top edge: level with the cards' tops.
+    /// The toolbar's buttons' top edge: in the title bar's row, centred.
     pub(super) fn toolbar_y() -> f32 {
-        TITLE_H + TOOLBAR_GAP
+        (TITLE_H - BUTTON_H) / 2.0
     }
 
-    /// The span the toolbar's buttons run across: the photo's column, between the explorer card and the info card
-    /// (moving with them as they slide or are resized), a card's margin off each, 16 from the window's edges.
-    pub(super) fn toolbar_span(&self) -> (f32, f32) {
+    /// The photo's column: between the explorer card and the info card (moving with them as they slide or are
+    /// resized), a card's margin off each, 16 from the window's edges. The file's name, the strip's pills and the
+    /// status row run across it.
+    pub(super) fn column_span(&self) -> (f32, f32) {
         let (w, _) = self.size_dip();
         let left = self.left_inset().max(SIDE_PAD);
         let right = (w - self.right_inset().max(SIDE_PAD)).max(left);
+        (left, right)
+    }
+
+    /// The toolbar's span in the title bar's row: the column, clear of the title bar's icon on the left (the
+    /// explorer closed) and Windows' buttons on the right (the info card closed; open, they're over it).
+    pub(super) fn toolbar_span(&self) -> (f32, f32) {
+        let (w, _) = self.size_dip();
+        let (l, r) = self.column_span();
+        let left = l.max(44.0);
+        let right = r.min(w - CAPTION_W * 3.0 - 8.0).max(left);
         (left, right)
     }
 
@@ -463,7 +474,7 @@ impl App {
     pub(super) fn status_line(&self, g: &Gfx) -> (String, Option<D2D_RECT_F>) {
         const LINK: &str = STATUS_LINK;
         let (_, h) = self.size_dip();
-        let (span_l, span_r) = self.toolbar_span();
+        let (span_l, span_r) = self.column_span();
         let parts = self.status_parts();
         let counter = self.status_rank().map_or(0.0, |s| g.measure_tabular(&wide(&s), &g.fonts.caption) + 24.0);
         let room = (span_r - span_l - counter).max(0.0);
@@ -582,17 +593,22 @@ impl App {
 
     pub(super) fn draw_title(&mut self, g: &Gfx) {
         let t = theme::t();
-        let (w, _) = self.size_dip();
         if let Some(icon) = &self.icon {
             let x = g.snap(16.0);
             let y = g.snap((TITLE_H - 16.0) / 2.0);
             g.draw_bitmap(icon, rect(x, y, 16.0, 16.0), 1.0);
         }
-        // "Looker": the file's name is under the toolbar now (`draw_file_name`).
-        let fg = if self.active { rgb(t.text) } else { rgb(t.placeholder) };
-        // With the explorer out, in the sidebar's top corner (its tabs take the rest of the row).
-        let right = self.explorer.title_right.map_or(w - CAPTION_W * 3.0 - 16.0, |r| r - 8.0);
-        g.text(&wide("Looker"), &g.fonts.body, rect(44.0, 0.0, (right - 44.0).max(0.0), TITLE_H), fg, Align::Left);
+        // Looker's wordmark beside it (the file's name is under the toolbar now: `draw_file_name`), in the sidebar's
+        // top corner while the explorer's out (its tabs take the rest of the row), when it fits; with the explorer
+        // closed the toolbar takes the row after the icon. Dimmed with the window inactive, as the title was.
+        if let (Some(r), Some(bmp)) = (self.explorer.title_right, self.title_wordmark(g)) {
+            let size = unsafe { bmp.GetPixelSize() };
+            let h = super::landing::TITLE_WORDMARK_H;
+            let ww = h * size.width as f32 / size.height.max(1) as f32;
+            if 44.0 + ww <= r - 8.0 {
+                g.draw_bitmap(&bmp, rect(44.0, g.snap((TITLE_H - h) / 2.0), ww, h), if self.active { 1.0 } else { 0.55 });
+            }
+        }
 
         for (c, glyph) in [
             (Caption::Min, 0xE921u16),
@@ -651,10 +667,9 @@ impl App {
     fn draw_file_name(&self, g: &Gfx) {
         let Some(path) = self.placeholder.as_ref().map(|p| p.path.as_path()).or(self.current_path()) else { return };
         let t = theme::t();
-        let (l, r) = self.toolbar_span();
+        let (l, r) = self.column_span();
         let fg = if self.active { rgb(t.text) } else { rgb(t.placeholder) };
-        let y = Self::toolbar_y() + BUTTON_H;
-        ui::label(g, &file_name(path), &g.fonts.body, rect(l, y + 2.0, (r - l).max(0.0), NAME_H - 2.0), fg, Align::Center);
+        ui::label(g, &file_name(path), &g.fonts.body, rect(l, TITLE_H + 2.0, (r - l).max(0.0), NAME_H - 2.0), fg, Align::Center);
     }
 
     pub(super) fn draw_toolbar(&mut self, g: &Gfx) {
@@ -779,7 +794,7 @@ impl App {
         // The title bar's colour (dimmed with it when the window isn't active).
         let label = if self.active { rgb(theme::t().text) } else { rgb(theme::t().placeholder) };
         let counter_w = rank.as_ref().map_or(0.0, |s| g.measure_tabular(&wide(s), &g.fonts.caption) + 24.0);
-        let (span_l, span_r) = self.toolbar_span();
+        let (span_l, span_r) = self.column_span();
         g.text_tabular(&wide(&text), &g.fonts.caption, rect(span_l, y, (span_r - span_l - counter_w).max(0.0), row_h), label, Align::Left);
         if let Some(r) = link {
             self.hits.add(Hit::Reveal, r);
@@ -919,7 +934,7 @@ impl App {
             g.fill(D2D_RECT_F { top: self.content_bottom(), left: self.left_inset(), right: w - self.right_inset(), ..bg }, rgb(t.bar));
         }
         if self.chrome() {
-            let buttons_bottom = Self::toolbar_y() + BUTTON_H + NAME_H;
+            let buttons_bottom = TITLE_H + NAME_H;
             g.fill_vgradient(D2D_RECT_F { bottom: bg.top + buttons_bottom, ..bg }, &edge_out);
         }
         // The status text: 12 px, centred in its row (~16 px line).
@@ -983,8 +998,8 @@ impl App {
             // readout centred just above its seek bar.
             let (w, _) = self.size_dip();
             let (top, mid) = if self.chrome() {
-                let (l, r) = self.toolbar_span();
-                (Self::toolbar_y() + (BUTTON_H - ui::Toast::H) / 2.0, (l + r) / 2.0)
+                let (l, r) = self.column_span();
+                (TITLE_H + 4.0, (l + r) / 2.0)
             } else {
                 (16.0, w / 2.0)
             };

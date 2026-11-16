@@ -201,7 +201,7 @@ impl App {
         let bw = 72.0;
         let w = 16.0 + tw + 12.0 + bw + 8.0;
         // At the photo column's bottom left, where the status row now starts.
-        let pill = rect(self.toolbar_span().0, g.snap(bottom - PILL_H), w, PILL_H);
+        let pill = rect(self.column_span().0, g.snap(bottom - PILL_H), w, PILL_H);
         self.hits.add(pill_hit, pill);
         ui::shadow(g, pill, 8.0);
         g.fill_round(pill, 8.0, rgb(raised.popup));
