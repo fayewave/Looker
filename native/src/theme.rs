@@ -90,9 +90,10 @@ pub enum Accent {
     Custom,
 }
 
-/// Looker's blue as the author picked it (the "vibrant blue & white" logo concept, 2026-11-16): the mark's plate and the
-/// wordmark, and Blue's accent in the light themes; the dark themes lighten it to read on their pages.
-pub const BLUE: u32 = 0x0006F0;
+/// Looker's blue as the author picked it (the "vibrant blue & white" logo concept, 2026-11-16, then a step lighter: the
+/// concept's #0006F0 was hard to read on the dark pages): the mark's plate and the wordmark, and Blue's accent in
+/// the light themes; the dark themes lighten it further to read on their pages.
+pub const BLUE: u32 = 0x2B44FF;
 
 /// The colour the mark and wordmark are drawn in: Looker's blue as picked while the accent is Blue, else the accent.
 pub fn logo_colour() -> u32 {

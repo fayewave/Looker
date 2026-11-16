@@ -23,9 +23,9 @@ param(
     [string]$MarkSvg = (Join-Path $PSScriptRoot '..\brand\slices\looker_v3_icon.svg'),
     [string]$WordmarkSvg = (Join-Path $PSScriptRoot '..\brand\slices\looker_v3_wordmark.svg'),
     [string]$FullSvg = (Join-Path $PSScriptRoot '..\brand\slices\looker_v3_full.svg'),
-    # The mark's colour (hex): Looker's blue, theme::BLUE (2026-11-16; Sky A5C3E8 for a day, the SVG's own red
-    # before). Empty: the mark SVG's fill.
-    [string]$Fill = '0006F0',
+    # The mark's colour (hex): Looker's blue, theme::BLUE (2026-11-16; 0006F0 and Sky A5C3E8 briefly, the SVG's
+    # own red before). Empty: the mark SVG's fill.
+    [string]$Fill = '2B44FF',
     # The plate under the mark, which shows through its eye cut-outs (hex): white with the blue (black before).
     [string]$Plate = 'FFFFFF'
 )
