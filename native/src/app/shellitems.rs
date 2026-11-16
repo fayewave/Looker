@@ -54,8 +54,32 @@ pub(super) struct ShellRows {
     shapes: Option<HashMap<String, (String, f32)>>,
 }
 
-/// Before any is known: six rows, Looker's own width.
+/// Before any is known: six rows, Looker's own width; for files more (Windows gives them many: "Edit with...",
+/// "Open with", "Send to"...).
 const SHAPE_GUESS: &str = "iiiiii";
+const FILE_GUESS: &str = "iiiiiiiiii-iiii-iii";
+
+/// Files of a type not met yet borrow the shape of any file's menu (each new type showed the
+/// six-row guess, then grew): `kind_key` "jpg|one" files under "<file>|one" too. None for folders, drives and the
+/// background (theirs are already one kind).
+fn generic_key(kind_key: &str) -> Option<String> {
+    if kind_key == "bg" || kind_key.starts_with("<folder>|") || kind_key.starts_with("<drive>|") {
+        return None;
+    }
+    let count = kind_key.rsplit('|').next().unwrap_or("one");
+    Some(format!("<file>|{count}"))
+}
+
+/// The shape and width the spinner rows take for `kind_key`: its own, else any file's, else a guess.
+fn shape_for(shapes: &HashMap<String, (String, f32)>, kind_key: &str) -> (String, f32) {
+    if let Some(v) = shapes.get(kind_key) {
+        return v.clone();
+    }
+    match generic_key(kind_key) {
+        Some(g) => shapes.get(&g).cloned().unwrap_or((FILE_GUESS.to_string(), 0.0)),
+        None => (SHAPE_GUESS.to_string(), 0.0),
+    }
+}
 
 fn shapes_file() -> Option<std::path::PathBuf> {
     crate::settings::data_dir().map(|d| d.join("menu-shapes.txt"))
@@ -174,7 +198,7 @@ impl App {
         // None cached for this folder: spinner rows in the shape this kind of item had (anywhere), as wide.
         s.loading = !s.cache.contains_key(&s.key);
         s.kind_key = kind_key;
-        let width = if s.loading { s.shapes.get_or_insert_with(read_shapes).get(&s.kind_key).map_or(0.0, |v| v.1) } else { 0.0 };
+        let width = if s.loading { shape_for(s.shapes.get_or_insert_with(read_shapes), &s.kind_key).1 } else { 0.0 };
         let entries = self.shell_entries();
         self.show_menu(kind.clone(), entries, x, y);
         let (w, h) = self.size_dip();
@@ -191,7 +215,7 @@ impl App {
         let mut e = s.own.clone();
         s.keys.clear();
         if s.loading {
-            let shape = s.shapes.get_or_insert_with(read_shapes).get(&s.kind_key).map_or(SHAPE_GUESS.to_string(), |v| v.0.clone());
+            let shape = shape_for(s.shapes.get_or_insert_with(read_shapes), &s.kind_key).0;
             if !shape.is_empty() {
                 e.push(Entry::Separator);
                 e.extend(shape.chars().map(|c| if c == '-' { Entry::Separator } else { Entry::Loading }));
@@ -235,8 +259,14 @@ impl App {
             let width = ui::Menu::natural_width(g, &all);
             let kind_key = self.shell.kind_key.clone();
             let shapes = self.shell.shapes.get_or_insert_with(read_shapes);
-            if shapes.get(&kind_key).is_none_or(|(s, w)| *s != shape || (w - width).abs() > 0.5) {
-                shapes.insert(kind_key, (shape, width));
+            let mut changed = false;
+            for k in std::iter::once(kind_key.clone()).chain(generic_key(&kind_key)) {
+                if shapes.get(&k).is_none_or(|(s, w)| *s != shape || (w - width).abs() > 0.5) {
+                    shapes.insert(k, (shape.clone(), width));
+                    changed = true;
+                }
+            }
+            if changed {
                 write_shapes(shapes);
             }
         }

@@ -98,6 +98,8 @@ pub(super) struct Strip {
     max_scroll: f32,
     /// The (index, image count) the strip last centred on.
     centered: Option<(usize, usize)>,
+    /// The strip's width when it was centred (it follows the photo's column, which the cards narrow).
+    centered_w: f32,
     /// Following the current photo: the selection frame stays fixed in the middle and the cells slide under
     /// it. Off once the wheel scrolls the strip by hand (the frame then rides on the current photo's cell).
     following: bool,
@@ -113,6 +115,7 @@ impl Strip {
             min_scroll: 0.0,
             max_scroll: 0.0,
             centered: None,
+            centered_w: 0.0,
             following: true,
             drag: None,
         }
@@ -166,11 +169,14 @@ impl App {
         self.settings.strip_height * self.slides.strip.value()
     }
 
-    /// Slid down (under the status row, which clips it) by however much of it is hidden.
+    /// Slid down (under the status row, which clips it) by however much of it is hidden; across the photo's column
+    /// only, between the explorer and info cards, as the toolbar is.
     fn strip_rect(&self) -> D2D_RECT_F {
         let (w, _) = self.size_dip();
         let bottom = self.content_bottom() + self.settings.strip_height * (1.0 - self.slides.strip.value());
-        D2D_RECT_F { left: 0.0, top: bottom - self.settings.strip_height, right: w, bottom }
+        let left = self.left_inset().min(w);
+        let right = (w - self.right_inset()).max(left);
+        D2D_RECT_F { left, top: bottom - self.settings.strip_height, right, bottom }
     }
 
     /// The top of the strip's cells as it stands (sliding included), while any of it shows.
@@ -373,11 +379,14 @@ impl App {
         // Follow the current image: glide to centre it, or jump when it is more than a screen away.
         let sel = self.strip_selected();
         if let Some(i) = sel {
-            if self.strip.centered != Some((i, n)) {
+            // The column changed width (a card sliding or resized): still centred, at once.
+            let resized = self.strip.following && (self.strip.centered_w - view_w).abs() > 0.5;
+            if self.strip.centered != Some((i, n)) || resized {
                 let target = centre_on(i);
-                let animate = self.strip.centered.is_some() && (target - self.strip.target()).abs() <= view_w;
+                let animate = !resized && self.strip.centered.is_some() && (target - self.strip.target()).abs() <= view_w;
                 self.strip.scroll_to(target, animate);
                 self.strip.centered = Some((i, n));
+                self.strip.centered_w = view_w;
                 self.strip.following = true;
             }
         }
@@ -395,9 +404,10 @@ impl App {
         g.push_clip(r);
         g.push_hfade_layer(r, FADE_W, lf, rf);
         let mut videos = Vec::new();
+        let cells_from = self.hits.len();
         for i in first..last {
             let Some((path, stamp, cloud, img)) = self.strip_item(i) else { break };
-            let cell = rect(g.snap(SIDE + i as f32 * pitch - scroll), top, cw, ch);
+            let cell = rect(g.snap(r.left + SIDE + i as f32 * pitch - scroll), top, cw, ch);
             self.hits.add(Hit::StripCell(i), cell);
             let selected = sel == Some(i);
             let hover = self.fades.hover(Hit::StripCell(i), self.hover == Some(Hit::StripCell(i)));
@@ -475,6 +485,8 @@ impl App {
             }
         }
         g.pop_layer();
+        // A cell half past the strip's end can't be pressed over the card beside it.
+        self.hits.clip_since(cells_from, r);
         if !videos.is_empty() {
             self.want_meta(&videos);
         }

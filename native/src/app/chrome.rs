@@ -14,9 +14,9 @@ impl App {
         if self.chrome() {
             // Clean view gives the bars' room to the photo as they fade (`clean_k`).
             let (top, status) = (TITLE_H * self.clean_k, status_h() * self.clean_k);
-            D2D_RECT_F { left: 0.0, top, right: w, bottom: (h - status - self.bottom_inset()).max(top) }
+            D2D_RECT_F { left: 0.0, top, right: w, bottom: (h - status).max(top) }
         } else {
-            D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: (h - self.bottom_inset()).max(1.0) }
+            D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h.max(1.0) }
         }
     }
 
@@ -98,7 +98,8 @@ impl App {
         let pad = self.preview_pad();
         let bar = if self.chrome() { TOOLBAR_H * self.clean_k } else { 0.0 };
         let top = (v.top + bar + pad).min(v.bottom - 1.0);
-        let bottom = (v.bottom - pad).max(top + 1.0);
+        // The strip sits under the photo's column only: the cards run down past it.
+        let bottom = (v.bottom - pad - self.bottom_inset()).max(top + 1.0);
         D2D_RECT_F { left, top, right: (v.right - self.right_inset()).max(left + 1.0), bottom }
     }
 
