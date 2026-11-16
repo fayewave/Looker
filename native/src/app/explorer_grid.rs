@@ -7,10 +7,58 @@
 //! menus, type-ahead and the drag label work as in the list. What the shape changes is here: the arrow keys (Left
 //! and Right move along a line, Up and Down across), the selection rectangle and keeping the cursor in view.
 
+use std::time::Instant;
+
 use super::explorer::EField;
 use super::explorer_view::{FILTER_H, RowLook, row_h, row_look};
 use super::*;
 use crate::explorer::{self, Kind, Layout, Zoom};
+use crate::motion;
+
+/// How much a Ctrl+wheel step zooms while it eases: the view left grows (or shrinks) by this as it fades out, the
+/// new one comes from the inverse to its own size.
+const ZOOM_GROW: f32 = 1.2;
+
+/// Ctrl+wheel's change of view on its way (the one curve, `motion::EASE`): the view left (its layout, height and
+/// scroll) drawn fading out and zooming away from the pointer while the new one zooms in to its place. `s0`/`a0`:
+/// the left view's scale and opacity when it started (a step taken mid-way carries on from where the last was).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ZoomFade {
+    from: Layout,
+    from_h: u8,
+    from_scroll: f32,
+    up: bool,
+    at: (f32, f32),
+    start: Instant,
+    s0: f32,
+    a0: f32,
+}
+
+impl ZoomFade {
+    fn k(&self) -> f32 {
+        if !motion::enabled() {
+            return 1.0;
+        }
+        motion::progress(self.start)
+    }
+
+    fn grow(&self) -> f32 {
+        if self.up { ZOOM_GROW } else { 1.0 / ZOOM_GROW }
+    }
+
+    /// The new view's scale and opacity now.
+    fn incoming(&self) -> (f32, f32) {
+        let k = self.k();
+        let g = self.grow();
+        (1.0 / g + (1.0 - 1.0 / g) * k, k)
+    }
+
+    /// The left view's scale and opacity now.
+    fn outgoing(&self) -> (f32, f32) {
+        let k = self.k();
+        (self.s0 * (1.0 + (self.grow() - 1.0) * k), self.a0 * (1.0 - k))
+    }
+}
 
 /// A grid's shape this frame: where it is, its cells' size, how many in a line, and which way lines go (`across`:
 /// Explorer's List, filling down then across and scrolling sideways; else filling across then down).
@@ -92,7 +140,24 @@ impl Grid {
 impl App {
     /// Ctrl+wheel over the explorer: the next view bigger (`up`) or smaller, Details' heights among them (as
     /// Explorer's, with Looker's taller rows). Column view steps its rows' height only.
-    pub(super) fn explorer_zoom(&mut self, up: bool) {
+    /// The wheel with Ctrl over the files: a step per notch (a touchpad's travel adds up to one), zoomed about the
+    /// pointer at (x, y).
+    pub(super) fn explorer_zoom_wheel(&mut self, delta: f32, x: f32, y: f32) {
+        let e = &mut self.explorer;
+        if e.zoom_wheel != 0.0 && e.zoom_wheel.signum() != delta.signum() {
+            e.zoom_wheel = 0.0;
+        }
+        e.zoom_wheel += delta;
+        while self.explorer.zoom_wheel.abs() >= 120.0 {
+            let up = self.explorer.zoom_wheel > 0.0;
+            self.explorer.zoom_wheel -= 120.0f32.copysign(self.explorer.zoom_wheel);
+            self.explorer_zoom(up, Some((x, y)));
+        }
+    }
+
+    /// The next view bigger or smaller; `at`, the pointer, which the change zooms about (and whose row stays under
+    /// it).
+    pub(super) fn explorer_zoom(&mut self, up: bool, at: Option<(f32, f32)>) {
         let look = &self.explorer.look;
         if look.layout == Layout::Columns {
             let h = (look.height as i32 + if up { 1 } else { -1 }).clamp(1, explorer::HEIGHT_MAX as i32) as u8;
@@ -100,11 +165,23 @@ impl App {
             return;
         }
         let now = if look.layout == Layout::List { Zoom::Details(look.height) } else { Zoom::View(look.layout) };
+        let pos = at;
         let at = explorer::ZOOM.iter().position(|z| *z == now).unwrap_or(2);
         let to = if up { (at + 1).min(explorer::ZOOM.len() - 1) } else { at.saturating_sub(1) };
         if to == at {
             return;
         }
+        // What's drawn now, to fade out under the new view (from where a step still easing has got to).
+        let (from, from_h) = (self.explorer.look.layout, self.explorer.look.height);
+        let (from_scroll, _) = self.explorer.scroll_now();
+        let (s0, a0) = match self.explorer.zoom_fade {
+            Some(z) if z.k() < 1.0 => z.incoming(),
+            _ => (1.0, 1.0),
+        };
+        let under = pos.and_then(|(x, y)| match self.hits.at(x, y) {
+            Some(Hit::ExplorerRow(vi)) => Some((vi, x, y)),
+            _ => None,
+        });
         match explorer::ZOOM[to] {
             Zoom::Details(h) => {
                 self.set_layout(Layout::List);
@@ -112,9 +189,72 @@ impl App {
             }
             Zoom::View(l) => self.set_layout(l),
         }
-        // The cursor's row stays in sight in its new shape.
-        self.explorer.reveal = self.explorer.cursor.as_deref().and_then(|c| self.explorer.index_of(c));
+        // The row under the pointer stays under it; else the cursor's row stays in sight in its new shape.
+        self.explorer.zoom_anchor = under;
+        self.explorer.reveal = if under.is_some() { None } else { self.explorer.cursor.as_deref().and_then(|c| self.explorer.index_of(c)) };
+        self.explorer.zoom_fade = (motion::enabled() && !self.columns_on()).then(|| {
+            let at = pos.unwrap_or_else(|| {
+                let l = self.explorer.list_geom.map_or(D2D_RECT_F::default(), |(l, _, _)| l);
+                ((l.left + l.right) / 2.0, (l.top + l.bottom) / 2.0)
+            });
+            ZoomFade { from, from_h, from_scroll, up, at, start: Instant::now(), s0, a0 }
+        });
         self.invalidate();
+    }
+
+    /// The files in the view's layout: the columns, a grid view or Details.
+    fn draw_files(&mut self, g: &Gfx, body: D2D_RECT_F) -> bool {
+        if self.columns_on() {
+            self.draw_columns(g, body)
+        } else if self.explorer.look.layout.is_grid() {
+            self.draw_grid(g, body)
+        } else {
+            self.draw_list(g, body)
+        }
+    }
+
+    /// `draw_files`, with a Ctrl+wheel change easing in: the view left drawn first (its own layout, height and
+    /// scroll; its hits dropped) fading out as it zooms away from the pointer, the new one over it zooming in to
+    /// its place, both inside the list's area; the filter and count under them drawn once, still.
+    pub(super) fn draw_files_zooming(&mut self, g: &Gfx, body: D2D_RECT_F) -> bool {
+        let z = match self.explorer.zoom_fade {
+            Some(z) if z.k() < 1.0 && !self.columns_on() => z,
+            _ => {
+                self.explorer.zoom_fade = None;
+                return self.draw_files(g, body);
+            }
+        };
+        let footer_top = body.bottom - (FILTER_H + 16.0);
+        let area = D2D_RECT_F { bottom: footer_top, ..body };
+        let (ax, ay) = z.at;
+        let (s_out, a_out) = z.outgoing();
+        let (s_in, a_in) = z.incoming();
+        // The view left, in its own shape for a moment.
+        let e = &mut self.explorer;
+        let kept = (e.look.layout, e.look.height, e.scroll, e.anim.take(), e.reveal.take(), e.zoom_anchor.take(), e.max_scroll);
+        e.look.layout = z.from;
+        e.look.height = z.from_h;
+        e.scroll = z.from_scroll;
+        let mark = self.hits.len();
+        if a_out > 0.004 {
+            g.push_clip(area);
+            g.push_fade(a_out, s_out, ax, ay);
+            self.draw_files(g, body);
+            g.pop_fade();
+            g.pop_clip();
+        }
+        self.hits.truncate(mark);
+        let e = &mut self.explorer;
+        (e.look.layout, e.look.height, e.scroll, e.anim, e.reveal, e.zoom_anchor, e.max_scroll) = kept;
+        e.grid = None;
+        // The new one, pressed and hovered as drawn when it's settled.
+        g.push_clip(area);
+        g.push_fade(a_in, s_in, ax, ay);
+        self.draw_files(g, body);
+        g.pop_fade();
+        g.pop_clip();
+        self.draw_footer(g, body, footer_top, body.right - body.left >= 420.0);
+        true
     }
 
     /// An arrow key in the explorer: in a grid, along or across its lines; in Details, Up and Down a row. False when
@@ -222,6 +362,14 @@ impl App {
         let content = grid.content_len(n);
         let view = grid.view_len();
         self.explorer.max_scroll = (content - view).max(0.0);
+        if let Some((i, ax, ay)) = self.explorer.zoom_anchor.take() {
+            // The view changed under the pointer: the cell that was there stays on its line.
+            let line = (i / per) as f32 * grid.line_len();
+            let a = if across { ax - list.left } else { ay - list.top };
+            self.explorer.reveal = None;
+            self.explorer.anim = None;
+            self.explorer.scroll = (line + grid.line_len() / 2.0 - a).clamp(0.0, self.explorer.max_scroll);
+        }
         if let Some(i) = self.explorer.reveal.take() {
             let line = (i / per) as f32 * grid.line_len();
             let (cur, _) = self.explorer.scroll_now();

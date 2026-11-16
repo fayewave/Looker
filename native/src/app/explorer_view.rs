@@ -262,13 +262,7 @@ impl App {
         let top = self.draw_nav(g, main);
         let body = D2D_RECT_F { top, ..main };
         self.explorer.grid = None;
-        if self.columns_on() {
-            moving |= self.draw_columns(g, body);
-        } else if self.explorer.look.layout.is_grid() {
-            moving |= self.draw_grid(g, body);
-        } else {
-            moving |= self.draw_list(g, body);
-        }
+        moving |= self.draw_files_zooming(g, body);
         // The strip's flyout: its section's tree over the list, beside the strip, sliding and fading in.
         if open >= 0.5 && self.explorer.rail_fly.is_some() {
             self.explorer.rail_fly = None;
@@ -479,7 +473,7 @@ impl App {
     }
 
     /// The headers, the rows and the footer. True while the list scrolls.
-    fn draw_list(&mut self, g: &Gfx, body: D2D_RECT_F) -> bool {
+    pub(super) fn draw_list(&mut self, g: &Gfx, body: D2D_RECT_F) -> bool {
         let t = theme::t();
         let wide_footer = body.right - body.left >= 420.0;
         let footer_h = FILTER_H + 16.0; // one line always
@@ -579,6 +573,12 @@ impl App {
         let n = self.explorer.view.len();
         let content_h = n as f32 * rh;
         self.explorer.max_scroll = (content_h - view_h).max(0.0);
+        if let Some((i, _, ay)) = self.explorer.zoom_anchor.take() {
+            // The view changed under the pointer: the row that was there stays there.
+            self.explorer.reveal = None;
+            self.explorer.anim = None;
+            self.explorer.scroll = (i as f32 * rh + rh / 2.0 - (ay - list.top)).clamp(0.0, self.explorer.max_scroll);
+        }
         if let Some(i) = self.explorer.reveal.take() {
             let (top, bottom) = (i as f32 * rh, i as f32 * rh + rh);
             let (cur, _) = self.explorer.scroll_now();

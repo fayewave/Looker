@@ -109,6 +109,10 @@ impl<T: Copy + PartialEq> Hits<T> {
     pub fn len(&self) -> usize {
         self.items.len()
     }
+    /// Drops the hits added since there were `n` (something drawn that can't be pressed: a view fading out).
+    pub fn truncate(&mut self, n: usize) {
+        self.items.truncate(n);
+    }
     /// The hits added since there were `start` cut to `r` (a scrolled region's view): what scrolled out of it
     /// can't be pressed over what's beside it.
     pub fn clip_since(&mut self, start: usize, r: D2D_RECT_F) {

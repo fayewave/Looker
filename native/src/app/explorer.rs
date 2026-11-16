@@ -578,6 +578,13 @@ pub(super) struct Explorer {
     pub(super) list_geom: Option<(D2D_RECT_F, f32, (f32, f32))>,
     /// A grid view's shape this frame (`explorer_grid.rs`); None in Details and the columns.
     pub(super) grid: Option<super::explorer_grid::Grid>,
+    /// Ctrl+wheel's change of view easing in (`explorer_grid.rs`): the view left drawn fading out under the new one.
+    pub(super) zoom_fade: Option<super::explorer_grid::ZoomFade>,
+    /// The row under the pointer when the view changed and where the pointer was: the new view scrolls to keep it
+    /// there (taken by the next draw, as `reveal`).
+    pub(super) zoom_anchor: Option<(usize, f32, f32)>,
+    /// Wheel travel not yet a step (a touchpad's small deltas add up to a notch).
+    pub(super) zoom_wheel: f32,
     /// The hovered row's cells whose text is cut off (their rect and full text), the cell the pointer was last over,
     /// and the tabs whose titles are cut off: for full-text tooltips.
     pub(super) cell_tips: Vec<(D2D_RECT_F, String)>,
@@ -704,6 +711,9 @@ impl Explorer {
             marquee: None,
             list_geom: None,
             grid: None,
+            zoom_fade: None,
+            zoom_anchor: None,
+            zoom_wheel: 0.0,
             cell_tips: Vec::new(),
             tip_cell: None,
             row_pos: HashMap::new(),

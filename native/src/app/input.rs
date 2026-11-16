@@ -1111,7 +1111,7 @@ impl App {
                             Some(Hit::ExplorerList | Hit::ExplorerRow(_) | Hit::ColumnRow(..) | Hit::ColumnPane(_) | Hit::ColHeader(_) | Hit::ExplorerCard)
                         )
                     {
-                        self.explorer_zoom(delta > 0.0);
+                        self.explorer_zoom_wheel(delta as f32, x, y);
                         return Some(LRESULT(0));
                     }
                     // Column view: Shift (or the scrollbar under them) scrolls the columns sideways; a column
