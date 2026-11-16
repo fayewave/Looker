@@ -1376,7 +1376,10 @@ impl App {
                             let _ = KillTimer(Some(self.hwnd), explorer::TIMER_LOADING);
                             self.invalidate();
                         }
-                        TIMER_FOLDER => self.refresh_folder(),
+                        TIMER_FOLDER => {
+                            self.refresh_folder();
+                            self.with_other(|a| a.refresh_folder());
+                        }
                         super::explorer::TIMER_SPRING => self.spring_tick(),
                         slideshow::TIMER_SLIDESHOW => self.on_slideshow_timer(),
                         TIMER_UPDATES => {
@@ -1404,7 +1407,10 @@ impl App {
                                 self.invalidate();
                             }
                         }
-                        viewer::TIMER_SETTLE => self.viewer.on_settle_timer(),
+                        viewer::TIMER_SETTLE => {
+                            self.viewer.on_settle_timer();
+                            self.with_other(|a| a.viewer.on_settle_timer());
+                        }
                         TIMER_TRACE => {
                             let _ = KillTimer(Some(self.hwnd), TIMER_TRACE);
                             crate::trace::flush("1.5 s after the first frame");
@@ -1414,7 +1420,9 @@ impl App {
                     Some(LRESULT(0))
                 }
                 decode::WM_DECODED => {
+                    // Each preview takes what its own pool finished (app/previews.rs).
                     self.on_decoded();
+                    self.with_other(|a| a.on_decoded());
                     Some(LRESULT(0))
                 }
                 WM_CHAR => {
@@ -1480,7 +1488,7 @@ impl App {
                     Some(LRESULT(0))
                 }
                 crate::explorer::WM_FOLDER_CHANGED => {
-                    if self.folder_watch.is_some() {
+                    if self.folder_watch.is_some() || self.dual.as_ref().is_some_and(|d| d.preview.watching()) {
                         SetTimer(Some(self.hwnd), TIMER_FOLDER, explorer::REFRESH_MS, None);
                     }
                     Some(LRESULT(0))
@@ -1583,11 +1591,16 @@ impl App {
                 }
                 crate::pages::WM_PAGE_RENDERED => {
                     self.on_pages_rendered();
+                    self.with_other(|a| a.on_pages_rendered());
                     Some(LRESULT(0))
                 }
                 model::WM_MODEL_LOADED => {
                     let l = Box::from_raw(lp.0 as *mut model::Loaded);
-                    self.on_model_loaded(*l);
+                    if self.dual.as_ref().is_some_and(|d| d.preview.loads_model(&l.path)) && !self.model.as_ref().is_some_and(|m| m.path == l.path) {
+                        self.with_other(|a| a.on_model_loaded(*l));
+                    } else {
+                        self.on_model_loaded(*l);
+                    }
                     Some(LRESULT(0))
                 }
                 crate::spell::WM_SPELLED | crate::syntax::WM_CHECKED => {
@@ -1627,7 +1640,13 @@ impl App {
                 }
                 WM_LISTED => {
                     let listing = Box::from_raw(lp.0 as *mut Listing);
-                    self.on_listed(*listing);
+                    // The other pane's preview asked for this folder (and this one didn't): it's that one's.
+                    let theirs = !self.wants_listing(&listing.folder) && self.with_other(|a| a.wants_listing(&listing.folder)).unwrap_or(false);
+                    if theirs {
+                        self.with_other(|a| a.on_listed(*listing));
+                    } else {
+                        self.on_listed(*listing);
+                    }
                     Some(LRESULT(0))
                 }
                 WM_SIZE => {

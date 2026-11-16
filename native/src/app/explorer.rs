@@ -1229,12 +1229,6 @@ impl App {
             return;
         }
         self.explorer.full.set([to], Instant::now());
-        // Opening, it goes under the pane with the keys and stays there.
-        if to < 0.5
-            && let Some(d) = self.dual.as_mut()
-        {
-            d.band_first = Some(d.live_first);
-        }
         if to > 0.5 {
             // Nothing plays unseen; the keys are the explorer's.
             if let Some(p) = self.player().filter(|p| p.playing()) {
@@ -1249,17 +1243,6 @@ impl App {
     /// Closes the preview (the explorer takes the whole window, in browse mode) or opens it again, showing the row
     /// with the cursor.
     pub(super) fn toggle_preview(&mut self) {
-        // Open under the other of two panes side by side: it comes under this one (the one with the keys), showing
-        // this pane's cursor, rather than closing (the other pane's button closed it).
-        if !self.preview_closed()
-            && let Some(d) = self.dual.as_mut().filter(|d| d.across && !d.band_under(d.live_first))
-        {
-            d.band_first = Some(d.live_first);
-            self.layout_changed();
-            self.preview_cursor();
-            self.invalidate();
-            return;
-        }
         let close = !self.preview_closed();
         self.settings.preview_closed = close;
         settings::save(&self.settings);
@@ -3545,14 +3528,17 @@ impl App {
             }
             None => (live, (Vec::new(), 0, Vec::new()), 0, self.settings.split_share),
         };
+        // The other pane's preview open or closed (each pane has its own: app/previews.rs).
+        let closed2 = self.dual.as_ref().filter(|d| !d.closing_now()).map_or(self.settings.preview_closed2, |d| d.other_closed);
         let s = &self.settings;
-        let now = (&first.0, first.1, &first.2, &second.0, second.1, &second.2, split, share);
-        if now != (&s.tabs, s.tab_active, &s.tab_layouts, &s.tabs2, s.tab_active2, &s.tab_layouts2, s.split, s.split_share) {
+        let now = (&first.0, first.1, &first.2, &second.0, second.1, &second.2, split, share, closed2);
+        if now != (&s.tabs, s.tab_active, &s.tab_layouts, &s.tabs2, s.tab_active2, &s.tab_layouts2, s.split, s.split_share, s.preview_closed2) {
             let s = &mut self.settings;
             (s.tabs, s.tab_active, s.tab_layouts) = first;
             (s.tabs2, s.tab_active2, s.tab_layouts2) = second;
             s.split = split;
             s.split_share = share;
+            s.preview_closed2 = closed2;
             settings::save(&self.settings);
         }
     }

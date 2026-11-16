@@ -546,25 +546,39 @@ impl App {
         // Looker draws solid over it, as with the backdrop off ("super bright" inactive).
         theme::set_glass(g.glass() && self.fullscreen.is_none() && self.active, g.space().is_scrgb());
         let hole = (theme::glass() && self.edit.is_none()).then(|| self.explorer_glass_rect()).flatten();
-        let keep = (hole.is_some() && self.preview_below()).then(|| {
+        let mut keep = Vec::new();
+        if hole.is_some() && self.preview_below() {
             let (l, r) = self.band_span();
-            let top = self.preview_band_top();
-            D2D_RECT_F { left: l, top, right: r, bottom: self.size_dip().1 }
-        });
-        g.begin(self.theme().content, theme::page_alpha(), hole, keep);
+            keep.push(D2D_RECT_F { left: l, top: self.preview_band_top(), right: r, bottom: self.size_dip().1 });
+            keep.extend(self.other_band_rect());
+        }
+        g.begin(self.theme().content, theme::page_alpha(), hole, &keep);
         // Bottom to top: hits added later win.
         // The preview closed: the explorer is the whole window and nothing of the preview is drawn; closing or
         // opening, the explorer is drawn over it (after its bars) as it slides, and it fades into the page.
         // (Under the list, browse mode's preview isn't covered: the explorer leaves its band free.)
         let gone = if self.preview_below() { 0.0 } else { self.preview_gone() };
         let hidden = self.preview_hidden();
+        // Two panes side by side, the other's preview open too (app/previews.rs): its photo goes into the photo layer
+        // first, then this one's.
+        let other_photo = self
+            .draw_other_band(|a| {
+                a.prepare_model(&g);
+                a.prepare_video(&g);
+                a.prepare_audio(&g);
+                a.prepare_archive(&g);
+                a.prepare_text();
+                a.prepare_subtitles(&g);
+                a.draw_viewport_photo(&mut g)
+            })
+            .unwrap_or(false);
+        let photo = !hidden && self.draw_viewport_photo(&mut g);
+        // The UI layer starts here, once (under HDR, the 8-bit layer over the photo layer): without it the UI went
+        // into the photo layer, washed out, and frames failed to present (3.0.14.0's frozen window). With no photo
+        // anywhere it's opaque in the page's colour.
+        g.begin_ui(if photo || other_photo { None } else { Some(self.theme().content) });
         if !hidden {
-            self.draw_viewport(&mut g, ui_k);
-        } else {
-            // `draw_viewport` starts the UI layer (under HDR, the 8-bit layer over the photo layer): without it the
-            // UI went into the photo layer, washed out, and frames failed to present (3.0.14.0's frozen window).
-            // No photo shows, so the layer is opaque in the page's colour.
-            g.begin_ui(Some(self.theme().content));
+            self.draw_viewport_ui(&mut g, ui_k);
         }
         g.push_fade(ui_k, 1.0, 0.0, 0.0);
         let editing = self.edit.is_some();
@@ -574,6 +588,29 @@ impl App {
         let mut card_moving = info_moving | (!editing && gone <= 0.0 && self.draw_explorer(&g));
         self.fades.instant_out = false;
         let strip_moving = !editing && !hidden && self.draw_strip(&g);
+        let other_moving = self
+            .draw_other_band(|a| {
+                a.draw_viewport_ui(&mut g, ui_k);
+                g.push_fade(ui_k, 1.0, 0.0, 0.0);
+                if a.viewer.current.is_some() && a.placeholder.is_none() {
+                    if ui_on {
+                        a.draw_page_bar(&g);
+                    }
+                    a.draw_view_cube(&g);
+                    a.draw_video_flash(&g);
+                    a.draw_video_bar(&g);
+                    if ui_on {
+                        a.draw_motion_bar(&g);
+                    }
+                }
+                if a.chrome() && ui_on {
+                    a.draw_toolbar(&g);
+                    a.draw_status(&g);
+                }
+                g.pop_fade();
+                a.view.animating() || a.video_animating() || a.audio_animating() || a.archive_animating() || a.model_animating() || a.fade.is_some()
+            })
+            .unwrap_or(false);
         if editing {
             self.draw_edit_panel(&g);
         } else if !hidden && self.viewer.current.is_some() && self.placeholder.is_none() {
@@ -624,7 +661,7 @@ impl App {
             self.a11y_publish(t, texts_at_page, texts_at_overlays);
         }
         self.pump_thumbs();
-        if text_moving || self.view.animating() || self.fades.moving || overlays_moving || card_moving || strip_moving || sliding || self.clean_moving() || page_moving || self.fade.is_some() || self.video_animating() || self.motion_animating() || self.audio_animating() || self.archive_animating() || self.model_animating() {
+        if other_moving || text_moving || self.view.animating() || self.fades.moving || overlays_moving || card_moving || strip_moving || sliding || self.clean_moving() || page_moving || self.fade.is_some() || self.video_animating() || self.motion_animating() || self.audio_animating() || self.archive_animating() || self.model_animating() {
             self.invalidate();
         }
     }
@@ -851,13 +888,14 @@ impl App {
         }
     }
 
-    pub(super) fn draw_viewport(&mut self, g: &mut Gfx, ui_k: f32) {
+    /// The preview's photo layer: its background and the photo (a page, a video's picture, a model). False with
+    /// nothing showing (the bare page: no home page since 3.0.18.0). `render` then starts the UI layer, and
+    /// `draw_viewport_ui` draws what goes over the photo.
+    pub(super) fn draw_viewport_photo(&mut self, g: &mut Gfx) -> bool {
         let v = self.viewport();
-        self.hits.add(Hit::Viewport, v);
+        self.hits.add(Hit::Viewport, if self.preview_below() { self.photo_layer() } else { v });
         if self.viewer.current.is_none() {
-            // Nothing showing (no home page since 3.0.18.0): the bare page (tinted as every grey is since 3.0.29.0).
-            g.begin_ui(Some(self.theme().content));
-            return;
+            return false;
         }
         let bg = self.photo_layer();
         if self.audio_shown() {
@@ -935,8 +973,15 @@ impl App {
         if self.placeholder.is_none() {
             self.draw_fade(g, bg);
         }
-        // The photo layer ends here (see Gfx::begin_ui).
-        g.begin_ui(None);
+        true
+    }
+
+    /// What goes over the preview's photo, in the UI layer (after `draw_viewport_photo` and `Gfx::begin_ui`).
+    pub(super) fn draw_viewport_ui(&mut self, g: &mut Gfx, ui_k: f32) {
+        if self.viewer.current.is_none() {
+            return;
+        }
+        let bg = self.photo_layer();
         self.draw_audio(g);
         self.draw_text_view(g);
         self.draw_archive(g);

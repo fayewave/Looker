@@ -229,6 +229,11 @@ impl App {
         let gone = if below { 1.0 } else { self.preview_gone() };
         let band_top = if below { self.preview_band_top().min(card.bottom) } else { card.bottom };
         let band = below && band_top < card.bottom;
+        // Two panes side by side: the other pane's preview has a band of its own under it (app/previews.rs).
+        let other_top = (below && self.other_band_shown())
+            .then(|| self.dual.as_ref().map(|d| (card.bottom - self.preview_band_h() * (1.0 - d.other.full.value(Instant::now())[0])).round()))
+            .flatten()
+            .filter(|t| *t < card.bottom);
         let frame = D2D_RECT_F { left: card.left - OFF, top: card.top - OFF, right: card.right + OFF * gone, bottom: card.bottom + OFF };
         let inner = D2D_RECT_F { left: card.left, top: card.top, right: card.right - 1.0, bottom: card.bottom };
         // The title bar's row: the tabs run along it, and the sidebar keeps it clear for the title bar's icon and
@@ -256,16 +261,25 @@ impl App {
         // The list side, and the preview's band cut out of its bottom: under the pane with the keys only, two side
         // by side (the other runs on down beside it), else across.
         let main_full = D2D_RECT_F { left: side.right + 1.0, ..inner };
+        let spans = self.pane_spans(main_full);
+        // A band at the list side's right edge runs on to the card's (the window's).
+        let to_edge = |(l, r): (f32, f32)| (l, if r >= main_full.right - 0.5 { card.right } else { r });
         let band_r = band.then(|| {
-            let (l, mut r) = self.pane_band_span(main_full).unwrap_or((main_full.left, main_full.right));
-            if r >= main_full.right - 0.5 {
-                r = card.right;
-            }
+            let (l, r) = to_edge(spans.map_or((main_full.left, main_full.right), |s| s.0));
             D2D_RECT_F { left: l, top: band_top, right: r, bottom: card.bottom }
         });
+        let other_r = other_top.zip(spans).map(|(top, s)| {
+            let (l, r) = to_edge(s.1);
+            D2D_RECT_F { left: l, top, right: r, bottom: card.bottom }
+        });
         self.explorer.band_span = band_r.map(|b| (b.left, b.right));
-        // The card (and its hit) everywhere but the band: above it, and either side of it.
-        let parts = card_parts(frame, band_r);
+        if let Some(d) = self.dual.as_mut() {
+            // Kept even while closed (it's where its band slides up from).
+            d.other.band_span = spans.map(|s| to_edge(s.1));
+        }
+        let bands: Vec<D2D_RECT_F> = band_r.into_iter().chain(other_r).collect();
+        // The card (and its hit) everywhere but the bands: above them, and beside them.
+        let parts = card_parts(frame, &bands);
         for p in &parts {
             self.hits.add(Hit::ExplorerCard, D2D_RECT_F { left: p.left.max(card.left), top: p.top.max(card.top), right: p.right.min(card.right), bottom: p.bottom.min(card.bottom) });
         }
@@ -277,9 +291,9 @@ impl App {
                 ui::glass_card(g, frame);
                 g.pop_clip();
             }
-            // The band's outline: along its top, and down its sides where nothing else draws a line.
-            if let Some(b) = band_r {
-                let t = theme::t();
+            // Each band's outline: along its top (its sides are the sidebar's edge and the splitter).
+            let t = theme::t();
+            for b in &bands {
                 crate::ui::hairline_h(g, b.left, b.top - g.px(), b.right - b.left, t.divider);
             }
         }
@@ -317,7 +331,8 @@ impl App {
         }
         // One pane, or two (app/panes.rs): the pane over the band stops at its top.
         let band_cut = band_r.map(|b| b.top - 1.0);
-        moving |= self.draw_panes(g, main_full, frame_inner, band_cut);
+        let other_cut = other_r.map(|b| b.top - 1.0);
+        moving |= self.draw_panes(g, main_full, frame_inner, band_cut, other_cut);
         // The strip's flyout: its section's tree over the list, beside the strip, sliding and fading in.
         if open >= 0.5 && self.explorer.rail_fly.is_some() {
             self.explorer.rail_fly = None;
@@ -1788,14 +1803,24 @@ pub(super) fn row_look(r: &explorer::Row, icon_h: f32) -> RowLook {
 
 /// The explorer card's `frame` less the preview's `band` cut out of its bottom: the part above it and those either
 /// side of it.
-fn card_parts(frame: D2D_RECT_F, band: Option<D2D_RECT_F>) -> Vec<D2D_RECT_F> {
-    let Some(b) = band else { return vec![frame] };
-    let mut v = vec![D2D_RECT_F { bottom: b.top, ..frame }];
-    if b.left > frame.left {
-        v.push(D2D_RECT_F { top: b.top, right: b.left, ..frame });
+fn card_parts(frame: D2D_RECT_F, bands: &[D2D_RECT_F]) -> Vec<D2D_RECT_F> {
+    if bands.is_empty() {
+        return vec![frame];
     }
-    if b.right < frame.right {
-        v.push(D2D_RECT_F { top: b.top, left: b.right, ..frame });
+    // Columns between every band edge, each running down to the top of the band under it (or the frame's bottom).
+    let mut xs = vec![frame.left, frame.right];
+    for b in bands {
+        xs.push(b.left.clamp(frame.left, frame.right));
+        xs.push(b.right.clamp(frame.left, frame.right));
     }
-    v
+    xs.sort_by(|a, b| a.total_cmp(b));
+    xs.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+    xs.windows(2)
+        .filter(|w| w[1] - w[0] >= 0.01)
+        .map(|w| {
+            let mid = (w[0] + w[1]) / 2.0;
+            let bottom = bands.iter().filter(|b| b.left <= mid && mid <= b.right).map(|b| b.top).fold(frame.bottom, f32::min);
+            D2D_RECT_F { left: w[0], top: frame.top, right: w[1], bottom }
+        })
+        .collect()
 }

@@ -99,7 +99,7 @@ fn thousands(v: usize) -> String {
 }
 
 pub(super) struct Loaded {
-    path: PathBuf,
+    pub(super) path: PathBuf,
     mesh: Result<Arc<Mesh>, String>,
 }
 

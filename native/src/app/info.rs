@@ -132,6 +132,10 @@ impl App {
 
     /// What the card takes from the right of the viewport (its width, margins included).
     pub(super) fn right_inset(&self) -> f32 {
+        // The other pane's preview has no info card beside it.
+        if self.other_band {
+            return self.band_right_gap();
+        }
         self.info_w() * self.slides.info.value() + self.band_right_gap()
     }
 
@@ -185,6 +189,15 @@ impl App {
 
     /// The space for the image changed (window size, a card shown, hidden or resized): refit and decode for it.
     pub(super) fn layout_changed(&mut self) {
+        self.layout_preview();
+        // The other pane's preview beside this one is laid out too (app/previews.rs).
+        if !self.other_band && self.dual.as_ref().is_some_and(|d| d.across) {
+            self.with_other(|a| a.layout_preview());
+        }
+    }
+
+    /// The preview swapped in fits its photo to its room.
+    fn layout_preview(&mut self) {
         let (vw, vh) = self.view_size();
         self.view.set_viewport(vw, vh, self.scale() as f64);
         let (bw, bh) = self.fit_box();

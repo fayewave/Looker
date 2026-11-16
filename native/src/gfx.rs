@@ -567,9 +567,9 @@ impl Gfx {
 
     /// Starts a frame with the photo layer: `bg` fills the window, at `alpha` with Mica (Windows' backdrop shows
     /// through), and `hole` is left clear (the explorer's card, whose own see-through fill goes there, so the
-    /// page doesn't show through it twice), but for `keep` (the preview's band cut out of the card). Under scRGB,
+    /// page doesn't show through it twice), but for `keep` (the previews' bands cut out of the card). Under scRGB,
     /// `begin_ui` must follow once the photo layer is drawn.
-    pub fn begin(&self, bg: u32, alpha: f32, hole: Option<D2D_RECT_F>, keep: Option<D2D_RECT_F>) {
+    pub fn begin(&self, bg: u32, alpha: f32, hole: Option<D2D_RECT_F>, keep: &[D2D_RECT_F]) {
         let alpha = if self.glass { alpha.clamp(0.0, 1.0) } else { 1.0 };
         self.glass_frame.set(alpha < 1.0);
         let frame = self.frame.get() + 1;
@@ -589,8 +589,8 @@ impl Gfx {
             if let (true, Some(h)) = (alpha < 1.0, hole) {
                 self.dev.dc.SetTransform(&windows_numerics::Matrix3x2::identity());
                 self.fill_copy(h, D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 });
-                if let Some(k) = keep {
-                    self.fill_copy(k, page);
+                for k in keep {
+                    self.fill_copy(*k, page);
                 }
             }
         }

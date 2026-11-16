@@ -33,6 +33,7 @@ mod model;
 mod motionphoto;
 mod page;
 mod panes;
+mod previews;
 mod rip;
 mod shellitems;
 mod shellwindow;
@@ -791,6 +792,8 @@ pub struct App {
     dual: Option<panes::Dual>,
     /// The pane without the keys is drawing (`draw_other_pane`): its front tab has no accent wash.
     drawing_other: bool,
+    /// The other pane's preview is swapped in (app/previews.rs): its band has no info card or strip beside it.
+    other_band: bool,
     /// A dragged tab's drop targets (panes.rs).
     tab_drop: panes::TabDropUi,
     /// "Open folder": show this folder's first image once its listing lands.
@@ -1129,6 +1132,13 @@ impl App {
         }
     }
 
+    /// A folder's listing is this preview's: it's opening that folder, or showing a file in it.
+    pub(super) fn wants_listing(&self, folder: &Path) -> bool {
+        self.pending_folder.as_deref().is_some_and(|f| crate::explorer::same_path(f, folder))
+            || self.viewer.listing.as_ref().is_some_and(|l| crate::explorer::same_path(&l.folder, folder))
+            || self.viewer.current.as_ref().and_then(|(p, _)| p.parent()).is_some_and(|p| crate::explorer::same_path(p, folder))
+    }
+
     fn on_listed(&mut self, listing: Listing) {
         if self.pending_folder.as_deref().is_some_and(|f| crate::explorer::same_path(f, &listing.folder)) {
             // "Open folder": its first image becomes current, with the listing it came from.
@@ -1450,9 +1460,24 @@ impl App {
             crate::trace::mark(format!("device switch failed: {e}"));
             return;
         }
-        self.viewer.reupload(g);
         self.thumbs.device_lost();
         self.landing.device_lost();
+        self.preview_device_lost();
+        self.with_other(|a| a.preview_device_lost());
+        self.icon = None;
+        self.icon_tint = u32::MAX;
+        self.render();
+        if let Some(g) = &self.gfx {
+            let _ = g.commit_swap();
+        }
+        crate::trace::mark("switched to the hardware device");
+    }
+
+    /// The preview's bitmaps were made on the device just replaced: made again on the new one.
+    fn preview_device_lost(&mut self) {
+        if let Some(g) = self.gfx.as_ref() {
+            self.viewer.reupload(g);
+        }
         if let Some(m) = &mut self.model {
             m.device_lost();
         }
@@ -1466,13 +1491,6 @@ impl App {
             a.device_lost();
         }
         self.text.device_lost();
-        self.icon = None;
-        self.icon_tint = u32::MAX;
-        self.render();
-        if let Some(g) = &self.gfx {
-            let _ = g.commit_swap();
-        }
-        crate::trace::mark("switched to the hardware device");
     }
 
     /// The window may be on another monitor, or this one's colour mode changed (HDR, Auto Color Management,
@@ -1485,6 +1503,9 @@ impl App {
             std::thread::spawn(move || crate::colour::refresh_peak(HMONITOR(m as _)));
         }
         self.viewer.pool.set_space(space.clone());
+        if let Some(d) = &self.dual {
+            d.preview.set_space(space.clone());
+        }
         let Some(g) = &mut self.gfx else { return };
         if *g.space() == space {
             return;
@@ -1497,6 +1518,7 @@ impl App {
             }
         };
         self.viewer.colour_changed();
+        self.with_other(|a| a.viewer.colour_changed());
         self.render();
         if new_chain {
             if let Some(g) = &self.gfx {
@@ -1707,6 +1729,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             explorer: explorer::Explorer::new(),
             dual: None,
             drawing_other: false,
+            other_band: false,
             tab_drop: Default::default(),
             pending_folder: None,
             pending_cover: None,

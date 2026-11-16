@@ -6,7 +6,7 @@
 //! target to the next, and the tab floats under the pointer.
 //!
 //! The pane with the keys *is* `App::explorer` (every explorer function works on it unchanged); the other one's
-//! state waits in `Dual::other` and is swapped in field by field (`explorer::swap_pane`) to draw it, to give it the
+//! state waits in `Dual::other` (its preview in `Dual::preview`) and is swapped in field by field (`App::swap_whole`) to draw it, to give it the
 //! keys (a press in it, Tab), or to hand it what arrives for it in the background (`with_other`: its listing, its
 //! search, its folder changing, recognised by `Explorer::pane_key`, the top bits of its serials). It draws with
 //! fades of its own; its hits fold into one `Hit::OtherPane` (its hover is `Dual::other_hover`, looked up in its own
@@ -98,9 +98,10 @@ pub(super) struct Dual {
     other_hits: Vec<(Hit, D2D_RECT_F)>,
     /// What the pointer is over in the other pane (lit while it draws).
     other_hover: Option<Hit>,
-    /// Side by side: the preview's band is under the first pane (else the second). It stays with the pane it opened
-    /// in when the keys move to the other; unset, it takes the pane with the keys.
-    pub band_first: Option<bool>,
+    /// The other pane's preview (app/previews.rs): each of two panes side by side has its own.
+    pub preview: Box<super::previews::Preview>,
+    /// The other pane's preview is closed (`Settings::preview_closed` is the pane with the keys').
+    pub other_closed: bool,
 }
 
 /// A dragged tab's targets, tint and floating card, kept between frames.
@@ -142,18 +143,22 @@ fn r_h(r: &D2D_RECT_F) -> f32 {
 }
 
 impl Dual {
-    /// The preview's band is under the first pane (`first`) or the second: side by side, the pane it opened in;
-    /// stacked it runs under both.
-    pub fn band_under(&self, first: bool) -> bool {
-        !self.across || self.band_first.unwrap_or(self.live_first) == first
+    /// The other pane lost its last tab and is folding away.
+    pub fn closing_now(&self) -> bool {
+        self.closing
+    }
+
+    /// The other pane's hover and switch fades.
+    pub fn fades_mut(&mut self) -> &mut ui::Fades<Hit> {
+        &mut self.fades
     }
 }
 
 impl App {
-    /// The pane being drawn (the one with the keys, or the other while `drawing_other`) has the preview's band
-    /// under it: always with one pane.
+    /// The pane being drawn (the one with the keys, or the other while `drawing_other`) shows its preview's band:
+    /// each pane its own side by side; stacked, only the pane with the keys'.
     pub(super) fn band_under_drawing_pane(&self) -> bool {
-        self.dual.as_ref().filter(|d| !d.closing).is_none_or(|d| d.band_under(d.live_first != self.drawing_other))
+        !self.drawing_other || self.dual.as_ref().is_some_and(|d| d.across)
     }
 
     // --- Panes: focus, the other one's work -----------------------------------------------------------------
@@ -165,10 +170,18 @@ impl App {
 
     /// The other pane gets the keys (a press in it, Tab).
     pub(super) fn focus_other(&mut self) {
-        let Some(d) = self.dual.as_mut().filter(|d| !d.closing) else { return };
-        super::explorer::swap_pane(&mut self.explorer, &mut d.other);
+        if self.dual.as_ref().is_none_or(|d| d.closing) {
+            return;
+        }
+        // Media plays in one preview at a time: the one losing the keys pauses.
+        if let Some(p) = self.player().filter(|p| p.playing()) {
+            p.set_playing(false);
+        }
+        let Some(mut d) = self.dual.take() else { return };
+        self.swap_whole(&mut d);
         std::mem::swap(&mut self.fades, &mut d.fades);
         d.live_first = !d.live_first;
+        self.dual = Some(d);
         self.explorer.focused = true;
         self.update_shell_window();
         self.invalidate();
@@ -176,15 +189,20 @@ impl App {
 
     /// Runs `f` with the other pane in `self.explorer` (what arrives for it in the background), then puts it back.
     pub(super) fn with_other<R>(&mut self, f: impl FnOnce(&mut App) -> R) -> Option<R> {
-        {
-            let d = self.dual.as_mut().filter(|d| !d.closing)?;
-            super::explorer::swap_pane(&mut self.explorer, &mut d.other);
-            d.live_first = !d.live_first;
+        if self.dual.as_ref().is_none_or(|d| d.closing) {
+            return None;
         }
+        let mut d = self.dual.take()?;
+        self.swap_whole(&mut d);
+        d.live_first = !d.live_first;
+        self.dual = Some(d);
+        let was = std::mem::replace(&mut self.other_band, true);
         let out = f(self);
-        if let Some(d) = self.dual.as_mut() {
-            super::explorer::swap_pane(&mut self.explorer, &mut d.other);
+        self.other_band = was;
+        if let Some(mut d) = self.dual.take() {
+            self.swap_whole(&mut d);
             d.live_first = !d.live_first;
+            self.dual = Some(d);
         }
         self.invalidate();
         Some(out)
@@ -248,22 +266,22 @@ impl App {
         Some(([(lay_first, shown_first), (lay_second, shown_second)], split))
     }
 
-    /// Two panes side by side: the left and right of the one the preview's band goes under in `main` (the list
-    /// side): the pane it opened in (not under both, and not following the keys).
-    pub(super) fn pane_band_span(&mut self, main: D2D_RECT_F) -> Option<(f32, f32)> {
-        let d = self.dual.as_mut()?;
+    /// Two panes side by side: each one's left and right in `main` (the list side), the pane with the keys' first,
+    /// for the preview's band under each (app/previews.rs). None with one pane, or stacked.
+    pub(super) fn pane_spans(&mut self, main: D2D_RECT_F) -> Option<((f32, f32), (f32, f32))> {
+        let d = self.dual.as_ref()?;
         if !d.across {
             return None;
         }
-        let first = *d.band_first.get_or_insert(d.live_first);
+        let live_first = d.live_first;
         let (rects, _) = self.pane_rects(main)?;
-        let r = if first { rects[0].1 } else { rects[1].1 };
-        Some((r.left, r.right))
+        let (live, other) = if live_first { (rects[0].1, rects[1].1) } else { (rects[1].1, rects[0].1) };
+        Some(((live.left, live.right), (other.left, other.right)))
     }
 
-    /// The list side of the explorer card: one pane, or two. `band_cut`: the preview's band under the list, where
-    /// the pane over it stops (side by side the pane with the keys; stacked, the lower one; one pane, it).
-    pub(super) fn draw_panes(&mut self, g: &Gfx, main: D2D_RECT_F, frame_inner: D2D_RECT_F, band_cut: Option<f32>) -> bool {
+    /// The list side of the explorer card: one pane, or two. `band_cut`: where the pane with the keys stops over its
+    /// preview's band (stacked, both panes do); `other_cut` the other's over its own, side by side.
+    pub(super) fn draw_panes(&mut self, g: &Gfx, main: D2D_RECT_F, frame_inner: D2D_RECT_F, band_cut: Option<f32>, other_cut: Option<f32>) -> bool {
         self.tab_drop.main = main;
         // The pane with the keys has no tab coming in (it may have been the other pane last frame).
         self.explorer.strip.incoming = None;
@@ -277,9 +295,12 @@ impl App {
             return self.draw_pane(g, cut(main), frame_inner);
         };
         if across {
-            let d = self.dual.as_ref();
-            let i = if d.is_some_and(|d| d.band_first.unwrap_or(d.live_first)) { 0 } else { 1 };
-            rects[i] = (cut(rects[i].0), cut(rects[i].1));
+            let live_i = if self.dual.as_ref().is_some_and(|d| d.live_first) { 0 } else { 1 };
+            rects[live_i] = (cut(rects[live_i].0), cut(rects[live_i].1));
+            if let Some(b) = other_cut {
+                let o = &mut rects[1 - live_i];
+                *o = (D2D_RECT_F { bottom: b.max(o.0.top), ..o.0 }, D2D_RECT_F { bottom: b.max(o.1.top), ..o.1 });
+            }
         }
         let now = Instant::now();
         let (live_first, closing, k) = {
@@ -330,7 +351,7 @@ impl App {
         // A tab dragged in the pane with the keys: this pane's strip opens a slot for it while it's over it.
         let incoming = self.tab_drag_pointer();
         let Some(mut d) = self.dual.take() else { return false };
-        super::explorer::swap_pane(&mut self.explorer, &mut d.other);
+        self.swap_whole(&mut d);
         self.explorer.strip.incoming = incoming;
         std::mem::swap(&mut self.fades, &mut d.fades);
         self.fades.begin();
@@ -358,7 +379,7 @@ impl App {
         d.other_hits = own;
         moving |= self.fades.moving;
         std::mem::swap(&mut self.fades, &mut d.fades);
-        super::explorer::swap_pane(&mut self.explorer, &mut d.other);
+        self.swap_whole(&mut d);
         self.dual = Some(d);
         moving
     }
@@ -381,6 +402,8 @@ impl App {
         };
         let key = NEXT_KEY.fetch_add(1, Ordering::Relaxed);
         let mut other = Box::new(Explorer::new_pane(key));
+        // The new pane's preview starts closed.
+        other.full = Ease::at([1.0]).over(EDGE_SECS);
         other.tabs = vec![TabState { id: 0, ..t }];
         other.set_next_tab_id(1);
         let first = side.first();
@@ -400,7 +423,8 @@ impl App {
             room: D2D_RECT_F::default(),
             other_hits: Vec::new(),
             other_hover: None,
-            band_first: None,
+            preview: super::previews::Preview::new(self),
+            other_closed: true,
         });
         self.focus_other();
         self.unpark_tab(0);
@@ -481,6 +505,7 @@ impl App {
             .collect();
         other.set_next_tab_id(other.tabs.len() as u64);
         let active = self.settings.tab_active2.min(other.tabs.len() - 1);
+        other.full = Ease::at([if self.settings.preview_closed2 { 1.0 } else { 0.0 }]).over(EDGE_SECS);
         self.dual = Some(Dual {
             other,
             fades: ui::Fades::new(),
@@ -495,7 +520,8 @@ impl App {
             room: D2D_RECT_F::default(),
             other_hits: Vec::new(),
             other_hover: None,
-            band_first: None,
+            preview: super::previews::Preview::new(self),
+            other_closed: self.settings.preview_closed2,
         });
         self.with_other(|a| a.unpark_tab(active));
     }
