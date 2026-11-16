@@ -642,7 +642,7 @@ struct GlassAlpha {
 
 const MICA: GlassAlpha = GlassAlpha { page: 0.5, card: 0.6, pane: 0.72 };
 /// Acrylic's blur is brighter than Mica's flat tint: the theme's surfaces cover more of it.
-const ACRYLIC_ALPHA: GlassAlpha = GlassAlpha { page: 0.72, card: 0.78, pane: 0.86 };
+const ACRYLIC_ALPHA: GlassAlpha = GlassAlpha { page: 0.86, card: 0.9, pane: 0.94 };
 
 fn glass_alpha() -> &'static GlassAlpha {
     if ACRYLIC.load(Ordering::Relaxed) { &ACRYLIC_ALPHA } else { &MICA }
