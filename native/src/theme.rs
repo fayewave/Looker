@@ -2,10 +2,11 @@
 //! and Blush): Black (the default: pure black), Dark (on a deep shade of the accent), Paper (VEIL's screenshot app's warm cream)
 //! and Light. Each has a "raised" variant for popups, menus, dialogs and tooltips.
 //!
-//! The tint is the page's only (the page behind the photo and the landing page): the popups (menus, dialogs,
-//! tooltips), the cards, the Settings card, every control (buttons, chips, rows, tiles, fields,
-//! switches, their hairlines) and all text and icons are neutral greys, as the old Looker's were, so nothing but
-//! the accent shows colour. Paper is warm all through, as VEIL's screenshot app's.
+//! The tint is the page's (the page behind the photo and the landing page): the popups (menus, dialogs,
+//! tooltips), every control (buttons, chips, rows, tiles, fields, switches, their hairlines) and
+//! all text and icons are neutral greys, as the old Looker's were, so nothing but the accent shows colour. The
+//! background fills (the page, the cards, the explorer's sidebar, strip and stripes, the solid bars) lean a hair
+//! to the accent on top (`tint_backgrounds`). Paper is warm all through, as VEIL's screenshot app's.
 //!
 //! Each theme comes in any of VEIL's screenshot app's accents (Orchid, Lime, Crimson, or Custom: any colour
 //! picked), Crimson, Looker's red, the default. The tokens below are Crimson's as drawn; `derive` works out the
@@ -477,9 +478,31 @@ fn build(a: Accent, h: &Hue) -> [[Theme; 4]; 2] {
         row.map(|base| {
             let id = ThemeId::from_u8(i);
             i += 1;
-            derive(&base, id, a, h)
+            let mut t = derive(&base, id, a, h);
+            tint_backgrounds(&mut t);
+            t
         })
     })
+}
+
+/// How far the background fills lean to the accent ("verryyy slightly"), as a share of the
+/// accent mixed in.
+const BACKGROUND_TINT: f32 = 0.04;
+
+/// The background fills (the page, the cards, the explorer's sidebar and strip, its stripes, the solid bars) a hair
+/// toward the accent, as light as they were so contrast holds (black can't hold a tint at its lightness: it lifts
+/// by the mix). Controls, popups, text and the checkerboard stay as they are.
+fn tint_backgrounds(t: &mut Theme) {
+    let accent = t.accent;
+    let tint = |c: u32| {
+        let (from, to) = (channels(c), channels(accent));
+        let mixed = (0..3).map(|i| ((from[i] + (to[i] - from[i]) * BACKGROUND_TINT) * 255.0).round() as u32).fold(0, |acc, v| (acc << 8) | v);
+        let y = luminance(c);
+        if y < 0.002 { mixed } else { relight(mixed, y) }
+    };
+    for c in [&mut t.content, &mut t.sidebar, &mut t.stripe, &mut t.pane, &mut t.bar] {
+        *c = tint(*c);
+    }
 }
 
 // --- Colour arithmetic (VEIL's screenshot app's) ----------------------------------------------------------------------------
@@ -729,10 +752,14 @@ mod tests {
         }
     }
 
-    /// Crimson is the themes as drawn: it looks exactly as Looker did.
+    /// Crimson is the themes as drawn, but for the background fills' hair of tint (`tint_backgrounds`).
     #[test]
     fn crimson_is_as_drawn() {
-        assert_eq!(themes(Accent::Crimson)[0][ThemeId::Dark as usize].content, DARK.content);
+        let mut dark = DARK;
+        tint_backgrounds(&mut dark);
+        assert_eq!(themes(Accent::Crimson)[0][ThemeId::Dark as usize].content, dark.content);
+        assert_eq!(themes(Accent::Crimson)[0][ThemeId::Dark as usize].text, DARK.text);
+        assert_eq!(themes(Accent::Crimson)[0][ThemeId::Dark as usize].button, DARK.button);
         assert_eq!(themes(Accent::Crimson)[0][ThemeId::Black as usize].accent, 0xF52524);
         assert_eq!(Accent::DEFAULT, Accent::Blue);
         assert_eq!(themes(Accent::Blue)[0][ThemeId::Light as usize].accent, BLUE);
