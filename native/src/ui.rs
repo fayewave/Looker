@@ -1073,7 +1073,10 @@ pub struct Menu<A> {
     /// Taller than the window: how tall it's drawn, and how far its rows are scrolled (the wheel, the keyboard's
     /// cursor). Windows' own rows (`shellmenu`) made the explorer's menus that long.
     max_h: Option<f32>,
+    /// Where its rows are scrolled to; drawn easing there from `scroll_from` since `scroll_at` (the one curve).
     pub scroll: f32,
+    scroll_from: f32,
+    scroll_at: Option<Instant>,
 }
 
 /// The strip at a scrolled menu's top or bottom with a chevron saying there's more that way.
@@ -1107,7 +1110,7 @@ impl<A: Copy> Menu<A> {
     }
 
     fn make(entries: Vec<Entry<A>>, x: f32, y: f32, width: f32, origin: (f32, f32)) -> Menu<A> {
-        Menu { entries, x, y, width, cursor: None, origin, opened: Instant::now(), sub: None, closing: None, sub_out: None, max_h: None, scroll: 0.0 }
+        Menu { entries, x, y, width, cursor: None, origin, opened: Instant::now(), sub: None, closing: None, sub_out: None, max_h: None, scroll: 0.0, scroll_from: 0.0, scroll_at: None }
     }
 
     /// Caps it at `room` tall (scrolling the rest).
@@ -1121,19 +1124,47 @@ impl<A: Copy> Menu<A> {
         (Self::height_of(&self.entries) - self.height()).max(0.0)
     }
 
-    /// Scrolls its rows by `dy` DIPs (down for positive); false when it can't go that way (or doesn't scroll).
+    /// Scrolls its rows by `dy` DIPs (down for positive), easing there from where they're drawn (wheel notches in a
+    /// row add up to one glide); false when it can't go that way (or doesn't scroll).
     pub fn scroll_by(&mut self, dy: f32) -> bool {
         let s = (self.scroll + dy).clamp(0.0, self.max_scroll());
         let moved = (s - self.scroll).abs() > 0.01;
-        self.scroll = s;
+        if moved {
+            self.ease_scroll(s);
+        }
         moved
+    }
+
+    /// Glides its rows to `to` from where they're drawn now.
+    fn ease_scroll(&mut self, to: f32) {
+        if motion::enabled() {
+            self.scroll_from = self.scroll_now();
+            self.scroll_at = Some(Instant::now());
+        }
+        self.scroll = to;
+    }
+
+    /// How far its rows are scrolled as drawn this frame.
+    fn scroll_now(&self) -> f32 {
+        match self.scroll_at {
+            Some(at) if motion::enabled() => {
+                let k = motion::progress(at);
+                if k >= 1.0 { self.scroll } else { self.scroll_from + (self.scroll - self.scroll_from) * k }
+            }
+            _ => self.scroll,
+        }
+    }
+
+    fn scroll_moving(&self) -> bool {
+        self.scroll_at.is_some_and(|at| motion::enabled() && motion::progress(at) < 1.0)
     }
 
     /// Where rows show, top and bottom: the panel less the chevron strips of a scrolled menu.
     fn view(&self) -> (f32, f32) {
         let b = self.bounds();
-        let top = if self.scroll > 0.5 { b.top + MENU_MORE } else { b.top };
-        let bottom = if self.scroll < self.max_scroll() - 0.5 { b.bottom - MENU_MORE } else { b.bottom };
+        let scroll = self.scroll_now();
+        let top = if scroll > 0.5 { b.top + MENU_MORE } else { b.top };
+        let bottom = if scroll < self.max_scroll() - 0.5 { b.bottom - MENU_MORE } else { b.bottom };
         (top, bottom)
     }
 
@@ -1151,12 +1182,16 @@ impl<A: Copy> Menu<A> {
         }
         let y: f32 = MENU_PAD_TOP + self.entries.iter().take(i).map(entry_h).sum::<f32>();
         let h = self.entries.get(i).map_or(0.0, entry_h);
-        if y - MENU_MORE < self.scroll {
-            self.scroll = y - MENU_MORE;
-        } else if y + h + MENU_MORE > self.scroll + self.height() {
-            self.scroll = y + h + MENU_MORE - self.height();
+        let mut to = self.scroll;
+        if y - MENU_MORE < to {
+            to = y - MENU_MORE;
+        } else if y + h + MENU_MORE > to + self.height() {
+            to = y + h + MENU_MORE - self.height();
         }
-        self.scroll = self.scroll.clamp(0.0, self.max_scroll());
+        let to = to.clamp(0.0, self.max_scroll());
+        if (to - self.scroll).abs() > 0.01 {
+            self.ease_scroll(to);
+        }
     }
 
     /// Entry `i` opens a submenu.
@@ -1299,12 +1334,12 @@ impl<A: Copy> Menu<A> {
             Some((at, _)) => motion::progress(at) < 1.0,
             None => motion::progress(self.opened) < 1.0,
         };
-        own || self.sub_out.as_ref().is_some_and(|s| s.moving())
+        own || self.scroll_moving() || self.sub.as_ref().is_some_and(|(_, s)| s.moving()) || self.sub_out.as_ref().is_some_and(|s| s.moving())
     }
 
     /// Item rects, by entry index.
     pub fn item_rects(&self) -> Vec<(usize, D2D_RECT_F)> {
-        let mut y = self.y + MENU_PAD_TOP - self.scroll;
+        let mut y = self.y + MENU_PAD_TOP - self.scroll_now();
         let mut out = Vec::new();
         for (i, e) in self.entries.iter().enumerate() {
             match e {
@@ -1322,7 +1357,7 @@ impl<A: Copy> Menu<A> {
 
     /// Each swatch's rect: (entry, swatch, rect). A stepper's minus and plus count as its swatches 0 and 1.
     pub fn swatch_rects(&self) -> Vec<(usize, usize, D2D_RECT_F)> {
-        let mut y = self.y + MENU_PAD_TOP - self.scroll;
+        let mut y = self.y + MENU_PAD_TOP - self.scroll_now();
         let mut out = Vec::new();
         for (i, e) in self.entries.iter().enumerate() {
             if let Entry::Swatches(s) = e {
@@ -1417,7 +1452,7 @@ impl<A: Copy> Menu<A> {
         let icons = self.entries.iter().any(|e| matches!(e, Entry::Item(i) if i.glyph.is_some()) || matches!(e, Entry::Sub(Some(_), ..)));
         let checks = self.entries.iter().any(|e| matches!(e, Entry::Item(i) if i.check.is_some()));
         let label_x = if icons { MENU_LABEL_X_ICONS } else { MENU_LABEL_X };
-        let mut y = panel.top + MENU_PAD_TOP - self.scroll;
+        let mut y = panel.top + MENU_PAD_TOP - self.scroll_now();
         let (view_top, view_bottom) = self.view();
         g.push_clip(rect(panel.left, view_top, panel.right - panel.left, view_bottom - view_top));
         for (i, en) in self.entries.iter().enumerate() {
