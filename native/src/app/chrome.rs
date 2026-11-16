@@ -541,9 +541,10 @@ impl App {
         self.prepare_text();
         self.prepare_subtitles(&g);
         self.prepare_style_preview(&g);
-        // Mica: the page see-through over Windows' backdrop, clear under the explorer's card (its own see-through
-        // fill goes there).
-        theme::set_glass(g.glass() && self.fullscreen.is_none());
+        // Acrylic: the page see-through over Windows' backdrop, clear under the explorer's card (its own see-through
+        // fill goes there). Not while the window is inactive: Windows swaps the blur for a flat light grey then, so
+        // Looker draws solid over it, as with the backdrop off ("super bright" inactive).
+        theme::set_glass(g.glass() && self.fullscreen.is_none() && self.active, g.space().is_scrgb());
         let hole = (theme::glass() && self.edit.is_none()).then(|| self.explorer_glass_rect()).flatten();
         let keep = (hole.is_some() && self.preview_below()).then(|| {
             let (l, r) = self.band_span();

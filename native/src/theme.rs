@@ -658,9 +658,20 @@ pub fn t() -> &'static Theme {
 /// explorer's surfaces are see-through over Windows' backdrop (`page_alpha`, `glass_card`, `glass_pane`), each
 /// drawn replacing what's under it (`Gfx::fill_copy`) so one never piles onto another. Set per window per frame.
 static GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The frame is scRGB (HDR or Auto Color Management): Windows lays it over the backdrop in linear light, where the
+/// same opacity lets far more of the blur through than an sRGB frame's blend does (`see_through`).
+static LINEAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub fn set_glass(on: bool) {
+pub fn set_glass(on: bool, linear: bool) {
     GLASS.store(on, Ordering::Relaxed);
+    LINEAR.store(linear, Ordering::Relaxed);
+}
+
+/// `alpha` (the opacity as an sRGB frame blends it) for this frame: under scRGB, the opacity whose linear-light
+/// blend lets through what the sRGB blend would, `1 - (1 - alpha)^2.2` (the window was far
+/// brighter, the blur far stronger, on the HDR monitor than on the SDR one).
+fn see_through(alpha: f32) -> f32 {
+    if LINEAR.load(Ordering::Relaxed) { 1.0 - (1.0 - alpha).powf(2.2) } else { alpha }
 }
 
 pub fn glass() -> bool {
@@ -677,17 +688,17 @@ const GLASS_PANE: f32 = 0.94;
 
 /// The explorer's card's opacity over the backdrop (its list, the tabs, the rows' fills).
 pub fn glass_card() -> f32 {
-    GLASS_CARD
+    see_through(GLASS_CARD)
 }
 
 /// The explorer's sidebar and tab strip's opacity over the backdrop.
 pub fn glass_pane() -> f32 {
-    GLASS_PANE
+    see_through(GLASS_PANE)
 }
 
 /// The page's opacity this frame: see-through over the backdrop, else solid.
 pub fn page_alpha() -> f32 {
-    if glass() { GLASS_PAGE } else { 1.0 }
+    if glass() { see_through(GLASS_PAGE) } else { 1.0 }
 }
 
 /// The theme in use, raised (popups).
