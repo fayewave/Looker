@@ -1162,21 +1162,17 @@ pub(super) fn apply_frame_colours(hwnd: HWND) {
     }
 }
 
-/// Windows' Mica behind the window, or not: Windows draws it (only its own compositor reads the wallpaper), in
-/// the frame extended over the whole window, where Looker's frame is see-through. False when Windows has no
-/// system backdrop (before Windows 11 22H2): then nothing changed.
+/// Windows' Mica behind the window, or not: Windows draws it (only its own compositor reads the wallpaper) wherever
+/// Looker's frame is see-through. The window has no GDI surface (`WS_EX_NOREDIRECTIONBITMAP`, `open_window`), so
+/// nothing covers it, and the frame isn't extended: extended (-1), Windows draws its own caption buttons there,
+/// which showed through the tab strip beside Looker's, and kept its title row solid; extended from one side only,
+/// it drew its plain frame colour, not Mica (Windows Graphics Capture of each, 2026-11-16). False when Windows has
+/// no system backdrop (before Windows 11 22H2): then nothing changed.
 pub(super) fn set_backdrop(hwnd: HWND, on: bool) -> bool {
-    use windows::Win32::Graphics::Dwm::{DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DwmExtendFrameIntoClientArea};
-    use windows::Win32::UI::Controls::MARGINS;
+    use windows::Win32::Graphics::Dwm::{DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE};
     unsafe {
         let kind = if on { DWMSBT_MAINWINDOW } else { DWMSBT_NONE };
         let ok = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &kind as *const _ as _, size_of_val(&kind) as u32).is_ok();
-        // The frame runs in from the left past any window's width, not the usual -1 (all sides): extended over the
-        // top, Windows draws its own caption buttons there too, and they showed faintly through the see-through tab
-        // strip beside Looker's (found with a Windows Graphics Capture of the window, 2026-11-16). Not extended at
-        // all, the backdrop doesn't show behind the client area.
-        let m = if on && ok { MARGINS { cxLeftWidth: 30000, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 0 } } else { MARGINS::default() };
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &m);
         on && ok
     }
 }

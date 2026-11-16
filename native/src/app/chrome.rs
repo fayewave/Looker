@@ -227,7 +227,8 @@ impl App {
             RIGHT_TOOLS
                 .iter()
                 .map(|&(t, _)| t)
-                .filter(|&t| !dropped(t, given) && !(explorer && t == Tool::Sort) && (t != Tool::ClosePreview || self.browsing()))
+                // No explorer toggle in the preview under the list: the explorer is the window there.
+                .filter(|&t| !dropped(t, given) && !(explorer && t == Tool::Sort) && (t != Tool::ClosePreview || self.browsing()) && !(t == Tool::Explorer && self.preview_below()))
                 .collect()
         };
         let (span_l, span_r) = self.toolbar_span();

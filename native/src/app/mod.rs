@@ -1626,7 +1626,9 @@ fn open_window(o: Opening) -> Option<*mut App> {
         let r = placement.rect;
         let title = path.as_ref().map(|p| file_name(p)).unwrap_or_else(|| "Looker".into());
         let hwnd = CreateWindowExW(
-            WINDOW_EX_STYLE(0),
+            // No GDI surface: everything is drawn through DirectComposition, and Mica shows where it's see-through
+            // (`page::set_backdrop`).
+            WS_EX_NOREDIRECTIONBITMAP,
             w!("LookerWindow"),
             &HSTRING::from(title),
             WS_OVERLAPPEDWINDOW,

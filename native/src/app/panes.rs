@@ -98,6 +98,9 @@ pub(super) struct Dual {
     other_hits: Vec<(Hit, D2D_RECT_F)>,
     /// What the pointer is over in the other pane (lit while it draws).
     other_hover: Option<Hit>,
+    /// Side by side: the preview's band is under the first pane (else the second). It stays with the pane it opened
+    /// in when the keys move to the other; unset, it takes the pane with the keys.
+    pub band_first: Option<bool>,
 }
 
 /// A dragged tab's targets, tint and floating card, kept between frames.
@@ -231,16 +234,17 @@ impl App {
         Some(([(lay_first, shown_first), (lay_second, shown_second)], split))
     }
 
-    /// Two panes side by side: the left and right of the one with the keys in `main` (the list side), which the
-    /// preview's band goes under (not under both).
+    /// Two panes side by side: the left and right of the one the preview's band goes under in `main` (the list
+    /// side): the pane it opened in (not under both, and not following the keys).
     pub(super) fn pane_band_span(&mut self, main: D2D_RECT_F) -> Option<(f32, f32)> {
-        if !self.dual.as_ref().is_some_and(|d| d.across) {
+        let d = self.dual.as_mut()?;
+        if !d.across {
             return None;
         }
-        let live_first = self.dual.as_ref()?.live_first;
+        let first = *d.band_first.get_or_insert(d.live_first);
         let (rects, _) = self.pane_rects(main)?;
-        let live = if live_first { rects[0].1 } else { rects[1].1 };
-        Some((live.left, live.right))
+        let r = if first { rects[0].1 } else { rects[1].1 };
+        Some((r.left, r.right))
     }
 
     /// The list side of the explorer card: one pane, or two. `band_cut`: the preview's band under the list, where
@@ -259,7 +263,8 @@ impl App {
             return self.draw_pane(g, cut(main), frame_inner);
         };
         if across {
-            let i = if self.dual.as_ref().is_some_and(|d| d.live_first) { 0 } else { 1 };
+            let d = self.dual.as_ref();
+            let i = if d.is_some_and(|d| d.band_first.unwrap_or(d.live_first)) { 0 } else { 1 };
             rects[i] = (cut(rects[i].0), cut(rects[i].1));
         }
         let now = Instant::now();
@@ -381,6 +386,7 @@ impl App {
             room: D2D_RECT_F::default(),
             other_hits: Vec::new(),
             other_hover: None,
+            band_first: None,
         });
         self.focus_other();
         self.unpark_tab(0);
@@ -475,6 +481,7 @@ impl App {
             room: D2D_RECT_F::default(),
             other_hits: Vec::new(),
             other_hover: None,
+            band_first: None,
         });
         self.with_other(|a| a.unpark_tab(active));
     }

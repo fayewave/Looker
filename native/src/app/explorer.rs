@@ -1229,6 +1229,12 @@ impl App {
             return;
         }
         self.explorer.full.set([to], Instant::now());
+        // Opening, it goes under the pane with the keys and stays there.
+        if to < 0.5
+            && let Some(d) = self.dual.as_mut()
+        {
+            d.band_first = Some(d.live_first);
+        }
         if to > 0.5 {
             // Nothing plays unseen; the keys are the explorer's.
             if let Some(p) = self.player().filter(|p| p.playing()) {
