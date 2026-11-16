@@ -1058,7 +1058,7 @@ impl App {
                     let (mx, my) = self.screen_to_dip(lp);
                     if matches!(self.hit(mx, my), Some(Hit::MenuSurface | Hit::MenuItem(_) | Hit::MenuSwatch(..))) {
                         let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f32;
-                        let dy = -delta / 120.0 * ui::menu_row() * 3.0;
+                        let dy = -delta / 120.0 * ui::MENU_SCROLL_STEP;
                         if let Some((_, m)) = self.menu.as_mut() {
                             let in_sub = m.sub.as_ref().is_some_and(|(_, s)| ui::contains(&s.bounds(), mx, my));
                             let moved = match (in_sub, m.sub.as_mut()) {
