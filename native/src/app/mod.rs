@@ -83,13 +83,10 @@ use crate::view::View;
 
 /// The standard Windows 11 caption height (the C# app's compact TitleBar), caption buttons 46 × 32.
 const TITLE_H: f32 = 32.0;
-/// The toolbar's room above the photo, under the title bar's row: the cards' margin, its buttons, then the file's
-/// name. Over the photo's column, inside the preview (3.0.1.0 had it in the title bar's row; they
-/// wanted it back here).
-const TOOLBAR_H: f32 = TOOLBAR_GAP + BUTTON_H + NAME_H;
-/// Under the toolbar's buttons, the file's name, centred over the photo's column (moved out of
-/// the title bar, which keeps the icon, "Looker" and Windows' buttons across the window).
-const NAME_H: f32 = 26.0;
+/// The toolbar's room above the photo, under the title bar's row: the cards' margin and its buttons. Over the
+/// photo's column, inside the preview (3.0.1.0 had it in the title bar's row; they wanted it back
+/// here). The file's name under the buttons (2.1.180.0-3.0.36.0) is gone: the list shows it.
+const TOOLBAR_H: f32 = TOOLBAR_GAP + BUTTON_H;
 /// From the title bar's row to the toolbar's buttons: the cards' margin.
 const TOOLBAR_GAP: f32 = 12.0;
 /// The photo's room is this far off the toolbar and the status row (or strip): the cards' margin, so it's even all round.
@@ -208,8 +205,6 @@ enum Hit {
     UiScaleStep(u8),
     ToggleAnim(page::Setting),
     ThemeChip(u8),
-    /// Appearance's accent chips, by place in `theme::Accent::ALL`.
-    AccentChip(u8),
     /// The Custom accent's colour picker (accent.rs): everything outside it, the card, the saturation and
     /// brightness square, the hue strip, the hex box, a ready-made colour, Done and Cancel.
     PickerOutside,

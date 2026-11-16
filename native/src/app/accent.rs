@@ -62,33 +62,6 @@ impl App {
         theme::set_custom(self.settings.accent_custom);
     }
 
-    /// An accent chip was clicked: Custom opens its picker (picked already or not), the rest are put in use.
-    pub(super) fn pick_accent(&mut self, i: usize) {
-        let Some(a) = Accent::PICKER.get(i).copied() else { return };
-        if a == Accent::Custom {
-            self.open_accent_picker();
-            return;
-        }
-        if self.settings.accent != a {
-            self.settings.accent = a;
-            settings::save(&self.settings);
-            self.apply_theme();
-        }
-    }
-
-    /// Opens the colour picker for Custom, which it switches to straight away.
-    fn open_accent_picker(&mut self) {
-        let before = (self.settings.accent, self.settings.accent_custom);
-        self.settings.accent = Accent::Custom;
-        self.apply_theme();
-        let c = self.settings.accent_custom;
-        let (h, s, v) = rgb_to_hsv(c);
-        let mut hex = TextField::new(crate::textedit::TextEdit::new(&format!("#{c:06X}")));
-        hex.edit.select_all();
-        self.accent_picker = Some(AccentPicker { h, s, v, hex, hex_focused: false, opened: Instant::now(), closing: None, before, target: None });
-        self.invalidate();
-    }
-
     /// The styles card's colour button `i` (`Paint::ALL`): the picker for that colour of the style in use.
     pub(super) fn open_style_picker(&mut self, i: usize) {
         let Some(paint) = crate::substyle::Paint::ALL.get(i).copied() else { return };

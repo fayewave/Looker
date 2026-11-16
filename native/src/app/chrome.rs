@@ -670,7 +670,8 @@ impl App {
 
     pub(super) fn draw_title(&mut self, g: &Gfx) {
         let t = theme::t();
-        let logo = theme::logo_colour();
+        // In the text's colour (2026-11-17; it was the accent's, `theme::logo_colour`).
+        let logo = t.text;
         if self.icon_tint != logo {
             self.icon = self.icon_pixels.as_ref().and_then(|i| tinted_icon(g, i, logo));
             self.icon_tint = logo;
@@ -751,17 +752,7 @@ impl App {
         format!("Sorted by {field}, {order}")
     }
 
-    /// The file's name under the toolbar's buttons, centred over the photo's column (cut short with an ellipsis).
-    fn draw_file_name(&self, g: &Gfx) {
-        let Some(path) = self.placeholder.as_ref().map(|p| p.path.as_path()).or(self.current_path()) else { return };
-        let t = theme::t();
-        let (l, r) = self.column_span();
-        let fg = if self.active { rgb(t.text) } else { rgb(t.placeholder) };
-        ui::label(g, &file_name(path), &g.fonts.body, rect(l, self.toolbar_y() + BUTTON_H + 2.0, (r - l).max(0.0), NAME_H - 2.0), fg, Align::Center);
-    }
-
     pub(super) fn draw_toolbar(&mut self, g: &Gfx) {
-        self.draw_file_name(g);
         let t = theme::t();
         let tools = self.tool_rects();
         // The buttons float on the photo: the page colour under their (translucent) boxes keeps them looking the

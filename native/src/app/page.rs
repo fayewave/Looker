@@ -891,7 +891,7 @@ impl App {
         } else {
             self.theme_chips(g, rows, "Theme", CHIPS_ANY, open);
         }
-        self.accent_chips(g, rows, open);
+        // No accent choice in Looker Explorer: Blue always (settings.rs).
         let r = rows.row_room(g, "Text size", "Bigger or smaller text everywhere in Looker; icons stay as they are", 144.0, 0.0);
         self.text_size_stepper(g, right_part(r, 120.0, 30.0), open);
         let r = rows.row_room(g, "Interface size", "Everything bigger or smaller: text, icons, buttons and panels. Photos at 100% still show every pixel as one", 144.0, 0.0);
@@ -941,32 +941,6 @@ impl App {
             let st = self.state(hit, open);
             ui::theme_chip(g, c, id.name(), chosen == id, &st, Some(id.theme().content));
             cx += CHIP_W + 6.0;
-        }
-    }
-
-    /// The accent chips, each a square of its colour as it is in the theme in use, on a line (or more, if
-    /// narrow): VEIL's screenshot app's. Custom opens its colour picker.
-    fn accent_chips(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
-        const CHIP_W: f32 = 116.0;
-        const CHIP_H: f32 = 34.0;
-        const GAP: f32 = 6.0;
-        let n = theme::Accent::PICKER.len();
-        let per_line = (((rows.w + GAP) / (CHIP_W + GAP)).floor() as usize).max(1);
-        let lines = n.div_ceil(per_line);
-        let r = rows.row_with(g, "Accent", "", lines as f32 * (CHIP_H + GAP) + 8.0);
-        let id = self.settings.theme;
-        for (i, a) in theme::Accent::PICKER.into_iter().enumerate() {
-            let (col, line) = ((i % per_line) as f32, (i / per_line) as f32);
-            let c = rect(r.left + col * (CHIP_W + GAP), r.bottom + line * (CHIP_H + GAP), CHIP_W, CHIP_H);
-            let hit = Hit::AccentChip(i as u8);
-            if open {
-                self.hits.add(hit, c);
-            }
-            self.a11y_mark(hit, super::a11y::Mark::Selected(self.settings.accent == a));
-            let st = self.state(hit, open);
-            // Custom shows as an empty outline: its colour is what you pick.
-            let swatch = (a != theme::Accent::Custom).then(|| a.colour(id));
-            ui::theme_chip(g, c, a.name(), self.settings.accent == a, &st, swatch);
         }
     }
 

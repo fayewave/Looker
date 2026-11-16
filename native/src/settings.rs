@@ -549,10 +549,10 @@ pub fn parse(text: &str) -> Settings {
         crate::substyle::migrate_sizes(&mut s.subtitle_styles);
     }
     s.subtitle_style = s.subtitle_style.min(s.subtitle_styles.len() - 1);
-    // Version 2 made Sky the default, version 3 Blue: the default a file wrote then follows once.
-    if (accent_v < 2 && s.accent == crate::theme::Accent::Crimson) || (accent_v < 3 && s.accent == crate::theme::Accent::Sky) {
-        s.accent = crate::theme::Accent::DEFAULT;
-    }
+    // Looker Explorer has no accent choice: always Blue, whatever a file says (the line is still
+    // read and written, for the viewer's settings).
+    let _ = accent_v;
+    s.accent = crate::theme::Accent::DEFAULT;
     s
 }
 
@@ -795,18 +795,18 @@ pub fn save(s: &Settings) {
 mod tests {
     use super::*;
 
-    /// An old default a file wrote (Crimson, then Sky) becomes Blue once; picked again after that, it stays.
+    /// No accent choice in Looker Explorer: any saved accent reads as Blue.
     #[test]
-    fn old_defaults_follow_the_new_one_once() {
+    fn accent_is_always_blue() {
         use crate::theme::Accent;
-        assert_eq!(parse("accent=crimson\n").accent, Accent::Blue);
-        assert_eq!(parse("accent=sky\naccent_v=2\n").accent, Accent::Blue);
-        assert_eq!(parse("accent=lime\n").accent, Accent::Lime);
-        assert_eq!(parse("accent=crimson\naccent_v=2\n").accent, Accent::Crimson);
-        // Sky isn't offered since 3.0.18.0: a file's Sky reads as the default.
-        assert_eq!(parse("accent=sky\naccent_v=3\n").accent, Accent::Blue);
-        let s = Settings { accent: Accent::Crimson, ..Settings::default() };
-        assert_eq!(parse(&format(&s)).accent, Accent::Crimson);
+        for f in ["accent=crimson
+", "accent=lime
+accent_v=3
+", "accent=custom
+accent_custom=123456
+", ""] {
+            assert_eq!(parse(f).accent, Accent::Blue);
+        }
     }
 
     /// A window taking another's save keeps its own placement, tabs and panels (app/multi.rs).
@@ -843,7 +843,7 @@ mod tests {
             theme_dark: crate::theme::ThemeId::Dark,
             theme_light: crate::theme::ThemeId::Paper,
             bars_opaque: true,
-            accent: crate::theme::Accent::Lime,
+            accent: crate::theme::Accent::Blue,
             accent_custom: 0x123456,
             checkerboard: false,
             checkerboard_video: true,
