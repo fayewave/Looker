@@ -400,8 +400,19 @@ impl App {
                             return Some(LRESULT(1));
                         }
                     }
+                    // Over the pane without the keys, the cursor is what it would be there: its own hits (they all
+                    // fold into `Hit::OtherPane` for the press that focuses it first).
+                    let hover = match self.hover {
+                        Some(Hit::OtherPane) => {
+                            let mut pt = POINT::default();
+                            let _ = GetCursorPos(&mut pt);
+                            let _ = ScreenToClient(self.hwnd, &mut pt);
+                            self.other_pane_hit(pt.x as f32 / self.scale(), pt.y as f32 / self.scale()).or(self.hover)
+                        }
+                        h => h,
+                    };
                     // As VEIL's screenshot app: a hand over anything that clicks.
-                    let cursor = match self.hover {
+                    let cursor = match hover {
                         // The zoom level drags left and right (all the way through a drag, wherever the pointer goes).
                         _ if self.zoom_scrub.is_some_and(|(_, moved)| moved) => IDC_SIZEWE,
                         Some(Hit::Tool(Tool::Zoom)) if self.tool_enabled(Tool::Zoom) => IDC_SIZEWE,
@@ -421,6 +432,8 @@ impl App {
                         _ if self.text_size_drag.is_some() || self.ui_scale_drag.is_some() => IDC_SIZEWE,
                         Some(Hit::TextSizeStep(2) | Hit::UiScaleStep(2) | Hit::StyleStep(_, 2)) => IDC_SIZEWE,
                         Some(Hit::TextSizeStep(_) | Hit::UiScaleStep(_)) => IDC_HAND,
+                        // The explorer's tabs, as the text editor's (`Tab(u8::MAX)` is the strip's lit fade, not a tab).
+                        Some(Hit::Tab(i)) if i < u8::MAX - 1 => IDC_HAND,
                         Some(
                             Hit::Reveal
                             | Hit::InfoPath
@@ -451,6 +464,8 @@ impl App {
                             | Hit::TextTab(_)
                             | Hit::TextTabClose(_)
                             | Hit::TextTabNew
+                            | Hit::TabClose(_)
+                            | Hit::TabNew
                             | Hit::TextMenuBar(_)
                             | Hit::VideoPlay
                             | Hit::VideoStop
