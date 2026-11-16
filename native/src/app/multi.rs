@@ -192,7 +192,7 @@ impl App {
             return;
         }
         let new = &self.settings;
-        let mica = old.mica != new.mica;
+        let mica = old.backdrop != new.backdrop;
         let (theme, colours, hidden, cache) = (
             old.theme != new.theme,
             (old.theme, old.accent, old.accent_custom) != (new.theme, new.accent, new.accent_custom),

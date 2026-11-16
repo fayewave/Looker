@@ -1649,7 +1649,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
         theme::set(settings.theme);
         set_date_columns(settings.date_show_date, settings.date_show_time, settings.date_two_digit_year, settings.date_pad, settings.date_align);
         page::apply_frame_colours(hwnd);
-        let glass = page::set_backdrop(hwnd, settings.mica && page::transparency_on());
+        let glass = page::set_backdrop(hwnd, if page::transparency_on() { settings.backdrop } else { settings::Backdrop::Off });
         crate::trace::mark("window created");
         crate::shell_icons::init(hwnd);
         DragAcceptFiles(hwnd, true); // files and folders dropped from Explorer

@@ -51,8 +51,8 @@ pub struct Settings {
     pub checkerboard: bool,
     /// The same behind a video (default off: a video is never transparent).
     pub checkerboard_video: bool,
-    /// Windows' Mica behind the window (default on): the page and the explorer see-through over it.
-    pub mica: bool,
+    /// Windows' backdrop behind the window (default Acrylic): the page and the explorer see-through over it.
+    pub backdrop: Backdrop,
     /// How much memory decoded photos may take, in MB.
     pub cache_mb: u32,
     /// Remember recently shown photos (the landing page's list). Off records nothing.
@@ -243,9 +243,50 @@ pub const INFO_MIN: f32 = 260.0;
 pub const EXPLORER_MIN: f32 = 450.0;
 pub const INFO_MAX: f32 = 640.0;
 
+/// What Windows draws behind the window where Looker's frame is see-through (Settings > Appearance).
+/// Acrylic is glass: a blur of whatever is behind the window (other windows, a live wallpaper). Mica only tints
+/// from Windows' own desktop wallpaper, never what's behind: with a live wallpaper app drawing the desktop (the author's
+/// Wallpaper Engine, Windows' own background a solid black) it's a flat grey, which is why "Mica" looked like
+/// nothing at all (2026-11-16, compared over a colourful window: `scripts/test/wgc-shot`'s notes).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Backdrop {
+    Off,
+    Acrylic,
+    Mica,
+}
+
+impl Backdrop {
+    /// As the Settings drop-down lists them.
+    pub const ALL: [Backdrop; 3] = [Backdrop::Off, Backdrop::Acrylic, Backdrop::Mica];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Backdrop::Off => "off",
+            Backdrop::Acrylic => "acrylic",
+            Backdrop::Mica => "mica",
+        }
+    }
+
+    pub fn from_key(k: &str) -> Backdrop {
+        match k {
+            "off" => Backdrop::Off,
+            "mica" => Backdrop::Mica,
+            _ => Backdrop::Acrylic,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Backdrop::Off => "Off",
+            Backdrop::Acrylic => "Acrylic",
+            Backdrop::Mica => "Mica",
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
-        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, bars_opaque: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, mica: true, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_other_files: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_h: 0.45, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, explorer_subfolders: false, explorer_hidden: false, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, date_show_date: true, date_show_time: true, date_two_digit_year: false, date_pad: true, date_align: true, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, text_scale: 1.0, ui_scale: 1.0, click_hides_ui: false }
+        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, bars_opaque: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_other_files: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_h: 0.45, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, explorer_subfolders: false, explorer_hidden: false, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, date_show_date: true, date_show_time: true, date_two_digit_year: false, date_pad: true, date_align: true, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, text_scale: 1.0, ui_scale: 1.0, click_hides_ui: false }
     }
 }
 
@@ -440,7 +481,9 @@ pub fn parse(text: &str) -> Settings {
             "accent_custom" => s.accent_custom = u32::from_str_radix(v.trim_start_matches('#'), 16).map_or(crate::theme::DEFAULT_CUSTOM, |c| c & 0xFF_FFFF),
             "checkerboard" => s.checkerboard = v != "0",
             "checkerboard_video" => s.checkerboard_video = v != "0",
-            "mica" => s.mica = v != "0",
+            // 3.0.21.0-3.0.22.0's switch: on meant glass, which only Acrylic gives (see `Backdrop`).
+            "mica" => s.backdrop = if v != "0" { Backdrop::Acrylic } else { Backdrop::Off },
+            "backdrop" => s.backdrop = Backdrop::from_key(v),
             "cache_mb" => s.cache_mb = v.parse::<u32>().map_or(CACHE_MB, |m| m.clamp(128, 2048)),
             "recents_enabled" => s.recents_enabled = v != "0",
             "recent" if !v.is_empty() && s.recents.len() < RECENT_CAPACITY => s.recents.push(PathBuf::from(v)),
@@ -565,7 +608,7 @@ pub fn format(s: &Settings) -> String {
     out.push_str(&format!("accent_custom={:06X}\n", s.accent_custom));
     out.push_str(&format!("checkerboard={}\n", s.checkerboard as i32));
     out.push_str(&format!("checkerboard_video={}\n", s.checkerboard_video as i32));
-    out.push_str(&format!("mica={}\n", s.mica as i32));
+    out.push_str(&format!("backdrop={}\n", s.backdrop.key()));
     out.push_str(&format!("cache_mb={}\n", s.cache_mb));
     out.push_str(&format!("recents_enabled={}\n", s.recents_enabled as i32));
     for r in &s.recents {
@@ -798,7 +841,7 @@ mod tests {
             accent_custom: 0x123456,
             checkerboard: false,
             checkerboard_video: true,
-            mica: false,
+            backdrop: Backdrop::Mica,
             cache_mb: 1024,
             recents_enabled: true,
             recents: vec![PathBuf::from(r"C:\a b\one.jpg"), PathBuf::from(r"D:\two.png")],
