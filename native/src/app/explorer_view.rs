@@ -289,9 +289,9 @@ impl App {
         // (down past the card's frame, beside the preview under the list).
         g.push_clip(side);
         if below {
-            ui::surface(g, side, 0.0, rgb(theme::t().pane), theme::GLASS_PANE);
+            ui::surface(g, side, 0.0, rgb(theme::t().pane), theme::glass_pane());
         } else {
-            ui::surface(g, frame_inner, 9.0, rgb(theme::t().pane), theme::GLASS_PANE);
+            ui::surface(g, frame_inner, 9.0, rgb(theme::t().pane), theme::glass_pane());
         }
         // Open: the sections at their full width (so nothing reflows as it eases), cut off at its edge; folded,
         // the strip's icons. Each fades over the other.
@@ -330,7 +330,7 @@ impl App {
             let fr = D2D_RECT_F { left: side.right + 1.0 + dx, right: side.right + 1.0 + dx + fw, ..inner };
             g.push_fade(fly, 1.0, 0.0, 0.0);
             ui::shadow(g, fr, 0.0);
-            ui::surface(g, fr, 0.0, rgb(theme::t().pane), theme::GLASS_PANE);
+            ui::surface(g, fr, 0.0, rgb(theme::t().pane), theme::glass_pane());
             g.fill(rect(fr.right, fr.top, g.px(), fr.bottom - fr.top), rgb(theme::t().divider));
             moving |= self.draw_sidebar(g, fr, Some(sec));
             g.pop_fade();
@@ -456,7 +456,7 @@ impl App {
         if right < main.right {
             let gap = rect(right, main.top, main.right - right, STRIP_H);
             g.push_clip(gap);
-            ui::surface(g, inner, 9.0, rgb(t.pane), theme::GLASS_PANE);
+            ui::surface(g, inner, 9.0, rgb(t.pane), theme::glass_pane());
             g.pop_clip();
             g.hline(gap.left, gap.bottom - g.px(), gap.right - gap.left, rgb(t.divider));
         }
@@ -623,7 +623,7 @@ impl App {
             } else if pressed {
                 g.fill_round(hb, 4.0, rgb(t.accent));
             } else if hovered {
-                ui::surface(g, hb, 4.0, hover_tint, theme::GLASS_CARD);
+                ui::surface(g, hb, 4.0, hover_tint, theme::glass_card());
                 ui::stroke(g, hb, 4.0, rgb(t.accent));
             }
             let sorted = match xsort {
@@ -730,7 +730,7 @@ impl App {
             let fr = D2D_RECT_F { bottom: row.bottom - g.px(), ..row };
             let base = if vi % 2 == 1 { t.stripe } else { t.sidebar };
             if vi % 2 == 1 {
-                ui::surface(g, row, 4.0, rgb(t.stripe), theme::GLASS_CARD);
+                ui::surface(g, row, 4.0, rgb(t.stripe), theme::glass_card());
             }
             // The accent fills at 60 %, softer than solid.
             const SOLID: f32 = 0.6;
@@ -738,13 +738,13 @@ impl App {
                 g.fill_round(row, 4.0, gfx::rgba(t.accent, SOLID));
             } else if solid > 0.01 {
                 if solid < 0.99 && selected {
-                    ui::surface(g, fr, 4.0, ui::selected_fill(keys), theme::GLASS_CARD);
+                    ui::surface(g, fr, 4.0, ui::selected_fill(keys), theme::glass_card());
                 }
                 g.fill_round(fr, 4.0, gfx::rgba(t.accent, solid * SOLID));
             } else if selected || is_target {
-                ui::surface(g, row, 4.0, if is_target { rgb(t.selected) } else { ui::selected_fill(keys) }, theme::GLASS_CARD);
+                ui::surface(g, row, 4.0, if is_target { rgb(t.selected) } else { ui::selected_fill(keys) }, theme::glass_card());
             } else if hover > 0.0 {
-                ui::surface_over(g, row, 4.0, base, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::GLASS_CARD);
+                ui::surface_over(g, row, 4.0, base, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_card());
             }
             let lit = lit || solid > 0.5;
             if !lit {
@@ -1369,7 +1369,7 @@ impl App {
                     if pressed {
                         g.fill_round(box_, 4.0, rgb(t.accent));
                     } else if hover > 0.0 {
-                        ui::surface_over(g, box_, 4.0, t.pane, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::GLASS_PANE);
+                        ui::surface_over(g, box_, 4.0, t.pane, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_pane());
                         ui::stroke(g, box_, 4.0, gfx::rgba(t.accent, hover));
                     }
                     let (c, chev) = if pressed { (t.on_accent, t.on_accent) } else if hovered { (t.text, t.label) } else { (t.label, t.placeholder) };
@@ -1395,12 +1395,12 @@ impl App {
                     let is_target = false;
                     let hover = self.fades.hover(Hit::SideRow(i), self.hover == Some(Hit::SideRow(i)) && target.is_none());
                     if current || is_target {
-                        ui::surface(g, row, 4.0, rgb(t.selected), theme::GLASS_PANE);
+                        ui::surface(g, row, 4.0, rgb(t.selected), theme::glass_pane());
                         if is_target {
                             ui::stroke(g, row, 4.0, rgb(t.accent));
                         }
                     } else if hover > 0.0 {
-                        ui::surface_over(g, row, 4.0, t.pane, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::GLASS_PANE);
+                        ui::surface_over(g, row, 4.0, t.pane, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_pane());
                     }
                     if hover > 0.0 && !is_target {
                         ui::stroke(g, row, 4.0, gfx::rgba(t.accent, hover));

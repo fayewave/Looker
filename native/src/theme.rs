@@ -614,28 +614,53 @@ pub fn t() -> &'static Theme {
 }
 
 /// Mica showing this frame (Settings > Appearance, and Windows draws it: not in fullscreen): the page and the
-/// explorer's surfaces are see-through over Windows' backdrop (`page_alpha`, `GLASS_CARD`, `GLASS_PANE`), each
+/// explorer's surfaces are see-through over Windows' backdrop (`page_alpha`, `glass_card`, `glass_pane`), each
 /// drawn replacing what's under it (`Gfx::fill_copy`) so one never piles onto another. Set per window per frame.
 static GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The backdrop is Acrylic (the blur): Looker's surfaces go more solid over it (`ACRYLIC`; 2026-11-16:
+/// darker), Mica keeps `MICA`.
+static ACRYLIC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub fn set_glass(on: bool) {
+pub fn set_glass(on: bool, acrylic: bool) {
     GLASS.store(on, Ordering::Relaxed);
+    ACRYLIC.store(acrylic, Ordering::Relaxed);
 }
 
 pub fn glass() -> bool {
     GLASS.load(Ordering::Relaxed)
 }
 
-/// With Mica: the page's opacity (behind the photo, around the cards).
-pub const GLASS_PAGE: f32 = 0.5;
-/// With Mica: the explorer's card (its list, the tabs, the rows' fills).
-pub const GLASS_CARD: f32 = 0.6;
-/// With Mica: the explorer's sidebar and tab strip, a step more solid than the list, as `pane` is a step apart.
-pub const GLASS_PANE: f32 = 0.72;
+/// See-through surfaces' opacities over one backdrop.
+struct GlassAlpha {
+    /// The page (behind the photo, around the cards).
+    page: f32,
+    /// The explorer's card (its list, the tabs, the rows' fills).
+    card: f32,
+    /// The explorer's sidebar and tab strip, a step more solid than the list, as `pane` is a step apart.
+    pane: f32,
+}
 
-/// The page's opacity this frame: `GLASS_PAGE` with Mica, else solid.
+const MICA: GlassAlpha = GlassAlpha { page: 0.5, card: 0.6, pane: 0.72 };
+/// Acrylic's blur is brighter than Mica's flat tint: the theme's surfaces cover more of it.
+const ACRYLIC_ALPHA: GlassAlpha = GlassAlpha { page: 0.72, card: 0.78, pane: 0.86 };
+
+fn glass_alpha() -> &'static GlassAlpha {
+    if ACRYLIC.load(Ordering::Relaxed) { &ACRYLIC_ALPHA } else { &MICA }
+}
+
+/// The explorer's card's opacity over the backdrop (its list, the tabs, the rows' fills).
+pub fn glass_card() -> f32 {
+    glass_alpha().card
+}
+
+/// The explorer's sidebar and tab strip's opacity over the backdrop.
+pub fn glass_pane() -> f32 {
+    glass_alpha().pane
+}
+
+/// The page's opacity this frame: see-through over the backdrop, else solid.
 pub fn page_alpha() -> f32 {
-    if glass() { GLASS_PAGE } else { 1.0 }
+    if glass() { glass_alpha().page } else { 1.0 }
 }
 
 /// The theme in use, raised (popups).

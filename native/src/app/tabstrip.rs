@@ -160,7 +160,7 @@ impl App {
         let glassy = kind == StripKind::Explorer && theme::glass();
         g.push_clip(strip);
         if glassy {
-            g.fill_round_copy(inner, radius, gfx::rgba(t.pane, theme::GLASS_PANE));
+            g.fill_round_copy(inner, radius, gfx::rgba(t.pane, theme::glass_pane()));
         } else {
             g.fill_round(inner, radius, rgb(t.pane));
         }
@@ -281,7 +281,7 @@ impl App {
             let hot = !dragging && (self.hover == Some(id) || close_hot);
             if on {
                 if glassy {
-                    g.fill_tab_copy(body, 7.0, 4.0, gfx::rgba(t.sidebar, theme::GLASS_CARD));
+                    g.fill_tab_copy(body, 7.0, 4.0, gfx::rgba(t.sidebar, theme::glass_card()));
                 } else {
                     g.fill_tab(body, 7.0, 4.0, rgb(t.sidebar));
                 }

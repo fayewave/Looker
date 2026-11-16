@@ -476,19 +476,19 @@ pub fn card(g: &Gfx, r: D2D_RECT_F) {
     stroke(g, r, 10.0, rgb(t.divider));
 }
 
-/// The explorer's card: `card`, or with Mica see-through (`theme::GLASS_CARD`) over Windows' backdrop.
+/// The explorer's card: `card`, or with Mica see-through (`theme::glass_card()`) over Windows' backdrop.
 pub fn glass_card(g: &Gfx, r: D2D_RECT_F) {
     if !theme::glass() {
         return card(g, r);
     }
     let t = theme::t();
     shadow(g, r, 10.0);
-    g.fill_round_copy(r, 10.0, rgba(t.sidebar, theme::GLASS_CARD));
+    g.fill_round_copy(r, 10.0, rgba(t.sidebar, theme::glass_card()));
     stroke(g, r, 10.0, rgb(t.divider));
 }
 
 /// One of the explorer's surfaces (the sidebar, the tab strip, a stripe, a row's fill) in `c`, opaque: as it is,
-/// or with Mica at `alpha` (`theme::GLASS_CARD` or `GLASS_PANE`), replacing what's under it, so surfaces never
+/// or with Mica at `alpha` (`theme::glass_card()` or `glass_pane()`), replacing what's under it, so surfaces never
 /// pile up into something more solid.
 pub fn surface(g: &Gfx, r: D2D_RECT_F, radius: f32, c: D2D1_COLOR_F, alpha: f32) {
     if theme::glass() {

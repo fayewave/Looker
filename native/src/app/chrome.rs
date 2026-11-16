@@ -543,7 +543,7 @@ impl App {
         self.prepare_style_preview(&g);
         // Mica: the page see-through over Windows' backdrop, clear under the explorer's card (its own see-through
         // fill goes there).
-        theme::set_glass(g.glass() && self.fullscreen.is_none());
+        theme::set_glass(g.glass() && self.fullscreen.is_none(), self.settings.backdrop == crate::settings::Backdrop::Acrylic);
         let hole = (theme::glass() && self.edit.is_none()).then(|| self.explorer_glass_rect()).flatten();
         let keep = (hole.is_some() && self.preview_below()).then(|| {
             let (l, r) = self.band_span();
