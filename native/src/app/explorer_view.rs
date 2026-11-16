@@ -378,24 +378,9 @@ impl App {
         let fg = ui::button_frame(g, hist, if open { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
         g.text(&[0xE70D], &g.fonts.caption_icons, hist, fg, Align::Center);
 
-        // From the right: browse mode, the grouping, the layout. (Bookmarks and places are the sidebar's, always
-        // there now.)
+        // From the right: the grouping, the layout. (Bookmarks and places are the sidebar's, always there now; the
+        // browse mode button went, 2026-11-16: B, Ctrl+B and pulling the card's edge still switch.)
         let mut rx = main.right - 6.0 - NAV;
-        let browsing = self.browsing();
-        let glyph = if browsing { 0xE73F } else { 0xE740 };
-        // Pulled at the sticky line, the button leans the way it's pulled: its "on" look fades in
-        // with the stretch towards browse mode (and out, in browse mode, towards the card), back as it springs.
-        let pull = (self.explorer_stretch() / 23.0).clamp(-1.0, 1.0);
-        let on = if browsing { 1.0 - (-pull).max(0.0) * 0.8 } else { pull.max(0.0) * 0.8 };
-        let br = rect(rx, y, NAV, NAV);
-        self.nav_button(g, br, Hit::ExplorerBrowse, glyph, true, on >= 0.999);
-        if on > 0.001 && on < 0.999 {
-            g.push_fade(on, 1.0, (br.left + br.right) / 2.0, (br.top + br.bottom) / 2.0);
-            let fg = ui::button_frame(g, br, ui::Kind::Toggle(true), &ui::State::IDLE);
-            g.text(&[glyph], &g.fonts.body_icons, br, fg, Align::Center);
-            g.pop_fade();
-        }
-        rx -= NAV + 2.0;
         let group_open = matches!(self.menu, Some((menus::MenuKind::Group, _)));
         self.folder_settings_button(g, rect(rx, y, NAV, NAV), group_open);
         // Layout, beside it: its glyph is the layout showing.

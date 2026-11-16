@@ -39,10 +39,10 @@ pub(super) struct Landing {
     /// The wheel's eased glide (from, to, since), as the other lists scroll (it jumped).
     anim: Option<(f32, f32, Instant)>,
     max_scroll: f32,
-    /// The wordmark rasterized for (dpi, bitmap, width px, height px).
-    wordmark: Option<(f32, ID2D1Bitmap1)>,
+    /// The wordmark rasterized for (dpi, colour, bitmap).
+    wordmark: Option<(f32, u32, ID2D1Bitmap1)>,
     /// The same, small, for the title bar's row (rasterized at its own size: scaling the big one down blurred it).
-    title_wordmark: Option<(f32, ID2D1Bitmap1)>,
+    title_wordmark: Option<(f32, u32, ID2D1Bitmap1)>,
 }
 
 /// The wheel's glide, as the info card's.
@@ -159,31 +159,26 @@ impl App {
 
     /// The wordmark `TITLE_WORDMARK_H` tall, for the title bar's row.
     pub(super) fn title_wordmark(&mut self, g: &Gfx) -> Option<ID2D1Bitmap1> {
-        if let Some((dpi, bmp)) = &self.landing.title_wordmark {
-            if *dpi == g.dpi {
+        let colour = theme::t().accent;
+        if let Some((dpi, c, bmp)) = &self.landing.title_wordmark {
+            if *dpi == g.dpi && *c == colour {
                 return Some(bmp.clone());
             }
         }
-        let h = (TITLE_WORDMARK_H * g.dpi / 96.0).round() as u32;
-        let f: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER).ok()? };
-        let d = crate::imaging::svg::render(&f, WORDMARK, h * 8, h).ok()?;
-        let bmp = g.bitmap(d.width, d.height, &d.frames[0].pixels).ok()?;
-        self.landing.title_wordmark = Some((g.dpi, bmp.clone()));
+        let bmp = wordmark_bitmap(g, (TITLE_WORDMARK_H * g.dpi / 96.0).round() as u32, colour)?;
+        self.landing.title_wordmark = Some((g.dpi, colour, bmp.clone()));
         Some(bmp)
     }
 
     pub(super) fn landing_wordmark(&mut self, g: &Gfx) -> Option<ID2D1Bitmap1> {
-        if let Some((dpi, bmp)) = &self.landing.wordmark {
-            if *dpi == g.dpi {
+        let colour = theme::t().accent;
+        if let Some((dpi, c, bmp)) = &self.landing.wordmark {
+            if *dpi == g.dpi && *c == colour {
                 return Some(bmp.clone());
             }
         }
-        let s = g.dpi / 96.0;
-        let h = (WORDMARK_H * s).round() as u32;
-        let f: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER).ok()? };
-        let d = crate::imaging::svg::render(&f, WORDMARK, h * 8, h).ok()?;
-        let bmp = g.bitmap(d.width, d.height, &d.frames[0].pixels).ok()?;
-        self.landing.wordmark = Some((g.dpi, bmp.clone()));
+        let bmp = wordmark_bitmap(g, (WORDMARK_H * g.dpi / 96.0).round() as u32, colour)?;
+        self.landing.wordmark = Some((g.dpi, colour, bmp.clone()));
         Some(bmp)
     }
 
@@ -317,4 +312,12 @@ impl App {
             self.draw_default_hint(g, cx, v.bottom - 28.0 - 32.0);
         }
     }
+}
+
+/// The wordmark `h` pixels tall in `colour` (the accent): the SVG's red swapped before rendering.
+fn wordmark_bitmap(g: &Gfx, h: u32, colour: u32) -> Option<ID2D1Bitmap1> {
+    let svg = String::from_utf8_lossy(WORDMARK).replace("#F52524", &format!("#{colour:06X}"));
+    let f: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER).ok()? };
+    let d = crate::imaging::svg::render(&f, svg.as_bytes(), h * 8, h).ok()?;
+    g.bitmap(d.width, d.height, &d.frames[0].pixels).ok()
 }

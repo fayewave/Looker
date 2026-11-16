@@ -4231,7 +4231,6 @@ impl App {
             Hit::TabNew => Some("New tab  (Ctrl+T)".into()),
             Hit::TabClose(_) => Some("Close tab  (Ctrl+W)".into()),
             Hit::RailIcon(sec) => self.sidebar_items().into_iter().find(|it| it.target == SideTarget::Header(sec)).map(|it| it.label),
-            Hit::ExplorerBrowse => Some(if self.browsing() { "Back to the photo (Ctrl+B)".into() } else { "Browse mode (Ctrl+B)".into() }),
             // A sidebar folder's path; anything else there (This PC, a collection) its name.
             Hit::SideRow(i) => {
                 let it = self.sidebar_items().into_iter().nth(i)?;
@@ -4309,7 +4308,6 @@ impl App {
                     | Hit::ExplorerCollections
                     | Hit::ExplorerGroup
                     | Hit::ExplorerLayout
-                    | Hit::ExplorerBrowse
                     | Hit::Tab(_)
                     | Hit::TabClose(_)
                     | Hit::TabNew

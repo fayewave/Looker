@@ -266,7 +266,6 @@ enum Hit {
     ExplorerGroup,
     /// The Layout button: List or Columns, for the tab in front.
     ExplorerLayout,
-    ExplorerBrowse,
     Crumb(usize),
     CrumbChevron(usize),
     CrumbMore,
@@ -852,6 +851,8 @@ pub struct App {
     page_failed: std::collections::HashSet<(Key, usize)>,
     icon: Option<ID2D1Bitmap1>,
     icon_pixels: Option<Decoded>,
+    /// The accent `icon` was tinted to (`draw_title` tints it again when the accent changes).
+    icon_tint: u32,
     mouse: (f32, f32),
     /// Where the left button went down (a click on a video plays it; a drag pans).
     press_at: (f32, f32),
@@ -1465,7 +1466,8 @@ impl App {
             a.device_lost();
         }
         self.text.device_lost();
-        self.icon = self.icon_pixels.as_ref().and_then(|i| g.bitmap(i.width, i.height, &i.frames[0].pixels).ok());
+        self.icon = None;
+        self.icon_tint = u32::MAX;
         self.render();
         if let Some(g) = &self.gfx {
             let _ = g.commit_swap();
@@ -1712,6 +1714,7 @@ pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: 
             page_failed: Default::default(),
             icon: None,
             icon_pixels: None,
+            icon_tint: u32::MAX,
             mouse: (0.0, 0.0),
             press_at: (0.0, 0.0),
             tracking: false,
@@ -1748,9 +1751,6 @@ pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: 
             let (dev, text) = ready.0;
             match Gfx::attach(dev, text, hwnd, app.client_w, app.client_h, app.ui_dpi(), crate::colour::current().space.clone()) {
                 Ok(g) => {
-                    if let Some(i) = &icon {
-                        app.icon = g.bitmap(i.width, i.height, &i.frames[0].pixels).ok();
-                    }
                     app.icon_pixels = icon;
                     app.gfx = Some(g);
                 }

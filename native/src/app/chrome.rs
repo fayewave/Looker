@@ -303,7 +303,6 @@ impl App {
             | Hit::ExplorerCollections
             | Hit::ExplorerGroup
             | Hit::ExplorerLayout
-            | Hit::ExplorerBrowse
             | Hit::Tab(_)
             | Hit::RailIcon(_)
             | Hit::SideRow(_) => self.explorer_tooltip(h),
@@ -588,6 +587,10 @@ impl App {
 
     pub(super) fn draw_title(&mut self, g: &Gfx) {
         let t = theme::t();
+        if self.icon_tint != t.accent {
+            self.icon = self.icon_pixels.as_ref().and_then(|i| tinted_icon(g, i, t.accent));
+            self.icon_tint = t.accent;
+        }
         if let Some(icon) = &self.icon {
             let x = g.snap(16.0);
             let y = g.snap((TITLE_H - 16.0) / 2.0);
@@ -1131,4 +1134,20 @@ fn quarter_turns(turns: u8, cx: f32, cy: f32) -> windows_numerics::Matrix3x2 {
         M31: cx - (cx * cos - cy * sin),
         M32: cy - (cx * sin + cy * cos),
     }
+}
+
+/// The app icon's red (#F52524) turned to `colour`, its black eyes kept (the mark in the accent).
+/// Each pixel is red over black at some coverage, so the brightest channel over the red's says how much.
+fn tinted_icon(g: &Gfx, i: &crate::imaging::Decoded, colour: u32) -> Option<ID2D1Bitmap1> {
+    let (r, gr, b) = ((colour >> 16) as u8 as f32, (colour >> 8) as u8 as f32, colour as u8 as f32);
+    let mut px = i.frames[0].pixels.clone();
+    for p in px.chunks_exact_mut(4) {
+        // Premultiplied BGRA: scaling the accent by the red's share stays premultiplied.
+        let k = (p[0].max(p[1]).max(p[2]) as f32 / 245.0).min(1.0);
+        let a = p[3] as f32;
+        p[0] = (b * k).min(a).round() as u8;
+        p[1] = (gr * k).min(a).round() as u8;
+        p[2] = (r * k).min(a).round() as u8;
+    }
+    g.bitmap(i.width, i.height, &px).ok()
 }

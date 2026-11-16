@@ -90,8 +90,8 @@ pub enum Accent {
 
 impl Accent {
     pub const ALL: [Accent; 6] = [Accent::Orchid, Accent::Lime, Accent::Sky, Accent::Crimson, Accent::White, Accent::Custom];
-    /// Looker's red.
-    pub const DEFAULT: Accent = Accent::Crimson;
+    /// Sky (2026-11-16, Looker Explorer 3.x; it was Looker's red, Crimson).
+    pub const DEFAULT: Accent = Accent::Sky;
     /// The order the Appearance page shows them in: Looker's red first. `ALL` keeps `HUES`'s.
     /// White isn't offered any more; a setting of it reads as the default (`parse`).
     pub const PICKER: [Accent; 5] = [Accent::Crimson, Accent::Orchid, Accent::Lime, Accent::Sky, Accent::Custom];
@@ -663,12 +663,12 @@ mod tests {
         }
     }
 
-    /// Crimson is the themes as drawn: the default looks exactly as Looker did.
+    /// Crimson is the themes as drawn: it looks exactly as Looker did.
     #[test]
     fn crimson_is_as_drawn() {
         assert_eq!(themes(Accent::Crimson)[0][ThemeId::Dark as usize].content, DARK.content);
         assert_eq!(themes(Accent::Crimson)[0][ThemeId::Black as usize].accent, 0xF52524);
-        assert_eq!(Accent::DEFAULT, Accent::Crimson);
+        assert_eq!(Accent::DEFAULT, Accent::Sky);
     }
 
     #[test]
