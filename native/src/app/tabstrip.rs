@@ -14,6 +14,10 @@ use crate::motion::Ease;
 use crate::shell_icons;
 
 pub(super) const STRIP_H: f32 = 32.0;
+/// The explorer's tab in front: a wash of the accent from its top, fading out down through the buttons and crumbs
+/// under it, this strong at the top, gone `WASH_BELOW` DIPs under the strip.
+pub(super) const WASH: f32 = 0.10;
+pub(super) const WASH_BELOW: f32 = 72.0;
 const TAB_W: f32 = 155.0;
 /// How far the pointer moves before a press on a tab becomes a drag of it.
 const DRAG_START: f32 = 4.0;
@@ -264,6 +268,12 @@ impl App {
             let hot = !dragging && (self.hover == Some(id) || close_hot);
             if on {
                 g.fill_tab(body, 7.0, 4.0, rgb(t.sidebar));
+                if kind == StripKind::Explorer {
+                    // The wash's share at the strip's foot: the rest fades out in the rows under it (`draw_pane`).
+                    let h = (body.bottom - body.top).max(1.0);
+                    let foot = WASH * WASH_BELOW / (h + WASH_BELOW);
+                    g.fill_tab_vgradient(body, 7.0, 4.0, gfx::rgba(t.accent, WASH), gfx::rgba(t.accent, foot));
+                }
                 g.stroke_tab(body, 7.0, 4.0, rgb(t.divider));
                 // Lit, the accent over the top, easing down its sides and round the flares a little way into
                 // the card (2026-11-16; it stopped above the flares since 2026-11-12).

@@ -15,6 +15,8 @@ impl App {
             // Clean view gives the bars' room to the photo as they fade (`clean_k`).
             // The status row sits under the photo's column only: the cards run to the bottom.
             let top = TITLE_H * self.clean_k;
+            // Browse mode: the preview is the band under the explorer's list.
+            let top = if self.preview_below() { self.preview_band_top().max(top) } else { top };
             D2D_RECT_F { left: 0.0, top, right: w, bottom: h.max(top) }
         } else {
             D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h.max(1.0) }
@@ -82,6 +84,10 @@ impl App {
     pub(super) fn photo_layer(&self) -> D2D_RECT_F {
         let v = self.viewport();
         let (_, wh) = self.size_dip();
+        // Under the list, the band alone: the explorer covers the rest.
+        if self.preview_below() {
+            return D2D_RECT_F { left: self.side_edge(), ..v };
+        }
         let (top, bottom) = if self.chrome() { (0.0, wh) } else { (v.top, self.content_bottom()) };
         D2D_RECT_F { top, bottom, ..v }
     }
@@ -115,9 +121,14 @@ impl App {
         rect(w - CAPTION_W * i, 0.0, CAPTION_W, TITLE_H)
     }
 
-    /// The toolbar's buttons' top edge: inside the preview, the cards' margin under the title bar's row.
-    pub(super) fn toolbar_y() -> f32 {
-        TITLE_H + TOOLBAR_GAP
+    /// The preview's top: under the title bar's row, or browse mode's band under the list.
+    pub(super) fn preview_top(&self) -> f32 {
+        if self.preview_below() { self.preview_band_top() } else { TITLE_H }
+    }
+
+    /// The toolbar's buttons' top edge: inside the preview, the cards' margin under its top.
+    pub(super) fn toolbar_y(&self) -> f32 {
+        self.preview_top() + TOOLBAR_GAP
     }
 
     /// The photo's column: between the explorer card and the info card (moving with them as they slide or are
@@ -225,7 +236,7 @@ impl App {
             n += 1;
         }
         let given = &GIVE[..n];
-        let y = Self::toolbar_y();
+        let y = self.toolbar_y();
         let glyph = |t: Tool| LEFT_TOOLS.iter().chain(RIGHT_TOOLS).find(|(x, _)| *x == t).map_or(0, |&(_, g)| g);
         let mut out = Vec::new();
         let mut x = span_l;
@@ -532,7 +543,8 @@ impl App {
         // Bottom to top: hits added later win.
         // The preview closed: the explorer is the whole window and nothing of the preview is drawn; closing or
         // opening, the explorer is drawn over it (after its bars) as it slides, and it fades into the page.
-        let gone = self.preview_gone();
+        // (Under the list, browse mode's preview isn't covered: the explorer leaves its band free.)
+        let gone = if self.preview_below() { 0.0 } else { self.preview_gone() };
         let hidden = self.preview_hidden();
         if !hidden {
             self.draw_viewport(&mut g, ui_k);
@@ -694,7 +706,7 @@ impl App {
         let t = theme::t();
         let (l, r) = self.column_span();
         let fg = if self.active { rgb(t.text) } else { rgb(t.placeholder) };
-        ui::label(g, &file_name(path), &g.fonts.body, rect(l, Self::toolbar_y() + BUTTON_H + 2.0, (r - l).max(0.0), NAME_H - 2.0), fg, Align::Center);
+        ui::label(g, &file_name(path), &g.fonts.body, rect(l, self.toolbar_y() + BUTTON_H + 2.0, (r - l).max(0.0), NAME_H - 2.0), fg, Align::Center);
     }
 
     pub(super) fn draw_toolbar(&mut self, g: &Gfx) {
@@ -950,8 +962,8 @@ impl App {
             g.fill(D2D_RECT_F { top: self.content_bottom(), left: self.left_inset(), right: w - self.right_inset(), ..bg }, rgb(t.bar));
         }
         if self.chrome() {
-            let buttons_bottom = TITLE_H + TOOLBAR_H;
-            g.fill_vgradient(D2D_RECT_F { bottom: bg.top + buttons_bottom, ..bg }, &edge_out);
+            let buttons_bottom = self.preview_top() + TOOLBAR_H;
+            g.fill_vgradient(D2D_RECT_F { bottom: buttons_bottom, ..bg }, &edge_out);
         }
         // The status text: 12 px, centred in its row (~16 px line).
         let text_top = (self.chrome() && !solid).then(|| bg.bottom - status_h() / 2.0 - 8.0);
@@ -1012,10 +1024,14 @@ impl App {
         if let Some(t) = &self.toast {
             // Top middle of the whole window, in the toolbar's row (fullscreen: 16 in from the top); a player's
             // readout centred just above its seek bar.
+            // Since 3.0.20.0: the window's top middle, just under the title bar's row; a video's toasts stay
+            // in its toolbar's row, over the preview.
             let (w, _) = self.size_dip();
-            let (top, mid) = if self.chrome() {
+            let (top, mid) = if self.chrome() && self.video_shown() {
                 let (l, r) = self.column_span();
-                (Self::toolbar_y() + (BUTTON_H - ui::Toast::H) / 2.0, (l + r) / 2.0)
+                (self.toolbar_y() + (BUTTON_H - ui::Toast::H) / 2.0, (l + r) / 2.0)
+            } else if self.chrome() {
+                (TITLE_H + 4.0, w / 2.0)
             } else {
                 (16.0, w / 2.0)
             };

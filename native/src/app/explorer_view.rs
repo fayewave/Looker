@@ -223,9 +223,14 @@ impl App {
         // Part of the window: its frame runs on past the window's left, top and bottom edges, so no corner is
         // rounded and only its edge beside the photo has an outline.
         const OFF: f32 = 16.0;
-        // The whole window (the preview closed): past the right edge too.
-        let gone = self.preview_gone();
-        let frame = D2D_RECT_F { left: card.left - OFF, top: card.top - OFF, right: card.right + OFF * gone, bottom: card.bottom + OFF };
+        // The whole window (the preview closed): past the right edge too. Browse mode is always the whole window,
+        // its preview a band cut out of the list side's bottom (`preview_below`): the card's frame stops at the
+        // band's top (its outline the line between them) and the sidebar runs on down beside it.
+        let below = self.preview_below();
+        let gone = if below { 1.0 } else { self.preview_gone() };
+        let band_top = if below { self.preview_band_top().min(card.bottom) } else { card.bottom };
+        let band = below && band_top < card.bottom;
+        let frame = D2D_RECT_F { left: card.left - OFF, top: card.top - OFF, right: card.right + OFF * gone, bottom: if band { band_top } else { card.bottom + OFF } };
         ui::card(g, frame);
         let inner = D2D_RECT_F { left: card.left, top: card.top, right: card.right - 1.0, bottom: card.bottom };
         // The title bar's row: the tabs run along it, and the sidebar keeps it clear for the title bar's icon and
@@ -251,9 +256,15 @@ impl App {
         let side = D2D_RECT_F { right: inner.left + side_w, ..inner };
         let side_body = D2D_RECT_F { top: side.top + title_row, ..side };
         self.explorer.title_right = Some(side.right);
-        // Its own fill, a step further from the page than the list's (theme `pane`), inside the card's corners.
+        self.explorer.side_edge = Some(side.right + 1.0);
+        // Its own fill, a step further from the page than the list's (theme `pane`), inside the card's corners
+        // (down past the card's frame, beside the preview under the list).
         g.push_clip(side);
-        g.fill_round(frame_inner, 9.0, rgb(theme::t().pane));
+        if below {
+            g.fill(side, rgb(theme::t().pane));
+        } else {
+            g.fill_round(frame_inner, 9.0, rgb(theme::t().pane));
+        }
         // Open: the sections at their full width (so nothing reflows as it eases), cut off at its edge; folded,
         // the strip's icons. Each fades over the other.
         if open > 0.0 {
@@ -276,7 +287,7 @@ impl App {
             let k = self.fades.hover(Hit::SidebarGrip, self.hover == Some(Hit::SidebarGrip) || dragging);
             ui::grip_line(g, rect(side.right - 1.0, inner.top + 10.0, 2.0, inner.bottom - inner.top - 20.0), k, dragging);
         }
-        let main = D2D_RECT_F { left: side.right + 1.0, ..inner };
+        let main = D2D_RECT_F { left: side.right + 1.0, bottom: if band { band_top - 1.0 } else { inner.bottom }, ..inner };
         // One pane, or two (app/panes.rs).
         moving |= self.draw_panes(g, main, frame_inner);
         // The strip's flyout: its section's tree over the list, beside the strip, sliding and fading in.
@@ -311,6 +322,13 @@ impl App {
             let t = self.fades.hover(Hit::ExplorerGrip, self.hover == Some(Hit::ExplorerGrip) || dragging);
             ui::card_edge(g, card, true, t, dragging);
         }
+        // The preview's top edge under the list resizes it (double-click: its default).
+        if let Some(grip) = self.preview_grip() {
+            self.hits.add(Hit::PreviewGrip, grip);
+            let dragging = self.explorer.preview_drag.is_some();
+            let k = self.fades.hover(Hit::PreviewGrip, self.hover == Some(Hit::PreviewGrip) || dragging);
+            ui::grip_line(g, rect(grip.left + 10.0, band_top - 1.0, (grip.right - grip.left - 20.0).max(0.0), 2.0), k, dragging);
+        }
         // A tab dragged: its drop targets and itself, over everything in the card (app/panes.rs).
         moving |= self.draw_tab_drop(g);
         moving
@@ -321,6 +339,14 @@ impl App {
     pub(super) fn draw_pane(&mut self, g: &Gfx, main: D2D_RECT_F, frame_inner: D2D_RECT_F) -> bool {
         let (strip_bottom, mut moving) = self.draw_tabs(g, main, frame_inner);
         let main = D2D_RECT_F { top: strip_bottom, ..main };
+        // The front tab's accent wash runs on down through the buttons and crumbs, fading out (tabstrip.rs).
+        {
+            use super::tabstrip::{STRIP_H, WASH, WASH_BELOW};
+            let t = theme::t();
+            let foot = WASH * WASH_BELOW / (STRIP_H - 4.0 + WASH_BELOW);
+            let r = D2D_RECT_F { bottom: (strip_bottom + WASH_BELOW).min(main.bottom), ..main };
+            g.fill_vgradient(r, &[(0.0, gfx::rgba(t.accent, foot)), (1.0, gfx::rgba(t.accent, 0.0))]);
+        }
         let top = self.draw_nav(g, main);
         let body = D2D_RECT_F { top, ..main };
         self.explorer.grid = None;

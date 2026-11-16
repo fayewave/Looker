@@ -294,6 +294,9 @@ impl App {
                     if self.explorer.side_drag.is_some() {
                         self.sidebar_grip_drag(x);
                     }
+                    if self.explorer.preview_drag.is_some() {
+                        self.preview_grip_move(y);
+                    }
                     if self.pressed == Some(Hit::PageThumb) {
                         self.page_thumb_drag(y);
                     }
@@ -404,6 +407,7 @@ impl App {
                         Some(Hit::Tool(Tool::Zoom)) if self.tool_enabled(Tool::Zoom) => IDC_SIZEWE,
                         Some(Hit::InfoGrip | Hit::ExplorerGrip | Hit::ColEdge(_) | Hit::ColumnEdge(_) | Hit::SidebarGrip) => IDC_SIZEWE,
                         Some(Hit::PaneSplitter) => if self.splitter_across() { IDC_SIZEWE } else { IDC_SIZENS },
+                        Some(Hit::PreviewGrip) => IDC_SIZENS,
                         Some(Hit::StripGrip) => IDC_SIZENS,
                         Some(Hit::EditCrop(0)) => IDC_SIZEALL,
                         Some(Hit::EditCrop(1 | 5)) => IDC_SIZENWSE,
@@ -553,6 +557,7 @@ impl App {
                         Some(Hit::ColumnHScroll) => self.hthumb_press(x),
                         Some(Hit::ExplorerThumb) => self.thumb_press(y),
                         Some(Hit::SidebarGrip) => self.sidebar_grip_press(x),
+                        Some(Hit::PreviewGrip) => self.preview_grip_down(y),
                         Some(Hit::SideHeader(s)) => self.section_press(s, y),
                         Some(Hit::RailIcon(s)) => self.rail_press(s, y),
                         Some(Hit::SideRow(i)) => self.side_row_press(i, y),
@@ -616,6 +621,7 @@ impl App {
                     self.archive_release(dropped);
                     self.col_edge_release();
                     self.sidebar_grip_release();
+                    self.preview_grip_up();
                     self.splitter_release();
                     self.explorer.thumb_drag = None;
                     let _ = ReleaseCapture();
@@ -984,6 +990,10 @@ impl App {
                         self.sidebar_grip_reset();
                         return Some(LRESULT(0));
                     }
+                    if self.hit(x, y) == Some(Hit::PreviewGrip) {
+                        self.preview_grip_reset();
+                        return Some(LRESULT(0));
+                    }
                     if let Some(Hit::ExplorerRow(i)) = self.hit(x, y) {
                         if self.menu.is_none() && self.dialog.is_none() {
                             self.explorer_double_click(i);
@@ -1038,6 +1048,7 @@ impl App {
                     self.column_edge_release();
                     self.explorer.cols.hthumb = None;
                     self.sidebar_grip_release();
+                    self.preview_grip_up();
                     if self.pan_drag.take().is_some() {
                         self.model_pan_end();
                     }

@@ -395,6 +395,7 @@ impl App {
             | Hit::ExplorerThumb
             | Hit::Sidebar
             | Hit::SidebarGrip
+            | Hit::PreviewGrip
             | Hit::SidebarColumn
             | Hit::RailFlyout
             | Hit::StickyGuide

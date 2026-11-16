@@ -1532,6 +1532,24 @@ impl Gfx {
     }
 
     /// A tab's shape (see `tab_path`), its edges snapped to device pixels as `stroke_tab`'s are.
+    /// `fill_tab` with a top-to-bottom gradient: `from` at the tab's top to `to` at its bottom.
+    pub fn fill_tab_vgradient(&self, r: D2D_RECT_F, top: f32, flare: f32, from: D2D1_COLOR_F, to: D2D1_COLOR_F) {
+        let r = self.snap_rect(r);
+        let Some(geo) = self.tab_path(r, top, flare, true, 0.0) else { return };
+        unsafe {
+            let rt: &ID2D1RenderTarget = &self.dev.dc;
+            let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: from }, D2D1_GRADIENT_STOP { position: 1.0, color: to }];
+            let Ok(coll) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: windows_numerics::Vector2 { X: r.left, Y: r.top },
+                endPoint: windows_numerics::Vector2 { X: r.left, Y: r.bottom },
+            };
+            if let Ok(b) = self.dev.dc.CreateLinearGradientBrush(&props, None, &coll) {
+                self.dev.dc.FillGeometry(&geo, &b, None);
+            }
+        }
+    }
+
     pub fn fill_tab(&self, r: D2D_RECT_F, top: f32, flare: f32, color: D2D1_COLOR_F) {
         let Some(geo) = self.tab_path(self.snap_rect(r), top, flare, true, 0.0) else { return };
         self.paint(color, |b| unsafe { self.dev.dc.FillGeometry(&geo, b, None) });

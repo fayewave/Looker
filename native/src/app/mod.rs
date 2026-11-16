@@ -299,6 +299,8 @@ enum Hit {
     ExplorerRename,
     Sidebar,
     SidebarGrip,
+    /// Browse mode's preview under the list: its top edge, which resizes it.
+    PreviewGrip,
     /// Not hit: the key the sidebar column's slide in and out is eased under.
     SidebarColumn,
     /// A section's icon on the sidebar's icon strip (a narrow card's sidebar), and the key of its flyout's fade.
@@ -1824,6 +1826,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
         if let Some(place) = place {
             app.open_window_at(place);
         }
+        app.settle_layout();
         pool.set_window(hwnd);
         app.render();
         crate::trace::mark("first frame presented");

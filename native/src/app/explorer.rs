@@ -65,6 +65,9 @@ fn motion_on() -> bool {
 const BROWSE_MAX: f32 = 1600.0;
 /// Dragging browse mode's edge leaves the photo at least this much.
 const PREVIEW_DRAGGED_MIN: f32 = 200.0;
+/// Browse mode's preview under the list: its lowest, and the least it leaves the list above it.
+pub(super) const PREVIEW_BAND_MIN: f32 = 160.0;
+const LIST_ABOVE_MIN: f32 = 180.0;
 /// Changes on disk often come in bursts (a copy writes, renames, sets times): re-list once they settle.
 pub(super) const REFRESH_MS: u32 = 150;
 /// Moving this far with a row pressed starts dragging it.
@@ -582,6 +585,11 @@ pub(super) struct Explorer {
     /// Where the sidebar ends this frame, while the explorer shows: the title bar's "Looker" sits in the sidebar's
     /// top corner and stops short of it.
     pub(super) title_right: Option<f32>,
+    /// Where the list side starts (the sidebar's edge), as last drawn: browse mode's preview sits under the list,
+    /// from here to the window's right.
+    pub(super) side_edge: Option<f32>,
+    /// The preview's top edge held (browse mode): the pointer's y then and its share of the height then.
+    pub(super) preview_drag: Option<(f32, f32)>,
     /// Ctrl+wheel's change of view easing in (`explorer_grid.rs`): the view left drawn fading out under the new one.
     pub(super) zoom_fade: Option<super::explorer_grid::ZoomFade>,
     /// The row under the pointer when the view changed and where the pointer was: the new view scrolls to keep it
@@ -720,6 +728,8 @@ impl Explorer {
             list_geom: None,
             grid: None,
             title_right: None,
+            side_edge: None,
+            preview_drag: None,
             zoom_fade: None,
             zoom_anchor: None,
             zoom_wheel: 0.0,
@@ -1037,7 +1047,116 @@ impl App {
     }
 
     pub(super) fn left_inset(&self) -> f32 {
+        // Under the list: the preview starts at the sidebar's edge.
+        if self.preview_below() {
+            return self.side_edge() + MARGIN; // the card's margin off the sidebar, as off the card beside a photo
+        }
         self.explorer_width() * self.slides.explorer.value()
+    }
+
+    /// A window's first frame shows the layout it ends at: browse mode, the preview open or closed, the explorer out,
+    /// none of them sliding there (a new window showed its preview, then closed it at once).
+    pub(super) fn settle_layout(&mut self) {
+        let b = self.explorer.browse.target();
+        self.explorer.browse.jump(b);
+        let f = self.explorer.full.target();
+        self.explorer.full.jump(f);
+        let shown = self.explorer_shown();
+        self.slides.explorer.snap(shown);
+        self.layout_changed();
+    }
+
+    /// Browse mode puts the preview under the list: the explorer is the whole window, and the
+    /// preview slides up from the bottom of its list side (Space, the preview button, Alt+P), its top edge resizing it.
+    /// Not in fullscreen, and not for the card beside a photo.
+    pub(super) fn preview_below(&self) -> bool {
+        self.chrome() && self.explorer_shown() && self.browsing()
+    }
+
+    /// The list side's left edge: as last drawn, else where the sidebar would put it.
+    pub(super) fn side_edge(&self) -> f32 {
+        self.explorer.side_edge.unwrap_or_else(|| {
+            let side = if self.settings.sidebar_rail { super::explorer_view::RAIL_W } else { self.sidebar_w().clamp(super::explorer_view::SIDEBAR_MIN, super::explorer_view::SIDEBAR_MAX) };
+            self.explorer_rect().left + side + 1.0
+        })
+    }
+
+    /// The preview's full height under the list (its share of the window, kept clear of both ends).
+    pub(super) fn preview_band_h(&self) -> f32 {
+        let (_, h) = self.size_dip();
+        let max = (h - TITLE_H - LIST_ABOVE_MIN).max(PREVIEW_BAND_MIN);
+        (h * self.settings.preview_h).clamp(PREVIEW_BAND_MIN, max).round()
+    }
+
+    /// The top of the preview under the list, as much of it as has slid up (the window's bottom while closed).
+    pub(super) fn preview_band_top(&self) -> f32 {
+        let (_, h) = self.size_dip();
+        (h - self.preview_band_h() * (1.0 - self.preview_gone())).round()
+    }
+
+    /// Its top edge's grip, while it's open under the list.
+    pub(super) fn preview_grip(&self) -> Option<D2D_RECT_F> {
+        if !self.preview_below() || self.preview_closed() {
+            return None;
+        }
+        let (w, _) = self.size_dip();
+        let top = self.preview_band_top();
+        Some(rect(self.side_edge(), top - ui::GRIP / 2.0, (w - self.side_edge()).max(0.0), ui::GRIP))
+    }
+
+    /// The preview's top edge pressed: it follows the pointer until let go.
+    pub(super) fn preview_grip_down(&mut self, y: f32) {
+        self.explorer.preview_drag = Some((y, self.settings.preview_h));
+    }
+
+    pub(super) fn preview_grip_move(&mut self, y: f32) {
+        let Some((y0, share0)) = self.explorer.preview_drag else { return };
+        let (_, h) = self.size_dip();
+        if h <= 0.0 {
+            return;
+        }
+        let band = (h * share0 - (y - y0)).clamp(PREVIEW_BAND_MIN, (h - TITLE_H - LIST_ABOVE_MIN).max(PREVIEW_BAND_MIN));
+        self.settings.preview_h = (band / h).clamp(0.1, 0.9);
+        self.layout_changed();
+        self.invalidate();
+    }
+
+    pub(super) fn preview_grip_up(&mut self) {
+        if self.explorer.preview_drag.take().is_some() {
+            settings::save(&self.settings);
+            self.invalidate();
+        }
+    }
+
+    /// Double-clicked: back to its default share.
+    pub(super) fn preview_grip_reset(&mut self) {
+        self.settings.preview_h = 0.45;
+        settings::save(&self.settings);
+        self.layout_changed();
+        self.invalidate();
+    }
+
+    /// Space in the explorer (browse mode): the preview opens on the row under the pointer, else the cursor's;
+    /// open, it closes, unless the pointer is over another file, which it shows instead.
+    pub(super) fn preview_space(&mut self) {
+        let hovered = match self.hover {
+            Some(Hit::ExplorerRow(vi)) => Some(vi),
+            _ => None,
+        };
+        let hovered_path = hovered.and_then(|vi| self.explorer.row(vi)).map(|r| r.path.clone());
+        let showing = self.current_path().map(Path::to_path_buf);
+        if !self.preview_closed() {
+            match (hovered, hovered_path) {
+                (Some(vi), Some(p)) if showing.as_deref().is_none_or(|s| !explorer::same_path(s, &p)) => self.explorer_pick(vi),
+                _ => self.toggle_preview(),
+            }
+            return;
+        }
+        if let Some(vi) = hovered {
+            // Picked while closed only selects: the cursor is then this row, which opening shows.
+            self.explorer_pick(vi);
+        }
+        self.toggle_preview();
     }
 
     /// Slid out to the left by however much of it is hidden.
@@ -1049,6 +1168,11 @@ impl App {
         // the bottom, only under the title bar and beside the photo. (Its left side used to move a third of a pull at
         // the sticky line; attached to the window's edge it stays.)
         // Up to the window's top too (2026-11-16): its tabs are the title bar's row.
+        // The preview under the list: the explorer is the whole window (the preview is cut out of its list side).
+        if self.preview_below() {
+            let (ww, _) = self.size_dip();
+            return D2D_RECT_F { left: v.left - dx, top: 0.0, right: ww, bottom: self.size_dip().1 };
+        }
         let mut right = v.left + w - MARGIN - dx;
         // The preview closing: the explorer slides over it to the window's right edge.
         let k = self.preview_gone();
@@ -4637,6 +4761,12 @@ impl App {
             }
             VK_TAB if ctrl && self.explorer_shown() => {
                 self.cycle_tab(shift);
+                return Some(LRESULT(0));
+            }
+            // Space: browse mode's preview under the list slides up on the file under the pointer or the cursor's,
+            // or back down; with the keys in the explorer, or the pointer over one of its files.
+            VK_SPACE if !ctrl && self.preview_below() && (self.explorer.focused || matches!(self.hover, Some(Hit::ExplorerRow(_)))) => {
+                self.preview_space();
                 return Some(LRESULT(0));
             }
             // Tab: the other pane takes the keys (two showing).
