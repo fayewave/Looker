@@ -156,13 +156,15 @@ enum Tool {
     Explorer,
     Strip,
     Info,
-    Settings,
     /// Close the preview: the explorer takes the window (browse mode only).
     ClosePreview,
 }
 
 /// The toolbar: getting around and the photo at the left (Previous/Next, the zoom control,
 /// Rotate, Delete, ⋯), how it's seen at the right (Sort, the panel switches, Fullscreen, Settings).
+/// The title bar's icon, in DIPs (a tad larger than the 16 it was).
+pub const TITLE_ICON: f32 = 20.0;
+
 const LEFT_TOOLS: &[(Tool, u16)] = &[
     (Tool::Previous, 0xE76B),
     (Tool::Next, 0xE76C),
@@ -180,7 +182,6 @@ const RIGHT_TOOLS: &[(Tool, u16)] = &[
     (Tool::Strip, 0xE90E),
     (Tool::Info, 0xE946),
     (Tool::Fullscreen, 0xE740),
-    (Tool::Settings, 0xE713),
     (Tool::ClosePreview, 0xE89F),
 ];
 
@@ -1379,7 +1380,6 @@ impl App {
             Tool::Info => self.toggle_info(),
             Tool::Strip => self.toggle_strip(),
             Tool::Explorer => self.toggle_explorer(),
-            Tool::Settings => self.toggle_page(),
             Tool::ClosePreview => self.toggle_preview(),
         }
     }
@@ -1772,7 +1772,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             GfxSource::Thread(t) => t.join().ok().flatten(),
             // A later window: the GPU driver is loaded already, so the hardware device costs little (multi.rs).
             GfxSource::Now => {
-                let icon_px = (16.0 * dpi as f32 / 96.0).round() as u32;
+                let icon_px = (TITLE_ICON * dpi as f32 / 96.0).round() as u32;
                 let dev = gfx::create_device(false).or_else(|_| gfx::create_device(true));
                 dev.and_then(|d| gfx::init_text().map(|t| (d, t)))
                     .ok()

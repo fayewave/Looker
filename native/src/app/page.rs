@@ -407,10 +407,6 @@ impl App {
         }
     }
 
-    pub(super) fn toggle_page(&mut self) {
-        if self.page_open() { self.close_page() } else { self.open_page() }
-    }
-
     pub(super) fn page_section(&mut self, i: usize) {
         let Some(sec) = Section::ALL.get(i).copied() else { return };
         if let Some(p) = &mut self.page {

@@ -145,7 +145,7 @@ impl App {
             Tool::SaveRotation => 4,
             Tool::Sort => 10,
             Tool::Explorer | Tool::Strip | Tool::Info => 11,
-            Tool::Fullscreen | Tool::Settings | Tool::ClosePreview => 12,
+            Tool::Fullscreen | Tool::ClosePreview => 12,
         }
     }
 
@@ -271,7 +271,7 @@ impl App {
     pub(super) fn tool_enabled(&self, t: Tool) -> bool {
         let has = self.viewer.current.is_some();
         match t {
-            Tool::Settings | Tool::ClosePreview => true,
+            Tool::ClosePreview => true,
             Tool::Previous | Tool::Next => has && self.viewer.image_count() > 1,
             Tool::Sort | Tool::Delete | Tool::More => has,
             Tool::Rotate => has && self.can_rotate(),
@@ -338,7 +338,6 @@ impl App {
             Hit::Tool(Tool::Explorer) => "File explorer (Ctrl+E)",
             Hit::Tool(Tool::Strip) => "Thumbnails (Ctrl+Shift+T)",
             Hit::Tool(Tool::Info) => "Info panel (Ctrl+I)",
-            Hit::Tool(Tool::Settings) => "Settings (Ctrl+,)",
             Hit::Tool(Tool::ClosePreview) => "Close the preview (Alt+P)",
             Hit::TitleLogo => "Looker",
             Hit::Reveal => "Show this file in File Explorer",
@@ -613,11 +612,12 @@ impl App {
             self.icon = self.icon_pixels.as_ref().and_then(|i| tinted_icon(g, i, logo));
             self.icon_tint = logo;
         }
-        // The icon alone, in the window's corner: as far in from the left as from the top (the
-        // wordmark beside it went). It's a button, Looker's menu, with a hover highlight centred on it, held lit while
-        // its menu is open.
-        let inset = (TITLE_H - 16.0) / 2.0;
-        let button = rect(inset - 4.0, inset - 4.0, 24.0, 24.0);
+        // The icon alone, in the window's corner: centred over the sidebar's folded strip (`RAIL_W`), open or
+        // folded, and in the title bar's height. It's a button, Looker's menu, with a hover
+        // highlight centred on it, held lit while its menu is open.
+        let s = super::TITLE_ICON;
+        let (cx, cy) = (super::explorer_view::RAIL_W / 2.0, TITLE_H / 2.0);
+        let button = rect(cx - s / 2.0 - 4.0, cy - s / 2.0 - 4.0, s + 8.0, s + 8.0);
         self.hits.add(Hit::TitleLogo, button);
         let open = matches!(self.menu, Some((menus::MenuKind::Logo, _)));
         let mut st = self.state(Hit::TitleLogo, true);
@@ -626,8 +626,13 @@ impl App {
         }
         ui::button_frame(g, button, ui::Kind::Subtle, &st);
         if let Some(icon) = &self.icon {
-            let (x, y) = (g.snap(inset), g.snap(inset));
-            g.draw_bitmap(icon, rect(x, y, 16.0, 16.0), 1.0);
+            let (x, y) = (g.snap(cx - s / 2.0), g.snap(cy - s / 2.0));
+            g.draw_bitmap(icon, rect(x, y, s, s), 1.0);
+        }
+        // The accent dot: a newer version is waiting (Settings > Updates, in this button's menu; it sat on the
+        // toolbar's Settings button until 3.0.19.0).
+        if self.update == crate::store::UpdateStatus::Available {
+            g.fill_round(rect(button.right - 7.0, button.top + 1.0, 6.0, 6.0), 3.0, rgb(t.accent));
         }
 
         for (c, glyph) in [
@@ -748,7 +753,6 @@ impl App {
                 continue;
             }
             let kind = match tool {
-                Tool::Settings => ui::Kind::Toggle(self.page_open()),
                 // A drop-down button is picked out while its menu is open.
                 Tool::Sort => ui::Kind::Toggle(matches!(self.menu, Some((menus::MenuKind::Sort, _)))),
                 Tool::More => ui::Kind::Toggle(matches!(self.menu, Some((menus::MenuKind::More, _)))),
@@ -768,10 +772,6 @@ impl App {
                 g.text(&[0xE70D], &g.fonts.caption_icons, rect(chevron, r.top, 12.0, BUTTON_H), fg, Align::Center);
             } else {
                 g.text(&[glyph], &g.fonts.icons, r, fg, Align::Center);
-            }
-            // The accent dot: a newer version is waiting (Settings > Updates).
-            if tool == Tool::Settings && self.update == crate::store::UpdateStatus::Available {
-                g.fill_round(rect(r.right - 9.0, r.top + 3.0, 6.0, 6.0), 3.0, rgb(t.accent));
             }
         }
         // The joined boxes' outlines and the hairlines between their segments, over the segments' fills.

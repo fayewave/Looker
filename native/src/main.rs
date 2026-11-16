@@ -134,7 +134,7 @@ fn main() {
     }
     trace::mark("launch decode submitted");
 
-    let icon_px = (16.0 * placement.dpi as f32 / 96.0).round() as u32;
+    let icon_px = (app::TITLE_ICON * placement.dpi as f32 / 96.0).round() as u32;
     let gfx_thread = std::thread::Builder::new()
         .name("gfx-init".into())
         .spawn(move || {
