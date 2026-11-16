@@ -1,6 +1,5 @@
-//! Looker's own red file icons (the ones its file associations show, `assets/FileIcons`, one per extension it
-//! opens): the explorer shows them for the text types, PDFs and audio rather than other apps', and
-//! the thumbnail strip tags every cell with one. Read from the package's `Assets\FileIcons` (dev runs: the source
+//! Looker's own file icons (the ones its file associations show, `assets/FileIcons`, one per extension it opens): the
+//! thumbnail strip tags every cell with one. (The explorer and archive card show Windows' icons since 2026-11-16.) Read from the package's `Assets\FileIcons` (dev runs: the source
 //! tree's), decoded once per extension and size on the UI thread (small PNGs).
 
 use std::cell::RefCell;
@@ -50,14 +49,6 @@ pub fn icon(ext: &str, px: u32) -> Option<Arc<Icon>> {
     })
 }
 
-/// The explorer's: Looker's icon for the types whose Windows icon is another app's (text, PDF, audio).
-pub fn explorer_icon(ext: &str, px: u32) -> Option<Arc<Icon>> {
-    use crate::format::Format;
-    match crate::format::from_extension(Some(ext)) {
-        Format::Text | Format::Pdf | Format::Audio => icon(ext, px),
-        _ => None,
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -73,9 +64,6 @@ mod tests {
                 assert_eq!((i.w, i.h), (px, px));
             }
         }
-        assert!(super::explorer_icon("pdf", 16).is_some());
-        assert!(super::explorer_icon("mp3", 16).is_some());
-        assert!(super::explorer_icon("jpg", 16).is_none());
         assert!(super::icon("exe", 16).is_none());
     }
 }

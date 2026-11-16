@@ -46,14 +46,6 @@ pub(super) fn shell_icon(g: &Gfx, kind: &shell_icons::Kind, r: D2D_RECT_F, opaci
 /// The same, `dip` across (the system image lists go to 48 at 100 %).
 pub(super) fn shell_icon_at(g: &Gfx, kind: &shell_icons::Kind, r: D2D_RECT_F, dip: f32, opacity: f32, tint: Option<u32>) -> bool {
     let px = (dip * g.dpi / 96.0).round() as u32;
-    // A text type, PDF or audio file Looker opens: Looker's own red icon for it, not Notepad's, a PDF reader's or
-    // a player's.
-    if let shell_icons::Kind::Extension(e) = kind {
-        if let Some(icon) = crate::file_icons::explorer_icon(e, px) {
-            g.draw_icon(&icon, r, dip, opacity, tint);
-            return true;
-        }
-    }
     match shell_icons::get(kind, px) {
         shell_icons::Lookup::Ready(icon) => {
             g.draw_icon(&icon, r, dip, opacity, tint);
@@ -61,6 +53,22 @@ pub(super) fn shell_icon_at(g: &Gfx, kind: &shell_icons::Kind, r: D2D_RECT_F, di
         }
         shell_icons::Lookup::Pending => true,
         shell_icons::Lookup::Missing => false,
+    }
+}
+
+/// Types whose files each carry their own icon in Explorer (a program's, a shortcut's target's, an icon file's).
+const OWN_ICON: [&str; 10] = ["exe", "lnk", "url", "ico", "cur", "ani", "scr", "cpl", "msc", "appref-ms"];
+
+/// The icon Windows' Explorer shows for a listed file (Windows' icons, not Looker's own; a type
+/// set to open in Looker shows Looker's because that's Windows' icon for it then). By type, by attributes only, so
+/// nothing is read; programs, shortcuts and icon files their own, unless the file is in the cloud only (reading it
+/// would download it) or on a phone.
+fn file_icon(r: &explorer::Row) -> shell_icons::Kind {
+    let ext = r.path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if OWN_ICON.contains(&ext.as_str()) && !r.cloud && !r.is_device() {
+        shell_icons::Kind::Path(r.path.clone())
+    } else {
+        shell_icons::Kind::Extension(ext)
     }
 }
 
@@ -795,12 +803,11 @@ impl App {
         let ink = |c: u32| if lit { rgb(t.on_accent) } else { gfx::rgba(c, faded) };
         let RowLook { badge, moving_picture, is_audio, is_text } = row_look(r, icon_h);
         let mut drew = false;
+        let type_dip = if icon_h >= 32.0 { icon_h.min(cap).floor() } else { SHELL_ICON };
+        let type_opacity = if lit { 1.0 } else { faded.max(0.8) };
         if is_text {
-            // Looker's red icon for the type, rather than a picture of the page.
-            if let Some(e) = r.path.extension().map(|e| e.to_string_lossy().to_lowercase()) {
-                let dip = if icon_h >= 32.0 { icon_h.min(cap).floor() } else { SHELL_ICON };
-                drew = shell_icon_at(g, &shell_icons::Kind::Extension(e), ib, dip, if lit { 1.0 } else { faded.max(0.8) }, lit.then_some(t.on_accent));
-            }
+            // Windows' icon for the type, rather than a picture of the page.
+            drew = shell_icon_at(g, &file_icon(r), ib, type_dip, type_opacity, lit.then_some(t.on_accent));
             if !drew && is_audio {
                 draw_wave_icon(g, ib, ink(t.icon));
                 drew = true;
@@ -818,23 +825,10 @@ impl App {
                 }
             }
         }
-        if !drew && r.kind == Kind::Image {
-            // No thumbnail (yet, or ever): Looker's red icon for the type, not a grey photo glyph.
-            //  The thumbnail takes over when it arrives.
-            if let Some(e) = r.path.extension().map(|e| e.to_string_lossy().to_lowercase()) {
-                let dip = if icon_h >= 32.0 { icon_h.min(cap).floor() } else { SHELL_ICON };
-                if let Some(icon) = crate::file_icons::icon(&e, (dip * g.dpi / 96.0).round() as u32) {
-                    g.draw_icon(&icon, ib, dip, if lit { 1.0 } else { faded.max(0.8) }, lit.then_some(t.on_accent));
-                    drew = true;
-                }
-            }
-        }
-        if !drew && r.kind == Kind::Other {
-            // A file Looker can't open: Windows' icon for its type.
-            if let Some(e) = r.path.extension().map(|e| e.to_string_lossy().to_lowercase()) {
-                let dip = if icon_h >= 32.0 { icon_h.min(cap).floor() } else { SHELL_ICON };
-                drew = shell_icon_at(g, &shell_icons::Kind::Extension(e), ib, dip, if lit { 1.0 } else { faded.max(0.8) }, lit.then_some(t.on_accent));
-            }
+        if !drew && matches!(r.kind, Kind::Image | Kind::Other) {
+            // No thumbnail (yet, or ever), or a file Looker can't open: Windows' icon for it, not a grey glyph. A
+            // thumbnail takes over when it arrives.
+            drew = shell_icon_at(g, &file_icon(r), ib, type_dip, type_opacity, lit.then_some(t.on_accent));
         }
         if !drew && r.is_folder() {
             // Windows' icon; on the solid accent recoloured white, as VEIL Transient does a picked folder. Big cells get it

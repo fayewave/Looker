@@ -559,7 +559,7 @@ impl App {
             }
             let ink = |c: u32| if lit { rgb(t.on_accent) } else { rgb(c) };
             let fade: f32 = if e.encrypted { 0.45 } else { 1.0 };
-            // The picture: its thumbnail, else Looker's (or Windows') icon for the type, a folder's.
+            // The picture: its thumbnail, else Windows' icon for the type, a folder's.
             let ib = rect(list.left + 6.0, row_r.top + (rh - geo.icon.1) / 2.0, geo.icon.0, geo.icon.1);
             let thumb = self.archive.as_ref().unwrap().thumbs.get(&e.path).cloned();
             let dip = if geo.icon.1 >= 32.0 { geo.icon.1.min(48.0).floor() } else { 16.0 };
@@ -573,10 +573,7 @@ impl App {
                 super::explorer_view::shell_icon(g, &crate::shell_icons::Kind::Folder, ib, 1.0, lit.then_some(t.on_accent));
             } else {
                 let ext = Path::new(e.name()).extension().and_then(|x| x.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
-                let mine = crate::file_icons::icon(&ext, (dip * g.dpi / 96.0).round() as u32);
-                if let Some(icon) = mine {
-                    g.draw_icon(&icon, ib, dip, fade.max(0.8), lit.then_some(t.on_accent));
-                } else if !super::explorer_view::shell_icon_at(g, &crate::shell_icons::Kind::Extension(ext), ib, dip, fade.max(0.8), lit.then_some(t.on_accent)) {
+                if !super::explorer_view::shell_icon_at(g, &crate::shell_icons::Kind::Extension(ext), ib, dip, fade.max(0.8), lit.then_some(t.on_accent)) {
                     g.text(&[0xE7C3], &g.fonts.body_icons, ib, ink(t.icon), Align::Center);
                 }
             }
