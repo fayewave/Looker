@@ -542,6 +542,11 @@ impl App {
         let hidden = self.preview_hidden();
         if !hidden {
             self.draw_viewport(&mut g, ui_k);
+        } else {
+            // `draw_viewport` starts the UI layer (under HDR, the 8-bit layer over the photo layer): without it the
+            // UI went into the photo layer, washed out, and frames failed to present (3.0.14.0's frozen window).
+            // No photo shows, so the layer is opaque in the page's colour.
+            g.begin_ui(Some(self.theme().content));
         }
         g.push_fade(ui_k, 1.0, 0.0, 0.0);
         let editing = self.edit.is_some();
