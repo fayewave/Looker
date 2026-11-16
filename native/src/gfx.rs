@@ -287,6 +287,13 @@ pub struct Gfx {
     /// This frame's page is see-through (`begin` with an alpha under 1): under scRGB the photo layer holds the
     /// page, so the UI layer starts empty whatever `begin_ui` is asked for.
     glass_frame: std::cell::Cell<bool>,
+    /// Under scRGB with alpha (glass): the UI layer is being drawn, so fills that replace what's under them are
+    /// recorded (`copies`) to be cut out of the photo layer too (`flatten_ui`).
+    marking: std::cell::Cell<bool>,
+    /// Those fills: their shape, the transform and the clip they were drawn under.
+    copies: std::cell::RefCell<Vec<CopyMark>>,
+    /// The axis-aligned clips pushed (`push_clip`), in untransformed DIPs, each the intersection with the one below.
+    clip_stack: std::cell::RefCell<Vec<D2D_RECT_F>>,
     /// One per `push_fade`: the transform to put back, if it pushed a layer.
     fade_stack: std::cell::RefCell<Vec<Option<windows_numerics::Matrix3x2>>>,
     /// Where a format's first baseline sits in a box of a given height (by format and height): text is
@@ -383,6 +390,9 @@ impl Gfx {
                 ui: None,
                 glass,
                 glass_frame: Default::default(),
+                marking: Default::default(),
+                copies: Default::default(),
+                clip_stack: Default::default(),
                 fade_stack: Default::default(),
                 baselines: Default::default(),
                 layouts: Default::default(),
@@ -599,6 +609,7 @@ impl Gfx {
     /// Fills `r` replacing what's there, alpha and all (a see-through surface over Mica doesn't pile onto the
     /// one under it).
     pub fn fill_copy(&self, r: D2D_RECT_F, color: D2D1_COLOR_F) {
+        self.mark_copy(CopyShape::Rect(r));
         unsafe {
             self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
             self.fill(r, color);
@@ -608,6 +619,7 @@ impl Gfx {
 
     /// `fill_round`, replacing what's there (`fill_copy`).
     pub fn fill_round_copy(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F) {
+        self.mark_copy(CopyShape::Round(r, radius));
         unsafe {
             self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
             self.fill_round(r, radius, color);
@@ -626,6 +638,7 @@ impl Gfx {
 
     /// `fill_tab`, replacing what's there (`fill_copy`).
     pub fn fill_tab_copy(&self, r: D2D_RECT_F, top: f32, flare: f32, color: D2D1_COLOR_F) {
+        self.mark_copy(CopyShape::Tab(r, top, flare));
         unsafe {
             self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
             self.fill_tab(r, top, flare, color);
@@ -650,6 +663,8 @@ impl Gfx {
                 self.dev.dc.SetTarget(&o.bitmap);
                 self.dev.dc.Clear(Some(&backdrop.map_or(D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }, rgb)));
             }
+            self.copies.borrow_mut().clear();
+            self.marking.set(self.glass);
         }
     }
 
@@ -697,6 +712,35 @@ impl Gfx {
         unsafe {
             let dc = &self.dev.dc;
             dc.SetTarget(target);
+            self.marking.set(false);
+            // The UI's replacing fills replace the photo layer under them too (`mark_copy`).
+            let copies = std::mem::take(&mut *self.copies.borrow_mut());
+            if !copies.is_empty() {
+                let clear = D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
+                dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+                for m in &copies {
+                    dc.SetTransform(&windows_numerics::Matrix3x2::identity());
+                    if let Some(c) = m.clip {
+                        dc.PushAxisAlignedClip(&c, D2D1_ANTIALIAS_MODE_ALIASED);
+                    }
+                    dc.SetTransform(&m.transform);
+                    self.brush.SetColor(&clear);
+                    match m.shape {
+                        CopyShape::Rect(r) => dc.FillRectangle(&r, &self.brush),
+                        CopyShape::Round(r, radius) => dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &self.brush),
+                        CopyShape::Tab(r, top, flare) => {
+                            if let Some(geo) = self.tab_path(self.snap_rect(r), top, flare, true, 0.0) {
+                                dc.FillGeometry(&geo, &self.brush, None);
+                            }
+                        }
+                    }
+                    if m.clip.is_some() {
+                        dc.SetTransform(&windows_numerics::Matrix3x2::identity());
+                        dc.PopAxisAlignedClip();
+                    }
+                }
+                dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+            }
             dc.SetTransform(&windows_numerics::Matrix3x2::identity());
             // `ui_over` reads the photo layer as drawn so far.
             dc.Flush(None, None)?;
@@ -1978,11 +2022,35 @@ impl Gfx {
     }
 
     pub fn push_clip(&self, r: D2D_RECT_F) {
+        let mut stack = self.clip_stack.borrow_mut();
+        let mut c = bounds(&self.transform(), r);
+        if let Some(below) = stack.last() {
+            c = D2D_RECT_F { left: c.left.max(below.left), top: c.top.max(below.top), right: c.right.min(below.right), bottom: c.bottom.min(below.bottom) };
+        }
+        stack.push(c);
         unsafe { self.dev.dc.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_ALIASED) }
     }
 
     pub fn pop_clip(&self) {
+        self.clip_stack.borrow_mut().pop();
         unsafe { self.dev.dc.PopAxisAlignedClip() }
+    }
+
+    fn transform(&self) -> windows_numerics::Matrix3x2 {
+        let mut m = windows_numerics::Matrix3x2::identity();
+        unsafe { self.dev.dc.GetTransform(&mut m) };
+        m
+    }
+
+    /// A fill that replaces what's under it, drawn into the UI layer under scRGB with glass: recorded so the photo
+    /// layer is cleared there too (`flatten_ui`). In one target (SDR) the fill itself replaces the page or photo
+    /// under it; laid over the photo layer in `flatten_ui`, it was laid *over* them, opaque (2026-11-17: under HDR
+    /// the explorer's glass let no backdrop through, found with `wgc-shot --hdr`).
+    fn mark_copy(&self, shape: CopyShape) {
+        if self.marking.get() {
+            let clip = self.clip_stack.borrow().last().copied();
+            self.copies.borrow_mut().push(CopyMark { shape, transform: self.transform(), clip });
+        }
     }
 
     /// Draws what follows at `opacity`, scaled by `scale` about (ox, oy) in DIPs: a menu, dialog or card
@@ -2776,4 +2844,27 @@ mod tests {
         assert!(p[0][0] > 2.0 && p[0][1] < 0.0 && p[0][2] < 0.0);
         assert!(p[0][0] - p[1][0] > 0.1);
     }
+}
+
+/// A fill that replaced what was under it in the UI layer (`Gfx::mark_copy`).
+#[derive(Clone, Copy)]
+enum CopyShape {
+    Rect(D2D_RECT_F),
+    Round(D2D_RECT_F, f32),
+    Tab(D2D_RECT_F, f32, f32),
+}
+
+#[derive(Clone, Copy)]
+struct CopyMark {
+    shape: CopyShape,
+    transform: windows_numerics::Matrix3x2,
+    /// The clip it was drawn under, in untransformed DIPs.
+    clip: Option<D2D_RECT_F>,
+}
+
+/// `r` through `m` (no rotation in Looker's transforms): its bounding box.
+fn bounds(m: &windows_numerics::Matrix3x2, r: D2D_RECT_F) -> D2D_RECT_F {
+    let p = |x: f32, y: f32| (x * m.M11 + y * m.M21 + m.M31, x * m.M12 + y * m.M22 + m.M32);
+    let (a, b) = (p(r.left, r.top), p(r.right, r.bottom));
+    D2D_RECT_F { left: a.0.min(b.0), top: a.1.min(b.1), right: a.0.max(b.0), bottom: a.1.max(b.1) }
 }

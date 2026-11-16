@@ -692,11 +692,16 @@ pub fn set_glass(on: bool, linear: bool) {
     LINEAR.store(linear, Ordering::Relaxed);
 }
 
+/// How much less of the backdrop an scRGB frame's surfaces let through, as a power of what they leave (`see_through`).
+/// 2.2 (a pure gamma) is right only over black; measured with `wgc-shot --hdr` (2026-11-17: the theme's dark glass
+/// over Acrylic's backdrop, sRGB 4 over ~94 at 90 %), 1.6 lands the HDR window where the SDR one is.
+const SEE_THROUGH_K: f32 = 1.6;
+
 /// `alpha` (the opacity as an sRGB frame blends it) for this frame: under scRGB, the opacity whose linear-light
-/// blend lets through what the sRGB blend would, `1 - (1 - alpha)^2.2` (the window was far
-/// brighter, the blur far stronger, on the HDR monitor than on the SDR one).
+/// blend lets through about what the sRGB blend would, `1 - (1 - alpha)^SEE_THROUGH_K` (the
+/// window was far brighter, the blur far stronger, on the HDR monitor than on the SDR one).
 fn see_through(alpha: f32) -> f32 {
-    if LINEAR.load(Ordering::Relaxed) { 1.0 - (1.0 - alpha).powf(2.2) } else { alpha }
+    if LINEAR.load(Ordering::Relaxed) { 1.0 - (1.0 - alpha).powf(SEE_THROUGH_K) } else { alpha }
 }
 
 pub fn glass() -> bool {
