@@ -619,7 +619,7 @@ impl App {
             self.hits.add(id, rect(ex - ui::GRIP / 2.0, area.top, ui::GRIP, rows_bottom - area.top));
             let hot = self.hover == Some(id) || resizing == Some(i);
             let k = self.fades.hover(id, hot);
-            g.fill(rect(g.snap(ex) - g.px(), area.top, g.px(), rows_bottom - area.top), rgb(t.divider));
+            crate::ui::hairline(g, rect(g.snap(ex) - g.px(), area.top, g.px(), rows_bottom - area.top), t.divider);
             if k > 0.0 {
                 ui::grip_line(g, rect(ex - 1.0, area.top + 10.0, 2.0, (rows_bottom - area.top - 20.0).max(0.0)), k, resizing == Some(i));
             }

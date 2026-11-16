@@ -2,11 +2,10 @@
 //! and Blush): Black (the default: pure black), Dark (on a deep shade of the accent), Paper (VEIL's screenshot app's warm cream)
 //! and Light. Each has a "raised" variant for popups, menus, dialogs and tooltips.
 //!
-//! The tint is the page's (the page behind the photo and the landing page): the popups (menus, dialogs,
-//! tooltips), every control (buttons, chips, rows, tiles, fields, switches, their hairlines) and
-//! all text and icons are neutral greys, as the old Looker's were, so nothing but the accent shows colour. The
-//! background fills (the page, the cards, the explorer's sidebar, strip and stripes, the solid bars) lean a hair
-//! to the accent on top (`tint_backgrounds`). Paper is warm all through, as VEIL's screenshot app's.
+//! The page carries the theme's tint (Dark's and Light's, turned to the accent's hue). Every other grey (the
+//! cards, popups and menus, controls, rows, dividers, text, icons) was neutral until 2026-11-16; since then all of
+//! them lean a hair to the accent (`tint_neutrals`, the author: "theres a lot of grey still around"), each as light as
+//! it was. Only the checkerboard stays neutral. Paper is warm all through, as VEIL's screenshot app's.
 //!
 //! Each theme comes in any of VEIL's screenshot app's accents (Orchid, Lime, Crimson, or Custom: any colour
 //! picked), Crimson, Looker's red, the default. The tokens below are Crimson's as drawn; `derive` works out the
@@ -479,7 +478,7 @@ fn build(a: Accent, h: &Hue) -> [[Theme; 4]; 3] {
             let id = ThemeId::from_u8(i);
             i += 1;
             let mut t = derive(&base, id, a, h);
-            tint_backgrounds(&mut t);
+            tint_neutrals(&mut t);
             t
         })
     });
@@ -491,7 +490,7 @@ fn build(a: Accent, h: &Hue) -> [[Theme; 4]; 3] {
 /// through lifts the whole window, so they start darker.
 const GLASS_DARKEN: f32 = 0.4;
 
-/// `t` for drawing over Acrylic: in the dark themes the background fills (`tint_backgrounds`' set) darker by
+/// `t` for drawing over Acrylic: in the dark themes the background fills (the page, cards, sidebar, strip, stripes and bars) darker by
 /// `GLASS_DARKEN`, at their hue; the light themes as they are.
 fn glass_variant(t: &Theme) -> Theme {
     let mut g = *t;
@@ -503,24 +502,50 @@ fn glass_variant(t: &Theme) -> Theme {
     g
 }
 
-/// How far the background fills lean to the accent ("verryyy slightly"), as a share of the
-/// accent mixed in.
+/// How far the surfaces and controls lean to the accent ("verryyy slightly", then every grey:
+/// buttons, menus, rows), as a share of the accent mixed in.
 const BACKGROUND_TINT: f32 = 0.04;
+/// Hairlines (dividers): thin, so a stronger lean reads the same.
+const LINE_TINT: f32 = 0.08;
+/// Text, labels and icons: the faintest lean.
+const TEXT_TINT: f32 = 0.03;
+/// Faint overlays (`ink`, hovers and washes are it at a low opacity).
+const INK_TINT: f32 = 0.06;
+/// The dark themes' text, as a share of its luminance: a tad off white, so it isn't glaring.
+const DARK_TEXT: f32 = 0.88;
 
-/// The background fills (the page, the cards, the explorer's sidebar and strip, its stripes, the solid bars) a hair
-/// toward the accent, as light as they were so contrast holds (black can't hold a tint at its lightness: it lifts
-/// by the mix). Controls, popups, text and the checkerboard stay as they are.
-fn tint_backgrounds(t: &mut Theme) {
+/// `c` mixed `k` of the way to `to`, in sRGB values.
+fn mix_u32(c: u32, to: u32, k: f32) -> u32 {
+    let (from, to) = (channels(c), channels(to));
+    (0..3).map(|i| ((from[i] + (to[i] - from[i]) * k) * 255.0).round() as u32).fold(0, |acc, v| (acc << 8) | v)
+}
+
+/// Every neutral grey of the theme a hair toward the accent, each as light as it was so contrast holds (black
+/// can't hold a tint at its lightness: it lifts by the mix): the page, the cards, the explorer's sidebar, strip and
+/// stripes, the bars, popups and menus, fields, buttons, hover and picked rows, tracks, dividers, text, labels,
+/// icons and the overlays' ink. The dark themes' text then a tad off white (`DARK_TEXT`). The checkerboard stays
+/// neutral (it's behind photos' transparency).
+fn tint_neutrals(t: &mut Theme) {
     let accent = t.accent;
-    let tint = |c: u32| {
-        let (from, to) = (channels(c), channels(accent));
-        let mixed = (0..3).map(|i| ((from[i] + (to[i] - from[i]) * BACKGROUND_TINT) * 255.0).round() as u32).fold(0, |acc, v| (acc << 8) | v);
+    let tint = |c: u32, k: f32| {
+        let mixed = mix_u32(c, accent, k);
         let y = luminance(c);
         if y < 0.002 { mixed } else { relight(mixed, y) }
     };
-    for c in [&mut t.content, &mut t.sidebar, &mut t.stripe, &mut t.pane, &mut t.bar] {
-        *c = tint(*c);
+    for c in [
+        &mut t.content, &mut t.sidebar, &mut t.stripe, &mut t.pane, &mut t.bar, &mut t.popup, &mut t.field,
+        &mut t.button, &mut t.hover_fill, &mut t.row_select, &mut t.track,
+    ] {
+        *c = tint(*c, BACKGROUND_TINT);
     }
+    t.divider = tint(t.divider, LINE_TINT);
+    for c in [&mut t.text, &mut t.label, &mut t.placeholder, &mut t.icon] {
+        *c = tint(*c, TEXT_TINT);
+    }
+    if t.dark {
+        t.text = relight(t.text, luminance(t.text) * DARK_TEXT);
+    }
+    t.ink = mix_u32(t.ink, accent, INK_TINT);
 }
 
 // --- Colour arithmetic (VEIL's screenshot app's) ----------------------------------------------------------------------------
@@ -706,12 +731,6 @@ pub fn raised() -> &'static Theme {
     id().raised()
 }
 
-/// `c` with no tint: the grey of its luminance (the home screen's page: 2026-11-10, untinted by the accent
-/// in Dark, Paper and Light).
-pub fn plain(c: u32) -> u32 {
-    retint(c, 0.0, 0.0)
-}
-
 /// `a` to `b` by `k` (0..1), opaque.
 pub fn mix(a: u32, b: u32, k: f32) -> D2D1_COLOR_F {
     let (a, b) = (rgb(a), rgb(b));
@@ -767,14 +786,15 @@ mod tests {
         }
     }
 
-    /// Crimson is the themes as drawn, but for the background fills' hair of tint (`tint_backgrounds`).
+    /// Crimson is the themes as drawn, but for the greys' hair of tint (`tint_neutrals`).
     #[test]
     fn crimson_is_as_drawn() {
         let mut dark = DARK;
-        tint_backgrounds(&mut dark);
+        tint_neutrals(&mut dark);
         assert_eq!(themes(Accent::Crimson)[0][ThemeId::Dark as usize].content, dark.content);
-        assert_eq!(themes(Accent::Crimson)[0][ThemeId::Dark as usize].text, DARK.text);
-        assert_eq!(themes(Accent::Crimson)[0][ThemeId::Dark as usize].button, DARK.button);
+        assert_eq!(themes(Accent::Crimson)[0][ThemeId::Dark as usize].text, dark.text);
+        assert_eq!(themes(Accent::Crimson)[0][ThemeId::Dark as usize].accent, DARK.accent);
+        assert_eq!(themes(Accent::Crimson)[0][ThemeId::Dark as usize].checker, DARK.checker);
         assert_eq!(themes(Accent::Crimson)[0][ThemeId::Black as usize].accent, 0xF52524);
         assert_eq!(Accent::DEFAULT, Accent::Blue);
         assert_eq!(themes(Accent::Blue)[0][ThemeId::Light as usize].accent, BLUE);

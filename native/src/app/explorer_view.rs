@@ -280,7 +280,7 @@ impl App {
             // The band's outline: along its top, and down its sides where nothing else draws a line.
             if let Some(b) = band_r {
                 let t = theme::t();
-                g.hline(b.left, b.top - g.px(), b.right - b.left, rgb(t.divider));
+                crate::ui::hairline_h(g, b.left, b.top - g.px(), b.right - b.left, t.divider);
             }
         }
         g.push_clip(inner);
@@ -306,7 +306,7 @@ impl App {
             g.pop_fade();
         }
         g.pop_clip();
-        g.fill(rect(side.right, inner.top, g.px(), inner.bottom - inner.top), rgb(theme::t().divider));
+        crate::ui::hairline(g, rect(side.right, inner.top, g.px(), inner.bottom - inner.top), theme::t().divider);
         // Its edge resizes it: a line in the accent while held, the ink on hover.
         // (Its hit goes in after the list's, which would otherwise take the half over it.)
         let side_grip = resizable.then(|| rect(side.right - ui::GRIP / 2.0, inner.top, ui::GRIP, inner.bottom - inner.top));
@@ -331,7 +331,7 @@ impl App {
             g.push_fade(fly, 1.0, 0.0, 0.0);
             ui::shadow(g, fr, 0.0);
             ui::surface(g, fr, 0.0, rgb(theme::t().pane), theme::glass_pane());
-            g.fill(rect(fr.right, fr.top, g.px(), fr.bottom - fr.top), rgb(theme::t().divider));
+            crate::ui::hairline(g, rect(fr.right, fr.top, g.px(), fr.bottom - fr.top), theme::t().divider);
             moving |= self.draw_sidebar(g, fr, Some(sec));
             g.pop_fade();
         }
@@ -458,7 +458,7 @@ impl App {
             g.push_clip(gap);
             ui::surface(g, inner, 9.0, rgb(t.pane), theme::glass_pane());
             g.pop_clip();
-            g.hline(gap.left, gap.bottom - g.px(), gap.right - gap.left, rgb(t.divider));
+            crate::ui::hairline_h(g, gap.left, gap.bottom - g.px(), gap.right - gap.left, t.divider);
         }
         self.draw_tab_strip(g, StripKind::Explorer, strip, inner, 9.0, &specs, front, focused, n > 1 || self.dual_on())
     }
@@ -504,7 +504,7 @@ impl App {
         self.hits.add(Hit::CrumbArea, crumbs);
         self.draw_crumbs(g, crumbs.left, crumbs.right, crumbs.top, NAV);
         let bottom = cy + NAV + 6.0;
-        g.hline(main.left, g.snap(bottom), main.right - main.left, rgb(t.divider));
+        crate::ui::hairline_h(g, main.left, g.snap(bottom), main.right - main.left, t.divider);
         bottom + 1.0
     }
 
@@ -660,8 +660,8 @@ impl App {
                 let edge = rect(c.x + c.w - ui::GRIP / 2.0, hy, ui::GRIP, HEADER);
                 self.hits.add(Hit::ColEdge(c.idx as u8), edge);
                 let hot = self.hover == Some(Hit::ColEdge(c.idx as u8)) || resizing == Some(c.idx);
-                let line = if hot { rgb(t.accent) } else { gfx::rgba(t.divider, 1.0) };
-                g.fill(rect(c.x + c.w - if hot { 1.0 } else { 0.5 }, hy + 6.0, if hot { 2.0 } else { g.px() }, HEADER - 12.0), line);
+                let r = rect(c.x + c.w - if hot { 1.0 } else { 0.5 }, hy + 6.0, if hot { 2.0 } else { g.px() }, HEADER - 12.0);
+                if hot { g.fill(r, rgb(t.accent)) } else { ui::hairline(g, r, t.divider) }
             }
         }
 
@@ -953,7 +953,7 @@ impl App {
     /// The filter box (a search glyph, the text, a clear button) and the count.
     pub(super) fn draw_footer(&mut self, g: &Gfx, body: D2D_RECT_F, top: f32, wide_footer: bool) {
         let t = theme::t();
-        g.hline(body.left, g.snap(top), body.right - body.left, rgb(t.divider));
+        crate::ui::hairline_h(g, body.left, g.snap(top), body.right - body.left, t.divider);
         let _ = wide_footer;
         let status = self.explorer_status();
         let fy = body.bottom - 8.0 - FILTER_H;

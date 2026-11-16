@@ -165,7 +165,7 @@ impl App {
             g.fill_round(inner, radius, rgb(t.pane));
         }
         g.pop_clip();
-        g.hline(strip.left, strip.bottom - g.px(), strip.right - strip.left, rgb(t.divider));
+        crate::ui::hairline_h(g, strip.left, strip.bottom - g.px(), strip.right - strip.left, t.divider);
         let plus_w = 34.0;
         st.tips.clear();
         // Over the strip (a little above and below it too): a dragged tab slides along it; off it, its tab sits in its
@@ -292,7 +292,7 @@ impl App {
                     let foot = wash * WASH_BELOW / (h + WASH_BELOW);
                     g.fill_tab_vgradient(body, 7.0, 4.0, gfx::rgba(t.accent, wash), gfx::rgba(t.accent, foot));
                 }
-                g.stroke_tab(body, 7.0, 4.0, rgb(t.divider));
+                g.copy_blend(|| g.stroke_tab(body, 7.0, 4.0, crate::ui::glass_line(t.divider)));
                 // Lit, the accent over the top, easing down its sides and round the flares a little way into
                 // the card (2026-11-16; it stopped above the flares since 2026-11-12).
                 if lit > 0.0 {
@@ -309,7 +309,7 @@ impl App {
             let p = pos_of(k);
             let next = order.get(p + 1).copied();
             if !is_dragged && !on && !hot && next != Some(front) && ghost != Some(p + 1) && ghost != Some(p) {
-                g.fill(rect(x + tw, strip.top + 10.0, g.px(), STRIP_H - 11.0), rgb(t.divider));
+                crate::ui::hairline(g, rect(x + tw, strip.top + 10.0, g.px(), STRIP_H - 11.0), t.divider);
             }
             // The icon, the title (cut short with an ellipsis before the close button), the close button.
             let ir = rect(body.left + 12.0, body.top, 16.0, body.bottom - body.top);

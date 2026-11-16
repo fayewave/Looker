@@ -727,7 +727,7 @@ impl App {
         let tools = self.tool_rects();
         // The buttons float on the photo: the page colour under their (translucent) boxes keeps them looking the
         // same whatever is behind.
-        let page = rgb(if self.viewer.current.is_none() { theme::plain(t.content) } else { t.content });
+        let page = rgb(t.content);
         // A joined group's box: drawn once under its segments, at 45 % when none of them can be used.
         let box_of = |tool: Tool| {
             let mut members = tools.iter().filter(|(x, _, _)| Self::tool_joined(*x) && Self::tool_group(*x) == Self::tool_group(tool));
@@ -855,8 +855,8 @@ impl App {
         let v = self.viewport();
         self.hits.add(Hit::Viewport, v);
         if self.viewer.current.is_none() {
-            // Nothing showing (no home page since 3.0.18.0): the bare page, the theme's page colour as a grey.
-            g.begin_ui(Some(theme::plain(self.theme().content)));
+            // Nothing showing (no home page since 3.0.18.0): the bare page (tinted as every grey is since 3.0.29.0).
+            g.begin_ui(Some(self.theme().content));
             return;
         }
         let bg = self.photo_layer();

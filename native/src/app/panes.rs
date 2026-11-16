@@ -287,7 +287,7 @@ impl App {
         g.pop_clip();
         // The splitter: a line, and a grip either side of it.
         let t = theme::t();
-        g.fill(split, rgb(t.divider));
+        crate::ui::hairline(g, split, t.divider);
         let across = self.dual.as_ref().is_some_and(|d| d.across);
         let grip = if across {
             D2D_RECT_F { left: split.left - 3.0, right: split.right + 3.0, top: split.top + STRIP_H, ..split }

@@ -615,6 +615,15 @@ impl Gfx {
         }
     }
 
+    /// Whatever `f` draws replaces what's under it, alpha and all (`fill_copy` for any primitive: a see-through
+    /// line on a see-through surface stays as see-through as the surface).
+    pub fn copy_blend<R>(&self, f: impl FnOnce() -> R) -> R {
+        unsafe { self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY) };
+        let r = f();
+        unsafe { self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER) };
+        r
+    }
+
     /// `fill_tab`, replacing what's there (`fill_copy`).
     pub fn fill_tab_copy(&self, r: D2D_RECT_F, top: f32, flare: f32, color: D2D1_COLOR_F) {
         unsafe {

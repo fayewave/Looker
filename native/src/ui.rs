@@ -484,7 +484,29 @@ pub fn glass_card(g: &Gfx, r: D2D_RECT_F) {
     let t = theme::t();
     shadow(g, r, 10.0);
     g.fill_round_copy(r, 10.0, rgba(t.sidebar, theme::glass_card()));
-    stroke(g, r, 10.0, rgb(t.divider));
+    g.copy_blend(|| stroke(g, r, 10.0, glass_line(t.divider)));
+}
+
+/// A line's colour on one of the explorer's surfaces: `c`, or over Acrylic at the card's opacity, so the blur
+/// shows through it as it does through the surface (the dividers stayed solid grey). Draw it
+/// replacing what's under it (`hairline`, `Gfx::copy_blend`), or it piles onto the surface into something solid.
+pub fn glass_line(c: u32) -> D2D1_COLOR_F {
+    if theme::glass() { rgba(c, theme::glass_card()) } else { rgb(c) }
+}
+
+/// A hairline (a divider, a splitter: any rectangle) in `c` on one of the explorer's surfaces, see-through over
+/// Acrylic as the surface is (`glass_line`).
+pub fn hairline(g: &Gfx, r: D2D_RECT_F, c: u32) {
+    if theme::glass() {
+        g.fill_copy(r, glass_line(c));
+    } else {
+        g.fill(r, rgb(c));
+    }
+}
+
+/// `hairline` one device pixel tall, across `w` from (x, y): `Gfx::hline`'s.
+pub fn hairline_h(g: &Gfx, x: f32, y: f32, w: f32, c: u32) {
+    hairline(g, D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + g.px() }, c);
 }
 
 /// One of the explorer's surfaces (the sidebar, the tab strip, a stripe, a row's fill) in `c`, opaque: as it is,
