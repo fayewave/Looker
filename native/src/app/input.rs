@@ -468,6 +468,7 @@ impl App {
                             | Hit::ExplorerCollections
                             | Hit::ExplorerGroup
                             | Hit::ExplorerLayout
+                            | Hit::ExplorerPreview
                             | Hit::TitleLogo
                             | Hit::CrumbChevron(_)
                             | Hit::ColHeader(_)
@@ -678,6 +679,7 @@ impl App {
                             Some(Hit::ExplorerCollections) => self.explorer_jump_menu(true, r.unwrap_or_default()),
                             Some(Hit::ExplorerGroup) => self.explorer_group_menu(r.unwrap_or_default()),
                             Some(Hit::ExplorerLayout) => self.explorer_layout_menu(r.unwrap_or_default()),
+                            Some(Hit::ExplorerPreview) => self.toggle_preview(),
                             Some(Hit::TitleLogo) => self.logo_menu(r.unwrap_or_default()),
                             Some(Hit::RailIcon(s)) => self.rail_click(s),
                             Some(Hit::CrumbChevron(i)) => self.crumb_popup(i + 1, r.unwrap_or_default()),
@@ -1428,6 +1430,11 @@ impl App {
                         _ => 2,
                     };
                     self.text_menubar_click(k);
+                    Some(LRESULT(0))
+                }
+                // Alt+P, as Explorer's preview pane: closes the preview (the explorer takes the window) or opens it.
+                WM_SYSKEYDOWN if self.dialog.is_none() && self.menu.is_none() && !self.page_open() && VIRTUAL_KEY(wp.0 as u16) == VK_P && (self.explorer_shown() || self.viewer.current.is_some()) => {
+                    self.toggle_preview();
                     Some(LRESULT(0))
                 }
                 WM_SYSKEYDOWN if self.dialog.is_none() && self.menu.is_none() && self.explorer_shown() && self.explorer.focused => {

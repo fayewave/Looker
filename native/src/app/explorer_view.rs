@@ -223,7 +223,9 @@ impl App {
         // Part of the window: its frame runs on past the window's left, top and bottom edges, so no corner is
         // rounded and only its edge beside the photo has an outline.
         const OFF: f32 = 16.0;
-        let frame = D2D_RECT_F { left: card.left - OFF, top: card.top - OFF, bottom: card.bottom + OFF, ..card };
+        // The whole window (the preview closed): past the right edge too.
+        let gone = self.preview_gone();
+        let frame = D2D_RECT_F { left: card.left - OFF, top: card.top - OFF, right: card.right + OFF * gone, bottom: card.bottom + OFF };
         ui::card(g, frame);
         let inner = D2D_RECT_F { left: card.left, top: card.top, right: card.right - 1.0, bottom: card.bottom };
         // The title bar's row: the tabs run along it, and the sidebar keeps it clear for the title bar's icon and
@@ -306,11 +308,15 @@ impl App {
         g.pop_fade();
         g.pop_clip();
 
-        // The grip straddles the right border, in browse mode too.
-        self.hits.add(Hit::ExplorerGrip, ui::card_grip(card.right, card.top, card.bottom, 1.0));
-        let dragging = self.explorer.drag.is_some();
-        let t = self.fades.hover(Hit::ExplorerGrip, self.hover == Some(Hit::ExplorerGrip) || dragging);
-        ui::card_edge(g, card, true, t, dragging);
+        // The grip straddles the right border, in browse mode too; not with the preview closed (no edge then).
+        if gone <= 0.0 {
+            self.hits.add(Hit::ExplorerGrip, ui::card_grip(card.right, card.top, card.bottom, 1.0));
+        }
+        if gone < 1.0 {
+            let dragging = self.explorer.drag.is_some();
+            let t = self.fades.hover(Hit::ExplorerGrip, self.hover == Some(Hit::ExplorerGrip) || dragging);
+            ui::card_edge(g, card, true, t, dragging);
+        }
         moving
     }
 
@@ -360,8 +366,18 @@ impl App {
                 TabSpec { id: self.explorer.tabs[k].id, title, icon, dirty: false }
             })
             .collect();
-        let strip = rect(main.left, main.top, main.right - main.left, STRIP_H);
+        // Clear of Windows' buttons when the explorer reaches the window's right edge (the preview closed).
+        let right = if self.chrome() { main.right.min(self.size_dip().0 - CAPTION_W * 3.0 - 8.0) } else { main.right };
+        let strip = rect(main.left, main.top, (right - main.left).max(0.0), STRIP_H);
         let (front, focused) = (self.explorer.active_tab, self.explorer.focused);
+        // Under Windows' buttons the strip's fill and line run on to the explorer's edge.
+        if right < main.right {
+            let gap = rect(right, main.top, main.right - right, STRIP_H);
+            g.push_clip(gap);
+            g.fill_round(inner, 9.0, rgb(t.pane));
+            g.pop_clip();
+            g.hline(gap.left, gap.bottom - g.px(), gap.right - gap.left, rgb(t.divider));
+        }
         self.draw_tab_strip(g, StripKind::Explorer, strip, inner, 9.0, &specs, front, focused, n > 1)
     }
 
@@ -396,6 +412,10 @@ impl App {
         let layout_open = matches!(self.menu, Some((menus::MenuKind::Layout, _)));
         let glyph = self.explorer.look.layout.label().1;
         self.nav_button(g, rect(rx, y, NAV, NAV), Hit::ExplorerLayout, glyph, true, layout_open);
+        // The preview: lit while it shows; a click closes it (the explorer takes the window) or opens it again.
+        rx -= NAV + 2.0;
+        let shown = !self.preview_closed();
+        self.nav_button(g, rect(rx, y, NAV, NAV), Hit::ExplorerPreview, 0xE90D, true, shown);
         // The crumbs always have a row of their own under the buttons.
         let (cx0, cx1, cy) = (main.left + 8.0, main.right - 8.0, y + NAV + 4.0);
         let crumbs = rect(cx0, cy, (cx1 - cx0).max(0.0), NAV);

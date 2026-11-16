@@ -165,6 +165,8 @@ impl App {
         self.explorer_go(place, true);
         self.open_as_explorer(None, false);
         self.explorer.browse.jump([1.0]);
+        let full = self.explorer.full.target();
+        self.explorer.full.jump(full);
         let shown = self.explorer_shown();
         self.slides.explorer.snap(shown);
     }

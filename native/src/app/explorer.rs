@@ -613,6 +613,8 @@ pub(super) struct Explorer {
     pub(super) side_drag: Option<(f32, f32)>,
     /// 0 the card, 1 browse mode, eased between.
     pub(super) browse: Ease<1>,
+    /// 0 the preview beside the explorer, 1 the preview closed and the explorer across the whole window, eased.
+    pub(super) full: Ease<1>,
     /// Browse mode was on when the explorer was closed: it opens in it again.
     pub(super) reopen_browse: bool,
     /// The edge pulled into its sticky zone (DIPs, + wider, - narrower), live while it's dragged; and the bounce
@@ -734,6 +736,7 @@ impl Explorer {
             strip: Default::default(),
             side_drag: None,
             browse: Ease::at([0.0]).over(EDGE_SECS),
+            full: Ease::at([0.0]).over(EDGE_SECS),
             reopen_browse: false,
             stretch: 0.0,
             spring: None,
@@ -993,7 +996,7 @@ impl App {
         if !settling && self.explorer.width_settle.take().is_some() {
             return true; // one last layout at its default
         }
-        self.explorer.browse.moving(now) | self.explorer.browse.settle(now) | springing | settling
+        self.explorer.browse.moving(now) | self.explorer.browse.settle(now) | self.explorer.full.moving(now) | self.explorer.full.settle(now) | springing | settling
     }
 
     pub(super) fn left_inset(&self) -> f32 {
@@ -1009,7 +1012,88 @@ impl App {
         // the bottom, only under the title bar and beside the photo. (Its left side used to move a third of a pull at
         // the sticky line; attached to the window's edge it stays.)
         // Up to the window's top too (2026-11-16): its tabs are the title bar's row.
-        D2D_RECT_F { left: v.left - dx, top: 0.0, right: v.left + w - MARGIN - dx, bottom: v.bottom }
+        let mut right = v.left + w - MARGIN - dx;
+        // The preview closing: the explorer slides over it to the window's right edge.
+        let k = self.preview_gone();
+        if k > 0.0 {
+            let (ww, _) = self.size_dip();
+            right += (ww - right) * k;
+        }
+        D2D_RECT_F { left: v.left - dx, top: 0.0, right, bottom: v.bottom }
+    }
+
+    /// How far the preview has gone: 0 beside the explorer, 1 closed (the explorer is the whole window).
+    pub(super) fn preview_gone(&self) -> f32 {
+        if !self.explorer_shown() {
+            return 0.0;
+        }
+        self.explorer.full.value(Instant::now())[0]
+    }
+
+    /// The preview is closed or closing.
+    pub(super) fn preview_closed(&self) -> bool {
+        self.explorer.full.target()[0] > 0.5
+    }
+
+    /// Fully closed: nothing of it is drawn (or hit).
+    pub(super) fn preview_hidden(&self) -> bool {
+        self.preview_closed() && self.preview_gone() >= 1.0
+    }
+
+    /// The preview follows the setting while browsing with the explorer out; the card (not browsing) always has it.
+    pub(super) fn sync_preview(&mut self) {
+        let to = (self.settings.preview_closed && self.browsing() && self.settings.explorer_visible) as u8 as f32;
+        if self.explorer.full.target()[0] == to {
+            return;
+        }
+        self.explorer.full.set([to], Instant::now());
+        if to > 0.5 {
+            // Nothing plays unseen; the keys are the explorer's.
+            if let Some(p) = self.player().filter(|p| p.playing()) {
+                p.set_playing(false);
+            }
+            self.explorer.focused = true;
+            self.hide_tooltip();
+        }
+        self.invalidate();
+    }
+
+    /// Closes the preview (the explorer takes the whole window, in browse mode) or opens it again, showing the row
+    /// with the cursor.
+    pub(super) fn toggle_preview(&mut self) {
+        let close = !self.preview_closed();
+        self.settings.preview_closed = close;
+        settings::save(&self.settings);
+        if close && !self.browsing() {
+            self.toggle_browse();
+        }
+        self.sync_preview();
+        if !close {
+            self.preview_cursor();
+        }
+    }
+
+    /// Opening a file brings the preview back.
+    pub(super) fn reopen_preview(&mut self) {
+        if self.settings.preview_closed {
+            self.settings.preview_closed = false;
+            settings::save(&self.settings);
+            self.sync_preview();
+        }
+    }
+
+    /// The preview opened again: the cursor's row in it (rows picked while it was closed only selected).
+    fn preview_cursor(&mut self) {
+        let Some(r) = self.explorer.cursor.clone().and_then(|c| self.explorer.index_of(&c)).and_then(|vi| self.explorer.row(vi).cloned()) else { return };
+        if r.is_device() {
+            return;
+        }
+        match r.kind {
+            Kind::Image => self.open_file(r.path),
+            Kind::Other | Kind::Folder => self.show_placeholder(r.path),
+            Kind::Drive => {}
+        }
+        self.invalidate();
     }
 
     pub(super) fn toggle_explorer(&mut self) {
@@ -1047,6 +1131,7 @@ impl App {
                 self.relist(); // what changed while it was shut, and the watcher again
             }
         }
+        self.sync_preview();
         self.slide_panels();
     }
 
@@ -1071,6 +1156,7 @@ impl App {
         }
         self.explorer.browse.set([on as u8 as f32], Instant::now());
         self.explorer.focused = on;
+        self.sync_preview();
         self.layout_changed();
         self.update_restart();
     }
@@ -1138,6 +1224,7 @@ impl App {
             self.explorer.browse.set([0.0], Instant::now());
             self.settings.explorer_width = 0.0;
             settings::save(&self.settings);
+            self.sync_preview();
             self.layout_changed();
             self.update_restart();
         }
@@ -1436,6 +1523,7 @@ impl App {
 
     /// Opens a file from the card: an index jump when it is in the open folder, else a full open.
     pub(super) fn open_file(&mut self, path: PathBuf) {
+        self.reopen_preview();
         let at = self.viewer.listing.as_ref().and_then(|l| l.images.iter().position(|e| explorer::same_path(&e.path, &path)));
         // Back onto the image the placeholder covered: no navigation happens, so announce it again.
         let reshow = self.placeholder.take().is_some();
@@ -1958,6 +2046,16 @@ impl App {
     /// The cursor onto view row `vi`, selecting it alone; images open, other files cover the photo.
     pub(super) fn explorer_pick(&mut self, vi: usize) {
         let Some(r) = self.explorer.row(vi).cloned() else { return };
+        // With the preview closed a pick only selects (double-click or Enter opens it, and the preview with it).
+        if self.preview_closed() {
+            let e = &mut self.explorer;
+            e.cursor = Some(r.path.clone());
+            e.anchor = Some(r.path.clone());
+            e.selected = [explorer::norm(&r.path)].into();
+            e.reveal = Some(vi);
+            self.invalidate();
+            return;
+        }
         // A phone's file: copied to a temporary folder first, then opened (`on_fetched`).
         if r.is_device() && !r.is_folder() {
             let e = &mut self.explorer;
@@ -2054,7 +2152,9 @@ impl App {
             let place = self.row_place(&r);
             self.explorer_go(place, true);
         } else {
-            // Browse mode stays as it is (it used to drop back to the card).
+            // Browse mode stays as it is (it used to drop back to the card). A closed preview
+            // opens again with it.
+            self.reopen_preview();
             self.explorer_pick(vi);
         }
     }
@@ -2140,6 +2240,7 @@ impl App {
 
     /// "Open folder" from a folder's menu: open it in the viewer (its first image), as File > Open folder would.
     pub(super) fn open_folder(&mut self, folder: PathBuf) {
+        self.reopen_preview();
         self.pending_folder = Some(folder.clone());
         self.pending_cover = None;
         self.list_folder_async(folder);
@@ -4233,6 +4334,7 @@ impl App {
             Hit::ExplorerCollections => Some("Collections".into()),
             Hit::ExplorerGroup => Some("Folders and files".into()),
             Hit::ExplorerLayout => Some("Layout".into()),
+            Hit::ExplorerPreview => Some(if self.preview_closed() { "Show the preview (Alt+P)" } else { "Close the preview (Alt+P)" }.into()),
             Hit::TabNew => Some("New tab  (Ctrl+T)".into()),
             Hit::TabClose(_) => Some("Close tab  (Ctrl+W)".into()),
             Hit::RailIcon(sec) => self.sidebar_items().into_iter().find(|it| it.target == SideTarget::Header(sec)).map(|it| it.label),
@@ -4313,6 +4415,7 @@ impl App {
                     | Hit::ExplorerCollections
                     | Hit::ExplorerGroup
                     | Hit::ExplorerLayout
+                    | Hit::ExplorerPreview
                     | Hit::Tab(_)
                     | Hit::TabClose(_)
                     | Hit::TabNew

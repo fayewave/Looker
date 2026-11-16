@@ -146,7 +146,7 @@ impl App {
             Tool::SaveRotation => 4,
             Tool::Sort => 10,
             Tool::Explorer | Tool::Strip | Tool::Info => 11,
-            Tool::Fullscreen | Tool::Settings => 12,
+            Tool::Fullscreen | Tool::Settings | Tool::ClosePreview => 12,
         }
     }
 
@@ -213,7 +213,12 @@ impl App {
         // nothing else moves.
         let explorer = self.explorer_shown();
         let right_of = |given: &[Give]| -> Vec<Tool> {
-            RIGHT_TOOLS.iter().map(|&(t, _)| t).filter(|&t| !dropped(t, given) && !(explorer && t == Tool::Sort)).collect()
+            // Close preview only while browsing, where the explorer can take the window.
+            RIGHT_TOOLS
+                .iter()
+                .map(|&(t, _)| t)
+                .filter(|&t| !dropped(t, given) && !(explorer && t == Tool::Sort) && (t != Tool::ClosePreview || self.browsing()))
+                .collect()
         };
         let (span_l, span_r) = self.toolbar_span();
         let room = span_r - span_l - 16.0;
@@ -268,7 +273,7 @@ impl App {
     pub(super) fn tool_enabled(&self, t: Tool) -> bool {
         let has = self.viewer.current.is_some();
         match t {
-            Tool::Settings => true,
+            Tool::Settings | Tool::ClosePreview => true,
             Tool::Previous | Tool::Next => has && self.viewer.image_count() > 1,
             Tool::Sort | Tool::Delete | Tool::More => has,
             Tool::Rotate => has && self.can_rotate(),
@@ -303,6 +308,7 @@ impl App {
             | Hit::ExplorerCollections
             | Hit::ExplorerGroup
             | Hit::ExplorerLayout
+            | Hit::ExplorerPreview
             | Hit::Tab(_)
             | Hit::RailIcon(_)
             | Hit::SideRow(_) => self.explorer_tooltip(h),
@@ -337,6 +343,7 @@ impl App {
             Hit::Tool(Tool::Strip) => "Thumbnails (Ctrl+Shift+T)",
             Hit::Tool(Tool::Info) => "Info panel (Ctrl+I)",
             Hit::Tool(Tool::Settings) => "Settings (Ctrl+,)",
+            Hit::Tool(Tool::ClosePreview) => "Close the preview (Alt+P)",
             Hit::TitleLogo => "Looker",
             Hit::Reveal => "Show this file in File Explorer",
             Hit::InfoPath => "Show in File Explorer",
@@ -529,18 +536,24 @@ impl App {
         self.prepare_style_preview(&g);
         g.begin(self.theme().content);
         // Bottom to top: hits added later win.
-        self.draw_viewport(&mut g, ui_k);
+        // The preview closed: the explorer is the whole window and nothing of the preview is drawn; closing or
+        // opening, the explorer is drawn over it (after its bars) as it slides, and it fades into the page.
+        let gone = self.preview_gone();
+        let hidden = self.preview_hidden();
+        if !hidden {
+            self.draw_viewport(&mut g, ui_k);
+        }
         g.push_fade(ui_k, 1.0, 0.0, 0.0);
         let editing = self.edit.is_some();
-        let info_moving = !editing && self.draw_info(&g);
+        let info_moving = !editing && !hidden && self.draw_info(&g);
         // The explorer's hover highlights end at once, no fade out.
         self.fades.instant_out = true;
-        let card_moving = info_moving | (!editing && self.draw_explorer(&g));
+        let mut card_moving = info_moving | (!editing && gone <= 0.0 && self.draw_explorer(&g));
         self.fades.instant_out = false;
-        let strip_moving = !editing && self.draw_strip(&g);
+        let strip_moving = !editing && !hidden && self.draw_strip(&g);
         if editing {
             self.draw_edit_panel(&g);
-        } else if self.viewer.current.is_some() && self.placeholder.is_none() {
+        } else if !hidden && self.viewer.current.is_some() && self.placeholder.is_none() {
             if ui_on {
                 self.draw_page_bar(&g);
             }
@@ -552,9 +565,16 @@ impl App {
             }
         }
         self.update_media();
-        if self.chrome() && ui_on && !editing {
+        if self.chrome() && ui_on && !editing && !hidden {
             self.draw_toolbar(&g);
             self.draw_status(&g);
+        }
+        if !editing && gone > 0.0 {
+            let (w, h) = self.size_dip();
+            g.fill(rect(0.0, 0.0, w, h), gfx::rgba(self.theme().content, gone));
+            self.fades.instant_out = true;
+            card_moving |= self.draw_explorer(&g);
+            self.fades.instant_out = false;
         }
         g.pop_fade();
         // The Settings card blurs and dims all of that; the title bar stays over it, as VEIL's screenshot app's does.

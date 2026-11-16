@@ -157,6 +157,8 @@ enum Tool {
     Strip,
     Info,
     Settings,
+    /// Close the preview: the explorer takes the window (browse mode only).
+    ClosePreview,
 }
 
 /// The toolbar: getting around and the photo at the left (Home, Previous/Next, the zoom control,
@@ -180,6 +182,7 @@ const RIGHT_TOOLS: &[(Tool, u16)] = &[
     (Tool::Info, 0xE946),
     (Tool::Fullscreen, 0xE740),
     (Tool::Settings, 0xE713),
+    (Tool::ClosePreview, 0xE89F),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -267,6 +270,8 @@ enum Hit {
     ExplorerGroup,
     /// The Layout button: List or Columns, for the tab in front.
     ExplorerLayout,
+    /// The explorer's preview button: close the preview (the explorer takes the window) or open it.
+    ExplorerPreview,
     /// The title bar's icon and wordmark: Looker's menu.
     TitleLogo,
     Crumb(usize),
@@ -1250,6 +1255,7 @@ impl App {
     }
 
     fn open(&mut self, path: PathBuf) {
+        self.reopen_preview();
         self.viewer.close();
         if let Some(folder) = path.parent() {
             self.list_folder_async(folder.to_path_buf());
@@ -1394,6 +1400,7 @@ impl App {
             Tool::Strip => self.toggle_strip(),
             Tool::Explorer => self.toggle_explorer(),
             Tool::Settings => self.toggle_page(),
+            Tool::ClosePreview => self.toggle_preview(),
         }
     }
 
