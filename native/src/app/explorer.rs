@@ -648,6 +648,8 @@ pub(super) struct Explorer {
     pub(super) redo: Vec<super::explorer_ops::Step>,
     /// Column view's columns (explorer_columns.rs); empty while the list shows.
     pub(super) cols: super::explorer_columns::Columns,
+    /// Its folder changed on disk and is due to list again (`TIMER_EXPLORER`; per pane, app/panes.rs).
+    pub(super) change_due: bool,
 }
 
 impl Explorer {
@@ -755,7 +757,42 @@ impl Explorer {
             undo: Vec::new(),
             redo: Vec::new(),
             cols: Default::default(),
+            change_due: false,
         }
+    }
+
+    /// A second pane's own state (app/panes.rs): its serials count up from `key << 40`, so what arrives for it in
+    /// the background is known as its; its tabs are given, not loaded from the settings.
+    pub(super) fn new_pane(key: u64) -> Explorer {
+        let mut e = Explorer::new();
+        e.serial = (key << 40) as usize;
+        e.tabs_loaded = true;
+        e
+    }
+
+    /// Which pane this is (0: the first one made).
+    pub(super) fn pane_key(&self) -> u64 {
+        self.serial as u64 >> 40
+    }
+
+    pub(super) fn set_next_tab_id(&mut self, id: u64) {
+        self.next_tab_id = id;
+    }
+
+    /// An id for a tab arriving from the other pane.
+    pub(super) fn take_tab_id(&mut self) -> u64 {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        id
+    }
+
+    /// Its tabs as the settings keep them: places, the one in front, layouts.
+    pub(super) fn tab_keys(&self) -> (Vec<String>, usize, Vec<explorer::Layout>) {
+        let n = self.tabs.len();
+        let place = |i: usize| if i == self.active_tab { self.place.clone() } else { self.tabs.get(i).and_then(|t| t.place.clone()) };
+        let keys = (0..n).map(|i| place(i).map_or_else(|| "::pc".into(), |p| explorer::place_key(&p))).collect();
+        let layouts = (0..n).map(|i| if i == self.active_tab { self.look.layout } else { self.tabs[i].layout }).collect();
+        (keys, self.active_tab, layouts)
     }
 
     pub(super) fn scroll_now(&mut self) -> (f32, bool) {
@@ -1379,11 +1416,11 @@ impl App {
         e.refilter();
         if e.watcher.is_none() {
             match &l.place {
-                Place::Folder(f) => e.watcher = Watcher::start(f, self.hwnd, explorer::WM_EXPLORER_CHANGED, e.look.subfolders),
+                Place::Folder(f) => e.watcher = Watcher::start_tagged(std::slice::from_ref(f), self.hwnd, explorer::WM_EXPLORER_CHANGED, e.look.subfolders, e.pane_key() as usize),
                 // The Recycle Bin: every drive's bin folder, so anything recycled anywhere (or emptied) shows.
                 Place::RecycleBin => {
                     let bins: Vec<PathBuf> = explorer::drives_labelled(false).iter().map(|d| d.path.join("$Recycle.Bin")).filter(|b| b.exists()).collect();
-                    e.watcher = Watcher::start_many(&bins, self.hwnd, explorer::WM_EXPLORER_CHANGED, true);
+                    e.watcher = Watcher::start_tagged(&bins, self.hwnd, explorer::WM_EXPLORER_CHANGED, true, e.pane_key() as usize);
                 }
                 _ => {}
             }
@@ -1440,6 +1477,7 @@ impl App {
     /// already left only re-lists the current one, which is harmless.)
     pub(super) fn on_explorer_changed(&mut self) {
         if self.explorer.watcher.is_some() {
+            self.explorer.change_due = true;
             unsafe {
                 // A very big folder waits longer for the burst to settle: each re-list reads it all again.
                 let wait = if self.explorer.rows.len() > 20_000 { REFRESH_MS * 4 } else { REFRESH_MS };
@@ -1452,6 +1490,22 @@ impl App {
     /// sidebar's open trees of it. Not the drives, the other columns or every tree, as F5 does: a folder that
     /// changes all the time (a download, a log) held the UI thread ~50 ms every 150 ms re-reading the drives
     /// (measured 2026-11-16).
+    /// The changes timer: each pane whose folder changed lists again.
+    pub(super) fn explorer_changed_due(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_EXPLORER);
+        }
+        if std::mem::take(&mut self.explorer.change_due) {
+            self.explorer_changed();
+        }
+        if self.dual.as_ref().is_some_and(|d| d.other.change_due) {
+            self.with_other(|a| {
+                a.explorer.change_due = false;
+                a.explorer_changed();
+            });
+        }
+    }
+
     pub(super) fn explorer_changed(&mut self) {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_EXPLORER);
@@ -2993,6 +3047,13 @@ impl App {
         } else if self.explorer.search_fields {
             self.explorer.filter_view();
         }
+        if let Some(o) = self.dual.as_mut().map(|d| &mut d.other) {
+            if o.look.xsort.is_some_and(|(c, _)| c.lazy()) {
+                o.resort(o.look.sort, o.look.group);
+            } else if o.search_fields {
+                o.filter_view();
+            }
+        }
         self.invalidate();
     }
 
@@ -3222,7 +3283,9 @@ impl App {
         }
         self.explorer.tabs_loaded = true;
         let places: Vec<Option<Place>> = self.settings.tabs.iter().map(|k| explorer::place_from_key(k)).collect();
-        if places.len() > 1 {
+        // Two panes saved: the first one's tabs come back even when it had one (app/panes.rs).
+        let dual = self.settings.split != 0 && !self.settings.tabs2.is_empty();
+        if places.len() > 1 || (dual && !places.is_empty()) {
             let e = &mut self.explorer;
             e.tabs = places
                 .into_iter()
@@ -3232,6 +3295,9 @@ impl App {
             e.next_tab_id = e.tabs.len() as u64;
             e.active_tab = self.settings.tab_active.min(e.tabs.len() - 1);
             e.look.layout = e.tabs[e.active_tab].layout;
+        }
+        if dual {
+            self.restore_dual();
         }
     }
 
@@ -3288,19 +3354,49 @@ impl App {
             // Looker's own search index, built in the background.
             crate::index::ensure_started();
         }
-        let keys: Vec<String> = (0..self.explorer.tabs.len()).map(|i| self.tab_place(i).map_or_else(|| "::pc".into(), |p| explorer::place_key(&p))).collect();
-        let e = &self.explorer;
-        let layouts: Vec<explorer::Layout> = (0..e.tabs.len()).map(|i| if i == e.active_tab { e.look.layout } else { e.tabs[i].layout }).collect();
-        if keys != self.settings.tabs || self.settings.tab_active != self.explorer.active_tab || layouts != self.settings.tab_layouts {
-            self.settings.tabs = keys;
-            self.settings.tab_active = self.explorer.active_tab;
-            self.settings.tab_layouts = layouts;
+        // Two panes: the first one's tabs are `tabs`, the second's `tabs2` (app/panes.rs).
+        let live = self.explorer.tab_keys();
+        let (first, second, split, share) = match self.other_tabs_for_save() {
+            Some((other, live_first, across, share)) => {
+                let (f, s) = if live_first { (live, other) } else { (other, live) };
+                (f, s, if across { 1 } else { 2 }, share)
+            }
+            None => (live, (Vec::new(), 0, Vec::new()), 0, self.settings.split_share),
+        };
+        let s = &self.settings;
+        let now = (&first.0, first.1, &first.2, &second.0, second.1, &second.2, split, share);
+        if now != (&s.tabs, s.tab_active, &s.tab_layouts, &s.tabs2, s.tab_active2, &s.tab_layouts2, s.split, s.split_share) {
+            let s = &mut self.settings;
+            (s.tabs, s.tab_active, s.tab_layouts) = first;
+            (s.tabs2, s.tab_active2, s.tab_layouts2) = second;
+            s.split = split;
+            s.split_share = share;
             settings::save(&self.settings);
         }
     }
 
+    /// Tab `i` leaves the pane with the keys (its state parked first by the caller): the one beside it comes to the
+    /// front when it was there. Its tabs mustn't run out (a pane's last tab goes with `close_live_pane`).
+    pub(super) fn take_tab(&mut self, i: usize) -> TabState {
+        let e = &mut self.explorer;
+        e.strip.animate();
+        let t = e.tabs.remove(i);
+        e.strip.pos.remove(&t.id);
+        if i == e.active_tab {
+            let heir = i.min(e.tabs.len() - 1);
+            self.unpark_tab(heir);
+        } else {
+            if i < e.active_tab {
+                e.active_tab -= 1;
+            }
+            self.save_tabs();
+        }
+        self.invalidate();
+        t
+    }
+
     /// Puts the tab in front aside: its place, history, cursor, selection, scroll, filter and column sort.
-    fn park_tab(&mut self) {
+    pub(super) fn park_tab(&mut self) {
         let e = &mut self.explorer;
         let i = e.active_tab;
         let Some(t) = e.tabs.get_mut(i) else { return };
@@ -3316,7 +3412,7 @@ impl App {
     }
 
     /// Brings tab `i` to the front as it was left, listing its place again.
-    fn unpark_tab(&mut self, i: usize) {
+    pub(super) fn unpark_tab(&mut self, i: usize) {
         let e = &mut self.explorer;
         e.active_tab = i;
         let Some(t) = e.tabs.get_mut(i) else { return };
@@ -3396,6 +3492,11 @@ impl App {
 
     pub(super) fn close_tab(&mut self, i: usize) {
         let n = self.explorer.tabs.len();
+        // A pane's last tab closes the pane (two showing).
+        if n == 1 && i == 0 && self.dual_on() {
+            self.close_live_pane();
+            return;
+        }
         if n <= 1 || i >= n {
             return;
         }
@@ -3479,13 +3580,23 @@ impl App {
         self.strip_press(super::tabstrip::StripKind::Explorer, i, x);
     }
 
-    pub(super) fn tab_drag_move(&mut self, x: f32) {
-        self.strip_drag_move(super::tabstrip::StripKind::Explorer, x);
+    pub(super) fn tab_drag_move(&mut self, x: f32, y: f32) {
+        self.strip_drag_move_xy(super::tabstrip::StripKind::Explorer, x, y);
     }
 
-    /// Let go: a dragged tab drops into its slot (the one in front stays in front). True when it was a drag.
+    /// Let go: a dragged tab drops into its slot (the one in front stays in front), into the other pane, or into a
+    /// pane of its own (app/panes.rs); let go anywhere else, it stays. True when it was a drag.
     pub(super) fn tab_release(&mut self) -> bool {
+        let target = self.tab_drop.target.take();
+        let in_own = self.explorer.strip.drag.as_ref().is_some_and(|d| d.in_band);
         let Some((from, to)) = self.strip_release(super::tabstrip::StripKind::Explorer) else { return false };
+        if !in_own {
+            if let Some(drop) = target {
+                self.drop_tab(from, drop);
+            }
+            self.invalidate();
+            return true;
+        }
         let e = &mut self.explorer;
         if from < e.tabs.len() {
             let front = e.tabs[e.active_tab].id;
@@ -4162,6 +4273,11 @@ impl App {
                 SideTarget::Place(Place::RecycleBin) => PathBuf::from(explorer::BIN_TARGET),
                 _ => return None,
             },
+            // The other pane: into its folder (app/panes.rs).
+            Hit::OtherPane => match self.dual.as_ref()?.other.place.clone()? {
+                Place::Folder(p) => p,
+                _ => return None,
+            },
             // Another tab's folder (VEIL Transient's: drop onto a tab).
             Hit::Tab(i) => match self.tab_place(i as usize)? {
                 Place::Folder(p) => p,
@@ -4494,13 +4610,18 @@ impl App {
                 self.new_tab(None);
                 return Some(LRESULT(0));
             }
-            VK_W if ctrl && self.explorer_shown() && self.explorer.tabs.len() > 1 => {
+            VK_W if ctrl && self.explorer_shown() && (self.explorer.tabs.len() > 1 || self.dual_on()) => {
                 let i = self.explorer.active_tab;
                 self.close_tab(i);
                 return Some(LRESULT(0));
             }
             VK_TAB if ctrl && self.explorer_shown() => {
                 self.cycle_tab(shift);
+                return Some(LRESULT(0));
+            }
+            // Tab: the other pane takes the keys (two showing).
+            VK_TAB if !ctrl && !shift && self.explorer_shown() && self.explorer.focused && self.dual_on() => {
+                self.focus_other();
                 return Some(LRESULT(0));
             }
             _ => {}
@@ -4593,3 +4714,62 @@ fn sort_key(r: &Row, c: ColKind, m: Option<&Meta>) -> SortKey {
 
 /// Folders in VEIL Transient's yellow.
 pub(super) const FOLDER_TINT: u32 = 0xE8B64C;
+
+/// Swaps what's a pane's own between two explorers (app/panes.rs): its place, listing, selection, scroll, watcher,
+/// fields, view, tabs and strip, columns. What's shared stays: the sidebar, tags, places, undo, the clipboard's cut,
+/// drags, browse mode.
+pub(super) fn swap_pane(a: &mut Explorer, b: &mut Explorer) {
+    std::mem::swap(&mut a.place, &mut b.place);
+    std::mem::swap(&mut a.loading, &mut b.loading);
+    std::mem::swap(&mut a.error, &mut b.error);
+    std::mem::swap(&mut a.rows, &mut b.rows);
+    std::mem::swap(&mut a.view, &mut b.view);
+    std::mem::swap(&mut a.serial, &mut b.serial);
+    std::mem::swap(&mut a.history, &mut b.history);
+    std::mem::swap(&mut a.cursor, &mut b.cursor);
+    std::mem::swap(&mut a.anchor, &mut b.anchor);
+    std::mem::swap(&mut a.selected, &mut b.selected);
+    std::mem::swap(&mut a.came_from, &mut b.came_from);
+    std::mem::swap(&mut a.search, &mut b.search);
+    std::mem::swap(&mut a.device_open, &mut b.device_open);
+    std::mem::swap(&mut a.reveal_next, &mut b.reveal_next);
+    std::mem::swap(&mut a.reveal, &mut b.reveal);
+    std::mem::swap(&mut a.scroll, &mut b.scroll);
+    std::mem::swap(&mut a.anim, &mut b.anim);
+    std::mem::swap(&mut a.max_scroll, &mut b.max_scroll);
+    std::mem::swap(&mut a.watcher, &mut b.watcher);
+    std::mem::swap(&mut a.hidden_crumbs, &mut b.hidden_crumbs);
+    std::mem::swap(&mut a.field, &mut b.field);
+    std::mem::swap(&mut a.filter, &mut b.filter);
+    std::mem::swap(&mut a.rename, &mut b.rename);
+    std::mem::swap(&mut a.path_edit, &mut b.path_edit);
+    std::mem::swap(&mut a.pending_rename, &mut b.pending_rename);
+    std::mem::swap(&mut a.search_fields, &mut b.search_fields);
+    std::mem::swap(&mut a.search_meta, &mut b.search_meta);
+    std::mem::swap(&mut a.search_unread, &mut b.search_unread);
+    std::mem::swap(&mut a.header_drag, &mut b.header_drag);
+    std::mem::swap(&mut a.col_resize, &mut b.col_resize);
+    std::mem::swap(&mut a.col_pos, &mut b.col_pos);
+    std::mem::swap(&mut a.col_anim_until, &mut b.col_anim_until);
+    std::mem::swap(&mut a.col_shown, &mut b.col_shown);
+    std::mem::swap(&mut a.thumb_drag, &mut b.thumb_drag);
+    std::mem::swap(&mut a.look, &mut b.look);
+    std::mem::swap(&mut a.marquee, &mut b.marquee);
+    std::mem::swap(&mut a.list_geom, &mut b.list_geom);
+    std::mem::swap(&mut a.grid, &mut b.grid);
+    std::mem::swap(&mut a.zoom_fade, &mut b.zoom_fade);
+    std::mem::swap(&mut a.zoom_anchor, &mut b.zoom_anchor);
+    std::mem::swap(&mut a.zoom_wheel, &mut b.zoom_wheel);
+    std::mem::swap(&mut a.cell_tips, &mut b.cell_tips);
+    std::mem::swap(&mut a.tip_cell, &mut b.tip_cell);
+    std::mem::swap(&mut a.row_pos, &mut b.row_pos);
+    std::mem::swap(&mut a.row_anim_until, &mut b.row_anim_until);
+    std::mem::swap(&mut a.tabs, &mut b.tabs);
+    std::mem::swap(&mut a.active_tab, &mut b.active_tab);
+    std::mem::swap(&mut a.next_tab_id, &mut b.next_tab_id);
+    std::mem::swap(&mut a.tabs_loaded, &mut b.tabs_loaded);
+    std::mem::swap(&mut a.strip, &mut b.strip);
+    std::mem::swap(&mut a.ahead, &mut b.ahead);
+    std::mem::swap(&mut a.cols, &mut b.cols);
+    std::mem::swap(&mut a.change_due, &mut b.change_due);
+}

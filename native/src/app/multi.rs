@@ -127,6 +127,8 @@ impl App {
         settings.tabs.clear();
         settings.tab_active = 0;
         settings.tab_layouts.clear();
+        settings.tabs2.clear();
+        settings.split = 0;
         let r = placement.rect;
         settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
         let req = Box::into_raw(Box::new(NewWindow { settings, placement, place }));

@@ -28,7 +28,16 @@ pub(super) struct TabDrag {
     pub active: bool,
     /// The slot it would land in (worked out as the strip draws).
     pub insert: usize,
+    /// The pointer's height, and where it was pressed: dragged off the strip (up or down) it can go to the other
+    /// pane or make one (app/panes.rs).
+    pub start_y: f32,
+    pub y: f32,
+    /// The pointer is over its own strip (worked out as the strip draws): it slides there; elsewhere it floats.
+    pub in_band: bool,
 }
+
+/// The strip's ghost for a tab coming from the other pane (its key in `TabStrip::pos`).
+const INCOMING: u64 = u64::MAX - 1;
 
 /// A strip's motion and drag, kept between frames.
 pub(super) struct TabStrip {
@@ -41,11 +50,16 @@ pub(super) struct TabStrip {
     pub drag: Option<TabDrag>,
     /// Titles cut off, for tooltips.
     pub tips: Vec<(usize, String)>,
+    /// A tab dragged from the other pane: the pointer (x, y) and where on the tab it's held. Over this strip its tabs
+    /// open a gap with a ghost where it would land (`incoming_slot`).
+    pub incoming: Option<(f32, f32, f32)>,
+    pub incoming_slot: Option<usize>,
+    incoming_was: bool,
 }
 
 impl Default for TabStrip {
     fn default() -> TabStrip {
-        TabStrip { pos: HashMap::new(), w: Ease::at([0.0]), pitch: 0.0, anim_until: Instant::now(), drag: None, tips: Vec::new() }
+        TabStrip { pos: HashMap::new(), w: Ease::at([0.0]), pitch: 0.0, anim_until: Instant::now(), drag: None, tips: Vec::new(), incoming: None, incoming_slot: None, incoming_was: false }
     }
 }
 
@@ -137,7 +151,24 @@ impl App {
         g.hline(strip.left, strip.bottom - g.px(), strip.right - strip.left, rgb(t.divider));
         let plus_w = 34.0;
         st.tips.clear();
-        let fit = ((strip.right - strip.left - 12.0 - plus_w) / (TAB_W * n.max(1) as f32)).min(1.0);
+        // Over the strip (a little above and below it too): a dragged tab slides along it; off it, its tab sits in its
+        // place and it floats under the pointer (app/panes.rs).
+        let band = |x: f32, y: f32| x >= strip.left && x < strip.right && y >= strip.top - 4.0 && y < strip.bottom + 8.0;
+        if let Some(d) = st.drag.as_mut() {
+            let was = d.in_band;
+            d.in_band = d.active && band(d.x, d.y);
+            if was != d.in_band {
+                st.anim_until = now + Duration::from_millis(400);
+            }
+        }
+        // A tab from the other pane over this strip: a slot opens for it.
+        let incoming = if st.drag.as_ref().is_some_and(|d| d.active) { None } else { st.incoming.filter(|&(x, y, _)| band(x, y)).map(|(x, _, grab)| x - grab) };
+        if incoming.is_some() != st.incoming_was {
+            st.incoming_was = incoming.is_some();
+            st.anim_until = now + Duration::from_millis(400);
+        }
+        let slots = n + incoming.is_some() as usize;
+        let fit = ((strip.right - strip.left - 12.0 - plus_w) / (TAB_W * slots.max(1) as f32)).min(1.0);
         let tw_target = (TAB_W * fit).max(40.0);
         let x0 = strip.left + 6.0;
         // The tabs' width eases with their places when one opens or closes (squeezed into a narrow strip, it
@@ -151,7 +182,7 @@ impl App {
         let tw = st.w.value(now)[0];
         st.pitch = tw_target;
         // Draw order: the tabs in their slots (a dragged one leaves its slot to the ghost), then the dragged one.
-        let drag = st.drag.as_ref().filter(|d| d.active && d.idx < n).map(|d| (d.idx, d.x - d.grab));
+        let drag = st.drag.as_ref().filter(|d| d.active && d.in_band && d.idx < n).map(|d| (d.idx, d.x - d.grab));
         let mut order: Vec<usize> = (0..n).collect();
         let mut ghost = None;
         let mut drag_x = 0.0;
@@ -165,12 +196,15 @@ impl App {
                 d.insert = slot;
             }
         }
-        let animate = drag.is_some() || now < st.anim_until;
-        let mut moving = drag.is_some() || st.w.moving(now);
+        // The incoming tab's slot: the tabs from it on move one along.
+        let in_slot = incoming.map(|left| (((left - x0) / tw).round().max(0.0) as usize).min(n));
+        st.incoming_slot = in_slot;
+        let animate = drag.is_some() || incoming.is_some() || now < st.anim_until;
+        let mut moving = drag.is_some() || incoming.is_some() || st.w.moving(now);
         let mut xs: Vec<(usize, f32)> = Vec::new();
         for (pos, &k) in order.iter().enumerate() {
             let id = tabs[k].id;
-            let target = (pos as f32) * tw_target;
+            let target = (pos + in_slot.is_some_and(|s| pos >= s) as usize) as f32 * tw_target;
             if Some(k) == drag.map(|d| d.0) {
                 // It follows the pointer exactly; dropped, it eases into its slot from there.
                 st.pos.insert(id, Ease::at([drag_x - x0]));
@@ -191,6 +225,21 @@ impl App {
             let gb = rect(x0 + slot as f32 * tw + 3.5, strip.top + 4.0, tw - 7.0, STRIP_H - 4.0);
             g.fill_tab(gb, 7.0, 0.0, gfx::rgba(t.accent, 0.10));
             g.stroke_tab(D2D_RECT_F { bottom: gb.bottom - 1.0, ..gb }, 7.0, 0.0, rgb(t.accent));
+        }
+        // The incoming tab's ghost: it starts under the tab and glides from slot to slot (VEIL Transient's).
+        match (in_slot, incoming) {
+            (Some(slot), Some(left)) => {
+                let e = st.pos.entry(INCOMING).or_insert_with(|| Ease::at([left - x0]));
+                e.set([slot as f32 * tw_target], now);
+                moving |= e.moving(now);
+                let gx = x0 + e.value(now)[0];
+                let gb = rect(gx + 3.5, strip.top + 4.0, tw - 7.0, STRIP_H - 4.0);
+                g.fill_tab(gb, 7.0, 0.0, gfx::rgba(t.accent, 0.10));
+                g.stroke_tab(D2D_RECT_F { bottom: gb.bottom - 1.0, ..gb }, 7.0, 0.0, rgb(t.accent));
+            }
+            _ => {
+                st.pos.remove(&INCOMING);
+            }
         }
         if let Some((di, _)) = drag {
             xs.push((di, drag_x));
@@ -265,7 +314,7 @@ impl App {
         }
         g.pop_clip();
         // The +, after the last tab (easing along as tabs come and go).
-        let plus_target = n as f32 * tw_target;
+        let plus_target = slots as f32 * tw_target;
         let e = st.pos.entry(u64::MAX).or_insert_with(|| Ease::at([plus_target]));
         if animate {
             e.set([plus_target], now);
@@ -280,8 +329,23 @@ impl App {
 
     /// A press on a tab: moving on drags it.
     pub(super) fn strip_press(&mut self, kind: StripKind, i: usize, x: f32) {
-        let left = self.hits.rect_of(kind.tab(i)).map_or(x, |r| r.left);
-        self.strip_mut(kind).drag = Some(TabDrag { idx: i, start_x: x, x, grab: x - left, active: false, insert: i });
+        let r = self.hits.rect_of(kind.tab(i));
+        let left = r.map_or(x, |r| r.left);
+        let y = r.map_or(0.0, |r| (r.top + r.bottom) / 2.0);
+        self.strip_mut(kind).drag = Some(TabDrag { idx: i, start_x: x, x, grab: x - left, active: false, insert: i, start_y: y, y, in_band: true });
+    }
+
+    /// The explorer's tab dragged anywhere (app/panes.rs): up or down off the strip too.
+    pub(super) fn strip_drag_move_xy(&mut self, kind: StripKind, x: f32, y: f32) {
+        let Some(d) = self.strip_mut(kind).drag.as_mut() else { return };
+        d.x = x;
+        d.y = y;
+        if !d.active && ((x - d.start_x).abs() > DRAG_START || (y - d.start_y).abs() > DRAG_START) {
+            d.active = true;
+        }
+        if d.active {
+            self.invalidate();
+        }
     }
 
     pub(super) fn strip_drag_move(&mut self, kind: StripKind, x: f32) {

@@ -1864,6 +1864,11 @@ impl Watcher {
     /// Watches every one of `folders` that can be watched (the Recycle Bin's: each drive's `$Recycle.Bin`), one
     /// thread for all. None when none can.
     pub fn start_many(folders: &[PathBuf], hwnd: HWND, msg: u32, subtree: bool) -> Option<Watcher> {
+        Self::start_tagged(folders, hwnd, msg, subtree, 0)
+    }
+
+    /// The same, `tag` posted as the message's wparam (the explorer pane it's for: app/panes.rs).
+    pub fn start_tagged(folders: &[PathBuf], hwnd: HWND, msg: u32, subtree: bool, tag: usize) -> Option<Watcher> {
         let filter = FILE_NOTIFY_CHANGE(
             FILE_NOTIFY_CHANGE_FILE_NAME.0 | FILE_NOTIFY_CHANGE_DIR_NAME.0 | FILE_NOTIFY_CHANGE_LAST_WRITE.0 | FILE_NOTIFY_CHANGE_SIZE.0,
         );
@@ -1900,7 +1905,7 @@ impl Watcher {
                     if i >= n {
                         break; // stop, or an error
                     }
-                    let _ = PostMessageW(Some(HWND(hwnd_raw as _)), msg, WPARAM(0), LPARAM(0));
+                    let _ = PostMessageW(Some(HWND(hwnd_raw as _)), msg, WPARAM(tag), LPARAM(0));
                     if FindNextChangeNotification(handles[i as usize]).is_err() {
                         break;
                     }

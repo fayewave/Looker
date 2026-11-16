@@ -1282,6 +1282,27 @@ impl Gfx {
         self.paint(color, |b| unsafe { self.dev.dc.DrawRoundedRectangle(&rr, b, width, None) });
     }
 
+    /// `outline_round` dashed (a drop target's edge, app/panes.rs).
+    pub fn outline_round_dashed(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F, width: f32) {
+        let h = width / 2.0;
+        let r = D2D_RECT_F { left: r.left + h, top: r.top + h, right: r.right - h, bottom: r.bottom - h };
+        let rad = (radius - h).max(0.0);
+        let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: rad, radiusY: rad };
+        let props = D2D1_STROKE_STYLE_PROPERTIES {
+            startCap: D2D1_CAP_STYLE_FLAT,
+            endCap: D2D1_CAP_STYLE_FLAT,
+            dashCap: D2D1_CAP_STYLE_FLAT,
+            lineJoin: D2D1_LINE_JOIN_ROUND,
+            miterLimit: 10.0,
+            dashStyle: D2D1_DASH_STYLE_CUSTOM,
+            dashOffset: 0.0,
+        };
+        let style = unsafe {
+            self.dev.dc.GetFactory().ok().and_then(|f| f.CreateStrokeStyle(&props, Some(&[3.0, 3.0])).ok())
+        };
+        self.paint(color, |b| unsafe { self.dev.dc.DrawRoundedRectangle(&rr, b, width, style.as_ref()) });
+    }
+
     /// One device pixel, in DIPs: for hairlines that stay crisp at any scale.
     pub fn px(&self) -> f32 {
         96.0 / self.dpi

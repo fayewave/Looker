@@ -277,14 +277,8 @@ impl App {
             ui::grip_line(g, rect(side.right - 1.0, inner.top + 10.0, 2.0, inner.bottom - inner.top - 20.0), k, dragging);
         }
         let main = D2D_RECT_F { left: side.right + 1.0, ..inner };
-        // (The strip's fill follows the frame, square at the window's top.)
-        let (strip_bottom, strip_moving) = self.draw_tabs(g, main, frame_inner);
-        moving |= strip_moving;
-        let main = D2D_RECT_F { top: strip_bottom, ..main };
-        let top = self.draw_nav(g, main);
-        let body = D2D_RECT_F { top, ..main };
-        self.explorer.grid = None;
-        moving |= self.draw_files_zooming(g, body);
+        // One pane, or two (app/panes.rs).
+        moving |= self.draw_panes(g, main, frame_inner);
         // The strip's flyout: its section's tree over the list, beside the strip, sliding and fading in.
         if open >= 0.5 && self.explorer.rail_fly.is_some() {
             self.explorer.rail_fly = None;
@@ -317,7 +311,39 @@ impl App {
             let t = self.fades.hover(Hit::ExplorerGrip, self.hover == Some(Hit::ExplorerGrip) || dragging);
             ui::card_edge(g, card, true, t, dragging);
         }
+        // A tab dragged: its drop targets and itself, over everything in the card (app/panes.rs).
+        moving |= self.draw_tab_drop(g);
         moving
+    }
+
+    /// One pane of the explorer in `main`: its tab strip, its buttons and crumbs, its files. (The strip's fill
+    /// follows `frame_inner`, the card, square at the window's top.)
+    pub(super) fn draw_pane(&mut self, g: &Gfx, main: D2D_RECT_F, frame_inner: D2D_RECT_F) -> bool {
+        let (strip_bottom, mut moving) = self.draw_tabs(g, main, frame_inner);
+        let main = D2D_RECT_F { top: strip_bottom, ..main };
+        let top = self.draw_nav(g, main);
+        let body = D2D_RECT_F { top, ..main };
+        self.explorer.grid = None;
+        moving |= self.draw_files_zooming(g, body);
+        moving
+    }
+
+    /// Tab `k`'s title and icon (its strip, and the tab dragged).
+    pub(super) fn tab_spec(&self, k: usize) -> super::tabstrip::TabSpec {
+        use super::tabstrip::{TabIcon, TabSpec};
+        let t = theme::t();
+        let place = self.tab_place(k);
+        let icon = match &place {
+            Some(Place::Collection(explorer::Collection::Favourites)) => TabIcon::Glyph(0xE735, 0xF2C94C),
+            Some(Place::Collection(explorer::Collection::Colour(c))) => TabIcon::Dot(explorer::COLOURS[*c as usize].1),
+            Some(Place::Computer) | None => TabIcon::Shell(shell_icons::Kind::Computer, 0xE7F8, t.icon),
+            Some(Place::Folder(f)) => TabIcon::Shell(shell_icons::Kind::Path(f.clone()), 0xE8D5, FOLDER_TINT),
+            Some(Place::RecycleBin) => TabIcon::Shell(shell_icons::Kind::Shell(crate::shellplace::RECYCLE_BIN_PARSING.into()), 0xE74D, t.icon),
+            Some(p @ Place::Shell(_)) => TabIcon::Shell(place_icon(p).unwrap_or(shell_icons::Kind::Folder), 0xE8EA, t.icon),
+            Some(Place::Search(..)) => TabIcon::Glyph(0xE721, t.icon),
+        };
+        let title = place.as_ref().map_or_else(|| explorer::COMPUTER_NAME.to_string(), Place::name);
+        TabSpec { id: self.explorer.tabs.get(k).map_or(0, |t| t.id), title, icon, dirty: false }
     }
 
     /// A small borderless icon button of the breadcrumb row.
@@ -347,27 +373,13 @@ impl App {
     /// The tab strip along the top (tabstrip.rs, shared with the text editor). Returns the strip's bottom, and
     /// whether the tabs are still moving.
     fn draw_tabs(&mut self, g: &Gfx, main: D2D_RECT_F, inner: D2D_RECT_F) -> (f32, bool) {
-        use super::tabstrip::{StripKind, TabIcon, TabSpec};
+        use super::tabstrip::{StripKind, TabSpec};
         let t = theme::t();
         let n = self.explorer.tabs.len();
-        let specs: Vec<TabSpec> = (0..n)
-            .map(|k| {
-                let place = self.tab_place(k);
-                let icon = match &place {
-                    Some(Place::Collection(explorer::Collection::Favourites)) => TabIcon::Glyph(0xE735, 0xF2C94C),
-                    Some(Place::Collection(explorer::Collection::Colour(c))) => TabIcon::Dot(explorer::COLOURS[*c as usize].1),
-                    Some(Place::Computer) | None => TabIcon::Shell(shell_icons::Kind::Computer, 0xE7F8, t.icon),
-                    Some(Place::Folder(f)) => TabIcon::Shell(shell_icons::Kind::Path(f.clone()), 0xE8D5, FOLDER_TINT),
-                    Some(Place::RecycleBin) => TabIcon::Shell(shell_icons::Kind::Shell(crate::shellplace::RECYCLE_BIN_PARSING.into()), 0xE74D, t.icon),
-                    Some(p @ Place::Shell(_)) => TabIcon::Shell(place_icon(p).unwrap_or(shell_icons::Kind::Folder), 0xE8EA, t.icon),
-                    Some(Place::Search(..)) => TabIcon::Glyph(0xE721, t.icon),
-                };
-                let title = place.as_ref().map_or_else(|| explorer::COMPUTER_NAME.to_string(), Place::name);
-                TabSpec { id: self.explorer.tabs[k].id, title, icon, dirty: false }
-            })
-            .collect();
-        // Clear of Windows' buttons when the explorer reaches the window's right edge (the preview closed).
-        let right = if self.chrome() { main.right.min(self.size_dip().0 - CAPTION_W * 3.0 - 8.0) } else { main.right };
+        let specs: Vec<TabSpec> = (0..n).map(|k| self.tab_spec(k)).collect();
+        // Clear of Windows' buttons when the explorer reaches the window's right edge (the preview closed), in the
+        // title bar's row.
+        let right = if self.chrome() && main.top < TITLE_H { main.right.min(self.size_dip().0 - CAPTION_W * 3.0 - 8.0) } else { main.right };
         let strip = rect(main.left, main.top, (right - main.left).max(0.0), STRIP_H);
         let (front, focused) = (self.explorer.active_tab, self.explorer.focused);
         // Under Windows' buttons the strip's fill and line run on to the explorer's edge.
@@ -378,7 +390,7 @@ impl App {
             g.pop_clip();
             g.hline(gap.left, gap.bottom - g.px(), gap.right - gap.left, rgb(t.divider));
         }
-        self.draw_tab_strip(g, StripKind::Explorer, strip, inner, 9.0, &specs, front, focused, n > 1)
+        self.draw_tab_strip(g, StripKind::Explorer, strip, inner, 9.0, &specs, front, focused, n > 1 || self.dual_on())
     }
 
     /// The buttons above the list, and the crumbs.

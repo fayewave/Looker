@@ -260,7 +260,7 @@ impl App {
         e.cols.reveal = true;
         if listed {
             if let Place::Folder(f) = &place {
-                e.watcher = Watcher::start(f, hwnd, explorer::WM_EXPLORER_CHANGED, false);
+                e.watcher = Watcher::start_tagged(std::slice::from_ref(f), hwnd, explorer::WM_EXPLORER_CHANGED, false, e.pane_key() as usize);
             }
         } else {
             // Kept as picked when the column after it is showing; else as a new listing (the open photo).
@@ -312,11 +312,13 @@ impl App {
             _ => Vec::new(),
         };
         let hwnd = self.hwnd.0 as isize;
+        // The pane's serial says whose column this is (app/panes.rs).
+        let serial = self.explorer.serial;
         std::thread::Builder::new()
             .name("explorer-column".into())
             .spawn(move || {
                 let rows = explorer::list(&place, sort, group, &tagged, false);
-                let ptr = Box::into_raw(Box::new(Listed { serial: 0, place, rows, refresh: false, pane: Some(id), error: None }));
+                let ptr = Box::into_raw(Box::new(Listed { serial, place, rows, refresh: false, pane: Some(id), error: None }));
                 unsafe {
                     if PostMessageW(Some(HWND(hwnd as _)), explorer::WM_EXPLORER_LISTED, WPARAM(0), LPARAM(ptr as isize)).is_err() {
                         drop(Box::from_raw(ptr));

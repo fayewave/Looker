@@ -265,7 +265,10 @@ impl App {
                         self.section_drag_move(y);
                     }
                     if self.explorer.strip.drag.is_some() {
-                        self.tab_drag_move(x);
+                        self.tab_drag_move(x, y);
+                    }
+                    if self.splitter_held() {
+                        self.splitter_drag(x, y);
                     }
                     if self.text.strip.drag.is_some() {
                         self.strip_drag_move(tabstrip::StripKind::Text, x);
@@ -392,6 +395,7 @@ impl App {
                         _ if self.zoom_scrub.is_some_and(|(_, moved)| moved) => IDC_SIZEWE,
                         Some(Hit::Tool(Tool::Zoom)) if self.tool_enabled(Tool::Zoom) => IDC_SIZEWE,
                         Some(Hit::InfoGrip | Hit::ExplorerGrip | Hit::ColEdge(_) | Hit::ColumnEdge(_) | Hit::SidebarGrip) => IDC_SIZEWE,
+                        Some(Hit::PaneSplitter) => if self.splitter_across() { IDC_SIZEWE } else { IDC_SIZENS },
                         Some(Hit::StripGrip) => IDC_SIZENS,
                         Some(Hit::EditCrop(0)) => IDC_SIZEALL,
                         Some(Hit::EditCrop(1 | 5)) => IDC_SIZENWSE,
@@ -489,6 +493,7 @@ impl App {
                 WM_LBUTTONDOWN => {
                     let (x, y) = self.dip_from_lparam(lp);
                     self.hide_tooltip();
+                    self.pane_press_focus(x, y);
                     if self.menu.is_none() && self.dialog.is_none() && !self.page_open() {
                         self.column_press_focus(x, y);
                     }
@@ -550,6 +555,7 @@ impl App {
                         Some(Hit::RailIcon(s)) => self.rail_press(s, y),
                         Some(Hit::SideRow(i)) => self.side_row_press(i, y),
                         Some(Hit::Tab(i)) => self.tab_press(i as usize, x),
+                        Some(Hit::PaneSplitter) => self.splitter_press(x, y),
                         Some(Hit::ArchiveRow(_) | Hit::ArchiveList) => self.archive_press(x, y),
                         _ => {}
                     }
@@ -608,6 +614,7 @@ impl App {
                     self.archive_release(dropped);
                     self.col_edge_release();
                     self.sidebar_grip_release();
+                    self.splitter_release();
                     self.explorer.thumb_drag = None;
                     let _ = ReleaseCapture();
                     let (x, y) = self.dip_from_lparam(lp);
@@ -775,6 +782,7 @@ impl App {
                 }
                 WM_RBUTTONDOWN => {
                     let (x, y) = self.dip_from_lparam(lp);
+                    self.pane_press_focus(x, y);
                     // A right press on a row may become a right-drag (its drop asks what to do).
                     if self.dialog.is_none() && self.menu.is_none() && !self.page_open() && self.explorer.row_drag.is_none() {
                         if let Some(Hit::ExplorerRow(vi)) = self.hit(x, y) {
@@ -796,6 +804,7 @@ impl App {
                 }
                 WM_MBUTTONUP if self.dialog.is_none() && self.menu.is_none() && !self.page_open() => {
                     let (x, y) = self.dip_from_lparam(lp);
+                    self.pane_press_focus(x, y);
                     match self.hit(x, y) {
                         Some(Hit::ColHeader(i)) => self.col_close(i as usize),
                         // Middle-click: a tab closes; a folder opens in a new tab.
@@ -930,6 +939,11 @@ impl App {
                 WM_LBUTTONDBLCLK => {
                     self.clean_cancel();
                     let (x, y) = self.dip_from_lparam(lp);
+                    if self.hit(x, y) == Some(Hit::PaneSplitter) {
+                        self.splitter_reset();
+                        return Some(LRESULT(0));
+                    }
+                    self.pane_press_focus(x, y);
                     if self.hit(x, y) == Some(Hit::InfoGrip) {
                         self.info_grip_reset();
                         return Some(LRESULT(0));
@@ -1131,6 +1145,10 @@ impl App {
                             self.scroll_column(p as usize, delta as f32);
                             return Some(LRESULT(0));
                         }
+                    }
+                    if self.hit(x, y) == Some(Hit::OtherPane) {
+                        self.with_other(|a| a.scroll_explorer(delta as f32));
+                        return Some(LRESULT(0));
                     }
                     if matches!(
                         self.hit(x, y),
@@ -1355,7 +1373,7 @@ impl App {
                         clean::TIMER_CLEAN => self.on_clean_timer(),
                         TIMER_CARET => self.blink_caret(),
                         textview::TIMER_TEXT => self.text_poll(),
-                        TIMER_EXPLORER => self.explorer_changed(),
+                        TIMER_EXPLORER => self.explorer_changed_due(),
                         explorer::TIMER_LOADING => {
                             let _ = KillTimer(Some(self.hwnd), explorer::TIMER_LOADING);
                             self.invalidate();
@@ -1455,7 +1473,12 @@ impl App {
                 }
                 crate::explorer::WM_EXPLORER_LISTED => {
                     let l = Box::from_raw(lp.0 as *mut explorer::Listed);
-                    self.on_explorer_listed(*l);
+                    // The other pane's (panes.rs): handed to it.
+                    if self.is_other_pane(l.serial as u64 >> 40) {
+                        self.with_other(|a| a.on_explorer_listed(*l));
+                    } else {
+                        self.on_explorer_listed(*l);
+                    }
                     Some(LRESULT(0))
                 }
                 crate::explorer::WM_FOLDER_CHANGED => {
@@ -1475,7 +1498,11 @@ impl App {
                 }
                 crate::search::WM_SEARCH => {
                     let b = Box::from_raw(lp.0 as *mut crate::search::Batch);
-                    self.on_search_batch(*b);
+                    if self.is_other_pane(b.serial >> 40) {
+                        self.with_other(|a| a.on_search_batch(*b));
+                    } else {
+                        self.on_search_batch(*b);
+                    }
                     Some(LRESULT(0))
                 }
                 crate::explorer::WM_DRIVES => {
@@ -1494,7 +1521,11 @@ impl App {
                     Some(LRESULT(0))
                 }
                 crate::explorer::WM_EXPLORER_CHANGED => {
-                    self.on_explorer_changed();
+                    if self.is_other_pane(wp.0 as u64) {
+                        self.with_other(|a| a.on_explorer_changed());
+                    } else {
+                        self.on_explorer_changed();
+                    }
                     Some(LRESULT(0))
                 }
                 // Mouse buttons 4 and 5: Back / Forward. Over the explorer (or in browse mode, or with no file up)

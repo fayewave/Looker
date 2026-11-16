@@ -384,6 +384,8 @@ impl App {
             | Hit::ExplorerCard
             | Hit::ExplorerList
             | Hit::ExplorerGrip
+            | Hit::OtherPane
+            | Hit::PaneSplitter
             | Hit::CrumbArea
             | Hit::CrumbPopup
             | Hit::ColEdge(_)

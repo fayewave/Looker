@@ -815,10 +815,18 @@ impl App {
         let n = self.explorer.tabs.len();
         let mut e = vec![
             item(Action::NewTab, 0xE710, "New tab", Some("Ctrl+T"), true),
-            item(Action::CloseTab, 0xE711, "Close tab", Some("Ctrl+W"), n > 1),
+            item(Action::CloseTab, 0xE711, "Close tab", Some("Ctrl+W"), n > 1 || self.dual_on()),
             item(Action::CloseOtherTabs, 0xE8BB, "Close other tabs", None, n > 1),
             item(Action::MoveTabToWindow, 0xE78B, "Move to new window", None, n > 1),
+            Entry::Separator,
         ];
+        // Two panes (app/panes.rs): split this one, or send the tab to the other.
+        if self.dual_on() {
+            e.push(item(Action::TabToOtherPane, 0xE8AB, "Move to other pane", None, true));
+        } else {
+            e.push(item(Action::SplitTab(true), 0xE90D, "Split right", None, true));
+            e.push(item(Action::SplitTab(false), 0xE90E, "Split down", None, true));
+        }
         if let Some(Place::Folder(f)) = self.tab_place(i) {
             let marked = self.settings.is_bookmarked(&f);
             e.push(Entry::Separator);
@@ -1057,6 +1065,11 @@ impl App {
                 }
             }
             (Action::MoveTabToWindow, MenuKind::Tab(i)) => self.move_tab_to_window(i),
+            (Action::SplitTab(across), MenuKind::Tab(i)) => {
+                self.switch_tab(i);
+                self.split_with(i, if across { super::panes::Side::Right } else { super::panes::Side::Bottom });
+            }
+            (Action::TabToOtherPane, MenuKind::Tab(i)) => self.move_to_other(i, None),
             (Action::RowHeight(h), _) => self.set_row_height(h),
             (Action::SavedView(s), _) => self.set_saved_view(s),
             (Action::SetDefaultView, _) => self.confirm_default_view(),

@@ -32,6 +32,7 @@ pub(crate) mod multi;
 mod model;
 mod motionphoto;
 mod page;
+mod panes;
 mod rip;
 mod shellitems;
 mod shellwindow;
@@ -272,6 +273,10 @@ enum Hit {
     ExplorerLayout,
     /// The explorer's preview button: close the preview (the explorer takes the window) or open it.
     ExplorerPreview,
+    /// The other explorer pane (two showing): a press gives it the keys and goes on to what's there (panes.rs).
+    OtherPane,
+    /// The line between the two panes: dragged, it resizes them.
+    PaneSplitter,
     /// The title bar's icon and wordmark: Looker's menu.
     TitleLogo,
     Crumb(usize),
@@ -790,6 +795,10 @@ pub struct App {
     strip: strip::Strip,
     thumbs: strip::Thumbs,
     explorer: explorer::Explorer,
+    /// The second explorer pane, when there are two (panes.rs).
+    dual: Option<panes::Dual>,
+    /// A dragged tab's drop targets (panes.rs).
+    tab_drop: panes::TabDropUi,
     /// "Open folder": show this folder's first image once its listing lands.
     pending_folder: Option<PathBuf>,
     /// A dropped file Looker can't open: once `pending_folder` (its folder) lands, it covers the photo there.
@@ -1287,6 +1296,7 @@ impl App {
         self.viewer.close();
         self.model = None;
         self.explorer = explorer::Explorer::new();
+        self.dual = None;
         self.folder_watch = None;
         self.landing.stale();
         self.info = None;
@@ -1716,6 +1726,8 @@ fn open_window(o: Opening) -> Option<*mut App> {
             strip: strip::Strip::new(),
             thumbs: strip::Thumbs::new(),
             explorer: explorer::Explorer::new(),
+            dual: None,
+            tab_drop: Default::default(),
             pending_folder: None,
             pending_cover: None,
             folder_watch: None,
