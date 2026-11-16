@@ -115,9 +115,9 @@ impl App {
         rect(w - CAPTION_W * i, 0.0, CAPTION_W, TITLE_H)
     }
 
-    /// The toolbar's buttons' top edge: in the title bar's row, centred.
+    /// The toolbar's buttons' top edge: inside the preview, the cards' margin under the title bar's row.
     pub(super) fn toolbar_y() -> f32 {
-        (TITLE_H - BUTTON_H) / 2.0
+        TITLE_H + TOOLBAR_GAP
     }
 
     /// The photo's column: between the explorer card and the info card (moving with them as they slide or are
@@ -130,14 +130,9 @@ impl App {
         (left, right)
     }
 
-    /// The toolbar's span in the title bar's row: the column, clear of the title bar's icon on the left (the
-    /// explorer closed) and Windows' buttons on the right (the info card closed; open, they're over it).
+    /// The toolbar's span: the photo's column.
     pub(super) fn toolbar_span(&self) -> (f32, f32) {
-        let (w, _) = self.size_dip();
-        let (l, r) = self.column_span();
-        let left = l.max(44.0);
-        let right = r.min(w - CAPTION_W * 3.0 - 8.0).max(left);
-        (left, right)
+        self.column_span()
     }
 
     /// The toolbar's groups; buttons of one group sit `BAR_GAP` apart, or touch when the group is joined into
@@ -600,8 +595,10 @@ impl App {
         }
         // Looker's wordmark beside it (the file's name is under the toolbar now: `draw_file_name`), in the sidebar's
         // top corner while the explorer's out (its tabs take the rest of the row), when it fits; with the explorer
-        // closed the toolbar takes the row after the icon. Never dimmed, as the icon isn't.
-        if let (Some(r), Some(bmp)) = (self.explorer.title_right, self.title_wordmark(g)) {
+        // closed, up to Windows' buttons. Never dimmed, as the icon isn't.
+        let (w, _) = self.size_dip();
+        let r = self.explorer.title_right.unwrap_or(w - CAPTION_W * 3.0 - 16.0);
+        if let Some(bmp) = self.title_wordmark(g) {
             let size = unsafe { bmp.GetPixelSize() };
             let h = super::landing::TITLE_WORDMARK_H;
             let ww = h * size.width as f32 / size.height.max(1) as f32;
@@ -672,7 +669,7 @@ impl App {
         let t = theme::t();
         let (l, r) = self.column_span();
         let fg = if self.active { rgb(t.text) } else { rgb(t.placeholder) };
-        ui::label(g, &file_name(path), &g.fonts.body, rect(l, TITLE_H + 2.0, (r - l).max(0.0), NAME_H - 2.0), fg, Align::Center);
+        ui::label(g, &file_name(path), &g.fonts.body, rect(l, Self::toolbar_y() + BUTTON_H + 2.0, (r - l).max(0.0), NAME_H - 2.0), fg, Align::Center);
     }
 
     pub(super) fn draw_toolbar(&mut self, g: &Gfx) {
@@ -937,7 +934,7 @@ impl App {
             g.fill(D2D_RECT_F { top: self.content_bottom(), left: self.left_inset(), right: w - self.right_inset(), ..bg }, rgb(t.bar));
         }
         if self.chrome() {
-            let buttons_bottom = TITLE_H + NAME_H;
+            let buttons_bottom = TITLE_H + TOOLBAR_H;
             g.fill_vgradient(D2D_RECT_F { bottom: bg.top + buttons_bottom, ..bg }, &edge_out);
         }
         // The status text: 12 px, centred in its row (~16 px line).
@@ -1002,7 +999,7 @@ impl App {
             let (w, _) = self.size_dip();
             let (top, mid) = if self.chrome() {
                 let (l, r) = self.column_span();
-                (TITLE_H + 4.0, (l + r) / 2.0)
+                (Self::toolbar_y() + (BUTTON_H - ui::Toast::H) / 2.0, (l + r) / 2.0)
             } else {
                 (16.0, w / 2.0)
             };
