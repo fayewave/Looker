@@ -510,6 +510,30 @@ pub fn initial_placement(settings: &Settings) -> Placement {
     Placement { ui: settings.ui_scale, ..monitor_placement(settings) }
 }
 
+/// Moves a new window down and right of where the one already open sits (one title bar's height), back to
+/// the work area's top left when it would run off it. A maximized window stays as it is.
+pub fn cascade(p: &mut Placement) {
+    if p.maximized {
+        return;
+    }
+    // From the open window as it is now (the saved placement is wherever a window last closed).
+    let base = unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowRect, IsZoomed};
+        let mut r = RECT::default();
+        match FindWindowW(windows::core::w!("LookerWindow"), None) {
+            Ok(h) if !h.is_invalid() && !IsZoomed(h).as_bool() && GetWindowRect(h, &mut r).is_ok() => r,
+            _ => p.rect,
+        }
+    };
+    let step = (32.0 * p.dpi as f32 / 96.0).round() as i32;
+    let (w, h) = (p.rect.right - p.rect.left, p.rect.bottom - p.rect.top);
+    let (mut x, mut y) = (base.left + step, base.top + step);
+    if x + w > p.work.right || y + h > p.work.bottom {
+        (x, y) = (p.work.left, p.work.top);
+    }
+    p.rect = RECT { left: x, top: y, right: x + w, bottom: y + h };
+}
+
 fn monitor_placement(settings: &Settings) -> Placement {
     if let Some(w) = settings.window.filter(|_| settings.remember_window) {
         let rect = RECT { left: w.left, top: w.top, right: w.right, bottom: w.bottom };

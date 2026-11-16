@@ -66,13 +66,17 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     let path = std::env::args_os().nth(1).map(PathBuf::from).filter(|p| p.is_file());
-    if !instance::claim_or_forward(path.as_deref()) {
+    // Settings first: "Allow more than one Looker window" decides whether this launch hands over.
+    let settings = settings::load();
+    let Some(another) = instance::claim_or_forward(path.as_deref(), settings.multiple_windows) else {
         trace::mark("handed to the running instance");
         return;
-    }
-    let settings = settings::load();
+    };
     gfx::preset_text_scale(settings.text_scale);
-    let placement = app::initial_placement(&settings);
+    let mut placement = app::initial_placement(&settings);
+    if another {
+        app::cascade(&mut placement); // not exactly over the window already open
+    }
     // Before the launch decode: it decodes for the colour space of the monitor the window opens on.
     unsafe {
         use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromRect};

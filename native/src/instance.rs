@@ -1,5 +1,6 @@
 //! Single instance: a second launch (a double-clicked photo while Looker is open) hands its file to the
-//! running window, brings that window to the front and exits, so there is only ever one Looker. Runs first
+//! running window, brings that window to the front and exits, so there is only one Looker
+//! (unless "Allow more than one Looker window" is on: then every launch is a Looker of its own). Runs first
 //! in `main`, before any decode starts: a named mutex costs microseconds, and only the losing launch looks
 //! for the window.
 //!
@@ -22,17 +23,23 @@ use windows::core::w;
 /// for a launch without one (which only activates the window).
 pub const COPYDATA_OPEN: usize = 0x4C4F_4F4B;
 
-/// True when this process should go on and be Looker; false when the running one took the launch.
-pub fn claim_or_forward(path: Option<&Path>) -> bool {
+/// `Some` when this process should go on and be Looker (`Some(true)`: another Looker is open beside it);
+/// `None` when the running one took the launch. `allow_many` ("Allow more than one Looker window") makes
+/// every launch a Looker of its own; the mutex is still made, so turning it off again hands later launches
+/// to a window already open.
+pub fn claim_or_forward(path: Option<&Path>, allow_many: bool) -> Option<bool> {
     if std::env::var_os("LOOKER_NEW_INSTANCE").is_some() {
-        return true;
+        return Some(false);
     }
     // The instance owns the mutex (on the main thread, which lives as long as the process), so a later
     // launch can wait on it: it is released, abandoned, the moment that process is gone.
     let mutex = unsafe {
-        let Ok(mutex) = CreateMutexW(None, true, w!("Local\\Looker.Native.Instance")) else { return true };
+        let Ok(mutex) = CreateMutexW(None, true, w!("Local\\Looker.Native.Instance")) else { return Some(false) };
         if GetLastError() != ERROR_ALREADY_EXISTS {
-            return true; // never closed: held for the life of the process
+            return Some(false); // never closed: held for the life of the process
+        }
+        if allow_many {
+            return Some(true); // the handle stays open, keeping the name alive while this one runs
         }
         mutex
     };
@@ -50,7 +57,7 @@ pub fn claim_or_forward(path: Option<&Path>) -> bool {
     // A deadline, not a count: the wait's 50 ms rounds up to the system timer's 15.6 ms ticks.
     while start.elapsed() < std::time::Duration::from_secs(3) {
         match forward(&payload) {
-            Forward::Taken => return false,
+            Forward::Taken => return None,
             Forward::NoWindow => no_window += 1,
             Forward::Refused => refused += 1,
         }
@@ -60,12 +67,12 @@ pub fn claim_or_forward(path: Option<&Path>) -> bool {
                 "instance: the previous one exited after {} ms (no window {no_window}, refused {refused})",
                 start.elapsed().as_millis()
             ));
-            return true; // the mutex is ours now, never released
+            return Some(false); // the mutex is ours now, never released
         }
     }
     // It never answered and never exited (hung, or very slow): be the app instead of dropping the launch.
     crate::trace::mark(format!("instance: gave up on the running one (no window {no_window}, refused {refused})"));
-    true
+    Some(true)
 }
 
 enum Forward {

@@ -50,6 +50,7 @@ pub(super) enum Setting {
     Cache,
     Recents,
     Window,
+    MultipleWindows,
     Checkerboard,
     CheckerboardVideo,
     ThemeFollow,
@@ -517,6 +518,7 @@ impl App {
                     s.window = None; // the next launch opens the default window
                 }
             }
+            Setting::MultipleWindows => s.multiple_windows = !s.multiple_windows,
             Setting::Checkerboard => s.checkerboard = !s.checkerboard,
             Setting::CheckerboardVideo => s.checkerboard_video = !s.checkerboard_video,
             Setting::BarsOpaque => s.bars_opaque = !s.bars_opaque,
@@ -806,6 +808,8 @@ impl App {
         self.text_button(g, r, "Set as default", Hit::PageLink(link::DEFAULT_APP), ui::Kind::Standard, open);
         let r = rows.switch_row(g, "Remember window size and position", "Off: Looker opens a standard-size window in the middle of the screen");
         self.switch(g, r, Setting::Window, self.settings.remember_window, open);
+        let r = rows.switch_row(g, "Allow more than one Looker window", "Each file you open from File Explorer gets a window of its own. Off: it opens in the Looker window already open");
+        self.switch(g, r, Setting::MultipleWindows, self.settings.multiple_windows, open);
         let r = rows.switch_row(g, "Show recent files on Home", "Turning this off also clears the list");
         self.switch(g, r, Setting::Recents, self.settings.recents_enabled, open);
     }
