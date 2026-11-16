@@ -1348,7 +1348,7 @@ impl App {
                         clean::TIMER_CLEAN => self.on_clean_timer(),
                         TIMER_CARET => self.blink_caret(),
                         textview::TIMER_TEXT => self.text_poll(),
-                        TIMER_EXPLORER => self.explorer_refresh(),
+                        TIMER_EXPLORER => self.explorer_changed(),
                         explorer::TIMER_LOADING => {
                             let _ = KillTimer(Some(self.hwnd), explorer::TIMER_LOADING);
                             self.invalidate();

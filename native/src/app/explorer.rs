@@ -1361,6 +1361,22 @@ impl App {
         }
     }
 
+    /// The folder showing changed on disk (its watcher, once the burst settles): only it lists again, and the
+    /// sidebar's open trees of it. Not the drives, the other columns or every tree, as F5 does: a folder that
+    /// changes all the time (a download, a log) held the UI thread ~50 ms every 150 ms re-reading the drives
+    /// (measured 2026-11-16).
+    pub(super) fn explorer_changed(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_EXPLORER);
+        }
+        let Some(p) = self.explorer.place.clone() else { return };
+        if let Place::Folder(f) = &p {
+            let n = explorer::norm(f);
+            self.explorer.children.retain(|k, _| k.split_once(':').is_none_or(|(_, rest)| rest != n));
+        }
+        self.explorer_list(p, true);
+    }
+
     pub(super) fn explorer_refresh(&mut self) {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_EXPLORER);
