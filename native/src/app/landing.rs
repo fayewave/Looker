@@ -15,7 +15,6 @@ pub(super) const WM_RECENTS: u32 = WM_APP + 10;
 static WORDMARK: &[u8] = include_bytes!("../../assets/Brand/looker_wordmark.svg");
 const WORDMARK_H: f32 = 52.0;
 /// The wordmark in the title bar's row (in place of the word "Looker").
-pub(super) const TITLE_WORDMARK_H: f32 = 16.0; // the icon's height: the wordmark's ink fills its box, as the icon's does
 const COLUMN_W: f32 = 480.0;
 fn row_h() -> f32 { crate::gfx::tsr(42.0) }
 const THUMB_W: f32 = 48.0;
@@ -41,8 +40,6 @@ pub(super) struct Landing {
     max_scroll: f32,
     /// The wordmark rasterized for (dpi, colour, bitmap).
     wordmark: Option<(f32, u32, ID2D1Bitmap1)>,
-    /// The same, small, for the title bar's row (rasterized at its own size: scaling the big one down blurred it).
-    title_wordmark: Option<(f32, u32, ID2D1Bitmap1)>,
 }
 
 /// The wheel's glide, as the info card's.
@@ -50,7 +47,7 @@ const SCROLL_MS: f32 = 150.0;
 
 impl Landing {
     pub fn new() -> Landing {
-        Landing { entries: None, checking: false, scroll: 0.0, anim: None, max_scroll: 0.0, wordmark: None, title_wordmark: None }
+        Landing { entries: None, checking: false, scroll: 0.0, anim: None, max_scroll: 0.0, wordmark: None }
     }
 
     /// The scroll offset to draw this frame, and whether it is still moving.
@@ -76,7 +73,6 @@ impl Landing {
 
     pub fn device_lost(&mut self) {
         self.wordmark = None;
-        self.title_wordmark = None;
     }
 }
 
@@ -155,19 +151,6 @@ impl App {
         l.scroll = now;
         l.anim = Some((now, to, Instant::now()));
         self.invalidate();
-    }
-
-    /// The wordmark `TITLE_WORDMARK_H` tall, for the title bar's row.
-    pub(super) fn title_wordmark(&mut self, g: &Gfx) -> Option<ID2D1Bitmap1> {
-        let colour = theme::logo_colour();
-        if let Some((dpi, c, bmp)) = &self.landing.title_wordmark {
-            if *dpi == g.dpi && *c == colour {
-                return Some(bmp.clone());
-            }
-        }
-        let bmp = wordmark_bitmap(g, (TITLE_WORDMARK_H * g.dpi / 96.0).round() as u32, colour)?;
-        self.landing.title_wordmark = Some((g.dpi, colour, bmp.clone()));
-        Some(bmp)
     }
 
     pub(super) fn landing_wordmark(&mut self, g: &Gfx) -> Option<ID2D1Bitmap1> {

@@ -152,7 +152,13 @@ impl App {
                         }
                     }
                     // The title bar's row, but for what the explorer has there (its tabs, the sidebar's edge).
-                    if y < TITLE_H && matches!(self.hit(x, y), None | Some(Hit::Viewport | Hit::ExplorerCard)) {
+                    // Over the other explorer pane (two showing), what it has there: its strip's empty space drags the
+                    // window as the front pane's does (it took a press to focus it first).
+                    let h = match self.hit(x, y) {
+                        Some(Hit::OtherPane) => self.other_pane_hit(x, y).or(Some(Hit::ExplorerCard)),
+                        h => h,
+                    };
+                    if y < TITLE_H && matches!(h, None | Some(Hit::Viewport | Hit::ExplorerCard)) {
                         return Some(LRESULT(HTCAPTION as isize));
                     }
                     // The toolbar's empty space between its buttons drags the window too, and

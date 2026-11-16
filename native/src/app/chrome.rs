@@ -618,21 +618,11 @@ impl App {
             self.icon = self.icon_pixels.as_ref().and_then(|i| tinted_icon(g, i, logo));
             self.icon_tint = logo;
         }
-        // Looker's wordmark beside the icon (the file's name is under the toolbar now: `draw_file_name`), in the
-        // sidebar's top corner while the explorer's out (its tabs take the rest of the row), when it fits; with the
-        // explorer closed, up to Windows' buttons. Never dimmed, as the icon isn't.
-        let (w, _) = self.size_dip();
-        let room = self.explorer.title_right.unwrap_or(w - CAPTION_W * 3.0 - 16.0);
-        let h = super::landing::TITLE_WORDMARK_H;
-        let wordmark = self.title_wordmark(g).and_then(|bmp| {
-            let size = unsafe { bmp.GetPixelSize() };
-            let ww = h * size.width as f32 / size.height.max(1) as f32;
-            (44.0 + ww <= room - 8.0).then_some((bmp, ww))
-        });
-        // The icon and wordmark are a button: Looker's menu, with a hover highlight, held lit
-        // while its menu is open.
-        let right = wordmark.as_ref().map_or(32.0, |(_, ww)| 44.0 + ww) + 8.0;
-        let button = rect(8.0, 3.0, right - 8.0, TITLE_H - 6.0);
+        // The icon alone, in the window's corner: as far in from the left as from the top (the
+        // wordmark beside it went). It's a button, Looker's menu, with a hover highlight centred on it, held lit while
+        // its menu is open.
+        let inset = (TITLE_H - 16.0) / 2.0;
+        let button = rect(inset - 4.0, inset - 4.0, 24.0, 24.0);
         self.hits.add(Hit::TitleLogo, button);
         let open = matches!(self.menu, Some((menus::MenuKind::Logo, _)));
         let mut st = self.state(Hit::TitleLogo, true);
@@ -641,15 +631,8 @@ impl App {
         }
         ui::button_frame(g, button, ui::Kind::Subtle, &st);
         if let Some(icon) = &self.icon {
-            let x = g.snap(16.0);
-            let y = g.snap((TITLE_H - 16.0) / 2.0);
+            let (x, y) = (g.snap(inset), g.snap(inset));
             g.draw_bitmap(icon, rect(x, y, 16.0, 16.0), 1.0);
-        }
-        if let Some((bmp, ww)) = wordmark {
-            // Optically centred on the icon, not by its box: "ooker" (lowercase, sitting on the baseline) carries
-            // the weight, so its box centred reads low. Up a sixteenth of its height (1 DIP;
-            // an eighth read too high).
-            g.draw_bitmap(&bmp, rect(44.0, g.snap((TITLE_H - h) / 2.0 - h * 0.0625), ww, h), 1.0);
         }
 
         for (c, glyph) in [

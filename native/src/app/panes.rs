@@ -92,6 +92,9 @@ pub(super) struct Dual {
     /// Last drawn: each pane's rect (first, second) and the room they share.
     pub rects: [D2D_RECT_F; 2],
     room: D2D_RECT_F,
+    /// The other pane's own hits, last drawn (folded into `Hit::OtherPane` for presses): the title bar's row asks
+    /// them whether a press there is on its strip's empty space, which drags the window at once.
+    other_hits: Vec<(Hit, D2D_RECT_F)>,
 }
 
 /// A dragged tab's targets, tint and floating card, kept between frames.
@@ -170,6 +173,12 @@ impl App {
     /// A serial (a listing's, a search's) or a watcher's pane key belongs to the other pane.
     pub(super) fn is_other_pane(&self, key: u64) -> bool {
         self.dual.as_ref().is_some_and(|d| !d.closing && d.other.pane_key() == key) && self.explorer.pane_key() != key
+    }
+
+    /// What the other pane has at (x, y), as it was drawn (None: nothing of its own there).
+    pub(super) fn other_pane_hit(&self, x: f32, y: f32) -> Option<Hit> {
+        let d = self.dual.as_ref()?;
+        d.other_hits.iter().rev().find(|(_, r)| contains(r, x, y)).map(|&(h, _)| h)
     }
 
     /// A press over the other pane: it takes the keys, and the press goes on to what's under it there.
@@ -280,6 +289,7 @@ impl App {
         let mut moving = self.draw_pane(g, lay, frame_inner);
         g.pop_fade();
         g.pop_clip();
+        let own = self.hits.items()[n..].to_vec();
         self.hits.truncate(n);
         self.hits.add(Hit::OtherPane, shown);
         self.hover = hover;
@@ -287,6 +297,7 @@ impl App {
         self.explorer.focused = focused;
         self.menu = menu;
         let mut d = self.dual.take().unwrap();
+        d.other_hits = own;
         moving |= self.fades.moving;
         std::mem::swap(&mut self.fades, &mut d.fades);
         super::explorer::swap_pane(&mut self.explorer, &mut d.other);
@@ -329,6 +340,7 @@ impl App {
             splitter: None,
             rects: [D2D_RECT_F::default(); 2],
             room: D2D_RECT_F::default(),
+            other_hits: Vec::new(),
         });
         self.focus_other();
         self.unpark_tab(0);
@@ -421,6 +433,7 @@ impl App {
             splitter: None,
             rects: [D2D_RECT_F::default(); 2],
             room: D2D_RECT_F::default(),
+            other_hits: Vec::new(),
         });
         self.with_other(|a| a.unpark_tab(active));
     }
