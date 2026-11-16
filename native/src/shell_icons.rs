@@ -180,9 +180,8 @@ fn worker() {
         // The shell's icon lookups want a single-threaded apartment.
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     }
-    let lists = Lists::open();
-    // Each image list index is extracted once per list, whatever asked for it.
-    let mut extracted: HashMap<(usize, i32), Option<Arc<Icon>>> = HashMap::new();
+    // The same pixels (a thousand folders' one icon) are one `Arc`, so the drawing's bitmap cache holds one copy.
+    let mut same: HashMap<u64, Arc<Icon>> = HashMap::new();
     loop {
         let key = {
             let mut st = sh.state.lock().unwrap();
@@ -193,14 +192,13 @@ fn worker() {
                 st = sh.cv.wait(st).unwrap();
             }
         };
-        let icon = if let Kind::Picture(p) = &key.0 {
-            unsafe { picture(p, key.1) }.map(Arc::new)
-        } else {
-            lists.pick(key.1).and_then(|li| {
-            let index = icon_index(&key.0)?;
-            extracted.entry((li, index)).or_insert_with(|| unsafe { extract(&lists.0[li].0, index) }.map(Arc::new)).clone()
-            })
-        };
+        // In the icon host (other apps' icon handlers load there: decodehost.rs), here when there's none.
+        let icon = crate::decodehost::icon(&key.0, key.1).unwrap_or_else(|| fetch_here(&key.0, key.1)).map(|i| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (i.w, i.h, &i.bgra).hash(&mut h);
+            same.entry(h.finish()).or_insert_with(|| Arc::new(i)).clone()
+        });
         {
             let mut st = sh.state.lock().unwrap();
             st.queued.remove(&key);
@@ -212,6 +210,35 @@ fn worker() {
             }
         }
     }
+}
+
+thread_local! {
+    static LISTS: std::cell::OnceCell<Lists> = const { std::cell::OnceCell::new() };
+    /// Each image list index extracted once per list, whatever asked for it.
+    static EXTRACTED: std::cell::RefCell<HashMap<(usize, i32), Option<Arc<Icon>>>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// The icon `px` across, looked up and extracted on this thread (a single-threaded apartment): the icon host's
+/// work, or the worker's when there's no host.
+pub fn fetch_here(kind: &Kind, px: u32) -> Option<Icon> {
+    if let Kind::Picture(p) = kind {
+        return unsafe { picture(p, px) };
+    }
+    if matches!(kind, Kind::Given(_)) {
+        return None;
+    }
+    LISTS.with(|lists| {
+        let lists = lists.get_or_init(Lists::open);
+        let li = lists.pick(px)?;
+        let index = icon_index(kind)?;
+        EXTRACTED.with(|c| {
+            c.borrow_mut()
+                .entry((li, index))
+                .or_insert_with(|| unsafe { extract(&lists.0[li].0, index) }.map(Arc::new))
+                .as_ref()
+                .map(|i| Icon { w: i.w, h: i.h, bgra: i.bgra.clone() })
+        })
+    })
 }
 
 /// The icon's index in the system image lists.

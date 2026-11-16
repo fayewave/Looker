@@ -63,7 +63,7 @@ impl App {
                 std::thread::Builder::new()
                     .name("motion-photo".into())
                     .spawn(move || {
-                        let v = crate::motionphoto::find(&p).and_then(|s| crate::motionphoto::playable(&p, &s));
+                        let v = crate::motionphoto::find(&p).and_then(|s| crate::motionphoto::playable(&p, &s)).filter(|v| crate::decodehost::vets(v));
                         if let Ok(mut f) = f.lock() {
                             *f = Some(v);
                         }

@@ -182,7 +182,7 @@ impl App {
                     if current.load(Ordering::SeqCst) != generation {
                         return;
                     }
-                    let exif = metadata::read(&path);
+                    let exif = crate::decodehost::metadata(&path);
                     batch.push((path, stamp, exif));
                     if batch.len() >= 16 {
                         post(std::mem::take(&mut batch));

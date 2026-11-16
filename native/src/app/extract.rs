@@ -99,7 +99,7 @@ impl App {
                 if let Ok(mut l) = label.lock() {
                     *l = file_name(a);
                 }
-                match arc::list(a) {
+                match crate::decodehost::list_archive(a) {
                     Ok(list) => {
                         total.fetch_add(list.iter().filter(|e| !e.dir).map(|e| e.size.max(0) as u64).sum(), Ordering::Relaxed);
                         lists.push(list);
@@ -114,7 +114,7 @@ impl App {
                     *l = if n > 1 { format!("{} ({} of {n})", file_name(a), i + 1) } else { file_name(a) };
                 }
                 let strip = own_folder(list, &archive::base_name(a));
-                let r = arc::extract(a, d, &strip, &|_| true, &mut |written, _| {
+                let r = crate::decodehost::archive_extract(a, d, &strip, None, &mut |written, _| {
                     done.store(base + written, Ordering::Relaxed);
                     !cancel.load(Ordering::Relaxed)
                 });

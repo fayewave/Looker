@@ -373,7 +373,7 @@ fn video_fields(i: &crate::imaging::video::Info) -> Vec<(ColKind, String)> {
 }
 
 fn audio_fields(path: &std::path::Path) -> (Option<i64>, Vec<(ColKind, String)>) {
-    let Ok((facts, tags)) = crate::imaging::audio::probe(path) else { return (None, Vec::new()) };
+    let Ok((facts, tags)) = crate::decodehost::probe_audio(path) else { return (None, Vec::new()) };
     let duration_us = Some(facts.duration_us).filter(|&d| d > 0);
     let (a, t) = crate::imaging::audio::facts(&facts, &tags);
     let mut f = Vec::new();
@@ -3163,15 +3163,15 @@ impl App {
                                 }
                                 // A video: its size, length and recording date from one probe.
                                 if format::of_path(&p) == format::Format::Video {
-                                    let info = crate::imaging::video::probe(&p).ok();
+                                    let info = crate::decodehost::probe_video(&p).ok();
                                     let dims = info.as_ref().filter(|i| i.width > 0 && i.height > 0).map(|i| (i.width as u32, i.height as u32));
                                     let duration_us = info.as_ref().map(|i| i.duration_us).filter(|&d| d > 0);
                                     let taken = info.as_ref().and_then(|i| crate::metadata::local_time(i.created));
                                     let fields = info.as_ref().map(video_fields).unwrap_or_default();
                                     return (p, Meta { stamp, dims, taken, camera: None, lens: None, duration_us, fields, words: Vec::new() });
                                 }
-                                let dims = f.as_ref().and_then(|f| explorer::dimensions(f, &p));
-                                let exif = crate::metadata::read(&p);
+                                let dims = crate::decodehost::dims(&p, || f.as_ref().and_then(|f| explorer::dimensions(f, &p)));
+                                let exif = crate::decodehost::metadata(&p);
                                 let camera = exif.as_ref().and_then(|x| x.model.clone().or_else(|| x.make.clone()));
                                 let lens = exif.as_ref().and_then(|x| x.lens.clone());
                                 let taken = exif.as_ref().and_then(|x| x.taken);

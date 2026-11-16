@@ -149,33 +149,19 @@ impl ArchiveView {
         }
         let (path, out, generation) = (self.path.clone(), self.thumb_px.clone(), self.thumb_gen.clone());
         let mine = generation.load(Ordering::Relaxed);
+        let want: Vec<String> = want.into_iter().collect();
         std::thread::Builder::new()
             .name("archive-thumbs".into())
             .spawn(move || {
-                unsafe {
-                    let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
-                }
-                let Ok(f) = (unsafe {
-                    windows::Win32::System::Com::CoCreateInstance::<_, windows::Win32::Graphics::Imaging::IWICImagingFactory>(
-                        &windows::Win32::Graphics::Imaging::CLSID_WICImagingFactory2,
-                        None,
-                        windows::Win32::System::Com::CLSCTX_INPROC_SERVER,
-                    )
-                }) else {
-                    return;
-                };
-                let _ = arc::read_files(&path, 40 << 20, &|e| want.contains(&e.path), &mut |e, bytes| {
+                // Read and decoded in a decode host (decodehost.rs); a folder left stops it.
+                crate::decodehost::archive_thumbs(&path, &want, 40 << 20, 256, &mut |name, w, h, px| {
                     if generation.load(Ordering::Relaxed) != mine {
                         return false;
                     }
-                    if let Ok(d) = crate::imaging::wic::decode(&f, crate::imaging::wic::Source::Memory(&bytes), 256, 256) {
-                        if let Some(fr) = d.frames.into_iter().next() {
-                            if let Ok(mut o) = out.lock() {
-                                o.push((e.path.clone(), d.width, d.height, fr.pixels));
-                            }
-                        }
+                    if let Ok(mut o) = out.lock() {
+                        o.push((name, w, h, px));
                     }
-                    true
+                    generation.load(Ordering::Relaxed) == mine
                 });
             })
             .ok();
@@ -845,7 +831,7 @@ impl App {
         let a = self.archive.as_mut()?;
         a.list()?;
         if a.writable.is_none() {
-            a.writable = Some(arc::can_add(&a.path));
+            a.writable = Some(crate::decodehost::archive_can_add(&a.path));
         }
         if a.writable.as_ref().is_some_and(|w| w.is_err()) {
             return None;
@@ -867,9 +853,8 @@ impl App {
     /// Archive rows dropped onto a folder: extracted there.
     pub(super) fn archive_drop_out(&mut self, src: super::explorer::ArchiveSource, dest: PathBuf) {
         let chosen = src.entries.clone();
-        let pick = move |en: &Entry| chosen.iter().any(|c| en.path == *c || en.path.starts_with(&format!("{c}/")));
-        let total = self.archive.as_ref().and_then(|a| a.list()).map_or(0, |l| l.iter().filter(|e| !e.dir && pick(e)).map(|e| e.size.max(0) as u64).sum());
-        self.archive_run(Box::new(pick), src.strip, dest, total);
+        let total = self.archive.as_ref().and_then(|a| a.list()).map_or(0, |l| l.iter().filter(|e| !e.dir && crate::decodehost::picked(&chosen, e)).map(|e| e.size.max(0) as u64).sum());
+        self.archive_run(Some(chosen), src.strip, dest, total);
     }
 
     /// Files dropped onto the card: added to the archive, in folder `dir`.
@@ -887,7 +872,7 @@ impl App {
         std::thread::Builder::new()
             .name("archive-add".into())
             .spawn(move || {
-                let r = arc::add(&path, &paths, &d, &mut |written, name| {
+                let r = crate::decodehost::archive_add(&path, &paths, &d, &mut |written, name| {
                     if let Ok(mut st) = s.lock() {
                         st.written = written;
                         st.name = name.to_string();
@@ -912,27 +897,25 @@ impl App {
         src.entries.hash(&mut h);
         let dest = std::env::temp_dir().join("looker-archive-drag").join(format!("{:016x}", h.finish()));
         let _ = std::fs::remove_dir_all(&dest);
-        let chosen = src.entries.clone();
-        let pick = |en: &Entry| chosen.iter().any(|c| en.path == *c || en.path.starts_with(&format!("{c}/")));
-        if arc::extract(&src.archive, &dest, &src.strip, &pick, &mut |_, _| true).is_err() {
+        if crate::decodehost::archive_extract(&src.archive, &dest, &src.strip, Some(&src.entries), &mut |_, _| true).is_err() {
             return Vec::new();
         }
         src.entries.iter().filter_map(|e| arc::safe_target(&dest, e, &src.strip)).filter(|p| p.exists()).collect()
     }
 
     /// What Extract takes: the rows selected (folders with all inside), from the folder showing; else all of it.
-    fn archive_pick(&self) -> Option<(Box<dyn Fn(&Entry) -> bool + Send>, String, u64)> {
+    /// (None: all of it; else the entries chosen, as `decodehost::picked` reads them.)
+    fn archive_pick(&self) -> Option<(Option<Vec<String>>, String, u64)> {
         let a = self.archive.as_ref()?;
         let list = a.list()?;
         if a.selected.is_empty() {
             let total = list.iter().filter(|e| !e.dir).map(|e| e.size.max(0) as u64).sum();
-            return Some((Box::new(|_: &Entry| true), String::new(), total));
+            return Some((None, String::new(), total));
         }
         let chosen: Vec<String> = a.selected.iter().filter_map(|&r| a.entry(r)).map(|e| e.path.clone()).collect();
-        let picks = |en: &Entry, chosen: &[String]| chosen.iter().any(|c| en.path == *c || en.path.starts_with(&format!("{c}/")));
-        let total = list.iter().filter(|e| !e.dir && picks(e, &chosen)).map(|e| e.size.max(0) as u64).sum();
+        let total = list.iter().filter(|e| !e.dir && crate::decodehost::picked(&chosen, e)).map(|e| e.size.max(0) as u64).sum();
         let strip = a.dir.clone();
-        Some((Box::new(move |en: &Entry| picks(en, &chosen)), strip, total))
+        Some((Some(chosen), strip, total))
     }
 
     /// Extract all (or the selection): beside the archive, into a new folder named after it.
@@ -972,7 +955,7 @@ impl App {
     }
 
     /// Runs an extraction on a thread of its own: the footer shows it, Cancel stops it.
-    fn archive_run(&mut self, pick: Box<dyn Fn(&Entry) -> bool + Send>, strip: String, dest: PathBuf, total: u64) {
+    fn archive_run(&mut self, pick: Option<Vec<String>>, strip: String, dest: PathBuf, total: u64) {
         let Some(a) = self.archive.as_mut() else { return };
         if a.work.is_some() {
             return;
@@ -983,7 +966,7 @@ impl App {
         std::thread::Builder::new()
             .name("archive-extract".into())
             .spawn(move || {
-                let r = arc::extract(&path, &d, &strip, &*pick, &mut |written, name| {
+                let r = crate::decodehost::archive_extract(&path, &d, &strip, pick.as_deref(), &mut |written, name| {
                     if let Ok(mut st) = s.lock() {
                         st.written = written;
                         if st.name != name {

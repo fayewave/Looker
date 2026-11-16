@@ -1,27 +1,35 @@
 //! Decoders in processes of their own (2026-11-17, "crash-proof previews").
 //!
-//! Every file the viewer, the previews, the strip and the explorer's thumbnails read goes through code Looker
-//! doesn't control: Windows' codecs and whatever WIC codecs or thumbnail handlers are installed, FFmpeg, libheif,
-//! dav1d, LibRaw, libarchive, PDF and 3D parsers. A crash in any of them (and, with `panic = "abort"`, a panic in
-//! any Rust decoder) used to take Looker down with every explorer tab. So they run in `looker.exe --decode-host
-//! mta|sta` (`host_main`): one job at a time per host, over its stdin/stdout (`wire`: a u32 length, then the
-//! fields); pixels come back in a shared section (`share`/`unshare`), not the pipe.
+//! Every file the viewer, the previews, the strip and the explorer read goes through code Looker doesn't control:
+//! Windows' codecs and whatever WIC codecs, thumbnail and icon handlers are installed, FFmpeg, libheif, dav1d,
+//! LibRaw, libarchive, PDF and 3D parsers, EXIF and XMP readers. A crash in any of them (and, with `panic =
+//! "abort"`, a panic in any Rust decoder) used to take Looker down with every explorer tab. So they run in
+//! `looker.exe --decode-host mta|sta` (`host_main`): one job at a time per host, over its stdin/stdout (`wire`: a
+//! u32 length, then the fields); big pixels come back in a shared section (`share`/`unshare`), not the pipe.
 //!
-//! Looker's side keeps two sets of hosts (`Set`): MTA ones for the decode pools (decode.rs) and the archive view's
-//! listing, STA ones for thumbnails (thumbs.rs; shell thumbnail providers expect an apartment). A worker takes an
-//! idle host or starts one (up to the set's `max`; past that it waits for one to come free), sends its job and
-//! blocks on the answer. If the host dies mid-job (`Fail::Crashed`) or takes over `HUNG` and is killed by the
-//! watchdog (`Fail::Hung`), the file is remembered (`crashed`) and fails at once from then on; nothing else is
-//! touched. The watchdog also lets idle hosts go after `IDLE_KEEP`, keeping one per set. Hosts sit in a job
-//! object that kills them when Looker goes, and dies on their unhandled exceptions without Windows' error reporting.
+//! What runs there: the decode pools (decode.rs), thumbnails (thumbs.rs), Windows' icons (shell_icons.rs), the
+//! archive view's listing, thumbnails, extraction and adding files (app/archive.rs, app/extract.rs), the info
+//! card's and the explorer's metadata (metadata.rs, the explorer's columns), video and audio probes, an audio
+//! file's cover, and a motion photo's video (vetted before its player opens it).
+//!
+//! Looker's side keeps three sets of hosts (`Set`): MTA ones for decodes, archives and metadata, STA ones for
+//! thumbnails (shell thumbnail providers expect an apartment), and one STA host for icons (so icons never wait
+//! behind thumbnails). A worker takes an idle host or starts one (up to the set's `max`; past that it waits for one
+//! to come free), sends its job and blocks on the answer; long jobs send progress frames before it (`run`'s
+//! `progress`, which can ask the host to stop through an event duplicated into it: `Cancel`). If the host dies
+//! mid-job (`Fail::Crashed`) or goes `HUNG` without a word and is killed by the watchdog (`Fail::Hung`), the file is
+//! remembered (`crashed`) and fails at once from then on; nothing else is touched. (Metadata that crashes a host is
+//! remembered apart, `meta_crashed`: the file still shows, without its details.) The watchdog also lets idle hosts
+//! go after `IDLE_KEEP`, keeping one per set. Hosts sit in a job object that kills them when Looker goes, and dies
+//! on their unhandled exceptions without Windows' error reporting.
 //!
 //! Files Looker opens in its own process after their still (a player, the 3D mesh) wait until the host has read
 //! them (`App::host_vouches`): the host's read is the canary.
 //!
-//! Should hosts fail to start (three in a row), everything decodes in Looker as before (`active` is false). Unit
+//! Should hosts fail to start (three in a row), everything runs in Looker as before (`active` is false). Unit
 //! tests run in Looker unless `LOOKER_DECODE_HOST_EXE` names a looker.exe; `LOOKER_DECODE_INPROC=1` forces it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
@@ -30,17 +38,19 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows::Win32::Foundation::{CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, PAGE_READWRITE, UnmapViewOfFile};
-use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcess, SetEvent, TerminateProcess, WaitForSingleObject};
 use windows::core::PCWSTR;
 
 use crate::colour::{Output, Space};
 use crate::format::Format;
+use crate::imaging::archive::{Entry, Extracted};
 use crate::imaging::{Colour, Decoded, Frame};
+use crate::metadata::{Exif, ExifTime};
 
-/// How long one job may take before its host is taken for hung and killed. Generous: a huge PSD, a RAW or a video
-/// on a slow network share can take seconds.
+/// How long a job may go without a word (an answer or progress) before its host is taken for hung and killed.
+/// Generous: a huge PSD, a RAW or a video on a slow network share can take seconds.
 const HUNG: Duration = Duration::from_secs(30);
 /// Idle hosts past the first in a set go after this long.
 const IDLE_KEEP: Duration = Duration::from_secs(60);
@@ -51,17 +61,19 @@ pub const HUNG_TEXT: &str = "Its decoder stopped responding. Looker set the file
 
 /// This process is a host.
 static HOST: AtomicBool = AtomicBool::new(false);
-/// Hosts can't be started here: everything decodes in Looker.
+/// Hosts can't be started here: everything runs in Looker.
 static OFF: AtomicBool = AtomicBool::new(false);
 /// Hosts in a row that didn't start.
 static SPAWN_FAILS: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
-    /// Multithreaded apartment: decodes, archive listings.
+    /// Multithreaded apartment: decodes, archives, metadata, probes.
     Mta,
     /// Single-threaded apartment: thumbnails.
     Sta,
+    /// Single-threaded apartment, one host: Windows' icons.
+    Icons,
 }
 
 struct Host {
@@ -87,15 +99,17 @@ struct Set {
 fn set(kind: Kind) -> &'static Set {
     static MTA: OnceLock<Set> = OnceLock::new();
     static STA: OnceLock<Set> = OnceLock::new();
+    static ICONS: OnceLock<Set> = OnceLock::new();
     let (cell, max) = match kind {
         // As many as the first window's decode pool has workers, and one for a second preview or window.
         Kind::Mta => (&MTA, std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1).clamp(2, 4)) + 1),
         Kind::Sta => (&STA, 3),
+        Kind::Icons => (&ICONS, 1),
     };
     cell.get_or_init(|| Set { kind, max, hosts: Mutex::new(Hosts { idle: Vec::new(), alive: 0 }), freed: Condvar::new() })
 }
 
-/// Decodes go through hosts (they started, or haven't been tried).
+/// Jobs go through hosts (they started, or haven't been tried).
 pub fn active() -> bool {
     if HOST.load(Ordering::Relaxed) || OFF.load(Ordering::Relaxed) {
         return false;
@@ -126,6 +140,28 @@ fn remember(path: &Path, stamp: u64, why: &'static str) {
     crashes().lock().unwrap().insert((path.to_path_buf(), stamp), why);
 }
 
+/// `remember` for a failure, and the message for it.
+fn failed(path: &Path, stamp: u64, f: &Fail) -> String {
+    let why = if matches!(f, Fail::Hung) { HUNG_TEXT } else { CRASHED };
+    remember(path, stamp, why);
+    why.to_string()
+}
+
+/// Files whose metadata (or probe) crashed a host: read without it from then on. The file itself may still show.
+fn meta_crashes() -> &'static Mutex<HashSet<PathBuf>> {
+    static C: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+fn meta_crashed(path: &Path) -> bool {
+    meta_crashes().lock().unwrap().contains(path)
+}
+
+fn meta_failed(path: &Path) {
+    crate::trace::mark(format!("decode host: metadata crashed on {}", path.display()));
+    meta_crashes().lock().unwrap().insert(path.to_path_buf());
+}
+
 // --- Looker's side --------------------------------------------------------------------------------------------
 
 enum Fail {
@@ -135,40 +171,114 @@ enum Fail {
     Hung,
 }
 
-/// Runs one job in a host of `kind`: `req` is the request's frame, `read` turns the answer (and the host's
-/// process, for its shared sections) into the result.
-fn run<T>(kind: Kind, req: &[u8], read: impl FnOnce(&[u8], &Child) -> Option<T>) -> Result<T, Fail> {
+/// An event a long job's host checks to stop early, duplicated into it (`remote`, its handle there).
+struct Cancel {
+    event: HANDLE,
+    remote: u64,
+}
+
+impl Cancel {
+    fn new(child: &Child) -> Option<Cancel> {
+        unsafe {
+            let event = CreateEventW(None, true, false, PCWSTR::null()).ok()?;
+            let mut remote = HANDLE::default();
+            if DuplicateHandle(GetCurrentProcess(), event, HANDLE(child.as_raw_handle()), &mut remote, 0, false, DUPLICATE_SAME_ACCESS).is_err() {
+                let _ = CloseHandle(event);
+                return None;
+            }
+            Some(Cancel { event, remote: remote.0 as u64 })
+        }
+    }
+
+    fn set(&self) {
+        unsafe {
+            let _ = SetEvent(self.event);
+        }
+    }
+}
+
+impl Drop for Cancel {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.event);
+        }
+    }
+}
+
+/// A request: its kind, the cancel event's handle in the host (0: none), then `fields`.
+fn request(kind: u8, cancel: u64, fields: &dyn Fn(&mut wire::W)) -> Vec<u8> {
+    let mut w = wire::W::default();
+    w.u8(kind);
+    w.u64(cancel);
+    fields(&mut w);
+    w.0
+}
+
+/// Runs one job in a host of `kind`: `fields` writes the request's own fields, `progress` takes each progress frame
+/// (false: ask the host to stop), `read` turns the answer (and the host's process, for its shared sections) into
+/// the result.
+fn run<T>(
+    kind: Kind,
+    req: u8,
+    fields: &dyn Fn(&mut wire::W),
+    progress: &mut dyn FnMut(&[u8]) -> bool,
+    cancellable: bool,
+    read: impl FnOnce(&[u8], &Child) -> Option<T>,
+) -> Result<T, Fail> {
     let set = set(kind);
     // A host found dead when written to (it went while idle) is replaced once; that's not this file's doing.
     for _ in 0..2 {
         let Some(mut host) = checkout(set) else { return Err(Fail::NoHost) };
-        if wire::write_frame(&mut host.stdin, req).is_err() {
+        let cancel = if cancellable { Cancel::new(&host.child) } else { None };
+        let frame = request(req, cancel.as_ref().map_or(0, |c| c.remote), fields);
+        if wire::write_frame(&mut host.stdin, &frame).is_err() {
             discard(set, host);
             continue;
         }
         let id = busy_start(&host.child);
-        let started = Instant::now();
-        let answer = wire::read_frame(&mut host.stdout);
-        busy_end(id);
-        let Some(answer) = answer else {
-            let hung = started.elapsed() >= HUNG;
-            discard(set, host);
-            return Err(if hung { Fail::Hung } else { Fail::Crashed });
-        };
-        let out = read(&answer, &host.child);
-        match out {
-            Some(t) => {
-                checkin(set, host);
-                return Ok(t);
-            }
-            // Garbled: something's wrong with that host.
-            None => {
+        loop {
+            let Some(answer) = wire::read_frame(&mut host.stdout) else {
+                let hung = busy_end(id);
                 discard(set, host);
-                return Err(Fail::Crashed);
+                return Err(if hung { Fail::Hung } else { Fail::Crashed });
+            };
+            match answer.first() {
+                Some(1) => {
+                    busy_touch(id);
+                    if !progress(&answer[1..]) {
+                        if let Some(c) = &cancel {
+                            c.set();
+                        }
+                    }
+                }
+                Some(0) => {
+                    busy_end(id);
+                    return match read(&answer[1..], &host.child) {
+                        Some(t) => {
+                            checkin(set, host);
+                            Ok(t)
+                        }
+                        // Garbled: something's wrong with that host.
+                        None => {
+                            discard(set, host);
+                            Err(Fail::Crashed)
+                        }
+                    };
+                }
+                _ => {
+                    busy_end(id);
+                    discard(set, host);
+                    return Err(Fail::Crashed);
+                }
             }
         }
     }
     Err(Fail::NoHost)
+}
+
+/// `run` for a job without progress.
+fn ask<T>(kind: Kind, req: u8, fields: &dyn Fn(&mut wire::W), read: impl FnOnce(&[u8], &Child) -> Option<T>) -> Result<T, Fail> {
+    run(kind, req, fields, &mut |_| true, false, read)
 }
 
 /// The decode pool's job in a host: None when no host can be had (decode in Looker), else what the host made, or
@@ -180,26 +290,30 @@ pub fn decode(path: &Path, stamp: u64, box_w: u32, box_h: u32, still: bool, out:
     if let Some(why) = crashed(path, stamp) {
         return Some(Err(why.to_string()));
     }
-    let mut w = wire::W::default();
-    w.u8(wire::DECODE);
-    w.path(path);
-    w.u32(box_w);
-    w.u32(box_h);
-    w.u8(still as u8);
-    w.space(&out.space);
-    w.u32(out.generation);
-    match run(Kind::Mta, &w.0, wire::read_decoded) {
+    let fields = |w: &mut wire::W| {
+        w.path(path);
+        w.u32(box_w);
+        w.u32(box_h);
+        w.u8(still as u8);
+        w.space(&out.space);
+        w.u32(out.generation);
+    };
+    match ask(Kind::Mta, wire::DECODE, &fields, wire::read_decoded) {
         Ok(r) => Some(r),
         Err(Fail::NoHost) => None,
-        Err(Fail::Crashed) => {
-            remember(path, stamp, CRASHED);
-            Some(Err(CRASHED.to_string()))
-        }
-        Err(Fail::Hung) => {
-            remember(path, stamp, HUNG_TEXT);
-            Some(Err(HUNG_TEXT.to_string()))
-        }
+        Err(f) => Some(Err(failed(path, stamp, &f))),
     }
+}
+
+/// Whether a file Looker is about to open in its own process (a motion photo's video) reads in a host without
+/// crashing it: a small still of it is decoded there first. True when hosts aren't in use.
+pub fn vets(path: &Path) -> bool {
+    if !active() {
+        return true;
+    }
+    let stamp = crate::engine::stamp(path);
+    let out = Output { space: Space::Srgb, generation: 0 };
+    !matches!(decode(path, stamp, 64, 64, true, &out), Some(Err(e)) if e == CRASHED || e == HUNG_TEXT)
 }
 
 /// thumbs.rs's job in a host: None when no host can be had, else the thumbnail (None when nothing could make one,
@@ -211,49 +325,304 @@ pub fn thumb(job: &crate::thumbs::Job) -> Option<Option<(u32, u32, Vec<u8>)>> {
     if crashed(&job.path, job.stamp).is_some() {
         return Some(None);
     }
-    let mut w = wire::W::default();
-    w.u8(wire::THUMB);
-    w.path(&job.path);
-    w.u32(job.size);
-    w.u8(job.cloud as u8);
-    match run(Kind::Sta, &w.0, wire::read_thumb) {
+    let fields = |w: &mut wire::W| {
+        w.path(&job.path);
+        w.u32(job.size);
+        w.u8(job.cloud as u8);
+    };
+    match ask(Kind::Sta, wire::THUMB, &fields, wire::read_thumb) {
         Ok(t) => Some(t),
         Err(Fail::NoHost) => None,
-        Err(Fail::Crashed) => {
-            remember(&job.path, job.stamp, CRASHED);
+        Err(f) => {
+            failed(&job.path, job.stamp, &f);
             Some(None)
         }
-        Err(Fail::Hung) => {
-            remember(&job.path, job.stamp, HUNG_TEXT);
+    }
+}
+
+/// Windows' icon (shell_icons.rs) fetched in the icon host: None when no host can be had, else the icon (None:
+/// Windows has none, or its handler crashed).
+pub fn icon(kind: &crate::shell_icons::Kind, px: u32) -> Option<Option<crate::shell_icons::Icon>> {
+    if !active() {
+        return None;
+    }
+    let fields = |w: &mut wire::W| {
+        w.icon_kind(kind);
+        w.u32(px);
+    };
+    match ask(Kind::Icons, wire::ICON, &fields, |b, _| wire::read_icon(b)) {
+        Ok(i) => Some(i),
+        Err(Fail::NoHost) => None,
+        Err(_) => {
+            crate::trace::mark(format!("decode host: icon crashed on {kind:?}"));
             Some(None)
         }
     }
 }
 
 /// An archive's listing (imaging/archive.rs `list`) read in a host; in Looker when no host can be had.
-pub fn list_archive(path: &Path) -> Result<Vec<crate::imaging::archive::Entry>, String> {
+pub fn list_archive(path: &Path) -> Result<Vec<Entry>, String> {
     if active() {
         let stamp = crate::engine::stamp(path);
         if let Some(why) = crashed(path, stamp) {
             return Err(why.to_string());
         }
-        let mut w = wire::W::default();
-        w.u8(wire::LIST);
-        w.path(path);
-        match run(Kind::Mta, &w.0, |b, _| wire::read_list(b)) {
+        match ask(Kind::Mta, wire::LIST, &|w| w.path(path), |b, _| wire::read_list(b)) {
             Ok(r) => return r,
             Err(Fail::NoHost) => {}
-            Err(Fail::Crashed) => {
-                remember(path, stamp, CRASHED);
-                return Err(CRASHED.to_string());
-            }
-            Err(Fail::Hung) => {
-                remember(path, stamp, HUNG_TEXT);
-                return Err(HUNG_TEXT.to_string());
-            }
+            Err(f) => return Err(failed(path, stamp, &f)),
         }
     }
     crate::imaging::archive::list(path)
+}
+
+/// Whether files can be added to the archive (imaging/archive.rs `can_add`), asked in a host.
+pub fn archive_can_add(path: &Path) -> Result<(), String> {
+    if active() {
+        let stamp = crate::engine::stamp(path);
+        if let Some(why) = crashed(path, stamp) {
+            return Err(why.to_string());
+        }
+        match ask(Kind::Mta, wire::ARC_CAN_ADD, &|w| w.path(path), |b, _| wire::read_unit(b)) {
+            Ok(r) => return r,
+            Err(Fail::NoHost) => {}
+            Err(f) => return Err(failed(path, stamp, &f)),
+        }
+    }
+    crate::imaging::archive::can_add(path)
+}
+
+/// Whether entry `e` is one of `chosen` (an entry's path, or a folder's with all inside): an extraction's pick.
+pub fn picked(chosen: &[String], e: &Entry) -> bool {
+    chosen.iter().any(|c| e.path == *c || e.path.starts_with(&format!("{c}/")))
+}
+
+/// The archive's pictures among `want` (at most `max` bytes each), each decoded `size` across and handed to `got`
+/// as it's read (false: stop). In a host; in Looker when none can be had.
+pub fn archive_thumbs(path: &Path, want: &[String], max: i64, size: u32, got: &mut dyn FnMut(String, u32, u32, Vec<u8>) -> bool) {
+    if active() {
+        let stamp = crate::engine::stamp(path);
+        if crashed(path, stamp).is_some() {
+            return;
+        }
+        let fields = |w: &mut wire::W| {
+            w.path(path);
+            w.i64(max);
+            w.u32(size);
+            w.strs(want);
+        };
+        let mut progress = |b: &[u8]| {
+            let mut r = wire::R(b);
+            match (r.str(), r.u32(), r.u32(), r.bytes()) {
+                (Some(name), Some(w), Some(h), Some(px)) => got(name, w, h, px),
+                _ => false,
+            }
+        };
+        match run(Kind::Mta, wire::ARC_THUMBS, &fields, &mut progress, true, |b, _| wire::read_unit(b)) {
+            Ok(_) => return,
+            Err(Fail::NoHost) => {}
+            Err(f) => {
+                failed(path, stamp, &f);
+                return;
+            }
+        }
+    }
+    archive_thumbs_here(path, want, max, size, got);
+}
+
+/// `archive_thumbs`' work, wherever it runs.
+fn archive_thumbs_here(path: &Path, want: &[String], max: i64, size: u32, got: &mut dyn FnMut(String, u32, u32, Vec<u8>) -> bool) {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    let Ok(f) = (unsafe { CoCreateInstance::<_, windows::Win32::Graphics::Imaging::IWICImagingFactory>(&windows::Win32::Graphics::Imaging::CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER) }) else {
+        return;
+    };
+    let want: HashSet<&str> = want.iter().map(String::as_str).collect();
+    let _ = crate::imaging::archive::read_files(path, max, &|e| want.contains(e.path.as_str()), &mut |e, bytes| {
+        match crate::imaging::wic::decode(&f, crate::imaging::wic::Source::Memory(&bytes), size, size) {
+            Ok(d) => match d.frames.into_iter().next() {
+                Some(fr) => got(e.path.clone(), d.width, d.height, fr.pixels),
+                None => true,
+            },
+            Err(_) => true,
+        }
+    });
+}
+
+/// Extracts `pick` (None: everything) from the archive into `dest` (imaging/archive.rs `extract`), in a host;
+/// `progress` hears the bytes written and each name, and stops it by returning false.
+pub fn archive_extract(path: &Path, dest: &Path, strip: &str, pick: Option<&[String]>, progress: &mut dyn FnMut(u64, &str) -> bool) -> Result<Extracted, String> {
+    if active() {
+        let stamp = crate::engine::stamp(path);
+        if let Some(why) = crashed(path, stamp) {
+            return Err(why.to_string());
+        }
+        let fields = |w: &mut wire::W| {
+            w.path(path);
+            w.path(dest);
+            w.str(strip);
+            match pick {
+                Some(p) => {
+                    w.u8(1);
+                    w.strs(p);
+                }
+                None => w.u8(0),
+            }
+        };
+        let mut on = |b: &[u8]| {
+            let mut r = wire::R(b);
+            match (r.u64(), r.str()) {
+                (Some(n), Some(name)) => progress(n, &name),
+                _ => true,
+            }
+        };
+        match run(Kind::Mta, wire::ARC_EXTRACT, &fields, &mut on, true, |b, _| wire::read_extracted(b)) {
+            Ok(r) => return r,
+            Err(Fail::NoHost) => {}
+            Err(f) => return Err(failed(path, stamp, &f)),
+        }
+    }
+    let all = |_: &Entry| true;
+    match pick {
+        Some(p) => crate::imaging::archive::extract(path, dest, strip, &|e: &Entry| picked(p, e), progress),
+        None => crate::imaging::archive::extract(path, dest, strip, &all, progress),
+    }
+}
+
+/// Adds `files` to the archive in folder `dir` (imaging/archive.rs `add`), in a host; `progress` as for
+/// `archive_extract`.
+pub fn archive_add(path: &Path, files: &[PathBuf], dir: &str, progress: &mut dyn FnMut(u64, &str) -> bool) -> Result<usize, String> {
+    if active() {
+        let stamp = crate::engine::stamp(path);
+        if let Some(why) = crashed(path, stamp) {
+            return Err(why.to_string());
+        }
+        let fields = |w: &mut wire::W| {
+            w.path(path);
+            w.u32(files.len() as u32);
+            for f in files {
+                w.path(f);
+            }
+            w.str(dir);
+        };
+        let mut on = |b: &[u8]| {
+            let mut r = wire::R(b);
+            match (r.u64(), r.str()) {
+                (Some(n), Some(name)) => progress(n, &name),
+                _ => true,
+            }
+        };
+        match run(Kind::Mta, wire::ARC_ADD, &fields, &mut on, true, |b, _| wire::read_added(b)) {
+            Ok(r) => return r,
+            Err(Fail::NoHost) => {}
+            Err(f) => return Err(failed(path, stamp, &f)),
+        }
+    }
+    crate::imaging::archive::add(path, files, dir, progress)
+}
+
+/// The file's metadata (metadata.rs `read`), read in a host. A crash there leaves the file without it.
+pub fn metadata(path: &Path) -> Option<Exif> {
+    if active() {
+        if meta_crashed(path) {
+            return None;
+        }
+        match ask(Kind::Mta, wire::META, &|w| w.path(path), |b, _| wire::read_meta(b)) {
+            Ok(r) => return r,
+            Err(Fail::NoHost) => {}
+            Err(_) => {
+                meta_failed(path);
+                return None;
+            }
+        }
+    }
+    crate::metadata::read(path)
+}
+
+/// A video's facts (imaging/video.rs `probe`), read in a host.
+pub fn probe_video(path: &Path) -> Result<crate::imaging::video::Info, String> {
+    if active() {
+        if meta_crashed(path) {
+            return Err(CRASHED.into());
+        }
+        match ask(Kind::Mta, wire::PROBE_VIDEO, &|w| w.path(path), |b, _| wire::read_pod_result(b)) {
+            Ok(r) => return r,
+            Err(Fail::NoHost) => {}
+            Err(_) => {
+                meta_failed(path);
+                return Err(CRASHED.into());
+            }
+        }
+    }
+    crate::imaging::video::probe(path)
+}
+
+/// An audio file's facts and tags (imaging/audio.rs `probe`), read in a host.
+pub fn probe_audio(path: &Path) -> Result<(crate::imaging::audio::Facts, crate::imaging::audio::Tags), String> {
+    if active() {
+        if meta_crashed(path) {
+            return Err(CRASHED.into());
+        }
+        match ask(Kind::Mta, wire::PROBE_AUDIO, &|w| w.path(path), |b, _| wire::read_audio_probe(b)) {
+            Ok(r) => return r,
+            Err(Fail::NoHost) => {}
+            Err(_) => {
+                meta_failed(path);
+                return Err(CRASHED.into());
+            }
+        }
+    }
+    crate::imaging::audio::probe(path)
+}
+
+/// A picture's size as WIC reads it (explorer.rs `dimensions`), in a host; `here` reads it in Looker when no host
+/// can be had.
+pub fn dims(path: &Path, here: impl FnOnce() -> Option<(u32, u32)>) -> Option<(u32, u32)> {
+    if active() {
+        if meta_crashed(path) {
+            return None;
+        }
+        match ask(Kind::Mta, wire::DIMS, &|w| w.path(path), |b, _| wire::read_dims(b)) {
+            Ok(r) => return r,
+            Err(Fail::NoHost) => {}
+            Err(_) => {
+                meta_failed(path);
+                return None;
+            }
+        }
+    }
+    here()
+}
+
+/// An audio file's embedded cover decoded at most 1600 across (imaging/audio.rs `decode_cover`), in a host.
+pub fn cover(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    if active() {
+        let fields = |w: &mut wire::W| {
+            // (A request's path first: a cover has none.)
+            w.path(Path::new(""));
+            w.bytes(bytes);
+        };
+        match ask(Kind::Mta, wire::COVER, &fields, wire::read_cover) {
+            Ok(r) => return r,
+            Err(Fail::NoHost) => {}
+            Err(_) => return Err(CRASHED.into()),
+        }
+    }
+    cover_here(bytes)
+}
+
+fn cover_here(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    let f: windows::Win32::Graphics::Imaging::IWICImagingFactory =
+        unsafe { CoCreateInstance(&windows::Win32::Graphics::Imaging::CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER) }.map_err(|e| e.message().to_string())?;
+    let d = crate::imaging::audio::decode_cover(&f, bytes, 1600, 1600)?;
+    let px = d.frames.into_iter().next().ok_or("no picture")?.pixels;
+    Ok((d.width, d.height, px))
 }
 
 fn checkout(set: &'static Set) -> Option<Host> {
@@ -300,9 +669,10 @@ fn spawn(kind: Kind) -> Option<Host> {
     use std::os::windows::process::CommandExt;
     let exe = std::env::var_os("LOOKER_DECODE_HOST_EXE").map(PathBuf::from).or_else(|| std::env::current_exe().ok())?;
     let t = Instant::now();
+    let apartment = if kind == Kind::Mta { "mta" } else { "sta" };
     let spawned = std::process::Command::new(exe)
         .arg("--decode-host")
-        .arg(if kind == Kind::Sta { "sta" } else { "mta" })
+        .arg(apartment)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -310,7 +680,7 @@ fn spawn(kind: Kind) -> Option<Host> {
         .spawn();
     let Ok(mut child) = spawned else {
         if SPAWN_FAILS.fetch_add(1, Ordering::Relaxed) + 1 >= 3 {
-            crate::trace::mark("decode hosts don't start: decoding in Looker");
+            crate::trace::mark("decode hosts don't start: running in Looker");
             OFF.store(true, Ordering::Relaxed);
         }
         return None;
@@ -325,7 +695,7 @@ fn spawn(kind: Kind) -> Option<Host> {
         let _ = child.kill();
         return None;
     };
-    crate::trace::mark(format!("decode host started ({}) in {:.1} ms", if kind == Kind::Sta { "sta" } else { "mta" }, t.elapsed().as_secs_f64() * 1000.0));
+    crate::trace::mark(format!("decode host started ({apartment}) in {:.1} ms", t.elapsed().as_secs_f64() * 1000.0));
     static WATCHDOG: std::sync::Once = std::sync::Once::new();
     WATCHDOG.call_once(|| {
         let _ = std::thread::Builder::new().name("decode-watchdog".into()).spawn(watchdog);
@@ -348,30 +718,49 @@ fn job() -> Option<HANDLE> {
     .map(|h| HANDLE(h as _))
 }
 
-/// Hosts working on a job: (ticket, process handle, since).
-static BUSY: Mutex<Vec<(u64, isize, Instant)>> = Mutex::new(Vec::new());
+/// Hosts working on a job: its ticket, the process, when it last said anything, and whether the watchdog killed it.
+struct Busy {
+    id: u64,
+    process: isize,
+    heard: Instant,
+    killed: bool,
+}
+
+static BUSY: Mutex<Vec<Busy>> = Mutex::new(Vec::new());
 
 fn busy_start(child: &Child) -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    BUSY.lock().unwrap().push((id, child.as_raw_handle() as isize, Instant::now()));
+    BUSY.lock().unwrap().push(Busy { id, process: child.as_raw_handle() as isize, heard: Instant::now(), killed: false });
     id
 }
 
-fn busy_end(id: u64) {
-    BUSY.lock().unwrap().retain(|b| b.0 != id);
+/// It said something (a progress frame): the hang clock starts again.
+fn busy_touch(id: u64) {
+    if let Some(b) = BUSY.lock().unwrap().iter_mut().find(|b| b.id == id) {
+        b.heard = Instant::now();
+    }
 }
 
-/// Kills a host whose job has run past `HUNG` (its reader then sees the pipe end), and lets idle hosts go.
+/// The job is over; whether the watchdog had killed its host.
+fn busy_end(id: u64) -> bool {
+    let mut busy = BUSY.lock().unwrap();
+    let killed = busy.iter().find(|b| b.id == id).is_some_and(|b| b.killed);
+    busy.retain(|b| b.id != id);
+    killed
+}
+
+/// Kills a host that has said nothing for `HUNG` (its reader then sees the pipe end), and lets idle hosts go.
 fn watchdog() {
     loop {
         std::thread::sleep(Duration::from_millis(500));
-        for b in BUSY.lock().unwrap().iter().filter(|b| b.2.elapsed() > HUNG) {
+        for b in BUSY.lock().unwrap().iter_mut().filter(|b| !b.killed && b.heard.elapsed() > HUNG) {
+            b.killed = true;
             unsafe {
-                let _ = TerminateProcess(HANDLE(b.1 as _), 1);
+                let _ = TerminateProcess(HANDLE(b.process as _), 1);
             }
         }
-        for kind in [Kind::Mta, Kind::Sta] {
+        for kind in [Kind::Mta, Kind::Sta, Kind::Icons] {
             let set = set(kind);
             let mut h = set.hosts.lock().unwrap();
             // Oldest idle first (checkin pushes, checkout pops the newest).
@@ -417,7 +806,25 @@ fn unshare(child: &Child, handle: u64, lens: &[usize]) -> Option<Vec<Vec<u8>>> {
 
 // --- The host -------------------------------------------------------------------------------------------------
 
-/// `looker.exe --decode-host mta|sta`: decodes jobs from stdin until Looker closes it.
+thread_local! {
+    /// The running job's cancel event (`Cancel`), 0 for none.
+    static JOB_CANCEL: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
+
+/// In a host: Looker asked the running job to stop.
+fn cancelled() -> bool {
+    let h = JOB_CANCEL.with(|c| c.get());
+    h != 0 && unsafe { WaitForSingleObject(HANDLE(h as _), 0) } == WAIT_OBJECT_0
+}
+
+/// In a host: a progress frame for the running job.
+fn send_progress(fields: impl FnOnce(&mut wire::W)) {
+    let mut w = wire::W(vec![1]);
+    fields(&mut w);
+    let _ = wire::write_frame(&mut std::io::stdout().lock(), &w.0);
+}
+
+/// `looker.exe --decode-host mta|sta`: runs jobs from stdin until Looker closes it.
 pub fn host_main(sta: bool) {
     use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory2, IWICImagingFactory};
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
@@ -429,7 +836,6 @@ pub fn host_main(sta: bool) {
     }
     let wic: Option<IWICImagingFactory> = unsafe { CoCreateInstance(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER).ok() };
     let mut input = std::io::stdin().lock();
-    let mut output = std::io::stdout().lock();
     // The last answer's shared section, open until Looker has taken it (it asks again only after).
     let mut shared: Option<HANDLE> = None;
     while let Some(frame) = wire::read_frame(&mut input) {
@@ -438,44 +844,130 @@ pub fn host_main(sta: bool) {
                 let _ = CloseHandle(h);
             }
         }
-        let mut w = wire::W::default();
         let mut r = wire::R(&frame);
-        match r.u8() {
-            Some(wire::DECODE) => {
-                let (Some(path), Some(bw), Some(bh), Some(still), Some(space), Some(generation)) = (r.path(), r.u32(), r.u32(), r.u8(), r.space(), r.u32()) else { break };
-                test_hooks(&path);
-                let out = Output { space, generation };
-                let result = match &wic {
-                    Some(f) => crate::imaging::decode_for_screen(f, &path, bw, bh, still != 0, &out),
-                    None => Err("WIC is unavailable".into()),
-                }
-                .map(|mut d| {
-                    if d.histogram.is_none() && !matches!(d.colour, Colour::Linear { .. }) {
-                        d.histogram = d.frames.first().map(|f| Box::new(crate::metadata::Histogram::of(&f.pixels)));
-                    }
-                    d
-                });
-                shared = w.decoded(&result);
+        let (Some(kind), Some(cancel)) = (r.u8(), r.u64()) else { break };
+        JOB_CANCEL.with(|c| c.set(cancel as isize));
+        let mut w = wire::W(vec![0]);
+        let ok = run_job(kind, &mut r, &mut w, wic.as_ref(), &mut shared);
+        if cancel != 0 {
+            unsafe {
+                let _ = CloseHandle(HANDLE(cancel as _));
             }
-            Some(wire::THUMB) => {
-                let (Some(path), Some(size), Some(cloud)) = (r.path(), r.u32(), r.u8()) else { break };
-                test_hooks(&path);
-                let job = crate::thumbs::Job { path, stamp: 0, size, cloud: cloud != 0 };
-                let t = crate::thumbs::load(wic.as_ref(), &job);
-                shared = w.thumb(&t);
-            }
-            Some(wire::LIST) => {
-                let Some(path) = r.path() else { break };
-                test_hooks(&path);
-                w.list(&crate::imaging::archive::list(&path));
-            }
-            _ => break,
+            JOB_CANCEL.with(|c| c.set(0));
         }
-        if wire::write_frame(&mut output, &w.0).is_err() {
+        if !ok {
+            break;
+        }
+        if wire::write_frame(&mut std::io::stdout().lock(), &w.0).is_err() {
             break;
         }
     }
     std::process::exit(0);
+}
+
+/// One job in the host: reads its fields from `r`, writes its answer to `w`. False when the request is garbled.
+fn run_job(kind: u8, r: &mut wire::R, w: &mut wire::W, wic: Option<&windows::Win32::Graphics::Imaging::IWICImagingFactory>, shared: &mut Option<HANDLE>) -> bool {
+    let Some(path) = r.path() else { return false };
+    if kind != wire::ICON && kind != wire::COVER {
+        test_hooks(&path);
+    }
+    match kind {
+        wire::DECODE => {
+            let (Some(bw), Some(bh), Some(still), Some(space), Some(generation)) = (r.u32(), r.u32(), r.u8(), r.space(), r.u32()) else { return false };
+            let out = Output { space, generation };
+            let result = match wic {
+                Some(f) => crate::imaging::decode_for_screen(f, &path, bw, bh, still != 0, &out),
+                None => Err("WIC is unavailable".into()),
+            }
+            .map(|mut d| {
+                if d.histogram.is_none() && !matches!(d.colour, Colour::Linear { .. }) {
+                    d.histogram = d.frames.first().map(|f| Box::new(crate::metadata::Histogram::of(&f.pixels)));
+                }
+                d
+            });
+            *shared = w.decoded(&result);
+        }
+        wire::THUMB => {
+            let (Some(size), Some(cloud)) = (r.u32(), r.u8()) else { return false };
+            let job = crate::thumbs::Job { path, stamp: 0, size, cloud: cloud != 0 };
+            let t = crate::thumbs::load(wic, &job);
+            *shared = w.thumb(&t);
+        }
+        wire::LIST => w.list(&crate::imaging::archive::list(&path)),
+        wire::ARC_CAN_ADD => w.unit(&crate::imaging::archive::can_add(&path)),
+        wire::ARC_THUMBS => {
+            let (Some(max), Some(size), Some(want)) = (r.i64(), r.u32(), r.strs()) else { return false };
+            archive_thumbs_here(&path, &want, max, size, &mut |name, tw, th, px| {
+                send_progress(|p| {
+                    p.str(&name);
+                    p.u32(tw);
+                    p.u32(th);
+                    p.bytes(&px);
+                });
+                !cancelled()
+            });
+            w.unit(&Ok(()));
+        }
+        wire::ARC_EXTRACT => {
+            let (Some(dest), Some(strip), Some(some)) = (r.path(), r.str(), r.u8()) else { return false };
+            let pick = if some != 0 {
+                match r.strs() {
+                    Some(p) => Some(p),
+                    None => return false,
+                }
+            } else {
+                None
+            };
+            let mut progress = |n: u64, name: &str| {
+                send_progress(|p| {
+                    p.u64(n);
+                    p.str(name);
+                });
+                !cancelled()
+            };
+            let all = |_: &Entry| true;
+            let res = match &pick {
+                Some(p) => crate::imaging::archive::extract(&path, &dest, &strip, &|e: &Entry| picked(p, e), &mut progress),
+                None => crate::imaging::archive::extract(&path, &dest, &strip, &all, &mut progress),
+            };
+            w.extracted(&res);
+        }
+        wire::ARC_ADD => {
+            let Some(n) = r.u32() else { return false };
+            let mut files = Vec::new();
+            for _ in 0..n {
+                match r.path() {
+                    Some(p) => files.push(p),
+                    None => return false,
+                }
+            }
+            let Some(dir) = r.str() else { return false };
+            let res = crate::imaging::archive::add(&path, &files, &dir, &mut |n, name| {
+                send_progress(|p| {
+                    p.u64(n);
+                    p.str(name);
+                });
+                !cancelled()
+            });
+            w.added(&res);
+        }
+        wire::META => w.meta(&crate::metadata::read(&path)),
+        wire::PROBE_VIDEO => w.pod_result(&crate::imaging::video::probe(&path)),
+        wire::PROBE_AUDIO => w.audio_probe(&crate::imaging::audio::probe(&path)),
+        wire::DIMS => w.dims(wic.and_then(|f| crate::explorer::dimensions(f, &path))),
+        wire::ICON => {
+            // The path field is unused (an icon's kind follows).
+            let (Some(k), Some(px)) = (r.icon_kind(), r.u32()) else { return false };
+            w.icon(&crate::shell_icons::fetch_here(&k, px));
+        }
+        wire::COVER => {
+            let Some(bytes) = r.bytes() else { return false };
+            let res = cover_here(&bytes);
+            *shared = w.cover(&res);
+        }
+        _ => return false,
+    }
+    true
 }
 
 /// Test hooks, for checking the crash and hang paths headlessly: a file whose name contains
@@ -483,6 +975,9 @@ pub fn host_main(sta: bool) {
 /// panics (an abort, as a Rust decoder's would), `LOOKER_TEST_HANG`'s never answers.
 fn test_hooks(path: &Path) {
     let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if name.is_empty() {
+        return;
+    }
     let hit = |var: &str| std::env::var(var).ok().filter(|v| !v.is_empty()).is_some_and(|v| name.contains(&v.to_lowercase()));
     if hit("LOOKER_TEST_CRASH") {
         unsafe { std::ptr::write_volatile(std::ptr::null_mut::<u8>(), 1) };
@@ -497,7 +992,7 @@ fn test_hooks(path: &Path) {
     }
 }
 
-/// Puts `chunks` one after another in a new shared section; its handle (0 for nothing), left open for Looker to
+/// Puts `chunks` one after another in a new shared section; its handle (None for nothing), left open for Looker to
 /// duplicate.
 fn share(chunks: &[&[u8]]) -> Option<HANDLE> {
     let total: usize = chunks.iter().map(|c| c.len()).sum();
@@ -558,14 +1053,38 @@ const FORMATS: [Format; 33] = [
     Format::Archive,
 ];
 
-/// The pipe's format: frames of a u32 length and that many bytes; fields little-endian, strings UTF-16 with a u32
-/// count. Requests start with their kind; answers with the host's trace lines since the last.
+/// Labels of metadata rows come back as text; each distinct one is kept once (there are a few dozen).
+fn intern(s: String) -> &'static str {
+    static SEEN: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap();
+    let set = seen.get_or_insert_with(HashSet::new);
+    if let Some(&k) = set.get(s.as_str()) {
+        return k;
+    }
+    let k: &'static str = Box::leak(s.into_boxed_str());
+    set.insert(k);
+    k
+}
+
+/// The pipe's format: frames of a u32 length and that many bytes; fields little-endian, strings UTF-8 with a u32
+/// count, paths UTF-16. Requests: kind, the cancel event's handle (or 0), the path, the kind's fields. Answers:
+/// 0 (1 for a progress frame), the host's trace lines since the last, the result.
 mod wire {
     use super::*;
 
     pub const DECODE: u8 = 1;
     pub const THUMB: u8 = 2;
     pub const LIST: u8 = 3;
+    pub const ARC_THUMBS: u8 = 4;
+    pub const ARC_EXTRACT: u8 = 5;
+    pub const ARC_ADD: u8 = 6;
+    pub const ARC_CAN_ADD: u8 = 7;
+    pub const META: u8 = 8;
+    pub const PROBE_VIDEO: u8 = 9;
+    pub const PROBE_AUDIO: u8 = 10;
+    pub const DIMS: u8 = 11;
+    pub const ICON: u8 = 12;
+    pub const COVER: u8 = 13;
 
     const MAX: usize = 256 << 20;
 
@@ -594,7 +1113,13 @@ mod wire {
         pub fn u8(&mut self, v: u8) {
             self.0.push(v);
         }
+        pub fn u16(&mut self, v: u16) {
+            self.0.extend_from_slice(&v.to_le_bytes());
+        }
         pub fn u32(&mut self, v: u32) {
+            self.0.extend_from_slice(&v.to_le_bytes());
+        }
+        pub fn i32(&mut self, v: i32) {
             self.0.extend_from_slice(&v.to_le_bytes());
         }
         pub fn u64(&mut self, v: u64) {
@@ -616,6 +1141,48 @@ mod wire {
         pub fn str(&mut self, s: &str) {
             self.bytes(s.as_bytes());
         }
+        pub fn strs(&mut self, v: &[String]) {
+            self.u32(v.len() as u32);
+            for s in v {
+                self.str(s);
+            }
+        }
+        fn opt_str(&mut self, s: &Option<String>) {
+            match s {
+                Some(s) => {
+                    self.u8(1);
+                    self.str(s);
+                }
+                None => self.u8(0),
+            }
+        }
+        fn opt_f64(&mut self, v: Option<f64>) {
+            match v {
+                Some(v) => {
+                    self.u8(1);
+                    self.f64(v);
+                }
+                None => self.u8(0),
+            }
+        }
+        fn opt_time(&mut self, t: &Option<ExifTime>) {
+            match t {
+                Some(t) => {
+                    self.u8(1);
+                    for v in [t.year, t.month, t.day, t.hour, t.minute, t.second] {
+                        self.u16(v);
+                    }
+                }
+                None => self.u8(0),
+            }
+        }
+        fn rows(&mut self, rows: &[(&'static str, String)]) {
+            self.u32(rows.len() as u32);
+            for (k, v) in rows {
+                self.str(k);
+                self.str(v);
+            }
+        }
         pub fn path(&mut self, p: &Path) {
             use std::os::windows::ffi::OsStrExt;
             let w: Vec<u16> = p.as_os_str().encode_wide().collect();
@@ -636,6 +1203,37 @@ mod wire {
                     self.f32(*white_nits);
                     self.u8(*hdr as u8);
                 }
+            }
+        }
+        pub fn icon_kind(&mut self, k: &crate::shell_icons::Kind) {
+            use crate::shell_icons::Kind as K;
+            // A request's path comes first (empty: an icon has none of its own there).
+            self.path(Path::new(""));
+            match k {
+                K::Folder => self.u8(0),
+                K::Path(p) => {
+                    self.u8(1);
+                    self.path(p);
+                }
+                K::Computer => self.u8(2),
+                K::Shell(s) => {
+                    self.u8(3);
+                    self.str(s);
+                }
+                K::Extension(e) => {
+                    self.u8(4);
+                    self.str(e);
+                }
+                K::Location(f, i) => {
+                    self.u8(5);
+                    self.str(f);
+                    self.i32(*i);
+                }
+                K::Picture(p) => {
+                    self.u8(6);
+                    self.path(p);
+                }
+                K::Given(_) => self.u8(7),
             }
         }
         fn colour(&mut self, c: &Colour) {
@@ -662,6 +1260,10 @@ mod wire {
                 self.str(l);
             }
         }
+        fn err(&mut self, e: &str) {
+            self.u8(1);
+            self.str(e);
+        }
 
         /// A decode's answer; the shared section its pixels are in.
         pub fn decoded(&mut self, r: &Result<Decoded, String>) -> Option<HANDLE> {
@@ -669,8 +1271,7 @@ mod wire {
             let d = match r {
                 Ok(d) => d,
                 Err(e) => {
-                    self.u8(1);
-                    self.str(e);
+                    self.err(e);
                     return None;
                 }
             };
@@ -735,7 +1336,26 @@ mod wire {
             s
         }
 
-        pub fn list(&mut self, r: &Result<Vec<crate::imaging::archive::Entry>, String>) {
+        pub fn cover(&mut self, r: &Result<(u32, u32, Vec<u8>), String>) -> Option<HANDLE> {
+            self.trace();
+            match r {
+                Ok((w, h, px)) => {
+                    self.u8(0);
+                    self.u32(*w);
+                    self.u32(*h);
+                    self.u64(px.len() as u64);
+                    let s = share(&[px]);
+                    self.u64(s.map_or(0, |h| h.0 as u64));
+                    s
+                }
+                Err(e) => {
+                    self.err(e);
+                    None
+                }
+            }
+        }
+
+        pub fn list(&mut self, r: &Result<Vec<Entry>, String>) {
             self.trace();
             match r {
                 Ok(list) => {
@@ -748,10 +1368,120 @@ mod wire {
                         self.u8(e.dir as u8 | (e.encrypted as u8) << 1);
                     }
                 }
-                Err(e) => {
-                    self.u8(1);
-                    self.str(e);
+                Err(e) => self.err(e),
+            }
+        }
+
+        pub fn unit(&mut self, r: &Result<(), String>) {
+            self.trace();
+            match r {
+                Ok(()) => self.u8(0),
+                Err(e) => self.err(e),
+            }
+        }
+
+        pub fn extracted(&mut self, r: &Result<Extracted, String>) {
+            self.trace();
+            match r {
+                Ok(x) => {
+                    self.u8(0);
+                    self.u64(x.files as u64);
+                    self.u64(x.skipped_encrypted as u64);
+                    self.u64(x.failed as u64);
                 }
+                Err(e) => self.err(e),
+            }
+        }
+
+        pub fn added(&mut self, r: &Result<usize, String>) {
+            self.trace();
+            match r {
+                Ok(n) => {
+                    self.u8(0);
+                    self.u64(*n as u64);
+                }
+                Err(e) => self.err(e),
+            }
+        }
+
+        pub fn meta(&mut self, m: &Option<Exif>) {
+            self.trace();
+            let Some(e) = m else {
+                self.u8(1);
+                return;
+            };
+            self.u8(0);
+            for s in [&e.make, &e.model, &e.lens, &e.exposure, &e.aperture, &e.iso, &e.focal, &e.bias, &e.metering, &e.flash, &e.white_balance] {
+                self.opt_str(s);
+            }
+            self.opt_time(&e.taken);
+            self.opt_time(&e.digitized);
+            self.opt_f64(e.latitude);
+            self.opt_f64(e.longitude);
+            self.opt_str(&e.altitude);
+            for rows in [&e.video, &e.audio, &e.tags, &e.image, &e.words, &e.place] {
+                self.rows(rows);
+            }
+            match e.dims {
+                Some((w, h)) => {
+                    self.u8(1);
+                    self.u32(w);
+                    self.u32(h);
+                }
+                None => self.u8(0),
+            }
+        }
+
+        /// A plain C struct (a probe's facts) as its bytes.
+        pub fn pod_result<T>(&mut self, r: &Result<T, String>) {
+            self.trace();
+            match r {
+                Ok(v) => {
+                    self.u8(0);
+                    let b = unsafe { std::slice::from_raw_parts(v as *const T as *const u8, size_of::<T>()) };
+                    self.bytes(b);
+                }
+                Err(e) => self.err(e),
+            }
+        }
+
+        pub fn audio_probe(&mut self, r: &Result<(crate::imaging::audio::Facts, crate::imaging::audio::Tags), String>) {
+            self.trace();
+            match r {
+                Ok((f, t)) => {
+                    self.u8(0);
+                    let b = unsafe { std::slice::from_raw_parts(f as *const _ as *const u8, size_of::<crate::imaging::audio::Facts>()) };
+                    self.bytes(b);
+                    for s in [&t.title, &t.artist, &t.album, &t.album_artist, &t.date, &t.genre, &t.track, &t.disc, &t.composer, &t.comment, &t.bpm, &t.key] {
+                        self.str(s);
+                    }
+                }
+                Err(e) => self.err(e),
+            }
+        }
+
+        pub fn dims(&mut self, d: Option<(u32, u32)>) {
+            self.trace();
+            match d {
+                Some((w, h)) => {
+                    self.u8(0);
+                    self.u32(w);
+                    self.u32(h);
+                }
+                None => self.u8(1),
+            }
+        }
+
+        pub fn icon(&mut self, i: &Option<crate::shell_icons::Icon>) {
+            self.trace();
+            match i {
+                Some(i) => {
+                    self.u8(0);
+                    self.u32(i.w);
+                    self.u32(i.h);
+                    self.bytes(&i.bgra);
+                }
+                None => self.u8(1),
             }
         }
     }
@@ -770,8 +1500,14 @@ mod wire {
         pub fn u8(&mut self) -> Option<u8> {
             self.take(1).map(|b| b[0])
         }
+        pub fn u16(&mut self) -> Option<u16> {
+            self.take(2).map(|b| u16::from_le_bytes(b.try_into().unwrap()))
+        }
         pub fn u32(&mut self) -> Option<u32> {
             self.take(4).map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        }
+        pub fn i32(&mut self) -> Option<i32> {
+            self.take(4).map(|b| i32::from_le_bytes(b.try_into().unwrap()))
         }
         pub fn u64(&mut self) -> Option<u64> {
             self.take(8).map(|b| u64::from_le_bytes(b.try_into().unwrap()))
@@ -792,6 +1528,40 @@ mod wire {
         pub fn str(&mut self) -> Option<String> {
             String::from_utf8(self.bytes()?).ok()
         }
+        pub fn strs(&mut self) -> Option<Vec<String>> {
+            let n = self.u32()? as usize;
+            let mut v = Vec::with_capacity(n.min(1 << 16));
+            for _ in 0..n {
+                v.push(self.str()?);
+            }
+            Some(v)
+        }
+        fn opt_str(&mut self) -> Option<Option<String>> {
+            Some(match self.u8()? {
+                0 => None,
+                _ => Some(self.str()?),
+            })
+        }
+        fn opt_f64(&mut self) -> Option<Option<f64>> {
+            Some(match self.u8()? {
+                0 => None,
+                _ => Some(self.f64()?),
+            })
+        }
+        fn opt_time(&mut self) -> Option<Option<ExifTime>> {
+            Some(match self.u8()? {
+                0 => None,
+                _ => Some(ExifTime { year: self.u16()?, month: self.u16()?, day: self.u16()?, hour: self.u16()?, minute: self.u16()?, second: self.u16()? }),
+            })
+        }
+        fn rows(&mut self) -> Option<Vec<(&'static str, String)>> {
+            let n = self.u32()? as usize;
+            let mut v = Vec::with_capacity(n.min(1 << 12));
+            for _ in 0..n {
+                v.push((intern(self.str()?), self.str()?));
+            }
+            Some(v)
+        }
         pub fn path(&mut self) -> Option<PathBuf> {
             use std::os::windows::ffi::OsStringExt;
             let n = self.u32()? as usize;
@@ -804,6 +1574,19 @@ mod wire {
                 0 => Space::Srgb,
                 1 => Space::Icc(std::sync::Arc::new(self.bytes()?)),
                 2 => Space::Scrgb { white_nits: self.f32()?, hdr: self.u8()? != 0 },
+                _ => return None,
+            })
+        }
+        pub fn icon_kind(&mut self) -> Option<crate::shell_icons::Kind> {
+            use crate::shell_icons::Kind as K;
+            Some(match self.u8()? {
+                0 => K::Folder,
+                1 => K::Path(self.path()?),
+                2 => K::Computer,
+                3 => K::Shell(self.str()?),
+                4 => K::Extension(self.str()?),
+                5 => K::Location(self.str()?, self.i32()?),
+                6 => K::Picture(self.path()?),
                 _ => return None,
             })
         }
@@ -820,20 +1603,27 @@ mod wire {
         /// The host's trace lines, into Looker's.
         fn trace(&mut self) -> Option<()> {
             let n = self.u32()?;
-            let mut lines = Vec::with_capacity(n as usize);
+            let mut lines = Vec::with_capacity(n.min(4096) as usize);
             for _ in 0..n {
                 lines.push(self.str()?);
             }
             crate::trace::adopt("host", lines);
             Some(())
         }
+        /// After the trace: Ok(()) for a result, Err(its message) for a failure.
+        fn status(&mut self) -> Option<Result<(), String>> {
+            self.trace()?;
+            Some(match self.u8()? {
+                0 => Ok(()),
+                _ => Err(self.str()?),
+            })
+        }
     }
 
     pub fn read_decoded(b: &[u8], child: &Child) -> Option<Result<Decoded, String>> {
         let mut r = R(b);
-        r.trace()?;
-        if r.u8()? != 0 {
-            return Some(Err(r.str()?));
+        if let Err(e) = r.status()? {
+            return Some(Err(e));
         }
         let (width, height, native_width, native_height) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?);
         let format = *FORMATS.get(r.u8()? as usize)?;
@@ -888,19 +1678,153 @@ mod wire {
         Some(Some((w, h, px)))
     }
 
-    pub fn read_list(b: &[u8]) -> Option<Result<Vec<crate::imaging::archive::Entry>, String>> {
+    pub fn read_cover(b: &[u8], child: &Child) -> Option<Result<(u32, u32, Vec<u8>), String>> {
         let mut r = R(b);
-        r.trace()?;
-        if r.u8()? != 0 {
-            return Some(Err(r.str()?));
+        if let Err(e) = r.status()? {
+            return Some(Err(e));
+        }
+        let (w, h, len, handle) = (r.u32()?, r.u32()?, r.u64()? as usize, r.u64()?);
+        let px = unshare(child, handle, &[len])?.pop()?;
+        Some(Ok((w, h, px)))
+    }
+
+    pub fn read_list(b: &[u8]) -> Option<Result<Vec<Entry>, String>> {
+        let mut r = R(b);
+        if let Err(e) = r.status()? {
+            return Some(Err(e));
         }
         let n = r.u32()? as usize;
         let mut out = Vec::with_capacity(n.min(1 << 20));
         for _ in 0..n {
             let (path, size, mtime, flags) = (r.str()?, r.i64()?, r.i64()?, r.u8()?);
-            out.push(crate::imaging::archive::Entry { path, size, mtime, dir: flags & 1 != 0, encrypted: flags & 2 != 0 });
+            out.push(Entry { path, size, mtime, dir: flags & 1 != 0, encrypted: flags & 2 != 0 });
         }
         Some(Ok(out))
+    }
+
+    pub fn read_unit(b: &[u8]) -> Option<Result<(), String>> {
+        R(b).status()
+    }
+
+    pub fn read_extracted(b: &[u8]) -> Option<Result<Extracted, String>> {
+        let mut r = R(b);
+        if let Err(e) = r.status()? {
+            return Some(Err(e));
+        }
+        Some(Ok(Extracted { files: r.u64()? as usize, skipped_encrypted: r.u64()? as usize, failed: r.u64()? as usize }))
+    }
+
+    pub fn read_added(b: &[u8]) -> Option<Result<usize, String>> {
+        let mut r = R(b);
+        if let Err(e) = r.status()? {
+            return Some(Err(e));
+        }
+        Some(Ok(r.u64()? as usize))
+    }
+
+    pub fn read_meta(b: &[u8]) -> Option<Option<Exif>> {
+        let mut r = R(b);
+        r.trace()?;
+        if r.u8()? != 0 {
+            return Some(None);
+        }
+        let mut s = Vec::with_capacity(11);
+        for _ in 0..11 {
+            s.push(r.opt_str()?);
+        }
+        let mut s = s.into_iter();
+        let mut e = Exif {
+            make: s.next()?,
+            model: s.next()?,
+            lens: s.next()?,
+            exposure: s.next()?,
+            aperture: s.next()?,
+            iso: s.next()?,
+            focal: s.next()?,
+            bias: s.next()?,
+            metering: s.next()?,
+            flash: s.next()?,
+            white_balance: s.next()?,
+            ..Default::default()
+        };
+        e.taken = r.opt_time()?;
+        e.digitized = r.opt_time()?;
+        e.latitude = r.opt_f64()?;
+        e.longitude = r.opt_f64()?;
+        e.altitude = r.opt_str()?;
+        e.video = r.rows()?;
+        e.audio = r.rows()?;
+        e.tags = r.rows()?;
+        e.image = r.rows()?;
+        e.words = r.rows()?;
+        e.place = r.rows()?;
+        e.dims = match r.u8()? {
+            0 => None,
+            _ => Some((r.u32()?, r.u32()?)),
+        };
+        Some(Some(e))
+    }
+
+    /// A plain C struct back from its bytes (`W::pod_result`).
+    pub fn read_pod_result<T>(b: &[u8]) -> Option<Result<T, String>> {
+        let mut r = R(b);
+        if let Err(e) = r.status()? {
+            return Some(Err(e));
+        }
+        Some(Ok(pod(&r.bytes()?)?))
+    }
+
+    fn pod<T>(bytes: &[u8]) -> Option<T> {
+        if bytes.len() != size_of::<T>() {
+            return None;
+        }
+        let mut v = std::mem::MaybeUninit::<T>::uninit();
+        // SAFETY: T is a plain C struct (ints and char arrays) the same build wrote; any bytes are a valid value.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), v.as_mut_ptr() as *mut u8, bytes.len());
+            Some(v.assume_init())
+        }
+    }
+
+    pub fn read_audio_probe(b: &[u8]) -> Option<Result<(crate::imaging::audio::Facts, crate::imaging::audio::Tags), String>> {
+        let mut r = R(b);
+        if let Err(e) = r.status()? {
+            return Some(Err(e));
+        }
+        let facts = pod(&r.bytes()?)?;
+        let t = crate::imaging::audio::Tags {
+            title: r.str()?,
+            artist: r.str()?,
+            album: r.str()?,
+            album_artist: r.str()?,
+            date: r.str()?,
+            genre: r.str()?,
+            track: r.str()?,
+            disc: r.str()?,
+            composer: r.str()?,
+            comment: r.str()?,
+            bpm: r.str()?,
+            key: r.str()?,
+        };
+        Some(Ok((facts, t)))
+    }
+
+    pub fn read_dims(b: &[u8]) -> Option<Option<(u32, u32)>> {
+        let mut r = R(b);
+        r.trace()?;
+        Some(match r.u8()? {
+            0 => Some((r.u32()?, r.u32()?)),
+            _ => None,
+        })
+    }
+
+    pub fn read_icon(b: &[u8]) -> Option<Option<crate::shell_icons::Icon>> {
+        let mut r = R(b);
+        r.trace()?;
+        Some(match r.u8()? {
+            0 => Some(crate::shell_icons::Icon { w: r.u32()?, h: r.u32()?, bgra: r.bytes()? }),
+            _ => None,
+        })
     }
 }
 
@@ -923,6 +1847,41 @@ mod tests {
             let mut w = wire::W::default();
             w.space(&s);
             assert!(wire::R(&w.0).space() == Some(s));
+        }
+    }
+
+    #[test]
+    fn metadata_round_trips() {
+        let e = Exif {
+            make: Some("Canon".into()),
+            lens: Some("RF 24-70".into()),
+            taken: Some(ExifTime { year: 2026, month: 11, day: 17, hour: 9, minute: 30, second: 5 }),
+            latitude: Some(-34.9),
+            image: vec![("Pixel format", "8-bit RGB".into())],
+            words: vec![("Title", "Beach".into()), ("Rating", "4".into())],
+            dims: Some((6000, 4000)),
+            ..Default::default()
+        };
+        let mut w = wire::W::default();
+        w.meta(&Some(e));
+        let back = wire::read_meta(&w.0).unwrap().unwrap();
+        assert_eq!(back.make.as_deref(), Some("Canon"));
+        assert_eq!(back.lens.as_deref(), Some("RF 24-70"));
+        assert_eq!(back.taken.map(|t| (t.year, t.second)), Some((2026, 5)));
+        assert_eq!(back.latitude, Some(-34.9));
+        assert_eq!(back.words, vec![("Title", "Beach".to_string()), ("Rating", "4".to_string())]);
+        assert_eq!(back.dims, Some((6000, 4000)));
+    }
+
+    #[test]
+    fn icon_kinds_round_trip() {
+        use crate::shell_icons::Kind as K;
+        for k in [K::Folder, K::Path("C:\\x".into()), K::Computer, K::Shell("::{1}".into()), K::Extension("jpg".into()), K::Location("a.exe".into(), -3), K::Picture("p.png".into())] {
+            let mut w = wire::W::default();
+            w.icon_kind(&k);
+            let mut r = wire::R(&w.0);
+            assert!(r.path().is_some());
+            assert_eq!(r.icon_kind(), Some(k));
         }
     }
 }

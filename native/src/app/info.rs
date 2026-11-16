@@ -266,7 +266,7 @@ impl App {
         std::thread::Builder::new()
             .name("exif".into())
             .spawn(move || {
-                let exif = metadata::read(&path);
+                let exif = crate::decodehost::metadata(&path);
                 let ptr = Box::into_raw(Box::new(ExifResult { path, stamp, exif }));
                 unsafe {
                     if PostMessageW(Some(HWND(hwnd as _)), WM_EXIF, WPARAM(0), LPARAM(ptr as isize)).is_err() {

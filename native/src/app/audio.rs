@@ -203,16 +203,8 @@ impl App {
                 std::thread::Builder::new()
                     .name("audio-cover".into())
                     .spawn(move || {
-                        let r = (|| {
-                            unsafe {
-                                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-                            }
-                            let f: windows::Win32::Graphics::Imaging::IWICImagingFactory =
-                                unsafe { CoCreateInstance(&windows::Win32::Graphics::Imaging::CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER) }.map_err(|e| e.message().to_string())?;
-                            let d = crate::imaging::audio::decode_cover(&f, &bytes, 1600, 1600)?;
-                            let px = d.frames.into_iter().next().ok_or("no picture")?.pixels;
-                            Ok((d.width, d.height, px))
-                        })();
+                        // Decoded in a decode host (decodehost.rs).
+                        let r = crate::decodehost::cover(&bytes);
                         if let Ok(mut s) = j.lock() {
                             *s = Some(r);
                         }
