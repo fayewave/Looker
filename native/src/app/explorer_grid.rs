@@ -417,13 +417,13 @@ impl App {
                 g.fill_round(shape, 5.0, gfx::rgba(t.accent, SOLID));
             } else if solid > 0.01 {
                 if solid < 0.99 && selected {
-                    g.fill_round(shape, 5.0, ui::selected_fill(keys));
+                    ui::surface(g, shape, 5.0, ui::selected_fill(keys), theme::GLASS_CARD);
                 }
                 g.fill_round(shape, 5.0, gfx::rgba(t.accent, solid * SOLID));
             } else if selected || is_target {
-                g.fill_round(shape, 5.0, if is_target { rgb(t.selected) } else { ui::selected_fill(keys) });
+                ui::surface(g, shape, 5.0, if is_target { rgb(t.selected) } else { ui::selected_fill(keys) }, theme::GLASS_CARD);
             } else if hover > 0.0 {
-                g.fill_round(shape, 5.0, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint });
+                ui::surface_over(g, shape, 5.0, t.sidebar, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::GLASS_CARD);
             }
             let lit = pressed || solid > 0.5;
             if !lit {

@@ -132,7 +132,7 @@ impl App {
 
     /// What the card takes from the right of the viewport (its width, margins included).
     pub(super) fn right_inset(&self) -> f32 {
-        self.info_w() * self.slides.info.value()
+        self.info_w() * self.slides.info.value() + self.band_right_gap()
     }
 
     /// The card's width, easing back to its default after a double-click on its edge, stretched or bouncing

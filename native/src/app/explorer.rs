@@ -588,6 +588,9 @@ pub(super) struct Explorer {
     /// Where the list side starts (the sidebar's edge), as last drawn: browse mode's preview sits under the list,
     /// from here to the window's right.
     pub(super) side_edge: Option<f32>,
+    /// The preview's band under the list, left and right, as last drawn: under the pane with the keys only when
+    /// two sit side by side, else the whole list side.
+    pub(super) band_span: Option<(f32, f32)>,
     /// The preview's top edge held (browse mode): the pointer's y then and its share of the height then.
     pub(super) preview_drag: Option<(f32, f32)>,
     /// Ctrl+wheel's change of view easing in (`explorer_grid.rs`): the view left drawn fading out under the new one.
@@ -729,6 +732,7 @@ impl Explorer {
             grid: None,
             title_right: None,
             side_edge: None,
+            band_span: None,
             preview_drag: None,
             zoom_fade: None,
             zoom_anchor: None,
@@ -1047,9 +1051,9 @@ impl App {
     }
 
     pub(super) fn left_inset(&self) -> f32 {
-        // Under the list: the preview starts at the sidebar's edge.
+        // Under the list: the preview starts at the sidebar's edge (or the pane's, two side by side).
         if self.preview_below() {
-            return self.side_edge() + MARGIN; // the card's margin off the sidebar, as off the card beside a photo
+            return self.band_span().0 + MARGIN; // the card's margin off the sidebar, as off the card beside a photo
         }
         self.explorer_width() * self.slides.explorer.value()
     }
@@ -1081,6 +1085,23 @@ impl App {
         })
     }
 
+    /// The band under the list, left and right: the pane with the keys' (two side by side), else the sidebar's
+    /// edge to the window's.
+    pub(super) fn band_span(&self) -> (f32, f32) {
+        let (w, _) = self.size_dip();
+        self.explorer.band_span.unwrap_or_else(|| (self.side_edge(), w))
+    }
+
+    /// Off the window's right, what the band leaves to the other pane (with a margin), while it's under the left one.
+    pub(super) fn band_right_gap(&self) -> f32 {
+        if !self.preview_below() {
+            return 0.0;
+        }
+        let (w, _) = self.size_dip();
+        let r = self.band_span().1;
+        if r < w - 0.5 { w - r + MARGIN } else { 0.0 }
+    }
+
     /// The preview's full height under the list (its share of the window, kept clear of both ends).
     pub(super) fn preview_band_h(&self) -> f32 {
         let (_, h) = self.size_dip();
@@ -1099,9 +1120,9 @@ impl App {
         if !self.preview_below() || self.preview_closed() {
             return None;
         }
-        let (w, _) = self.size_dip();
         let top = self.preview_band_top();
-        Some(rect(self.side_edge(), top - ui::GRIP / 2.0, (w - self.side_edge()).max(0.0), ui::GRIP))
+        let (l, r) = self.band_span();
+        Some(rect(l, top - ui::GRIP / 2.0, (r - l).max(0.0), ui::GRIP))
     }
 
     /// The preview's top edge pressed: it follows the pointer until let go.

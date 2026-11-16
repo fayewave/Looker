@@ -613,6 +613,31 @@ pub fn t() -> &'static Theme {
     id().theme()
 }
 
+/// Mica showing this frame (Settings > Appearance, and Windows draws it: not in fullscreen): the page and the
+/// explorer's surfaces are see-through over Windows' backdrop (`page_alpha`, `GLASS_CARD`, `GLASS_PANE`), each
+/// drawn replacing what's under it (`Gfx::fill_copy`) so one never piles onto another. Set per window per frame.
+static GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_glass(on: bool) {
+    GLASS.store(on, Ordering::Relaxed);
+}
+
+pub fn glass() -> bool {
+    GLASS.load(Ordering::Relaxed)
+}
+
+/// With Mica: the page's opacity (behind the photo, around the cards).
+pub const GLASS_PAGE: f32 = 0.5;
+/// With Mica: the explorer's card (its list, the tabs, the rows' fills).
+pub const GLASS_CARD: f32 = 0.6;
+/// With Mica: the explorer's sidebar and tab strip, a step more solid than the list, as `pane` is a step apart.
+pub const GLASS_PANE: f32 = 0.72;
+
+/// The page's opacity this frame: `GLASS_PAGE` with Mica, else solid.
+pub fn page_alpha() -> f32 {
+    if glass() { GLASS_PAGE } else { 1.0 }
+}
+
 /// The theme in use, raised (popups).
 pub fn raised() -> &'static Theme {
     id().raised()

@@ -192,6 +192,7 @@ impl App {
             return;
         }
         let new = &self.settings;
+        let mica = old.mica != new.mica;
         let (theme, colours, hidden, cache) = (
             old.theme != new.theme,
             (old.theme, old.accent, old.accent_custom) != (new.theme, new.accent, new.accent_custom),
@@ -209,6 +210,9 @@ impl App {
         }
         if cache {
             self.viewer.set_budget((self.settings.cache_mb as usize) << 20);
+        }
+        if mica {
+            self.apply_mica();
         }
         self.invalidate();
     }

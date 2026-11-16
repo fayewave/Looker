@@ -789,6 +789,8 @@ pub struct App {
     explorer: explorer::Explorer,
     /// The second explorer pane, when there are two (panes.rs).
     dual: Option<panes::Dual>,
+    /// The pane without the keys is drawing (`draw_other_pane`): its front tab has no accent wash.
+    drawing_other: bool,
     /// A dragged tab's drop targets (panes.rs).
     tab_drop: panes::TabDropUi,
     /// "Open folder": show this folder's first image once its listing lands.
@@ -1340,6 +1342,7 @@ impl App {
                 SetWindowLongPtrW(self.hwnd, GWL_STYLE, (WS_OVERLAPPEDWINDOW | WS_VISIBLE).0 as isize);
                 let _ = SetWindowPlacement(self.hwnd, &wp);
                 let _ = SetWindowPos(self.hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+                self.apply_mica();
             } else {
                 let mut wp = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
                 let _ = GetWindowPlacement(self.hwnd, &mut wp);
@@ -1350,6 +1353,7 @@ impl App {
                 SetWindowLongPtrW(self.hwnd, GWL_STYLE, (WS_POPUP | WS_VISIBLE).0 as isize);
                 let r = mi.rcMonitor;
                 let _ = SetWindowPos(self.hwnd, Some(HWND_TOP), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED);
+                self.apply_mica();
             }
         }
     }
@@ -1643,6 +1647,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
         theme::set(settings.theme);
         set_date_columns(settings.date_show_date, settings.date_show_time, settings.date_two_digit_year, settings.date_pad, settings.date_align);
         page::apply_frame_colours(hwnd);
+        let glass = page::set_backdrop(hwnd, settings.mica && page::transparency_on());
         crate::trace::mark("window created");
         crate::shell_icons::init(hwnd);
         DragAcceptFiles(hwnd, true); // files and folders dropped from Explorer
@@ -1699,6 +1704,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             thumbs: strip::Thumbs::new(),
             explorer: explorer::Explorer::new(),
             dual: None,
+            drawing_other: false,
             tab_drop: Default::default(),
             pending_folder: None,
             pending_cover: None,
@@ -1785,7 +1791,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
         if let Some((ready, icon)) = ready {
             let (dev, text) = ready.0;
             on_warp = dev.warp;
-            match Gfx::attach(dev, text, hwnd, app.client_w, app.client_h, app.ui_dpi(), app.viewer.pool.output().space.clone()) {
+            match Gfx::attach(dev, text, hwnd, app.client_w, app.client_h, app.ui_dpi(), app.viewer.pool.output().space.clone(), glass) {
                 Ok(g) => {
                     app.icon_pixels = icon;
                     app.gfx = Some(g);

@@ -141,6 +141,13 @@ impl App {
         out
     }
 
+    /// How much of the front tab's accent wash shows (0..1, eased): only on the pane with the keys, two showing,
+    /// and only while the window is active.
+    pub(super) fn tab_wash(&mut self) -> f32 {
+        let on = !self.drawing_other && self.active;
+        self.fades.get(Hit::Tab(u8::MAX - 1), on)
+    }
+
     fn draw_tab_strip_with(&mut self, g: &Gfx, kind: StripKind, st: &mut TabStrip, strip: D2D_RECT_F, inner: D2D_RECT_F, radius: f32, tabs: &[TabSpec], front: usize, focused: bool, closable: bool) -> (f32, bool) {
         let t = theme::t();
         let strip = D2D_RECT_F { bottom: strip.top + STRIP_H, ..strip };
@@ -149,8 +156,14 @@ impl App {
         let lit = self.fades.get(kind.lit(), focused);
         // The strip behind the tabs is the browse pane's colour, inactive tabs on it; the tab in front keeps the
         // card's, joining what's below. Inside the card's rounded corners.
+        // With Mica, only the explorer's strip is see-through (the editor's card stays solid).
+        let glassy = kind == StripKind::Explorer && theme::glass();
         g.push_clip(strip);
-        g.fill_round(inner, radius, rgb(t.pane));
+        if glassy {
+            g.fill_round_copy(inner, radius, gfx::rgba(t.pane, theme::GLASS_PANE));
+        } else {
+            g.fill_round(inner, radius, rgb(t.pane));
+        }
         g.pop_clip();
         g.hline(strip.left, strip.bottom - g.px(), strip.right - strip.left, rgb(t.divider));
         let plus_w = 34.0;
@@ -267,12 +280,17 @@ impl App {
             let close_hot = self.hover == Some(close_id);
             let hot = !dragging && (self.hover == Some(id) || close_hot);
             if on {
-                g.fill_tab(body, 7.0, 4.0, rgb(t.sidebar));
-                if kind == StripKind::Explorer {
+                if glassy {
+                    g.fill_tab_copy(body, 7.0, 4.0, gfx::rgba(t.sidebar, theme::GLASS_CARD));
+                } else {
+                    g.fill_tab(body, 7.0, 4.0, rgb(t.sidebar));
+                }
+                let wash = if kind == StripKind::Explorer { WASH * self.tab_wash() } else { 0.0 };
+                if wash > 0.0 {
                     // The wash's share at the strip's foot: the rest fades out in the rows under it (`draw_pane`).
                     let h = (body.bottom - body.top).max(1.0);
-                    let foot = WASH * WASH_BELOW / (h + WASH_BELOW);
-                    g.fill_tab_vgradient(body, 7.0, 4.0, gfx::rgba(t.accent, WASH), gfx::rgba(t.accent, foot));
+                    let foot = wash * WASH_BELOW / (h + WASH_BELOW);
+                    g.fill_tab_vgradient(body, 7.0, 4.0, gfx::rgba(t.accent, wash), gfx::rgba(t.accent, foot));
                 }
                 g.stroke_tab(body, 7.0, 4.0, rgb(t.divider));
                 // Lit, the accent over the top, easing down its sides and round the flares a little way into

@@ -86,7 +86,8 @@ impl App {
         let (_, wh) = self.size_dip();
         // Under the list, the band alone: the explorer covers the rest.
         if self.preview_below() {
-            return D2D_RECT_F { left: self.side_edge(), ..v };
+            let (l, r) = self.band_span();
+            return D2D_RECT_F { left: l, right: r.max(l), ..v };
         }
         let (top, bottom) = if self.chrome() { (0.0, wh) } else { (v.top, self.content_bottom()) };
         D2D_RECT_F { top, bottom, ..v }
@@ -539,7 +540,16 @@ impl App {
         self.prepare_text();
         self.prepare_subtitles(&g);
         self.prepare_style_preview(&g);
-        g.begin(self.theme().content);
+        // Mica: the page see-through over Windows' backdrop, clear under the explorer's card (its own see-through
+        // fill goes there).
+        theme::set_glass(g.glass() && self.fullscreen.is_none());
+        let hole = (theme::glass() && self.edit.is_none()).then(|| self.explorer_glass_rect()).flatten();
+        let keep = (hole.is_some() && self.preview_below()).then(|| {
+            let (l, r) = self.band_span();
+            let top = self.preview_band_top();
+            D2D_RECT_F { left: l, top, right: r, bottom: self.size_dip().1 }
+        });
+        g.begin(self.theme().content, theme::page_alpha(), hole, keep);
         // Bottom to top: hits added later win.
         // The preview closed: the explorer is the whole window and nothing of the preview is drawn; closing or
         // opening, the explorer is drawn over it (after its bars) as it slides, and it fades into the page.

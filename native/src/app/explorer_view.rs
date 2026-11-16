@@ -219,7 +219,6 @@ impl App {
         if card.bottom - card.top < 120.0 || card.right - card.left < 120.0 {
             return false;
         }
-        self.hits.add(Hit::ExplorerCard, card);
         // Part of the window: its frame runs on past the window's left, top and bottom edges, so no corner is
         // rounded and only its edge beside the photo has an outline.
         const OFF: f32 = 16.0;
@@ -230,18 +229,15 @@ impl App {
         let gone = if below { 1.0 } else { self.preview_gone() };
         let band_top = if below { self.preview_band_top().min(card.bottom) } else { card.bottom };
         let band = below && band_top < card.bottom;
-        let frame = D2D_RECT_F { left: card.left - OFF, top: card.top - OFF, right: card.right + OFF * gone, bottom: if band { band_top } else { card.bottom + OFF } };
-        ui::card(g, frame);
+        let frame = D2D_RECT_F { left: card.left - OFF, top: card.top - OFF, right: card.right + OFF * gone, bottom: card.bottom + OFF };
         let inner = D2D_RECT_F { left: card.left, top: card.top, right: card.right - 1.0, bottom: card.bottom };
         // The title bar's row: the tabs run along it, and the sidebar keeps it clear for the title bar's icon and
         // "Looker" (`draw_title`), so the window drags from there.
         let title_row = if self.chrome() { TITLE_H } else { 0.0 };
         let frame_inner = D2D_RECT_F { left: frame.left + 1.0, top: frame.top + 1.0, right: frame.right - 1.0, bottom: frame.bottom - 1.0 };
         let w = inner.right - inner.left;
-        g.push_clip(inner);
-        // Never dimmed without the keyboard (2026-11-13; it was, 2026-11-12): the selection's colour and the
-        // cursor (in the list) still say where the keys are.
-        g.push_fade(1.0, 1.0, 0.0, 0.0);
+        // (Never dimmed without the keyboard (2026-11-13; it was, 2026-11-12): the selection's colour and the
+        // cursor (in the list) still say where the keys are.)
         // The sidebar is always there, in the card and in browse mode (it used to come only with
         // browse mode's width, and nobody would find it): open, or folded to its icon strip when its edge is dragged
         // in past its narrowest or the card leaves the list too little room beside it. It eases between the two.
@@ -257,13 +253,45 @@ impl App {
         let side_body = D2D_RECT_F { top: side.top + title_row, ..side };
         self.explorer.title_right = Some(side.right);
         self.explorer.side_edge = Some(side.right + 1.0);
+        // The list side, and the preview's band cut out of its bottom: under the pane with the keys only, two side
+        // by side (the other runs on down beside it), else across.
+        let main_full = D2D_RECT_F { left: side.right + 1.0, ..inner };
+        let band_r = band.then(|| {
+            let (l, mut r) = self.pane_band_span(main_full).unwrap_or((main_full.left, main_full.right));
+            if r >= main_full.right - 0.5 {
+                r = card.right;
+            }
+            D2D_RECT_F { left: l, top: band_top, right: r, bottom: card.bottom }
+        });
+        self.explorer.band_span = band_r.map(|b| (b.left, b.right));
+        // The card (and its hit) everywhere but the band: above it, and either side of it.
+        let parts = card_parts(frame, band_r);
+        for p in &parts {
+            self.hits.add(Hit::ExplorerCard, D2D_RECT_F { left: p.left.max(card.left), top: p.top.max(card.top), right: p.right.min(card.right), bottom: p.bottom.min(card.bottom) });
+        }
+        if parts.len() == 1 {
+            ui::glass_card(g, frame);
+        } else {
+            for p in &parts {
+                g.push_clip(*p);
+                ui::glass_card(g, frame);
+                g.pop_clip();
+            }
+            // The band's outline: along its top, and down its sides where nothing else draws a line.
+            if let Some(b) = band_r {
+                let t = theme::t();
+                g.hline(b.left, b.top - g.px(), b.right - b.left, rgb(t.divider));
+            }
+        }
+        g.push_clip(inner);
+        g.push_fade(1.0, 1.0, 0.0, 0.0);
         // Its own fill, a step further from the page than the list's (theme `pane`), inside the card's corners
         // (down past the card's frame, beside the preview under the list).
         g.push_clip(side);
         if below {
-            g.fill(side, rgb(theme::t().pane));
+            ui::surface(g, side, 0.0, rgb(theme::t().pane), theme::GLASS_PANE);
         } else {
-            g.fill_round(frame_inner, 9.0, rgb(theme::t().pane));
+            ui::surface(g, frame_inner, 9.0, rgb(theme::t().pane), theme::GLASS_PANE);
         }
         // Open: the sections at their full width (so nothing reflows as it eases), cut off at its edge; folded,
         // the strip's icons. Each fades over the other.
@@ -287,9 +315,9 @@ impl App {
             let k = self.fades.hover(Hit::SidebarGrip, self.hover == Some(Hit::SidebarGrip) || dragging);
             ui::grip_line(g, rect(side.right - 1.0, inner.top + 10.0, 2.0, inner.bottom - inner.top - 20.0), k, dragging);
         }
-        let main = D2D_RECT_F { left: side.right + 1.0, bottom: if band { band_top - 1.0 } else { inner.bottom }, ..inner };
-        // One pane, or two (app/panes.rs).
-        moving |= self.draw_panes(g, main, frame_inner);
+        // One pane, or two (app/panes.rs): the pane over the band stops at its top.
+        let band_cut = band_r.map(|b| b.top - 1.0);
+        moving |= self.draw_panes(g, main_full, frame_inner, band_cut);
         // The strip's flyout: its section's tree over the list, beside the strip, sliding and fading in.
         if open >= 0.5 && self.explorer.rail_fly.is_some() {
             self.explorer.rail_fly = None;
@@ -302,7 +330,7 @@ impl App {
             let fr = D2D_RECT_F { left: side.right + 1.0 + dx, right: side.right + 1.0 + dx + fw, ..inner };
             g.push_fade(fly, 1.0, 0.0, 0.0);
             ui::shadow(g, fr, 0.0);
-            g.fill(fr, rgb(theme::t().pane));
+            ui::surface(g, fr, 0.0, rgb(theme::t().pane), theme::GLASS_PANE);
             g.fill(rect(fr.right, fr.top, g.px(), fr.bottom - fr.top), rgb(theme::t().divider));
             moving |= self.draw_sidebar(g, fr, Some(sec));
             g.pop_fade();
@@ -334,16 +362,32 @@ impl App {
         moving
     }
 
+    /// The explorer's card as `draw_explorer` lays its frame out, while it draws: with Mica the page is left
+    /// clear there (`Gfx::begin`), its own see-through fill going in its place.
+    pub(super) fn explorer_glass_rect(&self) -> Option<D2D_RECT_F> {
+        if self.slides.explorer.value() <= 0.0 {
+            return None;
+        }
+        let card = self.explorer_rect();
+        if card.bottom - card.top < 120.0 || card.right - card.left < 120.0 {
+            return None;
+        }
+        const OFF: f32 = 16.0;
+        let gone = if self.preview_below() { 1.0 } else { self.preview_gone() };
+        Some(D2D_RECT_F { left: card.left - OFF, top: card.top - OFF, right: card.right + OFF * gone, bottom: card.bottom + OFF })
+    }
+
     /// One pane of the explorer in `main`: its tab strip, its buttons and crumbs, its files. (The strip's fill
     /// follows `frame_inner`, the card, square at the window's top.)
     pub(super) fn draw_pane(&mut self, g: &Gfx, main: D2D_RECT_F, frame_inner: D2D_RECT_F) -> bool {
         let (strip_bottom, mut moving) = self.draw_tabs(g, main, frame_inner);
         let main = D2D_RECT_F { top: strip_bottom, ..main };
         // The front tab's accent wash runs on down through the buttons and crumbs, fading out (tabstrip.rs).
-        {
-            use super::tabstrip::{STRIP_H, WASH, WASH_BELOW};
+        let wash = super::tabstrip::WASH * self.tab_wash();
+        if wash > 0.0 {
+            use super::tabstrip::{STRIP_H, WASH_BELOW};
             let t = theme::t();
-            let foot = WASH * WASH_BELOW / (STRIP_H - 4.0 + WASH_BELOW);
+            let foot = wash * WASH_BELOW / (STRIP_H - 4.0 + WASH_BELOW);
             let r = D2D_RECT_F { bottom: (strip_bottom + WASH_BELOW).min(main.bottom), ..main };
             g.fill_vgradient(r, &[(0.0, gfx::rgba(t.accent, foot)), (1.0, gfx::rgba(t.accent, 0.0))]);
         }
@@ -412,7 +456,7 @@ impl App {
         if right < main.right {
             let gap = rect(right, main.top, main.right - right, STRIP_H);
             g.push_clip(gap);
-            g.fill_round(inner, 9.0, rgb(t.pane));
+            ui::surface(g, inner, 9.0, rgb(t.pane), theme::GLASS_PANE);
             g.pop_clip();
             g.hline(gap.left, gap.bottom - g.px(), gap.right - gap.left, rgb(t.divider));
         }
@@ -579,7 +623,7 @@ impl App {
             } else if pressed {
                 g.fill_round(hb, 4.0, rgb(t.accent));
             } else if hovered {
-                g.fill_round(hb, 4.0, hover_tint);
+                ui::surface(g, hb, 4.0, hover_tint, theme::GLASS_CARD);
                 ui::stroke(g, hb, 4.0, rgb(t.accent));
             }
             let sorted = match xsort {
@@ -684,8 +728,9 @@ impl App {
             // (Solid only with the keyboard: without, each just grey.)
             let solid = self.fades.get(Hit::RowSolid(vi), selected && self.explorer.selected.len() > 1) * keys;
             let fr = D2D_RECT_F { bottom: row.bottom - g.px(), ..row };
+            let base = if vi % 2 == 1 { t.stripe } else { t.sidebar };
             if vi % 2 == 1 {
-                g.fill_round(row, 4.0, rgb(t.stripe));
+                ui::surface(g, row, 4.0, rgb(t.stripe), theme::GLASS_CARD);
             }
             // The accent fills at 60 %, softer than solid.
             const SOLID: f32 = 0.6;
@@ -693,13 +738,13 @@ impl App {
                 g.fill_round(row, 4.0, gfx::rgba(t.accent, SOLID));
             } else if solid > 0.01 {
                 if solid < 0.99 && selected {
-                    g.fill_round(fr, 4.0, ui::selected_fill(keys));
+                    ui::surface(g, fr, 4.0, ui::selected_fill(keys), theme::GLASS_CARD);
                 }
                 g.fill_round(fr, 4.0, gfx::rgba(t.accent, solid * SOLID));
             } else if selected || is_target {
-                g.fill_round(row, 4.0, if is_target { rgb(t.selected) } else { ui::selected_fill(keys) });
+                ui::surface(g, row, 4.0, if is_target { rgb(t.selected) } else { ui::selected_fill(keys) }, theme::GLASS_CARD);
             } else if hover > 0.0 {
-                g.fill_round(row, 4.0, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint });
+                ui::surface_over(g, row, 4.0, base, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::GLASS_CARD);
             }
             let lit = lit || solid > 0.5;
             if !lit {
@@ -1324,7 +1369,7 @@ impl App {
                     if pressed {
                         g.fill_round(box_, 4.0, rgb(t.accent));
                     } else if hover > 0.0 {
-                        g.fill_round(box_, 4.0, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint });
+                        ui::surface_over(g, box_, 4.0, t.pane, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::GLASS_PANE);
                         ui::stroke(g, box_, 4.0, gfx::rgba(t.accent, hover));
                     }
                     let (c, chev) = if pressed { (t.on_accent, t.on_accent) } else if hovered { (t.text, t.label) } else { (t.label, t.placeholder) };
@@ -1350,12 +1395,12 @@ impl App {
                     let is_target = false;
                     let hover = self.fades.hover(Hit::SideRow(i), self.hover == Some(Hit::SideRow(i)) && target.is_none());
                     if current || is_target {
-                        g.fill_round(row, 4.0, rgb(t.selected));
+                        ui::surface(g, row, 4.0, rgb(t.selected), theme::GLASS_PANE);
                         if is_target {
                             ui::stroke(g, row, 4.0, rgb(t.accent));
                         }
                     } else if hover > 0.0 {
-                        g.fill_round(row, 4.0, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint });
+                        ui::surface_over(g, row, 4.0, t.pane, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::GLASS_PANE);
                     }
                     if hover > 0.0 && !is_target {
                         ui::stroke(g, row, 4.0, gfx::rgba(t.accent, hover));
@@ -1738,4 +1783,18 @@ pub(super) fn row_look(r: &explorer::Row, icon_h: f32) -> RowLook {
         is_audio: f == Some(format::Format::Audio),
         is_text: matches!(f, Some(format::Format::Text | format::Format::Pdf | format::Format::Audio)),
     }
+}
+
+/// The explorer card's `frame` less the preview's `band` cut out of its bottom: the part above it and those either
+/// side of it.
+fn card_parts(frame: D2D_RECT_F, band: Option<D2D_RECT_F>) -> Vec<D2D_RECT_F> {
+    let Some(b) = band else { return vec![frame] };
+    let mut v = vec![D2D_RECT_F { bottom: b.top, ..frame }];
+    if b.left > frame.left {
+        v.push(D2D_RECT_F { top: b.top, right: b.left, ..frame });
+    }
+    if b.right < frame.right {
+        v.push(D2D_RECT_F { top: b.top, left: b.right, ..frame });
+    }
+    v
 }

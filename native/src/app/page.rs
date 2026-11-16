@@ -52,6 +52,7 @@ pub(super) enum Setting {
     Window,
     Checkerboard,
     CheckerboardVideo,
+    Mica,
     ThemeFollow,
     BarsOpaque,
     VideoAutoplay,
@@ -519,6 +520,12 @@ impl App {
             Setting::Checkerboard => s.checkerboard = !s.checkerboard,
             Setting::CheckerboardVideo => s.checkerboard_video = !s.checkerboard_video,
             Setting::BarsOpaque => s.bars_opaque = !s.bars_opaque,
+            Setting::Mica => {
+                s.mica = !s.mica;
+                settings::save(&self.settings);
+                self.apply_mica();
+                return;
+            }
             Setting::ThemeFollow => {
                 s.theme_follow = !s.theme_follow;
                 // The theme in use becomes the pick for its side, so nothing changes until Windows does (VEIL's screenshot app's).
@@ -579,6 +586,24 @@ impl App {
         s.follow_windows();
         settings::save(&self.settings);
         self.apply_theme();
+    }
+
+    /// Mica as the settings and the window ask: off in fullscreen (the swap chain goes back to opaque there, so a
+    /// video keeps Windows' fastest way to the screen) and while Windows' Transparency effects are off.
+    pub(super) fn apply_mica(&mut self) {
+        let want = self.settings.mica && self.fullscreen.is_none() && transparency_on();
+        let on = set_backdrop(self.hwnd, want);
+        let Some(g) = &mut self.gfx else { return };
+        match g.set_glass(on) {
+            Ok(true) => {
+                self.render();
+                if let Some(g) = &self.gfx {
+                    let _ = g.commit_swap();
+                }
+            }
+            Ok(false) => self.invalidate(),
+            Err(e) => crate::trace::mark(format!("Mica switch failed: {e}")),
+        }
     }
 
     /// Puts the settings' theme in use, the window frame included.
@@ -867,6 +892,8 @@ impl App {
         self.text_size_stepper(g, right_part(r, 120.0, 30.0), open);
         let r = rows.row_room(g, "Interface size", "Everything bigger or smaller: text, icons, buttons and panels. Photos at 100% still show every pixel as one", 144.0, 0.0);
         self.ui_scale_stepper(g, right_part(r, 120.0, 30.0), open);
+        let r = rows.switch_row(g, "Mica", "Windows' frosted backdrop shows through the window, tinted by your wallpaper. Off: solid colours");
+        self.switch(g, r, Setting::Mica, self.settings.mica, open);
         let r = rows.switch_row(g, "Solid status bar", "A solid bar behind the file details at the bottom. Off: they sit on the photo");
         self.switch(g, r, Setting::BarsOpaque, self.settings.bars_opaque, open);
         // Both checkerboards here, with the rest of how things look.
@@ -1133,6 +1160,45 @@ pub(super) fn apply_frame_colours(hwnd: HWND) {
         let border = COLORREF(((d & 0xFF) << 16) | (d & 0xFF00) | ((d >> 16) & 0xFF));
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border as *const _ as _, size_of::<COLORREF>() as u32);
     }
+}
+
+/// Windows' Mica behind the window, or not: Windows draws it (only its own compositor reads the wallpaper), in
+/// the frame extended over the whole window, where Looker's frame is see-through. False when Windows has no
+/// system backdrop (before Windows 11 22H2): then nothing changed.
+pub(super) fn set_backdrop(hwnd: HWND, on: bool) -> bool {
+    use windows::Win32::Graphics::Dwm::{DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DwmExtendFrameIntoClientArea};
+    use windows::Win32::UI::Controls::MARGINS;
+    unsafe {
+        let kind = if on { DWMSBT_MAINWINDOW } else { DWMSBT_NONE };
+        let ok = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &kind as *const _ as _, size_of_val(&kind) as u32).is_ok();
+        // The frame runs in from the left past any window's width, not the usual -1 (all sides): extended over the
+        // top, Windows draws its own caption buttons there too, and they showed faintly through the see-through tab
+        // strip beside Looker's (found with a Windows Graphics Capture of the window, 2026-11-16). Not extended at
+        // all, the backdrop doesn't show behind the client area.
+        let m = if on && ok { MARGINS { cxLeftWidth: 30000, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 0 } } else { MARGINS::default() };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &m);
+        on && ok
+    }
+}
+
+/// Windows' Transparency effects (Settings > Personalisation > Colours): off, Windows draws Mica as a flat
+/// colour, so Looker stays solid too.
+pub(super) fn transparency_on() -> bool {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let mut v = 1u32;
+    let mut size = 4u32;
+    unsafe {
+        let _ = RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("EnableTransparency"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut v as *mut u32 as _),
+            Some(&mut size),
+        );
+    }
+    v != 0
 }
 
 /// Opens a URL with the shell (the browser, the Store). False when nothing handled it.

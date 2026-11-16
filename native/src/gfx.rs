@@ -281,6 +281,12 @@ pub struct Gfx {
     /// laid over it at the end of the frame.
     space: Space,
     ui: Option<Overlay>,
+    /// Mica (Settings > Appearance): the swap chain carries alpha and Windows' backdrop shows where the frame is
+    /// see-through (`theme::glass`).
+    glass: bool,
+    /// This frame's page is see-through (`begin` with an alpha under 1): under scRGB the photo layer holds the
+    /// page, so the UI layer starts empty whatever `begin_ui` is asked for.
+    glass_frame: std::cell::Cell<bool>,
     /// One per `push_fade`: the transform to put back, if it pushed a layer.
     fade_stack: std::cell::RefCell<Vec<Option<windows_numerics::Matrix3x2>>>,
     /// Where a format's first baseline sits in a box of a given height (by format and height): text is
@@ -311,6 +317,9 @@ struct Overlay {
     bitmap: ID2D1Bitmap1,
     photo: (ID3D11Texture2D, ID2D1Bitmap1),
     out: ID2D1Effect,
+    /// With Mica: where the UI draws, erased from the photo layer before `out` goes on (`out` is see-through
+    /// there, so laid over it would show the page twice).
+    erase: Option<ID2D1Effect>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -344,9 +353,9 @@ pub fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
 }
 
 impl Gfx {
-    pub fn attach(dev: Device, text: Text, hwnd: HWND, width: u32, height: u32, dpi: f32, space: Space) -> Result<Gfx> {
+    pub fn attach(dev: Device, text: Text, hwnd: HWND, width: u32, height: u32, dpi: f32, space: Space, glass: bool) -> Result<Gfx> {
         unsafe {
-            let swap = swap_chain(&dev, width, height, space.is_scrgb())?;
+            let swap = swap_chain(&dev, width, height, space.is_scrgb(), glass)?;
             let dxgi: IDXGIDevice = dev.d3d.cast()?;
             let comp: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
             let target = comp.CreateTargetForHwnd(hwnd, true)?;
@@ -372,6 +381,8 @@ impl Gfx {
                 checker: None,
                 space,
                 ui: None,
+                glass,
+                glass_frame: Default::default(),
                 fade_stack: Default::default(),
                 baselines: Default::default(),
                 layouts: Default::default(),
@@ -406,7 +417,7 @@ impl Gfx {
     /// before the visual shows it.
     pub fn switch_device(&mut self, dev: Device) -> Result<()> {
         unsafe {
-            let swap = swap_chain(&dev, self.size.0, self.size.1, self.space.is_scrgb())?;
+            let swap = swap_chain(&dev, self.size.0, self.size.1, self.space.is_scrgb(), self.glass)?;
             let brush = dev.dc.CreateSolidColorBrush(&rgb(0xFFFFFF), None)?;
             self.dev.dc.SetTarget(None);
             self.target = None;
@@ -433,7 +444,7 @@ impl Gfx {
         self.backdrop = None;
         if new_chain {
             unsafe {
-                let swap = swap_chain(&self.dev, self.size.0, self.size.1, self.space.is_scrgb())?;
+                let swap = swap_chain(&self.dev, self.size.0, self.size.1, self.space.is_scrgb(), self.glass)?;
                 self.dev.dc.SetTarget(None);
                 self.target = None;
                 self.swap = swap;
@@ -441,6 +452,30 @@ impl Gfx {
         }
         self.make_target()?;
         Ok(new_chain)
+    }
+
+    /// Mica on or off: a swap chain with alpha, or opaque as before (opaque lets Windows skip blending the
+    /// window). True when the chain changed: draw a frame and then `commit_swap`, as after `switch_device`.
+    pub fn set_glass(&mut self, glass: bool) -> Result<bool> {
+        if glass == self.glass {
+            return Ok(false);
+        }
+        self.glass = glass;
+        self.ui = None;
+        self.backdrop = None;
+        unsafe {
+            let swap = swap_chain(&self.dev, self.size.0, self.size.1, self.space.is_scrgb(), glass)?;
+            self.dev.dc.SetTarget(None);
+            self.target = None;
+            self.swap = swap;
+        }
+        self.make_target()?;
+        Ok(true)
+    }
+
+    /// The swap chain carries alpha (Mica).
+    pub fn glass(&self) -> bool {
+        self.glass
     }
 
     pub fn space(&self) -> &Space {
@@ -492,7 +527,7 @@ impl Gfx {
             let surface: IDXGISurface = self.swap.GetBuffer(0)?;
             let format = if self.space.is_scrgb() { DXGI_FORMAT_R16G16B16A16_FLOAT } else { DXGI_FORMAT_B8G8R8A8_UNORM };
             let props = D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: D2D1_PIXEL_FORMAT { format, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+                pixelFormat: D2D1_PIXEL_FORMAT { format, alphaMode: self.alpha_mode() },
                 dpiX: self.dpi,
                 dpiY: self.dpi,
                 bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
@@ -525,9 +560,18 @@ impl Gfx {
         }
     }
 
-    /// Starts a frame with the photo layer: `bg` fills the window. Under scRGB, `begin_ui` must follow once
-    /// the photo layer is drawn.
-    pub fn begin(&self, bg: u32) {
+    /// How the swap chain's pixels (and copies of them) hold alpha.
+    fn alpha_mode(&self) -> D2D1_ALPHA_MODE {
+        if self.glass { D2D1_ALPHA_MODE_PREMULTIPLIED } else { D2D1_ALPHA_MODE_IGNORE }
+    }
+
+    /// Starts a frame with the photo layer: `bg` fills the window, at `alpha` with Mica (Windows' backdrop shows
+    /// through), and `hole` is left clear (the explorer's card, whose own see-through fill goes there, so the
+    /// page doesn't show through it twice), but for `keep` (the preview's band cut out of the card). Under scRGB,
+    /// `begin_ui` must follow once the photo layer is drawn.
+    pub fn begin(&self, bg: u32, alpha: f32, hole: Option<D2D_RECT_F>, keep: Option<D2D_RECT_F>) {
+        let alpha = if self.glass { alpha.clamp(0.0, 1.0) } else { 1.0 };
+        self.glass_frame.set(alpha < 1.0);
         let frame = self.frame.get() + 1;
         self.frame.set(frame);
         if frame % LAYOUT_SWEEP == 0 {
@@ -540,7 +584,43 @@ impl Gfx {
         }
         unsafe {
             self.dev.dc.BeginDraw();
-            self.dev.dc.Clear(Some(&self.photo_rgb(bg)));
+            let page = D2D1_COLOR_F { a: alpha, ..self.photo_rgb(bg) };
+            self.dev.dc.Clear(Some(&page));
+            if let (true, Some(h)) = (alpha < 1.0, hole) {
+                self.dev.dc.SetTransform(&windows_numerics::Matrix3x2::identity());
+                self.fill_copy(h, D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 });
+                if let Some(k) = keep {
+                    self.fill_copy(k, page);
+                }
+            }
+        }
+    }
+
+    /// Fills `r` replacing what's there, alpha and all (a see-through surface over Mica doesn't pile onto the
+    /// one under it).
+    pub fn fill_copy(&self, r: D2D_RECT_F, color: D2D1_COLOR_F) {
+        unsafe {
+            self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            self.fill(r, color);
+            self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        }
+    }
+
+    /// `fill_round`, replacing what's there (`fill_copy`).
+    pub fn fill_round_copy(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F) {
+        unsafe {
+            self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            self.fill_round(r, radius, color);
+            self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        }
+    }
+
+    /// `fill_tab`, replacing what's there (`fill_copy`).
+    pub fn fill_tab_copy(&self, r: D2D_RECT_F, top: f32, flare: f32, color: D2D1_COLOR_F) {
+        unsafe {
+            self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            self.fill_tab(r, top, flare, color);
+            self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
         }
     }
 
@@ -554,6 +634,8 @@ impl Gfx {
         if self.ui.is_none() {
             self.ui = self.make_overlay().map_err(|e| crate::trace::mark(format!("UI layer failed: {e}"))).ok();
         }
+        // A see-through page is in the photo layer already (`begin`).
+        let backdrop = backdrop.filter(|_| !self.glass_frame.get());
         if let Some(o) = &self.ui {
             unsafe {
                 self.dev.dc.SetTarget(&o.bitmap);
@@ -589,15 +671,15 @@ impl Gfx {
             self.dev.d3d.CreateTexture2D(&desc, None, Some(&mut tex))?;
             let tex = tex.ok_or(windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
             let copy_props = D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_R16G16B16A16_FLOAT, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_R16G16B16A16_FLOAT, alphaMode: self.alpha_mode() },
                 dpiX: self.dpi,
                 dpiY: self.dpi,
                 bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
                 colorContext: std::mem::ManuallyDrop::new(None),
             };
             let copy = self.dev.dc.CreateBitmapFromDxgiSurface(&tex.cast::<IDXGISurface>()?, Some(&copy_props))?;
-            let out = ui_over(&self.dev.dc, &copy, &bitmap, self.space.white_scale())?;
-            Ok(Overlay { bitmap, photo: (tex, copy), out })
+            let (out, mask) = ui_over(&self.dev.dc, &copy, &bitmap, self.space.white_scale(), self.glass)?;
+            Ok(Overlay { bitmap, photo: (tex, copy), out, erase: self.glass.then_some(mask) })
         }
     }
 
@@ -611,6 +693,9 @@ impl Gfx {
             dc.Flush(None, None)?;
             let back: ID3D11Texture2D = self.swap.GetBuffer(0)?;
             self.dev.d3d.GetImmediateContext()?.CopyResource(&o.photo.0, &back);
+            if let Some(erase) = &o.erase {
+                dc.DrawImage(&erase.GetOutput()?, None, None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_DESTINATION_OUT);
+            }
             dc.DrawImage(&o.out.GetOutput()?, None, None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
             Ok(())
         }
@@ -1991,7 +2076,7 @@ impl Gfx {
                 let tex = tex.ok_or(windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
                 let surface: IDXGISurface = tex.cast()?;
                 let props = D2D1_BITMAP_PROPERTIES1 {
-                    pixelFormat: D2D1_PIXEL_FORMAT { format: desc.Format, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+                    pixelFormat: D2D1_PIXEL_FORMAT { format: desc.Format, alphaMode: self.alpha_mode() },
                     dpiX: self.dpi,
                     dpiY: self.dpi,
                     bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
@@ -2007,7 +2092,9 @@ impl Gfx {
             set_f32(&blur, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, radius)?;
             // Edges keep their colour rather than fading to nothing.
             set_u32(&blur, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_BORDER_MODE_HARD.0 as u32)?;
-            dc.DrawImage(&blur.GetOutput()?, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+            // In place of the frame (with Mica it's see-through: laid over, it would show twice).
+            let mode = if self.glass { D2D1_COMPOSITE_MODE_SOURCE_COPY } else { D2D1_COMPOSITE_MODE_SOURCE_OVER };
+            dc.DrawImage(&blur.GetOutput()?, None, None, D2D1_INTERPOLATION_MODE_LINEAR, mode);
             if let Some(bitmap) = &overlay {
                 dc.SetTarget(bitmap);
                 dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
@@ -2147,7 +2234,10 @@ fn to_scrgb(dc: &ID2D1DeviceContext, src: &ID2D1Image, ctx: &ID2D1ColorContext, 
 /// the light themes' page every partly covered pixel came out darker than a whole one (a card's hairline darker
 /// at its rounded corners than along its sides). The result covers only what the UI draws on; elsewhere the
 /// photo layer stays as it is (the round trip through sRGB would clip wide-gamut and HDR colours).
-fn ui_over(dc: &ID2D1DeviceContext, photo: &ID2D1Bitmap1, ui: &ID2D1Bitmap1, white_scale: f32) -> Result<ID2D1Effect> {
+///
+/// With Mica (`glass`) the photo layer is see-through where the page is, so the result is too: it's kept
+/// premultiplied, and returned with the mask of where the UI draws, which `flatten_ui` erases first.
+fn ui_over(dc: &ID2D1DeviceContext, photo: &ID2D1Bitmap1, ui: &ID2D1Bitmap1, white_scale: f32, glass: bool) -> Result<(ID2D1Effect, ID2D1Effect)> {
     unsafe {
         let srgb = dc.CreateColorContext(D2D1_COLOR_SPACE_SRGB, None)?;
         let best = dc.IsBufferPrecisionSupported(D2D1_BUFFER_PRECISION_32BPC_FLOAT).as_bool();
@@ -2161,15 +2251,15 @@ fn ui_over(dc: &ID2D1DeviceContext, photo: &ID2D1Bitmap1, ui: &ID2D1Bitmap1, whi
         let over = dc.CreateEffect(&CLSID_D2D1Composite)?;
         over.SetInput(0, &enc.GetOutput()?, true);
         over.SetInput(1, ui, true);
-        // Opaque now: straight and premultiplied are the same.
-        let lin = to_scrgb(dc, &over.GetOutput()?, &srgb, white_scale, false)?;
+        // Opaque now (without Mica): straight and premultiplied are the same.
+        let lin = to_scrgb(dc, &over.GetOutput()?, &srgb, white_scale, glass)?;
         // Where the UI draws anything at all.
         let mask = color_matrix(dc, &ui.cast()?, 0.0, 255.0, true)?;
         let cut = dc.CreateEffect(&CLSID_D2D1Composite)?;
         cut.SetInput(0, &lin.GetOutput()?, true);
         cut.SetInput(1, &mask.GetOutput()?, true);
         set_u32(&cut, D2D1_COMPOSITE_PROP_MODE.0 as u32, D2D1_COMPOSITE_MODE_DESTINATION_IN.0 as u32)?;
-        Ok(cut)
+        Ok((cut, mask))
     }
 }
 
@@ -2395,7 +2485,8 @@ fn set_interface<T: Interface>(e: &ID2D1Effect, index: u32, v: &T) -> Result<()>
 }
 
 /// An 8-bit swap chain for SDR, or a 16-bit float one in scRGB (linear, 1.0 = 80 nits).
-fn swap_chain(dev: &Device, width: u32, height: u32, scrgb: bool) -> Result<IDXGISwapChain1> {
+/// With `glass` it carries premultiplied alpha, for Mica behind it.
+fn swap_chain(dev: &Device, width: u32, height: u32, scrgb: bool, glass: bool) -> Result<IDXGISwapChain1> {
     unsafe {
         let dxgi: IDXGIDevice = dev.d3d.cast()?;
         let adapter = dxgi.GetAdapter()?;
@@ -2409,7 +2500,7 @@ fn swap_chain(dev: &Device, width: u32, height: u32, scrgb: bool) -> Result<IDXG
             BufferCount: 2,
             Scaling: DXGI_SCALING_STRETCH,
             SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-            AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+            AlphaMode: if glass { DXGI_ALPHA_MODE_PREMULTIPLIED } else { DXGI_ALPHA_MODE_IGNORE },
             ..Default::default()
         };
         let swap = factory.CreateSwapChainForComposition(&dev.d3d, &desc, None)?;
@@ -2507,7 +2598,7 @@ mod tests {
             // BGRA premultiplied: 0.8 grey at half coverage, the same grey whole, nothing.
             let ui_px = [102u8, 102, 102, 128, 204, 204, 204, 255, 0, 0, 0, 0];
             let ui = dc.CreateBitmap(D2D_SIZE_U { width: 3, height: 1 }, Some(ui_px.as_ptr() as _), 12, &props).unwrap();
-            let fx = ui_over(dc, &photo, &ui, white).unwrap();
+            let (fx, _) = ui_over(dc, &photo, &ui, white, false).unwrap();
             let out = read_f16(dc, &bake(dc, &fx.GetOutput().unwrap(), 3, 1).unwrap(), 3, 1);
             println!("{out:?}");
             let half = lin(102.0 / 255.0 + (1.0 - 128.0 / 255.0) * 0.9) * white;

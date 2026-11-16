@@ -231,14 +231,37 @@ impl App {
         Some(([(lay_first, shown_first), (lay_second, shown_second)], split))
     }
 
-    /// The list side of the explorer card: one pane, or two.
-    pub(super) fn draw_panes(&mut self, g: &Gfx, main: D2D_RECT_F, frame_inner: D2D_RECT_F) -> bool {
+    /// Two panes side by side: the left and right of the one with the keys in `main` (the list side), which the
+    /// preview's band goes under (not under both).
+    pub(super) fn pane_band_span(&mut self, main: D2D_RECT_F) -> Option<(f32, f32)> {
+        if !self.dual.as_ref().is_some_and(|d| d.across) {
+            return None;
+        }
+        let live_first = self.dual.as_ref()?.live_first;
+        let (rects, _) = self.pane_rects(main)?;
+        let live = if live_first { rects[0].1 } else { rects[1].1 };
+        Some((live.left, live.right))
+    }
+
+    /// The list side of the explorer card: one pane, or two. `band_cut`: the preview's band under the list, where
+    /// the pane over it stops (side by side the pane with the keys; stacked, the lower one; one pane, it).
+    pub(super) fn draw_panes(&mut self, g: &Gfx, main: D2D_RECT_F, frame_inner: D2D_RECT_F, band_cut: Option<f32>) -> bool {
         self.tab_drop.main = main;
         // The pane with the keys has no tab coming in (it may have been the other pane last frame).
         self.explorer.strip.incoming = None;
-        let Some((rects, split)) = self.pane_rects(main) else {
-            return self.draw_pane(g, main, frame_inner);
+        let across = self.dual.as_ref().is_some_and(|d| d.across);
+        let cut = |r: D2D_RECT_F| match band_cut {
+            Some(b) => D2D_RECT_F { bottom: b.max(r.top), ..r },
+            None => r,
         };
+        let room = if across { main } else { cut(main) };
+        let Some((mut rects, split)) = self.pane_rects(room) else {
+            return self.draw_pane(g, cut(main), frame_inner);
+        };
+        if across {
+            let i = if self.dual.as_ref().is_some_and(|d| d.live_first) { 0 } else { 1 };
+            rects[i] = (cut(rects[i].0), cut(rects[i].1));
+        }
         let now = Instant::now();
         let (live_first, closing, k) = {
             let d = self.dual.as_ref().unwrap();
@@ -300,7 +323,9 @@ impl App {
         let n = self.hits.len();
         g.push_clip(shown);
         g.push_fade(fade, 1.0, 0.0, 0.0);
+        self.drawing_other = true;
         let mut moving = self.draw_pane(g, lay, frame_inner);
+        self.drawing_other = false;
         g.pop_fade();
         g.pop_clip();
         let own = self.hits.items()[n..].to_vec();

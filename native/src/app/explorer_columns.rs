@@ -750,9 +750,9 @@ impl App {
             if lit || solid {
                 g.fill_round(row, 4.0, gfx::rgba(t.accent, SOLID));
             } else if selected || is_target {
-                g.fill_round(row, 4.0, if is_target { rgb(t.selected) } else { ui::selected_fill(keys) });
+                ui::surface(g, row, 4.0, if is_target { rgb(t.selected) } else { ui::selected_fill(keys) }, theme::GLASS_CARD);
             } else if hover > 0.0 {
-                g.fill_round(row, 4.0, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint });
+                ui::surface_over(g, row, 4.0, t.sidebar, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::GLASS_CARD);
             }
             let lit = lit || solid;
             if !lit {

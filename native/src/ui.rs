@@ -476,6 +476,41 @@ pub fn card(g: &Gfx, r: D2D_RECT_F) {
     stroke(g, r, 10.0, rgb(t.divider));
 }
 
+/// The explorer's card: `card`, or with Mica see-through (`theme::GLASS_CARD`) over Windows' backdrop.
+pub fn glass_card(g: &Gfx, r: D2D_RECT_F) {
+    if !theme::glass() {
+        return card(g, r);
+    }
+    let t = theme::t();
+    shadow(g, r, 10.0);
+    g.fill_round_copy(r, 10.0, rgba(t.sidebar, theme::GLASS_CARD));
+    stroke(g, r, 10.0, rgb(t.divider));
+}
+
+/// One of the explorer's surfaces (the sidebar, the tab strip, a stripe, a row's fill) in `c`, opaque: as it is,
+/// or with Mica at `alpha` (`theme::GLASS_CARD` or `GLASS_PANE`), replacing what's under it, so surfaces never
+/// pile up into something more solid.
+pub fn surface(g: &Gfx, r: D2D_RECT_F, radius: f32, c: D2D1_COLOR_F, alpha: f32) {
+    if theme::glass() {
+        g.fill_round_copy(r, radius, D2D1_COLOR_F { a: alpha, ..c });
+    } else {
+        g.fill_round(r, radius, c);
+    }
+}
+
+/// A fill fading in over one of the explorer's surfaces (`base`, drawn already; a hover coming on): `c` at its
+/// own alpha over it, or with Mica the two mixed by that alpha at `alpha`, in place of the base (laid over a
+/// see-through base, it would read more solid than the rows round it).
+pub fn surface_over(g: &Gfx, r: D2D_RECT_F, radius: f32, base: u32, c: D2D1_COLOR_F, alpha: f32) {
+    if theme::glass() {
+        let (b, k) = (rgb(base), c.a.clamp(0.0, 1.0));
+        let m = D2D1_COLOR_F { r: b.r + (c.r - b.r) * k, g: b.g + (c.g - b.g) * k, b: b.b + (c.b - b.b) * k, a: alpha };
+        g.fill_round_copy(r, radius, m);
+    } else {
+        g.fill_round(r, radius, c);
+    }
+}
+
 /// How strong the accent on the tab in front of a card with the keyboard is (half the full accent).
 pub const FOCUS_STRENGTH: f32 = 0.5;
 
