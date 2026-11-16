@@ -151,7 +151,9 @@ impl App {
                             return Some(LRESULT(ht as isize));
                         }
                     }
-                    if y < TITLE_H {
+                    // The title bar is the photo column's: over a card, the card's.
+                    let (tl, tr) = self.title_span();
+                    if y < TITLE_H && ((x >= tl && x <= tr) || self.hit(x, y).is_none()) {
                         return Some(LRESULT(HTCAPTION as isize));
                     }
                     // The toolbar's empty space between its buttons drags the window too, and

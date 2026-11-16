@@ -13,9 +13,9 @@ impl App {
         let (w, h) = self.size_dip();
         if self.chrome() {
             // Clean view gives the bars' room to the photo as they fade (`clean_k`).
-            // The status row sits under the photo's column only: the cards run to the bottom.
-            let top = TITLE_H * self.clean_k;
-            D2D_RECT_F { left: 0.0, top, right: w, bottom: h.max(top) }
+            // The title bar, toolbar, strip and status row sit over the photo's column only:
+            // the cards run the window's whole height.
+            D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h.max(1.0) }
         } else {
             D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h.max(1.0) }
         }
@@ -97,7 +97,7 @@ impl App {
         // Off the toolbar, and off the status row or the strip, by the cards' margin: the same 12 all round as
         // between the photo and a card (it touched the toolbar's buttons). Fullscreen has neither.
         let pad = self.preview_pad();
-        let bar = if self.chrome() { TOOLBAR_H * self.clean_k } else { 0.0 };
+        let bar = if self.chrome() { (TITLE_H + TOOLBAR_H) * self.clean_k } else { 0.0 };
         let top = (v.top + bar + pad).min(v.bottom - 1.0);
         // The strip sits under the photo's column only: the cards run down past it.
         let status = if self.chrome() { status_h() * self.clean_k } else { 0.0 };
@@ -106,13 +106,26 @@ impl App {
     }
 
     pub(super) fn caption_rect(&self, c: Caption) -> D2D_RECT_F {
-        let (w, _) = self.size_dip();
+        let (_, right) = self.title_span();
         let i = match c {
             Caption::Close => 1.0,
             Caption::Max => 2.0,
             Caption::Min => 3.0,
         };
-        rect(w - CAPTION_W * i, 0.0, CAPTION_W, TITLE_H)
+        rect(right - CAPTION_W * i, 0.0, CAPTION_W, TITLE_H)
+    }
+
+    /// The title bar's span: the photo's column, between the explorer and info cards, edge to edge (its caption
+    /// buttons at the right end, beside the info card when it's out). Edit mode, which puts the cards away, has the
+    /// window's width.
+    pub(super) fn title_span(&self) -> (f32, f32) {
+        let (w, _) = self.size_dip();
+        if self.edit.is_some() {
+            return (0.0, w);
+        }
+        let left = self.left_inset().min(w);
+        let right = (w - self.right_inset()).max(left + CAPTION_W * 3.0).min(w);
+        (left, right)
     }
 
     /// The toolbar's buttons' top edge: level with the cards' tops.
@@ -582,16 +595,16 @@ impl App {
 
     pub(super) fn draw_title(&mut self, g: &Gfx) {
         let t = theme::t();
-        let (w, _) = self.size_dip();
+        let (left, right) = self.title_span();
         if let Some(icon) = &self.icon {
-            let x = g.snap(16.0);
+            let x = g.snap(left + 16.0);
             let y = g.snap((TITLE_H - 16.0) / 2.0);
             g.draw_bitmap(icon, rect(x, y, 16.0, 16.0), 1.0);
         }
         // "photo.jpg - Looker" with a file up, as the window's own title is.
         let title = self.placeholder.as_ref().map(|p| p.path.as_path()).or(self.current_path()).map(|p| format!("{} - Looker", file_name(p))).unwrap_or_else(|| "Looker".into());
         let fg = if self.active { rgb(t.text) } else { rgb(t.placeholder) };
-        g.text(&wide(&title), &g.fonts.body, rect(44.0, 0.0, (w - 44.0 - CAPTION_W * 3.0 - 16.0).max(0.0), TITLE_H), fg, Align::Left);
+        g.text(&wide(&title), &g.fonts.body, rect(left + 44.0, 0.0, (right - left - 44.0 - CAPTION_W * 3.0 - 16.0).max(0.0), TITLE_H), fg, Align::Left);
 
         for (c, glyph) in [
             (Caption::Min, 0xE921u16),

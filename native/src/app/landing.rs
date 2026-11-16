@@ -197,7 +197,7 @@ impl App {
         let mut v = self.viewport();
         v.left = (v.left + self.left_inset()).min(v.right);
         // Under the toolbar, which sits over this column.
-        v.top = (v.top + TOOLBAR_H).min(v.bottom);
+        v.top = (v.top + TITLE_H + TOOLBAR_H).min(v.bottom);
         v.bottom = self.content_bottom().max(v.top);
         let entries = self.landing.entries.clone().unwrap_or_default();
         let has_recent = !entries.is_empty();
