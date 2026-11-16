@@ -291,3 +291,53 @@ mod tests {
         }
     }
 }
+
+// --- Open with Windows -------------------------------------------------------------------------------
+
+/// A shortcut's (`.lnk`) target, read without resolving it (no search for a moved target, no UI).
+pub fn link_target(path: &Path) -> Option<PathBuf> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+        return None;
+    }
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let file: IPersistFile = link.cast().ok()?;
+        file.Load(&HSTRING::from(path.as_os_str()), STGM_READ).ok()?;
+        let mut buf = [0u16; 32768];
+        link.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;
+        let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        (n > 0).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..n])))
+    }
+}
+
+/// Opens a file as File Explorer's double-click does: its default verb (a program runs, a document opens in its
+/// app, a file with no app gets Windows' "How do you want to open this file?"), started in its own folder. On a
+/// thread of its own: ShellExecuteEx can wait on SmartScreen or a slow handler. Errors are Windows' own dialogs.
+pub fn open_default(hwnd: HWND, path: &Path) {
+    let owner = hwnd.0 as isize;
+    let path = path.to_path_buf();
+    let _ = std::thread::Builder::new().name("open-default".into()).spawn(move || {
+        use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        }
+        let file = HSTRING::from(path.as_os_str());
+        let dir = path.parent().map(|d| HSTRING::from(d.as_os_str()));
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOASYNC,
+            hwnd: HWND(owner as _),
+            lpFile: PCWSTR(file.as_ptr()),
+            lpDirectory: dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        unsafe {
+            let _ = ShellExecuteExW(&mut info);
+        }
+    });
+}

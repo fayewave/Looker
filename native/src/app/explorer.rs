@@ -9,7 +9,7 @@
 //! and the drives, also trees); a narrower card shows it in place of the list behind a toggle.
 //!
 //! Click an image to open it; Ctrl-click and Shift-click select several; double-click (or Enter) a folder to
-//! list it. Up/Down walk the rows, opening files on the way. Dragging rows onto a folder (a row, a crumb, the
+//! list it, a file Looker doesn't show to open it with Windows (`shellverbs::open_default`). Up/Down walk the rows, opening files on the way. Dragging rows onto a folder (a row, a crumb, the
 //! sidebar) moves them (Ctrl copies), and Ctrl+C / Ctrl+X / Ctrl+V work with Explorer's clipboard; Ctrl+Z
 //! undoes (explorer_ops.rs). The listed folder is watched, so it stays live. An 8 px grip on the right border
 //! resizes the card (260–640, double-click resets).
@@ -2370,6 +2370,19 @@ impl App {
         } else if r.is_folder() {
             let place = self.row_place(&r);
             self.explorer_go(place, true);
+        } else if r.kind == Kind::Other && !r.is_device() && self.explorer.place != Some(Place::RecycleBin) {
+            // A file Looker doesn't show opens as in File Explorer: a program runs, a document
+            // opens in its app; a shortcut to a folder goes there in Looker. The row is picked, the preview left be.
+            let e = &mut self.explorer;
+            e.cursor = Some(r.path.clone());
+            e.anchor = Some(r.path.clone());
+            e.selected = [explorer::norm(&r.path)].into();
+            e.reveal = Some(vi);
+            match crate::shellverbs::link_target(&r.path).filter(|t| t.is_dir()) {
+                Some(dir) => self.explorer_go(Place::Folder(dir), true),
+                None => crate::shellverbs::open_default(self.hwnd, &r.path),
+            }
+            self.invalidate();
         } else {
             // Browse mode stays as it is (it used to drop back to the card). A closed preview
             // opens again with it.
@@ -2801,6 +2814,8 @@ impl App {
             self.explorer.came_from = Some(p.clone());
             if crate::format::is_supported(&p) {
                 self.open_file(p);
+            } else {
+                crate::shellverbs::open_default(self.hwnd, &p);
             }
         }
     }

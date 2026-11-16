@@ -518,7 +518,7 @@ impl App {
                         skip.push("edit");
                     }
                 }
-                Kind::Other => e.push(item(Action::OpenItem, 0xE8A7, "Preview", None, true)),
+                Kind::Other => e.push(item(Action::OpenItem, 0xE8A7, "Open", Some("Enter"), true)),
             }
         }
         // Open with, Share and Print (shellverbs.rs), as Explorer's menu has them: files only, Open with for one

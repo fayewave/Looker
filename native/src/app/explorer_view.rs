@@ -772,7 +772,7 @@ impl App {
                     ui::stroke(g, row, 4.0, gfx::rgba(t.accent, hover));
                 }
             }
-            let faded = if r.kind == Kind::Other || r.hidden || self.explorer.is_cut(&r.path) { 0.45 } else { 1.0 };
+            let faded = if r.hidden || self.explorer.is_cut(&r.path) { 0.45 } else { 1.0 };
             // On the solid accent everything is white.
             let ink = |c: u32| if lit { rgb(t.on_accent) } else { gfx::rgba(c, faded) };
             let RowLook { badge, is_audio, is_text, .. } = row_look(&r, icon_h);
@@ -909,7 +909,7 @@ impl App {
 
     /// A row's picture in `ib`: its thumbnail (with a play badge, and a video's length when there's room), else
     /// Looker's red icon for the type, Windows' icon for a folder, drive or file Looker can't open, else a glyph.
-    /// `lit`: on the solid accent (everything white); `faded`: a cut or unsupported file's opacity.
+    /// `lit`: on the solid accent (everything white); `faded`: a cut or hidden file's opacity.
     pub(super) fn draw_row_icon(&mut self, g: &Gfx, r: &explorer::Row, ib: D2D_RECT_F, lit: bool, faded: f32, meta: Option<&Meta>) {
         self.draw_row_icon_sized(g, r, ib, lit, faded, meta, 48.0);
     }

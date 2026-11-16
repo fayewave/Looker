@@ -435,7 +435,7 @@ impl App {
                     ui::stroke(g, shape, 5.0, gfx::rgba(t.accent, hover));
                 }
             }
-            let faded = if r.kind == Kind::Other || r.hidden || self.explorer.is_cut(&r.path) { 0.45 } else { 1.0 };
+            let faded = if r.hidden || self.explorer.is_cut(&r.path) { 0.45 } else { 1.0 };
             let ink = |c: u32| if lit { rgb(t.on_accent) } else { gfx::rgba(c, faded) };
             let meta = self.explorer.meta.get(&explorer::norm(&r.path)).cloned();
             let renaming = self.explorer.rename.as_ref().is_some_and(|(p, _)| explorer::same_path(p, &r.path));
