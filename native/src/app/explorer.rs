@@ -1249,6 +1249,17 @@ impl App {
     /// Closes the preview (the explorer takes the whole window, in browse mode) or opens it again, showing the row
     /// with the cursor.
     pub(super) fn toggle_preview(&mut self) {
+        // Open under the other of two panes side by side: it comes under this one (the one with the keys), showing
+        // this pane's cursor, rather than closing (the other pane's button closed it).
+        if !self.preview_closed()
+            && let Some(d) = self.dual.as_mut().filter(|d| d.across && !d.band_under(d.live_first))
+        {
+            d.band_first = Some(d.live_first);
+            self.layout_changed();
+            self.preview_cursor();
+            self.invalidate();
+            return;
+        }
         let close = !self.preview_closed();
         self.settings.preview_closed = close;
         settings::save(&self.settings);

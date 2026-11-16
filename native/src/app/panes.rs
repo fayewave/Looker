@@ -141,7 +141,21 @@ fn r_h(r: &D2D_RECT_F) -> f32 {
     r.bottom - r.top
 }
 
+impl Dual {
+    /// The preview's band is under the first pane (`first`) or the second: side by side, the pane it opened in;
+    /// stacked it runs under both.
+    pub fn band_under(&self, first: bool) -> bool {
+        !self.across || self.band_first.unwrap_or(self.live_first) == first
+    }
+}
+
 impl App {
+    /// The pane being drawn (the one with the keys, or the other while `drawing_other`) has the preview's band
+    /// under it: always with one pane.
+    pub(super) fn band_under_drawing_pane(&self) -> bool {
+        self.dual.as_ref().filter(|d| !d.closing).is_none_or(|d| d.band_under(d.live_first != self.drawing_other))
+    }
+
     // --- Panes: focus, the other one's work -----------------------------------------------------------------
 
     /// Two panes showing (not one folding away).

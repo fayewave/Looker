@@ -494,9 +494,10 @@ impl App {
         let layout_open = matches!(self.menu, Some((menus::MenuKind::Layout, _)));
         let glyph = self.explorer.look.layout.label().1;
         self.nav_button(g, rect(rx, y, NAV, NAV), Hit::ExplorerLayout, glyph, true, layout_open);
-        // The preview: lit while it shows; a click closes it (the explorer takes the window) or opens it again.
+        // The preview: lit while it shows under this pane; a click closes it (the explorer takes the window), opens
+        // it again, or (two panes side by side, it under the other) brings it under this one.
         rx -= NAV + 2.0;
-        let shown = !self.preview_closed();
+        let shown = !self.preview_closed() && self.band_under_drawing_pane();
         self.nav_button(g, rect(rx, y, NAV, NAV), Hit::ExplorerPreview, 0xE90D, true, shown);
         // The crumbs always have a row of their own under the buttons.
         let (cx0, cx1, cy) = (main.left + 8.0, main.right - 8.0, y + NAV + 4.0);
