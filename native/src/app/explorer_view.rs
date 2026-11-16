@@ -211,8 +211,13 @@ impl App {
             return false;
         }
         self.hits.add(Hit::ExplorerCard, card);
-        ui::card(g, card);
-        let inner = D2D_RECT_F { left: card.left + 1.0, top: card.top + 1.0, right: card.right - 1.0, bottom: card.bottom - 1.0 };
+        // Its frame runs on past the window's left and bottom edges, so only the top right corner is rounded and
+        // there's no outline along the window's sides.
+        const OFF: f32 = 16.0;
+        let frame = D2D_RECT_F { left: card.left - OFF, bottom: card.bottom + OFF, ..card };
+        ui::card(g, frame);
+        let inner = D2D_RECT_F { left: card.left, top: card.top + 1.0, right: card.right - 1.0, bottom: card.bottom };
+        let frame_inner = D2D_RECT_F { left: frame.left + 1.0, top: frame.top + 1.0, right: frame.right - 1.0, bottom: frame.bottom - 1.0 };
         let w = inner.right - inner.left;
         g.push_clip(inner);
         // Never dimmed without the keyboard (2026-11-13; it was, 2026-11-12): the selection's colour and the
@@ -232,7 +237,7 @@ impl App {
         let side = D2D_RECT_F { right: inner.left + side_w, ..inner };
         // Its own fill, a step further from the page than the list's (theme `pane`), inside the card's corners.
         g.push_clip(side);
-        g.fill_round(inner, 9.0, rgb(theme::t().pane));
+        g.fill_round(frame_inner, 9.0, rgb(theme::t().pane));
         // Open: the sections at their full width (so nothing reflows as it eases), cut off at its edge; folded,
         // the strip's icons. Each fades over the other.
         if open > 0.0 {
