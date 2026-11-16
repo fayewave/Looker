@@ -1048,6 +1048,14 @@ impl App {
         }
         let why = self.missing_extension.as_ref().and_then(|(_, e)| e.as_ref()).map(|e| e.why);
         let cy = (a.top + a.bottom) / 2.0;
+        // Its decoder crashed or hung in a decode host (decodehost.rs): said so, Looker carried on.
+        if let Some(crash) = self.viewer.current.as_ref().and_then(|(p, s)| crate::decodehost::crashed(p, *s)) {
+            let cx = (a.left + a.right) / 2.0;
+            let w = (a.right - a.left - 32.0).clamp(1.0, 480.0);
+            g.text(&wide("Can't display this file"), &g.fonts.title, rect(cx - w / 2.0, cy - 24.0, w, 22.0), rgb(theme::t().text), Align::Center);
+            g.text(&wide(crash), &g.fonts.body, rect(cx - w / 2.0, cy + 6.0, w, 20.0), rgb(theme::t().label), Align::Center);
+            return;
+        }
         let Some(why) = why else {
             g.text(&wide("Can't display this file"), &g.fonts.body, a, rgb(theme::t().label), Align::Center);
             return;

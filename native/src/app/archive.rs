@@ -188,7 +188,7 @@ impl ArchiveView {
         std::thread::Builder::new()
             .name("archive-list".into())
             .spawn(move || {
-                let r = arc::list(&p);
+                let r = crate::decodehost::list_archive(&p);
                 if let Ok(mut l) = l.lock() {
                     *l = Some(r);
                 }

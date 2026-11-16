@@ -902,6 +902,21 @@ impl App {
         self.viewer.current.as_ref().map(|(p, _)| p.as_path())
     }
 
+    /// Whether the file showing may be opened in Looker's own process too (its player, its 3D mesh): Some(true)
+    /// once its still came back from a decode host, whatever it said (or decodes run in Looker anyway), Some(false)
+    /// when it crashed or hung the host, None while the still is on its way. The host's read is the canary
+    /// (decodehost.rs).
+    pub(super) fn host_vouches(&self) -> Option<bool> {
+        let (path, stamp) = self.viewer.current.as_ref()?;
+        if crate::decodehost::crashed(path, *stamp).is_some() {
+            return Some(false);
+        }
+        if !crate::decodehost::active() || self.viewer.current_entry().is_some() || self.viewer.error.is_some() {
+            return Some(true);
+        }
+        None
+    }
+
     /// A drag on a video moves the window (videos only) when there's nothing to pan: at fit,
     /// not in fullscreen.
     pub(super) fn drag_moves_window(&self) -> bool {
@@ -1081,6 +1096,8 @@ impl App {
     fn on_decoded(&mut self) {
         let out = self.viewer.on_results(self.gfx.as_ref());
         self.apply(out);
+        // A model's mesh waits for its still (`host_vouches`).
+        self.sync_model();
     }
 
     fn step(&mut self, delta: isize) {

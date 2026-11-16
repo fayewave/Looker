@@ -13,6 +13,7 @@ mod clipboard;
 mod code;
 mod colour;
 mod decode;
+mod decodehost;
 mod describe;
 mod dvd;
 mod engine;
@@ -74,6 +75,11 @@ fn main() {
     // `--shell-menu-host`: Windows' right-click menus built in a process of their own (shellmenu.rs).
     if std::env::args_os().nth(1).is_some_and(|a| a == "--shell-menu-host") {
         shellmenu::host_main();
+        return;
+    }
+    // `--decode-host mta|sta`: decoders and thumbnails in a process of their own (decodehost.rs).
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--decode-host") {
+        decodehost::host_main(std::env::args_os().nth(2).is_some_and(|a| a == "sta"));
         return;
     }
     // `--set-open-folders on|off`: "Open folders in Looker" switched without a window (scripts, and before an

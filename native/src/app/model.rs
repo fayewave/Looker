@@ -114,6 +114,11 @@ impl App {
         if self.model.as_ref().is_some_and(|m| m.path == path) {
             return;
         }
+        // Read in Looker only once a decode host has read it (its still): `on_decoded` comes back here.
+        if self.host_vouches() != Some(true) {
+            self.model = None;
+            return;
+        }
         self.model = Some(ModelView {
             path: path.clone(),
             mesh: None,

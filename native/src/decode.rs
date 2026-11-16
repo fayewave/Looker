@@ -187,10 +187,12 @@ impl Pool {
             let (bw, bh) = engine::box_for(job.key.bucket);
             // The placeholder tier is a still first frame, even for an animation.
             let still = job.key.bucket == engine::LOW;
-            let result = match &factory {
+            // In a decode host (decodehost.rs: a crash there takes only that file), else here.
+            let hosted = crate::decodehost::decode(&job.key.path, job.key.stamp, bw, bh, still, &self.output());
+            let result = hosted.unwrap_or_else(|| match &factory {
                 Some(f) => crate::imaging::decode_for_screen(f, &job.key.path, bw, bh, still, &self.output()),
                 None => Err("WIC is unavailable".into()),
-            }
+            })
             .map(|mut d| {
                 // ~1 ms for a screen-size decode; the info card then has it the moment the image lands.
                 // An HDR decode brings its own (of its SDR rendition).

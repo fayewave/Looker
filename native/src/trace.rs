@@ -35,6 +35,21 @@ pub fn mark(what: impl AsRef<str>) {
     }
 }
 
+/// Everything marked so far, taken out of the buffer (a decode host sends its lines to Looker: decodehost.rs).
+pub fn take() -> Vec<String> {
+    LINES.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default()
+}
+
+/// Lines another process marked (`take`), into this one's buffer under `from`.
+pub fn adopt(from: &str, lines: Vec<String>) {
+    if lines.is_empty() {
+        return;
+    }
+    if let Ok(mut l) = LINES.lock() {
+        l.extend(lines.into_iter().map(|line| format!("{line}  ({from})")));
+    }
+}
+
 /// Appends everything marked so far to the log file and clears the buffer.
 pub fn flush(reason: &str) {
     let lines = match LINES.lock() {

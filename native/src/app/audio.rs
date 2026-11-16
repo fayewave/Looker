@@ -157,7 +157,9 @@ impl AudioView {
 impl App {
     /// After every navigation and before each frame: an audio file on screen gets its view (and scan).
     pub(super) fn prepare_audio(&mut self, g: &Gfx) {
-        let want = self.video.as_ref().filter(|v| v.audio && self.placeholder.is_none()).map(|v| v.path.clone());
+        // The scan reads in Looker: only once a decode host has read the file (its still) without crashing.
+        let vouched = self.host_vouches() == Some(true);
+        let want = self.video.as_ref().filter(|v| v.audio && self.placeholder.is_none() && vouched).map(|v| v.path.clone());
         if self.audio_view.as_ref().map(|a| &a.path) != want.as_ref() {
             self.audio_view = want.map(|path| AudioView {
                 scan: Scan::start(&path, None),

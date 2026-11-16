@@ -115,7 +115,8 @@ impl Pool {
                     q = self.wake.wait(q).unwrap();
                 }
             };
-            let image = load(wic.as_ref(), &job);
+            // In a decode host (decodehost.rs) unless none can be had.
+            let image = crate::decodehost::thumb(&job).unwrap_or_else(|| load(wic.as_ref(), &job));
             self.results.lock().unwrap().push(Done { job, image });
             let h = self.hwnd.load(Ordering::Acquire);
             unsafe {
@@ -125,7 +126,7 @@ impl Pool {
     }
 }
 
-fn load(wic: Option<&IWICImagingFactory>, job: &Job) -> Option<(u32, u32, Vec<u8>)> {
+pub(crate) fn load(wic: Option<&IWICImagingFactory>, job: &Job) -> Option<(u32, u32, Vec<u8>)> {
     let ours = || -> Option<(u32, u32, Vec<u8>)> {
         let d = crate::imaging::decode(wic?, &job.path, job.size, job.size, true).ok()?;
         Some((d.width, d.height, d.frames.into_iter().next()?.pixels))

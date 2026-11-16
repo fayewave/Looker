@@ -559,8 +559,18 @@ impl App {
         let (volume, muted, autoplay) = (self.settings.video_volume, self.sound_off(), self.settings.video_autoplay || slideshow);
         let (loop_secs, resume_on) = (self.settings.video_loop_secs, self.settings.video_resume);
         let mut toast = None;
+        let vouched = self.host_vouches();
         let Some(v) = self.video.as_mut().filter(|v| !v.failed) else { return };
         if v.player.is_none() {
+            // Opened in Looker only once a decode host has read it without crashing (its still).
+            match vouched {
+                None => return,
+                Some(false) => {
+                    v.failed = true;
+                    return;
+                }
+                Some(true) => {}
+            }
             // The first ~200 ms after launch draw on WARP: wait for the hardware device to decode on its GPU.
             if !v.audio && g.is_warp() && !HW_FAILED.load(Ordering::Relaxed) {
                 return;
