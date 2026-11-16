@@ -4,6 +4,11 @@
 //! (merged into Looker's menu, in its style). The rows last shown for the same kind of item in the same
 //! folder show straight away from a cache and are swapped for the fresh ones (usually the same) when they come; a
 //! row picked before then runs once they do, matched by its labels and verb.
+//!
+//! Otherwise their room is kept from the start (the menu grew when they came): as many rows and
+//! separators as Windows gave the same kind of item last time (anywhere), as wide, drawn as spinner rows
+//! (`Entry::Loading`) that the real rows replace in place. Those shapes are saved (`menu-shapes.txt` in the data
+//! folder) so the first menu after a launch is the right size too.
 
 use std::collections::HashMap;
 
@@ -24,8 +29,9 @@ enum Row {
 pub(super) struct ShellRows {
     /// The newest request.
     req: u64,
-    /// Its cache key (`cache_key`).
+    /// Its cache key (`cache_key`), and its kind of item's (`kind_key`).
     key: String,
+    kind_key: String,
     /// The open menu shows rows for this request, and is this kind (cleared when the menu goes).
     showing: Option<(u64, MenuKind)>,
     /// Looker's own entries of the open menu, for putting it together again when the rows arrive.
@@ -41,7 +47,44 @@ pub(super) struct ShellRows {
     at: POINT,
     /// The rows last seen per cache key.
     cache: HashMap<String, Vec<Row>>,
+    /// The open menu shows spinner rows for Windows' (none cached for this folder yet).
+    loading: bool,
+    /// Per kind of item (`kind_key`), the shape Windows' rows had last time ('i' a row, '-' a separator) and the
+    /// whole menu's width; read from the data folder on first use.
+    shapes: Option<HashMap<String, (String, f32)>>,
 }
+
+/// Before any is known: six rows, Looker's own width.
+const SHAPE_GUESS: &str = "iiiiii";
+
+fn shapes_file() -> Option<std::path::PathBuf> {
+    crate::settings::data_dir().map(|d| d.join("menu-shapes.txt"))
+}
+
+fn read_shapes() -> HashMap<String, (String, f32)> {
+    let Some(text) = shapes_file().and_then(|f| std::fs::read_to_string(f).ok()) else { return HashMap::new() };
+    text.lines()
+        .filter_map(|l| {
+            let mut p = l.split('\t');
+            let (k, shape, w) = (p.next()?, p.next()?, p.next()?.parse().ok()?);
+            shape.chars().all(|c| c == 'i' || c == '-').then(|| (k.to_string(), (shape.to_string(), w)))
+        })
+        .collect()
+}
+
+fn write_shapes(shapes: &HashMap<String, (String, f32)>) {
+    let Some(f) = shapes_file() else { return };
+    let mut keys: Vec<&String> = shapes.keys().collect();
+    keys.sort();
+    let text: String = keys.into_iter().map(|k| format!("{k}\t{}\t{:.0}\n", shapes[k].0, shapes[k].1)).collect();
+    let _ = std::fs::write(f, text);
+}
+
+/// The shape of a list of rows: 'i' each row (a submenu is one), '-' each separator.
+fn shape_of(rows: &[Row]) -> String {
+    rows.iter().map(|r| if matches!(r, Row::Separator) { '-' } else { 'i' }).collect()
+}
+
 
 /// Rows and their ids from the shell's nodes; each item keyed by the labels of its submenus, its own, and its verb.
 fn rows(nodes: Vec<Node>, prefix: &str, ids: &mut HashMap<String, u16>) -> Vec<Row> {
@@ -74,6 +117,14 @@ fn entries(rows: &[Row], keys: &mut Vec<String>) -> Vec<Entry<Action>> {
             Row::Sub { label, children } => Entry::Sub(None, label.clone(), entries(children, keys)),
         })
         .collect()
+}
+
+/// The kind of item alone (`cache_key` without the folder): what the spinner rows' shape is filed under.
+fn kind_key(target: &Target) -> String {
+    match target {
+        Target::Background(_) => "bg".into(),
+        _ => cache_key(target).splitn(2, '|').nth(1).unwrap_or_default().to_string(),
+    }
 }
 
 /// What the cached rows are filed under: the folder, and the kind of item (a file type, folder, drive, a mix),
@@ -110,6 +161,7 @@ impl App {
         let s = &mut self.shell;
         s.req += 1;
         s.key = cache_key(&target);
+        let kind_key = kind_key(&target);
         s.ids = None;
         s.pending = None;
         s.at = unsafe {
@@ -119,8 +171,16 @@ impl App {
         };
         s.shown = s.cache.get(&s.key).cloned().unwrap_or_default();
         s.own = own.clone();
+        // None cached for this folder: spinner rows in the shape this kind of item had (anywhere), as wide.
+        s.loading = !s.cache.contains_key(&s.key);
+        s.kind_key = kind_key;
+        let width = if s.loading { s.shapes.get_or_insert_with(read_shapes).get(&s.kind_key).map_or(0.0, |v| v.1) } else { 0.0 };
         let entries = self.shell_entries();
         self.show_menu(kind.clone(), entries, x, y);
+        let (w, h) = self.size_dip();
+        if let Some((_, m)) = self.menu.as_mut() {
+            m.widen(width, rect(0.0, 0.0, w, h));
+        }
         self.shell.showing = Some((self.shell.req, kind));
         shellmenu::request(self.hwnd, self.shell.req, target, extended);
     }
@@ -130,7 +190,13 @@ impl App {
         let s = &mut self.shell;
         let mut e = s.own.clone();
         s.keys.clear();
-        if !s.shown.is_empty() {
+        if s.loading {
+            let shape = s.shapes.get_or_insert_with(read_shapes).get(&s.kind_key).map_or(SHAPE_GUESS.to_string(), |v| v.0.clone());
+            if !shape.is_empty() {
+                e.push(Entry::Separator);
+                e.extend(shape.chars().map(|c| if c == '-' { Entry::Separator } else { Entry::Loading }));
+            }
+        } else if !s.shown.is_empty() {
             e.push(Entry::Separator);
             e.extend(entries(&s.shown, &mut s.keys));
         }
@@ -156,7 +222,25 @@ impl App {
             return;
         }
         let open = self.menu.as_ref().map(|(k, _)| k);
-        if self.shell.showing.as_ref().is_none_or(|(r, k)| *r != b.req || open != Some(k)) || self.shell.shown == fresh {
+        let showing = self.shell.showing.as_ref().is_some_and(|(r, k)| *r == b.req && open == Some(k));
+        let was_loading = std::mem::take(&mut self.shell.loading);
+        // This kind of item's shape and the whole menu's width, for the next one's spinner rows.
+        let shape = shape_of(&fresh);
+        let mut all = self.shell.own.clone();
+        if !fresh.is_empty() {
+            all.push(Entry::Separator);
+            all.extend(entries(&fresh, &mut Vec::new()));
+        }
+        if let Some(g) = &self.gfx {
+            let width = ui::Menu::natural_width(g, &all);
+            let kind_key = self.shell.kind_key.clone();
+            let shapes = self.shell.shapes.get_or_insert_with(read_shapes);
+            if shapes.get(&kind_key).is_none_or(|(s, w)| *s != shape || (w - width).abs() > 0.5) {
+                shapes.insert(kind_key, (shape, width));
+                write_shapes(shapes);
+            }
+        }
+        if !showing || (self.shell.shown == fresh && !was_loading) {
             return;
         }
         self.shell.shown = fresh;

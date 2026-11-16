@@ -1032,6 +1032,9 @@ pub enum Entry<A> {
     /// A row with a chevron that opens a menu of its own beside it (the video's Audio track): its glyph, label
     /// and entries.
     Sub(Option<u16>, String, Vec<Entry<A>>),
+    /// A row still on its way (Windows' own items, `shellitems.rs`): a spinner and a faint bar where its icon and
+    /// label will be, holding its room so the menu doesn't grow when it comes.
+    Loading,
 }
 
 /// A submenu's rows are hit as `Hit::MenuItem(MENU_SUB + i)`, its menu's entry `i`.
@@ -1045,7 +1048,7 @@ fn entry_h<A>(e: &Entry<A>) -> f32 {
         Entry::Item(_) | Entry::Sub(..) => menu_row(),
         Entry::Separator => MENU_SEP,
         Entry::Swatches(_) => MENU_SWATCHES,
-        Entry::Heading(_) | Entry::Stepper(_) => menu_row(),
+        Entry::Heading(_) | Entry::Stepper(_) | Entry::Loading => menu_row(),
     }
 }
 
@@ -1093,7 +1096,7 @@ fn menu_room(bounds: D2D_RECT_F) -> f32 {
 }
 
 impl<A: Copy> Menu<A> {
-    fn natural_width(g: &Gfx, entries: &[Entry<A>]) -> f32 {
+    pub fn natural_width(g: &Gfx, entries: &[Entry<A>]) -> f32 {
         let icons = entries.iter().any(|e| matches!(e, Entry::Item(i) if i.glyph.is_some()) || matches!(e, Entry::Sub(Some(_), ..)));
         let checks = entries.iter().any(|e| matches!(e, Entry::Item(i) if i.check.is_some()));
         let label_x = if icons { MENU_LABEL_X_ICONS } else { MENU_LABEL_X };
@@ -1197,6 +1200,25 @@ impl<A: Copy> Menu<A> {
         if (to - self.scroll).abs() > 0.01 {
             self.ease_scroll(to);
         }
+    }
+
+    /// At least `width` wide (room kept for rows still coming), growing away from the corner it opened at and
+    /// kept inside `bounds`.
+    pub fn widen(&mut self, width: f32, bounds: D2D_RECT_F) {
+        let width = width.ceil();
+        if width <= self.width {
+            return;
+        }
+        // Opened leftwards of the pointer (its corner on its right): it grows to the left.
+        if self.origin.0 > self.x + 1.0 {
+            self.x -= width - self.width;
+            self.origin.0 = self.x + width;
+        }
+        self.width = width;
+        if self.x + width > bounds.right - 4.0 {
+            self.x = bounds.right - 4.0 - width;
+        }
+        self.x = self.x.max(bounds.left + 4.0);
     }
 
     /// Entry `i` opens a submenu.
@@ -1339,7 +1361,7 @@ impl<A: Copy> Menu<A> {
             Some((at, _)) => motion::progress(at) < 1.0,
             None => motion::progress(self.opened) < 1.0,
         };
-        own || self.scroll_moving() || self.sub.as_ref().is_some_and(|(_, s)| s.moving()) || self.sub_out.as_ref().is_some_and(|s| s.moving())
+        own || self.scroll_moving() || self.entries.iter().any(|e| matches!(e, Entry::Loading)) || self.sub.as_ref().is_some_and(|(_, s)| s.moving()) || self.sub_out.as_ref().is_some_and(|s| s.moving())
     }
 
     /// Item rects, by entry index.
@@ -1486,6 +1508,21 @@ impl<A: Copy> Menu<A> {
                 }
                 Entry::Heading(text) => {
                     label(g, text, &g.fonts.body, rect(panel.left + MENU_LABEL_X, y + 2.0, self.width - MENU_LABEL_X - 14.0, menu_row()), rgb(raised.placeholder), Align::Left);
+                    y += menu_row();
+                    continue;
+                }
+                Entry::Loading => {
+                    // A turning arc in the icon's place, and a faint bar of a label's length (varied by row).
+                    let (cx, cy) = (panel.left + MENU_ICON_X + 8.0, y + menu_row() / 2.0);
+                    let turn = self.opened.elapsed().as_secs_f32() * std::f32::consts::TAU * 1.1;
+                    let pts: Vec<(f32, f32)> = (0..=18).map(|k| {
+                        let a = turn + k as f32 / 18.0 * std::f32::consts::PI * 1.5;
+                        (cx + 5.0 * a.cos(), cy + 5.0 * a.sin())
+                    }).collect();
+                    g.polyline(&pts, rgb(raised.placeholder), 1.6);
+                    let share = [0.55, 0.4, 0.65, 0.45, 0.5, 0.35][i % 6];
+                    let bw = ((self.width - label_x - 20.0) * share).max(24.0);
+                    g.fill_round(rect(panel.left + label_x, cy - 4.0, bw, 8.0), 4.0, faded(rgb(raised.placeholder), 0.28));
                     y += menu_row();
                     continue;
                 }
