@@ -154,10 +154,11 @@ impl App {
                     if y < TITLE_H {
                         return Some(LRESULT(HTCAPTION as isize));
                     }
-                    // The toolbar's empty space between its buttons drags the window too,
-                    // unless something over it takes the click (a menu or dialog closing, Settings).
+                    // The toolbar's empty space between its buttons drags the window too, and
+                    // the gap above the cards, unless something over it takes the click (a menu or dialog closing,
+                    // Settings).
                     if y < TITLE_H + TOOLBAR_H
-                        && self.hit(x, y).is_none()
+                        && matches!(self.hit(x, y), None | Some(Hit::Viewport))
                         && self.menu.is_none()
                         && self.dialog.is_none()
                         && !self.page_open()

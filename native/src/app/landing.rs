@@ -196,6 +196,8 @@ impl App {
         // Right of the explorer card while it's out, moving with its slide.
         let mut v = self.viewport();
         v.left = (v.left + self.left_inset()).min(v.right);
+        // Under the toolbar, which sits over this column.
+        v.top = (v.top + TOOLBAR_H).min(v.bottom);
         let entries = self.landing.entries.clone().unwrap_or_default();
         let has_recent = !entries.is_empty();
 

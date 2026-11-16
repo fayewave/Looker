@@ -13,7 +13,7 @@ impl App {
         let (w, h) = self.size_dip();
         if self.chrome() {
             // Clean view gives the bars' room to the photo as they fade (`clean_k`).
-            let (top, status) = ((TITLE_H + TOOLBAR_H) * self.clean_k, status_h() * self.clean_k);
+            let (top, status) = (TITLE_H * self.clean_k, status_h() * self.clean_k);
             D2D_RECT_F { left: 0.0, top, right: w, bottom: (h - status - self.bottom_inset()).max(top) }
         } else {
             D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: (h - self.bottom_inset()).max(1.0) }
@@ -96,7 +96,8 @@ impl App {
         // Off the toolbar, and off the status row or the strip, by the cards' margin: the same 12 all round as
         // between the photo and a card (it touched the toolbar's buttons). Fullscreen has neither.
         let pad = self.preview_pad();
-        let top = (v.top + pad).min(v.bottom - 1.0);
+        let bar = if self.chrome() { TOOLBAR_H * self.clean_k } else { 0.0 };
+        let top = (v.top + bar + pad).min(v.bottom - 1.0);
         let bottom = (v.bottom - pad).max(top + 1.0);
         D2D_RECT_F { left, top, right: (v.right - self.right_inset()).max(left + 1.0), bottom }
     }
@@ -111,9 +112,18 @@ impl App {
         rect(w - CAPTION_W * i, 0.0, CAPTION_W, TITLE_H)
     }
 
-    /// The toolbar's buttons' top edge: centred in the toolbar.
+    /// The toolbar's buttons' top edge: level with the cards' tops.
     pub(super) fn toolbar_y() -> f32 {
-        TITLE_H + (TOOLBAR_H - BUTTON_H) / 2.0
+        TITLE_H + TOOLBAR_GAP
+    }
+
+    /// The span the toolbar's buttons run across: the photo's column, between the explorer card and the info card
+    /// (moving with them as they slide or are resized), a card's margin off each, 16 from the window's edges.
+    pub(super) fn toolbar_span(&self) -> (f32, f32) {
+        let (w, _) = self.size_dip();
+        let left = self.left_inset().max(SIDE_PAD);
+        let right = (w - self.right_inset().max(SIDE_PAD)).max(left);
+        (left, right)
     }
 
     /// The toolbar's groups; buttons of one group sit `BAR_GAP` apart, or touch when the group is joined into
@@ -144,13 +154,17 @@ impl App {
             Drop(&'static [Tool]),
             SortLabel,
         }
-        const GIVE: [Give; 6] = [
+        // The photo's column can be narrow beside both cards: then Edit, Home and Previous/Next go too.
+        const GIVE: [Give; 9] = [
             Give::Drop(&[Tool::ZoomOut, Tool::ZoomIn]),
             Give::Drop(&[Tool::Fullscreen]),
             Give::Drop(&[Tool::Rotate]),
             Give::SortLabel,
             Give::Drop(&[Tool::Zoom]),
             Give::Drop(&[Tool::Delete]),
+            Give::Drop(&[Tool::Edit]),
+            Give::Drop(&[Tool::Home]),
+            Give::Drop(&[Tool::Previous, Tool::Next]),
         ];
         let gap = |a: Tool, b: Tool| {
             if Self::tool_group(a) != Self::tool_group(b) {
@@ -192,8 +206,8 @@ impl App {
         let right_of = |given: &[Give]| -> Vec<Tool> {
             RIGHT_TOOLS.iter().map(|&(t, _)| t).filter(|&t| !dropped(t, given) && !(explorer && t == Tool::Sort)).collect()
         };
-        let (w, _) = self.size_dip();
-        let room = w - SIDE_PAD * 2.0 - 16.0;
+        let (span_l, span_r) = self.toolbar_span();
+        let room = span_r - span_l - 16.0;
         let mut n = 0;
         while n < GIVE.len() && run(&left_of(&GIVE[..n]), &GIVE[..n]) + run(&right_of(&GIVE[..n]), &GIVE[..n]) > room {
             n += 1;
@@ -202,7 +216,7 @@ impl App {
         let y = Self::toolbar_y();
         let glyph = |t: Tool| LEFT_TOOLS.iter().chain(RIGHT_TOOLS).find(|(x, _)| *x == t).map_or(0, |&(_, g)| g);
         let mut out = Vec::new();
-        let mut x = SIDE_PAD;
+        let mut x = span_l;
         let mut prev: Option<Tool> = None;
         for t in left_of(given) {
             if let Some(p) = prev {
@@ -212,7 +226,7 @@ impl App {
             x += width(t, given);
             prev = Some(t);
         }
-        let mut x = w - SIDE_PAD;
+        let mut x = span_r;
         let mut prev: Option<Tool> = None;
         for t in right_of(given).into_iter().rev() {
             if let Some(p) = prev {
@@ -950,8 +964,13 @@ impl App {
             // Top middle of the whole window, in the toolbar's row (fullscreen: 16 in from the top); a player's
             // readout centred just above its seek bar.
             let (w, _) = self.size_dip();
-            let top = if self.chrome() { TITLE_H + (TOOLBAR_H - ui::Toast::H) / 2.0 } else { 16.0 };
-            let mut at = (w / 2.0, top);
+            let (top, mid) = if self.chrome() {
+                let (l, r) = self.toolbar_span();
+                (Self::toolbar_y() + (BUTTON_H - ui::Toast::H) / 2.0, (l + r) / 2.0)
+            } else {
+                (16.0, w / 2.0)
+            };
+            let mut at = (mid, top);
             if t.seek && self.video_shown() {
                 if let Some(bar) = self.seek_bar_rect(g) {
                     let floor = self.viewport().top + 4.0;

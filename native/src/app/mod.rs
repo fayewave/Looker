@@ -80,7 +80,12 @@ use crate::view::View;
 
 /// The standard Windows 11 caption height (the C# app's compact TitleBar), caption buttons 46 × 32.
 const TITLE_H: f32 = 32.0;
-const TOOLBAR_H: f32 = 40.0;
+/// The toolbar's room above the photo (it sits over the photo's column, between the explorer and
+/// info cards, level with their tops, not across the window under the title bar): the cards' margin, then its
+/// buttons.
+const TOOLBAR_H: f32 = TOOLBAR_GAP + BUTTON_H;
+/// From the title bar to the toolbar's buttons: the cards' margin, so the buttons' tops line up with theirs.
+const TOOLBAR_GAP: f32 = 12.0;
 /// The photo's room is this far off the toolbar and the status row (or strip): the cards' margin, so it's even all round.
 const PREVIEW_PAD: f32 = 12.0;
 fn status_h() -> f32 { crate::gfx::tsr(28.0) }

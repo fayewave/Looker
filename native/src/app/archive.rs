@@ -384,7 +384,8 @@ impl App {
         let v = self.viewport();
         let m = super::explorer::MARGIN;
         let (ml, mr) = ((m - self.left_inset()).max(0.0), (m - self.right_inset()).max(0.0));
-        let card = D2D_RECT_F { left: a.left + ml, top: v.top + m, right: a.right - mr, bottom: v.bottom - m };
+        // Under the toolbar, which sits over the photo's column.
+        let card = D2D_RECT_F { left: a.left + ml, top: a.top, right: a.right - mr, bottom: v.bottom - m };
         let list = D2D_RECT_F { left: card.left + 6.0, top: card.top + HEADER_H + COLS_H + 2.0, right: card.right - 16.0, bottom: card.bottom - FOOT_H };
         let height = self.explorer.look.height.max(1) as f32;
         let rh = crate::gfx::tsr(ROW_BASE) * height;
