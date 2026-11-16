@@ -92,9 +92,6 @@ impl Accent {
     pub const ALL: [Accent; 6] = [Accent::Orchid, Accent::Lime, Accent::Sky, Accent::Crimson, Accent::White, Accent::Custom];
     /// Looker's red.
     pub const DEFAULT: Accent = Accent::Crimson;
-    /// The order the Appearance page shows them in: Looker's red first. `ALL` keeps `HUES`'s.
-    /// White isn't offered any more; a setting of it reads as the default (`parse`).
-    pub const PICKER: [Accent; 5] = [Accent::Crimson, Accent::Orchid, Accent::Lime, Accent::Sky, Accent::Custom];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -107,14 +104,6 @@ impl Accent {
         }
     }
 
-    pub fn parse(s: &str) -> Option<Accent> {
-        Accent::ALL.into_iter().filter(|a| *a != Accent::White).find(|a| a.name().eq_ignore_ascii_case(s))
-    }
-
-    /// Its accent colour in `theme`, for the picker's swatches.
-    pub fn colour(self, theme: ThemeId) -> u32 {
-        theme.in_accent(self).accent
-    }
 }
 
 /// The accent every theme is drawn in, for the whole app like the theme.

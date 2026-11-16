@@ -652,7 +652,6 @@ impl App {
                         let r = h.and_then(|h| self.hits.rect_of(h));
                         match h {
                             Some(p @ (Hit::PickerPreset(_) | Hit::PickerDone | Hit::PickerCancel)) => self.picker_click(p),
-                            Some(Hit::AccentChip(i)) => self.pick_accent(i as usize),
                             Some(Hit::AudioMode(i)) => self.set_audio_mode(i),
                             Some(Hit::MotionBadge) => self.toggle_motion_open(),
                             Some(Hit::ArchiveCrumb(i)) => self.archive_crumb(i as usize),

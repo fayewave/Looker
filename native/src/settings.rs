@@ -399,7 +399,8 @@ pub fn parse(text: &str) -> Settings {
             "theme_dark" => s.theme_dark = crate::theme::ThemeId::parse(v).filter(|t| t.theme().dark).unwrap_or(crate::theme::ThemeId::Black),
             "theme_light" => s.theme_light = crate::theme::ThemeId::parse(v).filter(|t| !t.theme().dark).unwrap_or(crate::theme::ThemeId::Light),
             "bars_opaque" => s.bars_opaque = v != "0",
-            "accent" => s.accent = crate::theme::Accent::parse(v).unwrap_or(crate::theme::Accent::DEFAULT),
+            // No accent choice: whatever a file says, the default.
+            "accent" => s.accent = crate::theme::Accent::DEFAULT,
             "accent_custom" => s.accent_custom = u32::from_str_radix(v.trim_start_matches('#'), 16).map_or(crate::theme::DEFAULT_CUSTOM, |c| c & 0xFF_FFFF),
             "checkerboard" => s.checkerboard = v != "0",
             "checkerboard_video" => s.checkerboard_video = v != "0",
@@ -699,7 +700,7 @@ mod tests {
             theme_dark: crate::theme::ThemeId::Dark,
             theme_light: crate::theme::ThemeId::Paper,
             bars_opaque: true,
-            accent: crate::theme::Accent::Sky,
+            accent: crate::theme::Accent::DEFAULT,
             accent_custom: 0x123456,
             checkerboard: false,
             checkerboard_video: true,

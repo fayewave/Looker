@@ -565,6 +565,12 @@ impl App {
     pub(super) fn draw_title(&mut self, g: &Gfx) {
         let t = theme::t();
         let (w, _) = self.size_dip();
+        // The icon in the title's colour: the mark alone, nothing inside it.
+        let tint = if self.active { t.text } else { t.placeholder };
+        if self.icon_tint != tint {
+            self.icon = self.icon_pixels.as_ref().and_then(|i| tinted_icon(g, i, tint));
+            self.icon_tint = tint;
+        }
         if let Some(icon) = &self.icon {
             let x = g.snap(16.0);
             let y = g.snap((TITLE_H - 16.0) / 2.0);
@@ -1079,4 +1085,39 @@ fn quarter_turns(turns: u8, cx: f32, cy: f32) -> windows_numerics::Matrix3x2 {
         M31: cx - (cx * cos - cy * sin),
         M32: cy - (cx * sin + cy * cos),
     }
+}
+
+/// The app icon's plate turned to `colour` and its eyes cut out, the title bar showing through (the
+/// mark in the logo's colour, nothing inside it). The plate is the icon's commonest opaque colour, the eyes the
+/// commonest one far from it (black or white, whichever the icon file has); each pixel's place between the two says
+/// how much plate it is, which becomes its alpha.
+fn tinted_icon(g: &Gfx, i: &crate::imaging::Decoded, colour: u32) -> Option<ID2D1Bitmap1> {
+    let mut px = i.frames[0].pixels.clone();
+    let mut counts = std::collections::HashMap::new();
+    for p in px.chunks_exact(4).filter(|p| p[3] == 255) {
+        *counts.entry([p[0], p[1], p[2]]).or_insert(0u32) += 1;
+    }
+    let mut by_count: Vec<([u8; 3], u32)> = counts.into_iter().collect();
+    by_count.sort_by(|a, b| b.1.cmp(&a.1));
+    let plate = by_count.first().map_or([255, 255, 255], |(c, _)| *c);
+    let far = |c: &[u8; 3]| (0..3).map(|k| (c[k] as i32 - plate[k] as i32).pow(2)).sum::<i32>() > 120 * 120;
+    let eyes = by_count.iter().find(|(c, _)| far(c)).map_or([0, 0, 0], |(c, _)| *c);
+    let d: [f32; 3] = std::array::from_fn(|k| plate[k] as f32 - eyes[k] as f32);
+    let len2 = d.iter().map(|v| v * v).sum::<f32>().max(1.0);
+    // BGRA, like the pixels.
+    let to = [colour as u8 as f32, (colour >> 8) as u8 as f32, (colour >> 16) as u8 as f32];
+    for p in px.chunks_exact_mut(4) {
+        let a = p[3] as f32;
+        if a == 0.0 {
+            continue;
+        }
+        // Premultiplied: back to straight to measure, then the plate's share as alpha.
+        let k = ((0..3).map(|c| (p[c] as f32 * 255.0 / a - eyes[c] as f32) * d[c]).sum::<f32>() / len2).clamp(0.0, 1.0);
+        let alpha = (a * k).round();
+        for c in 0..3 {
+            p[c] = (to[c] * alpha / 255.0).round().min(alpha) as u8;
+        }
+        p[3] = alpha as u8;
+    }
+    g.bitmap(i.width, i.height, &px).ok()
 }
