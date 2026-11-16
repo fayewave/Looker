@@ -27,7 +27,8 @@ use crate::ui::TextField;
 
 pub(super) const MARGIN: f32 = 12.0;
 const SCROLL_MS: f32 = 150.0;
-pub(super) const SCROLL_STEP: f32 = 52.0;
+/// A wheel notch scrolls this many items, everywhere in Looker (it was 52 DIPs, two rows).
+pub(super) const WHEEL_ITEMS: f32 = 4.0;
 /// The explorer edge's sticky change between the card and browse mode: how far a snap overshoots, and how long a
 /// bounce swings.
 const BOUNCE: f32 = 14.0;
@@ -578,6 +579,9 @@ pub(super) struct Explorer {
     pub(super) list_geom: Option<(D2D_RECT_F, f32, (f32, f32))>,
     /// A grid view's shape this frame (`explorer_grid.rs`); None in Details and the columns.
     pub(super) grid: Option<super::explorer_grid::Grid>,
+    /// Where the sidebar ends this frame, while the explorer shows: the title bar's "Looker" sits in the sidebar's
+    /// top corner and stops short of it.
+    pub(super) title_right: Option<f32>,
     /// Ctrl+wheel's change of view easing in (`explorer_grid.rs`): the view left drawn fading out under the new one.
     pub(super) zoom_fade: Option<super::explorer_grid::ZoomFade>,
     /// The row under the pointer when the view changed and where the pointer was: the new view scrolls to keep it
@@ -711,6 +715,7 @@ impl Explorer {
             marquee: None,
             list_geom: None,
             grid: None,
+            title_right: None,
             zoom_fade: None,
             zoom_anchor: None,
             zoom_wheel: 0.0,
@@ -1003,7 +1008,8 @@ impl App {
         // Part of the window's side (Looker is a file explorer first): no margin on the left or at
         // the bottom, only under the title bar and beside the photo. (Its left side used to move a third of a pull at
         // the sticky line; attached to the window's edge it stays.)
-        D2D_RECT_F { left: v.left - dx, top: v.top + MARGIN, right: v.left + w - MARGIN - dx, bottom: v.bottom }
+        // Up to the window's top too (2026-11-16): its tabs are the title bar's row.
+        D2D_RECT_F { left: v.left - dx, top: 0.0, right: v.left + w - MARGIN - dx, bottom: v.bottom }
     }
 
     pub(super) fn toggle_explorer(&mut self) {
@@ -2122,7 +2128,13 @@ impl App {
         let e = &mut self.explorer;
         let (now, _) = e.scroll_now();
         let target = e.anim.map_or(e.scroll, |(_, to, _)| to);
-        let to = (target - delta / 120.0 * SCROLL_STEP).clamp(0.0, e.max_scroll.max(0.0));
+        // Four rows (or lines of a grid; one column of Explorer's List, which scrolls sideways).
+        let step = match e.grid {
+            Some(g) if g.across => g.line_len(),
+            Some(g) => g.line_len() * WHEEL_ITEMS,
+            None => e.list_geom.map_or(super::explorer_view::row_h(), |(_, rh, _)| rh) * WHEEL_ITEMS,
+        };
+        let to = (target - delta / 120.0 * step).clamp(0.0, e.max_scroll.max(0.0));
         e.scroll = now;
         e.anim = Some((now, to, Instant::now()));
         self.invalidate();
@@ -2132,7 +2144,7 @@ impl App {
         let e = &mut self.explorer;
         let (now, _) = e.side_scroll_now();
         let target = e.side_anim.map_or(e.side_scroll, |(_, to, _)| to);
-        let to = (target - delta / 120.0 * SCROLL_STEP).clamp(0.0, e.side_max.max(0.0));
+        let to = (target - delta / 120.0 * super::explorer_view::row_h() * WHEEL_ITEMS).clamp(0.0, e.side_max.max(0.0));
         e.side_scroll = now;
         e.side_anim = Some((now, to, Instant::now()));
         self.invalidate();
@@ -2488,7 +2500,7 @@ impl App {
 
     pub(super) fn scroll_popup(&mut self, delta: f32) {
         if let Some(pp) = &mut self.explorer.path_edit {
-            pp.scroll = (pp.scroll - delta / 120.0 * 75.0).clamp(0.0, pp.max_scroll);
+            pp.scroll = (pp.scroll - delta / 120.0 * super::explorer_view::popup_row() * WHEEL_ITEMS).clamp(0.0, pp.max_scroll);
             self.invalidate();
         }
     }

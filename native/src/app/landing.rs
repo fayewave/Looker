@@ -18,7 +18,6 @@ const COLUMN_W: f32 = 480.0;
 fn row_h() -> f32 { crate::gfx::tsr(42.0) }
 const THUMB_W: f32 = 48.0;
 const THUMB_H: f32 = 36.0;
-const SCROLL_STEP: f32 = 48.0;
 const FILE_ATTRIBUTE_RECALL: u32 = 0x1000 | 0x40000 | 0x400000;
 
 #[derive(Clone)]
@@ -147,7 +146,7 @@ impl App {
     pub(super) fn scroll_landing(&mut self, delta: f32) {
         let l = &mut self.landing;
         let (now, _) = l.scroll_now();
-        let to = (l.target() - delta / 120.0 * SCROLL_STEP).clamp(0.0, l.max_scroll);
+        let to = (l.target() - delta / 120.0 * row_h() * super::explorer::WHEEL_ITEMS).clamp(0.0, l.max_scroll);
         l.scroll = now;
         l.anim = Some((now, to, Instant::now()));
         self.invalidate();

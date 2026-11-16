@@ -38,7 +38,7 @@ const CONTROL_ROOM: f32 = 224.0;
 const SLIDESHOW_CHOICES: [u32; 7] = [2, 3, 5, 10, 15, 30, 60];
 /// The backdrop's blur, fully in (DIPs).
 const BACKDROP_BLUR: f32 = 6.0;
-const WHEEL_STEP: f32 = 110.0;
+const WHEEL_STEP: f32 = 160.0;
 
 const GITHUB: &str = "https://github.com/fayewave/Looker";
 const STORE: &str = "ms-windows-store://pdp/?productid=9NV130N4C2GZ";

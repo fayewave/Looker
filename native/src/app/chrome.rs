@@ -590,7 +590,9 @@ impl App {
         }
         // "Looker": the file's name is under the toolbar now (`draw_file_name`).
         let fg = if self.active { rgb(t.text) } else { rgb(t.placeholder) };
-        g.text(&wide("Looker"), &g.fonts.body, rect(44.0, 0.0, (w - 44.0 - CAPTION_W * 3.0 - 16.0).max(0.0), TITLE_H), fg, Align::Left);
+        // With the explorer out, in the sidebar's top corner (its tabs take the rest of the row).
+        let right = self.explorer.title_right.map_or(w - CAPTION_W * 3.0 - 16.0, |r| r - 8.0);
+        g.text(&wide("Looker"), &g.fonts.body, rect(44.0, 0.0, (right - 44.0).max(0.0), TITLE_H), fg, Align::Left);
 
         for (c, glyph) in [
             (Caption::Min, 0xE921u16),

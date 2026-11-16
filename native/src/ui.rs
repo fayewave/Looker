@@ -1084,7 +1084,7 @@ pub struct Menu<A> {
 
 /// A scrolled menu moves as the explorer's lists do (3 rows a notch over the one curve with a
 /// frame's head start felt jumpy): this far a wheel notch, easing over this long, from the frame the wheel turned.
-pub const MENU_SCROLL_STEP: f32 = 52.0;
+pub const MENU_SCROLL_STEP: f32 = 100.0; // four rows
 const MENU_SCROLL_MS: f32 = 150.0;
 
 /// The strip at a scrolled menu's top or bottom with a chevron saying there's more that way.

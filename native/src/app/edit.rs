@@ -1483,7 +1483,7 @@ impl App {
                 if over_panel {
                     // The panel scrolls (kept in range as it's drawn).
                     if let Some(e) = &mut self.edit {
-                        e.scroll = (e.scroll - delta / 120.0 * 48.0).clamp(0.0, e.scroll_max);
+                        e.scroll = (e.scroll - delta / 120.0 * 96.0).clamp(0.0, e.scroll_max);
                     }
                     self.invalidate();
                 } else if self.pressed.is_none() {

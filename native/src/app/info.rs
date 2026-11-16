@@ -25,7 +25,7 @@ const TITLE_H: f32 = 16.0;
 const FOOTER_H: f32 = 46.0;
 const SCROLL_MS: f32 = 150.0;
 /// Pixels scrolled per wheel notch.
-const SCROLL_STEP: f32 = 48.0;
+const SCROLL_STEP: f32 = 96.0;
 /// The image keeps at least this much width when the card is dragged wider.
 const MIN_IMAGE_W: f32 = 480.0;
 

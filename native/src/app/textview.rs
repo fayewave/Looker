@@ -1970,7 +1970,7 @@ impl App {
         } else if shift {
             tv.scroll_x = (tv.scroll_x - delta / 120.0 * tv.metrics.1 * 6.0).max(0.0);
         } else {
-            tv.scroll -= delta / 120.0 * tv.row_h() * 3.0;
+            tv.scroll -= delta / 120.0 * tv.row_h() * super::explorer::WHEEL_ITEMS;
         }
         self.invalidate();
     }

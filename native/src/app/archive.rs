@@ -1102,12 +1102,12 @@ impl App {
         }
     }
 
-    /// The wheel over the card: the explorer's step (52 DIPs a notch).
+    /// The wheel over the card: four rows a notch, as the explorer.
     pub(super) fn archive_wheel(&mut self, delta: f32) {
         let geo = self.archive_geom();
         let Some(a) = self.archive.as_mut() else { return };
         let max = (a.rows.len() as f32 * geo.rh - (geo.list.bottom - geo.list.top)).max(0.0);
-        a.scroll = (a.scroll - delta / 120.0 * 52.0).clamp(0.0, max);
+        a.scroll = (a.scroll - delta / 120.0 * geo.rh * super::explorer::WHEEL_ITEMS).clamp(0.0, max);
         self.invalidate();
     }
 

@@ -203,6 +203,7 @@ impl App {
     }
 
     pub(super) fn draw_explorer(&mut self, g: &Gfx) -> bool {
+        self.explorer.title_right = None;
         if self.slides.explorer.value() <= 0.0 {
             return false;
         }
@@ -211,12 +212,15 @@ impl App {
             return false;
         }
         self.hits.add(Hit::ExplorerCard, card);
-        // Its frame runs on past the window's left and bottom edges, so only the top right corner is rounded and
-        // there's no outline along the window's sides.
+        // Part of the window: its frame runs on past the window's left, top and bottom edges, so no corner is
+        // rounded and only its edge beside the photo has an outline.
         const OFF: f32 = 16.0;
-        let frame = D2D_RECT_F { left: card.left - OFF, bottom: card.bottom + OFF, ..card };
+        let frame = D2D_RECT_F { left: card.left - OFF, top: card.top - OFF, bottom: card.bottom + OFF, ..card };
         ui::card(g, frame);
-        let inner = D2D_RECT_F { left: card.left, top: card.top + 1.0, right: card.right - 1.0, bottom: card.bottom };
+        let inner = D2D_RECT_F { left: card.left, top: card.top, right: card.right - 1.0, bottom: card.bottom };
+        // The title bar's row: the tabs run along it, and the sidebar keeps it clear for the title bar's icon and
+        // "Looker" (`draw_title`), so the window drags from there.
+        let title_row = if self.chrome() { TITLE_H } else { 0.0 };
         let frame_inner = D2D_RECT_F { left: frame.left + 1.0, top: frame.top + 1.0, right: frame.right - 1.0, bottom: frame.bottom - 1.0 };
         let w = inner.right - inner.left;
         g.push_clip(inner);
@@ -235,6 +239,8 @@ impl App {
         let stretch = if resizable { self.sidebar_stretch() } else { 0.0 };
         let side_w = g.snap((RAIL_W + (full_w - RAIL_W) * open + stretch).max(RAIL_W * 0.6));
         let side = D2D_RECT_F { right: inner.left + side_w, ..inner };
+        let side_body = D2D_RECT_F { top: side.top + title_row, ..side };
+        self.explorer.title_right = Some(side.right);
         // Its own fill, a step further from the page than the list's (theme `pane`), inside the card's corners.
         g.push_clip(side);
         g.fill_round(frame_inner, 9.0, rgb(theme::t().pane));
@@ -242,12 +248,12 @@ impl App {
         // the strip's icons. Each fades over the other.
         if open > 0.0 {
             g.push_fade(open, 1.0, 0.0, 0.0);
-            moving |= self.draw_sidebar(g, D2D_RECT_F { right: inner.left + full_w.max(side_w), ..side }, None);
+            moving |= self.draw_sidebar(g, D2D_RECT_F { right: inner.left + full_w.max(side_w), ..side_body }, None);
             g.pop_fade();
         }
         if open < 1.0 {
             g.push_fade(1.0 - open, 1.0, 0.0, 0.0);
-            moving |= self.draw_rail(g, side, open < 0.5);
+            moving |= self.draw_rail(g, side_body, open < 0.5);
             g.pop_fade();
         }
         g.pop_clip();
@@ -261,7 +267,8 @@ impl App {
             ui::grip_line(g, rect(side.right - 1.0, inner.top + 10.0, 2.0, inner.bottom - inner.top - 20.0), k, dragging);
         }
         let main = D2D_RECT_F { left: side.right + 1.0, ..inner };
-        let (strip_bottom, strip_moving) = self.draw_tabs(g, main, inner);
+        // (The strip's fill follows the frame, square at the window's top.)
+        let (strip_bottom, strip_moving) = self.draw_tabs(g, main, frame_inner);
         moving |= strip_moving;
         let main = D2D_RECT_F { top: strip_bottom, ..main };
         let top = self.draw_nav(g, main);

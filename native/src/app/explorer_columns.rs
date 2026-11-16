@@ -396,7 +396,8 @@ impl App {
         if let Some(pane) = self.explorer.cols.panes.get_mut(p) {
             let (now, _) = pane.scroll_now();
             let target = pane.anim.map_or(pane.scroll, |(_, to, _)| to);
-            let to = (target - delta / 120.0 * super::explorer::SCROLL_STEP).clamp(0.0, pane.max_scroll.max(0.0));
+            let step = super::explorer_view::row_h() * self.explorer.look.height as f32 * super::explorer::WHEEL_ITEMS;
+            let to = (target - delta / 120.0 * step).clamp(0.0, pane.max_scroll.max(0.0));
             pane.scroll = now;
             pane.anim = Some((now, to, Instant::now()));
             self.invalidate();

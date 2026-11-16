@@ -72,7 +72,7 @@ pub(super) struct Grid {
 }
 
 impl Grid {
-    fn line_len(&self) -> f32 {
+    pub fn line_len(&self) -> f32 {
         if self.across { self.cw } else { self.ch }
     }
 

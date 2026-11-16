@@ -151,7 +151,8 @@ impl App {
                             return Some(LRESULT(ht as isize));
                         }
                     }
-                    if y < TITLE_H {
+                    // The title bar's row, but for what the explorer has there (its tabs, the sidebar's edge).
+                    if y < TITLE_H && matches!(self.hit(x, y), None | Some(Hit::Viewport | Hit::ExplorerCard)) {
                         return Some(LRESULT(HTCAPTION as isize));
                     }
                     // The toolbar's empty space between its buttons drags the window too, and
