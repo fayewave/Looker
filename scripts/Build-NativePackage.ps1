@@ -30,6 +30,9 @@ param(
     [string]$Dlib,
     # The manifest's Publisher for this package: must equal the signing certificate's subject exactly.
     [string]$Publisher,
+    # Build with Cargo.toml's `fast` profile (no LTO, incremental: ~20 s after a change instead of ~2 min) for a
+    # sideload between releases. Never for -Store or -TrustedSigning (what users get keeps full LTO).
+    [switch]$Fast,
     [string]$OutDir = (Join-Path $PSScriptRoot '..\artifacts')
 )
 $ErrorActionPreference = 'Stop'
@@ -40,8 +43,10 @@ if (-not $Store -and -not $Thumbprint -and -not $PfxPath -and -not $TrustedSigni
 }
 if ($TrustedSigning -and -not $Publisher) { throw '-TrustedSigning needs -Publisher (the certificate subject, exactly).' }
 
+if ($Fast -and ($Store -or $TrustedSigning)) { throw '-Fast is for sideloads only: Store and GitHub packages build with full LTO.' }
+
 $layout = Join-Path ([IO.Path]::GetTempPath()) "looker-native-package-$Platform"
-$version = New-NativeLayout -Root $root -OutDir $layout -RequireCodecs -Publisher $Publisher
+$version = New-NativeLayout -Root $root -OutDir $layout -RequireCodecs -Publisher $Publisher -CargoProfile $(if ($Fast) { 'fast' } else { 'release' })
 if ($version -notmatch '\.0$') { throw "The Store needs revision 0; the manifest says $version." }
 
 $packageDir = [IO.Path]::GetFullPath((Join-Path $OutDir $Platform))

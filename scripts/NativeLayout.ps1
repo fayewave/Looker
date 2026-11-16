@@ -15,13 +15,15 @@ function Find-SdkTool([string]$name) {
 # without them can't open HEIC on machines without the paid HEVC Video Extension.
 # -Publisher: replaces the manifest's Publisher, which must equal the signing certificate's subject (the GitHub
 # release, signed with Trusted Signing, is its own package family beside the Store's).
-function New-NativeLayout([string]$Root, [string]$OutDir, [int]$Revision = -1, [switch]$RequireCodecs, [string]$Publisher) {
+# -CargoProfile: `release` (whole-program LTO, ~2 min a build: Store and GitHub packages) or `fast` (Cargo.toml's:
+# no LTO, incremental, ~20 s after a change: the installs between releases).
+function New-NativeLayout([string]$Root, [string]$OutDir, [int]$Revision = -1, [switch]$RequireCodecs, [string]$Publisher, [string]$CargoProfile = 'release') {
     $native = Join-Path $Root 'native'
-    $exe = Join-Path $env:LOCALAPPDATA 'Looker\native-target\release\looker.exe'
+    $exe = Join-Path $env:LOCALAPPDATA "Looker\native-target\$CargoProfile\looker.exe"
 
     Push-Location $native
     try {
-        & cargo build --release 2>&1 | Out-Host   # not into the function's output (the version)
+        & cargo build --profile $CargoProfile 2>&1 | Out-Host   # not into the function's output (the version)
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
     }
     finally { Pop-Location }
@@ -33,7 +35,7 @@ function New-NativeLayout([string]$Root, [string]$OutDir, [int]$Revision = -1, [
     Copy-Item $exe (Join-Path $OutDir 'Looker.exe')
     # "Open folders in Looker"'s helper (folderhandler.rs copies it out of the package, so it outlives an uninstall).
     $helper = Join-Path (Split-Path $exe) 'looker-folder.exe'
-    if (-not (Test-Path $helper)) { throw "looker-folder.exe missing: run cargo build --release" }
+    if (-not (Test-Path $helper)) { throw "looker-folder.exe missing: run cargo build --profile $CargoProfile" }
     Copy-Item $helper (Join-Path $OutDir 'looker-folder.exe')
     Copy-Item (Join-Path $Root 'native\assets\*.png') (Join-Path $OutDir 'Assets')
     # Per-extension file type icons (scripts/New-FileIcons.ps1).
