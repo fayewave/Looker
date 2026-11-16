@@ -74,6 +74,8 @@ enum Kind {
     Sta,
     /// Single-threaded apartment, one host: Windows' icons.
     Icons,
+    /// Multithreaded apartment: playback's sessions (mediahost.rs), one host each for as long as it plays.
+    Media,
 }
 
 struct Host {
@@ -100,11 +102,14 @@ fn set(kind: Kind) -> &'static Set {
     static MTA: OnceLock<Set> = OnceLock::new();
     static STA: OnceLock<Set> = OnceLock::new();
     static ICONS: OnceLock<Set> = OnceLock::new();
+    static MEDIA: OnceLock<Set> = OnceLock::new();
     let (cell, max) = match kind {
         // As many as the first window's decode pool has workers, and one for a second preview or window.
         Kind::Mta => (&MTA, std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1).clamp(2, 4)) + 1),
         Kind::Sta => (&STA, 3),
         Kind::Icons => (&ICONS, 1),
+        // A video and its seek bar's previews in each of two previews, an audio file's player and waveform.
+        Kind::Media => (&MEDIA, 6),
     };
     cell.get_or_init(|| Set { kind, max, hosts: Mutex::new(Hosts { idle: Vec::new(), alive: 0 }), freed: Condvar::new() })
 }
@@ -133,6 +138,11 @@ fn crashes() -> &'static Mutex<HashMap<(PathBuf, u64), &'static str>> {
 /// Why the file at `path` (as of `stamp`) can't be read: its decoder crashed or hung in a host. None if it hasn't.
 pub fn crashed(path: &Path, stamp: u64) -> Option<&'static str> {
     crashes().lock().unwrap().get(&(path.to_path_buf(), stamp)).copied()
+}
+
+/// Whether an error is a host's crash or hang (`CRASHED`, `HUNG_TEXT`).
+pub fn is_crash(e: &str) -> bool {
+    e == CRASHED || e == HUNG_TEXT
 }
 
 fn remember(path: &Path, stamp: u64, why: &'static str) {
@@ -171,11 +181,16 @@ enum Fail {
     Hung,
 }
 
-/// An event a long job's host checks to stop early, duplicated into it (`remote`, its handle there).
-struct Cancel {
-    event: HANDLE,
+/// An event a long job's host checks to stop early (a session's: interrupts its read), duplicated into it
+/// (`remote`, its handle there).
+pub(crate) struct Cancel {
+    event: isize,
     remote: u64,
 }
+
+// SAFETY: an event handle; setting it from any thread is what it's for.
+unsafe impl Send for Cancel {}
+unsafe impl Sync for Cancel {}
 
 impl Cancel {
     fn new(child: &Child) -> Option<Cancel> {
@@ -186,13 +201,13 @@ impl Cancel {
                 let _ = CloseHandle(event);
                 return None;
             }
-            Some(Cancel { event, remote: remote.0 as u64 })
+            Some(Cancel { event: event.0 as isize, remote: remote.0 as u64 })
         }
     }
 
-    fn set(&self) {
+    pub(crate) fn set(&self) {
         unsafe {
-            let _ = SetEvent(self.event);
+            let _ = SetEvent(HANDLE(self.event as _));
         }
     }
 }
@@ -200,7 +215,104 @@ impl Cancel {
 impl Drop for Cancel {
     fn drop(&mut self) {
         unsafe {
-            let _ = CloseHandle(self.event);
+            let _ = CloseHandle(HANDLE(self.event as _));
+        }
+    }
+}
+
+/// A host of the media set held for one decoder or reader for as long as it's open (mediahost.rs): calls go one at
+/// a time; a crash or hang ends it (the file is set aside); closing hands the host back.
+pub(crate) struct Session {
+    host: Option<Host>,
+    cancel: Option<std::sync::Arc<Cancel>>,
+    path: PathBuf,
+    stamp: u64,
+}
+
+impl Session {
+    /// Opens a session of kind `req` on `path` (`fields` after it): itself and the host's answer (after its tag).
+    /// Err(None): no host can be had (open it in Looker); Err(Some(why)): it crashed or hung opening.
+    pub(crate) fn open(req: u8, path: &Path, fields: &dyn Fn(&mut wire::W)) -> Result<(Session, Vec<u8>), Option<String>> {
+        if !active() {
+            return Err(None);
+        }
+        let stamp = crate::engine::stamp(path);
+        if let Some(why) = crashed(path, stamp) {
+            return Err(Some(why.to_string()));
+        }
+        let set = set(Kind::Media);
+        for _ in 0..2 {
+            let Some(mut host) = checkout(set) else { return Err(None) };
+            let cancel = Cancel::new(&host.child).map(std::sync::Arc::new);
+            let frame = request(req, cancel.as_ref().map_or(0, |c| c.remote), &|w| {
+                w.path(path);
+                fields(w);
+            });
+            if wire::write_frame(&mut host.stdin, &frame).is_err() {
+                discard(set, host);
+                continue;
+            }
+            let id = busy_start(&host.child);
+            let answer = wire::read_frame(&mut host.stdout);
+            let hung = busy_end(id);
+            return match answer {
+                Some(a) if a.first() == Some(&0) => Ok((Session { host: Some(host), cancel, path: path.to_path_buf(), stamp }, a[1..].to_vec())),
+                Some(_) => {
+                    discard(set, host);
+                    Err(Some(failed(path, stamp, &Fail::Crashed)))
+                }
+                None => {
+                    discard(set, host);
+                    Err(Some(failed(path, stamp, if hung { &Fail::Hung } else { &Fail::Crashed })))
+                }
+            };
+        }
+        Err(None)
+    }
+
+    /// One call: the answer after its tag, or why the session is over.
+    pub(crate) fn call(&mut self, frame: &[u8]) -> Result<Vec<u8>, String> {
+        let Some(host) = self.host.as_mut() else { return Err(CRASHED.into()) };
+        if wire::write_frame(&mut host.stdin, frame).is_err() {
+            return Err(self.die(Fail::Crashed));
+        }
+        let id = busy_start(&host.child);
+        let answer = wire::read_frame(&mut host.stdout);
+        let hung = busy_end(id);
+        match answer {
+            Some(a) if a.first() == Some(&0) => Ok(a[1..].to_vec()),
+            Some(_) => Err(self.die(Fail::Crashed)),
+            None => Err(self.die(if hung { Fail::Hung } else { Fail::Crashed })),
+        }
+    }
+
+    fn die(&mut self, f: Fail) -> String {
+        if let Some(h) = self.host.take() {
+            discard(set(Kind::Media), h);
+        }
+        failed(&self.path, self.stamp, &f)
+    }
+
+    /// The host's process (for its shared textures and sections).
+    pub(crate) fn child(&self) -> Option<&Child> {
+        self.host.as_ref().map(|h| &h.child)
+    }
+
+    /// Its interrupt event.
+    pub(crate) fn cancel(&self) -> Option<std::sync::Arc<Cancel>> {
+        self.cancel.clone()
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(mut h) = self.host.take() {
+            let set = set(Kind::Media);
+            if wire::write_frame(&mut h.stdin, &[crate::mediahost::CLOSE]).is_ok() {
+                checkin(set, h);
+            } else {
+                discard(set, h);
+            }
         }
     }
 }
@@ -669,7 +781,7 @@ fn spawn(kind: Kind) -> Option<Host> {
     use std::os::windows::process::CommandExt;
     let exe = std::env::var_os("LOOKER_DECODE_HOST_EXE").map(PathBuf::from).or_else(|| std::env::current_exe().ok())?;
     let t = Instant::now();
-    let apartment = if kind == Kind::Mta { "mta" } else { "sta" };
+    let apartment = if matches!(kind, Kind::Mta | Kind::Media) { "mta" } else { "sta" };
     let spawned = std::process::Command::new(exe)
         .arg("--decode-host")
         .arg(apartment)
@@ -760,7 +872,7 @@ fn watchdog() {
                 let _ = TerminateProcess(HANDLE(b.process as _), 1);
             }
         }
-        for kind in [Kind::Mta, Kind::Sta, Kind::Icons] {
+        for kind in [Kind::Mta, Kind::Sta, Kind::Icons, Kind::Media] {
             let set = set(kind);
             let mut h = set.hosts.lock().unwrap();
             // Oldest idle first (checkin pushes, checkout pops the newest).
@@ -846,6 +958,20 @@ pub fn host_main(sta: bool) {
         }
         let mut r = wire::R(&frame);
         let (Some(kind), Some(cancel)) = (r.u8(), r.u64()) else { break };
+        // Playback's sessions (mediahost.rs) answer call by call until closed.
+        if kind == crate::mediahost::SESSION_VIDEO || kind == crate::mediahost::SESSION_AUDIO {
+            if kind == crate::mediahost::SESSION_VIDEO {
+                crate::mediahost::serve_video(&mut r, &mut input, cancel);
+            } else {
+                crate::mediahost::serve_audio(&mut r, &mut input, cancel);
+            }
+            if cancel != 0 {
+                unsafe {
+                    let _ = CloseHandle(HANDLE(cancel as _));
+                }
+            }
+            continue;
+        }
         JOB_CANCEL.with(|c| c.set(cancel as isize));
         let mut w = wire::W(vec![0]);
         let ok = run_job(kind, &mut r, &mut w, wic.as_ref(), &mut shared);
@@ -992,6 +1118,11 @@ fn test_hooks(path: &Path) {
     }
 }
 
+/// `share`, for mediahost.rs.
+pub(crate) fn share_pub(chunks: &[&[u8]]) -> Option<HANDLE> {
+    share(chunks)
+}
+
 /// Puts `chunks` one after another in a new shared section; its handle (None for nothing), left open for Looker to
 /// duplicate.
 fn share(chunks: &[&[u8]]) -> Option<HANDLE> {
@@ -1069,8 +1200,20 @@ fn intern(s: String) -> &'static str {
 /// The pipe's format: frames of a u32 length and that many bytes; fields little-endian, strings UTF-8 with a u32
 /// count, paths UTF-16. Requests: kind, the cancel event's handle (or 0), the path, the kind's fields. Answers:
 /// 0 (1 for a progress frame), the host's trace lines since the last, the result.
-mod wire {
+pub(crate) mod wire {
     use super::*;
+
+    /// An answer's start: its tag (0) and the host's trace lines.
+    pub fn answer() -> W {
+        let mut w = W(vec![0]);
+        w.trace();
+        w
+    }
+
+    /// A plain C struct's bytes.
+    pub fn pod_bytes<T>(v: &T) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(v as *const T as *const u8, size_of::<T>()) }
+    }
 
     pub const DECODE: u8 = 1;
     pub const THUMB: u8 = 2;
@@ -1611,7 +1754,7 @@ mod wire {
             Some(())
         }
         /// After the trace: Ok(()) for a result, Err(its message) for a failure.
-        fn status(&mut self) -> Option<Result<(), String>> {
+        pub fn status(&mut self) -> Option<Result<(), String>> {
             self.trace()?;
             Some(match self.u8()? {
                 0 => Ok(()),
@@ -1774,7 +1917,7 @@ mod wire {
         Some(Ok(pod(&r.bytes()?)?))
     }
 
-    fn pod<T>(bytes: &[u8]) -> Option<T> {
+    pub fn pod<T>(bytes: &[u8]) -> Option<T> {
         if bytes.len() != size_of::<T>() {
             return None;
         }

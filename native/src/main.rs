@@ -14,6 +14,7 @@ mod code;
 mod colour;
 mod decode;
 mod decodehost;
+mod mediahost;
 mod describe;
 mod dvd;
 mod engine;

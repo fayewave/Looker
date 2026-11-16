@@ -264,6 +264,11 @@ impl AudioPlayer {
         }
     }
 
+    /// Its reader crashed or hung in a decode host (mediahost.rs): playing is over.
+    pub fn crashed(&self) -> bool {
+        self.shared.lock().error.as_deref().is_some_and(crate::decodehost::is_crash)
+    }
+
     pub fn at_end(&self) -> bool {
         self.shared.lock().finished
     }

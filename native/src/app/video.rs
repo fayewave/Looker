@@ -597,6 +597,16 @@ impl App {
             v.player = Some(p);
         }
         let p = v.player.as_mut().unwrap();
+        // Its decoder crashed in its decode host (mediahost.rs): the player goes, and the viewer says so (the file is
+        // set aside: draw_cant_display).
+        if p.crashed() {
+            v.failed = true;
+            v.player = None;
+            self.viewer.shown = None;
+            self.viewer.error = Some(crate::decodehost::CRASHED.into());
+            self.invalidate();
+            return;
+        }
         match p.poll_open() {
             None => {}
             Some(Err(_)) => {
@@ -1854,6 +1864,10 @@ macro_rules! both {
 }
 
 impl Engine {
+    pub(super) fn crashed(&self) -> bool {
+        both!(self, p => p.crashed())
+    }
+
     pub(super) fn is_audio(&self) -> bool {
         matches!(self, Engine::Audio(_))
     }

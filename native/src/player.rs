@@ -850,6 +850,11 @@ impl Player {
     }
 
     /// Whether it's at its end and stopped there.
+    /// Its decoder crashed or hung in a decode host (mediahost.rs): playing is over.
+    pub fn crashed(&self) -> bool {
+        self.shared.lock().error.as_deref().is_some_and(crate::decodehost::is_crash)
+    }
+
     pub fn at_end(&self) -> bool {
         let st = self.shared.lock();
         !st.playing && st.end && st.pictures.is_empty() && self.settled_locked(&st)
