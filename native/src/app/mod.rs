@@ -160,8 +160,10 @@ enum Tool {
 
 /// The toolbar: getting around and the photo at the left (Previous/Next, the zoom control,
 /// Rotate, Delete, ⋯), how it's seen at the right (Sort, the panel switches, Fullscreen, Settings).
-/// The title bar's icon, in DIPs (a tad larger than the 16 it was).
-pub const TITLE_ICON: f32 = 20.0;
+/// The title bar's icon, in DIPs (a tad larger than the 16 it was; 2026-11-17: a tad smaller than 20).
+pub const TITLE_ICON: f32 = 18.0;
+/// Its button (hover box), square, in DIPs: kept at the size it had round the 20 DIP icon.
+pub const TITLE_ICON_BUTTON: f32 = 28.0;
 
 const LEFT_TOOLS: &[(Tool, u16)] = &[
     (Tool::Previous, 0xE76B),

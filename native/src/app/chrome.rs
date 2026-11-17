@@ -688,7 +688,8 @@ impl App {
         // highlight centred on it, held lit while its menu is open.
         let s = super::TITLE_ICON;
         let (cx, cy) = (super::explorer_view::RAIL_W / 2.0, TITLE_H / 2.0);
-        let button = rect(cx - s / 2.0 - 4.0, cy - s / 2.0 - 4.0, s + 8.0, s + 8.0);
+        let b = super::TITLE_ICON_BUTTON;
+        let button = rect(cx - b / 2.0, cy - b / 2.0, b, b);
         self.hits.add(Hit::TitleLogo, button);
         let open = matches!(self.menu, Some((menus::MenuKind::Logo, _)));
         let mut st = self.state(Hit::TitleLogo, true);
