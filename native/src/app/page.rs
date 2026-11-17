@@ -88,12 +88,14 @@ pub(super) enum Section {
     Video,
     Appearance,
     Advanced,
+    /// Looker Pro: what it adds, buying it, its key (app/pro.rs).
+    Pro,
     /// The version, updates, links and licences.
     About,
 }
 
 impl Section {
-    pub const ALL: [Section; 6] = [Section::General, Section::Photos, Section::Video, Section::Appearance, Section::Advanced, Section::About];
+    pub const ALL: [Section; 7] = [Section::General, Section::Photos, Section::Video, Section::Appearance, Section::Advanced, Section::Pro, Section::About];
 
     fn label(self) -> &'static str {
         match self {
@@ -102,6 +104,7 @@ impl Section {
             Section::Video => "Video and audio",
             Section::Appearance => "Appearance",
             Section::Advanced => "Advanced",
+            Section::Pro => "Looker Pro",
             Section::About => "About",
         }
     }
@@ -113,6 +116,7 @@ impl Section {
             Section::Video => 0xE714,
             Section::Appearance => 0xE790,
             Section::Advanced => 0xE9E9,
+            Section::Pro => 0xE734,
             Section::About => 0xE946,
         }
     }
@@ -129,6 +133,11 @@ pub(super) mod link {
     pub const LOGS: u8 = 6;
     pub const LICENCES: u8 = 7;
     pub const SUB_STYLES: u8 = 8;
+    /// Looker Pro (app/pro.rs): buy it, enter a key, free this PC's slot, the VEIL account page.
+    pub const PRO_BUY: u8 = 9;
+    pub const PRO_KEY: u8 = 10;
+    pub const PRO_DEACTIVATE: u8 = 11;
+    pub const PRO_ACCOUNT: u8 = 12;
 }
 
 pub(super) struct Page {
@@ -352,7 +361,7 @@ impl App {
         self.open_page_at(section);
     }
 
-    fn open_page_at(&mut self, section: Section) {
+    pub(super) fn open_page_at(&mut self, section: Section) {
         self.stop_slideshow();
         // The Updates section asks again unless an answer that needs action is in.
         if matches!(self.update, UpdateStatus::Unknown | UpdateStatus::UpToDate) {
@@ -555,8 +564,17 @@ impl App {
                 self.toggle_passthrough();
                 return;
             }
+            // Pro (app/pro.rs): free Looker can turn them off, not on.
             Setting::OpenFolders => {
+                if !self.open_folders_on() && !crate::licence::pro() {
+                    self.offer_pro("Opening folders, drives and Win+E in Looker");
+                    return;
+                }
                 self.toggle_open_folders();
+                return;
+            }
+            Setting::SearchIndex if !s.search_index && !crate::licence::pro() => {
+                self.offer_pro("The search index");
                 return;
             }
             Setting::SearchIndex => {
@@ -640,6 +658,7 @@ impl App {
             }
             link::CHECK => self.check_updates(),
             link::SUB_STYLES => self.open_sub_styles(),
+            link::PRO_BUY | link::PRO_KEY | link::PRO_DEACTIVATE | link::PRO_ACCOUNT => self.pro_link(i),
             link::LOGS => {
                 shell_open(&std::env::temp_dir().to_string_lossy());
             }
@@ -805,6 +824,7 @@ impl App {
             Section::Video => self.page_video(g, &mut rows, open),
             Section::Appearance => self.page_appearance(g, &mut rows, open),
             Section::Advanced => self.page_advanced(g, &mut rows, open),
+            Section::Pro => self.page_pro(g, &mut rows, open),
             Section::About => self.page_about(g, &mut rows, open),
         }
         self.hits.clip_since(hits_at, view);
@@ -833,15 +853,17 @@ impl App {
     fn page_general(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
         let r = rows.button_row(g, "Default photo viewer", "Open photos in Looker when you double-click them in File Explorer");
         self.text_button(g, r, "Set as default", Hit::PageLink(link::DEFAULT_APP), ui::Kind::Standard, open);
-        let r = rows.switch_row(g, "Open folders in Looker", "Folders, drives and Win+E open in Looker's explorer instead of File Explorer. If Looker is uninstalled, they go back to File Explorer by themselves");
+        let pro = crate::licence::pro();
+        let tag = if pro { "" } else { " Part of Looker Pro." };
+        let r = rows.switch_row(g, "Open folders in Looker", &format!("Folders, drives and Win+E open in Looker's explorer instead of File Explorer. If Looker is uninstalled, they go back to File Explorer by themselves.{tag}"));
         let on = self.open_folders_on();
         self.switch(g, r, Setting::OpenFolders, on, open);
         // What it holds now, once it holds anything.
         let mb = crate::index::bytes() >> 20;
         let held = if mb > 0 { format!(" Now {mb} MB in memory.") } else { String::new() };
-        let desc = format!("Looker keeps an index of your drives' file names for instant search: built in the background and saved, about 30 MB per million files on disk, held in memory only for a minute or two after a search.{held} Off: searches read the folders");
+        let desc = format!("Looker keeps an index of your drives' file names for instant search: built in the background and saved, about 30 MB per million files on disk, held in memory only for a minute or two after a search.{held} Off: searches read the folders.{tag}");
         let r = rows.switch_row(g, "Search index", &desc);
-        self.switch(g, r, Setting::SearchIndex, self.settings.search_index, open);
+        self.switch(g, r, Setting::SearchIndex, self.settings.search_index && pro, open);
         let r = rows.switch_row(g, "Remember window size and position", "Off: Looker opens a standard-size window in the middle of the screen");
         self.switch(g, r, Setting::Window, self.settings.remember_window, open);
         let r = rows.switch_row(g, "Show recent files on Home", "Turning this off also clears the list");
@@ -1110,7 +1132,7 @@ impl App {
     }
 
     /// A text button at the right of row `r`.
-    fn text_button(&mut self, g: &Gfx, r: D2D_RECT_F, label: &str, id: Hit, kind: ui::Kind, enabled: bool) {
+    pub(super) fn text_button(&mut self, g: &Gfx, r: D2D_RECT_F, label: &str, id: Hit, kind: ui::Kind, enabled: bool) {
         let bw = (g.measure(&wide(label), &g.fonts.body) + 32.0).ceil().max(120.0);
         let b = right_part(r, bw, 30.0);
         let b = rect(g.snap(b.left), g.snap(b.top), bw, 30.0);

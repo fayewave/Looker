@@ -865,7 +865,9 @@ impl App {
             Layout::Tiles,
         ] {
             let (label, glyph) = v.label();
-            e.push(ticked(Action::Layout(v), glyph, label, l == v));
+            // (Free Looker: they offer Looker Pro.)
+            let label = if v.is_grid() && !crate::licence::pro() { format!("{label} (Pro)") } else { label.to_string() };
+            e.push(ticked(Action::Layout(v), glyph, &label, l == v));
         }
         e.push(Entry::Separator);
         let (label, glyph) = Layout::Columns.label();
@@ -888,7 +890,8 @@ impl App {
         ];
         // Several panes (app/panes.rs): split this one (up to four), or send the tab to the next.
         let panes = self.dual.as_ref().map_or(1, |d| d.order().len());
-        if panes < super::panes::MAX_PANES && (n > 1 || panes == 1) {
+        // (Free Looker shows them too: they offer Looker Pro.)
+        if (panes < super::panes::max_panes() || !crate::licence::pro()) && (n > 1 || panes == 1) {
             e.push(item(Action::SplitTab(true), 0xE90D, "Split right", None, true));
             e.push(item(Action::SplitTab(false), 0xE90E, "Split down", None, true));
         }
@@ -1134,6 +1137,7 @@ impl App {
                 }
             }
             (Action::MoveTabToWindow, MenuKind::Tab(i)) => self.move_tab_to_window(i),
+            (Action::SplitTab(_), MenuKind::Tab(_)) if !crate::licence::pro() => self.offer_pro("More than one pane"),
             (Action::SplitTab(across), MenuKind::Tab(i)) => {
                 self.switch_tab(i);
                 let me = self.explorer.pane_key();

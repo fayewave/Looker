@@ -40,7 +40,7 @@ use windows::Win32::Storage::FileSystem::{
 use windows::core::HSTRING;
 
 use crate::explorer::Row;
-use crate::search::{CAP, Query};
+use crate::search::{Query, cap};
 
 const DIR: u16 = 1;
 const HIDDEN: u16 = 2;
@@ -49,7 +49,12 @@ const GONE: u16 = 8;
 /// No next item / no first item.
 const NONE: u32 = u32::MAX;
 /// The saved file's layout; another number is ignored (the drive is walked again).
-const FILE_VERSION: u32 = 2;
+/// The file's header: "LKIX" and its version (2), sealed in Looker Pro's vault (`crate::vault`): without it no index
+/// is saved or loaded.
+fn file_header() -> ([u8; 4], u32) {
+    let t = crate::vault::table();
+    (t.index_magic, t.index_version)
+}
 /// How long the items stay in memory after the last search.
 const PARK_AFTER: std::time::Duration = std::time::Duration::from_secs(90);
 /// How often the parker looks.
@@ -415,10 +420,14 @@ impl Volume {
 
     fn save(&self, to: &Path) -> std::io::Result<()> {
         let tmp = to.with_extension("tmp");
+        let (magic, version) = file_header();
+        if version == u32::MAX {
+            return Err(std::io::Error::other("no index without Looker Pro"));
+        }
         {
             let mut w = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp)?);
-            w.write_all(b"LKIX")?;
-            w.write_all(&FILE_VERSION.to_le_bytes())?;
+            w.write_all(&magic)?;
+            w.write_all(&version.to_le_bytes())?;
             let root = self.root.to_string_lossy();
             w.write_all(&(root.len() as u32).to_le_bytes())?;
             w.write_all(root.as_bytes())?;
@@ -530,7 +539,8 @@ fn read_u32(r: &mut impl Read) -> Option<u32> {
 fn read_header(r: &mut impl Read, root: &Path) -> Option<(usize, usize)> {
     let mut magic = [0u8; 4];
     r.read_exact(&mut magic).ok()?;
-    if &magic != b"LKIX" || read_u32(r)? != FILE_VERSION {
+    let (want, version) = file_header();
+    if magic != want || read_u32(r)? != version {
         return None;
     }
     let rl = read_u32(r)? as usize;
@@ -1126,7 +1136,7 @@ pub fn search(roots: &[PathBuf], q: &Query) -> Option<Vec<Row>> {
         for i in hits {
             if v.shown(i, start) == Some(true) && i != start {
                 paths.push(v.path(i));
-                if paths.len() >= CAP {
+                if paths.len() >= cap() {
                     break;
                 }
             }

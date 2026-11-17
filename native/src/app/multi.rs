@@ -56,6 +56,16 @@ pub(super) fn remove(hwnd: HWND) -> usize {
     w.len()
 }
 
+/// Posts `msg` to every Looker window (from any thread).
+pub(crate) fn post_all(msg: u32) {
+    let all: Vec<isize> = WINDOWS.lock().unwrap().clone();
+    for h in all {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(h as _)), msg, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
 pub(super) fn count() -> usize {
     WINDOWS.lock().unwrap().len()
 }

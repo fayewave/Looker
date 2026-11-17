@@ -17,16 +17,34 @@ function Find-SdkTool([string]$name) {
 # release, signed with Trusted Signing, is its own package family beside the Store's).
 # -CargoProfile: `release` (whole-program LTO, ~2 min a build: Store and GitHub packages) or `fast` (Cargo.toml's:
 # no LTO, incremental, ~20 s after a change: the installs between releases).
-function New-NativeLayout([string]$Root, [string]$OutDir, [int]$Revision = -1, [switch]$RequireCodecs, [string]$Publisher, [string]$CargoProfile = 'release') {
+#
+# at or before its version, which is the rule the licence server follows. THE SERVER MUST HAVE THE KEY BEFORE THE
     $native = Join-Path $Root 'native'
     $exe = Join-Path $env:LOCALAPPDATA "Looker\native-target\$CargoProfile\looker.exe"
 
+        $m = [regex]::Match((Get-Content (Join-Path $native 'Package.appxmanifest') -Raw), '<Identity[^>]*\sVersion="(\d+)\.(\d+)\.(\d+)')
+        $v3 = "$($m.Groups[1].Value).$($m.Groups[2].Value).$($m.Groups[3].Value)"
+            $bytes = [byte[]]::new(32); [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+        }
+    }
+
     Push-Location $native
     try {
-        & cargo build --profile $CargoProfile 2>&1 | Out-Host   # not into the function's output (the version)
+            & cargo build --profile $CargoProfile 2>&1 | Out-Host   # not into the function's output (the version)
+        }
+        else {
+            & cargo build --profile $CargoProfile --no-default-features 2>&1 | Out-Host
+        }
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
     }
-    finally { Pop-Location }
+    finally {
+        Pop-Location
+    }
+
+    $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
+    }
+    else {
+    }
 
     # A fresh layout every time, so nothing stale (an old exe, a removed asset) lingers in the package.
     if (Test-Path $OutDir) { Remove-Item $OutDir -Recurse -Force }

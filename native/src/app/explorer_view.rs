@@ -602,7 +602,9 @@ impl App {
         }
         // While the box moves over them the commands take no clicks (they'd sit over the box's).
         let cmd_hits = self.hits.len();
-        for (i, &(glyph, label)) in COMMANDS.iter().enumerate() {
+        // The command row is Looker Pro's (app/pro.rs).
+        let commands: &[(u16, &str)] = if crate::licence::pro() { &COMMANDS } else { &[] };
+        for (i, &(glyph, label)) in commands.iter().enumerate() {
             let i = i as u8;
             let w = if label.is_empty() { NAV } else { 22.0 + g.measure(&wide(label), &g.fonts.body) + 24.0 };
             if cx + w > limit {
@@ -1248,7 +1250,7 @@ impl App {
             let what = if n == 1 { "1 item".to_string() } else { format!("{n} items") };
             // Enter searches under the place showing (`explorer_search`); the longest that fits.
             let room = text_r.right - text_r.left - 12.0;
-            let long = self.searchable_root().is_some().then(|| format!("Filter {what}, Enter searches subfolders   Ctrl+F"));
+            let long = (self.searchable_root().is_some() && crate::licence::pro()).then(|| format!("Filter {what}, Enter searches subfolders   Ctrl+F"));
             let ph = long
                 .into_iter()
                 .chain([format!("Filter {what}\u{2026}   Ctrl+F"), format!("Filter {what}\u{2026}")])
@@ -1289,7 +1291,7 @@ impl App {
                 if !s.done {
                     out.push((Some(0xE721u16), format!("Searching {} folders", s.scanned)));
                 } else if s.capped {
-                    out.push((Some(0xE721u16), format!("First {}", crate::search::CAP)));
+                    out.push((Some(0xE721u16), format!("First {}", crate::search::cap())));
                 } else if s.source == crate::search::Source::Index {
                     out.push((Some(0xE721u16), "Index".to_string()));
                 } else {

@@ -34,7 +34,10 @@ use crate::motion::Ease;
 const PANE_MIN_W: f32 = 260.0;
 const PANE_MIN_H: f32 = 170.0;
 /// The most panes the list side splits into (twelve).
-pub(super) const MAX_PANES: usize = 12;
+/// Most panes side by side: Looker Pro's (the number is sealed in its vault, `crate::vault`); free Looker has one.
+pub(super) fn max_panes() -> usize {
+    if crate::licence::pro() { crate::vault::table().max_panes } else { 1 }
+}
 /// VEIL Transient's drop tiles: the long side, the short side, and the gap between the centre's neighbours.
 const TILE: f32 = 76.0;
 const TILE_S: f32 = 58.0;
@@ -881,7 +884,11 @@ impl App {
         let live = self.explorer.pane_key();
         let lone = self.explorer.tabs.len() == 1;
         // (A pane's only tab leaving it doesn't add a pane: that one folds away.)
-        if (self.pane_count() >= MAX_PANES && !(lone && target != live)) || from >= self.explorer.tabs.len() {
+        if (self.pane_count() >= max_panes() && !(lone && target != live)) || from >= self.explorer.tabs.len() {
+            return;
+        }
+        // A new pane is Looker Pro's: the full licence check, not just the gate.
+        if self.pane_count() >= 1 && !(lone && target != live) && !crate::licence::verified() {
             return;
         }
         if target != live && !self.dual.as_ref().is_some_and(|d| d.has(target)) {
@@ -1016,7 +1023,7 @@ impl App {
             s.pane_tree.clone()
         };
         let n = spec.bytes().filter(|c| *c == b'*').count();
-        if n < 2 || n > MAX_PANES || lists.len() < n - 1 || lists[..n - 1].iter().any(|l| l.0.is_empty()) {
+        if n < 2 || n > max_panes() || lists.len() < n - 1 || lists[..n - 1].iter().any(|l| l.0.is_empty()) {
             return;
         }
         for _ in 1..n {
@@ -1195,7 +1202,7 @@ impl App {
         // At four, a pane's only tab still goes anywhere: its pane folds away, so there are still four
         // (with four showing, only the centre tile came up).
         let lone = self.explorer.tabs.len() == 1;
-        let room = self.pane_count() < MAX_PANES || (lone && !live && self.dual_on());
+        let room = self.pane_count() < max_panes() || (lone && !live && self.dual_on());
         let sides = room && (!live || !lone || !self.dual_on());
         let s = ((r_h(&b) - 16.0) / (TILE * 2.0 + TILE_S + GAP_T * 2.0)).min((r_w(&b) - 16.0) / (TILE + TILE_S * 2.0 + 40.0)).clamp(0.45, 1.0);
         let (t, ts, gp) = (TILE * s, TILE_S * s, GAP_T * s);

@@ -797,11 +797,13 @@ pub enum IconSize {
 }
 
 impl IconSize {
+    /// The cell's size in DIPs (96, 160, 256), sealed in Looker Pro's vault (`crate::vault`): 0 without it.
     pub fn px(self) -> f32 {
+        let px = crate::vault::table().icon_px;
         match self {
-            IconSize::Medium => 96.0,
-            IconSize::Large => 160.0,
-            IconSize::ExtraLarge => 256.0,
+            IconSize::Medium => px[0],
+            IconSize::Large => px[1],
+            IconSize::ExtraLarge => px[2],
         }
     }
 }
@@ -1340,16 +1342,30 @@ pub fn list(place: &Place, sort: Sort, group: Group, tagged: &[PathBuf], deep: b
 }
 
 /// `list`, and why the folder couldn't be read when it couldn't (offline, no permission, gone), as a sentence.
+/// What a place only Looker Pro opens says in free Looker (a tab kept from Pro).
+pub const PRO_ONLY: &str = "The Recycle Bin, phones and cameras open in Looker Pro (Settings > Looker Pro).";
+
 pub fn list_checked(place: &Place, sort: Sort, group: Group, tagged: &[PathBuf], deep: bool) -> (Vec<Row>, Option<String>) {
     let t = std::time::Instant::now();
     let mut error = None;
     let mut rows = match place {
+        // Phones, cameras and the Recycle Bin are Looker Pro's (app/pro.rs).
         Place::Computer => {
             let mut d = drives();
-            d.extend(crate::shellplace::devices());
+            if crate::licence::pro() {
+                d.extend(crate::shellplace::devices());
+            }
             d
         }
         Place::Folder(dir) => list_folder(dir, deep, &mut error),
+        Place::RecycleBin if !crate::licence::spot() => {
+            error = Some(PRO_ONLY.into());
+            Vec::new()
+        }
+        Place::Shell(_) if !crate::licence::spot() => {
+            error = Some(PRO_ONLY.into());
+            Vec::new()
+        }
         Place::RecycleBin => crate::shellplace::recycle_bin(&mut error),
         Place::Shell(chain) => chain.last().map_or_else(Vec::new, |(p, _)| crate::shellplace::list(p, &mut error)),
         // Streamed in by `search.rs` once the (empty) list is up.

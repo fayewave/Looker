@@ -213,7 +213,10 @@ pub(super) struct SpringLoad {
 }
 
 /// How long a drag rests on a folder before it opens, and how often that's checked.
-pub(super) const SPRING_MS: u128 = 750;
+/// How long a drag rests on a folder before it opens: 750 ms, sealed in Looker Pro's vault (`crate::vault`).
+pub(super) fn spring_ms() -> u128 {
+    crate::vault::table().spring_ms
+}
 const MK_CONTROL_BIT: u32 = 0x8;
 const MK_SHIFT_BIT: u32 = 0x4;
 pub const TIMER_SPRING: usize = 19;
@@ -1739,7 +1742,10 @@ impl App {
                 }
             };
             e.search = Some(SearchState { scanned: 0, done: false, capped: false, source: crate::search::Source::Walk });
-            crate::search::start(self.hwnd, e.serial as u64, roots, crate::search::Query::parse(q));
+            // (A search tab kept from Looker Pro finds nothing in free Looker.)
+            if crate::licence::spot() {
+                crate::search::start(self.hwnd, e.serial as u64, roots, crate::search::Query::parse(q));
+            }
         } else if !searching {
             e.search = None;
         }
@@ -2218,6 +2224,10 @@ impl App {
         let Some(root) = self.searchable_root() else { return };
         let q = self.explorer.filter.edit.text().trim().to_string();
         if q.is_empty() {
+            return;
+        }
+        if !crate::licence::pro() {
+            self.offer_pro("Searching every folder inside this one");
             return;
         }
         if crate::search::Query::parse(&q).is_empty() {
@@ -3108,7 +3118,11 @@ impl App {
                         self.push_tree(&mut out, "p", &path, name, glyph, 1);
                     }
                     out.push(SideItem { depth: 1, glyph: 0xE7F8, tint: None, label: explorer::COMPUTER_NAME.into(), target: SideTarget::Place(Place::Computer), node: None, expanded: false });
+                    let pro = crate::licence::pro();
                     for d in drives {
+                        if d.is_device() && !pro {
+                            continue;
+                        }
                         if d.is_device() {
                             // A phone or camera: its folders open in the list (no tree: reading one is slow).
                             let chain = vec![(d.path.to_string_lossy().into_owned(), d.name.clone())];
@@ -3118,7 +3132,9 @@ impl App {
                             self.push_tree(&mut out, "d", &d.path, d.name.clone(), 0xEDA2, 1);
                         }
                     }
-                    out.push(SideItem { depth: 1, glyph: 0xE74D, tint: None, label: explorer::RECYCLE_BIN_NAME.into(), target: SideTarget::Place(Place::RecycleBin), node: None, expanded: false });
+                    if pro {
+                        out.push(SideItem { depth: 1, glyph: 0xE74D, tint: None, label: explorer::RECYCLE_BIN_NAME.into(), target: SideTarget::Place(Place::RecycleBin), node: None, expanded: false });
+                    }
                 }
                 SideSection::Network => {
                     // As Explorer's Network: the mapped drives, then the computers Windows finds (each opening
@@ -3639,7 +3655,8 @@ impl App {
         self.explorer.tabs_loaded = true;
         let places: Vec<Option<Place>> = self.settings.tabs.iter().map(|k| explorer::place_from_key(k)).collect();
         // Two panes saved: the first one's tabs come back even when it had one (app/panes.rs).
-        let dual = (self.settings.split != 0 || !self.settings.pane_tree.is_empty()) && !self.settings.tabs2.is_empty();
+        // (Panes are Looker Pro's: free Looker brings back the first pane's tabs only.)
+        let dual = (self.settings.split != 0 || !self.settings.pane_tree.is_empty()) && !self.settings.tabs2.is_empty() && crate::licence::pro();
         if places.len() > 1 || (dual && !places.is_empty()) {
             let e = &mut self.explorer;
             e.tabs = places
@@ -3666,7 +3683,7 @@ impl App {
     /// belongs to Explorer), only the installed package (or `LOOKER_SHELL_WINDOW` set, for tests).
     pub(super) fn update_shell_window(&mut self) {
         let test = std::env::var_os("LOOKER_SHELL_WINDOW").is_some();
-        let wanted = self.explorer_shown() && (test || (crate::store::packaged() && crate::folderhandler::enabled()));
+        let wanted = self.explorer_shown() && crate::licence::pro() && (test || (crate::store::packaged() && crate::folderhandler::enabled()));
         let folder = self.explorer.folder().filter(|_| wanted);
         match (folder, &self.explorer.shell_window) {
             (None, Some(_)) => self.explorer.shell_window = None,
@@ -3704,7 +3721,7 @@ impl App {
 
     pub(super) fn save_tabs(&mut self) {
         self.update_shell_window();
-        if self.explorer_shown() {
+        if self.explorer_shown() && crate::licence::pro() {
             crate::shellmenu::warm();
             // Looker's own search index, built in the background.
             crate::index::ensure_started();
@@ -4574,6 +4591,10 @@ impl App {
 
     /// A drag moved: the folder it rests on starts its spring-loading time again when it changes.
     fn spring_follow(&mut self) {
+        // Spring-loaded folders are Looker Pro's.
+        if !crate::licence::pro() {
+            return;
+        }
         // Not the folder showing (the list's own drop target), in the pane the pointer is over.
         let showing = match self.hit(self.mouse.0, self.mouse.1) {
             Some(Hit::OtherPane(i)) => self.dual.as_ref().and_then(|d| d.parked.get(i as usize)).and_then(|p| p.ex.folder()),
@@ -4629,7 +4650,7 @@ impl App {
             }
             return;
         }
-        let Some(target) = s.target.clone().filter(|_| s.since.elapsed().as_millis() >= SPRING_MS) else { return };
+        let Some(target) = s.target.clone().filter(|_| s.since.elapsed().as_millis() >= spring_ms()) else { return };
         s.target = None;
         match self.hit(self.mouse.0, self.mouse.1) {
             // Over another pane: its folder or tab opens there, not in the pane the drag came from.
@@ -4702,7 +4723,7 @@ impl App {
             Hit::SideRow(i) => match &self.sidebar_items().get(i)?.target {
                 SideTarget::Place(Place::Folder(p)) => p.clone(),
                 // The Recycle Bin: a drop recycles (not what's already in it, which can't be dragged).
-                SideTarget::Place(Place::RecycleBin) => PathBuf::from(explorer::BIN_TARGET),
+                SideTarget::Place(Place::RecycleBin) if crate::licence::pro() => PathBuf::from(explorer::BIN_TARGET),
                 _ => return None,
             },
             // Another tab's folder (VEIL Transient's: drop onto a tab).

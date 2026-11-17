@@ -46,6 +46,10 @@ pub(super) enum DialogKind {
     DeleteStyle(usize),
     /// Unsaved changes to a subtitle style: Save, Discard or Cancel, then what was asked.
     StyleUnsaved(super::substyle::Pending),
+    /// A Pro feature in free Looker: Get Looker Pro (Confirm), Enter key (Discard), Not now (app/pro.rs).
+    ProOffer,
+    /// The Looker Pro key's text box.
+    ProKey,
 }
 
 pub(super) use crate::format::is_photo as photo_format;
@@ -543,11 +547,15 @@ impl App {
         if let DialogKind::StyleUnsaved(then) = kind {
             return self.style_leave_answer(then, choice);
         }
+        if matches!(kind, DialogKind::ProOffer | DialogKind::ProKey) {
+            let field = d.field.map(|f| f.edit.text());
+            return self.pro_dialog_answer(&kind, choice, field);
+        }
         if choice != Choice::Confirm {
             return;
         }
         match kind {
-            DialogKind::TextClose(_) | DialogKind::InfoClose | DialogKind::StyleUnsaved(_) => {}
+            DialogKind::TextClose(_) | DialogKind::InfoClose | DialogKind::StyleUnsaved(_) | DialogKind::ProOffer | DialogKind::ProKey => {}
             DialogKind::InfoDiscard => self.info_discard_all(),
             DialogKind::Notice => {}
             DialogKind::Rip(setup) => {

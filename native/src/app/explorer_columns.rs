@@ -539,6 +539,11 @@ impl App {
     /// The Layout menu's List / Columns: this tab's, and what new tabs open in (no longer kept
     /// per folder).
     pub(super) fn set_layout(&mut self, layout: Layout) {
+        // File Explorer's views (List, the icon sizes, Tiles) are Looker Pro's; Details and Columns are free.
+        if layout.is_grid() && !crate::licence::pro() {
+            self.offer_pro("File Explorer's views");
+            return;
+        }
         if self.settings.explorer_layout != layout {
             self.settings.explorer_layout = layout;
             settings::save(&self.settings);

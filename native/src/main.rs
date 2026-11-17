@@ -30,6 +30,7 @@ mod imaging;
 mod media;
 mod instance;
 mod keyvalues;
+mod licence;
 mod metadata;
 mod metawrite;
 mod model;
@@ -58,6 +59,7 @@ mod thumbs;
 mod trace;
 mod trail;
 mod ui;
+mod vault;
 mod view;
 mod viewer;
 mod waveform;
@@ -106,7 +108,10 @@ fn main() {
     // A file opened from Windows opens in a Looker View window: the viewer windows' placement and panels.
     let settings = if path.is_some() { settings::load().as_viewer() } else { settings::load() };
     explorer::set_show_hidden(settings.explorer_hidden);
-    index::set_enabled(settings.search_index);
+    // Looker Pro's licence, read and checked before anything Pro starts (no network unless a key is stored).
+    licence::init(app::wake_for_licence);
+    app::release_folders_if_free();
+    index::set_enabled(settings.search_index && licence::pro());
     gfx::preset_text_scale(settings.text_scale);
     let placement = app::initial_placement(&settings);
     // Before the launch decode: it decodes for the colour space of the monitor the window opens on.
