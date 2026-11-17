@@ -1567,8 +1567,29 @@ impl App {
     /// VEIL Transient's crumb popup (explorer.rs has what it does): the path box with Up and close, the folder's
     /// entries, and a footer of keys.
     pub(super) fn draw_crumb_popup(&mut self, g: &Gfx) -> bool {
+        // Closed, it fades and shrinks away as the menus do (it vanished at once), drawn as it was
+        // with no hits; a popup opening meanwhile ends it.
+        let mut moving = false;
+        if let Some((pp, at)) = self.explorer.popup_closing.take() {
+            let k = 1.0 - crate::motion::progress(at);
+            if k > 0.0 && self.explorer.path_edit.is_none() {
+                self.explorer.path_edit = Some(pp);
+                let n = self.hits.len();
+                self.draw_crumb_popup_at(g, Some(k));
+                self.hits.truncate(n);
+                if let Some(pp) = self.explorer.path_edit.take() {
+                    self.explorer.popup_closing = Some((pp, at));
+                }
+                moving = true;
+            }
+        }
+        moving | self.draw_crumb_popup_at(g, None)
+    }
+
+    /// The popup at `fade` (None: opening, from when it opened).
+    fn draw_crumb_popup_at(&mut self, g: &Gfx, fade: Option<f32>) -> bool {
         let Some(pp) = &self.explorer.path_edit else { return false };
-        let e = crate::motion::progress(pp.opened);
+        let e = fade.unwrap_or_else(|| crate::motion::progress(pp.opened));
         let raised = theme::raised();
         let (ww, wh) = self.size_dip();
         let n = pp.shown.len();

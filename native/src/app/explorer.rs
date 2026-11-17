@@ -522,6 +522,8 @@ pub(super) struct Explorer {
     pub(super) filter: TextField,
     pub(super) rename: Option<(PathBuf, TextField)>,
     pub(super) path_edit: Option<CrumbPopup>,
+    /// The crumb popup just closed, fading out as menus do (`draw_crumb_popup`), and when it closed.
+    pub(super) popup_closing: Option<(CrumbPopup, std::time::Instant)>,
     /// A folder just made: its rename opens once it's listed.
     pub(super) pending_rename: Option<PathBuf>,
     pub row_drag: Option<RowDrag>,
@@ -671,6 +673,18 @@ pub(super) struct Explorer {
 }
 
 impl Explorer {
+    /// Closes the crumb popup (whichever way: a press elsewhere, Escape, going somewhere), fading out as the menus
+    /// do (`App::draw_crumb_popup`). Whether it was open.
+    pub(super) fn fade_path_edit(&mut self) -> bool {
+        match self.path_edit.take() {
+            Some(pp) => {
+                self.popup_closing = Some((pp, std::time::Instant::now()));
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn new() -> Explorer {
         Explorer {
             place: None,
@@ -701,6 +715,7 @@ impl Explorer {
             filter: TextField::new(TextEdit::new("")),
             rename: None,
             path_edit: None,
+            popup_closing: None,
             pending_rename: None,
             row_drag: None,
             cut: None,
@@ -1527,7 +1542,7 @@ impl App {
         e.scroll = 0.0;
         e.anim = None;
         e.rename = None;
-        e.path_edit = None;
+        e.fade_path_edit();
         if e.field != Some(EField::Filter) {
             e.field = None;
         }
@@ -2573,7 +2588,7 @@ impl App {
         if f != EField::Rename && self.explorer.rename.is_some() {
             self.explorer_finish_rename(true);
         }
-        if f != EField::Path && self.explorer.path_edit.take().is_some() {
+        if f != EField::Path && self.explorer.fade_path_edit() {
             self.invalidate();
         }
         self.explorer.field = Some(f);
@@ -2610,7 +2625,7 @@ impl App {
         if self.explorer.rename.is_some() {
             self.explorer_finish_rename(true);
         }
-        if self.explorer.path_edit.take().is_some() {
+        if self.explorer.fade_path_edit() {
             self.invalidate();
         }
         if self.explorer.field.is_some() && self.explorer.field != Some(EField::Filter) {
@@ -2729,7 +2744,7 @@ impl App {
     }
 
     pub(super) fn close_popup(&mut self) {
-        if self.explorer.path_edit.take().is_some() {
+        if self.explorer.fade_path_edit() {
             self.explorer_blur_field();
             self.invalidate();
         }
@@ -3661,7 +3676,7 @@ impl App {
         e.rows.clear();
         e.view.clear();
         e.rename = None;
-        e.path_edit = None;
+        e.fade_path_edit();
         e.anim = None;
         e.came_from = None;
         if e.field.is_some() {

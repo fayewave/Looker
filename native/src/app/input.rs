@@ -380,7 +380,10 @@ impl App {
                         self.invalidate();
                     }
                     self.mouse = (x, y);
-                    let h = self.hit(x, y);
+                    // A tab being dragged (to the other pane, a new one): nothing under it lights up
+                    // (rows hovered under the drop targets).
+                    let tab_dragging = self.explorer.strip.drag.as_ref().is_some_and(|d| d.active);
+                    let h = if tab_dragging { None } else { self.hit(x, y) };
                     self.set_hover(h);
                     self.other_pane_hover(x, y);
                     self.menu_bar_hover();
@@ -446,8 +449,7 @@ impl App {
                         _ if self.text_size_drag.is_some() || self.ui_scale_drag.is_some() => IDC_SIZEWE,
                         Some(Hit::TextSizeStep(2) | Hit::UiScaleStep(2) | Hit::StyleStep(_, 2)) => IDC_SIZEWE,
                         Some(Hit::TextSizeStep(_) | Hit::UiScaleStep(_)) => IDC_HAND,
-                        // The explorer's tabs, as the text editor's (`Tab(u8::MAX)` is the strip's lit fade, not a tab).
-                        Some(Hit::Tab(i)) if i < u8::MAX - 1 => IDC_HAND,
+                        // The explorer's tabs keep the arrow; their close and + buttons take the hand.
                         Some(
                             Hit::Reveal
                             | Hit::InfoPath
