@@ -15,8 +15,9 @@ use crate::shell_icons;
 
 pub(super) const STRIP_H: f32 = 32.0;
 /// The explorer's tab in front: a wash of the accent from its top, fading out down through the buttons and crumbs
-/// under it (2026-11-16; 0.10 until 2026-11-17, "a bit brighter"), this strong at the top, gone `WASH_BELOW` DIPs under the strip.
-pub(super) const WASH: f32 = 0.16;
+/// under it (2026-11-16; 0.10 until 2026-11-17, "a bit brighter", then 0.16 until 3.0.54.0, "a tad brighter"),
+/// this strong at the top, gone `WASH_BELOW` DIPs under the strip.
+pub(super) const WASH: f32 = 0.20;
 pub(super) const WASH_BELOW: f32 = 72.0;
 const TAB_W: f32 = 155.0;
 /// How far the pointer moves before a press on a tab becomes a drag of it.
