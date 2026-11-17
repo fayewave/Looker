@@ -476,6 +476,8 @@ pub(super) struct ColResize {
     pub pos: usize,
     pub x0: f32,
     pub widths: Vec<(usize, ColKind, f32)>,
+    /// The squeeze at the press (`Explorer::col_scale`): `widths` are unsqueezed, the pointer's travel divided by it.
+    pub scale: f32,
 }
 
 pub(super) struct Explorer {
@@ -564,6 +566,8 @@ pub(super) struct Explorer {
     pub(super) col_anim_until: Instant,
     /// The shown columns as last laid out, in order: index, kind, width.
     pub(super) col_shown: Vec<(usize, ColKind, f32)>,
+    /// How far the columns are squeezed below their own widths to fit (1 = not at all), as last laid out.
+    pub(super) col_scale: f32,
     /// The scrollbar being dragged: the pointer's offset from the thumb's top.
     pub(super) thumb_drag: Option<f32>,
     /// How the place showing is shown: its saved view, else the default (`Settings::default_view`).
@@ -742,6 +746,7 @@ impl Explorer {
             col_pos: HashMap::new(),
             col_anim_until: Instant::now(),
             col_shown: Vec::new(),
+            col_scale: 1.0,
             thumb_drag: None,
             look: explorer::View::default(),
             section_drag: None,
@@ -3409,9 +3414,10 @@ impl App {
 
     /// A press on the edge between two columns.
     pub(super) fn col_edge_press(&mut self, idx: usize, x: f32) {
-        let widths = self.explorer.col_shown.clone();
+        let scale = self.explorer.col_scale.max(0.01);
+        let widths: Vec<(usize, ColKind, f32)> = self.explorer.col_shown.iter().map(|&(i, k, w)| (i, k, w / scale)).collect();
         if let Some(pos) = widths.iter().position(|&(i, _, _)| i == idx) {
-            self.explorer.col_resize = Some(ColResize { pos, x0: x, widths });
+            self.explorer.col_resize = Some(ColResize { pos, x0: x, widths, scale });
         }
     }
 
@@ -3429,7 +3435,7 @@ impl App {
         if p + 1 >= w.len() {
             return;
         }
-        let d = x - r.x0;
+        let d = (x - r.x0) / r.scale;
         let right = p + 1..w.len();
         if d > 0.0 {
             let slack: f32 = right.clone().map(|k| (w[k] - min(r.widths[k].1)).max(0.0)).sum();
@@ -5047,6 +5053,7 @@ pub(super) fn swap_pane(a: &mut Explorer, b: &mut Explorer) {
     std::mem::swap(&mut a.col_pos, &mut b.col_pos);
     std::mem::swap(&mut a.col_anim_until, &mut b.col_anim_until);
     std::mem::swap(&mut a.col_shown, &mut b.col_shown);
+    std::mem::swap(&mut a.col_scale, &mut b.col_scale);
     std::mem::swap(&mut a.thumb_drag, &mut b.thumb_drag);
     std::mem::swap(&mut a.look, &mut b.look);
     std::mem::swap(&mut a.marquee, &mut b.marquee);

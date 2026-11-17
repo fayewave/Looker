@@ -144,25 +144,27 @@ struct ColDraw {
     dragged: bool,
 }
 
-/// Name's narrowest: the layout drops columns that would leave it less, and an edge drag stops there too (it let Name
-/// go to 120, so a drag past 160 made the last column vanish).
+/// Name's narrowest while there's room: past it every column shrinks together, and an edge drag stops there too (it
+/// let Name go to 120, so a drag past 160 made the last column vanish).
 pub(super) const NAME_MIN: f32 = 160.0;
 
 impl App {
-    /// The columns that fit `avail`, in the user's order, Name taking what the others leave (those that would
-    /// leave it under 160 DIPs drop off the end). While a header is dragged it follows the pointer and the
-    /// others close round the slot it would land in; columns ease to their places while they're moving.
-    /// Returns them (the dragged one last), its slot, and whether any is still moving.
+    /// Every column, in the user's order, Name taking what the others leave. Once that would leave Name under
+    /// `NAME_MIN`, all of them (Name at `NAME_MIN`) scale down together to fit `avail`, however narrow: none is
+    /// hidden (2026-11-17; they used to drop off the end). The scale is kept in `col_scale` for edge drags.
+    /// While a header is dragged it follows the pointer and the others close round the slot it would land in;
+    /// columns ease to their places while they're moving. Returns them (the dragged one last), its slot, and
+    /// whether any is still moving.
     fn col_layout(&mut self, left: f32, avail: f32) -> (Vec<ColDraw>, Option<(f32, f32)>, bool) {
         let cols = self.explorer.look.columns.clone();
-        let mut shown: Vec<usize> = (0..cols.len()).collect();
-        let others = |shown: &[usize]| shown.iter().filter(|&&i| cols[i].0 != ColKind::Name).map(|&i| cols[i].1).sum::<f32>();
-        while others(&shown) > avail - NAME_MIN {
-            let Some(pos) = shown.iter().rposition(|&i| cols[i].0 != ColKind::Name) else { break };
-            shown.remove(pos);
-        }
-        let name_w = (avail - others(&shown)).max(NAME_MIN.min(avail));
-        let width = |i: usize| if cols[i].0 == ColKind::Name { name_w } else { cols[i].1 };
+        let shown: Vec<usize> = (0..cols.len()).collect();
+        let others: f32 = cols.iter().filter(|c| c.0 != ColKind::Name).map(|c| c.1).sum();
+        let has_name = cols.iter().any(|c| c.0 == ColKind::Name);
+        let natural = others + if has_name { NAME_MIN } else { 0.0 };
+        let scale = if natural > avail && natural > 0.0 { (avail.max(0.0) / natural).min(1.0) } else { 1.0 };
+        self.explorer.col_scale = scale;
+        let name_w = if scale < 1.0 { NAME_MIN * scale } else { avail - others };
+        let width = |i: usize| if cols[i].0 == ColKind::Name { name_w } else { cols[i].1 * scale };
         self.explorer.col_shown = shown.iter().map(|&i| (i, cols[i].0, width(i))).collect();
 
         // A dragged header: the others in order, and where its middle falls among them.
@@ -817,7 +819,7 @@ impl App {
                     let text = cell_text(&r, c.kind, meta.as_ref());
                     if !text.is_empty() {
                         let right = c.kind.right_aligned();
-                        let cr = if right { rect(x, row.top, w - 10.0, rh) } else { rect(x + 8.0, row.top, w - 12.0, rh) };
+                        let cr = if right { rect(x, row.top, (w - 10.0).max(0.0), rh) } else { rect(x + 8.0, row.top, (w - 12.0).max(0.0), rh) };
                         g.text_tabular(&wide(&text), &g.fonts.body, cr, ink(t.placeholder), if right { Align::Right } else { Align::Left });
                         // Cut off, in the row under the pointer: its full text for a tooltip.
                         if hovered && g.measure_tabular(&wide(&text), &g.fonts.body) > cr.right - cr.left + 0.5 {
@@ -828,7 +830,15 @@ impl App {
                 }
                 // Name: the thumbnail or glyph, the name, its tags.
                 let ib = rect(x + 6.0, row.top + (rh - icon_h) / 2.0, icon_w, icon_h);
+                // Squeezed narrower than its picture (every column shrinks): kept inside the cell.
+                let squeezed = w < icon_w + 6.0;
+                if squeezed {
+                    g.push_clip(rect(x, row.top, w.max(0.0), rh));
+                }
                 self.draw_row_icon(g, &r, ib, lit, faded, meta.as_ref());
+                if squeezed {
+                    g.pop_clip();
+                }
                 let tx = x + icon_w + 14.0;
                 let mut name_right = x + w - 6.0;
                 if tag.favourite {
