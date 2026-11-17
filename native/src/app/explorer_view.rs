@@ -500,7 +500,9 @@ impl App {
         self.draw_tab_strip(g, StripKind::Explorer, strip, inner, 9.0, &specs, front, focused, n > 1 || self.dual_on())
     }
 
-    /// The buttons above the list, and the crumbs.
+    /// The buttons above the list, and the crumbs: back, forward, up, history, then the crumbs along the top row;
+    /// the preview, layout and folder settings buttons on the row under it, at its right (they
+    /// had the top row's right end, the crumbs a row of their own).
     fn draw_nav(&mut self, g: &Gfx, main: D2D_RECT_F) -> f32 {
         let t = theme::t();
         let y = main.top + 6.0;
@@ -521,8 +523,15 @@ impl App {
         let fg = ui::button_frame(g, hist, if open { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
         g.text(&[0xE70D], &g.fonts.caption_icons, hist, fg, Align::Center);
 
-        // From the right: the grouping, the layout. (Bookmarks and places are the sidebar's, always there now; the
-        // browse mode button went, 2026-11-16: B, Ctrl+B and pulling the card's edge still switch.)
+        // The crumbs, beside the buttons.
+        let (cx0, cx1) = (hist.right + 6.0, main.right - 8.0);
+        let crumbs = rect(cx0, y, (cx1 - cx0).max(0.0), NAV);
+        self.hits.add(Hit::CrumbArea, crumbs);
+        self.draw_crumbs(g, crumbs.left, crumbs.right, crumbs.top, NAV);
+        // The row under them, from the right: the grouping, the layout. (Bookmarks and places are the sidebar's,
+        // always there now; the browse mode button went, 2026-11-16: B, Ctrl+B and pulling the card's edge still
+        // switch.)
+        let y = y + NAV + 4.0;
         let mut rx = main.right - 6.0 - NAV;
         let group_open = matches!(self.menu, Some((menus::MenuKind::Group, _)));
         self.folder_settings_button(g, rect(rx, y, NAV, NAV), group_open);
@@ -539,12 +548,7 @@ impl App {
             let shown = !self.preview_closed() && self.band_under_drawing_pane();
             self.nav_button(g, rect(rx, y, NAV, NAV), Hit::ExplorerPreview, 0xE90D, true, shown);
         }
-        // The crumbs always have a row of their own under the buttons.
-        let (cx0, cx1, cy) = (main.left + 8.0, main.right - 8.0, y + NAV + 4.0);
-        let crumbs = rect(cx0, cy, (cx1 - cx0).max(0.0), NAV);
-        self.hits.add(Hit::CrumbArea, crumbs);
-        self.draw_crumbs(g, crumbs.left, crumbs.right, crumbs.top, NAV);
-        let bottom = cy + NAV + 6.0;
+        let bottom = y + NAV + 6.0;
         crate::ui::hairline_h(g, main.left, g.snap(bottom), main.right - main.left, t.divider);
         bottom + 1.0
     }
