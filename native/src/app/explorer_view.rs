@@ -1277,7 +1277,11 @@ impl App {
         if !scrolling {
             self.explorer.side_scroll = side_scroll; // a section folded shut: no scrolling past the end
         }
-        let origin = r.top + 6.0 - side_scroll;
+        // Each heading keeps 8 above it (the gap between sections). With nothing over the sidebar (a Looker View
+        // window's card, under its own title bar) the first heading's box sits 6 under the card's top, as it does off
+        // its left edge (it started 14 down, too low); under the title bar's row it keeps the gap.
+        let lead = if only.is_none() && (self.view_only || !self.chrome()) { -2.0 } else { 6.0 };
+        let origin = r.top + lead - side_scroll;
         let drag = self.explorer.section_drag.as_ref().filter(|d| d.active).map(|d| (d.sec, d.y - d.grab));
         let dragged = drag.and_then(|(sec, _)| blocks.iter().position(|b| b.0 == sec));
         let mut slot = None;
