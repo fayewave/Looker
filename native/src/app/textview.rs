@@ -1387,6 +1387,17 @@ impl App {
         let ch_w = tv.metrics.1;
         let mut caret_rect = None;
         g.push_clip(D2D_RECT_F { left: r.text.left - 2.0, right: r.text.right + 2.0, top: r.text.top, bottom: r.text.bottom });
+        // VEIL's launcher's typing streak, drawn first so the lines go over it, and the caret's fade (`ui::caret_fx`).
+        let caret_alpha = if focused_text && sa == sb {
+            let (x, top, h) = tv.caret_xy(g, &tops, caret, width, wrap);
+            let (tail, a) = crate::ui::caret_fx(&*tv as *const TextView as usize, x, top);
+            if let Some(tl) = tail {
+                crate::ui::draw_caret_trail(g, ox + tl, g.snap(ox + x), oy + top, h);
+            }
+            a
+        } else {
+            1.0
+        };
         let mut i = first;
         let mut visible = Vec::new();
         while i < n && tops[i] < scroll + view_h {
@@ -1521,8 +1532,10 @@ impl App {
             if focused_text {
                 caret_rect = Some(cr);
             }
-            if caret_on || at != caret {
-                g.fill(cr, rgb(if at != caret { t.accent } else { t.text }));
+            if at != caret {
+                g.fill(cr, rgb(t.accent));
+            } else if caret_on {
+                g.fill(cr, gfx::rgba(t.text, caret_alpha));
             }
         }
         g.pop_clip();
@@ -2010,15 +2023,7 @@ impl App {
         if !self.text_focused() {
             return false;
         }
-        if let Some(tv) = self.text.cur_mut() {
-            tv.caret_on = !tv.caret_on;
-            let on = tv.caret_on;
-            if let Some(b) = tv.bar.as_mut() {
-                b.find.caret_on = on;
-                b.replace.caret_on = on;
-                b.goto.caret_on = on;
-            }
-        }
+        // The caret fades by the clock (`ui::caret_fx`): the timer only draws the next step.
         self.invalidate();
         true
     }

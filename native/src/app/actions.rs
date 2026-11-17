@@ -369,7 +369,9 @@ impl App {
         let blink = unsafe { GetCaretBlinkTime() };
         unsafe {
             if blink != 0 && blink != u32::MAX {
-                SetTimer(Some(self.hwnd), TIMER_CARET, blink, None);
+                // The caret fades out and in by the clock (`ui::caret_fx`, VEIL's launcher's): ticks to draw it by,
+                // about 30 a second (a 1 px line fading over a second needs no more; vsync would be 360).
+                SetTimer(Some(self.hwnd), TIMER_CARET, CARET_TICK_MS, None);
             } else {
                 let _ = KillTimer(Some(self.hwnd), TIMER_CARET);
             }
@@ -393,7 +395,7 @@ impl App {
         };
         match field {
             Some(f) => {
-                f.caret_on = !f.caret_on;
+                f.caret_on = true;
                 self.invalidate();
             }
             None => unsafe {

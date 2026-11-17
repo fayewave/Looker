@@ -689,7 +689,7 @@ impl App {
             self.a11y_publish(t, texts_at_page, texts_at_overlays);
         }
         self.pump_thumbs();
-        if other_moving || text_moving || self.view.animating() || self.fades.moving || overlays_moving || card_moving || strip_moving || sliding || self.clean_moving() || page_moving || self.fade.is_some() || self.video_animating() || self.motion_animating() || self.audio_animating() || self.archive_animating() || self.model_animating() {
+        if other_moving || text_moving || crate::ui::caret_trail_moving() || self.view.animating() || self.fades.moving || overlays_moving || card_moving || strip_moving || sliding || self.clean_moving() || page_moving || self.fade.is_some() || self.video_animating() || self.motion_animating() || self.audio_animating() || self.archive_animating() || self.model_animating() {
             self.invalidate();
         }
     }

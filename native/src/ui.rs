@@ -863,6 +863,89 @@ const FIELD_MIN_W: f32 = 320.0;
 const FIELD_PAD: f32 = 9.0;
 const FIELD_CLEAR_W: f32 = 26.0;
 
+// --- The caret: VEIL's launcher's typing streak and fade --------------------------------------
+//
+// Typing leaves a blue streak behind the caret: its tail stays where the caret was and chases it (an exponential
+// with `TRAIL_MS` for its time constant), so each character's streak shrinks into the caret. Any other move
+// (arrows, a click, deleting) drops it. The caret stays solid for `CARET_SOLID` after each keystroke or move, then
+// fades slowly out and in (`CARET_FADE` a cycle) instead of snapping on and off. One caret has the keys at a time,
+// so its state is kept here, keyed by the box it's in.
+
+/// The streak's colour (the launcher's blue), and its opacity at the caret (clear at its tail).
+const TRAIL_RGB: u32 = 0x3884FF;
+const TRAIL_ALPHA: f32 = 0.8;
+/// How quickly the tail catches up: a keystroke's streak is gone in about three of these.
+const TRAIL_MS: f32 = 90.0;
+const CARET_SOLID: f32 = 0.5;
+const CARET_FADE: f32 = 1.1;
+
+struct CaretFx {
+    key: usize,
+    y: f32,
+    head: f32,
+    tail: f32,
+    last: std::time::Instant,
+    moved: std::time::Instant,
+}
+
+thread_local! {
+    static CARET_FX: std::cell::RefCell<Option<CaretFx>> = const { std::cell::RefCell::new(None) };
+    /// Text was just inserted (a keystroke, a paste): the next caret move streaks.
+    static TYPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Text was inserted into a box (`TextEdit`): the caret's next move draws a streak.
+pub fn caret_typed() {
+    TYPED.with(|t| t.set(true));
+}
+
+/// A caret with the keys at `x` (in its text's own coordinates, scrolling left out) on the line at `y`, in the box
+/// `key` (anything that stays the same while the box does): where the streak's tail is (None: no streak) and the
+/// caret's opacity now.
+pub fn caret_fx(key: usize, x: f32, y: f32) -> (Option<f32>, f32) {
+    let now = std::time::Instant::now();
+    let typed = TYPED.with(|t| t.replace(false));
+    CARET_FX.with(|c| {
+        let mut c = c.borrow_mut();
+        let fresh = || CaretFx { key, y, head: x, tail: x, last: now, moved: now };
+        let f = c.get_or_insert_with(fresh);
+        if f.key != key || (f.y - y).abs() > 0.5 {
+            *f = fresh();
+        } else if (x - f.head).abs() > 0.01 {
+            if typed && x > f.head {
+                // Start from where the caret was (a streak still shrinking keeps its tail).
+                if f.tail >= f.head {
+                    f.tail = f.head;
+                }
+            } else {
+                f.tail = x;
+            }
+            f.head = x;
+            f.moved = now;
+        } else if typed {
+            f.moved = now;
+        }
+        let dt = (now - f.last).as_secs_f32().min(0.05) * 1000.0;
+        f.last = now;
+        f.tail += (f.head - f.tail) * (1.0 - (-dt / TRAIL_MS).exp());
+        let tail = (f.head - f.tail >= 0.5).then_some(f.tail);
+        let blinks = !matches!(unsafe { windows::Win32::UI::WindowsAndMessaging::GetCaretBlinkTime() }, 0 | u32::MAX);
+        let t = (now - f.moved).as_secs_f32();
+        let a = if !blinks || t < CARET_SOLID { 1.0 } else { 0.5 + 0.5 * (std::f32::consts::TAU * ((t - CARET_SOLID) / CARET_FADE).fract()).cos() };
+        (tail, a)
+    })
+}
+
+/// A streak is still shrinking (the window keeps drawing frames until it's gone).
+pub fn caret_trail_moving() -> bool {
+    CARET_FX.with(|c| c.borrow().as_ref().is_some_and(|f| f.head - f.tail >= 0.5))
+}
+
+/// Draws the streak from `tail` to `head` (screen DIPs) at the caret's height: under the text, as the launcher's.
+pub fn draw_caret_trail(g: &Gfx, tail: f32, head: f32, top: f32, h: f32) {
+    g.fill_hgradient(rect(tail, top, (head - tail).max(0.0) + 1.0, h), TRAIL_RGB, 0.0, TRAIL_ALPHA);
+}
+
 /// A single-line text box: the [`TextEdit`] model plus its horizontal scroll and caret blink.
 pub struct TextField {
     pub edit: TextEdit,
@@ -927,10 +1010,15 @@ impl TextField {
             let (xb, _, _) = g.caret_at(&layout, b);
             g.fill(rect(x0 + xa, r.top + 5.0, xb - xa, r.bottom - r.top - 10.0), rgb(t.accent_fill));
         }
-        g.draw_layout(&layout, x0, r.top, rgb(t.text));
         let caret = rect(g.snap(x0 + cx), r.top + 6.0, g.px().max(1.0), r.bottom - r.top - 12.0);
-        if focused && self.caret_on {
-            g.fill(caret, rgb(t.text));
+        // The launcher's streak (under the text) and fading caret; a selection shows no caret.
+        let fx = (focused && a == b).then(|| caret_fx(self as *const TextField as usize, cx, r.top));
+        if let Some((Some(tail), _)) = fx {
+            draw_caret_trail(g, x0 + tail, caret.left, caret.top, caret.bottom - caret.top);
+        }
+        g.draw_layout(&layout, x0, r.top, rgb(t.text));
+        if let Some((_, alpha)) = fx {
+            g.fill(caret, rgba(t.text, alpha));
         }
         g.pop_clip();
 

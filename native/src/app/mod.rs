@@ -121,6 +121,8 @@ const TIMER_TRACE: usize = 2;
 const TIMER_TOOLTIP: usize = 5;
 const TIMER_TOAST: usize = 6;
 const TIMER_CARET: usize = 7;
+/// The caret timer's tick while a box has the keys: the fade's frames (`ui::caret_fx`).
+const CARET_TICK_MS: u32 = 33;
 const TIMER_THUMBS: usize = 8;
 const TIMER_EXPLORER: usize = 9;
 const TIMER_FOLDER: usize = 10;

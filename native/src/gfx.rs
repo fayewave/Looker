@@ -1641,6 +1641,21 @@ impl Gfx {
         }
     }
 
+    /// `r` filled left to right from `c` at opacity `a0` to `c` at `a1` (the caret's typing streak, `ui::caret_fx`).
+    pub fn fill_hgradient(&self, r: D2D_RECT_F, c: u32, a0: f32, a1: f32) {
+        unsafe {
+            let rt: &ID2D1RenderTarget = &self.dev.dc;
+            let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: rgba(c, a0) }, D2D1_GRADIENT_STOP { position: 1.0, color: rgba(c, a1) }];
+            let Ok(coll) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: windows_numerics::Vector2 { X: r.left, Y: r.top },
+                endPoint: windows_numerics::Vector2 { X: r.right, Y: r.top },
+            };
+            let Ok(b) = self.dev.dc.CreateLinearGradientBrush(&props, None, &coll) else { return };
+            self.dev.dc.FillRectangle(&r, &b);
+        }
+    }
+
     pub fn fill_round(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F) {
         let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
         self.paint(color, |b| unsafe { self.dev.dc.FillRoundedRectangle(&rr, b) });
