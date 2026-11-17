@@ -721,9 +721,8 @@ impl App {
             let (x, y) = (g.snap(cx - s / 2.0), g.snap(cy - s / 2.0));
             g.draw_bitmap(icon, rect(x, y, s, s), 1.0);
         }
-        // The wordmark beside it in an explorer window, over the open sidebar's corner: its
-        // lowercase body centred on the mark's middle (the ascenders rise above), `TITLE_WORDMARK_GAP` of ink between
-        // them. As the sidebar folds to its strip it fades out with the room, leaving the icon alone.
+        // The wordmark beside it in an explorer window, over the open sidebar's corner: its cap
+        // height centred on the mark's middle, `TITLE_WORDMARK_GAP` of ink between them. As the sidebar folds to its strip it fades out with the room, leaving the icon alone.
         if !self.view_only
             && let Some(side) = self.explorer.title_right
             && let Some(wm) = self.title_wordmark(g, logo)

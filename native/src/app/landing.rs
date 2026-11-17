@@ -9,18 +9,21 @@ static WORDMARK: &[u8] = include_bytes!("../../assets/Brand/looker_wordmark.svg"
 const WORDMARK_H: f32 = 52.0;
 
 /// The v4 wordmark's glyphs (Basteleur Bold, font units): its ink runs from the overshoot under the baseline (-15)
-/// to the k's top (828), and the SVG's viewBox is exactly that ink; the lowercase body (the o's) is -15..565.
+/// to the k's top (828), and the SVG's viewBox is exactly that ink; the lowercase body (the o's) is -15..565, the
+/// capital L 0..750.
 const INK_BOTTOM: f32 = -15.0;
 const INK_TOP: f32 = 828.0;
 const X_TOP: f32 = 565.0;
+const CAP_TOP: f32 = 750.0;
 
 /// The title bar's wordmark: the lowercase body this tall, in DIPs, beside the icon's 18 x 10.5
 /// mark (its ink 12.4 tall, 72 wide).
 pub(super) const TITLE_WORDMARK_XH: f32 = 8.5;
 
-/// Where the title wordmark's lowercase body is centred, as a share of its ink height from the top: centring that
-/// on the mark's middle is the optical alignment (the L's and k's ascenders rise above it, as letters do).
-pub(super) const TITLE_WORDMARK_BODY: f32 = (INK_TOP - (X_TOP + INK_BOTTOM) / 2.0) / (INK_TOP - INK_BOTTOM);
+/// The middle of the title wordmark's cap height (baseline to the L's top), as a share of its ink height from the
+/// top: centred on the mark's middle, that's the optical alignment (centring the lowercase body
+/// left the word riding high, the L and the k's ascender pulling its weight up).
+pub(super) const TITLE_WORDMARK_BODY: f32 = (INK_TOP - CAP_TOP / 2.0) / (INK_TOP - INK_BOTTOM);
 
 /// The title wordmark's ink height for a lowercase body `xh` tall.
 pub(super) fn title_wordmark_h(xh: f32) -> f32 {
