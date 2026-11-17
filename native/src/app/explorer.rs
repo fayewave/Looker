@@ -1282,9 +1282,9 @@ impl App {
             let (ww, _) = self.size_dip();
             right += (ww - right) * k;
         }
-        // A Looker View window has a title bar row of its own across the window: the card starts
-        // under it.
-        let top = if self.view_only && self.chrome() { TITLE_H } else { 0.0 };
+        // A Looker View window has a title bar row of its own across the window, and the toolbar
+        // under it across the window too, as the Store's Looker: the card starts a margin under the toolbar.
+        let top = if self.view_only && self.chrome() { self.cards_top() + MARGIN } else { 0.0 };
         D2D_RECT_F { left: v.left - dx, top, right, bottom: v.bottom }
     }
 
