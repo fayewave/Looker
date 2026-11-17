@@ -558,10 +558,10 @@ impl App {
         self.invalidate();
     }
 
-    /// A theme chip was clicked: `code` is its side (`CHIPS_*`) and its place in `ThemeId::ALL`.
+    /// A theme chip was clicked: `code` is its side (`CHIPS_*`) and its place in `ThemeId::PICKER`.
     pub(super) fn pick_theme(&mut self, code: usize) {
         let (side, i) = (code as u8 & 0xF0, code & 0x0F);
-        let Some(id) = ThemeId::ALL.get(i).copied() else { return };
+        let Some(id) = ThemeId::PICKER.get(i).copied() else { return };
         let s = &mut self.settings;
         match side {
             CHIPS_DARK => s.theme_dark = id,
@@ -889,7 +889,7 @@ impl App {
             _ => self.settings.theme,
         };
         let mut cx = r.left;
-        for (i, id) in ThemeId::ALL.into_iter().enumerate() {
+        for (i, id) in ThemeId::PICKER.into_iter().enumerate() {
             if (side == CHIPS_DARK && !id.theme().dark) || (side == CHIPS_LIGHT && id.theme().dark) {
                 continue;
             }

@@ -647,7 +647,7 @@ pub fn from_legacy(get: impl Fn(&str) -> Option<Legacy>) -> Settings {
     s.cache_mb = int("CacheBudgetMB").map_or(CACHE_MB, |m| m.clamp(128, 2048) as u32);
     s.wheel_navigates = int("WheelMode") == Some(1);
     s.zoom_center = int("ZoomAnchor") == Some(1);
-    s.theme = if int("Theme") == Some(1) { crate::theme::ThemeId::Dark } else { crate::theme::ThemeId::Black };
+    s.theme = crate::theme::ThemeId::Black; // the C# app's Dark too (no Dark theme since 2026-11-17)
     s.remember_window = flag("RememberWindow").unwrap_or(true);
     s.default_hint_dismissed = flag("DefaultHintDismissed").unwrap_or(false);
     s.recents_enabled = flag("RecentsEnabled").unwrap_or(true);
@@ -695,9 +695,9 @@ mod tests {
             explorer_width: 450.0,
             wheel_navigates: true,
             zoom_center: true,
-            theme: crate::theme::ThemeId::Dark,
+            theme: crate::theme::ThemeId::Paper,
             theme_follow: true,
-            theme_dark: crate::theme::ThemeId::Dark,
+            theme_dark: crate::theme::ThemeId::Black,
             theme_light: crate::theme::ThemeId::Paper,
             bars_opaque: true,
             accent: crate::theme::Accent::DEFAULT,
@@ -820,7 +820,7 @@ mod tests {
         .collect();
         let s = from_legacy(|k| m.get(k).cloned());
         assert_eq!(s.sort, Sort { field: crate::folder::SortField::Date, descending: true });
-        assert!(s.strip_visible && s.theme == crate::theme::ThemeId::Dark && s.wheel_navigates && !s.zoom_center);
+        assert!(s.strip_visible && s.theme == crate::theme::ThemeId::Black && s.wheel_navigates && !s.zoom_center);
         assert_eq!(s.strip_height, STRIP_MAX);
         assert_eq!(s.info_width, 400.0);
         assert_eq!(s.cache_mb, 1024);
