@@ -9,25 +9,35 @@
     Assets land in native/assets; the package layout copies every PNG there, so new files need no other edit.
 
 .DESCRIPTION
-    The mark is a single <path> exported from Affinity (brand/slices/looker_v*_icon.svg). We parse its
-    path data and the chain of ancestor matrix() transforms, build a GDI+ GraphicsPath in the SVG's
-    viewBox space and fill it with the SVG's fill colour, 4x supersampled. Supported path commands:
+    The mark is exported from Affinity (brand/slices/looker_v4_mark.svg). Every <path> is parsed with its own
+    chain of ancestor matrix() transforms into one GDI+ GraphicsPath in the SVG's viewBox space, fitted to each
+    square by its bounds (centred) and filled with -Fill, 4x supersampled. Supported path commands:
     M L H V C Z (absolute and relative) — everything Affinity emits for flattened shapes.
 
-    To adopt a new mark: export it from Affinity as a plain SVG with a single path, drop it in
+    To adopt a new mark: export it from Affinity as a plain SVG with its text converted to curves, drop it in
     brand/slices, and point -MarkSvg at it (or update the default below).
 #>
 [CmdletBinding()]
 param(
     [string]$OutDir = (Join-Path $PSScriptRoot '..\native\assets'),
-    [string]$MarkSvg = (Join-Path $PSScriptRoot '..\brand\slices\looker_v3_icon.svg'),
-    [string]$WordmarkSvg = (Join-Path $PSScriptRoot '..\brand\slices\looker_v3_wordmark.svg'),
-    [string]$FullSvg = (Join-Path $PSScriptRoot '..\brand\slices\looker_v3_full.svg'),
-    # The mark's colour (hex): Looker's blue, theme::BLUE (2026-11-16; 0006F0 and Sky A5C3E8 briefly, the SVG's
-    # own red before). Empty: the mark SVG's fill.
-    [string]$Fill = '2B44FF',
-    # The plate under the mark, which shows through its eye cut-outs (hex): black (2026-11-16; white briefly).
-    [string]$Plate = '000000'
+    # v4: two mirrored shapes, no plate. The wordmark is Basteleur Bold as outlines: Affinity
+    # exported live text (looker_v4_wordmark2.svg, which Direct2D can't draw) or a raster (looker_v4_wordmark.svg),
+    # so looker_v4_wordmark_vector.svg is the font's glyphs laid out as the live-text export, checked against the
+    # raster (99.5 % of pixels, the rest edge anti-aliasing). v3 (rounded plate with eyes): -MarkSvg
+    # looker_v3_icon.svg -Fill 2B44FF -Plate 000000 -LightFill ''.
+    [string]$MarkSvg = (Join-Path $PSScriptRoot '..\brand\slices\looker_v4_mark.svg'),
+    [string]$WordmarkSvg = (Join-Path $PSScriptRoot '..\brand\slices\looker_v4_wordmark_vector.svg'),
+    # No v4 full logo yet (nothing in the app uses one): empty skips it.
+    [string]$FullSvg = '',
+    # The mark's colour (hex): white, black on light themes (-LightFill) (2026-11-17, v4; Looker's blue
+    # 2B44FF for v3 from 2026-11-16, the SVG's own red before). Empty: the mark SVG's fill.
+    [string]$Fill = 'FFFFFF',
+    # The plate under the mark, which shows through its eye cut-outs (hex; v3's mark only): empty for none.
+    [string]$Plate = '',
+    # Room left round the mark in each square, as a share of its side (0: the mark's longer side fills it).
+    [double]$Pad = 0,
+    # The light-theme taskbar/Start variant's colour (`_altform-lightunplated`, hex); empty: as the others.
+    [string]$LightFill = '000000'
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -42,26 +52,7 @@ $svgText = Get-Content -Raw $MarkSvg
 if ($svgText -notmatch 'viewBox="([\d.\-]+)\s+([\d.\-]+)\s+([\d.\-]+)\s+([\d.\-]+)"') { throw "No viewBox in $MarkSvg" }
 $vbX = [double]$Matches[1]; $vbY = [double]$Matches[2]; $vbW = [double]$Matches[3]; $vbH = [double]$Matches[4]
 
-$pathMatches = [regex]::Matches($svgText, '<path\s+(?:[^>]*?\s)?d="([^"]+)"[^>]*>')
-if ($pathMatches.Count -ne 1) { throw "Expected exactly one <path> in $MarkSvg, found $($pathMatches.Count)" }
-$pathData = $pathMatches[0].Groups[1].Value
-$fillColor = [System.Drawing.Color]::FromArgb(255, 255, 2, 0)
-if ($pathMatches[0].Value -match 'fill:\s*rgb\((\d+),\s*(\d+),\s*(\d+)\)') {
-    $fillColor = [System.Drawing.Color]::FromArgb(255, [int]$Matches[1], [int]$Matches[2], [int]$Matches[3])
-}
-
-if ($Fill) {
-    $fillColor = [System.Drawing.Color]::FromArgb(255, [Convert]::ToInt32($Fill.Substring(0, 2), 16), [Convert]::ToInt32($Fill.Substring(2, 2), 16), [Convert]::ToInt32($Fill.Substring(4, 2), 16))
-}
-
-# Compose every ancestor matrix() in document order (outermost first). The export nests one <g> per
-# transform around the single path, so this equals the path's cumulative transform.
-$ctm = New-Object System.Drawing.Drawing2D.Matrix
-foreach ($m in [regex]::Matches($svgText, 'transform="matrix\(([^)]+)\)"')) {
-    $v = $m.Groups[1].Value -split '[,\s]+' | ForEach-Object { [float]$_ }
-    $local = New-Object System.Drawing.Drawing2D.Matrix($v[0], $v[1], $v[2], $v[3], $v[4], $v[5])
-    $ctm.Multiply($local, [System.Drawing.Drawing2D.MatrixOrder]::Prepend)
-}
+$fillColor = $null
 
 function ConvertTo-GraphicsPath([string]$d) {
     $path = New-Object System.Drawing.Drawing2D.GraphicsPath
@@ -117,48 +108,90 @@ function ConvertTo-GraphicsPath([string]$d) {
     return $path
 }
 
-$markPath = ConvertTo-GraphicsPath $pathData
-$markPath.Transform($ctm)
-$markBounds = $markPath.GetBounds()
-
-# The plate: the mark's largest figure (its rounded square, without the eye cut-outs), filled black under the
-# mark so the eyes are black wherever the icon shows, not whatever is behind it. Pulled in a
-# hair so no black fringe shows round the plate's anti-aliased edge.
-$platePath = $null
-$plateArea = 0.0
-$iter = New-Object System.Drawing.Drawing2D.GraphicsPathIterator($markPath)
-for ($k = 0; $k -lt $iter.SubpathCount; $k++) {
-    $sub = New-Object System.Drawing.Drawing2D.GraphicsPath
-    $closed = $false
-    [void]$iter.NextSubpath($sub, [ref]$closed)
-    $b = $sub.GetBounds()
-    if ($b.Width * $b.Height -gt $plateArea) { $plateArea = $b.Width * $b.Height; $platePath = $sub } else { $sub.Dispose() }
+# Every <path>, each through its own chain of ancestor matrix() transforms (v4's mark is two mirrored shapes, each
+# nested in its own groups), into one GraphicsPath in the viewBox's space.
+$xml = New-Object System.Xml.XmlDocument
+$xml.XmlResolver = $null
+$xml.LoadXml([regex]::Replace($svgText, '<!DOCTYPE[^>]*>', ''))
+$markPath = New-Object System.Drawing.Drawing2D.GraphicsPath
+$markPath.FillMode = [System.Drawing.Drawing2D.FillMode]::Alternate
+function Add-Paths($node, [System.Drawing.Drawing2D.Matrix]$ctm) {
+    foreach ($child in $node.ChildNodes) {
+        if ($child.NodeType -ne [System.Xml.XmlNodeType]::Element) { continue }
+        $m = $ctm.Clone()
+        if ($child.GetAttribute('transform') -match 'matrix\(([^)]+)\)') {
+            $v = $Matches[1] -split '[,\s]+' | ForEach-Object { [float]$_ }
+            $m.Multiply((New-Object System.Drawing.Drawing2D.Matrix($v[0], $v[1], $v[2], $v[3], $v[4], $v[5])), [System.Drawing.Drawing2D.MatrixOrder]::Prepend)
+        }
+        if ($child.LocalName -eq 'path') {
+            $p = ConvertTo-GraphicsPath $child.GetAttribute('d')
+            $p.Transform($m)
+            $script:markPath.AddPath($p, $false)
+            if (-not $script:fillColor -and $child.GetAttribute('style') -match 'fill:\s*rgb\((\d+),\s*(\d+),\s*(\d+)\)') {
+                $script:fillColor = [System.Drawing.Color]::FromArgb(255, [int]$Matches[1], [int]$Matches[2], [int]$Matches[3])
+            }
+        } elseif ($child.LocalName -eq 'g') {
+            Add-Paths $child $m
+        }
+    }
 }
-$iter.Dispose()
-$pb = $platePath.GetBounds()
-$inset = New-Object System.Drawing.Drawing2D.Matrix
-$inset.Translate([float]($pb.X + $pb.Width / 2), [float]($pb.Y + $pb.Height / 2))
-$inset.Scale(0.985, 0.985)
-$inset.Translate([float](-($pb.X + $pb.Width / 2)), [float](-($pb.Y + $pb.Height / 2)))
-$platePath.Transform($inset)
+Add-Paths $xml.DocumentElement (New-Object System.Drawing.Drawing2D.Matrix)
+if ($markPath.PointCount -eq 0) { throw "No <path> in $MarkSvg" }
+if (-not $fillColor) { $fillColor = [System.Drawing.Color]::FromArgb(255, 255, 2, 0) }
+if ($Fill) {
+    $fillColor = [System.Drawing.Color]::FromArgb(255, [Convert]::ToInt32($Fill.Substring(0, 2), 16), [Convert]::ToInt32($Fill.Substring(2, 2), 16), [Convert]::ToInt32($Fill.Substring(4, 2), 16))
+}
+$markBounds = $markPath.GetBounds()
+# The light taskbar's and Start's (light theme) variant: -LightFill, else the same colour.
+$lightColor = $null
+if ($LightFill) {
+    $lightColor = [System.Drawing.Color]::FromArgb(255, [Convert]::ToInt32($LightFill.Substring(0, 2), 16), [Convert]::ToInt32($LightFill.Substring(2, 2), 16), [Convert]::ToInt32($LightFill.Substring(4, 2), 16))
+}
+
+# The plate (v3's mark only: -Plate ''): the mark's largest figure (its rounded square, without the eye cut-outs),
+# filled black under the mark so the eyes are black wherever the icon shows, not whatever is behind it.
+#  Pulled in a hair so no black fringe shows round the plate's anti-aliased edge.
+$platePath = $null
+if ($Plate) {
+    $plateArea = 0.0
+    $iter = New-Object System.Drawing.Drawing2D.GraphicsPathIterator($markPath)
+    for ($k = 0; $k -lt $iter.SubpathCount; $k++) {
+        $sub = New-Object System.Drawing.Drawing2D.GraphicsPath
+        $closed = $false
+        [void]$iter.NextSubpath($sub, [ref]$closed)
+        $b = $sub.GetBounds()
+        if ($b.Width * $b.Height -gt $plateArea) { $plateArea = $b.Width * $b.Height; $platePath = $sub } else { $sub.Dispose() }
+    }
+    $iter.Dispose()
+    $pb = $platePath.GetBounds()
+    $inset = New-Object System.Drawing.Drawing2D.Matrix
+    $inset.Translate([float]($pb.X + $pb.Width / 2), [float]($pb.Y + $pb.Height / 2))
+    $inset.Scale(0.985, 0.985)
+    $inset.Translate([float](-($pb.X + $pb.Width / 2)), [float](-($pb.Y + $pb.Height / 2)))
+    $platePath.Transform($inset)
+}
 Write-Host ("Mark: {0}  viewBox {1}x{2}  path bounds {3:0.#},{4:0.#} {5:0.#}x{6:0.#}  fill #{7:X2}{8:X2}{9:X2}" -f `
     (Split-Path -Leaf $MarkSvg), $vbW, $vbH, $markBounds.X, $markBounds.Y, $markBounds.Width, $markBounds.Height, $fillColor.R, $fillColor.G, $fillColor.B)
 
 # --- Draw the mark into a square of $size px at ($x,$y) ----------------------------------------------
-function Draw-Icon([System.Drawing.Graphics]$g, [double]$x, [double]$y, [double]$size) {
+function Draw-Icon([System.Drawing.Graphics]$g, [double]$x, [double]$y, [double]$size, $color) {
     $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
     $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
     $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
 
+    # The mark's own bounds fitted to the square, centred (v4's is wider than tall), `$Pad` of it left round it.
     $state = $g.Save()
-    $g.TranslateTransform([float]$x, [float]$y)
-    $s = $size / [Math]::Max($vbW, $vbH)
+    $b = $markBounds
+    $s = $size * (1 - 2 * $Pad) / [Math]::Max($b.Width, $b.Height)
+    $g.TranslateTransform([float]($x + ($size - $b.Width * $s) / 2), [float]($y + ($size - $b.Height * $s) / 2))
     $g.ScaleTransform([float]$s, [float]$s)
-    $g.TranslateTransform([float](-$vbX), [float](-$vbY))
-    $plate = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, [Convert]::ToInt32($Plate.Substring(0, 2), 16), [Convert]::ToInt32($Plate.Substring(2, 2), 16), [Convert]::ToInt32($Plate.Substring(4, 2), 16)))
-    $g.FillPath($plate, $platePath)
-    $plate.Dispose()
-    $brush = New-Object System.Drawing.SolidBrush($fillColor)
+    $g.TranslateTransform([float](-$b.X), [float](-$b.Y))
+    if ($platePath) {
+        $plate = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, [Convert]::ToInt32($Plate.Substring(0, 2), 16), [Convert]::ToInt32($Plate.Substring(2, 2), 16), [Convert]::ToInt32($Plate.Substring(4, 2), 16)))
+        $g.FillPath($plate, $platePath)
+        $plate.Dispose()
+    }
+    $brush = New-Object System.Drawing.SolidBrush($(if ($color) { $color } else { $fillColor }))
     $g.FillPath($brush, $markPath)
     $brush.Dispose()
     $g.Restore($state)
@@ -172,10 +205,10 @@ function New-Canvas([int]$w, [int]$h) {
 }
 
 # Supersample 4x then downscale: GDI+ AA alone is coarse at 16-32 px.
-function Render-Icon([int]$w, [int]$h, [double]$iconSize, [string]$path) {
+function Render-Icon([int]$w, [int]$h, [double]$iconSize, [string]$path, $color = $null) {
     $ss = 4
     $bmp, $g = New-Canvas ($w * $ss) ($h * $ss)
-    Draw-Icon $g (($w - $iconSize) / 2 * $ss) (($h - $iconSize) / 2 * $ss) ($iconSize * $ss)
+    Draw-Icon $g (($w - $iconSize) / 2 * $ss) (($h - $iconSize) / 2 * $ss) ($iconSize * $ss) $color
     $g.Dispose()
 
     $out, $go = New-Canvas $w $h
@@ -209,11 +242,11 @@ Copy-Item (Join-Path $OutDir 'StoreLogo.scale-100.png') (Join-Path $OutDir 'Stor
 Write-Host "Taskbar / shell targetsizes:"
 $targets = @(16, 20, 24, 32, 40, 48, 64, 256)
 foreach ($t in $targets) {
-    # Plated (Start/taskbar composes on the accent plate), unplated (taskbar), light-unplated (light taskbar).
-    # The mark carries its own plate, so all three variants are the same pixels.
+    # Plated (Start/taskbar composes on the accent plate), unplated (taskbar), light-unplated (light taskbar and
+    # Start): the last in -LightFill (black: a white mark vanishes on them).
     Render-Icon $t $t $t (Join-Path $OutDir "Square44x44Logo.targetsize-$t.png")
     Render-Icon $t $t $t (Join-Path $OutDir "Square44x44Logo.targetsize-${t}_altform-unplated.png")
-    Render-Icon $t $t $t (Join-Path $OutDir "Square44x44Logo.targetsize-${t}_altform-lightunplated.png")
+    Render-Icon $t $t $t (Join-Path $OutDir "Square44x44Logo.targetsize-${t}_altform-lightunplated.png") $lightColor
     # (File-type icons are per extension: scripts/New-FileIcons.ps1.)
 }
 
@@ -273,6 +306,6 @@ function Clean-Svg([string]$src, [string]$dst) {
 }
 Clean-Svg $MarkSvg     (Join-Path $OutDir 'Brand\looker_mark.svg')
 Clean-Svg $WordmarkSvg (Join-Path $OutDir 'Brand\looker_wordmark.svg')
-Clean-Svg $FullSvg     (Join-Path $OutDir 'Brand\looker_full.svg')
+if ($FullSvg) { Clean-Svg $FullSvg (Join-Path $OutDir 'Brand\looker_full.svg') }
 
-$markPath.Dispose(); $ctm.Dispose()
+$markPath.Dispose()

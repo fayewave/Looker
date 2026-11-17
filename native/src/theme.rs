@@ -99,11 +99,6 @@ pub enum Accent {
 /// the light themes; the dark themes lighten it further to read on their pages.
 pub const BLUE: u32 = 0x2B44FF;
 
-/// The colour the mark and wordmark are drawn in: Looker's blue as picked while the accent is Blue, else the accent.
-pub fn logo_colour() -> u32 {
-    if accent() == Accent::Blue { BLUE } else { t().accent }
-}
-
 impl Accent {
     pub const ALL: [Accent; 7] = [Accent::Orchid, Accent::Lime, Accent::Sky, Accent::Crimson, Accent::White, Accent::Blue, Accent::Custom];
     /// Blue (2026-11-16, Looker Explorer 3.x; Sky for a day before, Looker's red, Crimson, before that).

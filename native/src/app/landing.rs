@@ -25,7 +25,8 @@ impl Landing {
 
 impl App {
     pub(super) fn landing_wordmark(&mut self, g: &Gfx) -> Option<ID2D1Bitmap1> {
-        let colour = theme::logo_colour();
+        // In the text's colour, as the title bar's mark (2026-11-17, v4: white, black on light themes).
+        let colour = theme::t().text;
         if let Some((dpi, c, bmp)) = &self.landing.wordmark {
             if *dpi == g.dpi && *c == colour {
                 return Some(bmp.clone());
@@ -37,7 +38,7 @@ impl App {
     }
 }
 
-/// The wordmark `h` pixels tall in `colour` (`theme::logo_colour`): the SVG's red swapped before rendering.
+/// The wordmark `h` pixels tall in `colour` (the text's): the SVG's red swapped before rendering.
 fn wordmark_bitmap(g: &Gfx, h: u32, colour: u32) -> Option<ID2D1Bitmap1> {
     let svg = String::from_utf8_lossy(WORDMARK).replace("#F52524", &format!("#{colour:06X}"));
     let f: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER).ok()? };
