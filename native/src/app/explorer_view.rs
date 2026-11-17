@@ -237,11 +237,6 @@ impl App {
         let gone = if below { 1.0 } else { self.preview_gone() };
         let band_top = if below { self.preview_band_top().min(card.bottom) } else { card.bottom };
         let band = below && band_top < card.bottom;
-        // Two panes side by side: the other pane's preview has a band of its own under it (app/previews.rs).
-        let other_top = (below && self.other_band_shown())
-            .then(|| self.dual.as_ref().map(|d| (card.bottom - self.other_band_h() * (1.0 - d.other.full.value(Instant::now())[0])).round()))
-            .flatten()
-            .filter(|t| *t < card.bottom);
         // (A Looker View window's card floats, as the info card: every edge shows, every corner rounds.)
         let frame = self.explorer_frame(card, gone);
         let inner = D2D_RECT_F { left: card.left, top: card.top, right: card.right - 1.0, bottom: card.bottom };
@@ -267,26 +262,26 @@ impl App {
         let side_body = D2D_RECT_F { top: side.top + title_row, ..side };
         self.explorer.title_right = Some(side.right);
         self.explorer.side_edge = Some(side.right + 1.0);
-        // The list side, and the preview's band cut out of its bottom: under the pane with the keys only, two side
-        // by side (the other runs on down beside it), else across.
+        // The list side, and the previews' bands cut out of its bottom: one under each column of panes (the panes
+        // along the bottom; those above share it), the one with the keys' in `App`'s own fields (app/previews.rs).
         let main_full = D2D_RECT_F { left: side.right + 1.0, ..inner };
-        let spans = self.pane_spans(main_full);
+        let spans = self.col_spans(main_full);
         // A band at the list side's right edge runs on to the card's (the window's).
         let to_edge = |(l, r): (f32, f32)| (l, if r >= main_full.right - 0.5 { card.right } else { r });
+        let live_col = self.dual.as_ref().map_or(spans.first().map_or(0, |s| s.0), |d| d.live_col);
+        let live_span = spans.iter().find(|(c, _)| *c == live_col).map_or((main_full.left, main_full.right), |(_, s)| *s);
         let band_r = band.then(|| {
-            let (l, r) = to_edge(spans.map_or((main_full.left, main_full.right), |s| s.0));
+            let (l, r) = to_edge(live_span);
             D2D_RECT_F { left: l, top: band_top, right: r, bottom: card.bottom }
-        });
-        let other_r = other_top.zip(spans).map(|(top, s)| {
-            let (l, r) = to_edge(s.1);
-            D2D_RECT_F { left: l, top, right: r, bottom: card.bottom }
         });
         self.explorer.band_span = band_r.map(|b| (b.left, b.right));
         if let Some(d) = self.dual.as_mut() {
             // Kept even while closed (it's where its band slides up from).
-            d.other.band_span = spans.map(|s| to_edge(s.1));
+            for b in d.bands.iter_mut() {
+                b.band_span = spans.iter().find(|(c, _)| *c == b.col).map(|(_, s)| to_edge(*s));
+            }
         }
-        let bands: Vec<D2D_RECT_F> = band_r.into_iter().chain(other_r).collect();
+        let bands: Vec<D2D_RECT_F> = band_r.into_iter().chain(if below { self.band_rects() } else { Vec::new() }).filter(|b| b.top < card.bottom).collect();
         // The card (and its hit) everywhere but the bands: above them, and beside them.
         let parts = card_parts(frame, &bands);
         for p in &parts {
@@ -339,10 +334,8 @@ impl App {
             let k = self.fades.hover(Hit::SidebarGrip, self.hover == Some(Hit::SidebarGrip) || dragging);
             ui::grip_line(g, rect(side.right - 1.0, inner.top + 10.0, 2.0, inner.bottom - inner.top - 20.0), k, dragging);
         }
-        // One pane, or two (app/panes.rs): the pane over the band stops at its top.
-        let band_cut = band_r.map(|b| b.top - 1.0);
-        let other_cut = other_r.map(|b| b.top - 1.0);
-        moving |= self.draw_panes(g, main_full, frame_inner, band_cut, other_cut);
+        // One pane, or several (app/panes.rs): each stops above the band under it.
+        moving |= self.draw_panes(g, main_full, frame_inner, &bands);
         // The strip's flyout: its section's tree over the list, beside the strip, sliding and fading in.
         if open >= 0.5 && self.explorer.rail_fly.is_some() {
             self.explorer.rail_fly = None;

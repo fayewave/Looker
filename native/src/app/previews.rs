@@ -1,11 +1,12 @@
-//! Two previews: with two panes side by side, each has a preview of its own under its list.
+//! Previews per column (2026-11-16; any number of columns since 2026-11-17): each pane along the list
+//! side's bottom has a preview of its own under it, the panes above it sharing that one.
 //!
-//! The pane with the keys keeps its preview where the viewer always kept it, in `App`'s own fields, so every
-//! viewer feature works on it unchanged. The other pane's waits in `Dual::preview` (this `Preview`) and swaps in
-//! with that pane (`App::swap_whole`, used by `focus_other`, `with_other` and the other pane's drawing): to draw
-//! its band, for what arrives for it in the background (its decodes, rendered PDF pages, a 3D model, its folder's
-//! listing) and when the keys move there. Its decode pool and page renderer are its own, so their results never
-//! mix with the other preview's. Media plays in one preview at a time: the one losing the keys pauses.
+//! The pane with the keys keeps its column's preview where the viewer always kept it, in `App`'s own fields, so
+//! every viewer feature works on it unchanged. The other columns' wait in `Dual::bands` (each a `Band`: this
+//! `Preview` and the rest of its state) and swap in with any pane of theirs (`App::swap_in_pane`, app/panes.rs): to draw
+//! a band, for what arrives for it in the background (its decodes, rendered PDF pages, a 3D model, its folder's
+//! listing) and when the keys move there. Each decode pool and page renderer is its own, so their results never
+//! mix. Media plays in one preview at a time: the one losing the keys pauses.
 
 use super::*;
 use std::time::Instant;
@@ -142,11 +143,6 @@ impl Preview {
         self.folder_watch.is_some()
     }
 
-    /// The 3D model it's loading is `path`.
-    pub(super) fn loads_model(&self, path: &Path) -> bool {
-        self.model.as_ref().is_some_and(|m| m.path == path)
-    }
-
     /// Its colour space follows the window's.
     pub(super) fn set_space(&self, space: crate::colour::Space) {
         self.viewer.pool.set_space(space);
@@ -160,99 +156,129 @@ impl Drop for Preview {
     }
 }
 
-impl App {
-    /// The other pane's whole state (its list and its preview) trades places with the pane with the keys'.
-    pub(super) fn swap_whole(&mut self, d: &mut super::panes::Dual) {
-        super::explorer::swap_pane(&mut self.explorer, &mut d.other);
-        // (`self.dual` is out while this runs: whether the panes share comes from `d`.)
-        if self.view_only || !d.across {
-            return;
+/// A column's preview while the pane with the keys is in another column (app/panes.rs): its `Preview`, and what of
+/// it lives in the settings' and the explorer's own fields for the column with the keys (open or closed, its height,
+/// info card and strip, how far its band is up, its span, a drag of its edge).
+pub(super) struct Band {
+    /// Its column: the key of the pane at its bottom.
+    pub col: u64,
+    pub preview: Box<Preview>,
+    pub closed: bool,
+    pub panels: crate::settings::Panels,
+    slides: (ui::Slide, ui::Slide),
+    pub full: crate::motion::Ease<1>,
+    pub band_span: Option<(f32, f32)>,
+    preview_drag: Option<(f32, f32)>,
+    preview_settle: Option<crate::motion::Settle>,
+}
+
+impl Band {
+    /// A new column's preview: closed, with the panels the pane with the keys has.
+    pub(super) fn new(app: &App, col: u64) -> Band {
+        Band {
+            col,
+            preview: Preview::new(app),
+            closed: true,
+            panels: crate::settings::Panels::of(&app.settings),
+            slides: (ui::Slide::new(app.settings.info_visible), ui::Slide::new(app.settings.strip_visible)),
+            full: crate::motion::Ease::at([1.0]).over(super::explorer::EDGE_SECS),
+            band_span: None,
+            preview_drag: None,
+            preview_settle: None,
         }
-        std::mem::swap(&mut self.explorer.full, &mut d.other.full);
-        std::mem::swap(&mut self.explorer.band_span, &mut d.other.band_span);
-        std::mem::swap(&mut self.explorer.preview_drag, &mut d.other.preview_drag);
-        std::mem::swap(&mut self.explorer.preview_settle, &mut d.other.preview_settle);
-        std::mem::swap(&mut self.settings.preview_closed, &mut d.other_closed);
+    }
+
+    /// As saved: open or closed, its panels.
+    pub(super) fn set_saved(&mut self, closed: bool, panels: crate::settings::Panels) {
+        self.closed = closed;
+        self.panels = panels;
+        self.full = crate::motion::Ease::at([if closed { 1.0 } else { 0.0 }]).over(super::explorer::EDGE_SECS);
+        self.slides = (ui::Slide::new(panels.info_visible), ui::Slide::new(panels.strip_visible));
+    }
+
+    /// Trades places with the preview of the column with the keys (`app`'s fields).
+    pub(super) fn swap(&mut self, app: &mut App) {
+        use std::mem::swap;
+        swap(&mut app.explorer.full, &mut self.full);
+        swap(&mut app.explorer.band_span, &mut self.band_span);
+        swap(&mut app.explorer.preview_drag, &mut self.preview_drag);
+        swap(&mut app.explorer.preview_settle, &mut self.preview_settle);
+        swap(&mut app.settings.preview_closed, &mut self.closed);
         // Each preview's own height, info card and strip (resizing or opening one changed both).
-        d.other_panels.swap_with(&mut self.settings);
-        std::mem::swap(&mut self.slides.info, &mut d.other_slides.0);
-        std::mem::swap(&mut self.slides.strip, &mut d.other_slides.1);
-        d.preview.swap(self);
+        self.panels.swap_with(&mut app.settings);
+        swap(&mut app.slides.info, &mut self.slides.0);
+        swap(&mut app.slides.strip, &mut self.slides.1);
+        self.preview.swap(app);
+    }
+}
+
+impl App {
+    /// Band `j` (another column's preview) is open (or opening, or closing) under its column, browsing.
+    pub(super) fn band_shown(&self, j: usize) -> bool {
+        self.preview_below() && self.edit.is_none() && self.dual.as_ref().and_then(|d| d.bands.get(j)).is_some_and(|b| b.full.value(Instant::now())[0] < 1.0)
     }
 
-    /// Both panes show the window's one preview: a Looker View window's card split in two, or two panes stacked
-    /// (one band under both). 2026-11-17: the panes' own previews swapped what was showing away for the
-    /// other pane's, empty one. Each pane keeps its own list; the other pane's `Preview` sits unused.
-    pub(super) fn shared_preview(&self) -> bool {
-        self.view_only || self.dual.as_ref().is_some_and(|d| !d.across)
-    }
-
-    /// `with_other` for the other pane's preview (what arrives for it in the background): nothing when the panes
-    /// share one (`shared_preview`), which the pane with the keys already handled.
-    pub(super) fn with_other_preview<R>(&mut self, f: impl FnOnce(&mut App) -> R) -> Option<R> {
-        if self.shared_preview() {
+    /// Band `j`'s rect as last laid out (None: closed).
+    pub(super) fn band_rect(&self, j: usize) -> Option<D2D_RECT_F> {
+        if !self.band_shown(j) {
             return None;
         }
-        self.with_other(f)
-    }
-
-    /// The other pane's preview is open (or opening, or closing) under it: two panes side by side, browsing.
-    pub(super) fn other_band_shown(&self) -> bool {
-        self.preview_below()
-            && self.edit.is_none()
-            && self.dual.as_ref().is_some_and(|d| !d.closing_now() && d.across && d.other.full.value(Instant::now())[0] < 1.0)
-    }
-
-    /// The preview's band under the other pane, as last laid out (None: closed, or no other pane beside this one).
-    pub(super) fn other_band_rect(&self) -> Option<D2D_RECT_F> {
-        if !self.other_band_shown() {
-            return None;
-        }
-        let d = self.dual.as_ref()?;
-        let (l, r) = d.other.band_span?;
+        let b = self.dual.as_ref()?.bands.get(j)?;
+        let (l, r) = b.band_span?;
         let (_, h) = self.size_dip();
-        let gone = d.other.full.value(Instant::now())[0];
-        let top = (h - self.other_band_h() * (1.0 - gone)).round();
+        let gone = b.full.value(Instant::now())[0];
+        let top = (h - self.band_h_for(b.panels.preview_h) * (1.0 - gone)).round();
         Some(D2D_RECT_F { left: l, top, right: r, bottom: h })
     }
 
-    /// Runs `f` with the other pane's preview drawn as the one being drawn: its pane and preview swapped in, none
-    /// of this pane's hover, presses or menu, its own fades; whatever it hits folds into one `Hit::OtherPane` over
-    /// its band (a press there gives that pane the keys first, then lands as in the live one).
-    pub(super) fn draw_other_band<R>(&mut self, f: impl FnOnce(&mut App) -> R) -> Option<R> {
-        if !self.other_band_shown() {
-            if let Some(d) = self.dual.as_mut() {
-                d.other_band_hits.clear();
+    /// Every other column's band shown, as last laid out.
+    pub(super) fn band_rects(&self) -> Vec<D2D_RECT_F> {
+        let n = self.dual.as_ref().map_or(0, |d| d.bands.len());
+        (0..n).filter_map(|j| self.band_rect(j)).collect()
+    }
+
+    /// Runs `f` for each other column's band shown, drawn as the one being drawn: its bottom pane and its preview
+    /// swapped in, none of this pane's hover, presses or menu, that pane's fades; whatever it hits folds into one
+    /// `Hit::OtherPane` over its band (a press there gives that pane the keys first, then lands as in the live one).
+    /// True if any `f` was.
+    pub(super) fn draw_other_bands(&mut self, mut f: impl FnMut(&mut App) -> bool) -> bool {
+        let n = self.dual.as_ref().map_or(0, |d| d.bands.len());
+        let mut any = false;
+        for j in 0..n {
+            let Some(i) = self.dual.as_ref().and_then(|d| d.band_pane(j)) else { continue };
+            if !self.band_shown(j) {
+                if let Some(d) = self.dual.as_mut() {
+                    d.parked[i].set_band_hits(Vec::new());
+                }
+                continue;
             }
-            return None;
+            let Some(mut d) = self.dual.take() else { break };
+            let hover_i = d.hover.filter(|(k, _)| *k == i).map(|(_, h)| h);
+            self.swap_in_pane(&mut d, i);
+            std::mem::swap(&mut self.fades, d.parked[i].fades_mut());
+            self.dual = Some(d);
+            let (hover, pressed, menu, focused) = (self.hover.take(), self.pressed.take(), self.menu.take(), self.explorer.focused);
+            // What the pointer is over in it (that pane's hover, from the hits it drew last frame).
+            self.hover = if hover == Some(Hit::OtherPane(i as u8)) && menu.is_none() { hover_i } else { None };
+            self.explorer.focused = false;
+            self.drawing_other = true;
+            self.other_band = true;
+            let n = self.hits.len();
+            any |= f(self);
+            let band = self.photo_layer();
+            let own = self.hits.items()[n..].to_vec();
+            self.hits.truncate(n);
+            self.hits.add(Hit::OtherPane(i as u8), band);
+            self.drawing_other = false;
+            self.other_band = false;
+            (self.hover, self.pressed, self.menu) = (hover, pressed, menu);
+            self.explorer.focused = focused;
+            let Some(mut d) = self.dual.take() else { break };
+            d.parked[i].set_band_hits(own);
+            std::mem::swap(&mut self.fades, d.parked[i].fades_mut());
+            self.swap_in_pane(&mut d, i);
+            self.dual = Some(d);
         }
-        let mut d = self.dual.take()?;
-        self.swap_whole(&mut d);
-        d.live_first = !d.live_first;
-        std::mem::swap(&mut self.fades, d.fades_mut());
-        self.dual = Some(d);
-        let (hover, pressed, menu, focused) = (self.hover.take(), self.pressed.take(), self.menu.take(), self.explorer.focused);
-        // What the pointer is over in it (the other pane's hover, from the hits it drew last frame).
-        self.hover = if hover == Some(Hit::OtherPane) && menu.is_none() { self.dual.as_ref().and_then(|d| d.other_hover) } else { None };
-        self.explorer.focused = false;
-        self.drawing_other = true;
-        self.other_band = true;
-        let n = self.hits.len();
-        let out = f(self);
-        let band = self.photo_layer();
-        let own = self.hits.items()[n..].to_vec();
-        self.hits.truncate(n);
-        self.hits.add(Hit::OtherPane, band);
-        self.drawing_other = false;
-        self.other_band = false;
-        (self.hover, self.pressed, self.menu) = (hover, pressed, menu);
-        self.explorer.focused = focused;
-        let mut d = self.dual.take().unwrap();
-        d.other_band_hits = own;
-        std::mem::swap(&mut self.fades, d.fades_mut());
-        d.live_first = !d.live_first;
-        self.swap_whole(&mut d);
-        self.dual = Some(d);
-        Some(out)
+        any
     }
 }

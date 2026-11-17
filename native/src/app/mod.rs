@@ -264,10 +264,11 @@ enum Hit {
     ExplorerLayout,
     /// The explorer's preview button: close the preview (the explorer takes the window) or open it.
     ExplorerPreview,
-    /// The other explorer pane (two showing): a press gives it the keys and goes on to what's there (panes.rs).
-    OtherPane,
-    /// The line between the two panes: dragged, it resizes them.
-    PaneSplitter,
+    /// Another explorer pane (`Dual::parked[i]`, several showing): a press gives it the keys and goes on to what's
+    /// there (panes.rs).
+    OtherPane(u8),
+    /// The line of a split between panes (the `n`th, as laid out): dragged, it resizes them.
+    PaneSplitter(u8),
     /// The title bar's icon and wordmark: Looker's menu.
     TitleLogo,
     Crumb(usize),
@@ -299,8 +300,9 @@ enum Hit {
     SidebarGrip,
     /// Browse mode's preview under the list: its top edge, which resizes it.
     PreviewGrip,
-    /// The other of two panes' preview's top edge: a press gives that pane the keys and resizes its preview.
-    OtherPreviewGrip,
+    /// Another column's preview's top edge (its bottom pane `Dual::parked[i]`): a press gives that pane the keys and
+    /// resizes its preview.
+    OtherPreviewGrip(u8),
     /// Not hit: the key the sidebar column's slide in and out is eased under.
     SidebarColumn,
     /// A section's icon on the sidebar's icon strip (a narrow card's sidebar), and the key of its flyout's fade.
@@ -789,7 +791,7 @@ pub struct App {
     strip: strip::Strip,
     thumbs: strip::Thumbs,
     explorer: explorer::Explorer,
-    /// The second explorer pane, when there are two (panes.rs).
+    /// The other explorer panes, when there are several (panes.rs).
     dual: Option<panes::Dual>,
     /// The pane without the keys is drawing (`draw_other_pane`): its front tab has no accent wash.
     drawing_other: bool,
@@ -797,7 +799,7 @@ pub struct App {
     other_band: bool,
     /// The panes came back from a save made with the second pane's keys: it gets them once the first pane has
     /// listed its place (`restore_dual`; sooner, the tabs would be saved with the first pane nowhere).
-    focus_second: bool,
+    focus_second: Option<u64>,
     /// A dragged tab's drop targets (panes.rs).
     tab_drop: panes::TabDropUi,
     /// "Open folder": show this folder's first image once its listing lands.
@@ -1515,7 +1517,7 @@ impl App {
         self.thumbs.device_lost();
         self.landing.device_lost();
         self.preview_device_lost();
-        self.with_other_preview(|a| a.preview_device_lost());
+        self.for_bands(|a| a.preview_device_lost());
         self.icon = None;
         self.icon_tint = u32::MAX;
         self.render();
@@ -1560,7 +1562,9 @@ impl App {
         }
         self.viewer.pool.set_space(space.clone());
         if let Some(d) = &self.dual {
-            d.preview.set_space(space.clone());
+            for b in &d.bands {
+                b.preview.set_space(space.clone());
+            }
         }
         let Some(g) = &mut self.gfx else { return };
         if *g.space() == space {
@@ -1574,7 +1578,7 @@ impl App {
             }
         };
         self.viewer.colour_changed();
-        self.with_other_preview(|a| a.viewer.colour_changed());
+        self.for_bands(|a| a.viewer.colour_changed());
         self.render();
         if new_chain {
             if let Some(g) = &self.gfx {
@@ -1811,7 +1815,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             dual: None,
             drawing_other: false,
             other_band: false,
-            focus_second: false,
+            focus_second: None,
             tab_drop: Default::default(),
             pending_folder: None,
             pending_cover: None,

@@ -820,12 +820,14 @@ impl App {
             item(Action::MoveTabToWindow, 0xE78B, "Move to new window", None, n > 1),
             Entry::Separator,
         ];
-        // Two panes (app/panes.rs): split this one, or send the tab to the other.
-        if self.dual_on() {
-            e.push(item(Action::TabToOtherPane, 0xE8AB, "Move to other pane", None, true));
-        } else {
+        // Several panes (app/panes.rs): split this one (up to four), or send the tab to the next.
+        let panes = self.dual.as_ref().map_or(1, |d| d.order().len());
+        if panes < super::panes::MAX_PANES && (n > 1 || panes == 1) {
             e.push(item(Action::SplitTab(true), 0xE90D, "Split right", None, true));
             e.push(item(Action::SplitTab(false), 0xE90E, "Split down", None, true));
+        }
+        if self.dual_on() {
+            e.push(item(Action::TabToOtherPane, 0xE8AB, "Move to next pane", None, true));
         }
         if let Some(Place::Folder(f)) = self.tab_place(i) {
             let marked = self.settings.is_bookmarked(&f);
@@ -1067,9 +1069,10 @@ impl App {
             (Action::MoveTabToWindow, MenuKind::Tab(i)) => self.move_tab_to_window(i),
             (Action::SplitTab(across), MenuKind::Tab(i)) => {
                 self.switch_tab(i);
-                self.split_with(i, if across { super::panes::Side::Right } else { super::panes::Side::Bottom });
+                let me = self.explorer.pane_key();
+                self.split_with(me, i, if across { super::panes::Side::Right } else { super::panes::Side::Bottom });
             }
-            (Action::TabToOtherPane, MenuKind::Tab(i)) => self.move_to_other(i, None),
+            (Action::TabToOtherPane, MenuKind::Tab(i)) => self.move_to_other(i),
             (Action::RowHeight(h), _) => self.set_row_height(h),
             (Action::SavedView(s), _) => self.set_saved_view(s),
             (Action::SetDefaultView, _) => self.confirm_default_view(),

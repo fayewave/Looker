@@ -1155,13 +1155,8 @@ impl App {
         }
     }
 
-    /// The other of two panes' preview's height (each has its own: `Dual::other_panels`).
-    pub(super) fn other_band_h(&self) -> f32 {
-        self.band_h_for(self.dual.as_ref().map_or(self.settings.preview_h, |d| d.other_panels.preview_h))
-    }
-
     /// A preview's height under its list for its share of the window's height.
-    fn band_h_for(&self, share: f32) -> f32 {
+    pub(super) fn band_h_for(&self, share: f32) -> f32 {
         let (_, h) = self.size_dip();
         let max = (h - TITLE_H - LIST_ABOVE_MIN).max(PREVIEW_BAND_MIN);
         (h * share).clamp(PREVIEW_BAND_MIN, max).round()
@@ -1183,20 +1178,25 @@ impl App {
         Some(rect(l, top - ui::GRIP / 2.0, (r - l).max(0.0), ui::GRIP))
     }
 
-    /// The other of two panes' preview's top edge (open, beside this one's): its grip, lit on hover. True while it fades.
+    /// The other columns' previews' top edges (open, beside this one's): their grips, lit on hover. True while one fades.
     pub(super) fn draw_other_preview_grip(&mut self, g: &Gfx) -> bool {
-        let open = self.dual.as_ref().is_some_and(|d| !d.other_closed);
-        let Some(band) = self.other_band_rect().filter(|_| open && self.edit.is_none()) else { return false };
-        let grip = rect(band.left, band.top - ui::GRIP / 2.0, (band.right - band.left).max(0.0), ui::GRIP);
-        self.hits.add(Hit::OtherPreviewGrip, grip);
-        let k = self.fades.hover(Hit::OtherPreviewGrip, self.hover == Some(Hit::OtherPreviewGrip));
-        ui::grip_line(g, rect(grip.left + 10.0, band.top - 1.0, (grip.right - grip.left - 20.0).max(0.0), 2.0), k, false);
+        let n = self.dual.as_ref().map_or(0, |d| d.bands.len());
+        for j in 0..n {
+            let open = self.dual.as_ref().is_some_and(|d| !d.bands[j].closed);
+            let Some(band) = self.band_rect(j).filter(|_| open && self.edit.is_none()) else { continue };
+            let Some(i) = self.dual.as_ref().and_then(|d| d.band_pane(j)) else { continue };
+            let grip = rect(band.left, band.top - ui::GRIP / 2.0, (band.right - band.left).max(0.0), ui::GRIP);
+            let hit = Hit::OtherPreviewGrip(i as u8);
+            self.hits.add(hit, grip);
+            let k = self.fades.hover(hit, self.hover == Some(hit));
+            ui::grip_line(g, rect(grip.left + 10.0, band.top - 1.0, (grip.right - grip.left - 20.0).max(0.0), 2.0), k, false);
+        }
         self.fades.moving
     }
 
-    /// The other preview's top edge pressed: that pane takes the keys (its grip is this one's now) and the drag starts.
-    pub(super) fn other_preview_grip_down(&mut self, y: f32) {
-        self.focus_other();
+    /// Another preview's top edge pressed: its pane takes the keys (its grip is this one's now) and the drag starts.
+    pub(super) fn other_preview_grip_down(&mut self, i: u8, y: f32) {
+        self.focus_pane(i as usize);
         self.render();
         self.preview_grip_down(y);
         self.pressed = Some(Hit::PreviewGrip);
@@ -1759,11 +1759,14 @@ impl App {
         if std::mem::take(&mut self.explorer.change_due) {
             self.explorer_changed();
         }
-        if self.dual.as_ref().is_some_and(|d| d.other.change_due) {
-            self.with_other(|a| {
-                a.explorer.change_due = false;
-                a.explorer_changed();
-            });
+        let n = self.dual.as_ref().map_or(0, |d| d.parked.len());
+        for i in 0..n {
+            if self.dual.as_ref().is_some_and(|d| d.parked.get(i).is_some_and(|p| p.ex.change_due)) {
+                self.with_parked(i, |a| {
+                    a.explorer.change_due = false;
+                    a.explorer_changed();
+                });
+            }
         }
     }
 
@@ -3337,7 +3340,7 @@ impl App {
         } else if self.explorer.search_fields {
             self.explorer.filter_view();
         }
-        if let Some(o) = self.dual.as_mut().map(|d| &mut d.other) {
+        for o in self.dual.as_mut().map_or(&mut [][..], |d| &mut d.parked[..]).iter_mut().map(|p| &mut p.ex) {
             if o.look.xsort.is_some_and(|(c, _)| c.lazy()) {
                 o.resort(o.look.sort, o.look.group);
             } else if o.search_fields {
@@ -3575,7 +3578,7 @@ impl App {
         self.explorer.tabs_loaded = true;
         let places: Vec<Option<Place>> = self.settings.tabs.iter().map(|k| explorer::place_from_key(k)).collect();
         // Two panes saved: the first one's tabs come back even when it had one (app/panes.rs).
-        let dual = self.settings.split != 0 && !self.settings.tabs2.is_empty();
+        let dual = (self.settings.split != 0 || !self.settings.pane_tree.is_empty()) && !self.settings.tabs2.is_empty();
         if places.len() > 1 || (dual && !places.is_empty()) {
             let e = &mut self.explorer;
             e.tabs = places
@@ -3645,32 +3648,42 @@ impl App {
             // Looker's own search index, built in the background.
             crate::index::ensure_started();
         }
-        // Two panes: the first one's tabs are `tabs`, the second's `tabs2` (app/panes.rs).
-        let live = self.explorer.tab_keys();
-        let (first, second, split, share) = match self.other_tabs_for_save() {
-            Some((other, live_first, across, share)) => {
-                let (f, s) = if live_first { (live, other) } else { (other, live) };
-                (f, s, if across { 1 } else { 2 }, share)
+        // Several panes: the first one's tabs are `tabs`, the second's `tabs2`, the rest `tabs_more`, where they are
+        // `pane_tree`, which one has the keys `pane_focus`, and each other column's preview `pane_previews`
+        // (app/panes.rs). `preview_closed` and the panels are the column with the keys' (they swap with the panes).
+        let mut next = self.settings.clone();
+        match self.panes_for_save() {
+            Some(p) => {
+                let mut tabs = p.tabs.into_iter();
+                (next.tabs, next.tab_active, next.tab_layouts) = tabs.next().unwrap_or_default();
+                (next.tabs2, next.tab_active2, next.tab_layouts2) = tabs.next().unwrap_or_default();
+                next.tabs_more = tabs.collect();
+                next.pane_tree = p.tree;
+                next.split = p.split;
+                next.split_share = p.share;
+                next.pane_focus = p.focus;
+                // (The first other column's also as before, for older builds.)
+                if let Some(&(_, closed, panels)) = p.previews.first() {
+                    next.preview_closed2 = closed;
+                    next.panels2 = panels;
+                }
+                next.pane_previews = p.previews;
             }
-            None => (live, (Vec::new(), 0, Vec::new()), 0, self.settings.split_share),
-        };
-        // The other pane's preview open or closed (each pane has its own: app/previews.rs).
-        // `preview_closed` is the pane with the keys' (it swaps with the panes), so which pane that is goes too.
-        let live = self.dual.as_ref().filter(|d| !d.closing_now());
-        let closed2 = live.map_or(self.settings.preview_closed2, |d| d.other_closed);
-        let panels2 = live.map_or(self.settings.panels2, |d| d.other_panels);
-        let focus = live.map_or(0, |d| (!d.live_first) as u8);
+            None => {
+                (next.tabs, next.tab_active, next.tab_layouts) = self.explorer.tab_keys();
+                (next.tabs2, next.tab_active2, next.tab_layouts2) = (Vec::new(), 0, Vec::new());
+                next.tabs_more.clear();
+                next.pane_tree.clear();
+                next.split = 0;
+                next.pane_focus = 0;
+                next.pane_previews.clear();
+            }
+        }
         let s = &self.settings;
-        let now = (&first.0, first.1, &first.2, &second.0, second.1, &second.2, split, share, closed2, focus, panels2);
-        if now != (&s.tabs, s.tab_active, &s.tab_layouts, &s.tabs2, s.tab_active2, &s.tab_layouts2, s.split, s.split_share, s.preview_closed2, s.pane_focus, s.panels2) {
-            let s = &mut self.settings;
-            (s.tabs, s.tab_active, s.tab_layouts) = first;
-            (s.tabs2, s.tab_active2, s.tab_layouts2) = second;
-            s.split = split;
-            s.split_share = share;
-            s.preview_closed2 = closed2;
-            s.panels2 = panels2;
-            s.pane_focus = focus;
+        let same = (&next.tabs, next.tab_active, &next.tab_layouts, &next.tabs2, next.tab_active2, &next.tab_layouts2, &next.tabs_more) == (&s.tabs, s.tab_active, &s.tab_layouts, &s.tabs2, s.tab_active2, &s.tab_layouts2, &s.tabs_more)
+            && (&next.pane_tree, next.split, next.split_share, next.preview_closed2, next.pane_focus, next.panels2, &next.pane_previews) == (&s.pane_tree, s.split, s.split_share, s.preview_closed2, s.pane_focus, s.panels2, &s.pane_previews);
+        if !same {
+            self.settings = next;
             settings::save(&self.settings);
         }
     }
@@ -4587,7 +4600,7 @@ impl App {
                 _ => return None,
             },
             // The other pane: into its folder (app/panes.rs).
-            Hit::OtherPane => match self.dual.as_ref()?.other.place.clone()? {
+            Hit::OtherPane(i) => match self.dual.as_ref()?.parked.get(i as usize)?.ex.place.clone()? {
                 Place::Folder(p) => p,
                 _ => return None,
             },
@@ -4938,7 +4951,7 @@ impl App {
                 self.preview_space();
                 return Some(LRESULT(0));
             }
-            // Tab: the other pane takes the keys (two showing).
+            // Tab: the next pane takes the keys (several showing).
             VK_TAB if !ctrl && !shift && self.explorer_shown() && self.explorer.focused && self.dual_on() => {
                 self.focus_other();
                 return Some(LRESULT(0));

@@ -204,8 +204,8 @@ impl App {
     pub(super) fn layout_changed(&mut self) {
         self.layout_preview();
         // The other pane's preview beside this one is laid out too (app/previews.rs).
-        if !self.other_band && self.dual.as_ref().is_some_and(|d| d.across) {
-            self.with_other_preview(|a| a.layout_preview());
+        if !self.other_band && self.dual.as_ref().is_some_and(|d| !d.bands.is_empty()) {
+            self.for_bands(|a| a.layout_preview());
         }
     }
 
@@ -228,13 +228,16 @@ impl App {
 
     pub(super) fn on_exif(&mut self, r: ExifResult) {
         // Asked for by the other pane's preview (app/previews.rs): its card takes it.
-        let asked = |a: &App| a.info_card.loading.as_ref().is_some_and(|(p, s)| *p == r.path && *s == r.stamp);
-        if !asked(self) && self.with_other_preview(|a| asked(a)).unwrap_or(false) {
-            self.with_other_preview(|a| a.take_exif(r));
+        let (path, stamp) = (r.path.clone(), r.stamp);
+        let asked = move |a: &App| a.info_card.loading.as_ref().is_some_and(|(p, s)| *p == path && *s == stamp);
+        let mut r = Some(r);
+        if !asked(self) && self.find_band(|a| asked(a).then(|| a.take_exif(r.take().unwrap()))).is_some() {
             self.invalidate();
             return;
         }
-        self.take_exif(r);
+        if let Some(r) = r {
+            self.take_exif(r);
+        }
     }
 
     fn take_exif(&mut self, r: ExifResult) {

@@ -564,7 +564,7 @@ impl App {
         if hole.is_some() && self.preview_below() {
             let (l, r) = self.band_span();
             keep.push(D2D_RECT_F { left: l, top: self.preview_band_top(), right: r, bottom: self.size_dip().1 });
-            keep.extend(self.other_band_rect());
+            keep.extend(self.band_rects());
         }
         g.begin(self.theme().content, theme::page_alpha(), hole, &keep);
         // Bottom to top: hits added later win.
@@ -575,17 +575,15 @@ impl App {
         let hidden = self.preview_hidden();
         // Two panes side by side, the other's preview open too (app/previews.rs): its photo goes into the photo layer
         // first, then this one's.
-        let other_photo = self
-            .draw_other_band(|a| {
-                a.prepare_model(&g);
-                a.prepare_video(&g);
-                a.prepare_audio(&g);
-                a.prepare_archive(&g);
-                a.prepare_text();
-                a.prepare_subtitles(&g);
-                a.draw_viewport_photo(&mut g)
-            })
-            .unwrap_or(false);
+        let other_photo = self.draw_other_bands(|a| {
+            a.prepare_model(&g);
+            a.prepare_video(&g);
+            a.prepare_audio(&g);
+            a.prepare_archive(&g);
+            a.prepare_text();
+            a.prepare_subtitles(&g);
+            a.draw_viewport_photo(&mut g)
+        });
         let photo = !hidden && self.draw_viewport_photo(&mut g);
         // The UI layer starts here, once (under HDR, the 8-bit layer over the photo layer): without it the UI went
         // into the photo layer, washed out, and frames failed to present (3.0.14.0's frozen window). With no photo
@@ -602,11 +600,10 @@ impl App {
         let mut card_moving = info_moving | (!editing && gone <= 0.0 && self.draw_explorer(&g));
         self.fades.instant_out = false;
         let strip_moving = !editing && !hidden && self.draw_strip(&g);
-        let other_moving = self
-            .draw_other_band(|a| {
+        let other_moving = self.draw_other_bands(|a| {
                 a.draw_viewport_ui(&mut g, ui_k);
                 g.push_fade(ui_k, 1.0, 0.0, 0.0);
-                // Its own info card and strip (each preview's own: `Dual::other_panels`).
+                // Its own info card and strip (each preview's own: `Band::panels`).
                 let panels = a.edit.is_none() && (a.draw_info(&g) | a.draw_strip(&g));
                 if a.viewer.current.is_some() && a.placeholder.is_none() {
                     if ui_on {
@@ -626,8 +623,7 @@ impl App {
                 g.pop_fade();
                 // Its hover washes fading too (its own fades, swapped in).
                 panels || a.view.animating() || a.video_animating() || a.audio_animating() || a.archive_animating() || a.model_animating() || a.fade.is_some() || a.fades.moving
-            })
-            .unwrap_or(false);
+            });
         // The other preview's top edge resizes it too, lit and with its cursor (over the band, whose hits fold into
         // `Hit::OtherPane`): a press there gives that pane the keys and goes on as a drag of its own grip.
         let other_moving = other_moving | self.draw_other_preview_grip(&g);

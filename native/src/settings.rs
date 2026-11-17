@@ -44,6 +44,31 @@ impl Panels {
     }
 }
 
+/// The panes as `App::save_tabs` writes them (app/panes.rs): each pane's (tabs, front one, layouts) in reading
+/// order, the tree (`pane_tree`), which pane has the keys, each other column's preview (its bottom pane's place in
+/// that order, closed, panels), and for older builds the two-pane `split`/`split_share`.
+pub struct PanesSaved {
+    pub tabs: Vec<(Vec<String>, usize, Vec<crate::explorer::Layout>)>,
+    pub tree: String,
+    pub focus: u8,
+    pub previews: Vec<(u8, bool, Panels)>,
+    pub split: u8,
+    pub share: f32,
+}
+
+/// `tab3=`, `tab_active3=`, `tab_layouts3=` (and on to the last pane): the pane's number and which of the three.
+fn pane_line(k: &str) -> Option<(usize, u8)> {
+    let (what, n) = if let Some(n) = k.strip_prefix("tab_active") {
+        (1, n)
+    } else if let Some(n) = k.strip_prefix("tab_layouts") {
+        (2, n)
+    } else {
+        (0, k.strip_prefix("tab")?)
+    };
+    let n: usize = n.parse().ok()?;
+    (3..=8).contains(&n).then_some((n, what))
+}
+
 /// Looker View windows' own placement and panels (app/multi.rs): a file opened from the explorer
 /// or from Windows opens in a viewer window of its own, which keeps these apart from the explorer windows' (saved as
 /// `viewer_*` lines). The rest of the settings are shared.
@@ -181,9 +206,14 @@ pub struct Settings {
     pub tab_layouts2: Vec<crate::explorer::Layout>,
     pub split: u8,
     pub split_share: f32,
-    /// Which of two panes had the keys (0 the first, 1 the second): `preview_closed` is that pane's,
-    /// `preview_closed2` the other's.
+    /// Which pane had the keys (in reading order): `preview_closed` and the panels are its column's.
     pub pane_focus: u8,
+    /// Panes after the second (up to four): each one's tabs, front one, layouts.
+    pub tabs_more: Vec<(Vec<String>, usize, Vec<crate::explorer::Layout>)>,
+    /// Where the panes are (app/panes.rs `Node::spec`); empty: `split` says, for two.
+    pub pane_tree: String,
+    /// The other columns' previews: their bottom pane's place in reading order, closed, panels.
+    pub pane_previews: Vec<(u8, bool, Panels)>,
     /// How the explorer's date columns read (VEIL Transient's Date and Time options): the date, the time, and the
     /// year in two digits.
     pub date_show_date: bool,
@@ -266,6 +296,9 @@ impl Settings {
         self.split = from.split;
         self.split_share = from.split_share;
         self.pane_focus = from.pane_focus;
+        self.tabs_more = from.tabs_more.clone();
+        self.pane_tree = from.pane_tree.clone();
+        self.pane_previews = from.pane_previews.clone();
         self.info_visible = from.info_visible;
         self.info_width = from.info_width;
         self.explorer_visible = from.explorer_visible;
@@ -301,6 +334,9 @@ impl Settings {
         s.tab_layouts2.clear();
         s.split = 0;
         s.pane_focus = 0;
+        s.tabs_more.clear();
+        s.pane_tree.clear();
+        s.pane_previews.clear();
         s.browse_share = 0.0;
         s.preview_closed = false;
         s.panels2 = Panels::of(&s);
@@ -408,7 +444,7 @@ impl Backdrop {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, bars_opaque: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_other_files: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, panels2: Panels { preview_h: PREVIEW_H, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, explorer_subfolders: false, explorer_hidden: false, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, date_show_date: true, date_show_time: true, date_two_digit_year: false, date_pad: true, date_align: true, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, text_scale: 1.0, ui_scale: 1.0, click_hides_ui: false, viewer: ViewerSide::default() }
+        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, bars_opaque: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_other_files: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, panels2: Panels { preview_h: PREVIEW_H, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, explorer_subfolders: false, explorer_hidden: false, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: false, date_pad: true, date_align: true, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, text_scale: 1.0, ui_scale: 1.0, click_hides_ui: false, viewer: ViewerSide::default() }
     }
 }
 
@@ -673,7 +709,32 @@ pub fn parse(text: &str) -> Settings {
             "tab_layouts2" => s.tab_layouts2 = v.split(',').filter(|k| !k.is_empty()).take(64).map(|k| crate::explorer::Layout::parse(k).0).collect(),
             "split" => s.split = v.parse::<u8>().unwrap_or(0).min(2),
             "split_share" => s.split_share = v.parse::<f32>().map_or(0.5, |f| f.clamp(0.1, 0.9)),
-            "pane_focus" => s.pane_focus = (v == "1") as u8,
+            "pane_focus" => s.pane_focus = v.parse::<u8>().unwrap_or(0).min(7),
+            "pane_tree" => s.pane_tree = v.chars().filter(|c| matches!(c, '*' | 'H' | 'V' | '(' | ')' | ',' | '.' | '0'..='9')).take(200).collect(),
+            "pane_preview" => {
+                let f: Vec<&str> = v.split(' ').collect();
+                if let [i, closed, h, iv, iw, sv, sh] = f[..] {
+                    if let (Ok(i), Ok(h), Ok(iw), Ok(sh)) = (i.parse::<u8>(), h.parse::<f32>(), iw.parse::<f32>(), sh.parse::<f32>()) {
+                        if s.pane_previews.len() < 8 {
+                            let p = Panels { preview_h: h.clamp(0.1, 0.9), info_visible: iv == "1", info_width: iw.clamp(INFO_MIN, INFO_MAX), strip_visible: sv == "1", strip_height: sh.clamp(STRIP_MIN, STRIP_MAX) };
+                            s.pane_previews.push((i, closed == "1", p));
+                        }
+                    }
+                }
+            }
+            k if pane_line(k).is_some() => {
+                let (n, what) = pane_line(k).unwrap();
+                while s.tabs_more.len() < n - 2 {
+                    s.tabs_more.push((Vec::new(), 0, Vec::new()));
+                }
+                let t = &mut s.tabs_more[n - 3];
+                match what {
+                    0 if !v.is_empty() && t.0.len() < 64 => t.0.push(v.to_string()),
+                    1 => t.1 = v.parse().unwrap_or(0),
+                    2 => t.2 = v.split(',').filter(|k| !k.is_empty()).take(64).map(|k| crate::explorer::Layout::parse(k).0).collect(),
+                    _ => {}
+                }
+            }
             "tab_layouts" => s.tab_layouts = v.split(',').filter(|k| !k.is_empty()).take(64).map(|k| crate::explorer::Layout::parse(k).0).collect(),
             "explorer_dates" => {
                 s.date_show_date = v.contains('d');
@@ -837,6 +898,28 @@ pub fn format(s: &Settings) -> String {
     out.push_str(&format!("split={}\n", s.split));
     out.push_str(&format!("split_share={:.3}\n", s.split_share));
     out.push_str(&format!("pane_focus={}\n", s.pane_focus));
+    for (i, (tabs, active, layouts)) in s.tabs_more.iter().enumerate() {
+        let n = i + 3;
+        for t in tabs {
+            out.push_str(&format!("tab{n}={t}\n"));
+        }
+        out.push_str(&format!("tab_active{n}={active}\n"));
+        out.push_str(&format!("tab_layouts{n}={}\n", layouts.iter().map(|l| l.key()).collect::<Vec<_>>().join(",")));
+    }
+    if !s.pane_tree.is_empty() {
+        out.push_str(&format!("pane_tree={}\n", s.pane_tree));
+    }
+    for (i, closed, p) in &s.pane_previews {
+        out.push_str(&format!(
+            "pane_preview={i} {} {:.3} {} {} {} {}\n",
+            *closed as u8,
+            p.preview_h,
+            p.info_visible as u8,
+            p.info_width.round(),
+            p.strip_visible as u8,
+            p.strip_height.round()
+        ));
+    }
     out.push_str(&format!(
         "explorer_dates={}{}{}{}{}\n",
         if s.date_show_date { "d" } else { "" },
@@ -1132,6 +1215,9 @@ accent_custom=123456
             split: 2,
             split_share: 0.375,
             pane_focus: 1,
+            tabs_more: vec![(vec![r"E:\Third".into()], 0, vec![crate::explorer::Layout::List])],
+            pane_tree: "H0.500(V0.375(*,*),*)".into(),
+            pane_previews: vec![(2, true, Panels { preview_h: 0.5, info_visible: true, info_width: 330.0, strip_visible: false, strip_height: 120.0 })],
             date_show_date: false,
             date_show_time: true,
             date_two_digit_year: true,

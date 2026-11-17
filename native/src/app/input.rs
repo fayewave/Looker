@@ -155,7 +155,7 @@ impl App {
                     // Over the other explorer pane (two showing), what it has there: its strip's empty space drags the
                     // window as the front pane's does (it took a press to focus it first).
                     let h = match self.hit(x, y) {
-                        Some(Hit::OtherPane) => self.other_pane_hit(x, y).or(Some(Hit::ExplorerCard)),
+                        Some(Hit::OtherPane(_)) => self.other_pane_hit(x, y).or(Some(Hit::ExplorerCard)),
                         h => h,
                     };
                     if y < TITLE_H && matches!(h, None | Some(Hit::Viewport | Hit::ExplorerCard)) {
@@ -420,7 +420,7 @@ impl App {
                     // Over the pane without the keys, the cursor is what it would be there: its own hits (they all
                     // fold into `Hit::OtherPane` for the press that focuses it first).
                     let hover = match self.hover {
-                        Some(Hit::OtherPane) => {
+                        Some(Hit::OtherPane(_)) => {
                             let mut pt = POINT::default();
                             let _ = GetCursorPos(&mut pt);
                             let _ = ScreenToClient(self.hwnd, &mut pt);
@@ -434,8 +434,8 @@ impl App {
                         _ if self.zoom_scrub.is_some_and(|(_, moved)| moved) => IDC_SIZEWE,
                         Some(Hit::Tool(Tool::Zoom)) if self.tool_enabled(Tool::Zoom) => IDC_SIZEWE,
                         Some(Hit::InfoGrip | Hit::ExplorerGrip | Hit::ColEdge(_) | Hit::ColumnEdge(_) | Hit::SidebarGrip) => IDC_SIZEWE,
-                        Some(Hit::PaneSplitter) => if self.splitter_across() { IDC_SIZEWE } else { IDC_SIZENS },
-                        Some(Hit::PreviewGrip | Hit::OtherPreviewGrip) => IDC_SIZENS,
+                        Some(Hit::PaneSplitter(i)) => if self.splitter_across(i) { IDC_SIZEWE } else { IDC_SIZENS },
+                        Some(Hit::PreviewGrip | Hit::OtherPreviewGrip(_)) => IDC_SIZENS,
                         Some(Hit::StripGrip) => IDC_SIZENS,
                         Some(Hit::EditCrop(0)) => IDC_SIZEALL,
                         Some(Hit::EditCrop(1 | 5)) => IDC_SIZENWSE,
@@ -589,12 +589,12 @@ impl App {
                         Some(Hit::ExplorerThumb) => self.thumb_press(y),
                         Some(Hit::SidebarGrip) => self.sidebar_grip_press(x),
                         Some(Hit::PreviewGrip) => self.preview_grip_down(y),
-                        Some(Hit::OtherPreviewGrip) => self.other_preview_grip_down(y),
+                        Some(Hit::OtherPreviewGrip(i)) => self.other_preview_grip_down(i, y),
                         Some(Hit::SideHeader(s)) => self.section_press(s, y),
                         Some(Hit::RailIcon(s)) => self.rail_press(s, y),
                         Some(Hit::SideRow(i)) => self.side_row_press(i, y),
                         Some(Hit::Tab(i)) => self.tab_press(i as usize, x),
-                        Some(Hit::PaneSplitter) => self.splitter_press(x, y),
+                        Some(Hit::PaneSplitter(i)) => self.splitter_press(i, x, y),
                         Some(Hit::ArchiveRow(_) | Hit::ArchiveList) => self.archive_press(x, y),
                         _ => {}
                     }
@@ -968,8 +968,8 @@ impl App {
                 WM_LBUTTONDBLCLK => {
                     self.clean_cancel();
                     let (x, y) = self.dip_from_lparam(lp);
-                    if self.hit(x, y) == Some(Hit::PaneSplitter) {
-                        self.splitter_reset();
+                    if let Some(Hit::PaneSplitter(i)) = self.hit(x, y) {
+                        self.splitter_reset(i);
                         return Some(LRESULT(0));
                     }
                     self.pane_press_focus(x, y);
@@ -1180,8 +1180,8 @@ impl App {
                             return Some(LRESULT(0));
                         }
                     }
-                    if self.hit(x, y) == Some(Hit::OtherPane) {
-                        self.with_other(|a| a.scroll_explorer(delta as f32));
+                    if let Some(Hit::OtherPane(i)) = self.hit(x, y) {
+                        self.with_parked(i as usize, |a| a.scroll_explorer(delta as f32));
                         return Some(LRESULT(0));
                     }
                     if matches!(
@@ -1409,7 +1409,7 @@ impl App {
                         }
                         TIMER_FOLDER => {
                             self.refresh_folder();
-                            self.with_other_preview(|a| a.refresh_folder());
+                            self.for_bands(|a| a.refresh_folder());
                         }
                         super::explorer::TIMER_SPRING => self.spring_tick(),
                         slideshow::TIMER_SLIDESHOW => self.on_slideshow_timer(),
@@ -1439,7 +1439,7 @@ impl App {
                             let stepped = if self.viewer.anim_timer == id {
                                 Some(self.viewer.next_frame())
                             } else {
-                                self.with_other_preview(|a| (a.viewer.anim_timer == id).then(|| a.viewer.next_frame())).flatten()
+                                self.find_band(|a| (a.viewer.anim_timer == id).then(|| a.viewer.next_frame()))
                             };
                             match stepped {
                                 Some(true) => self.invalidate(),
@@ -1454,7 +1454,7 @@ impl App {
                             let changed = if self.viewer.stale_timer == id {
                                 Some(self.viewer.on_stale_timer())
                             } else {
-                                self.with_other_preview(|a| (a.viewer.stale_timer == id).then(|| a.viewer.on_stale_timer())).flatten()
+                                self.find_band(|a| (a.viewer.stale_timer == id).then(|| a.viewer.on_stale_timer()))
                             };
                             match changed {
                                 Some(true) => self.invalidate(),
@@ -1466,7 +1466,7 @@ impl App {
                         }
                         viewer::TIMER_SETTLE => {
                             self.viewer.on_settle_timer();
-                            self.with_other_preview(|a| a.viewer.on_settle_timer());
+                            self.for_bands(|a| a.viewer.on_settle_timer());
                         }
                         TIMER_TRACE => {
                             let _ = KillTimer(Some(self.hwnd), TIMER_TRACE);
@@ -1479,7 +1479,7 @@ impl App {
                 decode::WM_DECODED => {
                     // Each preview takes what its own pool finished (app/previews.rs).
                     self.on_decoded();
-                    self.with_other_preview(|a| a.on_decoded());
+                    self.for_bands(|a| a.on_decoded());
                     Some(LRESULT(0))
                 }
                 WM_CHAR => {
@@ -1537,19 +1537,20 @@ impl App {
                 crate::explorer::WM_EXPLORER_LISTED => {
                     let l = Box::from_raw(lp.0 as *mut explorer::Listed);
                     // The other pane's (panes.rs): handed to it.
-                    if self.is_other_pane(l.serial as u64 >> 40) {
-                        self.with_other(|a| a.on_explorer_listed(*l));
+                    let key = l.serial as u64 >> 40;
+                    if self.is_other_pane(key) {
+                        self.with_pane(key, |a| a.on_explorer_listed(*l));
                     } else {
                         self.on_explorer_listed(*l);
-                        // Restored with the second pane's keys (`restore_dual`): now the first pane has its place.
-                        if std::mem::take(&mut self.focus_second) {
-                            self.focus_other();
+                        // Restored with another pane's keys (`restore_dual`): now the first pane has its place.
+                        if let Some(k) = self.focus_second.take() {
+                            self.focus_key(k);
                         }
                     }
                     Some(LRESULT(0))
                 }
                 crate::explorer::WM_FOLDER_CHANGED => {
-                    if self.folder_watch.is_some() || self.dual.as_ref().is_some_and(|d| d.preview.watching()) {
+                    if self.folder_watch.is_some() || self.dual.as_ref().is_some_and(|d| d.bands.iter().any(|b| b.preview.watching())) {
                         SetTimer(Some(self.hwnd), TIMER_FOLDER, explorer::REFRESH_MS, None);
                     }
                     Some(LRESULT(0))
@@ -1566,7 +1567,7 @@ impl App {
                 crate::search::WM_SEARCH => {
                     let b = Box::from_raw(lp.0 as *mut crate::search::Batch);
                     if self.is_other_pane(b.serial >> 40) {
-                        self.with_other(|a| a.on_search_batch(*b));
+                        self.with_pane(b.serial >> 40, |a| a.on_search_batch(*b));
                     } else {
                         self.on_search_batch(*b);
                     }
@@ -1589,7 +1590,7 @@ impl App {
                 }
                 crate::explorer::WM_EXPLORER_CHANGED => {
                     if self.is_other_pane(wp.0 as u64) {
-                        self.with_other(|a| a.on_explorer_changed());
+                        self.with_pane(wp.0 as u64, |a| a.on_explorer_changed());
                     } else {
                         self.on_explorer_changed();
                     }
@@ -1654,15 +1655,18 @@ impl App {
                 }
                 crate::pages::WM_PAGE_RENDERED => {
                     self.on_pages_rendered();
-                    self.with_other_preview(|a| a.on_pages_rendered());
+                    self.for_bands(|a| a.on_pages_rendered());
                     Some(LRESULT(0))
                 }
                 model::WM_MODEL_LOADED => {
                     let l = Box::from_raw(lp.0 as *mut model::Loaded);
-                    if self.dual.as_ref().is_some_and(|d| d.preview.loads_model(&l.path)) && !self.model.as_ref().is_some_and(|m| m.path == l.path) {
-                        self.with_other_preview(|a| a.on_model_loaded(*l));
-                    } else {
-                        self.on_model_loaded(*l);
+                    let mut l = Some(*l);
+                    if !self.model.as_ref().is_some_and(|m| l.as_ref().is_some_and(|l| m.path == l.path)) {
+                        let path = l.as_ref().map(|l| l.path.clone()).unwrap_or_default();
+                        self.find_band(|a| a.model.as_ref().is_some_and(|m| m.path == path).then(|| a.on_model_loaded(l.take().unwrap())));
+                    }
+                    if let Some(l) = l {
+                        self.on_model_loaded(l);
                     }
                     Some(LRESULT(0))
                 }
@@ -1704,11 +1708,13 @@ impl App {
                 WM_LISTED => {
                     let listing = Box::from_raw(lp.0 as *mut Listing);
                     // The other pane's preview asked for this folder (and this one didn't): it's that one's.
-                    let theirs = !self.wants_listing(&listing.folder) && self.with_other_preview(|a| a.wants_listing(&listing.folder)).unwrap_or(false);
-                    if theirs {
-                        self.with_other_preview(|a| a.on_listed(*listing));
-                    } else {
-                        self.on_listed(*listing);
+                    let mut listing = Some(*listing);
+                    if !listing.as_ref().is_some_and(|l| self.wants_listing(&l.folder)) {
+                        let folder = listing.as_ref().map(|l| l.folder.clone()).unwrap_or_default();
+                        self.find_band(|a| a.wants_listing(&folder).then(|| a.on_listed(listing.take().unwrap())));
+                    }
+                    if let Some(l) = listing {
+                        self.on_listed(l);
                     }
                     Some(LRESULT(0))
                 }

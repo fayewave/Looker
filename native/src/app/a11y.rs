@@ -384,8 +384,8 @@ impl App {
             | Hit::ExplorerCard
             | Hit::ExplorerList
             | Hit::ExplorerGrip
-            | Hit::OtherPane
-            | Hit::PaneSplitter
+            | Hit::OtherPane(_)
+            | Hit::PaneSplitter(_)
             | Hit::CrumbArea
             | Hit::CrumbPopup
             | Hit::ColEdge(_)
@@ -396,7 +396,7 @@ impl App {
             | Hit::Sidebar
             | Hit::SidebarGrip
             | Hit::PreviewGrip
-            | Hit::OtherPreviewGrip
+            | Hit::OtherPreviewGrip(_)
             | Hit::SidebarColumn
             | Hit::RailFlyout
             | Hit::StickyGuide
