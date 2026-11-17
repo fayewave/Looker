@@ -867,14 +867,15 @@ impl App {
     /// pane's only tab split from itself is copied instead (the menu's Split with one tab). The new pane gets the
     /// keys; a pane its only tab left folds away.
     pub(super) fn split_with(&mut self, target: u64, from: usize, side: Side) {
-        if self.pane_count() >= MAX_PANES || from >= self.explorer.tabs.len() {
+        let live = self.explorer.pane_key();
+        let lone = self.explorer.tabs.len() == 1;
+        // (A pane's only tab leaving it doesn't add a pane: that one folds away.)
+        if (self.pane_count() >= MAX_PANES && !(lone && target != live)) || from >= self.explorer.tabs.len() {
             return;
         }
-        let live = self.explorer.pane_key();
         if target != live && !self.dual.as_ref().is_some_and(|d| d.has(target)) {
             return;
         }
-        let lone = self.explorer.tabs.len() == 1;
         let emptied = lone && target != live;
         let t = if !lone {
             if from == self.explorer.active_tab {
@@ -1180,8 +1181,11 @@ impl App {
         // More panes while there are fewer than four: any pane splits (four quadrants). From its
         // own pane a tab splits it if it isn't the only tab there, or if this is the only pane (a copy: with one
         // tab no targets showed, so a pane couldn't be split at all).
-        let room = self.pane_count() < MAX_PANES;
-        let sides = room && (!live || self.explorer.tabs.len() > 1 || !self.dual_on());
+        // At four, a pane's only tab still goes anywhere: its pane folds away, so there are still four
+        // (with four showing, only the centre tile came up).
+        let lone = self.explorer.tabs.len() == 1;
+        let room = self.pane_count() < MAX_PANES || (lone && !live && self.dual_on());
+        let sides = room && (!live || !lone || !self.dual_on());
         let s = ((r_h(&b) - 16.0) / (TILE * 2.0 + TILE_S + GAP_T * 2.0)).min((r_w(&b) - 16.0) / (TILE + TILE_S * 2.0 + 40.0)).clamp(0.45, 1.0);
         let (t, ts, gp) = (TILE * s, TILE_S * s, GAP_T * s);
         let (cx, cy) = ((b.left + b.right) / 2.0, (b.top + b.bottom) / 2.0);
