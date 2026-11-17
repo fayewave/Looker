@@ -1136,8 +1136,9 @@ impl App {
         }
         let fy = bar.top + BAR_PAD;
         let fr = rect(bar.left + BAR_PAD, fy, fw, FILTER_H);
-        g.text(&[0xE721], &g.fonts.small_icons, rect(fr.left + 4.0, fr.top, 20.0, FILTER_H), rgb(t.placeholder), Align::Center);
-        let text_r = D2D_RECT_F { left: fr.left + 18.0, ..fr };
+        // The search glyph at 16 (larger; it was 12).
+        g.text(&[0xE721], &g.fonts.icons, rect(fr.left + 3.0, fr.top, 22.0, FILTER_H), rgb(t.placeholder), Align::Center);
+        let text_r = D2D_RECT_F { left: fr.left + 20.0, ..fr };
         let empty = self.explorer.filter.edit.units().is_empty();
         let clear = (!empty).then(|| {
             let cr = ui::TextField::clear_rect(fr);
