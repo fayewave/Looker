@@ -1116,8 +1116,16 @@ impl App {
             ui::surface(g, r, 9.0, rgb(t.pane), theme::glass_pane());
             g.copy_blend(|| ui::stroke(g, r, 9.0, ui::glass_line(t.divider)));
         };
-        self.hits.add(Hit::ExplorerCard, bar);
-        surface(g, bar);
+        // The filter's bar is the box itself (no grey field inside it): all of it takes a click,
+        // and its outline is the box's, lit with the hover and the focus.
+        self.hits.add(Hit::ExplorerFilter, bar);
+        let focused = self.explorer.field == Some(EField::Filter);
+        let hover = self.state(Hit::ExplorerFilter, true).hover;
+        ui::shadow(g, bar, 9.0);
+        ui::surface(g, bar, 9.0, rgb(t.pane), theme::glass_pane());
+        let edge = theme::mix(t.divider, t.accent, if focused { 1.0 } else { hover * 0.5 });
+        let edge = if theme::glass() { windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: theme::glass_pane(), ..edge } } else { edge };
+        g.copy_blend(|| ui::stroke(g, bar, 9.0, edge));
         let cbar = {
             let l = (right - count_w).max(bar.right + BAR_MARGIN);
             rect(l, y, (right - l).max(0.0), BAR_H)
@@ -1128,14 +1136,6 @@ impl App {
         }
         let fy = bar.top + BAR_PAD;
         let fr = rect(bar.left + BAR_PAD, fy, fw, FILTER_H);
-        self.hits.add(Hit::ExplorerFilter, fr);
-        let focused = self.explorer.field == Some(EField::Filter);
-        let hover = self.state(Hit::ExplorerFilter, true).hover;
-        // See-through over the backdrop as the bar round it is (solid, it read flat grey).
-        ui::surface(g, fr, 5.0, rgb(t.field), theme::glass_card());
-        let edge = theme::mix(t.divider, t.accent, if focused { 1.0 } else { hover * 0.5 });
-        let edge = if theme::glass() { windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: theme::glass_card(), ..edge } } else { edge };
-        g.copy_blend(|| ui::stroke(g, fr, 5.0, edge));
         g.text(&[0xE721], &g.fonts.small_icons, rect(fr.left + 4.0, fr.top, 20.0, FILTER_H), rgb(t.placeholder), Align::Center);
         let text_r = D2D_RECT_F { left: fr.left + 18.0, ..fr };
         let empty = self.explorer.filter.edit.units().is_empty();
