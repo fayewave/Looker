@@ -570,7 +570,8 @@ impl App {
         // Folded, the box opens out of its magnifier leftwards and back (smoothly), the commands
         // fading out under it, cut at its edge; the glyph stays put, where the magnifier's was.
         let open = self.fades.get(Hit::FilterOpen, !narrow || in_use);
-        let mag = rect(box_right - NAV, y, NAV, NAV);
+        // The magnifier spaced as the buttons beside it are (2 apart; 2026-11-17: it sat 8 off them).
+        let mag = rect(buttons_left - 2.0 - NAV, y, NAV, NAV);
         // It opens both ways: right too, over the preview, layout and folder settings buttons, to
         // the row's end; they fade out under it as the commands do.
         let row_right = rx + NAV;
