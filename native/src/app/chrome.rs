@@ -560,8 +560,9 @@ impl App {
         self.prepare_style_preview(&g);
         // Acrylic: the page see-through over Windows' backdrop, clear under the explorer's card (its own see-through
         // fill goes there). Not while the window is inactive: Windows swaps the blur for a flat light grey then, so
-        // Looker draws solid over it, as with the backdrop off ("super bright" inactive).
-        theme::set_glass(g.glass() && self.fullscreen.is_none() && self.active, g.space().is_scrgb());
+        // Looker draws solid over it ("super bright" inactive), in the colours the active window
+        // comes to over the blur (`theme::glass_inactive_variant`).
+        theme::set_glass(g.glass() && self.fullscreen.is_none(), self.active, g.space().is_scrgb());
         let hole = (theme::glass() && self.edit.is_none()).then(|| self.explorer_glass_rect()).flatten();
         let mut keep = Vec::new();
         if hole.is_some() && self.preview_below() {
