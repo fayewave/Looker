@@ -229,8 +229,7 @@ impl App {
             return false;
         }
         // Part of the window: its frame runs on past the window's left, top and bottom edges, so no corner is
-        // rounded and only its edge beside the photo has an outline.
-        const OFF: f32 = 16.0;
+        // rounded and only its edge beside the photo has an outline (`explorer_frame`).
         // The whole window (the preview closed): past the right edge too. Browse mode is always the whole window,
         // its preview a band cut out of the list side's bottom (`preview_below`): the card's frame stops at the
         // band's top (its outline the line between them) and the sidebar runs on down beside it.
@@ -243,9 +242,8 @@ impl App {
             .then(|| self.dual.as_ref().map(|d| (card.bottom - self.other_band_h() * (1.0 - d.other.full.value(Instant::now())[0])).round()))
             .flatten()
             .filter(|t| *t < card.bottom);
-        // (A Looker View window's card sits under its title bar: its top edge shows, its top right corner rounds.)
-        let top_off = if self.view_only { 0.0 } else { OFF };
-        let frame = D2D_RECT_F { left: card.left - OFF, top: card.top - top_off, right: card.right + OFF * gone, bottom: card.bottom + OFF };
+        // (A Looker View window's card floats, as the info card: every edge shows, every corner rounds.)
+        let frame = self.explorer_frame(card, gone);
         let inner = D2D_RECT_F { left: card.left, top: card.top, right: card.right - 1.0, bottom: card.bottom };
         // The title bar's row: the tabs run along it, and the sidebar keeps it clear for the title bar's icon and
         // "Looker" (`draw_title`), so the window drags from there.
@@ -399,10 +397,18 @@ impl App {
         if card.bottom - card.top < 120.0 || card.right - card.left < 120.0 {
             return None;
         }
-        const OFF: f32 = 16.0;
         let gone = if self.preview_below() { 1.0 } else { self.preview_gone() };
-        let top_off = if self.view_only { 0.0 } else { OFF };
-        Some(D2D_RECT_F { left: card.left - OFF, top: card.top - top_off, right: card.right + OFF * gone, bottom: card.bottom + OFF })
+        Some(self.explorer_frame(card, gone))
+    }
+
+    /// The card's frame: past the window's edges it's attached to (`OFF`, so no corner rounds there), or in a
+    /// Looker View window the card itself, floating.
+    fn explorer_frame(&self, card: D2D_RECT_F, gone: f32) -> D2D_RECT_F {
+        const OFF: f32 = 16.0;
+        if self.view_only {
+            return card;
+        }
+        D2D_RECT_F { left: card.left - OFF, top: card.top - OFF, right: card.right + OFF * gone, bottom: card.bottom + OFF }
     }
 
     /// One pane of the explorer in `main`: its tab strip, its buttons and crumbs, its files. (The strip's fill

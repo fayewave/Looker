@@ -1285,6 +1285,10 @@ impl App {
         // A Looker View window has a title bar row of its own across the window, and the toolbar
         // under it across the window too, as the Store's Looker: the card starts a margin under the toolbar.
         let top = if self.view_only && self.chrome() { self.cards_top() + MARGIN } else { 0.0 };
+        // And floats there as the info card does (2026-11-17, as the Store's Looker): a margin all round.
+        if self.view_only {
+            return D2D_RECT_F { left: v.left + MARGIN - dx, top, right, bottom: v.bottom - MARGIN };
+        }
         D2D_RECT_F { left: v.left - dx, top, right, bottom: v.bottom }
     }
 
