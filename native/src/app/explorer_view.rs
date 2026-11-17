@@ -1089,28 +1089,45 @@ impl App {
     pub(super) fn draw_footer(&mut self, g: &Gfx, body: D2D_RECT_F, top: f32, wide_footer: bool) {
         let _ = (top, wide_footer);
         let status = self.explorer_status();
-        // Floating over the rows' bottom: the explorer's own surface (the sidebar's tone, tinted, see-through over
-        // the backdrop as the sidebar is), its shadow under it.
-        let bar = rect(body.left + BAR_MARGIN, body.bottom - BAR_MARGIN - BAR_H, (body.right - body.left - 2.0 * BAR_MARGIN).max(0.0), BAR_H);
         let t = theme::t();
-        // Its own hit, so a press on it never lands on a row under it.
-        self.hits.add(Hit::ExplorerCard, bar);
-        ui::shadow(g, bar, 9.0);
-        ui::surface(g, bar, 9.0, rgb(t.pane), theme::glass_pane());
-        g.copy_blend(|| ui::stroke(g, bar, 9.0, ui::glass_line(t.divider)));
-        let body = D2D_RECT_F { left: bar.left + BAR_PAD - 8.0, right: bar.right - BAR_PAD + 8.0 - 4.0, ..body };
-        let fy = bar.top + BAR_PAD;
-        // One line: the counts at the right as wide as they are, the filter stretching from the
-        // left up to them; short of room the counts give way, the filter keeping at least 120.
-        // Spaced tighter (at the card's narrowest the size was cut off): 17 from an icon to its
-        // text, 10 between parts, 8 from the filter.
+        // Two bars floating over the rows' bottom, on one row: the filter's at the left, the
+        // counts' at the right as wide as they are. Each the explorer's own surface (the sidebar's tone, tinted,
+        // see-through over the backdrop as the sidebar is), its shadow under it, its own hit so a press on it never
+        // lands on a row under it; between them the rows show.
+        // 17 from an icon to its text, 10 between parts (tight, so the size isn't cut off).
         const ICON_GAP: f32 = 17.0;
         const PART_GAP: f32 = 10.0;
+        /// The filter box's width, and its narrowest before the counts give way.
+        const FILTER_W: f32 = 340.0;
+        const FILTER_MIN: f32 = 160.0;
+        /// The counts' bar: its text this far from its ends.
+        const COUNT_PAD: f32 = 12.0;
         let widths: Vec<f32> = status.iter().map(|(glyph, text)| if glyph.is_some() { ICON_GAP } else { 0.0 } + g.measure_tabular(&wide(text), &g.fonts.body).ceil() + 1.0).collect();
         let total = widths.iter().sum::<f32>() + PART_GAP * widths.len().saturating_sub(1) as f32;
-        let room = body.right - body.left - 16.0;
-        let fw = (room - total - 8.0).max(120.0_f32.min(room));
-        let fr = rect(body.left + 8.0, fy, fw, FILTER_H);
+        let (left, right) = (body.left + BAR_MARGIN, body.right - BAR_MARGIN);
+        let y = body.bottom - BAR_MARGIN - BAR_H;
+        let room = (right - left).max(0.0);
+        let count_w = if status.is_empty() { 0.0 } else { total + 2.0 * COUNT_PAD };
+        // The filter as wide as it's meant to be, short of room down to its narrowest, then the counts' bar shrinks.
+        let fw = FILTER_W.min(room - count_w - BAR_MARGIN - 2.0 * BAR_PAD).max(FILTER_MIN.min(room - 2.0 * BAR_PAD)).max(0.0);
+        let bar = rect(left, y, fw + 2.0 * BAR_PAD, BAR_H);
+        let surface = |g: &Gfx, r: D2D_RECT_F| {
+            ui::shadow(g, r, 9.0);
+            ui::surface(g, r, 9.0, rgb(t.pane), theme::glass_pane());
+            g.copy_blend(|| ui::stroke(g, r, 9.0, ui::glass_line(t.divider)));
+        };
+        self.hits.add(Hit::ExplorerCard, bar);
+        surface(g, bar);
+        let cbar = {
+            let l = (right - count_w).max(bar.right + BAR_MARGIN);
+            rect(l, y, (right - l).max(0.0), BAR_H)
+        };
+        if count_w > 0.0 && cbar.right - cbar.left > 2.0 * COUNT_PAD {
+            self.hits.add(Hit::ExplorerCard, cbar);
+            surface(g, cbar);
+        }
+        let fy = bar.top + BAR_PAD;
+        let fr = rect(bar.left + BAR_PAD, fy, fw, FILTER_H);
         self.hits.add(Hit::ExplorerFilter, fr);
         let focused = self.explorer.field == Some(EField::Filter);
         let hover = self.state(Hit::ExplorerFilter, true).hover;
@@ -1131,16 +1148,23 @@ impl App {
             let n = self.explorer.rows.len();
             let what = if n == 1 { "1 item".to_string() } else { format!("{n} items") };
             // Enter searches under the place showing (`explorer_search`).
-            let ph = if self.searchable_root().is_some() { format!("Filter {what}, Enter searches subfolders   Ctrl+F") } else { format!("Filter {what}\u{2026}   Ctrl+F") };
-            g.text(&wide(&ph), &g.fonts.body, rect(text_r.left + 9.0, fr.top, text_r.right - text_r.left - 12.0, FILTER_H), rgb(t.placeholder), Align::Left);
+            // The narrower box takes the longest that fits.
+            let room = text_r.right - text_r.left - 12.0;
+            let long = self.searchable_root().is_some().then(|| format!("Filter {what}, Enter searches subfolders   Ctrl+F"));
+            let ph = long
+                .into_iter()
+                .chain([format!("Filter {what}\u{2026}   Ctrl+F"), format!("Filter {what}\u{2026}")])
+                .find(|p| g.measure(&wide(p), &g.fonts.body) <= room)
+                .unwrap_or_else(|| format!("Filter {what}\u{2026}"));
+            g.text(&wide(&ph), &g.fonts.body, rect(text_r.left + 9.0, fr.top, room, FILTER_H), rgb(t.placeholder), Align::Left);
         } else {
             let caret = self.explorer.filter.draw_text(g, text_r, t, focused, clear);
             if focused {
                 self.caret_rect = caret;
             }
         }
-        let sr = rect(fr.right + 8.0, fy, (body.right - 8.0 - fr.right - 8.0).max(0.0), FILTER_H);
-        // Each part: an icon, then its text, right-aligned beside the filter.
+        let sr = rect(cbar.left + COUNT_PAD, fy, (cbar.right - cbar.left - 2.0 * COUNT_PAD).max(0.0), FILTER_H);
+        // Each part: an icon, then its text, right-aligned in its bar.
         let mut x = (sr.right - total).max(sr.left);
         g.push_clip(sr);
         for ((glyph, text), w) in status.iter().zip(widths) {
