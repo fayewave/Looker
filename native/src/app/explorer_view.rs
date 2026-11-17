@@ -1171,7 +1171,8 @@ impl App {
                 .chain([format!("Filter {what}\u{2026}   Ctrl+F"), format!("Filter {what}\u{2026}")])
                 .find(|p| g.measure(&wide(p), &g.fonts.body) <= room)
                 .unwrap_or_else(|| format!("Filter {what}\u{2026}"));
-            g.text(&wide(&ph), &g.fonts.body, rect(text_r.left + 9.0, fr.top, room, FILTER_H), rgb(t.placeholder), Align::Left);
+            // A step dimmer than other placeholders: toward the bar's own colour.
+            g.text(&wide(&ph), &g.fonts.body, rect(text_r.left + 9.0, fr.top, room, FILTER_H), theme::mix(t.placeholder, t.pane, 0.3), Align::Left);
         } else {
             let caret = self.explorer.filter.draw_text(g, text_r, t, focused, clear);
             if focused {
