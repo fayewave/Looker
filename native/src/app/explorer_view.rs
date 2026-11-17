@@ -1111,9 +1111,23 @@ impl App {
         // The filter as wide as it's meant to be, short of room down to its narrowest, then the counts' bar shrinks.
         let fw = FILTER_W.min(room - count_w - BAR_MARGIN - 2.0 * BAR_PAD).max(FILTER_MIN.min(room - 2.0 * BAR_PAD)).max(0.0);
         let bar = rect(left, y, fw + 2.0 * BAR_PAD, BAR_H);
+        // Acrylic over the rows: the strip under both bars blurred once, each bar filled with it
+        // and the pane's colour laid over, so the rows scrolled under them show through softly. Plain surfaces when
+        // it can't be done (mid-animation, inside a fade).
+        /// The rows' blur under the bars, and how much of the pane's colour lies over it.
+        const FROST_BLUR: f32 = 6.0;
+        const FROST_TINT: f32 = 0.45;
+        let frost = g.frost(D2D_RECT_F { left, top: y, right, bottom: y + BAR_H }, FROST_BLUR);
+        let fill = |g: &Gfx, r: D2D_RECT_F| match &frost {
+            Some(b) => {
+                g.fill_round_brush_copy(r, 9.0, b);
+                g.fill_round(r, 9.0, gfx::rgba(t.pane, FROST_TINT));
+            }
+            None => ui::surface(g, r, 9.0, rgb(t.pane), theme::glass_pane()),
+        };
         let surface = |g: &Gfx, r: D2D_RECT_F| {
             ui::shadow(g, r, 9.0);
-            ui::surface(g, r, 9.0, rgb(t.pane), theme::glass_pane());
+            fill(g, r);
             g.copy_blend(|| ui::stroke(g, r, 9.0, ui::glass_line(t.divider)));
         };
         // The filter's bar is the box itself (no grey field inside it): all of it takes a click,
@@ -1122,7 +1136,7 @@ impl App {
         let focused = self.explorer.field == Some(EField::Filter);
         let hover = self.state(Hit::ExplorerFilter, true).hover;
         ui::shadow(g, bar, 9.0);
-        ui::surface(g, bar, 9.0, rgb(t.pane), theme::glass_pane());
+        fill(g, bar);
         let edge = theme::mix(t.divider, t.accent, if focused { 1.0 } else { hover * 0.5 });
         let edge = if theme::glass() { windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: theme::glass_pane(), ..edge } } else { edge };
         g.copy_blend(|| ui::stroke(g, bar, 9.0, edge));

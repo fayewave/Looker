@@ -308,6 +308,11 @@ pub struct Gfx {
     /// The copy of the frame `blur_backdrop` blurs, kept while the size, format and DPI stay.
     backdrop: Option<(ID3D11Texture2D, ID2D1Bitmap1, (u32, u32, i32, u32))>,
     blur_failed: bool,
+    /// `frost`'s copy of what's under a floating bar (grown as larger ones are asked for), and whether it failed.
+    frost_copy: std::cell::RefCell<Option<(ID3D11Texture2D, ID2D1Bitmap1, (u32, u32, i32))>>,
+    frost_failed: std::cell::Cell<bool>,
+    /// Layers open now (fades, masks): what's drawn inside one isn't on the target yet, so `frost` waits.
+    layers: std::cell::Cell<u32>,
     /// Shell icons on the GPU, by icon (its address; the Arc keeps it alive) and tint.
     icons: std::cell::RefCell<std::collections::HashMap<(usize, Option<u32>), (std::sync::Arc<crate::shell_icons::Icon>, ID2D1Bitmap1)>>,
     /// The soft shadow's blurred rounded square (`soft_shadow`), by corner radius (quarter DIPs) and DPI.
@@ -399,6 +404,9 @@ impl Gfx {
                 frame: Default::default(),
                 backdrop: None,
                 blur_failed: false,
+                frost_copy: Default::default(),
+                frost_failed: Default::default(),
+                layers: Default::default(),
                 icons: Default::default(),
                 shadows: Default::default(),
                 texts: Default::default(),
@@ -434,6 +442,7 @@ impl Gfx {
             self.checker = None;
             self.ui = None;
             self.backdrop = None;
+            *self.frost_copy.get_mut() = None;
             self.icons.borrow_mut().clear();
             self.shadows.borrow_mut().clear();
             self.swap = swap;
@@ -452,6 +461,7 @@ impl Gfx {
         self.checker = None;
         self.ui = None;
         self.backdrop = None;
+        *self.frost_copy.get_mut() = None;
         if new_chain {
             unsafe {
                 let swap = swap_chain(&self.dev, self.size.0, self.size.1, self.space.is_scrgb(), self.glass)?;
@@ -473,6 +483,7 @@ impl Gfx {
         self.glass = glass;
         self.ui = None;
         self.backdrop = None;
+        *self.frost_copy.get_mut() = None;
         unsafe {
             let swap = swap_chain(&self.dev, self.size.0, self.size.1, self.space.is_scrgb(), glass)?;
             self.dev.dc.SetTarget(None);
@@ -561,6 +572,7 @@ impl Gfx {
             self.target = None;
             self.ui = None;
             self.backdrop = None;
+            *self.frost_copy.get_mut() = None;
             if dpi != self.dpi {
                 self.checker = None;
             }
@@ -634,6 +646,130 @@ impl Gfx {
         let r = f();
         unsafe { self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER) };
         r
+    }
+
+    /// In-window acrylic (the explorer's floating bars over the rows scrolled under them): what's
+    /// been drawn under `area` (DIPs) so far is copied off the target, blurred by `sigma` DIPs and handed back as a
+    /// brush to fill shapes inside `area` with (`fill_round_brush_copy`). One small GPU copy and blur. None when it
+    /// can't be: a layer is open (what's drawn in it isn't on the target yet), a rotated transform, or it failed once;
+    /// the caller draws its surface as before.
+    pub fn frost(&self, area: D2D_RECT_F, sigma: f32) -> Option<ID2D1Brush> {
+        if self.layers.get() > 0 || self.frost_failed.get() || sigma <= 0.0 {
+            return None;
+        }
+        match unsafe { self.try_frost(area, sigma) } {
+            Ok(b) => b,
+            Err(e) => {
+                self.frost_failed.set(true);
+                crate::trace::mark(format!("frost failed: {e}"));
+                None
+            }
+        }
+    }
+
+    unsafe fn try_frost(&self, area: D2D_RECT_F, sigma: f32) -> Result<Option<ID2D1Brush>> {
+        unsafe {
+            let dc = &self.dev.dc;
+            let mut m = windows_numerics::Matrix3x2::identity();
+            dc.GetTransform(&mut m);
+            if m.M12 != 0.0 || m.M21 != 0.0 || m.M11 <= 0.0 || m.M22 <= 0.0 {
+                return Ok(None);
+            }
+            let Ok(target) = dc.GetTarget() else { return Ok(None) };
+            let target: ID2D1Bitmap1 = target.cast()?;
+            let size = target.GetPixelSize();
+            let s = self.dpi / 96.0;
+            let pad = sigma * 3.0;
+            let dev = |v: f32, k: f32, t: f32| (v * k + t) * s;
+            let x0 = dev(area.left - pad, m.M11, m.M31).floor().max(0.0) as u32;
+            let y0 = dev(area.top - pad, m.M22, m.M32).floor().max(0.0) as u32;
+            let x1 = (dev(area.right + pad, m.M11, m.M31).ceil() as i64).clamp(0, size.width as i64) as u32;
+            let y1 = (dev(area.bottom + pad, m.M22, m.M32).ceil() as i64).clamp(0, size.height as i64) as u32;
+            if x1 <= x0 + 1 || y1 <= y0 + 1 {
+                return Ok(None);
+            }
+            let (w, h) = (x1 - x0, y1 - y0);
+            let surface = target.GetSurface()?;
+            let src: ID3D11Resource = surface.cast()?;
+            let src_tex: ID3D11Texture2D = surface.cast()?;
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            src_tex.GetDesc(&mut desc);
+            let mut cache = self.frost_copy.borrow_mut();
+            let fits = cache.as_ref().is_some_and(|c| c.2.0 >= w && c.2.1 >= h && c.2.2 == desc.Format.0);
+            if !fits {
+                let (cw, ch) = cache.as_ref().filter(|c| c.2.2 == desc.Format.0).map_or((w, h), |c| (c.2.0.max(w), c.2.1.max(h)));
+                let copy = D3D11_TEXTURE2D_DESC {
+                    Width: cw,
+                    Height: ch,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: desc.Format,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                    CPUAccessFlags: 0,
+                    MiscFlags: 0,
+                };
+                let mut tex = None;
+                self.dev.d3d.CreateTexture2D(&copy, None, Some(&mut tex))?;
+                let tex = tex.ok_or(windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+                let props = D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: target.GetPixelFormat(),
+                    dpiX: self.dpi,
+                    dpiY: self.dpi,
+                    bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                    colorContext: std::mem::ManuallyDrop::new(None),
+                };
+                let bmp = dc.CreateBitmapFromDxgiSurface(&tex.cast::<IDXGISurface>()?, Some(&props))?;
+                *cache = Some((tex, bmp, (cw, ch, desc.Format.0)));
+            }
+            let Some((tex, bmp, _)) = cache.as_ref() else { return Ok(None) };
+            // What's queued so far onto the target, then the strip under the bars off it.
+            dc.Flush(None, None)?;
+            let bx = D3D11_BOX { left: x0, top: y0, front: 0, right: x1, bottom: y1, back: 1 };
+            self.dev.d3d.GetImmediateContext()?.CopySubresourceRegion(tex, 0, 0, 0, 0, &src, 0, Some(&bx));
+            // The copy's own DIPs: the strip is its top-left (w, h) device pixels; the rest is stale.
+            let (wd, hd) = (w as f32 / s, h as f32 / s);
+            let crop = dc.CreateEffect(&CLSID_D2D1Crop)?;
+            crop.SetInput(0, bmp, true);
+            let mut v = Vec::with_capacity(16);
+            for f in [0.0f32, 0.0, wd, hd] {
+                v.extend_from_slice(&f.to_le_bytes());
+            }
+            crop.SetValue(D2D1_CROP_PROP_RECT.0 as u32, D2D1_PROPERTY_TYPE_VECTOR4, &v)?;
+            let blur = dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
+            blur.SetInput(0, &crop.GetOutput()?, true);
+            set_f32(&blur, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, sigma)?;
+            set_u32(&blur, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_BORDER_MODE_HARD.0 as u32)?;
+            let image = blur.GetOutput()?;
+            // Brush space is the copy's DIPs: device pixel (x0 + u s) is world ((x0 / s + u) - M31) / M11.
+            let bt = windows_numerics::Matrix3x2 {
+                M11: 1.0 / m.M11,
+                M12: 0.0,
+                M21: 0.0,
+                M22: 1.0 / m.M22,
+                M31: (x0 as f32 / s - m.M31) / m.M11,
+                M32: (y0 as f32 / s - m.M32) / m.M22,
+            };
+            let props = D2D1_IMAGE_BRUSH_PROPERTIES {
+                sourceRectangle: D2D_RECT_F { left: 0.0, top: 0.0, right: wd, bottom: hd },
+                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+            };
+            let brush = dc.CreateImageBrush(&image, &props, Some(&D2D1_BRUSH_PROPERTIES { opacity: 1.0, transform: bt }))?;
+            Ok(Some(brush.cast()?))
+        }
+    }
+
+    /// `r` rounded, filled with `brush` (a `frost`), replacing what's there.
+    pub fn fill_round_brush_copy(&self, r: D2D_RECT_F, radius: f32, brush: &ID2D1Brush) {
+        self.mark_copy(CopyShape::Round(r, radius));
+        unsafe {
+            self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            self.dev.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, brush);
+            self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        }
     }
 
     /// `fill_tab`, replacing what's there (`fill_copy`).
@@ -1972,8 +2108,10 @@ impl Gfx {
                 layerOptions: D2D1_LAYER_OPTIONS1_NONE,
             };
             self.dev.dc.PushLayer(&params, None);
+            self.layers.set(self.layers.get() + 1);
             draw();
             self.dev.dc.PopLayer();
+            self.layers.set(self.layers.get().saturating_sub(1));
             drop(std::mem::ManuallyDrop::into_inner(params.geometricMask));
         }
     }
@@ -1996,8 +2134,10 @@ impl Gfx {
                 layerOptions: D2D1_LAYER_OPTIONS1_NONE,
             };
             self.dev.dc.PushLayer(&params, None);
+            self.layers.set(self.layers.get() + 1);
             draw();
             self.dev.dc.PopLayer();
+            self.layers.set(self.layers.get().saturating_sub(1));
             drop(std::mem::ManuallyDrop::into_inner(params.geometricMask));
         }
     }
@@ -2116,12 +2256,14 @@ impl Gfx {
                 layerOptions: D2D1_LAYER_OPTIONS1_NONE,
             };
             self.dev.dc.PushLayer(&params, None);
+            self.layers.set(self.layers.get() + 1);
             std::mem::ManuallyDrop::drop(&mut params.opacityBrush);
         }
     }
 
     pub fn pop_layer(&self) {
-        unsafe { self.dev.dc.PopLayer() }
+        unsafe { self.dev.dc.PopLayer() };
+        self.layers.set(self.layers.get().saturating_sub(1));
     }
 
     pub fn push_clip(&self, r: D2D_RECT_F) {
@@ -2179,6 +2321,7 @@ impl Gfx {
                 layerOptions: D2D1_LAYER_OPTIONS1_NONE,
             };
             dc.PushLayer(&params, None);
+            self.layers.set(self.layers.get() + 1);
             // Scaled about (ox, oy), then by whatever an outer fade is doing.
             let (tx, ty) = (ox * (1.0 - scale), oy * (1.0 - scale));
             let p = prev;
@@ -2198,6 +2341,7 @@ impl Gfx {
         unsafe {
             self.dev.dc.SetTransform(&prev);
             self.dev.dc.PopLayer();
+            self.layers.set(self.layers.get().saturating_sub(1));
         }
     }
 
