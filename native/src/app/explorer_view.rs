@@ -556,18 +556,36 @@ impl App {
         let box_right = buttons_left - 8.0;
         let room = box_right - (cx + all_cmds + 8.0);
         let in_use = self.explorer.field == Some(EField::Filter) || !self.explorer.filter.edit.units().is_empty();
-        let limit = if room >= FILTER_MIN {
+        let narrow = room < FILTER_MIN;
+        // Folded, the box opens out of its magnifier leftwards and back (smoothly), the commands
+        // fading out under it, cut at its edge; the glyph stays put, where the magnifier's was.
+        let open = self.fades.get(Hit::FilterOpen, !narrow || in_use);
+        let mag = rect(box_right - NAV, y, NAV, NAV);
+        let (limit, cut, cmd_k) = if !narrow {
             let w = room.min(FILTER_W);
-            self.draw_filter_box(g, rect(box_right - w, y, w, NAV));
-            box_right - w - 8.0
-        } else if in_use {
-            self.draw_filter_box(g, rect(cx, y, (box_right - cx).max(0.0), NAV));
-            cx // no commands
+            self.draw_filter_box(g, rect(box_right - w, y, w, NAV), 1.0);
+            (box_right - w - 8.0, f32::INFINITY, 1.0)
+        } else if open <= 0.005 {
+            // The magnifier: its glyph as big and where the box's is, so opening doesn't jump.
+            self.hits.add(Hit::ExplorerFilter, mag);
+            let st = self.state(Hit::ExplorerFilter, true);
+            let fg = ui::button_frame(g, mag, ui::Kind::Subtle, &st);
+            g.text(&[0xE721], &g.fonts.icons, rect(mag.left + 3.0, y, 22.0, NAV), fg, Align::Center);
+            (mag.left - 8.0, f32::INFINITY, 1.0)
         } else {
-            let r = rect(box_right - NAV, y, NAV, NAV);
-            self.nav_button(g, r, Hit::ExplorerFilter, 0xE721, true, false);
-            r.left - 8.0
+            let left = mag.left + (cx - mag.left) * open;
+            self.draw_filter_box(g, rect(left, y, box_right - left, NAV), open);
+            (mag.left - 8.0, left - 8.0, 1.0 - open)
         };
+        let fading = cmd_k < 1.0;
+        if cmd_k <= 0.005 {
+            cx = limit; // all covered: none drawn
+        } else if fading {
+            g.push_clip(rect(main.left, y, (cut - main.left).max(0.0), NAV));
+            g.push_fade(cmd_k, 1.0, 0.0, 0.0);
+        }
+        // While the box moves over them the commands take no clicks (they'd sit over the box's).
+        let cmd_hits = self.hits.len();
         for (i, &(glyph, label)) in COMMANDS.iter().enumerate() {
             let i = i as u8;
             let w = if label.is_empty() { NAV } else { 22.0 + g.measure(&wide(label), &g.fonts.body) + 24.0 };
@@ -593,6 +611,11 @@ impl App {
                 crate::ui::hairline(g, rect(g.snap(cx + 3.0), y + 7.0, g.px(), NAV - 14.0), t.divider);
                 cx += 8.0;
             }
+        }
+        if fading && cmd_k > 0.005 {
+            g.pop_fade();
+            g.pop_clip();
+            self.hits.truncate(cmd_hits);
         }
         let group_open = matches!(self.menu, Some((menus::MenuKind::Group, _)));
         self.folder_settings_button(g, rect(rx, y, NAV, NAV), group_open);
@@ -1169,17 +1192,20 @@ impl App {
 
     /// The filter box in `fr` (the command row's right end): a search glyph, the text or a placeholder, a clear
     /// button; outlined, no fill of its own, the outline lit with the hover and the focus.
-    fn draw_filter_box(&mut self, g: &Gfx, fr: D2D_RECT_F) {
+    /// `k`: how far it has opened out of its magnifier (1 open), its outline and contents fading in with it.
+    fn draw_filter_box(&mut self, g: &Gfx, fr: D2D_RECT_F, k: f32) {
         let t = theme::t();
         self.hits.add(Hit::ExplorerFilter, fr);
         let focused = self.explorer.field == Some(EField::Filter);
         let hover = self.state(Hit::ExplorerFilter, true).hover;
-        let edge = theme::mix(t.divider, t.accent, if focused { 1.0 } else { hover * 0.5 });
+        // The outline eases to the accent with the focus, as the hover's half does.
+        let lit = self.fades.get(Hit::FilterFocus, focused);
+        g.push_fade(k, 1.0, 0.0, 0.0);
+        g.push_clip(fr);
+        let edge = theme::mix(t.divider, t.accent, lit.max(hover * 0.5));
         let edge = if theme::glass() { windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: theme::glass_card(), ..edge } } else { edge };
         g.copy_blend(|| ui::stroke(g, fr, 5.0, edge));
         let h = fr.bottom - fr.top;
-        // The search glyph at 16 (larger; it was 12).
-        g.text(&[0xE721], &g.fonts.icons, rect(fr.left + 3.0, fr.top, 22.0, h), rgb(t.placeholder), Align::Center);
         let text_r = D2D_RECT_F { left: fr.left + FILTER_TEXT_X, ..fr };
         let empty = self.explorer.filter.edit.units().is_empty();
         let clear = (!empty).then(|| {
@@ -1206,6 +1232,11 @@ impl App {
                 self.caret_rect = caret;
             }
         }
+        g.pop_clip();
+        g.pop_fade();
+        // The search glyph at 16 (larger; it was 12), unfaded: it's the magnifier's, leading the
+        // box's edge out of it, its colour easing from the button's to the placeholder's.
+        g.text(&[0xE721], &g.fonts.icons, rect(fr.left + 3.0, fr.top, 22.0, h), theme::mix(t.text, t.placeholder, k), Align::Center);
     }
 
     /// The counts under the list, as VEIL Transient's: a file icon and the files, a folder icon and the folders,

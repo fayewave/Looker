@@ -313,6 +313,10 @@ enum Hit {
     RailFlyout,
     /// Not a hit: the key of the sticky line's guide fading in and out.
     StickyGuide,
+    /// Not hits: the keys the filter box opening out of its magnifier, and its outline lighting with the focus, are
+    /// eased under.
+    FilterOpen,
+    FilterFocus,
     SideRow(usize),
     /// Not a hit: the key a row's multi-selection fill eases under.
     RowSolid(usize),

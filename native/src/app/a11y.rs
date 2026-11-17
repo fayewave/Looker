@@ -400,6 +400,8 @@ impl App {
             | Hit::SidebarColumn
             | Hit::RailFlyout
             | Hit::StickyGuide
+            | Hit::FilterOpen
+            | Hit::FilterFocus
             | Hit::RowSolid(_)
             | Hit::InfoCard
             | Hit::InfoGrip
