@@ -2,16 +2,18 @@
 //!
 //! The menus stay where they always were in the code: laid out, hit-tested and handled in the window's client
 //! coordinates (`draw_overlays`, `Hit::MenuItem`), only now placed within the monitor's work area (`menu_bounds`)
-//! instead of the window. Each frame `draw_overlays` sizes one borderless popup (owned by the window, never
-//! activated, just above it in the z-order) to what's open or closing, shadows included, and draws the menus onto
-//! its surface (`Gfx::surface`, on the window's own device) shifted by where it sits. The popup's mouse input goes
+//! instead of the window. One borderless popup (owned by the window, never activated, just above it in the z-order)
+//! covers the monitor's work area while menus show and never moves (moved, a window shows its old picture for a
+//! frame in the new place: menus replacing each other flickered); its window region is what's open or closing,
+//! shadows included, so the rest of the screen still takes the pointer. Each frame `draw_overlays` draws the menus
+//! onto its surface (`Gfx::surface`, on the window's own device) shifted by where it sits. The popup's mouse input goes
 //! back to the window as client coordinates, so hover, clicks, submenus and the wheel work as before; the window's
 //! own mouse-leave is ignored while the pointer is over the popup. If the popup can't be made, menus draw in the
 //! window, kept inside it, as before.
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
-use windows::Win32::Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ScreenToClient};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, CreateRectRgn, DeleteObject, GetMonitorInfoW, SetWindowRgn, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ScreenToClient};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
@@ -31,6 +33,8 @@ pub(super) struct MenuPopup {
     origin: (f32, f32),
     /// Where it is on the screen (pixels: x, y, width, height) and whether it's showing.
     placed: (i32, i32, i32, i32),
+    /// Its window region (the menus' area: left, top, right, bottom in its pixels).
+    region: (i32, i32, i32, i32),
     shown: bool,
     /// Drawn this frame: present after the frame ends.
     drawn: bool,
@@ -164,7 +168,7 @@ impl App {
         }
         if self.menu_popup.is_none() {
             match create(self.hwnd) {
-                Some(hwnd) => self.menu_popup = Some(MenuPopup { hwnd, surface: None, origin: (0.0, 0.0), placed: (0, 0, 0, 0), shown: false, drawn: false }),
+                Some(hwnd) => self.menu_popup = Some(MenuPopup { hwnd, surface: None, origin: (0.0, 0.0), placed: (0, 0, 0, 0), region: (0, 0, 0, 0), shown: false, drawn: false }),
                 None => {
                     self.menu_popup_failed = true;
                     crate::trace::mark("menu popup: couldn't make its window");
@@ -178,36 +182,57 @@ impl App {
         unsafe {
             let _ = ClientToScreen(self.hwnd, &mut o);
         }
-        let a = D2D_RECT_F { left: area.left - SHADOW_ROOM, top: area.top - SHADOW_ROOM, right: area.right + SHADOW_ROOM, bottom: area.bottom + SHADOW_ROOM };
-        let x0 = (o.x as f32 + a.left * s).floor() as i32;
-        let y0 = (o.y as f32 + a.top * s).floor() as i32;
-        let x1 = (o.x as f32 + a.right * s).ceil() as i32;
-        let y1 = (o.y as f32 + a.bottom * s).ceil() as i32;
-        let placed = (x0, y0, (x1 - x0).max(1), (y1 - y0).max(1));
-        let ok = (|| {
-            // Its surface first (made again after the device changed), at the new size.
-            if p.surface.as_ref().is_none_or(|sf| !g.owns(sf)) {
-                p.surface = Some(g.surface(p.hwnd, placed.2 as u32, placed.3 as u32).ok()?);
-            } else if let Some(sf) = p.surface.as_mut() {
-                g.resize_surface(sf, placed.2 as u32, placed.3 as u32).ok()?;
-            }
-            p.origin = ((x0 - o.x) as f32 / s, (y0 - o.y) as f32 / s);
-            let origin = p.origin;
-            g.draw_on(p.surface.as_mut()?, origin, || draw(g)).ok()?;
-            p.drawn = true;
-            if p.placed != placed || !p.shown {
-                unsafe {
-                    // Just above the window (never over windows above it: a test window at the bottom stays there).
-                    let above = GetWindow(self.hwnd, GW_HWNDPREV).ok().filter(|h| *h != p.hwnd);
-                    let after = above.unwrap_or(HWND_TOP);
-                    let _ = SetWindowPos(p.hwnd, Some(after), placed.0, placed.1, placed.2, placed.3, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        // The popup covers the monitor's work area and holds still while menus come and go (sized
+        // to the menus it moved when one replaced another, and a window moves a frame before its new picture shows,
+        // so the old one flickered in the wrong place). Its region is the menus' (and their shadows'), so anywhere
+        // else the screen under it takes the pointer as ever.
+        let work = unsafe {
+            let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let ok = GetMonitorInfoW(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool();
+            ok.then_some(mi.rcWork)
+        };
+        let ok = work.is_some()
+            && (|| {
+                let work = work?;
+                let placed = (work.left, work.top, (work.right - work.left).max(1), (work.bottom - work.top).max(1));
+                // Its surface first (made again after the device changed), at the work area's size.
+                if p.surface.as_ref().is_none_or(|sf| !g.owns(sf)) {
+                    p.surface = Some(g.surface(p.hwnd, placed.2 as u32, placed.3 as u32).ok()?);
+                } else if let Some(sf) = p.surface.as_mut() {
+                    g.resize_surface(sf, placed.2 as u32, placed.3 as u32).ok()?;
                 }
-                p.placed = placed;
-                p.shown = true;
-            }
-            Some(())
-        })()
-        .is_some();
+                p.origin = ((placed.0 - o.x) as f32 / s, (placed.1 - o.y) as f32 / s);
+                let origin = p.origin;
+                g.draw_on(p.surface.as_mut()?, origin, || draw(g)).ok()?;
+                p.drawn = true;
+                // The region: the menus and their shadows, in the popup's pixels.
+                let a = D2D_RECT_F { left: area.left - SHADOW_ROOM, top: area.top - SHADOW_ROOM, right: area.right + SHADOW_ROOM, bottom: area.bottom + SHADOW_ROOM };
+                let region = (
+                    (o.x as f32 + a.left * s).floor() as i32 - placed.0,
+                    (o.y as f32 + a.top * s).floor() as i32 - placed.1,
+                    (o.x as f32 + a.right * s).ceil() as i32 - placed.0,
+                    (o.y as f32 + a.bottom * s).ceil() as i32 - placed.1,
+                );
+                unsafe {
+                    if p.region != region {
+                        let rgn = CreateRectRgn(region.0, region.1, region.2, region.3);
+                        if SetWindowRgn(p.hwnd, Some(rgn), true) == 0 {
+                            let _ = DeleteObject(rgn.into());
+                        }
+                        p.region = region;
+                    }
+                    if p.placed != placed || !p.shown {
+                        // Just above the window (never over windows above it: a test window at the bottom stays there).
+                        let above = GetWindow(self.hwnd, GW_HWNDPREV).ok().filter(|h| *h != p.hwnd);
+                        let after = above.unwrap_or(HWND_TOP);
+                        let _ = SetWindowPos(p.hwnd, Some(after), placed.0, placed.1, placed.2, placed.3, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                        p.placed = placed;
+                        p.shown = true;
+                    }
+                }
+                Some(())
+            })()
+            .is_some();
         if !ok {
             self.menu_popup_failed = true;
             crate::trace::mark("menu popup: couldn't draw on it; menus stay in the window");
