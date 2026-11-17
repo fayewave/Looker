@@ -10,7 +10,7 @@
 use std::time::Instant;
 
 use super::explorer::EField;
-use super::explorer_view::{FILTER_H, RowLook, row_h, row_look};
+use super::explorer_view::{FOOTER_H, RowLook, row_h, row_look};
 use super::*;
 use crate::explorer::{self, Kind, Layout, Zoom};
 use crate::motion;
@@ -224,7 +224,7 @@ impl App {
                 return self.draw_files(g, body);
             }
         };
-        let footer_top = body.bottom - (FILTER_H + 16.0);
+        let footer_top = body.bottom - FOOTER_H;
         let area = D2D_RECT_F { bottom: footer_top, ..body };
         let (ax, ay) = z.at;
         let (s_out, a_out) = z.outgoing();
@@ -334,7 +334,7 @@ impl App {
         let t = theme::t();
         let layout = self.explorer.look.layout;
         let wide_footer = body.right - body.left >= 420.0;
-        let footer_h = FILTER_H + 16.0;
+        let footer_h = FOOTER_H;
         let list = D2D_RECT_F { left: body.left + 8.0, top: body.top + 6.0, right: body.right - 14.0, bottom: body.bottom - footer_h - if layout == Layout::Compact { 10.0 } else { 0.0 } };
         let (lw, lh) = ((list.right - list.left).max(1.0), (list.bottom - list.top).max(1.0));
         self.hits.add(Hit::ExplorerList, D2D_RECT_F { left: body.left, right: body.right, top: list.top, bottom: body.bottom - footer_h });

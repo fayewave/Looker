@@ -28,6 +28,13 @@ pub(super) const RAIL_SNAP: f32 = 60.0;
 const LIST_MIN: f32 = 300.0;
 const HEADER: f32 = 26.0;
 pub(super) const FILTER_H: f32 = 28.0;
+/// The floating bar under the list (it was a strip joined to the list's bottom): the filter
+/// box and the counts in a rounded bar of their own, `BAR_PAD` round the box, `BAR_MARGIN` off the card's edges.
+const BAR_PAD: f32 = 5.0;
+const BAR_MARGIN: f32 = 8.0;
+const BAR_H: f32 = FILTER_H + 2.0 * BAR_PAD;
+/// The room under the list for the bar (the list stops above it).
+pub(super) const FOOTER_H: f32 = BAR_H + 2.0 * BAR_MARGIN;
 pub(super) const ICON_W: f32 = 24.0;
 /// The crumb popup's rows, and how many show before it scrolls.
 pub(super) fn popup_row() -> f32 { crate::gfx::tsr(25.0) }
@@ -600,7 +607,7 @@ impl App {
     pub(super) fn draw_list(&mut self, g: &Gfx, body: D2D_RECT_F) -> bool {
         let t = theme::t();
         let wide_footer = body.right - body.left >= 420.0;
-        let footer_h = FILTER_H + 16.0; // one line always
+        let footer_h = FOOTER_H; // one line always
         let list_left = body.left + 6.0;
         let list_right = body.right - 6.0;
         // The columns stop short of the scrollbar (8 wide now, always: 2 more than its old resting width).
@@ -967,13 +974,18 @@ impl App {
         }
     }
 
-    /// The filter box (a search glyph, the text, a clear button) and the count.
+    /// The floating bar under the list: the filter box (a search glyph, the text, a clear button) and the count.
     pub(super) fn draw_footer(&mut self, g: &Gfx, body: D2D_RECT_F, top: f32, wide_footer: bool) {
-        let t = theme::t();
-        crate::ui::hairline_h(g, body.left, g.snap(top), body.right - body.left, t.divider);
-        let _ = wide_footer;
+        let _ = (top, wide_footer);
         let status = self.explorer_status();
-        let fy = body.bottom - 8.0 - FILTER_H;
+        // Raised off the card like a popup (solid, its shadow under it), in the room the list leaves.
+        let bar = rect(body.left + BAR_MARGIN, body.bottom - BAR_MARGIN - BAR_H, (body.right - body.left - 2.0 * BAR_MARGIN).max(0.0), BAR_H);
+        let t = theme::raised();
+        ui::shadow(g, bar, 9.0);
+        g.fill_round(bar, 9.0, rgb(t.popup));
+        ui::stroke(g, bar, 9.0, rgb(t.divider));
+        let body = D2D_RECT_F { left: bar.left + BAR_PAD - 8.0, right: bar.right - BAR_PAD + 8.0 - 4.0, ..body };
+        let fy = bar.top + BAR_PAD;
         // One line: the counts at the right as wide as they are, the filter stretching from the
         // left up to them; short of room the counts give way, the filter keeping at least 120.
         // Spaced tighter (at the card's narrowest the size was cut off): 17 from an icon to its
