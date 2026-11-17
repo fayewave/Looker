@@ -164,7 +164,8 @@ impl App {
     /// The other pane's whole state (its list and its preview) trades places with the pane with the keys'.
     pub(super) fn swap_whole(&mut self, d: &mut super::panes::Dual) {
         super::explorer::swap_pane(&mut self.explorer, &mut d.other);
-        if self.shared_preview() {
+        // (`self.dual` is out while this runs: whether the panes share comes from `d`.)
+        if self.view_only || !d.across {
             return;
         }
         std::mem::swap(&mut self.explorer.full, &mut d.other.full);
@@ -179,11 +180,11 @@ impl App {
         d.preview.swap(self);
     }
 
-    /// Both panes show the window's one preview: a Looker View window's card split in two
-    /// (the panes' own previews swapped the photo away for an empty one there). Each pane keeps its own list; the
-    /// other pane's `Preview` sits unused.
+    /// Both panes show the window's one preview: a Looker View window's card split in two, or two panes stacked
+    /// (one band under both). 2026-11-17: the panes' own previews swapped what was showing away for the
+    /// other pane's, empty one. Each pane keeps its own list; the other pane's `Preview` sits unused.
     pub(super) fn shared_preview(&self) -> bool {
-        self.view_only
+        self.view_only || self.dual.as_ref().is_some_and(|d| !d.across)
     }
 
     /// `with_other` for the other pane's preview (what arrives for it in the background): nothing when the panes

@@ -274,6 +274,15 @@ fn fill(args: &DataRequestedEventArgs) {
 mod tests {
     use super::*;
 
+    /// Which types a double-click would open in Looker (read-only: asks Windows' associations).
+    #[test]
+    #[ignore]
+    fn reports_default_apps() {
+        for ext in ["jpg", "png", "wav", "mp3", "mp4", "pdf", "heic", "txt"] {
+            println!(".{ext}: {}", if opens_in_looker(Path::new(&format!("x.{ext}"))) { "Looker" } else { "another app" });
+        }
+    }
+
     /// Lists the apps for a type, to see what Windows gives: `LOOKER_EXT=.jpg cargo test --release -- --ignored
     /// --nocapture lists_apps`.
     #[test]
@@ -311,6 +320,31 @@ pub fn link_target(path: &Path) -> Option<PathBuf> {
         let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
         (n > 0).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..n])))
     }
+}
+
+/// Whether a double-click on `path` opens it in Looker: its type's default app is Looker (the packaged one's app
+/// id, or an app named Looker), or it has none (Looker shows it; Windows would only ask). Any other default app
+/// opens it instead, as in File Explorer (their .wav files open in VEIL Transient, not Looker View).
+pub fn opens_in_looker(path: &Path) -> bool {
+    use windows::Win32::UI::Shell::{ASSOCF_INIT_IGNOREUNKNOWN, ASSOCF_NOTRUNCATE, ASSOCSTR, ASSOCSTR_APPID, ASSOCSTR_EXECUTABLE, ASSOCSTR_FRIENDLYAPPNAME, AssocQueryStringW};
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else { return true };
+    let assoc = HSTRING::from(format!(".{ext}"));
+    let query = |what: ASSOCSTR| -> Option<String> {
+        let mut buf = [0u16; 1024];
+        let mut n = buf.len() as u32;
+        unsafe { AssocQueryStringW(ASSOCF_INIT_IGNOREUNKNOWN | ASSOCF_NOTRUNCATE, what, &assoc, PCWSTR::null(), Some(PWSTR(buf.as_mut_ptr())), &mut n) }.ok().ok()?;
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let s = String::from_utf16_lossy(&buf[..len]);
+        (!s.is_empty()).then_some(s)
+    };
+    let (app_id, exe, name) = (query(ASSOCSTR_APPID), query(ASSOCSTR_EXECUTABLE), query(ASSOCSTR_FRIENDLYAPPNAME));
+    if app_id.is_none() && exe.is_none() && name.is_none() {
+        return true;
+    }
+    let is = |s: &Option<String>, f: &dyn Fn(&str) -> bool| s.as_deref().is_some_and(|s| f(&s.to_ascii_lowercase()));
+    is(&app_id, &|s| s.contains("fayewave.looker"))
+        || is(&name, &|s| s == "looker")
+        || is(&exe, &|s| s.ends_with("\\looker.exe") && (s.contains("windowsapps") || s.contains("native-target")))
 }
 
 /// Opens a file as File Explorer's double-click does: its default verb (a program runs, a document opens in its

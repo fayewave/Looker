@@ -635,19 +635,25 @@ impl App {
             Some(d) => (0..2).map(|i| (i == 0, body_of(d.rects[i]))).find(|(_, b)| contains(b, m.0, m.1)),
             None => Some((true, body_of(self.tab_drop.main))).filter(|(_, b)| contains(b, m.0, m.1)),
         };
-        let Some((first, b)) = under else { return (None, tiles) };
+        let Some((first, mut b)) = under else { return (None, tiles) };
         let live = self.dual.as_ref().is_none_or(|d| d.live_first == first);
+        // Over the list only: the preview's band under it isn't the pane's to split (a tile sat on the band).
+        if self.preview_below() {
+            let band_top = if live { Some(self.preview_band_top()) } else { self.other_band_rect().map(|r| r.top) };
+            if let Some(t) = band_top.filter(|t| *t > b.top + 60.0) {
+                b.bottom = b.bottom.min(t);
+            }
+        }
         let s = ((r_h(&b) - 16.0) / (TILE * 2.0 + TILE_S + GAP_T * 2.0)).min((r_w(&b) - 16.0) / (TILE + TILE_S * 2.0 + 40.0)).clamp(0.45, 1.0);
         let (t, ts, gp) = (TILE * s, TILE_S * s, GAP_T * s);
         let (cx, cy) = ((b.left + b.right) / 2.0, (b.top + b.bottom) / 2.0);
         if self.dual.is_none() {
-            // One pane, the tab one of several: a new pane on any side of it.
-            if self.explorer.tabs.len() > 1 {
-                tiles.push((Tile::Side(Side::Top), rect(cx - t / 2.0, cy - t / 2.0 - gp - ts, t, ts), Drop::Split(Side::Top)));
-                tiles.push((Tile::Side(Side::Bottom), rect(cx - t / 2.0, cy + t / 2.0 + gp, t, ts), Drop::Split(Side::Bottom)));
-                tiles.push((Tile::Side(Side::Left), rect(b.left + 8.0, cy - t / 2.0, ts, t), Drop::Split(Side::Left)));
-                tiles.push((Tile::Side(Side::Right), rect(b.right - 8.0 - ts, cy - t / 2.0, ts, t), Drop::Split(Side::Right)));
-            }
+            // One pane: a new pane on any side of it. A lone tab splits too, its new pane on a copy of its folder
+            // (`split_with`; 2026-11-17: with one tab no targets showed, so a pane couldn't be split at all).
+            tiles.push((Tile::Side(Side::Top), rect(cx - t / 2.0, cy - t / 2.0 - gp - ts, t, ts), Drop::Split(Side::Top)));
+            tiles.push((Tile::Side(Side::Bottom), rect(cx - t / 2.0, cy + t / 2.0 + gp, t, ts), Drop::Split(Side::Bottom)));
+            tiles.push((Tile::Side(Side::Left), rect(b.left + 8.0, cy - t / 2.0, ts, t), Drop::Split(Side::Left)));
+            tiles.push((Tile::Side(Side::Right), rect(b.right - 8.0 - ts, cy - t / 2.0, ts, t), Drop::Split(Side::Right)));
         } else if !live {
             // The other pane: into it.
             tiles.push((Tile::Centre, rect(cx - t / 2.0, cy - t / 2.0, t, t), Drop::Join { first }));
@@ -775,11 +781,7 @@ impl App {
     /// Let go of a dragged tab somewhere other than its own strip.
     pub(super) fn drop_tab(&mut self, from: usize, drop: Drop) {
         match drop {
-            Drop::Split(side) => {
-                if self.explorer.tabs.len() > 1 {
-                    self.split_with(from, side);
-                }
-            }
+            Drop::Split(side) => self.split_with(from, side),
             Drop::Join { .. } => self.move_to_other(from, None),
             Drop::Strip { slot, .. } => self.move_to_other(from, Some(slot)),
         }

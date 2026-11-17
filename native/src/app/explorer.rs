@@ -2461,9 +2461,10 @@ impl App {
         } else if r.is_folder() {
             let place = self.row_place(&r);
             self.explorer_go(place, true);
-        } else if r.kind == Kind::Other && !r.is_device() && self.explorer.place != Some(Place::RecycleBin) {
+        } else if (r.kind == Kind::Other || (!self.view_only && r.kind == Kind::Image && !crate::shellverbs::opens_in_looker(&r.path))) && !r.is_device() && self.explorer.place != Some(Place::RecycleBin) {
             // A file Looker doesn't show opens as in File Explorer: a program runs, a document
-            // opens in its app; a shortcut to a folder goes there in Looker. The row is picked, the preview left be.
+            // opens in its app; a shortcut to a folder goes there in Looker. So does one Looker shows whose type
+            // another app is the default for (a .wav set to open in VEIL Transient). The row is picked, the preview left be.
             let e = &mut self.explorer;
             e.cursor = Some(r.path.clone());
             e.anchor = Some(r.path.clone());
