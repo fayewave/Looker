@@ -509,16 +509,14 @@ impl App {
 
     pub(super) fn show_menu(&mut self, kind: MenuKind, entries: Vec<Entry<Action>>, x: f32, y: f32) {
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((kind, Menu::open(g, entries, x, y, rect(0.0, 0.0, w, h))));
+        self.menu = Some((kind, Menu::open(g, entries, x, y, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
 
     fn show_menu_below(&mut self, kind: MenuKind, entries: Vec<Entry<Action>>, anchor: D2D_RECT_F) {
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((kind, Menu::below(g, entries, anchor, rect(0.0, 0.0, w, h))));
+        self.menu = Some((kind, Menu::below(g, entries, anchor, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }

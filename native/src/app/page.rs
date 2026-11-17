@@ -472,8 +472,7 @@ impl App {
         let Some(g) = &self.gfx else { return };
         let (items, sel) = self.choices_for(which);
         let entries = items.iter().enumerate().map(|(i, l)| menus::check(menus::Action::Choose(i), l.as_str(), i == sel)).collect();
-        let (w, h) = self.size_dip();
-        self.menu = Some((menus::MenuKind::Combo(which), ui::Menu::below(g, entries, r, rect(0.0, 0.0, w, h))));
+        self.menu = Some((menus::MenuKind::Combo(which), ui::Menu::below(g, entries, r, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }

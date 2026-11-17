@@ -273,8 +273,7 @@ impl App {
 
     pub(super) fn open_context_menu(&mut self, x: f32, y: f32) {
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((MenuKind::Context, Menu::open(g, self.context_entries(), x, y, rect(0.0, 0.0, w, h))));
+        self.menu = Some((MenuKind::Context, Menu::open(g, self.context_entries(), x, y, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -287,8 +286,7 @@ impl App {
         }
         let Some(r) = self.hits.rect_of(Hit::Tool(Tool::Sort)) else { return };
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((MenuKind::Sort, Menu::below(g, self.sort_entries(), r, rect(0.0, 0.0, w, h))));
+        self.menu = Some((MenuKind::Sort, Menu::below(g, self.sort_entries(), r, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -317,8 +315,7 @@ impl App {
         }
         let Some(r) = self.hits.rect_of(Hit::Tool(Tool::More)) else { return };
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((MenuKind::More, Menu::below(g, self.more_entries(), r, rect(0.0, 0.0, w, h))));
+        self.menu = Some((MenuKind::More, Menu::below(g, self.more_entries(), r, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -344,8 +341,7 @@ impl App {
             toggle(Action::ToggleStrip, 0xE90E, "Thumbnail strip", "Ctrl+Shift+T", true, self.strip_shown()),
         ];
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((MenuKind::Context, Menu::open(g, entries, x, y, rect(0.0, 0.0, w, h))));
+        self.menu = Some((MenuKind::Context, Menu::open(g, entries, x, y, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -373,8 +369,7 @@ impl App {
         }
         entries.push(item(Action::InfoCopyAll, 0xE8A4, "Copy all details", None, true));
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((MenuKind::Info(i), Menu::open(g, entries, x, y, rect(0.0, 0.0, w, h))));
+        self.menu = Some((MenuKind::Info(i), Menu::open(g, entries, x, y, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -386,8 +381,7 @@ impl App {
         }
         let entries = fields.iter().map(|&f| item(Action::InfoAddField(f), 0xE710, f.label(), None, true)).collect();
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((MenuKind::InfoAdd, Menu::below(g, entries, r, rect(0.0, 0.0, w, h))));
+        self.menu = Some((MenuKind::InfoAdd, Menu::below(g, entries, r, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -405,8 +399,7 @@ impl App {
             })
             .collect();
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((MenuKind::Crumbs(hidden), Menu::below(g, entries, r, rect(0.0, 0.0, w, h))));
+        self.menu = Some((MenuKind::Crumbs(hidden), Menu::below(g, entries, r, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -846,13 +839,12 @@ impl App {
             return;
         }
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
         let entries = vec![
             item(Action::NewWindow, 0xE78B, "New window", Some("Ctrl+N"), true),
             Entry::Separator,
             item(Action::OpenSettings, 0xE713, "Settings", Some("Ctrl+,"), true),
         ];
-        self.menu = Some((MenuKind::Logo, Menu::below(g, entries, anchor, rect(0.0, 0.0, w, h))));
+        self.menu = Some((MenuKind::Logo, Menu::below(g, entries, anchor, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }

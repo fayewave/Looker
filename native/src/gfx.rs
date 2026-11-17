@@ -364,7 +364,93 @@ pub fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
     D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h }
 }
 
+/// Another window's drawing surface on this `Gfx`'s device: the menus' popup (app/menupopup.rs), so a menu can reach
+/// past the window's edges. 8-bit sRGB with alpha (DWM puts it at SDR white on an HDR screen, as Looker's UI is).
+pub struct Surface {
+    swap: IDXGISwapChain1,
+    _comp: IDCompositionDevice,
+    _target: IDCompositionTarget,
+    _visual: IDCompositionVisual,
+    size: (u32, u32),
+    bitmap: Option<ID2D1Bitmap1>,
+    /// The device it was made on (a surface outlives a WARP-to-hardware switch only to be made again).
+    device: usize,
+}
+
 impl Gfx {
+    /// A surface for `hwnd` (a popup of this window's), `width` x `height` pixels.
+    pub fn surface(&self, hwnd: HWND, width: u32, height: u32) -> Result<Surface> {
+        unsafe {
+            let swap = swap_chain(&self.dev, width, height, false, true)?;
+            let dxgi: IDXGIDevice = self.dev.d3d.cast()?;
+            let comp: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
+            let target = comp.CreateTargetForHwnd(hwnd, true)?;
+            let visual = comp.CreateVisual()?;
+            visual.SetContent(&swap)?;
+            target.SetRoot(&visual)?;
+            comp.Commit()?;
+            Ok(Surface { swap, _comp: comp, _target: target, _visual: visual, size: (width.max(1), height.max(1)), bitmap: None, device: self.dev.d3d.as_raw() as usize })
+        }
+    }
+
+    /// The surface was made on this device (not the WARP one the first frames drew on).
+    pub fn owns(&self, s: &Surface) -> bool {
+        s.device == self.dev.d3d.as_raw() as usize
+    }
+
+    /// Resizes `s`'s buffers (call outside `draw_on`).
+    pub fn resize_surface(&self, s: &mut Surface, width: u32, height: u32) -> Result<()> {
+        let (w, h) = (width.max(1), height.max(1));
+        if s.size == (w, h) {
+            return Ok(());
+        }
+        s.bitmap = None;
+        unsafe { s.swap.ResizeBuffers(2, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SWAP_CHAIN_FLAG(0))? };
+        s.size = (w, h);
+        Ok(())
+    }
+
+    /// Draws what `draw` paints onto `s` instead, cleared first, the world moved by -`origin` (DIPs: `s`'s top-left
+    /// in this window's coordinates), then back to whatever this frame was drawing on. Within this frame's
+    /// BeginDraw; `present_surface` after `end`.
+    pub fn draw_on(&self, s: &mut Surface, origin: (f32, f32), draw: impl FnOnce()) -> Result<()> {
+        unsafe {
+            let dc = &self.dev.dc;
+            if s.bitmap.is_none() {
+                let surface: IDXGISurface = s.swap.GetBuffer(0)?;
+                let props = D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                    dpiX: self.dpi,
+                    dpiY: self.dpi,
+                    bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                    colorContext: std::mem::ManuallyDrop::new(None),
+                };
+                s.bitmap = Some(dc.CreateBitmapFromDxgiSurface(&surface, Some(&props))?);
+            }
+            let prev_target = dc.GetTarget().ok();
+            let mut prev = windows_numerics::Matrix3x2::identity();
+            dc.GetTransform(&mut prev);
+            if let Some(b) = &s.bitmap {
+                dc.SetTarget(b);
+            }
+            dc.SetTransform(&windows_numerics::Matrix3x2::identity());
+            dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+            dc.SetTransform(&windows_numerics::Matrix3x2::translation(-origin.0, -origin.1));
+            draw();
+            match &prev_target {
+                Some(t) => dc.SetTarget(t),
+                None => dc.SetTarget(None),
+            }
+            dc.SetTransform(&prev);
+            Ok(())
+        }
+    }
+
+    /// Shows what `draw_on` drew (after this frame's `end`).
+    pub fn present_surface(&self, s: &Surface) -> Result<()> {
+        unsafe { s.swap.Present(0, DXGI_PRESENT(0)).ok() }
+    }
+
     pub fn attach(dev: Device, text: Text, hwnd: HWND, width: u32, height: u32, dpi: f32, space: Space, glass: bool) -> Result<Gfx> {
         unsafe {
             let swap = swap_chain(&dev, width, height, space.is_scrgb(), glass)?;

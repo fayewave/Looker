@@ -549,8 +549,7 @@ impl App {
     fn text_open_bar_menu(&mut self, k: u8, r: D2D_RECT_F) {
         let e = self.text_bar_entries(k);
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((menus::MenuKind::TextBar(k), ui::Menu::below(g, e, r, rect(0.0, 0.0, w, h))));
+        self.menu = Some((menus::MenuKind::TextBar(k), ui::Menu::below(g, e, r, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }

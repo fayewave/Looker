@@ -28,6 +28,7 @@ mod landing;
 mod strip;
 mod input;
 mod menus;
+mod menupopup;
 pub(crate) mod multi;
 mod model;
 mod motionphoto;
@@ -762,6 +763,9 @@ pub struct App {
     open_folders: Option<bool>,
     /// Menus closing (`retire_menu`), drawn until they've shrunk away.
     menus_out: Vec<ui::Menu<menus::Action>>,
+    /// The menus' own window, so they can reach past this one's edges (app/menupopup.rs), and whether it failed.
+    menu_popup: Option<menupopup::MenuPopup>,
+    menu_popup_failed: bool,
     /// The text editor's documents, one a tab (texttabs.rs, textview.rs).
     text: texttabs::TextDocs,
     /// The printer and paper last picked (Print, Page setup): the dialogs' DEVMODE and DEVNAMES.
@@ -1798,6 +1802,8 @@ fn open_window(o: Opening) -> Option<*mut App> {
             shell: Default::default(),
             open_folders: None,
             menus_out: Vec::new(),
+            menu_popup: None,
+            menu_popup_failed: false,
             text: texttabs::TextDocs::new(),
             print_devmode: (HGLOBAL::default(), HGLOBAL::default()),
             uia: None,

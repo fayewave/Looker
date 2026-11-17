@@ -683,6 +683,7 @@ impl App {
         if let Err(e) = g.end() {
             crate::trace::mark(format!("present failed: {e}"));
         }
+        self.present_menu_popup(&g);
         let texts = g.texts.borrow_mut().take();
         self.gfx = Some(g);
         if let Some(t) = texts {
@@ -1207,12 +1208,12 @@ impl App {
             Some(Hit::MenuItem(i)) => Some(i),
             _ => None,
         };
-        let (w, h) = self.size_dip();
+        let bounds = self.menu_bounds();
         if let Some((_, m)) = &mut self.menu {
             match hovered {
                 Some(i) if i < ui::MENU_SUB && m.is_sub(i) => {
                     if m.sub.as_ref().map(|s| s.0) != Some(i) {
-                        m.open_sub(g, i, rect(0.0, 0.0, w, h));
+                        m.open_sub(g, i, bounds);
                     }
                 }
                 Some(i) if i < ui::MENU_SUB => m.close_sub(),
@@ -1221,10 +1222,7 @@ impl App {
         }
         // Menus that closed, playing their opening backwards; never hit-tested.
         self.menus_out.retain(|m| !m.gone());
-        for m in &self.menus_out {
-            m.draw(g, None, None);
-            moving = true;
-        }
+        moving |= !self.menus_out.is_empty();
         if let Some((_, m)) = &self.menu {
             self.hits.add(Hit::MenuSurface, m.bounds());
             for (i, r) in m.item_rects() {
@@ -1239,18 +1237,47 @@ impl App {
                     self.hits.add(Hit::MenuItem(ui::MENU_SUB + i), r);
                 }
             }
-            let hover = hovered.filter(|&i| i < ui::MENU_SUB);
-            let swatch = match self.hover {
-                Some(Hit::MenuSwatch(i, k)) => Some((i, k)),
-                _ => None,
-            };
-            m.draw(g, hover, swatch);
-            moving |= m.moving();
+            moving |= m.moving() || m.sub.as_ref().is_some_and(|(_, s)| s.moving());
+        }
+        // Everything open or closing, drawn in the menus' own window so it can reach past this one's edges
+        // (app/menupopup.rs), else here.
+        let union = |a: Option<D2D_RECT_F>, b: D2D_RECT_F| {
+            Some(a.map_or(b, |a| D2D_RECT_F { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) }))
+        };
+        let mut area = None;
+        for m in &self.menus_out {
+            area = union(area, m.bounds());
+        }
+        if let Some((_, m)) = &self.menu {
+            area = union(area, m.bounds());
             if let Some((_, s)) = &m.sub {
-                s.draw(g, hovered.filter(|&i| i >= ui::MENU_SUB).map(|i| i - ui::MENU_SUB), None);
-                moving |= s.moving();
+                area = union(area, s.bounds());
             }
         }
+        let hover = hovered.filter(|&i| i < ui::MENU_SUB);
+        let sub_hover = hovered.filter(|&i| i >= ui::MENU_SUB).map(|i| i - ui::MENU_SUB);
+        let swatch = match self.hover {
+            Some(Hit::MenuSwatch(i, k)) => Some((i, k)),
+            _ => None,
+        };
+        let menus = std::mem::take(&mut self.menus_out);
+        let open = self.menu.take();
+        let draw = |g: &Gfx| {
+            for m in &menus {
+                m.draw(g, None, None);
+            }
+            if let Some((_, m)) = &open {
+                m.draw(g, hover, swatch);
+                if let Some((_, s)) = &m.sub {
+                    s.draw(g, sub_hover, None);
+                }
+            }
+        };
+        if !self.menus_in_popup(g, area, &draw) {
+            draw(g);
+        }
+        self.menus_out = menus;
+        self.menu = open;
         if self.dialog.is_some() {
             let (w, h) = self.size_dip();
             let window = rect(0.0, 0.0, w, h);

@@ -56,7 +56,6 @@ impl App {
 
     /// Keys while a menu is open: it has them all (arrows, Enter, Escape), like a WinUI flyout.
     fn menu_key(&mut self, vk: VIRTUAL_KEY) {
-        let (w, h) = self.size_dip();
         let in_sub = self.menu.as_ref().is_some_and(|(_, m)| m.sub.as_ref().is_some_and(|(_, s)| s.cursor.is_some()));
         match vk {
             // Escape or Left closes an open submenu first.
@@ -78,9 +77,10 @@ impl App {
             }
             // Right (or Enter) on a submenu row opens it with its first row picked.
             VK_RIGHT | VK_RETURN | VK_SPACE if !in_sub && self.menu.as_ref().is_some_and(|(_, m)| m.cursor.is_some_and(|c| m.is_sub(c))) => {
+                let bounds = self.menu_bounds();
                 if let (Some((_, m)), Some(g)) = (&mut self.menu, &self.gfx) {
                     if let Some(c) = m.cursor {
-                        m.open_sub(g, c, rect(0.0, 0.0, w, h));
+                        m.open_sub(g, c, bounds);
                         if let Some((_, s)) = &mut m.sub {
                             s.move_cursor(true);
                         }
@@ -397,6 +397,10 @@ impl App {
                 }
                 WM_MOUSELEAVE => {
                     self.tracking = false;
+                    // Onto the menus' popup: still "over" the window (the popup hands its moves on, app/menupopup.rs).
+                    if self.pointer_over_menu_popup() {
+                        return Some(LRESULT(0));
+                    }
                     if self.video.is_some() {
                         self.invalidate(); // a playing video's bar goes
                     }

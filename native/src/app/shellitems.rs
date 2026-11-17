@@ -283,9 +283,9 @@ impl App {
         }
         self.shell.shown = fresh;
         let entries = self.shell_entries();
-        let (w, h) = self.size_dip();
+        let bounds = self.menu_bounds();
         if let (Some(g), Some((_, m))) = (&self.gfx, self.menu.as_mut()) {
-            m.regrow(g, entries, rect(0.0, 0.0, w, h));
+            m.regrow(g, entries, bounds);
         }
         self.invalidate();
     }

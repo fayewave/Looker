@@ -1824,8 +1824,7 @@ impl App {
         let Some(r) = self.hits.rect_of(Hit::VideoTime) else { return };
         let entries = self.time_display_entries();
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((menus::MenuKind::VideoTime, ui::Menu::below(g, entries, r, rect(0.0, 0.0, w, h))));
+        self.menu = Some((menus::MenuKind::VideoTime, ui::Menu::below(g, entries, r, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -1839,8 +1838,7 @@ impl App {
         let Some(r) = self.hits.rect_of(Hit::VideoSettings) else { return };
         let entries = self.video_settings_entries();
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((menus::MenuKind::VideoSettings, ui::Menu::below(g, entries, r, rect(0.0, 0.0, w, h))));
+        self.menu = Some((menus::MenuKind::VideoSettings, ui::Menu::below(g, entries, r, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }

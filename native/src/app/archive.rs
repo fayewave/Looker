@@ -1028,8 +1028,7 @@ impl App {
         e.push(menus::item(menus::Action::ArchiveCopy, 0xE8C8, &copy, Some("Ctrl+C"), !all));
         e.push(menus::item(menus::Action::ArchiveSelectAll, 0xE8B3, "Select all", Some("Ctrl+A"), true));
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((menus::MenuKind::Archive, ui::Menu::open(g, e, x, y, rect(0.0, 0.0, w, h))));
+        self.menu = Some((menus::MenuKind::Archive, ui::Menu::open(g, e, x, y, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }

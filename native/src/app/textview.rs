@@ -2095,8 +2095,7 @@ impl App {
                     Eol::ALL.iter().enumerate().map(|(k, e)| menus::check(menus::Action::Text(TextAct::Eol(k as u8)), e.label(), *e == tv.eol)).collect()
                 };
                 let Some(g) = &self.gfx else { return };
-                let (w, h) = self.size_dip();
-                let menu = ui::Menu::open(g, e, r.left, r.top, rect(0.0, 0.0, w, h));
+                let menu = ui::Menu::open(g, e, r.left, r.top, self.menu_bounds());
                 // Upwards from the button: the foot is at the bottom.
                 let mut menu = menu;
                 let mh = menu.height();
@@ -2151,8 +2150,7 @@ impl App {
             item(TextAct::SaveAs, 0xE792, "Save as", Some("Ctrl+Shift+S"), true),
         ]);
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((menus::MenuKind::Text, ui::Menu::open(g, e, x, y, rect(0.0, 0.0, w, h))));
+        self.menu = Some((menus::MenuKind::Text, ui::Menu::open(g, e, x, y, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
