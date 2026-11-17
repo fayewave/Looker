@@ -709,7 +709,35 @@ impl App {
         let s = super::TITLE_ICON;
         let (cx, cy) = (super::explorer_view::RAIL_W / 2.0, TITLE_H / 2.0);
         let b = super::TITLE_ICON_BUTTON;
-        let button = rect(cx - b / 2.0, cy - b / 2.0, b, b);
+        let icon_button = rect(cx - b / 2.0, cy - b / 2.0, b, b);
+        // The wordmark beside it in an explorer window, over the open sidebar's corner: its cap
+        // height centred on the mark's middle, then `TITLE_WORDMARK_RAISE` up ("sliiightly upwards"),
+        // `TITLE_WORDMARK_GAP` of ink between them. As the sidebar folds to its strip it fades out with the room,
+        // leaving the icon alone.
+        let mut wordmark = None;
+        if !self.view_only
+            && let Some(side) = self.explorer.title_right
+            && let Some(wm) = self.title_wordmark(g, logo)
+        {
+            let px = unsafe { wm.GetPixelSize() };
+            let scale = 96.0 / g.dpi;
+            let (ww, wh) = (px.width as f32 * scale, px.height as f32 * scale);
+            let x = g.snap(g.snap(cx - s / 2.0) + s + TITLE_WORDMARK_GAP);
+            let y = g.snap(cy - wh * super::landing::TITLE_WORDMARK_BODY - TITLE_WORDMARK_RAISE);
+            let need = x + ww + TITLE_WORDMARK_GAP * 3.0;
+            let k = ((side - super::explorer_view::RAIL_W) / (need - super::explorer_view::RAIL_W)).clamp(0.0, 1.0);
+            if k > 0.0 {
+                wordmark = Some((wm, rect(x, y, ww, wh), k, side));
+            }
+        }
+        // One button, Looker's menu: the icon's, stretched over the wordmark as far as it shows (the same margin
+        // past its end as round the icon), so a click on either opens the menu.
+        let pad = (b - s) / 2.0;
+        let right = match &wordmark {
+            Some((_, r, k, side)) => icon_button.right + ((r.right + pad).min(side - 2.0) - icon_button.right).max(0.0) * k,
+            None => icon_button.right,
+        };
+        let button = D2D_RECT_F { right, ..icon_button };
         self.hits.add(Hit::TitleLogo, button);
         let open = matches!(self.menu, Some((menus::MenuKind::Logo, _)));
         let mut st = self.state(Hit::TitleLogo, true);
@@ -721,24 +749,10 @@ impl App {
             let (x, y) = (g.snap(cx - s / 2.0), g.snap(cy - s / 2.0));
             g.draw_bitmap(icon, rect(x, y, s, s), 1.0);
         }
-        // The wordmark beside it in an explorer window, over the open sidebar's corner: its cap
-        // height centred on the mark's middle, `TITLE_WORDMARK_GAP` of ink between them. As the sidebar folds to its strip it fades out with the room, leaving the icon alone.
-        if !self.view_only
-            && let Some(side) = self.explorer.title_right
-            && let Some(wm) = self.title_wordmark(g, logo)
-        {
-            let px = unsafe { wm.GetPixelSize() };
-            let scale = 96.0 / g.dpi;
-            let (ww, wh) = (px.width as f32 * scale, px.height as f32 * scale);
-            let x = g.snap(g.snap(cx - s / 2.0) + s + TITLE_WORDMARK_GAP);
-            let y = g.snap(cy - wh * super::landing::TITLE_WORDMARK_BODY);
-            let need = x + ww + TITLE_WORDMARK_GAP * 3.0;
-            let k = ((side - super::explorer_view::RAIL_W) / (need - super::explorer_view::RAIL_W)).clamp(0.0, 1.0);
-            if k > 0.0 {
-                g.push_clip(rect(0.0, 0.0, side - TITLE_WORDMARK_GAP, TITLE_H));
-                g.draw_bitmap(&wm, rect(x, y, ww, wh), k * k);
-                g.pop_clip();
-            }
+        if let Some((wm, r, k, side)) = &wordmark {
+            g.push_clip(rect(0.0, 0.0, side - TITLE_WORDMARK_GAP, TITLE_H));
+            g.draw_bitmap(wm, *r, k * k);
+            g.pop_clip();
         }
         // A Looker View window's title bar is a row of its own across the window: the icon, its
         // file's name beside it, Windows' buttons at the right; the card and the photo start under it.
@@ -757,7 +771,7 @@ impl App {
         // The accent dot: a newer version is waiting (Settings > Updates, in this button's menu; it sat on the
         // toolbar's Settings button until 3.0.19.0).
         if self.update == crate::store::UpdateStatus::Available {
-            g.fill_round(rect(button.right - 7.0, button.top + 1.0, 6.0, 6.0), 3.0, rgb(t.accent));
+            g.fill_round(rect(icon_button.right - 7.0, icon_button.top + 1.0, 6.0, 6.0), 3.0, rgb(t.accent));
         }
 
         for (c, glyph) in [

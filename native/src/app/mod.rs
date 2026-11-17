@@ -170,6 +170,9 @@ pub const TITLE_ICON_BUTTON: f32 = 28.0;
 /// Ink between the title bar's mark and the wordmark beside it, in DIPs (6 was a touch close),
 /// clear of the icon button's hover box.
 pub const TITLE_WORDMARK_GAP: f32 = 8.0;
+/// The title wordmark sits this far above its cap height's centring on the mark ("sliiightly
+/// upwards"; a pixel at 100 %).
+pub const TITLE_WORDMARK_RAISE: f32 = 1.0;
 
 const LEFT_TOOLS: &[(Tool, u16)] = &[
     (Tool::Previous, 0xE76B),
