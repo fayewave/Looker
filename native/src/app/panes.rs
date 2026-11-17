@@ -82,6 +82,8 @@ pub(super) struct Dual {
     pub across: bool,
     /// The first pane's share of the room.
     pub share: f32,
+    /// The share easing back to half (the splitter double-clicked): from the share as it showed.
+    share_settle: Option<crate::motion::Settle>,
     /// 0..1: the split opening (a pane sliding in) or, closing, folding away.
     open: Ease<1>,
     /// Which pane slides: the first.
@@ -96,8 +98,11 @@ pub(super) struct Dual {
     /// The other pane's own hits, last drawn (folded into `Hit::OtherPane` for presses): the title bar's row asks
     /// them whether a press there is on its strip's empty space, which drags the window at once.
     other_hits: Vec<(Hit, D2D_RECT_F)>,
+    /// The other pane's preview's own hits (its toolbar, bars, info card...), last drawn: they light on hover and
+    /// take the hand cursor as the front preview's do, though a press still focuses that pane first.
+    pub other_band_hits: Vec<(Hit, D2D_RECT_F)>,
     /// What the pointer is over in the other pane (lit while it draws).
-    other_hover: Option<Hit>,
+    pub other_hover: Option<Hit>,
     /// The other pane's preview (app/previews.rs): each of two panes side by side has its own.
     pub preview: Box<super::previews::Preview>,
     /// The other pane's preview is closed (`Settings::preview_closed` is the pane with the keys').
@@ -221,7 +226,9 @@ impl App {
     /// What the other pane has at (x, y), as it was drawn (None: nothing of its own there).
     pub(super) fn other_pane_hit(&self, x: f32, y: f32) -> Option<Hit> {
         let d = self.dual.as_ref()?;
-        d.other_hits.iter().rev().find(|(_, r)| contains(r, x, y)).map(|&(h, _)| h)
+        // Its preview is drawn over its list, so its hits come first.
+        let find = |hits: &[(Hit, D2D_RECT_F)]| hits.iter().rev().find(|(_, r)| contains(r, x, y)).map(|&(h, _)| h);
+        find(&d.other_band_hits).or_else(|| find(&d.other_hits))
     }
 
     /// The pointer moved: what it's over in the other pane, redrawn when that changes.
@@ -254,7 +261,11 @@ impl App {
         let across = d.across;
         let total = if across { r_w(&room) } else { r_h(&room) } - 1.0;
         let min = if across { PANE_MIN_W } else { PANE_MIN_H };
-        let share = if total > 2.0 * min { d.share.clamp(min / total, 1.0 - min / total) } else { 0.5 };
+        let target = match d.share_settle {
+            Some(s) if s.moving() => s.value(d.share),
+            _ => d.share,
+        };
+        let share = if total > 2.0 * min { target.clamp(min / total, 1.0 - min / total) } else { 0.5 };
         let full_first = (total * share).round();
         let full_second = total - full_first;
         let first = if d.grow_first { (full_first * k).round() } else { total - (full_second * k).round() };
@@ -313,7 +324,7 @@ impl App {
             (d.live_first, d.closing, d.open.value(now)[0])
         };
         let (live, other) = if live_first { (rects[0], rects[1]) } else { (rects[1], rects[0]) };
-        let mut moving = self.dual.as_mut().is_some_and(|d| d.open.moving(now) | d.open.settle(now));
+        let mut moving = self.dual.as_mut().is_some_and(|d| d.open.moving(now) | d.open.settle(now) | d.share_settle.take_if(|s| !s.moving()).is_some() | d.share_settle.is_some());
         // The sliding pane fades in (or out) as it slides.
         let other_slides = self.dual.as_ref().is_some_and(|d| d.grow_first != d.live_first);
         if !closing {
@@ -420,6 +431,7 @@ impl App {
             live_first: !first,
             across: side.across(),
             share: 0.5,
+            share_settle: None,
             open,
             grow_first: first,
             closing: false,
@@ -427,6 +439,7 @@ impl App {
             rects: [D2D_RECT_F::default(); 2],
             room: D2D_RECT_F::default(),
             other_hits: Vec::new(),
+            other_band_hits: Vec::new(),
             other_hover: None,
             preview: super::previews::Preview::new(self),
             other_closed: true,
@@ -530,6 +543,7 @@ impl App {
             live_first: true,
             across: self.settings.split == 1,
             share: self.settings.split_share.clamp(0.1, 0.9),
+            share_settle: None,
             open: Ease::at([1.0]).over(EDGE_SECS),
             grow_first: false,
             closing: false,
@@ -537,6 +551,7 @@ impl App {
             rects: [D2D_RECT_F::default(); 2],
             room: D2D_RECT_F::default(),
             other_hits: Vec::new(),
+            other_band_hits: Vec::new(),
             other_hover: None,
             preview: super::previews::Preview::new(self),
             other_closed: self.settings.preview_closed2,
@@ -558,6 +573,7 @@ impl App {
 
     pub(super) fn splitter_press(&mut self, x: f32, y: f32) {
         if let Some(d) = self.dual.as_mut() {
+            d.share_settle = None;
             d.splitter = Some((if d.across { x } else { y }, d.share));
         }
     }
@@ -585,6 +601,12 @@ impl App {
     /// Double-click on the splitter: the panes back to halves.
     pub(super) fn splitter_reset(&mut self) {
         if let Some(d) = self.dual.as_mut() {
+            // It eases from the split as it shows to the middle.
+            let (a, room) = (d.rects[0], d.room);
+            let total = if d.across { room.right - room.left } else { room.bottom - room.top } - 1.0;
+            let first = if d.across { a.right - a.left } else { a.bottom - a.top };
+            let shown = if total > 0.0 { (first / total).clamp(0.0, 1.0) } else { d.share };
+            d.share_settle = Some(crate::motion::Settle::over(shown, EDGE_SECS));
             d.share = 0.5;
             self.save_tabs();
             self.invalidate();

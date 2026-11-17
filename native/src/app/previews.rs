@@ -167,6 +167,7 @@ impl App {
         std::mem::swap(&mut self.explorer.full, &mut d.other.full);
         std::mem::swap(&mut self.explorer.band_span, &mut d.other.band_span);
         std::mem::swap(&mut self.explorer.preview_drag, &mut d.other.preview_drag);
+        std::mem::swap(&mut self.explorer.preview_settle, &mut d.other.preview_settle);
         std::mem::swap(&mut self.settings.preview_closed, &mut d.other_closed);
         // Each preview's own height, info card and strip (resizing or opening one changed both).
         d.other_panels.swap_with(&mut self.settings);
@@ -200,6 +201,9 @@ impl App {
     /// its band (a press there gives that pane the keys first, then lands as in the live one).
     pub(super) fn draw_other_band<R>(&mut self, f: impl FnOnce(&mut App) -> R) -> Option<R> {
         if !self.other_band_shown() {
+            if let Some(d) = self.dual.as_mut() {
+                d.other_band_hits.clear();
+            }
             return None;
         }
         let mut d = self.dual.take()?;
@@ -208,12 +212,15 @@ impl App {
         std::mem::swap(&mut self.fades, d.fades_mut());
         self.dual = Some(d);
         let (hover, pressed, menu, focused) = (self.hover.take(), self.pressed.take(), self.menu.take(), self.explorer.focused);
+        // What the pointer is over in it (the other pane's hover, from the hits it drew last frame).
+        self.hover = if hover == Some(Hit::OtherPane) && menu.is_none() { self.dual.as_ref().and_then(|d| d.other_hover) } else { None };
         self.explorer.focused = false;
         self.drawing_other = true;
         self.other_band = true;
         let n = self.hits.len();
         let out = f(self);
         let band = self.photo_layer();
+        let own = self.hits.items()[n..].to_vec();
         self.hits.truncate(n);
         self.hits.add(Hit::OtherPane, band);
         self.drawing_other = false;
@@ -221,6 +228,7 @@ impl App {
         (self.hover, self.pressed, self.menu) = (hover, pressed, menu);
         self.explorer.focused = focused;
         let mut d = self.dual.take().unwrap();
+        d.other_band_hits = own;
         std::mem::swap(&mut self.fades, d.fades_mut());
         d.live_first = !d.live_first;
         self.swap_whole(&mut d);

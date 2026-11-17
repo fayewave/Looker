@@ -606,6 +606,8 @@ pub(super) struct Explorer {
     pub(super) band_span: Option<(f32, f32)>,
     /// The preview's top edge held (browse mode): the pointer's y then and its share of the height then.
     pub(super) preview_drag: Option<(f32, f32)>,
+    /// The preview's height easing back to its default (its edge double-clicked).
+    pub(super) preview_settle: Option<crate::motion::Settle>,
     /// Ctrl+wheel's change of view easing in (`explorer_grid.rs`): the view left drawn fading out under the new one.
     pub(super) zoom_fade: Option<super::explorer_grid::ZoomFade>,
     /// The row under the pointer when the view changed and where the pointer was: the new view scrolls to keep it
@@ -764,6 +766,7 @@ impl Explorer {
             launch_shape: None,
             band_span: None,
             preview_drag: None,
+            preview_settle: None,
             zoom_fade: None,
             zoom_anchor: None,
             zoom_wheel: 0.0,
@@ -1082,8 +1085,10 @@ impl App {
             self.explorer.spring = None; // settled: one last layout at rest
             return true;
         }
-        let settling = self.explorer.width_settle.is_some_and(|s| s.moving());
-        if !settling && self.explorer.width_settle.take().is_some() {
+        let settling = self.explorer.width_settle.is_some_and(|s| s.moving()) | self.explorer.preview_settle.is_some_and(|s| s.moving());
+        let landed = !self.explorer.width_settle.is_some_and(|s| s.moving()) && self.explorer.width_settle.take().is_some();
+        let landed = landed | (!self.explorer.preview_settle.is_some_and(|s| s.moving()) && self.explorer.preview_settle.take().is_some());
+        if !settling && landed {
             return true; // one last layout at its default
         }
         self.explorer.browse.moving(now) | self.explorer.browse.settle(now) | self.explorer.full.moving(now) | self.explorer.full.settle(now) | springing | settling
@@ -1143,7 +1148,11 @@ impl App {
 
     /// The preview's full height under the list (its share of the window, kept clear of both ends).
     pub(super) fn preview_band_h(&self) -> f32 {
-        self.band_h_for(self.settings.preview_h)
+        let h = self.band_h_for(self.settings.preview_h);
+        match self.explorer.preview_settle {
+            Some(s) if s.moving() => s.value(h).round(),
+            _ => h,
+        }
     }
 
     /// The other of two panes' preview's height (each has its own: `Dual::other_panels`).
@@ -1195,6 +1204,7 @@ impl App {
 
     /// The preview's top edge pressed: it follows the pointer until let go.
     pub(super) fn preview_grip_down(&mut self, y: f32) {
+        self.explorer.preview_settle = None;
         self.explorer.preview_drag = Some((y, self.settings.preview_h));
     }
 
@@ -1219,7 +1229,10 @@ impl App {
 
     /// Double-clicked: back to its default share.
     pub(super) fn preview_grip_reset(&mut self) {
-        self.settings.preview_h = 0.45;
+        // It eases from where it is to its default, as the cards' edges do.
+        self.explorer.preview_drag = None;
+        self.explorer.preview_settle = Some(crate::motion::Settle::over(self.preview_band_h(), EDGE_SECS));
+        self.settings.preview_h = crate::settings::PREVIEW_H;
         settings::save(&self.settings);
         self.layout_changed();
         self.invalidate();

@@ -31,6 +31,8 @@ pub(super) struct Pane {
     pub scroll: f32,
     pub max_scroll: f32,
     pub width: Option<f32>,
+    /// Its width easing to a new one (fitted, reset, all set to one): from the width as it showed.
+    pub settle: Option<crate::motion::Settle>,
     /// The wheel's easing (from, to, start), as the list's.
     pub anim: Option<(f32, f32, Instant)>,
 }
@@ -78,7 +80,7 @@ pub(super) struct Columns {
 impl Columns {
     fn pane(&mut self, place: Place) -> Pane {
         self.next_id += 1;
-        Pane { id: self.next_id, place, rows: Vec::new(), listed: false, scroll: 0.0, max_scroll: 0.0, width: None, anim: None }
+        Pane { id: self.next_id, place, rows: Vec::new(), listed: false, scroll: 0.0, max_scroll: 0.0, width: None, settle: None, anim: None }
     }
 
     pub fn clear(&mut self) {
@@ -121,7 +123,21 @@ impl App {
 
     /// Column `i`'s width: its own while it's been dragged, else the view's.
     pub(super) fn column_w(&self, i: usize) -> f32 {
-        self.explorer.cols.panes.get(i).and_then(|p| p.width).unwrap_or(self.explorer.look.column_w)
+        let p = self.explorer.cols.panes.get(i);
+        let w = p.and_then(|p| p.width).unwrap_or(self.explorer.look.column_w);
+        match p.and_then(|p| p.settle) {
+            Some(s) if s.moving() => s.value(w).round(),
+            _ => w,
+        }
+    }
+
+    /// Column `i` eases from the width it shows to whatever it's set to next (a double-clicked
+    /// edge jumped).
+    fn settle_column(&mut self, i: usize) {
+        let from = self.column_w(i);
+        if let Some(p) = self.explorer.cols.panes.get_mut(i) {
+            p.settle = Some(crate::motion::Settle::from(from));
+        }
     }
 
     /// The place whose saved view shows: column view's place gone to, else the place listed.
@@ -418,6 +434,9 @@ impl App {
 
     pub(super) fn column_edge_press(&mut self, i: usize, x: f32) {
         let w = self.column_w(i);
+        if let Some(p) = self.explorer.cols.panes.get_mut(i) {
+            p.settle = None;
+        }
         self.explorer.cols.resize = Some((i, x, w));
     }
 
@@ -449,6 +468,7 @@ impl App {
     /// Double-click an edge (or its menu's Size to fit): the column just wide enough for its names.
     pub(super) fn column_fit(&mut self, i: usize) {
         if let Some(w) = self.column_fit_width(i) {
+            self.settle_column(i);
             if let Some(p) = self.explorer.cols.panes.get_mut(i) {
                 p.width = Some(w);
             }
@@ -471,6 +491,7 @@ impl App {
 
     /// Column `i` back to the view's width.
     pub(super) fn column_reset(&mut self, i: usize) {
+        self.settle_column(i);
         if let Some(p) = self.explorer.cols.panes.get_mut(i) {
             p.width = None;
         }
@@ -484,6 +505,9 @@ impl App {
     }
 
     fn set_column_widths(&mut self, w: f32) {
+        for i in 0..self.explorer.cols.panes.len() {
+            self.settle_column(i);
+        }
         for p in &mut self.explorer.cols.panes {
             p.width = None;
         }
@@ -595,6 +619,7 @@ impl App {
             }
         }
         let (hs, mut moving) = c.hscroll_now();
+        moving |= c.panes.iter().any(|p| p.settle.is_some_and(|s| s.moving()));
         let rows_bottom = area.bottom - if c.max_h > 0.0 { HBAR } else { 0.0 };
         let active = c.active;
 

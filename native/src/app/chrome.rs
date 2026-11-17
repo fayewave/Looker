@@ -68,7 +68,7 @@ impl App {
         }
         let moving = sl.info.moving() || sl.explorer.moving() || sl.strip.moving();
         let landed = sl.info.settle() | sl.explorer.settle() | sl.strip.settle();
-        let browse = self.browse_moving() | self.info_settling();
+        let browse = self.browse_moving() | self.info_settling() | self.strip_settling();
         let (moving, landed) = (moving || browse, landed);
         // A snap moves the insets too: the layout done by whatever changed the state (a page closing) measured
         // the old ones.
@@ -612,7 +612,8 @@ impl App {
                     a.draw_status(&g);
                 }
                 g.pop_fade();
-                panels || a.view.animating() || a.video_animating() || a.audio_animating() || a.archive_animating() || a.model_animating() || a.fade.is_some()
+                // Its hover washes fading too (its own fades, swapped in).
+                panels || a.view.animating() || a.video_animating() || a.audio_animating() || a.archive_animating() || a.model_animating() || a.fade.is_some() || a.fades.moving
             })
             .unwrap_or(false);
         // The other preview's top edge resizes it too, lit and with its cursor (over the band, whose hits fold into

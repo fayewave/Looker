@@ -114,6 +114,8 @@ pub(super) struct Strip {
     following: bool,
     /// A grip drag: the pointer y and the height when it started.
     pub drag: Option<(f32, f32)>,
+    /// Its height easing back to its default (the grip double-clicked).
+    settle: Option<crate::motion::Settle>,
 }
 
 impl Strip {
@@ -127,6 +129,7 @@ impl Strip {
             centered_w: 0.0,
             following: true,
             drag: None,
+            settle: None,
         }
     }
 
@@ -173,19 +176,40 @@ impl App {
         self.settings.strip_visible && self.panels_allowed()
     }
 
+    /// Its height as it shows: the setting, or on its way there after a double-click.
+    fn strip_h(&self) -> f32 {
+        let h = self.settings.strip_height;
+        match self.strip.settle {
+            Some(s) if s.moving() => s.value(h).round(),
+            _ => h,
+        }
+    }
+
+    /// While its height eases back to the default: the cells re-centre each frame. True while it moves, and once
+    /// more where it lands.
+    pub(super) fn strip_settling(&mut self) -> bool {
+        let Some(s) = self.strip.settle else { return false };
+        self.strip.centered = None;
+        if !s.moving() {
+            self.strip.settle = None;
+        }
+        true
+    }
+
     /// What the strip takes from the bottom of the viewport.
     pub(super) fn bottom_inset(&self) -> f32 {
-        self.settings.strip_height * self.slides.strip.value()
+        self.strip_h() * self.slides.strip.value()
     }
 
     /// Slid down (under the status row, which clips it) by however much of it is hidden; across the photo's column
     /// only, between the explorer and info cards, as the toolbar is.
     fn strip_rect(&self) -> D2D_RECT_F {
         let (w, _) = self.size_dip();
-        let bottom = self.content_bottom() + self.settings.strip_height * (1.0 - self.slides.strip.value());
+        let sh = self.strip_h();
+        let bottom = self.content_bottom() + sh * (1.0 - self.slides.strip.value());
         let left = self.left_inset().min(w);
         let right = (w - self.right_inset()).max(left);
-        D2D_RECT_F { left, top: bottom - self.settings.strip_height, right, bottom }
+        D2D_RECT_F { left, top: bottom - sh, right, bottom }
     }
 
     /// The top of the strip's cells as it stands (sliding included), while any of it shows.
@@ -194,7 +218,7 @@ impl App {
     }
 
     fn cell_size(&self) -> (f32, f32) {
-        let ch = (self.settings.strip_height - TOP_PAD - BOTTOM_PAD).max(32.0);
+        let ch = (self.strip_h() - TOP_PAD - BOTTOM_PAD).max(32.0);
         ((ch * 4.0 / 3.0).round(), ch)
     }
 
@@ -272,6 +296,7 @@ impl App {
     }
 
     pub(super) fn strip_grip_press(&mut self, y: f32) {
+        self.strip.settle = None;
         self.strip.drag = Some((y, self.settings.strip_height));
     }
 
@@ -297,6 +322,8 @@ impl App {
 
     pub(super) fn strip_grip_reset(&mut self) {
         self.strip.drag = None;
+        // It eases from where it is to its default, as the cards' edges do.
+        self.strip.settle = Some(crate::motion::Settle::from(self.strip_h()));
         self.settings.strip_height = STRIP_HEIGHT;
         self.strip.centered = None;
         settings::save(&self.settings);
