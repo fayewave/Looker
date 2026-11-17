@@ -540,13 +540,23 @@ impl App {
         // The row under them, from the right: the grouping, the layout. (Bookmarks and places are the sidebar's,
         // always there now; the browse mode button went, 2026-11-16: B, Ctrl+B and pulling the card's edge still
         // switch.)
-        let y = y + NAV + 4.0;
-        let mut rx = main.right - 6.0 - NAV;
+        // The row is a floating bar like the counts' under the list: rounded, its shadow under it,
+        // the pane's surface, inset from the card's edges, no divider under it; its buttons `BAR_PAD` inside it.
+        let y = y + NAV + 4.0 + BAR_PAD;
+        let cmd_bar = rect(main.left + BAR_MARGIN, y - BAR_PAD, (main.right - main.left - 2.0 * BAR_MARGIN).max(0.0), BAR_H);
+        {
+            let t = theme::t();
+            self.hits.add(Hit::ExplorerCard, cmd_bar);
+            ui::shadow(g, cmd_bar, 9.0);
+            ui::surface(g, cmd_bar, 9.0, rgb(t.pane), theme::glass_pane());
+            g.copy_blend(|| ui::stroke(g, cmd_bar, 9.0, ui::glass_line(t.divider)));
+        }
+        let mut rx = cmd_bar.right - BAR_PAD - NAV;
         // Along its left, the file commands, as Explorer's command bar: New (a drop-down), then
         // Cut, Copy, Paste, Rename, Share, Delete; as many as fit before the buttons at the right.
         let right_buttons = if self.view_only { 2.0 } else { 3.0 };
         let buttons_left = rx - (NAV + 2.0) * (right_buttons - 1.0);
-        let mut cx = main.left + 6.0;
+        let mut cx = cmd_bar.left + BAR_PAD;
         let new_open = matches!(self.menu, Some((menus::MenuKind::NewItem, _))) && !self.drawing_other;
         // The filter at the row's right end, before those buttons (up from under the list, where
         // file managers keep search, beside the place it searches). The commands keep their room first: the box
@@ -652,9 +662,8 @@ impl App {
                 self.hits.truncate(right_hits);
             }
         }
-        let bottom = y + NAV + 6.0;
-        crate::ui::hairline_h(g, main.left, g.snap(bottom), main.right - main.left, t.divider);
-        bottom + 1.0
+        let _ = t;
+        cmd_bar.bottom + 4.0
     }
 
     /// Crumbs from `x0` to `x1`: ancestors are links, the last one (where you are) is plain; clicking it edits
