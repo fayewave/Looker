@@ -613,6 +613,9 @@ impl App {
                 panels || a.view.animating() || a.video_animating() || a.audio_animating() || a.archive_animating() || a.model_animating() || a.fade.is_some()
             })
             .unwrap_or(false);
+        // The other preview's top edge resizes it too, lit and with its cursor (over the band, whose hits fold into
+        // `Hit::OtherPane`): a press there gives that pane the keys and goes on as a drag of its own grip.
+        let other_moving = other_moving | self.draw_other_preview_grip(&g);
         if editing {
             self.draw_edit_panel(&g);
         } else if !hidden && self.viewer.current.is_some() && self.placeholder.is_none() {

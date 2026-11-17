@@ -55,7 +55,6 @@ pub(super) enum Setting {
     Backdrop,
     ThemeFollow,
     BarsOpaque,
-    VideoAutoplay,
     VideoLoop,
     VideoMuted,
     VideoResume,
@@ -568,7 +567,6 @@ impl App {
                     crate::index::ensure_started();
                 }
             }
-            Setting::VideoAutoplay => s.video_autoplay = !s.video_autoplay,
             Setting::VideoMuted => s.video_start_muted = !s.video_start_muted,
             Setting::VideoResume => s.video_resume = !s.video_resume,
             _ => {}
@@ -577,10 +575,10 @@ impl App {
         self.invalidate();
     }
 
-    /// A theme chip was clicked: `code` is its side (`CHIPS_*`) and its place in `ThemeId::ALL`.
+    /// A theme chip was clicked: `code` is its side (`CHIPS_*`) and its place in `ThemeId::PICKER`.
     pub(super) fn pick_theme(&mut self, code: usize) {
         let (side, i) = (code as u8 & 0xF0, code & 0x0F);
-        let Some(id) = ThemeId::ALL.get(i).copied() else { return };
+        let Some(id) = ThemeId::PICKER.get(i).copied() else { return };
         let s = &mut self.settings;
         match side {
             CHIPS_DARK => s.theme_dark = id,
@@ -865,8 +863,6 @@ impl App {
     }
 
     fn page_video(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
-        let r = rows.switch_row(g, "Play videos when opened", "Off: a video opens paused on its first frame");
-        self.switch(g, r, Setting::VideoAutoplay, self.settings.video_autoplay, open);
         let r = rows.row(g, "Loop videos shorter than", "Short clips repeat like an animated GIF. The loop button changes it for one video");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::VideoLoop, open);
         let r = rows.switch_row(g, "Start videos muted", "Press M or the speaker button to turn the sound on");
@@ -928,7 +924,7 @@ impl App {
             _ => self.settings.theme,
         };
         let mut cx = r.left;
-        for (i, id) in ThemeId::ALL.into_iter().enumerate() {
+        for (i, id) in ThemeId::PICKER.into_iter().enumerate() {
             if (side == CHIPS_DARK && !id.theme().dark) || (side == CHIPS_LIGHT && id.theme().dark) {
                 continue;
             }

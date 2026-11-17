@@ -1138,6 +1138,25 @@ impl App {
         Some(rect(l, top - ui::GRIP / 2.0, (r - l).max(0.0), ui::GRIP))
     }
 
+    /// The other of two panes' preview's top edge (open, beside this one's): its grip, lit on hover. True while it fades.
+    pub(super) fn draw_other_preview_grip(&mut self, g: &Gfx) -> bool {
+        let open = self.dual.as_ref().is_some_and(|d| !d.other_closed);
+        let Some(band) = self.other_band_rect().filter(|_| open && self.edit.is_none()) else { return false };
+        let grip = rect(band.left, band.top - ui::GRIP / 2.0, (band.right - band.left).max(0.0), ui::GRIP);
+        self.hits.add(Hit::OtherPreviewGrip, grip);
+        let k = self.fades.hover(Hit::OtherPreviewGrip, self.hover == Some(Hit::OtherPreviewGrip));
+        ui::grip_line(g, rect(grip.left + 10.0, band.top - 1.0, (grip.right - grip.left - 20.0).max(0.0), 2.0), k, false);
+        self.fades.moving
+    }
+
+    /// The other preview's top edge pressed: that pane takes the keys (its grip is this one's now) and the drag starts.
+    pub(super) fn other_preview_grip_down(&mut self, y: f32) {
+        self.focus_other();
+        self.render();
+        self.preview_grip_down(y);
+        self.pressed = Some(Hit::PreviewGrip);
+    }
+
     /// The preview's top edge pressed: it follows the pointer until let go.
     pub(super) fn preview_grip_down(&mut self, y: f32) {
         self.explorer.preview_drag = Some((y, self.settings.preview_h));

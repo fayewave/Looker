@@ -518,6 +518,19 @@ impl App {
         if self.slides.info.value() <= 0.0 {
             return false;
         }
+        // Under one of two panes side by side it slides out past its band's right edge: cut off there, or it slid
+        // across the other pane's preview on its way out.
+        if !self.preview_below() {
+            return self.draw_info_card(g);
+        }
+        let (w, h) = self.size_dip();
+        g.push_clip(D2D_RECT_F { left: 0.0, top: 0.0, right: self.band_span().1.min(w), bottom: h });
+        let moving = self.draw_info_card(g);
+        g.pop_clip();
+        moving
+    }
+
+    fn draw_info_card(&mut self, g: &Gfx) -> bool {
         self.request_exif();
         self.sync_many();
         // An edit belongs to its photo (or selection): moving on leaves it.

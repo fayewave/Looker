@@ -297,6 +297,8 @@ enum Hit {
     SidebarGrip,
     /// Browse mode's preview under the list: its top edge, which resizes it.
     PreviewGrip,
+    /// The other of two panes' preview's top edge: a press gives that pane the keys and resizes its preview.
+    OtherPreviewGrip,
     /// Not hit: the key the sidebar column's slide in and out is eased under.
     SidebarColumn,
     /// A section's icon on the sidebar's icon strip (a narrow card's sidebar), and the key of its flyout's fade.

@@ -33,6 +33,9 @@ pub enum ThemeId {
 impl ThemeId {
     /// Picker order: darkest to lightest.
     pub const ALL: [ThemeId; 4] = [ThemeId::Black, ThemeId::Dark, ThemeId::Paper, ThemeId::Light];
+    /// The ones Settings offers: no Dark since 2026-11-17 (Black is the dark theme). Dark stays in `ALL` and
+    /// the tables, which its place indexes; a setting of it reads as Black (`parse`).
+    pub const PICKER: [ThemeId; 3] = [ThemeId::Black, ThemeId::Paper, ThemeId::Light];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -56,7 +59,8 @@ impl ThemeId {
     /// from before them.
     pub fn parse(s: &str) -> Option<ThemeId> {
         let old = [("ember", ThemeId::Black), ("garnet", ThemeId::Dark), ("blush", ThemeId::Light), ("dark_grey", ThemeId::Dark)];
-        ThemeId::ALL.into_iter().map(|t| (t.name(), t)).chain(old).find(|(n, _)| n.eq_ignore_ascii_case(s)).map(|(_, t)| t)
+        let t = ThemeId::ALL.into_iter().map(|t| (t.name(), t)).chain(old).find(|(n, _)| n.eq_ignore_ascii_case(s)).map(|(_, t)| t);
+        t.map(|t| if t == ThemeId::Dark { ThemeId::Black } else { t })
     }
 
     /// The theme in the accent picked (`set_accent`).
@@ -811,10 +815,11 @@ mod tests {
     #[test]
     fn old_names_still_read() {
         assert_eq!(ThemeId::parse("ember"), Some(ThemeId::Black));
-        assert_eq!(ThemeId::parse("garnet"), Some(ThemeId::Dark));
+        assert_eq!(ThemeId::parse("garnet"), Some(ThemeId::Black));
         assert_eq!(ThemeId::parse("blush"), Some(ThemeId::Light));
-        assert_eq!(ThemeId::parse("dark_grey"), Some(ThemeId::Dark));
-        for id in ThemeId::ALL {
+        assert_eq!(ThemeId::parse("dark_grey"), Some(ThemeId::Black));
+        assert_eq!(ThemeId::parse("dark"), Some(ThemeId::Black));
+        for id in ThemeId::PICKER {
             assert_eq!(ThemeId::parse(id.name()), Some(id));
         }
     }

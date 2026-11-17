@@ -555,8 +555,9 @@ impl App {
         self.sync_motion();
         self.sync_video();
         let slideshow = self.slideshow.running;
-        // A slideshow plays every video (to its end, without looping).
-        let (volume, muted, autoplay) = (self.settings.video_volume, self.sound_off(), self.settings.video_autoplay || slideshow);
+        // Videos and audio open paused: played by hand in the preview (2026-11-17; GIFs still animate, as the
+        // viewer's). A slideshow plays every video (to its end, without looping).
+        let (volume, muted, autoplay) = (self.settings.video_volume, self.sound_off(), slideshow);
         let (loop_secs, resume_on) = (self.settings.video_loop_secs, self.settings.video_resume);
         let mut toast = None;
         let vouched = self.host_vouches();
