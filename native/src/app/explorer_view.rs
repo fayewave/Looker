@@ -241,11 +241,13 @@ impl App {
             .then(|| self.dual.as_ref().map(|d| (card.bottom - self.other_band_h() * (1.0 - d.other.full.value(Instant::now())[0])).round()))
             .flatten()
             .filter(|t| *t < card.bottom);
-        let frame = D2D_RECT_F { left: card.left - OFF, top: card.top - OFF, right: card.right + OFF * gone, bottom: card.bottom + OFF };
+        // (A Looker View window's card sits under its title bar: its top edge shows, its top right corner rounds.)
+        let top_off = if self.view_only { 0.0 } else { OFF };
+        let frame = D2D_RECT_F { left: card.left - OFF, top: card.top - top_off, right: card.right + OFF * gone, bottom: card.bottom + OFF };
         let inner = D2D_RECT_F { left: card.left, top: card.top, right: card.right - 1.0, bottom: card.bottom };
         // The title bar's row: the tabs run along it, and the sidebar keeps it clear for the title bar's icon and
         // "Looker" (`draw_title`), so the window drags from there.
-        let title_row = if self.chrome() { TITLE_H } else { 0.0 };
+        let title_row = if self.chrome() && !self.view_only { TITLE_H } else { 0.0 };
         let frame_inner = D2D_RECT_F { left: frame.left + 1.0, top: frame.top + 1.0, right: frame.right - 1.0, bottom: frame.bottom - 1.0 };
         let w = inner.right - inner.left;
         // (Never dimmed without the keyboard (2026-11-13; it was, 2026-11-12): the selection's colour and the
@@ -397,7 +399,8 @@ impl App {
         }
         const OFF: f32 = 16.0;
         let gone = if self.preview_below() { 1.0 } else { self.preview_gone() };
-        Some(D2D_RECT_F { left: card.left - OFF, top: card.top - OFF, right: card.right + OFF * gone, bottom: card.bottom + OFF })
+        let top_off = if self.view_only { 0.0 } else { OFF };
+        Some(D2D_RECT_F { left: card.left - OFF, top: card.top - top_off, right: card.right + OFF * gone, bottom: card.bottom + OFF })
     }
 
     /// One pane of the explorer in `main`: its tab strip, its buttons and crumbs, its files. (The strip's fill

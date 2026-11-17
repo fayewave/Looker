@@ -1264,7 +1264,10 @@ impl App {
             let (ww, _) = self.size_dip();
             right += (ww - right) * k;
         }
-        D2D_RECT_F { left: v.left - dx, top: 0.0, right, bottom: v.bottom }
+        // A Looker View window has a title bar row of its own across the window: the card starts
+        // under it.
+        let top = if self.view_only && self.chrome() { TITLE_H } else { 0.0 };
+        D2D_RECT_F { left: v.left - dx, top, right, bottom: v.bottom }
     }
 
     /// How far the preview has gone: 0 beside the explorer, 1 closed (the explorer is the whole window).

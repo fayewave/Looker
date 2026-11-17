@@ -700,17 +700,17 @@ impl App {
             let (x, y) = (g.snap(cx - s / 2.0), g.snap(cy - s / 2.0));
             g.draw_bitmap(icon, rect(x, y, s, s), 1.0);
         }
-        // A Looker View window names its file at the top, centred over the photo's column.
+        // A Looker View window's title bar is a row of its own across the window: the icon, its
+        // file's name beside it, Windows' buttons at the right; the card and the photo start under it.
         if self.view_only {
             let name = self.window_file_name();
             if !name.is_empty() {
                 let (w, _) = self.size_dip();
-                let (l, r) = self.column_span();
-                let left = l.max(button.right + 8.0);
-                let right = r.min(w - 3.0 * CAPTION_W - 8.0);
+                let left = button.right + 6.0;
+                let right = w - 3.0 * CAPTION_W - 8.0;
                 if right - left > 40.0 {
                     let fg = if self.active { rgb(t.text) } else { rgb(t.placeholder) };
-                    g.text(&wide(&name), &g.fonts.body, rect(left, 0.0, right - left, TITLE_H), fg, Align::Center);
+                    g.text(&wide(&name), &g.fonts.body, rect(left, 0.0, right - left, TITLE_H), fg, Align::Left);
                 }
             }
         }
