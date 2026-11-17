@@ -147,18 +147,24 @@ impl App {
     /// The toolbar's span: the photo's column; in a Looker View window the whole window, as the Store's Looker
     /// has it, the cards under it (`cards_top`).
     pub(super) fn toolbar_span(&self) -> (f32, f32) {
+        let (w, _) = self.size_dip();
         if self.view_only {
-            let (w, _) = self.size_dip();
             return (SIDE_PAD, (w - SIDE_PAD).max(SIDE_PAD));
+        }
+        // The preview under the list: across its band, the info card under it, as in Looker View
+        // (the card opening pushed the buttons aside).
+        if self.preview_below() {
+            let left = self.left_inset().max(SIDE_PAD);
+            return (left, (w - self.band_right_gap().max(SIDE_PAD)).max(left));
         }
         self.column_span()
     }
 
-    /// Where the cards beside the photo start (a margin under this): the viewport's top, or in a Looker View window
-    /// under the toolbar running across it.
+    /// Where the cards beside the photo start (a margin under this): the viewport's top, or under the toolbar
+    /// running across a Looker View window or the explorer's preview band.
     pub(super) fn cards_top(&self) -> f32 {
         let top = self.viewport().top;
-        if self.view_only && self.chrome() { top + TOOLBAR_H * self.clean_k } else { top }
+        if (self.view_only || self.preview_below()) && self.chrome() { top + TOOLBAR_H * self.clean_k } else { top }
     }
 
     /// The toolbar's groups; buttons of one group sit `BAR_GAP` apart, or touch when the group is joined into
