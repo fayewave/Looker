@@ -561,6 +561,11 @@ impl App {
         // fading out under it, cut at its edge; the glyph stays put, where the magnifier's was.
         let open = self.fades.get(Hit::FilterOpen, !narrow || in_use);
         let mag = rect(box_right - NAV, y, NAV, NAV);
+        // It opens both ways: right too, over the preview, layout and folder settings buttons, to
+        // the row's end; they fade out under it as the commands do.
+        let row_right = rx + NAV;
+        let right_edge = mag.right + (row_right - mag.right) * open;
+        let right_k = if narrow { 1.0 - open } else { 1.0 };
         let (limit, cut, cmd_k) = if !narrow {
             let w = room.min(FILTER_W);
             self.draw_filter_box(g, rect(box_right - w, y, w, NAV), 1.0);
@@ -574,7 +579,7 @@ impl App {
             (mag.left - 8.0, f32::INFINITY, 1.0)
         } else {
             let left = mag.left + (cx - mag.left) * open;
-            self.draw_filter_box(g, rect(left, y, box_right - left, NAV), open);
+            self.draw_filter_box(g, rect(left, y, right_edge - left, NAV), open);
             (mag.left - 8.0, left - 8.0, 1.0 - open)
         };
         let fading = cmd_k < 1.0;
@@ -617,20 +622,35 @@ impl App {
             g.pop_clip();
             self.hits.truncate(cmd_hits);
         }
-        let group_open = matches!(self.menu, Some((menus::MenuKind::Group, _)));
-        self.folder_settings_button(g, rect(rx, y, NAV, NAV), group_open);
-        // Layout, beside it: its glyph is the layout showing.
-        rx -= NAV + 2.0;
-        let layout_open = matches!(self.menu, Some((menus::MenuKind::Layout, _)));
-        let glyph = self.explorer.look.layout.label().1;
-        self.nav_button(g, rect(rx, y, NAV, NAV), Hit::ExplorerLayout, glyph, true, layout_open);
-        // The preview: lit while it shows under this pane; a click closes it (the explorer takes the window), opens
-        // it again, or (two panes side by side, it under the other) brings it under this one.
-        // (Not in a Looker View window's card: its photo is the window's.)
-        if !self.view_only {
+        // The buttons at the right: covered by the opened filter (none drawn), or fading under it, cut at its edge and
+        // taking no clicks while it moves.
+        let right_fading = right_k < 1.0;
+        if right_k > 0.005 {
+            if right_fading {
+                g.push_clip(rect(right_edge + 8.0, y, (main.right - right_edge - 8.0).max(0.0), NAV));
+                g.push_fade(right_k, 1.0, 0.0, 0.0);
+            }
+            let right_hits = self.hits.len();
+            let group_open = matches!(self.menu, Some((menus::MenuKind::Group, _)));
+            self.folder_settings_button(g, rect(rx, y, NAV, NAV), group_open);
+            // Layout, beside it: its glyph is the layout showing.
             rx -= NAV + 2.0;
-            let shown = !self.preview_closed() && self.band_under_drawing_pane();
-            self.nav_button(g, rect(rx, y, NAV, NAV), Hit::ExplorerPreview, 0xE90D, true, shown);
+            let layout_open = matches!(self.menu, Some((menus::MenuKind::Layout, _)));
+            let glyph = self.explorer.look.layout.label().1;
+            self.nav_button(g, rect(rx, y, NAV, NAV), Hit::ExplorerLayout, glyph, true, layout_open);
+            // The preview: lit while it shows under this pane; a click closes it (the explorer takes the window), opens
+            // it again, or (two panes side by side, it under the other) brings it under this one.
+            // (Not in a Looker View window's card: its photo is the window's.)
+            if !self.view_only {
+                rx -= NAV + 2.0;
+                let shown = !self.preview_closed() && self.band_under_drawing_pane();
+                self.nav_button(g, rect(rx, y, NAV, NAV), Hit::ExplorerPreview, 0xE90D, true, shown);
+            }
+            if right_fading {
+                g.pop_fade();
+                g.pop_clip();
+                self.hits.truncate(right_hits);
+            }
         }
         let bottom = y + NAV + 6.0;
         crate::ui::hairline_h(g, main.left, g.snap(bottom), main.right - main.left, t.divider);
