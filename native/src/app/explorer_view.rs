@@ -148,6 +148,10 @@ struct ColDraw {
 /// let Name go to 120, so a drag past 160 made the last column vanish).
 pub(super) const NAME_MIN: f32 = 160.0;
 
+/// The command row's buttons (`Hit::ExplorerCommand` by place): glyph, and a label (New only; the rest show
+/// their glyph, the tooltip says what).
+pub(super) const COMMANDS: [(u16, &str); 7] = [(0xE710, "New"), (0xE8C6, ""), (0xE8C8, ""), (0xE77F, ""), (0xE8AC, ""), (0xE72D, ""), (0xE74D, "")];
+
 impl App {
     /// Every column, in the user's order, Name taking what the others leave. Once that would leave Name under
     /// `NAME_MIN`, all of them (Name at `NAME_MIN`) scale down together to fit `avail`, however narrow: none is
@@ -533,6 +537,38 @@ impl App {
         // switch.)
         let y = y + NAV + 4.0;
         let mut rx = main.right - 6.0 - NAV;
+        // Along its left, the file commands, as Explorer's command bar: New (a drop-down), then
+        // Cut, Copy, Paste, Rename, Share, Delete; as many as fit before the buttons at the right.
+        let right_buttons = if self.view_only { 2.0 } else { 3.0 };
+        let limit = rx - (NAV + 2.0) * (right_buttons - 1.0) - 10.0;
+        let mut cx = main.left + 6.0;
+        let new_open = matches!(self.menu, Some((menus::MenuKind::NewItem, _))) && !self.drawing_other;
+        for (i, &(glyph, label)) in COMMANDS.iter().enumerate() {
+            let i = i as u8;
+            let w = if label.is_empty() { NAV } else { 22.0 + g.measure(&wide(label), &g.fonts.body) + 24.0 };
+            if cx + w > limit {
+                break;
+            }
+            let r = rect(cx, y, w, NAV);
+            let id = Hit::ExplorerCommand(i);
+            let enabled = self.explorer_command_enabled(i);
+            if label.is_empty() {
+                self.nav_button(g, r, id, glyph, enabled, false);
+            } else {
+                self.hits.add(id, r);
+                let st = self.state(id, enabled);
+                let fg = ui::button_frame(g, r, if new_open { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
+                g.text(&[glyph], &g.fonts.body_icons, rect(r.left + 6.0, r.top, 18.0, NAV), fg, Align::Center);
+                g.text(&wide(label), &g.fonts.body, rect(r.left + 28.0, r.top, w - 28.0 - 18.0, NAV), fg, Align::Left);
+                g.text(&[0xE70D], &g.fonts.caption_icons, rect(r.right - 18.0, r.top, 14.0, NAV), fg, Align::Center);
+            }
+            cx += w + 2.0;
+            // A divider after New, as Explorer's.
+            if i == 0 {
+                crate::ui::hairline(g, rect(g.snap(cx + 3.0), y + 7.0, g.px(), NAV - 14.0), t.divider);
+                cx += 8.0;
+            }
+        }
         let group_open = matches!(self.menu, Some((menus::MenuKind::Group, _)));
         self.folder_settings_button(g, rect(rx, y, NAV, NAV), group_open);
         // Layout, beside it: its glyph is the layout showing.

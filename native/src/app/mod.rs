@@ -269,6 +269,9 @@ enum Hit {
     OtherPane(u8),
     /// The line of a split between panes (the `n`th, as laid out): dragged, it resizes them.
     PaneSplitter(u8),
+    /// The explorer's command row (under the crumbs, as Explorer's): New, Cut, Copy, Paste, Rename, Share, Delete
+    /// (`explorer_view::COMMANDS`, by place).
+    ExplorerCommand(u8),
     /// The title bar's icon and wordmark: Looker's menu.
     TitleLogo,
     Crumb(usize),

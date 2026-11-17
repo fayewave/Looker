@@ -333,6 +333,7 @@ impl App {
             | Hit::ExplorerGroup
             | Hit::ExplorerLayout
             | Hit::ExplorerPreview
+            | Hit::ExplorerCommand(_)
             | Hit::Tab(_)
             | Hit::RailIcon(_)
             | Hit::SideRow(_) => self.explorer_tooltip(h),

@@ -4795,6 +4795,18 @@ impl App {
             Hit::ExplorerCollections => Some("Collections".into()),
             Hit::ExplorerGroup => Some("Folders and files".into()),
             Hit::ExplorerLayout => Some("Layout".into()),
+            Hit::ExplorerCommand(i) => Some(
+                match i {
+                    0 => "New",
+                    1 => "Cut  (Ctrl+X)",
+                    2 => "Copy  (Ctrl+C)",
+                    3 => "Paste  (Ctrl+V)",
+                    4 => "Rename  (F2)",
+                    5 => "Share",
+                    _ => "Delete  (Del)",
+                }
+                .into(),
+            ),
             Hit::ExplorerPreview => Some(if self.preview_closed() { "Show the preview (Alt+P)" } else { "Close the preview (Alt+P)" }.into()),
             Hit::TabNew => Some("New tab  (Ctrl+T)".into()),
             Hit::TabClose(_) => Some("Close tab  (Ctrl+W)".into()),
@@ -4877,6 +4889,7 @@ impl App {
                     | Hit::ExplorerGroup
                     | Hit::ExplorerLayout
                     | Hit::ExplorerPreview
+                    | Hit::ExplorerCommand(_)
                     | Hit::Tab(_)
                     | Hit::TabClose(_)
                     | Hit::TabNew

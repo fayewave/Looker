@@ -76,6 +76,8 @@ pub(super) enum Action {
     Colour(Option<u8>),
     Bookmark,
     NewFolder,
+    /// The command row's New ▸ Text document.
+    NewTextFile,
     Refresh,
     Properties,
     SelectAll,
@@ -574,7 +576,7 @@ impl App {
         let kind = self.retire_menu();
         self.invalidate();
         match kind {
-            Some(k @ (MenuKind::Layout | MenuKind::Rows(_) | MenuKind::ExplorerBg | MenuKind::Side(_) | MenuKind::History | MenuKind::Group | MenuKind::Columns(_) | MenuKind::ColumnEdge(_) | MenuKind::Tab(_))) => {
+            Some(k @ (MenuKind::Layout | MenuKind::Rows(_) | MenuKind::ExplorerBg | MenuKind::NewItem | MenuKind::Side(_) | MenuKind::History | MenuKind::Group | MenuKind::Columns(_) | MenuKind::ColumnEdge(_) | MenuKind::Tab(_))) => {
                 self.run_explorer_action(action, k)
             }
             Some(MenuKind::DropHere) => self.drop_here(action),
@@ -730,6 +732,8 @@ pub(super) enum MenuKind {
     /// and the folders/files grouping.
     Rows(Vec<PathBuf>),
     ExplorerBg,
+    /// The command row's New drop-down.
+    NewItem,
     Side(crate::explorer::Place),
     History,
     Group,
@@ -791,6 +795,7 @@ impl App {
                 MenuKind::Jump(true, _) => Some(Hit::ExplorerCollections),
                 MenuKind::Group => Some(Hit::ExplorerGroup),
                 MenuKind::Layout => Some(Hit::ExplorerLayout),
+                MenuKind::NewItem => Some(Hit::ExplorerCommand(0)),
                 MenuKind::Logo => Some(Hit::TitleLogo),
                 MenuKind::Crumbs(_) => Some(Hit::CrumbMore),
                 MenuKind::VideoSettings => Some(Hit::VideoSettings),

@@ -21,7 +21,8 @@ use crate::ui::{Entry, Menu, MenuItem, TextField};
 pub(super) enum Step {
     Move(Vec<(PathBuf, PathBuf)>),
     Copy(Vec<(PathBuf, PathBuf)>),
-    NewFolder(PathBuf),
+    /// A new folder, or (true) a new empty file.
+    NewFolder(PathBuf, bool),
     Rename(PathBuf, PathBuf),
     /// Shortcuts made (Alt-drag, a right-drag's menu): each target and its `.lnk`.
     Shortcuts(Vec<(PathBuf, PathBuf)>),
@@ -33,7 +34,8 @@ impl Step {
         match self {
             Step::Move(_) => "move",
             Step::Copy(_) => "copy",
-            Step::NewFolder(_) => "new folder",
+            Step::NewFolder(_, false) => "new folder",
+            Step::NewFolder(_, true) => "new file",
             Step::Rename(..) => "rename",
             Step::Shortcuts(_) => "shortcuts",
         }
@@ -238,7 +240,67 @@ impl App {
             self.show_toast("Open a folder to make one in", false);
             return;
         };
-        fileops::spawn(self.hwnd, false, move || Done::NewFolder { path: fileops::new_folder(&dir), origin: Origin::User });
+        fileops::spawn(self.hwnd, false, move || Done::NewFolder { path: fileops::new_folder(&dir), origin: Origin::User, file: false });
+    }
+
+    /// The command row's New ▸ Text document: "New Text Document.txt" in the folder showing, its name ready to type.
+    pub(super) fn explorer_new_text_file(&mut self) {
+        let Some(dir) = self.write_dest() else {
+            self.show_toast("Open a folder to make one in", false);
+            return;
+        };
+        fileops::spawn(self.hwnd, false, move || Done::NewFolder { path: fileops::new_text_file(&dir), origin: Origin::User, file: true });
+    }
+
+    /// The command row's New: a folder or a text document.
+    pub(super) fn explorer_new_menu(&mut self, anchor: D2D_RECT_F) {
+        if matches!(self.menu, Some((MenuKind::NewItem, _))) {
+            self.close_menu();
+            return;
+        }
+        let folder = self.write_dest().is_some();
+        let e = vec![
+            item(Action::NewFolder, 0xE8F4, "Folder", Some("Ctrl+Shift+N"), folder),
+            item(Action::NewTextFile, 0xE8A5, "Text document", None, folder),
+        ];
+        self.show_menu_below(MenuKind::NewItem, e, anchor);
+    }
+
+    /// A command row button pressed (`explorer_view::COMMANDS`).
+    pub(super) fn explorer_command(&mut self, i: u8, anchor: D2D_RECT_F) {
+        match i {
+            0 => self.explorer_new_menu(anchor),
+            1 => self.explorer_clip(true),
+            2 => self.explorer_clip(false),
+            3 => self.explorer_paste(None),
+            4 => self.explorer_rename_cursor(),
+            5 => {
+                let files: Vec<PathBuf> = self.explorer.targets().into_iter().filter(|p| !p.is_dir()).collect();
+                if files.is_empty() {
+                    self.show_toast("Pick files to share", false);
+                } else {
+                    self.share(files);
+                }
+            }
+            6 => self.explorer_delete(),
+            _ => {}
+        }
+        self.invalidate();
+    }
+
+    /// Whether command `i` can act now (cheap: drawn every frame).
+    pub(super) fn explorer_command_enabled(&self, i: u8) -> bool {
+        let e = &self.explorer;
+        let bin = e.place == Some(Place::RecycleBin);
+        let n = if e.selected.is_empty() { e.cursor.as_ref().is_some_and(|c| e.index_of(c).is_some()) as usize } else { e.selected.len() };
+        match i {
+            0 => self.write_dest().is_some(),
+            1 | 2 | 5 => n > 0 && !bin,
+            3 => self.write_dest().is_some() && clipboard_has_files(),
+            4 => n == 1 && !bin,
+            6 => n > 0,
+            _ => false,
+        }
     }
 
     /// F2: the row's name becomes a text box, the name without its extension selected (a folder: all of it).
@@ -384,16 +446,20 @@ impl App {
                 let targets = pairs.into_iter().map(|(t, _)| t).collect();
                 self.make_shortcuts(targets, dest, origin);
             }
-            Step::NewFolder(p) if origin == Origin::Undo => {
+            Step::NewFolder(p, file) if origin == Origin::Undo => {
                 fileops::spawn(self.hwnd, false, move || {
-                    let ok = fileops::remove_empty_folder(&p);
-                    Done::FolderRemoved { path: p, ok, origin }
+                    let ok = if file { fileops::remove_empty_file(&p) } else { fileops::remove_empty_folder(&p) };
+                    Done::FolderRemoved { path: p, ok, origin, file }
                 });
             }
-            Step::NewFolder(p) => {
+            Step::NewFolder(p, file) => {
                 fileops::spawn(self.hwnd, false, move || {
-                    let path = std::fs::create_dir(&p).map(|_| p).map_err(|e| format!("Couldn't make the folder again: {e}"));
-                    Done::NewFolder { path, origin }
+                    let path = if file {
+                        fileops::make_empty_file(&p)
+                    } else {
+                        std::fs::create_dir(&p).map(|_| p).map_err(|e| format!("Couldn't make the folder again: {e}"))
+                    };
+                    Done::NewFolder { path, origin, file }
                 });
             }
             Step::Rename(from, to) => {
@@ -412,22 +478,24 @@ impl App {
             Done::Transferred(t) => self.on_transferred(t),
             Done::RenamedItem { from, to, origin } => self.on_renamed_item(from, to, origin),
             Done::RecycledMany { paths, undo } => self.on_recycled_many(paths, undo),
-            Done::NewFolder { path: Ok(p), origin } => {
+            Done::NewFolder { path: Ok(p), origin, file } => {
                 if !fileops::is_shell_name(&p) {
-                    self.record(Step::NewFolder(p.clone()), origin);
+                    self.record(Step::NewFolder(p.clone(), file), origin);
                 }
                 match origin {
                     Origin::User => self.explorer.pending_rename = Some(p),
-                    Origin::Redo => self.show_toast("Made the folder again", false),
+                    Origin::Redo => self.show_toast(if file { "Made the file again" } else { "Made the folder again" }, false),
                     Origin::Undo => {}
                 }
                 self.explorer_refresh();
             }
             Done::NewFolder { path: Err(e), .. } => self.show_toast(e, false),
-            Done::FolderRemoved { path, ok, origin } => {
+            Done::FolderRemoved { path, ok, origin, file } => {
                 if ok {
-                    self.record(Step::NewFolder(path), origin);
-                    self.show_toast("Removed the new folder", false);
+                    self.record(Step::NewFolder(path, file), origin);
+                    self.show_toast(if file { "Removed the new file" } else { "Removed the new folder" }, false);
+                } else if file {
+                    self.show_toast("The file isn't empty any more, so it stays", false);
                 } else {
                     self.show_toast("The folder isn't empty any more, so it stays", false);
                 }
@@ -1014,6 +1082,7 @@ impl App {
                 }
             }
             (Action::NewFolder, _) => self.explorer_new_folder(),
+            (Action::NewTextFile, _) => self.explorer_new_text_file(),
             (Action::SelectAll, _) => self.explorer_select_all(),
             (Action::Refresh, _) => self.explorer_refresh(),
             (Action::ColShift(right), MenuKind::Columns(i)) => self.col_shift(i, right),

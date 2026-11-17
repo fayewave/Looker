@@ -57,8 +57,9 @@ pub enum Done {
     /// shortcuts, `true`) made, recycled to undo it (their pairs, to redo).
     RecycledMany { paths: Vec<(PathBuf, bool)>, undo: Option<(Vec<(PathBuf, PathBuf)>, Origin, bool)> },
     /// "New folder", and its undo (`removed`).
-    NewFolder { path: Result<PathBuf, String>, origin: Origin },
-    FolderRemoved { path: PathBuf, ok: bool, origin: Origin },
+    /// A new folder, or (`file`) a new empty file (the command row's New ▸ Text document).
+    NewFolder { path: Result<PathBuf, String>, origin: Origin, file: bool },
+    FolderRemoved { path: PathBuf, ok: bool, origin: Origin, file: bool },
     /// Rip DVD: the disc read (or why it can't be ripped), and a finished rip.
     DvdOpened(Result<Box<crate::dvd::Disc>, String>),
     Ripped { out: PathBuf, result: Result<(), String> },
@@ -559,6 +560,25 @@ pub fn new_folder(dir: &Path) -> Result<PathBuf, String> {
     }
     let p = crate::explorer::free_name(dir, "New folder");
     std::fs::create_dir(&p).map(|_| p).map_err(|e| format!("Couldn't make a folder: {e}"))
+}
+
+/// "New Text Document.txt" (or "… (2).txt"), empty, in `dir`.
+pub fn new_text_file(dir: &Path) -> Result<PathBuf, String> {
+    if is_shell_name(dir) {
+        return Err("Files can't be made here".into());
+    }
+    let p = crate::explorer::free_name(dir, "New Text Document.txt");
+    std::fs::OpenOptions::new().write(true).create_new(true).open(&p).map(|_| p).map_err(|e| format!("Couldn't make a file: {e}"))
+}
+
+/// Makes `p` again, empty (redoing a new file).
+pub fn make_empty_file(p: &Path) -> Result<PathBuf, String> {
+    std::fs::OpenOptions::new().write(true).create_new(true).open(p).map(|_| p.to_path_buf()).map_err(|e| format!("Couldn't make the file again: {e}"))
+}
+
+/// Removes a file only if it's still empty (undoing a new file).
+pub fn remove_empty_file(p: &Path) -> bool {
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() == 0) && std::fs::remove_file(p).is_ok()
 }
 
 /// Removes a folder only if it's still empty (undoing "New folder").
