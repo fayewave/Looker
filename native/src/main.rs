@@ -103,7 +103,8 @@ fn main() {
         trace::mark("handed to the running instance");
         return;
     }
-    let settings = settings::load();
+    // A file opened from Windows opens in a Looker View window: the viewer windows' placement and panels.
+    let settings = if path.is_some() { settings::load().as_viewer() } else { settings::load() };
     explorer::set_show_hidden(settings.explorer_hidden);
     index::set_enabled(settings.search_index);
     gfx::preset_text_scale(settings.text_scale);
@@ -119,26 +120,7 @@ fn main() {
     let pool = decode::Pool::start(workers);
     // The same keys the viewer will ask for once the window exists: placeholder (when the window is big
     // enough to need one) then sharp, both at the front of the queue.
-    let mut launch_keys = Vec::new();
-    if let Some(p) = &path {
-        let (bw, bh) = placement.viewport_px(
-            if path.is_some() {
-                (if settings.info_visible { settings.info_width } else { 0.0 }) + if settings.explorer_visible { settings.explorer_width } else { 0.0 }
-            } else {
-                0.0
-            },
-            if settings.strip_visible && path.is_some() { settings.strip_height } else { 0.0 },
-        );
-        let sharp = viewer::Viewer::sharp_bucket_for(bw, bh);
-        let stamp = engine::stamp(p);
-        if viewer::Viewer::uses_low_tier(sharp) {
-            launch_keys.push(engine::Key::new(p, stamp, engine::LOW));
-        }
-        launch_keys.push(engine::Key::new(p, stamp, sharp));
-        for k in &launch_keys {
-            pool.submit(decode::Job { key: k.clone(), priority: decode::Priority::Current });
-        }
-    }
+    let launch_keys = path.as_deref().map(|p| app::submit_launch(&pool, &settings, &placement, p)).unwrap_or_default();
     trace::mark("launch decode submitted");
 
     let icon_px = (app::TITLE_ICON * placement.dpi as f32 / 96.0).round() as u32;

@@ -519,9 +519,12 @@ impl App {
         self.nav_button(g, rect(rx, y, NAV, NAV), Hit::ExplorerLayout, glyph, true, layout_open);
         // The preview: lit while it shows under this pane; a click closes it (the explorer takes the window), opens
         // it again, or (two panes side by side, it under the other) brings it under this one.
-        rx -= NAV + 2.0;
-        let shown = !self.preview_closed() && self.band_under_drawing_pane();
-        self.nav_button(g, rect(rx, y, NAV, NAV), Hit::ExplorerPreview, 0xE90D, true, shown);
+        // (Not in a Looker View window's card: its photo is the window's.)
+        if !self.view_only {
+            rx -= NAV + 2.0;
+            let shown = !self.preview_closed() && self.band_under_drawing_pane();
+            self.nav_button(g, rect(rx, y, NAV, NAV), Hit::ExplorerPreview, 0xE90D, true, shown);
+        }
         // The crumbs always have a row of their own under the buttons.
         let (cx0, cx1, cy) = (main.left + 8.0, main.right - 8.0, y + NAV + 4.0);
         let crumbs = rect(cx0, cy, (cx1 - cx0).max(0.0), NAV);

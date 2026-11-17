@@ -1297,6 +1297,10 @@ impl App {
     /// Closes the preview (the explorer takes the whole window, in browse mode) or opens it again, showing the row
     /// with the cursor.
     pub(super) fn toggle_preview(&mut self) {
+        // A Looker View window is all preview: nothing to close it to.
+        if self.view_only {
+            return;
+        }
         let close = !self.preview_closed();
         self.settings.preview_closed = close;
         settings::save(&self.settings);
@@ -1378,6 +1382,10 @@ impl App {
     /// B: browse mode, the explorer across most of the window with the photo as a preview; B again (or
     /// opening an image from it) goes back to the card.
     pub(super) fn toggle_browse(&mut self) {
+        // A Looker View window is the viewer only: the card beside the photo, never browse mode (multi.rs).
+        if self.view_only {
+            return;
+        }
         // The home page too (its browse button did nothing).
         if self.viewer.current.is_none() && !self.home_explorer() {
             return;
@@ -2415,7 +2423,8 @@ impl App {
         self.invalidate();
     }
 
-    /// Double-click (or Enter): a folder lists; an image opens and, from browse mode, the viewer comes back.
+    /// Double-click (or Enter): a folder lists; a file Looker shows opens in a Looker View window of its own (in a
+    /// viewer window's card, in that window); any other file opens with Windows.
     pub(super) fn explorer_double_click(&mut self, vi: usize) {
         let Some(r) = self.explorer.row(vi).cloned() else { return };
         if r.is_folder() && self.columns_on() {
@@ -2440,9 +2449,20 @@ impl App {
                 }
             }
             self.invalidate();
+        } else if !self.view_only && r.kind == Kind::Image && !r.is_device() && self.explorer.place != Some(Place::RecycleBin) {
+            // A new Looker View window each time, the whole window the file's; the explorer and its
+            // preview are left as they are (a click previews). The row bursts as it opens, as a file Windows opens does.
+            let e = &mut self.explorer;
+            e.cursor = Some(r.path.clone());
+            e.anchor = Some(r.path.clone());
+            e.selected = [explorer::norm(&r.path)].into();
+            e.reveal = Some(vi);
+            self.open_viewer_window(r.path.clone());
+            self.explorer.launch = Some((r.path.clone(), std::time::Instant::now()));
+            self.invalidate();
         } else {
             // Browse mode stays as it is (it used to drop back to the card). A closed preview
-            // opens again with it.
+            // opens again with it. (A viewer window's card, a phone's file, the Recycle Bin's.)
             self.reopen_preview();
             self.explorer_pick(vi);
         }
@@ -4145,6 +4165,9 @@ impl App {
     pub(super) fn draw_sticky_guide(&mut self, g: &Gfx) -> bool {
         /// How near (DIPs) the dragged edge brings it in.
         const NEAR: f32 = 240.0;
+        if self.view_only {
+            return false; // no browse mode to hold at
+        }
         let (line, _) = self.sticky_target();
         let near = self.explorer.drag.is_some() && (self.explorer.last_side - line).abs() < NEAR;
         // A slow fade in, three times the usual ease.
@@ -4166,6 +4189,16 @@ impl App {
         let Some((x0, w0)) = self.explorer.drag else { return };
         let (ww, _) = self.size_dip();
         let raw = (w0 + (x - x0)).round();
+        // A Looker View window's card: up to its widest and no further (no browse mode), giving a little past either
+        // end and bouncing back when let go, as the explorer window's card does.
+        if self.view_only {
+            let (min, max) = (self.card_min(), INFO_MAX);
+            let w = raw.clamp(min, max);
+            self.settings.explorer_width = if w <= min { 0.0 } else { w };
+            self.explorer.stretch = if raw > max { rubber(raw - max) } else if raw < min { -rubber(min - raw) } else { 0.0 };
+            self.layout_changed();
+            return;
+        }
         let w = raw.clamp(EXPLORER_MIN, self.explorer_max());
         // One sticky line, in the middle (browse mode's default width; 2026-11-12, there used to be a second at
         // the card's widest). Reaching it, or coming within its radius while moving towards it (a magnet), latches

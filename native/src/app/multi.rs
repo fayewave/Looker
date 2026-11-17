@@ -13,6 +13,10 @@
 //! - Settings are one file: after any window saves, the others take the shared part (`Settings::adopt_shared`),
 //!   keeping their own placement, tabs and panels, so a later save from them doesn't put old values back. The
 //!   placement and tabs on disk are the last saved, so the window closed last is what the next launch restores.
+//! - Looker View windows: a file double-clicked in the explorer, or opened from Windows, opens in
+//!   a window of its own, a new one each time, that is only the viewer (as the Store's Looker: the explorer card
+//!   beside the photo, no browse mode, no tabs). Their placement and panels are their own (`settings::ViewerSide`,
+//!   `viewer_*` lines): `settings::save` asks [`saving_from_viewer`] which kind is saving.
 
 use std::cell::Cell;
 use std::sync::Mutex;
@@ -27,6 +31,8 @@ pub(super) const WM_SETTINGS_SYNC: u32 = WM_APP + 46;
 
 /// Every open Looker window, as integers.
 static WINDOWS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+/// The ones of them that are Looker View windows, oldest first.
+static VIEWERS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 /// The settings as last saved, for the other windows to take.
 static SAVED: Mutex<Option<Settings>> = Mutex::new(None);
 
@@ -35,12 +41,16 @@ thread_local! {
     static HANDLING: Cell<isize> = const { Cell::new(0) };
 }
 
-pub(super) fn add(hwnd: HWND) {
+pub(super) fn add(hwnd: HWND, view_only: bool) {
     WINDOWS.lock().unwrap().push(hwnd.0 as isize);
+    if view_only {
+        VIEWERS.lock().unwrap().push(hwnd.0 as isize);
+    }
 }
 
 /// The window is going; how many stay.
 pub(super) fn remove(hwnd: HWND) -> usize {
+    VIEWERS.lock().unwrap().retain(|&h| h != hwnd.0 as isize);
     let mut w = WINDOWS.lock().unwrap();
     w.retain(|&h| h != hwnd.0 as isize);
     w.len()
@@ -59,6 +69,16 @@ pub(super) fn leave(before: isize) {
     HANDLING.set(before);
 }
 
+/// The settings being saved are a Looker View window's (the window handling the message is one).
+pub(crate) fn saving_from_viewer() -> bool {
+    let h = HANDLING.get();
+    h != 0 && VIEWERS.lock().unwrap().contains(&h)
+}
+
+fn viewer_count() -> usize {
+    VIEWERS.lock().unwrap().len()
+}
+
 /// `settings::save` wrote the file: the other windows take the shared settings.
 pub(crate) fn saved(s: &Settings) {
     let me = HANDLING.get();
@@ -74,29 +94,33 @@ pub(crate) fn saved(s: &Settings) {
     }
 }
 
-/// A window to open.
+/// A window to open: an explorer window at `place`, or a Looker View window showing `file`.
 pub(super) struct NewWindow {
     settings: Settings,
     placement: Placement,
-    place: Place,
+    place: Option<Place>,
+    file: Option<PathBuf>,
 }
 
 /// Opens the window asked for (`wndproc`, with no App borrowed).
 pub(super) fn open(req: Box<NewWindow>) {
-    let NewWindow { settings, placement, place } = *req;
+    let NewWindow { settings, placement, place, file } = *req;
     let workers = std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1).clamp(2, 4));
     let pool = Pool::start(workers);
     let monitor = unsafe { MonitorFromRect(&placement.rect, MONITOR_DEFAULTTONEAREST) };
     pool.set_space(crate::colour::query(monitor));
+    // The file's first decodes start now, while the window is made (as at launch: main.rs).
+    let launch_keys = file.as_deref().map(|p| super::submit_launch(&pool, &settings, &placement, p)).unwrap_or_default();
     let opening = super::Opening {
-        path: None,
-        launch: crate::instance::Launch::File(None),
-        launch_keys: Vec::new(),
+        view_only: file.is_some(),
+        path: file.clone(),
+        launch: crate::instance::Launch::File(file),
+        launch_keys,
         settings,
         placement,
         pool,
         gfx: super::GfxSource::Now,
-        place: Some(place),
+        place,
         first: false,
     };
     match super::open_window(opening) {
@@ -106,6 +130,26 @@ pub(super) fn open(req: Box<NewWindow>) {
         Some(_) => {}
         None => crate::trace::mark("new window: CreateWindowExW failed"),
     }
+}
+
+/// `p` moved `steps` title bars' heights down and right, starting again from the work area's top left when it would
+/// run off it.
+fn cascaded(p: Placement, steps: i32) -> Placement {
+    if steps <= 0 || p.maximized {
+        return p;
+    }
+    let step = (TITLE_H * p.dpi as f32 / 96.0).round() as i32;
+    let (w, h) = ((p.rect.right - p.rect.left).min(p.work.right - p.work.left), (p.rect.bottom - p.rect.top).min(p.work.bottom - p.work.top));
+    let (mut left, mut top) = (p.rect.left, p.rect.top);
+    for _ in 0..steps {
+        left += step;
+        top += step;
+        if left + w > p.work.right || top + h > p.work.bottom {
+            left = p.work.left;
+            top = p.work.top;
+        }
+    }
+    Placement { rect: RECT { left, top, right: left + w, bottom: top + h }, ..p }
 }
 
 /// A test run (`LOOKER_NEW_INSTANCE`, which the test driver sets): new windows open behind everything.
@@ -122,7 +166,7 @@ impl App {
             .or_else(|| self.current_path().and_then(Path::parent).map(|f| Place::Folder(f.to_path_buf())))
             .unwrap_or(Place::Computer);
         let placement = self.cascade();
-        let mut settings = self.settings.clone();
+        let mut settings = self.explorer_settings();
         // It starts with one tab, at the place.
         settings.tabs.clear();
         settings.tab_active = 0;
@@ -131,7 +175,38 @@ impl App {
         settings.split = 0;
         let r = placement.rect;
         settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
-        let req = Box::into_raw(Box::new(NewWindow { settings, placement, place }));
+        self.ask_window(NewWindow { settings, placement, place: Some(place), file: None });
+    }
+
+    /// The settings an explorer window opened from this one starts with: a viewer window's own placement and panels
+    /// are left behind for the explorer windows' as last saved.
+    fn explorer_settings(&self) -> Settings {
+        let mut s = self.settings.clone();
+        if self.view_only {
+            if let Some(disk) = settings::last_saved() {
+                s.window_fields_from(&disk);
+            }
+        }
+        s
+    }
+
+    /// A Looker View window showing `file`, a new one each time: where viewer windows were last
+    /// left, each one open already moving it a title bar's height down and right.
+    pub(super) fn open_viewer_window(&mut self, file: PathBuf) {
+        let mut base = self.settings.clone();
+        if let Some(disk) = settings::last_saved() {
+            base.viewer = disk.viewer;
+        }
+        let mut settings = base.as_viewer();
+        let placement = super::initial_placement(&settings);
+        let placement = cascaded(placement, viewer_count() as i32);
+        let r = placement.rect;
+        settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
+        self.ask_window(NewWindow { settings, placement, place: None, file: Some(file) });
+    }
+
+    fn ask_window(&self, req: NewWindow) {
+        let req = Box::into_raw(Box::new(req));
         unsafe {
             if PostMessageW(Some(self.hwnd), WM_NEW_WINDOW, WPARAM(0), LPARAM(req as isize)).is_err() {
                 drop(Box::from_raw(req));

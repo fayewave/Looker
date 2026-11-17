@@ -722,6 +722,8 @@ fn format_local(local: &SYSTEMTIME) -> String {
 
 pub struct App {
     hwnd: HWND,
+    /// A Looker View window (multi.rs): only the viewer, with the explorer card beside the photo; no browse mode.
+    view_only: bool,
     gfx: Option<Gfx>,
     dpi: u32,
     client_w: u32,
@@ -1235,23 +1237,21 @@ impl App {
             .ok();
     }
 
-    /// Another launch handed its file over (single instance): whatever was in the way gives way to it.
+    /// Another launch handed its file over (single instance). A file opens in a Looker View window of its own, a new
+    /// one each time (as the Store's Looker); a folder in the explorer.
     fn activated(&mut self, launch: crate::instance::Launch) {
         let path = match launch {
             crate::instance::Launch::File(p) => p,
+            // A viewer window has no tabs to put it in: an explorer window of its own.
+            crate::instance::Launch::Folder(f) if self.view_only => return self.new_window(Some(crate::explorer::Place::Folder(f))),
             crate::instance::Launch::Folder(f) => return self.open_as_explorer(Some(f), true),
             // Win+E, or Looker started again with nothing to open: a new window, as Explorer (multi.rs).
             crate::instance::Launch::Explorer => return self.new_window(Some(crate::explorer::Place::Computer)),
         };
         let Some(path) = path else { return self.new_window(None) };
-        if !path.is_file() {
-            return;
+        if path.is_file() {
+            self.open_viewer_window(path);
         }
-        if self.dialog.is_some() {
-            self.dialog_choose(actions::Choice::Cancel);
-        }
-        self.make_way();
-        self.open(path);
     }
 
     /// A file is about to open from outside the viewer: menus, the Settings page and a slideshow give way.
@@ -1293,6 +1293,13 @@ impl App {
 
     /// The empty state: no file in the viewer, the photo's area bare, the explorer and its folder as they were.
     pub(super) fn close_to_empty(&mut self) {
+        // A viewer window with nothing to show goes.
+        if self.view_only {
+            unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            return;
+        }
         self.stop_slideshow();
         self.begin_navigation();
         self.viewer.close();
@@ -1661,11 +1668,33 @@ struct Opening {
     place: Option<crate::explorer::Place>,
     /// The process's first window: it alone checks for updates and writes the startup trace.
     first: bool,
+    /// A Looker View window (multi.rs).
+    view_only: bool,
+}
+
+/// Starts the decodes a window opening on `p` will ask for first (placeholder, when the window is big enough to
+/// need one, then sharp), at the front of the queue, before the window exists; returns their keys.
+pub fn submit_launch(pool: &Pool, settings: &Settings, placement: &Placement, p: &Path) -> Vec<Key> {
+    let (bw, bh) = placement.viewport_px(
+        (if settings.info_visible { settings.info_width } else { 0.0 }) + if settings.explorer_visible { settings.explorer_width } else { 0.0 },
+        if settings.strip_visible { settings.strip_height } else { 0.0 },
+    );
+    let sharp = Viewer::sharp_bucket_for(bw, bh);
+    let stamp = crate::engine::stamp(p);
+    let mut keys = Vec::new();
+    if Viewer::uses_low_tier(sharp) {
+        keys.push(Key::new(p, stamp, crate::engine::LOW));
+    }
+    keys.push(Key::new(p, stamp, sharp));
+    for k in &keys {
+        pool.submit(crate::decode::Job { key: k.clone(), priority: crate::decode::Priority::Current });
+    }
+    keys
 }
 
 /// Creates a Looker window, draws its first frame and shows it. Its `App` lives in the window's user data.
 fn open_window(o: Opening) -> Option<*mut App> {
-    let Opening { path, launch, launch_keys, settings, placement, pool, gfx: gfx_source, place, first } = o;
+    let Opening { path, launch, launch_keys, settings, placement, pool, gfx: gfx_source, place, first, view_only } = o;
     unsafe {
         let r = placement.rect;
         let title = path.as_ref().map(|p| file_name(p)).unwrap_or_else(|| "Looker".into());
@@ -1700,13 +1729,16 @@ fn open_window(o: Opening) -> Option<*mut App> {
         if first && crate::store::packaged() {
             SetTimer(Some(hwnd), TIMER_UPDATES, 1500, None);
         }
-        multi::add(hwnd);
+        multi::add(hwnd, view_only);
+        // Settings saved while it opens are this window's (a viewer window's go to its own lines: multi.rs).
+        let handling = multi::enter(hwnd);
 
         let mut client = RECT::default();
         let _ = GetClientRect(hwnd, &mut client);
         let dpi = dpi_override().unwrap_or_else(|| GetDpiForWindow(hwnd));
         let mut app = Box::new(App {
             hwnd,
+            view_only,
             gfx: None,
             dpi,
             client_w: (client.right - client.left) as u32,
@@ -1897,6 +1929,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
         if first {
             SetTimer(Some(hwnd), TIMER_TRACE, 1500, None);
         }
+        multi::leave(handling);
         Some(app_ptr)
     }
 }
@@ -1919,7 +1952,9 @@ pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: 
             ..Default::default()
         };
         RegisterClassExW(&class);
-        let opened = open_window(Opening { path, launch, launch_keys, settings, placement, pool, gfx: GfxSource::Thread(gfx_thread), place: None, first: true });
+        // A file opened from Windows opens in a Looker View window (multi.rs); main gave it the viewer's settings.
+        let view_only = path.is_some();
+        let opened = open_window(Opening { path, launch, launch_keys, settings, placement, pool, gfx: GfxSource::Thread(gfx_thread), place: None, first: true, view_only });
         if opened.is_none() {
             panic!("CreateWindowExW");
         }

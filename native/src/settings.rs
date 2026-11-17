@@ -44,6 +44,26 @@ impl Panels {
     }
 }
 
+/// Looker View windows' own placement and panels (app/multi.rs): a file opened from the explorer
+/// or from Windows opens in a viewer window of its own, which keeps these apart from the explorer windows' (saved as
+/// `viewer_*` lines). The rest of the settings are shared.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ViewerSide {
+    pub window: Option<SavedWindow>,
+    pub info_visible: bool,
+    pub info_width: f32,
+    pub explorer_visible: bool,
+    pub explorer_width: f32,
+    pub strip_visible: bool,
+    pub strip_height: f32,
+}
+
+impl Default for ViewerSide {
+    fn default() -> Self {
+        ViewerSide { window: None, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, strip_visible: false, strip_height: STRIP_HEIGHT }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
     pub window: Option<SavedWindow>,
@@ -211,6 +231,8 @@ pub struct Settings {
     pub ui_scale: f32,
     /// A single click on a photo fades the UI out and another brings it back (clean view). Off by default.
     pub click_hides_ui: bool,
+    /// Looker View windows' placement and panels (their own; every other setting is shared).
+    pub viewer: ViewerSide,
 }
 
 /// The text size slider's range and step.
@@ -224,28 +246,76 @@ impl Settings {
     /// sizes, browse mode (app/multi.rs).
     pub fn adopt_shared(&mut self, from: &Settings) {
         let mut next = from.clone();
-        next.window = self.window;
-        next.tabs = std::mem::take(&mut self.tabs);
-        next.tab_active = self.tab_active;
-        next.tab_layouts = std::mem::take(&mut self.tab_layouts);
-        next.tabs2 = std::mem::take(&mut self.tabs2);
-        next.tab_active2 = self.tab_active2;
-        next.tab_layouts2 = std::mem::take(&mut self.tab_layouts2);
-        next.split = self.split;
-        next.split_share = self.split_share;
-        next.pane_focus = self.pane_focus;
-        next.info_visible = self.info_visible;
-        next.info_width = self.info_width;
-        next.explorer_visible = self.explorer_visible;
-        next.explorer_width = self.explorer_width;
-        next.browse_share = self.browse_share;
-        next.preview_closed = self.preview_closed;
-        next.preview_closed2 = self.preview_closed2;
-        next.preview_h = self.preview_h;
-        next.strip_visible = self.strip_visible;
-        next.strip_height = self.strip_height;
-        next.panels2 = self.panels2;
+        next.window_fields_from(self);
         *self = next;
+    }
+
+    /// Takes `from`'s per-window fields: placement, tabs, panes and panels.
+    pub fn window_fields_from(&mut self, from: &Settings) {
+        self.window = from.window;
+        self.tabs = from.tabs.clone();
+        self.tab_active = from.tab_active;
+        self.tab_layouts = from.tab_layouts.clone();
+        self.tabs2 = from.tabs2.clone();
+        self.tab_active2 = from.tab_active2;
+        self.tab_layouts2 = from.tab_layouts2.clone();
+        self.split = from.split;
+        self.split_share = from.split_share;
+        self.pane_focus = from.pane_focus;
+        self.info_visible = from.info_visible;
+        self.info_width = from.info_width;
+        self.explorer_visible = from.explorer_visible;
+        self.explorer_width = from.explorer_width;
+        self.browse_share = from.browse_share;
+        self.preview_closed = from.preview_closed;
+        self.preview_closed2 = from.preview_closed2;
+        self.preview_h = from.preview_h;
+        self.strip_visible = from.strip_visible;
+        self.strip_height = from.strip_height;
+        self.panels2 = from.panels2;
+    }
+
+    /// A viewer window's settings: the shared ones, with the viewer windows' placement and panels as its own, one
+    /// pane, no tabs, no browse mode.
+    pub fn as_viewer(&self) -> Settings {
+        let mut s = self.clone();
+        let v = self.viewer;
+        s.window = v.window;
+        s.info_visible = v.info_visible;
+        s.info_width = v.info_width;
+        s.explorer_visible = v.explorer_visible;
+        s.explorer_width = v.explorer_width;
+        s.strip_visible = v.strip_visible;
+        s.strip_height = v.strip_height;
+        s.tabs.clear();
+        s.tab_active = 0;
+        s.tab_layouts.clear();
+        s.tabs2.clear();
+        s.tab_active2 = 0;
+        s.tab_layouts2.clear();
+        s.split = 0;
+        s.pane_focus = 0;
+        s.browse_share = 0.0;
+        s.preview_closed = false;
+        s.panels2 = Panels::of(&s);
+        s
+    }
+
+    /// What a viewer window writes: its own placement and panels as the viewer windows', the explorer windows' as
+    /// they were on disk (`disk`).
+    fn saved_from_viewer(&self, disk: &Settings) -> Settings {
+        let mut out = self.clone();
+        out.viewer = ViewerSide {
+            window: self.window,
+            info_visible: self.info_visible,
+            info_width: self.info_width,
+            explorer_visible: self.explorer_visible,
+            explorer_width: self.explorer_width,
+            strip_visible: self.strip_visible,
+            strip_height: self.strip_height,
+        };
+        out.window_fields_from(disk);
+        out
     }
 
     pub fn sub_style(&self) -> &crate::substyle::SubStyle {
@@ -320,7 +390,7 @@ impl Backdrop {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, bars_opaque: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_other_files: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: 0.45, panels2: Panels { preview_h: 0.45, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, explorer_subfolders: false, explorer_hidden: false, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, date_show_date: true, date_show_time: true, date_two_digit_year: false, date_pad: true, date_align: true, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, text_scale: 1.0, ui_scale: 1.0, click_hides_ui: false }
+        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, bars_opaque: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_other_files: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: 0.45, panels2: Panels { preview_h: 0.45, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, explorer_subfolders: false, explorer_hidden: false, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, date_show_date: true, date_show_time: true, date_two_digit_year: false, date_pad: true, date_align: true, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, text_scale: 1.0, ui_scale: 1.0, click_hides_ui: false, viewer: ViewerSide::default() }
     }
 }
 
@@ -545,6 +615,18 @@ pub fn parse(text: &str) -> Settings {
             "info_width2" => s.panels2.info_width = v.parse::<f32>().map_or(INFO_WIDTH, |w| w.clamp(INFO_MIN, INFO_MAX)),
             "strip_visible2" => s.panels2.strip_visible = v == "1",
             "strip_height2" => s.panels2.strip_height = v.parse::<f32>().map_or(STRIP_HEIGHT, |h| h.clamp(STRIP_MIN, STRIP_MAX)),
+            "viewer_window" => {
+                let n: Vec<i32> = v.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+                if n.len() == 5 && n[2] > n[0] && n[3] > n[1] {
+                    s.viewer.window = Some(SavedWindow { left: n[0], top: n[1], right: n[2], bottom: n[3], maximized: n[4] != 0 });
+                }
+            }
+            "viewer_info_visible" => s.viewer.info_visible = v == "1",
+            "viewer_info_width" => s.viewer.info_width = v.parse::<f32>().map_or(INFO_WIDTH, |w| w.clamp(INFO_MIN, INFO_MAX)),
+            "viewer_explorer_visible" => s.viewer.explorer_visible = v == "1",
+            "viewer_explorer_width" => s.viewer.explorer_width = v.parse::<f32>().map_or(0.0, |w| if w <= 0.0 { 0.0 } else { w.clamp(EXPLORER_MIN, INFO_MAX) }),
+            "viewer_strip_visible" => s.viewer.strip_visible = v == "1",
+            "viewer_strip_height" => s.viewer.strip_height = v.parse::<f32>().map_or(STRIP_HEIGHT, |h| h.clamp(STRIP_MIN, STRIP_MAX)),
             "explorer_columns" => s.explorer_columns = crate::explorer::ColKind::parse_list(v),
             "explorer_subfolders" => s.explorer_subfolders = v == "1",
             "explorer_hidden" => s.explorer_hidden = v == "1",
@@ -689,6 +771,16 @@ pub fn format(s: &Settings) -> String {
     out.push_str(&format!("info_width2={}\n", p.info_width.round()));
     out.push_str(&format!("strip_visible2={}\n", p.strip_visible as i32));
     out.push_str(&format!("strip_height2={}\n", p.strip_height.round()));
+    let v = &s.viewer;
+    if let Some(w) = v.window {
+        out.push_str(&format!("viewer_window={} {} {} {} {}\n", w.left, w.top, w.right, w.bottom, w.maximized as i32));
+    }
+    out.push_str(&format!("viewer_info_visible={}\n", v.info_visible as i32));
+    out.push_str(&format!("viewer_info_width={}\n", v.info_width.round()));
+    out.push_str(&format!("viewer_explorer_visible={}\n", v.explorer_visible as i32));
+    out.push_str(&format!("viewer_explorer_width={}\n", v.explorer_width.round()));
+    out.push_str(&format!("viewer_strip_visible={}\n", v.strip_visible as i32));
+    out.push_str(&format!("viewer_strip_height={}\n", v.strip_height.round()));
     out.push_str(&format!("explorer_subfolders={}\n", s.explorer_subfolders as i32));
     out.push_str(&format!("explorer_hidden={}\n", s.explorer_hidden as i32));
     out.push_str(&format!("search_index={}\n", s.search_index as i32));
@@ -725,7 +817,24 @@ pub fn format(s: &Settings) -> String {
     out
 }
 
+/// The settings as last read or written: a viewer window's save keeps the explorer windows' placement and panels from
+/// here, and an explorer window's keeps the viewer windows' (each kind changes only its own).
+static LAST: std::sync::Mutex<Option<Settings>> = std::sync::Mutex::new(None);
+
+/// The settings as last read or written.
+pub fn last_saved() -> Option<Settings> {
+    LAST.lock().ok().and_then(|l| l.clone())
+}
+
 pub fn load() -> Settings {
+    let s = load_file();
+    if let Ok(mut l) = LAST.lock() {
+        *l = Some(s.clone());
+    }
+    s
+}
+
+fn load_file() -> Settings {
     let Some(f) = file() else { return Settings::default() };
     match std::fs::read_to_string(&f) {
         Ok(t) => parse(&t),
@@ -830,21 +939,65 @@ pub fn from_legacy(get: impl Fn(&str) -> Option<Legacy>) -> Settings {
 }
 
 pub fn save(s: &Settings) {
+    // Each kind of window writes only its own placement and panels (`ViewerSide`).
+    let last = last_saved();
+    let out = match (crate::app::multi::saving_from_viewer(), &last) {
+        (true, Some(disk)) => s.saved_from_viewer(disk),
+        (true, None) => s.saved_from_viewer(&Settings::default()),
+        (false, Some(disk)) => Settings { viewer: disk.viewer, ..s.clone() },
+        (false, None) => s.clone(),
+    };
+    if let Ok(mut l) = LAST.lock() {
+        *l = Some(out.clone());
+    }
     let Some(f) = file() else { return };
     if let Some(dir) = f.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     // Write-then-rename so a crash mid-write never leaves a half file.
     let tmp = f.with_extension("tmp");
-    if std::fs::write(&tmp, format(s)).is_ok() {
+    if std::fs::write(&tmp, format(&out)).is_ok() {
         let _ = std::fs::rename(&tmp, &f);
     }
-    crate::app::multi::saved(s);
+    crate::app::multi::saved(&out);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Looker View windows keep their own placement and panels: a viewer window's save changes only the `viewer_*`
+    /// lines, an explorer window's only its own, and both survive the file.
+    #[test]
+    fn viewer_windows_keep_their_own_placement() {
+        let mut disk = Settings::default();
+        disk.window = Some(SavedWindow { left: 10, top: 20, right: 1210, bottom: 820, maximized: true });
+        disk.tabs = vec!["C:\\Photos".into()];
+        disk.explorer_visible = true;
+        disk.info_visible = false;
+        let mut viewer = disk.as_viewer();
+        assert!(viewer.tabs.is_empty());
+        assert!(!viewer.explorer_visible);
+        assert_eq!(viewer.window, None);
+        viewer.window = Some(SavedWindow { left: 100, top: 100, right: 900, bottom: 700, maximized: false });
+        viewer.info_visible = true;
+        viewer.explorer_visible = true;
+        viewer.explorer_width = 500.0;
+        viewer.theme = crate::theme::ThemeId::Paper; // shared: goes through
+        let out = viewer.saved_from_viewer(&disk);
+        assert_eq!(out.window, disk.window);
+        assert_eq!(out.tabs, disk.tabs);
+        assert!(out.explorer_visible && !out.info_visible);
+        assert_eq!(out.theme, crate::theme::ThemeId::Paper);
+        let back = parse(&format(&out));
+        assert_eq!(back.viewer, out.viewer);
+        assert_eq!(back.viewer.window, Some(SavedWindow { left: 100, top: 100, right: 900, bottom: 700, maximized: false }));
+        assert!(back.viewer.info_visible && back.viewer.explorer_visible);
+        assert_eq!(back.viewer.explorer_width, 500.0);
+        let again = back.as_viewer();
+        assert_eq!(again.window, back.viewer.window);
+        assert!(again.info_visible);
+    }
 
     /// No accent choice in Looker Explorer: any saved accent reads as Blue.
     #[test]
@@ -981,6 +1134,7 @@ accent_custom=123456
             text_scale: 1.15,
             ui_scale: 1.25,
             click_hides_ui: true,
+            viewer: ViewerSide { window: Some(SavedWindow { left: 5, top: 6, right: 805, bottom: 606, maximized: false }), info_visible: true, info_width: 300.0, explorer_visible: true, explorer_width: 520.0, strip_visible: true, strip_height: 120.0 },
         };
         assert_eq!(parse(&format(&s)), s);
         assert_eq!(parse(&format(&Settings::default())), Settings::default());

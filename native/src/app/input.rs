@@ -1645,8 +1645,10 @@ impl App {
                 WM_COPYDATA => {
                     let cds = &*(lp.0 as *const windows::Win32::System::DataExchange::COPYDATASTRUCT);
                     let Some(launch) = crate::instance::received(cds) else { return None };
-                    // 2: a new window opens, so the launch shouldn't bring this one forward (instance.rs).
-                    let window = matches!(launch, crate::instance::Launch::Explorer | crate::instance::Launch::File(None));
+                    // 2: a new window opens, so the launch shouldn't bring this one forward (instance.rs). A file opens
+                    // in a viewer window of its own; a folder too when this is a viewer window.
+                    let window = matches!(launch, crate::instance::Launch::Explorer | crate::instance::Launch::File(_))
+                        || (self.view_only && matches!(launch, crate::instance::Launch::Folder(_)));
                     self.activated(launch);
                     Some(LRESULT(if window { 2 } else { 1 }))
                 }
