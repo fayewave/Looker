@@ -235,8 +235,6 @@ impl App {
         // band's top (its outline the line between them) and the sidebar runs on down beside it.
         let below = self.preview_below();
         let gone = if below { 1.0 } else { self.preview_gone() };
-        let band_top = if below { self.preview_band_top().min(card.bottom) } else { card.bottom };
-        let band = below && band_top < card.bottom;
         // (A Looker View window's card floats, as the info card: every edge shows, every corner rounds.)
         let frame = self.explorer_frame(card, gone);
         let inner = D2D_RECT_F { left: card.left, top: card.top, right: card.right - 1.0, bottom: card.bottom };
@@ -262,26 +260,38 @@ impl App {
         let side_body = D2D_RECT_F { top: side.top + title_row, ..side };
         self.explorer.title_right = Some(side.right);
         self.explorer.side_edge = Some(side.right + 1.0);
-        // The list side, and the previews' bands cut out of its bottom: one under each column of panes (the panes
-        // along the bottom; those above share it), the one with the keys' in `App`'s own fields (app/previews.rs).
+        // The list side, and the previews' bands: each pane's cut out of its own bottom (any pane
+        // opens a preview of its own), the one with the keys' in `App`'s own fields (app/previews.rs).
         let main_full = D2D_RECT_F { left: side.right + 1.0, ..inner };
-        let spans = self.col_spans(main_full);
+        let rooms = self.pane_rooms(main_full);
         // A band at the list side's right edge runs on to the card's (the window's).
         let to_edge = |(l, r): (f32, f32)| (l, if r >= main_full.right - 0.5 { card.right } else { r });
-        let live_col = self.dual.as_ref().map_or(spans.first().map_or(0, |s| s.0), |d| d.live_col);
-        let live_span = spans.iter().find(|(c, _)| *c == live_col).map_or((main_full.left, main_full.right), |(_, s)| *s);
-        let band_r = band.then(|| {
-            let (l, r) = to_edge(live_span);
-            D2D_RECT_F { left: l, top: band_top, right: r, bottom: card.bottom }
-        });
-        self.explorer.band_span = band_r.map(|b| (b.left, b.right));
-        if let Some(d) = self.dual.as_mut() {
-            // Kept even while closed (it's where its band slides up from).
-            for b in d.bands.iter_mut() {
-                b.band_span = spans.iter().find(|(c, _)| *c == b.col).map(|(_, s)| to_edge(*s));
+        let live = self.explorer.pane_key();
+        let mut bands = Vec::new();
+        let mut cuts = Vec::new();
+        for &(k, r) in &rooms {
+            let span = to_edge((r.left, r.right));
+            if k == live || self.dual.is_none() {
+                self.explorer.band_room = Some((r.top, r.bottom));
+                let top = self.preview_band_top().min(r.bottom);
+                let shown = below && top < r.bottom;
+                self.explorer.band_span = shown.then_some(span);
+                if shown {
+                    bands.push(D2D_RECT_F { left: span.0, top, right: span.1, bottom: r.bottom });
+                    cuts.push((k, top));
+                }
+            } else if let Some(j) = self.dual.as_ref().and_then(|d| d.band_of(k)) {
+                // Kept even while closed (it's where its band slides up from).
+                if let Some(b) = self.dual.as_mut().map(|d| &mut d.bands[j]) {
+                    b.band_span = Some(span);
+                    b.band_room = Some((r.top, r.bottom));
+                }
+                if let Some(b) = self.band_rect(j).filter(|b| b.top < r.bottom) {
+                    bands.push(b);
+                    cuts.push((k, b.top));
+                }
             }
         }
-        let bands: Vec<D2D_RECT_F> = band_r.into_iter().chain(if below { self.band_rects() } else { Vec::new() }).filter(|b| b.top < card.bottom).collect();
         // The card (and its hit) everywhere but the bands: above them, and beside them.
         let parts = card_parts(frame, &bands);
         for p in &parts {
@@ -335,7 +345,7 @@ impl App {
             ui::grip_line(g, rect(side.right - 1.0, inner.top + 10.0, 2.0, inner.bottom - inner.top - 20.0), k, dragging);
         }
         // One pane, or several (app/panes.rs): each stops above the band under it.
-        moving |= self.draw_panes(g, main_full, frame_inner, &bands);
+        moving |= self.draw_panes(g, main_full, frame_inner, &cuts);
         // The strip's flyout: its section's tree over the list, beside the strip, sliding and fading in.
         if open >= 0.5 && self.explorer.rail_fly.is_some() {
             self.explorer.rail_fly = None;
@@ -373,7 +383,7 @@ impl App {
             self.hits.add(Hit::PreviewGrip, grip);
             let dragging = self.explorer.preview_drag.is_some();
             let k = self.fades.hover(Hit::PreviewGrip, self.hover == Some(Hit::PreviewGrip) || dragging);
-            ui::grip_line(g, rect(grip.left + 10.0, band_top - 1.0, (grip.right - grip.left - 20.0).max(0.0), 2.0), k, dragging);
+            ui::grip_line(g, rect(grip.left + 10.0, self.preview_band_top() - 1.0, (grip.right - grip.left - 20.0).max(0.0), 2.0), k, dragging);
         }
         // A tab dragged: its drop targets and itself, over everything in the card (app/panes.rs).
         moving |= self.draw_tab_drop(g);
@@ -1923,10 +1933,23 @@ fn card_parts(frame: D2D_RECT_F, bands: &[D2D_RECT_F]) -> Vec<D2D_RECT_F> {
     xs.dedup_by(|a, b| (*a - *b).abs() < 0.01);
     xs.windows(2)
         .filter(|w| w[1] - w[0] >= 0.01)
-        .map(|w| {
+        .flat_map(|w| {
             let mid = (w[0] + w[1]) / 2.0;
-            let bottom = bands.iter().filter(|b| b.left <= mid && mid <= b.right).map(|b| b.top).fold(frame.bottom, f32::min);
-            D2D_RECT_F { left: w[0], top: frame.top, right: w[1], bottom }
+            // Down the column, the frame between the bands (a pane's band sits at its own bottom, panes under it).
+            let mut bs: Vec<&D2D_RECT_F> = bands.iter().filter(|b| b.left <= mid && mid <= b.right).collect();
+            bs.sort_by(|a, b| a.top.total_cmp(&b.top));
+            let mut out = Vec::new();
+            let mut y = frame.top;
+            for b in bs {
+                if b.top > y + 0.01 {
+                    out.push(D2D_RECT_F { left: w[0], top: y, right: w[1], bottom: b.top });
+                }
+                y = y.max(b.bottom);
+            }
+            if frame.bottom > y + 0.01 {
+                out.push(D2D_RECT_F { left: w[0], top: y, right: w[1], bottom: frame.bottom });
+            }
+            out
         })
         .collect()
 }

@@ -1,4 +1,4 @@
-//! Split panes (2026-11-16; up to four, any pane split again, since 2026-11-17: the author wanted four quadrants): the
+//! Split panes (2026-11-16; up to twelve, any pane split again, since 2026-11-17: the author wanted four quadrants): the
 //! explorer's list side holds a tree of panes, each a whole explorer of its own (its tabs, path, list in any
 //! layout), split side by side or one over the other. As VEIL Transient's docking, a tab is dragged to put
 //! it there: along its strip it slides as before; over another pane's strip the tabs there open a gap with an
@@ -12,9 +12,10 @@
 //! changing, recognised by `Explorer::pane_key`, the top bits of its serials). Each draws with fades of its own; its
 //! hits fold into one `Hit::OtherPane(i)` (its hover is `Dual::hover`, looked up in its own hits as last drawn).
 //!
-//! Previews belong to columns (app/previews.rs): each pane along the list side's bottom has a band under it, and the
-//! panes above it share that band. `App`'s own fields are the column of the pane with the keys; the other columns'
-//! wait in `Dual::bands`, keyed by their bottom pane's key, and swap in with any pane of theirs.
+//! Each pane has a preview of its own (app/previews.rs), its band cut out of the pane's own bottom.
+//!  `App`'s own fields are the pane with the keys'; the others' wait in `Dual::bands`, keyed by their
+//! pane's key, and swap in with it. (The code still says "column" for whose preview a pane shows: `col_of` is the
+//! pane itself, but for a Looker View window's panes, which all show the window's one photo.)
 //!
 //! A new pane slides in from its side while the one it split narrows (`Split::open`); a pane whose last tab leaves
 //! folds away the same way. Each split's line resizes it (double-click: halves). Saved with the tabs (`tab2=`,
@@ -32,8 +33,8 @@ use crate::motion::Ease;
 /// The narrowest a pane is let go (across), and the lowest (stacked), while the room allows.
 const PANE_MIN_W: f32 = 260.0;
 const PANE_MIN_H: f32 = 170.0;
-/// The most panes the list side splits into (four quadrants).
-pub(super) const MAX_PANES: usize = 4;
+/// The most panes the list side splits into (twelve).
+pub(super) const MAX_PANES: usize = 12;
 /// VEIL Transient's drop tiles: the long side, the short side, and the gap between the centre's neighbours.
 const TILE: f32 = 76.0;
 const TILE_S: f32 = 58.0;
@@ -232,25 +233,6 @@ impl Node {
         m | s.a.animating(now) | s.b.animating(now)
     }
 
-    /// Each pane's place in `r` by the shares alone (no sliding), panes folding away left out.
-    fn norm(&self, r: D2D_RECT_F, out: &mut Vec<(u64, D2D_RECT_F)>) {
-        match self {
-            Node::Leaf(k) => out.push((*k, r)),
-            Node::Split(s) if s.closing => s.kept().norm(r, out),
-            Node::Split(s) => {
-                if s.across {
-                    let m = r.left + (r.right - r.left) * s.share;
-                    s.a.norm(D2D_RECT_F { right: m, ..r }, out);
-                    s.b.norm(D2D_RECT_F { left: m, ..r }, out);
-                } else {
-                    let m = r.top + (r.bottom - r.top) * s.share;
-                    s.a.norm(D2D_RECT_F { bottom: m, ..r }, out);
-                    s.b.norm(D2D_RECT_F { top: m, ..r }, out);
-                }
-            }
-        }
-    }
-
     /// Saved as `pane_tree`: `*` a pane (in reading order), `H<share>(a,b)` side by side, `V<share>(a,b)` stacked.
     fn spec(&self, out: &mut String) {
         match self {
@@ -326,20 +308,18 @@ struct Line {
     closing: bool,
 }
 
-/// Lays `node` out in `r`. `cut(left, right)`: how far down the panes over that span may go (the previews' bands
-/// under them); a stack's parts share the room above its band, side by side each stops at its own.
-fn lay_out(node: &mut Node, r: D2D_RECT_F, cut: &dyn Fn(f32, f32) -> f32, now: Instant, idx: &mut usize, lays: &mut Vec<Lay>, lines: &mut Vec<Line>) {
-    let cut_r = |r: D2D_RECT_F| D2D_RECT_F { bottom: cut(r.left, r.right).min(r.bottom).max(r.top), ..r };
+/// Lays `node` out in `r`. `cut(pane)`: how far down that pane's list may go (its preview's band under it).
+fn lay_out(node: &mut Node, r: D2D_RECT_F, cut: &dyn Fn(u64) -> f32, now: Instant, idx: &mut usize, lays: &mut Vec<Lay>, lines: &mut Vec<Line>) {
+    let cut_r = |k: u64, r: D2D_RECT_F| D2D_RECT_F { bottom: cut(k).min(r.bottom).max(r.top), ..r };
     match node {
         Node::Leaf(k) => {
-            let s = cut_r(r);
+            let s = cut_r(*k, r);
             lays.push(Lay { key: *k, lay: s, shown: s, fade: 1.0 });
         }
         Node::Split(s) => {
             let me = *idx;
             *idx += 1;
             let across = s.across;
-            let r = if across { r } else { cut_r(r) };
             let total = if across { r_w(&r) } else { r_h(&r) } - 1.0;
             let min = if across { PANE_MIN_W } else { PANE_MIN_H };
             let target = match s.settle {
@@ -368,7 +348,7 @@ fn lay_out(node: &mut Node, r: D2D_RECT_F, cut: &dyn Fn(f32, f32) -> f32, now: I
                         continue; // emptied, folding away: nothing to draw
                     }
                     if let Node::Leaf(key) = child {
-                        lays.push(Lay { key: *key, lay: cut_r(full[i]), shown: cut_r(shown[i]), fade: k });
+                        lays.push(Lay { key: *key, lay: cut_r(*key, full[i]), shown: cut_r(*key, shown[i]), fade: k });
                         continue;
                     }
                 }
@@ -476,27 +456,21 @@ impl Dual {
         self.order().contains(&key)
     }
 
-    /// The column pane `key` is in: the bottom pane under its middle (a pane folding away: the live column's).
+    /// Whose preview pane `key` shows: its own (any pane opens one of its own); a pane folding
+    /// away, the live one's; a Looker View window's panes, the window's one.
     pub fn col_of(&self, key: u64) -> u64 {
         if self.one_column {
             return ONE_COLUMN;
         }
-        let mut rs = Vec::new();
-        self.tree.norm(D2D_RECT_F { left: 0.0, top: 0.0, right: 1.0, bottom: 1.0 }, &mut rs);
-        let Some(&(_, r)) = rs.iter().find(|(k, _)| *k == key) else { return self.live_col };
-        let cx = (r.left + r.right) / 2.0;
-        let bottom = |b: &&(u64, D2D_RECT_F)| b.1.bottom >= 0.9999;
-        rs.iter().filter(bottom).find(|(_, b)| b.left <= cx && cx < b.right).or_else(|| rs.iter().filter(bottom).last()).map_or(key, |(k, _)| *k)
+        if self.has(key) { key } else { self.live_col }
     }
 
-    /// Each column (its bottom pane's key), left to right.
+    /// Each preview there is (its pane's key).
     pub fn columns(&self) -> Vec<u64> {
         if self.one_column {
             return vec![ONE_COLUMN];
         }
-        let mut rs = Vec::new();
-        self.tree.norm(D2D_RECT_F { left: 0.0, top: 0.0, right: 1.0, bottom: 1.0 }, &mut rs);
-        rs.into_iter().filter(|(_, r)| r.bottom >= 0.9999).map(|(k, _)| k).collect()
+        self.order()
     }
 
     /// The band (index in `bands`) of column `col`.
@@ -681,25 +655,24 @@ impl App {
 
     // --- Layout ---------------------------------------------------------------------------------------------
 
-    /// Each column's span along `main` (its bottom pane's), by column; one pane: the whole of it.
-    pub(super) fn col_spans(&mut self, main: D2D_RECT_F) -> Vec<(u64, (f32, f32))> {
-        let Some(d) = self.dual.as_mut() else { return vec![(0, (main.left, main.right))] };
-        if d.one_column {
-            return vec![(ONE_COLUMN, (main.left, main.right))];
-        }
+    /// Each pane's rect in `main` (before its band is cut out of it); one pane: the whole of it.
+    pub(super) fn pane_rooms(&mut self, main: D2D_RECT_F) -> Vec<(u64, D2D_RECT_F)> {
+        let live = self.explorer.pane_key();
+        let Some(d) = self.dual.as_mut() else { return vec![(live, main)] };
         let (mut lays, mut lines) = (Vec::new(), Vec::new());
-        lay_out(&mut d.tree, main, &|_, _| f32::INFINITY, Instant::now(), &mut 0, &mut lays, &mut lines);
-        d.columns().into_iter().filter_map(|c| lays.iter().find(|l| l.key == c).map(|l| (c, (l.shown.left, l.shown.right)))).collect()
+        lay_out(&mut d.tree, main, &|_| f32::INFINITY, Instant::now(), &mut 0, &mut lays, &mut lines);
+        lays.into_iter().map(|l| (l.key, l.shown)).collect()
     }
 
-    /// The list side of the explorer card: one pane, or several, each stopping above the bands under it.
-    pub(super) fn draw_panes(&mut self, g: &Gfx, main: D2D_RECT_F, frame_inner: D2D_RECT_F, bands: &[D2D_RECT_F]) -> bool {
+    /// The list side of the explorer card: one pane, or several, each stopping above its own band (`cuts`: the
+    /// band's top, by pane).
+    pub(super) fn draw_panes(&mut self, g: &Gfx, main: D2D_RECT_F, frame_inner: D2D_RECT_F, cuts: &[(u64, f32)]) -> bool {
         // The pane with the keys has no tab coming in (it may have been a parked pane last frame).
         self.explorer.strip.incoming = None;
-        let cut = |l: f32, r: f32| bands.iter().filter(|b| b.right.min(r) - b.left.max(l) > 1.0).map(|b| b.top - 1.0).fold(f32::INFINITY, f32::min);
+        let cut = |k: u64| cuts.iter().find(|(p, _)| *p == k).map_or(f32::INFINITY, |(_, t)| t - 1.0);
         let now = Instant::now();
         let Some(mut d) = self.dual.take() else {
-            let r = D2D_RECT_F { bottom: cut(main.left, main.right).min(main.bottom).max(main.top), ..main };
+            let r = D2D_RECT_F { bottom: cuts.first().map_or(f32::INFINITY, |(_, t)| t - 1.0).min(main.bottom).max(main.top), ..main };
             self.tab_drop.main = r;
             return self.draw_pane(g, r, frame_inner);
         };

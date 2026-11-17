@@ -68,6 +68,8 @@ const PREVIEW_DRAGGED_MIN: f32 = 200.0;
 /// Browse mode's preview under the list: its lowest, and the least it leaves the list above it.
 pub(super) const PREVIEW_BAND_MIN: f32 = 160.0;
 const LIST_ABOVE_MIN: f32 = 180.0;
+/// What a pane lower than the window keeps above its preview: its tab strip, buttons, crumbs and a row.
+const PANE_LIST_MIN: f32 = 140.0;
 /// Changes on disk often come in bursts (a copy writes, renames, sets times): re-list once they settle.
 pub(super) const REFRESH_MS: u32 = 150;
 /// Moving this far with a row pressed starts dragging it.
@@ -604,6 +606,8 @@ pub(super) struct Explorer {
     /// The preview's band under the list, left and right, as last drawn: under the pane with the keys only when
     /// two sit side by side, else the whole list side.
     pub(super) band_span: Option<(f32, f32)>,
+    /// The pane the band is cut out of, top and bottom, as last laid out (app/panes.rs; None: the window's height).
+    pub(super) band_room: Option<(f32, f32)>,
     /// The preview's top edge held (browse mode): the pointer's y then and its share of the height then.
     pub(super) preview_drag: Option<(f32, f32)>,
     /// The preview's height easing back to its default (its edge double-clicked).
@@ -765,6 +769,7 @@ impl Explorer {
             launch: None,
             launch_shape: None,
             band_span: None,
+            band_room: None,
             preview_drag: None,
             preview_settle: None,
             zoom_fade: None,
@@ -1146,26 +1151,37 @@ impl App {
         if r < w - 0.5 { w - r + MARGIN } else { 0.0 }
     }
 
-    /// The preview's full height under the list (its share of the window, kept clear of both ends).
+    /// The pane the preview's band is cut out of, top and bottom: each pane has its own; one
+    /// pane, the window's height.
+    pub(super) fn band_room(&self) -> (f32, f32) {
+        let (_, h) = self.size_dip();
+        if self.preview_below() { self.explorer.band_room.unwrap_or((0.0, h)) } else { (0.0, h) }
+    }
+
+    /// The preview's full height under the list (its share of its pane, kept clear of both ends).
     pub(super) fn preview_band_h(&self) -> f32 {
-        let h = self.band_h_for(self.settings.preview_h);
+        let h = self.band_h_in(self.settings.preview_h, self.band_room());
         match self.explorer.preview_settle {
             Some(s) if s.moving() => s.value(h).round(),
             _ => h,
         }
     }
 
-    /// A preview's height under its list for its share of the window's height.
-    pub(super) fn band_h_for(&self, share: f32) -> f32 {
-        let (_, h) = self.size_dip();
-        let max = (h - TITLE_H - LIST_ABOVE_MIN).max(PREVIEW_BAND_MIN);
-        (h * share).clamp(PREVIEW_BAND_MIN, max).round()
+    /// A preview's height under its list for its share of its pane (`room`, top and bottom).
+    pub(super) fn band_h_in(&self, share: f32, room: (f32, f32)) -> f32 {
+        let h = (room.1 - room.0).max(0.0);
+        // A pane lower than the window keeps its strip, buttons and a row or so of list above its band; the whole
+        // window's height, the title bar and `LIST_ABOVE_MIN`.
+        let (_, wh) = self.size_dip();
+        let keep = if h < wh - 1.0 { PANE_LIST_MIN } else { TITLE_H + LIST_ABOVE_MIN };
+        let max = (h - keep).max(PREVIEW_BAND_MIN);
+        // (A pane too low for the least band leaves its strip showing.)
+        (h * share).clamp(PREVIEW_BAND_MIN, max).min((h - super::tabstrip::STRIP_H).max(0.0)).round()
     }
 
-    /// The top of the preview under the list, as much of it as has slid up (the window's bottom while closed).
+    /// The top of the preview under the list, as much of it as has slid up (its pane's bottom while closed).
     pub(super) fn preview_band_top(&self) -> f32 {
-        let (_, h) = self.size_dip();
-        (h - self.preview_band_h() * (1.0 - self.preview_gone())).round()
+        (self.band_room().1 - self.preview_band_h() * (1.0 - self.preview_gone())).round()
     }
 
     /// Its top edge's grip, while it's open under the list.
@@ -1210,11 +1226,14 @@ impl App {
 
     pub(super) fn preview_grip_move(&mut self, y: f32) {
         let Some((y0, share0)) = self.explorer.preview_drag else { return };
-        let (_, h) = self.size_dip();
+        let (top, bottom) = self.band_room();
+        let h = bottom - top;
         if h <= 0.0 {
             return;
         }
-        let band = (h * share0 - (y - y0)).clamp(PREVIEW_BAND_MIN, (h - TITLE_H - LIST_ABOVE_MIN).max(PREVIEW_BAND_MIN));
+        let band = h * share0 - (y - y0);
+        // (Clamped as `band_h_in` clamps it, so the share can't run past where the band stops.)
+        let band = self.band_h_in(band / h, (top, bottom));
         self.settings.preview_h = (band / h).clamp(0.1, 0.9);
         self.layout_changed();
         self.invalidate();

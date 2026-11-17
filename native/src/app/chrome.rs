@@ -16,7 +16,8 @@ impl App {
             // The status row sits under the photo's column only: the cards run to the bottom.
             let top = TITLE_H * self.clean_k;
             // Browse mode: the preview is the band under the explorer's list.
-            let top = if self.preview_below() { self.preview_band_top().max(top) } else { top };
+            // (Its pane's bottom: each pane's preview is cut out of its own.)
+            let (top, h) = if self.preview_below() { (self.preview_band_top().max(top), self.band_room().1) } else { (top, h) };
             D2D_RECT_F { left: 0.0, top, right: w, bottom: h.max(top) }
         } else {
             D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h.max(1.0) }
@@ -26,6 +27,7 @@ impl App {
     /// Where the content ends at the bottom: above the status row, or the window's edge in fullscreen.
     pub(super) fn content_bottom(&self) -> f32 {
         let (_, h) = self.size_dip();
+        let h = if self.preview_below() { self.band_room().1 } else { h };
         if self.chrome() { h - status_h() * self.clean_k } else { h }
     }
 
@@ -563,7 +565,7 @@ impl App {
         let mut keep = Vec::new();
         if hole.is_some() && self.preview_below() {
             let (l, r) = self.band_span();
-            keep.push(D2D_RECT_F { left: l, top: self.preview_band_top(), right: r, bottom: self.size_dip().1 });
+            keep.push(D2D_RECT_F { left: l, top: self.preview_band_top(), right: r, bottom: self.band_room().1 });
             keep.extend(self.band_rects());
         }
         g.begin(self.theme().content, theme::page_alpha(), hole, &keep);
@@ -902,7 +904,8 @@ impl App {
         if !self.preview_below() {
             return self.draw_status_row(g);
         }
-        let (w, h) = self.size_dip();
+        let (w, _) = self.size_dip();
+        let h = self.band_room().1;
         let top = self.preview_band_top();
         // Gone before the toolbar, coming down with the band's top, reaches it: out between 160 and 90 DIPs of
         // band showing (fully open bands are at least `PREVIEW_BAND_MIN`, 160).
@@ -918,7 +921,7 @@ impl App {
     }
 
     fn draw_status_row(&mut self, g: &Gfx) {
-        let (_, h) = self.size_dip();
+        let h = self.viewport().bottom;
         // A photo's camera and exposure come from its EXIF (read once per file, as the info card does).
         if self.placeholder.is_none() && self.viewer.current_entry().is_some_and(|c| !matches!(c.format, format::Format::Video | format::Format::Audio | format::Format::Model | format::Format::Text)) {
             self.request_exif();

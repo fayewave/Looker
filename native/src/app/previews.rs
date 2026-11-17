@@ -1,9 +1,9 @@
-//! Previews per column (2026-11-16; any number of columns since 2026-11-17): each pane along the list
-//! side's bottom has a preview of its own under it, the panes above it sharing that one.
+//! A preview per pane (2026-11-16 for two side by side; every pane since 2026-11-17): each pane's band is cut
+//! out of its own bottom (`Explorer::band_room`, the pane's top and bottom; its height a share of the pane's).
 //!
-//! The pane with the keys keeps its column's preview where the viewer always kept it, in `App`'s own fields, so
-//! every viewer feature works on it unchanged. The other columns' wait in `Dual::bands` (each a `Band`: this
-//! `Preview` and the rest of its state) and swap in with any pane of theirs (`App::swap_in_pane`, app/panes.rs): to draw
+//! The pane with the keys keeps its preview where the viewer always kept it, in `App`'s own fields, so every viewer
+//! feature works on it unchanged. The other panes' wait in `Dual::bands` (each a `Band`: this `Preview` and the rest
+//! of its state) and swap in with their pane (`App::swap_in_pane`, app/panes.rs): to draw
 //! a band, for what arrives for it in the background (its decodes, rendered PDF pages, a 3D model, its folder's
 //! listing) and when the keys move there. Each decode pool and page renderer is its own, so their results never
 //! mix. Media plays in one preview at a time: the one losing the keys pauses.
@@ -168,6 +168,7 @@ pub(super) struct Band {
     slides: (ui::Slide, ui::Slide),
     pub full: crate::motion::Ease<1>,
     pub band_span: Option<(f32, f32)>,
+    pub band_room: Option<(f32, f32)>,
     preview_drag: Option<(f32, f32)>,
     preview_settle: Option<crate::motion::Settle>,
 }
@@ -183,6 +184,7 @@ impl Band {
             slides: (ui::Slide::new(app.settings.info_visible), ui::Slide::new(app.settings.strip_visible)),
             full: crate::motion::Ease::at([1.0]).over(super::explorer::EDGE_SECS),
             band_span: None,
+            band_room: None,
             preview_drag: None,
             preview_settle: None,
         }
@@ -201,6 +203,7 @@ impl Band {
         use std::mem::swap;
         swap(&mut app.explorer.full, &mut self.full);
         swap(&mut app.explorer.band_span, &mut self.band_span);
+        swap(&mut app.explorer.band_room, &mut self.band_room);
         swap(&mut app.explorer.preview_drag, &mut self.preview_drag);
         swap(&mut app.explorer.preview_settle, &mut self.preview_settle);
         swap(&mut app.settings.preview_closed, &mut self.closed);
@@ -213,7 +216,7 @@ impl Band {
 }
 
 impl App {
-    /// Band `j` (another column's preview) is open (or opening, or closing) under its column, browsing.
+    /// Band `j` (another pane's preview) is open (or opening, or closing) under its pane, browsing.
     pub(super) fn band_shown(&self, j: usize) -> bool {
         self.preview_below() && self.edit.is_none() && self.dual.as_ref().and_then(|d| d.bands.get(j)).is_some_and(|b| b.full.value(Instant::now())[0] < 1.0)
     }
@@ -225,10 +228,10 @@ impl App {
         }
         let b = self.dual.as_ref()?.bands.get(j)?;
         let (l, r) = b.band_span?;
-        let (_, h) = self.size_dip();
+        let room = b.band_room?;
         let gone = b.full.value(Instant::now())[0];
-        let top = (h - self.band_h_for(b.panels.preview_h) * (1.0 - gone)).round();
-        Some(D2D_RECT_F { left: l, top, right: r, bottom: h })
+        let top = (room.1 - self.band_h_in(b.panels.preview_h, room) * (1.0 - gone)).round();
+        Some(D2D_RECT_F { left: l, top, right: r, bottom: room.1 })
     }
 
     /// Every other column's band shown, as last laid out.

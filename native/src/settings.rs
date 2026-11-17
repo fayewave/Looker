@@ -66,7 +66,7 @@ fn pane_line(k: &str) -> Option<(usize, u8)> {
         (0, k.strip_prefix("tab")?)
     };
     let n: usize = n.parse().ok()?;
-    (3..=8).contains(&n).then_some((n, what))
+    (3..=12).contains(&n).then_some((n, what))
 }
 
 /// Looker View windows' own placement and panels (app/multi.rs): a file opened from the explorer
@@ -208,11 +208,11 @@ pub struct Settings {
     pub split_share: f32,
     /// Which pane had the keys (in reading order): `preview_closed` and the panels are its column's.
     pub pane_focus: u8,
-    /// Panes after the second (up to four): each one's tabs, front one, layouts.
+    /// Panes after the second (up to twelve): each one's tabs, front one, layouts.
     pub tabs_more: Vec<(Vec<String>, usize, Vec<crate::explorer::Layout>)>,
     /// Where the panes are (app/panes.rs `Node::spec`); empty: `split` says, for two.
     pub pane_tree: String,
-    /// The other columns' previews: their bottom pane's place in reading order, closed, panels.
+    /// The other panes' previews: the pane's place in reading order, closed, panels.
     pub pane_previews: Vec<(u8, bool, Panels)>,
     /// How the explorer's date columns read (VEIL Transient's Date and Time options): the date, the time, and the
     /// year in two digits.
@@ -709,13 +709,13 @@ pub fn parse(text: &str) -> Settings {
             "tab_layouts2" => s.tab_layouts2 = v.split(',').filter(|k| !k.is_empty()).take(64).map(|k| crate::explorer::Layout::parse(k).0).collect(),
             "split" => s.split = v.parse::<u8>().unwrap_or(0).min(2),
             "split_share" => s.split_share = v.parse::<f32>().map_or(0.5, |f| f.clamp(0.1, 0.9)),
-            "pane_focus" => s.pane_focus = v.parse::<u8>().unwrap_or(0).min(7),
+            "pane_focus" => s.pane_focus = v.parse::<u8>().unwrap_or(0).min(11),
             "pane_tree" => s.pane_tree = v.chars().filter(|c| matches!(c, '*' | 'H' | 'V' | '(' | ')' | ',' | '.' | '0'..='9')).take(200).collect(),
             "pane_preview" => {
                 let f: Vec<&str> = v.split(' ').collect();
                 if let [i, closed, h, iv, iw, sv, sh] = f[..] {
                     if let (Ok(i), Ok(h), Ok(iw), Ok(sh)) = (i.parse::<u8>(), h.parse::<f32>(), iw.parse::<f32>(), sh.parse::<f32>()) {
-                        if s.pane_previews.len() < 8 {
+                        if s.pane_previews.len() < 12 {
                             let p = Panels { preview_h: h.clamp(0.1, 0.9), info_visible: iv == "1", info_width: iw.clamp(INFO_MIN, INFO_MAX), strip_visible: sv == "1", strip_height: sh.clamp(STRIP_MIN, STRIP_MAX) };
                             s.pane_previews.push((i, closed == "1", p));
                         }

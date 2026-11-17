@@ -526,8 +526,9 @@ impl App {
         if !self.preview_below() {
             return self.draw_info_card(g);
         }
-        let (w, h) = self.size_dip();
-        g.push_clip(D2D_RECT_F { left: 0.0, top: 0.0, right: self.band_span().1.min(w), bottom: h });
+        let (w, _) = self.size_dip();
+        let (l, r) = self.band_span();
+        g.push_clip(D2D_RECT_F { left: l, top: 0.0, right: r.min(w), bottom: self.band_room().1 });
         let moving = self.draw_info_card(g);
         g.pop_clip();
         moving
