@@ -335,9 +335,13 @@ impl App {
         let layout = self.explorer.look.layout;
         let wide_footer = body.right - body.left >= 420.0;
         let footer_h = FOOTER_H;
-        let list = D2D_RECT_F { left: body.left + 8.0, top: body.top + 6.0, right: body.right - 14.0, bottom: body.bottom - footer_h - if layout == Layout::Compact { 10.0 } else { 0.0 } };
+        // The cells run on under the floating bar, but for Explorer's List, which scrolls sideways
+        // and so stops above it; scrolling counts only what's above it (`under`).
+        let compact = layout == Layout::Compact;
+        let list = D2D_RECT_F { left: body.left + 8.0, top: body.top + 6.0, right: body.right - 14.0, bottom: if compact { body.bottom - footer_h - 10.0 } else { body.bottom } };
+        let under = if compact { 0.0 } else { footer_h };
         let (lw, lh) = ((list.right - list.left).max(1.0), (list.bottom - list.top).max(1.0));
-        self.hits.add(Hit::ExplorerList, D2D_RECT_F { left: body.left, right: body.right, top: list.top, bottom: body.bottom - footer_h });
+        self.hits.add(Hit::ExplorerList, D2D_RECT_F { left: body.left, right: body.right, top: list.top, bottom: list.bottom });
         self.explorer.cell_tips.clear();
         // Each view's cell: Explorer's List a fixed width down the height; the rest spread to fill the width.
         let rh = row_h();
@@ -360,7 +364,8 @@ impl App {
         self.explorer.list_geom = Some((list, ch, (list.left, list.right)));
         let n = self.explorer.view.len();
         let content = grid.content_len(n);
-        let view = grid.view_len();
+        let drawn = grid.view_len();
+        let view = (drawn - under).max(1.0);
         self.explorer.max_scroll = (content - view).max(0.0);
         if let Some((i, ax, ay)) = self.explorer.zoom_anchor.take() {
             // The view changed under the pointer: the cell that was there stays on its line.
@@ -381,7 +386,7 @@ impl App {
         let scroll = scroll.clamp(0.0, self.explorer.max_scroll);
         let line_len = grid.line_len();
         let first = ((scroll / line_len).floor() as usize) * per;
-        let last = ((((scroll + view) / line_len).ceil() as usize + 1) * per).min(n);
+        let last = ((((scroll + drawn) / line_len).ceil() as usize + 1) * per).min(n);
         let keys = self.fades.get(Hit::Tab(u8::MAX), self.explorer.focused);
         let target = self.explorer.row_drag.as_ref().filter(|d| d.active).and_then(|d| d.target.clone());
         let hover_tint = theme::mix(t.sidebar, t.accent, 0.2 * theme::glass_dim());

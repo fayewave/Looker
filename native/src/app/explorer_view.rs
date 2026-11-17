@@ -694,13 +694,16 @@ impl App {
         let (icon_w, icon_h) = if self.explorer.look.height == 1 { (ICON_W, ICON_H) } else { ((rh - 8.0) * 4.0 / 3.0, rh - 8.0) };
         // The rows stop 4 short of the scrollbar (it starts 12 in from the card's edge): a picked row's outline ran
         // under it.
-        let list = D2D_RECT_F { left: list_left, top: hy + HEADER + 2.0, right: list_right - 10.0, bottom: body.bottom - footer_h };
+        // The rows run on under the floating bar; scrolling counts only what's above it, so the
+        // last row still comes up clear of it.
+        let list = D2D_RECT_F { left: list_left, top: hy + HEADER + 2.0, right: list_right - 10.0, bottom: body.bottom };
         self.hits.add(Hit::ExplorerList, D2D_RECT_F { left: body.left, right: body.right, ..list });
         self.explorer.cell_tips.clear();
         // For the selection rectangle: where the list is, its rows' height, and the Name column's span.
         let name_span = cols.iter().find(|c| c.kind == ColKind::Name).map_or((list.left, list.right), |c| (c.x, c.x + c.w));
         self.explorer.list_geom = Some((list, rh, name_span));
-        let view_h = (list.bottom - list.top).max(1.0);
+        let view_h = (list.bottom - footer_h - list.top).max(1.0);
+        let drawn_h = (list.bottom - list.top).max(1.0);
         let n = self.explorer.view.len();
         let content_h = n as f32 * rh;
         self.explorer.max_scroll = (content_h - view_h).max(0.0);
@@ -720,7 +723,7 @@ impl App {
         let (scroll, moving) = self.explorer.scroll_now();
         let scroll = scroll.clamp(0.0, self.explorer.max_scroll);
         let first = (scroll / rh).floor() as usize;
-        let last = (((scroll + view_h) / rh).ceil() as usize + 1).min(n);
+        let last = (((scroll + drawn_h) / rh).ceil() as usize + 1).min(n);
         let want = ((icon_w * self.scale() / 64.0).ceil() as u32 * 64).clamp(64, 256);
         // The keyboard's fade: the selection in the accent and the cursor shown only with it (grey and hidden without).
         let keys = self.fades.get(Hit::Tab(u8::MAX), self.explorer.focused);
@@ -978,12 +981,15 @@ impl App {
     pub(super) fn draw_footer(&mut self, g: &Gfx, body: D2D_RECT_F, top: f32, wide_footer: bool) {
         let _ = (top, wide_footer);
         let status = self.explorer_status();
-        // Raised off the card like a popup (solid, its shadow under it), in the room the list leaves.
+        // Floating over the rows' bottom: the explorer's own surface (the sidebar's tone, tinted, see-through over
+        // the backdrop as the sidebar is), its shadow under it.
         let bar = rect(body.left + BAR_MARGIN, body.bottom - BAR_MARGIN - BAR_H, (body.right - body.left - 2.0 * BAR_MARGIN).max(0.0), BAR_H);
-        let t = theme::raised();
+        let t = theme::t();
+        // Its own hit, so a press on it never lands on a row under it.
+        self.hits.add(Hit::ExplorerCard, bar);
         ui::shadow(g, bar, 9.0);
-        g.fill_round(bar, 9.0, rgb(t.popup));
-        ui::stroke(g, bar, 9.0, rgb(t.divider));
+        ui::surface(g, bar, 9.0, rgb(t.pane), theme::glass_pane());
+        g.copy_blend(|| ui::stroke(g, bar, 9.0, ui::glass_line(t.divider)));
         let body = D2D_RECT_F { left: bar.left + BAR_PAD - 8.0, right: bar.right - BAR_PAD + 8.0 - 4.0, ..body };
         let fy = bar.top + BAR_PAD;
         // One line: the counts at the right as wide as they are, the filter stretching from the
@@ -1000,8 +1006,11 @@ impl App {
         self.hits.add(Hit::ExplorerFilter, fr);
         let focused = self.explorer.field == Some(EField::Filter);
         let hover = self.state(Hit::ExplorerFilter, true).hover;
-        g.fill_round(fr, 5.0, rgb(t.field));
-        ui::stroke(g, fr, 5.0, theme::mix(t.divider, t.accent, if focused { 1.0 } else { hover * 0.5 }));
+        // See-through over the backdrop as the bar round it is (solid, it read flat grey).
+        ui::surface(g, fr, 5.0, rgb(t.field), theme::glass_card());
+        let edge = theme::mix(t.divider, t.accent, if focused { 1.0 } else { hover * 0.5 });
+        let edge = if theme::glass() { windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: theme::glass_card(), ..edge } } else { edge };
+        g.copy_blend(|| ui::stroke(g, fr, 5.0, edge));
         g.text(&[0xE721], &g.fonts.small_icons, rect(fr.left + 4.0, fr.top, 20.0, FILTER_H), rgb(t.placeholder), Align::Center);
         let text_r = D2D_RECT_F { left: fr.left + 18.0, ..fr };
         let empty = self.explorer.filter.edit.units().is_empty();
