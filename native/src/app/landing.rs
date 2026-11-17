@@ -6,7 +6,9 @@ use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory2, IWICImagingFac
 use super::*;
 
 static WORDMARK: &[u8] = include_bytes!("../../assets/Brand/looker_wordmark.svg");
-const WORDMARK_H: f32 = 52.0;
+/// Settings > About's wordmark height in DIPs, rasterized at it (drawn 1:1). 42 ("a tad
+/// bigger"; it was drawn 36, from a 52 raster).
+pub(super) const WORDMARK_H: f32 = 42.0;
 
 /// The v4 wordmark's glyphs (Basteleur Bold, font units): its ink runs from the overshoot under the baseline (-15)
 /// to the k's top (828), and the SVG's viewBox is exactly that ink; the lowercase body (the o's) is -15..565, the

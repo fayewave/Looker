@@ -970,11 +970,12 @@ impl App {
     }
 
     fn page_about(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
-        const LOGO_H: f32 = 36.0;
+        const LOGO_H: f32 = super::landing::WORDMARK_H;
         if let Some(bmp) = self.landing_wordmark(g) {
+            // At its own pixel size (rasterized at `LOGO_H`), so it's drawn 1:1.
             let size = unsafe { bmp.GetPixelSize() };
-            let lw = LOGO_H * size.width as f32 / size.height.max(1) as f32;
-            g.draw_bitmap(&bmp, rect(rows.x, g.snap(rows.y + 6.0), lw, LOGO_H), 1.0);
+            let k = 96.0 / g.dpi;
+            g.draw_bitmap(&bmp, rect(rows.x, g.snap(rows.y + 6.0), size.width as f32 * k, size.height as f32 * k), 1.0);
         }
         rows.y += LOGO_H + 12.0;
         self.page_updates(g, rows, open);
