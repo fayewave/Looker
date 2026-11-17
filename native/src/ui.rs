@@ -377,13 +377,16 @@ pub fn crumb_frame(g: &Gfx, r: D2D_RECT_F, s: &State, on: bool, idle_text: D2D1_
         g.fill_round(r, 4.0, rgb(t.accent));
         return rgb(t.on_accent);
     }
+    // On the explorer's glass card: the column headers' accent-tinted hover at the card's see-through, not the
+    // neutral `hover_fill` laid on opaque (it read flat grey).
     if on {
-        g.fill_round(r, 4.0, rgb(t.selected));
+        surface(g, r, 4.0, rgb(theme::dim(t.selected, theme::glass_dim())), theme::glass_card());
         stroke(g, r, 4.0, rgb(t.accent));
         return rgb(t.text);
     }
     if s.hover > 0.0 {
-        g.fill_round(r, 4.0, rgba(t.hover_fill, s.hover));
+        let tint = theme::mix(t.sidebar, t.accent, 0.2 * theme::glass_dim());
+        surface_over(g, r, 4.0, t.sidebar, D2D1_COLOR_F { a: s.hover, ..tint }, theme::glass_card());
         stroke(g, r, 4.0, faded(rgb(t.accent), s.hover));
     }
     let k = s.hover;
