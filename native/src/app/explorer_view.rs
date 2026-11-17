@@ -1265,8 +1265,9 @@ impl App {
         g.pop_clip();
         g.pop_fade();
         // The search glyph at 16 (larger; it was 12), unfaded: it's the magnifier's, leading the
-        // box's edge out of it, its colour easing from the button's to the placeholder's.
-        g.text(&[0xE721], &g.fonts.icons, rect(fr.left + 3.0, fr.top, 22.0, h), theme::mix(t.text, t.placeholder, k), Align::Center);
+        // box's edge out of it, in the magnifier button's colour (the same in the box as folded).
+        let _ = k;
+        g.text(&[0xE721], &g.fonts.icons, rect(fr.left + 3.0, fr.top, 22.0, h), rgb(t.text), Align::Center);
     }
 
     /// The counts under the list, as VEIL Transient's: a file icon and the files, a folder icon and the folders,
