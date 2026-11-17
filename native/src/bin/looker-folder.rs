@@ -83,9 +83,45 @@ mod explorer {
     /// The File Explorer window in front shows `path` in its tab in front. False when the foreground isn't File
     /// Explorer or the shell wouldn't (the caller then opens Looker as before).
     pub fn navigate_foreground(path: &Path) -> bool {
-        let Some(top) = foreground_explorer() else { return false };
+        let front = foreground_class();
+        let done = foreground_explorer().map(|top| navigate(top, path));
+        // One line a time it runs, to see why a folder went where it did: `%TEMP%\looker-folder.log` (kept short).
+        log(&format!("{} in front ({front}): {}", path.display(), match &done {
+            None => "Looker".to_string(),
+            Some(Ok(())) => "File Explorer".to_string(),
+            Some(Err(e)) => format!("Looker (File Explorer refused: {e})"),
+        }));
+        matches!(done, Some(Ok(())))
+    }
+
+    fn foreground_class() -> String {
+        unsafe {
+            let w = GetAncestor(GetForegroundWindow(), GA_ROOT);
+            let mut name = [0u16; 64];
+            let n = GetClassNameW(w, &mut name) as usize;
+            String::from_utf16_lossy(&name[..n])
+        }
+    }
+
+    fn log(line: &str) {
+        let Some(path) = std::env::var_os("TEMP").map(|t| std::path::PathBuf::from(t).join("looker-folder.log")) else { return };
+        let old = std::fs::read_to_string(&path).unwrap_or_default();
+        let keep: Vec<&str> = old.lines().rev().take(49).collect();
+        let mut text: String = keep.into_iter().rev().map(|l| format!("{l}
+")).collect();
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        text.push_str(&format!("{secs} {line}
+"));
+        let _ = std::fs::write(&path, text);
+    }
+
+    /// Window `top`'s tab in front goes to `path`. (Explorer wants every optional argument there, empty: null ones
+    /// are refused.)
+    pub fn navigate(top: HWND, path: &Path) -> windows::core::Result<()> {
+        let b = front_tab(top).ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
         let url = VARIANT::from(BSTR::from(path.to_string_lossy().as_ref()));
-        front_tab(top).is_some_and(|b| unsafe { b.Navigate2(&url, None, None, None, None) }.is_ok())
+        let none = VARIANT::default();
+        unsafe { b.Navigate2(&url, Some(&none), Some(&none), Some(&none), Some(&none)) }
     }
 
     /// Window `top`'s tab in front: each tab is its own browser in the shell's list, all with the window's handle;
@@ -142,6 +178,51 @@ mod tests {
             // Windows keeps a hidden File Explorer window of its own (not in the shell's list): only shown ones count.
             assert!(!shown || tab.is_some());
         }
+    }
+
+    /// A File Explorer window of its own (opened minimized, not activated, closed after) goes from one scratch folder
+    /// to another. `LOOKER_SCRATCH=<folder with subfolders a and b> cargo test --profile fast --bin looker-folder --
+    /// --ignored --nocapture navigates_a_window`.
+    #[test]
+    #[ignore]
+    fn navigates_a_window() {
+        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, PostMessageW, WM_CLOSE};
+        unsafe extern "system" fn each(w: HWND, l: LPARAM) -> windows::core::BOOL {
+            let mut name = [0u16; 64];
+            let n = unsafe { GetClassNameW(w, &mut name) } as usize;
+            if String::from_utf16_lossy(&name[..n]) == "CabinetWClass" {
+                unsafe { (*(l.0 as *mut Vec<isize>)).push(w.0 as isize) };
+            }
+            true.into()
+        }
+        let list = || {
+            let mut v: Vec<isize> = Vec::new();
+            unsafe { EnumWindows(Some(each), LPARAM(&mut v as *mut _ as isize)).unwrap() };
+            v
+        };
+        let root = std::path::PathBuf::from(std::env::var_os("LOOKER_SCRATCH").expect("LOOKER_SCRATCH"));
+        let (a, b) = (root.join("a"), root.join("b"));
+        let before = list();
+        // `start /min`: shown minimized and not activated.
+        std::process::Command::new("cmd").args(["/c", "start", "", "/min", "explorer.exe"]).arg(&a).status().unwrap();
+        let mut mine = None;
+        for _ in 0..50 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if let Some(w) = list().into_iter().find(|w| !before.contains(w)) {
+                mine = Some(HWND(w as _));
+                break;
+            }
+        }
+        let w = mine.expect("no new File Explorer window");
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        let r = super::explorer::navigate(w, &b);
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        let at = super::explorer::front_tab(w).and_then(|t| unsafe { t.LocationURL() }.ok()).map(|u| u.to_string());
+        unsafe { PostMessageW(Some(w), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap() };
+        println!("navigate: {r:?}, now at {at:?}");
+        r.unwrap();
+        assert!(at.unwrap_or_default().to_lowercase().ends_with("/b"));
     }
 
     #[test]
