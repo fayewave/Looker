@@ -1,6 +1,6 @@
 [package]
 name = "looker"
-version = "3.0.79"
+version = "3.0.80"
 edition = "2024"
 description = "Looker, a fast photo viewer for Windows (native rebuild)"
 
