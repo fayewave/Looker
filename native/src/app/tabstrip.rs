@@ -288,13 +288,18 @@ impl App {
                     g.fill_tab(body, 7.0, 4.0, rgb(t.sidebar));
                 }
                 let wash = if kind == StripKind::Explorer { WASH * self.tab_wash() } else { 0.0 };
+                // The wash's share at the strip's foot: the rest fades out in the rows under it (`draw_pane`).
+                let h = (body.bottom - body.top).max(1.0);
+                let foot = wash * WASH_BELOW / (h + WASH_BELOW);
                 if wash > 0.0 {
-                    // The wash's share at the strip's foot: the rest fades out in the rows under it (`draw_pane`).
-                    let h = (body.bottom - body.top).max(1.0);
-                    let foot = wash * WASH_BELOW / (h + WASH_BELOW);
                     g.fill_tab_vgradient(body, 7.0, 4.0, gfx::rgba(t.accent, wash), gfx::rgba(t.accent, foot));
                 }
-                g.copy_blend(|| g.stroke_tab(body, 7.0, 4.0, crate::ui::glass_line(t.divider)));
+                // The outline, after the wash, blends over the tab (replacing, as the explorer's other lines do, it
+                // wiped the wash off its pixels) and takes the wash's tint at the flares, where it meets the card: the
+                // light theme's plain divider is lighter than the tinted tab and card.
+                let line = theme::mix(t.divider, t.accent, foot);
+                let a = if theme::glass() { theme::glass_card() } else { 1.0 };
+                g.stroke_tab(body, 7.0, 4.0, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a, ..line });
                 // Lit, the accent over the top, easing down its sides and round the flares a little way into
                 // the card (2026-11-16; it stopped above the flares since 2026-11-12).
                 if lit > 0.0 {

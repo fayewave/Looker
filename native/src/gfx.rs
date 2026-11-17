@@ -1839,8 +1839,10 @@ impl Gfx {
             let Some(body) = self.tab_path(D2D_RECT_F { bottom: r.bottom - flare, ..r }, top, 0.0, false, h) else { return };
             let solid = solid.clamp(0.0, 0.99);
             stroke(&body, p(r.left, r.top), p(r.left, r.bottom - flare), &fade(1.0, mid, solid, 1.0));
-            // Each flare and its tail, fading outwards.
-            for (edge, dir, sweep) in [(r.left, -1.0f32, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE), (r.right, 1.0, D2D1_SWEEP_DIRECTION_CLOCKWISE)] {
+            // Each flare and its tail, fading outwards: the same concave curves as `tab_path`'s, traced from the side
+            // outwards (swept the other way, they bulged across the flare's pocket and drew a little
+            // loop at each bottom corner of the lit tab, plainest in the light theme).
+            for (edge, dir, sweep) in [(r.left, -1.0f32, D2D1_SWEEP_DIRECTION_CLOCKWISE), (r.right, 1.0, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE)] {
                 let Ok(geo) = factory.CreatePathGeometry() else { return };
                 let Ok(sink) = geo.Open() else { return };
                 sink.BeginFigure(p(edge, r.bottom - flare), D2D1_FIGURE_BEGIN_HOLLOW);
