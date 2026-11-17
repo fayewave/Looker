@@ -721,6 +721,26 @@ impl App {
             let (x, y) = (g.snap(cx - s / 2.0), g.snap(cy - s / 2.0));
             g.draw_bitmap(icon, rect(x, y, s, s), 1.0);
         }
+        // The wordmark beside it in an explorer window, over the open sidebar's corner: its
+        // lowercase body centred on the mark's middle (the ascenders rise above), `TITLE_WORDMARK_GAP` of ink between
+        // them. As the sidebar folds to its strip it fades out with the room, leaving the icon alone.
+        if !self.view_only
+            && let Some(side) = self.explorer.title_right
+            && let Some(wm) = self.title_wordmark(g, logo)
+        {
+            let px = unsafe { wm.GetPixelSize() };
+            let scale = 96.0 / g.dpi;
+            let (ww, wh) = (px.width as f32 * scale, px.height as f32 * scale);
+            let x = g.snap(g.snap(cx - s / 2.0) + s + TITLE_WORDMARK_GAP);
+            let y = g.snap(cy - wh * super::landing::TITLE_WORDMARK_BODY);
+            let need = x + ww + TITLE_WORDMARK_GAP * 3.0;
+            let k = ((side - super::explorer_view::RAIL_W) / (need - super::explorer_view::RAIL_W)).clamp(0.0, 1.0);
+            if k > 0.0 {
+                g.push_clip(rect(0.0, 0.0, side - TITLE_WORDMARK_GAP, TITLE_H));
+                g.draw_bitmap(&wm, rect(x, y, ww, wh), k * k);
+                g.pop_clip();
+            }
+        }
         // A Looker View window's title bar is a row of its own across the window: the icon, its
         // file's name beside it, Windows' buttons at the right; the card and the photo start under it.
         if self.view_only {

@@ -167,6 +167,9 @@ enum Tool {
 pub const TITLE_ICON: f32 = 18.0;
 /// Its button (hover box), square, in DIPs: kept at the size it had round the 20 DIP icon.
 pub const TITLE_ICON_BUTTON: f32 = 28.0;
+/// Ink between the title bar's mark and the wordmark beside it, in DIPs: a third of the mark's width, which also
+/// keeps the wordmark just outside the icon button's hover box.
+pub const TITLE_WORDMARK_GAP: f32 = 6.0;
 
 const LEFT_TOOLS: &[(Tool, u16)] = &[
     (Tool::Previous, 0xE76B),
