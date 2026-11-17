@@ -630,6 +630,38 @@ impl App {
         find(&p.band_hits).or_else(|| find(&p.hits))
     }
 
+    /// Where a drag over parked pane `i` at (x, y) would drop, and the shape to outline: a folder row, a column's
+    /// folder, a crumb or a tab of that pane as it was drawn; else the pane's own folder (a drop
+    /// over another pane's folder went into the folder that pane showed, a drop on its other tab into its front one).
+    pub(super) fn other_pane_target(&self, i: usize, x: f32, y: f32) -> Option<(PathBuf, D2D_RECT_F)> {
+        let p = self.dual.as_ref()?.parked.get(i)?;
+        let ex = &p.ex;
+        let rect = |h: Hit| p.hits.iter().rev().find(|(id, r)| *id == h && contains(r, x, y)).map(|&(_, r)| r);
+        let folder = |r: &crate::explorer::Row| r.is_folder().then(|| r.path.clone());
+        let found = match self.other_pane_hit(x, y) {
+            Some(h @ Hit::ExplorerRow(vi)) => ex.row(vi).and_then(folder).map(|f| (f, h)),
+            Some(h @ Hit::ColumnRow(c, j)) => ex.cols.panes.get(c as usize).and_then(|c| c.rows.get(j)).and_then(folder).map(|f| (f, h)),
+            Some(h @ Hit::Crumb(j)) => {
+                ex.place.as_ref().and_then(|pl| crate::explorer::crumbs(pl).get(j).and_then(|c| c.folder()).map(|f| (f.to_path_buf(), h)))
+            }
+            Some(Hit::Tab(j) | Hit::TabClose(j)) => {
+                let place = if j as usize == ex.active_tab { ex.place.clone() } else { ex.tabs.get(j as usize).and_then(|t| t.place.clone()) };
+                match place {
+                    Some(crate::explorer::Place::Folder(f)) => Some((f, Hit::Tab(j))),
+                    _ => return None,
+                }
+            }
+            _ => None,
+        };
+        if let Some((f, h)) = found {
+            return Some((f, rect(h)?));
+        }
+        match ex.place.clone()? {
+            crate::explorer::Place::Folder(f) => Some((f, self.hits.rect_of(Hit::OtherPane(i as u8))?)),
+            _ => None,
+        }
+    }
+
     /// The pointer moved: what it's over in a parked pane, redrawn when that changes.
     pub(super) fn other_pane_hover(&mut self, x: f32, y: f32) {
         let h = match self.hover {

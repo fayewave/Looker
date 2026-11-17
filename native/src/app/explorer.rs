@@ -208,6 +208,8 @@ pub(super) struct SpringLoad {
     pub since: Instant,
     /// Where the explorer was before the first folder opened: its tab and place.
     pub home: Option<(usize, Option<Place>)>,
+    /// The same for each other pane a folder opened in (by pane key).
+    pub others: Vec<(u64, usize, Option<Place>)>,
 }
 
 /// How long a drag rests on a folder before it opens, and how often that's checked.
@@ -4562,8 +4564,11 @@ impl App {
 
     /// A drag moved: the folder it rests on starts its spring-loading time again when it changes.
     fn spring_follow(&mut self) {
-        // Not the folder showing (the list's own drop target).
-        let showing = self.explorer.folder();
+        // Not the folder showing (the list's own drop target), in the pane the pointer is over.
+        let showing = match self.hit(self.mouse.0, self.mouse.1) {
+            Some(Hit::OtherPane(i)) => self.dual.as_ref().and_then(|d| d.parked.get(i as usize)).and_then(|p| p.ex.folder()),
+            _ => self.explorer.folder(),
+        };
         let target = self
             .explorer
             .row_drag
@@ -4581,7 +4586,7 @@ impl App {
                 s.target = target;
                 s.since = Instant::now();
             }
-            None if target.is_some() => self.explorer.springload = Some(SpringLoad { target, since: Instant::now(), home: None }),
+            None if target.is_some() => self.explorer.springload = Some(SpringLoad { target, since: Instant::now(), home: None, others: Vec::new() }),
             None => return,
         }
         unsafe {
@@ -4601,28 +4606,45 @@ impl App {
         };
         if !dragging {
             let home = s.home.take();
+            let others = std::mem::take(&mut s.others);
             self.explorer.springload = None;
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_SPRING);
             }
             if let Some((tab, place)) = home {
-                if tab != self.explorer.active_tab && tab < self.explorer.tabs.len() {
-                    self.switch_tab(tab);
-                }
-                if let Some(p) = place.filter(|p| self.explorer.place.as_ref().is_none_or(|q| !q.same(p))) {
-                    self.explorer_go(p, false);
-                }
+                self.spring_home(tab, place);
+            }
+            for (key, tab, place) in others {
+                self.with_pane(key, |a| a.spring_home(tab, place));
             }
             return;
         }
         let Some(target) = s.target.clone().filter(|_| s.since.elapsed().as_millis() >= SPRING_MS) else { return };
         s.target = None;
-        if s.home.is_none() {
-            s.home = Some((self.explorer.active_tab, self.explorer.place.clone()));
-        }
         match self.hit(self.mouse.0, self.mouse.1) {
-            Some(Hit::Tab(i) | Hit::TabClose(i)) => self.switch_tab(i as usize),
-            _ => self.explorer_go(Place::Folder(target.clone()), false),
+            // Over another pane: its folder or tab opens there, not in the pane the drag came from.
+            Some(Hit::OtherPane(i)) => {
+                let inner = self.other_pane_hit(self.mouse.0, self.mouse.1);
+                let at = self.dual.as_ref().and_then(|d| d.parked.get(i as usize)).map(|p| (p.ex.pane_key(), p.ex.active_tab, p.ex.place.clone()));
+                if let (Some((key, tab, place)), Some(s)) = (at, self.explorer.springload.as_mut()) {
+                    if !s.others.iter().any(|(k, ..)| *k == key) {
+                        s.others.push((key, tab, place));
+                    }
+                }
+                self.with_parked(i as usize, |a| match inner {
+                    Some(Hit::Tab(j) | Hit::TabClose(j)) => a.switch_tab(j as usize),
+                    _ => a.explorer_go(Place::Folder(target.clone()), false),
+                });
+            }
+            hit => {
+                if let Some(s) = self.explorer.springload.as_mut().filter(|s| s.home.is_none()) {
+                    s.home = Some((self.explorer.active_tab, self.explorer.place.clone()));
+                }
+                match hit {
+                    Some(Hit::Tab(i) | Hit::TabClose(i)) => self.switch_tab(i as usize),
+                    _ => self.explorer_go(Place::Folder(target.clone()), false),
+                }
+            }
         }
         // Under the pointer now is the opened folder: a drop goes into it (until the pointer moves on).
         if let Some(d) = self.explorer.row_drag.as_mut() {
@@ -4633,6 +4655,16 @@ impl App {
         self.invalidate();
     }
 
+    /// After a spring-loaded drag: back to the tab and place the pane was at.
+    fn spring_home(&mut self, tab: usize, place: Option<Place>) {
+        if tab != self.explorer.active_tab && tab < self.explorer.tabs.len() {
+            self.switch_tab(tab);
+        }
+        if let Some(p) = place.filter(|p| self.explorer.place.as_ref().is_none_or(|q| !q.same(p))) {
+            self.explorer_go(p, false);
+        }
+    }
+
     /// The folder a drop at (x, y) would go into: a folder row (not one being dragged), a crumb, a sidebar
     /// folder. Never the folder the items are already all in, nor one inside what's dragged.
     pub(super) fn drop_target_at(&mut self, x: f32, y: f32) -> Option<(PathBuf, D2D_RECT_F)> {
@@ -4640,6 +4672,14 @@ impl App {
         let hit = self.hit(x, y)?;
         // A tab's close button is the tab.
         let hit = if let Hit::TabClose(i) = hit { Hit::Tab(i) } else { hit };
+        // Another pane: what's under the pointer there (app/panes.rs).
+        if let Hit::OtherPane(i) = hit {
+            let (folder, r) = self.other_pane_target(i as usize, x, y)?;
+            if dragged.iter().any(|d| explorer::within(&folder, d)) || dragged.iter().all(|d| d.parent().is_some_and(|p| explorer::same_path(p, &folder))) {
+                return None;
+            }
+            return Some((folder, r));
+        }
         let folder = match hit {
             Hit::ExplorerRow(vi) => self.explorer.row(vi).filter(|r| r.is_folder()).map(|r| r.path.clone())?,
             Hit::ColumnRow(p, i) => self.explorer.cols.panes.get(p as usize)?.rows.get(i).filter(|r| r.is_folder()).map(|r| r.path.clone())?,
@@ -4648,11 +4688,6 @@ impl App {
                 SideTarget::Place(Place::Folder(p)) => p.clone(),
                 // The Recycle Bin: a drop recycles (not what's already in it, which can't be dragged).
                 SideTarget::Place(Place::RecycleBin) => PathBuf::from(explorer::BIN_TARGET),
-                _ => return None,
-            },
-            // The other pane: into its folder (app/panes.rs).
-            Hit::OtherPane(i) => match self.dual.as_ref()?.parked.get(i as usize)?.ex.place.clone()? {
-                Place::Folder(p) => p,
                 _ => return None,
             },
             // Another tab's folder (VEIL Transient's: drop onto a tab).
