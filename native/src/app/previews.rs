@@ -164,6 +164,9 @@ impl App {
     /// The other pane's whole state (its list and its preview) trades places with the pane with the keys'.
     pub(super) fn swap_whole(&mut self, d: &mut super::panes::Dual) {
         super::explorer::swap_pane(&mut self.explorer, &mut d.other);
+        if self.shared_preview() {
+            return;
+        }
         std::mem::swap(&mut self.explorer.full, &mut d.other.full);
         std::mem::swap(&mut self.explorer.band_span, &mut d.other.band_span);
         std::mem::swap(&mut self.explorer.preview_drag, &mut d.other.preview_drag);
@@ -174,6 +177,22 @@ impl App {
         std::mem::swap(&mut self.slides.info, &mut d.other_slides.0);
         std::mem::swap(&mut self.slides.strip, &mut d.other_slides.1);
         d.preview.swap(self);
+    }
+
+    /// Both panes show the window's one preview: a Looker View window's card split in two
+    /// (the panes' own previews swapped the photo away for an empty one there). Each pane keeps its own list; the
+    /// other pane's `Preview` sits unused.
+    pub(super) fn shared_preview(&self) -> bool {
+        self.view_only
+    }
+
+    /// `with_other` for the other pane's preview (what arrives for it in the background): nothing when the panes
+    /// share one (`shared_preview`), which the pane with the keys already handled.
+    pub(super) fn with_other_preview<R>(&mut self, f: impl FnOnce(&mut App) -> R) -> Option<R> {
+        if self.shared_preview() {
+            return None;
+        }
+        self.with_other(f)
     }
 
     /// The other pane's preview is open (or opening, or closing) under it: two panes side by side, browsing.

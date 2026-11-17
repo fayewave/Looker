@@ -182,8 +182,9 @@ impl App {
         if self.dual.as_ref().is_none_or(|d| d.closing) {
             return;
         }
-        // Media plays in one preview at a time: the one losing the keys pauses.
-        if let Some(p) = self.player().filter(|p| p.playing()) {
+        // Media plays in one preview at a time: the one losing the keys pauses (unless both panes share it).
+        let shared = self.shared_preview();
+        if let Some(p) = self.player().filter(|p| p.playing() && !shared) {
             p.set_playing(false);
         }
         let Some(mut d) = self.dual.take() else { return };

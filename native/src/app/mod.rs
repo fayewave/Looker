@@ -1515,7 +1515,7 @@ impl App {
         self.thumbs.device_lost();
         self.landing.device_lost();
         self.preview_device_lost();
-        self.with_other(|a| a.preview_device_lost());
+        self.with_other_preview(|a| a.preview_device_lost());
         self.icon = None;
         self.icon_tint = u32::MAX;
         self.render();
@@ -1574,7 +1574,7 @@ impl App {
             }
         };
         self.viewer.colour_changed();
-        self.with_other(|a| a.viewer.colour_changed());
+        self.with_other_preview(|a| a.viewer.colour_changed());
         self.render();
         if new_chain {
             if let Some(g) = &self.gfx {
