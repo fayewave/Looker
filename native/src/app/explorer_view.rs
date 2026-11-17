@@ -987,33 +987,35 @@ impl App {
         self.explorer.launch.as_ref().is_some_and(|(p, _)| explorer::same_path(p, path))
     }
 
-    /// A file opened with Windows from its row: the row's outline bursts out and fades, a second
-    /// one a beat later and further, on the motion curve. Drawn after every row (the rows' fills replace what's
-    /// under them, so a later row would cut it off). Not with Windows' animation effects off. True while it runs.
-    pub(super) fn draw_burst(&mut self, g: &Gfx, shape: Option<D2D_RECT_F>, radius: f32) -> bool {
-        const SECS: f32 = 0.6;
-        const RINGS: [(f32, f32, f32); 2] = [(0.0, 16.0, 1.0), (0.09, 34.0, 0.7)]; // (delay, reach, opacity)
+    /// The launching row was drawn at `shape` (rounded `radius`): kept for `draw_burst_over`, which draws the
+    /// burst over everything once the frame's UI is in. True while it runs (or not at all: the row isn't drawn).
+    pub(super) fn draw_burst(&mut self, _g: &Gfx, shape: Option<D2D_RECT_F>, radius: f32) -> bool {
+        if let Some(s) = shape {
+            self.explorer.launch_shape = Some((s, radius));
+        }
+        self.explorer.launch.is_some()
+    }
+
+    /// A file opened with Windows from its row: the row's outline pops out and fades, on the
+    /// motion curve, over everything (the tab strip, the bars, the other pane: 3.0.43.0 drew it inside the list,
+    /// where the strip cut off a top row's), under menus. Not with Windows' animation effects off. True while it runs.
+    pub(super) fn draw_burst_over(&mut self, g: &Gfx) -> bool {
+        const SECS: f32 = 0.55;
+        const REACH: f32 = 18.0;
         let Some((_, at)) = self.explorer.launch else { return false };
-        let t0 = at.elapsed().as_secs_f32();
-        if !crate::motion::enabled() || t0 > SECS + RINGS[1].0 {
+        let t = at.elapsed().as_secs_f32() / SECS;
+        if !crate::motion::enabled() || t >= 1.0 {
             self.explorer.launch = None;
             return false;
         }
-        let Some(shape) = shape else { return true };
-        let accent = theme::t().accent;
-        for (delay, reach, opacity) in RINGS {
-            let t = ((t0 - delay) / SECS).clamp(0.0, 1.0);
-            if t <= 0.0 || t >= 1.0 {
-                continue;
-            }
-            let e = crate::motion::ease_out(t);
-            let grow = reach * e;
-            // Sideways a third as far: a wide row bursting as far as it is tall reads as a thin line flying off.
-            let r = D2D_RECT_F { left: shape.left - grow * 0.33, top: shape.top - grow, right: shape.right + grow * 0.33, bottom: shape.bottom + grow };
-            // Bold as it leaves the row, thinning to a hairline as it spreads.
-            let width = (2.5 - 1.5 * e).max(g.px());
-            g.outline_round(r, radius + grow * 0.5, gfx::rgba(accent, opacity * (1.0 - t).powf(1.6)), width);
-        }
+        let Some((shape, radius)) = self.explorer.launch_shape else { return true };
+        let e = crate::motion::ease_out(t);
+        let grow = REACH * e;
+        // Sideways a third as far: a wide row bursting as far as it is tall reads as a thin line flying off.
+        let r = D2D_RECT_F { left: shape.left - grow * 0.33, top: shape.top - grow, right: shape.right + grow * 0.33, bottom: shape.bottom + grow };
+        // Bold as it leaves the row, thinning to a hairline as it spreads.
+        let width = (2.5 - 1.5 * e).max(g.px());
+        g.outline_round(r, radius + grow * 0.5, gfx::rgba(theme::t().accent, (1.0 - t).powf(1.6)), width);
         true
     }
 

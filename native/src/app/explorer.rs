@@ -593,6 +593,8 @@ pub(super) struct Explorer {
     /// A file just opened with Windows from its row, and when: its outline bursts out and fades
     /// (`App::draw_burst`).
     pub(super) launch: Option<(PathBuf, std::time::Instant)>,
+    /// Where that row was drawn this frame (shape, corner radius), for `App::draw_burst_over`.
+    pub(super) launch_shape: Option<(D2D_RECT_F, f32)>,
     /// The preview's band under the list, left and right, as last drawn: under the pane with the keys only when
     /// two sit side by side, else the whole list side.
     pub(super) band_span: Option<(f32, f32)>,
@@ -739,6 +741,7 @@ impl Explorer {
             side_edge: None,
             rail_folded: false,
             launch: None,
+            launch_shape: None,
             band_span: None,
             preview_drag: None,
             zoom_fade: None,

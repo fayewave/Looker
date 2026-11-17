@@ -528,6 +528,7 @@ impl App {
         self.a11y_marks.clear();
         *g.texts.borrow_mut() = self.a11y_recording().then(Vec::new);
         self.fades.begin();
+        self.explorer.launch_shape = None; // set again where the launching row draws (`draw_burst`)
         let text_moving = self.step_text_scale(&mut g);
         self.edit_when_up();
         // Clean view's opacity: what floats over the photo is drawn at it, and not at all (nor hit) once gone.
@@ -655,6 +656,8 @@ impl App {
         if !editing {
             self.draw_sticky_guide(&g);
         }
+        // A file just opened from its row: its outline pops out over all of that (menus stay over it).
+        let card_moving = card_moving | self.draw_burst_over(&g);
         let texts_at_overlays = g.texts.borrow().as_ref().map_or(0, Vec::len);
         let overlays_moving = self.draw_overlays(&g);
         if let Err(e) = g.end() {
