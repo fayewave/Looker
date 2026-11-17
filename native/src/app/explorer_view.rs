@@ -1098,7 +1098,7 @@ impl App {
         const ICON_GAP: f32 = 17.0;
         const PART_GAP: f32 = 10.0;
         /// The filter box's width, and its narrowest before the counts give way.
-        const FILTER_W: f32 = 340.0;
+        const FILTER_W: f32 = 260.0; // 340 in 3.0.74.0 (less wide)
         const FILTER_MIN: f32 = 160.0;
         /// The counts' bar: its text this far from its ends.
         const COUNT_PAD: f32 = 12.0;
