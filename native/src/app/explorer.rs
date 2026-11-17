@@ -983,7 +983,16 @@ impl App {
 
     /// The card's own width (not browsing): as its edge was dragged, else a quarter of the window.
     pub(super) fn card_width(&self) -> f32 {
-        self.settings.explorer_width.max(self.card_min())
+        let w = self.settings.explorer_width.max(self.card_min());
+        // A viewer window's card goes as wide as its widest (`card_max`), shrinking with the window.
+        if self.view_only { w.min(self.card_max()) } else { w }
+    }
+
+    /// A viewer window's card's widest (much wider than the explorer window's, which stops at
+    /// `INFO_MAX` and becomes browse mode past that): all the window but `PREVIEW_DRAGGED_MIN` for the photo.
+    pub(super) fn card_max(&self) -> f32 {
+        let (w, _) = self.size_dip();
+        (w - PREVIEW_DRAGGED_MIN).max(EXPLORER_MIN)
     }
 
     /// The card's default width is also its narrowest: a fixed `EXPLORER_MIN` (450 since 2026-11-13) whatever the window's
@@ -1831,9 +1840,7 @@ impl App {
             let t = m.last_write_time();
             FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 }
         });
-        unsafe {
-            let _ = SetWindowTextW(self.hwnd, &HSTRING::from(format!("{} - Looker", file_name(&path))));
-        }
+        self.file_title(&path);
         // The explorer's cursor follows it, as it follows the photo (`explorer_follow`).
         if let Some(i) = self.explorer.index_of(&path) {
             self.explorer.cursor = Some(path.clone());
@@ -4192,7 +4199,7 @@ impl App {
         // A Looker View window's card: up to its widest and no further (no browse mode), giving a little past either
         // end and bouncing back when let go, as the explorer window's card does.
         if self.view_only {
-            let (min, max) = (self.card_min(), INFO_MAX);
+            let (min, max) = (self.card_min(), self.card_max());
             let w = raw.clamp(min, max);
             self.settings.explorer_width = if w <= min { 0.0 } else { w };
             self.explorer.stretch = if raw > max { rubber(raw - max) } else if raw < min { -rubber(min - raw) } else { 0.0 };

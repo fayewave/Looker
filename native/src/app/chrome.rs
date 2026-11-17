@@ -524,6 +524,7 @@ impl App {
     pub(super) fn render(&mut self) {
         let Some(mut g) = self.gfx.take() else { return };
         crate::motion::refresh();
+        self.sync_title();
         self.hits.clear();
         self.a11y_marks.clear();
         *g.texts.borrow_mut() = self.a11y_recording().then(Vec::new);
@@ -699,6 +700,20 @@ impl App {
             let (x, y) = (g.snap(cx - s / 2.0), g.snap(cy - s / 2.0));
             g.draw_bitmap(icon, rect(x, y, s, s), 1.0);
         }
+        // A Looker View window names its file at the top, centred over the photo's column.
+        if self.view_only {
+            let name = self.window_file_name();
+            if !name.is_empty() {
+                let (w, _) = self.size_dip();
+                let (l, r) = self.column_span();
+                let left = l.max(button.right + 8.0);
+                let right = r.min(w - 3.0 * CAPTION_W - 8.0);
+                if right - left > 40.0 {
+                    let fg = if self.active { rgb(t.text) } else { rgb(t.placeholder) };
+                    g.text(&wide(&name), &g.fonts.body, rect(left, 0.0, right - left, TITLE_H), fg, Align::Center);
+                }
+            }
+        }
         // The accent dot: a newer version is waiting (Settings > Updates, in this button's menu; it sat on the
         // toolbar's Settings button until 3.0.19.0).
         if self.update == crate::store::UpdateStatus::Available {
@@ -726,6 +741,15 @@ impl App {
                 g.text(&[glyph], &g.fonts.caption_icons, r, idle, Align::Center);
             }
         }
+    }
+
+    /// The file the window shows, as its title names it ("name - Looker", set wherever the file changes: a
+    /// navigation, a placeholder, a rename); empty with none.
+    fn window_file_name(&self) -> String {
+        let mut buf = [0u16; 512];
+        let n = unsafe { GetWindowTextW(self.hwnd, &mut buf) }.max(0) as usize;
+        let title = String::from_utf16_lossy(&buf[..n]);
+        title.strip_suffix(" - Looker").unwrap_or_default().to_string()
     }
 
     /// Hover fade and pressed state of a hit, for drawing it: the hover comes on at once and fades out.

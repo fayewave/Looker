@@ -185,6 +185,8 @@ impl App {
         if self.view_only {
             if let Some(disk) = settings::last_saved() {
                 s.window_fields_from(&disk);
+                s.sidebar_width = disk.sidebar_width;
+                s.sidebar_rail = disk.sidebar_rail;
             }
         }
         s
@@ -263,6 +265,9 @@ impl App {
         let Some(s) = SAVED.lock().unwrap().clone() else { return };
         let old = self.settings.clone();
         self.settings.adopt_shared(&s);
+        if self.view_only {
+            self.settings.viewer_sidebar();
+        }
         if self.settings == old {
             return;
         }

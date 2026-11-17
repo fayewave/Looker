@@ -989,9 +989,7 @@ impl App {
     fn current_changed(&mut self) {
         let Some(path) = self.current_path().map(Path::to_path_buf) else { return };
         self.read_file_info();
-        unsafe {
-            let _ = SetWindowTextW(self.hwnd, &HSTRING::from(format!("{} - Looker", file_name(&path))));
-        }
+        self.file_title(&path);
         // Browsing counts as recent, not only explicit opens.
         if self.settings.push_recent(&path) {
             settings::save(&self.settings);
@@ -1254,6 +1252,35 @@ impl App {
         }
     }
 
+    /// The window's title (and so the taskbar's) names the file a Looker View window shows. An explorer window's
+    /// names its folder instead (`sync_title`), not the file its preview shows (both windows read
+    /// "Render v1.mp4 - Looker" on the taskbar).
+    pub(super) fn file_title(&self, path: &Path) {
+        if self.view_only {
+            unsafe {
+                let _ = SetWindowTextW(self.hwnd, &HSTRING::from(format!("{} - Looker", file_name(path))));
+            }
+        }
+    }
+
+    /// An explorer window's title: the place its explorer shows ("Looker" with none), set when it changes.
+    pub(super) fn sync_title(&self) {
+        if self.view_only {
+            return;
+        }
+        let title = match &self.explorer.place {
+            Some(p) => format!("{} - Looker", p.name()),
+            None => "Looker".to_string(),
+        };
+        let mut buf = [0u16; 512];
+        let n = unsafe { GetWindowTextW(self.hwnd, &mut buf) }.max(0) as usize;
+        if String::from_utf16_lossy(&buf[..n]) != title {
+            unsafe {
+                let _ = SetWindowTextW(self.hwnd, &HSTRING::from(title));
+            }
+        }
+    }
+
     /// A file is about to open from outside the viewer: menus, the Settings page and a slideshow give way.
     fn make_way(&mut self) {
         self.close_menu();
@@ -1308,9 +1335,7 @@ impl App {
         self.view.clear();
         self.sync_model();
         self.sync_video();
-        unsafe {
-            let _ = SetWindowTextW(self.hwnd, w!("Looker"));
-        }
+        self.sync_title();
         // Nothing open: the explorer is what shows.
         if !self.settings.explorer_visible {
             self.toggle_explorer();

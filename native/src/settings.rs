@@ -56,11 +56,15 @@ pub struct ViewerSide {
     pub explorer_width: f32,
     pub strip_visible: bool,
     pub strip_height: f32,
+    /// The card's sidebar: its width and whether it's folded to its icon strip (folding it in a
+    /// viewer window folded the explorer windows' too).
+    pub sidebar_width: f32,
+    pub sidebar_rail: bool,
 }
 
 impl Default for ViewerSide {
     fn default() -> Self {
-        ViewerSide { window: None, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, strip_visible: false, strip_height: STRIP_HEIGHT }
+        ViewerSide { window: None, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, strip_visible: false, strip_height: STRIP_HEIGHT, sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false }
     }
 }
 
@@ -287,6 +291,8 @@ impl Settings {
         s.explorer_width = v.explorer_width;
         s.strip_visible = v.strip_visible;
         s.strip_height = v.strip_height;
+        s.sidebar_width = v.sidebar_width;
+        s.sidebar_rail = v.sidebar_rail;
         s.tabs.clear();
         s.tab_active = 0;
         s.tab_layouts.clear();
@@ -313,9 +319,19 @@ impl Settings {
             explorer_width: self.explorer_width,
             strip_visible: self.strip_visible,
             strip_height: self.strip_height,
+            sidebar_width: self.sidebar_width,
+            sidebar_rail: self.sidebar_rail,
         };
         out.window_fields_from(disk);
+        out.sidebar_width = disk.sidebar_width;
+        out.sidebar_rail = disk.sidebar_rail;
         out
+    }
+
+    /// A viewer window took the settings another window saved: the viewer windows' sidebar is its own.
+    pub fn viewer_sidebar(&mut self) {
+        self.sidebar_width = self.viewer.sidebar_width;
+        self.sidebar_rail = self.viewer.sidebar_rail;
     }
 
     pub fn sub_style(&self) -> &crate::substyle::SubStyle {
@@ -519,6 +535,8 @@ pub fn parse(text: &str) -> Settings {
     let mut accent_v = 1;
     // A file from before each pane had its own panels: the second pane's start as the first's.
     let mut panels2_read = false;
+    // A file from before viewer windows had their own sidebar: theirs starts as the explorer windows'.
+    let mut viewer_sidebar_read = false;
     for line in text.lines() {
         let Some((k, v)) = line.split_once('=') else { continue };
         let v = v.trim();
@@ -624,9 +642,14 @@ pub fn parse(text: &str) -> Settings {
             "viewer_info_visible" => s.viewer.info_visible = v == "1",
             "viewer_info_width" => s.viewer.info_width = v.parse::<f32>().map_or(INFO_WIDTH, |w| w.clamp(INFO_MIN, INFO_MAX)),
             "viewer_explorer_visible" => s.viewer.explorer_visible = v == "1",
-            "viewer_explorer_width" => s.viewer.explorer_width = v.parse::<f32>().map_or(0.0, |w| if w <= 0.0 { 0.0 } else { w.clamp(EXPLORER_MIN, INFO_MAX) }),
+            "viewer_explorer_width" => s.viewer.explorer_width = v.parse::<f32>().map_or(0.0, |w| if w <= 0.0 { 0.0 } else { w.clamp(EXPLORER_MIN, 8000.0) }),
             "viewer_strip_visible" => s.viewer.strip_visible = v == "1",
             "viewer_strip_height" => s.viewer.strip_height = v.parse::<f32>().map_or(STRIP_HEIGHT, |h| h.clamp(STRIP_MIN, STRIP_MAX)),
+            "viewer_sidebar_width" => {
+                s.viewer.sidebar_width = v.parse::<f32>().unwrap_or(SIDEBAR_WIDTH);
+                viewer_sidebar_read = true;
+            }
+            "viewer_sidebar_rail" => s.viewer.sidebar_rail = v == "1",
             "explorer_columns" => s.explorer_columns = crate::explorer::ColKind::parse_list(v),
             "explorer_subfolders" => s.explorer_subfolders = v == "1",
             "explorer_hidden" => s.explorer_hidden = v == "1",
@@ -679,6 +702,10 @@ pub fn parse(text: &str) -> Settings {
     s.accent = crate::theme::Accent::DEFAULT;
     if !panels2_read {
         s.panels2 = Panels::of(&s);
+    }
+    if !viewer_sidebar_read {
+        s.viewer.sidebar_width = s.sidebar_width;
+        s.viewer.sidebar_rail = s.sidebar_rail;
     }
     s
 }
@@ -781,6 +808,8 @@ pub fn format(s: &Settings) -> String {
     out.push_str(&format!("viewer_explorer_width={}\n", v.explorer_width.round()));
     out.push_str(&format!("viewer_strip_visible={}\n", v.strip_visible as i32));
     out.push_str(&format!("viewer_strip_height={}\n", v.strip_height.round()));
+    out.push_str(&format!("viewer_sidebar_width={}\n", v.sidebar_width.round()));
+    out.push_str(&format!("viewer_sidebar_rail={}\n", v.sidebar_rail as u8));
     out.push_str(&format!("explorer_subfolders={}\n", s.explorer_subfolders as i32));
     out.push_str(&format!("explorer_hidden={}\n", s.explorer_hidden as i32));
     out.push_str(&format!("search_index={}\n", s.search_index as i32));
@@ -984,7 +1013,9 @@ mod tests {
         viewer.explorer_visible = true;
         viewer.explorer_width = 500.0;
         viewer.theme = crate::theme::ThemeId::Paper; // shared: goes through
+        viewer.sidebar_rail = true; // its own: the explorer windows' stays open
         let out = viewer.saved_from_viewer(&disk);
+        assert!(!out.sidebar_rail && out.viewer.sidebar_rail);
         assert_eq!(out.window, disk.window);
         assert_eq!(out.tabs, disk.tabs);
         assert!(out.explorer_visible && !out.info_visible);
@@ -1134,7 +1165,7 @@ accent_custom=123456
             text_scale: 1.15,
             ui_scale: 1.25,
             click_hides_ui: true,
-            viewer: ViewerSide { window: Some(SavedWindow { left: 5, top: 6, right: 805, bottom: 606, maximized: false }), info_visible: true, info_width: 300.0, explorer_visible: true, explorer_width: 520.0, strip_visible: true, strip_height: 120.0 },
+            viewer: ViewerSide { window: Some(SavedWindow { left: 5, top: 6, right: 805, bottom: 606, maximized: false }), info_visible: true, info_width: 300.0, explorer_visible: true, explorer_width: 520.0, strip_visible: true, strip_height: 120.0, sidebar_width: 260.0, sidebar_rail: true },
         };
         assert_eq!(parse(&format(&s)), s);
         assert_eq!(parse(&format(&Settings::default())), Settings::default());

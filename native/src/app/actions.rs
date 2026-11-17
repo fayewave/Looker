@@ -276,9 +276,7 @@ impl App {
                 // The covering file keeps covering under its new name.
                 if let Some(p) = self.placeholder.as_mut().filter(|p| p.path == from) {
                     p.path = to.clone();
-                    unsafe {
-                        let _ = SetWindowTextW(self.hwnd, &HSTRING::from(format!("{} - Looker", file_name(&to))));
-                    }
+                    self.file_title(&to);
                 }
                 if self.current_path() == Some(to.as_path()) {
                     self.current_changed();
