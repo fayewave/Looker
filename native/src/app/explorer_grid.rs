@@ -396,11 +396,15 @@ impl App {
         if n == 0 {
             self.draw_empty(g, list);
         }
+        let mut burst = None;
         for vi in first..last {
             let Some(r) = self.explorer.row(vi).cloned() else { break };
             let cell = grid.cell(vi, scroll);
             let cell = rect(g.snap(cell.left), g.snap(cell.top), cell.right - cell.left, cell.bottom - cell.top);
             let shape = D2D_RECT_F { left: cell.left + 2.0, top: cell.top + 1.0, right: cell.right - 2.0, bottom: cell.bottom - 1.0 };
+            if self.launching(&r.path) {
+                burst = Some(shape);
+            }
             let visible = D2D_RECT_F {
                 left: shape.left.max(list.left),
                 top: shape.top.max(list.top),
@@ -511,6 +515,7 @@ impl App {
                 self.explorer.cell_tips.push((shape, r.name.clone()));
             }
         }
+        let bursting = self.draw_burst(g, burst, 5.0);
         g.pop_clip();
         if !lazy_wanted.is_empty() {
             self.want_meta(&lazy_wanted);
@@ -542,6 +547,6 @@ impl App {
             }
         }
         self.draw_footer(g, body, body.bottom - footer_h, wide_footer);
-        moving
+        moving || bursting
     }
 }

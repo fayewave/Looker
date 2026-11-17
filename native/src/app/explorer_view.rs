@@ -735,6 +735,7 @@ impl App {
         if n == 0 {
             self.draw_empty(g, list);
         }
+        let mut burst = None;
         for vi in first..last {
             let Some(r) = self.explorer.row(vi).cloned() else { break };
             let row = rect(list.left, g.snap(list.top + vi as f32 * rh - scroll), list.right - list.left, rh);
@@ -755,6 +756,9 @@ impl App {
             // (Solid only with the keyboard: without, each just grey.)
             let solid = self.fades.get(Hit::RowSolid(vi), selected && self.explorer.selected.len() > 1) * keys;
             let fr = D2D_RECT_F { bottom: row.bottom - g.px(), ..row };
+            if self.launching(&r.path) {
+                burst = Some(row);
+            }
             let base = if vi % 2 == 1 { t.stripe } else { t.sidebar };
             if vi % 2 == 1 {
                 ui::surface(g, row, 4.0, rgb(t.stripe), theme::glass_card());
@@ -850,6 +854,7 @@ impl App {
                 }
             }
         }
+        let bursting = self.draw_burst(g, burst, 4.0);
         g.pop_clip();
         if !lazy_wanted.is_empty() {
             self.want_meta(&lazy_wanted);
@@ -882,7 +887,7 @@ impl App {
         }
 
         self.draw_footer(g, body, list.bottom, wide_footer);
-        moving || cols_moving
+        moving || cols_moving || bursting
     }
 
     /// The list's empty space: why it's empty (loading, an error, nothing matching), and Sign in for a share.
@@ -975,6 +980,41 @@ impl App {
             };
             g.text(&[glyph], &g.fonts.body_icons, ib, ink(tint), Align::Center);
         }
+    }
+
+    /// Whether `path` is the row whose file was just opened with Windows (its burst still running).
+    pub(super) fn launching(&self, path: &Path) -> bool {
+        self.explorer.launch.as_ref().is_some_and(|(p, _)| explorer::same_path(p, path))
+    }
+
+    /// A file opened with Windows from its row: the row's outline bursts out and fades, a second
+    /// one a beat later and further, on the motion curve. Drawn after every row (the rows' fills replace what's
+    /// under them, so a later row would cut it off). Not with Windows' animation effects off. True while it runs.
+    pub(super) fn draw_burst(&mut self, g: &Gfx, shape: Option<D2D_RECT_F>, radius: f32) -> bool {
+        const SECS: f32 = 0.6;
+        const RINGS: [(f32, f32, f32); 2] = [(0.0, 16.0, 1.0), (0.09, 34.0, 0.7)]; // (delay, reach, opacity)
+        let Some((_, at)) = self.explorer.launch else { return false };
+        let t0 = at.elapsed().as_secs_f32();
+        if !crate::motion::enabled() || t0 > SECS + RINGS[1].0 {
+            self.explorer.launch = None;
+            return false;
+        }
+        let Some(shape) = shape else { return true };
+        let accent = theme::t().accent;
+        for (delay, reach, opacity) in RINGS {
+            let t = ((t0 - delay) / SECS).clamp(0.0, 1.0);
+            if t <= 0.0 || t >= 1.0 {
+                continue;
+            }
+            let e = crate::motion::ease_out(t);
+            let grow = reach * e;
+            // Sideways a third as far: a wide row bursting as far as it is tall reads as a thin line flying off.
+            let r = D2D_RECT_F { left: shape.left - grow * 0.33, top: shape.top - grow, right: shape.right + grow * 0.33, bottom: shape.bottom + grow };
+            // Bold as it leaves the row, thinning to a hairline as it spreads.
+            let width = (2.5 - 1.5 * e).max(g.px());
+            g.outline_round(r, radius + grow * 0.5, gfx::rgba(accent, opacity * (1.0 - t).powf(1.6)), width);
+        }
+        true
     }
 
     /// The floating bar under the list: the filter box (a search glyph, the text, a clear button) and the count.

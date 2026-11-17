@@ -726,10 +726,14 @@ impl App {
         let hover_tint = theme::mix(t.sidebar, t.accent, 0.2 * theme::glass_dim());
         let many = self.explorer.selected.len() > 1 && keys > 0.5;
         let mut wanted_meta = Vec::new();
+        let mut burst = None;
         for k in first..last {
             let r = if active { self.explorer.row(k).cloned() } else { self.explorer.cols.panes[i].rows.get(k).cloned() };
             let Some(r) = r else { break };
             let row = rect(list.left, g.snap(list.top + k as f32 * rh - scroll), list.right - list.left, rh);
+            if active && self.launching(&r.path) {
+                burst = Some(row);
+            }
             let visible = D2D_RECT_F { top: row.top.max(list.top), bottom: row.bottom.min(list.bottom), left: row.left.max(clip.left), right: row.right.min(clip.right) };
             let id = if active { Hit::ExplorerRow(k) } else { Hit::ColumnRow(i as u16, k) };
             if visible.bottom > visible.top && visible.right > visible.left {
@@ -825,6 +829,7 @@ impl App {
                 }
             }
         }
+        let bursting = self.draw_burst(g, burst, 4.0);
         g.pop_clip();
         if !wanted_meta.is_empty() {
             self.want_meta(&wanted_meta);
@@ -846,6 +851,6 @@ impl App {
             };
             ui::scroll_thumb(g, rect(pr.right - 5.0 - ui::SCROLL_W, ty, ui::SCROLL_W, thumb_h), lit);
         }
-        moving
+        moving || bursting
     }
 }

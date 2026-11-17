@@ -590,6 +590,9 @@ pub(super) struct Explorer {
     pub(super) side_edge: Option<f32>,
     /// The sidebar was last drawn folded to its icon strip: its empty space drags the window (WM_NCHITTEST).
     pub(super) rail_folded: bool,
+    /// A file just opened with Windows from its row, and when: its outline bursts out and fades
+    /// (`App::draw_burst`).
+    pub(super) launch: Option<(PathBuf, std::time::Instant)>,
     /// The preview's band under the list, left and right, as last drawn: under the pane with the keys only when
     /// two sit side by side, else the whole list side.
     pub(super) band_span: Option<(f32, f32)>,
@@ -735,6 +738,7 @@ impl Explorer {
             title_right: None,
             side_edge: None,
             rail_folded: false,
+            launch: None,
             band_span: None,
             preview_drag: None,
             zoom_fade: None,
@@ -2412,7 +2416,10 @@ impl App {
             e.reveal = Some(vi);
             match crate::shellverbs::link_target(&r.path).filter(|t| t.is_dir()) {
                 Some(dir) => self.explorer_go(Place::Folder(dir), true),
-                None => crate::shellverbs::open_default(self.hwnd, &r.path),
+                None => {
+                    crate::shellverbs::open_default(self.hwnd, &r.path);
+                    self.explorer.launch = Some((r.path.clone(), std::time::Instant::now()));
+                }
             }
             self.invalidate();
         } else {
