@@ -755,6 +755,7 @@ impl App {
         // last row still comes up clear of it.
         let list = D2D_RECT_F { left: list_left, top: hy + HEADER + 2.0, right: list_right - 10.0, bottom: body.bottom };
         self.hits.add(Hit::ExplorerList, D2D_RECT_F { left: body.left, right: body.right, ..list });
+        self.explorer.drop_area = Some(D2D_RECT_F { bottom: (body.bottom - FOOTER_H).max(list.top), ..list });
         self.explorer.cell_tips.clear();
         // For the selection rectangle: where the list is, its rows' height, and the Name column's span.
         let name_span = cols.iter().find(|c| c.kind == ColKind::Name).map_or((list.left, list.right), |c| (c.x, c.x + c.w));

@@ -638,7 +638,8 @@ impl App {
         let ex = &p.ex;
         let rect = |h: Hit| p.hits.iter().rev().find(|(id, r)| *id == h && contains(r, x, y)).map(|&(_, r)| r);
         let folder = |r: &crate::explorer::Row| r.is_folder().then(|| r.path.clone());
-        let found = match self.other_pane_hit(x, y) {
+        let inner = self.other_pane_hit(x, y);
+        let found = match inner {
             Some(h @ Hit::ExplorerRow(vi)) => ex.row(vi).and_then(folder).map(|f| (f, h)),
             Some(h @ Hit::ColumnRow(c, j)) => ex.cols.panes.get(c as usize).and_then(|c| c.rows.get(j)).and_then(folder).map(|f| (f, h)),
             Some(h @ Hit::Crumb(j)) => {
@@ -656,8 +657,13 @@ impl App {
         if let Some((f, h)) = found {
             return Some((f, rect(h)?));
         }
+        // Over its list (a file's row, the empty space, the card round it): its folder, the list lit whole, as in
+        // the pane with the keys (it outlined the whole pane, tabs and buttons too).
+        if !matches!(inner, Some(Hit::ExplorerList | Hit::ExplorerCard | Hit::ExplorerRow(_))) {
+            return None;
+        }
         match ex.place.clone()? {
-            crate::explorer::Place::Folder(f) => Some((f, self.hits.rect_of(Hit::OtherPane(i as u8))?)),
+            crate::explorer::Place::Folder(f) => Some((f, ex.drop_area?)),
             _ => None,
         }
     }

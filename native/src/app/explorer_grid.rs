@@ -342,6 +342,7 @@ impl App {
         let under = if compact { 0.0 } else { footer_h };
         let (lw, lh) = ((list.right - list.left).max(1.0), (list.bottom - list.top).max(1.0));
         self.hits.add(Hit::ExplorerList, D2D_RECT_F { left: body.left, right: body.right, top: list.top, bottom: list.bottom });
+        self.explorer.drop_area = Some(D2D_RECT_F { bottom: (list.bottom - under).max(list.top), ..list });
         self.explorer.cell_tips.clear();
         // Each view's cell: Explorer's List a fixed width down the height; the rest spread to fill the width.
         let rh = row_h();

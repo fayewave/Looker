@@ -592,6 +592,9 @@ pub(super) struct Explorer {
     /// column's span), for it.
     pub(super) marquee: Option<Marquee>,
     pub(super) list_geom: Option<(D2D_RECT_F, f32, (f32, f32))>,
+    /// The list's visible area as last drawn (above the floating bar): a drag over it drops into the folder showing,
+    /// and it's what lights up then, as VEIL Transient's list does.
+    pub(super) drop_area: Option<D2D_RECT_F>,
     /// A grid view's shape this frame (`explorer_grid.rs`); None in Details and the columns.
     pub(super) grid: Option<super::explorer_grid::Grid>,
     /// Where the sidebar ends this frame, while the explorer shows: the title bar's "Looker" sits in the sidebar's
@@ -766,6 +769,7 @@ impl Explorer {
             side_row_drag: None,
             marquee: None,
             list_geom: None,
+            drop_area: None,
             grid: None,
             title_right: None,
             side_edge: None,
@@ -4545,12 +4549,14 @@ impl App {
         if self.explorer.row_drag.as_ref().is_some_and(|d| d.target.is_none() && d.archive.is_none()) {
             let over_list = matches!(self.hit(x, y), Some(Hit::ExplorerList | Hit::ExplorerCard | Hit::ExplorerRow(_)));
             if let (true, Some(folder)) = (over_list, self.write_dest()) {
+                // The list lights up whole, as VEIL Transient's does (nothing lit here).
+                let area = self.explorer.drop_area;
                 if let Some(d) = self.explorer.row_drag.as_mut() {
                     let all_here = d.paths.iter().all(|p| p.parent().is_some_and(|q| explorer::same_path(q, &folder)));
                     let inside = d.paths.iter().any(|p| explorer::within(&folder, p));
                     if !all_here && !inside {
                         d.target = Some(folder);
-                        d.target_rect = None;
+                        d.target_rect = area;
                     }
                 }
             }
@@ -4646,11 +4652,16 @@ impl App {
                 }
             }
         }
-        // Under the pointer now is the opened folder: a drop goes into it (until the pointer moves on).
+        // Under the pointer now is the opened folder: a drop goes into it (until the pointer moves on), its list lit
+        // (the pane's area as last drawn: a pane keeps its shape when its folder changes).
+        let area = match self.hit(self.mouse.0, self.mouse.1) {
+            Some(Hit::OtherPane(i)) => self.dual.as_ref().and_then(|d| d.parked.get(i as usize)).and_then(|p| p.ex.drop_area),
+            _ => self.explorer.drop_area,
+        };
         if let Some(d) = self.explorer.row_drag.as_mut() {
             let ok = !d.paths.iter().all(|p| p.parent().is_some_and(|q| explorer::same_path(q, &target))) && !d.paths.iter().any(|p| explorer::within(&target, p));
+            d.target_rect = if ok { area } else { None };
             d.target = ok.then_some(target);
-            d.target_rect = None;
         }
         self.invalidate();
     }
@@ -5188,6 +5199,7 @@ pub(super) fn swap_pane(a: &mut Explorer, b: &mut Explorer) {
     std::mem::swap(&mut a.look, &mut b.look);
     std::mem::swap(&mut a.marquee, &mut b.marquee);
     std::mem::swap(&mut a.list_geom, &mut b.list_geom);
+    std::mem::swap(&mut a.drop_area, &mut b.drop_area);
     std::mem::swap(&mut a.grid, &mut b.grid);
     std::mem::swap(&mut a.zoom_fade, &mut b.zoom_fade);
     std::mem::swap(&mut a.zoom_anchor, &mut b.zoom_anchor);

@@ -710,6 +710,7 @@ impl App {
         let next = self.explorer.cols.panes.get(i + 1).and_then(|p| p.place.folder()).map(Path::to_path_buf);
         let (n, scroll, moving) = if active {
             self.hits.add(Hit::ExplorerList, clip);
+            self.explorer.drop_area = Some(D2D_RECT_F { left: clip.left + 4.0, right: clip.right - 6.0, top: list.top, bottom: list.bottom });
             self.explorer.list_geom = Some((list, rh, (list.left, list.right)));
             let n = self.explorer.view.len();
             self.explorer.max_scroll = (n as f32 * rh - view_h).max(0.0);
