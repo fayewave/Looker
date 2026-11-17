@@ -6,6 +6,9 @@ use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory2, IWICImagingFac
 use super::*;
 
 static WORDMARK: &[u8] = include_bytes!("../../assets/Brand/looker_wordmark.svg");
+/// "Looker Pro" in the wordmark's font (Basteleur Bold), scale and sideways stretch: the wordmark's own path, then
+/// "Pro" from the font's outlines with its mean tracking and the font's kerning (2026-11-18). Same colour swap.
+static PRO_WORDMARK: &[u8] = include_bytes!("../../assets/Brand/looker_pro_wordmark.svg");
 /// Settings > About's wordmark height in DIPs, rasterized at it (drawn 1:1). 42 ("a tad
 /// bigger"; it was drawn 36, from a 52 raster).
 pub(super) const WORDMARK_H: f32 = 42.0;
@@ -37,16 +40,19 @@ pub(super) struct Landing {
     wordmark: Option<(f32, u32, ID2D1Bitmap1)>,
     /// The title bar's, for (dpi, colour, bitmap).
     title: Option<(f32, u32, ID2D1Bitmap1)>,
+    /// Settings > Looker Pro's, for (dpi, colour, bitmap).
+    pro: Option<(f32, u32, ID2D1Bitmap1)>,
 }
 
 impl Landing {
     pub fn new() -> Landing {
-        Landing { wordmark: None, title: None }
+        Landing { wordmark: None, title: None, pro: None }
     }
 
     pub fn device_lost(&mut self) {
         self.wordmark = None;
         self.title = None;
+        self.pro = None;
     }
 }
 
@@ -61,6 +67,19 @@ impl App {
         }
         let bmp = wordmark_bitmap(g, (WORDMARK_H * g.dpi / 96.0).round() as u32, colour)?;
         self.landing.wordmark = Some((g.dpi, colour, bmp.clone()));
+        Some(bmp)
+    }
+
+    /// The Looker Pro wordmark, `WORDMARK_H` tall (as About's), in the text's colour.
+    pub(super) fn pro_wordmark_bitmap(&mut self, g: &Gfx) -> Option<ID2D1Bitmap1> {
+        let colour = theme::t().text;
+        if let Some((dpi, c, bmp)) = &self.landing.pro {
+            if *dpi == g.dpi && *c == colour {
+                return Some(bmp.clone());
+            }
+        }
+        let bmp = svg_bitmap(g, PRO_WORDMARK, (WORDMARK_H * g.dpi / 96.0).round() as u32, 12, colour)?;
+        self.landing.pro = Some((g.dpi, colour, bmp.clone()));
         Some(bmp)
     }
 
@@ -81,8 +100,13 @@ impl App {
 
 /// The wordmark `h` pixels tall in `colour` (the text's): the SVG's red swapped before rendering.
 fn wordmark_bitmap(g: &Gfx, h: u32, colour: u32) -> Option<ID2D1Bitmap1> {
-    let svg = String::from_utf8_lossy(WORDMARK).replace("#F52524", &format!("#{colour:06X}"));
+    svg_bitmap(g, WORDMARK, h, 8, colour)
+}
+
+/// A brand SVG `h` pixels tall (at most `aspect` times as wide) in `colour`: its red swapped before rendering.
+fn svg_bitmap(g: &Gfx, svg: &[u8], h: u32, aspect: u32, colour: u32) -> Option<ID2D1Bitmap1> {
+    let svg = String::from_utf8_lossy(svg).replace("#F52524", &format!("#{colour:06X}"));
     let f: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER).ok()? };
-    let d = crate::imaging::svg::render(&f, svg.as_bytes(), h * 8, h).ok()?;
+    let d = crate::imaging::svg::render(&f, svg.as_bytes(), h * aspect, h).ok()?;
     g.bitmap(d.width, d.height, &d.frames[0].pixels).ok()
 }

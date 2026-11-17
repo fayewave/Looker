@@ -804,7 +804,10 @@ impl App {
         let x = pane.left + PANE_LEFT;
         let w = pane.right - pane.left - PANE_LEFT - PANE_RIGHT;
         let head = rect(x, pane.top + 18.0, w, 28.0);
-        g.text(&wide(section.label()), &g.fonts.page_title, head, rgb(t.text), Align::Left);
+        // (Looker Pro's page has its wordmark for a title: app/pro.rs.)
+        if section != Section::Pro {
+            g.text(&wide(section.label()), &g.fonts.page_title, head, rgb(t.text), Align::Left);
+        }
         let close = rect(head.right - 30.0, head.top, 30.0, 28.0);
         if open {
             self.hits.add(Hit::PageClose, close);
