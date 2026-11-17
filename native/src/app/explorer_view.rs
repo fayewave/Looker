@@ -70,7 +70,7 @@ const OWN_ICON: [&str; 10] = ["exe", "lnk", "url", "ico", "cur", "ani", "scr", "
 /// set to open in Looker shows Looker's because that's Windows' icon for it then). By type, by attributes only, so
 /// nothing is read; programs, shortcuts and icon files their own, unless the file is in the cloud only (reading it
 /// would download it) or on a phone.
-fn file_icon(r: &explorer::Row) -> shell_icons::Kind {
+pub(super) fn file_icon(r: &explorer::Row) -> shell_icons::Kind {
     let ext = r.path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if OWN_ICON.contains(&ext.as_str()) && !r.cloud && !r.is_device() {
         shell_icons::Kind::Path(r.path.clone())
@@ -81,7 +81,7 @@ fn file_icon(r: &explorer::Row) -> shell_icons::Kind {
 
 /// The icon a listed folder or drive gets: drives and customised folders (Desktop, Downloads, …) their own, by
 /// path; any other folder the one folder icon, never read from disk.
-fn row_icon(r: &explorer::Row) -> shell_icons::Kind {
+pub(super) fn row_icon(r: &explorer::Row) -> shell_icons::Kind {
     if r.is_device() && r.kind == Kind::Drive {
         // A phone or camera: its own icon, by the shell's name for it.
         shell_icons::Kind::Shell(r.path.to_string_lossy().into_owned())
@@ -1715,7 +1715,8 @@ impl App {
         pp.max_scroll = (n as f32 * popup_row() - list.bottom + list.top).max(0.0);
         pp.scroll = pp.scroll.min(pp.max_scroll);
         let (scroll, cursor) = (pp.scroll, pp.cursor);
-        let items: Vec<(usize, PathBuf, bool)> = pp.shown.iter().enumerate().map(|(k, &i)| (k, pp.entries[i].0.clone(), pp.entries[i].1)).collect();
+        let items: Vec<(usize, PathBuf, bool, Option<shell_icons::Kind>)> =
+            pp.shown.iter().enumerate().map(|(k, &i)| (k, pp.entries[i].0.clone(), pp.entries[i].1, pp.icons.get(i).cloned().flatten())).collect();
         let pending = pp.entries.is_empty() && pp.listed.is_some();
         g.push_clip(list);
         if items.is_empty() {
@@ -1723,7 +1724,7 @@ impl App {
             g.text(&wide(msg), &g.fonts.body, rect(list.left + 12.0, list.top, list.right - list.left - 24.0, popup_row()), rgb(raised.placeholder), Align::Left);
         }
         let first = (scroll / popup_row()).floor() as usize;
-        for (k, path, is_dir) in items.into_iter().skip(first).take(POPUP_ROWS + 1) {
+        for (k, path, is_dir, icon) in items.into_iter().skip(first).take(POPUP_ROWS + 1) {
             let row = rect(list.left, list.top + k as f32 * popup_row() - scroll, list.right - list.left, popup_row());
             self.hits.add(Hit::CrumbPopupRow(k), D2D_RECT_F { top: row.top.max(list.top), bottom: row.bottom.min(list.bottom), ..row });
             let hover = self.fades.hover(Hit::CrumbPopupRow(k), self.hover == Some(Hit::CrumbPopupRow(k)));
@@ -1734,8 +1735,11 @@ impl App {
                 g.fill_round(row, 4.0, gfx::rgba(raised.hover_fill, hover));
             }
             let ir = rect(row.left + 8.0, row.top, 18.0, popup_row());
+            // Each row's icon as the list shows it (files all had the one placeholder glyph).
             let shell = if path.parent().is_none() {
                 Some(shell_icons::Kind::Path(path.clone()))
+            } else if icon.is_some() {
+                icon
             } else if is_dir {
                 Some(shell_icons::Kind::Folder)
             } else {

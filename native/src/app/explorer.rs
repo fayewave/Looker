@@ -104,8 +104,8 @@ pub(super) enum SubFor {
 pub(super) struct Subfolders {
     pub of: SubFor,
     pub children: Vec<PathBuf>,
-    /// The files Looker can open (the popup lists those after the folders).
-    pub files: Vec<PathBuf>,
+    /// The crumb popup's folder, in its view's order: each entry, whether it's a folder, its icon.
+    pub popup: Vec<(PathBuf, bool, crate::shell_icons::Kind)>,
 }
 
 /// VEIL Transient's crumb popup: under a crumb, the folder's path in a box (selected, to type over), and its
@@ -118,8 +118,10 @@ pub(super) struct CrumbPopup {
     /// The folder listed in `entries` (None: This PC, the drives), and the listing on its way.
     pub listed: Option<PathBuf>,
     pub serial: usize,
-    /// Each entry and whether it's a folder.
+    /// Each entry and whether it's a folder, in the folder's view's order.
     pub entries: Vec<(PathBuf, bool)>,
+    /// Each entry's icon, as the list shows it (None: the drives', by path).
+    pub icons: Vec<Option<crate::shell_icons::Kind>>,
     /// The entries the typed text lets through.
     pub shown: Vec<usize>,
     pub cursor: Option<usize>,
@@ -951,15 +953,29 @@ impl Explorer {
     /// whose value isn't known (yet) go last either way; folders stay grouped.
     fn sort_local(&mut self, group: Group) {
         let Some((c, desc)) = self.look.xsort else { return };
-        let keys: Vec<SortKey> = self.rows.iter().map(|r| sort_key(r, c, self.meta.get(&explorer::norm(&r.path)))).collect();
-        let mut order: Vec<usize> = (0..self.rows.len()).collect();
+        let meta = &self.meta;
+        sort_by_column(&mut self.rows, c, desc, group, |r| meta.get(&explorer::norm(&r.path)));
+    }
+
+    /// The folder the explorer is listing, if it's a folder (not This PC or a collection).
+    pub(super) fn folder(&self) -> Option<PathBuf> {
+        self.place.as_ref().and_then(|p| p.folder()).map(Path::to_path_buf)
+    }
+}
+
+/// `rows` by column `c` over their present order (which breaks its ties): rows whose value isn't known (yet) go
+/// last either way; folders stay grouped. The list's column sort and the crumb popup's.
+fn sort_by_column<'m>(rows: &mut Vec<Row>, c: ColKind, desc: bool, group: Group, meta: impl Fn(&Row) -> Option<&'m Meta>) {
+    {
+        let keys: Vec<SortKey> = rows.iter().map(|r| sort_key(r, c, meta(r))).collect();
+        let mut order: Vec<usize> = (0..rows.len()).collect();
         let folder_rank = |r: &Row| match (group, r.is_folder()) {
             (Group::FoldersFirst, true) | (Group::FilesFirst, false) => 0,
             (Group::Mixed, _) => 0,
             _ => 1,
         };
         order.sort_by(|&a, &b| {
-            let (ra, rb) = (&self.rows[a], &self.rows[b]);
+            let (ra, rb) = (&rows[a], &rows[b]);
             folder_rank(ra).cmp(&folder_rank(rb)).then_with(|| {
                 let (ka, kb) = (&keys[a], &keys[b]);
                 match (ka, kb) {
@@ -973,14 +989,9 @@ impl Explorer {
                 }
             })
         });
-        let rows = std::mem::take(&mut self.rows);
-        let mut slots: Vec<Option<Row>> = rows.into_iter().map(Some).collect();
-        self.rows = order.into_iter().filter_map(|i| slots[i].take()).collect();
-    }
-
-    /// The folder the explorer is listing, if it's a folder (not This PC or a collection).
-    pub(super) fn folder(&self) -> Option<PathBuf> {
-        self.place.as_ref().and_then(|p| p.folder()).map(Path::to_path_buf)
+        let taken = std::mem::take(rows);
+        let mut slots: Vec<Option<Row>> = taken.into_iter().map(Some).collect();
+        *rows = order.into_iter().filter_map(|i| slots[i].take()).collect();
     }
 }
 
@@ -2813,7 +2824,7 @@ impl App {
         let mut edit = TextEdit::new(&text);
         edit.select_all();
         self.explorer.path_edit =
-            Some(CrumbPopup { field: TextField::new(edit), anchor, listed: None, serial: 0, entries: Vec::new(), shown: Vec::new(), cursor: None, scroll: 0.0, max_scroll: 0.0, opened: Instant::now(), crumb: None });
+            Some(CrumbPopup { field: TextField::new(edit), anchor, listed: None, serial: 0, entries: Vec::new(), icons: Vec::new(), shown: Vec::new(), cursor: None, scroll: 0.0, max_scroll: 0.0, opened: Instant::now(), crumb: None });
         self.popup_list(dir);
         self.explorer_focus_field(EField::Path);
     }
@@ -2831,6 +2842,7 @@ impl App {
         pp.serial += 1;
         pp.listed = dir.clone();
         pp.entries.clear();
+        pp.icons.clear();
         pp.shown.clear();
         pp.cursor = None;
         pp.scroll = 0.0;
@@ -2839,17 +2851,37 @@ impl App {
                 let drives = self.explorer.places.as_ref().map(|(_, d)| d.clone()).unwrap_or_else(explorer::drives);
                 if let Some(pp) = &mut self.explorer.path_edit {
                     pp.entries = drives.into_iter().filter(|d| !d.is_device()).map(|d| (d.path, true)).collect();
+                    pp.icons = vec![None; pp.entries.len()];
                 }
                 self.popup_filter();
             }
             Some(d) => {
                 let serial = pp.serial;
                 let hwnd = self.hwnd.0 as isize;
+                // In the order, grouping and files the folder shows in the list (its saved view, else the default).
+                let view = self.view_for(&Place::Folder(d.clone()));
                 std::thread::Builder::new()
                     .name("popup".into())
                     .spawn(move || {
-                        let (children, files) = explorer::entries(&d);
-                        let ptr = Box::into_raw(Box::new(Subfolders { of: SubFor::Popup(serial, d), children, files }));
+                        let popup = if explorer::is_server(&d) {
+                            explorer::entries(&d).0.into_iter().map(|p| (p, true, crate::shell_icons::Kind::Folder)).collect()
+                        } else {
+                            let mut rows = explorer::list(&Place::Folder(d.clone()), view.sort, view.group, &[], false);
+                            if !view.other_files {
+                                rows.retain(|r| r.kind != Kind::Other);
+                            }
+                            if let Some((c, desc)) = view.xsort {
+                                sort_by_column(&mut rows, c, desc, view.group, |_| None);
+                            }
+                            rows.into_iter()
+                                .map(|r| {
+                                    let icon = if r.is_folder() { super::explorer_view::row_icon(&r) } else { super::explorer_view::file_icon(&r) };
+                                    let dir = r.is_folder();
+                                    (r.path, dir, icon)
+                                })
+                                .collect()
+                        };
+                        let ptr = Box::into_raw(Box::new(Subfolders { of: SubFor::Popup(serial, d), children: Vec::new(), popup }));
                         unsafe {
                             if PostMessageW(Some(HWND(hwnd as _)), explorer::WM_SUBFOLDERS, WPARAM(0), LPARAM(ptr as isize)).is_err() {
                                 drop(Box::from_raw(ptr));
@@ -3158,7 +3190,7 @@ impl App {
         e.children.insert(NET_KEY.into(), Vec::new());
         let (hwnd, net_gen) = (self.hwnd.0 as isize, e.net_gen);
         let post = move |children: Vec<PathBuf>, done: bool| {
-            let ptr = Box::into_raw(Box::new(Subfolders { of: SubFor::Network(net_gen, done), children, files: Vec::new() }));
+            let ptr = Box::into_raw(Box::new(Subfolders { of: SubFor::Network(net_gen, done), children, popup: Vec::new() }));
             unsafe {
                 if PostMessageW(Some(HWND(hwnd as _)), explorer::WM_SUBFOLDERS, WPARAM(0), LPARAM(ptr as isize)).is_err() {
                     drop(Box::from_raw(ptr));
@@ -3216,7 +3248,7 @@ impl App {
             .name("subfolders".into())
             .spawn(move || {
                 let children = explorer::subfolders(&dir);
-                let ptr = Box::into_raw(Box::new(Subfolders { of, children, files: Vec::new() }));
+                let ptr = Box::into_raw(Box::new(Subfolders { of, children, popup: Vec::new() }));
                 unsafe {
                     if PostMessageW(Some(HWND(hwnd as _)), explorer::WM_SUBFOLDERS, WPARAM(0), LPARAM(ptr as isize)).is_err() {
                         drop(Box::from_raw(ptr));
@@ -3249,7 +3281,7 @@ impl App {
                 if pp.serial != serial || pp.listed.as_ref().is_none_or(|l| !explorer::same_path(l, &dir)) {
                     return;
                 }
-                pp.entries = s.children.into_iter().map(|p| (p, true)).chain(s.files.into_iter().map(|p| (p, false))).collect();
+                (pp.entries, pp.icons) = s.popup.into_iter().map(|(p, dir, icon)| ((p, dir), Some(icon))).unzip();
                 self.popup_filter();
             }
         }
