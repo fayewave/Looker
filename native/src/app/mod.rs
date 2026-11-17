@@ -1175,6 +1175,7 @@ impl App {
     }
 
     fn on_listed(&mut self, listing: Listing) {
+        crate::mediahost::want_for(listing.files().iter().filter(|f| f.supported).map(|f| f.path.as_path()));
         if self.pending_folder.as_deref().is_some_and(|f| crate::explorer::same_path(f, &listing.folder)) {
             // "Open folder": its first image becomes current, with the listing it came from.
             self.pending_folder = None;
@@ -1538,7 +1539,8 @@ impl App {
             let _ = g.commit_swap();
         }
         crate::trace::mark("switched to the hardware device");
-        // A playback host made ready on this GPU in the background, so the first video doesn't wait for one.
+        // A playback host made ready on this GPU in the background (once a folder with a video or sound shows), so
+        // the first one played doesn't wait for one.
         if let Some(g) = &self.gfx {
             crate::mediahost::warm(g.d3d());
         }

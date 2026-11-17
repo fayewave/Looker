@@ -12,8 +12,19 @@
 //! Per item 16 bytes (parent, name, next item in its folder, name length, flags), names in one UTF-8 arena where a
 //! name used many times (`index.js`, `README.md`) is stored once, and each folder's first item and modified date.
 //! Sizes and dates of files aren't kept: a search reads them for its matches only.
+//!
+//! Held in memory only around searches (3.0.90.0, the author: as little RAM as possible): `PARK_AFTER` after the last
+//! search a drive's items are let go ("parked": ~180 MB for the author's four drives), leaving the saved file and the
+//! folders changes were seen in since it was written (`dirty`). The next search loads the file again (~25 ms a
+//! drive) and reads those folders again. Parked, the watcher only notes folders.
+//! A drive whose file may be behind (`stale`: changes made while Looker was closed, too many notes, or the
+//! watcher's buffer overflowing) is caught up from the folders' dates (`refresh`) in the background when a search
+//! next loads it; the search answers from what's loaded meanwhile. Nothing is caught up at startup any more: that
+//! stat-ed every folder on every drive (C: alone 467,000, ~100 s) on each launch. An overflow used to walk the
+//! whole drive again on the watcher's own thread, which then missed changes for minutes and overflowed again: C:
+//! was walked over and over (40-180 s each, two copies of it in memory meanwhile).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -39,6 +50,17 @@ const GONE: u16 = 8;
 const NONE: u32 = u32::MAX;
 /// The saved file's layout; another number is ignored (the drive is walked again).
 const FILE_VERSION: u32 = 2;
+/// How long the items stay in memory after the last search.
+const PARK_AFTER: std::time::Duration = std::time::Duration::from_secs(90);
+/// How often the parker looks.
+const PARK_TICK: std::time::Duration = std::time::Duration::from_secs(15);
+/// A park saves the file first when more folders than this changed since it was written (else a load reads them).
+const DIRTY_SAVE: usize = 256;
+/// Past this many changed folders the drive is `stale` instead (caught up by the folders' dates, not read one by one
+/// as a search waits).
+const DIRTY_MAX: usize = 1024;
+/// The change notifications' buffer per drive (64 KB overflowed on C:).
+const WATCH_BUFFER: usize = 256 * 1024;
 
 #[derive(Clone, Copy)]
 struct Entry {
@@ -65,6 +87,19 @@ pub struct Volume {
     ready: bool,
     /// The index was switched off: its watcher stops at the next change.
     dead: bool,
+    /// Where it's saved (`index\C.lkix`); None for a folder that isn't a drive's root (tests' scratch trees).
+    file: Option<PathBuf>,
+    /// Its items are let go (the saved file plus `dirty` hold them); a search loads them again (`unpark`).
+    parked: bool,
+    /// Items, as last held (`len` while parked).
+    count: usize,
+    /// Folders (relative to the root, `a\b`, "" the root) changes were seen in since the file was written.
+    dirty: HashSet<Box<str>>,
+    /// The saved file and the notes may miss changes (made while Looker was closed, more than `DIRTY_MAX`, or an
+    /// overflow): the next search that loads it catches it up from the folders' dates (`refresh`).
+    stale: bool,
+    /// A catch-up is reading it: not parked meanwhile.
+    busy: bool,
 }
 
 fn flags_of(md: &std::fs::Metadata) -> u16 {
@@ -75,7 +110,6 @@ fn flags_of(md: &std::fs::Metadata) -> u16 {
 impl Volume {
     fn new(root: PathBuf) -> Volume {
         Volume {
-            root,
             entries: vec![Entry { parent: 0, name: 0, next: NONE, len: 0, flags: DIR }],
             names: Vec::new(),
             first: HashMap::new(),
@@ -83,12 +117,19 @@ impl Volume {
             intern: None,
             ready: false,
             dead: false,
+            file: file_for(&root),
+            parked: false,
+            count: 0,
+            dirty: HashSet::new(),
+            stale: false,
+            busy: false,
+            root,
         }
     }
 
     fn name(&self, i: u32) -> &str {
-        let e = &self.entries[i as usize];
-        std::str::from_utf8(&self.names[e.name as usize..e.name as usize + e.len as usize]).unwrap_or("")
+        let Some(e) = self.entries.get(i as usize) else { return "" };
+        self.names.get(e.name as usize..e.name as usize + e.len as usize).and_then(|b| std::str::from_utf8(b).ok()).unwrap_or("")
     }
 
     /// `name` in the arena: where it already is (while walking), else appended.
@@ -152,11 +193,14 @@ impl Volume {
 
     fn path(&self, mut i: u32) -> PathBuf {
         let mut parts = Vec::new();
-        while i != 0 {
+        while let Some(e) = self.entries.get(i as usize).filter(|_| i != 0) {
             parts.push(self.name(i));
-            i = self.entries[i as usize].parent;
+            i = e.parent;
         }
         let mut p = self.root.clone();
+        if i != 0 {
+            return p; // not an item (the index was switched off meanwhile)
+        }
         for part in parts.iter().rev() {
             p.push(part);
         }
@@ -234,7 +278,124 @@ impl Volume {
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len()
+        if self.parked { self.count } else { self.entries.len() }
+    }
+
+    /// Notes a change at `rel` (a path relative to the root): its folder is read again after a load.
+    fn note(&mut self, rel: &str) {
+        if self.stale {
+            return;
+        }
+        if self.dirty.len() >= DIRTY_MAX {
+            self.mark_stale();
+            return;
+        }
+        let (dir, _) = split(rel);
+        if !self.dirty.contains(dir) {
+            self.dirty.insert(dir.into());
+        }
+    }
+
+    /// The file and notes can't be trusted to hold every change: the notes go (a catch-up covers them).
+    fn mark_stale(&mut self) {
+        self.stale = true;
+        self.dirty = HashSet::new();
+    }
+
+    /// Lets go of the items: the saved file holds them (written first when many changes piled up since, or
+    /// there's none), the folders changed since are in `dirty` (or it's `stale`). False when it can't (no file, or
+    /// a catch-up is reading it).
+    fn park(&mut self) -> bool {
+        if self.parked {
+            return true;
+        }
+        if !self.ready || self.busy || self.dead {
+            return false;
+        }
+        let Some(f) = self.file.clone() else { return false };
+        // Stale, writing it wouldn't help: the catch-up after the next load finds what it lacks by date.
+        if !self.stale && (self.dirty.len() > DIRTY_SAVE || !f.exists()) && !self.save_clean() {
+            return false;
+        }
+        if !f.exists() {
+            return false;
+        }
+        self.count = self.entries.len();
+        self.entries = Vec::new();
+        self.names = Vec::new();
+        self.first = HashMap::new();
+        self.mtimes = Vec::new();
+        self.parked = true;
+        true
+    }
+
+    /// Loads a parked volume's items again: the saved file, then the folders changed since it was written read
+    /// again (parents first). They stay in `dirty` (the file still lacks them). False when the file won't load.
+    fn unpark(&mut self) -> bool {
+        if !self.parked {
+            return true;
+        }
+        let t = std::time::Instant::now();
+        let Some(loaded) = self.file.as_deref().and_then(|f| Volume::load(f, &self.root)) else { return false };
+        self.entries = loaded.entries;
+        self.names = loaded.names;
+        self.first = loaded.first;
+        self.mtimes = loaded.mtimes;
+        self.parked = false;
+        self.count = self.entries.len();
+        let mut dirs: Vec<Box<str>> = self.dirty.iter().cloned().collect();
+        dirs.sort_by_key(|d| d.matches('\\').count());
+        for rel in &dirs {
+            let Some(id) = self.find(rel) else { continue };
+            if self.entries[id as usize].flags & DIR == 0 {
+                continue;
+            }
+            let path = self.root.join(&**rel);
+            match std::fs::metadata(&path) {
+                Ok(md) => {
+                    let items = read_folder(&path);
+                    self.reread(id, &path, &items, md.last_write_time());
+                }
+                Err(_) => self.mark_gone(id),
+            }
+        }
+        crate::trace::mark(format!("index {} loaded again: {} items, {} folders read again, {:.0} ms", self.root.display(), self.count, dirs.len(), t.elapsed().as_secs_f64() * 1000.0));
+        true
+    }
+
+    /// Writes the file; written, nothing is dirty any more (`stale` is a catch-up's to clear).
+    fn save_clean(&mut self) -> bool {
+        if self.parked || !save(self) {
+            return false;
+        }
+        self.dirty = HashSet::new();
+        true
+    }
+
+    /// Folder `id` read again as `items` (its date now `m`): new items added (folders among them walked whole), the
+    /// ones gone marked.
+    fn reread(&mut self, id: u32, path: &Path, items: &[(String, u16, u64, bool)], m: u64) {
+        let live: HashMap<String, u32> = self.kids(id).filter(|&c| self.entries[c as usize].flags & GONE == 0).map(|c| (self.name(c).to_lowercase(), c)).collect();
+        let mut seen: HashSet<String> = HashSet::with_capacity(items.len());
+        for (name, flags, mtime, walk) in items {
+            let lower = name.to_lowercase();
+            if !live.contains_key(&lower) {
+                let c = self.add(id, name, *flags);
+                if flags & DIR != 0 {
+                    self.set_mtime(c, *mtime);
+                    if *walk {
+                        walk_into(self, c, &path.join(name));
+                    }
+                }
+            }
+            seen.insert(lower);
+        }
+        for (lower, c) in live {
+            if !seen.contains(&lower) {
+                self.mark_gone(c);
+            }
+        }
+        self.set_mtime(id, m);
     }
 
     /// Bytes held.
@@ -286,52 +447,104 @@ impl Volume {
         std::fs::rename(&tmp, to)
     }
 
+    /// The saved file's header: its item count, when it's this drive's (the startup reads only this, then parks).
+    fn saved_count(from: &Path, root: &Path) -> Option<usize> {
+        let mut r = std::io::BufReader::with_capacity(4096, std::fs::File::open(from).ok()?);
+        Some(read_header(&mut r, root)?.0)
+    }
+
+    /// Read in pieces as it goes (not the whole file first: that held it twice over while loading).
     fn load(from: &Path, root: &Path) -> Option<Volume> {
-        let mut b = Vec::new();
-        std::fs::File::open(from).ok()?.read_to_end(&mut b).ok()?;
-        let mut at = 0usize;
-        let mut take = |n: usize| -> Option<&[u8]> {
-            let s = b.get(at..at + n)?;
-            at += n;
-            Some(s)
+        let file = std::fs::File::open(from).ok()?;
+        let size = file.metadata().ok()?.len() as usize;
+        let mut r = std::io::BufReader::with_capacity(1 << 16, file);
+        let (n, header) = read_header(&mut r, root)?;
+        // Counts the file can't hold mean it isn't trusted (and nothing huge is reserved for them).
+        let mut left = size.checked_sub(header)?;
+        let mut room = |bytes: usize| -> Option<()> {
+            left = left.checked_sub(bytes)?;
+            Some(())
         };
-        let u32_ = |s: &[u8]| u32::from_le_bytes(s.try_into().unwrap());
-        if take(4)? != b"LKIX" || u32_(take(4)?) != FILE_VERSION {
-            return None;
-        }
-        let rl = u32_(take(4)?) as usize;
-        let saved_root = String::from_utf8(take(rl)?.to_vec()).ok()?;
-        if !crate::explorer::same_path(Path::new(&saved_root), root) {
-            return None;
-        }
-        let n = u32_(take(4)?) as usize;
-        let raw = take(n.checked_mul(16)?)?;
-        let entries: Vec<Entry> = raw
-            .chunks_exact(16)
-            .map(|c| Entry {
-                parent: u32_(&c[0..4]),
-                name: u32_(&c[4..8]),
-                next: u32_(&c[8..12]),
+        room(n.checked_mul(16)?)?;
+        let mut entries: Vec<Entry> = Vec::with_capacity(n);
+        let mut buf = vec![0u8; 16 * 4096];
+        while entries.len() < n {
+            let k = (n - entries.len()).min(4096);
+            r.read_exact(&mut buf[..k * 16]).ok()?;
+            entries.extend(buf[..k * 16].chunks_exact(16).map(|c| Entry {
+                parent: le32(&c[0..4]),
+                name: le32(&c[4..8]),
+                next: le32(&c[8..12]),
                 len: u16::from_le_bytes([c[12], c[13]]),
                 flags: u16::from_le_bytes([c[14], c[15]]),
-            })
-            .collect();
-        let nl = u32_(take(4)?) as usize;
-        let names = take(nl)?.to_vec();
-        let nf = u32_(take(4)?) as usize;
-        let mut first = HashMap::with_capacity(nf);
-        for c in take(nf.checked_mul(8)?)?.chunks_exact(8) {
-            first.insert(u32_(&c[0..4]), u32_(&c[4..8]));
+            }));
         }
-        let nm = u32_(take(4)?) as usize;
-        let mtimes: Vec<(u32, u64)> = take(nm.checked_mul(12)?)?.chunks_exact(12).map(|c| (u32_(&c[0..4]), u64::from_le_bytes(c[4..12].try_into().unwrap()))).collect();
+        let nl = read_u32(&mut r)? as usize;
+        room(4 + nl)?;
+        let mut names = vec![0u8; nl];
+        r.read_exact(&mut names).ok()?;
+        let nf = read_u32(&mut r)? as usize;
+        room(4 + nf.checked_mul(8)?)?;
+        let mut first = HashMap::with_capacity(nf);
+        let mut pair = [0u8; 8];
+        for _ in 0..nf {
+            r.read_exact(&mut pair).ok()?;
+            first.insert(le32(&pair[0..4]), le32(&pair[4..8]));
+        }
+        let nm = read_u32(&mut r)? as usize;
+        room(4 + nm.checked_mul(12)?)?;
+        let mut mtimes: Vec<(u32, u64)> = Vec::with_capacity(nm);
+        let mut row = [0u8; 12];
+        for _ in 0..nm {
+            r.read_exact(&mut row).ok()?;
+            mtimes.push((le32(&row[0..4]), u64::from_le_bytes(row[4..12].try_into().unwrap())));
+        }
         // A file that doesn't add up (cut short, hand-edited) isn't trusted.
         let ok = entries.iter().all(|e| (e.parent as usize) < n && (e.name as usize + e.len as usize) <= names.len() && (e.next == NONE || (e.next as usize) < n));
         if !ok || entries.is_empty() {
             return None;
         }
-        Some(Volume { root: root.to_path_buf(), entries, names, first, mtimes, intern: None, ready: true, dead: false })
+        let mut v = Volume::new(root.to_path_buf());
+        v.file = Some(from.to_path_buf());
+        v.count = entries.len();
+        v.entries = entries;
+        v.names = names;
+        v.first = first;
+        v.mtimes = mtimes;
+        v.ready = true;
+        Some(v)
     }
+}
+
+fn le32(s: &[u8]) -> u32 {
+    u32::from_le_bytes(s.try_into().unwrap())
+}
+
+fn read_u32(r: &mut impl Read) -> Option<u32> {
+    let mut b = [0u8; 4];
+    r.read_exact(&mut b).ok()?;
+    Some(u32::from_le_bytes(b))
+}
+
+/// A saved file's header up to its item count, checked against `root`: (items, header bytes).
+fn read_header(r: &mut impl Read, root: &Path) -> Option<(usize, usize)> {
+    let mut magic = [0u8; 4];
+    r.read_exact(&mut magic).ok()?;
+    if &magic != b"LKIX" || read_u32(r)? != FILE_VERSION {
+        return None;
+    }
+    let rl = read_u32(r)? as usize;
+    if rl > 4096 {
+        return None;
+    }
+    let mut rb = vec![0u8; rl];
+    r.read_exact(&mut rb).ok()?;
+    let saved_root = String::from_utf8(rb).ok()?;
+    if !crate::explorer::same_path(Path::new(&saved_root), root) {
+        return None;
+    }
+    let n = read_u32(r)? as usize;
+    Some((n, 16 + rl))
 }
 
 /// Every indexed drive.
@@ -339,12 +552,66 @@ static VOLUMES: OnceLock<RwLock<Vec<Arc<RwLock<Volume>>>>> = OnceLock::new();
 static STARTED: AtomicBool = AtomicBool::new(false);
 /// Settings > General > Search index.
 static ENABLED: AtomicBool = AtomicBool::new(true);
+/// Bumped when the index is switched off: that run's parker stops.
+static GENERATION: AtomicUsize = AtomicUsize::new(0);
+/// When a search last used the index (None: not yet this run).
+static LAST_USED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+fn touch() {
+    *LAST_USED.lock().unwrap() = Some(std::time::Instant::now());
+}
+
+fn idle() -> bool {
+    LAST_USED.lock().unwrap().is_none_or(|t| t.elapsed() >= PARK_AFTER)
+}
+
+/// `vol`'s items in memory, loaded again if parked; `busy` marks it for a catch-up (`refresh`'s own call). Else,
+/// for a search, a stale drive starts catching up in the background (the search answers from what's loaded). False
+/// when it isn't ready, or its file wouldn't load: then it's walked again (started here, once) and searches walk
+/// meanwhile.
+fn ensure_loaded(vol: &Arc<RwLock<Volume>>, busy: bool) -> bool {
+    let Ok(mut v) = vol.write() else { return false };
+    if v.dead || !v.ready {
+        return false;
+    }
+    if !v.unpark() {
+        crate::trace::mark(format!("index {}: saved file won't load, walking again", v.root.display()));
+        let root = v.root.clone();
+        *v = Volume::new(root);
+        drop(v);
+        let vol = vol.clone();
+        let _ = std::thread::Builder::new().name("index-walk".into()).spawn(move || build(&vol));
+        return false;
+    }
+    if busy {
+        v.busy = true;
+    } else if v.stale && !v.busy {
+        v.busy = true; // refresh's own `ensure_loaded` keeps it so; parking waits for it
+        let vol = vol.clone();
+        if std::thread::Builder::new().name("index-catch-up".into()).spawn(move || refresh(&vol)).is_err() {
+            v.busy = false;
+        }
+    }
+    true
+}
+
+/// Clears `busy` when a catch-up ends, however it ends.
+struct Busy<'a>(&'a Arc<RwLock<Volume>>);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut v) = self.0.write() {
+            v.busy = false;
+        }
+    }
+}
 
 /// The Search index setting: off drops the index now (its memory goes, its saved files too; searches walk), on lets
 /// it be built again.
 pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
     if !on {
+        GENERATION.fetch_add(1, Ordering::Relaxed);
         let vols: Vec<_> = volumes().write().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default();
         for v in vols {
             if let Ok(mut v) = v.write() {
@@ -373,17 +640,22 @@ fn index_dir() -> Option<PathBuf> {
     crate::settings::data_dir().map(|d| d.join("index"))
 }
 
-/// Where a drive's index is saved: `index\C.lkix`.
+/// Where a drive's index is saved: `index\C.lkix`. None for a folder that isn't a drive's root (a test's scratch
+/// tree once wrote over the real C.lkix this way).
 fn file_for(root: &Path) -> Option<PathBuf> {
+    if root.parent().is_some() {
+        return None;
+    }
     let letter = root.to_string_lossy().chars().next().filter(|c| c.is_ascii_alphabetic())?;
     Some(index_dir()?.join(format!("{}.lkix", letter.to_ascii_uppercase())))
 }
 
-fn save(v: &Volume) {
-    let Some(f) = file_for(&v.root) else { return };
+fn save(v: &Volume) -> bool {
+    let Some(f) = v.file.as_deref() else { return false };
     let t = std::time::Instant::now();
-    let r = std::fs::create_dir_all(f.parent().unwrap()).and_then(|_| v.save(&f));
-    crate::trace::mark(format!("index {} saved: {:?}, {:.0} ms", v.root.display(), r.err(), t.elapsed().as_secs_f64() * 1000.0));
+    let r = f.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| v.save(f));
+    crate::trace::mark(format!("index {} saved: {:?}, {:.0} ms", v.root.display(), r.as_ref().err(), t.elapsed().as_secs_f64() * 1000.0));
+    r.is_ok()
 }
 
 fn background() {
@@ -408,36 +680,63 @@ pub fn ensure_started() {
     if !ENABLED.load(Ordering::Relaxed) || std::env::var_os("LOOKER_NO_INDEX").is_some() || STARTED.swap(true, Ordering::Relaxed) {
         return;
     }
-    let _ = std::thread::Builder::new().name("index".into()).spawn(|| {
+    let generation = GENERATION.load(Ordering::Relaxed);
+    let _ = std::thread::Builder::new().name("index".into()).spawn(move || {
         background();
         let roots = local_drives();
-        // Saved indexes first: ready (searchable) at once.
+        // Drives with a saved index are ready (searchable: a search loads one, and catches it up) at once, parked
+        // and stale (changed while Looker was closed); the others walked.
         let vols: Vec<(Arc<RwLock<Volume>>, bool)> = roots
             .into_iter()
             .map(|root| {
-                let t = std::time::Instant::now();
-                let loaded = file_for(&root).and_then(|f| Volume::load(&f, &root));
-                if let Some(v) = &loaded {
-                    crate::trace::mark(format!("index {} loaded: {} items, {:.0} ms", root.display(), v.len(), t.elapsed().as_secs_f64() * 1000.0));
+                let mut v = Volume::new(root);
+                let saved = v.file.as_deref().and_then(|f| Volume::saved_count(f, &v.root));
+                if let Some(n) = saved {
+                    v.ready = true;
+                    v.parked = true;
+                    v.stale = true;
+                    v.count = n;
+                    v.entries = Vec::new();
                 }
-                let was = loaded.is_some();
-                (Arc::new(RwLock::new(loaded.unwrap_or_else(|| Volume::new(root)))), was)
+                (Arc::new(RwLock::new(v)), saved.is_some())
             })
             .collect();
         volumes().write().unwrap().extend(vols.iter().map(|(v, _)| v.clone()));
-        for (vol, loaded) in vols {
+        for (vol, saved) in vols {
             let w = vol.clone();
             let _ = std::thread::Builder::new().name("index-watch".into()).spawn(move || watch(&w));
-            if loaded {
-                refresh(&vol);
-            } else {
+            if !saved {
                 build(&vol);
+                // One drive in memory at a time while walking (unless a search wants it).
+                if idle() {
+                    let _ = vol.write().map(|mut v| v.park());
+                }
             }
             if !ENABLED.load(Ordering::Relaxed) {
-                break;
+                return;
             }
         }
+        park_when_idle(generation);
     });
+}
+
+/// Lets each drive's items go once no search has used them for `PARK_AFTER` (and no catch-up is reading them).
+/// Runs until the index is switched off.
+fn park_when_idle(generation: usize) {
+    loop {
+        std::thread::sleep(PARK_TICK);
+        if !ENABLED.load(Ordering::Relaxed) || GENERATION.load(Ordering::Relaxed) != generation {
+            return;
+        }
+        if !idle() {
+            continue;
+        }
+        for vol in volumes().read().map(|v| v.clone()).unwrap_or_default() {
+            if vol.read().is_ok_and(|v| !v.parked && v.ready && !v.busy) {
+                let _ = vol.write().map(|mut v| v.park());
+            }
+        }
+    }
 }
 
 /// Walks `vol`'s drive into a fresh volume on a few background-mode threads, swaps it in ready, and saves it.
@@ -526,12 +825,21 @@ fn read_folder(dir: &Path) -> Vec<(String, u16, u64, bool)> {
 /// anything changed.
 fn refresh(vol: &Arc<RwLock<Volume>>) {
     let t = std::time::Instant::now();
+    let _busy = Busy(vol);
+    if !ensure_loaded(vol, true) {
+        return;
+    }
+    // Whatever goes stale from here (an overflow) needs another catch-up.
+    if let Ok(mut v) = vol.write() {
+        v.stale = false;
+    }
+    // Ids and dates only: a path per folder (700,000 of them on the author's drives) held at once cost ~80 MB.
     let (root, dirs) = {
         let v = vol.read().unwrap();
-        let dirs: Vec<(u32, u64, PathBuf)> = v.mtimes.iter().filter(|(id, _)| v.shown_live(*id)).map(|&(id, m)| (id, m, v.path(id))).collect();
+        let dirs: Vec<(u32, u64)> = v.mtimes.iter().filter(|(id, _)| v.shown_live(*id)).copied().collect();
         (v.root.clone(), dirs)
     };
-    // The folders' dates now, on a few background threads.
+    // The folders' dates now, on a few background threads; paths made a batch at a time.
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 6);
     let chunk = dirs.len().div_ceil(threads).max(1);
     let changed: Vec<(u32, Option<u64>)> = std::thread::scope(|s| {
@@ -540,13 +848,21 @@ fn refresh(vol: &Arc<RwLock<Volume>>) {
             .map(|part| {
                 s.spawn(move || {
                     background();
-                    part.iter()
-                        .filter_map(|(id, saved, p)| match std::fs::metadata(p) {
-                            Ok(md) if md.last_write_time() == *saved => None,
-                            Ok(md) => Some((*id, Some(md.last_write_time()))),
-                            Err(_) => Some((*id, None)),
-                        })
-                        .collect::<Vec<_>>()
+                    let mut out = Vec::new();
+                    for batch in part.chunks(1024) {
+                        let paths: Vec<PathBuf> = match vol.read() {
+                            Ok(v) if !v.dead && !v.parked => batch.iter().map(|&(id, _)| v.path(id)).collect(),
+                            _ => break,
+                        };
+                        for (&(id, saved), p) in batch.iter().zip(&paths) {
+                            match std::fs::metadata(p) {
+                                Ok(md) if md.last_write_time() == saved => {}
+                                Ok(md) => out.push((id, Some(md.last_write_time()))),
+                                Err(_) => out.push((id, None)),
+                            }
+                        }
+                    }
+                    out
                 })
             })
             .collect();
@@ -557,39 +873,18 @@ fn refresh(vol: &Arc<RwLock<Volume>>) {
         let path = vol.read().unwrap().path(id);
         let items = if now.is_some() { read_folder(&path) } else { Vec::new() };
         let mut v = vol.write().unwrap();
-        if v.dead {
+        if v.dead || v.parked {
             return;
         }
         match now {
             None => v.mark_gone(id),
-            Some(m) => {
-                let mut seen: HashMap<String, ()> = HashMap::new();
-                for (name, flags, mtime, walk) in &items {
-                    seen.insert(name.to_lowercase(), ());
-                    if v.child(id, name).is_none() {
-                        let c = v.add(id, name, *flags);
-                        if flags & DIR != 0 {
-                            v.set_mtime(c, *mtime);
-                            if *walk {
-                                walk_into(&mut v, c, &path.join(name));
-                            }
-                        }
-                    }
-                }
-                let kids: Vec<u32> = v.kids(id).filter(|&c| v.entries[c as usize].flags & GONE == 0).collect();
-                for c in kids {
-                    if !seen.contains_key(&v.name(c).to_lowercase()) {
-                        v.mark_gone(c);
-                    }
-                }
-                v.set_mtime(id, m);
-            }
+            Some(m) => v.reread(id, &path, &items, m),
         }
     }
     crate::trace::mark(format!("index {} refreshed: {} of {} folders changed, {:.1} s", root.display(), n, dirs.len(), t.elapsed().as_secs_f64()));
-    if n > 0 {
-        let v = vol.read().unwrap();
-        save(&v);
+    let mut v = vol.write().unwrap();
+    if n > 0 || !v.dirty.is_empty() {
+        v.save_clean();
     }
 }
 
@@ -624,7 +919,7 @@ fn watch(vol: &Arc<RwLock<Volume>>) {
         )
     };
     let Ok(h) = h else { return };
-    let mut buf = vec![0u64; 64 * 1024 / 8];
+    let mut buf = vec![0u64; WATCH_BUFFER / 8];
     let mut renamed_from: Option<u32> = None;
     loop {
         let mut got = 0u32;
@@ -635,10 +930,14 @@ fn watch(vol: &Arc<RwLock<Volume>>) {
             break;
         }
         if got == 0 {
-            // Too much at once: the buffer overflowed. Walk the drive again.
-            if vol.read().unwrap().ready {
-                build(vol);
+            // Too much at once: the buffer overflowed. Stale: the next search catches it up from the folders' dates
+            // in the background. Never walked here: this thread must keep reading (a walk on it missed minutes of
+            // changes, so the buffer overflowed again and C: was walked over and over).
+            let mut v = vol.write().unwrap();
+            if v.ready {
+                v.mark_stale();
             }
+            renamed_from = None;
             continue;
         }
         let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, got as usize) };
@@ -663,7 +962,12 @@ fn watch(vol: &Arc<RwLock<Volume>>) {
             continue; // the walk will see the result
         }
         for (action, rel) in changes {
-            apply(&mut v, &root, action, &rel, &mut renamed_from);
+            v.note(&rel);
+            if v.parked {
+                renamed_from = None;
+            } else {
+                apply(&mut v, &root, action, &rel, &mut renamed_from);
+            }
         }
     }
     unsafe {
@@ -770,12 +1074,16 @@ fn matches(q: &Query, name: &str, dir: bool) -> bool {
 /// The matches under `roots` (one folder, or every drive), with their sizes and dates read now; None when a drive
 /// asked for isn't indexed (yet), so the caller walks instead.
 pub fn search(roots: &[PathBuf], q: &Query) -> Option<Vec<Row>> {
+    touch();
     let vols = volumes().read().ok()?.clone();
     // Which drives, and where in each a folder search starts.
     let mut plan: Vec<(Arc<RwLock<Volume>>, u32)> = Vec::new();
     if roots.len() == 1 {
         let r = &roots[0];
         let vol = vols.iter().find(|v| v.read().is_ok_and(|v| v.ready && crate::explorer::within(r, &v.root)))?.clone();
+        if !ensure_loaded(&vol, false) {
+            return None;
+        }
         let start = {
             let v = vol.read().ok()?;
             let rel = r.strip_prefix(&v.root).ok()?.to_string_lossy().into_owned();
@@ -784,6 +1092,9 @@ pub fn search(roots: &[PathBuf], q: &Query) -> Option<Vec<Row>> {
         plan.push((vol, start));
     } else {
         if vols.is_empty() || vols.iter().any(|v| !v.read().is_ok_and(|v| v.ready)) {
+            return None;
+        }
+        if !vols.iter().all(|v| ensure_loaded(v, false)) {
             return None;
         }
         plan.extend(vols.iter().map(|v| (v.clone(), 0)));
@@ -903,6 +1214,45 @@ mod tests {
         let v = loaded.read().unwrap();
         assert_eq!(live_names(&v, "photo"), ["Holiday photo.jpg", "deep photo.gif", "later photo.jpg"]);
         assert!(Volume::load(&file, Path::new(r"Q:\")).is_none(), "another drive's file isn't taken");
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Parked (items let go, the file kept), changed as notifications name changes, then loaded again: the changed
+    /// folders are read again; past `DIRTY_SAVE` changes a park writes the file first.
+    #[test]
+    fn parks_and_loads_again() {
+        let root = std::env::temp_dir().join(format!("looker-park-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a").join("b")).unwrap();
+        std::fs::write(root.join("a").join("old photo.jpg"), b"x").unwrap();
+        std::fs::write(root.join("a").join("b").join("gone photo.jpg"), b"x").unwrap();
+        let vol = Arc::new(RwLock::new(Volume::new(root.clone())));
+        build(&vol);
+        let file = root.with_extension("lkix");
+        let mut v = vol.write().unwrap();
+        v.file = Some(file.clone());
+        assert!(v.park() && v.parked && v.entries.is_empty() && v.len() == 5, "parked, the count kept");
+        assert!(file.exists(), "no file yet: written before parking");
+        // Changes while parked: only their folders are noted.
+        std::fs::write(root.join("a").join("new photo.jpg"), b"x").unwrap();
+        std::fs::create_dir_all(root.join("c")).unwrap();
+        std::fs::write(root.join("c").join("deep photo.jpg"), b"x").unwrap();
+        std::fs::remove_dir_all(root.join("a").join("b")).unwrap();
+        for rel in [r"a\new photo.jpg", "c", r"a\b"] {
+            v.note(rel);
+        }
+        assert!(v.unpark() && !v.parked);
+        assert_eq!(live_names(&v, "photo"), ["deep photo.jpg", "new photo.jpg", "old photo.jpg"]);
+        assert_eq!(v.dirty.len(), 2, "kept: the file still lacks them");
+        // Many changes: the park writes the file, and nothing is dirty after.
+        for i in 0..=DIRTY_SAVE {
+            v.note(&format!(r"x{i}\y"));
+        }
+        assert!(v.park() && v.dirty.is_empty());
+        assert!(v.unpark());
+        assert_eq!(live_names(&v, "photo"), ["deep photo.jpg", "new photo.jpg", "old photo.jpg"]);
+        drop(v);
         let _ = std::fs::remove_file(&file);
         let _ = std::fs::remove_dir_all(&root);
     }

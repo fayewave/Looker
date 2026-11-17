@@ -345,6 +345,7 @@ impl App {
     }
 
     pub(super) fn on_column_listed(&mut self, id: u64, mut rows: Vec<Row>) {
+        crate::mediahost::want_for(rows.iter().filter(|r| r.kind == Kind::Image).map(|r| r.path.as_path()));
         if !self.explorer.look.other_files {
             rows.retain(|r| r.kind != Kind::Other);
         }

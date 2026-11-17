@@ -1696,6 +1696,7 @@ impl App {
             self.current_changed();
         }
         let mut rows = l.rows;
+        crate::mediahost::want_for(rows.iter().filter(|r| r.kind == Kind::Image).map(|r| r.path.as_path()));
         if !self.explorer.look.other_files {
             rows.retain(|r| r.kind != Kind::Other);
         }

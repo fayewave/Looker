@@ -369,12 +369,49 @@ fn tracks(r: &mut wire::R) -> Option<Vec<Track>> {
 
 /// Gets a playback host ready on the window's GPU in the background (once per process): its D3D11 device made and
 /// the shim loaded, so the first video opens without that (~0.2 s).
+/// The window's hardware device is ready: a media host is warmed on its adapter once something wants one
+/// (`want_for`). Not before (3.0.90.0, RAM audit): a warm host held ~14 MB of memory, ~64 MB committed and 10 MB
+/// of video memory for the whole run, in sessions that never played anything.
 pub fn warm(dev: &ID3D11Device) {
+    let Some(luid) = (unsafe { dev.cast::<IDXGIDevice>().ok().and_then(|d| d.GetAdapter().ok()).and_then(|a| a.GetDesc().ok()) }).map(|d| d.AdapterLuid) else { return };
+    *WARM_ON.lock().unwrap() = Some((luid.LowPart, luid.HighPart));
+    if WANTED.load(std::sync::atomic::Ordering::Relaxed) {
+        start_warm();
+    }
+}
+
+/// A folder showing (`paths`) has a video or a sound in it: the first one played needn't wait for a host.
+pub fn want_for<'a>(paths: impl IntoIterator<Item = &'a Path>) {
+    use std::sync::atomic::Ordering;
+    if WANTED.load(Ordering::Relaxed) {
+        return;
+    }
+    // By extension alone (`of_path` may open a `.ts`: not on the UI thread for every row).
+    let media = |p: &Path| {
+        let Some(ext) = p.extension().and_then(|e| e.to_str()).filter(|e| e.len() <= 16) else { return false };
+        let mut low = [0u8; 16];
+        low[..ext.len()].copy_from_slice(ext.as_bytes());
+        low[..ext.len()].make_ascii_lowercase();
+        let ext = std::str::from_utf8(&low[..ext.len()]).ok();
+        matches!(crate::format::from_extension(ext), crate::format::Format::Video | crate::format::Format::Audio)
+    };
+    if paths.into_iter().any(media) {
+        WANTED.store(true, Ordering::Relaxed);
+        start_warm();
+    }
+}
+
+static WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The hardware adapter's LUID, once `warm` has seen it.
+static WARM_ON: std::sync::Mutex<Option<(u32, i32)>> = std::sync::Mutex::new(None);
+
+fn start_warm() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     if !crate::decodehost::active() {
         return;
     }
-    let Some(luid) = (unsafe { dev.cast::<IDXGIDevice>().ok().and_then(|d| d.GetAdapter().ok()).and_then(|a| a.GetDesc().ok()) }).map(|d| d.AdapterLuid) else { return };
+    let Some((low, high)) = *WARM_ON.lock().unwrap() else { return };
+    let luid = LUID { LowPart: low, HighPart: high };
     ONCE.call_once(|| {
         let _ = std::thread::Builder::new().name("media-warm".into()).spawn(move || {
             let fields = |w: &mut wire::W| {
