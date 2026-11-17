@@ -807,11 +807,13 @@ impl App {
                 }
             }
         }
+        let mut hovers: Vec<(Tool, f32)> = Vec::new();
         for &(tool, glyph, r) in &tools {
             let enabled = self.tool_enabled(tool);
             let id = Hit::Tool(tool);
             self.hits.add(id, r);
             let st = self.state(id, enabled);
+            hovers.push((tool, if st.pressed { 0.0 } else { st.hover }));
             if let Some(&(_, b)) = boxes.iter().find(|(gr, _)| Self::tool_joined(tool) && *gr == Self::tool_group(tool)) {
                 let on = match tool {
                     Tool::Info => self.info_shown(),
@@ -862,10 +864,13 @@ impl App {
         }
         // The joined boxes' outlines and the hairlines between their segments, over the segments' fills.
         for (group, b) in boxes {
-            let mut segs: Vec<(D2D_RECT_F, bool)> = tools
+            let mut segs: Vec<(D2D_RECT_F, bool, f32)> = tools
                 .iter()
                 .filter(|(x, _, _)| Self::tool_group(*x) == group)
-                .map(|&(x, _, r)| (r, matches!(x, Tool::Info if self.info_shown()) || matches!(x, Tool::Strip if self.strip_shown()) || matches!(x, Tool::Explorer if self.explorer_shown())))
+                .map(|&(x, _, r)| {
+                    let on = matches!(x, Tool::Info if self.info_shown()) || matches!(x, Tool::Strip if self.strip_shown()) || matches!(x, Tool::Explorer if self.explorer_shown());
+                    (r, on, hovers.iter().find(|h| h.0 == x).map_or(0.0, |h| h.1))
+                })
                 .collect();
             segs.sort_by(|a, b| a.0.left.total_cmp(&b.0.left));
             let enabled = tools.iter().any(|(x, _, _)| Self::tool_group(*x) == group && self.tool_enabled(*x));
@@ -883,7 +888,28 @@ impl App {
         self.after_zoom();
     }
 
+    /// The status row. Under the list it goes with the preview: faded out as the band slides shut and kept inside
+    /// it (it stayed put until the band was gone, then vanished at once).
     pub(super) fn draw_status(&mut self, g: &Gfx) {
+        if !self.preview_below() {
+            return self.draw_status_row(g);
+        }
+        let (w, h) = self.size_dip();
+        let top = self.preview_band_top();
+        // Gone before the toolbar, coming down with the band's top, reaches it: out between 160 and 90 DIPs of
+        // band showing (fully open bands are at least `PREVIEW_BAND_MIN`, 160).
+        let k = (((h - top) - 90.0) / 70.0).clamp(0.0, 1.0);
+        if k <= 0.01 {
+            return;
+        }
+        g.push_clip(rect(0.0, top, w, (h - top).max(0.0)));
+        g.push_fade(k, 1.0, 0.0, 0.0);
+        self.draw_status_row(g);
+        g.pop_fade();
+        g.pop_clip();
+    }
+
+    fn draw_status_row(&mut self, g: &Gfx) {
         let (_, h) = self.size_dip();
         // A photo's camera and exposure come from its EXIF (read once per file, as the info card does).
         if self.placeholder.is_none() && self.viewer.current_entry().is_some_and(|c| !matches!(c.format, format::Format::Video | format::Format::Audio | format::Format::Model | format::Format::Text)) {

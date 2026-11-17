@@ -13,7 +13,8 @@ use super::*;
 use crate::motion::Ease;
 use crate::shell_icons;
 
-pub(super) const STRIP_H: f32 = 32.0;
+/// The tab strip's height (its tabs 4 less: 31 since 3.0.57.0, the author "a tad taller"; it was 32, the title bar's).
+pub(super) const STRIP_H: f32 = 35.0;
 /// The explorer's tab in front: a wash of the accent from its top, fading out down through the buttons and crumbs
 /// under it (2026-11-16; 0.10 until 2026-11-17, "a bit brighter", then 0.16 until 3.0.54.0, "a tad brighter"),
 /// this strong at the top, gone `WASH_BELOW` DIPs under the strip.

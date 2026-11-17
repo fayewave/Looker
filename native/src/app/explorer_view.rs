@@ -17,7 +17,7 @@ use crate::shell_icons;
 pub(super) fn row_h() -> f32 { crate::gfx::tsr(26.0) }
 const NAV: f32 = 28.0;
 /// The tab strip's height (VEIL Transient's).
-const STRIP_H: f32 = 32.0;
+const STRIP_H: f32 = super::tabstrip::STRIP_H;
 /// The sidebar column's width range (its width is the user's, `Settings::sidebar_width`).
 pub(super) const SIDEBAR_MIN: f32 = 150.0;
 pub(super) const SIDEBAR_MAX: f32 = 420.0;
@@ -1277,10 +1277,10 @@ impl App {
         if !scrolling {
             self.explorer.side_scroll = side_scroll; // a section folded shut: no scrolling past the end
         }
-        // Each heading keeps 8 above it (the gap between sections). With nothing over the sidebar (a Looker View
-        // window's card, under its own title bar) the first heading's box sits 6 under the card's top, as it does off
-        // its left edge (it started 14 down, too low); under the title bar's row it keeps the gap.
-        let lead = if only.is_none() && (self.view_only || !self.chrome()) { -2.0 } else { 6.0 };
+        // Each heading keeps 8 above it (the gap between sections). The first heading's box sits 6 under the
+        // sidebar's top (the card's, or the title bar's row in an explorer window), as it does off its left edge
+        // (it started 14 down, too low; Looker View first, then the explorer windows too).
+        let lead = if only.is_none() { -2.0 } else { 6.0 };
         let origin = r.top + lead - side_scroll;
         let drag = self.explorer.section_drag.as_ref().filter(|d| d.active).map(|d| (d.sec, d.y - d.grab));
         let dragged = drag.and_then(|(sec, _)| blocks.iter().position(|b| b.0 == sec));
@@ -1473,7 +1473,9 @@ impl App {
                         ui::stroke(g, box_, 4.0, gfx::rgba(t.accent, hover));
                     }
                     let (c, chev) = if pressed { (t.on_accent, t.on_accent) } else if hovered { (t.text, t.label) } else { (t.label, t.placeholder) };
-                    g.text(&[it.glyph], &g.fonts.small_icons, rect(hr.left, hr.top, 16.0, row_h()), rgb(c), Align::Center);
+                    // The section's icon a size up from the text's (12 read small beside the
+                    // rows' 16 DIP icons).
+                    g.text(&[it.glyph], &g.fonts.body_icons, rect(hr.left, hr.top, 16.0, row_h()), rgb(c), Align::Center);
                     g.text(&wide(&it.label), &g.fonts.overline, rect(hr.left + 24.0, hr.top, hr.right - hr.left - 48.0, row_h()), rgb(c), Align::Left);
                     let closed = self.settings.sidebar_closed.contains(sec);
                     let open = blocks.iter().position(|b| b.0 == *sec).map_or(1.0, |k| opens[k]);

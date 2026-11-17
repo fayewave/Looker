@@ -293,36 +293,39 @@ pub fn segment(g: &Gfx, b: D2D_RECT_F, r: D2D_RECT_F, on: bool, s: &State) -> D2
     fg
 }
 
-/// `segs`: the box's buttons left to right, each with whether it's on.
-pub fn group_edges(g: &Gfx, b: D2D_RECT_F, segs: &[(D2D_RECT_F, bool)], enabled: bool) {
+/// `segs`: the box's buttons left to right, each with whether it's on and how hovered (0..1). A hovered button's
+/// edges turn to the accent as a lone button's outline does (the joined ones only filled).
+pub fn group_edges(g: &Gfx, b: D2D_RECT_F, segs: &[(D2D_RECT_F, bool, f32)], enabled: bool) {
     let t = theme::t();
     let k = if enabled { 1.0 } else { 0.45 };
     let px = g.px();
     stroke(g, b, 5.0, faded(rgb(t.divider), k));
     for pair in segs.windows(2) {
-        let ((_, a_on), (r, b_on)) = (pair[0], pair[1]);
+        let ((_, a_on, _), (r, b_on, _)) = (pair[0], pair[1]);
         if !a_on && !b_on {
             let x = g.snap(r.left - px / 2.0);
             g.fill(D2D_RECT_F { left: x, right: x + px, ..b }, faded(rgb(t.divider), k));
         }
     }
-    for (i, &(r, on)) in segs.iter().enumerate() {
-        if !on {
+    for (i, &(r, on, hover)) in segs.iter().enumerate() {
+        let hover = if enabled { hover } else { 0.0 };
+        if !on && hover <= 0.0 {
             continue;
         }
-        let accent = faded(rgb(t.accent), k);
+        let accent = if on { faded(rgb(t.accent), k) } else { mix(t.divider, t.accent, hover) };
         g.push_clip(r);
         stroke(g, b, 5.0, accent);
         g.pop_clip();
         // Two on side by side share one line between them, drawn by the left one (each drew its own: a double
         // line).
+        // A hovered one leaves a line it shares with an on neighbour to that neighbour.
         let left_on = i > 0 && segs[i - 1].1;
         let right_on = segs.get(i + 1).is_some_and(|s| s.1);
         if r.left > b.left + 0.5 && !left_on {
             let x = g.snap(r.left);
             g.fill(D2D_RECT_F { left: x, right: x + px, ..r }, accent);
         }
-        if r.right < b.right - 0.5 {
+        if r.right < b.right - 0.5 && (on || !right_on) {
             // On whole device pixels, one wide, as the outline is (straddling two it read thicker).
             let x = if right_on { g.snap(r.right - px / 2.0) } else { g.snap(r.right - px) };
             let line = D2D_RECT_F { left: x, right: x + px, ..r };

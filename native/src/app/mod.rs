@@ -182,7 +182,7 @@ const RIGHT_TOOLS: &[(Tool, u16)] = &[
     (Tool::Strip, 0xE90E),
     (Tool::Info, 0xE946),
     (Tool::Fullscreen, 0xE740),
-    (Tool::ClosePreview, 0xE89F),
+    (Tool::ClosePreview, 0xE711), // an X (2026-11-17; it was the panel-close glyph)
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
