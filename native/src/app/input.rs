@@ -730,12 +730,20 @@ impl App {
                             Some(Hit::ExplorerCommand(i)) => self.explorer_command(i, r.unwrap_or_default()),
                             Some(Hit::TitleLogo) => self.logo_menu(r.unwrap_or_default()),
                             Some(Hit::RailIcon(s)) => self.rail_click(s),
-                            Some(Hit::CrumbChevron(i)) => self.crumb_popup(i + 1, r.unwrap_or_default()),
+                            Some(h @ Hit::CrumbChevron(i)) => {
+                                if !self.popup_toggled_off(h) {
+                                    self.crumb_popup(i + 1, r.unwrap_or_default());
+                                }
+                            }
                             Some(Hit::CrumbPopupRow(i)) => self.popup_pick(i),
                             Some(Hit::CrumbPopupUp) => self.popup_up(),
                             Some(Hit::CrumbPopupClose) => self.close_popup(),
                             Some(Hit::PathClear) => self.popup_clear(),
-                            Some(Hit::CrumbArea) => self.explorer_edit_path(),
+                            Some(Hit::CrumbArea) => {
+                                if !self.popup_toggled_off(Hit::CrumbArea) {
+                                    self.explorer_edit_path();
+                                }
+                            }
                             Some(Hit::ColHeader(c)) => self.header_click(c as usize),
                             Some(Hit::ExplorerFilterClear) => {
                                 self.explorer.filter.edit.clear();
@@ -776,7 +784,11 @@ impl App {
                             Some(Hit::ExplorerBack) => self.explorer_back(),
                             Some(Hit::ExplorerSignIn) => self.explorer_sign_in(),
                             Some(Hit::ExplorerForward) => self.explorer_forward(),
-                            Some(Hit::Crumb(i)) => self.crumb_click(i),
+                            Some(Hit::Crumb(i)) => {
+                                if !self.popup_toggled_off(Hit::Crumb(i)) {
+                                    self.crumb_click(i);
+                                }
+                            }
                             Some(Hit::CrumbMore) => self.open_crumb_menu(),
                             Some(Hit::PageClose) => self.close_page(),
                             Some(Hit::PageNav(i)) => self.page_section(i as usize),

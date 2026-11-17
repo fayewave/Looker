@@ -595,6 +595,8 @@ pub(super) struct Explorer {
     /// The list's visible area as last drawn (above the floating bar): a drag over it drops into the folder showing,
     /// and it's what lights up then, as VEIL Transient's list does.
     pub(super) drop_area: Option<D2D_RECT_F>,
+    /// The press under way closed the popup of what it's on (a crumb, its chevron): its click doesn't reopen it.
+    pub(super) popup_toggled: Option<Hit>,
     /// A grid view's shape this frame (`explorer_grid.rs`); None in Details and the columns.
     pub(super) grid: Option<super::explorer_grid::Grid>,
     /// Where the sidebar ends this frame, while the explorer shows: the title bar's "Looker" sits in the sidebar's
@@ -770,6 +772,7 @@ impl Explorer {
             marquee: None,
             list_geom: None,
             drop_area: None,
+            popup_toggled: None,
             grid: None,
             title_right: None,
             side_edge: None,
@@ -4935,6 +4938,15 @@ impl App {
         self.explorer.hidden_crumbs.clone()
     }
 
+    /// The click on `h` ends a press that closed its own popup (`explorer_press_focus`): nothing more to do.
+    pub(super) fn popup_toggled_off(&mut self, h: Hit) -> bool {
+        if self.explorer.popup_toggled == Some(h) {
+            self.explorer.popup_toggled = None;
+            return true;
+        }
+        false
+    }
+
     /// A crumb was clicked: an ancestor lists; the last one (where you are) turns into the path, to type over.
     pub(super) fn crumb_click(&mut self, i: usize) {
         let Some(place) = self.explorer.place.clone() else { return };
@@ -5002,6 +5014,15 @@ impl App {
         if matches!(h, Some(Hit::MenuItem(_) | Hit::MenuSurface | Hit::MenuSwatch(..) | Hit::DialogSurface | Hit::DialogButton(_) | Hit::DialogField | Hit::DialogFieldClear)) {
             return;
         }
+        // A press on the crumb (its chevron, the crumbs' empty end) whose popup is open closes it below, and the click
+        // it ends in mustn't open it again (it reopened at once).
+        let last = self.explorer.place.as_ref().map(|p| explorer::crumbs(p).len().saturating_sub(1));
+        self.explorer.popup_toggled = match (h, self.explorer.path_edit.as_ref().and_then(|p| p.crumb)) {
+            (Some(Hit::Crumb(i)), Some(c)) if c == i && Some(i) == last => h,
+            (Some(Hit::CrumbChevron(i)), Some(c)) if c == i + 1 => h,
+            (Some(Hit::CrumbArea), Some(c)) if Some(c) == last => h,
+            _ => None,
+        };
         let keep = match self.explorer.field {
             Some(EField::Filter) => matches!(h, Some(Hit::ExplorerFilter | Hit::ExplorerFilterClear)),
             Some(EField::Rename) => h == Some(Hit::ExplorerRename),
