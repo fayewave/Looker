@@ -173,9 +173,10 @@ pub const TITLE_ICON_BUTTON: f32 = 28.0;
 /// Ink between the title bar's mark and the wordmark beside it, in DIPs (6 was a touch close),
 /// clear of the icon button's hover box.
 pub const TITLE_WORDMARK_GAP: f32 = 8.0;
-/// The title wordmark sits this far above its cap height's centring on the mark ("sliiightly
-/// upwards"; a pixel at 100 %).
-pub const TITLE_WORDMARK_RAISE: f32 = 1.0;
+/// The title wordmark sits this far above its cap height's centring on the mark: none. At 100 % (the author's 1440p) that
+/// centring is 9.55 px down; snapped, it drew at 10 and read low ("sliiightly upwards", 2026-11-17), raised a pixel
+/// it drew at 9 and read high (2026-11-18). Placed to the quarter pixel since (the raster carries the fraction): 9.5.
+pub const TITLE_WORDMARK_RAISE: f32 = 0.0;
 
 const LEFT_TOOLS: &[(Tool, u16)] = &[
     (Tool::Previous, 0xE76B),
@@ -2028,6 +2029,8 @@ pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: 
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        // A key just turned Looker Pro on: the explorer opens in a new process (pro.rs).
+        pro::reopen_if_asked();
         // Settings were saved on WM_CLOSE and the trace flushed on WM_DESTROY; nothing is left to tear down.
         // ExitProcess would run every DLL's detach first (the GPU driver's among them), keeping the process,
         // and with it the single-instance mutex, alive ~4.5 s after the window is gone: a photo opened in

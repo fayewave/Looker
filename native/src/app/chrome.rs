@@ -712,19 +712,26 @@ impl App {
         let b = super::TITLE_ICON_BUTTON;
         let icon_button = rect(cx - b / 2.0, cy - b / 2.0, b, b);
         // The wordmark beside it in an explorer window, over the open sidebar's corner: its cap
-        // height centred on the mark's middle, then `TITLE_WORDMARK_RAISE` up ("sliiightly upwards"),
+        // height centred on the mark's middle, then `TITLE_WORDMARK_RAISE` up, placed to the quarter pixel,
         // `TITLE_WORDMARK_GAP` of ink between them. As the sidebar folds to its strip it fades out with the room,
         // leaving the icon alone.
         let mut wordmark = None;
+        // Its ink's top to the quarter pixel: the whole pixel above, and the rest baked into the raster.
+        let scale = 96.0 / g.dpi;
+        let ink_h = super::landing::title_wordmark_px(g) as f32 * scale;
+        let top = (cy - ink_h * super::landing::TITLE_WORDMARK_BODY - TITLE_WORDMARK_RAISE) / scale;
+        let (mut row, mut quarters) = (top.floor(), ((top - top.floor()) * 4.0).round() as u32);
+        if quarters == 4 {
+            (row, quarters) = (row + 1.0, 0);
+        }
         if !self.view_only
             && let Some(side) = self.explorer.title_right
-            && let Some(wm) = self.title_wordmark(g, logo)
+            && let Some(wm) = self.title_wordmark(g, logo, quarters)
         {
             let px = unsafe { wm.GetPixelSize() };
-            let scale = 96.0 / g.dpi;
             let (ww, wh) = (px.width as f32 * scale, px.height as f32 * scale);
             let x = g.snap(g.snap(cx - s / 2.0) + s + TITLE_WORDMARK_GAP);
-            let y = g.snap(cy - wh * super::landing::TITLE_WORDMARK_BODY - TITLE_WORDMARK_RAISE);
+            let y = row * scale;
             let need = x + ww + TITLE_WORDMARK_GAP * 3.0;
             let k = ((side - super::explorer_view::RAIL_W) / (need - super::explorer_view::RAIL_W)).clamp(0.0, 1.0);
             if k > 0.0 {

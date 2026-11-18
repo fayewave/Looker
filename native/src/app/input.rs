@@ -1805,6 +1805,11 @@ impl App {
                     self.on_settings_sync();
                     Some(LRESULT(0))
                 }
+                // Test hook (test runs only): wparam 1 = a key just turned Pro on (the new process unlocked).
+                super::pro::WM_LICENCE if wp.0 == 1 && multi::test_run() => {
+                    self.test_reopen_as_pro();
+                    Some(LRESULT(0))
+                }
                 super::pro::WM_LICENCE => {
                     self.on_licence();
                     Some(LRESULT(0))

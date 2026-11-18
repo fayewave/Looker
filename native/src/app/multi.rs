@@ -89,6 +89,11 @@ fn viewer_count() -> usize {
     VIEWERS.lock().unwrap().len()
 }
 
+/// Every window open is a Looker View window (free Looker's only kind).
+pub(super) fn only_viewers() -> bool {
+    count() > 0 && viewer_count() == count()
+}
+
 /// `settings::save` wrote the file: the other windows take the shared settings.
 pub(crate) fn saved(s: &Settings) {
     let me = HANDLING.get();

@@ -38,8 +38,8 @@ pub(super) fn title_wordmark_h(xh: f32) -> f32 {
 pub(super) struct Landing {
     /// The wordmark rasterized for (dpi, colour, bitmap).
     wordmark: Option<(f32, u32, ID2D1Bitmap1)>,
-    /// The title bar's, for (dpi, colour, bitmap).
-    title: Option<(f32, u32, ID2D1Bitmap1)>,
+    /// The title bar's, for (dpi, colour, quarter pixels down, bitmap).
+    title: Option<(f32, u32, u32, ID2D1Bitmap1)>,
     /// Settings > Looker Pro's, for (dpi, colour, bitmap).
     pro: Option<(f32, u32, ID2D1Bitmap1)>,
 }
@@ -84,18 +84,37 @@ impl App {
     }
 
     /// The title bar's wordmark in `colour`, rasterized at its own size (whole device pixels tall, so it's drawn
-    /// 1:1 and stays crisp).
-    pub(super) fn title_wordmark(&mut self, g: &Gfx, colour: u32) -> Option<ID2D1Bitmap1> {
-        if let Some((dpi, c, bmp)) = &self.landing.title {
-            if *dpi == g.dpi && *c == colour {
+    /// 1:1 and stays crisp), its ink `quarters` quarter pixels down inside a raster one pixel taller: placed between
+    /// pixels where whole ones put it a touch high or low (2026-11-18, at 100 %).
+    pub(super) fn title_wordmark(&mut self, g: &Gfx, colour: u32, quarters: u32) -> Option<ID2D1Bitmap1> {
+        if let Some((dpi, c, q, bmp)) = &self.landing.title {
+            if *dpi == g.dpi && *c == colour && *q == quarters {
                 return Some(bmp.clone());
             }
         }
-        let px = (title_wordmark_h(TITLE_WORDMARK_XH) * g.dpi / 96.0).round().max(1.0) as u32;
-        let bmp = wordmark_bitmap(g, px, colour)?;
-        self.landing.title = Some((g.dpi, colour, bmp.clone()));
+        let px = title_wordmark_px(g);
+        let bmp = shifted_wordmark_bitmap(g, px, colour, quarters as f32 / 4.0)?;
+        self.landing.title = Some((g.dpi, colour, quarters, bmp.clone()));
         Some(bmp)
     }
+}
+
+/// The title wordmark's ink height `g`'s pixels, as `title_wordmark` rasterizes it.
+pub(super) fn title_wordmark_px(g: &Gfx) -> u32 {
+    (title_wordmark_h(TITLE_WORDMARK_XH) * g.dpi / 96.0).round().max(1.0) as u32
+}
+
+/// The wordmark `h` pixels tall in `colour`, `down` of a pixel lower inside a raster `h + 1` tall: its SVG's canvas
+/// grown by a pixel's worth and its viewBox started that share of a pixel higher.
+fn shifted_wordmark_bitmap(g: &Gfx, h: u32, colour: u32, down: f32) -> Option<ID2D1Bitmap1> {
+    let text = String::from_utf8_lossy(WORDMARK);
+    let (w, vh) = crate::imaging::svg::intrinsic_size(&text)?;
+    let start = text.find("<svg")?;
+    let end = start + text[start..].find('>')?;
+    let unit = vh / h as f64;
+    let (tall, off) = (vh + unit, down as f64 * unit);
+    let svg = format!("<svg width=\"{w}\" height=\"{tall}\" viewBox=\"0 {} {w} {tall}\" xmlns=\"http://www.w3.org/2000/svg\"{}", -off, &text[end..]);
+    svg_bitmap(g, svg.as_bytes(), h + 1, 8, colour)
 }
 
 /// The wordmark `h` pixels tall in `colour` (the text's): the SVG's red swapped before rendering.
