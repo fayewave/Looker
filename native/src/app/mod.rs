@@ -2009,7 +2009,8 @@ pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: 
         };
         RegisterClassExW(&class);
         // A file opened from Windows opens in a Looker View window (multi.rs); main gave it the viewer's settings.
-        let view_only = path.is_some();
+        // Free Looker's windows are all Looker View windows (app/pro.rs).
+        let view_only = path.is_some() || !crate::licence::pro();
         let opened = open_window(Opening { path, launch, launch_keys, settings, placement, pool, gfx: GfxSource::Thread(gfx_thread), place: None, first: true, view_only });
         if opened.is_none() {
             panic!("CreateWindowExW");

@@ -110,11 +110,13 @@ pub(super) struct NewWindow {
     placement: Placement,
     place: Option<Place>,
     file: Option<PathBuf>,
+    /// A Looker View window even with no file (free Looker's windows: app/pro.rs).
+    viewer: bool,
 }
 
 /// Opens the window asked for (`wndproc`, with no App borrowed).
 pub(super) fn open(req: Box<NewWindow>) {
-    let NewWindow { settings, placement, place, file } = *req;
+    let NewWindow { settings, placement, place, file, viewer } = *req;
     let workers = std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1).clamp(2, 4));
     let pool = Pool::start(workers);
     let monitor = unsafe { MonitorFromRect(&placement.rect, MONITOR_DEFAULTTONEAREST) };
@@ -122,7 +124,7 @@ pub(super) fn open(req: Box<NewWindow>) {
     // The file's first decodes start now, while the window is made (as at launch: main.rs).
     let launch_keys = file.as_deref().map(|p| super::submit_launch(&pool, &settings, &placement, p)).unwrap_or_default();
     let opening = super::Opening {
-        view_only: file.is_some(),
+        view_only: file.is_some() || viewer,
         path: file.clone(),
         launch: crate::instance::Launch::File(file),
         launch_keys,
@@ -175,6 +177,18 @@ impl App {
             .or_else(|| self.explorer.place.clone())
             .or_else(|| self.current_path().and_then(Path::parent).map(|f| Place::Folder(f.to_path_buf())))
             .unwrap_or(Place::Computer);
+        // Explorer windows are Looker Pro's: free Looker opens a Looker View window, its file list at the place.
+        if !crate::licence::pro() {
+            let mut base = self.settings.clone();
+            if let Some(disk) = settings::last_saved() {
+                base.viewer = disk.viewer;
+            }
+            let mut settings = base.as_viewer();
+            let placement = cascaded(super::initial_placement(&settings), viewer_count() as i32);
+            let r = placement.rect;
+            settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
+            return self.ask_window(NewWindow { settings, placement, place: Some(place), file: None, viewer: true });
+        }
         let placement = self.cascade();
         let mut settings = self.explorer_settings();
         // It starts with one tab, at the place.
@@ -185,7 +199,7 @@ impl App {
         settings.split = 0;
         let r = placement.rect;
         settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
-        self.ask_window(NewWindow { settings, placement, place: Some(place), file: None });
+        self.ask_window(NewWindow { settings, placement, place: Some(place), file: None, viewer: false });
     }
 
     /// The settings an explorer window opened from this one starts with: a viewer window's own placement and panels
@@ -214,7 +228,7 @@ impl App {
         let placement = cascaded(placement, viewer_count() as i32);
         let r = placement.rect;
         settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
-        self.ask_window(NewWindow { settings, placement, place: None, file: Some(file) });
+        self.ask_window(NewWindow { settings, placement, place: None, file: Some(file), viewer: true });
     }
 
     fn ask_window(&self, req: NewWindow) {
@@ -253,6 +267,10 @@ impl App {
     pub(super) fn open_window_at(&mut self, place: Place) {
         self.explorer_go(place, true);
         self.open_as_explorer(None, false);
+        // A Looker View window (free Looker): the card beside the viewer, no browse mode to jump to.
+        if self.view_only {
+            return;
+        }
         self.explorer.browse.jump([1.0]);
         let full = self.explorer.full.target();
         self.explorer.full.jump(full);

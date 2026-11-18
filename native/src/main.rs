@@ -105,12 +105,13 @@ fn main() {
         trace::mark("handed to the running instance");
         return;
     }
-    // A file opened from Windows opens in a Looker View window: the viewer windows' placement and panels.
-    let settings = if path.is_some() { settings::load().as_viewer() } else { settings::load() };
-    explorer::set_show_hidden(settings.explorer_hidden);
     // Looker Pro's licence, read and checked before anything Pro starts (no network unless a key is stored).
     licence::init(app::wake_for_licence);
     app::release_folders_if_free();
+    // A file opened from Windows opens in a Looker View window: the viewer windows' placement and panels. So does
+    // every window of free Looker, as Looker 2 opened: explorer windows are Looker Pro's.
+    let settings = if path.is_some() || !licence::pro() { settings::load().as_viewer() } else { settings::load() };
+    explorer::set_show_hidden(settings.explorer_hidden);
     index::set_enabled(settings.search_index && licence::pro());
     gfx::preset_text_scale(settings.text_scale);
     let placement = app::initial_placement(&settings);
