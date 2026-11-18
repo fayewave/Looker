@@ -2,7 +2,7 @@
 //! that rides round a button's edge. Drawn on Settings' Looker Pro button.
 //!
 //! What border-beam's CSS does, done per pixel here: a window that turns about the button's middle once every
-//! 1.96 s (a conic gradient: nothing at 0-30 %, rising to full over 30-52 %, full to 80 %, gone by 95 %) shows
+//! 4 s (border-beam's 1.96 s, slowed; a conic gradient: nothing at 0-30 %, rising to full over 30-52 %, full to 80 %, gone by 95 %) shows
 //! two layers. The edge, a 1 DIP ring coloured by fixed rainbow spots (radial ellipses placed round the box)
 //! under a white glint that turns with the window (opacity 0.26 dark, 0.12 light); and a glow inside, fainter
 //! spots plus an inset white shadow (9 px blur, 1 px spread), only within 28 DIPs of the edges (0.42 / 0.26).
@@ -26,8 +26,8 @@ pub(super) const TIMER_BEAM: usize = 23;
 /// About 60 frames a second (Windows' timers round to ~15.6 ms anyway).
 pub(super) const BEAM_TICK_MS: u32 = 16;
 
-/// One turn of the window, in seconds (border-beam's default).
-const TURN_SECS: f32 = 1.96;
+/// One turn of the window, in seconds (border-beam's default is 1.96: the author wanted it slower, 2026-11-18).
+const TURN_SECS: f32 = 4.0;
 /// The hue's swing there and back, in seconds, and how far it goes each way.
 const HUE_SECS: f32 = 12.0;
 const HUE_RANGE: f32 = 30.0;
