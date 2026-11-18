@@ -7,6 +7,7 @@ mod accent;
 mod archive;
 mod actions;
 mod batchedit;
+mod beam;
 mod chrome;
 mod clean;
 mod document;
@@ -830,6 +831,9 @@ pub struct App {
     /// Keeps the open folder's listing (navigation, strip, counter) live.
     folder_watch: Option<(PathBuf, crate::explorer::Watcher)>,
     landing: landing::Landing,
+    /// Settings' Looker Pro button's border beam (beam.rs), and whether its timer runs.
+    beam: beam::Beam,
+    beam_ticking: bool,
     /// The Settings card, while open or fading away.
     page: Option<page::Page>,
     /// After Reset Looker, closing must not save the window placement again.
@@ -1538,6 +1542,7 @@ impl App {
         }
         self.thumbs.device_lost();
         self.landing.device_lost();
+        self.beam.device_lost();
         self.preview_device_lost();
         self.for_bands(|a| a.preview_device_lost());
         self.icon = None;
@@ -1846,6 +1851,8 @@ fn open_window(o: Opening) -> Option<*mut App> {
             pending_cover: None,
             folder_watch: None,
             landing: landing::Landing::new(),
+            beam: beam::Beam::new(),
+            beam_ticking: false,
             page: None,
             skip_placement_save: false,
             wheel_acc: 0.0,

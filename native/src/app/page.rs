@@ -768,6 +768,7 @@ impl App {
         g.text(&wide("Settings"), &g.fonts.page_title, rect(side.left + 22.0, side.top + 18.0, SIDEBAR_W - 34.0, 28.0), rgb(t.text), Align::Left);
         let current = self.page.as_ref().map(|p| p.section);
         let mut y = side.top + PANE_HEAD;
+        let mut beam_animates = false;
         for (i, sec) in Section::ALL.into_iter().enumerate() {
             let r = rect(side.left + 12.0, y, SIDEBAR_W - 24.0, item_h());
             let id = Hit::PageNav(i as u8);
@@ -783,6 +784,10 @@ impl App {
             if on > 0.0 {
                 g.fill_round(r, 5.0, gfx::rgba(t.selected, on));
             }
+            // Looker Pro's button: a rainbow light riding its edge (beam.rs), under its label.
+            if sec == Section::Pro {
+                beam_animates = self.beam.draw(g, r, 5.0, t.dark);
+            }
             let fg = theme::mix(t.label, t.text, on.max(hov));
             g.text(&[sec.icon()], &g.fonts.small_icons, rect(r.left + 6.0, r.top, 24.0, item_h()), fg, Align::Center);
             g.text(&wide(sec.label()), &g.fonts.body, rect(r.left + 38.0, r.top, r.right - r.left - 42.0, item_h()), fg, Align::Left);
@@ -792,6 +797,7 @@ impl App {
             }
             y += item_h();
         }
+        self.beam_timer(beam_animates && open);
     }
 
     /// The picked section's rows. True while they move.

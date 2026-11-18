@@ -1419,6 +1419,7 @@ impl App {
                         TIMER_UPGRADE => self.upgrade(),
                         clean::TIMER_CLEAN => self.on_clean_timer(),
                         TIMER_CARET => self.blink_caret(),
+                        beam::TIMER_BEAM => self.on_beam_timer(),
                         textview::TIMER_TEXT => self.text_poll(),
                         TIMER_EXPLORER => self.explorer_changed_due(),
                         explorer::TIMER_LOADING => {
