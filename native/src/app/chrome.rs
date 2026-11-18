@@ -569,7 +569,8 @@ impl App {
         // Looker draws solid over it ("super bright" inactive), in the colours the active window
         // comes to over the blur (`theme::glass_inactive_variant`).
         theme::set_glass(g.glass() && self.fullscreen.is_none(), self.active, g.space().is_scrgb());
-        let hole = (theme::glass() && self.edit.is_none()).then(|| self.explorer_glass_rect()).flatten();
+        // (Rounded as the card is: `ui::glass_card`'s 10. Past the window's edges, an explorer window's corners don't show.)
+        let hole = (theme::glass() && self.edit.is_none()).then(|| self.explorer_glass_rect()).flatten().map(|r| (r, 10.0));
         let mut keep = Vec::new();
         if hole.is_some() && self.preview_below() {
             let (l, r) = self.band_span();

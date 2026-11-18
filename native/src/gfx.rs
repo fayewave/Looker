@@ -675,9 +675,10 @@ impl Gfx {
 
     /// Starts a frame with the photo layer: `bg` fills the window, at `alpha` with Mica (Windows' backdrop shows
     /// through), and `hole` is left clear (the explorer's card, whose own see-through fill goes there, so the
-    /// page doesn't show through it twice), but for `keep` (the previews' bands cut out of the card). Under scRGB,
-    /// `begin_ui` must follow once the photo layer is drawn.
-    pub fn begin(&self, bg: u32, alpha: f32, hole: Option<D2D_RECT_F>, keep: &[D2D_RECT_F]) {
+    /// page doesn't show through it twice), with its corners rounded as the card's (a Looker View window's card
+    /// floats, rounded all round: cleared square, its corners showed sharp while glass was on), but for `keep`
+    /// (the previews' bands cut out of the card). Under scRGB, `begin_ui` must follow once the photo layer is drawn.
+    pub fn begin(&self, bg: u32, alpha: f32, hole: Option<(D2D_RECT_F, f32)>, keep: &[D2D_RECT_F]) {
         let alpha = if self.glass { alpha.clamp(0.0, 1.0) } else { 1.0 };
         self.glass_frame.set(alpha < 1.0);
         let frame = self.frame.get() + 1;
@@ -694,9 +695,9 @@ impl Gfx {
             self.dev.dc.BeginDraw();
             let page = D2D1_COLOR_F { a: alpha, ..self.photo_rgb(bg) };
             self.dev.dc.Clear(Some(&page));
-            if let (true, Some(h)) = (alpha < 1.0, hole) {
+            if let (true, Some((h, radius))) = (alpha < 1.0, hole) {
                 self.dev.dc.SetTransform(&windows_numerics::Matrix3x2::identity());
-                self.fill_copy(h, D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 });
+                self.fill_round_copy(h, radius, D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 });
                 for k in keep {
                     self.fill_copy(*k, page);
                 }
