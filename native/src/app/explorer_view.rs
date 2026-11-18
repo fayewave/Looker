@@ -602,9 +602,7 @@ impl App {
         }
         // While the box moves over them the commands take no clicks (they'd sit over the box's).
         let cmd_hits = self.hits.len();
-        // The command row is Looker Pro's (app/pro.rs).
-        let commands: &[(u16, &str)] = if crate::licence::pro() { &COMMANDS } else { &[] };
-        for (i, &(glyph, label)) in commands.iter().enumerate() {
+        for (i, &(glyph, label)) in COMMANDS.iter().enumerate() {
             let i = i as u8;
             let w = if label.is_empty() { NAV } else { 22.0 + g.measure(&wide(label), &g.fonts.body) + 24.0 };
             if cx + w > limit {
