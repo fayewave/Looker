@@ -207,6 +207,11 @@ impl State {
     pub const IDLE: State = State { hover: 0.0, pressed: false, enabled: true };
 }
 
+/// The subtle buttons' hover wash (`Kind::Subtle`, `link_fill`: the explorer's command row and nav buttons, crumbs,
+/// paths), of `t.ink`, and while pressed. Was 0.06 / 0.04 (brighter).
+const SUBTLE_HOVER: f32 = 0.12;
+const SUBTLE_PRESSED: f32 = 0.08;
+
 /// Draws a button's frame in `r` and returns its content colour.
 pub fn button_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLOR_F {
     frame(g, r, 5.0, kind, s)
@@ -240,7 +245,7 @@ pub fn frame(g: &Gfx, r: D2D_RECT_F, radius: f32, kind: Kind, s: &State) -> D2D1
             faded(rgb(t.on_accent), k)
         }
         Kind::Subtle => {
-            let a = if pressed { 0.04 } else { 0.06 * h };
+            let a = if pressed { SUBTLE_PRESSED } else { SUBTLE_HOVER * h };
             if a > 0.0 {
                 g.fill_round(r, radius, rgba(t.ink, a));
             }
@@ -363,7 +368,7 @@ pub fn stroke(g: &Gfx, r: D2D_RECT_F, radius: f32, c: D2D1_COLOR_F) {
 
 /// The wash behind a text link (a breadcrumb, a path): fades in with the hover.
 pub fn link_fill(g: &Gfx, r: D2D_RECT_F, hover: f32, pressed: bool) {
-    let a = if pressed { 0.04 } else { 0.06 * hover };
+    let a = if pressed { SUBTLE_PRESSED } else { SUBTLE_HOVER * hover };
     if a > 0.0 {
         g.fill_round(r, 4.0, rgba(theme::t().ink, a));
     }
