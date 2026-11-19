@@ -872,12 +872,12 @@ impl App {
         // What it holds now, once it holds anything.
         let mb = crate::index::bytes() >> 20;
         let held = if mb > 0 { format!(" Now {mb} MB in memory.") } else { String::new() };
-        let desc = format!("Looker keeps an index of your drives' file names for instant search: built in the background and saved, about 30 MB per million files on disk, held in memory only for a minute or two after a search.{held} Off: searches read the folders.{tag}");
+        let desc = format!("Looker keeps an index of your drives' file names for instant search: built in the background and saved, about 30 MB per million files on disk, held in memory only for a minute or two after a search.{held}{tag}");
         let r = rows.switch_row(g, "Search index", &desc);
         self.switch(g, r, Setting::SearchIndex, self.settings.search_index && pro, open);
-        let r = rows.switch_row(g, "Remember window size and position", "Off: Looker opens a standard-size window in the middle of the screen");
+        let r = rows.switch_row(g, "Remember window size and position", "");
         self.switch(g, r, Setting::Window, self.settings.remember_window, open);
-        let r = rows.switch_row(g, "Folder icon on the taskbar", "Each window's taskbar button shows the icon of the folder it has open, as File Explorer's does. Off: always Looker's icon");
+        let r = rows.switch_row(g, "Folder icon on the taskbar", "Each window's taskbar button shows the icon of the folder it has open, as File Explorer's does");
         self.switch(g, r, Setting::TaskbarIcon, self.settings.taskbar_folder_icon, open);
     }
 
@@ -894,9 +894,9 @@ impl App {
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Slideshow, open);
         let r = rows.switch_row(g, "Show other files in the thumbnail strip", "Files Looker can't open appear greyed out, and the arrow keys stop on them too");
         self.switch(g, r, Setting::StripOther, self.settings.strip_other_files, open);
-        let r = rows.switch_row(g, "Checkerboard behind transparency", "Shows which parts of a picture are see-through. Off: a plain background");
+        let r = rows.switch_row(g, "Checkerboard behind transparency", "Shows which parts of a picture are see-through");
         self.switch(g, r, Setting::Checkerboard, self.settings.checkerboard, open);
-        let r = rows.switch_row(g, "Checkerboard behind videos", "Off: a plain background");
+        let r = rows.switch_row(g, "Checkerboard behind videos", "");
         self.switch(g, r, Setting::CheckerboardVideo, self.settings.checkerboard_video, open);
     }
 
@@ -930,9 +930,9 @@ impl App {
         self.text_size_stepper(g, right_part(r, 120.0, 30.0), open);
         let r = rows.row_room(g, "Interface size", "Everything bigger or smaller: text, icons, buttons and panels. Photos at 100% still show every pixel as one", 144.0, 0.0);
         self.ui_scale_stepper(g, right_part(r, 120.0, 30.0), open);
-        let r = rows.row(g, "Window backdrop", "Acrylic: frosted glass, blurring what's behind the window. Off: solid colours");
+        let r = rows.row(g, "Window backdrop", "Acrylic: frosted glass, blurring what's behind the window");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Backdrop, open);
-        let r = rows.switch_row(g, "Solid status bar", "A solid bar behind the file details at the bottom. Off: they sit on the photo");
+        let r = rows.switch_row(g, "Solid status bar", "A solid bar behind the file details at the bottom");
         self.switch(g, r, Setting::BarsOpaque, self.settings.bars_opaque, open);
     }
 
