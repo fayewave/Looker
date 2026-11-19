@@ -49,6 +49,7 @@ pub(super) enum Setting {
     Zoom,
     Cache,
     Window,
+    TaskbarIcon,
     Checkerboard,
     CheckerboardVideo,
     Backdrop,
@@ -522,6 +523,7 @@ impl App {
         }
         let s = &mut self.settings;
         match which {
+            Setting::TaskbarIcon => s.taskbar_folder_icon = !s.taskbar_folder_icon,
             Setting::Window => {
                 s.remember_window = !s.remember_window;
                 if !s.remember_window {
@@ -875,6 +877,8 @@ impl App {
         self.switch(g, r, Setting::SearchIndex, self.settings.search_index && pro, open);
         let r = rows.switch_row(g, "Remember window size and position", "Off: Looker opens a standard-size window in the middle of the screen");
         self.switch(g, r, Setting::Window, self.settings.remember_window, open);
+        let r = rows.switch_row(g, "Folder icon on the taskbar", "Each window's taskbar button shows the icon of the folder it has open, as File Explorer's does. Off: always Looker's icon");
+        self.switch(g, r, Setting::TaskbarIcon, self.settings.taskbar_folder_icon, open);
     }
 
     /// How any file shows (Photos until 3.1.10.0, 2026-11-20: its rows were never photos' alone), the

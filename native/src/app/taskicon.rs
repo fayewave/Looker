@@ -42,7 +42,7 @@ fn kind_of(place: Option<&Place>) -> Option<Kind> {
 impl App {
     /// Called as the title is: the window's icon to the place's, once its pixels are in (each arrival redraws).
     pub(super) fn sync_task_icon(&mut self) {
-        let want = if self.view_only { None } else { kind_of(self.explorer.place.as_ref()) };
+        let want = if self.view_only || !self.settings.taskbar_folder_icon { None } else { kind_of(self.explorer.place.as_ref()) };
         if want == self.task_icon.shown {
             return;
         }

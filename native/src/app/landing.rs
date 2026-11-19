@@ -42,17 +42,20 @@ pub(super) struct Landing {
     title: Option<(f32, u32, u32, ID2D1Bitmap1)>,
     /// Settings > Looker Pro's, for (dpi, colour, bitmap).
     pro: Option<(f32, u32, ID2D1Bitmap1)>,
+    /// Its PRO letters alone (white, the same raster as `pro`), for (dpi, bitmap, their box as shares of it).
+    pro_letters: Option<(f32, ID2D1Bitmap1, [f32; 4])>,
 }
 
 impl Landing {
     pub fn new() -> Landing {
-        Landing { wordmark: None, title: None, pro: None }
+        Landing { wordmark: None, title: None, pro: None, pro_letters: None }
     }
 
     pub fn device_lost(&mut self) {
         self.wordmark = None;
         self.title = None;
         self.pro = None;
+        self.pro_letters = None;
     }
 }
 
@@ -81,6 +84,83 @@ impl App {
         let bmp = svg_bitmap(g, PRO_WORDMARK, (WORDMARK_H * g.dpi / 96.0).round() as u32, 12, colour)?;
         self.landing.pro = Some((g.dpi, colour, bmp.clone()));
         Some(bmp)
+    }
+
+    /// The Looker Pro wordmark's PRO letters alone, white, in a raster the same size as `pro_wordmark_bitmap`'s (so
+    /// they sit over its own), and their box as shares of it (left, top, right, bottom): the beam lights them
+    /// (beam.rs `TextBeam`). The SVG's rightmost path is PRO.
+    pub(super) fn pro_letters(&mut self, g: &Gfx) -> Option<(ID2D1Bitmap1, [f32; 4])> {
+        if let Some((dpi, bmp, b)) = &self.landing.pro_letters {
+            if *dpi == g.dpi {
+                return Some((bmp.clone(), *b));
+            }
+        }
+        let text = String::from_utf8_lossy(PRO_WORDMARK);
+        let (vw, vh) = crate::imaging::svg::intrinsic_size(&text)?;
+        // Each <path .../> and the box of its coordinates (they come in x, y pairs).
+        let mut paths = Vec::new();
+        let mut at = 0;
+        while let Some(i) = text[at..].find("<path") {
+            let start = at + i;
+            let end = start + text[start..].find("/>")? + 2;
+            let el = &text[start..end];
+            let d = el.find(" d=\"").map(|j| &el[j + 4..])?;
+            let d = &d[..d.find('"')?];
+            // Absolute commands only (the export's M, L, Q, H, V, Z): H takes an x, V a y, the rest x, y pairs.
+            let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+            let (mut cmd, mut want_y) = ('M', false);
+            let mut num = String::new();
+            let mut take = |num: &mut String, cmd: char, want_y: &mut bool| {
+                if let Ok(v) = num.parse::<f64>() {
+                    let is_y = match cmd {
+                        'H' => false,
+                        'V' => true,
+                        _ => std::mem::replace(want_y, !*want_y),
+                    };
+                    if is_y {
+                        y0 = y0.min(v);
+                        y1 = y1.max(v);
+                    } else {
+                        x0 = x0.min(v);
+                        x1 = x1.max(v);
+                    }
+                }
+                num.clear();
+            };
+            for ch in d.chars() {
+                if ch.is_ascii_alphabetic() {
+                    take(&mut num, cmd, &mut want_y);
+                    cmd = ch;
+                    want_y = false;
+                } else if ch == '-' && !num.is_empty() {
+                    take(&mut num, cmd, &mut want_y);
+                    num.push(ch);
+                } else if ch.is_ascii_digit() || ch == '.' || ch == '-' {
+                    num.push(ch);
+                } else {
+                    take(&mut num, cmd, &mut want_y);
+                }
+            }
+            take(&mut num, cmd, &mut want_y);
+            paths.push((start, end, [x0, y0, x1, y1]));
+            at = end;
+        }
+        let pro = paths.iter().max_by(|a, b| a.2[0].total_cmp(&b.2[0]))?;
+        let mut only = String::new();
+        let mut last = 0;
+        for p in &paths {
+            only.push_str(&text[last..p.0]);
+            if p.0 == pro.0 {
+                only.push_str(&text[p.0..p.1]);
+            }
+            last = p.1;
+        }
+        only.push_str(&text[last..]);
+        let bmp = svg_bitmap(g, only.as_bytes(), (WORDMARK_H * g.dpi / 96.0).round() as u32, 12, 0xFFFFFF)?;
+        let b = pro.2;
+        let share = [(b[0] / vw) as f32, (b[1] / vh) as f32, (b[2] / vw) as f32, (b[3] / vh) as f32];
+        self.landing.pro_letters = Some((g.dpi, bmp.clone(), share));
+        Some((bmp, share))
     }
 
     /// The title bar's wordmark in `colour`, rasterized at its own size (whole device pixels tall, so it's drawn

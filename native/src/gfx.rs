@@ -2897,11 +2897,11 @@ fn e_u32(e: &ID2D1Effect, index: u32, v: u32) -> Result<()> {
     unsafe { e.SetValue(index, D2D1_PROPERTY_TYPE_UINT32, &v.to_le_bytes()) }
 }
 
-fn set_u32(e: &ID2D1Effect, index: u32, v: u32) -> Result<()> {
+pub(crate) fn set_u32(e: &ID2D1Effect, index: u32, v: u32) -> Result<()> {
     unsafe { e.SetValue(index, D2D1_PROPERTY_TYPE_ENUM, &v.to_le_bytes()) }
 }
 
-fn set_f32(e: &ID2D1Effect, index: u32, v: f32) -> Result<()> {
+pub(crate) fn set_f32(e: &ID2D1Effect, index: u32, v: f32) -> Result<()> {
     unsafe { e.SetValue(index, D2D1_PROPERTY_TYPE_FLOAT, &v.to_le_bytes()) }
 }
 
