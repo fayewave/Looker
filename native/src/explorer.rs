@@ -111,6 +111,16 @@ pub fn is_bin_target(p: &Path) -> bool {
     p.as_os_str() == BIN_TARGET
 }
 
+/// What a place is bookmarked as (`Settings::bookmarks`): a folder's path, or `BIN_TARGET` for the Recycle Bin.
+///  Nothing else can be bookmarked.
+pub fn bookmark_key(p: &Place) -> Option<PathBuf> {
+    match p {
+        Place::Folder(f) => Some(f.clone()),
+        Place::RecycleBin => Some(PathBuf::from(BIN_TARGET)),
+        _ => None,
+    }
+}
+
 impl Place {
     pub fn name(&self) -> String {
         match self {
@@ -691,19 +701,25 @@ impl Group {
 pub enum SideSection {
     Bookmarks,
     Collections,
+    /// The cloud services' folders (OneDrive, Dropbox...: Explorer's pinned namespace entries), out of Places
+    /// since 3.1.7.0.
+    Cloud,
     Places,
     Network,
     History,
 }
 
 impl SideSection {
-    /// History last; Network after Places, as Explorer's (2026-11-10).
-    pub const DEFAULT: [SideSection; 5] = [SideSection::Bookmarks, SideSection::Collections, SideSection::Places, SideSection::Network, SideSection::History];
+    /// History last; Network after Places, as Explorer's (2026-11-10); Cloud above Places,
+    /// where Explorer has them (2026-11-19).
+    pub const DEFAULT: [SideSection; 6] =
+        [SideSection::Bookmarks, SideSection::Collections, SideSection::Cloud, SideSection::Places, SideSection::Network, SideSection::History];
 
     fn key(self) -> &'static str {
         match self {
             SideSection::Bookmarks => "bookmarks",
             SideSection::Collections => "collections",
+            SideSection::Cloud => "cloud",
             SideSection::Places => "places",
             SideSection::Network => "network",
             SideSection::History => "history",
@@ -711,7 +727,8 @@ impl SideSection {
     }
 
     /// The settings' list: the known sections in its order, once each. Any missing (one added since the list was
-    /// saved) goes in after the section it follows by default, so Network lands under Places, not at the end.
+    /// saved) goes in after the section it follows by default, so Network lands under Places, not at the end;
+    /// Cloud (its folders were Places' first rows) goes in right above Places.
     pub fn parse_list(s: &str) -> Vec<SideSection> {
         let mut out: Vec<SideSection> = Vec::new();
         for k in s.split(',') {
@@ -723,6 +740,12 @@ impl SideSection {
         }
         for (i, x) in SideSection::DEFAULT.into_iter().enumerate() {
             if !out.contains(&x) {
+                if x == SideSection::Cloud {
+                    if let Some(at) = out.iter().position(|&o| o == SideSection::Places) {
+                        out.insert(at, x);
+                        continue;
+                    }
+                }
                 let at = SideSection::DEFAULT[..i].iter().rev().find_map(|p| out.iter().position(|o| o == p)).map_or(0, |j| j + 1);
                 out.insert(at, x);
             }
@@ -2020,11 +2043,12 @@ mod tests {
     fn new_sections_land_by_their_default_neighbour() {
         use SideSection::*;
         // Saved before Network existed: it goes under Places, wherever Places was dragged.
-        assert_eq!(SideSection::parse_list("bookmarks,collections,places,history"), vec![Bookmarks, Collections, Places, Network, History]);
-        assert_eq!(SideSection::parse_list("places,history,bookmarks,collections"), vec![Places, Network, History, Bookmarks, Collections]);
+        // Saved before Cloud: it goes right above Places.
+        assert_eq!(SideSection::parse_list("bookmarks,collections,places,history"), vec![Bookmarks, Collections, Cloud, Places, Network, History]);
+        assert_eq!(SideSection::parse_list("places,history,bookmarks,collections"), vec![Cloud, Places, Network, History, Bookmarks, Collections]);
+        assert_eq!(SideSection::parse_list("bookmarks,places,network,collections,history"), vec![Bookmarks, Cloud, Places, Network, Collections, History]);
         assert_eq!(SideSection::parse_list(""), SideSection::DEFAULT.to_vec());
-        assert_eq!(SideSection::parse_list("history"), vec![Bookmarks, Collections, Places, Network, History]);
-    }
+        assert_eq!(SideSection::parse_list("history"), vec![Bookmarks, Collections, Cloud, Places, Network, History]);    }
 
     #[test]
     fn network_paths() {

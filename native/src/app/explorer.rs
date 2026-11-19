@@ -3082,7 +3082,11 @@ impl App {
                     }
                     let bookmarks = self.settings.bookmarks.clone();
                     for b in bookmarks {
-                        self.push_tree(&mut out, "b", &b, explorer::folder_name(&b), 0xE8B7, 1);
+                        if explorer::is_bin_target(&b) {
+                            out.push(SideItem { depth: 1, glyph: 0xE74D, tint: None, label: explorer::RECYCLE_BIN_NAME.into(), target: SideTarget::Place(Place::RecycleBin), node: None, expanded: false });
+                        } else {
+                            self.push_tree(&mut out, "b", &b, explorer::folder_name(&b), 0xE8B7, 1);
+                        }
                     }
                 }
                 SideSection::Collections => {
@@ -3106,14 +3110,22 @@ impl App {
                         }
                     }
                 }
+                SideSection::Cloud => {
+                    // The cloud services' folders, as Explorer's sidebar has them, in a
+                    // section of their own (2026-11-19); none, no heading (as History).
+                    self.read_places();
+                    let cloud = self.explorer.cloud.clone();
+                    if !cloud.is_empty() {
+                        out.push(heading(sec, "Cloud", 0xE753));
+                        for c in cloud {
+                            self.push_tree(&mut out, "c", &c.path, c.name, 0xE753, 1);
+                        }
+                    }
+                }
                 SideSection::Places => {
                     out.push(heading(sec, "Places", 0xE7F4));
                     self.read_places();
                     let (known, drives) = self.explorer.places.clone().unwrap_or_default();
-                    // The cloud folders first, as Explorer's sidebar has them.
-                    for c in self.explorer.cloud.clone() {
-                        self.push_tree(&mut out, "c", &c.path, c.name, 0xE753, 1);
-                    }
                     for (name, path, glyph) in known {
                         self.push_tree(&mut out, "p", &path, name, glyph, 1);
                     }

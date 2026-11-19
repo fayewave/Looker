@@ -1252,9 +1252,15 @@ fn menu_room(bounds: D2D_RECT_F) -> f32 {
     (bounds.bottom - bounds.top - 8.0).max(menu_row() * 4.0)
 }
 
+/// Whether a menu's labels start after an icon column: any row with a glyph or Windows' own icon (a submenu of
+/// Windows' rows alone, Send to's, has only icons: without them counted the labels ran over them, 3.1.7.0).
+fn icon_column<A>(entries: &[Entry<A>]) -> bool {
+    entries.iter().any(|e| matches!(e, Entry::Item(i) if i.glyph.is_some() || i.icon.is_some()) || matches!(e, Entry::Sub(Some(_), ..)))
+}
+
 impl<A: Copy> Menu<A> {
     pub fn natural_width(g: &Gfx, entries: &[Entry<A>]) -> f32 {
-        let icons = entries.iter().any(|e| matches!(e, Entry::Item(i) if i.glyph.is_some()) || matches!(e, Entry::Sub(Some(_), ..)));
+        let icons = icon_column(entries);
         let checks = entries.iter().any(|e| matches!(e, Entry::Item(i) if i.check.is_some()));
         let label_x = if icons { MENU_LABEL_X_ICONS } else { MENU_LABEL_X };
         let mut w = MENU_MIN_W;
@@ -1633,7 +1639,7 @@ impl<A: Copy> Menu<A> {
         shadow(g, panel, 8.0);
         g.fill_round(panel, 8.0, rgb(raised.popup));
         stroke(g, panel, 8.0, rgb(raised.divider));
-        let icons = self.entries.iter().any(|e| matches!(e, Entry::Item(i) if i.glyph.is_some()) || matches!(e, Entry::Sub(Some(_), ..)));
+        let icons = icon_column(&self.entries);
         let checks = self.entries.iter().any(|e| matches!(e, Entry::Item(i) if i.check.is_some()));
         let label_x = if icons { MENU_LABEL_X_ICONS } else { MENU_LABEL_X };
         let mut y = panel.top + MENU_PAD_TOP - self.scroll_now();

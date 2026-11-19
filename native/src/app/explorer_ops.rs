@@ -695,6 +695,8 @@ impl App {
             e.push(item(Action::OpenInNewTab, 0xE8A0, "Open in new tab", None, true));
             e.push(item(Action::OpenInNewWindow, 0xE78B, "Open in new window", None, true));
             e.push(Entry::Separator);
+            let marked = self.settings.is_bookmarked(Path::new(explorer::BIN_TARGET));
+            e.push(item(Action::Bookmark, if marked { 0xE840 } else { 0xE718 }, if marked { "Remove bookmark" } else { "Bookmark" }, None, true));
             e.push(item(Action::EmptyBin, 0xE74D, "Empty Recycle Bin\u{2026}", None, true));
         }
         if let Place::Folder(f) = &p {
@@ -779,7 +781,7 @@ impl App {
             return;
         }
         // Bookmarking the folder listed heads the Bookmarks (it was a button of its own).
-        if let Some(f) = self.explorer.folder().filter(|_| !collections) {
+        if let Some(f) = self.bookmarkable().filter(|_| !collections) {
             let marked = self.settings.is_bookmarked(&f);
             e.insert(0, item(Action::Bookmark, if marked { 0xE738 } else { 0xE710 }, if marked { "Remove bookmark" } else { "Add bookmark" }, None, true));
             e.insert(1, Entry::Separator);
@@ -898,6 +900,11 @@ impl App {
         if self.dual_on() {
             e.push(item(Action::TabToOtherPane, 0xE8AB, "Move to next pane", None, true));
         }
+        if self.tab_place(i) == Some(Place::RecycleBin) {
+            let marked = self.settings.is_bookmarked(Path::new(explorer::BIN_TARGET));
+            e.push(Entry::Separator);
+            e.push(item(Action::Bookmark, if marked { 0xE840 } else { 0xE718 }, if marked { "Remove bookmark" } else { "Bookmark" }, None, true));
+        }
         if let Some(Place::Folder(f)) = self.tab_place(i) {
             let marked = self.settings.is_bookmarked(&f);
             e.push(Entry::Separator);
@@ -976,10 +983,15 @@ impl App {
 
     /// Bookmarks the folder showing (or takes it off).
     pub(super) fn explorer_toggle_bookmark(&mut self, folder: Option<PathBuf>) {
-        let Some(f) = folder.or_else(|| self.explorer.folder()) else { return };
+        let Some(f) = folder.or_else(|| self.bookmarkable()) else { return };
         let on = self.settings.toggle_bookmark(&f);
         settings::save(&self.settings);
         self.show_toast(if on { "Bookmarked" } else { "Bookmark removed" }, false);
+    }
+
+    /// What the place showing is bookmarked as: its folder, or the Recycle Bin's `BIN_TARGET`.
+    fn bookmarkable(&self) -> Option<PathBuf> {
+        self.explorer.folder().or_else(|| self.explorer.place.as_ref().filter(|p| **p == Place::RecycleBin).and_then(explorer::bookmark_key))
     }
 
     /// Windows' own Properties window for a file or folder.
@@ -1057,6 +1069,8 @@ impl App {
             (Action::Colour(c), MenuKind::Tab(_)) => self.colour_paths(paths, c),
             (Action::Favourite, _) => self.explorer_favourite(),
             (Action::Colour(c), _) => self.explorer_colour(c),
+            (Action::Bookmark, MenuKind::Side(p)) => self.explorer_toggle_bookmark(explorer::bookmark_key(&p)),
+            (Action::Bookmark, MenuKind::Tab(i)) => self.explorer_toggle_bookmark(self.tab_place(i).as_ref().and_then(explorer::bookmark_key)),
             (Action::Bookmark, _) => self.explorer_toggle_bookmark(first),
             (Action::CopyPath, _) => {
                 if let Some(p) = first {
