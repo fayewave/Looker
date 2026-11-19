@@ -551,11 +551,12 @@ pub const FOCUS_STRENGTH: f32 = 0.5;
 /// none is dimmed without it (2026-11-13 to -15): the others' selection is grey and their cursor hidden. `k` is the
 /// panel's keyboard fade, 1 with it.
 
-/// A selected row's fill: the accent tint while its panel has the keyboard, a neutral grey without.
+/// A selected row's fill: the accent tint while its panel has the keyboard, a neutral grey without (26 % ink since
+/// 3.1.9.0, 2026-11-19: brighter, so another pane's selection still reads; was 14 %).
 pub fn selected_fill(k: f32) -> D2D1_COLOR_F {
     let t = theme::t();
     let d = theme::glass_dim();
-    let (a, b) = (theme::mix(t.sidebar, t.ink, 0.14 * d), rgb(theme::dim(t.selected, d)));
+    let (a, b) = (theme::mix(t.sidebar, t.ink, 0.26 * d), rgb(theme::dim(t.selected, d)));
     let k = k.clamp(0.0, 1.0);
     D2D1_COLOR_F { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k, a: 1.0 }
 }

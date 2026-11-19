@@ -37,7 +37,7 @@ mod page;
 mod panes;
 mod previews;
 mod pro;
-pub(crate) use pro::{release_folders_if_free, wake_all as wake_for_licence};
+pub(crate) use pro::{release_folders_if_free, wake_all as wake_for_licence, welcome_layout};
 mod rip;
 mod shellitems;
 mod shellwindow;

@@ -110,7 +110,10 @@ fn main() {
     app::release_folders_if_free();
     // A file opened from Windows opens in a Looker View window: the viewer windows' placement and panels. So does
     // every window of free Looker, as Looker 2 opened: explorer windows are Looker Pro's.
-    let settings = if path.is_some() || !licence::pro() { settings::load().as_viewer() } else { settings::load() };
+    let mut settings = if path.is_some() || !licence::pro() { settings::load().as_viewer() } else { settings::load() };
+    if path.is_none() {
+        app::welcome_layout(&mut settings);
+    }
     explorer::set_show_hidden(settings.explorer_hidden);
     index::set_enabled(settings.search_index && licence::pro());
     gfx::preset_text_scale(settings.text_scale);

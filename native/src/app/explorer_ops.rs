@@ -888,7 +888,7 @@ impl App {
         let mut e = vec![
             item(Action::NewTab, 0xE710, "New tab", Some("Ctrl+T"), true),
             item(Action::CloseTab, 0xE711, "Close tab", Some("Ctrl+W"), n > 1 || self.dual_on()),
-            item(Action::CloseOtherTabs, 0xE8BB, "Close other tabs", None, n > 1),
+            item(Action::CloseOtherTabs, 0xE711, "Close other tabs", None, n > 1),
             item(Action::MoveTabToWindow, 0xE78B, "Move to new window", None, n > 1),
             Entry::Separator,
         ];
@@ -927,7 +927,7 @@ impl App {
         let e = vec![
             item(Action::NewTab, 0xE710, "New tab", Some("Ctrl+T"), true),
             item(Action::CloseTab, 0xE711, "Close tab", Some("Ctrl+W"), true),
-            item(Action::CloseOtherTabs, 0xE8BB, "Close other tabs", None, n > 1),
+            item(Action::CloseOtherTabs, 0xE711, "Close other tabs", None, n > 1),
         ];
         self.show_menu(MenuKind::TextTab(i), e, x, y);
     }

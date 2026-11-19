@@ -694,7 +694,18 @@ impl App {
             return;
         }
         let Some(Hit::OtherPane(i)) = self.hit(x, y) else { return };
+        // What the press is on there, in that pane's own terms (the same once it's swapped in).
+        let inner = self.other_pane_hit(x, y);
         self.focus_pane(i as usize);
+        // On a row that isn't selected (no Ctrl or Shift): it's picked now, not when the button comes up, so the
+        // pane's old selection doesn't light up with the keys for as long as the button is held.
+        if let Some(Hit::ExplorerRow(vi)) = inner {
+            let (ctrl, shift) = unsafe { (GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_SHIFT.0 as i32) < 0) };
+            let unselected = self.explorer.row(vi).is_some_and(|r| !self.explorer.is_selected(&r.path));
+            if !ctrl && !shift && unselected && !self.marquee_starts_at(x, true) {
+                self.explorer_pick(vi);
+            }
+        }
         self.render(); // its hits, now the live ones
     }
 
