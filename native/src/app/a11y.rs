@@ -572,7 +572,8 @@ impl App {
             Hit::CrumbChevron(_) => Info::button("Folders in here"),
             Hit::ColHeader(_) => Info::new(UIA_HeaderItemControlTypeId, inside()),
             Hit::Tab(i) => {
-                let name = tip(self).map(|t| t.0).filter(|t| !t.is_empty()).unwrap_or_else(|| inside());
+                // Its title as drawn (the tooltip is the folder's whole path now), else the tooltip.
+                let name = Some(inside()).filter(|t| !t.is_empty()).or_else(|| tip(self).map(|t| t.0)).unwrap_or_default();
                 Info::item(UIA_TabItemControlTypeId, name, self.explorer.active_tab == i as usize)
             }
             Hit::TextTab(i) => Info::item(UIA_TabItemControlTypeId, inside(), self.text.active == i as usize),

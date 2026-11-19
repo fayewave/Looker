@@ -806,6 +806,8 @@ impl App {
         e.push(ticked(Action::ToggleSubfolders, 0xE8B7, "Include subfolders", v.subfolders, folder && v.layout != Layout::Columns));
         // Every folder's, not the view's (as Explorer's): AppData, .git and the like.
         e.push(ticked(Action::ToggleHidden, 0xE890, "Hidden files", self.settings.explorer_hidden, true));
+        // The floating counts bar at the list's bottom right, for every folder.
+        e.push(ticked(Action::ToggleStatusBar, 0xE9D9, "Status bar", self.settings.explorer_status_bar, true));
         let h = v.height;
         e.push(Entry::Stepper(crate::ui::Stepper {
             label: "Height".into(),
@@ -1116,6 +1118,11 @@ impl App {
             (Action::Redo, _) => self.explorer_redo(),
             (Action::ToggleSubfolders, _) => self.toggle_subfolders(),
             (Action::ToggleHidden, _) => self.toggle_hidden(),
+            (Action::ToggleStatusBar, _) => {
+                self.settings.explorer_status_bar = !self.settings.explorer_status_bar;
+                settings::save(&self.settings);
+                self.invalidate();
+            }
             (Action::DateOption(i), _) => {
                 let s = &mut self.settings;
                 match i {

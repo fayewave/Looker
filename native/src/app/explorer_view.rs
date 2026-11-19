@@ -742,7 +742,7 @@ impl App {
     pub(super) fn draw_list(&mut self, g: &Gfx, body: D2D_RECT_F) -> bool {
         let t = theme::t();
         let wide_footer = body.right - body.left >= 420.0;
-        let footer_h = FOOTER_H; // one line always
+        let footer_h = self.footer_room(); // one line always
         let list_left = body.left + 6.0;
         let list_right = body.right - 6.0;
         // The columns stop short of the scrollbar (8 wide now, always: 2 more than its old resting width).
@@ -833,7 +833,7 @@ impl App {
         // last row still comes up clear of it.
         let list = D2D_RECT_F { left: list_left, top: hy + HEADER + 2.0, right: list_right - 10.0, bottom: body.bottom };
         self.hits.add(Hit::ExplorerList, D2D_RECT_F { left: body.left, right: body.right, ..list });
-        self.explorer.drop_area = Some(D2D_RECT_F { bottom: (body.bottom - FOOTER_H).max(list.top), ..list });
+        self.explorer.drop_area = Some(D2D_RECT_F { bottom: (body.bottom - self.footer_room()).max(list.top), ..list });
         self.explorer.cell_tips.clear();
         // For the selection rectangle: where the list is, its rows' height, and the Name column's span.
         let name_span = cols.iter().find(|c| c.kind == ColKind::Name).map_or((list.left, list.right), |c| (c.x, c.x + c.w));
@@ -1163,6 +1163,12 @@ impl App {
         true
     }
 
+    /// The room kept under the list for the floating counts bar: none but its margin while the view menu's Status bar
+    /// is off.
+    pub(super) fn footer_room(&self) -> f32 {
+        if self.settings.explorer_status_bar { FOOTER_H } else { BAR_MARGIN }
+    }
+
     /// The floating bar under the list: the filter box (a search glyph, the text, a clear button) and the count.
     pub(super) fn draw_footer(&mut self, g: &Gfx, body: D2D_RECT_F, top: f32, wide_footer: bool) {
         let _ = (top, wide_footer);
@@ -1176,7 +1182,7 @@ impl App {
         const PART_GAP: f32 = 10.0;
         /// The counts' bar: its text this far from its ends.
         const COUNT_PAD: f32 = 12.0;
-        if status.is_empty() {
+        if status.is_empty() || !self.settings.explorer_status_bar {
             return;
         }
         let widths: Vec<f32> = status.iter().map(|(glyph, text)| if glyph.is_some() { ICON_GAP } else { 0.0 } + g.measure_tabular(&wide(text), &g.fonts.body).ceil() + 1.0).collect();

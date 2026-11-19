@@ -10,7 +10,7 @@
 use std::time::Instant;
 
 use super::explorer::EField;
-use super::explorer_view::{FOOTER_H, RowLook, row_h, row_look};
+use super::explorer_view::{RowLook, row_h, row_look};
 use super::*;
 use crate::explorer::{self, Kind, Layout, Zoom};
 use crate::motion;
@@ -229,7 +229,7 @@ impl App {
                 return self.draw_files(g, body);
             }
         };
-        let footer_top = body.bottom - FOOTER_H;
+        let footer_top = body.bottom - self.footer_room();
         let area = D2D_RECT_F { bottom: footer_top, ..body };
         let (ax, ay) = z.at;
         let (s_out, a_out) = z.outgoing();
@@ -339,7 +339,7 @@ impl App {
         let t = theme::t();
         let layout = self.explorer.look.layout;
         let wide_footer = body.right - body.left >= 420.0;
-        let footer_h = FOOTER_H;
+        let footer_h = self.footer_room();
         // The cells run on under the floating bar, but for Explorer's List, which scrolls sideways
         // and so stops above it; scrolling counts only what's above it (`under`).
         let compact = layout == Layout::Compact;

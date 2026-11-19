@@ -4892,7 +4892,13 @@ impl App {
                 let (mx, my) = self.mouse;
                 self.explorer.cell_tips.iter().find(|(r, _)| ui::contains(r, mx, my)).map(|(_, text)| text.clone())
             }
-            Hit::Tab(i) => self.strip_tip(super::tabstrip::StripKind::Explorer, i as usize),
+            // Any tab, in front or not, cut off or not: its folder's path (else its place's name), as the text
+            // editor's tabs (only a cut-off title had one).
+            Hit::Tab(i) => match self.tab_place(i as usize) {
+                Some(Place::Folder(f)) => Some(f.to_string_lossy().into_owned()),
+                Some(p) => Some(p.name()),
+                None => self.strip_tip(super::tabstrip::StripKind::Explorer, i as usize),
+            },
             // A crumb: that folder's own path (a drive's, This PC's name), cut off or not.
             Hit::Crumb(i) => {
                 let place = self.explorer.place.clone()?;

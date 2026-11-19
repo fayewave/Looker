@@ -46,6 +46,7 @@ mod audio;
 mod subtitles;
 mod substyle;
 mod tabstrip;
+mod taskicon;
 mod textprint;
 mod texttabs;
 mod textview;
@@ -834,6 +835,8 @@ pub struct App {
     landing: landing::Landing,
     /// Settings' Looker Pro button's border beam (beam.rs), and whether its timer runs.
     beam: beam::Beam,
+    /// The window's icon, the place's (taskicon.rs).
+    task_icon: taskicon::TaskIcon,
     beam_ticking: bool,
     /// The Settings card, while open or fading away.
     page: Option<page::Page>,
@@ -1295,7 +1298,8 @@ impl App {
     }
 
     /// An explorer window's title: the place its explorer shows ("Looker" with none), set when it changes.
-    pub(super) fn sync_title(&self) {
+    pub(super) fn sync_title(&mut self) {
+        self.sync_task_icon();
         if self.view_only {
             return;
         }
@@ -1853,6 +1857,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             folder_watch: None,
             landing: landing::Landing::new(),
             beam: beam::Beam::new(),
+            task_icon: taskicon::TaskIcon::default(),
             beam_ticking: false,
             page: None,
             skip_placement_save: false,

@@ -95,7 +95,8 @@ pub(super) enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 7] = [Section::General, Section::Photos, Section::Video, Section::Appearance, Section::Advanced, Section::Pro, Section::About];
+    /// Looker Pro last, under a divider of its own.
+    pub const ALL: [Section; 7] = [Section::General, Section::Photos, Section::Video, Section::Appearance, Section::Advanced, Section::About, Section::Pro];
 
     fn label(self) -> &'static str {
         match self {
@@ -770,6 +771,12 @@ impl App {
         let mut y = side.top + PANE_HEAD;
         let mut beam_animates = false;
         for (i, sec) in Section::ALL.into_iter().enumerate() {
+            if sec == Section::Pro {
+                // Looker Pro in a group of its own, a divider over it.
+                y += 8.0;
+                crate::ui::hairline_h(g, side.left + 22.0, g.snap(y), SIDEBAR_W - 44.0, t.divider);
+                y += 9.0;
+            }
             let r = rect(side.left + 12.0, y, SIDEBAR_W - 24.0, item_h());
             let id = Hit::PageNav(i as u8);
             if open {

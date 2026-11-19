@@ -275,10 +275,13 @@ impl App {
             if !is_dragged {
                 self.hits.add(id, body);
             }
-            let cr = rect(body.right - 25.0, body.top + (body.bottom - body.top - 16.0) / 2.0, 16.0, 16.0);
+            // The close button: a 22 DIP box (its hover wash) on a hit 28 wide down the tab's height
+            // (it was a 16 DIP target, hard to hit).
+            let (ccx, ccy) = (body.right - 17.0, (body.top + body.bottom) / 2.0);
+            let cr = rect(ccx - 11.0, ccy - 11.0, 22.0, 22.0);
             let close_id = kind.close(k);
             if closable {
-                self.hits.add(close_id, cr);
+                self.hits.add(close_id, rect(ccx - 14.0, body.top + 1.0, 28.0, body.bottom - body.top - 2.0));
             }
             let close_hot = self.hover == Some(close_id);
             let hot = !dragging && (self.hover == Some(id) || close_hot);
@@ -331,21 +334,22 @@ impl App {
                 TabIcon::Dot(c) => g.fill_round(rect(ir.left + 4.0, ir.top + (ir.bottom - ir.top - 8.0) / 2.0, 8.0, 8.0), 4.0, rgb(*c)),
             }
             let tx = body.left + 34.0;
-            let text_end = if closable { cr.left - 4.0 } else { body.right - 10.0 };
+            let text_end = if closable { cr.left - 2.0 } else { body.right - 10.0 };
             g.text(&wide(&tab.title), &g.fonts.body, rect(tx, body.top, (text_end - tx).max(0.0), body.bottom - body.top), rgb(t.text), Align::Left);
             // A title cut off: its full text for a tooltip.
             if self.hover == Some(id) && g.measure(&wide(&tab.title), &g.fonts.body) > (text_end - tx).max(0.0) + 0.5 {
                 st.tips.push((k, tab.title.clone()));
             }
             if closable {
-                if tab.dirty && !hot {
+                let st = self.state(close_id, true);
+                if tab.dirty && !hot && st.hover <= 0.0 {
                     // Unsaved edits: a dot until the pointer is on the tab, then the close button.
-                    g.fill_round(rect(cr.left + 4.5, cr.top + 4.5, 7.0, 7.0), 3.5, rgb(t.label));
+                    g.fill_round(rect(ccx - 3.5, ccy - 3.5, 7.0, 7.0), 3.5, rgb(t.label));
                 } else {
-                    if close_hot {
-                        g.fill_round(cr, 4.0, rgb(t.track));
-                    }
-                    g.text(&[0xE8BB], &g.fonts.caption_icons, cr, rgb(if close_hot { t.text } else { t.label }), Align::Center);
+                    // The subtle buttons' wash, eased in (the nav and command buttons').
+                    ui::button_frame(g, cr, ui::Kind::Subtle, &st);
+                    let fg = theme::mix(t.label, t.text, st.hover);
+                    g.text(&[0xE8BB], &g.fonts.caption_icons, cr, fg, Align::Center);
                 }
             }
         }

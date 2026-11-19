@@ -418,6 +418,9 @@ pub(super) struct TabDropUi {
     shade: Ease<1>,
     /// When the floating card appeared (it fades and grows in).
     card_since: Option<Instant>,
+    /// The pane a dropped tab just landed in, and when: it pops (VEIL Transient's: fades up from half and grows from 97 %
+    /// about its middle).
+    landed: Option<(u64, Instant)>,
 }
 
 impl Default for TabDropUi {
@@ -431,6 +434,7 @@ impl Default for TabDropUi {
             tint: None,
             shade: Ease::at([0.0]),
             card_since: None,
+            landed: None,
         }
     }
 }
@@ -715,7 +719,15 @@ impl App {
         let Some(mut d) = self.dual.take() else {
             let r = D2D_RECT_F { bottom: cuts.first().map_or(f32::INFINITY, |(_, t)| t - 1.0).min(main.bottom).max(main.top), ..main };
             self.tab_drop.main = r;
-            return self.draw_pane(g, r, frame_inner);
+            let pop = self.landed_pop(self.explorer.pane_key());
+            if let Some((o, sc)) = pop {
+                g.push_fade(o, sc, (r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+            }
+            let moving = self.draw_pane(g, r, frame_inner);
+            if pop.is_some() {
+                g.pop_fade();
+            }
+            return moving || pop.is_some();
         };
         self.tab_drop.main = main;
         let (mut lays, mut lines) = (Vec::new(), Vec::new());
@@ -733,7 +745,10 @@ impl App {
         }
         if let Some(l) = lays.iter().find(|l| l.key == live_key) {
             g.push_clip(l.shown);
-            g.push_fade(l.fade, 1.0, 0.0, 0.0);
+            let (o, sc) = self.landed_pop(live_key).unwrap_or((1.0, 1.0));
+            moving |= sc < 1.0;
+            let (cx, cy) = ((l.shown.left + l.shown.right) / 2.0, (l.shown.top + l.shown.bottom) / 2.0);
+            g.push_fade(l.fade * o, sc, cx, cy);
             moving |= self.draw_pane(g, l.lay, frame_inner);
             g.pop_fade();
             g.pop_clip();
@@ -1344,6 +1359,22 @@ impl App {
             Drop::Join { pane } => self.move_to_pane(pane, from, None),
             Drop::Strip { pane, slot } => self.move_to_pane(pane, from, Some(slot)),
         }
+        // Wherever it went, that pane has the keys now: it pops.
+        self.tab_drop.landed = Some((self.explorer.pane_key(), Instant::now()));
+        self.invalidate();
+    }
+
+    /// The landing pop for pane `key` (opacity, scale), while it lasts.
+    fn landed_pop(&mut self, key: u64) -> Option<(f32, f32)> {
+        let (k, at) = self.tab_drop.landed?;
+        if at.elapsed().as_secs_f32() >= crate::motion::EASE + 0.05 {
+            self.tab_drop.landed = None;
+            return None;
+        }
+        (k == key).then(|| {
+            let e = crate::motion::progress(at);
+            (0.5 + 0.5 * e, 0.97 + 0.03 * e)
+        })
     }
 }
 

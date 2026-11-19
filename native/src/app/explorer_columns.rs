@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use super::explorer::Listed;
-use super::explorer_view::{FOOTER_H, ICON_H, ICON_W, row_h};
+use super::explorer_view::{ICON_H, ICON_W, row_h};
 use super::*;
 use crate::explorer::{self, Kind, Layout, Place, Row, Watcher};
 
@@ -593,7 +593,7 @@ impl App {
     pub(super) fn draw_columns(&mut self, g: &Gfx, body: D2D_RECT_F) -> bool {
         let t = theme::t();
         self.columns_sync();
-        let footer_h = FOOTER_H;
+        let footer_h = self.footer_room();
         let area = D2D_RECT_F { left: body.left, top: body.top, right: body.right, bottom: body.bottom - footer_h };
         let n = self.explorer.cols.panes.len();
         let widths: Vec<f32> = (0..n).map(|i| self.column_w(i)).collect();
