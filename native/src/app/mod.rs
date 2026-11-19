@@ -1023,10 +1023,7 @@ impl App {
         let Some(path) = self.current_path().map(Path::to_path_buf) else { return };
         self.read_file_info();
         self.file_title(&path);
-        // Browsing counts as recent, not only explicit opens.
-        if self.settings.push_recent(&path) {
-            settings::save(&self.settings);
-        }
+        // (No recent-files list since 3.1.10.0: nothing has shown one since the home page went in 3.0.18.0.)
         self.trail.record(&path);
         self.update_restart();
         // Open with's apps for this type, found off the UI thread so the menu opens at once.

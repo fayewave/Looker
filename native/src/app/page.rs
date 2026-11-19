@@ -1,5 +1,5 @@
 //! The Settings card, as VEIL's screenshot app has it: a card in the middle of the window over the viewer, which blurs and
-//! dims behind it as the card fades in and grows from 96 %. A sidebar of sections at the left (General, Photos,
+//! dims behind it as the card fades in and grows from 96 %. A sidebar of sections at the left (General, Viewer,
 //! Video and audio, Appearance, Advanced, About); the picked section's rows at the right, each a
 //! label with a hint under it (wrapped, never cut short) and its control at the right, divided by hairlines. A new section fades in with its rows rising 10 px;
 //! the rows scroll on a spring when they don't fit. Every control applies the moment it changes; there is no
@@ -48,7 +48,6 @@ pub(super) enum Setting {
     Wheel,
     Zoom,
     Cache,
-    Recents,
     Window,
     Checkerboard,
     CheckerboardVideo,
@@ -84,7 +83,7 @@ pub(super) enum Mode {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Section {
     General,
-    Photos,
+    Viewer,
     Video,
     Appearance,
     Advanced,
@@ -96,12 +95,12 @@ pub(super) enum Section {
 
 impl Section {
     /// Looker Pro last, under a divider of its own.
-    pub const ALL: [Section; 7] = [Section::General, Section::Photos, Section::Video, Section::Appearance, Section::Advanced, Section::About, Section::Pro];
+    pub const ALL: [Section; 7] = [Section::General, Section::Viewer, Section::Video, Section::Appearance, Section::Advanced, Section::About, Section::Pro];
 
     fn label(self) -> &'static str {
         match self {
             Section::General => "General",
-            Section::Photos => "Photos",
+            Section::Viewer => "Viewer",
             Section::Video => "Video and audio",
             Section::Appearance => "Appearance",
             Section::Advanced => "Advanced",
@@ -113,7 +112,7 @@ impl Section {
     fn icon(self) -> u16 {
         match self {
             Section::General => 0xE713,
-            Section::Photos => 0xE91B,
+            Section::Viewer => 0xE890,
             Section::Video => 0xE714,
             Section::Appearance => 0xE790,
             Section::Advanced => 0xE9E9,
@@ -523,12 +522,6 @@ impl App {
         }
         let s = &mut self.settings;
         match which {
-            Setting::Recents => {
-                s.recents_enabled = !s.recents_enabled;
-                if !s.recents_enabled {
-                    s.recents.clear(); // off means off: nothing lingers in the file either
-                }
-            }
             Setting::Window => {
                 s.remember_window = !s.remember_window;
                 if !s.remember_window {
@@ -836,7 +829,7 @@ impl App {
         let hits_at = self.hits.len();
         match section {
             Section::General => self.page_general(g, &mut rows, open),
-            Section::Photos => self.page_photos(g, &mut rows, open),
+            Section::Viewer => self.page_viewer(g, &mut rows, open),
             Section::Video => self.page_video(g, &mut rows, open),
             Section::Appearance => self.page_appearance(g, &mut rows, open),
             Section::Advanced => self.page_advanced(g, &mut rows, open),
@@ -882,11 +875,11 @@ impl App {
         self.switch(g, r, Setting::SearchIndex, self.settings.search_index && pro, open);
         let r = rows.switch_row(g, "Remember window size and position", "Off: Looker opens a standard-size window in the middle of the screen");
         self.switch(g, r, Setting::Window, self.settings.remember_window, open);
-        let r = rows.switch_row(g, "Show recent files on Home", "Turning this off also clears the list");
-        self.switch(g, r, Setting::Recents, self.settings.recents_enabled, open);
     }
 
-    fn page_photos(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
+    /// How any file shows (Photos until 3.1.10.0, 2026-11-20: its rows were never photos' alone), the
+    /// checkerboards with it (they were Appearance's since 2026-11-13).
+    fn page_viewer(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
         let r = rows.row(g, "Mouse wheel", "Hold Ctrl and the wheel always zooms");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Wheel, open);
         let r = rows.row(g, "Zoom towards", "Where the wheel and a double-click zoom in. Ctrl + and Ctrl − always zoom into the middle");
@@ -897,6 +890,10 @@ impl App {
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Slideshow, open);
         let r = rows.switch_row(g, "Show other files in the thumbnail strip", "Files Looker can't open appear greyed out, and the arrow keys stop on them too");
         self.switch(g, r, Setting::StripOther, self.settings.strip_other_files, open);
+        let r = rows.switch_row(g, "Checkerboard behind transparency", "Shows which parts of a picture are see-through. Off: a plain background");
+        self.switch(g, r, Setting::Checkerboard, self.settings.checkerboard, open);
+        let r = rows.switch_row(g, "Checkerboard behind videos", "Off: a plain background");
+        self.switch(g, r, Setting::CheckerboardVideo, self.settings.checkerboard_video, open);
     }
 
     fn page_video(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
@@ -933,11 +930,6 @@ impl App {
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Backdrop, open);
         let r = rows.switch_row(g, "Solid status bar", "A solid bar behind the file details at the bottom. Off: they sit on the photo");
         self.switch(g, r, Setting::BarsOpaque, self.settings.bars_opaque, open);
-        // Both checkerboards here, with the rest of how things look.
-        let r = rows.switch_row(g, "Checkerboard behind transparency", "Shows which parts of a picture are see-through. Off: a plain background");
-        self.switch(g, r, Setting::Checkerboard, self.settings.checkerboard, open);
-        let r = rows.switch_row(g, "Checkerboard behind videos", "Off: a plain background");
-        self.switch(g, r, Setting::CheckerboardVideo, self.settings.checkerboard_video, open);
     }
 
     fn page_advanced(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
