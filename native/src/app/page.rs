@@ -876,7 +876,7 @@ impl App {
         self.switch(g, r, Setting::OpenFolders, on, open);
         // Free Looker's windows are all Looker View ones, which open files in their own card anyway.
         if pro {
-            let r = rows.switch_row(g, "Open files in the preview", "Double-click or Enter on a photo, video or other file Looker shows shows it in this window's preview instead of opening a new window");
+            let r = rows.switch_row(g, "Open files in the preview", "Double-clicking a photo or video opens it in the preview pane instead of a new window");
             self.switch(g, r, Setting::OpenInPreview, self.settings.open_in_preview, open);
         }
         // What it holds now, once it holds anything.
