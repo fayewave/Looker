@@ -664,8 +664,10 @@ pub fn parse(text: &str) -> Settings {
             "recent" if !v.is_empty() && s.recents.len() < RECENT_CAPACITY => s.recents.push(PathBuf::from(v)),
             "strip_visible" => s.strip_visible = v == "1",
             "strip_height" => s.strip_height = v.parse::<f32>().map_or(STRIP_HEIGHT, |h| h.clamp(STRIP_MIN, STRIP_MAX)),
-            // Both always on since 2026-11-10 (their toggles went): an old "off" reads as on.
-            "strip_other_files" | "explorer_other_files" => {}
+            // The strip's switch came back in Settings (2026-11-21, issue #1: it reset on every launch). The explorer's
+            // has been always on since 2026-11-10: an old "off" reads as on.
+            "strip_other_files" => s.strip_other_files = v != "0",
+            "explorer_other_files" => {}
             "default_hint_dismissed" => s.default_hint_dismissed = v == "1",
             "slideshow_seconds" => s.slideshow_seconds = v.parse::<u32>().map_or(SLIDESHOW_SECONDS, |n| n.clamp(1, 120)),
             "bookmark" if !v.is_empty() => s.bookmarks.push(PathBuf::from(v)),
@@ -1139,6 +1141,14 @@ mod tests {
 
     /// The welcome shows once to everyone: no file and a file from before the welcome have seen nothing, and what's
     /// seen is kept.
+    #[test]
+    fn strip_other_files_is_kept() {
+        let mut s = Settings::default();
+        s.strip_other_files = false;
+        assert!(!parse(&format(&s)).strip_other_files);
+        assert!(parse("theme=black\n").strip_other_files);
+    }
+
     #[test]
     fn welcome_once_for_everyone() {
         assert_eq!(Settings::default().welcome_seen, 0);
