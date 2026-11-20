@@ -752,14 +752,14 @@ impl App {
         self.invalidate();
     }
 
-    /// Settings > Advanced > Show welcome: Settings goes and the welcome comes on its wave, Looker Pro's pages for
-    /// someone with Pro, else Looker's.
-    pub(super) fn show_welcome_again(&mut self) {
+    /// Settings > Advanced's Show welcome buttons: Settings goes and the welcome comes on its wave, Looker's pages
+    /// (whether or not Pro is on) or, `pro`, Looker Pro's (that button shows only with Pro).
+    pub(super) fn show_welcome_again(&mut self, pro: bool) {
         self.close_page_now();
         if self.welcome.is_some() || self.wave.is_some() {
             return;
         }
-        let flow = if crate::licence::pro() { Flow::Pro } else { Flow::Free };
+        let flow = if pro && crate::licence::pro() { Flow::Pro } else { Flow::Free };
         self.start_welcome(flow);
     }
 
