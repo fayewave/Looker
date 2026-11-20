@@ -5,10 +5,10 @@
 //! slide up and fade, their parts rising in one after another on the ease-out curve; Pro's letters lit by Settings'
 //! beam (beam.rs). The window goes full screen for it (not in test runs) and back after.
 //!
-//! When: a settings file that never had a `welcome=` line belongs to someone who used Looker before (parse sets
-//! both bits), so only a first launch (no settings file) shows Looker's pages; Pro's show on the launch its
-//! activation reopens (`pro::welcome_layout` calls `pro_came_on`). Test runs (`LOOKER_NEW_INSTANCE`) never show
-//! it unless `LOOKER_WELCOME=free|pro` asks.
+//! When: once for everyone, new users and those who had Looker before it (a settings file without
+//! a `welcome=` line has seen nothing): Looker's pages, or Pro's for someone with Pro; marked seen the moment it
+//! shows. Pro's also show on the launch its activation reopens (`pro::welcome_layout` calls `pro_came_on`). Test
+//! runs (`LOOKER_NEW_INSTANCE`) never show it unless `LOOKER_WELCOME=free|pro` asks (and nothing is saved then).
 //!
 //! It takes every pointer and key message first (`welcome_message`), as edit mode does, and while it covers the
 //! window `render` draws nothing else (`render_welcome`).
@@ -38,6 +38,8 @@ pub(crate) const SEEN_FREE: u8 = 1;
 pub(crate) const SEEN_PRO: u8 = 2;
 
 static PRO_PENDING: AtomicBool = AtomicBool::new(false);
+/// This launch's Pro welcome is its activation's (Looker opened on This PC beside the Desktop).
+static PRO_FRESH: AtomicBool = AtomicBool::new(false);
 
 /// Looker Pro just came on (the launch its activation reopened): its welcome shows.
 pub(crate) fn pro_came_on() {
@@ -122,6 +124,7 @@ pub(super) fn wanted(s: &Settings) -> Option<Flow> {
     }
     let pro = crate::licence::pro();
     if PRO_PENDING.swap(false, Ordering::SeqCst) && pro {
+        PRO_FRESH.store(true, Ordering::SeqCst);
         return Some(Flow::Pro);
     }
     if s.welcome_seen & SEEN_FREE == 0 {
@@ -222,6 +225,8 @@ fn icon_path(name: &str) -> &'static str {
 
 pub(super) struct Welcome {
     flow: Flow,
+    /// Pro just came on (Looker opened on This PC beside the Desktop), not someone who had it already.
+    fresh: bool,
     at: usize,
     /// When page `at` came on.
     since: Instant,
@@ -258,6 +263,7 @@ impl Welcome {
         let now = Instant::now();
         Welcome {
             flow,
+            fresh: PRO_FRESH.load(Ordering::SeqCst),
             at: 0,
             since: now,
             last: None,
@@ -332,7 +338,8 @@ impl Welcome {
             (Page::ProHello, _) => "Show me around",
             (Page::Folders, false) => "Not now",
             (Page::Folders, true) => "Continue",
-            (Page::Home, _) => "Open This PC",
+            (Page::Home, _) if self.fresh => "Open This PC",
+            (Page::Home, _) => "Start using Looker",
         }
     }
 
@@ -746,6 +753,11 @@ impl App {
             (mi.rcMonitor.right - mi.rcMonitor.left) as u32
         };
         self.welcome = Some(Welcome::new(flow, (box_w as f32 * 1.1) as u32, on, real));
+        // Once: seen as soon as it shows, so Looker closed half way through doesn't bring it back.
+        self.settings.welcome_seen |= if flow == Flow::Pro { SEEN_FREE | SEEN_PRO } else { SEEN_FREE };
+        if std::env::var_os("LOOKER_WELCOME").is_none() {
+            settings::save(&self.settings);
+        }
         self.menu = None;
         self.invalidate();
     }
@@ -1637,7 +1649,11 @@ impl App {
         let sp = font(g, 400, 12.5, 0.0);
         let key_f = font(g, 600, 11.5, 0.0);
         let head = "Welcome home.";
-        let body = "Looker opens with This PC beside your Desktop, so you can start moving things straight away.";
+        let body = if wl.fresh {
+            "Looker opens with This PC beside your Desktop, so you can start moving things straight away."
+        } else {
+            "Everything is ready in your explorer windows, so you can start moving things straight away."
+        };
         let checks: [(bool, &str, &str); 3] = [
             (true, "Looker Pro is active", " on this PC"),
             (true, "Search index", " builds in the background, at low priority"),

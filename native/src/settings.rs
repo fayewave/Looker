@@ -187,8 +187,8 @@ pub struct Settings {
     /// Settings > General (Looker Pro): a double-click or Enter on a file Looker shows previews it in the explorer
     /// window, as before 3.0.48.0, instead of opening a Looker View window.
     pub open_in_preview: bool,
-    /// Which welcomes have shown (app/welcome.rs: 1 Looker's, 2 Looker Pro's). A file without the line is someone
-    /// who used Looker before the welcome existed: both.
+    /// Which welcomes have shown (app/welcome.rs: 1 Looker's, 2 Looker Pro's). A file without the line (from before
+    /// the welcome) has seen none: everyone sees it once.
     pub welcome_seen: u8,
     /// Settings > General > Search index (`index.rs`).
     pub search_index: bool,
@@ -581,8 +581,6 @@ pub fn parse(text: &str) -> Settings {
     let mut panels2_read = false;
     // A file from before viewer windows had their own sidebar: theirs starts as the explorer windows'.
     let mut viewer_sidebar_read = false;
-    // Someone who used Looker before the welcome: it doesn't show them (a `welcome=` line says otherwise).
-    s.welcome_seen = 3;
     for line in text.lines() {
         let Some((k, v)) = line.split_once('=') else { continue };
         let v = v.trim();
@@ -976,9 +974,8 @@ fn load_file() -> Settings {
         Ok(t) => parse(&t),
         // First launch: carry the C# app's preferences over when running as its package (same identity).
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => match legacy_store() {
-            Some(mut s) => {
+            Some(s) => {
                 crate::trace::mark("settings migrated from the C# app");
-                s.welcome_seen = 3;
                 save(&s);
                 s
             }
@@ -1108,12 +1105,12 @@ fn order_list(v: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
-    /// The welcome shows only to new users: no file is a first launch (nothing seen), a file from before the welcome
-    /// existed is someone who used Looker (both seen), and what's seen is kept.
+    /// The welcome shows once to everyone: no file and a file from before the welcome have seen nothing, and what's
+    /// seen is kept.
     #[test]
-    fn welcome_only_for_new_users() {
+    fn welcome_once_for_everyone() {
         assert_eq!(Settings::default().welcome_seen, 0);
-        assert_eq!(parse("theme=black\n").welcome_seen, 3);
+        assert_eq!(parse("theme=black\n").welcome_seen, 0);
         let mut s = Settings::default();
         s.welcome_seen = 1;
         assert_eq!(parse(&format(&s)).welcome_seen, 1);
