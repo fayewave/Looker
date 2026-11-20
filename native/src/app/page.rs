@@ -40,7 +40,6 @@ const SLIDESHOW_CHOICES: [u32; 7] = [2, 3, 5, 10, 15, 30, 60];
 const BACKDROP_BLUR: f32 = 6.0;
 const WHEEL_STEP: f32 = 160.0;
 
-const GITHUB: &str = "https://github.com/fayewave/Looker";
 const STORE: &str = "ms-windows-store://pdp/?productid=9NV130N4C2GZ";
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -127,7 +126,6 @@ impl Section {
 
 /// Link buttons, by what they do.
 pub(super) mod link {
-    pub const GITHUB: u8 = 0;
     pub const STORE: u8 = 1;
     pub const RESET: u8 = 2;
     pub const UPDATE_NOW: u8 = 3;
@@ -688,9 +686,6 @@ impl App {
 
     pub(super) fn page_link(&mut self, i: u8) {
         match i {
-            link::GITHUB => {
-                shell_open(GITHUB);
-            }
             link::STORE => {
                 if !shell_open(STORE) {
                     shell_open("https://apps.microsoft.com/detail/9NV130N4C2GZ");
@@ -1113,8 +1108,6 @@ impl App {
         rows.y += LOGO_H + 12.0;
         self.page_updates(g, rows, open);
         rows.heading(g, "More");
-        let r = rows.button_row(g, "Source code", "github.com/fayewave/Looker");
-        self.text_button(g, r, "Open GitHub", Hit::PageLink(link::GITHUB), ui::Kind::Standard, open);
         let r = rows.button_row(g, "Microsoft Store", "Rate Looker, or install it on another PC");
         self.text_button(g, r, "Open Store", Hit::PageLink(link::STORE), ui::Kind::Standard, open);
         let r = rows.button_row(g, "Open-source licences", "The components Looker is built with, and their licences");
