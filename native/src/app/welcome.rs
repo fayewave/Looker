@@ -1818,6 +1818,9 @@ impl App {
 
 /// The photo behind the page (crossfading from the one before, each settling from 108 % over 14 s), a step darker
 /// past the first page, under the scrim that keeps the words readable.
+/// How much of the page's colour lies over the photo on every page after the first.
+const DEEP_DIM: f32 = 0.6;
+
 fn draw_background(g: &Gfx, wl: &Welcome, w: f32, h: f32) {
     g.fill(rect(0.0, 0.0, w, h), rgb(BG));
     let layer = |g: &Gfx, (i, since): (usize, Instant), a: f32| {
@@ -1841,9 +1844,10 @@ fn draw_background(g: &Gfx, wl: &Welcome, w: f32, h: f32) {
         }
     }
     layer(g, wl.wp, fade(wl.wp.1));
+    // After the first page the photo dims further (more than the mockup's 0.32).
     let deep = wl.deep.value(Instant::now())[0];
     if deep > 0.0 {
-        g.fill(rect(0.0, 0.0, w, h), rgba(BG, 0.32 * deep));
+        g.fill(rect(0.0, 0.0, w, h), rgba(BG, DEEP_DIM * deep));
     }
     // The scrim: darker in the middle where the words are, darker still at the top and bottom.
     radial_scrim(g, w, h);
