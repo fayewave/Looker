@@ -2509,7 +2509,8 @@ impl App {
     }
 
     /// Double-click (or Enter): a folder lists; a file Looker shows opens in a Looker View window of its own (in a
-    /// viewer window's card, in that window); any other file opens with Windows.
+    /// viewer window's card, or with Settings' Open files in the preview, in this window's preview); any other file
+    /// opens with Windows.
     pub(super) fn explorer_double_click(&mut self, vi: usize) {
         let Some(r) = self.explorer.row(vi).cloned() else { return };
         if r.is_folder() && self.columns_on() {
@@ -2535,7 +2536,7 @@ impl App {
                 }
             }
             self.invalidate();
-        } else if !self.view_only && r.kind == Kind::Image && !r.is_device() && self.explorer.place != Some(Place::RecycleBin) {
+        } else if !self.view_only && !self.settings.open_in_preview && r.kind == Kind::Image && !r.is_device() && self.explorer.place != Some(Place::RecycleBin) {
             // A new Looker View window each time, the whole window the file's; the explorer and its
             // preview are left as they are (a click previews). The row bursts as it opens, as a file Windows opens does.
             let e = &mut self.explorer;
@@ -2548,7 +2549,8 @@ impl App {
             self.invalidate();
         } else {
             // Browse mode stays as it is (it used to drop back to the card). A closed preview
-            // opens again with it. (A viewer window's card, a phone's file, the Recycle Bin's.)
+            // opens again with it. (A viewer window's card, Open files in the preview, a phone's file, the Recycle
+            // Bin's.)
             self.reopen_preview();
             self.explorer_pick(vi);
         }

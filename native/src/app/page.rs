@@ -50,6 +50,8 @@ pub(super) enum Setting {
     Cache,
     Window,
     TaskbarIcon,
+    /// Open files in the preview (Looker Pro: explorer windows only).
+    OpenInPreview,
     Checkerboard,
     CheckerboardVideo,
     Backdrop,
@@ -524,6 +526,7 @@ impl App {
         let s = &mut self.settings;
         match which {
             Setting::TaskbarIcon => s.taskbar_folder_icon = !s.taskbar_folder_icon,
+            Setting::OpenInPreview => s.open_in_preview = !s.open_in_preview,
             Setting::Window => {
                 s.remember_window = !s.remember_window;
                 if !s.remember_window {
@@ -869,6 +872,11 @@ impl App {
         let r = rows.switch_row(g, "Open folders in Looker", &format!("Folders, drives and Win+E open in Looker's explorer instead of File Explorer. If Looker is uninstalled, they go back to File Explorer by themselves.{tag}"));
         let on = self.open_folders_on();
         self.switch(g, r, Setting::OpenFolders, on, open);
+        // Free Looker's windows are all Looker View ones, which open files in their own card anyway.
+        if pro {
+            let r = rows.switch_row(g, "Open files in the preview", "Double-click or Enter on a photo, video or other file Looker shows shows it in this window's preview instead of opening a new window");
+            self.switch(g, r, Setting::OpenInPreview, self.settings.open_in_preview, open);
+        }
         // What it holds now, once it holds anything.
         let mb = crate::index::bytes() >> 20;
         let held = if mb > 0 { format!(" Now {mb} MB in memory.") } else { String::new() };
