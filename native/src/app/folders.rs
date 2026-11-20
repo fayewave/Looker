@@ -26,6 +26,10 @@ impl App {
 
     pub(super) fn on_open_folders_set(&mut self, ok: bool, on: bool) {
         self.open_folders = Some(crate::folderhandler::enabled());
+        // The welcome's switch: its own line says how it went.
+        if self.welcome_folders_set(ok) {
+            return;
+        }
         let text = match (ok, on) {
             (true, true) => "Folders and Win+E now open in Looker",
             (true, false) => "Folders open in File Explorer again",

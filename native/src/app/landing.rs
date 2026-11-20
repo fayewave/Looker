@@ -95,6 +95,17 @@ impl App {
                 return Some((bmp.clone(), *b));
             }
         }
+        let (only, b, vw, vh) = pro_path()?;
+        let bmp = svg_bitmap(g, only.as_bytes(), (WORDMARK_H * g.dpi / 96.0).round() as u32, 12, 0xFFFFFF)?;
+        let share = [(b[0] / vw) as f32, (b[1] / vh) as f32, (b[2] / vw) as f32, (b[3] / vh) as f32];
+        self.landing.pro_letters = Some((g.dpi, bmp.clone(), share));
+        Some((bmp, share))
+    }
+}
+
+/// The Looker Pro wordmark SVG with only its PRO letters left in, their box in its coordinates, and its size.
+fn pro_path() -> Option<(String, [f64; 4], f64, f64)> {
+    {
         let text = String::from_utf8_lossy(PRO_WORDMARK);
         let (vw, vh) = crate::imaging::svg::intrinsic_size(&text)?;
         // Each <path .../> and the box of its coordinates (they come in x, y pairs).
@@ -156,13 +167,54 @@ impl App {
             last = p.1;
         }
         only.push_str(&text[last..]);
-        let bmp = svg_bitmap(g, only.as_bytes(), (WORDMARK_H * g.dpi / 96.0).round() as u32, 12, 0xFFFFFF)?;
-        let b = pro.2;
-        let share = [(b[0] / vw) as f32, (b[1] / vh) as f32, (b[2] / vw) as f32, (b[3] / vh) as f32];
-        self.landing.pro_letters = Some((g.dpi, bmp.clone(), share));
-        Some((bmp, share))
+        Some((only, pro.2, vw, vh))
     }
+}
 
+/// The PRO letters alone, white, their ink `ink_px` device pixels tall in a raster with `pad` of that height round
+/// them (room for their glow), and their box as shares of the raster: the welcome's (welcome.rs), lit by a beam.
+pub(super) fn pro_letters_sized(g: &Gfx, ink_px: u32, pad: f64) -> Option<(ID2D1Bitmap1, [f32; 4])> {
+    let (only, b, _, _) = pro_path()?;
+    let (iw, ih) = (b[2] - b[0], b[3] - b[1]);
+    let p = ih * pad;
+    let (x0, y0, w, h) = (b[0] - p, b[1] - p, iw + 2.0 * p, ih + 2.0 * p);
+    let start = only.find("<svg")?;
+    let end = start + only[start..].find('>')?;
+    let svg = format!("<svg width=\"{w}\" height=\"{h}\" viewBox=\"{x0} {y0} {w} {h}\" xmlns=\"http://www.w3.org/2000/svg\"{}", &only[end..]);
+    let px_h = (ink_px as f64 * (1.0 + 2.0 * pad)).round() as u32;
+    let bmp = svg_bitmap(g, svg.as_bytes(), px_h, 8, 0xFFFFFF)?;
+    let share = [(p / w) as f32, (p / h) as f32, ((p + iw) / w) as f32, ((p + ih) / h) as f32];
+    Some((bmp, share))
+}
+
+/// The v4 mark `( )` `h` device pixels tall in `colour`: both crescents (`side` 0), the left alone (1) or the right
+/// alone (2), each in the whole mark's raster so they line up.
+pub(super) fn mark_bitmap(g: &Gfx, h: u32, colour: u32, side: u8) -> Option<ID2D1Bitmap1> {
+    static MARK: &[u8] = include_bytes!("../../assets/Brand/looker_mark.svg");
+    let mut svg = String::from_utf8_lossy(MARK).into_owned();
+    // Each crescent is a <g> of its own: the left's matrix starts 6.575342, the right's -6.575342 (mirrored).
+    let cut = |svg: &mut String, mark: &str| {
+        if let Some(i) = svg.find(mark) {
+            if let Some(j) = svg[i..].find("</g>") {
+                svg.replace_range(i..i + j + 4, "");
+            }
+        }
+    };
+    match side {
+        1 => cut(&mut svg, "<g transform=\"matrix(-6.575342"),
+        2 => cut(&mut svg, "<g transform=\"matrix(6.575342"),
+        _ => {}
+    }
+    let svg = svg.replace("#FF002B", "#F52524");
+    svg_bitmap(g, svg.as_bytes(), h, 2, colour)
+}
+
+/// The wordmark `h` device pixels tall in `colour` (the welcome's).
+pub(super) fn wordmark_sized(g: &Gfx, h: u32, colour: u32) -> Option<ID2D1Bitmap1> {
+    wordmark_bitmap(g, h, colour)
+}
+
+impl App {
     /// The title bar's wordmark in `colour`, rasterized at its own size (whole device pixels tall, so it's drawn
     /// 1:1 and stays crisp), its ink `quarters` quarter pixels down inside a raster one pixel taller: placed between
     /// pixels where whole ones put it a touch high or low (2026-11-18, at 100 %).

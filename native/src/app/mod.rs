@@ -55,6 +55,7 @@ mod texttabs;
 mod textview;
 mod uia;
 mod video;
+mod welcome;
 
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -210,6 +211,9 @@ enum Hit {
     /// The Settings card: the window under it (modal: a press there puts it away), the card, a section in its
     /// sidebar (and the id the picked one's wash eases under), its close button, its scrollbar, a drop-down, a
     /// switch (and the id its slide animates under), a theme chip, a button (`page::link`).
+    /// The welcome (welcome.rs): the window under it, and its buttons, dots and switch (`welcome::code`).
+    WelcomeSurface,
+    Welcome(u8),
     PageSurface,
     PageCard,
     PageNav(u8),
@@ -856,6 +860,8 @@ pub struct App {
     beam_ticking: bool,
     /// The Settings card, while open or fading away.
     page: Option<page::Page>,
+    /// The welcome on a first launch or when Looker Pro comes on (welcome.rs), while it shows or fades away.
+    welcome: Option<welcome::Welcome>,
     /// After Reset Looker, closing must not save the window placement again.
     skip_placement_save: bool,
     /// Wheel travel not yet turned into a step (wheel navigation on a fine-grained wheel).
@@ -1561,6 +1567,9 @@ impl App {
         self.thumbs.device_lost();
         self.landing.device_lost();
         self.beam.device_lost();
+        if let Some(w) = &mut self.welcome {
+            w.device_lost();
+        }
         self.preview_device_lost();
         self.for_bands(|a| a.preview_device_lost());
         self.icon = None;
@@ -1875,6 +1884,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             task_icon: taskicon::TaskIcon::default(),
             beam_ticking: false,
             page: None,
+            welcome: None,
             skip_placement_save: false,
             wheel_acc: 0.0,
             slideshow: Default::default(),
@@ -1997,6 +2007,12 @@ fn open_window(o: Opening) -> Option<*mut App> {
             app.open_window_at(place);
         }
         app.settle_layout();
+        // A new user's first launch, or Looker Pro just on: the welcome, in place before the first frame.
+        if first {
+            if let Some(flow) = welcome::wanted(&app.settings) {
+                app.start_welcome(flow);
+            }
+        }
         pool.set_window(hwnd);
         app.render();
         crate::trace::mark("first frame presented");
@@ -2007,6 +2023,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             let _ = ShowWindow(hwnd, if placement.maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
         }
         crate::trace::mark("window shown");
+        app.welcome_fullscreen();
         if on_warp {
             app.start_gpu_device();
         }

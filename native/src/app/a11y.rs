@@ -178,7 +178,7 @@ impl App {
         let marks: HashMap<Hit, Mark> = self.a11y_marks.drain(..).collect();
         let mut items: Vec<(Hit, D2D_RECT_F)> = self.hits.items().to_vec();
         // Under a modal surface (Settings, a dialog, the colour picker) nothing is there for a reader.
-        if let Some(i) = items.iter().rposition(|(h, _)| matches!(h, Hit::PageSurface | Hit::DialogSurface | Hit::BatchSurface | Hit::PickerOutside)) {
+        if let Some(i) = items.iter().rposition(|(h, _)| matches!(h, Hit::PageSurface | Hit::DialogSurface | Hit::BatchSurface | Hit::PickerOutside | Hit::WelcomeSurface)) {
             items.drain(..i);
         }
         let sidebar: Vec<String> = if items.iter().any(|(h, _)| matches!(h, Hit::SideRow(_))) { self.sidebar_items().into_iter().map(|i| i.label).collect() } else { Vec::new() };
@@ -368,6 +368,7 @@ impl App {
         Some(match h {
             // Surfaces, grips, edges, scrollbars, fades: nothing to say.
             Hit::PageSurface
+            | Hit::WelcomeSurface
             | Hit::PageCard
             | Hit::PageNavOn(_)
             | Hit::StyleRowOn(_)
@@ -473,6 +474,12 @@ impl App {
             Hit::ExplorerSignIn => Info::button("Sign in"),
             Hit::RailIcon(_) => named(self, "Section"),
             Hit::PageClose => Info::button("Close Settings").help("Esc"),
+            // The welcome's buttons say what they draw; its dots and switch have no words of their own.
+            Hit::Welcome(c) => match c {
+                welcome::code::TOGGLE => Info::button("Open folders in Looker".to_string()),
+                c if c >= welcome::code::DOT => Info::button(format!("Page {}", c - welcome::code::DOT + 1)),
+                _ => named(self, "Next"),
+            },
             Hit::PageLink(_) | Hit::PickerDone | Hit::PickerCancel | Hit::GetExtension | Hit::ArchiveBack | Hit::ArchiveForward | Hit::ArchiveUp | Hit::ArchiveExtractAll | Hit::ArchiveExtractTo | Hit::ArchiveCancel | Hit::AudioClear | Hit::RipCancel | Hit::ExtractCancel | Hit::PasteCancel | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::PathClear | Hit::ExplorerFilterClear | Hit::DialogFieldClear => {
                 let fallback = match h {
                     Hit::ArchiveBack => "Back",

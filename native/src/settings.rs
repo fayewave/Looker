@@ -187,6 +187,9 @@ pub struct Settings {
     /// Settings > General (Looker Pro): a double-click or Enter on a file Looker shows previews it in the explorer
     /// window, as before 3.0.48.0, instead of opening a Looker View window.
     pub open_in_preview: bool,
+    /// Which welcomes have shown (app/welcome.rs: 1 Looker's, 2 Looker Pro's). A file without the line is someone
+    /// who used Looker before the welcome existed: both.
+    pub welcome_seen: u8,
     /// Settings > General > Search index (`index.rs`).
     pub search_index: bool,
     /// The default view's row height, in rows (1-4).
@@ -459,7 +462,7 @@ impl Backdrop {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, bars_opaque: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_other_files: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, panels2: Panels { preview_h: PREVIEW_H, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, explorer_subfolders: false, explorer_hidden: false, explorer_status_bar: true, explorer_folder_sizes: true, taskbar_folder_icon: true, open_in_preview: false, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), cloud_order: Vec::new(), places_order: Vec::new(), network_order: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: false, date_pad: true, date_align: true, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, text_scale: 1.0, ui_scale: 1.0, click_hides_ui: false, viewer: ViewerSide::default() }
+        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, bars_opaque: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_other_files: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, panels2: Panels { preview_h: PREVIEW_H, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, explorer_subfolders: false, explorer_hidden: false, explorer_status_bar: true, explorer_folder_sizes: true, taskbar_folder_icon: true, open_in_preview: false, welcome_seen: 0, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), cloud_order: Vec::new(), places_order: Vec::new(), network_order: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: false, date_pad: true, date_align: true, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, text_scale: 1.0, ui_scale: 1.0, click_hides_ui: false, viewer: ViewerSide::default() }
     }
 }
 
@@ -578,6 +581,8 @@ pub fn parse(text: &str) -> Settings {
     let mut panels2_read = false;
     // A file from before viewer windows had their own sidebar: theirs starts as the explorer windows'.
     let mut viewer_sidebar_read = false;
+    // Someone who used Looker before the welcome: it doesn't show them (a `welcome=` line says otherwise).
+    s.welcome_seen = 3;
     for line in text.lines() {
         let Some((k, v)) = line.split_once('=') else { continue };
         let v = v.trim();
@@ -698,6 +703,7 @@ pub fn parse(text: &str) -> Settings {
             "explorer_folder_sizes" => s.explorer_folder_sizes = v != "0",
             "taskbar_folder_icon" => s.taskbar_folder_icon = v != "0",
             "open_in_preview" => s.open_in_preview = v != "0",
+            "welcome" => s.welcome_seen = v.parse().unwrap_or(3),
             "search_index" => s.search_index = v == "1",
             "explorer_height" => s.explorer_height = v.parse::<u8>().map_or(1, |h| h.clamp(1, crate::explorer::HEIGHT_MAX)),
             "explorer_xsort" => s.explorer_xsort = crate::explorer::parse_xsort(v),
@@ -887,6 +893,7 @@ pub fn format(s: &Settings) -> String {
     out.push_str(&format!("explorer_folder_sizes={}\n", s.explorer_folder_sizes as i32));
     out.push_str(&format!("taskbar_folder_icon={}\n", s.taskbar_folder_icon as i32));
     out.push_str(&format!("open_in_preview={}\n", s.open_in_preview as i32));
+    out.push_str(&format!("welcome={}\n", s.welcome_seen));
     out.push_str(&format!("search_index={}\n", s.search_index as i32));
     out.push_str(&format!("explorer_height={}\n", s.explorer_height));
     out.push_str(&format!("explorer_xsort={}\n", crate::explorer::format_xsort(s.explorer_xsort)));
@@ -969,8 +976,9 @@ fn load_file() -> Settings {
         Ok(t) => parse(&t),
         // First launch: carry the C# app's preferences over when running as its package (same identity).
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => match legacy_store() {
-            Some(s) => {
+            Some(mut s) => {
                 crate::trace::mark("settings migrated from the C# app");
+                s.welcome_seen = 3;
                 save(&s);
                 s
             }
@@ -1100,6 +1108,17 @@ fn order_list(v: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// The welcome shows only to new users: no file is a first launch (nothing seen), a file from before the welcome
+    /// existed is someone who used Looker (both seen), and what's seen is kept.
+    #[test]
+    fn welcome_only_for_new_users() {
+        assert_eq!(Settings::default().welcome_seen, 0);
+        assert_eq!(parse("theme=black\n").welcome_seen, 3);
+        let mut s = Settings::default();
+        s.welcome_seen = 1;
+        assert_eq!(parse(&format(&s)).welcome_seen, 1);
+    }
+
     /// Looker View windows keep their own placement and panels: a viewer window's save changes only the `viewer_*`
     /// lines, an explorer window's only its own, and both survive the file.
     #[test]
@@ -1214,6 +1233,7 @@ accent_custom=123456
             explorer_folder_sizes: false,
             taskbar_folder_icon: false,
             open_in_preview: true,
+            welcome_seen: 3,
             search_index: false,
             explorer_height: 3,
             explorer_xsort: None,

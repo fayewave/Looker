@@ -107,6 +107,12 @@ impl App {
 
     pub(super) unsafe fn handle(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         unsafe {
+            // The welcome takes the pointer and keys first (welcome.rs).
+            if self.welcome.is_some() {
+                if let Some(r) = self.welcome_message(msg, wp, lp) {
+                    return Some(r);
+                }
+            }
             // Edit mode takes the pointer and keys first (edit.rs).
             if self.edit.is_some() {
                 if let Some(r) = self.edit_message(msg, wp, lp) {

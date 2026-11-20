@@ -544,6 +544,11 @@ impl App {
 
     pub(super) fn render(&mut self) {
         let Some(mut g) = self.gfx.take() else { return };
+        // The welcome covers the window: nothing under it is drawn.
+        if self.welcome_covers() {
+            self.render_welcome(g);
+            return;
+        }
         crate::motion::refresh();
         self.sync_title();
         self.hits.clear();
@@ -679,6 +684,8 @@ impl App {
         }
         // A file just opened from its row: its outline pops out over all of that (menus stay over it).
         let card_moving = card_moving | self.draw_burst_over(&g);
+        // The welcome fading away over the window it leaves.
+        let card_moving = card_moving | self.draw_welcome(&g);
         let texts_at_overlays = g.texts.borrow().as_ref().map_or(0, Vec::len);
         let overlays_moving = self.draw_overlays(&g);
         if let Err(e) = g.end() {
