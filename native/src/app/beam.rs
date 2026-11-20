@@ -100,8 +100,9 @@ struct TextCache {
     w: u32,
     /// The letters' box in the raster's pixels (left, top, right, bottom).
     bx: [u32; 4],
-    /// Each box pixel's angle about the box's middle (a share of a turn) and its rainbow colour.
-    px: Vec<(f32, [f32; 3])>,
+    /// Each box pixel's angle about the box's middle (a share of a turn), its rainbow colour, and how near the word's
+    /// edge it is (0 in the middle, 1 at the edge).
+    px: Vec<(f32, [f32; 3], f32)>,
     out: Vec<u8>,
     bmp: Option<ID2D1Bitmap1>,
     /// The turn and hue `out` was made for.
@@ -111,8 +112,12 @@ struct TextCache {
 /// How strongly the light colours the letters at the window's fullest (dark themes, light ones), and the glow's
 /// opacity and blur (DIPs).
 const TEXT_STRENGTH: [f32; 2] = [0.95, 0.85];
-const TEXT_GLOW: [f32; 2] = [0.6, 0.35];
-const TEXT_GLOW_BLUR: f32 = 7.0;
+const TEXT_GLOW: [f32; 2] = [0.7, 0.4];
+const TEXT_GLOW_BLUR: f32 = 6.0;
+/// Where the light fades out going in from the word's edge: none inside this share of the way to the middle (the
+/// box squashed square), full from `TEXT_EDGE_FULL` out.
+const TEXT_EDGE_NONE: f32 = 0.25;
+const TEXT_EDGE_FULL: f32 = 0.8;
 
 impl Beam {
     pub fn new() -> Beam {
@@ -148,11 +153,16 @@ impl Beam {
             for j in bx[1]..bx[3] {
                 for i in bx[0]..bx[2] {
                     let (u, v) = ((i - bx[0]) as f32 / bw, (j - bx[1]) as f32 / bh);
-                    let turn = (((i - bx[0]) as f32 - bw / 2.0).atan2(-((j - bx[1]) as f32 - bh / 2.0)) / std::f32::consts::TAU).rem_euclid(1.0);
+                    // Measured over the box squashed square, so the window sweeps the wide word evenly.
+                    let turn = ((u - 0.5).atan2(-(v - 0.5)) / std::f32::consts::TAU).rem_euclid(1.0);
                     // border-beam's colours run pink, orange, magenta, purple, blue, green round the box: here across
                     // the letters, pink at the left through to blue at the right, a touch of tilt.
                     let hue = (340.0 - (u * 0.85 + v * 0.15) * 230.0).rem_euclid(360.0);
-                    px.push((turn, hsv(hue, 0.85, 1.0)));
+                    // The light rides round the word's edge, as the button's beam rides its border (lit
+                    // all through, the turning window met in a point inside the R): it fades out towards the middle.
+                    let rho = (2.0 * u - 1.0).abs().max((2.0 * v - 1.0).abs());
+                    let e = ((rho - TEXT_EDGE_NONE) / (TEXT_EDGE_FULL - TEXT_EDGE_NONE)).clamp(0.0, 1.0);
+                    px.push((turn, hsv(hue, 0.85, 1.0), e * e * (3.0 - 2.0 * e)));
                 }
             }
             self.text = Some(TextCache { key, w, bx, px, out: vec![0; (w * h * 4) as usize], bmp: None, made: None });
@@ -167,11 +177,11 @@ impl Beam {
             let m = colour_matrix(hue, BRIGHTNESS, look.saturation);
             let strength = TEXT_STRENGTH[!dark as usize];
             let bw = (c.bx[2] - c.bx[0]) as usize;
-            for (n, &(turn, rgb)) in c.px.iter().enumerate() {
+            for (n, &(turn, rgb, edge)) in c.px.iter().enumerate() {
                 let (i, j) = (c.bx[0] as usize + n % bw, c.bx[1] as usize + n / bw);
                 let o = (j * c.w as usize + i) * 4;
                 let t = (turn - spin).rem_euclid(1.0);
-                let a = curve(&WINDOW, t) * strength;
+                let a = curve(&WINDOW, t) * strength * edge;
                 if a <= 0.0 {
                     c.out[o..o + 4].copy_from_slice(&[0, 0, 0, 0]);
                     continue;
@@ -201,7 +211,7 @@ impl Beam {
         c.bmp.clone()
     }
 
-    /// The light, cut to the letters, as an image in the raster's pixels, and the transform that puts it over `r`.
+    /// The light cut to the letters, in the raster's pixels, and the transform that puts the raster over `r`.
     fn text_image(&mut self, g: &Gfx, r: D2D_RECT_F, mask: &ID2D1Bitmap1, share: [f32; 4], dark: bool) -> Option<(ID2D1Image, windows_numerics::Matrix3x2)> {
         let frame = self.text_frame(g, mask, share, dark)?;
         unsafe {
@@ -216,35 +226,41 @@ impl Beam {
         }
     }
 
-    /// The glow under the PRO letters (drawn before the wordmark): the light, blurred.
-    pub fn text_glow(&mut self, g: &Gfx, r: D2D_RECT_F, mask: &ID2D1Bitmap1, share: [f32; 4], dark: bool) {
-        let Some((img, m)) = self.text_image(g, r, mask, share, dark) else { return };
+    fn blurred(g: &Gfx, img: &ID2D1Image, dips: f32) -> Option<ID2D1Image> {
+        use windows::Win32::Graphics::Direct2D::*;
         unsafe {
-            let Ok(blur) = g.dev.dc.CreateEffect(&windows::Win32::Graphics::Direct2D::CLSID_D2D1GaussianBlur) else { return };
-            blur.SetInput(0, &img, true);
-            // In the raster's pixels (the image is drawn scaled to DIPs).
-            let _ = crate::gfx::set_f32(&blur, windows::Win32::Graphics::Direct2D::D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, TEXT_GLOW_BLUR * g.dpi / 96.0);
-            let Ok(out) = blur.GetOutput() else { return };
+            let blur = g.dev.dc.CreateEffect(&CLSID_D2D1GaussianBlur).ok()?;
+            blur.SetInput(0, img, true);
+            // In the raster's pixels (the image is drawn scaled to DIPs); soft edges, so it spreads past the raster.
+            let _ = crate::gfx::set_f32(&blur, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, dips * g.dpi / 96.0);
+            let _ = crate::gfx::set_u32(&blur, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, Common::D2D1_BORDER_MODE_SOFT.0 as u32);
+            blur.GetOutput().ok()
+        }
+    }
+
+    fn draw_at(g: &Gfx, img: &ID2D1Image, m: &windows_numerics::Matrix3x2) {
+        unsafe {
             let mut prev = windows_numerics::Matrix3x2::identity();
             g.dev.dc.GetTransform(&mut prev);
-            g.push_fade(TEXT_GLOW[!dark as usize], 1.0, 0.0, 0.0);
-            g.dev.dc.SetTransform(&m);
-            g.dev.dc.DrawImage(&out, None, None, windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_LINEAR, windows::Win32::Graphics::Direct2D::Common::D2D1_COMPOSITE_MODE_SOURCE_OVER);
+            g.dev.dc.SetTransform(m);
+            g.dev.dc.DrawImage(img, None, None, windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_LINEAR, windows::Win32::Graphics::Direct2D::Common::D2D1_COMPOSITE_MODE_SOURCE_OVER);
             g.dev.dc.SetTransform(&prev);
-            g.pop_fade();
         }
+    }
+
+    /// The glow round the PRO letters (drawn before the wordmark): the light, blurred.
+    pub fn text_glow(&mut self, g: &Gfx, r: D2D_RECT_F, mask: &ID2D1Bitmap1, share: [f32; 4], dark: bool) {
+        let Some((img, m)) = self.text_image(g, r, mask, share, dark) else { return };
+        let Some(glow) = Self::blurred(g, &img, TEXT_GLOW_BLUR) else { return };
+        g.push_fade(TEXT_GLOW[!dark as usize], 1.0, 0.0, 0.0);
+        Self::draw_at(g, &glow, &m);
+        g.pop_fade();
     }
 
     /// The light over the PRO letters (drawn after the wordmark).
     pub fn text_light(&mut self, g: &Gfx, r: D2D_RECT_F, mask: &ID2D1Bitmap1, share: [f32; 4], dark: bool) {
         let Some((img, m)) = self.text_image(g, r, mask, share, dark) else { return };
-        unsafe {
-            let mut prev = windows_numerics::Matrix3x2::identity();
-            g.dev.dc.GetTransform(&mut prev);
-            g.dev.dc.SetTransform(&m);
-            g.dev.dc.DrawImage(&img, None, None, windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_LINEAR, windows::Win32::Graphics::Direct2D::Common::D2D1_COMPOSITE_MODE_SOURCE_OVER);
-            g.dev.dc.SetTransform(&prev);
-        }
+        Self::draw_at(g, &img, &m);
     }
 
     /// Draws the beam over `r` (a box with corners of `radius`), its current frame. True if it animates (so the

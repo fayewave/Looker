@@ -828,7 +828,9 @@ impl App {
         g.text(&[0xE8BB], &g.fonts.small_icons, close, fg, Align::Center);
 
         let view = D2D_RECT_F { left: pane.left, top: pane.top + PANE_HEAD, right: pane.right, bottom: pane.bottom - 12.0 };
-        g.push_clip(view);
+        // Looker Pro's wordmark glows past its top: the clip gives it room there until the page scrolls.
+        let room = if section == Section::Pro { (24.0 - off).max(0.0) } else { 0.0 };
+        g.push_clip(D2D_RECT_F { top: view.top - room, ..view });
         g.push_fade(e, 1.0, 0.0, 0.0);
         let mut rows = Rows { x, w, y: view.top - off + (1.0 - e) * 10.0 };
         let hits_at = self.hits.len();
