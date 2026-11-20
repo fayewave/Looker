@@ -139,9 +139,6 @@ pub(super) mod link {
     pub const PRO_KEY: u8 = 10;
     pub const PRO_DEACTIVATE: u8 = 11;
     pub const PRO_ACCOUNT: u8 = 12;
-    /// Advanced: the welcome again (app/welcome.rs): Looker's pages, or Looker Pro's.
-    pub const WELCOME: u8 = 13;
-    pub const WELCOME_PRO: u8 = 14;
     /// Advanced: the welcome on the next launch, as on a first one.
     pub const WELCOME_NEXT: u8 = 15;
     /// Advanced: Looker's welcome on the next launch, even with Pro.
@@ -706,8 +703,6 @@ impl App {
             link::LOGS => {
                 shell_open(&std::env::temp_dir().to_string_lossy());
             }
-            link::WELCOME => self.show_welcome_again(false),
-            link::WELCOME_PRO => self.show_welcome_again(true),
             link::WELCOME_NEXT => {
                 // Not seen: the next launch shows it as a first one does (Looker Pro's pages with Pro).
                 self.settings.welcome_seen = 0;
@@ -1008,14 +1003,7 @@ impl App {
     fn page_advanced(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
         let r = rows.row(g, "Memory for photos", "Photos you've opened stay in memory so going back is instant. Raise it for big RAW or HEIC files, lower it if the PC is short on memory");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Cache, open);
-        // (to see it again, and test it.)
-        let r = rows.button_row(g, "Welcome", "The pages Looker shows the first time it opens");
-        self.text_button(g, r, "Show welcome", Hit::PageLink(link::WELCOME), ui::Kind::Standard, open);
-        if crate::licence::pro() {
-            let r = rows.button_row(g, "Looker Pro welcome", "The pages Looker shows when Looker Pro comes on");
-            self.text_button(g, r, "Show welcome", Hit::PageLink(link::WELCOME_PRO), ui::Kind::Standard, open);
-        }
-        // On the next launch, as on a first one: Looker Pro's pages with Pro, or (a row of its own then) Looker's.
+        // On the next launch (to test a first launch; the buttons that showed it at once are gone), as on a first one: Looker Pro's pages with Pro, or (a row of its own then) Looker's.
         let seen = self.settings.welcome_seen;
         let pending = seen & super::welcome::SEEN_FREE == 0;
         let free_next = pending && seen & super::welcome::NEXT_FREE != 0;

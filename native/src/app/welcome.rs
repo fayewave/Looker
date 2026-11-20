@@ -755,17 +755,6 @@ impl App {
         self.invalidate();
     }
 
-    /// Settings > Advanced's Show welcome buttons: Settings goes and the welcome comes on its wave, Looker's pages
-    /// (whether or not Pro is on) or, `pro`, Looker Pro's (that button shows only with Pro).
-    pub(super) fn show_welcome_again(&mut self, pro: bool) {
-        self.close_page_now();
-        if self.welcome.is_some() || self.wave.is_some() {
-            return;
-        }
-        let flow = if pro && crate::licence::pro() { Flow::Pro } else { Flow::Free };
-        self.start_welcome(flow);
-    }
-
     /// The welcome is done: what it showed is marked seen and the window comes out of full screen, then the wave
     /// carries it into Looker from its last button (app/wave.rs), or it fades out.
     fn finish_welcome(&mut self) {
