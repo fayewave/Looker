@@ -1004,23 +1004,13 @@ impl App {
         let r = rows.row(g, "Memory for photos", "Photos you've opened stay in memory so going back is instant. Raise it for big RAW or HEIC files, lower it if the PC is short on memory");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Cache, open);
         // On the next launch (to test a first launch; the buttons that showed it at once are gone), as on a first one: Looker Pro's pages with Pro, or (a row of its own then) Looker's.
+        // Looker's own pages, with Pro or not (Looker Pro's row hidden; `link::WELCOME_NEXT` still
+        // sets Pro's).
         let seen = self.settings.welcome_seen;
-        let pending = seen & super::welcome::SEEN_FREE == 0;
-        let free_next = pending && seen & super::welcome::NEXT_FREE != 0;
-        let pro = crate::licence::pro();
-        let (label, ask) = if pro {
-            ("Looker Pro welcome on next launch", "Looker Pro's pages the next time Looker opens, as on a first launch")
-        } else {
-            ("Welcome on next launch", "Show the welcome the next time Looker opens, as on a first launch")
-        };
-        let this = pending && (!pro || !free_next);
-        let r = rows.button_row(g, label, if this { "It shows the next time Looker opens" } else { ask });
-        self.text_button(g, r, "Show next time", Hit::PageLink(link::WELCOME_NEXT), ui::Kind::Standard, open && !this);
-        if pro {
-            let note = if free_next { "It shows the next time Looker opens" } else { "Looker's own pages the next time Looker opens, as on a first launch without Pro" };
-            let r = rows.button_row(g, "Welcome on next launch", note);
-            self.text_button(g, r, "Show next time", Hit::PageLink(link::WELCOME_NEXT_FREE), ui::Kind::Standard, open && !free_next);
-        }
+        let free_next = seen & super::welcome::SEEN_FREE == 0 && (seen & super::welcome::NEXT_FREE != 0 || !crate::licence::pro());
+        let note = if free_next { "It shows the next time Looker opens" } else { "Show the welcome the next time Looker opens, as on a first launch" };
+        let r = rows.button_row(g, "Welcome on next launch", note);
+        self.text_button(g, r, "Show next time", Hit::PageLink(link::WELCOME_NEXT_FREE), ui::Kind::Standard, open && !free_next);
         let r = rows.button_row(g, "Logs", "Helpful when reporting a problem");
         self.text_button(g, r, "Open folder", Hit::PageLink(link::LOGS), ui::Kind::Standard, open);
         let r = rows.button_row(g, "Reset Looker", "Every setting back to its default. Your files aren't touched");
