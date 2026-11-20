@@ -38,6 +38,8 @@ const TICK_MS: u32 = 16;
 /// `Settings::welcome_seen`'s bits.
 pub(crate) const SEEN_FREE: u8 = 1;
 pub(crate) const SEEN_PRO: u8 = 2;
+/// With `SEEN_FREE` clear: the next launch shows Looker's pages even with Pro (Settings > Advanced, for testing).
+pub(crate) const NEXT_FREE: u8 = 4;
 
 static PRO_PENDING: AtomicBool = AtomicBool::new(false);
 /// This launch's Pro welcome is its activation's (Looker opened on This PC beside the Desktop).
@@ -130,7 +132,7 @@ pub(super) fn wanted(s: &Settings) -> Option<Flow> {
         return Some(Flow::Pro);
     }
     if s.welcome_seen & SEEN_FREE == 0 {
-        return Some(if pro { Flow::Pro } else { Flow::Free });
+        return Some(if pro && s.welcome_seen & NEXT_FREE == 0 { Flow::Pro } else { Flow::Free });
     }
     None
 }
@@ -744,7 +746,8 @@ impl App {
         };
         self.welcome = Some(Welcome::new(flow, (box_w as f32 * 1.1) as u32, on, real));
         // Once: seen as soon as it shows, so Looker closed half way through doesn't bring it back.
-        self.settings.welcome_seen |= if flow == Flow::Pro { SEEN_FREE | SEEN_PRO } else { SEEN_FREE };
+        self.settings.welcome_seen &= !NEXT_FREE;
+        self.settings.welcome_seen |=if flow == Flow::Pro { SEEN_FREE | SEEN_PRO } else { SEEN_FREE };
         if std::env::var_os("LOOKER_WELCOME").is_none() {
             settings::save(&self.settings);
         }

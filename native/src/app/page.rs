@@ -146,6 +146,8 @@ pub(super) mod link {
     pub const WELCOME_PRO: u8 = 14;
     /// Advanced: the welcome on the next launch, as on a first one.
     pub const WELCOME_NEXT: u8 = 15;
+    /// Advanced: Looker's welcome on the next launch, even with Pro.
+    pub const WELCOME_NEXT_FREE: u8 = 16;
 }
 
 pub(super) struct Page {
@@ -717,6 +719,12 @@ impl App {
                 settings::save(&self.settings);
                 self.invalidate();
             }
+            link::WELCOME_NEXT_FREE => {
+                // Looker's pages on the next launch, even with Pro.
+                self.settings.welcome_seen = super::welcome::NEXT_FREE;
+                settings::save(&self.settings);
+                self.invalidate();
+            }
             link::LICENCES => {
                 // Beside Looker.exe; the exe's own folder if a dev build has no codecs.
                 if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
@@ -1012,10 +1020,24 @@ impl App {
             let r = rows.button_row(g, "Looker Pro welcome", "The pages Looker shows when Looker Pro comes on");
             self.text_button(g, r, "Show welcome", Hit::PageLink(link::WELCOME_PRO), ui::Kind::Standard, open);
         }
-        let pending = self.settings.welcome_seen == 0;
-        let note = if pending { "It shows the next time Looker opens" } else { "Show the welcome the next time Looker opens, as on a first launch" };
-        let r = rows.button_row(g, "Welcome on next launch", note);
-        self.text_button(g, r, "Show next time", Hit::PageLink(link::WELCOME_NEXT), ui::Kind::Standard, open && !pending);
+        // On the next launch, as on a first one: Looker Pro's pages with Pro, or (a row of its own then) Looker's.
+        let seen = self.settings.welcome_seen;
+        let pending = seen & super::welcome::SEEN_FREE == 0;
+        let free_next = pending && seen & super::welcome::NEXT_FREE != 0;
+        let pro = crate::licence::pro();
+        let (label, ask) = if pro {
+            ("Looker Pro welcome on next launch", "Looker Pro's pages the next time Looker opens, as on a first launch")
+        } else {
+            ("Welcome on next launch", "Show the welcome the next time Looker opens, as on a first launch")
+        };
+        let this = pending && (!pro || !free_next);
+        let r = rows.button_row(g, label, if this { "It shows the next time Looker opens" } else { ask });
+        self.text_button(g, r, "Show next time", Hit::PageLink(link::WELCOME_NEXT), ui::Kind::Standard, open && !this);
+        if pro {
+            let note = if free_next { "It shows the next time Looker opens" } else { "Looker's own pages the next time Looker opens, as on a first launch without Pro" };
+            let r = rows.button_row(g, "Welcome on next launch", note);
+            self.text_button(g, r, "Show next time", Hit::PageLink(link::WELCOME_NEXT_FREE), ui::Kind::Standard, open && !free_next);
+        }
         let r = rows.button_row(g, "Logs", "Helpful when reporting a problem");
         self.text_button(g, r, "Open folder", Hit::PageLink(link::LOGS), ui::Kind::Standard, open);
         let r = rows.button_row(g, "Reset Looker", "Every setting back to its default. Your files aren't touched");
