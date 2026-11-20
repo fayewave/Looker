@@ -25,6 +25,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 use crate::gfx::rgba;
 
 use super::beam::Beam;
+use super::wave::{Layer, Then};
 use super::*;
 use crate::motion;
 
@@ -237,6 +238,8 @@ pub(super) struct Welcome {
     /// The switch really changes Windows' folder handler (the installed package, not a test run).
     folders_real: bool,
     closing: Option<Instant>,
+    /// Waiting for its wave to bring it in (the bare page until then: app/wave.rs).
+    opening: bool,
     /// The welcome put the window full screen (and takes it back out).
     pub(super) fullscreen: bool,
     /// The photo behind the page (index into `photos`, since), and the one it's crossfading from.
@@ -271,6 +274,7 @@ impl Welcome {
             folders_since: now - std::time::Duration::from_secs(5),
             folders_real,
             closing: None,
+            opening: motion::enabled(),
             fullscreen: false,
             wp: (wallpaper_for(flow, 0), now),
             wp_prev: None,
@@ -762,13 +766,21 @@ impl App {
         self.invalidate();
     }
 
-    /// The welcome is done: what it showed is marked seen and it fades out, the window coming out of full screen.
+    /// The welcome is done: what it showed is marked seen and the window comes out of full screen, then the wave
+    /// carries it into Looker from its last button (app/wave.rs), or it fades out.
     fn finish_welcome(&mut self) {
+        self.finish_welcome_from(code::NEXT);
+    }
+
+    /// `finish_welcome`, the wave leaving from button `from`.
+    fn finish_welcome_from(&mut self, from: u8) {
+        if self.wave_pending(Then::LeaveWelcome) {
+            return;
+        }
         let Some(wl) = &mut self.welcome else { return };
         if wl.closing.is_some() {
             return;
         }
-        wl.closing = Some(Instant::now());
         let (flow, full) = (wl.flow, wl.fullscreen);
         wl.fullscreen = false;
         self.settings.welcome_seen |= if flow == Flow::Pro { SEEN_FREE | SEEN_PRO } else { SEEN_FREE };
@@ -778,10 +790,48 @@ impl App {
         if full && self.fullscreen.is_some() {
             self.toggle_fullscreen();
         }
+        // The button's place is read again from the frame that copies the welcome (it moves out of full screen).
+        let hit = Hit::Welcome(from);
+        let source = self.hits.rect_of(hit).unwrap_or_else(|| {
+            let (w, h) = self.size_dip();
+            rect(w - 200.0, h - 64.0, 172.0, 36.0)
+        });
+        if !self.start_wave(crate::wave::Kind::Vertical, Layer::Welcome, source, Some(hit), Some(Then::LeaveWelcome))
+            && let Some(wl) = &mut self.welcome
+        {
+            wl.closing = Some(Instant::now());
+        }
+        self.invalidate();
+    }
+
+    /// The wave copied the welcome: it goes at once (the wave carries it off).
+    pub(super) fn drop_welcome(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_WELCOME);
+        }
+        self.welcome = None;
+        self.hover = None;
+        self.pressed = None;
+        self.invalidate();
+    }
+
+    /// The wave bringing the welcome in has copied the bare page: its first page comes on now, its parts rising in
+    /// and its photo settling under the wave.
+    pub(super) fn welcome_shown(&mut self) {
+        if let Some(wl) = &mut self.welcome {
+            let now = Instant::now();
+            wl.opening = false;
+            wl.since = now;
+            wl.born = now;
+            wl.wp.1 = now;
+        }
         self.invalidate();
     }
 
     fn welcome_act(&mut self, c: u8) {
+        if self.wave_pending(Then::LeaveWelcome) {
+            return;
+        }
         let Some(wl) = &mut self.welcome else { return };
         match c {
             code::NEXT => {
@@ -809,7 +859,8 @@ impl App {
                 }
             }
             code::SEE_PRO => {
-                self.finish_welcome();
+                // (The welcome's wave carries it into Settings; Looker Pro's own doesn't play too.)
+                self.finish_welcome_from(code::SEE_PRO);
                 self.open_page_at(page::Section::Pro);
             }
             c if c >= code::DOT => {
@@ -940,7 +991,10 @@ impl App {
         theme::set_glass(false, self.active, g.space().is_scrgb());
         g.begin(BG, 1.0, None, &[]);
         g.begin_ui(Some(BG));
-        let moving = self.draw_welcome(&g);
+        // Its wave brings it in: the bare page until the wave can start (the hardware device, the photos up), then
+        // the wave copies it and the first page comes on.
+        let moving = if self.welcome.as_ref().is_some_and(|w| w.opening) { self.welcome_open_wave(&g) } else { self.draw_welcome(&g) };
+        let moving = moving | self.draw_wave(&g, Layer::Welcome);
         if let Err(e) = g.end() {
             crate::trace::mark(format!("present failed: {e}"));
         }
@@ -952,6 +1006,26 @@ impl App {
         if moving || self.fades.moving {
             self.invalidate();
         }
+    }
+
+    /// The bare page while the welcome waits for its wave; the wave started (a ring from the page's middle) once it
+    /// can, or the welcome shown at once if it can't (no wave, or still no hardware device or photos after a while).
+    fn welcome_open_wave(&mut self, g: &Gfx) -> bool {
+        let Some(wl) = &mut self.welcome else { return false };
+        wl.upload_photos(g);
+        let ready = !g.is_warp() && wl.photos.iter().all(Option::is_some);
+        let late = secs(wl.born) > 2.5;
+        if !ready && !late {
+            return true;
+        }
+        let (w, h) = self.size_dip();
+        let side = 96.0;
+        let source = rect((w - side) / 2.0, h * 0.42 - side / 2.0, side, side);
+        if !(ready && self.wave_ok(g) && self.start_wave(crate::wave::Kind::Center, Layer::Welcome, source, None, Some(Then::ShowWelcome))) {
+            self.welcome_shown();
+            return self.draw_welcome(g);
+        }
+        true
     }
 
     /// Draws the welcome over the window; true while it wants every frame. Gone once its closing fade ends.

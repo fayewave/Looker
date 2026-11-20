@@ -66,6 +66,7 @@ mod vault;
 mod view;
 mod viewer;
 mod waveform;
+mod wave;
 mod yuv;
 
 

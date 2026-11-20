@@ -672,6 +672,8 @@ impl App {
         // The Settings card blurs and dims all of that; the title bar stays over it, as VEIL's screenshot app's does.
         let texts_at_page = g.texts.borrow().as_ref().map_or(0, Vec::len);
         let page_moving = self.draw_page(&mut g);
+        // Looker Pro's page coming on the wave (app/wave.rs).
+        let page_moving = page_moving | self.draw_wave(&g, super::wave::Layer::Card);
         if self.chrome() && ui_on {
             g.push_fade(ui_k, 1.0, 0.0, 0.0);
             self.draw_title(&g);
@@ -686,6 +688,8 @@ impl App {
         let card_moving = card_moving | self.draw_burst_over(&g);
         // The welcome fading away over the window it leaves.
         let card_moving = card_moving | self.draw_welcome(&g);
+        // The wave carrying the welcome off into Looker (app/wave.rs).
+        let card_moving = card_moving | self.draw_wave(&g, super::wave::Layer::Window);
         let texts_at_overlays = g.texts.borrow().as_ref().map_or(0, Vec::len);
         let overlays_moving = self.draw_overlays(&g);
         if let Err(e) = g.end() {

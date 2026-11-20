@@ -55,6 +55,7 @@ mod texttabs;
 mod textview;
 mod uia;
 mod video;
+mod wave;
 mod welcome;
 
 use std::os::windows::fs::MetadataExt;
@@ -862,6 +863,10 @@ pub struct App {
     page: Option<page::Page>,
     /// The welcome on a first launch or when Looker Pro comes on (welcome.rs), while it shows or fades away.
     welcome: Option<welcome::Welcome>,
+    /// The distortion wave playing (app/wave.rs), its GPU pass (made on first use), and whether that failed.
+    wave: Option<wave::Wave>,
+    wave_gpu: Option<crate::wave::Gpu>,
+    wave_failed: bool,
     /// After Reset Looker, closing must not save the window placement again.
     skip_placement_save: bool,
     /// Wheel travel not yet turned into a step (wheel navigation on a fine-grained wheel).
@@ -1885,6 +1890,9 @@ fn open_window(o: Opening) -> Option<*mut App> {
             beam_ticking: false,
             page: None,
             welcome: None,
+            wave: None,
+            wave_gpu: None,
+            wave_failed: false,
             skip_placement_save: false,
             wheel_acc: 0.0,
             slideshow: Default::default(),

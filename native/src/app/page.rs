@@ -365,6 +365,22 @@ impl App {
     }
 
     pub(super) fn open_page_at(&mut self, section: Section) {
+        let pro = Section::ALL.iter().position(|s| *s == Section::Pro).unwrap_or(0);
+        let shown = |p: &Page| p.open && p.mode == Mode::Settings;
+        // Up already on another section: Looker Pro comes across the card on the wave, as from its row.
+        if section == Section::Pro && self.page_settled() && self.page.as_ref().is_some_and(|p| shown(p) && p.section != Section::Pro) && self.wave_pro(pro) {
+            return;
+        }
+        let was_pro = self.page.as_ref().is_some_and(|p| shown(p) && p.section == Section::Pro);
+        self.open_page_at_now(section);
+        // Opened onto Looker Pro: the page swells and lights on its own once the card is in.
+        if section == Section::Pro && !was_pro && self.page.as_ref().is_some_and(|p| p.section == Section::Pro) {
+            let hit = Hit::PageNav(pro as u8);
+            self.start_wave(crate::wave::Kind::Horizontal, super::wave::Layer::Card, rect(0.0, 0.0, 1.0, 1.0), Some(hit), None);
+        }
+    }
+
+    fn open_page_at_now(&mut self, section: Section) {
         self.stop_slideshow();
         // The Updates section asks again unless an answer that needs action is in.
         if matches!(self.update, UpdateStatus::Unknown | UpdateStatus::UpToDate) {
@@ -425,6 +441,11 @@ impl App {
 
     pub(super) fn page_section(&mut self, i: usize) {
         let Some(sec) = Section::ALL.get(i).copied() else { return };
+        // Looker Pro comes across the card on the wave, from its row.
+        let other = self.page.as_ref().is_some_and(|p| p.mode == Mode::Settings && p.section != sec && p.open);
+        if sec == Section::Pro && other && self.page_settled() && self.wave_pro(i) {
+            return;
+        }
         if let Some(p) = &mut self.page {
             p.mode = Mode::Settings;
             if p.section != sec {
@@ -437,6 +458,32 @@ impl App {
                 self.invalidate();
             }
         }
+    }
+
+    /// The wave from Looker Pro's row (`i` in the sidebar) carrying the card to its page. False when it can't run.
+    fn wave_pro(&mut self, i: usize) -> bool {
+        let hit = Hit::PageNav(i as u8);
+        let Some(source) = self.hits.rect_of(hit) else { return false };
+        self.close_menu();
+        self.start_wave(crate::wave::Kind::Horizontal, super::wave::Layer::Card, source, Some(hit), Some(super::wave::Then::ProSection))
+    }
+
+    /// Settings shows `sec` at once, its rows without their fade in (a wave carries them in).
+    pub(super) fn switch_section_now(&mut self, sec: Section) {
+        if let Some(p) = &mut self.page {
+            p.mode = Mode::Settings;
+            p.section = sec;
+            p.switched = Instant::now() - std::time::Duration::from_secs(1);
+            p.target = 0.0;
+            p.pos = 0.0;
+            p.vel = 0.0;
+        }
+        self.invalidate();
+    }
+
+    /// The Settings card is all the way in (and taking input).
+    pub(super) fn page_settled(&self) -> bool {
+        self.page.as_ref().is_some_and(|p| p.open && !p.shown.moving(Instant::now()) && p.shown.value(Instant::now())[0] >= 0.999)
     }
 
     pub(super) fn scroll_page(&mut self, delta: f32) {
@@ -1031,7 +1078,7 @@ impl App {
         let r = rows.button_row(g, "Open-source licences", "The components Looker is built with, and their licences");
         self.text_button(g, r, "View licences", Hit::PageLink(link::LICENCES), ui::Kind::Standard, open);
         // Every component Build-Codecs ships (its codecs\licenses folder), with the font (2026-11-13).
-        rows.note(g, "Inter (SIL Open Font License); libheif, libde265, dav1d and libavif for HEIC and AVIF; LibRaw, Little CMS and JasPer for camera RAW; FFmpeg, mpg123, libogg, libvorbis and liblc3 for video and sound; libass, FreeType, HarfBuzz, FriBidi, libaribcaption and libzvbi for subtitles; libopenmpt, FluidSynth and the GeneralUser GS sound bank for music files; libarchive, zlib, bzip2, liblzma, LZ4 and Zstandard for archives. Portions of this software are copyright \u{00A9} The FreeType Project (www.freetype.org).");
+        rows.note(g, "Inter (SIL Open Font License); libheif, libde265, dav1d and libavif for HEIC and AVIF; LibRaw, Little CMS and JasPer for camera RAW; FFmpeg, mpg123, libogg, libvorbis and liblc3 for video and sound; libass, FreeType, HarfBuzz, FriBidi, libaribcaption and libzvbi for subtitles; libopenmpt, FluidSynth and the GeneralUser GS sound bank for music files; libarchive, zlib, bzip2, liblzma, LZ4 and Zstandard for archives; libraries.dev's border-beam and distortion-waves (MIT, Jakub Antalik) for the beam and the wave. Portions of this software are copyright \u{00A9} The FreeType Project (www.freetype.org).");
     }
 
     /// The text size: VEIL Transient's stepper, − 100% +, in 5 % steps (the menus' Height stepper, at a row's size).
