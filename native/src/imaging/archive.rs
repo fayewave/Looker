@@ -42,6 +42,7 @@ struct Lib {
     filter_code: unsafe extern "C" fn(*mut c_void, c_int) -> c_int,
     write_new: unsafe extern "C" fn() -> *mut c_void,
     write_set_format: unsafe extern "C" fn(*mut c_void, c_int) -> c_int,
+    write_set_options: unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int,
     write_add_filter: unsafe extern "C" fn(*mut c_void, c_int) -> c_int,
     write_open_filename_w: unsafe extern "C" fn(*mut c_void, *const u16) -> c_int,
     write_header: unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int,
@@ -92,6 +93,7 @@ fn lib() -> Result<&'static Lib, String> {
             filter_code: sym!("archive_filter_code"),
             write_new: sym!("archive_write_new"),
             write_set_format: sym!("archive_write_set_format"),
+            write_set_options: sym!("archive_write_set_options"),
             write_add_filter: sym!("archive_write_add_filter"),
             write_open_filename_w: sym!("archive_write_open_filename_w"),
             write_header: sym!("archive_write_header"),
@@ -489,7 +491,7 @@ pub fn add(path: &Path, files: &[PathBuf], dir: &str, progress: &mut dyn FnMut(u
         if e.is_empty() { "the archive couldn't be written".to_string() } else { e }
     };
     let mut opened = false;
-    let mut written = 0u64;
+    let written = 0u64;
     let mut buf = vec![0u8; 1 << 18];
     loop {
         let mut e: *mut c_void = std::ptr::null_mut();
@@ -565,12 +567,38 @@ pub fn add(path: &Path, files: &[PathBuf], dir: &str, progress: &mut dyn FnMut(u
         }
     }
     drop(r);
-    // The new files.
+    let added = match write_items(l, w.1, &items, &mut buf, written, progress) {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(if e.is_empty() { werr(&w) } else { e });
+        }
+    };
+    if unsafe { (l.write_close)(w.1) } != ARCHIVE_OK {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(werr(&w));
+    }
+    drop(w);
+    // In its place (MoveFileEx replaces): the old one is gone only once the new one is whole.
+    put_in_place(&tmp, path)?;
+    Ok(added)
+}
+
+/// Each `(path inside, file on disk)` of `items` written into the open archive `w` (folders as folder entries, files
+/// with their bytes), counting on from `written` bytes for `progress`. Returns how many files went in; an error is
+/// libarchive's for "" (the caller reads it from `w`), "cancelled", or a file that couldn't be read.
+fn write_items(l: &Lib, w: *mut c_void, items: &[(String, PathBuf)], buf: &mut [u8], mut written: u64, progress: &mut dyn FnMut(u64, &str) -> bool) -> Result<usize, String> {
     let mut added = 0;
-    for (at, src) in &items {
+    for (at, src) in items {
         let e = unsafe { (l.entry_new)() };
         let pw: Vec<u16> = std::ffi::OsStr::new(at).encode_wide_nul();
-        let meta = std::fs::metadata(src).map_err(|err| format!("{}: {err}", src.display()))?;
+        let meta = match std::fs::metadata(src) {
+            Ok(m) => m,
+            Err(err) => {
+                unsafe { (l.entry_free)(e) };
+                return Err(format!("{}: {err}", src.display()));
+            }
+        };
         let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
         unsafe {
             (l.entry_copy_pathname_w)(e, pw.as_ptr());
@@ -585,11 +613,10 @@ pub fn add(path: &Path, files: &[PathBuf], dir: &str, progress: &mut dyn FnMut(u
                 (l.entry_set_size)(e, meta.len() as i64);
             }
         }
-        let ok = unsafe { (l.write_header)(w.1, e) } >= ARCHIVE_WARN;
+        let ok = unsafe { (l.write_header)(w, e) } >= ARCHIVE_WARN;
         unsafe { (l.entry_free)(e) };
         if !ok {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(werr(&w));
+            return Err(String::new());
         }
         if meta.is_dir() {
             continue;
@@ -598,32 +625,142 @@ pub fn add(path: &Path, files: &[PathBuf], dir: &str, progress: &mut dyn FnMut(u
         let mut f = std::fs::File::open(src).map_err(|err| format!("{}: {err}", src.display()))?;
         let name = src.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
         loop {
-            let n = f.read(&mut buf).map_err(|err| err.to_string())?;
+            let n = f.read(buf).map_err(|err| format!("{}: {err}", src.display()))?;
             if n == 0 {
                 break;
             }
-            if unsafe { (l.write_data)(w.1, buf.as_ptr() as *const c_void, n) } < 0 {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(werr(&w));
+            if unsafe { (l.write_data)(w, buf.as_ptr() as *const c_void, n) } < 0 {
+                return Err(String::new());
             }
             written += n as u64;
             if !progress(written, &name) {
-                let _ = std::fs::remove_file(&tmp);
                 return Err("cancelled".into());
             }
         }
         added += 1;
     }
+    Ok(added)
+}
+
+/// Renames the finished `tmp` to `to` (replacing it), retrying for a moment while something holds the new file
+/// (Defender scans a freshly written archive: "being used by another process"); on failure `tmp` is removed.
+fn put_in_place(tmp: &Path, to: &Path) -> Result<(), String> {
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(tmp, to) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.raw_os_error() == Some(32) && tries < 40 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(tmp);
+                return Err(format!("{}: {e}", to.display()));
+            }
+        }
+    }
+}
+
+/// What `create` writes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NewKind {
+    /// Deflate, names in UTF-8: what Windows' own zip folders and every other tool read.
+    Zip,
+    /// LZMA2.
+    SevenZip,
+}
+
+impl NewKind {
+    pub fn ext(self) -> &'static str {
+        match self {
+            NewKind::Zip => "zip",
+            NewKind::SevenZip => "7z",
+        }
+    }
+}
+
+/// `files` and `folders` (each folder with all inside, links not followed: junctions and symbolic links are left
+/// out) as each one's name and below, in a new archive written to `dest` (written beside it first, then named, so
+/// a cancelled or failed one leaves nothing behind). `total` is set to the bytes to read before any are; `progress`
+/// hears the bytes read and each file's name, and stops it by returning false. Returns how many files went in.
+pub fn create(dest: &Path, files: &[PathBuf], kind: NewKind, total: &mut dyn FnMut(u64), progress: &mut dyn FnMut(u64, &str) -> bool) -> Result<usize, String> {
+    fn walk(base: &str, p: &Path, out: &mut Vec<(String, PathBuf)>, bytes: &mut u64) {
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+        let at = if base.is_empty() { name.to_string() } else { format!("{base}/{name}") };
+        let Ok(meta) = std::fs::symlink_metadata(p) else { return };
+        if meta.file_type().is_symlink() {
+            return;
+        }
+        if meta.is_dir() {
+            out.push((at.clone(), p.to_path_buf()));
+            if let Ok(rd) = std::fs::read_dir(p) {
+                let mut kids: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+                kids.sort();
+                for k in kids {
+                    walk(&at, &k, out, bytes);
+                }
+            }
+        } else {
+            *bytes += meta.len();
+            out.push((at, p.to_path_buf()));
+        }
+    }
+    let mut items: Vec<(String, PathBuf)> = Vec::new();
+    let mut bytes = 0u64;
+    for f in files {
+        walk("", f, &mut items, &mut bytes);
+    }
+    total(bytes);
+    let l = lib()?;
+    let tmp = dest.with_extension(format!("{}.looker-new", kind.ext()));
+    let w = unsafe { (l.write_new)() };
+    if w.is_null() {
+        return Err("archive_write_new failed".into());
+    }
+    struct W(&'static Lib, *mut c_void);
+    impl Drop for W {
+        fn drop(&mut self) {
+            unsafe { (self.0.write_free)(self.1) };
+        }
+    }
+    let w = W(l, w);
+    let werr = |w: &W| {
+        let e = cstr(unsafe { (l.error_string)(w.1) });
+        if e.is_empty() { "the archive couldn't be written".to_string() } else { e }
+    };
+    let (format, options) = match kind {
+        NewKind::Zip => (0x50000, "zip:compression=deflate,zip:hdrcharset=UTF-8\0"),
+        NewKind::SevenZip => (0xE0000, "7zip:compression=lzma2\0"),
+    };
+    unsafe {
+        if (l.write_set_format)(w.1, format) != ARCHIVE_OK {
+            return Err(werr(&w));
+        }
+        // Options a build doesn't know are only a warning (the defaults are fine too).
+        (l.write_set_options)(w.1, options.as_ptr() as *const c_char);
+        let t: Vec<u16> = tmp.as_os_str().encode_wide_nul();
+        if (l.write_open_filename_w)(w.1, t.as_ptr()) != ARCHIVE_OK {
+            return Err(werr(&w));
+        }
+    }
+    let mut buf = vec![0u8; 1 << 18];
+    let added = match write_items(l, w.1, &items, &mut buf, 0, progress) {
+        Ok(n) => n,
+        Err(e) => {
+            let msg = if e.is_empty() { werr(&w) } else { e };
+            drop(w);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(msg);
+        }
+    };
     if unsafe { (l.write_close)(w.1) } != ARCHIVE_OK {
+        let msg = werr(&w);
+        drop(w);
         let _ = std::fs::remove_file(&tmp);
-        return Err(werr(&w));
+        return Err(msg);
     }
     drop(w);
-    // In its place (MoveFileEx replaces): the old one is gone only once the new one is whole.
-    std::fs::rename(&tmp, path).map_err(|err| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("{}: {err}", path.display())
-    })?;
+    put_in_place(&tmp, dest)?;
     Ok(added)
 }
 
@@ -682,6 +819,40 @@ mod tests {
             // Again: it replaces, not doubles.
             add(&ar, &[extra.clone()], "inner", &mut |_, _| true).unwrap();
             assert_eq!(list(&ar).unwrap().iter().filter(|e| e.path == "inner/added.txt").count(), 1, "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Writes a zip and a 7z of a file and a folder (a non-ASCII name in it) and reads them back.
+    #[test]
+    #[ignore]
+    fn creates_archives() {
+        let dir = std::env::temp_dir().join(format!("looker-archive-create-{}", std::process::id()));
+        let src = dir.join("src");
+        std::fs::create_dir_all(src.join("inner")).unwrap();
+        std::fs::write(src.join("a.txt"), b"first").unwrap();
+        std::fs::write(src.join("inner").join("caf\u{e9} b.txt"), b"second").unwrap();
+        for kind in [NewKind::Zip, NewKind::SevenZip] {
+            let ar = dir.join(format!("out.{}", kind.ext()));
+            let mut total = 0;
+            let n = create(&ar, &[src.join("a.txt"), src.join("inner")], kind, &mut |t| total = t, &mut |_, _| true).unwrap();
+            assert_eq!((n, total), (2, 11), "{kind:?}");
+            let names: Vec<String> = list(&ar).unwrap().into_iter().map(|e| e.path).collect();
+            assert!(names.contains(&"a.txt".to_string()) && names.contains(&"inner/caf\u{e9} b.txt".to_string()), "{kind:?}: {names:?}");
+            let mut got = None;
+            read_files(&ar, 1 << 20, &|e| e.path.ends_with(" b.txt"), &mut |_, b| {
+                got = Some(b);
+                false
+            })
+            .unwrap();
+            assert_eq!(got.as_deref(), Some(&b"second"[..]), "{kind:?}");
+            // Windows' tar (bsdtar) reads it too.
+            let ok = std::process::Command::new("tar").args(["-tf", ar.to_str().unwrap()]).output().unwrap();
+            assert!(ok.status.success(), "{kind:?}: tar lists it");
+            // Cancelled: nothing left behind.
+            let ar2 = dir.join(format!("cancelled.{}", kind.ext()));
+            assert!(create(&ar2, &[src.join("a.txt")], kind, &mut |_| {}, &mut |_, _| false).is_err());
+            assert!(!ar2.exists() && !ar2.with_extension(format!("{}.looker-new", kind.ext())).exists());
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

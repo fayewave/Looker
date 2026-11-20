@@ -3,6 +3,11 @@
 //! (several archives: each into its own folder there). It runs on a file-op thread while a pill at the bottom
 //! left (rip.rs's, stacked above a rip's) shows how far, with Cancel. An archive holding just one folder of its
 //! own name is unpacked without it, so "photos.zip" doesn't become "photos\photos".
+//!
+//! Compress to ▸ ZIP file / 7z file (Looker Pro, 3.1.14.0) is the other way: the rows picked into a new archive
+//! beside them (one item: named after it; several: after their folder), written on a file-op thread in Looker
+//! itself (it only reads the user's own files, nothing to parse: no decode host) under the same pill, then picked
+//! with its name ready to type, as Explorer's "Compress to" does.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -15,7 +20,9 @@ use crate::imaging::archive as arc;
 pub(super) const TIMER_EXTRACT: usize = 15;
 
 pub(super) struct Extracting {
-    /// The archive being read ("photos.zip", "photos.zip (2 of 3)").
+    /// "Extracting" or "Compressing", for the pill.
+    verb: &'static str,
+    /// The archive being read ("photos.zip", "photos.zip (2 of 3)"), or written.
     label: Arc<Mutex<String>>,
     cancel: Arc<AtomicBool>,
     done: Arc<AtomicU64>,
@@ -40,6 +47,15 @@ fn own_folder(list: &[arc::Entry], name: &str) -> String {
     let Some(first) = list.first().map(|e| top(&e.path)) else { return String::new() };
     let one = list.iter().all(|e| top(&e.path) == first) && list.iter().any(|e| e.path.trim_start_matches('/').contains('/'));
     if one && first.eq_ignore_ascii_case(name) { first } else { String::new() }
+}
+
+/// "name.zip" in `dir`, or "name (2).zip", "name (3).zip"... when it's taken.
+fn compress_target(dir: &Path, base: &str, ext: &str) -> PathBuf {
+    let first = dir.join(format!("{base}.{ext}"));
+    if !first.exists() {
+        return first;
+    }
+    (2..).map(|n| dir.join(format!("{base} ({n}).{ext}"))).find(|p| !p.exists()).unwrap()
 }
 
 impl App {
@@ -84,6 +100,7 @@ impl App {
             out
         };
         let ex = Extracting {
+            verb: "Extracting",
             label: Arc::new(Mutex::new(String::new())),
             cancel: Arc::new(AtomicBool::new(false)),
             done: Arc::new(AtomicU64::new(0)),
@@ -166,6 +183,66 @@ impl App {
         self.invalidate();
     }
 
+    /// The row menu's Compress to: `paths` into a new archive of `kind` in their folder.
+    pub(super) fn compress(&mut self, paths: Vec<PathBuf>, kind: arc::NewKind) {
+        if !crate::licence::pro() {
+            self.offer_pro("Compressing files into a zip or 7z");
+            return;
+        }
+        let paths: Vec<PathBuf> = paths.into_iter().filter(|p| !fileops::is_shell_name(p)).collect();
+        if self.extracting.is_some() || paths.is_empty() {
+            return;
+        }
+        let Some(dir) = paths[0].parent().map(Path::to_path_buf) else { return };
+        let base = match paths.as_slice() {
+            [one] if one.is_dir() => file_name(one),
+            [one] => one.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| file_name(one)),
+            _ => crate::explorer::folder_name(&dir),
+        };
+        let base = if base.trim().is_empty() { "Archive".to_string() } else { base };
+        let dest = compress_target(&dir, &base, kind.ext());
+        let ex = Extracting {
+            verb: "Compressing",
+            label: Arc::new(Mutex::new(file_name(&dest))),
+            cancel: Arc::new(AtomicBool::new(false)),
+            done: Arc::new(AtomicU64::new(0)),
+            total: Arc::new(AtomicU64::new(0)),
+        };
+        let (cancel, done, total) = (ex.cancel.clone(), ex.done.clone(), ex.total.clone());
+        fileops::spawn(self.hwnd, false, move || {
+            let r = arc::create(&dest, &paths, kind, &mut |t| total.store(t, Ordering::Relaxed), &mut |n, _| {
+                done.store(n, Ordering::Relaxed);
+                !cancel.load(Ordering::Relaxed)
+            });
+            Done::Compressed { dest, result: r }
+        });
+        self.extracting = Some(ex);
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_EXTRACT, 250, None);
+        }
+        self.invalidate();
+    }
+
+    pub(super) fn on_compressed(&mut self, dest: PathBuf, result: Result<usize, String>) {
+        self.extracting = None;
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_EXTRACT);
+        }
+        match result {
+            Ok(n) => {
+                self.show_toast(format!("Compressed {n} file{} into \u{201c}{}\u{201d}", if n == 1 { "" } else { "s" }, file_name(&dest)), false);
+                // Picked with its name ready to type once it's listed, as a new folder is.
+                if self.explorer.folder().is_some_and(|f| dest.parent().is_some_and(|p| crate::explorer::same_path(p, &f))) {
+                    self.explorer.pending_rename = Some(dest);
+                }
+                self.explorer_refresh();
+            }
+            Err(e) if e == "cancelled" => self.show_toast("Compressing cancelled", false),
+            Err(e) => self.show_toast(format!("Couldn't compress: {e}"), false),
+        }
+        self.invalidate();
+    }
+
     pub(super) fn cancel_extract(&mut self) {
         if let Some(x) = &self.extracting {
             x.cancel.store(true, Ordering::Relaxed);
@@ -186,7 +263,7 @@ impl App {
         let frac = if total == 0 { 0.0 } else { (x.done.load(Ordering::Relaxed) as f64 / total as f64).clamp(0.0, 1.0) };
         let stopping = x.cancel.load(Ordering::Relaxed);
         let label = x.label.lock().map(|l| l.clone()).unwrap_or_default();
-        let text = if stopping { "Stopping\u{2026}".to_string() } else { format!("Extracting {label} \u{00B7} {}%", (frac * 100.0).floor() as u32) };
+        let text = if stopping { "Stopping\u{2026}".to_string() } else { format!("{} {label} \u{00B7} {}%", x.verb, (frac * 100.0).floor() as u32) };
         let bottom = self.pill_stack_bottom();
         self.draw_progress_pill(g, bottom, &text, frac, Hit::ExtractPill, Hit::ExtractCancel, stopping);
     }

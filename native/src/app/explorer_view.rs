@@ -118,6 +118,7 @@ pub(super) fn cell_text(r: &explorer::Row, c: ColKind, m: Option<&Meta>) -> Stri
         ColKind::Extension if !r.is_folder() => r.path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default(),
         ColKind::Type => r.type_name(),
         ColKind::Size if !r.is_folder() => format_bytes(r.size),
+        ColKind::Size => r.dir_size.map(format_bytes).unwrap_or_default(),
         ColKind::Parent => r.shown_parent().map(|p| explorer::folder_name(&p)).unwrap_or_default(),
         ColKind::Path => r.shown_parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
         ColKind::Modified if r.kind != Kind::Drive => ft(r.stamp),

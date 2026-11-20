@@ -24,6 +24,8 @@ pub(super) enum Step {
     /// A new folder, or (true) a new empty file.
     NewFolder(PathBuf, bool),
     Rename(PathBuf, PathBuf),
+    /// Several renamed at once (app/batchrename.rs).
+    RenameMany(Vec<(PathBuf, PathBuf)>),
     /// Shortcuts made (Alt-drag, a right-drag's menu): each target and its `.lnk`.
     Shortcuts(Vec<(PathBuf, PathBuf)>),
 }
@@ -36,7 +38,7 @@ impl Step {
             Step::Copy(_) => "copy",
             Step::NewFolder(_, false) => "new folder",
             Step::NewFolder(_, true) => "new file",
-            Step::Rename(..) => "rename",
+            Step::Rename(..) | Step::RenameMany(_) => "rename",
             Step::Shortcuts(_) => "shortcuts",
         }
     }
@@ -297,7 +299,7 @@ impl App {
             0 => self.write_dest().is_some(),
             1 | 2 | 5 => n > 0 && !bin,
             3 => self.write_dest().is_some() && clipboard_has_files(),
-            4 => n == 1 && !bin,
+            4 => n >= 1 && !bin,
             6 => n > 0,
             _ => false,
         }
@@ -323,8 +325,12 @@ impl App {
         self.explorer_focus_field(EField::Rename);
     }
 
+    /// F2 and the command row's Rename: the row's name in place, or with several picked, the batch rename card.
     pub(super) fn explorer_rename_cursor(&mut self) {
-        if let Some(p) = self.explorer.targets().first().cloned() {
+        let targets = self.explorer.targets();
+        if targets.len() > 1 {
+            self.open_batch_rename(targets);
+        } else if let Some(p) = targets.into_iter().next() {
             self.explorer_begin_rename(p);
         }
     }
@@ -460,6 +466,13 @@ impl App {
                         std::fs::create_dir(&p).map(|_| p).map_err(|e| format!("Couldn't make the folder again: {e}"))
                     };
                     Done::NewFolder { path, origin, file }
+                });
+            }
+            Step::RenameMany(pairs) => {
+                let back: Vec<(PathBuf, PathBuf)> = pairs.into_iter().map(|(f, t)| (t, f)).collect();
+                fileops::spawn(self.hwnd, false, move || {
+                    let (done, failed) = fileops::rename_many(&back);
+                    Done::RenamedMany { pairs: done, failed, origin }
                 });
             }
             Step::Rename(from, to) => {
@@ -623,6 +636,19 @@ impl App {
             e.push(item(Action::ArchiveExtractTo, 0xE8DE, "Extract to\u{2026}", None, free));
             e.push(Entry::Separator);
         }
+        // Compress to ▸ (Explorer's): files and folders on a disk, not drives, phones or search's mixed folders.
+        let on_disk = paths.iter().all(|p| !fileops::is_shell_name(p)) && r.kind != Kind::Drive;
+        if on_disk {
+            use crate::imaging::archive::NewKind;
+            let free = self.extracting.is_none();
+            let pro = if crate::licence::pro() { "" } else { " (Pro)" };
+            let rows = vec![
+                item(Action::Compress(NewKind::Zip), 0xF012, &format!("ZIP file{pro}"), None, free),
+                item(Action::Compress(NewKind::SevenZip), 0xF012, &format!("7z file{pro}"), None, free),
+            ];
+            e.push(Entry::Sub(Some(0xF012), "Compress to".into(), rows));
+            skip.push("compress");
+        }
         let drive = r.kind == Kind::Drive;
         e.push(item(Action::Cut, 0xE8C6, "Cut", Some("Ctrl+X"), !drive));
         e.push(item(Action::CopyFiles, 0xE8C8, "Copy", Some("Ctrl+C"), !drive));
@@ -632,7 +658,8 @@ impl App {
             e.push(item(Action::Paste, 0xE77F, "Paste", Some("Ctrl+V"), can_paste && self.explorer.folder().is_some()));
         }
         e.push(Entry::Separator);
-        e.push(item(Action::Rename, 0xE8AC, "Rename", Some("F2"), single && !drive));
+        let rename = if single { "Rename".to_string() } else { format!("Rename {n} items\u{2026}") };
+        e.push(item(Action::Rename, 0xE8AC, &rename, Some("F2"), !drive));
         e.push(item(Action::Delete, 0xE74D, &if single { "Delete".to_string() } else { format!("Delete {n} items") }, Some("Del"), !drive));
         e.push(Entry::Separator);
         e.extend(self.tag_entries(&paths));
@@ -808,6 +835,9 @@ impl App {
         e.push(ticked(Action::ToggleHidden, 0xE890, "Hidden files", self.settings.explorer_hidden, true));
         // The floating counts bar at the list's bottom right, for every folder.
         e.push(ticked(Action::ToggleStatusBar, 0xE9D9, "Status bar", self.settings.explorer_status_bar, true));
+        // Every folder's (Looker Pro): the Size column adds up what's in each folder.
+        let pro = crate::licence::pro();
+        e.push(ticked(Action::ToggleFolderSizes, 0xEDA2, if pro { "Folder sizes" } else { "Folder sizes (Pro)" }, self.settings.explorer_folder_sizes && pro, true));
         let h = v.height;
         e.push(Entry::Stepper(crate::ui::Stepper {
             label: "Height".into(),
@@ -1057,10 +1087,12 @@ impl App {
             (Action::ArchiveExtractHere, MenuKind::Rows(_)) => self.extract_archives(paths, false),
             (Action::PasteEdits(copy), MenuKind::Rows(_)) => self.paste_edits(paths, copy),
             (Action::ArchiveExtractTo, MenuKind::Rows(_)) => self.extract_archives(paths, true),
+            (Action::Compress(kind), MenuKind::Rows(_)) => self.compress(paths, kind),
             (Action::Cut, _) => self.explorer_clip(true),
             (Action::CopyFiles, _) => self.explorer_clip(false),
             (Action::Paste, _) => self.explorer_paste(None),
             (Action::PasteInto, _) => self.explorer_paste(first),
+            (Action::Rename, MenuKind::Rows(_)) if paths.len() > 1 => self.open_batch_rename(paths),
             (Action::Rename, _) => {
                 if let Some(p) = first {
                     self.explorer_begin_rename(p);
@@ -1118,6 +1150,18 @@ impl App {
             (Action::Redo, _) => self.explorer_redo(),
             (Action::ToggleSubfolders, _) => self.toggle_subfolders(),
             (Action::ToggleHidden, _) => self.toggle_hidden(),
+            (Action::ToggleFolderSizes, _) if !crate::licence::pro() => self.offer_pro("Folder sizes"),
+            (Action::ToggleFolderSizes, _) => {
+                self.settings.explorer_folder_sizes = !self.settings.explorer_folder_sizes;
+                settings::save(&self.settings);
+                if self.settings.explorer_folder_sizes {
+                    self.request_folder_sizes();
+                } else {
+                    crate::foldersize::request(self.hwnd.0 as isize, Vec::new());
+                    self.clear_folder_sizes();
+                }
+                self.invalidate();
+            }
             (Action::ToggleStatusBar, _) => {
                 self.settings.explorer_status_bar = !self.settings.explorer_status_bar;
                 settings::save(&self.settings);

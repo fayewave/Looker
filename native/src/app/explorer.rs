@@ -1700,6 +1700,7 @@ impl App {
         }
         let mut rows = l.rows;
         crate::mediahost::want_for(rows.iter().filter(|r| r.kind == Kind::Image).map(|r| r.path.as_path()));
+        let sized = self.fill_folder_sizes(&mut rows);
         if !self.explorer.look.other_files {
             rows.retain(|r| r.kind != Kind::Other);
         }
@@ -1716,6 +1717,11 @@ impl App {
         } else if !e.selected.is_empty() {
             let rows = &e.rows;
             e.selected.retain(|k| rows.iter().any(|r| explorer::same_path(&r.path, Path::new(k))));
+        }
+        // Sizes already known for some folders: by size, they take their places now.
+        if sized && (e.look.sort.field == crate::folder::SortField::Size || e.look.xsort.is_some_and(|(c, _)| c == ColKind::Size)) {
+            let (sort, group) = (e.look.sort, e.look.group);
+            e.resort(sort, group);
         }
         e.refilter();
         if e.watcher.is_none() {
@@ -5143,7 +5149,13 @@ impl App {
             VK_D if ctrl => self.explorer_favourite(),
             VK_DELETE => self.explorer_delete(),
             VK_F2 => self.explorer_rename_cursor(),
-            VK_F5 => self.explorer_refresh(),
+            VK_F5 => {
+                // Folder sizes are added up again too.
+                if let Some(f) = self.explorer.folder() {
+                    crate::foldersize::forget_under(&f);
+                }
+                self.explorer_refresh();
+            }
             VK_BACK => self.explorer_up(),
             // Column view: Left and Right go between the columns.
             VK_LEFT if self.columns_on() => self.column_left(),
@@ -5194,7 +5206,7 @@ fn sort_key(r: &Row, c: ColKind, m: Option<&Meta>) -> SortKey {
         ColKind::Name => SortKey::Text(r.name.clone()),
         ColKind::Extension => text(r.path.extension().map(|e| e.to_string_lossy().to_lowercase()).filter(|_| !r.is_folder())),
         ColKind::Type => SortKey::Text(r.type_name()),
-        ColKind::Size => if r.is_folder() { SortKey::None } else { SortKey::Num(r.size as f64) },
+        ColKind::Size => if r.is_folder() { r.dir_size.map_or(SortKey::None, |n| SortKey::Num(n as f64)) } else { SortKey::Num(r.size as f64) },
         ColKind::Parent => text(r.shown_parent().map(|p| explorer::folder_name(&p))),
         ColKind::Path => text(r.shown_parent().map(|p| p.to_string_lossy().into_owned())),
         ColKind::Modified => SortKey::Num(r.stamp as f64),

@@ -267,6 +267,8 @@ pub struct Row {
     pub hidden: bool,
     /// Read through the shell (`shellplace.rs`): a Recycle Bin item, a phone's file or folder.
     pub shell: Option<Box<ShellRow>>,
+    /// A folder's size once `foldersize` has added it up (Looker Pro's Size column for folders).
+    pub dir_size: Option<u64>,
 }
 
 /// What the shell says of a row that isn't a plain file.
@@ -281,7 +283,7 @@ pub struct ShellRow {
 impl Row {
     /// A row the shell listed (`shellplace.rs`).
     pub fn shell(path: PathBuf, name: String, kind: Kind, stamp: u64, created: u64, size: u64, shell: ShellRow) -> Row {
-        Row { name_h: HSTRING::from(name.as_str()), name, path, kind, stamp, created, size, cloud: false, custom_icon: false, hidden: false, shell: Some(Box::new(shell)) }
+        Row { name_h: HSTRING::from(name.as_str()), name, path, kind, stamp, created, size, cloud: false, custom_icon: false, hidden: false, shell: Some(Box::new(shell)), dir_size: None }
     }
 
     /// A phone's or camera's item: no file, its path is the shell's name for it (opened by copying it first).
@@ -316,7 +318,7 @@ impl Row {
 
     #[cfg(test)]
     fn test(name: &str, kind: Kind, stamp: u64, size: u64) -> Row {
-        Row { path: PathBuf::from(name), name: name.into(), name_h: HSTRING::from(name), kind, stamp, created: 0, size, cloud: false, custom_icon: false, hidden: false, shell: None }
+        Row { path: PathBuf::from(name), name: name.into(), name_h: HSTRING::from(name), kind, stamp, created: 0, size, cloud: false, custom_icon: false, hidden: false, shell: None, dir_size: None }
     }
 }
 
@@ -1084,7 +1086,7 @@ fn compare(a: &Row, b: &Row, sort: Sort, group: Group) -> Ordering {
     // Every key must order all rows alike, or the sort aborts ("does not implement a total order"): by size a
     // folder counts as 0 against files too (it once compared by name against files and by size between files,
     // which Mixed turned into a cycle and a crash, 2026-11-09). Ties go by name, then by the whole path.
-    let size = |r: &Row| if r.is_folder() { 0 } else { r.size };
+    let size = |r: &Row| if r.is_folder() { r.dir_size.unwrap_or(0) } else { r.size };
     let c = match sort.field {
         SortField::Date => a.stamp.cmp(&b.stamp),
         SortField::Size => size(a).cmp(&size(b)),
@@ -1351,6 +1353,7 @@ pub(crate) fn row_from(path: PathBuf, dir: bool, attrs: u32, size: u64, stamp: u
         custom_icon: dir && attrs & FILE_ATTRIBUTE_READONLY != 0 && !cloud,
         hidden: attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0,
         shell: None,
+        dir_size: None,
         path,
     }
 }
@@ -1515,7 +1518,7 @@ fn list_folder(dir: &Path, deep: bool, error: &mut Option<String>) -> Vec<Row> {
 /// A computer's share as a folder row (nothing read from it: it may be slow or need signing in to).
 fn share_row(path: PathBuf) -> Row {
     let name = folder_name(&path);
-    Row { name_h: HSTRING::from(name.as_str()), name, path, kind: Kind::Folder, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false, shell: None }
+    Row { name_h: HSTRING::from(name.as_str()), name, path, kind: Kind::Folder, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false, shell: None, dir_size: None }
 }
 
 /// A folder's visible subfolders, in natural order (a tree's children, a crumb's menu); a computer's shares.
@@ -1597,7 +1600,7 @@ pub fn drives_labelled(labels: bool) -> Vec<Row> {
                 },
                 None => format!("Network Drive ({letter}:)"),
             };
-            rows.push(Row { name_h: HSTRING::from(name.as_str()), name, path: PathBuf::from(root), kind: Kind::Drive, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false, shell: None });
+            rows.push(Row { name_h: HSTRING::from(name.as_str()), name, path: PathBuf::from(root), kind: Kind::Drive, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false, shell: None, dir_size: None });
             continue;
         }
         let mut label = [0u16; 261];
@@ -1605,7 +1608,7 @@ pub fn drives_labelled(labels: bool) -> Vec<Row> {
         let label = if ok { String::from_utf16_lossy(&label[..label.iter().position(|&c| c == 0).unwrap_or(0)]) } else { String::new() };
         let label = if label.is_empty() { if kind == DRIVE_REMOVABLE { "Removable Disk".into() } else { "Local Disk".into() } } else { label };
         let name = format!("{label} ({letter}:)");
-        rows.push(Row { name_h: HSTRING::from(name.as_str()), name, path: PathBuf::from(root), kind: Kind::Drive, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false, shell: None });
+        rows.push(Row { name_h: HSTRING::from(name.as_str()), name, path: PathBuf::from(root), kind: Kind::Drive, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false, shell: None, dir_size: None });
     }
     rows
 }

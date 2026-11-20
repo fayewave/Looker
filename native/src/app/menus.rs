@@ -86,6 +86,8 @@ pub(super) enum Action {
     ToggleSubfolders,
     ToggleHidden,
     ToggleStatusBar,
+    /// The view menu's Folder sizes (`foldersize.rs`, Looker Pro).
+    ToggleFolderSizes,
     /// A search result's: its folder opened with it selected.
     OpenLocation,
     /// The Recycle Bin's: put the picked items back, delete them for good, put everything back, empty it.
@@ -139,6 +141,8 @@ pub(super) enum Action {
     ArchiveOpen,
     ArchiveExtractHere,
     ArchiveExtractTo,
+    /// The explorer's row menu: Compress to ▸ ZIP file / 7z file (app/extract.rs).
+    Compress(crate::imaging::archive::NewKind),
     ArchiveCopy,
     ArchiveSelectAll,
     /// Open with (shellverbs.rs): the app at this place in the list for the file's type, or Windows' picker.

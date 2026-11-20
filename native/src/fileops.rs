@@ -65,6 +65,10 @@ pub enum Done {
     Ripped { out: PathBuf, result: Result<(), String> },
     /// Archives extracted from the explorer's menu (app/extract.rs).
     Extracted(crate::app::ExtractResult),
+    /// Rename with several picked (app/batchrename.rs), and its undo: the renames done and those that failed.
+    RenamedMany { pairs: Vec<(PathBuf, PathBuf)>, failed: Vec<(PathBuf, String)>, origin: Origin },
+    /// Compress to: the archive written (or why not) and how many files went in (app/extract.rs).
+    Compressed { dest: PathBuf, result: Result<usize, String> },
     /// The info card's Ctrl+S: each file, the edits written into it, and how it went.
     MetaWritten { results: Vec<(PathBuf, Vec<(crate::metawrite::Field, Option<String>)>, Result<(), String>)> },
     /// An edit saved (app/edit.rs): the photo, the file written (or why not), and whether it was a copy.
@@ -110,6 +114,54 @@ fn wic() -> Option<IWICImagingFactory> {
 
 fn err(e: windows::core::Error) -> String {
     e.message().to_string()
+}
+
+// --- Renaming many ----------------------------------------------------------------------------------
+
+/// Renames each `(from, to)` (same folder, new names checked already). When a new name is another's old one (a
+/// swap, or names shifting along), everything goes through a temporary name first so none is in the way. Returns
+/// the pairs done and those that failed (a failure part way leaves the others done, each pair on its own).
+pub fn rename_many(pairs: &[(PathBuf, PathBuf)]) -> (Vec<(PathBuf, PathBuf)>, Vec<(PathBuf, String)>) {
+    let olds: HashSet<String> = pairs.iter().map(|(f, _)| f.to_string_lossy().to_lowercase()).collect();
+    let crossing = pairs.iter().any(|(f, t)| {
+        let tl = t.to_string_lossy().to_lowercase();
+        tl != f.to_string_lossy().to_lowercase() && olds.contains(&tl)
+    });
+    let mut done = Vec::new();
+    let mut failed = Vec::new();
+    if !crossing {
+        for (f, t) in pairs {
+            match std::fs::rename(f, t) {
+                Ok(()) => done.push((f.clone(), t.clone())),
+                Err(e) => failed.push((f.clone(), e.to_string())),
+            }
+        }
+        return (done, failed);
+    }
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let mut parked = Vec::new();
+    for (i, (f, t)) in pairs.iter().enumerate() {
+        let tmp = f.with_file_name(format!(".looker-rename-{stamp}-{i}"));
+        match std::fs::rename(f, &tmp) {
+            Ok(()) => parked.push((f.clone(), tmp, t.clone())),
+            Err(e) => failed.push((f.clone(), e.to_string())),
+        }
+    }
+    for (f, tmp, t) in parked {
+        match std::fs::rename(&tmp, &t) {
+            Ok(()) => done.push((f, t)),
+            Err(e) => {
+                // Back to its old name if it can be; else it keeps the temporary one and says so.
+                let why = e.to_string();
+                if std::fs::rename(&tmp, &f).is_err() {
+                    failed.push((f, format!("{why} (it's now {})", tmp.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())));
+                } else {
+                    failed.push((f, why));
+                }
+            }
+        }
+    }
+    (done, failed)
 }
 
 // --- Recycle ----------------------------------------------------------------------------------------

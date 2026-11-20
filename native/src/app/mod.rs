@@ -7,6 +7,7 @@ mod accent;
 mod archive;
 mod actions;
 mod batchedit;
+mod batchrename;
 mod beam;
 mod chrome;
 mod clean;
@@ -14,6 +15,7 @@ mod document;
 mod dropin;
 mod edit;
 mod folders;
+mod foldersizes;
 mod explorer;
 mod extract;
 pub(crate) use batchedit::PasteResult;
@@ -423,6 +425,13 @@ enum Hit {
     Caption(Caption),
     /// Everything under a dialog's smoke: modal, nothing to click.
     DialogSurface,
+    /// The batch rename card (app/batchrename.rs): behind it (the whole window), its list, Find (0) and Replace
+    /// with (1), its toggles, Rename (0) and Cancel (1).
+    BatchSurface,
+    BatchList,
+    BatchField(u8),
+    BatchToggle(u8),
+    BatchButton(u8),
     /// A dialog's text box, and its clear button.
     DialogField,
     DialogFieldClear,
@@ -802,6 +811,8 @@ pub struct App {
     ripping: Option<rip::Ripping>,
     /// Archives being extracted from the explorer's menu (app/extract.rs).
     extracting: Option<extract::Extracting>,
+    /// Rename with several items picked: its card while it's open (app/batchrename.rs).
+    batch: Option<batchrename::BatchRename>,
     /// Clockwise quarter turns of the unsaved rotation preview.
     turns: u8,
     saving_rotation: bool,
@@ -1835,6 +1846,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             toast: None,
             ripping: None,
             extracting: None,
+            batch: None,
             turns: 0,
             saving_rotation: false,
             rotation_saved: false,

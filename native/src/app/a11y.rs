@@ -178,7 +178,7 @@ impl App {
         let marks: HashMap<Hit, Mark> = self.a11y_marks.drain(..).collect();
         let mut items: Vec<(Hit, D2D_RECT_F)> = self.hits.items().to_vec();
         // Under a modal surface (Settings, a dialog, the colour picker) nothing is there for a reader.
-        if let Some(i) = items.iter().rposition(|(h, _)| matches!(h, Hit::PageSurface | Hit::DialogSurface | Hit::PickerOutside)) {
+        if let Some(i) = items.iter().rposition(|(h, _)| matches!(h, Hit::PageSurface | Hit::DialogSurface | Hit::BatchSurface | Hit::PickerOutside)) {
             items.drain(..i);
         }
         let sidebar: Vec<String> = if items.iter().any(|(h, _)| matches!(h, Hit::SideRow(_))) { self.sidebar_items().into_iter().map(|i| i.label).collect() } else { Vec::new() };
@@ -416,7 +416,18 @@ impl App {
             | Hit::PageBar
             | Hit::Caption(_)
             | Hit::DialogSurface
+            | Hit::BatchSurface
             | Hit::TextView => return None,
+
+            Hit::BatchField(_) | Hit::BatchToggle(_) | Hit::BatchButton(_) | Hit::BatchList => {
+                let (name, value, on, enabled) = self.batch_a11y(h)?;
+                match h {
+                    Hit::BatchField(_) => Info::edit(name, value.unwrap_or_default()),
+                    Hit::BatchToggle(_) => Info { toggle: on, focusable: true, ..Info::new(if on.is_some() { UIA_CheckBoxControlTypeId } else { UIA_ButtonControlTypeId }, name) },
+                    Hit::BatchList => Info::text(name),
+                    _ => Info { enabled, focusable: true, ..Info::button(name) },
+                }
+            }
 
             Hit::Viewport => {
                 let parts = self.status_parts();

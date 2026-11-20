@@ -448,7 +448,7 @@ impl App {
                         Some(Hit::EditCrop(4 | 8)) => IDC_SIZEWE,
                         Some(Hit::EditStraighten | Hit::EditExposure | Hit::EditAdjust(_) | Hit::EditCurve) => IDC_HAND,
                         Some(Hit::SideHeader(_)) => IDC_SIZEALL,
-                        Some(Hit::DialogField | Hit::ExplorerFilter | Hit::ExplorerRename | Hit::ExplorerPath | Hit::TextView | Hit::TextField(_) | Hit::InfoField) => IDC_IBEAM,
+                        Some(Hit::DialogField | Hit::BatchField(_) | Hit::ExplorerFilter | Hit::ExplorerRename | Hit::ExplorerPath | Hit::TextView | Hit::TextField(_) | Hit::InfoField) => IDC_IBEAM,
                         Some(Hit::Tool(t)) if self.tool_enabled(t) => IDC_HAND,
                         _ if self.text_size_drag.is_some() || self.ui_scale_drag.is_some() => IDC_SIZEWE,
                         Some(Hit::TextSizeStep(2) | Hit::UiScaleStep(2) | Hit::StyleStep(_, 2)) => IDC_SIZEWE,
@@ -464,6 +464,8 @@ impl App {
                             | Hit::InfoSave
                             | Hit::InfoDiscard
                             | Hit::DialogButton(_)
+                            | Hit::BatchToggle(_)
+                            | Hit::BatchButton(_)
                             | Hit::DialogFieldClear
                             | Hit::PageNav(_)
                             | Hit::PageClose
@@ -567,6 +569,13 @@ impl App {
                     }
                     SetCapture(self.hwnd);
                     self.pressed = h;
+                    // The batch rename card has every press while it's open.
+                    if self.batch.is_some() {
+                        if let Some(Hit::BatchField(i)) = h {
+                            self.batch_field_press(i, x, false);
+                        }
+                        return Some(LRESULT(0));
+                    }
                     self.explorer_press_focus(h);
                     if h == Some(Hit::DialogField) {
                         self.field_press(x, false);
@@ -808,6 +817,8 @@ impl App {
                             Some(Hit::GetExtension) => self.get_extension(),
                             Some(Hit::MenuItem(i)) => self.activate_menu(i),
                             Some(Hit::DialogButton(i)) => self.dialog_click(i),
+                            Some(Hit::BatchToggle(i)) => self.batch_toggle(i),
+                            Some(Hit::BatchButton(i)) => self.batch_button(i),
                             Some(Hit::DialogChoice(i, j)) => self.dialog_pick(i, j),
                             Some(Hit::RipCancel) => self.cancel_rip(),
                             Some(Hit::ExtractCancel) => self.cancel_extract(),
@@ -877,7 +888,7 @@ impl App {
                     Some(LRESULT(0))
                 }
                 WM_RBUTTONUP => {
-                    if self.dialog.is_some() || self.page_open() {
+                    if self.dialog.is_some() || self.batch.is_some() || self.page_open() {
                         return Some(LRESULT(0));
                     }
                     // A right-drag of rows: dropped on a folder, its menu; one that never moved is a right-click.
@@ -1049,6 +1060,15 @@ impl App {
                             return Some(LRESULT(0));
                         }
                     }
+                    if let Some(Hit::BatchField(i)) = self.hit(x, y) {
+                        self.pressed = Some(Hit::BatchField(i));
+                        SetCapture(self.hwnd);
+                        self.batch_field_press(i, x, true);
+                        return Some(LRESULT(0));
+                    }
+                    if self.batch.is_some() {
+                        return self.handle(WM_LBUTTONDOWN, wp, lp);
+                    }
                     if let Some(f @ (Hit::DialogField | Hit::ExplorerFilter | Hit::ExplorerRename | Hit::ExplorerPath)) = self.hit(x, y) {
                         self.pressed = Some(f);
                         SetCapture(self.hwnd);
@@ -1121,6 +1141,11 @@ impl App {
                 }
                 WM_MOUSEWHEEL => {
                     if self.dialog.is_some() {
+                        return Some(LRESULT(0));
+                    }
+                    if self.batch.is_some() {
+                        let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f32;
+                        self.batch_scroll(-delta / 120.0 * 26.0 * explorer::WHEEL_ITEMS);
                         return Some(LRESULT(0));
                     }
                     // Over an open menu taller than the window: the wheel scrolls it (its submenu if over that).
@@ -1294,6 +1319,10 @@ impl App {
                     }
                     if self.dialog.is_some() {
                         self.dialog_key(vk, shift, ctrl);
+                        return Some(LRESULT(0));
+                    }
+                    if self.batch.is_some() {
+                        self.batch_key(vk, shift, ctrl);
                         return Some(LRESULT(0));
                     }
                     if self.menu.is_some() {
@@ -1506,6 +1535,8 @@ impl App {
                         self.picker_char(wp.0 as u16);
                     } else if self.dialog.is_some() {
                         self.dialog_char(wp.0 as u16);
+                    } else if self.batch.is_some() {
+                        self.batch_char(wp.0 as u16);
                     } else if self.info_editing() && self.menu.is_none() && !self.page_open() {
                         self.info_edit_char(wp.0 as u16);
                     } else if self.text_focused() && self.menu.is_none() && !self.page_open() {
@@ -1814,6 +1845,10 @@ impl App {
                     self.on_licence();
                     Some(LRESULT(0))
                 }
+                crate::foldersize::WM_FOLDER_SIZES => {
+                    self.on_folder_sizes();
+                    Some(LRESULT(0))
+                }
                 WM_SETTINGCHANGE if lp.0 != 0 => {
                     let area = windows::core::PCWSTR(lp.0 as *const u16).to_string().unwrap_or_default();
                     if area == "ImmersiveColorSet" && self.settings.follow_windows() {
@@ -1851,6 +1886,7 @@ impl App {
                     self.explorer.shell_window = None; // out of the shell's list of folder windows
                     self.leave_video(); // remembers where a long one was; stops the sound now, and traces its counts
                     crate::shell_icons::forget(self.hwnd);
+                    crate::foldersize::forget_window(self.hwnd.0 as isize);
                     let _ = windows::Win32::System::Ole::RevokeDragDrop(self.hwnd);
                     // The last window ends the process; another's App is dropped in WM_NCDESTROY (multi.rs).
                     if multi::remove(self.hwnd) == 0 {

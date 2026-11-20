@@ -339,6 +339,9 @@ impl App {
         if self.picker_field().is_some() {
             return self.picker_field();
         }
+        if self.batch_open() && self.dialog.is_none() {
+            return self.batch_field();
+        }
         if self.dialog.is_some() {
             return self.dialog.as_mut().and_then(|(_, d)| d.field.as_mut());
         }
@@ -352,6 +355,9 @@ impl App {
     fn active_field_rect(&self) -> Option<D2D_RECT_F> {
         if self.picker_live() {
             return self.hits.rect_of(Hit::PickerHex);
+        }
+        if self.batch_open() && self.dialog.is_none() {
+            return self.batch_field_rect();
         }
         if self.dialog.is_some() {
             return self.hits.rect_of(Hit::DialogField);
@@ -390,6 +396,8 @@ impl App {
         }
         let field = if self.picker_live() {
             self.picker_field()
+        } else if self.batch_open() && self.dialog.is_none() {
+            self.batch_field()
         } else if self.dialog.is_some() {
             self.dialog.as_mut().filter(|(_, d)| d.field_focused()).and_then(|(_, d)| d.field.as_mut())
         } else if self.info_editing() {
@@ -413,6 +421,9 @@ impl App {
         if let Some((DialogKind::Rename(_), d)) = &mut self.dialog {
             let blank = d.field.as_ref().is_none_or(|f| f.edit.text().trim().is_empty());
             d.buttons[0].enabled = !blank;
+        }
+        if self.dialog.is_none() {
+            self.batch_changed();
         }
         self.restart_caret();
     }
@@ -480,6 +491,7 @@ impl App {
         let Some(r) = self.active_field_rect() else { return };
         let Some(g) = self.gfx.take() else { return };
         let with_clear = match &mut self.dialog {
+            None if self.batch.is_some() => false,
             Some((_, d)) => {
                 let wc = d.field_focused() && d.field.as_ref().is_some_and(|f| !f.edit.units().is_empty());
                 d.focus = Focus::Field;
@@ -690,6 +702,8 @@ impl App {
             Done::DvdOpened(r) => self.on_dvd_opened(r),
             Done::Ripped { out, result } => self.on_ripped(out, result),
             Done::Extracted(r) => self.on_extracted(r),
+            Done::Compressed { dest, result } => self.on_compressed(dest, result),
+            Done::RenamedMany { pairs, failed, origin } => self.on_renamed_many(pairs, failed, origin),
             Done::EditsPasted(r) => self.on_edits_pasted(r),
             Done::SignedIn(r) => self.on_signed_in(r),
             Done::BinDone { what, result } => self.on_bin_done(what, result),
