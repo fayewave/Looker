@@ -16,6 +16,8 @@ use crate::shell_icons;
 
 pub(super) fn row_h() -> f32 { crate::gfx::tsr(26.0) }
 const NAV: f32 = 28.0;
+/// The nav rows' height under a pane's tab strip: the crumbs' row and the floating command bar (`draw_nav`).
+pub(super) const NAV_ROWS: f32 = 6.0 + NAV + 4.0 + BAR_H;
 /// The tab strip's height (VEIL Transient's).
 const STRIP_H: f32 = super::tabstrip::STRIP_H;
 /// The sidebar column's width range (its width is the user's, `Settings::sidebar_width`).

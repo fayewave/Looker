@@ -38,10 +38,10 @@ const PANE_MIN_H: f32 = 170.0;
 pub(super) fn max_panes() -> usize {
     if crate::licence::pro() { crate::vault::table().max_panes } else { 1 }
 }
-/// VEIL Transient's drop tiles: the long side, the short side, and the gap between the centre's neighbours.
+/// The drop tiles: the long side, the short side, and how far in from the pane's edges they sit.
 const TILE: f32 = 76.0;
 const TILE_S: f32 = 58.0;
-const GAP_T: f32 = 10.0;
+const EDGE_T: f32 = 14.0;
 /// A Looker View window's panes all show its one photo: one column.
 const ONE_COLUMN: u64 = u64::MAX;
 
@@ -1220,7 +1220,8 @@ impl App {
         // The pane under the pointer, below its strip (over its list only: the preview's band under it isn't the
         // pane's to split, and the rects stop above it).
         let under = self.pane_rects().into_iter().map(|(k, r)| (k, D2D_RECT_F { top: r.top + STRIP_H, ..r })).find(|(_, b)| contains(b, m.0, m.1));
-        let Some((pane, b)) = under else { return (None, tiles) };
+        let Some((pane, body)) = under else { return (None, tiles) };
+        let b = body;
         let live = pane == self.explorer.pane_key();
         // More panes while there are fewer than four: any pane splits (four quadrants). From its
         // own pane a tab splits it if it isn't the only tab there, or if this is the only pane (a copy: with one
@@ -1230,20 +1231,25 @@ impl App {
         let lone = self.explorer.tabs.len() == 1;
         let room = self.pane_count() < max_panes() || (lone && !live && self.dual_on());
         let sides = room && (!live || !lone || !self.dual_on());
-        let s = ((r_h(&b) - 16.0) / (TILE * 2.0 + TILE_S + GAP_T * 2.0)).min((r_w(&b) - 16.0) / (TILE + TILE_S * 2.0 + 40.0)).clamp(0.45, 1.0);
-        let (t, ts, gp) = (TILE * s, TILE_S * s, GAP_T * s);
+        // Each side's tile at that edge of the pane's list (under its crumbs and command bar), the centre's in the
+        // middle (the top and bottom ones sat by the middle); smaller when the pane is too small for
+        // them to stay clear of each other.
+        let nav = super::explorer_view::NAV_ROWS;
+        let b = if r_h(&b) > nav + TILE + TILE_S * 2.0 { D2D_RECT_F { top: b.top + nav, ..b } } else { b };
+        let s = ((r_h(&b) - EDGE_T * 2.0) / (TILE + TILE_S * 2.0 + 24.0)).min((r_w(&b) - EDGE_T * 2.0) / (TILE + TILE_S * 2.0 + 24.0)).clamp(0.45, 1.0);
+        let (t, ts, edge) = (TILE * s, TILE_S * s, EDGE_T * s.max(0.6));
         let (cx, cy) = ((b.left + b.right) / 2.0, (b.top + b.bottom) / 2.0);
         if sides {
-            tiles.push((Tile::Side(Side::Top), rect(cx - t / 2.0, cy - t / 2.0 - gp - ts, t, ts), Drop::Split { pane, side: Side::Top }));
-            tiles.push((Tile::Side(Side::Bottom), rect(cx - t / 2.0, cy + t / 2.0 + gp, t, ts), Drop::Split { pane, side: Side::Bottom }));
-            tiles.push((Tile::Side(Side::Left), rect(b.left + 8.0, cy - t / 2.0, ts, t), Drop::Split { pane, side: Side::Left }));
-            tiles.push((Tile::Side(Side::Right), rect(b.right - 8.0 - ts, cy - t / 2.0, ts, t), Drop::Split { pane, side: Side::Right }));
+            tiles.push((Tile::Side(Side::Top), rect(cx - t / 2.0, b.top + edge, t, ts), Drop::Split { pane, side: Side::Top }));
+            tiles.push((Tile::Side(Side::Bottom), rect(cx - t / 2.0, b.bottom - edge - ts, t, ts), Drop::Split { pane, side: Side::Bottom }));
+            tiles.push((Tile::Side(Side::Left), rect(b.left + edge, cy - t / 2.0, ts, t), Drop::Split { pane, side: Side::Left }));
+            tiles.push((Tile::Side(Side::Right), rect(b.right - edge - ts, cy - t / 2.0, ts, t), Drop::Split { pane, side: Side::Right }));
         }
         if !live {
             // Another pane: into it.
             tiles.push((Tile::Centre, rect(cx - t / 2.0, cy - t / 2.0, t, t), Drop::Join { pane }));
         }
-        (Some((pane, b)), tiles)
+        (Some((pane, body)), tiles)
     }
 
     /// The dragged tab's targets, the tinted place, and the tab itself under the pointer (over everything in the
@@ -1306,9 +1312,9 @@ impl App {
         }
         if let Some(e) = ui.tint.as_ref() {
             let v = e.value(now);
-            let r = D2D_RECT_F { left: v[0], top: v[1], right: v[2], bottom: v[3] };
-            g.fill(r, gfx::rgba(t.accent, 0.24 * shade));
-            g.outline_round(r, 0.0, gfx::rgba(t.accent, shade), 1.0);
+            let r = D2D_RECT_F { left: v[0] + 4.0, top: v[1] + 4.0, right: v[2] - 4.0, bottom: v[3] - 4.0 };
+            g.fill_round(r, 8.0, gfx::rgba(t.accent, 0.16 * shade));
+            g.outline_round(r, 8.0, gfx::rgba(t.accent, 0.9 * shade), 1.5);
             if shade <= 0.0 && tint.is_none() {
                 ui.tint = None;
             }
@@ -1327,7 +1333,7 @@ impl App {
             let h = ui.hot.entry(kind).or_insert_with(|| Ease::at([0.0]).over(crate::motion::EASE));
             h.set([hot_on as u8 as f32], now);
             let hot = h.value(now)[0];
-            g.push_fade(appear, 0.85 + 0.15 * appear, (r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+            g.push_fade(appear, (0.85 + 0.15 * appear) * (1.0 + 0.06 * hot), (r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
             drop_tile(g, r, kind, hot);
             g.pop_fade();
         }
@@ -1389,38 +1395,47 @@ impl App {
     }
 }
 
-/// A drop tile (VEIL Transient's): a raised card with a dashed edge and a small picture of the split it makes, its own
-/// part in the accent (solid while the pointer is on it).
+/// A drop tile: a raised card holding a small picture of the pane after the drop: the part the tab would take in the
+/// accent, with a chevron pointing its way (the centre's: the whole pane, a tab on its strip), the part that stays a
+/// faint outline. On it, the card's edge takes the accent and the part fills in.
 fn drop_tile(g: &Gfx, r: D2D_RECT_F, kind: Tile, hot: f32) {
     let t = theme::raised();
+    let a = theme::t();
     let s = (r_w(&r).min(r_h(&r)) / TILE_S).min(1.0);
-    ui::shadow(g, r, 7.0);
-    g.fill_round(r, 7.0, rgb(t.popup));
-    if theme::t().dark {
-        g.fill_round(r, 7.0, gfx::rgba(t.ink, 0.08));
-    }
-    g.outline_round_dashed(r, 7.0, rgb(t.label), 1.0);
-    let p = 6.0 * s;
+    let radius = 10.0 * s.max(0.7);
+    ui::shadow(g, r, radius);
+    g.fill_round(r, radius, rgb(t.popup));
+    g.fill_round(r, radius, gfx::rgba(a.accent, 0.10 * hot));
+    g.outline_round(r, radius, theme::mix(t.divider, a.accent, hot), 1.0 + 0.5 * hot);
+    let p = 8.0 * s;
     let inner = D2D_RECT_F { left: r.left + p, top: r.top + p, right: r.right - p, bottom: r.bottom - p };
-    let gap = 6.0 * s;
+    let gap = 4.0 * s;
     let (mine, other) = match kind {
         Tile::Centre => (inner, None),
         Tile::Side(side) if side.across() => {
             let w = (r_w(&inner) - gap) / 2.0;
-            let (a, b) = (D2D_RECT_F { right: inner.left + w, ..inner }, D2D_RECT_F { left: inner.left + w + gap, ..inner });
-            if side == Side::Left { (a, Some(b)) } else { (b, Some(a)) }
+            let (x, y) = (D2D_RECT_F { right: inner.left + w, ..inner }, D2D_RECT_F { left: inner.left + w + gap, ..inner });
+            if side == Side::Left { (x, Some(y)) } else { (y, Some(x)) }
         }
         Tile::Side(side) => {
             let h = (r_h(&inner) - gap) / 2.0;
-            let (a, b) = (D2D_RECT_F { bottom: inner.top + h, ..inner }, D2D_RECT_F { top: inner.top + h + gap, ..inner });
-            if side == Side::Top { (a, Some(b)) } else { (b, Some(a)) }
+            let (x, y) = (D2D_RECT_F { bottom: inner.top + h, ..inner }, D2D_RECT_F { top: inner.top + h + gap, ..inner });
+            if side == Side::Top { (x, Some(y)) } else { (y, Some(x)) }
         }
     };
+    let small = 4.0 * s.max(0.7);
     if let Some(o) = other {
-        g.outline_round(o, 3.0, rgb(t.label), 1.0);
+        g.fill_round(o, small, gfx::rgba(t.ink, 0.06));
+        g.outline_round(o, small, gfx::rgba(t.ink, 0.22), 1.0);
     }
-    let a = theme::t();
-    g.fill_round(mine, 3.0, rgb(a.accent_fill));
-    g.fill_round(mine, 3.0, gfx::rgba(a.accent, 0.3 + 0.7 * hot));
-    g.outline_round(mine, 3.0, rgb(a.accent), 1.0);
+    g.fill_round(mine, small, gfx::rgba(a.accent, 0.45 + 0.55 * hot));
+    g.outline_round(mine, small, rgb(a.accent), 1.0);
+    let glyph = match kind {
+        Tile::Centre => 0xE8A0, // a tab
+        Tile::Side(Side::Left) => 0xE76B,
+        Tile::Side(Side::Right) => 0xE76C,
+        Tile::Side(Side::Top) => 0xE70E,
+        Tile::Side(Side::Bottom) => 0xE70D,
+    };
+    g.text(&[glyph], &g.fonts.small_icons, mine, gfx::rgba(a.on_accent, 0.75 + 0.25 * hot), Align::Center);
 }
