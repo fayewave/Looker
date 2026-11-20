@@ -41,6 +41,7 @@ mod pages;
 mod photoedit;
 mod print;
 mod renamer;
+mod rowfilter;
 mod player;
 mod settings;
 mod shell_icons;

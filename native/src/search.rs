@@ -52,10 +52,12 @@ pub fn stop() {
 }
 
 /// What a name must have: every word, and the `ext:` words' extensions.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Query {
     pub(crate) words: Vec<String>,
     pub(crate) exts: Vec<String>,
+    /// kind:folder: folders only.
+    pub(crate) folders: bool,
 }
 
 impl Query {
@@ -65,6 +67,9 @@ impl Query {
             match t {
                 Term::Name(w) => q.words.push(w),
                 Term::Field(SearchField::Ext, v) => q.exts.push(v.trim_start_matches('.').to_string()),
+                // A kind is its extensions (or folders); size and date modified filter the results (the box keeps them).
+                Term::Field(SearchField::Kind, v) if crate::rowfilter::is_folder_kind(&v) => q.folders = true,
+                Term::Field(SearchField::Kind, v) => q.exts.extend(crate::rowfilter::kind_exts(&v).unwrap_or_default()),
                 Term::Field(..) => {}
             }
         }
@@ -73,13 +78,16 @@ impl Query {
 
     /// Nothing to look for (no words, no extensions): a search would list everything.
     pub fn is_empty(&self) -> bool {
-        self.words.is_empty() && self.exts.is_empty()
+        self.words.is_empty() && self.exts.is_empty() && !self.folders
     }
 
     pub fn matches(&self, name: &str, dir: bool) -> bool {
         let lower = name.to_lowercase();
         if !self.words.iter().all(|w| lower.contains(w.as_str())) {
             return false;
+        }
+        if self.folders {
+            return dir;
         }
         if self.exts.is_empty() {
             return true;

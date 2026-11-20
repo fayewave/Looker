@@ -48,6 +48,7 @@ mod audio;
 mod subtitles;
 mod substyle;
 mod tabstrip;
+mod tabmove;
 mod taskicon;
 mod textprint;
 mod texttabs;
@@ -314,6 +315,8 @@ enum Hit {
     ExplorerThumb,
     ExplorerFilter,
     ExplorerFilterClear,
+    /// The filter box's funnel: kind, size and date modified filters (app/explorer.rs `filter_menu`).
+    ExplorerFilterMenu,
     ExplorerRename,
     Sidebar,
     SidebarGrip,
@@ -813,6 +816,8 @@ pub struct App {
     extracting: Option<extract::Extracting>,
     /// Rename with several items picked: its card while it's open (app/batchrename.rs).
     batch: Option<batchrename::BatchRename>,
+    /// The other window a tab dragged out of this one is over (app/tabmove.rs).
+    tab_out_target: Option<isize>,
     /// Clockwise quarter turns of the unsaved rotation preview.
     turns: u8,
     saving_rotation: bool,
@@ -1847,6 +1852,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             ripping: None,
             extracting: None,
             batch: None,
+            tab_out_target: None,
             turns: 0,
             saving_rotation: false,
             rotation_saved: false,

@@ -1243,10 +1243,15 @@ impl App {
         let edge = if theme::glass() { windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: theme::glass_card(), ..edge } } else { edge };
         g.copy_blend(|| ui::stroke(g, fr, 5.0, edge));
         let h = fr.bottom - fr.top;
-        let text_r = D2D_RECT_F { left: fr.left + FILTER_TEXT_X, ..fr };
+        // The funnel at the right end (kind, size, date modified: `filter_menu`), lit while one of those is on.
+        let funnel = rect(fr.right - 30.0, fr.top + 3.0, 26.0, h - 6.0);
+        self.hits.add(Hit::ExplorerFilterMenu, funnel);
+        let filtering = explorer::filter_terms(&self.explorer.filter.edit.text()).iter().any(|t| matches!(t, explorer::Term::Field(f, _) if f.of_row()));
+        let fst = self.state(Hit::ExplorerFilterMenu, true);
+        let text_r = D2D_RECT_F { left: fr.left + FILTER_TEXT_X, right: funnel.left, ..fr };
         let empty = self.explorer.filter.edit.units().is_empty();
         let clear = (!empty).then(|| {
-            let cr = ui::TextField::clear_rect(fr);
+            let cr = ui::TextField::clear_rect(text_r);
             self.hits.add(Hit::ExplorerFilterClear, cr);
             (cr, self.state(Hit::ExplorerFilterClear, true))
         });
@@ -1269,6 +1274,10 @@ impl App {
                 self.caret_rect = caret;
             }
         }
+        let open = matches!(self.menu, Some((super::menus::MenuKind::FilterMenu, _)));
+        let ffg = ui::button_frame(g, funnel, ui::Kind::Subtle, &ui::State { pressed: open || fst.pressed, ..fst });
+        let fcol = if filtering { rgb(t.accent) } else if fst.hover > 0.0 { ffg } else { rgb(t.label) };
+        g.text(&[0xE71C], &g.fonts.small_icons, funnel, fcol, Align::Center);
         g.pop_clip();
         g.pop_fade();
         // The search glyph at 16 (larger; it was 12), unfaded: it's the magnifier's, leading the

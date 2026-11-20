@@ -66,6 +66,12 @@ pub(crate) fn post_all(msg: u32) {
     }
 }
 
+/// The explorer windows (every window but the Looker View ones).
+pub(super) fn explorer_windows() -> Vec<isize> {
+    let viewers = VIEWERS.lock().unwrap().clone();
+    WINDOWS.lock().unwrap().iter().copied().filter(|h| !viewers.contains(h)).collect()
+}
+
 pub(super) fn count() -> usize {
     WINDOWS.lock().unwrap().len()
 }
@@ -204,6 +210,32 @@ impl App {
         settings.split = 0;
         let r = placement.rect;
         settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
+        self.ask_window(NewWindow { settings, placement, place: Some(place), file: None, viewer: false });
+    }
+
+    /// A new explorer window at `place` with its top left at screen point `at` (a tab dragged out to there), this
+    /// window's size, kept on the monitor's work area.
+    pub(super) fn new_window_at(&mut self, place: Place, at: POINT) {
+        let mut placement = self.cascade();
+        unsafe {
+            let monitor = MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(monitor, &mut mi);
+            placement.work = mi.rcWork;
+        }
+        let work = placement.work;
+        let (w, h) = ((placement.rect.right - placement.rect.left).min(work.right - work.left), (placement.rect.bottom - placement.rect.top).min(work.bottom - work.top));
+        let left = at.x.clamp(work.left, (work.right - w).max(work.left));
+        let top = at.y.clamp(work.top, (work.bottom - h).max(work.top));
+        placement.rect = RECT { left, top, right: left + w, bottom: top + h };
+        placement.maximized = false;
+        let mut settings = self.explorer_settings();
+        settings.tabs.clear();
+        settings.tab_active = 0;
+        settings.tab_layouts.clear();
+        settings.tabs2.clear();
+        settings.split = 0;
+        settings.window = Some(SavedWindow { left, top, right: left + w, bottom: top + h, maximized: false });
         self.ask_window(NewWindow { settings, placement, place: Some(place), file: None, viewer: false });
     }
 

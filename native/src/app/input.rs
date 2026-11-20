@@ -521,6 +521,7 @@ impl App {
                             | Hit::CrumbChevron(_)
                             | Hit::ColHeader(_)
                             | Hit::ExplorerFilterClear
+                            | Hit::ExplorerFilterMenu
                             | Hit::SideRow(_)
                             | Hit::SideChevron(_)
                             | Hit::RailIcon(_)
@@ -762,6 +763,11 @@ impl App {
                                 self.explorer.filter.edit.clear();
                                 self.explorer_filter_changed();
                             }
+                            Some(Hit::ExplorerFilterMenu) => {
+                                if let Some(r) = self.hits.rect_of(Hit::ExplorerFilterMenu) {
+                                    self.filter_menu(r);
+                                }
+                            }
                             Some(Hit::ExplorerList) => {
                                 self.explorer.selected.clear();
                                 self.explorer_commit_fields();
@@ -965,6 +971,10 @@ impl App {
                         Some(Hit::SideRow(i)) => {
                             self.close_menu();
                             self.sidebar_menu(i, x, y);
+                        }
+                        Some(Hit::SideHeader(sec)) => {
+                            self.close_menu();
+                            self.section_menu(sec, x, y);
                         }
                         Some(Hit::ColHeader(i) | Hit::ColEdge(i)) => {
                             self.close_menu();
@@ -1449,6 +1459,7 @@ impl App {
                         clean::TIMER_CLEAN => self.on_clean_timer(),
                         TIMER_CARET => self.blink_caret(),
                         beam::TIMER_BEAM => self.on_beam_timer(),
+                        explorer::TIMER_RESEARCH => self.research_due(),
                         textview::TIMER_TEXT => self.text_poll(),
                         TIMER_EXPLORER => self.explorer_changed_due(),
                         explorer::TIMER_LOADING => {
@@ -1843,6 +1854,15 @@ impl App {
                 }
                 super::pro::WM_LICENCE => {
                     self.on_licence();
+                    Some(LRESULT(0))
+                }
+                super::tabmove::WM_TAB_HOVER => {
+                    self.on_tab_hover(wp.0 == 1);
+                    Some(LRESULT(0))
+                }
+                super::tabmove::WM_TAB_ADOPT => {
+                    let place = Box::from_raw(lp.0 as *mut crate::explorer::Place);
+                    self.on_tab_adopt(*place);
                     Some(LRESULT(0))
                 }
                 crate::foldersize::WM_FOLDER_SIZES => {

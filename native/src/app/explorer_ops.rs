@@ -1162,6 +1162,10 @@ impl App {
                 }
                 self.invalidate();
             }
+            (Action::ToggleSection(sec), _) => self.toggle_section(sec),
+            (Action::FilterTerm(field, i), _) => self.filter_term(field, i),
+            (Action::ClearFilterTerms, _) => self.clear_filter_terms(),
+            (Action::ResetSectionOrder(sec), _) => self.reset_section_order(sec),
             (Action::ToggleStatusBar, _) => {
                 self.settings.explorer_status_bar = !self.settings.explorer_status_bar;
                 settings::save(&self.settings);

@@ -1071,6 +1071,9 @@ fn matches(q: &Query, name: &str, dir: bool) -> bool {
     if !q.words.iter().all(|w| contains(name, w)) {
         return false;
     }
+    if q.folders {
+        return dir;
+    }
     if q.exts.is_empty() {
         return true;
     }

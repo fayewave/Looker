@@ -86,6 +86,13 @@ pub(super) enum Action {
     ToggleSubfolders,
     ToggleHidden,
     ToggleStatusBar,
+    /// A sidebar heading's menu: fold or open the section, and its rows' order back to the default.
+    ToggleSection(crate::explorer::SideSection),
+    /// The filter box's funnel (app/explorer.rs `filter_menu`): a kind (0), size (1) or date (2) word by its index in
+    /// `rowfilter`'s lists, and taking them all out.
+    FilterTerm(u8, u8),
+    ClearFilterTerms,
+    ResetSectionOrder(crate::explorer::SideSection),
     /// The view menu's Folder sizes (`foldersize.rs`, Looker Pro).
     ToggleFolderSizes,
     /// A search result's: its folder opened with it selected.
@@ -574,7 +581,7 @@ impl App {
         let kind = self.retire_menu();
         self.invalidate();
         match kind {
-            Some(k @ (MenuKind::Layout | MenuKind::Rows(_) | MenuKind::ExplorerBg | MenuKind::NewItem | MenuKind::Side(_) | MenuKind::History | MenuKind::Group | MenuKind::Columns(_) | MenuKind::ColumnEdge(_) | MenuKind::Tab(_))) => {
+            Some(k @ (MenuKind::Layout | MenuKind::Rows(_) | MenuKind::ExplorerBg | MenuKind::NewItem | MenuKind::Side(_) | MenuKind::SideHeader(_) | MenuKind::FilterMenu | MenuKind::History | MenuKind::Group | MenuKind::Columns(_) | MenuKind::ColumnEdge(_) | MenuKind::Tab(_))) => {
                 self.run_explorer_action(action, k)
             }
             Some(MenuKind::DropHere) => self.drop_here(action),
@@ -733,6 +740,10 @@ pub(super) enum MenuKind {
     /// The command row's New drop-down.
     NewItem,
     Side(crate::explorer::Place),
+    /// A sidebar section's heading.
+    SideHeader(crate::explorer::SideSection),
+    /// The filter box's funnel.
+    FilterMenu,
     History,
     Group,
     /// A column header's menu, for the column at this index.

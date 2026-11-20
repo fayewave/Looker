@@ -1122,6 +1122,40 @@ pub enum SearchField {
     Artist,
     Album,
     Genre,
+    /// Read from the row itself (`rowfilter.rs`): its size, date modified, kind.
+    Size,
+    Modified,
+    Kind,
+}
+
+impl SearchField {
+    /// A field the row itself answers (no file details to read).
+    pub fn of_row(self) -> bool {
+        matches!(self, SearchField::Size | SearchField::Modified | SearchField::Kind)
+    }
+
+    /// The name the filter menu writes it with.
+    pub fn word(self) -> &'static str {
+        match self {
+            SearchField::Size => "size",
+            SearchField::Modified => "modified",
+            SearchField::Kind => "kind",
+            _ => "",
+        }
+    }
+}
+
+/// Whether row `r` satisfies a row field's word (`SearchField::of_row`): a folder's size is its added-up one once
+/// known (`foldersize.rs`), else it has none.
+pub fn row_matches(r: &Row, f: SearchField, want: &str) -> bool {
+    match f {
+        SearchField::Size if want.is_empty() => true,
+        SearchField::Size if r.is_folder() => r.dir_size.is_some_and(|n| crate::rowfilter::size_matches(n, want)),
+        SearchField::Size => crate::rowfilter::size_matches(r.size, want),
+        SearchField::Modified => want.is_empty() || crate::rowfilter::date_matches(r.stamp, want),
+        SearchField::Kind => want.is_empty() || crate::rowfilter::kind_matches(&r.path, r.is_folder(), want),
+        _ => true,
+    }
 }
 
 /// The field a filter word names before its colon. (No one-letter names: "c:" and "f:" are drives.)
@@ -1146,6 +1180,9 @@ pub fn search_field(name: &str) -> Option<SearchField> {
         "artist" => Artist,
         "album" => Album,
         "genre" => Genre,
+        "size" => Size,
+        "modified" | "datemodified" | "changed" | "edited" => Modified,
+        "kind" => Kind,
         _ => return None,
     })
 }

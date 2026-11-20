@@ -29,6 +29,8 @@ pub(super) const MARGIN: f32 = 12.0;
 const SCROLL_MS: f32 = 150.0;
 /// A wheel notch scrolls this many items, everywhere in Looker (it was 52 DIPs, two rows).
 pub(super) const WHEEL_ITEMS: f32 = 4.0;
+/// The pause after typing in a search's filter before it searches again (`research_due`).
+pub(super) const TIMER_RESEARCH: usize = 30;
 /// The explorer edge's sticky change between the card and browse mode: how far a snap overshoots, and how long a
 /// bounce swings.
 const BOUNCE: f32 = 14.0;
@@ -323,6 +325,21 @@ fn photo_fields(x: &crate::metadata::Exif) -> Vec<(ColKind, String)> {
     f
 }
 
+/// The filter's words without those naming field `f` (None: any row field: size, date modified, kind), as typed.
+fn without_field(text: &str, f: Option<SearchField>) -> Vec<String> {
+    text.split_whitespace()
+        .filter(|w| {
+            let named = w.split_once(':').and_then(|(k, _)| explorer::search_field(&k.to_lowercase()));
+            match (named, f) {
+                (Some(g), Some(f)) => g != f,
+                (Some(g), None) => !g.of_row(),
+                (None, _) => true,
+            }
+        })
+        .map(String::from)
+        .collect()
+}
+
 /// What a row has for a filter's field, lower-cased, from its lazy columns (None until they're read).
 fn search_values(r: &Row, m: Option<&Meta>, f: SearchField) -> Option<Vec<String>> {
     use SearchField::*;
@@ -351,7 +368,7 @@ fn search_values(r: &Row, m: Option<&Meta>, f: SearchField) -> Option<Vec<String
         Artist => [col(ColKind::Artist), words("Author")].concat(),
         Album => col(ColKind::Album),
         Genre => col(ColKind::Genre),
-        Ext => unreachable!(),
+        Ext | Size | Modified | Kind => unreachable!(),
     })
 }
 
@@ -924,13 +941,15 @@ impl Explorer {
     /// with Looker's `field:value`). A file whose details aren't read yet doesn't match a field (yet).
     pub(super) fn filter_view(&mut self) {
         let terms = explorer::filter_terms(&self.filter.edit.text());
-        self.search_fields = terms.iter().any(|t| matches!(t, Term::Field(..)));
+        // Fields read from the files (not size, date modified or kind: the rows have those).
+        self.search_fields = terms.iter().any(|t| matches!(t, Term::Field(f, _) if !f.of_row()));
         let mut unread = 0;
         let mut view = Vec::new();
         for (i, r) in self.rows.iter().enumerate() {
             let mut meta: Option<Option<&Meta>> = None;
             let ok = terms.iter().all(|t| match t {
                 Term::Name(w) => r.name.to_lowercase().contains(w.as_str()),
+                Term::Field(f, want) if f.of_row() => explorer::row_matches(r, *f, want),
                 Term::Field(f, want) => {
                     if r.is_folder() {
                         return false;
@@ -2237,7 +2256,7 @@ impl App {
             return;
         }
         if crate::search::Query::parse(&q).is_empty() {
-            self.show_toast("Type part of a name (or ext:jpg) to search for", false);
+            self.show_toast("Type part of a name, ext:jpg or kind:picture to search for", false);
             return;
         }
         self.explorer_go(Place::Search(Box::new(root), q.clone()), true);
@@ -2752,7 +2771,95 @@ impl App {
         self.explorer.refilter();
         self.explorer.scroll = 0.0;
         self.explorer.anim = None;
+        // In a search's results, what it looks for changing searches again once typing pauses (no Enter needed).
+        if let Some(Place::Search(_, q)) = &self.explorer.place {
+            let now = crate::search::Query::parse(&self.explorer.filter.edit.text());
+            if !now.is_empty() && now != crate::search::Query::parse(q) {
+                unsafe {
+                    SetTimer(Some(self.hwnd), TIMER_RESEARCH, 450, None);
+                }
+            }
+        }
         self.invalidate();
+    }
+
+    /// The pause after typing in a search's filter: search again for what it says now (in place: Back doesn't step
+    /// through every pause).
+    pub(super) fn research_due(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_RESEARCH);
+        }
+        let Some(Place::Search(root, q)) = self.explorer.place.clone() else { return };
+        let text = self.explorer.filter.edit.text().trim().to_string();
+        let now = crate::search::Query::parse(&text);
+        if now.is_empty() || now == crate::search::Query::parse(&q) {
+            return;
+        }
+        let edit = std::mem::replace(&mut self.explorer.filter.edit, crate::textedit::TextEdit::new(""));
+        self.explorer_go(Place::Search(root, text), false);
+        // The box keeps what's being typed, caret and all.
+        self.explorer.filter.edit = edit;
+        self.explorer.refilter();
+        self.invalidate();
+    }
+
+    /// The filter box's funnel: kind, size and date modified to pick from, each writing its word into the filter.
+    pub(super) fn filter_menu(&mut self, anchor: D2D_RECT_F) {
+        use super::menus::Action;
+        use crate::rowfilter::{DATES, KINDS, SIZES};
+        if matches!(self.menu, Some((super::menus::MenuKind::FilterMenu, _))) {
+            self.close_menu();
+            return;
+        }
+        let have = |f: SearchField, w: &str| explorer::filter_terms(&self.explorer.filter.edit.text()).iter().any(|t| matches!(t, Term::Field(g, v) if *g == f && v == w));
+        let tick = |action: Action, label: &str, on: bool| crate::ui::Entry::Item(crate::ui::MenuItem { icon: None, tint: None, action, glyph: None, label: label.into(), accel: None, check: Some(on), enabled: true, current: false });
+        let kinds = KINDS.iter().enumerate().map(|(i, (w, label, _))| tick(Action::FilterTerm(0, i as u8), label, have(SearchField::Kind, w))).collect();
+        let sizes = SIZES.iter().enumerate().map(|(i, (w, label, ..))| tick(Action::FilterTerm(1, i as u8), label, have(SearchField::Size, w))).collect();
+        let dates = DATES.iter().enumerate().map(|(i, (w, label))| tick(Action::FilterTerm(2, i as u8), label, have(SearchField::Modified, w))).collect();
+        let any = explorer::filter_terms(&self.explorer.filter.edit.text()).iter().any(|t| matches!(t, Term::Field(f, _) if f.of_row()));
+        let e = vec![
+            crate::ui::Entry::Sub(Some(0xE7C3), "Kind".into(), kinds),
+            crate::ui::Entry::Sub(Some(0xE9D9), "Size".into(), sizes),
+            crate::ui::Entry::Sub(Some(0xE787), "Date modified".into(), dates),
+            crate::ui::Entry::Separator,
+            super::explorer_ops::item(Action::ClearFilterTerms, 0xE894, "Clear these filters", None, any),
+        ];
+        let Some(g) = &self.gfx else { return };
+        self.menu = Some((super::menus::MenuKind::FilterMenu, crate::ui::Menu::below(g, e, anchor, self.menu_bounds())));
+        self.hide_tooltip();
+        self.invalidate();
+    }
+
+    /// A filter menu pick: its word into the filter, replacing that field's (picked again: taken out).
+    pub(super) fn filter_term(&mut self, field: u8, i: u8) {
+        use crate::rowfilter::{DATES, KINDS, SIZES};
+        let (f, w) = match field {
+            0 => (SearchField::Kind, KINDS.get(i as usize).map(|k| k.0)),
+            1 => (SearchField::Size, SIZES.get(i as usize).map(|k| k.0)),
+            _ => (SearchField::Modified, DATES.get(i as usize).map(|k| k.0)),
+        };
+        let Some(w) = w else { return };
+        let text = self.explorer.filter.edit.text();
+        let had = explorer::filter_terms(&text).iter().any(|t| matches!(t, Term::Field(g, v) if *g == f && v == w));
+        let mut words: Vec<String> = without_field(&text, Some(f));
+        if !had {
+            words.push(format!("{}:{w}", f.word()));
+        }
+        self.set_filter_text(words.join(" "));
+    }
+
+    /// Clear these filters: size, date modified and kind words out of the filter.
+    pub(super) fn clear_filter_terms(&mut self) {
+        let words = without_field(&self.explorer.filter.edit.text(), None);
+        self.set_filter_text(words.join(" "));
+    }
+
+    fn set_filter_text(&mut self, text: String) {
+        let mut edit = crate::textedit::TextEdit::new(&text);
+        let n = edit.units().len();
+        edit.select(n, n);
+        self.explorer.filter.edit = edit;
+        self.explorer_filter_changed();
     }
 
     /// Keys while one of the explorer's boxes has them. True when used.
@@ -3125,13 +3232,16 @@ impl App {
                     let cloud = self.explorer.cloud.clone();
                     if !cloud.is_empty() {
                         out.push(heading(sec, "Cloud", 0xE753));
+                        let from = out.len();
                         for c in cloud {
                             self.push_tree(&mut out, "c", &c.path, c.name, 0xE753, 1);
                         }
+                        order_entries(&mut out, from, &self.settings.cloud_order);
                     }
                 }
                 SideSection::Places => {
                     out.push(heading(sec, "Places", 0xE7F4));
+                    let from = out.len();
                     self.read_places();
                     let (known, drives) = self.explorer.places.clone().unwrap_or_default();
                     for (name, path, glyph) in known {
@@ -3155,11 +3265,13 @@ impl App {
                     if pro {
                         out.push(SideItem { depth: 1, glyph: 0xE74D, tint: None, label: explorer::RECYCLE_BIN_NAME.into(), target: SideTarget::Place(Place::RecycleBin), node: None, expanded: false });
                     }
+                    order_entries(&mut out, from, &self.settings.places_order);
                 }
                 SideSection::Network => {
                     // As Explorer's Network: the mapped drives, then the computers Windows finds (each opening
                     // into its shares).
                     out.push(heading(sec, "Network", 0xE968));
+                    let from = out.len();
                     self.read_places();
                     for d in self.explorer.net_drives.clone() {
                         self.push_tree(&mut out, "n", &d.path, d.name.clone(), 0xE8CE, 1);
@@ -3177,6 +3289,7 @@ impl App {
                     } else if computers.is_empty() && self.explorer.net_drives.is_empty() {
                         out.push(SideItem { depth: 1, glyph: 0, tint: None, label: "No computers found".into(), target: SideTarget::Hint, node: None, expanded: false });
                     }
+                    order_entries(&mut out, from, &self.settings.network_order);
                 }
             }
         }
@@ -3993,11 +4106,17 @@ impl App {
 
     pub(super) fn tab_drag_move(&mut self, x: f32, y: f32) {
         self.strip_drag_move_xy(super::tabstrip::StripKind::Explorer, x, y);
+        self.tab_out_move(x, y);
     }
 
     /// Let go: a dragged tab drops into its slot (the one in front stays in front), into the other pane, or into a
     /// pane of its own (app/panes.rs); let go anywhere else, it stays. True when it was a drag.
     pub(super) fn tab_release(&mut self) -> bool {
+        // Let go outside the window: another window takes it, or a new one (app/tabmove.rs).
+        let (x, y) = self.explorer.strip.drag.as_ref().map_or((0.0, 0.0), |d| (d.x, d.y));
+        if self.tab_out_release(x, y) {
+            return true;
+        }
         let target = self.tab_drop.target.take();
         let in_own = self.explorer.strip.drag.as_ref().is_some_and(|d| d.in_band);
         let Some((from, to)) = self.strip_release(super::tabstrip::StripKind::Explorer) else { return false };
@@ -4085,7 +4204,7 @@ impl App {
         }
         let head = items[..i].iter().rposition(|x| matches!(x.target, SideTarget::Header(_)))?;
         let SideTarget::Header(sec) = items[head].target else { return None };
-        if !matches!(sec, SideSection::Bookmarks | SideSection::Collections) {
+        if !matches!(sec, SideSection::Bookmarks | SideSection::Collections | SideSection::Cloud | SideSection::Places | SideSection::Network) {
             return None;
         }
         let n = items[head + 1..i].iter().filter(|x| x.depth == 1 && matches!(x.target, SideTarget::Place(_))).count();
@@ -4130,7 +4249,7 @@ impl App {
                         b.insert(d.insert.min(b.len()), it);
                     }
                 }
-                _ => {
+                SideSection::Collections => {
                     let mut order = self.collection_order();
                     if d.from < order.len() {
                         let it = order.remove(d.from);
@@ -4138,12 +4257,70 @@ impl App {
                     }
                     self.settings.collection_order = order;
                 }
+                sec => {
+                    // The section's rows as they show now, by key, with the one dragged moved.
+                    let mut order = self.section_keys(sec);
+                    if d.from < order.len() {
+                        let it = order.remove(d.from);
+                        order.insert(d.insert.min(order.len()), it);
+                    }
+                    match sec {
+                        SideSection::Cloud => self.settings.cloud_order = order,
+                        SideSection::Places => self.settings.places_order = order,
+                        _ => self.settings.network_order = order,
+                    }
+                }
             }
             settings::save(&self.settings);
         }
         self.explorer.row_anim_until = Instant::now() + std::time::Duration::from_millis(400);
         self.invalidate();
         true
+    }
+
+    /// The place keys of a section's top-level rows, in the order they show.
+    fn section_keys(&mut self, sec: SideSection) -> Vec<String> {
+        let items = self.sidebar_items();
+        let Some(head) = items.iter().position(|it| matches!(it.target, SideTarget::Header(s) if s == sec)) else { return Vec::new() };
+        items[head + 1..]
+            .iter()
+            .take_while(|it| !matches!(it.target, SideTarget::Header(_)))
+            .filter(|it| it.depth == 1)
+            .filter_map(|it| if let SideTarget::Place(p) = &it.target { Some(explorer::place_key(p)) } else { None })
+            .collect()
+    }
+
+    /// A section heading's menu: Reset to default puts its rows back in their own order (sections whose rows can
+    /// be dragged).
+    pub(super) fn section_menu(&mut self, sec: SideSection, x: f32, y: f32) {
+        let custom = match sec {
+            SideSection::Cloud => !self.settings.cloud_order.is_empty(),
+            SideSection::Places => !self.settings.places_order.is_empty(),
+            SideSection::Network => !self.settings.network_order.is_empty(),
+            SideSection::Collections => !self.settings.collection_order.is_empty(),
+            _ => return,
+        };
+        let closed = self.settings.sidebar_closed.contains(&sec);
+        let e = vec![
+            super::explorer_ops::item(super::menus::Action::ToggleSection(sec), if closed { 0xE70D } else { 0xE70E }, if closed { "Expand" } else { "Collapse" }, None, true),
+            crate::ui::Entry::Separator,
+            super::explorer_ops::item(super::menus::Action::ResetSectionOrder(sec), 0xE72C, "Reset to default", None, custom),
+        ];
+        self.show_menu(super::menus::MenuKind::SideHeader(sec), e, x, y);
+    }
+
+    /// Reset to default: the section's rows in their own order again.
+    pub(super) fn reset_section_order(&mut self, sec: SideSection) {
+        match sec {
+            SideSection::Cloud => self.settings.cloud_order.clear(),
+            SideSection::Places => self.settings.places_order.clear(),
+            SideSection::Network => self.settings.network_order.clear(),
+            SideSection::Collections => self.settings.collection_order.clear(),
+            _ => return,
+        }
+        settings::save(&self.settings);
+        self.explorer.row_anim_until = Instant::now() + std::time::Duration::from_millis(400);
+        self.invalidate();
     }
 
     /// The Collections section's entries in order, as `settings::collection_order` keys (0 Favourites, 1 + a colour):
@@ -5053,6 +5230,7 @@ impl App {
                     | Hit::ExplorerGrip
                     | Hit::ExplorerFilter
                     | Hit::ExplorerFilterClear
+                    | Hit::ExplorerFilterMenu
                     | Hit::ExplorerRename
                     | Hit::Sidebar
                     | Hit::SideRow(_)
@@ -5072,7 +5250,7 @@ impl App {
             _ => None,
         };
         let keep = match self.explorer.field {
-            Some(EField::Filter) => matches!(h, Some(Hit::ExplorerFilter | Hit::ExplorerFilterClear)),
+            Some(EField::Filter) => matches!(h, Some(Hit::ExplorerFilter | Hit::ExplorerFilterClear | Hit::ExplorerFilterMenu)),
             Some(EField::Rename) => h == Some(Hit::ExplorerRename),
             Some(EField::Path) => matches!(h, Some(Hit::ExplorerPath | Hit::CrumbPopup | Hit::CrumbPopupRow(_) | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::PathClear)),
             None => true,
@@ -5177,6 +5355,36 @@ impl App {
             _ => return None,
         }
         Some(LRESULT(0))
+    }
+}
+
+/// A section's rows from `from` on put in `order` (place keys): each top-level row moves with the open tree
+/// under it; rows not in `order` follow in their own order; hints (not places) stay last.
+fn order_entries(items: &mut Vec<SideItem>, from: usize, order: &[String]) {
+    if order.is_empty() || from >= items.len() {
+        return;
+    }
+    let tail: Vec<SideItem> = items.drain(from..).collect();
+    let mut blocks: Vec<(Option<String>, Vec<SideItem>)> = Vec::new();
+    for it in tail {
+        let top = it.depth <= 1;
+        if top || blocks.is_empty() {
+            let key = match (&it.target, top) {
+                (SideTarget::Place(p), true) => Some(explorer::place_key(p)),
+                _ => None,
+            };
+            blocks.push((key, vec![it]));
+        } else if let Some(b) = blocks.last_mut() {
+            b.1.push(it);
+        }
+    }
+    let rank = |k: &Option<String>| match k {
+        Some(k) => order.iter().position(|o| o.eq_ignore_ascii_case(k)).unwrap_or(order.len()),
+        None => usize::MAX,
+    };
+    blocks.sort_by_key(|(k, _)| rank(k)); // stable: the unlisted keep their own order
+    for (_, b) in blocks {
+        items.extend(b);
     }
 }
 
