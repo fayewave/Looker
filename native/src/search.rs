@@ -46,9 +46,10 @@ pub enum Source {
 /// The search running (its serial); 0 when none. Workers stop when it changes.
 static CURRENT: AtomicU64 = AtomicU64::new(0);
 
-/// Stops the running search (its last batch never comes).
-pub fn stop() {
-    CURRENT.store(0, Ordering::Relaxed);
+/// Stops the search running (its last batch never comes) for one explorer pane (`serial >> 40` is the pane's key: app/panes.rs), if it is
+/// that pane's: another pane listing again (its folder changed on disk, a file operation ended) leaves it be.
+pub fn stop_pane(key: u64) {
+    let _ = CURRENT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |c| (c != 0 && c >> 40 == key).then_some(0));
 }
 
 /// What a name must have: every word, and the `ext:` words' extensions.

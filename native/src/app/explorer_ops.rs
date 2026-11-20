@@ -866,7 +866,8 @@ impl App {
         }
         e.push(Entry::Separator);
         // Save as default also clears every saved view, so it's worth it while any exist even if this one matches.
-        let can = *v != self.settings.default_view() || self.settings.views.iter().any(|s| s.scope != Scope::Off);
+        let shown = place.map_or_else(|| v.clone(), |p| self.look_to_keep(p));
+        let can = shown != self.settings.default_view() || self.settings.views.iter().any(|s| s.scope != Scope::Off);
         e.push(item(Action::SetDefaultView, 0xE7F4, if can { "Save as default\u{2026}" } else { "Already the default" }, None, can));
         e
     }

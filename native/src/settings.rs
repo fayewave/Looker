@@ -196,9 +196,13 @@ pub struct Settings {
     pub explorer_height: u8,
     /// The default view's sort by a column the list alone sorts by (`sort` is its name/date/size one).
     pub explorer_xsort: Option<(crate::explorer::ColKind, bool)>,
-    /// The default view's layout (list or columns) and column view's column width.
+    /// The layout last picked, which new tabs open in: Columns is a tab's own, any other layout gives way to the
+    /// folder's view. Its line also holds column view's column width (the default view's).
     pub explorer_layout: crate::explorer::Layout,
     pub explorer_column_w: f32,
+    /// The default view's layout (Details, List, Tiles, the icons; never Columns): a folder without a view of its
+    /// own shows in it (views are kept per folder, Columns per tab).
+    pub explorer_view_layout: crate::explorer::Layout,
     /// Folders (and the places that aren't folders, `explorer::view_key`) with a view of their own.
     pub views: Vec<crate::explorer::SavedView>,
     /// The explorer sidebar's sections, top to bottom.
@@ -462,7 +466,7 @@ impl Backdrop {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, bars_opaque: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_other_files: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, panels2: Panels { preview_h: PREVIEW_H, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, explorer_subfolders: false, explorer_hidden: false, explorer_status_bar: true, explorer_folder_sizes: true, taskbar_folder_icon: true, open_in_preview: false, welcome_seen: 0, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), cloud_order: Vec::new(), places_order: Vec::new(), network_order: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: false, date_pad: true, date_align: true, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, text_scale: 1.0, ui_scale: 1.0, click_hides_ui: false, viewer: ViewerSide::default() }
+        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, bars_opaque: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_other_files: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, panels2: Panels { preview_h: PREVIEW_H, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, explorer_subfolders: false, explorer_hidden: false, explorer_status_bar: true, explorer_folder_sizes: true, taskbar_folder_icon: true, open_in_preview: false, welcome_seen: 0, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, explorer_view_layout: crate::explorer::Layout::List, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), cloud_order: Vec::new(), places_order: Vec::new(), network_order: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: false, date_pad: true, date_align: true, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, text_scale: 1.0, ui_scale: 1.0, click_hides_ui: false, viewer: ViewerSide::default() }
     }
 }
 
@@ -517,7 +521,7 @@ impl Settings {
             columns: self.explorer_columns.clone(),
             sort: self.sort,
             xsort: self.explorer_xsort,
-            layout: self.explorer_layout,
+            layout: self.explorer_view_layout,
             column_w: self.explorer_column_w,
         }
     }
@@ -530,7 +534,9 @@ impl Settings {
         self.explorer_columns = v.columns.clone();
         self.sort = v.sort;
         self.explorer_xsort = v.xsort;
-        self.explorer_layout = v.layout;
+        if v.layout != crate::explorer::Layout::Columns {
+            self.explorer_view_layout = v.layout;
+        }
         self.explorer_column_w = v.column_w;
     }
 
@@ -576,6 +582,7 @@ pub fn parse(text: &str) -> Settings {
     let mut s = Settings::default();
     // The first style line replaces the presets; before styles, `subtitle_size` was the one setting.
     let (mut styles_read, mut legacy_size, mut styles_v) = (false, None, 1);
+    let (mut view3_at, mut view_layout): (Vec<usize>, Option<crate::explorer::Layout>) = (Vec::new(), None);
     let mut accent_v = 1;
     // A file from before each pane had its own panels: the second pane's start as the first's.
     let mut panels2_read = false;
@@ -708,7 +715,15 @@ pub fn parse(text: &str) -> Settings {
             // Before views kept their sort: the default's at the time (its `sort=` line comes first).
             "view" => s.views.extend(crate::explorer::SavedView::parse_v1(v, s.sort)),
             "view2" => s.views.extend(crate::explorer::SavedView::parse(v)),
-            "view3" => s.views.extend(crate::explorer::SavedView::parse3(v)),
+            // A view3 line's layout was never used (layouts were the tab's): the default's takes its place below.
+            "view3" => {
+                if let Some(sv) = crate::explorer::SavedView::parse3(v) {
+                    view3_at.push(s.views.len());
+                    s.views.push(sv);
+                }
+            }
+            "view4" => s.views.extend(crate::explorer::SavedView::parse3(v)),
+            "explorer_view_layout" => view_layout = Some(crate::explorer::Layout::from_key(v)),
             "explorer_layout" => (s.explorer_layout, s.explorer_column_w) = crate::explorer::Layout::parse(v),
             "sidebar_order" => s.sidebar_order = crate::explorer::SideSection::parse_list(v),
             "sidebar_closed" => s.sidebar_closed = crate::explorer::SideSection::parse_set(v),
@@ -783,6 +798,21 @@ pub fn parse(text: &str) -> Settings {
     if !viewer_sidebar_read {
         s.viewer.sidebar_width = s.sidebar_width;
         s.viewer.sidebar_rail = s.sidebar_rail;
+    }
+    // The default view's layout: before its own line, the layout last picked (unless that was Columns). A view
+    // never keeps Columns (a tab's own): one that says so shows in the default's layout.
+    let columns = crate::explorer::Layout::Columns;
+    s.explorer_view_layout = view_layout.unwrap_or(s.explorer_layout);
+    if s.explorer_view_layout == columns {
+        s.explorer_view_layout = crate::explorer::Layout::List;
+    }
+    for i in view3_at {
+        s.views[i].view.layout = s.explorer_view_layout;
+    }
+    for v in &mut s.views {
+        if v.view.layout == columns {
+            v.view.layout = s.explorer_view_layout;
+        }
     }
     s
 }
@@ -896,8 +926,10 @@ pub fn format(s: &Settings) -> String {
     out.push_str(&format!("explorer_height={}\n", s.explorer_height));
     out.push_str(&format!("explorer_xsort={}\n", crate::explorer::format_xsort(s.explorer_xsort)));
     out.push_str(&format!("explorer_layout={}\n", s.explorer_layout.format(s.explorer_column_w)));
+    out.push_str(&format!("explorer_view_layout={}\n", s.explorer_view_layout.key()));
+    // view4: as view3, but its layout counts (since 3.1.32.0).
     for v in &s.views {
-        out.push_str(&format!("view3={}\n", v.format()));
+        out.push_str(&format!("view4={}\n", v.format()));
     }
     out.push_str(&format!("sidebar_order={}\n", crate::explorer::SideSection::format(&s.sidebar_order)));
     out.push_str(&format!("sidebar_closed={}\n", crate::explorer::SideSection::format(&s.sidebar_closed)));
@@ -1182,6 +1214,25 @@ accent_custom=123456
         assert_eq!(mine.window.map(|w| w.left), Some(1));
     }
 
+    /// Views keep their layout since 3.1.32.0 (view4 lines): a view3 line's layout (never used) and a Columns one
+    /// (a tab's own) read as the default's, which before its own line is the layout last picked, unless Columns.
+    #[test]
+    fn view_layouts_migrate() {
+        use crate::explorer::{IconSize, Layout};
+        let cols = "name:0,modified:156,size:76,type:84";
+        let text = format!(
+            "explorer_layout=tiles 240\nview3=folder;mixed;0;1;1;{cols};name asc;-;icons-l 240;C:\\a\nview4=folder;mixed;0;1;1;{cols};name asc;-;icons-l 240;C:\\b\nview4=folder;mixed;0;1;1;{cols};name asc;-;columns 240;C:\\c\n"
+        );
+        let s = parse(&text);
+        assert_eq!(s.explorer_view_layout, Layout::Tiles);
+        let layouts: Vec<Layout> = s.views.iter().map(|v| v.view.layout).collect();
+        assert_eq!(layouts, [Layout::Tiles, Layout::Icons(IconSize::Large), Layout::Tiles]);
+        assert_eq!(s.default_view().layout, Layout::Tiles);
+        // Columns last picked: the default view is Details; its own line wins over both.
+        assert_eq!(parse("explorer_layout=columns 240\n").explorer_view_layout, Layout::List);
+        assert_eq!(parse("explorer_layout=columns 240\nexplorer_view_layout=small\n").explorer_view_layout, Layout::SmallIcons);
+    }
+
     #[test]
     fn round_trips() {
         let s = Settings {
@@ -1236,11 +1287,12 @@ accent_custom=123456
             explorer_xsort: None,
             explorer_layout: crate::explorer::Layout::Columns,
             explorer_column_w: 300.0,
+            explorer_view_layout: crate::explorer::Layout::Icons(crate::explorer::IconSize::Large),
             views: vec![
                 crate::explorer::SavedView {
                     path: PathBuf::from(r"C:\Users\me\Pictures; odd"),
                     scope: crate::explorer::Scope::Tree,
-                    view: crate::explorer::View { group: crate::explorer::Group::FilesFirst, subfolders: true, other_files: true, height: 2, columns: crate::explorer::ColKind::defaults(), sort: Sort { field: crate::folder::SortField::Size, descending: true }, xsort: Some((crate::explorer::ColKind::Camera, false)), layout: crate::explorer::Layout::Columns, column_w: 280.0 },
+                    view: crate::explorer::View { group: crate::explorer::Group::FilesFirst, subfolders: true, other_files: true, height: 2, columns: crate::explorer::ColKind::defaults(), sort: Sort { field: crate::folder::SortField::Size, descending: true }, xsort: Some((crate::explorer::ColKind::Camera, false)), layout: crate::explorer::Layout::Tiles, column_w: 280.0 },
                 },
                 crate::explorer::SavedView { path: PathBuf::from(r"D:\"), scope: crate::explorer::Scope::Off, view: crate::explorer::View::default() },
             ],

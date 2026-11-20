@@ -1666,8 +1666,8 @@ impl App {
     }
 
     pub(super) fn explorer_list(&mut self, place: Place, refresh: bool) {
-        // A search still walking for the results being left (or refreshed) stops.
-        crate::search::stop();
+        // This pane's search still walking for the results being left (or refreshed) stops; another pane's goes on.
+        crate::search::stop_pane(self.explorer.pane_key());
         if !refresh {
             self.explorer.loading = Some(Instant::now());
             self.explorer.error = None;
@@ -1842,9 +1842,7 @@ impl App {
     }
 
     pub(super) fn explorer_changed(&mut self) {
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_EXPLORER);
-        }
+        self.settle_changes();
         let Some(p) = self.explorer.place.clone() else { return };
         if let Place::Folder(f) = &p {
             let n = explorer::norm(f);
@@ -1853,10 +1851,42 @@ impl App {
         self.explorer_list(p, true);
     }
 
-    pub(super) fn explorer_refresh(&mut self) {
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_EXPLORER);
+    /// This pane's folder no longer waits on the changes timer (it's listing again). The timer is every pane's,
+    /// so it stops only when no other pane still waits on it: a file operation's refresh of the pane with the keys
+    /// used to stop it under a change the other pane's watcher had just reported, and that pane never listed again
+    /// (a file dragged into the other pane didn't show there).
+    fn settle_changes(&mut self) {
+        self.explorer.change_due = false;
+        if !self.dual.as_ref().is_some_and(|d| d.parked.iter().any(|p| p.ex.change_due)) {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_EXPLORER);
+            }
         }
+    }
+
+    /// Every other pane showing a folder (one its watcher can see change) lists it again, its columns too: a file
+    /// operation's end shows what came and went in each pane at once, not after a watcher's settling time.
+    fn relist_other_panes(&mut self) {
+        // (Not from inside another pane's turn: `with_parked` nests poorly, and that pane's own work asked for it.)
+        if self.other_band {
+            return;
+        }
+        let n = self.dual.as_ref().map_or(0, |d| d.parked.len());
+        for i in 0..n {
+            if self.dual.as_ref().is_some_and(|d| d.parked.get(i).is_some_and(|p| p.ex.watcher.is_some())) {
+                self.with_parked(i, |a| {
+                    a.explorer_changed();
+                    a.columns_refresh();
+                });
+            }
+        }
+    }
+
+    /// F5, and the end of each file operation: this pane, its columns, trees and drives read again, and the other
+    /// panes' folders.
+    pub(super) fn explorer_refresh(&mut self) {
+        self.relist_other_panes();
+        self.settle_changes();
         if let Some(p) = self.explorer.place.clone() {
             self.explorer_list(p, true);
         }
@@ -2005,8 +2035,13 @@ impl App {
         if e.look.subfolders != v.subfolders {
             e.watcher = None;
         }
-        // The layout is the tab's, not the place's.
-        v.layout = e.look.layout;
+        // Columns is the tab's own; any other layout is the place's, as the rest of its view (2026-11-21; from
+        // 2026-11-12 every layout was the tab's).
+        if e.look.layout == explorer::Layout::Columns {
+            v.layout = explorer::Layout::Columns;
+        } else if v.layout == explorer::Layout::Columns {
+            v.layout = explorer::Layout::List;
+        }
         e.look = v;
     }
 
@@ -2025,10 +2060,20 @@ impl App {
         settings::save(&self.settings);
     }
 
+    /// The view showing, as `place` keeps it: Columns is a tab's own, never a place's layout, so in column view the
+    /// place keeps the layout it has.
+    pub(super) fn look_to_keep(&self, place: &Place) -> explorer::View {
+        let mut v = self.explorer.look.clone();
+        if v.layout == explorer::Layout::Columns {
+            v.layout = self.view_for(place).layout;
+        }
+        v
+    }
+
     /// The view changed: kept for the place showing, and the viewer re-sorts if it's showing that folder.
     pub(super) fn store_view(&mut self) {
         let Some(place) = self.view_place() else { return };
-        let v = self.explorer.look.clone();
+        let v = self.look_to_keep(&place);
         self.save_view_for(&place, v);
         self.sync_viewer_sort();
     }
@@ -2370,15 +2415,15 @@ impl App {
     /// that needs; the viewer follows.
     fn readopt_view(&mut self, place: &Place) {
         let mut nv = self.view_for(place);
-        nv.layout = self.explorer.look.layout;
+        // (Column view stays: it's the tab's. Another layout is the place's, and simply changes.)
+        if self.explorer.look.layout == explorer::Layout::Columns {
+            nv.layout = explorer::Layout::Columns;
+        }
         if nv != self.explorer.look {
             let relist = nv.subfolders != self.explorer.look.subfolders || nv.other_files != self.explorer.look.other_files;
             let resort = nv.group != self.explorer.look.group || nv.sort != self.explorer.look.sort || nv.xsort != self.explorer.look.xsort;
-            let layout = nv.layout != self.explorer.look.layout;
             self.adopt_view(nv);
-            if layout {
-                self.columns_reset(true);
-            } else if resort {
+            if resort {
                 self.columns_refresh();
             }
             self.animate_columns();
@@ -2395,10 +2440,10 @@ impl App {
     pub(super) fn confirm_default_view(&mut self) {
         let n = self.settings.views.iter().filter(|v| v.scope != explorer::Scope::Off).count();
         let body = if n == 0 {
-            "Every folder without a view of its own shows this one: its columns, sort, row height and where the folders go.".to_string()
+            "Every folder without a view of its own shows this one: its layout, columns, sort, row height and where the folders go.".to_string()
         } else {
             format!(
-                "Every folder shows this view: its columns, sort, row height and where the folders go. The {n} saved {} replaced, so every folder uses the new default.",
+                "Every folder shows this view: its layout, columns, sort, row height and where the folders go. The {n} saved {} replaced, so every folder uses the new default.",
                 if n == 1 { "view is" } else { "views are" }
             )
         };
@@ -2408,7 +2453,10 @@ impl App {
 
     /// Save as default, confirmed: the view showing becomes the default and every saved view goes.
     pub(super) fn set_default_view(&mut self) {
-        let v = self.explorer.look.clone();
+        let v = match self.view_place() {
+            Some(p) => self.look_to_keep(&p),
+            None => self.explorer.look.clone(),
+        };
         self.settings.set_default_view(&v);
         self.settings.views.clear();
         settings::save(&self.settings);
@@ -3800,6 +3848,9 @@ impl App {
             e.next_tab_id = e.tabs.len() as u64;
             e.active_tab = self.settings.tab_active.min(e.tabs.len() - 1);
             e.look.layout = e.tabs[e.active_tab].layout;
+        } else if places.len() == 1 {
+            // A lone tab comes back in its layout too (Columns, which is the tab's; another gives way to its folder's).
+            self.explorer.look.layout = self.settings.tab_layouts.first().copied().unwrap_or(self.settings.explorer_layout);
         }
         if dual {
             self.restore_dual();
@@ -5443,6 +5494,7 @@ pub(super) const FOLDER_TINT: u32 = 0xE8B64C;
 /// Swaps what's a pane's own between two explorers (app/panes.rs): its place, listing, selection, scroll, watcher,
 /// fields, view, tabs and strip, columns. What's shared stays: the sidebar, tags, places, undo, the clipboard's cut,
 /// drags, browse mode.
+
 pub(super) fn swap_pane(a: &mut Explorer, b: &mut Explorer) {
     std::mem::swap(&mut a.place, &mut b.place);
     std::mem::swap(&mut a.loading, &mut b.loading);

@@ -536,8 +536,9 @@ impl App {
 
     // --- Layout ----------------------------------------------------------------------------------------
 
-    /// The Layout menu's List / Columns: this tab's, and what new tabs open in (no longer kept
-    /// per folder).
+    /// The Layout menu's views and Columns, and Ctrl+wheel's steps. A view (Details, List, Tiles, the icons) is the
+    /// folder's, kept in its view like the rest of it (so Saved view and Save as default carry it); Columns is this
+    /// tab's alone. Either is what new tabs open in (a view then gives way to the folder's).
     pub(super) fn set_layout(&mut self, layout: Layout) {
         // File Explorer's views (List, the icon sizes, Tiles) are Looker Pro's; Details and Columns are free.
         if layout.is_grid() && !crate::licence::pro() {
@@ -572,7 +573,8 @@ impl App {
             }
             _ => {
                 self.explorer.cols.clear();
-                self.sync_viewer_sort();
+                // (`store_view` re-sorts the viewer too.)
+                self.store_view();
             }
         }
         self.save_tabs();
