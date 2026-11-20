@@ -441,11 +441,7 @@ impl App {
 
     pub(super) fn page_section(&mut self, i: usize) {
         let Some(sec) = Section::ALL.get(i).copied() else { return };
-        // Looker Pro comes across the card on the wave, from its row.
-        let other = self.page.as_ref().is_some_and(|p| p.mode == Mode::Settings && p.section != sec && p.open);
-        if sec == Section::Pro && other && self.page_settled() && self.wave_pro(i) {
-            return;
-        }
+        // (No wave when Looker Pro's row is clicked: 2026-11-20. It plays when something else opens the page.)
         if let Some(p) = &mut self.page {
             p.mode = Mode::Settings;
             if p.section != sec {
