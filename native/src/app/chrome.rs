@@ -793,6 +793,13 @@ impl App {
             g.fill_round(rect(icon_button.right - 7.0, icon_button.top + 1.0, 6.0, 6.0), 3.0, rgb(t.accent));
         }
 
+        self.draw_captions(g, t.text, t.placeholder, t.ink);
+    }
+
+    /// Windows' three buttons at the title bar's right, glyphs in `text` (`faint` while the window is inactive),
+    /// hover washes of `ink` (the welcome draws them in its own colours).
+    pub(super) fn draw_captions(&mut self, g: &Gfx, text: u32, faint: u32, ink: u32) {
+        let close_hover = theme::t().close_hover;
         for (c, glyph) in [
             (Caption::Min, 0xE921u16),
             (Caption::Max, if self.maximized { 0xE923 } else { 0xE922 }),
@@ -801,15 +808,15 @@ impl App {
             let r = self.caption_rect(c);
             let k = self.fades.hover(Hit::Caption(c), self.cap_hover == Some(c));
             let pressed = self.cap_pressed == Some(c) && self.cap_hover == Some(c);
-            let idle = if self.active { rgb(t.text) } else { rgb(t.placeholder) };
+            let idle = if self.active { rgb(text) } else { rgb(faint) };
             if c == Caption::Close {
-                g.fill(r, gfx::rgba(t.close_hover, if pressed { 0.9 } else { k }));
-                let fg = if pressed { gfx::rgba(0xFFFFFF, 0.7) } else { theme::mix(if self.active { t.text } else { t.placeholder }, 0xFFFFFF, k) };
+                g.fill(r, gfx::rgba(close_hover, if pressed { 0.9 } else { k }));
+                let fg = if pressed { gfx::rgba(0xFFFFFF, 0.7) } else { theme::mix(if self.active { text } else { faint }, 0xFFFFFF, k) };
                 g.text(&[glyph], &g.fonts.caption_icons, r, fg, Align::Center);
             } else {
                 let a = if pressed { 0.04 } else { 0.06 * k };
                 if a > 0.0 {
-                    g.fill(r, gfx::rgba(t.ink, a));
+                    g.fill(r, gfx::rgba(ink, a));
                 }
                 g.text(&[glyph], &g.fonts.caption_icons, r, idle, Align::Center);
             }

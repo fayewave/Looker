@@ -3,7 +3,8 @@
 //! 2026-11-20 (brand/mockups/welcome, `welcome.src.html`): one of their three photos behind each page, crossfading and
 //! slowly settling, under a dark scrim; Looker's Black theme in its Blue accent whatever the theme is; the pages
 //! slide up and fade, their parts rising in one after another on the ease-out curve; Pro's letters lit by Settings'
-//! beam (beam.rs). The window goes full screen for it (not in test runs) and back after.
+//! beam (beam.rs). It fills the Looker window, not the screen (2026-11-20; it went full screen until
+//! 3.1.21.0), with Windows' buttons and a draggable title row of its own (`welcome_chrome`, `WM_NCHITTEST`).
 //!
 //! When: once for everyone, new users and those who had Looker before it (a settings file without
 //! a `welcome=` line has seen nothing): Looker's pages, or Pro's for someone with Pro; marked seen the moment it
@@ -240,8 +241,6 @@ pub(super) struct Welcome {
     closing: Option<Instant>,
     /// Waiting for its wave to bring it in (the bare page until then: app/wave.rs).
     opening: bool,
-    /// The welcome put the window full screen (and takes it back out).
-    pub(super) fullscreen: bool,
     /// The photo behind the page (index into `photos`, since), and the one it's crossfading from.
     wp: (usize, Instant),
     wp_prev: Option<(usize, Instant)>,
@@ -275,7 +274,6 @@ impl Welcome {
             folders_real,
             closing: None,
             opening: motion::enabled(),
-            fullscreen: false,
             wp: (wallpaper_for(flow, 0), now),
             wp_prev: None,
             deep: motion::Ease::at([0.0]).over(1.2),
@@ -734,18 +732,6 @@ impl App {
         self.welcome.as_ref().is_some_and(Welcome::covers)
     }
 
-    /// The window goes full screen for the welcome (once it's shown; not in test runs, whose windows stay at the
-    /// bottom).
-    pub(super) fn welcome_fullscreen(&mut self) {
-        if self.welcome.is_none() || multi::test_run() || self.fullscreen.is_some() {
-            return;
-        }
-        self.toggle_fullscreen();
-        if let Some(wl) = &mut self.welcome {
-            wl.fullscreen = true;
-        }
-    }
-
     /// Starts the welcome in this window (before its first frame).
     pub(super) fn start_welcome(&mut self, flow: Flow) {
         let real = crate::store::packaged() && !multi::test_run();
@@ -781,16 +767,12 @@ impl App {
         if wl.closing.is_some() {
             return;
         }
-        let (flow, full) = (wl.flow, wl.fullscreen);
-        wl.fullscreen = false;
+        let flow = wl.flow;
         self.settings.welcome_seen |= if flow == Flow::Pro { SEEN_FREE | SEEN_PRO } else { SEEN_FREE };
         if !multi::test_run() || std::env::var_os("LOOKER_WELCOME").is_none() {
             settings::save(&self.settings);
         }
-        if full && self.fullscreen.is_some() {
-            self.toggle_fullscreen();
-        }
-        // The button's place is read again from the frame that copies the welcome (it moves out of full screen).
+        // The button's place is read again from the frame that copies the welcome.
         let hit = Hit::Welcome(from);
         let source = self.hits.rect_of(hit).unwrap_or_else(|| {
             let (w, h) = self.size_dip();
@@ -892,9 +874,29 @@ impl App {
                 Some(LRESULT(0))
             }
             WM_NCHITTEST if self.fullscreen.is_none() => {
-                // Windowed (a test run): its edges still resize, the rest is the welcome's.
+                // In the window (not full screen): its edges resize, Windows' buttons work (the
+                // non-client messages go on to `handle`'s), the title row's empty space drags the window, and the
+                // rest is the welcome's.
                 let r = unsafe { DefWindowProcW(self.hwnd, msg, wp, lp) };
-                Some(if r.0 as u32 == HTCLIENT { LRESULT(HTCLIENT as isize) } else { r })
+                if r.0 as u32 != HTCLIENT {
+                    return Some(r);
+                }
+                let (x, y) = self.screen_to_dip(lp);
+                let (w, _) = self.size_dip();
+                let border = super::frame_px(self.dpi).1 as f32 / self.scale();
+                let zoomed = unsafe { IsZoomed(self.hwnd).as_bool() };
+                if !zoomed && y < border {
+                    return Some(LRESULT(if x < border * 2.0 { HTTOPLEFT } else if x > w - border * 2.0 { HTTOPRIGHT } else { HTTOP } as isize));
+                }
+                for (c, ht) in [(Caption::Close, HTCLOSE), (Caption::Max, HTMAXBUTTON), (Caption::Min, HTMINBUTTON)] {
+                    if contains(&self.caption_rect(c), x, y) {
+                        return Some(LRESULT(ht as isize));
+                    }
+                }
+                if y < TITLE_H && matches!(self.hit(x, y), None | Some(Hit::WelcomeSurface)) {
+                    return Some(LRESULT(HTCAPTION as isize));
+                }
+                Some(LRESULT(HTCLIENT as isize))
             }
             WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
                 let hand = matches!(self.hover, Some(Hit::Welcome(_)));
@@ -1011,9 +1013,10 @@ impl App {
     /// The bare page while the welcome waits for its wave; the wave started (a ring from the page's middle) once it
     /// can, or the welcome shown at once if it can't (no wave, or still no hardware device or photos after a while).
     fn welcome_open_wave(&mut self, g: &Gfx) -> bool {
+        self.draw_captions(g, TEXT, DIM, 0xFFFFFF);
         let Some(wl) = &mut self.welcome else { return false };
         wl.upload_photos(g);
-        let ready = !g.is_warp() && wl.photos.iter().all(Option::is_some);
+        let ready =!g.is_warp() && wl.photos.iter().all(Option::is_some);
         let late = secs(wl.born) > 2.5;
         if !ready && !late {
             return true;
@@ -1076,25 +1079,29 @@ impl App {
     /// The top row (the brand, Skip) and the bar (count, dots, Back and the page's button).
     fn welcome_chrome(&mut self, g: &Gfx, wl: &mut Welcome, w: f32, h: f32, live: bool) {
         let now = Instant::now();
+        // In the window's title row (it isn't full screen): Windows' buttons at the right, the
+        // brand and Skip in the row beside them.
+        let row = TITLE_H / 2.0;
+        self.draw_captions(g, TEXT, DIM, 0xFFFFFF);
         // The brand, from the second page.
         let b = wl.brand.value(now)[0];
         if b > 0.0 {
             let prev = push_el(g, b, -6.0 * (1.0 - b));
-            let mut x = 28.0;
+            let mut x = 16.0;
             if let Some(m) = wl.mark(g, 13.0, TEXT, 0) {
                 let (mw, _) = raster_size(g, &m);
-                blit(g, &m, g.snap(x), g.snap(32.0 - 6.5), 1.0);
+                blit(g, &m, g.snap(x), g.snap(row - 6.5), 1.0);
                 x += mw + 9.0;
             }
             if let Some(wm) = wl.wordmark(g, 11.0) {
                 let (ww, _) = raster_size(g, &wm);
-                blit(g, &wm, g.snap(x), g.snap(32.0 - 5.5), 1.0);
+                blit(g, &wm, g.snap(x), g.snap(row - 5.5), 1.0);
                 x += ww + 9.0;
             }
             if wl.flow == Flow::Pro {
                 let f = font(g, 600, 10.0, 0.0);
                 let tw = width(g, "PRO", &f) + 12.0;
-                let r = rect(g.snap(x), g.snap(32.0 - 9.0), tw, 18.0);
+                let r = rect(g.snap(x), g.snap(row - 9.0), tw, 18.0);
                 g.fill_round(r, 5.0, rgb(SELECTED));
                 g.outline_round(r, 5.0, rgb(ACCENT), 1.0);
                 text(g, "PRO", &f, r, TEXT, 1.0, Align::Center);
@@ -1109,7 +1116,7 @@ impl App {
             let tw = width(g, label, &f);
             let kw = cap_w(g, "Esc", &kf);
             let bw = 10.0 + tw + 8.0 + kw + 10.0;
-            let r = rect(g.snap(w - 28.0 - bw + 10.0), 14.0, bw, 36.0);
+            let r = rect(g.snap(self.caption_rect(Caption::Min).left - 8.0 - bw), g.snap(row - 14.0), bw, 28.0);
             let id = Hit::Welcome(code::SKIP);
             if live {
                 self.hits.add(id, r);
@@ -1120,9 +1127,9 @@ impl App {
             }
             let c = theme::mix(LABEL, TEXT, st.hover);
             if let Some(f) = &f {
-                g.text(&wide(label), f, rect(r.left + 10.0, r.top, tw + 2.0, 36.0), c, Align::Left);
+                g.text(&wide(label), f, rect(r.left + 10.0, r.top, tw + 2.0, 28.0), c, Align::Left);
             }
-            draw_cap(g, r.left + 10.0 + tw + 8.0, r.top + 8.0, "Esc", &kf, 20.0);
+            draw_cap(g, r.left + 10.0 + tw + 8.0, r.top + 4.0, "Esc", &kf, 20.0);
         }
 
         // The bar.

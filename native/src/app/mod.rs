@@ -2031,7 +2031,6 @@ fn open_window(o: Opening) -> Option<*mut App> {
             let _ = ShowWindow(hwnd, if placement.maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
         }
         crate::trace::mark("window shown");
-        app.welcome_fullscreen();
         if on_warp {
             app.start_gpu_device();
         }
