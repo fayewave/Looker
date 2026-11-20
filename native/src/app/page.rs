@@ -144,6 +144,8 @@ pub(super) mod link {
     /// Advanced: the welcome again (app/welcome.rs): Looker's pages, or Looker Pro's.
     pub const WELCOME: u8 = 13;
     pub const WELCOME_PRO: u8 = 14;
+    /// Advanced: the welcome on the next launch, as on a first one.
+    pub const WELCOME_NEXT: u8 = 15;
 }
 
 pub(super) struct Page {
@@ -709,6 +711,12 @@ impl App {
             }
             link::WELCOME => self.show_welcome_again(false),
             link::WELCOME_PRO => self.show_welcome_again(true),
+            link::WELCOME_NEXT => {
+                // Not seen: the next launch shows it as a first one does (Looker Pro's pages with Pro).
+                self.settings.welcome_seen = 0;
+                settings::save(&self.settings);
+                self.invalidate();
+            }
             link::LICENCES => {
                 // Beside Looker.exe; the exe's own folder if a dev build has no codecs.
                 if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
@@ -1004,6 +1012,10 @@ impl App {
             let r = rows.button_row(g, "Looker Pro welcome", "The pages Looker shows when Looker Pro comes on");
             self.text_button(g, r, "Show welcome", Hit::PageLink(link::WELCOME_PRO), ui::Kind::Standard, open);
         }
+        let pending = self.settings.welcome_seen == 0;
+        let note = if pending { "It shows the next time Looker opens" } else { "Show the welcome the next time Looker opens, as on a first launch" };
+        let r = rows.button_row(g, "Welcome on next launch", note);
+        self.text_button(g, r, "Show next time", Hit::PageLink(link::WELCOME_NEXT), ui::Kind::Standard, open && !pending);
         let r = rows.button_row(g, "Logs", "Helpful when reporting a problem");
         self.text_button(g, r, "Open folder", Hit::PageLink(link::LOGS), ui::Kind::Standard, open);
         let r = rows.button_row(g, "Reset Looker", "Every setting back to its default. Your files aren't touched");
