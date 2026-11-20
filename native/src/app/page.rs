@@ -141,6 +141,8 @@ pub(super) mod link {
     pub const PRO_KEY: u8 = 10;
     pub const PRO_DEACTIVATE: u8 = 11;
     pub const PRO_ACCOUNT: u8 = 12;
+    /// Advanced: the welcome again (app/welcome.rs).
+    pub const WELCOME: u8 = 13;
 }
 
 pub(super) struct Page {
@@ -704,6 +706,7 @@ impl App {
             link::LOGS => {
                 shell_open(&std::env::temp_dir().to_string_lossy());
             }
+            link::WELCOME => self.show_welcome_again(),
             link::LICENCES => {
                 // Beside Looker.exe; the exe's own folder if a dev build has no codecs.
                 if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
@@ -992,6 +995,9 @@ impl App {
     fn page_advanced(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
         let r = rows.row(g, "Memory for photos", "Photos you've opened stay in memory so going back is instant. Raise it for big RAW or HEIC files, lower it if the PC is short on memory");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Cache, open);
+        // (to see it again, and test it.)
+        let r = rows.button_row(g, "Welcome", "The pages Looker shows the first time it opens, or Looker Pro's if you have it");
+        self.text_button(g, r, "Show welcome", Hit::PageLink(link::WELCOME), ui::Kind::Standard, open);
         let r = rows.button_row(g, "Logs", "Helpful when reporting a problem");
         self.text_button(g, r, "Open folder", Hit::PageLink(link::LOGS), ui::Kind::Standard, open);
         let r = rows.button_row(g, "Reset Looker", "Every setting back to its default. Your files aren't touched");
