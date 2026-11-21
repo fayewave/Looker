@@ -1230,13 +1230,22 @@ impl App {
     fn welcome_hero(&mut self, g: &Gfx, wl: &mut Welcome, pro: bool, x0: f32, cw: f32, w: f32, y0: f32, since: Option<Instant>, draw: bool) -> f32 {
         let h1 = font(g, 600, clampf(30.0, w * 0.046, 54.0), 1.08);
         let lede = font(g, 400, clampf(15.0, w * 0.015, 17.5), 1.55);
-        let title = if pro { "Your files have a new home." } else { "The file viewer you always wished you had." };
+        let title = if pro { "Your files have a new home." } else { "The better way to open your files." };
         let body = if pro {
             "Looker is now your file explorer as well as your viewer. Same speed, same preview, and a lot more room to work."
         } else {
             "Looker is a viewer for Windows\u{A0}11 that opens your photos, videos, music, PDFs, 3D models and archives in a blink, in true colour."
         };
         let lede_w = cw.min(560.0);
+        // Two lines of about the same length when it doesn't fit on one ("files." alone on the
+        // second read badly).
+        let balanced;
+        let title = if height(g, title, &h1, cw) > height(g, "Looker", &h1, cw) * 1.5 {
+            balanced = balance_lines(title);
+            balanced.as_str()
+        } else {
+            title
+        };
         let th = height(g, title, &h1, cw);
         let bh = height(g, body, &lede, lede_w);
         let (logo_w, logo_h) = (112.0, 65.0);
@@ -1888,6 +1897,16 @@ fn draw_chip(g: &Gfx, label: &str, f: &Option<Format>, r: D2D_RECT_F) {
     g.fill_round(r, 5.0, rgb(BUTTON));
     g.outline_round(r, 5.0, rgb(LINE), 1.0);
     text(g, label, f, r, LABEL, 1.0, Align::Center);
+}
+
+/// `s` broken at the space nearest its middle, so its two lines are about as long as each other.
+fn balance_lines(s: &str) -> String {
+    let mid = s.chars().count() / 2;
+    let best = s.char_indices().filter(|(_, c)| *c == ' ').min_by_key(|(i, _)| s[..*i].chars().count().abs_diff(mid));
+    match best {
+        Some((i, _)) => format!("{}\n{}", &s[..i], &s[i + 1..]),
+        None => s.to_string(),
+    }
 }
 
 /// A strip of badges sliding left for ever, 30 DIPs a second, faded at the card's edges.

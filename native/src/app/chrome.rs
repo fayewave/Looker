@@ -177,7 +177,7 @@ impl App {
             Tool::SaveRotation => 4,
             Tool::Sort => 10,
             Tool::Explorer | Tool::Strip | Tool::Info => 11,
-            Tool::Fullscreen | Tool::ClosePreview => 12,
+            Tool::Fullscreen | Tool::ClosePreview | Tool::Settings => 12,
         }
     }
 
@@ -248,7 +248,7 @@ impl App {
                 .iter()
                 .map(|&(t, _)| t)
                 // No explorer toggle in the preview under the list: the explorer is the window there.
-                .filter(|&t| !dropped(t, given) && !(explorer && t == Tool::Sort) && (t != Tool::ClosePreview || self.browsing()) && !(t == Tool::Explorer && self.preview_below()))
+                .filter(|&t| !dropped(t, given) && !(explorer && t == Tool::Sort) && (t != Tool::ClosePreview || self.browsing()) && !(t == Tool::Explorer && self.preview_below()) && (t != Tool::Settings || self.view_only))
                 .collect()
         };
         let (span_l, span_r) = self.toolbar_span();
@@ -304,7 +304,7 @@ impl App {
     pub(super) fn tool_enabled(&self, t: Tool) -> bool {
         let has = self.viewer.current.is_some();
         match t {
-            Tool::ClosePreview => true,
+            Tool::ClosePreview | Tool::Settings => true,
             Tool::Previous | Tool::Next => has && self.viewer.image_count() > 1,
             Tool::Sort | Tool::Delete | Tool::More => has,
             Tool::Rotate => has && self.can_rotate(),
@@ -359,6 +359,7 @@ impl App {
             Hit::Tool(Tool::ZoomIn) => "Zoom in (Ctrl++)",
             Hit::Tool(Tool::More) => "More",
             Hit::Tool(Tool::Fullscreen) => "Fullscreen (F11)",
+            Hit::Tool(Tool::Settings) => "Settings (Ctrl+,)",
             Hit::Tool(Tool::Rotate) => "Rotate right (Ctrl+R)",
             Hit::Tool(Tool::Edit) => "Edit: crop, straighten, light and colour (E)",
             Hit::EditUndo => "Undo (Ctrl+Z)",
@@ -661,6 +662,8 @@ impl App {
         if self.chrome() && ui_on && !editing && !hidden {
             self.draw_toolbar(&g);
             self.draw_status(&g);
+        } else if !self.chrome() && ui_on && !editing && !hidden {
+            self.draw_fullscreen_exit(&g);
         }
         if !editing && gone > 0.0 {
             let (w, h) = self.size_dip();
@@ -861,6 +864,19 @@ impl App {
             (SortField::Size, true) => ("size", "largest first"),
         };
         format!("Sorted by {field}, {order}")
+    }
+
+    /// Full screen has no toolbar: its button alone at the top right takes it back to a window.
+    fn draw_fullscreen_exit(&mut self, g: &Gfx) {
+        let t = theme::t();
+        let (w, _) = self.size_dip();
+        let r = rect(w - 16.0 - BUTTON_W, 16.0, BUTTON_W, BUTTON_H);
+        let id = Hit::Tool(Tool::Fullscreen);
+        self.hits.add(id, r);
+        let st = self.state(id, true);
+        g.fill_round(r, 5.0, rgb(t.content));
+        let fg = ui::button_frame(g, r, ui::Kind::Standard, &st);
+        g.text(&[0xE73F], &g.fonts.icons, r, fg, Align::Center);
     }
 
     pub(super) fn draw_toolbar(&mut self, g: &Gfx) {

@@ -168,6 +168,8 @@ enum Tool {
     Info,
     /// Close the preview: the explorer takes the window (browse mode only).
     ClosePreview,
+    /// Settings, at the far right in a Looker View window.
+    Settings,
 }
 
 /// The toolbar: getting around and the photo at the left (Previous/Next, the zoom control,
@@ -202,6 +204,7 @@ const RIGHT_TOOLS: &[(Tool, u16)] = &[
     (Tool::Info, 0xE946),
     (Tool::Fullscreen, 0xE740),
     (Tool::ClosePreview, 0xE711), // an X (2026-11-17; it was the panel-close glyph)
+    (Tool::Settings, 0xE713),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -1473,7 +1476,9 @@ impl App {
                 self.fullscreen = Some(wp);
                 SetWindowLongPtrW(self.hwnd, GWL_STYLE, (WS_POPUP | WS_VISIBLE).0 as isize);
                 let r = mi.rcMonitor;
-                let _ = SetWindowPos(self.hwnd, Some(HWND_TOP), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED);
+                // A test run's window stays at the bottom, never covering the screen in front of the author.
+                let (z, quiet) = if multi::test_run() { (HWND_BOTTOM, SWP_NOACTIVATE) } else { (HWND_TOP, SET_WINDOW_POS_FLAGS(0)) };
+                let _ = SetWindowPos(self.hwnd, Some(z), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | quiet);
                 self.apply_mica();
             }
         }
@@ -1508,6 +1513,7 @@ impl App {
             Tool::Strip => self.toggle_strip(),
             Tool::Explorer => self.toggle_explorer(),
             Tool::ClosePreview => self.toggle_preview(),
+            Tool::Settings => self.run_action(menus::Action::OpenSettings),
         }
     }
 

@@ -119,7 +119,8 @@ pub struct Settings {
     pub theme_dark: crate::theme::ThemeId,
     pub theme_light: crate::theme::ThemeId,
     /// The status row filled with the theme's bar colour instead of floating see-through on the photo (the key
-    /// keeps its first name: it covered the title bar too at first).
+    /// keeps its first name: it covered the title bar too at first). Always off since 3.1.36.0: Appearance's switch
+    /// is gone and the line is no longer read.
     pub bars_opaque: bool,
     /// The accent colour (VEIL's screenshot app's set and Looker's Blue, the default since 3.0.8.0; Sky in 3.0.6.0-3.0.7.0, Crimson before) and Custom's colour.
     pub accent: crate::theme::Accent,
@@ -651,7 +652,8 @@ pub fn parse(text: &str) -> Settings {
             "theme_follow" => s.theme_follow = v != "0",
             "theme_dark" => s.theme_dark = crate::theme::ThemeId::parse(v).filter(|t| t.theme().dark).unwrap_or(crate::theme::ThemeId::Black),
             "theme_light" => s.theme_light = crate::theme::ThemeId::parse(v).filter(|t| !t.theme().dark).unwrap_or(crate::theme::ThemeId::Light),
-            "bars_opaque" => s.bars_opaque = v != "0",
+            // Its setting is gone: off for everyone, a saved "1" included.
+            "bars_opaque" => {}
             "accent" => s.accent = crate::theme::Accent::parse(v).unwrap_or(crate::theme::Accent::DEFAULT),
             "accent_custom" => s.accent_custom = u32::from_str_radix(v.trim_start_matches('#'), 16).map_or(crate::theme::DEFAULT_CUSTOM, |c| c & 0xFF_FFFF),
             "checkerboard" => s.checkerboard = v != "0",
@@ -1259,7 +1261,7 @@ accent_custom=123456
             theme_follow: true,
             theme_dark: crate::theme::ThemeId::Black,
             theme_light: crate::theme::ThemeId::Paper,
-            bars_opaque: true,
+            bars_opaque: false,
             accent: crate::theme::Accent::Blue,
             accent_custom: 0x123456,
             checkerboard: false,

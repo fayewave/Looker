@@ -299,7 +299,9 @@ pub const PAPER: Theme = Theme {
     ink: 0x2B2620,
     sidebar: 0xE8E2D5,
     content: 0xF1ECE1,
-    stripe: 0xEAE4D7,
+    // A step under the card's `sidebar`, as Black's and Light's are (0xEAE4D7 sat a hair above it,
+    // and the rows read the same).
+    stripe: 0xDFD8CA,
     divider: 0xD3CBBA,
     track: 0xCCC3B1,
     text: 0x2B2620,

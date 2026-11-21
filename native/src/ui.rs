@@ -257,7 +257,8 @@ pub fn frame(g: &Gfx, r: D2D_RECT_F, radius: f32, kind: Kind, s: &State) -> D2D1
                 return rgb(t.on_accent);
             }
             if kind == Kind::Toggle(true) {
-                g.fill_round(r, radius, faded(rgb(t.selected), k));
+                // On, it lightens a little under the pointer too (on buttons showed no hover).
+                g.fill_round(r, radius, faded(mix(t.selected, t.ink, 0.08 * h), k));
                 stroke(g, r, radius, faded(rgb(t.accent), k));
                 return faded(rgb(t.text), k);
             }
@@ -1799,7 +1800,8 @@ pub const SWITCH_H: f32 = 20.0;
 pub fn toggle_switch(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State) {
     let t = theme::t();
     let off = mix(t.track, t.hover_fill, s.hover);
-    let acc = rgb(t.accent);
+    // On, the accent lightens under the pointer (only switches that were off showed a hover).
+    let acc = mix(t.accent, t.on_accent, 0.16 * s.hover);
     let fill = D2D1_COLOR_F { r: off.r + (acc.r - off.r) * on, g: off.g + (acc.g - off.g) * on, b: off.b + (acc.b - off.b) * on, a: 1.0 };
     g.fill_round(r, 10.0, fill);
     if on < 1.0 {

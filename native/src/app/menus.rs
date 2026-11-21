@@ -31,6 +31,7 @@ pub(super) enum Action {
     /// each photo, over it or (true) as copies (app/batchedit.rs).
     PasteEdits(bool),
     Reveal,
+    ToggleExplorer,
     ToggleStrip,
     ToggleInfo,
     ToggleCheckerboard,
@@ -244,6 +245,11 @@ impl App {
             e.extend(self.track_entries());
         }
         e.push(Entry::Separator);
+        // The File explorer toggle in a Looker View window only (back, above the others); an explorer
+        // window's explorer is always there (2026-11-17).
+        if self.view_only {
+            e.push(toggle(Action::ToggleExplorer, 0xE8B7, "File explorer", "Ctrl+E", has || self.home_explorer(), self.explorer_shown()));
+        }
         if checker {
             // The checkerboard for this kind of file: videos have a setting of their own.
             e.push(Entry::Item(MenuItem {
@@ -258,7 +264,6 @@ impl App {
                 current: false,
             }));
         }
-        // No File explorer toggle: in Looker Explorer the explorer is always there.
         e.extend([
             toggle(Action::ToggleStrip, 0xE90E, "Thumbnail strip", "Ctrl+Shift+T", has, self.strip_shown()),
             toggle(Action::ToggleInfo, 0xE946, "Info panel", "Ctrl+I", has, self.info_shown()),
@@ -308,7 +313,7 @@ impl App {
         let mut out: Vec<Entry<Action>> = Vec::new();
         for e in self.context_entries() {
             match &e {
-                Entry::Item(m) if matches!(m.action, Action::RotateRight | Action::Edit | Action::Delete | Action::ToggleStrip | Action::ToggleInfo) => {}
+                Entry::Item(m) if matches!(m.action, Action::RotateRight | Action::Edit | Action::Delete | Action::ToggleExplorer | Action::ToggleStrip | Action::ToggleInfo) => {}
                 Entry::Separator if matches!(out.last(), None | Some(Entry::Separator)) => {}
                 _ => out.push(e),
             }
@@ -550,6 +555,7 @@ impl App {
                 | Action::SubDelay(_)
                 | Action::SubStyle(_)
                 | Action::ToggleCheckerboard
+                | Action::ToggleExplorer
                 | Action::ToggleStrip
                 | Action::ToggleInfo
         );
@@ -683,6 +689,7 @@ impl App {
             Action::SortDescending(d) => self.set_sort(Sort { descending: d, ..self.viewer_sort() }),
             Action::Rename => self.begin_rename(false),
             Action::ToggleInfo => self.toggle_info(),
+            Action::ToggleExplorer => self.toggle_explorer(),
             Action::ToggleCheckerboard => {
                 let video = self.video_shown();
                 let s = &mut self.settings;

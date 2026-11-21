@@ -55,7 +55,6 @@ pub(super) enum Setting {
     CheckerboardVideo,
     Backdrop,
     ThemeFollow,
-    BarsOpaque,
     VideoLoop,
     VideoMuted,
     VideoResume,
@@ -580,7 +579,6 @@ impl App {
             }
             Setting::Checkerboard => s.checkerboard = !s.checkerboard,
             Setting::CheckerboardVideo => s.checkerboard_video = !s.checkerboard_video,
-            Setting::BarsOpaque => s.bars_opaque = !s.bars_opaque,
             Setting::ThemeFollow => {
                 s.theme_follow = !s.theme_follow;
                 // The theme in use becomes the pick for its side, so nothing changes until Windows does (VEIL's screenshot app's).
@@ -850,6 +848,10 @@ impl App {
             let fg = theme::mix(t.label, t.text, on.max(hov));
             g.text(&[sec.icon()], &g.fonts.small_icons, rect(r.left + 6.0, r.top, 24.0, item_h()), fg, Align::Center);
             g.text(&wide(sec.label()), &g.fonts.body, rect(r.left + 38.0, r.top, r.right - r.left - 42.0, item_h()), fg, Align::Left);
+            // Looker Pro on: a tick at its right.
+            if sec == Section::Pro && crate::licence::pro() {
+                g.text(&[0xE73E], &g.fonts.small_icons, rect(r.right - 30.0, r.top, 24.0, item_h()), rgb(t.accent), Align::Center);
+            }
             // The update waiting, marked where it is.
             if sec == Section::About && self.update == UpdateStatus::Available {
                 g.fill_round(rect(r.right - 16.0, r.top + (item_h() - 7.0) / 2.0, 7.0, 7.0), 3.5, rgb(t.accent));
@@ -921,7 +923,7 @@ impl App {
     }
 
     fn page_general(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
-        let r = rows.button_row(g, "Default photo viewer", "Open photos in Looker when you double-click them in File Explorer");
+        let r = rows.button_row(g, "Default file viewer", "Open files in Looker when you double-click them in File Explorer");
         self.text_button(g, r, "Set as default", Hit::PageLink(link::DEFAULT_APP), ui::Kind::Standard, open);
         let pro = crate::licence::pro();
         let tag = if pro { "" } else { " Part of Looker Pro." };
@@ -936,7 +938,7 @@ impl App {
         // What it holds now, once it holds anything.
         let mb = crate::index::bytes() >> 20;
         let held = if mb > 0 { format!(" Now {mb} MB in memory.") } else { String::new() };
-        let desc = format!("Looker keeps an index of your drives' file names for instant search: built in the background and saved, about 30 MB per million files on disk, held in memory only for a minute or two after a search.{held}{tag}");
+        let desc = format!("Instant search across your drives, built quietly in the background.{held}{tag}");
         let r = rows.switch_row(g, "Search index", &desc);
         self.switch(g, r, Setting::SearchIndex, self.settings.search_index && pro, open);
         let r = rows.switch_row(g, "Remember window size and position", "");
@@ -996,8 +998,6 @@ impl App {
         self.ui_scale_stepper(g, right_part(r, 120.0, 30.0), open);
         let r = rows.row(g, "Window backdrop", "Acrylic: frosted glass, blurring what's behind the window");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Backdrop, open);
-        let r = rows.switch_row(g, "Solid status bar", "A solid bar behind the file details at the bottom");
-        self.switch(g, r, Setting::BarsOpaque, self.settings.bars_opaque, open);
     }
 
     fn page_advanced(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {

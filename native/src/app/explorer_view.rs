@@ -1471,6 +1471,7 @@ impl App {
     fn draw_sidebar(&mut self, g: &Gfx, r: D2D_RECT_F, only: Option<explorer::SideSection>, foot: f32) -> bool {
         let t = theme::t();
         self.hits.add(Hit::Sidebar, r);
+        let hits_from = self.hits.len();
         let items = self.sidebar_items();
         let item_h = |it: &super::explorer::SideItem| if matches!(it.target, SideTarget::Header(_)) { 34.0 } else { row_h() };
         let target = self.explorer.row_drag.as_ref().filter(|d| d.active).and_then(|d| d.target.clone());
@@ -1791,6 +1792,9 @@ impl App {
             g.text(&wide(&it.label), &g.fonts.body, rect(hr.left + 28.0, hr.top, hr.right - hr.left - 32.0, row_h()), rgb(raised.text), Align::Left);
         }
         g.pop_clip();
+        // Rows scrolled out of view take no presses (those above it, under the title bar's row,
+        // took the window's drag there).
+        self.hits.clip_since(hits_from, r);
         moving
     }
 
