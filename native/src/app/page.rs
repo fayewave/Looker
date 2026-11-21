@@ -66,6 +66,8 @@ pub(super) enum Setting {
     OpenFolders,
     /// The search index (`index.rs`).
     SearchIndex,
+    /// Settings > Looker Pro's "Use Looker Pro" (owners only: off pauses Pro, `licence::set_paused`).
+    UsePro,
     /// The Subtitle styles card's (`substyle.rs`): the style in use's font, weight, box, italics, file colours.
     SubFont,
     SubWeight,
@@ -567,6 +569,10 @@ impl App {
             self.style_toggle(which);
             return;
         }
+        if which == Setting::UsePro {
+            self.toggle_use_pro();
+            return;
+        }
         let s = &mut self.settings;
         match which {
             Setting::TaskbarIcon => s.taskbar_folder_icon = !s.taskbar_folder_icon,
@@ -841,9 +847,10 @@ impl App {
             if on > 0.0 {
                 g.fill_round(r, 5.0, gfx::rgba(t.selected, on));
             }
-            // Looker Pro's button: a rainbow light riding its edge (beam.rs), under its label.
+            // Looker Pro's button: a rainbow light riding its edge (beam.rs), under its label. Not
+            // once Pro is on (the tick says it); the page's PRO letters still need the beam's timer.
             if sec == Section::Pro {
-                beam_animates = self.beam.draw(g, r, 5.0, t.dark);
+                beam_animates = if crate::licence::pro() { crate::motion::enabled() && current == Some(Section::Pro) } else { self.beam.draw(g, r, 5.0, t.dark) };
             }
             let fg = theme::mix(t.label, t.text, on.max(hov));
             g.text(&[sec.icon()], &g.fonts.body_icons, rect(r.left + 6.0, r.top, 24.0, item_h()), fg, Align::Center);

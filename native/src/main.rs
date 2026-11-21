@@ -111,10 +111,13 @@ fn main() {
     }
     // Looker Pro's licence, read and checked before anything Pro starts (no network unless a key is stored).
     licence::init(app::wake_for_licence);
+    let loaded = settings::load();
+    // "Use Looker Pro" off (Settings > Looker Pro): Looker as it is without Pro, from the first gate on.
+    licence::set_paused(loaded.pro_paused);
     app::release_folders_if_free();
     // A file opened from Windows opens in a Looker View window: the viewer windows' placement and panels. So does
     // every window of free Looker, as Looker 2 opened: explorer windows are Looker Pro's.
-    let mut settings = if path.is_some() || !licence::pro() { settings::load().as_viewer() } else { settings::load() };
+    let mut settings = if path.is_some() || !licence::pro() { loaded.as_viewer() } else { loaded };
     if path.is_none() {
         app::welcome_layout(&mut settings);
     }
