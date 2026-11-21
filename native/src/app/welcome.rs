@@ -63,6 +63,10 @@ const LABEL: u32 = 0xAEB0B5;
 const DIM: u32 = 0x85868D;
 const ACCENT: u32 = 0x3252FF;
 const SIGNAL: u32 = 0x466EFF;
+/// The feature cards' icons, a tad brighter than `SIGNAL`; their badge stays `ACCENT_FILL`.
+const CARD_ICON: u32 = 0x6A8BFF;
+/// The badge strips stop this far in from their card's edges, fading out over 28 DIPs there.
+const STRIP_INSET: f32 = 20.0;
 const ACCENT_FILL: u32 = 0x1E2A4E;
 const SELECTED: u32 = 0x162244;
 const ACCENT_LINE: u32 = 0x2B3A8C;
@@ -555,7 +559,7 @@ impl Welcome {
             .entry(format!("lock:{n}"))
             .or_insert_with(|| {
                 let svg = format!(
-                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\"><rect x=\"5\" y=\"11\" width=\"14\" height=\"10\" rx=\"2.2\" fill=\"#{SIGNAL:06X}\"/><circle cx=\"12\" cy=\"16\" r=\"1.6\" fill=\"#{ACCENT_FILL:06X}\"/></svg>"
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\"><rect x=\"5\" y=\"11\" width=\"14\" height=\"10\" rx=\"2.2\" fill=\"#{CARD_ICON:06X}\"/><circle cx=\"12\" cy=\"16\" r=\"1.6\" fill=\"#{ACCENT_FILL:06X}\"/></svg>"
                 );
                 svg_raster(g, &svg, n, n)
             })
@@ -1079,11 +1083,11 @@ impl App {
         fast
     }
 
-    /// The top row (the brand, Skip) and the bar (count, dots, Back and the page's button).
+    /// The top row (the brand) and the bar (count, dots, Back and the page's button).
     fn welcome_chrome(&mut self, g: &Gfx, wl: &mut Welcome, w: f32, h: f32, live: bool) {
         let now = Instant::now();
         // In the window's title row (it isn't full screen): Windows' buttons at the right, the
-        // brand and Skip in the row beside them.
+        // brand in the row beside them.
         let row = TITLE_H / 2.0;
         self.draw_captions(g, TEXT, DIM, 0xFFFFFF);
         // The brand, from the second page.
@@ -1111,29 +1115,7 @@ impl App {
             }
             pop_el(g, prev);
         }
-        // Skip, but on the last page.
-        if !wl.last_page() {
-            let f = font(g, 500, 13.0, 0.0);
-            let kf = font(g, 600, 10.5, 0.0);
-            let label = if wl.flow == Flow::Free { "Skip intro" } else { "Skip" };
-            let tw = width(g, label, &f);
-            let kw = cap_w(g, "Esc", &kf);
-            let bw = 10.0 + tw + 8.0 + kw + 10.0;
-            let r = rect(g.snap(self.caption_rect(Caption::Min).left - 8.0 - bw), g.snap(row - 14.0), bw, 28.0);
-            let id = Hit::Welcome(code::SKIP);
-            if live {
-                self.hits.add(id, r);
-            }
-            let st = self.state(id, live);
-            if st.hover > 0.0 {
-                g.fill_round(r, 5.0, rgba(WASH, 0.12 * st.hover));
-            }
-            let c = theme::mix(LABEL, TEXT, st.hover);
-            if let Some(f) = &f {
-                g.text(&wide(label), f, rect(r.left + 10.0, r.top, tw + 2.0, 28.0), c, Align::Left);
-            }
-            draw_cap(g, r.left + 10.0 + tw + 8.0, r.top + 4.0, "Esc", &kf, 20.0);
-        }
+        // (No Skip button since 3.1.35.0, 2026-11-21: Esc still skips.)
 
         // The bar.
         let top = h - 92.0;
@@ -1258,7 +1240,7 @@ impl App {
         let th = height(g, title, &h1, cw);
         let bh = height(g, body, &lede, lede_w);
         let (logo_w, logo_h) = (112.0, 65.0);
-        let (wm_h, wm_gap) = (43.0, if pro { 22.0 } else { 30.0 });
+        let (wm_h, wm_gap) = (43.0, if pro { 32.0 } else { 42.0 });
         let pro_h = if pro { 86.0 } else { 0.0 };
         let total = logo_h + 24.0 + wm_h + wm_gap + pro_h + th + 16.0 + bh;
         if !draw {
@@ -1396,13 +1378,13 @@ impl App {
                 if let Some(b) = wl.lock_body(g, 21.0) {
                     blit(g, &b, g.snap(ic.left + 6.0), g.snap(ic.top + 6.0), 1.0);
                 }
-                if let Some(s) = wl.icon(g, "shackle", 21.0, SIGNAL) {
+                if let Some(s) = wl.icon(g, "shackle", 21.0, CARD_ICON) {
                     let lift = 2.6 * 21.0 / 24.0 * (1.0 - open);
                     blit(g, &s, g.snap(ic.left + 6.0), ic.top + 6.0 + lift, 1.0);
                 }
             } else {
                 g.fill_round(ic, 7.0, rgb(ACCENT_FILL));
-                if let Some(b) = wl.icon(g, c.icon, 21.0, SIGNAL) {
+                if let Some(b) = wl.icon(g, c.icon, 21.0, CARD_ICON) {
                     blit(g, &b, g.snap(ic.left + 6.0), g.snap(ic.top + 6.0), 1.0);
                 }
             }
@@ -1414,7 +1396,7 @@ impl App {
             text(g, c.body, &p, rect(r.left + 20.0, ty, inner, ph + 4.0), LABEL, 1.0, Align::Left);
             ty += ph + 12.0;
             if let Some(k) = c.strip {
-                let band = rect(r.left, ty, card_w, CHIP_H);
+                let band = rect(r.left + STRIP_INSET, ty, card_w - 2.0 * STRIP_INSET, CHIP_H);
                 let strips = wl.strips.as_ref().unwrap();
                 draw_strip(g, &strips[k], &chip_f, band, secs(wl.born));
             } else if !c.chips.is_empty() {
@@ -1441,8 +1423,11 @@ impl App {
         let row_f = font(g, 400, 13.0, 0.0);
         let head = "You're ready.";
         let body = "Open a file from anywhere in Windows, or drop one onto this window. Here are a few keys you'll use every day.";
-        let lede_w = lw.min(430.0);
-        let hh = height(g, head, &h2, lw);
+        // "You're ready" in a card of its own beside the Looker Pro card, `PAD` inside, as that one.
+        const PAD: f32 = 26.0;
+        let lin = lw - 2.0 * PAD;
+        let lede_w = lin.min(430.0);
+        let hh = height(g, head, &h2, lin);
         let bh = height(g, body, &lede, lede_w);
         let keys_h = KEYS.len() as f32 * 24.0 + (KEYS.len() - 1) as f32 * 10.0;
         let left_h = 64.0 + 22.0 + hh + 8.0 + bh + 26.0 + keys_h;
@@ -1460,12 +1445,20 @@ impl App {
         let list_h = items.iter().sum::<f32>() + 9.0 * (items.len() - 1) as f32;
         let pro_block = 40.0;
         let card_h = 26.0 + pro_block + h3h + 6.0 + ph + 16.0 + list_h + 20.0 + 36.0 + 12.0 + sh + 26.0;
-        let total = if two { left_h.max(card_h) } else { left_h + gap + card_h };
+        let left_card = left_h + 2.0 * PAD;
+        // Side by side, the two cards are as tall as each other.
+        let (left_card, card_h) = if two { (left_card.max(card_h), left_card.max(card_h)) } else { (left_card, card_h) };
+        let total = if two { card_h } else { left_card + gap + card_h };
         if !draw {
             return total;
         }
-        let (ly, ry, rx) = if two { (y0 + (total - left_h) / 2.0, y0 + (total - card_h) / 2.0, x0 + lw + gap) } else { (y0, y0 + left_h + gap, x0) };
-        let mut y = ly;
+        let (ly, ry, rx) = if two { (y0, y0, x0 + lw + gap) } else { (y0, y0 + left_card + gap, x0) };
+        let (ra, rdy) = rise(since, 0.15);
+        let prev = push_el(g, ra, rdy);
+        card(g, rect(x0, ly, lw, left_card), 10.0);
+        pop_el(g, prev);
+        let (x0, lw) = (x0 + PAD, lin);
+        let mut y = ly + PAD;
         done_ring(g, x0, y, since);
         y += 64.0 + 22.0;
         let (ra, rdy) = rise(since, 0.3);
