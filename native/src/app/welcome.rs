@@ -567,14 +567,15 @@ impl Welcome {
     }
 
     /// The padlock's body (the shackle is `icon("shackle")`, drawn apart so it can open).
-    fn lock_body(&mut self, g: &Gfx, dips: f32) -> Option<ID2D1Bitmap1> {
+    /// In `body`, its keyhole in `hole` (the badge's fill showing through).
+    fn lock_body(&mut self, g: &Gfx, dips: f32, body: u32, hole: u32) -> Option<ID2D1Bitmap1> {
         self.check_dpi(g);
         let n = (dips * g.dpi / 96.0).round().max(1.0) as u32;
         self.art
-            .entry(format!("lock:{n}"))
+            .entry(format!("lock:{n}:{body:06X}:{hole:06X}"))
             .or_insert_with(|| {
                 let svg = format!(
-                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\"><rect x=\"5\" y=\"11\" width=\"14\" height=\"10\" rx=\"2.2\" fill=\"#{CARD_ICON:06X}\"/><circle cx=\"12\" cy=\"16\" r=\"1.6\" fill=\"#{ACCENT_FILL:06X}\"/></svg>"
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\"><rect x=\"5\" y=\"11\" width=\"14\" height=\"10\" rx=\"2.2\" fill=\"#{body:06X}\"/><circle cx=\"12\" cy=\"16\" r=\"1.6\" fill=\"#{hole:06X}\"/></svg>"
                 );
                 svg_raster(g, &svg, n, n)
             })
@@ -1439,13 +1440,20 @@ impl App {
                     let spread = 22.0 * e;
                     g.outline_round(ui::grow(ic, spread / 2.0), 7.0 + spread / 2.0, rgba(SIGNAL, 0.7 * (1.0 - pop)), (spread * 0.55).max(0.01));
                 }
-                g.fill_round(ic, 7.0, rgb(ACCENT_FILL));
-                if let Some(b) = wl.lock_body(g, 21.0) {
-                    blit(g, &b, g.snap(ic.left + 6.0), g.snap(ic.top + 6.0), 1.0);
-                }
-                if let Some(s) = wl.icon(g, "shackle", 21.0, CARD_ICON) {
-                    let lift = 2.6 * 21.0 / 24.0 * (1.0 - open);
-                    blit(g, &s, g.snap(ic.left + 6.0), ic.top + 6.0 + lift, 1.0);
+                // Grey while locked, taking the accent's tint as it opens: the blue drawn over the
+                // grey by how open it is.
+                g.fill_round(ic, 7.0, theme::mix(TILE, ACCENT_FILL, open));
+                let lift = 2.6 * 21.0 / 24.0 * (1.0 - open);
+                for (body, hole, a) in [(DIM, TILE, 1.0), (CARD_ICON, ACCENT_FILL, open)] {
+                    if a <= 0.0 {
+                        continue;
+                    }
+                    if let Some(b) = wl.lock_body(g, 21.0, body, hole) {
+                        blit(g, &b, g.snap(ic.left + 6.0), g.snap(ic.top + 6.0), a);
+                    }
+                    if let Some(s) = wl.icon(g, "shackle", 21.0, body) {
+                        blit(g, &s, g.snap(ic.left + 6.0), ic.top + 6.0 + lift, a);
+                    }
                 }
             } else {
                 g.fill_round(ic, 7.0, rgb(ACCENT_FILL));
@@ -1700,14 +1708,10 @@ impl App {
         pop_el(g, prev);
         y += toggle_h + 14.0;
 
-        // What it means, one line or the other.
+        // Switched on, what it means (the line keeps its room off, empty: 2026-11-21 dropped "Off for now").
         let (ra, rdy) = rise(since, 0.48);
         let prev = push_el(g, ra, rdy);
-        let off_t = "Off for now. Folders keep opening in File Explorer.";
         let yes_t = "Done. Press Win+E to try it.";
-        if on < 1.0 {
-            text(g, off_t, &st_f, rect(x0, y - 6.0 * on, cw, 22.0), DIM, 1.0 - on, Align::Center);
-        }
         if on > 0.0 {
             let ww = width(g, yes_t, &st_f);
             let yy = y + 6.0 * (1.0 - on);
