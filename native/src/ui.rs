@@ -1807,8 +1807,10 @@ impl<A: Copy> Menu<A> {
                 g.pop_fade();
                 if let Some((s, light)) = star {
                     let h = MENU_STAR_H;
-                    let b = rect(g.snap(star_x), g.snap(y + (menu_row() - h) / 2.0), h, h);
-                    g.draw_bitmap(if lit { light } else { s }, b, 1.0);
+                    // A DIP above the row's middle: the star's points weigh it down, so box-centred it read low.
+                    //  Dimmed with the row (full, it was too bright beside the dimmed text).
+                    let b = rect(g.snap(star_x), g.snap(y + (menu_row() - h) / 2.0 - 1.0), h, h);
+                    g.draw_bitmap(if lit { light } else { s }, b, if lit { LOCKED_HOVER } else { LOCKED_DIM });
                 }
             }
             y += menu_row();
