@@ -1795,7 +1795,7 @@ impl App {
             g.text(&wide(&it.label), &g.fonts.body, rect(hr.left + 28.0, hr.top, hr.right - hr.left - 32.0, row_h()), rgb(raised.text), Align::Left);
         }
         // Shading where rows run on past the top or the bottom, fading in over the first steps of a
-        // scroll; the bottom's sits over the Settings bar's room.
+        // scroll; the same height at both ends (the bottom's ran up past the Settings bar's room too).
         {
             // The rows fade into the sidebar's own fill there (black over the dark themes' near-black didn't show).
             let dark = |a: f32| gfx::rgba(t.pane, a * 0.92);
@@ -1806,8 +1806,7 @@ impl App {
                 g.fill_vgradient(rect(r.left, r.top, r.right - r.left, SHADE_H), &[(0.0, dark(above)), (1.0, dark(0.0))]);
             }
             if below > 0.0 {
-                let top = r.bottom - foot - SHADE_H;
-                g.fill_vgradient(rect(r.left, top, r.right - r.left, r.bottom - top), &[(0.0, dark(0.0)), ((SHADE_H / (r.bottom - top)).min(1.0), dark(below)), (1.0, dark(below))]);
+                g.fill_vgradient(rect(r.left, r.bottom - SHADE_H, r.right - r.left, SHADE_H), &[(0.0, dark(0.0)), (1.0, dark(below))]);
             }
         }
         g.pop_clip();
