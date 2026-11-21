@@ -241,7 +241,18 @@ impl App {
         }
         let mut y = v.top + lead + 16.0 - scroll;
         let cx = (v.left + v.right) / 2.0;
-        g.push_clip(D2D_RECT_F { bottom: v.bottom - hint_h, ..v });
+        // The block scrolls on up and down to the window's edges, under the toolbar and the status row
+        // (cut off at the photo area's edges, it stopped short), fading out over the room past the area
+        // so it's gone at the very edge. Only the photo area takes clicks (the title row still drags the window).
+        let hits_bottom = v.bottom - hint_h;
+        let (_, win_h) = self.size_dip();
+        let shown = D2D_RECT_F { top: 0.0, bottom: win_h, ..v };
+        g.push_clip(shown);
+        g.push_vfade_layer(shown, v.top.max(24.0), (win_h - hits_bottom).max(24.0));
+        let clickable = |r: D2D_RECT_F| {
+            let r = D2D_RECT_F { top: r.top.max(v.top), bottom: r.bottom.min(hits_bottom), ..r };
+            (r.bottom > r.top).then_some(r)
+        };
 
         if let Some(bmp) = wordmark {
             // At its own pixel size (rasterized at `WORDMARK_H`), drawn 1:1.
@@ -254,7 +265,9 @@ impl App {
 
         for (id, glyph, label, x) in [(Hit::HomeFile, 0xE8E5u16, "Open a file", cx - 4.0 - 140.0), (Hit::HomeFolder, 0xE838, "Open a folder", cx + 4.0)] {
             let r = rect(g.snap(x), g.snap(y), 140.0, 32.0);
-            self.hits.add(id, r);
+            if let Some(h) = clickable(r) {
+                self.hits.add(id, h);
+            }
             let st = self.state(id, true);
             ui::icon_label_button(g, r, glyph, label, ui::Kind::Standard, &st);
         }
@@ -267,7 +280,9 @@ impl App {
             ui::section(g, "Recent", rect(col.left + 8.0, y, 200.0, 24.0));
             let clear_w = g.measure(&wide("Clear"), &g.fonts.body) + 24.0;
             let clear = rect(col.right - 6.0 - clear_w, y, clear_w, 24.0);
-            self.hits.add(Hit::RecentClear, clear);
+            if let Some(h) = clickable(clear) {
+                self.hits.add(Hit::RecentClear, h);
+            }
             let st = self.state(Hit::RecentClear, true);
             let fg = ui::button_frame(g, clear, ui::Kind::Subtle, &st);
             g.text(&wide("Clear"), &g.fonts.body, clear, if st.hover > 0.0 { fg } else { ui::link_color(0.0) }, Align::Center);
@@ -278,11 +293,13 @@ impl App {
             for (i, e) in entries.iter().enumerate() {
                 let row = rect(col.left, g.snap(y), cw, row_h());
                 y += row_h();
-                if row.bottom < v.top || row.top > v.bottom - hint_h {
+                if row.bottom < shown.top || row.top > shown.bottom {
                     continue;
                 }
                 let id = Hit::RecentRow(i);
-                self.hits.add(id, row);
+                if let Some(h) = clickable(row) {
+                    self.hits.add(id, h);
+                }
                 // A list row: the grey hover fill, firmer while pressed.
                 let st = self.state(id, true);
                 if st.pressed {
@@ -304,6 +321,7 @@ impl App {
                 g.text(&wide(&e.folder), &g.fonts.caption, rect(tx, row.top + 4.0 + l1, tw, l2), rgb(th.label), Align::Left);
             }
         }
+        g.pop_layer();
         g.pop_clip();
         // Last, so its buttons are on top of the rows scrolled under it.
         if hint {

@@ -2407,16 +2407,26 @@ impl Gfx {
     /// Starts a layer over `r` whose content fades out over `w` at each end, by `left` and `right` (0..1),
     /// so it fades into whatever is beneath (the strip's edge fades). Ends with `pop_layer`.
     pub fn push_hfade_layer(&self, r: D2D_RECT_F, w: f32, left: f32, right: f32) {
+        self.push_fade_layer(r, (w, w), left, right, false);
+    }
+
+    /// A layer over `r` whose content fades out to nothing over `top` DIPs at its top and `bottom` at its bottom.
+    /// Ends with `pop_layer`.
+    pub fn push_vfade_layer(&self, r: D2D_RECT_F, top: f32, bottom: f32) {
+        self.push_fade_layer(r, (top, bottom), 1.0, 1.0, true);
+    }
+
+    fn push_fade_layer(&self, r: D2D_RECT_F, (w0, w1): (f32, f32), start: f32, end: f32, vertical: bool) {
         unsafe {
-            let span = (r.right - r.left).max(1.0);
-            let edge = (w / span).min(0.5);
+            let span = if vertical { r.bottom - r.top } else { r.right - r.left }.max(1.0);
+            let (e0, e1) = ((w0 / span).min(0.5), (w1 / span).min(0.5));
             let stop = |position: f32, a: f32| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a } };
-            let stops = [stop(0.0, 1.0 - left), stop(edge, 1.0), stop(1.0 - edge, 1.0), stop(1.0, 1.0 - right)];
+            let stops = [stop(0.0, 1.0 - start), stop(e0, 1.0), stop(1.0 - e1, 1.0), stop(1.0, 1.0 - end)];
             let rt: &ID2D1RenderTarget = &self.dev.dc;
             let brush = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok().and_then(|coll| {
                 let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                     startPoint: windows_numerics::Vector2 { X: r.left, Y: r.top },
-                    endPoint: windows_numerics::Vector2 { X: r.right, Y: r.top },
+                    endPoint: if vertical { windows_numerics::Vector2 { X: r.left, Y: r.bottom } } else { windows_numerics::Vector2 { X: r.right, Y: r.top } },
                 };
                 self.dev.dc.CreateLinearGradientBrush(&props, None, &coll).ok()
             });
