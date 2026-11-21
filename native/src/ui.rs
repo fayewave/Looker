@@ -1845,6 +1845,15 @@ pub fn pointer_glow(g: &Gfx, r: D2D_RECT_F, radius: f32, mouse: (f32, f32), colo
     }
 }
 
+/// A locked Looker Pro setting's switch (Settings, free Looker): off, its hover grey rather than the accent.
+pub fn locked_switch(g: &Gfx, r: D2D_RECT_F, hover: f32) {
+    let t = theme::t();
+    g.fill_round(r, 10.0, mix(t.track, t.hover_fill, hover));
+    stroke(g, r, 10.0, mix(t.divider, t.label, 0.55 * hover));
+    let knob = rect(r.left + 4.0, r.top + 4.0, 12.0, 12.0);
+    g.fill_round(knob, 6.0, mix(t.label, t.text, 0.4 * hover));
+}
+
 pub fn toggle_switch(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State) {
     let t = theme::t();
     let off = mix(t.track, t.hover_fill, s.hover);

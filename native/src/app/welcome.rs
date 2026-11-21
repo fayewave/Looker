@@ -74,6 +74,13 @@ const ACCENT_FILL: u32 = 0x1E2A4E;
 const SELECTED: u32 = 0x162244;
 const ACCENT_LINE: u32 = 0x2B3A8C;
 const OK: u32 = 0x41D69B;
+/// "Open folders in Looker" switched on (the Pro welcome's page 3): success green in place of the accent:
+///  the card's and pills' fill, their edge, the switch's track.
+const OK_FILL: u32 = 0x0F2A1F;
+const OK_LINE: u32 = 0x2E9E6E;
+const OK_TRACK: u32 = 0x23A26C;
+/// The switch card's icon tile while off, grey (it was the accent's fill, with a yellow folder).
+const TILE: u32 = 0x24252C;
 const WASH: u32 = 0xF3F5FF;
 
 /// What the welcome's hits are (`Hit::Welcome`).
@@ -750,6 +757,15 @@ fn done_ring(g: &Gfx, x: f32, y: f32, since: Option<Instant>) {
 }
 
 /// File Explorer's yellow folder, `s` times its 16 x 13 DIPs, its middle at (cx, cy).
+/// `yellow_folder`'s shape in greys (the Pro welcome's switch, off).
+fn grey_folder(g: &Gfx, cx: f32, cy: f32, s: f32, a: f32) {
+    let (w, h) = (16.0 * s, 13.0 * s);
+    let (x, y) = (cx - w / 2.0, cy - h / 2.0);
+    g.fill_round(rect(x, y - 2.0 * s, 7.0 * s, 4.0 * s), 2.0 * s, rgba(0x7E8088, a));
+    g.fill_gradient_round(rect(x, y, w, h), 2.5 * s, false, &[(0.0, rgba(0xA9ABB2, a)), (1.0, rgba(0x8C8E95, a))]);
+}
+
+#[allow(dead_code)]
 fn yellow_folder(g: &Gfx, cx: f32, cy: f32, s: f32, a: f32) {
     let (w, h) = (16.0 * s, 13.0 * s);
     let (x, y) = (cx - w / 2.0, cy - h / 2.0);
@@ -1403,15 +1419,19 @@ impl App {
             let prev = push_el(g, ca, cdy);
             card(g, r, 10.0, self.mouse);
             let ic = rect(r.left + 20.0, r.top + 20.0, 33.0, 33.0);
+            // The padlock opening, a ring popping off it as it does (Looker Pro's page).
+            let (open, pop) = match since {
+                Some(t) if pro => (prog(t, i as f32 * 0.055 + 0.7, 0.55), prog(t, i as f32 * 0.055 + 0.7, 0.9)),
+                _ => (1.0, 1.0),
+            };
+            // Its words dimmed until it unlocks.
+            let words = 0.4 + 0.6 * open;
             if pro {
-                // The padlock opening, a ring popping off it as it does.
-                let (open, pop) = match since {
-                    Some(t) => (prog(t, i as f32 * 0.055 + 0.7, 0.55), prog(t, i as f32 * 0.055 + 0.7, 0.9)),
-                    None => (1.0, 1.0),
-                };
                 if pop < 1.0 {
-                    let spread = 10.0 * pop;
-                    g.outline_round(ui::grow(ic, spread / 2.0), 7.0 + spread / 2.0, rgba(SIGNAL, 0.6 * (1.0 - pop)), spread.max(0.01));
+                    // Larger than it was (10 DIPs out), so the pop reads.
+                    let e = motion::ease_out(pop);
+                    let spread = 22.0 * e;
+                    g.outline_round(ui::grow(ic, spread / 2.0), 7.0 + spread / 2.0, rgba(SIGNAL, 0.7 * (1.0 - pop)), (spread * 0.55).max(0.01));
                 }
                 g.fill_round(ic, 7.0, rgb(ACCENT_FILL));
                 if let Some(b) = wl.lock_body(g, 21.0) {
@@ -1429,10 +1449,10 @@ impl App {
             }
             let mut ty = r.top + 20.0 + 33.0 + 14.0;
             let hh = height(g, c.title, &h3, inner);
-            text(g, c.title, &h3, rect(r.left + 20.0, ty, inner, hh + 4.0), TEXT, 1.0, Align::Left);
+            text(g, c.title, &h3, rect(r.left + 20.0, ty, inner, hh + 4.0), TEXT, words, Align::Left);
             ty += hh + 4.0;
             let ph = height(g, c.body, &p, inner);
-            text(g, c.body, &p, rect(r.left + 20.0, ty, inner, ph + 4.0), LABEL, 1.0, Align::Left);
+            text(g, c.body, &p, rect(r.left + 20.0, ty, inner, ph + 4.0), LABEL, words, Align::Left);
             ty += ph + 12.0;
             if let Some(k) = c.strip {
                 let band = rect(r.left + STRIP_INSET, ty, card_w - 2.0 * STRIP_INSET, CHIP_H);
@@ -1625,22 +1645,22 @@ impl App {
         }
         let st = self.state(id, live);
         ui::shadow(g, tr, 10.0);
-        g.fill_round(tr, 10.0, theme::mix(CARD, SELECTED, on));
+        g.fill_round(tr, 10.0, theme::mix(CARD, OK_FILL, on));
         let edge = theme::mix(LINE, ACCENT_LINE, st.hover);
-        let edge_on = rgb(ACCENT);
+        let edge_on = rgb(OK_LINE);
         g.outline_round(tr, 10.0, D2D1_COLOR_F { r: edge.r + (edge_on.r - edge.r) * on, g: edge.g + (edge_on.g - edge.g) * on, b: edge.b + (edge_on.b - edge.b) * on, a: 1.0 }, 1.0);
         let ic = rect(tr.left + 20.0, g.snap(tr.top + (toggle_h - 46.0) / 2.0), 46.0, 46.0);
-        g.fill_round(ic, 8.0, rgb(ACCENT_FILL));
+        g.fill_round(ic, 8.0, theme::mix(TILE, OK_FILL, on));
         // The folder turns away as the mark turns in.
         let (icx, icy) = (ic.left + 23.0, ic.top + 23.0);
         if on < 1.0 {
             let prev = xf(g);
             set_xf(g, &(Matrix3x2::rotation_around(20.0 * on, Vector2 { X: icx, Y: icy }) * prev));
-            yellow_folder(g, icx, icy, 1.35 * (1.0 - 0.4 * on), 1.0 - on);
+            grey_folder(g, icx, icy, 1.35 * (1.0 - 0.4 * on), 1.0 - on);
             set_xf(g, &prev);
         }
         if on > 0.0 {
-            if let Some(m) = wl.mark(g, 15.0, SIGNAL, 0) {
+            if let Some(m) = wl.mark(g, 15.0, OK, 0) {
                 let prev = xf(g);
                 let sc = 0.6 + 0.4 * on;
                 set_xf(g, &(Matrix3x2::scale_around(sc, sc, Vector2 { X: icx, Y: icy }) * Matrix3x2::rotation_around(-20.0 * (1.0 - on), Vector2 { X: icx, Y: icy }) * prev));
@@ -1667,7 +1687,7 @@ impl App {
                 }
             }
         }
-        g.fill_round(sw, 13.0, theme::mix(TRACK, ACCENT, on));
+        g.fill_round(sw, 13.0, theme::mix(TRACK, OK_TRACK, on));
         let knob = rect(sw.left + 3.0 + 22.0 * on, sw.top + 4.0, 18.0, 18.0);
         g.fill_round(knob, 9.0, theme::mix(TEXT, 0xFFFFFF, on));
         pop_el(g, prev);
@@ -1728,9 +1748,9 @@ impl App {
                 let prev = xf(g);
                 set_xf(g, &(Matrix3x2::scale_around(1.0, sy.max(0.001), Vector2 { X: px, Y: dy + 12.0 }) * prev));
                 if looker {
-                    g.fill_round(pr, 5.0, rgb(SELECTED));
-                    g.outline_round(pr, 5.0, rgb(ACCENT), 1.0);
-                    if let Some(m) = wl.mark(g, 10.0, SIGNAL, 0) {
+                    g.fill_round(pr, 5.0, rgb(OK_FILL));
+                    g.outline_round(pr, 5.0, rgb(OK_LINE), 1.0);
+                    if let Some(m) = wl.mark(g, 10.0, OK, 0) {
                         blit(g, &m, g.snap(px + 9.0), g.snap(dy + 7.0), 1.0);
                     }
                     text(g, label, &dest_f, rect(px + 9.0 + iw + 6.0, dy, lw + 4.0, 24.0), TEXT, 1.0, Align::Left);
@@ -1781,13 +1801,16 @@ impl App {
                 (false, "Folders and Win+E", " still open File Explorer. Turn on Open folders in Looker in Settings > General whenever you like")
             },
         ];
-        let lede_w = lw.min(430.0);
-        let hh = height(g, head, &h2, lw);
+        // In a card of its own, `PAD` inside, as Looker's "You're ready".
+        const PAD: f32 = 26.0;
+        let lin = lw - 2.0 * PAD;
+        let lede_w = lin.min(430.0);
+        let hh = height(g, head, &h2, lin);
         let bh = height(g, body, &lede, lede_w);
-        let cl_w = lw - 28.0;
+        let cl_w = lin - 28.0;
         let lines: Vec<f32> = checks.iter().map(|(_, b, r)| height(g, &format!("{b}{r}"), &li_b, cl_w)).collect();
         let checks_h = lines.iter().sum::<f32>() + 10.0 * (lines.len() - 1) as f32;
-        let left_h = 64.0 + 22.0 + hh + 8.0 + bh + 26.0 + checks_h;
+        let left_h = 64.0 + 22.0 + hh + 8.0 + bh + 26.0 + checks_h + 2.0 * PAD;
         const SC_H: f32 = 63.0;
         let right_h = SHORTCUTS.len() as f32 * SC_H + (SHORTCUTS.len() - 1) as f32 * 10.0;
         let total = if two { left_h.max(right_h) } else { left_h + gap + right_h };
@@ -1795,7 +1818,12 @@ impl App {
             return total;
         }
         let (ly, ry, rx) = if two { (y0 + (total - left_h) / 2.0, y0 + (total - right_h) / 2.0, x0 + lw + gap) } else { (y0, y0 + left_h + gap, x0) };
-        let mut y = ly;
+        let (ra, rdy) = rise(since, 0.15);
+        let prev = push_el(g, ra, rdy);
+        ready_card(g, rect(x0, ly, lw, left_h), 10.0, self.mouse);
+        pop_el(g, prev);
+        let (x0, lw) = (x0 + PAD, lin);
+        let mut y = ly + PAD;
         done_ring(g, x0, y, since);
         y += 64.0 + 22.0;
         let (ra, rdy) = rise(since, 0.3);

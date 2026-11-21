@@ -43,6 +43,8 @@ const WHEEL_STEP: f32 = 160.0;
 const LOCKED_W: f32 = 34.0;
 /// A locked setting's label and hint, and its switch, dimmed to this.
 const LOCKED_DIM: f32 = 0.6;
+/// What a locked row comes up to under the pointer.
+const LOCKED_HOVER: f32 = 0.8;
 
 const STORE: &str = "ms-windows-store://pdp/?productid=9NV130N4C2GZ";
 
@@ -1314,7 +1316,8 @@ impl App {
         // Locked, the whole row lights up under the pointer: its text, switch and star come up from
         // dimmed. Read before the row draws (the hover is last frame's, as every control's).
         let hov = if locked { self.state(Hit::Toggle(which), open).hover.max(self.state(Hit::ProStar(which), open).hover) } else { 0.0 };
-        let dim = LOCKED_DIM + (1.0 - LOCKED_DIM) * hov;
+        // Up to `LOCKED_HOVER`, not full (full read as too bright).
+        let dim = LOCKED_DIM + (LOCKED_HOVER - LOCKED_DIM) * hov;
         let r = rows.pro_row(g, label, hint, if locked { dim } else { 1.0 });
         let sw = right_part(r, ui::SWITCH_W, ui::SWITCH_H);
         if locked {
@@ -1324,8 +1327,9 @@ impl App {
             }
             self.a11y_mark(id, super::a11y::Mark::Toggle(false));
             let st = self.state(id, open);
+            let _ = st;
             g.push_fade(dim, 1.0, 0.0, 0.0);
-            ui::toggle_switch(g, sw, 0.0, &ui::State { hover: hov, ..st });
+            ui::locked_switch(g, sw, hov);
             g.pop_fade();
         } else {
             self.switch(g, r, which, on, open);
@@ -1341,9 +1345,7 @@ impl App {
         // Free Looker's are lit by the Looker Pro button's beam, glow under and light over.
         let mask = if locked { self.pro_star(g, 0xFFFFFF) } else { None };
         let edge = [0.0, 0.0, 1.0, 1.0];
-        if let Some(m) = &mask {
-            self.star_beam.text_glow(g, star, m, edge, t.dark);
-        }
+        // The light along its edge only, no glow round it.
         g.draw_bitmap(&bmp, star, 1.0);
         // Hovered (locked): the star a step lighter too.
         if hov > 0.0 {
