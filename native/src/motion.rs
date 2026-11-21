@@ -19,6 +19,11 @@ pub fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(4)
 }
 
+/// A gentler curve than `ease_out` (cubic): less of a jump at the start, a longer glide in.
+pub fn ease_out_soft(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
 /// Reads Windows' "Animation effects" (once per frame is plenty: the window calls this before drawing).
 pub fn refresh() {
     let mut on = BOOL(1);
@@ -78,11 +83,19 @@ pub struct Ease<const N: usize> {
     to: [f32; N],
     start: Option<Instant>,
     secs: f32,
+    /// On `ease_out_soft` (`soft`).
+    soft: bool,
 }
 
 impl<const N: usize> Ease<N> {
     pub fn at(v: [f32; N]) -> Self {
-        Ease { from: v, to: v, start: None, secs: EASE }
+        Ease { from: v, to: v, start: None, secs: EASE, soft: false }
+    }
+
+    /// Runs on the gentler curve (`ease_out_soft`).
+    pub fn soft(mut self) -> Self {
+        self.soft = true;
+        self
     }
 
     /// Runs its curve over `secs` instead of the app's 190 ms.
@@ -93,12 +106,13 @@ impl<const N: usize> Ease<N> {
 
     /// Jumps to `v` (no easing), keeping its duration.
     pub fn jump(&mut self, v: [f32; N]) {
-        *self = Ease::at(v).over(self.secs);
+        *self = Ease { soft: self.soft, ..Ease::at(v).over(self.secs) };
     }
 
     pub fn value(&self, now: Instant) -> [f32; N] {
         let Some(start) = self.start else { return self.to };
-        let k = ease_out(now.saturating_duration_since(start).as_secs_f32() / self.secs);
+        let t = now.saturating_duration_since(start).as_secs_f32() / self.secs;
+        let k = if self.soft { ease_out_soft(t) } else { ease_out(t) };
         std::array::from_fn(|i| self.from[i] + (self.to[i] - self.from[i]) * k)
     }
 

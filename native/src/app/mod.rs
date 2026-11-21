@@ -2066,6 +2066,12 @@ fn open_window(o: Opening) -> Option<*mut App> {
         if let Some(place) = place {
             app.open_window_at(place);
         }
+        // Looker View's file list, info card and strip slide slower and softer.
+        if app.view_only {
+            app.slides.info.gentle();
+            app.slides.explorer.gentle();
+            app.slides.strip.gentle();
+        }
         app.settle_layout();
         // A new user's first launch, or Looker Pro just on: the welcome, in place before the first frame.
         if first {

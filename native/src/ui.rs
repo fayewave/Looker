@@ -43,6 +43,9 @@ pub fn grow(r: D2D_RECT_F, d: f32) -> D2D_RECT_F {
 // --- Panels ------------------------------------------------------------------------------------------
 
 /// A panel sliding in or out (the cards, the strip): 0 = hidden, 1 = shown, on the one curve.
+/// Looker View's panels' slide (`Slide::gentle`), against the app's 190 ms.
+pub const GENTLE_SECS: f32 = 0.32;
+
 pub struct Slide {
     e: Ease<1>,
 }
@@ -71,9 +74,15 @@ impl Slide {
         self.e.set([shown as u8 as f32], Instant::now());
     }
 
-    /// Jumps there (the launch, the landing page).
+    /// Jumps there (the launch, the landing page), keeping its pace.
     pub fn snap(&mut self, shown: bool) {
-        self.e = Ease::at([shown as u8 as f32]);
+        self.e.jump([shown as u8 as f32]);
+    }
+
+    /// Slower and softer: Looker View's panels ("a tad slower and less snappy").
+    pub fn gentle(&mut self) {
+        let shown = self.e.target();
+        self.e = Ease::at(shown).over(GENTLE_SECS).soft();
     }
 
     /// True once, on the first call after the slide has run its course.
@@ -1799,7 +1808,7 @@ pub const SWITCH_H: f32 = 20.0;
 /// the track colour with a divider outline (hover tints both); on, solid accent.
 /// The pointer's light on a card (the welcome's and Looker Pro's cards): a soft glow round it inside
 /// the card, and its edge brightened near it. `mouse` in window DIPs; the device context's transform (a rise, a
-/// scale) is undone to find it on the card. Nothing while the pointer is off the card.
+/// scale) is undone to find it on the card. The pointer near the card lights its edge too.
 pub fn pointer_glow(g: &Gfx, r: D2D_RECT_F, radius: f32, mouse: (f32, f32), colour: u32, strength: f32) {
     use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
     use windows::Win32::Graphics::Direct2D::{D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, ID2D1RenderTarget};
@@ -1812,7 +1821,10 @@ pub fn pointer_glow(g: &Gfx, r: D2D_RECT_F, radius: f32, mouse: (f32, f32), colo
         }
         let (dx, dy) = (mouse.0 - m.M31, mouse.1 - m.M32);
         let (x, y) = ((dx * m.M22 - dy * m.M21) / det, (-dx * m.M12 + dy * m.M11) / det);
-        if x < r.left || x > r.right || y < r.top || y > r.bottom {
+        // Near enough counts, not only over it: the light grows on the card's edge as the pointer
+        // comes up to it, the gradients falling off with distance as they do inside.
+        let (nx, ny) = (x.clamp(r.left, r.right), y.clamp(r.top, r.bottom));
+        if (x - nx).hypot(y - ny) > 230.0 {
             return;
         }
         let rt: &ID2D1RenderTarget = &g.dev.dc;

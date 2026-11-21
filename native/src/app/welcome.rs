@@ -261,6 +261,8 @@ pub(super) struct Welcome {
     art: HashMap<String, Option<ID2D1Bitmap1>>,
     art_dpi: f32,
     pro_art: HashMap<u32, Option<(ID2D1Bitmap1, [f32; 4])>>,
+    /// The Looker Pro wordmark by ink height in pixels (`landing::pro_wordmark_sized`).
+    pro_mark: HashMap<u32, Option<landing::ProMark>>,
     /// The two strips' badges (text, width), measured once.
     strips: Option<[Vec<(Vec<u16>, f32)>; 2]>,
     card_beam: Beam,
@@ -293,6 +295,7 @@ impl Welcome {
             art: HashMap::new(),
             art_dpi: 0.0,
             pro_art: HashMap::new(),
+            pro_mark: HashMap::new(),
             strips: None,
             card_beam: Beam::new(),
             button_beam: Beam::new(),
@@ -305,6 +308,7 @@ impl Welcome {
     pub(super) fn device_lost(&mut self) {
         self.art.clear();
         self.pro_art.clear();
+        self.pro_mark.clear();
         self.photos = vec![None, None, None];
         self.card_beam.device_lost();
         self.button_beam.device_lost();
@@ -534,6 +538,7 @@ impl Welcome {
             self.art_dpi = g.dpi;
             self.art.clear();
             self.pro_art.clear();
+            self.pro_mark.clear();
         }
     }
 
@@ -587,6 +592,13 @@ impl Welcome {
         self.check_dpi(g);
         let n = (h * g.dpi / 96.0).round().max(1.0) as u32;
         self.pro_art.entry(n).or_insert_with(|| landing::pro_letters_sized(g, n, 0.45)).clone()
+    }
+
+    /// The Looker Pro wordmark, its ink `h` DIPs tall, with its PRO letters' mask (`landing::pro_wordmark_sized`).
+    fn pro_mark(&mut self, g: &Gfx, h: f32) -> Option<landing::ProMark> {
+        self.check_dpi(g);
+        let n = (h * g.dpi / 96.0).round().max(1.0) as u32;
+        self.pro_mark.entry(n).or_insert_with(|| landing::pro_wordmark_sized(g, n, 0.45, TEXT)).clone()
     }
 
     /// The decoded photos onto the GPU once they're there (on the hardware device; on WARP only if it's
@@ -1515,11 +1527,13 @@ impl App {
         card(g, cr, 10.0, self.mouse);
         wl.card_beam.draw(g, cr, 10.0, true);
         let (x, mut y) = (rx + 26.0, ry + 26.0);
-        if let Some((mask, share)) = wl.pro_letters(g, 24.0) {
-            let (mw, mh) = raster_size(g, &mask);
-            let r = rect(g.snap(x - mw * share[0]), g.snap(y + (pro_block - 8.0 - 24.0) / 2.0 - mh * share[1]), mw, mh);
+        // The Looker Pro wordmark (it was PRO alone), its PRO lit by the beam as in Settings.
+        const MARK_H: f32 = 24.0;
+        if let Some((bmp, mask, share, ink)) = wl.pro_mark(g, MARK_H) {
+            let (mw, mh) = raster_size(g, &bmp);
+            let r = rect(g.snap(x - mw * ink[0]), g.snap(y + (pro_block - 8.0 - MARK_H) / 2.0 - mh * ink[1]), mw, mh);
             wl.text_beam.text_glow(g, r, &mask, share, true);
-            g.draw_bitmap(&mask, r, 1.0);
+            g.draw_bitmap(&bmp, r, 1.0);
             wl.text_beam.text_light(g, r, &mask, share, true);
         }
         y += pro_block;

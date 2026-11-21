@@ -213,6 +213,30 @@ fn pro_path() -> Option<(String, [f64; 4], f64, f64)> {
 
 /// The PRO letters alone, white, their ink `ink_px` device pixels tall in a raster with `pad` of that height round
 /// them (room for their glow), and their box as shares of the raster: the welcome's (welcome.rs), lit by a beam.
+/// The whole Looker Pro wordmark in `colour`, its ink `ink_px` tall with `pad` of its height spare all round, and its
+/// PRO letters alone in white in a raster the same size; then the letters' box and the ink's as shares of the raster.
+/// The welcome's last page (the wordmark, not PRO alone) lights the letters as Settings does.
+pub(super) type ProMark = (ID2D1Bitmap1, ID2D1Bitmap1, [f32; 4], [f32; 4]);
+pub(super) fn pro_wordmark_sized(g: &Gfx, ink_px: u32, pad: f64, colour: u32) -> Option<ProMark> {
+    let (only, b, vw, vh) = pro_path()?;
+    let p = vh * pad;
+    let (x0, y0, w, h) = (-p, -p, vw + 2.0 * p, vh + 2.0 * p);
+    let head = |svg: &str| -> Option<String> {
+        let start = svg.find("<svg")?;
+        let end = start + svg[start..].find('>')?;
+        Some(format!("<svg width=\"{w}\" height=\"{h}\" viewBox=\"{x0} {y0} {w} {h}\" xmlns=\"http://www.w3.org/2000/svg\"{}", &svg[end..]))
+    };
+    let full = head(&String::from_utf8_lossy(PRO_WORDMARK))?;
+    let letters = head(&only)?;
+    let px_h = (ink_px as f64 * (1.0 + 2.0 * pad)).round() as u32;
+    let aspect = (w / h).ceil() as u32 + 1;
+    let bmp = svg_bitmap(g, full.as_bytes(), px_h, aspect, colour)?;
+    let mask = svg_bitmap(g, letters.as_bytes(), px_h, aspect, 0xFFFFFF)?;
+    let share = [((b[0] + p) / w) as f32, ((b[1] + p) / h) as f32, ((b[2] + p) / w) as f32, ((b[3] + p) / h) as f32];
+    let ink = [(p / w) as f32, (p / h) as f32, ((vw + p) / w) as f32, ((vh + p) / h) as f32];
+    Some((bmp, mask, share, ink))
+}
+
 pub(super) fn pro_letters_sized(g: &Gfx, ink_px: u32, pad: f64) -> Option<(ID2D1Bitmap1, [f32; 4])> {
     let (only, b, _, _) = pro_path()?;
     let (iw, ih) = (b[2] - b[0], b[3] - b[1]);

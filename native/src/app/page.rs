@@ -150,6 +150,8 @@ pub(super) mod link {
     pub const WELCOME_NEXT: u8 = 15;
     /// Advanced: Looker's welcome on the next launch, even with Pro.
     pub const WELCOME_NEXT_FREE: u8 = 16;
+    /// Advanced: the welcome set for the next launch, Looker closes and opens again to show it.
+    pub const WELCOME_RESTART: u8 = 19;
     /// About: Support (an email to hello@veil.page) and VEIL's lockup (veil.page).
     pub const SUPPORT: u8 = 17;
     pub const VEIL: u8 = 18;
@@ -764,6 +766,7 @@ impl App {
                 settings::save(&self.settings);
                 self.invalidate();
             }
+            link::WELCOME_RESTART => self.restart_looker(),
             link::WELCOME_NEXT_FREE => {
                 // Looker's pages on the next launch, even with Pro.
                 self.settings.welcome_seen = super::welcome::NEXT_FREE;
@@ -1075,13 +1078,16 @@ impl App {
         let r = rows.row(g, "Memory for photos", "Keeps photos you've opened ready, so going back is instant");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Cache, open);
         // On the next launch (to test a first launch; the buttons that showed it at once are gone), as on a first one: Looker Pro's pages with Pro, or (a row of its own then) Looker's.
-        // Looker's own pages, with Pro or not (Looker Pro's row hidden; `link::WELCOME_NEXT` still
-        // sets Pro's).
-        let seen = self.settings.welcome_seen;
-        let free_next = seen & super::welcome::SEEN_FREE == 0 && (seen & super::welcome::NEXT_FREE != 0 || !crate::licence::pro());
-        let note = if free_next { "It shows the next time Looker opens" } else { "Show the welcome the next time Looker opens, as on a first launch" };
+        // Looker Pro's pages with Pro, Looker's without; once set, the button restarts Looker to show
+        // it now (`link::WELCOME_RESTART`).
+        let pending = self.settings.welcome_seen & super::welcome::SEEN_FREE == 0;
+        let note = if pending { "It shows the next time Looker opens" } else { "Show the welcome the next time Looker opens, as on a first launch" };
         let r = rows.button_row(g, "Welcome on next launch", note);
-        self.text_button(g, r, "Show next time", Hit::PageLink(link::WELCOME_NEXT_FREE), ui::Kind::Standard, open && !free_next);
+        if pending {
+            self.text_button(g, r, "Restart now", Hit::PageLink(link::WELCOME_RESTART), ui::Kind::Standard, open);
+        } else {
+            self.text_button(g, r, "Show next time", Hit::PageLink(link::WELCOME_NEXT), ui::Kind::Standard, open);
+        }
         let r = rows.button_row(g, "Logs", "Helpful when reporting a problem. For support, email hello@veil.page");
         self.text_button(g, r, "Open folder", Hit::PageLink(link::LOGS), ui::Kind::Standard, open);
         let r = rows.button_row(g, "Reset Looker", "Every setting back to its default. Your files aren't touched");
