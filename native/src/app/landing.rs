@@ -12,6 +12,11 @@ static PRO_WORDMARK: &[u8] = include_bytes!("../../assets/Brand/looker_pro_wordm
 /// Settings > About's wordmark height in DIPs, rasterized at it (drawn 1:1). 42 ("a tad
 /// bigger"; it was drawn 36, from a 52 raster).
 pub(super) const WORDMARK_H: f32 = 42.0;
+/// VEIL's lockup (its mark and wordmark, veil-site's `brand/veil-lockup-white.svg`, its white made the swap colour),
+/// at the foot of Settings > About: a link to veil.page.
+static VEIL_LOCKUP: &[u8] = include_bytes!("../../assets/Brand/veil_lockup.svg");
+/// Its height in DIPs, rasterized at it (drawn 1:1).
+pub(super) const VEIL_H: f32 = 24.0;
 
 /// The v4 wordmark's glyphs (Basteleur Bold, font units): its ink runs from the overshoot under the baseline (-15)
 /// to the k's top (828), and the SVG's viewBox is exactly that ink; the lowercase body (the o's) is -15..565, the
@@ -44,11 +49,13 @@ pub(super) struct Landing {
     pro: Option<(f32, u32, ID2D1Bitmap1)>,
     /// Its PRO letters alone (white, the same raster as `pro`), for (dpi, bitmap, their box as shares of it).
     pro_letters: Option<(f32, ID2D1Bitmap1, [f32; 4])>,
+    /// VEIL's lockup, for (dpi, colour, bitmap).
+    veil: Option<(f32, u32, ID2D1Bitmap1)>,
 }
 
 impl Landing {
     pub fn new() -> Landing {
-        Landing { wordmark: None, title: None, pro: None, pro_letters: None }
+        Landing { wordmark: None, title: None, pro: None, pro_letters: None, veil: None }
     }
 
     pub fn device_lost(&mut self) {
@@ -56,6 +63,7 @@ impl Landing {
         self.title = None;
         self.pro = None;
         self.pro_letters = None;
+        self.veil = None;
     }
 }
 
@@ -70,6 +78,19 @@ impl App {
         }
         let bmp = wordmark_bitmap(g, (WORDMARK_H * g.dpi / 96.0).round() as u32, colour)?;
         self.landing.wordmark = Some((g.dpi, colour, bmp.clone()));
+        Some(bmp)
+    }
+
+    /// VEIL's lockup, `VEIL_H` tall, in the text's colour.
+    pub(super) fn veil_lockup(&mut self, g: &Gfx) -> Option<ID2D1Bitmap1> {
+        let colour = theme::t().text;
+        if let Some((dpi, c, bmp)) = &self.landing.veil {
+            if *dpi == g.dpi && *c == colour {
+                return Some(bmp.clone());
+            }
+        }
+        let bmp = svg_bitmap(g, VEIL_LOCKUP, (VEIL_H * g.dpi / 96.0).round() as u32, 5, colour)?;
+        self.landing.veil = Some((g.dpi, colour, bmp.clone()));
         Some(bmp)
     }
 

@@ -148,6 +148,9 @@ pub(super) mod link {
     pub const WELCOME_NEXT: u8 = 15;
     /// Advanced: Looker's welcome on the next launch, even with Pro.
     pub const WELCOME_NEXT_FREE: u8 = 16;
+    /// About: Support (an email to hello@veil.page) and VEIL's lockup (veil.page).
+    pub const SUPPORT: u8 = 17;
+    pub const VEIL: u8 = 18;
 }
 
 pub(super) struct Page {
@@ -752,6 +755,12 @@ impl App {
                 settings::save(&self.settings);
                 self.invalidate();
             }
+            link::SUPPORT => {
+                shell_open("mailto:hello@veil.page");
+            }
+            link::VEIL => {
+                shell_open("https://veil.page");
+            }
             link::LICENCES => {
                 // Beside Looker.exe; the exe's own folder if a dev build has no codecs.
                 if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
@@ -1148,12 +1157,28 @@ impl App {
         rows.y += LOGO_H + 12.0;
         self.page_updates(g, rows, open);
         rows.heading(g, "More");
+        let r = rows.button_row(g, "Support", "Questions, problems or ideas: email hello@veil.page");
+        self.text_button(g, r, "Email", Hit::PageLink(link::SUPPORT), ui::Kind::Standard, open);
         let r = rows.button_row(g, "Microsoft Store", "Rate Looker, or install it on another PC");
         self.text_button(g, r, "Open Store", Hit::PageLink(link::STORE), ui::Kind::Standard, open);
         let r = rows.button_row(g, "Open-source licences", "The components Looker is built with, and their licences");
         self.text_button(g, r, "View licences", Hit::PageLink(link::LICENCES), ui::Kind::Standard, open);
         // Every component Build-Codecs ships (its codecs\licenses folder), with the font (2026-11-13).
         rows.note(g, "Inter (SIL Open Font License); libheif, libde265, dav1d and libavif for HEIC and AVIF; LibRaw, Little CMS and JasPer for camera RAW; FFmpeg, mpg123, libogg, libvorbis and liblc3 for video and sound; libass, FreeType, HarfBuzz, FriBidi, libaribcaption and libzvbi for subtitles; libopenmpt, FluidSynth and the GeneralUser GS sound bank for music files; libarchive, zlib, bzip2, liblzma, LZ4 and Zstandard for archives; libraries.dev's border-beam and distortion-waves (MIT, Jakub Antalik) for the beam and the wave. Portions of this software are copyright \u{00A9} The FreeType Project (www.freetype.org).");
+        // VEIL's lockup at the foot, a link to veil.page: dimmed, full on hover.
+        rows.y += 28.0;
+        if let Some(bmp) = self.veil_lockup(g) {
+            let size = unsafe { bmp.GetPixelSize() };
+            let k = 96.0 / g.dpi;
+            let r = rect(rows.x, g.snap(rows.y), size.width as f32 * k, size.height as f32 * k);
+            let id = Hit::PageLink(link::VEIL);
+            if open {
+                self.hits.add(id, r);
+            }
+            let hov = self.state(id, open).hover;
+            g.draw_bitmap(&bmp, r, 0.55 + 0.45 * hov);
+        }
+        rows.y += super::landing::VEIL_H + 24.0;
     }
 
     /// The text size: VEIL Transient's stepper, − 100% +, in 5 % steps (the menus' Height stepper, at a row's size).
