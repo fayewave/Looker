@@ -1211,7 +1211,8 @@ impl App {
         } else {
             g.fill_round(nr, 5.0, rgb(ACCENT));
         }
-        if wl.flow == Flow::Pro {
+        // Not "Not now": the beam is for going on.
+        if wl.flow == Flow::Pro && !asking {
             wl.button_beam.draw(g, nr, 5.0, true);
         }
         let fg = if asking { TEXT } else { 0xFFFFFF };
@@ -1421,11 +1422,16 @@ impl App {
             let ic = rect(r.left + 20.0, r.top + 20.0, 33.0, 33.0);
             // The padlock opening, a ring popping off it as it does (Looker Pro's page).
             let (open, pop) = match since {
-                Some(t) if pro => (prog(t, i as f32 * 0.055 + 0.7, 0.55), prog(t, i as f32 * 0.055 + 0.7, 0.9)),
+                // A tad slower than first made: later apart, each lock taking longer to open. The
+                // last card's pop still ends inside the page's 3 s of motion (`since`), the grid being 8 at most.
+                Some(t) if pro => {
+                    let at = i as f32 * 0.075 + 0.8;
+                    (prog(t, at, 0.7), prog(t, at, 1.15))
+                }
                 _ => (1.0, 1.0),
             };
-            // Its words dimmed until it unlocks.
-            let words = 0.4 + 0.6 * open;
+            // Its words dimmed until it unlocks (2026-11-21; 0.4 at first, a bit dimmer since).
+            let words = 0.28 + 0.72 * open;
             if pro {
                 if pop < 1.0 {
                     // Larger than it was (10 DIPs out), so the pop reads.
@@ -1682,8 +1688,9 @@ impl App {
                 let ph = ((secs(t) - 1.6).max(0.0) % 2.0) / 2.0;
                 if secs(t) > 1.6 && ph < 0.6 {
                     let e = motion::ease_out(ph / 0.6);
-                    let spread = 9.0 * e;
-                    g.outline_round(ui::grow(sw, spread / 2.0), 13.0 + spread / 2.0, rgba(SIGNAL, 0.55 * (1.0 - e)), spread.max(0.01));
+                    // White, and further out than its first 9 DIPs.
+                    let spread = 16.0 * e;
+                    g.outline_round(ui::grow(sw, spread / 2.0), 13.0 + spread / 2.0, rgba(0xFFFFFF, 0.5 * (1.0 - e)), spread.max(0.01));
                 }
             }
         }

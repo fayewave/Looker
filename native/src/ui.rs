@@ -120,6 +120,10 @@ impl<T: Copy + PartialEq> Hits<T> {
         self.items.len()
     }
     /// Drops the hits added since there were `n` (something drawn that can't be pressed: a view fading out).
+    /// Adds `id` under everything added since there were `at` (so those win where they overlap).
+    pub fn insert(&mut self, at: usize, id: T, r: D2D_RECT_F) {
+        self.items.insert(at.min(self.items.len()), (id, r));
+    }
     pub fn truncate(&mut self, n: usize) {
         self.items.truncate(n);
     }

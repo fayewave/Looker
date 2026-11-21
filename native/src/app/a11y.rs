@@ -374,6 +374,7 @@ impl App {
             | Hit::StyleRowOn(_)
             | Hit::StyleFooter
             | Hit::PageThumb
+            | Hit::SettingCard(_)
             | Hit::ToggleAnim(_)
             | Hit::PickerOutside
             | Hit::PickerCard

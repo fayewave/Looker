@@ -608,9 +608,10 @@ impl App {
         let view = D2D_RECT_F { left: pane.left, top: sy + 26.0 + 10.0, right: pane.right, bottom: pane.bottom - 12.0 - fh };
         g.push_clip(view);
         g.push_fade(e, 1.0, 0.0, 0.0);
-        let mut rows = Rows { x, w, y: view.top - off + (1.0 - e) * 10.0 };
+        let mut rows = self.settings_rows(x, w, view.top - off + (1.0 - e) * 10.0, view, open);
         let hits_at = self.hits.len();
         self.style_rows(g, &mut rows, &style, open);
+        self.keep_cards(&mut rows, hits_at, open);
         self.hits.clip_since(hits_at, view);
         g.pop_fade();
         g.pop_clip();

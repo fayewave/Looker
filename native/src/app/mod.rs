@@ -236,6 +236,8 @@ enum Hit {
     PageNavOn(u8),
     PageClose,
     PageThumb,
+    /// A settings row's card (the nth drawn): only for its hover highlight, under the row's own controls.
+    SettingCard(u8),
     Combo(page::Setting),
     Toggle(page::Setting),
     /// A Looker Pro setting's star (page.rs `pro_switch`): "Requires Looker Pro"; a click is the row's.

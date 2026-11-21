@@ -183,6 +183,8 @@ pub(super) struct Page {
     pub(super) preview: Option<super::substyle::Preview>,
     /// The style being changed, not saved yet (the style in use's).
     pub(super) draft: Option<crate::substyle::SubStyle>,
+    /// Where each row's card was drawn last frame (`Rows::cards`): the one under the pointer lights up.
+    pub(super) cards: Vec<D2D_RECT_F>,
 }
 
 impl Page {
@@ -208,6 +210,7 @@ impl Page {
             preview_rect: None,
             preview: None,
             draft: None,
+            cards: Vec::new(),
         }
     }
 
@@ -291,6 +294,9 @@ pub(super) struct Rows {
     pub(super) x: f32,
     pub(super) w: f32,
     pub(super) y: f32,
+    /// Each card as drawn, in order, and how lit each is (its hover fade, by the same order last frame).
+    pub(super) cards: Vec<D2D_RECT_F>,
+    pub(super) lit: Vec<f32>,
 }
 
 impl Rows {
@@ -341,7 +347,9 @@ impl Rows {
         // Room under the row's own controls (theme chips) stays inside the card, with the card's side padding under
         // it: as far as the label's capitals sit from its top (the Theme card had twice that).
         let card_h = h + if extra > 0.0 { extra + ROW_CARD_PAD } else { 0.0 };
-        row_card(g, rect(self.x, self.y, self.w, card_h));
+        let card = rect(self.x, self.y, self.w, card_h);
+        row_card(g, card, self.lit.get(self.cards.len()).copied().unwrap_or(0.0));
+        self.cards.push(card);
         let r = rect(self.x + ROW_CARD_PAD, self.y, inner_w, h);
         if hint.is_empty() {
             g.text(&wide(label), &g.fonts.body, rect(r.left, r.top, tw, h), gfx::rgba(t.text, alpha), Align::Left);
@@ -387,11 +395,39 @@ const ROW_CARD_R: f32 = 8.0;
 
 /// A settings row's card: a faint wash of the text's colour (a step lighter than the Settings card on the dark
 /// themes, darker on the light ones) with a hairline edge.
-fn row_card(g: &Gfx, r: D2D_RECT_F) {
+/// `lit`: its hover highlight, a firmer wash and edge.
+fn row_card(g: &Gfx, r: D2D_RECT_F, lit: f32) {
     let t = theme::raised();
-    let (fill, edge) = if t.dark { (0.045, 0.07) } else { (0.035, 0.08) };
-    g.fill_round(r, ROW_CARD_R, gfx::rgba(t.text, fill));
-    ui::stroke(g, r, ROW_CARD_R, gfx::rgba(t.text, edge));
+    let (fill, edge, fill_lit, edge_lit) = if t.dark { (0.045, 0.07, 0.08, 0.11) } else { (0.035, 0.08, 0.06, 0.12) };
+    let mixed = |a: f32, b: f32| a + (b - a) * lit;
+    g.fill_round(r, ROW_CARD_R, gfx::rgba(t.text, mixed(fill, fill_lit)));
+    ui::stroke(g, r, ROW_CARD_R, gfx::rgba(t.text, mixed(edge, edge_lit)));
+}
+
+impl App {
+    /// Rows down a settings pane from (`x`, `y`), `w` wide, their cards lit by the pointer as they were last drawn
+    /// (anywhere over a card, its controls too; not while a menu is open or outside `view`).
+    pub(super) fn settings_rows(&mut self, x: f32, w: f32, y: f32, view: D2D_RECT_F, open: bool) -> Rows {
+        let (mx, my) = self.mouse;
+        let inside = |r: &D2D_RECT_F| mx >= r.left && mx < r.right && my >= r.top && my < r.bottom;
+        let cards = self.page.as_ref().map(|p| p.cards.clone()).unwrap_or_default();
+        let over = if open && self.menu.is_none() && inside(&view) { cards.iter().position(inside) } else { None };
+        let lit = (0..cards.len().min(256)).map(|i| self.fades.hover(Hit::SettingCard(i as u8), over == Some(i))).collect();
+        Rows { x, w, y, cards: Vec::new(), lit }
+    }
+
+    /// After the rows drew: their cards kept for the next frame, and each a hit under the rows' own (added since
+    /// `hits_at`), so moving onto or off one redraws.
+    pub(super) fn keep_cards(&mut self, rows: &mut Rows, hits_at: usize, open: bool) {
+        if open {
+            for (i, c) in rows.cards.iter().enumerate().take(256).rev() {
+                self.hits.insert(hits_at, Hit::SettingCard(i as u8), *c);
+            }
+        }
+        if let Some(p) = &mut self.page {
+            p.cards = std::mem::take(&mut rows.cards);
+        }
+    }
 }
 
 /// A `w`-wide slice from `r`'s right edge, `h` tall, centred vertically.
@@ -975,7 +1011,7 @@ impl App {
         let room = if section == Section::Pro { (24.0 - off).max(0.0) } else { 0.0 };
         g.push_clip(D2D_RECT_F { top: view.top - room, ..view });
         g.push_fade(e, 1.0, 0.0, 0.0);
-        let mut rows = Rows { x, w, y: view.top - off + (1.0 - e) * 10.0 };
+        let mut rows = self.settings_rows(x, w, view.top - off + (1.0 - e) * 10.0, view, open);
         let hits_at = self.hits.len();
         match section {
             Section::General => self.page_general(g, &mut rows, open),
@@ -986,6 +1022,7 @@ impl App {
             Section::Pro => self.page_pro(g, &mut rows, open),
             Section::About => self.page_about(g, &mut rows, open),
         }
+        self.keep_cards(&mut rows, hits_at, open);
         self.hits.clip_since(hits_at, view);
         g.pop_fade();
         g.pop_clip();
