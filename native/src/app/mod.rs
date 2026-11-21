@@ -27,6 +27,7 @@ mod explorer_grid;
 mod info;
 mod info_edit;
 mod info_many;
+mod home;
 mod landing;
 mod strip;
 mod input;
@@ -163,6 +164,8 @@ enum Tool {
     More,
     Sort,
     SaveRotation,
+    /// Looker View only: back to the home page (app/home.rs).
+    Home,
     Explorer,
     Strip,
     Info,
@@ -187,6 +190,7 @@ pub const TITLE_WORDMARK_GAP: f32 = 8.0;
 pub const TITLE_WORDMARK_RAISE: f32 = 0.0;
 
 const LEFT_TOOLS: &[(Tool, u16)] = &[
+    (Tool::Home, 0xE80F),
     (Tool::Previous, 0xE76B),
     (Tool::Next, 0xE76C),
     (Tool::ZoomOut, 0xE738),
@@ -210,6 +214,14 @@ const RIGHT_TOOLS: &[(Tool, u16)] = &[
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 enum Hit {
     Tool(Tool),
+    /// Looker View's home page (app/home.rs): "Open a file", "Open a folder", a recent file by index, Clear, and
+    /// "Set Looker as your default photo viewer" with its X.
+    HomeFile,
+    HomeFolder,
+    RecentRow(usize),
+    RecentClear,
+    DefaultHint,
+    DefaultHintClose,
     Reveal,
     Viewport,
     /// The Settings card: the window under it (modal: a press there puts it away), the card, a section in its
@@ -867,6 +879,8 @@ pub struct App {
     /// Keeps the open folder's listing (navigation, strip, counter) live.
     folder_watch: Option<(PathBuf, crate::explorer::Watcher)>,
     landing: landing::Landing,
+    /// Looker View's home page: the recent files (app/home.rs).
+    home: home::Home,
     /// Settings' Looker Pro button's border beam (beam.rs), and whether its timer runs.
     beam: beam::Beam,
     /// The window's icon, the place's (taskicon.rs).
@@ -1063,7 +1077,8 @@ impl App {
         let Some(path) = self.current_path().map(Path::to_path_buf) else { return };
         self.read_file_info();
         self.file_title(&path);
-        // (No recent-files list since 3.1.10.0: nothing has shown one since the home page went in 3.0.18.0.)
+        // Looker View's home page lists it (browsing counts, not only explicit opens).
+        self.note_recent(&path);
         self.trail.record(&path);
         self.update_restart();
         // Open with's apps for this type, found off the UI thread so the menu opens at once.
@@ -1406,11 +1421,9 @@ impl App {
 
     /// The empty state: no file in the viewer, the photo's area bare, the explorer and its folder as they were.
     pub(super) fn close_to_empty(&mut self) {
-        // A viewer window with nothing to show goes.
+        // A viewer window with nothing to show goes home (it closed before the home page came back, 3.1.44.0).
         if self.view_only {
-            unsafe {
-                let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
-            }
+            self.go_home();
             return;
         }
         self.stop_slideshow();
@@ -1536,6 +1549,7 @@ impl App {
             Tool::Explorer => self.toggle_explorer(),
             Tool::ClosePreview => self.toggle_preview(),
             Tool::Settings => self.run_action(menus::Action::OpenSettings),
+            Tool::Home => self.go_home(),
         }
     }
 
@@ -1915,6 +1929,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             pending_cover: None,
             folder_watch: None,
             landing: landing::Landing::new(),
+            home: home::Home::new(),
             beam: beam::Beam::new(),
             task_icon: taskicon::TaskIcon::default(),
             beam_ticking: false,
@@ -2037,7 +2052,8 @@ fn open_window(o: Opening) -> Option<*mut App> {
             crate::instance::Launch::Folder(f) => app.open_as_explorer(Some(f), false),
             crate::instance::Launch::Explorer => app.open_as_explorer(None, false),
             // A bare launch: no home page any more, the explorer at the folder last viewed.
-            crate::instance::Launch::File(None) if place.is_none() => app.open_as_explorer(None, false),
+            // A Looker View window's is its home page.
+            crate::instance::Launch::File(None) if place.is_none() && !app.view_only => app.open_as_explorer(None, false),
             crate::instance::Launch::File(_) => {}
         }
         // A window opened from another (New window, Open in new window, Win+E while running): its own explorer.

@@ -1436,7 +1436,7 @@ impl App {
             return;
         }
         // With nothing open the explorer is all there is (no home page since 3.0.18.0): it stays.
-        if self.viewer.current.is_none() && self.settings.explorer_visible {
+        if self.viewer.current.is_none() && self.settings.explorer_visible && !self.view_only {
             return;
         }
         self.settings.explorer_visible = !self.settings.explorer_visible;

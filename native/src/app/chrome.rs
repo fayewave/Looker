@@ -171,6 +171,7 @@ impl App {
     /// one box (`joined`).
     pub(super) fn tool_group(t: Tool) -> u8 {
         match t {
+            Tool::Home => 0,
             Tool::Previous | Tool::Next => 1,
             Tool::ZoomOut | Tool::Zoom | Tool::Fit | Tool::ZoomIn => 2,
             Tool::Rotate | Tool::Edit | Tool::Delete | Tool::More => 3,
@@ -194,8 +195,8 @@ impl App {
             Drop(&'static [Tool]),
             SortLabel,
         }
-        // The photo's column can be narrow beside both cards: then Edit and Previous/Next go too.
-        const GIVE: [Give; 8] = [
+        // The photo's column can be narrow beside both cards: then Edit, Home and Previous/Next go too.
+        const GIVE: [Give; 9] = [
             Give::Drop(&[Tool::ZoomOut, Tool::ZoomIn]),
             Give::Drop(&[Tool::Fullscreen]),
             Give::Drop(&[Tool::Rotate]),
@@ -203,6 +204,7 @@ impl App {
             Give::Drop(&[Tool::Zoom]),
             Give::Drop(&[Tool::Delete]),
             Give::Drop(&[Tool::Edit]),
+            Give::Drop(&[Tool::Home]),
             Give::Drop(&[Tool::Previous, Tool::Next]),
         ];
         let gap = |a: Tool, b: Tool| {
@@ -233,7 +235,7 @@ impl App {
         };
         let dropped = |t: Tool, given: &[Give]| given.iter().any(|g| matches!(g, Give::Drop(d) if d.contains(&t)));
         let left_of = |given: &[Give]| {
-            let mut v: Vec<Tool> = LEFT_TOOLS.iter().map(|&(t, _)| t).filter(|&t| !dropped(t, given) && self.tool_applies(t)).collect();
+            let mut v: Vec<Tool> = LEFT_TOOLS.iter().map(|&(t, _)| t).filter(|&t| !dropped(t, given) && self.tool_applies(t) && (t != Tool::Home || self.view_only)).collect();
             if self.turns != 0 {
                 v.push(Tool::SaveRotation);
             }
@@ -305,6 +307,8 @@ impl App {
         let has = self.viewer.current.is_some();
         match t {
             Tool::ClosePreview | Tool::Settings => true,
+            // Not from the text editor, whose tabs close themselves (the last one goes home).
+            Tool::Home => has && !self.text_shown(),
             Tool::Previous | Tool::Next => has && self.viewer.image_count() > 1,
             Tool::Sort | Tool::Delete | Tool::More => has,
             Tool::Rotate => has && self.can_rotate(),
@@ -323,6 +327,7 @@ impl App {
         match h {
             Hit::StripCell(i) => self.strip_tooltip(i),
             // A text tab: its file's path (an untitled one, its name).
+            Hit::RecentRow(i) => self.recent_path(i).map(|p| p.to_string_lossy().into_owned()),
             Hit::TextTab(i) => self.text.docs.get(i as usize).map(|d| if d.untitled > 0 { d.title() } else { d.path.to_string_lossy().into_owned() }),
             Hit::InfoRow(i) if self.info_row_field(i).is_some() => Some("Click to copy, double-click to edit".to_string()),
             Hit::Tool(Tool::Sort) => Some(self.sort_tooltip()),
@@ -371,6 +376,8 @@ impl App {
             Hit::Tool(Tool::Sort) => "Sort",
             Hit::Tool(Tool::SaveRotation) => "Save the rotation to the file (Ctrl+S)",
             Hit::Tool(Tool::Explorer) => "File explorer (Ctrl+E)",
+            Hit::Tool(Tool::Home) => "Home",
+            Hit::DefaultHintClose => "Don't show this again",
             Hit::Tool(Tool::Strip) => "Thumbnails (Ctrl+Shift+T)",
             Hit::Tool(Tool::Info) => "Info panel (Ctrl+I)",
             Hit::Tool(Tool::ClosePreview) => "Close the preview (Alt+P)",
@@ -1132,6 +1139,11 @@ impl App {
     /// What goes over the preview's photo, in the UI layer (after `draw_viewport_photo` and `Gfx::begin_ui`).
     pub(super) fn draw_viewport_ui(&mut self, g: &mut Gfx, ui_k: f32) {
         if self.viewer.current.is_none() {
+            // Looker View with nothing open: its home page (app/home.rs).
+            if self.home_shown() {
+                self.draw_home(g);
+                return;
+            }
             // A preview that hasn't shown a file yet still shows a folder (or unknown file) picked in its list: one
             // of two previews after a restart showed nothing there.
             self.draw_placeholder(g);

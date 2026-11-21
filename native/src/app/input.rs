@@ -486,6 +486,12 @@ impl App {
                             | Hit::StyleColour(_)
                             | Hit::StyleScene(_)
                             | Hit::GetExtension
+                            | Hit::HomeFile
+                            | Hit::HomeFolder
+                            | Hit::RecentRow(_)
+                            | Hit::RecentClear
+                            | Hit::DefaultHint
+                            | Hit::DefaultHintClose
                             | Hit::PagePrevious
                             | Hit::PageNext
                             | Hit::TextButton(_)
@@ -836,6 +842,12 @@ impl App {
                             Some(Hit::StyleColour(i)) => self.open_style_picker(i as usize),
                             Some(Hit::StyleScene(i)) => self.style_scene(i),
                             Some(Hit::GetExtension) => self.get_extension(),
+                            Some(Hit::HomeFile) => self.open_dialog(),
+                            Some(Hit::HomeFolder) => self.open_folder_dialog(),
+                            Some(Hit::RecentRow(i)) => self.open_recent(i),
+                            Some(Hit::RecentClear) => self.clear_recents(),
+                            Some(Hit::DefaultHint) => self.page_link(page::link::DEFAULT_APP),
+                            Some(Hit::DefaultHintClose) => self.dismiss_default_hint(),
                             Some(Hit::MenuItem(i)) => self.activate_menu(i),
                             Some(Hit::DialogButton(i)) => self.dialog_click(i),
                             Some(Hit::BatchToggle(i)) => self.batch_toggle(i),
@@ -961,6 +973,10 @@ impl App {
                         Some(Hit::TextView) => {
                             self.close_menu();
                             self.text_menu(x, y);
+                        }
+                        Some(Hit::RecentRow(i)) => {
+                            self.close_menu();
+                            self.open_recent_menu(i, x, y);
                         }
                         Some(h @ (Hit::InfoRow(_) | Hit::InfoPath | Hit::InfoCard)) => {
                             self.close_menu();
@@ -1268,6 +1284,10 @@ impl App {
                         return Some(LRESULT(0));
                     }
                     if self.viewer.current.is_none() {
+                        // The home page scrolls its recent files, but not from over the file list beside it.
+                        if self.home_shown() && !(self.explorer_shown() && contains(&self.explorer_rect(), x, y)) {
+                            self.scroll_home(delta as f32);
+                        }
                         return Some(LRESULT(0));
                     }
                     if self.hit(x, y).is_some_and(video::is_bar_hit) {
@@ -1760,6 +1780,11 @@ impl App {
                 }
                 crate::shell_icons::WM_SHELL_ICONS => {
                     self.invalidate();
+                    Some(LRESULT(0))
+                }
+                home::WM_RECENTS => {
+                    let list = Box::from_raw(lp.0 as *mut Vec<home::Recent>);
+                    self.on_recents(*list);
                     Some(LRESULT(0))
                 }
                 info_many::WM_EXIF_MANY => {

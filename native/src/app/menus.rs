@@ -43,6 +43,8 @@ pub(super) enum Action {
     Crumb(usize),
     /// A ComboBox's item, by index.
     Choose(usize),
+    /// The home page: forget one recent file.
+    RemoveRecent,
     /// The video bar's Settings menu: loop on/off.
     ToggleVideoLoop,
     /// The context menu: play this audio stream of the video.
@@ -364,6 +366,17 @@ impl App {
     }
 
     /// The info card's right-click menu: copy this property (or show the file, on its path), or copy them all.
+    /// A recent file's menu on the home page.
+    pub(super) fn open_recent_menu(&mut self, i: usize, x: f32, y: f32) {
+        let Some(path) = self.recent_path(i) else { return };
+        let entries = vec![item(Action::RemoveRecent, 0xE711, "Remove from recent", None, true)];
+        let Some(g) = &self.gfx else { return };
+        let bounds = self.menu_bounds();
+        self.menu = Some((MenuKind::Recent(path), Menu::open(g, entries, x, y, bounds)));
+        self.hide_tooltip();
+        self.invalidate();
+    }
+
     pub(super) fn open_info_menu(&mut self, i: Option<usize>, x: f32, y: f32) {
         let mut entries = Vec::new();
         if let Some((label, _, path)) = i.and_then(|i| self.info_property(i)) {
@@ -591,6 +604,7 @@ impl App {
                 self.run_explorer_action(action, k)
             }
             Some(MenuKind::DropHere) => self.drop_here(action),
+            Some(MenuKind::Recent(path)) => self.remove_recent(&path),
             Some(MenuKind::Archive) => self.archive_action(action),
             Some(MenuKind::Info(i)) => self.info_action(action, i),
             Some(MenuKind::InfoAdd) => {
@@ -765,6 +779,8 @@ pub(super) enum MenuKind {
     Jump(bool, Vec<crate::explorer::Place>),
     /// A Settings drop-down.
     Combo(page::Setting),
+    /// A recent file on the home page.
+    Recent(PathBuf),
     /// The video bar's Settings menu: speed, loop and Timecode/Frames.
     VideoSettings,
     /// The menu off the video bar's times: Timecode or Frames.

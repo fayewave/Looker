@@ -481,6 +481,22 @@ fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
 }
 
 impl Settings {
+    /// A file was shown in a Looker View window: to the front of the recent list (once, case-insensitively),
+    /// trimmed to capacity. False when nothing changed (it was already first, or recents are off).
+    pub fn push_recent(&mut self, path: &std::path::Path) -> bool {
+        if !self.recents_enabled || self.recents.first().is_some_and(|f| same_file(f, path)) {
+            return false;
+        }
+        self.recents.retain(|r| !same_file(r, path));
+        self.recents.insert(0, path.to_path_buf());
+        self.recents.truncate(RECENT_CAPACITY);
+        true
+    }
+
+    pub fn remove_recent(&mut self, path: &std::path::Path) {
+        self.recents.retain(|r| !same_file(r, path));
+    }
+
     /// The explorer listed a folder: to the front of its History. False when it was already first.
     pub fn push_visited(&mut self, path: &std::path::Path) -> bool {
         if self.visited.first().is_some_and(|f| same_file(f, path)) {
@@ -887,7 +903,9 @@ pub fn format(s: &Settings) -> String {
     out.push_str(&format!("backdrop={}\n", s.backdrop.key()));
     out.push_str(&format!("cache_mb={}\n", s.cache_mb));
     out.push_str(&format!("recents_enabled={}\n", s.recents_enabled as i32));
-    // (No recent-files list written since 3.1.10.0: nothing shows one; a file's old list goes on its next save.)
+    for r in &s.recents {
+        out.push_str(&format!("recent={}\n", r.display()));
+    }
     out.push_str(&format!("strip_visible={}\n", s.strip_visible as i32));
     out.push_str(&format!("strip_height={}\n", s.strip_height.round()));
     out.push_str(&format!("strip_other_files={}\n", s.strip_other_files as i32));
@@ -1376,6 +1394,24 @@ accent_custom=123456
         };
         assert_eq!(parse(&format(&s)), s);
         assert_eq!(parse(&format(&Settings::default())), Settings::default());
+    }
+
+    #[test]
+    fn recents_move_to_the_front_and_cap() {
+        let mut s = Settings::default();
+        let last = RECENT_CAPACITY + 2;
+        for i in 0..=last {
+            assert!(s.push_recent(&PathBuf::from(format!(r"C:\p\{i}.jpg"))));
+        }
+        assert_eq!(s.recents.len(), RECENT_CAPACITY);
+        assert!(!s.push_recent(&PathBuf::from(format!(r"c:\P\{last}.JPG")))); // already first
+        assert!(s.push_recent(&PathBuf::from(r"C:\p\10.jpg")));
+        assert_eq!(s.recents[0], PathBuf::from(r"C:\p\10.jpg"));
+        assert_eq!(s.recents.iter().filter(|r| r.ends_with("10.jpg")).count(), 1);
+        // Written and read back.
+        assert_eq!(parse(&format(&s)).recents, s.recents);
+        s.recents_enabled = false;
+        assert!(!s.push_recent(&PathBuf::from(r"C:\p\new.jpg")));
     }
 
     #[test]

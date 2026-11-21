@@ -52,6 +52,8 @@ pub(super) enum Setting {
     Zoom,
     Cache,
     Window,
+    /// Looker View's home page lists recent files (off clears the list).
+    Recents,
     TaskbarIcon,
     /// Open files in the preview (Looker Pro: explorer windows only).
     OpenInPreview,
@@ -607,6 +609,13 @@ impl App {
                 self.invalidate();
                 return;
             }
+            Setting::Recents => {
+                s.recents_enabled = !s.recents_enabled;
+                if !s.recents_enabled {
+                    s.recents.clear(); // off means off: nothing lingers in the file either
+                }
+                self.home.stale();
+            }
             Setting::TaskbarIcon if !crate::licence::pro() => {
                 self.offer_pro("The folder's icon on the taskbar");
                 return;
@@ -977,6 +986,8 @@ impl App {
         self.text_button(g, r, "Set as default", Hit::PageLink(link::DEFAULT_APP), ui::Kind::Standard, open);
         let r = rows.switch_row(g, "Remember window size and position", "");
         self.switch(g, r, Setting::Window, self.settings.remember_window, open);
+        let r = rows.switch_row(g, "Show recent files on Home", "Turning this off also clears the list");
+        self.switch(g, r, Setting::Recents, self.settings.recents_enabled, open);
         // Looker Pro's settings in a group of their own under a divider, as the sidebar's Looker Pro.
         rows.divider(g);
         let pro = crate::licence::pro();
