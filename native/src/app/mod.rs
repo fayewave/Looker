@@ -346,6 +346,8 @@ enum Hit {
     /// eased under.
     FilterOpen,
     FilterFocus,
+    /// Not a hit: the filter box's outline staying lit while it has text but not the keys.
+    FilterActive,
     SideRow(usize),
     /// Not a hit: the key a row's multi-selection fill eases under.
     RowSolid(usize),
@@ -370,6 +372,8 @@ enum Hit {
     InfoField,
     InfoStar(u8),
     InfoAdd,
+    /// The info card's histogram: a click folds it to a row, or opens it again.
+    InfoHistogram,
     /// The footer's Save and Discard all (while edits are unsaved).
     InfoSave,
     InfoDiscard,
@@ -1170,6 +1174,7 @@ impl App {
         }
         // The strip listing every file: ←/→ go through the others too (the slideshow stays on photos).
         if !self.slideshow.stepping {
+            self.sync_strip_filter();
             if let Some(cur) = self.strip_selected().filter(|_| self.strip_lists_all()) {
                 let n = self.strip_len() as isize;
                 if n >= 2 {
@@ -1188,6 +1193,7 @@ impl App {
     }
 
     fn jump(&mut self, last: bool) {
+        self.sync_strip_filter();
         if self.strip_lists_all() {
             let n = self.strip_len();
             if n > 0 {

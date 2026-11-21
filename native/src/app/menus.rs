@@ -245,11 +245,6 @@ impl App {
             e.extend(self.track_entries());
         }
         e.push(Entry::Separator);
-        // The File explorer toggle in a Looker View window only (back, above the others); an explorer
-        // window's explorer is always there (2026-11-17).
-        if self.view_only {
-            e.push(toggle(Action::ToggleExplorer, 0xE8B7, "File explorer", "Ctrl+E", has || self.home_explorer(), self.explorer_shown()));
-        }
         if checker {
             // The checkerboard for this kind of file: videos have a setting of their own.
             e.push(Entry::Item(MenuItem {
@@ -263,6 +258,11 @@ impl App {
                 enabled: true,
                 current: false,
             }));
+        }
+        // The File explorer toggle in a Looker View window only, under the checkerboard; an
+        // explorer window's explorer is always there (2026-11-17).
+        if self.view_only {
+            e.push(toggle(Action::ToggleExplorer, 0xE8B7, "File explorer", "Ctrl+E", has || self.home_explorer(), self.explorer_shown()));
         }
         e.extend([
             toggle(Action::ToggleStrip, 0xE90E, "Thumbnail strip", "Ctrl+Shift+T", has, self.strip_shown()),

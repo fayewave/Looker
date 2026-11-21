@@ -383,6 +383,7 @@ impl App {
             Hit::InfoSave => "Save the changes into the files (Ctrl+S)",
             Hit::InfoDiscard => "Throw away every unsaved change",
             Hit::InfoAdd => "Add a field this photo doesn't have yet",
+            Hit::InfoHistogram => "Histogram (click to fold or open)",
             Hit::InfoStar(_) => "Set the rating (the same star again clears it)",
             Hit::PagePrevious => "Previous page (Page Up)",
             Hit::PageNext => "Next page (Page Down)",

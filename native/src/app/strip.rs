@@ -116,6 +116,10 @@ pub(super) struct Strip {
     pub drag: Option<(f32, f32)>,
     /// Its height easing back to its default (the grip double-clicked).
     settle: Option<crate::motion::Settle>,
+    /// The explorer's filter on over the strip's folder: the folder's cells it lets through (indices into the
+    /// unfiltered cells, in order), and what they were worked out from (`sync_strip_filter`).
+    map: Option<Vec<usize>>,
+    map_key: Option<(String, usize, usize, usize, usize, bool)>,
 }
 
 impl Strip {
@@ -130,6 +134,8 @@ impl Strip {
             following: true,
             drag: None,
             settle: None,
+            map: None,
+            map_key: None,
         }
     }
 
@@ -234,8 +240,49 @@ impl App {
         self.settings.strip_other_files && self.viewer.listing.is_some()
     }
 
+    /// The explorer's filter, while it has text and the explorer lists the strip's folder, narrows the strip to
+    /// the files it lets through; worked out again only when the filter, the listing or the
+    /// rows let through change. The cells re-centre when it does.
+    pub(super) fn sync_strip_filter(&mut self) {
+        let text = self.explorer.filter.edit.text();
+        let same_folder = match (&self.viewer.listing, self.explorer.folder()) {
+            (Some(l), Some(f)) => crate::explorer::same_path(&l.folder, &f),
+            _ => false,
+        };
+        let on = !text.trim().is_empty() && same_folder && self.explorer_shown();
+        let key = on.then(|| {
+            let l = self.viewer.listing.as_ref().map_or((0, 0), |l| (l.files().as_ptr() as usize, l.files().len()));
+            (text.clone(), self.explorer.serial, self.explorer.view.len(), l.0, l.1, self.settings.strip_other_files)
+        });
+        if key == self.strip.map_key {
+            return;
+        }
+        self.strip.map = key.as_ref().and_then(|_| {
+            let l = self.viewer.listing.as_ref()?;
+            let keep: HashSet<String> = self.explorer.view.iter().filter_map(|&i| self.explorer.rows.get(i)).map(|r| crate::explorer::norm(&r.path)).collect();
+            Some(if self.settings.strip_other_files {
+                l.files().iter().enumerate().filter(|(_, f)| keep.contains(&crate::explorer::norm(&f.path))).map(|(i, _)| i).collect()
+            } else {
+                l.images.iter().enumerate().filter(|(_, e)| keep.contains(&crate::explorer::norm(&e.path))).map(|(i, _)| i).collect()
+            })
+        });
+        self.strip.map_key = key;
+        self.strip.centered = None;
+    }
+
+    /// A cell of the unfiltered strip as it shows now (None: the filter leaves it out).
+    pub(super) fn strip_cell_of(&self, raw: usize) -> Option<usize> {
+        match &self.strip.map {
+            Some(m) => m.binary_search(&raw).ok(),
+            None => Some(raw),
+        }
+    }
+
     /// How many cells the strip has.
     pub(super) fn strip_len(&self) -> usize {
+        if let Some(m) = &self.strip.map {
+            return m.len();
+        }
         match &self.viewer.listing {
             Some(l) if self.settings.strip_other_files => l.files().len(),
             _ => self.viewer.image_count(),
@@ -244,6 +291,10 @@ impl App {
 
     /// Cell `i`: (path, stamp, cloud, the image index when Looker can open it).
     fn strip_item(&self, i: usize) -> Option<(PathBuf, u64, bool, Option<usize>)> {
+        let i = match &self.strip.map {
+            Some(m) => *m.get(i)?,
+            None => i,
+        };
         let l = self.viewer.listing.as_ref()?;
         if self.settings.strip_other_files {
             let f = l.files().get(i)?;
@@ -257,13 +308,14 @@ impl App {
     /// The cell that is current: the photo's, or the other file covering it.
     pub(super) fn strip_selected(&self) -> Option<usize> {
         if !self.strip_lists_all() {
-            return self.viewer.index;
+            return self.strip_cell_of(self.viewer.index?);
         }
         let l = self.viewer.listing.as_ref()?;
-        match &self.placeholder {
+        let raw = match &self.placeholder {
             Some(p) => l.rank_of(&p.path),
             None => self.viewer.index.and_then(|i| l.rank.get(i).copied()),
-        }
+        }?;
+        self.strip_cell_of(raw)
     }
 
     /// Cell `i`: its photo, or the file Looker can't open as a cover over the photo (a click, ←/→, Home/End).
@@ -397,6 +449,7 @@ impl App {
         if self.slides.strip.value() <= 0.0 {
             return false;
         }
+        self.sync_strip_filter();
         let r = self.strip_rect();
         // Only what is above the status row shows while it slides.
         let visible = D2D_RECT_F { bottom: r.bottom.min(self.content_bottom()), ..r };

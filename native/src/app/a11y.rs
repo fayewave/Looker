@@ -403,6 +403,7 @@ impl App {
             | Hit::StickyGuide
             | Hit::FilterOpen
             | Hit::FilterFocus
+            | Hit::FilterActive
             | Hit::RowSolid(_)
             | Hit::InfoCard
             | Hit::InfoGrip
@@ -456,7 +457,7 @@ impl App {
                 }
                 None => Info::button(if h == Hit::TabNew { "New tab" } else { "Close tab" }),
             },
-            Hit::Tool(_) | Hit::Reveal | Hit::InfoPath | Hit::InfoEdit(_) | Hit::InfoSave | Hit::InfoDiscard | Hit::InfoAdd => named(self, "Button"),
+            Hit::Tool(_) | Hit::Reveal | Hit::InfoPath | Hit::InfoEdit(_) | Hit::InfoSave | Hit::InfoDiscard | Hit::InfoAdd | Hit::InfoHistogram => named(self, "Button"),
             Hit::PagePrevious | Hit::PageNext | Hit::VideoPlay | Hit::VideoStop | Hit::VideoMute | Hit::VideoSettings | Hit::VideoTime | Hit::VideoFullscreen | Hit::MotionBadge => {
                 let mut i = named(self, "Button");
                 if h == Hit::VideoPlay {

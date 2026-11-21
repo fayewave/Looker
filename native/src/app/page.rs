@@ -846,11 +846,12 @@ impl App {
                 beam_animates = self.beam.draw(g, r, 5.0, t.dark);
             }
             let fg = theme::mix(t.label, t.text, on.max(hov));
-            g.text(&[sec.icon()], &g.fonts.small_icons, rect(r.left + 6.0, r.top, 24.0, item_h()), fg, Align::Center);
+            g.text(&[sec.icon()], &g.fonts.body_icons, rect(r.left + 6.0, r.top, 24.0, item_h()), fg, Align::Center);
             g.text(&wide(sec.label()), &g.fonts.body, rect(r.left + 38.0, r.top, r.right - r.left - 42.0, item_h()), fg, Align::Left);
-            // Looker Pro on: a tick at its right.
+            // Looker Pro on: a tick at its right, white (the accent was barely there).
             if sec == Section::Pro && crate::licence::pro() {
-                g.text(&[0xE73E], &g.fonts.small_icons, rect(r.right - 30.0, r.top, 24.0, item_h()), rgb(t.accent), Align::Center);
+                let tick = if t.dark { 0xFFFFFF } else { t.text };
+                g.text(&[0xE73E], &g.fonts.body_icons, rect(r.right - 30.0, r.top, 24.0, item_h()), rgb(tick), Align::Center);
             }
             // The update waiting, marked where it is.
             if sec == Section::About && self.update == UpdateStatus::Available {

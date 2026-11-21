@@ -467,6 +467,7 @@ impl App {
                             | Hit::InfoEdit(_)
                             | Hit::InfoStar(_)
                             | Hit::InfoAdd
+                            | Hit::InfoHistogram
                             | Hit::InfoSave
                             | Hit::InfoDiscard
                             | Hit::DialogButton(_)
@@ -802,6 +803,7 @@ impl App {
                             }
                             Some(Hit::InfoStar(k)) => self.info_pick_stars(k as u32 + 1),
                             Some(Hit::InfoAdd) => self.open_info_add_menu(r.unwrap_or_default()),
+                            Some(Hit::InfoHistogram) => self.toggle_histogram(),
                             Some(Hit::InfoSave) => {
                                 self.save_info_edits();
                             }
@@ -1279,7 +1281,7 @@ impl App {
                         self.audio_wheel(delta as f32, x, GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_SHIFT.0 as i32) < 0);
                         return Some(LRESULT(0));
                     }
-                    if matches!(self.hit(x, y), Some(Hit::InfoCard | Hit::InfoPath | Hit::InfoRow(_) | Hit::InfoGrip | Hit::InfoEdit(_) | Hit::InfoField | Hit::InfoStar(_) | Hit::InfoAdd)) {
+                    if matches!(self.hit(x, y), Some(Hit::InfoCard | Hit::InfoPath | Hit::InfoRow(_) | Hit::InfoGrip | Hit::InfoEdit(_) | Hit::InfoField | Hit::InfoStar(_) | Hit::InfoAdd | Hit::InfoHistogram)) {
                         self.scroll_info(delta as f32);
                         return Some(LRESULT(0));
                     }

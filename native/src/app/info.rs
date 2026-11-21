@@ -28,6 +28,8 @@ const SCROLL_MS: f32 = 150.0;
 const SCROLL_STEP: f32 = 96.0;
 /// The image keeps at least this much width when the card is dragged wider.
 const MIN_IMAGE_W: f32 = 480.0;
+/// The histogram folded: a short row saying what it is.
+const HIST_FOLDED_H: f32 = 30.0;
 
 pub(super) struct ExifResult {
     pub path: PathBuf,
@@ -56,6 +58,10 @@ pub(super) struct Card {
     pub(super) many: super::info_many::ManyState,
     /// Edits waiting for Ctrl+S, and the field being typed (info_edit.rs).
     pub(super) edits: super::info_edit::Edits,
+    /// How open the histogram is (1 open, 0 folded to `HIST_FOLDED_H`), easing to `Settings::histogram_folded`;
+    /// `fold_ready` once it has taken the setting (the first frame jumps).
+    fold: crate::motion::Ease<1>,
+    fold_ready: bool,
 }
 
 impl Card {
@@ -73,7 +79,7 @@ impl Card {
     }
 
     pub fn new() -> Card {
-        Card { exif: None, loading: None, scroll: 0.0, anim: None, max_scroll: 0.0, drag: None, settle: None, stretch: 0.0, spring: None, shown: None, many: Default::default(), edits: Default::default() }
+        Card { exif: None, loading: None, scroll: 0.0, anim: None, max_scroll: 0.0, drag: None, settle: None, stretch: 0.0, spring: None, shown: None, many: Default::default(), edits: Default::default(), fold: crate::motion::Ease::at([1.0]).over(0.26), fold_ready: false }
     }
 
     /// The scroll offset to draw this frame, and whether it is still moving.
@@ -189,6 +195,12 @@ impl App {
         // Stretched or bouncing at a limit, its far side goes with it a third as much, as the explorer's does.
         let pull = self.info_stretch() * 0.33;
         D2D_RECT_F { left: v.right - w + MARGIN + dx, top: self.cards_top().max(v.top) + MARGIN, right: v.right - MARGIN + dx - pull, bottom: v.bottom - MARGIN }
+    }
+
+    /// Folds the histogram to a short row, or opens it again (a click on it).
+    pub(super) fn toggle_histogram(&mut self) {
+        self.settings.histogram_folded = !self.settings.histogram_folded;
+        settings::save(&self.settings);
     }
 
     pub(super) fn toggle_info(&mut self) {
@@ -578,7 +590,19 @@ impl App {
         let blocks = self.info_blocks();
         let fields = self.info_fields(&blocks);
         let editing = self.info_card.edits.editing.as_ref().map(|e| e.field);
-        let hist_h = (w - 14.0) * 120.0 / 256.0 + 14.0;
+        let hist_full = (w - 14.0) * 120.0 / 256.0 + 14.0;
+        let now = Instant::now();
+        let want = if self.settings.histogram_folded { 0.0 } else { 1.0 };
+        if !self.info_card.fold_ready {
+            self.info_card.fold.jump([want]);
+            self.info_card.fold_ready = true;
+        } else {
+            self.info_card.fold.set([want], now);
+        }
+        let open = self.info_card.fold.value(now)[0];
+        let folding = self.info_card.fold.moving(now);
+        self.info_card.fold.settle(now);
+        let hist_h = HIST_FOLDED_H + (hist_full - HIST_FOLDED_H) * open;
         // A property is its name on one line and its value (tabular figures) under it, both full width; the
         // name's height is kept to place the value.
         let mut heights = Vec::with_capacity(blocks.len());
@@ -654,7 +678,14 @@ impl App {
                 }
                 match b {
                     Block::Heading(name, _) => g.text(&wide(name), &g.fonts.heading_wrap, rect(x, y, w, *h), rgb(th.text), Align::Left),
-                    Block::Histogram => self.draw_histogram(g, rect(x, y, w, *h)),
+                    Block::Histogram => {
+                        let r = rect(x, y, w, *h);
+                        self.draw_histogram(g, r, open);
+                        let visible = D2D_RECT_F { top: r.top.max(inner.top), bottom: r.bottom.min(inner.bottom), ..r };
+                        if visible.bottom > visible.top {
+                            self.hits.add(Hit::InfoHistogram, visible);
+                        }
+                    }
                     Block::Title(t) => {
                         ui::section(g, t, rect(x, y, w, TITLE_H));
                     }
@@ -715,7 +746,7 @@ impl App {
         }
 
         // The scroll thumb while the pointer is over an overflowing card, or while it scrolls.
-        let over = matches!(self.hover, Some(Hit::InfoCard | Hit::InfoPath | Hit::InfoRow(_) | Hit::InfoEdit(_) | Hit::InfoField | Hit::InfoStar(_) | Hit::InfoAdd));
+        let over = matches!(self.hover, Some(Hit::InfoCard | Hit::InfoPath | Hit::InfoRow(_) | Hit::InfoEdit(_) | Hit::InfoField | Hit::InfoStar(_) | Hit::InfoAdd | Hit::InfoHistogram));
         if self.info_card.max_scroll > 0.0 && (over || moving) {
             let thumb_h = (view_h * view_h / content_h).max(28.0);
             let track = inner.bottom - inner.top - 8.0;
@@ -728,7 +759,7 @@ impl App {
         let dragging = self.info_card.drag.is_some();
         let t = self.fades.hover(Hit::InfoGrip, self.hover == Some(Hit::InfoGrip) || dragging);
         ui::card_edge(g, card, false, t, dragging);
-        moving
+        moving || folding
     }
 
     /// The footer: how many edits wait (and in how many files), Discard all and Save.
@@ -778,25 +809,51 @@ impl App {
     }
 
     /// Luma as a filled area, red, green and blue as curves over it, in a small inset card; drawn to the
-    /// card's width at the C# panel's 256 × 120 proportions.
-    fn draw_histogram(&self, g: &Gfx, r: D2D_RECT_F) {
+    /// card's width at the C# panel's 256 × 120 proportions. `open` (0-1): folded, the curves squash down into
+    /// the short row and fade as "Histogram" and a chevron fade in; a click on it folds or opens it.
+    fn draw_histogram(&mut self, g: &Gfx, r: D2D_RECT_F, open: f32) {
         let Some(h) = self.viewer.current_entry().and_then(|e| e.histogram.clone()) else { return };
         let t = theme::t();
-        g.fill_round(r, 5.0, rgb(t.field));
-        ui::stroke(g, r, 5.0, rgb(t.divider));
-        let p = D2D_RECT_F { left: r.left + 7.0, top: r.top + 7.0, right: r.right - 7.0, bottom: r.bottom - 7.0 };
-        let (pw, ph) = (p.right - p.left, p.bottom - p.top);
-        let max = h.max.max(1) as f32;
-        let curve = |bins: &[u32; 256]| -> Vec<(f32, f32)> {
-            (0..256).map(|i| (p.left + i as f32 / 255.0 * pw, p.bottom - (bins[i] as f32 / max).min(1.0) * ph)).collect()
+        let st = self.state(Hit::InfoHistogram, true);
+        g.fill_round(r, 5.0, theme::mix(t.field, t.button, 0.6 * st.hover));
+        ui::stroke(g, r, 5.0, theme::mix(t.divider, t.label, 0.35 * st.hover));
+        if open > 0.0 {
+            let p = D2D_RECT_F { left: r.left + 7.0, top: r.top + 7.0, right: r.right - 7.0, bottom: r.bottom - 7.0 };
+            let (pw, ph) = (p.right - p.left, (p.bottom - p.top).max(0.0));
+            let max = h.max.max(1) as f32;
+            let curve = |bins: &[u32; 256]| -> Vec<(f32, f32)> {
+                (0..256).map(|i| (p.left + i as f32 / 255.0 * pw, p.bottom - (bins[i] as f32 / max).min(1.0) * ph)).collect()
+            };
+            // Gone sooner than it folds, so the squashed curves never crowd the label coming in.
+            let k = (open * 1.6 - 0.6).clamp(0.0, 1.0);
+            g.push_clip(r);
+            let mut area = vec![(p.left, p.bottom)];
+            area.extend(curve(&h.luma));
+            area.push((p.right, p.bottom));
+            g.fill_polygon(&area, gfx::rgba(t.label, 0.3 * k));
+            let a = 0xC0 as f32 / 255.0 * k;
+            g.polyline(&curve(&h.red), gfx::rgba(0xE0574B, a), 1.0);
+            g.polyline(&curve(&h.green), gfx::rgba(0x4CAF50, a), 1.0);
+            g.polyline(&curve(&h.blue), gfx::rgba(0x5B9BD5, a), 1.0);
+            g.pop_clip();
+        }
+        // Folded (or folding): what it is, and a chevron that says it opens.
+        let f = ((1.0 - open) * 1.6 - 0.6).clamp(0.0, 1.0);
+        let fg = theme::mix(t.label, t.text, st.hover);
+        let alpha = |a: f32| {
+            let mut c = fg;
+            c.a *= a;
+            c
         };
-        let mut area = vec![(p.left, p.bottom)];
-        area.extend(curve(&h.luma));
-        area.push((p.right, p.bottom));
-        g.fill_polygon(&area, gfx::rgba(t.label, 0.3));
-        let a = 0xC0 as f32 / 255.0;
-        g.polyline(&curve(&h.red), gfx::rgba(0xE0574B, a), 1.0);
-        g.polyline(&curve(&h.green), gfx::rgba(0x4CAF50, a), 1.0);
-        g.polyline(&curve(&h.blue), gfx::rgba(0x5B9BD5, a), 1.0);
+        if f > 0.0 {
+            let row = D2D_RECT_F { bottom: r.top + HIST_FOLDED_H, ..r };
+            g.text(&wide("Histogram"), &g.fonts.caption, D2D_RECT_F { left: row.left + 10.0, right: row.right - 30.0, ..row }, alpha(f), Align::Left);
+            g.text(&[0xE70D], &g.fonts.caption_icons, D2D_RECT_F { left: row.right - 28.0, right: row.right - 6.0, ..row }, alpha(f), Align::Center);
+        }
+        // Open, under the pointer: a chevron in its corner that says it folds.
+        if open > 0.0 && st.hover > 0.0 {
+            let c = rect(r.right - 26.0, r.top + 4.0, 22.0, 22.0);
+            g.text(&[0xE70E], &g.fonts.caption_icons, c, alpha(st.hover * open), Align::Center);
+        }
     }
 }

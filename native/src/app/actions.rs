@@ -660,9 +660,10 @@ impl App {
         // The covering file: the strip's next file takes its place when the strip lists them all, else the
         // photo underneath comes back.
         if self.placeholder.as_ref().is_some_and(|p| p.path == path) {
-            let rank = self.viewer.listing.as_ref().and_then(|l| l.rank_of(&path)).filter(|_| self.strip_lists_all());
+            let rank = self.viewer.listing.as_ref().and_then(|l| l.rank_of(&path)).filter(|_| self.strip_lists_all()).and_then(|r| self.strip_cell_of(r));
             self.viewer.remove(&path, self.gfx.as_ref());
             self.placeholder = None;
+            self.sync_strip_filter();
             let n = self.strip_len();
             match rank {
                 Some(r) if n > 0 => self.open_strip_item(r.min(n - 1)),

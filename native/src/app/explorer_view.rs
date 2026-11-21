@@ -1291,9 +1291,12 @@ impl App {
         let hover = self.state(Hit::ExplorerFilter, true).hover;
         // The outline eases to the accent with the focus, as the hover's half does.
         let lit = self.fades.get(Hit::FilterFocus, focused);
+        // Text in it but not the keys: the outline stays lit, so it's plain the list is filtered.
+        let has_text = !self.explorer.filter.edit.units().is_empty();
+        let active = self.fades.get(Hit::FilterActive, has_text && !focused);
         g.push_fade(k, 1.0, 0.0, 0.0);
         g.push_clip(fr);
-        let edge = theme::mix(t.divider, t.accent, lit.max(hover * 0.5));
+        let edge = theme::mix(t.divider, t.accent, lit.max(active * 0.85).max(hover * 0.5));
         let edge = if theme::glass() { windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: theme::glass_card(), ..edge } } else { edge };
         g.copy_blend(|| ui::stroke(g, fr, 5.0, edge));
         let h = fr.bottom - fr.top;
