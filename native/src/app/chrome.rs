@@ -374,6 +374,7 @@ impl App {
             Hit::Tool(Tool::Info) => "Info panel (Ctrl+I)",
             Hit::Tool(Tool::ClosePreview) => "Close the preview (Alt+P)",
             Hit::TitleLogo => "Looker",
+            Hit::SideSettings => "Settings (Ctrl+,)",
             Hit::Reveal => "Show this file in File Explorer",
             Hit::InfoPath => "Show in File Explorer",
             Hit::InfoRow(_) => "Click to copy",
@@ -788,8 +789,8 @@ impl App {
             }
         }
         // The accent dot: a newer version is waiting (Settings > Updates, in this button's menu; it sat on the
-        // toolbar's Settings button until 3.0.19.0).
-        if self.update == crate::store::UpdateStatus::Available {
+        // toolbar's Settings button until 3.0.19.0). On the sidebar's Settings bar instead while that shows.
+        if self.update == crate::store::UpdateStatus::Available && self.hits.rect_of(Hit::SideSettings).is_none() {
             g.fill_round(rect(icon_button.right - 7.0, icon_button.top + 1.0, 6.0, 6.0), 3.0, rgb(t.accent));
         }
 

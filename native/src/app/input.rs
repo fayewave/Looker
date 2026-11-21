@@ -524,6 +524,7 @@ impl App {
                             | Hit::ExplorerPreview
                             | Hit::ExplorerCommand(_)
                             | Hit::TitleLogo
+                            | Hit::SideSettings
                             | Hit::CrumbChevron(_)
                             | Hit::ColHeader(_)
                             | Hit::ExplorerFilterClear
@@ -749,6 +750,7 @@ impl App {
                             Some(Hit::ExplorerPreview) => self.toggle_preview(),
                             Some(Hit::ExplorerCommand(i)) => self.explorer_command(i, r.unwrap_or_default()),
                             Some(Hit::TitleLogo) => self.logo_menu(r.unwrap_or_default()),
+                            Some(Hit::SideSettings) => self.run_action(menus::Action::OpenSettings),
                             Some(Hit::RailIcon(s)) => self.rail_click(s),
                             Some(h @ Hit::CrumbChevron(i)) => {
                                 if !self.popup_toggled_off(h) {

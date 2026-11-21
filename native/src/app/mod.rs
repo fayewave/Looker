@@ -296,6 +296,8 @@ enum Hit {
     ExplorerCommand(u8),
     /// The title bar's icon and wordmark: Looker's menu.
     TitleLogo,
+    /// The Settings bar pinned to the sidebar's foot (a gear alone on the folded strip).
+    SideSettings,
     Crumb(usize),
     CrumbChevron(usize),
     CrumbMore,

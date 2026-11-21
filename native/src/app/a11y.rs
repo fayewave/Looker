@@ -472,6 +472,7 @@ impl App {
             Hit::AudioPrev | Hit::AudioNext | Hit::AudioLoop | Hit::TextButton(_) | Hit::TextFoot(_) | Hit::TextTabNew | Hit::TextTabClose(_) => named(self, "Button"),
             Hit::ExplorerBack | Hit::ExplorerForward | Hit::ExplorerUp | Hit::ExplorerHistory | Hit::ExplorerBookmarks | Hit::ExplorerCollections | Hit::ExplorerGroup | Hit::ExplorerLayout | Hit::ExplorerPreview | Hit::ExplorerCommand(_) | Hit::TitleLogo | Hit::CrumbMore => named(self, "Button"),
             Hit::ExplorerSignIn => Info::button("Sign in"),
+            Hit::SideSettings => Info::button("Settings").help("Ctrl+,"),
             Hit::RailIcon(_) => named(self, "Section"),
             Hit::PageClose => Info::button("Close Settings").help("Esc"),
             // The welcome's buttons say what they draw; its dots and switch have no words of their own.

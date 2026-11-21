@@ -42,6 +42,19 @@ const BAR_MARGIN: f32 = 8.0;
 const BAR_H: f32 = FILTER_H + 2.0 * BAR_PAD;
 /// The room under the list for the bar (the list stops above it).
 pub(super) const FOOTER_H: f32 = BAR_H + 2.0 * BAR_MARGIN;
+/// The sidebar keeps no Settings bar when shorter than this (the logo's menu still has Settings).
+const SIDE_SETTINGS_MIN: f32 = 140.0;
+
+/// The Settings bar at the foot of the sidebar `side`, `open` from 0 (folded to its strip: a 32 DIP square, as
+/// the strip's icons) to 1 (open: across it, `BAR_MARGIN` in, the counts bar's height, level with it).
+fn side_settings_rect(side: D2D_RECT_F, open: f32) -> D2D_RECT_F {
+    let folded = 32.0;
+    let h = folded + (BAR_H - folded) * open;
+    let w = side.right - side.left;
+    let m = ((RAIL_W - folded) / 2.0) + (BAR_MARGIN - (RAIL_W - folded) / 2.0) * open;
+    let bottom = side.bottom - BAR_MARGIN;
+    rect(side.left + m, bottom - h, (w - 2.0 * m).max(folded.min(w)), h)
+}
 pub(super) const ICON_W: f32 = 24.0;
 /// The crumb popup's rows, and how many show before it scrolls.
 pub(super) fn popup_row() -> f32 { crate::gfx::tsr(25.0) }
@@ -335,16 +348,23 @@ impl App {
         }
         // Open: the sections at their full width (so nothing reflows as it eases), cut off at its edge; folded,
         // the strip's icons. Each fades over the other.
+        // Settings floats at its foot (it was only in the title bar's logo menu); the rows run
+        // under it as the list's run under the counts bar, scrolling far enough to clear it.
+        let gear = (side_body.bottom - side_body.top >= SIDE_SETTINGS_MIN).then(|| side_settings_rect(side, open));
+        let foot = if gear.is_some() { FOOTER_H } else { 0.0 };
         if open > 0.0 {
             g.push_fade(open, 1.0, 0.0, 0.0);
-            moving |= self.draw_sidebar(g, D2D_RECT_F { right: inner.left + full_w.max(side_w), ..side_body }, None);
+            moving |= self.draw_sidebar(g, D2D_RECT_F { right: inner.left + full_w.max(side_w), ..side_body }, None, foot);
             g.pop_fade();
         }
         self.explorer.rail_folded = open < 0.5;
         if open < 1.0 {
             g.push_fade(1.0 - open, 1.0, 0.0, 0.0);
-            moving |= self.draw_rail(g, side_body, open < 0.5);
+            moving |= self.draw_rail(g, D2D_RECT_F { bottom: side_body.bottom - foot, ..side_body }, open < 0.5);
             g.pop_fade();
+        }
+        if let Some(bar) = gear {
+            self.draw_side_settings(g, bar, open);
         }
         g.pop_clip();
         crate::ui::hairline(g, rect(side.right, inner.top, g.px(), inner.bottom - inner.top), theme::t().divider);
@@ -372,7 +392,7 @@ impl App {
             ui::shadow(g, fr, 0.0);
             ui::surface(g, fr, 0.0, rgb(theme::t().pane), theme::glass_pane());
             crate::ui::hairline(g, rect(fr.right, fr.top, g.px(), fr.bottom - fr.top), theme::t().divider);
-            moving |= self.draw_sidebar(g, fr, Some(sec));
+            moving |= self.draw_sidebar(g, fr, Some(sec), 0.0);
             g.pop_fade();
         }
         if let Some(grip) = side_grip {
@@ -1229,6 +1249,55 @@ impl App {
         g.pop_clip();
     }
 
+    /// The Settings bar at the sidebar's foot (`side_settings_rect`): the counts bar's glass, a gear, and while the
+    /// sidebar is open "Settings" and its shortcut, fading with `open`. The whole bar is the button; the update dot
+    /// sits on the gear (draw_title keeps it on the logo when no bar shows).
+    fn draw_side_settings(&mut self, g: &Gfx, bar: D2D_RECT_F, open: f32) {
+        let t = theme::t();
+        let radius = 5.0 + 4.0 * open;
+        self.hits.add(Hit::SideSettings, bar);
+        let frost = g.frost(bar, 6.0);
+        ui::shadow(g, bar, radius);
+        match &frost {
+            Some(b) => {
+                g.fill_round_brush_copy(bar, radius, b);
+                g.fill_round(bar, radius, gfx::rgba(t.pane, 0.45));
+            }
+            None => ui::surface(g, bar, radius, rgb(t.pane), theme::glass_pane()),
+        }
+        let open_page = self.page_open();
+        let mut st = self.state(Hit::SideSettings, true);
+        if open_page {
+            st.hover = 1.0;
+        }
+        let fg = ui::frame(g, bar, radius, ui::Kind::Subtle, &st);
+        g.copy_blend(|| ui::stroke(g, bar, radius, ui::glass_line(t.divider)));
+        let h = bar.bottom - bar.top;
+        // The gear in a square at the bar's left: the bar's own square once folded, so it stays put as it folds.
+        let icon = rect(bar.left, bar.top, h.min(bar.right - bar.left), h);
+        g.push_clip(bar);
+        g.text(&[0xE713], &g.fonts.icons, icon, fg, Align::Center);
+        if open > 0.0 {
+            g.push_fade(open, 1.0, 0.0, 0.0);
+            let x = icon.right - 4.0;
+            let keys = wide("Ctrl+,");
+            let kw = g.measure_tabular(&keys, &g.fonts.body).ceil() + 1.0;
+            let label_w = g.measure_tabular(&wide("Settings"), &g.fonts.body).ceil() + 1.0;
+            // Its shortcut at the right end, where there's room for both.
+            if bar.right - 12.0 - kw > x + label_w + 16.0 {
+                g.text(&keys, &g.fonts.body, rect(bar.right - 12.0 - kw, bar.top, kw, h), rgb(t.placeholder), Align::Left);
+            }
+            g.text(&wide("Settings"), &g.fonts.body, rect(x, bar.top, (bar.right - x - 8.0).max(0.0), h), fg, Align::Left);
+            g.pop_fade();
+        }
+        g.pop_clip();
+        // A newer version is waiting (Settings > Updates): the accent dot on the gear's corner.
+        if self.update == crate::store::UpdateStatus::Available {
+            let (cx, cy) = ((icon.left + icon.right) / 2.0, (icon.top + icon.bottom) / 2.0);
+            g.fill_round(rect(cx + 4.0, cy - 10.0, 6.0, 6.0), 3.0, rgb(t.accent));
+        }
+    }
+
     /// The filter box in `fr` (the command row's right end): a search glyph, the text or a placeholder, a clear
     /// button; outlined, no fill of its own, the outline lit with the hover and the focus.
     /// `k`: how far it has opened out of its magnifier (1 open), its outline and contents fading in with it.
@@ -1414,8 +1483,9 @@ impl App {
 
     /// The sidebar in `r`: section headings and their places, scrolling; `only` one section (the icon strip's
     /// flyout: its heading a plain title, never folded or dragged).
-    /// Draws the sidebar; true while its sections are still easing.
-    fn draw_sidebar(&mut self, g: &Gfx, r: D2D_RECT_F, only: Option<explorer::SideSection>) -> bool {
+    /// Draws the sidebar; true while its sections are still easing. `foot`: room at its bottom kept clear when
+    /// scrolled to the end (the Settings bar floats there).
+    fn draw_sidebar(&mut self, g: &Gfx, r: D2D_RECT_F, only: Option<explorer::SideSection>, foot: f32) -> bool {
         let t = theme::t();
         self.hits.add(Hit::Sidebar, r);
         let items = self.sidebar_items();
@@ -1452,7 +1522,7 @@ impl App {
             opens[k] = e.value(now)[0].clamp(0.0, 1.0);
             b.3 = 34.0 + (b.3 - 34.0) * opens[k];
         }
-        let content_h = blocks.iter().map(|b| b.3).sum::<f32>() + 16.0;
+        let content_h = blocks.iter().map(|b| b.3).sum::<f32>() + 16.0 + foot;
         self.explorer.side_max = (content_h - (r.bottom - r.top)).max(0.0);
         // Eased like the list's (it jumped a whole step a notch).
         let (side_scroll, scrolling) = self.explorer.side_scroll_now();
