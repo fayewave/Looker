@@ -3288,13 +3288,20 @@ impl App {
                     }
                 }
                 SideSection::Places => {
-                    out.push(heading(sec, "Places", 0xE7F4));
+                    out.push(heading(sec, "Places", 0xE8B7));
                     let from = out.len();
                     self.read_places();
-                    let (known, drives) = self.explorer.places.clone().unwrap_or_default();
+                    let (known, _) = self.explorer.places.clone().unwrap_or_default();
                     for (name, path, glyph) in known {
                         self.push_tree(&mut out, "p", &path, name, glyph, 1);
                     }
+                    order_entries(&mut out, from, &self.settings.places_order);
+                }
+                SideSection::Storage => {
+                    out.push(heading(sec, "Storage", 0xEDA2));
+                    let from = out.len();
+                    self.read_places();
+                    let (_, drives) = self.explorer.places.clone().unwrap_or_default();
                     out.push(SideItem { depth: 1, glyph: 0xE7F8, tint: None, label: explorer::COMPUTER_NAME.into(), target: SideTarget::Place(Place::Computer), node: None, expanded: false });
                     let pro = crate::licence::pro();
                     for d in drives {
@@ -3313,7 +3320,7 @@ impl App {
                     if pro {
                         out.push(SideItem { depth: 1, glyph: 0xE74D, tint: None, label: explorer::RECYCLE_BIN_NAME.into(), target: SideTarget::Place(Place::RecycleBin), node: None, expanded: false });
                     }
-                    order_entries(&mut out, from, &self.settings.places_order);
+                    order_entries(&mut out, from, &self.settings.storage_order);
                 }
                 SideSection::Network => {
                     // As Explorer's Network: the mapped drives, then the computers Windows finds (each opening
@@ -4255,7 +4262,7 @@ impl App {
         }
         let head = items[..i].iter().rposition(|x| matches!(x.target, SideTarget::Header(_)))?;
         let SideTarget::Header(sec) = items[head].target else { return None };
-        if !matches!(sec, SideSection::Bookmarks | SideSection::Collections | SideSection::Cloud | SideSection::Places | SideSection::Network) {
+        if !matches!(sec, SideSection::Bookmarks | SideSection::Collections | SideSection::Cloud | SideSection::Places | SideSection::Storage | SideSection::Network) {
             return None;
         }
         let n = items[head + 1..i].iter().filter(|x| x.depth == 1 && matches!(x.target, SideTarget::Place(_))).count();
@@ -4318,6 +4325,7 @@ impl App {
                     match sec {
                         SideSection::Cloud => self.settings.cloud_order = order,
                         SideSection::Places => self.settings.places_order = order,
+                        SideSection::Storage => self.settings.storage_order = order,
                         _ => self.settings.network_order = order,
                     }
                 }
@@ -4347,6 +4355,7 @@ impl App {
         let custom = match sec {
             SideSection::Cloud => !self.settings.cloud_order.is_empty(),
             SideSection::Places => !self.settings.places_order.is_empty(),
+            SideSection::Storage => !self.settings.storage_order.is_empty(),
             SideSection::Network => !self.settings.network_order.is_empty(),
             SideSection::Collections => !self.settings.collection_order.is_empty(),
             _ => return,
@@ -4365,6 +4374,7 @@ impl App {
         match sec {
             SideSection::Cloud => self.settings.cloud_order.clear(),
             SideSection::Places => self.settings.places_order.clear(),
+            SideSection::Storage => self.settings.storage_order.clear(),
             SideSection::Network => self.settings.network_order.clear(),
             SideSection::Collections => self.settings.collection_order.clear(),
             _ => return,

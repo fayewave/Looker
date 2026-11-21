@@ -238,6 +238,8 @@ enum Hit {
     PageThumb,
     Combo(page::Setting),
     Toggle(page::Setting),
+    /// A Looker Pro setting's star (page.rs `pro_switch`): "Requires Looker Pro"; a click is the row's.
+    ProStar(page::Setting),
     /// Settings > Appearance's text size stepper: its − (0) and + (1).
     TextSizeStep(u8),
     /// Its interface size stepper: − (0), + (1), the number (2).

@@ -706,7 +706,10 @@ pub enum SideSection {
     /// The cloud services' folders (OneDrive, Dropbox...: Explorer's pinned namespace entries), out of Places
     /// since 3.1.7.0.
     Cloud,
+    /// Desktop, Downloads, Documents, Pictures, Videos (the drives went to Storage).
     Places,
+    /// This PC, the drives, phones and cameras, the Recycle Bin: out of Places since 3.1.46.0.
+    Storage,
     Network,
     History,
 }
@@ -714,8 +717,8 @@ pub enum SideSection {
 impl SideSection {
     /// History last; Network after Places, as Explorer's (2026-11-10); Cloud above Places,
     /// where Explorer has them (2026-11-19).
-    pub const DEFAULT: [SideSection; 6] =
-        [SideSection::Bookmarks, SideSection::Collections, SideSection::Cloud, SideSection::Places, SideSection::Network, SideSection::History];
+    pub const DEFAULT: [SideSection; 7] =
+        [SideSection::Bookmarks, SideSection::Collections, SideSection::Cloud, SideSection::Places, SideSection::Storage, SideSection::Network, SideSection::History];
 
     fn key(self) -> &'static str {
         match self {
@@ -723,6 +726,7 @@ impl SideSection {
             SideSection::Collections => "collections",
             SideSection::Cloud => "cloud",
             SideSection::Places => "places",
+            SideSection::Storage => "storage",
             SideSection::Network => "network",
             SideSection::History => "history",
         }

@@ -537,6 +537,7 @@ impl App {
             Hit::PickerSv => Info { invoke: false, ..Info::new(UIA_SliderControlTypeId, "Saturation and brightness") },
             Hit::PickerHue => Info { invoke: false, ..Info::new(UIA_SliderControlTypeId, "Hue") },
             Hit::PickerHex => Info::edit("Hex colour", inside()),
+            Hit::ProStar(_) => return None,
             Hit::RecentRow(i) => {
                 let name = self.recent_path(i).map(|p| file_name(&p)).unwrap_or_else(|| inside());
                 Info::item(UIA_ListItemControlTypeId, name, false).help(inside())

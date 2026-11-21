@@ -1807,6 +1807,12 @@ pub fn toggle_switch(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State) {
     if on < 1.0 {
         stroke(g, r, 10.0, faded(mix(t.divider, t.accent, s.hover), 1.0 - on));
     }
+    // On, hovered: a thicker light edge with the lighter fill, so the hover reads.
+    if on > 0.0 && s.hover > 0.0 {
+        let w = 1.5;
+        let inner = rect(r.left + w / 2.0, r.top + w / 2.0, r.right - r.left - w, r.bottom - r.top - w);
+        g.outline_round(inner, 10.0 - w / 2.0, faded(mix(t.accent, t.on_accent, 0.55), on * s.hover), w);
+    }
     let knob = rect(r.left + 4.0 + 16.0 * on, r.top + 4.0, 12.0, 12.0);
     g.fill_round(knob, 6.0, mix(t.label, t.on_accent, on));
 }

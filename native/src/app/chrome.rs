@@ -378,6 +378,7 @@ impl App {
             Hit::Tool(Tool::Explorer) => "File explorer (Ctrl+E)",
             Hit::Tool(Tool::Home) => "Home",
             Hit::DefaultHintClose => "Don't show this again",
+            Hit::ProStar(_) => "Requires Looker Pro",
             Hit::Tool(Tool::Strip) => "Thumbnails (Ctrl+Shift+T)",
             Hit::Tool(Tool::Info) => "Info panel (Ctrl+I)",
             Hit::Tool(Tool::ClosePreview) => "Close the preview (Alt+P)",

@@ -997,7 +997,7 @@ impl App {
         // Looker Pro's settings in a group of their own, each with Pro's star, on or locked: room
         // under the last row's own line (a line of its own too read as two dividers).
         rows.gap();
-        let folders = "Folders, drives and Win+E open in Looker's explorer instead of File Explorer. If Looker is uninstalled, they go back to File Explorer by themselves.";
+        let folders = "Folders, drives and Win+E open in Looker's explorer instead of File Explorer.";
         // Off whatever Windows' setting says without Pro: free Looker hands folders to File Explorer (shellverbs.rs).
         let on = crate::licence::pro() && self.open_folders_on();
         self.pro_switch(g, rows, "Open folders in Looker", folders, Setting::OpenFolders, on, open);
@@ -1321,7 +1321,23 @@ impl App {
             self.switch(g, r, which, on, open);
         }
         let t = theme::raised();
-        g.text(&[0xE734], &g.fonts.body_icons, rect(sw.left - 30.0, r.top, 18.0, r.bottom - r.top), rgb(t.accent), Align::Center);
+        let s = super::landing::PRO_STAR_H;
+        let star = rect(g.snap(sw.left - 29.0), g.snap((r.top + r.bottom - s) / 2.0), s, s);
+        // Its own hit over the row's, for the tooltip ("Requires Looker Pro"); a click does what the row's does.
+        if open {
+            self.hits.add(Hit::ProStar(which), rect(star.left - 4.0, star.top - 4.0, s + 8.0, s + 8.0));
+        }
+        let Some(bmp) = self.pro_star(g, t.accent) else { return };
+        // Free Looker's are lit by the Looker Pro button's beam, glow under and light over.
+        let mask = if locked { self.pro_star(g, 0xFFFFFF) } else { None };
+        let edge = [0.0, 0.0, 1.0, 1.0];
+        if let Some(m) = &mask {
+            self.beam.text_glow(g, star, m, edge, t.dark);
+        }
+        g.draw_bitmap(&bmp, star, 1.0);
+        if let Some(m) = &mask {
+            self.beam.text_light(g, star, m, edge, t.dark);
+        }
     }
 
     /// A text button at the right of row `r`.

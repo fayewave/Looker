@@ -834,7 +834,7 @@ impl App {
                             Some(Hit::PageNav(i)) => self.page_section(i as usize),
                             Some(Hit::ThemeChip(i)) => self.pick_theme(i as usize),
                             Some(Hit::Combo(s)) => self.open_combo(s),
-                            Some(Hit::Toggle(s)) => self.toggle_setting(s),
+                            Some(Hit::Toggle(s) | Hit::ProStar(s)) => self.toggle_setting(s),
                             Some(Hit::PageLink(i)) => self.page_link(i),
                             Some(Hit::StyleRow(i)) => self.style_row(i as usize),
                             Some(Hit::StyleAct(a)) => self.style_act(a),

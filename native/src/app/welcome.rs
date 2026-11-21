@@ -775,6 +775,11 @@ impl App {
             return;
         }
         let flow = wl.flow;
+        // Free Looker's first look after it is a clean slate: the home page with the file list put
+        // away. A file the launch opened stays open.
+        if flow != Flow::Pro && self.view_only && self.viewer.current.is_none() && self.settings.explorer_visible {
+            self.toggle_explorer();
+        }
         self.settings.welcome_seen |= if flow == Flow::Pro { SEEN_FREE | SEEN_PRO } else { SEEN_FREE };
         if !multi::test_run() || std::env::var_os("LOOKER_WELCOME").is_none() {
             settings::save(&self.settings);
