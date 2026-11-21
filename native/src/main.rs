@@ -115,6 +115,15 @@ fn main() {
     // "Use Looker Pro" off (Settings > Looker Pro): Looker as it is without Pro, from the first gate on.
     licence::set_paused(loaded.pro_paused);
     app::release_folders_if_free();
+    // A folder or Win+E from Windows while Looker is free (Pro paused, or a renewal pending, so Windows still sends
+    // them here): File Explorer opens it, and this launch is done.
+    if !licence::pro() {
+        match &launch {
+            instance::Launch::Folder(f) => return shellverbs::open_in_file_explorer(Some(f)),
+            instance::Launch::Explorer => return shellverbs::open_in_file_explorer(None),
+            instance::Launch::File(_) => {}
+        }
+    }
     // A file opened from Windows opens in a Looker View window: the viewer windows' placement and panels. So does
     // every window of free Looker, as Looker 2 opened: explorer windows are Looker Pro's.
     let mut settings = if path.is_some() || !licence::pro() { loaded.as_viewer() } else { loaded };

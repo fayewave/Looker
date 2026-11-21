@@ -39,6 +39,8 @@ const SLIDESHOW_CHOICES: [u32; 7] = [2, 3, 5, 10, 15, 30, 60];
 /// The backdrop's blur, fully in (DIPs).
 const BACKDROP_BLUR: f32 = 6.0;
 const WHEEL_STEP: f32 = 160.0;
+/// What a Looker Pro setting's "Locked" and its star take before the switch, in free Looker (`locked_switch`).
+const LOCKED_W: f32 = 96.0;
 
 const STORE: &str = "ms-windows-store://pdp/?productid=9NV130N4C2GZ";
 
@@ -289,6 +291,11 @@ impl Rows {
     /// A row whose control is a switch: its text runs nearly to the edge.
     pub(super) fn switch_row(&mut self, g: &Gfx, label: &str, hint: &str) -> D2D_RECT_F {
         self.row_room(g, label, hint, ui::SWITCH_W + 32.0, 0.0)
+    }
+
+    /// A Looker Pro setting's row in free Looker: room for "Locked" and its star before the switch (`locked_switch`).
+    pub(super) fn locked_row(&mut self, g: &Gfx, label: &str, hint: &str) -> D2D_RECT_F {
+        self.row_room(g, label, hint, ui::SWITCH_W + 32.0 + LOCKED_W, 0.0)
     }
 
     /// A row whose control is a text button.
@@ -614,14 +621,14 @@ impl App {
             }
             // Pro (app/pro.rs): free Looker can turn them off, not on.
             Setting::OpenFolders => {
-                if !self.open_folders_on() && !crate::licence::pro() {
+                if !crate::licence::pro() {
                     self.offer_pro("Opening folders, drives and Win+E in Looker");
                     return;
                 }
                 self.toggle_open_folders();
                 return;
             }
-            Setting::SearchIndex if !s.search_index && !crate::licence::pro() => {
+            Setting::SearchIndex if !crate::licence::pro() => {
                 self.offer_pro("The search index");
                 return;
             }
@@ -935,9 +942,16 @@ impl App {
         self.text_button(g, r, "Set as default", Hit::PageLink(link::DEFAULT_APP), ui::Kind::Standard, open);
         let pro = crate::licence::pro();
         let tag = if pro { "" } else { " Part of Looker Pro." };
-        let r = rows.switch_row(g, "Open folders in Looker", &format!("Folders, drives and Win+E open in Looker's explorer instead of File Explorer. If Looker is uninstalled, they go back to File Explorer by themselves.{tag}"));
-        let on = self.open_folders_on();
-        self.switch(g, r, Setting::OpenFolders, on, open);
+        let folders = format!("Folders, drives and Win+E open in Looker's explorer instead of File Explorer. If Looker is uninstalled, they go back to File Explorer by themselves.{tag}");
+        if pro {
+            let r = rows.switch_row(g, "Open folders in Looker", &folders);
+            let on = self.open_folders_on();
+            self.switch(g, r, Setting::OpenFolders, on, open);
+        } else {
+            // Off whatever Windows' setting says: free Looker hands folders to File Explorer (shellverbs.rs).
+            let r = rows.locked_row(g, "Open folders in Looker", &folders);
+            self.locked_switch(g, r, Setting::OpenFolders, open);
+        }
         // Free Looker's windows are all Looker View ones, which open files in their own card anyway.
         if pro {
             let r = rows.switch_row(g, "Open files in the preview", "Double-clicking a photo or video opens it in the preview pane instead of a new window");
@@ -947,8 +961,13 @@ impl App {
         let mb = crate::index::bytes() >> 20;
         let held = if mb > 0 { format!(" Now {mb} MB in memory.") } else { String::new() };
         let desc = format!("Instant search across your drives, built quietly in the background.{held}{tag}");
-        let r = rows.switch_row(g, "Search index", &desc);
-        self.switch(g, r, Setting::SearchIndex, self.settings.search_index && pro, open);
+        if pro {
+            let r = rows.switch_row(g, "Search index", &desc);
+            self.switch(g, r, Setting::SearchIndex, self.settings.search_index, open);
+        } else {
+            let r = rows.locked_row(g, "Search index", &desc);
+            self.locked_switch(g, r, Setting::SearchIndex, open);
+        }
         let r = rows.switch_row(g, "Remember window size and position", "");
         self.switch(g, r, Setting::Window, self.settings.remember_window, open);
         let r = rows.switch_row(g, "Folder icon on the taskbar", "Each window's taskbar button shows the icon of the folder it has open, as File Explorer's does");
@@ -1219,6 +1238,28 @@ impl App {
         let st = self.state(id, open);
         let k = self.fades.get(Hit::ToggleAnim(which), on);
         ui::toggle_switch(g, right_part(r, ui::SWITCH_W, ui::SWITCH_H), k, &st);
+    }
+
+    /// A Looker Pro setting in free Looker (so it shows what Pro unlocks): its switch off and faded,
+    /// "Locked" before it with Pro's star (the Looker Pro section's, filled, in the accent). The row offers Pro.
+    pub(super) fn locked_switch(&mut self, g: &Gfx, r: D2D_RECT_F, which: Setting, open: bool) {
+        let id = Hit::Toggle(which);
+        if open {
+            self.hits.add(id, r);
+        }
+        self.a11y_mark(id, super::a11y::Mark::Toggle(false));
+        let st = self.state(id, open);
+        let t = theme::raised();
+        let sw = right_part(r, ui::SWITCH_W, ui::SWITCH_H);
+        g.push_fade(0.45, 1.0, 0.0, 0.0);
+        ui::toggle_switch(g, sw, 0.0, &ui::State { hover: 0.0, ..st });
+        g.pop_fade();
+        let text = wide("Locked");
+        let tw = g.measure(&text, &g.fonts.body).ceil();
+        let tx = sw.left - 12.0 - tw;
+        let h = r.bottom - r.top;
+        g.text(&text, &g.fonts.body, rect(tx, r.top, tw + 2.0, h), theme::mix(t.label, t.text, st.hover), Align::Left);
+        g.text(&[0xE735], &g.fonts.body_icons, rect(tx - 24.0, r.top, 18.0, h), rgb(t.accent), Align::Center);
     }
 
     /// A text button at the right of row `r`.

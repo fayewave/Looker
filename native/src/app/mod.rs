@@ -1307,6 +1307,18 @@ impl App {
     /// Another launch handed its file over (single instance). A file opens in a Looker View window of its own, a new
     /// one each time (as the Store's Looker); a folder in the explorer.
     fn activated(&mut self, launch: crate::instance::Launch) {
+        // Free Looker (Pro paused, or a renewal pending) still Windows' folder handler: File Explorer takes it.
+        if !crate::licence::pro() {
+            let folder = match &launch {
+                crate::instance::Launch::Folder(f) => Some(Some(f.clone())),
+                crate::instance::Launch::Explorer => Some(None),
+                crate::instance::Launch::File(_) => None,
+            };
+            if let Some(folder) = folder {
+                let _ = std::thread::Builder::new().name("file-explorer".into()).spawn(move || crate::shellverbs::open_in_file_explorer(folder.as_deref()));
+                return;
+            }
+        }
         let path = match launch {
             crate::instance::Launch::File(p) => p,
             // A viewer window has no tabs to put it in: an explorer window of its own.

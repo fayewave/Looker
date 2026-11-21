@@ -347,6 +347,51 @@ pub fn opens_in_looker(path: &Path) -> bool {
         || is(&exe, &|s| s.ends_with("\\looker.exe") && (s.contains("windowsapps") || s.contains("native-target")))
 }
 
+/// Free Looker handed a folder or Win+E by Windows (Pro paused, or a renewal pending, while "Open folders in Looker"
+/// is still Windows' setting): File Explorer opens it instead, as if Looker weren't the handler.
+/// The folder's `open` verb by name is File Explorer's own (`Folder\shell\open`), not the class's default (Looker's
+/// `looker` verb), so it can't come back here. Win+E (`None`) opens where File Explorer's "Open File Explorer to"
+/// says (`LaunchTo`: 1 This PC, 3 Downloads, else Home). Waits for the shell (`SEE_MASK_NOASYNC`): a launch that
+/// isn't Looker exits right after.
+pub fn open_in_file_explorer(folder: Option<&Path>) {
+    use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let target = match folder {
+        Some(f) => HSTRING::from(f.as_os_str()),
+        None => HSTRING::from(match launch_to() {
+            1 => "shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
+            3 => "shell:::{374DE290-123F-4565-9164-39C4925E467B}",
+            _ => "shell:::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}",
+        }),
+    };
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    }
+    let verb = HSTRING::from("open");
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(target.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = ShellExecuteExW(&mut info);
+    }
+}
+
+/// File Explorer's "Open File Explorer to" (HKCU `...\Explorer\Advanced` `LaunchTo`), 0 if unset.
+fn launch_to() -> u32 {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let mut v: u32 = 0;
+    let mut n = std::mem::size_of::<u32>() as u32;
+    let ok = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, windows::core::w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"), windows::core::w!("LaunchTo"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as _), Some(&mut n))
+    };
+    if ok.is_ok() { v } else { 0 }
+}
+
 /// Opens a file as File Explorer's double-click does: its default verb (a program runs, a document opens in its
 /// app, a file with no app gets Windows' "How do you want to open this file?"), started in its own folder. On a
 /// thread of its own: ShellExecuteEx can wait on SmartScreen or a slow handler. Errors are Windows' own dialogs.
