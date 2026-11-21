@@ -1178,7 +1178,8 @@ impl App {
             let k = 96.0 / g.dpi;
             g.draw_bitmap(&bmp, rect(rows.x, g.snap(rows.y + 6.0), size.width as f32 * k, size.height as f32 * k), 1.0);
         }
-        rows.y += LOGO_H + 12.0;
+        // Clear of the version's card under it (with each row a card, it touched it).
+        rows.y += LOGO_H + 28.0;
         self.page_updates(g, rows, open);
         rows.heading(g, "More");
         let r = rows.button_row(g, "Support", "Questions, problems or ideas: email hello@veil.page");
