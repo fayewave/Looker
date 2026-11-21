@@ -42,7 +42,7 @@ const WHEEL_STEP: f32 = 160.0;
 /// What a Looker Pro setting's star takes before the switch, in free Looker (`locked_switch`).
 const LOCKED_W: f32 = 34.0;
 /// A locked setting's label and hint, and its switch, dimmed to this.
-const LOCKED_DIM: f32 = 0.45;
+const LOCKED_DIM: f32 = 0.6;
 
 const STORE: &str = "ms-windows-store://pdp/?productid=9NV130N4C2GZ";
 
@@ -300,9 +300,10 @@ impl Rows {
         self.row_room(g, label, hint, ui::SWITCH_W + 32.0, 0.0)
     }
 
-    /// A Looker Pro setting's row in free Looker: room for its star before the switch (`locked_switch`).
-    pub(super) fn locked_row(&mut self, g: &Gfx, label: &str, hint: &str) -> D2D_RECT_F {
-        self.row_text(g, label, hint, ui::SWITCH_W + 32.0 + LOCKED_W, 0.0, LOCKED_DIM)
+    /// A Looker Pro setting's row: room for its star before the switch (`App::pro_switch`), its text dimmed
+    /// while locked.
+    pub(super) fn pro_row(&mut self, g: &Gfx, label: &str, hint: &str, locked: bool) -> D2D_RECT_F {
+        self.row_text(g, label, hint, ui::SWITCH_W + 32.0 + LOCKED_W, 0.0, if locked { LOCKED_DIM } else { 1.0 })
     }
 
     /// A row whose control is a text button.
@@ -352,6 +353,11 @@ impl Rows {
         self.y += 12.0;
         g.hline(self.x, g.snap(self.y), self.w, rgb(t.divider));
         self.y += g.px();
+    }
+
+    /// Room between groups of rows, under the last row's own line.
+    pub(super) fn gap(&mut self) {
+        self.y += 18.0;
     }
 
     pub(super) fn heading(&mut self, g: &Gfx, text: &str) {
@@ -988,44 +994,27 @@ impl App {
         self.switch(g, r, Setting::Window, self.settings.remember_window, open);
         let r = rows.switch_row(g, "Show recent files on Home", "Turning this off also clears the list");
         self.switch(g, r, Setting::Recents, self.settings.recents_enabled, open);
-        // Looker Pro's settings in a group of their own under a divider, as the sidebar's Looker Pro.
-        rows.divider(g);
-        let pro = crate::licence::pro();
-        let folders = format!("Folders, drives and Win+E open in Looker's explorer instead of File Explorer. If Looker is uninstalled, they go back to File Explorer by themselves.");
-        if pro {
-            let r = rows.switch_row(g, "Open folders in Looker", &folders);
-            let on = self.open_folders_on();
-            self.switch(g, r, Setting::OpenFolders, on, open);
-        } else {
-            // Off whatever Windows' setting says: free Looker hands folders to File Explorer (shellverbs.rs).
-            let r = rows.locked_row(g, "Open folders in Looker", &folders);
-            self.locked_switch(g, r, Setting::OpenFolders, open);
-        }
+        // Looker Pro's settings in a group of their own, each with Pro's star, on or locked: room
+        // under the last row's own line (a line of its own too read as two dividers).
+        rows.gap();
+        let folders = "Folders, drives and Win+E open in Looker's explorer instead of File Explorer. If Looker is uninstalled, they go back to File Explorer by themselves.";
+        // Off whatever Windows' setting says without Pro: free Looker hands folders to File Explorer (shellverbs.rs).
+        let on = crate::licence::pro() && self.open_folders_on();
+        self.pro_switch(g, rows, "Open folders in Looker", folders, Setting::OpenFolders, on, open);
         // Free Looker's windows are all Looker View ones, which open files in their own card anyway.
-        if pro {
-            let r = rows.switch_row(g, "Open files in the preview", "Double-clicking a photo or video opens it in the preview pane instead of a new window");
-            self.switch(g, r, Setting::OpenInPreview, self.settings.open_in_preview, open);
+        if crate::licence::pro() {
+            let on = self.settings.open_in_preview;
+            self.pro_switch(g, rows, "Open files in the preview", "Double-clicking a photo or video opens it in the preview pane instead of a new window", Setting::OpenInPreview, on, open);
         }
         // What it holds now, once it holds anything.
         let mb = crate::index::bytes() >> 20;
         let held = if mb > 0 { format!(" Now {mb} MB in memory.") } else { String::new() };
         let desc = format!("Instant search across your drives, built quietly in the background.{held}");
-        if pro {
-            let r = rows.switch_row(g, "Search index", &desc);
-            self.switch(g, r, Setting::SearchIndex, self.settings.search_index, open);
-        } else {
-            let r = rows.locked_row(g, "Search index", &desc);
-            self.locked_switch(g, r, Setting::SearchIndex, open);
-        }
-        // Explorer windows only (taskicon.rs), so Looker Pro's: locked in free Looker.
-        let icon = format!("Each window's taskbar button shows the icon of the folder it has open, as File Explorer's does");
-        if pro {
-            let r = rows.switch_row(g, "Folder icon on the taskbar", &icon);
-            self.switch(g, r, Setting::TaskbarIcon, self.settings.taskbar_folder_icon, open);
-        } else {
-            let r = rows.locked_row(g, "Folder icon on the taskbar", &icon);
-            self.locked_switch(g, r, Setting::TaskbarIcon, open);
-        }
+        let on = self.settings.search_index;
+        self.pro_switch(g, rows, "Search index", &desc, Setting::SearchIndex, on, open);
+        // Explorer windows only (taskicon.rs), so Looker Pro's.
+        let on = self.settings.taskbar_folder_icon;
+        self.pro_switch(g, rows, "Folder icon on the taskbar", "Each window's taskbar button shows the icon of the folder it has open, as File Explorer's does", Setting::TaskbarIcon, on, open);
     }
 
     /// How any file shows (Photos until 3.1.10.0, 2026-11-20: its rows were never photos' alone), the
@@ -1083,7 +1072,7 @@ impl App {
     }
 
     fn page_advanced(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
-        let r = rows.row(g, "Memory for photos", "Photos you've opened stay in memory so going back is instant. Raise it for big RAW or HEIC files, lower it if the PC is short on memory");
+        let r = rows.row(g, "Memory for photos", "Keeps photos you've opened ready, so going back is instant");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Cache, open);
         // On the next launch (to test a first launch; the buttons that showed it at once are gone), as on a first one: Looker Pro's pages with Pro, or (a row of its own then) Looker's.
         // Looker's own pages, with Pro or not (Looker Pro's row hidden; `link::WELCOME_NEXT` still
@@ -1311,20 +1300,27 @@ impl App {
         ui::toggle_switch(g, right_part(r, ui::SWITCH_W, ui::SWITCH_H), k, &st);
     }
 
-    /// A Looker Pro setting in free Looker (so it shows what Pro unlocks): its switch off and faded,
-    /// Pro's star before it (the Looker Pro section's outline, in the accent; no "Locked" word). The row offers Pro.
-    pub(super) fn locked_switch(&mut self, g: &Gfx, r: D2D_RECT_F, which: Setting, open: bool) {
-        let id = Hit::Toggle(which);
-        if open {
-            self.hits.add(id, r);
-        }
-        self.a11y_mark(id, super::a11y::Mark::Toggle(false));
-        let st = self.state(id, open);
-        let t = theme::raised();
+    /// A Looker Pro setting's row: Pro's star before its switch (the Looker Pro section's
+    /// outline, in the accent), with Pro or without. In free Looker it's locked: the switch off and faded, the text
+    /// dimmed, and the row offers Pro (`toggle_setting`).
+    pub(super) fn pro_switch(&mut self, g: &Gfx, rows: &mut Rows, label: &str, hint: &str, which: Setting, on: bool, open: bool) {
+        let locked = !crate::licence::pro();
+        let r = rows.pro_row(g, label, hint, locked);
         let sw = right_part(r, ui::SWITCH_W, ui::SWITCH_H);
-        g.push_fade(LOCKED_DIM, 1.0, 0.0, 0.0);
-        ui::toggle_switch(g, sw, 0.0, &ui::State { hover: 0.0, ..st });
-        g.pop_fade();
+        if locked {
+            let id = Hit::Toggle(which);
+            if open {
+                self.hits.add(id, r);
+            }
+            self.a11y_mark(id, super::a11y::Mark::Toggle(false));
+            let st = self.state(id, open);
+            g.push_fade(LOCKED_DIM, 1.0, 0.0, 0.0);
+            ui::toggle_switch(g, sw, 0.0, &ui::State { hover: 0.0, ..st });
+            g.pop_fade();
+        } else {
+            self.switch(g, r, which, on, open);
+        }
+        let t = theme::raised();
         g.text(&[0xE734], &g.fonts.body_icons, rect(sw.left - 30.0, r.top, 18.0, r.bottom - r.top), rgb(t.accent), Align::Center);
     }
 
