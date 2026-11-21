@@ -253,6 +253,19 @@ impl App {
         s
     }
 
+    /// A Looker View window at its home page (Looker's menu, "New Viewer window"), placed as `open_viewer_window`'s.
+    pub(super) fn new_viewer_window(&mut self) {
+        let mut base = self.settings.clone();
+        if let Some(disk) = settings::last_saved() {
+            base.viewer = disk.viewer;
+        }
+        let mut settings = base.as_viewer();
+        let placement = cascaded(super::initial_placement(&settings), viewer_count() as i32);
+        let r = placement.rect;
+        settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
+        self.ask_window(NewWindow { settings, placement, place: None, file: None, viewer: true });
+    }
+
     /// A Looker View window showing `file`, a new one each time: where viewer windows were last
     /// left, each one open already moving it a title bar's height down and right.
     pub(super) fn open_viewer_window(&mut self, file: PathBuf) {

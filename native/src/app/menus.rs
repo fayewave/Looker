@@ -11,7 +11,9 @@ pub(super) enum Action {
     /// Looker's menu (the title bar's icon): open Settings.
     OpenSettings,
     /// Looker's menu and Ctrl+N: a new window (app/multi.rs).
-    NewWindow,
+    /// Looker's menu: an explorer window (Looker Pro's; free Looker offers Pro), and a Looker View window at its home page.
+    NewExplorerWindow,
+    NewViewerWindow,
     /// The explorer's: this folder in a new window; a tab's: the tab moved to a new window.
     OpenInNewWindow,
     MoveTabToWindow,
@@ -734,7 +736,9 @@ impl App {
                     self.open_page();
                 }
             }
-            Action::NewWindow => self.new_window(None),
+            Action::NewExplorerWindow if !crate::licence::pro() => self.offer_pro("Explorer windows"),
+            Action::NewExplorerWindow => self.new_window(None),
+            Action::NewViewerWindow => self.new_viewer_window(),
             _ => {}
         }
     }
@@ -879,8 +883,11 @@ impl App {
             return;
         }
         let Some(g) = &self.gfx else { return };
+        // Ctrl+N is Explorer's with Pro (`new_window`), a Looker View window's without.
+        let pro = crate::licence::pro();
         let entries = vec![
-            item(Action::NewWindow, 0xE78B, "New window", Some("Ctrl+N"), true),
+            super::explorer_ops::locked_if(item(Action::NewExplorerWindow, 0xEC50, "New Explorer window", pro.then_some("Ctrl+N"), true), !pro),
+            item(Action::NewViewerWindow, 0xE78B, "New Viewer window", (!pro).then_some("Ctrl+N"), true),
             Entry::Separator,
             item(Action::OpenSettings, 0xE713, "Settings", Some("Ctrl+,"), true),
         ];

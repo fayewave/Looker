@@ -757,8 +757,9 @@ impl App {
         if quarters == 4 {
             (row, quarters) = (row + 1.0, 0);
         }
-        if !self.view_only
-            && let Some(side) = self.explorer.title_right
+        // A Looker View window shows it on its home page, with no file's name to take the room.
+        let side = if self.view_only { self.home_shown().then(|| self.size_dip().0) } else { self.explorer.title_right };
+        if let Some(side) = side
             && let Some(wm) = self.title_wordmark(g, logo, quarters)
         {
             let px = unsafe { wm.GetPixelSize() };

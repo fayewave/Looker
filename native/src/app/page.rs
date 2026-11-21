@@ -338,8 +338,9 @@ impl Rows {
         let (row_h, line) = (crate::gfx::tsr(ROW_H), crate::gfx::tsr(19.0));
         let block = line + hint_h;
         let h = if hint.is_empty() { row_h } else { (row_h + 10.0).max(block + 19.0) };
-        // Room under the row's own controls (theme chips) stays inside the card, with the padding under it too.
-        let card_h = h + if extra > 0.0 { extra + ROW_CARD_PAD - 4.0 } else { 0.0 };
+        // Room under the row's own controls (theme chips) stays inside the card, with the card's side padding under
+        // it: as far as the label's capitals sit from its top (the Theme card had twice that).
+        let card_h = h + if extra > 0.0 { extra + ROW_CARD_PAD } else { 0.0 };
         row_card(g, rect(self.x, self.y, self.w, card_h));
         let r = rect(self.x + ROW_CARD_PAD, self.y, inner_w, h);
         if hint.is_empty() {
@@ -1117,7 +1118,7 @@ impl App {
     fn theme_chips(&mut self, g: &Gfx, rows: &mut Rows, label: &str, side: u8, open: bool) {
         const CHIP_W: f32 = 116.0;
         const CHIP_H: f32 = 34.0;
-        let r = rows.row_with(g, label, "", CHIP_H + 14.0);
+        let r = rows.row_with(g, label, "", CHIP_H);
         let chosen = match side {
             CHIPS_DARK => self.settings.theme_dark,
             CHIPS_LIGHT => self.settings.theme_light,
