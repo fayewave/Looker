@@ -62,14 +62,18 @@ impl App {
     /// Starts a wave from `source` (window DIPs; `hit`'s rectangle instead once it's drawn), making `then` happen
     /// once the screen it leaves is copied (None: over the screen as it is). False when no wave can run: the caller
     /// makes the change itself.
+    /// A wave that changes the screen takes over from one still running that doesn't (the welcome
+    /// clicked through within the ~3 s its opening ring lingers faded out instead): the old one is drawn once more
+    /// in the frame this one copies, so it leaves with the rest.
     pub(super) fn start_wave(&mut self, kind: Kind, layer: Layer, source: D2D_RECT_F, hit: Option<Hit>, then: Option<Then>) -> bool {
-        let ok = match &self.gfx {
-            Some(g) => self.wave_ok(g),
-            // In a frame (the welcome's first page): `render_welcome` checked the device.
-            None => motion::enabled() && !self.wave_failed && self.wave.is_none(),
-        };
-        if !ok {
+        // In a frame (the welcome's first page) `gfx` is out: `render_welcome` checked the device.
+        let device = self.gfx.as_ref().is_none_or(|g| !g.is_warp());
+        let free = self.wave.as_ref().is_none_or(|w| then.is_some() && w.then.is_none());
+        if !(motion::enabled() && !self.wave_failed && device && free) {
             return false;
+        }
+        if let Some(old) = self.wave.take() {
+            self.wave_prev = (old.layer == layer && old.start.is_some()).then_some(old);
         }
         let style = Style::new(kind);
         let sparks = wave::sparks(&style);
@@ -134,6 +138,10 @@ impl App {
         }
         let Some(gpu) = self.wave_gpu.as_mut() else { return false };
         if let Some(then) = wv.then.take() {
+            // The wave this one took over, its last frame, so the copy has it.
+            if let Some(old) = self.wave_prev.take() {
+                let _ = paint(g, gpu, &old, px, size, radius);
+            }
             // The screen it leaves, as drawn this frame; then the change.
             let copied = gpu.capture(g, px, Which::Left, wv.style.blur);
             if let Err(e) = copied {
@@ -147,42 +155,18 @@ impl App {
             self.invalidate();
             return true;
         }
-        if wv.size.is_some_and(|z| z != size) {
-            self.wave_end();
-            return false;
-        }
-        let start = *wv.start.get_or_insert_with(Instant::now);
-        let t = start.elapsed().as_secs_f32() / wv.style.total();
-        if t >= 1.0 {
-            self.wave_end();
-            return false;
-        }
-        let (aw, ah) = (size.0 as f32 / s, size.1 as f32 / s);
-        let (ax, ay) = (px[0] as f32 / s, px[1] as f32 / s);
-        let src = Area { x: wv.source.left - ax, y: wv.source.top - ay, w: wv.source.right - wv.source.left, h: wv.source.bottom - wv.source.top };
-        let f = wave::front(t, src, aw, ah, &wv.style);
-        let r = gpu.capture(g, px, Which::Arriving, wv.style.blur).and_then(|_| gpu.draw(g, px, radius, &f, &wv.style, wv.same));
-        if let Err(e) = r {
-            return self.wave_give_up(Some(e));
-        }
-        // The sparks, white, over it.
-        if f.time > 0.0 {
-            let clip = rect(ax, ay, aw, ah);
-            g.push_clip(clip);
-            for sp in &wv.sparks {
-                let (x, y, a) = wave::spark_at(sp, &f, src, &wv.style);
-                if a > 0.002 {
-                    let e = D2D1_ELLIPSE { point: windows_numerics::Vector2 { X: ax + x, Y: ay + y }, radiusX: sp.size / 2.0, radiusY: sp.size / 2.0 };
-                    unsafe {
-                        g.brush.SetColor(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: a.min(1.0) });
-                        g.dev.dc.FillEllipse(&e, &g.brush);
-                    }
-                }
+        wv.start.get_or_insert_with(Instant::now);
+        match paint(g, gpu, &wv, px, size, radius) {
+            Ok(true) => {
+                self.wave = Some(wv);
+                true
             }
-            g.pop_clip();
+            Ok(false) => {
+                self.wave_end();
+                false
+            }
+            Err(e) => self.wave_give_up(Some(e)),
         }
-        self.wave = Some(wv);
-        true
     }
 
     /// The frame's size in device pixels.
@@ -206,6 +190,7 @@ impl App {
 
     fn wave_end(&mut self) {
         self.wave = None;
+        self.wave_prev = None;
         if let Some(gpu) = &mut self.wave_gpu {
             gpu.forget();
         }
@@ -227,4 +212,41 @@ impl App {
         self.invalidate();
         false
     }
+}
+
+/// Draws `wv`'s frame now over `px` (device pixels, `size` across) of what's been drawn: the arriving screen copied,
+/// the pass, its sparks. False once it's over (or the area changed size since it copied the screen it leaves).
+fn paint(g: &Gfx, gpu: &mut wave::Gpu, wv: &Wave, px: [u32; 4], size: (u32, u32), radius: f32) -> Result<bool, String> {
+    if wv.size.is_some_and(|z| z != size) {
+        return Ok(false);
+    }
+    let Some(start) = wv.start else { return Ok(false) };
+    let t = start.elapsed().as_secs_f32() / wv.style.total();
+    if t >= 1.0 {
+        return Ok(false);
+    }
+    let s = g.dpi / 96.0;
+    let (aw, ah) = (size.0 as f32 / s, size.1 as f32 / s);
+    let (ax, ay) = (px[0] as f32 / s, px[1] as f32 / s);
+    let src = Area { x: wv.source.left - ax, y: wv.source.top - ay, w: wv.source.right - wv.source.left, h: wv.source.bottom - wv.source.top };
+    let f = wave::front(t, src, aw, ah, &wv.style);
+    gpu.capture(g, px, Which::Arriving, wv.style.blur)?;
+    gpu.draw(g, px, radius, &f, &wv.style, wv.same)?;
+    // The sparks, white, over it.
+    if f.time > 0.0 {
+        let clip = rect(ax, ay, aw, ah);
+        g.push_clip(clip);
+        for sp in &wv.sparks {
+            let (x, y, a) = wave::spark_at(sp, &f, src, &wv.style);
+            if a > 0.002 {
+                let e = D2D1_ELLIPSE { point: windows_numerics::Vector2 { X: ax + x, Y: ay + y }, radiusX: sp.size / 2.0, radiusY: sp.size / 2.0 };
+                unsafe {
+                    g.brush.SetColor(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: a.min(1.0) });
+                    g.dev.dc.FillEllipse(&e, &g.brush);
+                }
+            }
+        }
+        g.pop_clip();
+    }
+    Ok(true)
 }

@@ -715,6 +715,7 @@ impl App {
     pub(super) fn apply_mica(&mut self) {
         let want = if self.fullscreen.is_none() && transparency_on() { self.settings.backdrop } else { settings::Backdrop::Off };
         let on = set_backdrop(self.hwnd, want);
+        crate::trace::early(|| format!("launch: apply_mica want={want:?} on={on}"));
         let Some(g) = &mut self.gfx else { return };
         match g.set_glass(on) {
             Ok(true) => {

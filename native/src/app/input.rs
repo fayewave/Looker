@@ -1823,6 +1823,7 @@ impl App {
                     Some(LRESULT(0))
                 }
                 WM_SIZE => {
+                    crate::trace::early(|| format!("launch: WM_SIZE {} {}x{}", wp.0, lp.0 & 0xFFFF, (lp.0 >> 16) & 0xFFFF));
                     self.client_w = (lp.0 & 0xFFFF) as u32;
                     self.client_h = ((lp.0 >> 16) & 0xFFFF) as u32;
                     self.maximized = wp.0 as u32 == SIZE_MAXIMIZED;
@@ -1852,7 +1853,12 @@ impl App {
                     mmi.ptMinTrackSize = POINT { x: (520.0 * self.scale()) as i32, y: (380.0 * self.scale()) as i32 };
                     Some(LRESULT(0))
                 }
+                WM_NCACTIVATE => {
+                    crate::trace::early(|| format!("launch: WM_NCACTIVATE {}", wp.0));
+                    None
+                }
                 WM_ACTIVATE => {
+                    crate::trace::early(|| format!("launch: WM_ACTIVATE {} other {}", wp.0 & 0xFFFF, describe_window(HWND(lp.0 as _))));
                     self.active = (wp.0 & 0xFFFF) as u32 != WA_INACTIVE;
                     if !self.active {
                         self.close_menu();
@@ -1961,6 +1967,20 @@ impl App {
                 _ => None,
             }
         }
+    }
+}
+
+/// "class (pid n)" of a window, for the launch log (which window took or gave the focus).
+fn describe_window(h: HWND) -> String {
+    if h.0.is_null() {
+        return "none".into();
+    }
+    unsafe {
+        let mut buf = [0u16; 64];
+        let n = windows::Win32::UI::WindowsAndMessaging::GetClassNameW(h, &mut buf);
+        let mut pid = 0u32;
+        windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(h, Some(&mut pid));
+        format!("{} (pid {pid})", String::from_utf16_lossy(&buf[..n.max(0) as usize]))
     }
 }
 

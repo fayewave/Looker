@@ -35,6 +35,14 @@ pub fn mark(what: impl AsRef<str>) {
     }
 }
 
+/// A mark made only in the process's first 3 s: what a launch goes through frame by frame (activation, the backdrop,
+/// swap chains, each frame's state), so a flicker as Looker opens can be read from a real launch's log (2026-11-21).
+pub fn early(what: impl FnOnce() -> String) {
+    if now_ms() < 3000.0 {
+        mark(what());
+    }
+}
+
 /// Everything marked so far, taken out of the buffer (a decode host sends its lines to Looker: decodehost.rs).
 pub fn take() -> Vec<String> {
     LINES.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default()

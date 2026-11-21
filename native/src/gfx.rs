@@ -591,6 +591,7 @@ impl Gfx {
 
     /// Points the visual at the current swap chain (after `switch_device` and a first frame on it).
     pub fn commit_swap(&self) -> Result<()> {
+        crate::trace::early(|| "launch: the visual shows the new swap chain".into());
         unsafe {
             self.visual.SetContent(&self.swap)?;
             self.comp.Commit()
@@ -987,7 +988,83 @@ impl Gfx {
             }
             self.dev.dc.EndDraw(None, None)?;
             self.dump_frame();
+            self.dump_every_frame();
             self.swap.Present(1, DXGI_PRESENT(0)).ok()
+        }
+    }
+
+    /// Test hook: `LOOKER_TEST_FRAMES=<folder>` writes each of the first 150 frames as presented, as an RGBA PNG
+    /// named by frame number and ms since the process started (scRGB divided by SDR white and sRGB-encoded, so the UI
+    /// reads as it does on screen; alpha = how solid over the backdrop), for flicker hunts (2026-11-21).
+    fn dump_every_frame(&self) {
+        use std::sync::OnceLock;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use windows::Win32::Graphics::Direct3D11::{D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING};
+        static DIR: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+        static N: AtomicU32 = AtomicU32::new(0);
+        let Some(dir) = DIR.get_or_init(|| std::env::var_os("LOOKER_TEST_FRAMES").map(std::path::PathBuf::from)) else { return };
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        if n >= 150 {
+            return;
+        }
+        let ms = crate::trace::now_ms();
+        let white = self.space.white_scale();
+        let warp = self.dev.warp;
+        let r = (|| -> Result<()> {
+            unsafe {
+                let back: ID3D11Texture2D = self.swap.GetBuffer(0)?;
+                let mut desc = D3D11_TEXTURE2D_DESC::default();
+                back.GetDesc(&mut desc);
+                let sd = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, ..desc };
+                let mut staging = None;
+                self.dev.d3d.CreateTexture2D(&sd, None, Some(&mut staging))?;
+                let staging = staging.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+                let ctx = self.dev.d3d.GetImmediateContext()?;
+                ctx.CopyResource(&staging, &back);
+                let mut map = Default::default();
+                ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+                let (w, h) = (desc.Width as usize, desc.Height as usize);
+                let fp16 = desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+                let mut rgba = vec![0u8; w * h * 4];
+                let enc = |v: f32| {
+                    let v = v.clamp(0.0, 1.0);
+                    let s = if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+                    (s * 255.0).round() as u8
+                };
+                for y in 0..h {
+                    let row = (map.pData as *const u8).add(y * map.RowPitch as usize);
+                    for x in 0..w {
+                        let o = (y * w + x) * 4;
+                        if fp16 {
+                            let p = row.add(x * 8) as *const u16;
+                            let a = half_to_f32(*p.add(3));
+                            // Premultiplied: un-premultiply to show the colour, alpha kept.
+                            let k = if a > 0.0 { 1.0 / (a * white) } else { 0.0 };
+                            rgba[o] = enc(half_to_f32(*p) * k);
+                            rgba[o + 1] = enc(half_to_f32(*p.add(1)) * k);
+                            rgba[o + 2] = enc(half_to_f32(*p.add(2)) * k);
+                            rgba[o + 3] = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+                        } else {
+                            let p = row.add(x * 4);
+                            let a = *p.add(3) as f32 / 255.0;
+                            let un = |v: u8| if a > 0.0 { ((v as f32 / a).min(255.0)) as u8 } else { 0 };
+                            rgba[o] = un(*p.add(2));
+                            rgba[o + 1] = un(*p.add(1));
+                            rgba[o + 2] = un(*p);
+                            rgba[o + 3] = *p.add(3);
+                        }
+                    }
+                }
+                ctx.Unmap(&staging, 0);
+                let out = dir.join(format!("{n:03}_{ms:06.0}{}.png", if warp { "_warp" } else { "" }));
+                std::thread::spawn(move || {
+                    let _ = image::RgbaImage::from_raw(w as u32, h as u32, rgba).map(|i| i.save(out));
+                });
+                Ok(())
+            }
+        })();
+        if let Err(e) = r {
+            crate::trace::mark(format!("frame dump failed: {e}"));
         }
     }
 

@@ -896,6 +896,9 @@ pub struct App {
     welcome: Option<welcome::Welcome>,
     /// The distortion wave playing (app/wave.rs), its GPU pass (made on first use), and whether that failed.
     wave: Option<wave::Wave>,
+    /// A wave still running when one that changes the screen took over (app/wave.rs `start_wave`): drawn once more,
+    /// in the frame the new one copies, so it's carried off with the rest.
+    wave_prev: Option<wave::Wave>,
     wave_gpu: Option<crate::wave::Gpu>,
     wave_failed: bool,
     /// After Reset Looker, closing must not save the window placement again.
@@ -1685,6 +1688,7 @@ impl App {
         if *g.space() == space {
             return;
         }
+        crate::trace::early(|| format!("launch: colour space changes to {}", crate::colour::describe(&space)));
         let new_chain = match g.set_space(space) {
             Ok(n) => n,
             Err(e) => {
@@ -1948,6 +1952,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             page: None,
             welcome: None,
             wave: None,
+            wave_prev: None,
             wave_gpu: None,
             wave_failed: false,
             skip_placement_save: false,
