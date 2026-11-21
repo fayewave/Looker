@@ -494,6 +494,9 @@ impl App {
 
     /// The "3 / 61" at the right of the status row.
     fn status_rank(&self) -> Option<String> {
+        if let Some((r, n)) = self.strip_filtered_rank() {
+            return Some(format!("{} / {}", r + 1, n));
+        }
         let rank = match (&self.viewer.listing, &self.placeholder, self.viewer.index) {
             (Some(l), Some(p), _) => l.rank_of(&p.path).map(|r| (r, l.total_files)),
             (Some(l), None, Some(i)) => Some((l.rank[i], l.total_files)),
@@ -987,6 +990,8 @@ impl App {
     /// The status row. Under the list it goes with the preview: faded out as the band slides shut and kept inside
     /// it (it stayed put until the band was gone, then vanished at once).
     pub(super) fn draw_status(&mut self, g: &Gfx) {
+        // Its counter counts what the explorer's filter lets through (`strip_filtered_rank`), strip shown or not.
+        self.sync_strip_filter();
         if !self.preview_below() {
             return self.draw_status_row(g);
         }

@@ -278,6 +278,26 @@ impl App {
         }
     }
 
+    /// With the explorer's filter narrowing the strip: the file showing among the files let through, and how
+    /// many there are (the status row's counter). None without a filter, or for a file it
+    /// leaves out (the folder's count then).
+    pub(super) fn strip_filtered_rank(&self) -> Option<(usize, usize)> {
+        let m = self.strip.map.as_ref()?;
+        let l = self.viewer.listing.as_ref()?;
+        let raw = if self.settings.strip_other_files {
+            match &self.placeholder {
+                Some(p) => l.rank_of(&p.path)?,
+                None => *l.rank.get(self.viewer.index?)?,
+            }
+        } else {
+            if self.placeholder.is_some() {
+                return None;
+            }
+            self.viewer.index?
+        };
+        Some((m.binary_search(&raw).ok()?, m.len()))
+    }
+
     /// How many cells the strip has.
     pub(super) fn strip_len(&self) -> usize {
         if let Some(m) = &self.strip.map {
