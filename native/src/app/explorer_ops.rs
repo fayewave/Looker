@@ -1165,7 +1165,7 @@ impl App {
                 if self.settings.explorer_folder_sizes {
                     self.request_folder_sizes();
                 } else {
-                    crate::foldersize::request(self.hwnd.0 as isize, Vec::new());
+                    crate::foldersize::forget_window(self.hwnd.0 as isize);
                     self.clear_folder_sizes();
                 }
                 self.invalidate();

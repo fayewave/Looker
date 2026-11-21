@@ -1005,6 +1005,7 @@ impl App {
         });
         let Some(heir) = heir.or_else(|| self.next_pane()) else { return };
         self.explorer.watcher = None;
+        crate::foldersize::request(crate::foldersize::Owner { hwnd: self.hwnd.0 as isize, pane: me }, Vec::new());
         self.explorer.tabs.clear();
         self.focus_key(heir);
         self.fold_pane(me);

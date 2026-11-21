@@ -14,9 +14,17 @@ impl App {
             && (look.layout == Layout::List && look.columns.iter().any(|(c, _)| *c == ColKind::Size) || by_size(look))
     }
 
-    /// A listing's rows: each folder's size if known, the rest asked for. Returns whether any was filled in.
+    /// This pane, as the folder sizes' worker knows it (each pane asks, and is watched, on its own).
+    fn size_owner(&self) -> crate::foldersize::Owner {
+        crate::foldersize::Owner { hwnd: self.hwnd.0 as isize, pane: self.explorer.pane_key() }
+    }
+
+    /// A listing's rows: each folder's size if known, the rest asked for (and the folder they're in watched, so
+    /// sizes follow changes inside). Returns whether any was filled in.
     pub(super) fn fill_folder_sizes(&mut self, rows: &mut [Row]) -> bool {
         if !self.wants_folder_sizes() {
+            // Nothing wanted here: what this pane asked for before stops, and isn't watched.
+            crate::foldersize::request(self.size_owner(), Vec::new());
             return false;
         }
         let mut filled = false;
@@ -26,7 +34,7 @@ impl App {
             filled |= r.dir_size.is_some();
             ask.push(r.path.clone());
         }
-        crate::foldersize::request(self.hwnd.0 as isize, ask);
+        crate::foldersize::request(self.size_owner(), ask);
         filled
     }
 
