@@ -720,7 +720,7 @@ impl App {
         match g.set_glass(on) {
             Ok(true) => {
                 self.render();
-                if let Some(g) = &self.gfx {
+                if let Some(g) = &mut self.gfx {
                     let _ = g.commit_swap();
                 }
             }

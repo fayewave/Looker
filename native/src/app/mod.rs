@@ -1638,7 +1638,7 @@ impl App {
         self.icon = None;
         self.icon_tint = u32::MAX;
         self.render();
-        if let Some(g) = &self.gfx {
+        if let Some(g) = &mut self.gfx {
             let _ = g.commit_swap();
         }
         crate::trace::mark("switched to the hardware device");
@@ -1700,7 +1700,7 @@ impl App {
         self.for_bands(|a| a.viewer.colour_changed());
         self.render();
         if new_chain {
-            if let Some(g) = &self.gfx {
+            if let Some(g) = &mut self.gfx {
                 let _ = g.commit_swap();
             }
         }

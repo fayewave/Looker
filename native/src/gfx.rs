@@ -589,13 +589,29 @@ impl Gfx {
         &self.space
     }
 
-    /// Points the visual at the current swap chain (after `switch_device` and a first frame on it).
-    pub fn commit_swap(&self) -> Result<()> {
-        crate::trace::early(|| "launch: the visual shows the new swap chain".into());
+    /// Shows the current swap chain (after `switch_device`, `set_space` or `set_glass` and a first frame on it)
+    /// without a frame of nothing between: the new chain goes in a visual *under* the old one, Windows composes a
+    /// few frames so it has taken the new chain's frame, and only then does the old one go. Pointing the visual
+    /// straight at the new chain sometimes left one composed frame with no content, the window just its backdrop:
+    /// a bright flash on the HDR monitor as Looker opened (the WARP-to-hardware switch; the author's 120 fps recording,
+    /// 2026-11-21).
+    pub fn commit_swap(&mut self) -> Result<()> {
         unsafe {
-            self.visual.SetContent(&self.swap)?;
-            self.comp.Commit()
+            let old = self.visual.clone();
+            let new = self.comp.CreateVisual()?;
+            new.SetContent(&self.swap)?;
+            self._target.SetRoot(&new)?;
+            new.AddVisual(&old, true, None)?;
+            self.comp.Commit()?;
+            for _ in 0..3 {
+                let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+            }
+            new.RemoveVisual(&old)?;
+            self.comp.Commit()?;
+            self.visual = new;
         }
+        crate::trace::early(|| "launch: the window shows the new swap chain".into());
+        Ok(())
     }
 
     pub fn is_warp(&self) -> bool {
