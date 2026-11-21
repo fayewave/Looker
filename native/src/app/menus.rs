@@ -166,17 +166,17 @@ pub(super) enum Action {
 }
 
 pub(super) fn item(action: Action, glyph: u16, label: &str, accel: Option<&'static str>, enabled: bool) -> Entry<Action> {
-    Entry::Item(MenuItem { icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel, check: None, enabled, current: false })
+    Entry::Item(MenuItem { locked: false, icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel, check: None, enabled, current: false })
 }
 
 /// An item with a tickbox at the right: ticked when on (a setting, or the one picked of several).
 pub(super) fn check(action: Action, label: &str, on: bool) -> Entry<Action> {
-    Entry::Item(MenuItem { icon: None, tint: None, action, glyph: None, label: label.into(), accel: None, check: Some(on), enabled: true, current: false })
+    Entry::Item(MenuItem { locked: false, icon: None, tint: None, action, glyph: None, label: label.into(), accel: None, check: Some(on), enabled: true, current: false })
 }
 
 /// A panel toggle: its icon and key, and a tickbox showing whether it's out.
 fn toggle(action: Action, glyph: u16, label: &str, accel: &'static str, enabled: bool, on: bool) -> Entry<Action> {
-    Entry::Item(MenuItem { icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel: Some(accel), check: Some(on), enabled, current: false })
+    Entry::Item(MenuItem { locked: false, icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel: Some(accel), check: Some(on), enabled, current: false })
 }
 
 impl App {
@@ -241,7 +241,7 @@ impl App {
             e.push(Entry::Separator);
             // Loop, ticked as the player is now, as in the bar's Settings.
             let looping = self.player_ref().is_some_and(|p| p.looping());
-            e.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::ToggleVideoLoop, glyph: Some(0xE8EE), label: "Loop".into(), accel: None, check: Some(looping), enabled: true, current: false }));
+            e.push(Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::ToggleVideoLoop, glyph: Some(0xE8EE), label: "Loop".into(), accel: None, check: Some(looping), enabled: true, current: false }));
             // Which picture and sound streams play, and the subtitles: off, the video's own, the files beside it,
             // one picked by hand; delay, size.
             e.extend(self.track_entries());
@@ -250,6 +250,7 @@ impl App {
         if checker {
             // The checkerboard for this kind of file: videos have a setting of their own.
             e.push(Entry::Item(MenuItem {
+                locked: false,
                 icon: None,
                 tint: None,
                 action: Action::ToggleCheckerboard,
@@ -493,7 +494,7 @@ impl App {
         if !self.player_ref().is_some_and(video::Engine::is_audio) {
             let tracks = self.video_audio_tracks();
             let rows: Vec<Entry<Action>> = if tracks.is_empty() {
-                vec![Entry::Item(MenuItem { icon: None, tint: None, action: Action::AudioTrack(-1), glyph: None, label: "No audio".into(), accel: None, check: None, enabled: false, current: false })]
+                vec![Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::AudioTrack(-1), glyph: None, label: "No audio".into(), accel: None, check: None, enabled: false, current: false })]
             } else {
                 let mixed = self.video_audio_mixed();
                 let several = tracks.len() > 1;

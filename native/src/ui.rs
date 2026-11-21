@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::time::Instant;
 
+use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 
@@ -1173,7 +1174,18 @@ pub struct MenuItem<A> {
     /// Windows' own icon in place of the glyph (a folder's, a drive's, This PC's), as the sidebar draws them; the
     /// glyph stands in while Windows has none.
     pub icon: Option<crate::shell_icons::Kind>,
+    /// A Looker Pro item in free Looker: dimmed as Settings' locked rows, lighter under the
+    /// pointer, with Pro's star at the right; still picked (it offers Pro).
+    pub locked: bool,
 }
+
+/// What a locked menu item's text and icon are dimmed to, and come up to under the pointer (Settings' locked rows').
+pub const LOCKED_DIM: f32 = 0.6;
+pub const LOCKED_HOVER: f32 = 0.8;
+/// The Pro star's room at a locked item's right.
+const MENU_STAR_W: f32 = 26.0;
+/// The star's size (`landing::PRO_STAR_H`, Settings' stars).
+pub const MENU_STAR_H: f32 = 16.0;
 
 /// A value with a minus and a plus (VEIL Transient's "Height  [-  1 row  +]"): each button an action, None when
 /// it's at its limit. Pressing one leaves the menu open.
@@ -1279,7 +1291,8 @@ impl<A: Copy> Menu<A> {
             if let Entry::Item(i) = e {
                 let hint = i.accel.map_or(0.0, |a| g.measure(&wide(a), &g.fonts.caption) + 24.0);
                 let check = if checks { 32.0 } else { 0.0 };
-                w = w.max(label_x + g.measure(&wide(&i.label), &g.fonts.body) + hint + check + 18.0);
+                let star = if i.locked { MENU_STAR_W } else { 0.0 };
+                w = w.max(label_x + g.measure(&wide(&i.label), &g.fonts.body) + hint + check + star + 18.0);
             }
             if let Entry::Stepper(s) = e {
                 w = w.max(label_x + g.measure(&wide(&s.label), &g.fonts.body) + 16.0 + STEPPER_W + 11.0);
@@ -1636,9 +1649,11 @@ impl<A: Copy> Menu<A> {
     }
 
     /// Draws the menu. `hover` is the entry under the pointer, `swatch` the swatch.
-    pub fn draw(&self, g: &Gfx, hover: Option<usize>, swatch: Option<(usize, usize)>) {
+    /// `star`: Looker Pro's star (`PRO_STAR_H` square, in the accent) for locked items, and a lighter one for their
+    /// hover.
+    pub fn draw(&self, g: &Gfx, hover: Option<usize>, swatch: Option<(usize, usize)>, star: Option<(&ID2D1Bitmap1, &ID2D1Bitmap1)>) {
         if let Some(s) = self.sub_out.as_ref().filter(|s| !s.gone()) {
-            s.draw(g, None, None);
+            s.draw(g, None, None, star);
         }
         let e = self.openness();
         if e <= 0.0 && self.closing.is_some() {
@@ -1724,7 +1739,16 @@ impl<A: Copy> Menu<A> {
                 Entry::Item(it) => it,
             };
             let row = rect(panel.left + MENU_INSET, y, self.width - MENU_INSET * 2.0, menu_row());
-            let hot = it.enabled && (hover == Some(i) || (hover.is_none() && self.cursor == Some(i)));
+            let lit = it.enabled && (hover == Some(i) || (hover.is_none() && self.cursor == Some(i)));
+            // Locked: no accent fill; the row comes up from dimmed instead, as Settings' locked rows do.
+            let hot = lit && !it.locked;
+            if it.locked {
+                let dim = if lit { LOCKED_HOVER } else { LOCKED_DIM };
+                if lit {
+                    g.fill_round(row, 4.0, rgb(raised.hover_fill));
+                }
+                g.push_fade(dim, 1.0, 0.0, 0.0);
+            }
             if hot {
                 g.fill_round(row, 4.0, rgb(raised.accent));
             } else if it.current {
@@ -1771,9 +1795,21 @@ impl<A: Copy> Menu<A> {
                 }
                 right = b.left - 8.0;
             }
+            let star_x = right - MENU_STAR_H;
+            if it.locked {
+                right = star_x - 10.0;
+            }
             if let Some(a) = it.accel {
                 let hc = if hot { faded(rgb(raised.on_accent), 0.8) } else { rgb(raised.label) };
                 label(g, a, &g.fonts.caption, rect(right - 200.0, y, 200.0, menu_row()), hc, Align::Right);
+            }
+            if it.locked {
+                g.pop_fade();
+                if let Some((s, light)) = star {
+                    let h = MENU_STAR_H;
+                    let b = rect(g.snap(star_x), g.snap(y + (menu_row() - h) / 2.0), h, h);
+                    g.draw_bitmap(if lit { light } else { s }, b, 1.0);
+                }
             }
             y += menu_row();
         }

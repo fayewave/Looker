@@ -1361,16 +1361,20 @@ impl App {
             Some(Hit::MenuSwatch(i, k)) => Some((i, k)),
             _ => None,
         };
+        // Locked (Looker Pro) items' star, as Settings' (and a step lighter under the pointer).
+        let accent = theme::raised().accent;
+        let stars = self.pro_star(g, accent).zip(self.pro_star(g, theme::mix_u32(accent, 0xFFFFFF, 0.45)));
+        let star = stars.as_ref().map(|(a, b)| (a, b));
         let menus = std::mem::take(&mut self.menus_out);
         let open = self.menu.take();
         let draw = |g: &Gfx| {
             for m in &menus {
-                m.draw(g, None, None);
+                m.draw(g, None, None, star);
             }
             if let Some((_, m)) = &open {
-                m.draw(g, hover, swatch);
+                m.draw(g, hover, swatch, star);
                 if let Some((_, s)) = &m.sub {
-                    s.draw(g, sub_hover, None);
+                    s.draw(g, sub_hover, None, star);
                 }
             }
         };

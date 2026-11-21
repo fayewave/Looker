@@ -2860,7 +2860,7 @@ impl App {
             return;
         }
         let have = |f: SearchField, w: &str| explorer::filter_terms(&self.explorer.filter.edit.text()).iter().any(|t| matches!(t, Term::Field(g, v) if *g == f && v == w));
-        let tick = |action: Action, label: &str, on: bool| crate::ui::Entry::Item(crate::ui::MenuItem { icon: None, tint: None, action, glyph: None, label: label.into(), accel: None, check: Some(on), enabled: true, current: false });
+        let tick = |action: Action, label: &str, on: bool| crate::ui::Entry::Item(crate::ui::MenuItem { locked: false, icon: None, tint: None, action, glyph: None, label: label.into(), accel: None, check: Some(on), enabled: true, current: false });
         let kinds = KINDS.iter().enumerate().map(|(i, (w, label, _))| tick(Action::FilterTerm(0, i as u8), label, have(SearchField::Kind, w))).collect();
         let sizes = SIZES.iter().enumerate().map(|(i, (w, label, ..))| tick(Action::FilterTerm(1, i as u8), label, have(SearchField::Size, w))).collect();
         let dates = DATES.iter().enumerate().map(|(i, (w, label))| tick(Action::FilterTerm(2, i as u8), label, have(SearchField::Modified, w))).collect();

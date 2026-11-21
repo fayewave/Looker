@@ -560,10 +560,10 @@ impl App {
         let sel = tv.has_selection();
         let s = &self.settings;
         let item = |a: TextAct, glyph: u16, label: &str, accel: Option<&'static str>, enabled: bool| {
-            Entry::Item(MenuItem { icon: None, tint: None, action: menus::Action::Text(a), glyph: Some(glyph), label: label.into(), accel, check: None, enabled, current: false })
+            Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: menus::Action::Text(a), glyph: Some(glyph), label: label.into(), accel, check: None, enabled, current: false })
         };
         let tick = |a: TextAct, label: &str, accel: Option<&'static str>, on: bool, enabled: bool| {
-            Entry::Item(MenuItem { icon: None, tint: None, action: menus::Action::Text(a), glyph: None, label: label.into(), accel, check: Some(on), enabled, current: false })
+            Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: menus::Action::Text(a), glyph: None, label: label.into(), accel, check: Some(on), enabled, current: false })
         };
         match k {
             0 => vec![

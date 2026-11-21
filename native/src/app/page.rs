@@ -325,18 +325,23 @@ impl Rows {
         self.row_text(g, label, hint, room, extra, 1.0)
     }
 
-    /// `row_room` with its label and hint at `alpha` (a locked Looker Pro setting's are dimmed); the divider as ever.
+    /// `row_room` with its label and hint at `alpha` (a locked Looker Pro setting's are dimmed). Each row is a card
+    /// of its own (they were split by dividers); the rect returned is inside its padding.
     fn row_text(&mut self, g: &Gfx, label: &str, hint: &str, room: f32, extra: f32, alpha: f32) -> D2D_RECT_F {
         let t = theme::raised();
+        let inner_w = self.w - ROW_CARD_PAD * 2.0;
         // The label and hint run up to the control's room; a long hint wraps and the row grows (they were cut
         // short with an ellipsis at half the width).
-        let tw = (self.w - room).max(160.0);
+        let tw = (inner_w - room).max(160.0);
         let hint_h = if hint.is_empty() { 0.0 } else { g.measure_height(&wide(hint), &g.fonts.caption_wrap, tw).ceil() };
         // The label's line, and the row, grow with the text size.
         let (row_h, line) = (crate::gfx::tsr(ROW_H), crate::gfx::tsr(19.0));
         let block = line + hint_h;
         let h = if hint.is_empty() { row_h } else { (row_h + 10.0).max(block + 19.0) };
-        let r = rect(self.x, self.y, self.w, h);
+        // Room under the row's own controls (theme chips) stays inside the card, with the padding under it too.
+        let card_h = h + if extra > 0.0 { extra + ROW_CARD_PAD - 4.0 } else { 0.0 };
+        row_card(g, rect(self.x, self.y, self.w, card_h));
+        let r = rect(self.x + ROW_CARD_PAD, self.y, inner_w, h);
         if hint.is_empty() {
             g.text(&wide(label), &g.fonts.body, rect(r.left, r.top, tw, h), gfx::rgba(t.text, alpha), Align::Left);
         } else {
@@ -346,22 +351,18 @@ impl Rows {
             g.text(&wide(label), &g.fonts.body, rect(r.left, top, tw, line + 1.0), gfx::rgba(t.text, alpha), Align::Left);
             g.text(&wide(hint), &g.fonts.caption_wrap, rect(r.left, top + line, tw, hint_h), gfx::rgba(t.label, alpha), Align::Left);
         }
-        g.hline(r.left, g.snap((r.bottom + extra - g.px()).floor()), self.w, rgb(t.divider));
-        self.y += h + extra;
+        self.y += card_h + ROW_CARD_GAP;
         r
     }
 
-    /// A break between groups of rows: room, then a line over the next group (the rows' own lines are under them).
-    pub(super) fn divider(&mut self, g: &Gfx) {
-        let t = theme::raised();
-        self.y += 12.0;
-        g.hline(self.x, g.snap(self.y), self.w, rgb(t.divider));
-        self.y += g.px();
+    /// A break between groups of rows (a line until each row became a card: room now, as `gap`).
+    pub(super) fn divider(&mut self, _g: &Gfx) {
+        self.gap();
     }
 
-    /// Room between groups of rows, under the last row's own line.
+    /// Room between groups of rows.
     pub(super) fn gap(&mut self) {
-        self.y += 18.0;
+        self.y += 14.0;
     }
 
     pub(super) fn heading(&mut self, g: &Gfx, text: &str) {
@@ -376,6 +377,20 @@ impl Rows {
         g.text(&wide(text), &g.fonts.caption_wrap, rect(self.x, self.y + 10.0, self.w, h), rgb(theme::raised().label), Align::Left);
         self.y += h + 14.0;
     }
+}
+
+/// A settings row's card: its padding left and right, the room between cards, its corners.
+const ROW_CARD_PAD: f32 = 16.0;
+const ROW_CARD_GAP: f32 = 6.0;
+const ROW_CARD_R: f32 = 8.0;
+
+/// A settings row's card: a faint wash of the text's colour (a step lighter than the Settings card on the dark
+/// themes, darker on the light ones) with a hairline edge.
+fn row_card(g: &Gfx, r: D2D_RECT_F) {
+    let t = theme::raised();
+    let (fill, edge) = if t.dark { (0.045, 0.07) } else { (0.035, 0.08) };
+    g.fill_round(r, ROW_CARD_R, gfx::rgba(t.text, fill));
+    ui::stroke(g, r, ROW_CARD_R, gfx::rgba(t.text, edge));
 }
 
 /// A `w`-wide slice from `r`'s right edge, `h` tall, centred vertically.

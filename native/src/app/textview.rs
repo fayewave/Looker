@@ -2127,7 +2127,7 @@ impl App {
         let sel = tv.edit.has_selection();
         let can_paste = unsafe { windows::Win32::System::DataExchange::IsClipboardFormatAvailable(13).is_ok() };
         let item = |a: TextAct, glyph: u16, label: &str, accel: Option<&'static str>, enabled: bool| {
-            Entry::Item(ui::MenuItem { icon: None, tint: None, action: menus::Action::Text(a), glyph: Some(glyph), label: label.into(), accel, check: None, enabled, current: false })
+            Entry::Item(ui::MenuItem { locked: false, icon: None, tint: None, action: menus::Action::Text(a), glyph: Some(glyph), label: label.into(), accel, check: None, enabled, current: false })
         };
         let wrap = self.settings.text_wrap;
         e.extend([
@@ -2146,7 +2146,7 @@ impl App {
             item(TextAct::Replace, 0xE8AC, "Replace", Some("Ctrl+H"), !ro),
             item(TextAct::GoTo, 0xE8FD, "Go to line", Some("Ctrl+G"), true),
             Entry::Separator,
-            Entry::Item(ui::MenuItem { icon: None, tint: None, action: menus::Action::Text(TextAct::Wrap), glyph: Some(0xE7FD), label: "Word wrap".into(), accel: None, check: Some(wrap), enabled: true, current: false }),
+            Entry::Item(ui::MenuItem { locked: false, icon: None, tint: None, action: menus::Action::Text(TextAct::Wrap), glyph: Some(0xE7FD), label: "Word wrap".into(), accel: None, check: Some(wrap), enabled: true, current: false }),
             item(TextAct::SaveAs, 0xE792, "Save as", Some("Ctrl+Shift+S"), true),
         ]);
         let Some(g) = &self.gfx else { return };
@@ -2983,13 +2983,13 @@ impl App {
         let mut e: Vec<Entry<menus::Action>> = list
             .iter()
             .enumerate()
-            .map(|(k, w)| Entry::Item(ui::MenuItem { icon: None, tint: None, action: menus::Action::Text(TextAct::Suggest(k as u8)), glyph: None, label: w.clone(), accel: None, check: None, enabled: true, current: false }))
+            .map(|(k, w)| Entry::Item(ui::MenuItem { locked: false, icon: None, tint: None, action: menus::Action::Text(TextAct::Suggest(k as u8)), glyph: None, label: w.clone(), accel: None, check: None, enabled: true, current: false }))
             .collect();
         if e.is_empty() {
-            e.push(Entry::Item(ui::MenuItem { icon: None, tint: None, action: menus::Action::Text(TextAct::Suggest(0)), glyph: None, label: "No suggestions".into(), accel: None, check: None, enabled: false, current: false }));
+            e.push(Entry::Item(ui::MenuItem { locked: false, icon: None, tint: None, action: menus::Action::Text(TextAct::Suggest(0)), glyph: None, label: "No suggestions".into(), accel: None, check: None, enabled: false, current: false }));
         }
-        e.push(Entry::Item(ui::MenuItem { icon: None, tint: None, action: menus::Action::Text(TextAct::AddWord), glyph: Some(0xE8EC), label: "Add to dictionary".into(), accel: None, check: None, enabled: true, current: false }));
-        e.push(Entry::Item(ui::MenuItem { icon: None, tint: None, action: menus::Action::Text(TextAct::IgnoreWord), glyph: Some(0xE894), label: "Ignore".into(), accel: None, check: None, enabled: true, current: false }));
+        e.push(Entry::Item(ui::MenuItem { locked: false, icon: None, tint: None, action: menus::Action::Text(TextAct::AddWord), glyph: Some(0xE8EC), label: "Add to dictionary".into(), accel: None, check: None, enabled: true, current: false }));
+        e.push(Entry::Item(ui::MenuItem { locked: false, icon: None, tint: None, action: menus::Action::Text(TextAct::IgnoreWord), glyph: Some(0xE894), label: "Ignore".into(), accel: None, check: None, enabled: true, current: false }));
         e.push(Entry::Separator);
         if let Some(tv) = self.text.cur_mut() {
             tv.suggest = Some((range, list));

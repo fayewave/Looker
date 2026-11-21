@@ -141,7 +141,7 @@ fn entries(rows: &[Row], keys: &mut Vec<String>) -> Vec<Entry<Action>> {
             Row::Item { key, label, enabled, checked, icon } => {
                 let action = Action::Shell(keys.len().min(u16::MAX as usize) as u16);
                 keys.push(key.clone());
-                Entry::Item(MenuItem { action, glyph: None, label: label.clone(), accel: None, check: checked.then_some(true), enabled: *enabled, current: false, tint: None, icon: icon.clone() })
+                Entry::Item(MenuItem { locked: false, action, glyph: None, label: label.clone(), accel: None, check: checked.then_some(true), enabled: *enabled, current: false, tint: None, icon: icon.clone() })
             }
             Row::Sub { label, children } => Entry::Sub(None, label.clone(), entries(children, keys)),
         })

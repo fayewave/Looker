@@ -195,7 +195,7 @@ impl App {
             .take(u8::MAX as usize)
             .enumerate()
             .map(|(i, a)| {
-                Entry::Item(MenuItem { icon: a.icon.clone(), tint: None, action: Action::OpenWith(i as u8), glyph: Some(0xE737), label: a.name.clone(), accel: None, check: None, enabled: true, current: false })
+                Entry::Item(MenuItem { locked: false, icon: a.icon.clone(), tint: None, action: Action::OpenWith(i as u8), glyph: Some(0xE737), label: a.name.clone(), accel: None, check: None, enabled: true, current: false })
             })
             .collect();
         if !rows.is_empty() {
