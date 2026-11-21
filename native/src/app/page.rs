@@ -1073,7 +1073,7 @@ impl App {
         let note = if free_next { "It shows the next time Looker opens" } else { "Show the welcome the next time Looker opens, as on a first launch" };
         let r = rows.button_row(g, "Welcome on next launch", note);
         self.text_button(g, r, "Show next time", Hit::PageLink(link::WELCOME_NEXT_FREE), ui::Kind::Standard, open && !free_next);
-        let r = rows.button_row(g, "Logs", "Helpful when reporting a problem");
+        let r = rows.button_row(g, "Logs", "Helpful when reporting a problem. For support, email hello@veil.page");
         self.text_button(g, r, "Open folder", Hit::PageLink(link::LOGS), ui::Kind::Standard, open);
         let r = rows.button_row(g, "Reset Looker", "Every setting back to its default. Your files aren't touched");
         self.text_button(g, r, "Reset\u{2026}", Hit::PageLink(link::RESET), ui::Kind::Standard, open);
