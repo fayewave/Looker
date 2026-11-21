@@ -572,8 +572,11 @@ impl App {
                             (Some(Hit::Tool(Tool::Sort)), Some((menus::MenuKind::Sort, _))) | (Some(Hit::Tool(Tool::More)), Some((menus::MenuKind::More, _)))
                         );
                         let reopening = matches!(h, Some(Hit::Tool(Tool::Sort | Tool::More))) && !own;
+                        // A Settings drop-down pressed again: its menu just closes (it closed and
+                        // opened again, the press carrying on to the drop-down).
+                        let own_combo = matches!((h, &self.menu), (Some(Hit::Combo(c)), Some((menus::MenuKind::Combo(m), _))) if c == *m);
                         self.close_menu();
-                        if !reopening && !on_card {
+                        if own_combo || (!reopening && !on_card) {
                             return Some(LRESULT(0));
                         }
                     }

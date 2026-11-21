@@ -57,6 +57,9 @@ const CARD_ALPHA: f32 = 0.84;
 const BUTTON: u32 = 0x111319;
 const HOVER: u32 = 0x1D1E24;
 const LINE: u32 = 0x232532;
+/// "You're ready"'s card, a step brighter than `CARD`/`LINE` (`ready_card`).
+const READY_FILL: u32 = 0x12131D;
+const READY_LINE: u32 = 0x3A3D52;
 const TRACK: u32 = 0x2D2D34;
 const TEXT: u32 = 0xE4E5E9;
 const LABEL: u32 = 0xAEB0B5;
@@ -671,11 +674,21 @@ fn draw_caps(g: &Gfx, x: f32, y: f32, keys: &[&str], f: &Option<Format>, word: &
     }
 }
 
-/// A card's surface (`.card`): the shadow, the fill at the glass opacity, the hairline.
-fn card(g: &Gfx, r: D2D_RECT_F, radius: f32) {
+/// A card's surface (`.card`): the shadow, the fill at the glass opacity, the hairline, and the pointer's light over
+/// it (`ui::pointer_glow`).
+fn card(g: &Gfx, r: D2D_RECT_F, radius: f32, mouse: (f32, f32)) {
     ui::shadow(g, r, radius);
     g.fill_round(r, radius, rgba(CARD, CARD_ALPHA));
     g.outline_round(r, radius, rgb(LINE), 1.0);
+    ui::pointer_glow(g, r, radius, mouse, CARD_ICON, 1.0);
+}
+
+/// "You're ready"'s card: brighter than the rest, fill and edge, so it reads first.
+fn ready_card(g: &Gfx, r: D2D_RECT_F, radius: f32, mouse: (f32, f32)) {
+    ui::shadow(g, r, radius);
+    g.fill_round(r, radius, rgba(READY_FILL, CARD_ALPHA));
+    g.outline_round(r, radius, rgb(READY_LINE), 1.0);
+    ui::pointer_glow(g, r, radius, mouse, CARD_ICON, 1.0);
 }
 
 /// A ring drawn round to `k` of its turn from the top (the done pages' tick's circle).
@@ -1376,7 +1389,7 @@ impl App {
                 continue;
             }
             let prev = push_el(g, ca, cdy);
-            card(g, r, 10.0);
+            card(g, r, 10.0, self.mouse);
             let ic = rect(r.left + 20.0, r.top + 20.0, 33.0, 33.0);
             if pro {
                 // The padlock opening, a ring popping off it as it does.
@@ -1469,7 +1482,7 @@ impl App {
         let (ly, ry, rx) = if two { (y0, y0, x0 + lw + gap) } else { (y0, y0 + left_card + gap, x0) };
         let (ra, rdy) = rise(since, 0.15);
         let prev = push_el(g, ra, rdy);
-        card(g, rect(x0, ly, lw, left_card), 10.0);
+        ready_card(g, rect(x0, ly, lw, left_card), 10.0, self.mouse);
         pop_el(g, prev);
         let (x0, lw) = (x0 + PAD, lin);
         let mut y = ly + PAD;
@@ -1499,7 +1512,7 @@ impl App {
         let (ra, rdy) = rise(since, 0.65);
         let prev = push_el(g, ra, rdy);
         let cr = rect(rx, ry, rw, card_h);
-        card(g, cr, 10.0);
+        card(g, cr, 10.0, self.mouse);
         wl.card_beam.draw(g, cr, 10.0, true);
         let (x, mut y) = (rx + 26.0, ry + 26.0);
         if let Some((mask, share)) = wl.pro_letters(g, 24.0) {
@@ -1681,7 +1694,7 @@ impl App {
                 continue;
             }
             let prev = push_el(g, ca, cdy);
-            card(g, r, 10.0);
+            card(g, r, 10.0, self.mouse);
             let mut ty = r.top + 16.0;
             let hh = height(g, t, &h4, inner);
             text(g, t, &h4, rect(r.left + 16.0, ty, inner, hh + 4.0), TEXT, 1.0, Align::Left);
@@ -1805,7 +1818,7 @@ impl App {
                 continue;
             }
             let prev = push_el(g, ca, cdy);
-            card(g, r, 10.0);
+            card(g, r, 10.0, self.mouse);
             let ic = rect(r.left + 16.0, g.snap(r.top + 15.0), 33.0, 33.0);
             g.fill_round(ic, 7.0, rgb(ACCENT_FILL));
             if let Some(b) = wl.icon(g, icon, 18.0, SIGNAL) {

@@ -91,6 +91,8 @@ pub(super) struct Beam {
     cache: Option<Cache>,
     /// The Looker Pro page's PRO letters, lit by the same light (`text_glow`, `text_light`).
     text: Option<TextCache>,
+    /// Lit as a small icon (`for_icons`).
+    icon: bool,
 }
 
 /// The light over the PRO letters: a frame the size of the wordmark's raster (96 dpi, as the wordmark), only the
@@ -121,7 +123,13 @@ const TEXT_EDGE_FULL: f32 = 0.8;
 
 impl Beam {
     pub fn new() -> Beam {
-        Beam { start: Instant::now(), cache: None, text: None }
+        Beam { start: Instant::now(), cache: None, text: None, icon: false }
+    }
+
+    /// For small outline icons (Settings' Looker Pro stars): the light runs the whole shape (no
+    /// fade towards the middle, which on a 16 DIP star left only its points lit) and the glow is tight and strong.
+    pub fn for_icons() -> Beam {
+        Beam { icon: true, ..Beam::new() }
     }
 
     pub fn device_lost(&mut self) {
@@ -161,7 +169,7 @@ impl Beam {
                     // The light rides round the word's edge, as the button's beam rides its border (lit
                     // all through, the turning window met in a point inside the R): it fades out towards the middle.
                     let rho = (2.0 * u - 1.0).abs().max((2.0 * v - 1.0).abs());
-                    let e = ((rho - TEXT_EDGE_NONE) / (TEXT_EDGE_FULL - TEXT_EDGE_NONE)).clamp(0.0, 1.0);
+                    let e = if self.icon { 1.0 } else { ((rho - TEXT_EDGE_NONE) / (TEXT_EDGE_FULL - TEXT_EDGE_NONE)).clamp(0.0, 1.0) };
                     px.push((turn, hsv(hue, 0.85, 1.0), e * e * (3.0 - 2.0 * e)));
                 }
             }
@@ -251,6 +259,17 @@ impl Beam {
     /// The glow round the PRO letters (drawn before the wordmark): the light, blurred.
     pub fn text_glow(&mut self, g: &Gfx, r: D2D_RECT_F, mask: &ID2D1Bitmap1, share: [f32; 4], dark: bool) {
         let Some((img, m)) = self.text_image(g, r, mask, share, dark) else { return };
+        if self.icon {
+            // A wide soft halo, then a tight bright one hugging the stroke.
+            for (blur, k) in [(5.0, 0.9), (1.6, 1.0)] {
+                let Some(glow) = Self::blurred(g, &img, blur) else { return };
+                g.push_fade(k * TEXT_GLOW[!dark as usize] / TEXT_GLOW[0], 1.0, 0.0, 0.0);
+                Self::draw_at(g, &glow, &m);
+                Self::draw_at(g, &glow, &m);
+                g.pop_fade();
+            }
+            return;
+        }
         let Some(glow) = Self::blurred(g, &img, TEXT_GLOW_BLUR) else { return };
         g.push_fade(TEXT_GLOW[!dark as usize], 1.0, 0.0, 0.0);
         Self::draw_at(g, &glow, &m);

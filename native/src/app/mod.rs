@@ -884,6 +884,8 @@ pub struct App {
     /// Looker View's home page: the recent files (app/home.rs).
     home: home::Home,
     /// Settings' Looker Pro button's border beam (beam.rs), and whether its timer runs.
+    /// Settings' Looker Pro stars' light in free Looker (`Beam::for_icons`).
+    star_beam: beam::Beam,
     beam: beam::Beam,
     /// The window's icon, the place's (taskicon.rs).
     task_icon: taskicon::TaskIcon,
@@ -1618,6 +1620,7 @@ impl App {
         self.thumbs.device_lost();
         self.landing.device_lost();
         self.beam.device_lost();
+        self.star_beam.device_lost();
         if let Some(w) = &mut self.welcome {
             w.device_lost();
         }
@@ -1933,6 +1936,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             landing: landing::Landing::new(),
             home: home::Home::new(),
             beam: beam::Beam::new(),
+            star_beam: beam::Beam::for_icons(),
             task_icon: taskicon::TaskIcon::default(),
             beam_ticking: false,
             page: None,

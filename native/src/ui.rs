@@ -1797,6 +1797,42 @@ pub const SWITCH_H: f32 = 20.0;
 
 /// A switch's track and knob in `r` (36 x 20), `on` eased 0..1 so the knob slides and the track fills: off,
 /// the track colour with a divider outline (hover tints both); on, solid accent.
+/// The pointer's light on a card (the welcome's and Looker Pro's cards): a soft glow round it inside
+/// the card, and its edge brightened near it. `mouse` in window DIPs; the device context's transform (a rise, a
+/// scale) is undone to find it on the card. Nothing while the pointer is off the card.
+pub fn pointer_glow(g: &Gfx, r: D2D_RECT_F, radius: f32, mouse: (f32, f32), colour: u32, strength: f32) {
+    use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
+    use windows::Win32::Graphics::Direct2D::{D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, ID2D1RenderTarget};
+    unsafe {
+        let mut m = windows_numerics::Matrix3x2::identity();
+        g.dev.dc.GetTransform(&mut m);
+        let det = m.M11 * m.M22 - m.M12 * m.M21;
+        if det.abs() < 1e-6 {
+            return;
+        }
+        let (dx, dy) = (mouse.0 - m.M31, mouse.1 - m.M32);
+        let (x, y) = ((dx * m.M22 - dy * m.M21) / det, (-dx * m.M12 + dy * m.M11) / det);
+        if x < r.left || x > r.right || y < r.top || y > r.bottom {
+            return;
+        }
+        let rt: &ID2D1RenderTarget = &g.dev.dc;
+        let shape = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
+        let brush = |reach: f32, stops: &[(f32, f32)]| {
+            let stops: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|&(p, a)| D2D1_GRADIENT_STOP { position: p, color: rgba(colour, a * strength) }).collect();
+            let coll = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;
+            let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center: windows_numerics::Vector2 { X: x, Y: y }, gradientOriginOffset: windows_numerics::Vector2 { X: 0.0, Y: 0.0 }, radiusX: reach, radiusY: reach };
+            g.dev.dc.CreateRadialGradientBrush(&props, None, &coll).ok()
+        };
+        if let Some(b) = brush(230.0, &[(0.0, 0.16), (0.5, 0.06), (1.0, 0.0)]) {
+            g.dev.dc.FillRoundedRectangle(&shape, &b);
+        }
+        if let Some(b) = brush(180.0, &[(0.0, 1.0), (0.45, 0.35), (1.0, 0.0)]) {
+            let inner = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left + 0.5, top: r.top + 0.5, right: r.right - 0.5, bottom: r.bottom - 0.5 }, radiusX: radius - 0.5, radiusY: radius - 0.5 };
+            g.dev.dc.DrawRoundedRectangle(&inner, &b, 1.0, None);
+        }
+    }
+}
+
 pub fn toggle_switch(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State) {
     let t = theme::t();
     let off = mix(t.track, t.hover_fill, s.hover);

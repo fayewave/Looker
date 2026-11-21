@@ -302,8 +302,8 @@ impl Rows {
 
     /// A Looker Pro setting's row: room for its star before the switch (`App::pro_switch`), its text dimmed
     /// while locked.
-    pub(super) fn pro_row(&mut self, g: &Gfx, label: &str, hint: &str, locked: bool) -> D2D_RECT_F {
-        self.row_text(g, label, hint, ui::SWITCH_W + 32.0 + LOCKED_W, 0.0, if locked { LOCKED_DIM } else { 1.0 })
+    pub(super) fn pro_row(&mut self, g: &Gfx, label: &str, hint: &str, alpha: f32) -> D2D_RECT_F {
+        self.row_text(g, label, hint, ui::SWITCH_W + 32.0 + LOCKED_W, 0.0, alpha)
     }
 
     /// A row whose control is a text button.
@@ -1305,7 +1305,11 @@ impl App {
     /// dimmed, and the row offers Pro (`toggle_setting`).
     pub(super) fn pro_switch(&mut self, g: &Gfx, rows: &mut Rows, label: &str, hint: &str, which: Setting, on: bool, open: bool) {
         let locked = !crate::licence::pro();
-        let r = rows.pro_row(g, label, hint, locked);
+        // Locked, the whole row lights up under the pointer: its text, switch and star come up from
+        // dimmed. Read before the row draws (the hover is last frame's, as every control's).
+        let hov = if locked { self.state(Hit::Toggle(which), open).hover.max(self.state(Hit::ProStar(which), open).hover) } else { 0.0 };
+        let dim = LOCKED_DIM + (1.0 - LOCKED_DIM) * hov;
+        let r = rows.pro_row(g, label, hint, if locked { dim } else { 1.0 });
         let sw = right_part(r, ui::SWITCH_W, ui::SWITCH_H);
         if locked {
             let id = Hit::Toggle(which);
@@ -1314,8 +1318,8 @@ impl App {
             }
             self.a11y_mark(id, super::a11y::Mark::Toggle(false));
             let st = self.state(id, open);
-            g.push_fade(LOCKED_DIM, 1.0, 0.0, 0.0);
-            ui::toggle_switch(g, sw, 0.0, &ui::State { hover: 0.0, ..st });
+            g.push_fade(dim, 1.0, 0.0, 0.0);
+            ui::toggle_switch(g, sw, 0.0, &ui::State { hover: hov, ..st });
             g.pop_fade();
         } else {
             self.switch(g, r, which, on, open);
@@ -1332,11 +1336,18 @@ impl App {
         let mask = if locked { self.pro_star(g, 0xFFFFFF) } else { None };
         let edge = [0.0, 0.0, 1.0, 1.0];
         if let Some(m) = &mask {
-            self.beam.text_glow(g, star, m, edge, t.dark);
+            self.star_beam.text_glow(g, star, m, edge, t.dark);
         }
         g.draw_bitmap(&bmp, star, 1.0);
+        // Hovered (locked): the star a step lighter too.
+        if hov > 0.0 {
+            let light = theme::mix_u32(t.accent, 0xFFFFFF, 0.45);
+            if let Some(b) = self.pro_star(g, light) {
+                g.draw_bitmap(&b, star, hov);
+            }
+        }
         if let Some(m) = &mask {
-            self.beam.text_light(g, star, m, edge, t.dark);
+            self.star_beam.text_light(g, star, m, edge, t.dark);
         }
     }
 

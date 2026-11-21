@@ -538,7 +538,7 @@ const INK_TINT: f32 = 0.06;
 const DARK_TEXT: f32 = 0.88;
 
 /// `c` mixed `k` of the way to `to`, in sRGB values.
-fn mix_u32(c: u32, to: u32, k: f32) -> u32 {
+pub fn mix_u32(c: u32, to: u32, k: f32) -> u32 {
     let (from, to) = (channels(c), channels(to));
     (0..3).map(|i| ((from[i] + (to[i] - from[i]) * k) * 255.0).round() as u32).fold(0, |acc, v| (acc << 8) | v)
 }
