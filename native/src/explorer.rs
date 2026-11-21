@@ -2087,12 +2087,13 @@ mod tests {
     fn new_sections_land_by_their_default_neighbour() {
         use SideSection::*;
         // Saved before Network existed: it goes under Places, wherever Places was dragged.
-        // Saved before Cloud: it goes right above Places.
-        assert_eq!(SideSection::parse_list("bookmarks,collections,places,history"), vec![Bookmarks, Collections, Cloud, Places, Network, History]);
-        assert_eq!(SideSection::parse_list("places,history,bookmarks,collections"), vec![Cloud, Places, Network, History, Bookmarks, Collections]);
-        assert_eq!(SideSection::parse_list("bookmarks,places,network,collections,history"), vec![Bookmarks, Cloud, Places, Network, Collections, History]);
+        // Saved before Cloud: it goes right above Places. Before Storage: right under Places.
+        assert_eq!(SideSection::parse_list("bookmarks,collections,places,history"), vec![Bookmarks, Collections, Cloud, Places, Storage, Network, History]);
+        assert_eq!(SideSection::parse_list("places,history,bookmarks,collections"), vec![Cloud, Places, Storage, Network, History, Bookmarks, Collections]);
+        assert_eq!(SideSection::parse_list("bookmarks,places,network,collections,history"), vec![Bookmarks, Cloud, Places, Storage, Network, Collections, History]);
         assert_eq!(SideSection::parse_list(""), SideSection::DEFAULT.to_vec());
-        assert_eq!(SideSection::parse_list("history"), vec![Bookmarks, Collections, Cloud, Places, Network, History]);    }
+        assert_eq!(SideSection::parse_list("history"), vec![Bookmarks, Collections, Cloud, Places, Storage, Network, History]);
+    }
 
     #[test]
     fn network_paths() {
