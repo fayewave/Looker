@@ -418,6 +418,7 @@ impl App {
             | Hit::PageBar
             | Hit::Caption(_)
             | Hit::DialogSurface
+            | Hit::DialogOutside
             | Hit::BatchSurface
             | Hit::TextView => return None,
 

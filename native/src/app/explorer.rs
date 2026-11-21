@@ -5288,7 +5288,7 @@ impl App {
                     | Hit::SideChevron(_)
             )
         );
-        if matches!(h, Some(Hit::MenuItem(_) | Hit::MenuSurface | Hit::MenuSwatch(..) | Hit::DialogSurface | Hit::DialogButton(_) | Hit::DialogField | Hit::DialogFieldClear)) {
+        if matches!(h, Some(Hit::MenuItem(_) | Hit::MenuSurface | Hit::MenuSwatch(..) | Hit::DialogSurface | Hit::DialogOutside | Hit::DialogButton(_) | Hit::DialogField | Hit::DialogFieldClear)) {
             return;
         }
         // A press on the crumb (its chevron, the crumbs' empty end) whose popup is open closes it below, and the click

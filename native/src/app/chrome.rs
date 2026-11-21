@@ -1365,7 +1365,12 @@ impl App {
             let (w, h) = self.size_dip();
             let window = rect(0.0, 0.0, w, h);
             let layout = self.dialog.as_ref().map(|(_, d)| d.layout(g, window)).unwrap();
-            self.hits.add(Hit::DialogSurface, window);
+            if self.dialog.as_ref().is_some_and(|(k, _)| k.light_dismiss()) {
+                self.hits.add(Hit::DialogOutside, window);
+                self.hits.add(Hit::DialogSurface, layout.card);
+            } else {
+                self.hits.add(Hit::DialogSurface, window);
+            }
             let mut states = Vec::new();
             for (i, r) in layout.buttons.iter().enumerate() {
                 self.hits.add(Hit::DialogButton(i), *r);

@@ -39,8 +39,10 @@ const SLIDESHOW_CHOICES: [u32; 7] = [2, 3, 5, 10, 15, 30, 60];
 /// The backdrop's blur, fully in (DIPs).
 const BACKDROP_BLUR: f32 = 6.0;
 const WHEEL_STEP: f32 = 160.0;
-/// What a Looker Pro setting's "Locked" and its star take before the switch, in free Looker (`locked_switch`).
-const LOCKED_W: f32 = 96.0;
+/// What a Looker Pro setting's star takes before the switch, in free Looker (`locked_switch`).
+const LOCKED_W: f32 = 34.0;
+/// A locked setting's label and hint, and its switch, dimmed to this.
+const LOCKED_DIM: f32 = 0.45;
 
 const STORE: &str = "ms-windows-store://pdp/?productid=9NV130N4C2GZ";
 
@@ -293,9 +295,9 @@ impl Rows {
         self.row_room(g, label, hint, ui::SWITCH_W + 32.0, 0.0)
     }
 
-    /// A Looker Pro setting's row in free Looker: room for "Locked" and its star before the switch (`locked_switch`).
+    /// A Looker Pro setting's row in free Looker: room for its star before the switch (`locked_switch`).
     pub(super) fn locked_row(&mut self, g: &Gfx, label: &str, hint: &str) -> D2D_RECT_F {
-        self.row_room(g, label, hint, ui::SWITCH_W + 32.0 + LOCKED_W, 0.0)
+        self.row_text(g, label, hint, ui::SWITCH_W + 32.0 + LOCKED_W, 0.0, LOCKED_DIM)
     }
 
     /// A row whose control is a text button.
@@ -310,6 +312,11 @@ impl Rows {
     }
 
     pub(super) fn row_room(&mut self, g: &Gfx, label: &str, hint: &str, room: f32, extra: f32) -> D2D_RECT_F {
+        self.row_text(g, label, hint, room, extra, 1.0)
+    }
+
+    /// `row_room` with its label and hint at `alpha` (a locked Looker Pro setting's are dimmed); the divider as ever.
+    fn row_text(&mut self, g: &Gfx, label: &str, hint: &str, room: f32, extra: f32, alpha: f32) -> D2D_RECT_F {
         let t = theme::raised();
         // The label and hint run up to the control's room; a long hint wraps and the row grows (they were cut
         // short with an ellipsis at half the width).
@@ -321,17 +328,25 @@ impl Rows {
         let h = if hint.is_empty() { row_h } else { (row_h + 10.0).max(block + 19.0) };
         let r = rect(self.x, self.y, self.w, h);
         if hint.is_empty() {
-            g.text(&wide(label), &g.fonts.body, rect(r.left, r.top, tw, h), rgb(t.text), Align::Left);
+            g.text(&wide(label), &g.fonts.body, rect(r.left, r.top, tw, h), gfx::rgba(t.text, alpha), Align::Left);
         } else {
             // The label and hint centred in the row, a DIP high: the room above the label's capitals then matches
             // the room under the hint's baseline (they sat 6 from the top and 13 from the bottom).
             let top = r.top + ((h - block) / 2.0 - 1.0).round();
-            g.text(&wide(label), &g.fonts.body, rect(r.left, top, tw, line + 1.0), rgb(t.text), Align::Left);
-            g.text(&wide(hint), &g.fonts.caption_wrap, rect(r.left, top + line, tw, hint_h), rgb(t.label), Align::Left);
+            g.text(&wide(label), &g.fonts.body, rect(r.left, top, tw, line + 1.0), gfx::rgba(t.text, alpha), Align::Left);
+            g.text(&wide(hint), &g.fonts.caption_wrap, rect(r.left, top + line, tw, hint_h), gfx::rgba(t.label, alpha), Align::Left);
         }
         g.hline(r.left, g.snap((r.bottom + extra - g.px()).floor()), self.w, rgb(t.divider));
         self.y += h + extra;
         r
+    }
+
+    /// A break between groups of rows: room, then a line over the next group (the rows' own lines are under them).
+    pub(super) fn divider(&mut self, g: &Gfx) {
+        let t = theme::raised();
+        self.y += 12.0;
+        g.hline(self.x, g.snap(self.y), self.w, rgb(t.divider));
+        self.y += g.px();
     }
 
     pub(super) fn heading(&mut self, g: &Gfx, text: &str) {
@@ -582,6 +597,17 @@ impl App {
         }
         let s = &mut self.settings;
         match which {
+            Setting::Backdrop => {
+                s.backdrop = if s.backdrop == settings::Backdrop::Off { settings::Backdrop::Acrylic } else { settings::Backdrop::Off };
+                settings::save(&self.settings);
+                self.apply_mica();
+                self.invalidate();
+                return;
+            }
+            Setting::TaskbarIcon if !crate::licence::pro() => {
+                self.offer_pro("The folder's icon on the taskbar");
+                return;
+            }
             Setting::TaskbarIcon => s.taskbar_folder_icon = !s.taskbar_folder_icon,
             Setting::OpenInPreview => s.open_in_preview = !s.open_in_preview,
             Setting::Window => {
@@ -940,9 +966,12 @@ impl App {
     fn page_general(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
         let r = rows.button_row(g, "Default file viewer", "Open files in Looker when you double-click them in File Explorer");
         self.text_button(g, r, "Set as default", Hit::PageLink(link::DEFAULT_APP), ui::Kind::Standard, open);
+        let r = rows.switch_row(g, "Remember window size and position", "");
+        self.switch(g, r, Setting::Window, self.settings.remember_window, open);
+        // Looker Pro's settings in a group of their own under a divider, as the sidebar's Looker Pro.
+        rows.divider(g);
         let pro = crate::licence::pro();
-        let tag = if pro { "" } else { " Part of Looker Pro." };
-        let folders = format!("Folders, drives and Win+E open in Looker's explorer instead of File Explorer. If Looker is uninstalled, they go back to File Explorer by themselves.{tag}");
+        let folders = format!("Folders, drives and Win+E open in Looker's explorer instead of File Explorer. If Looker is uninstalled, they go back to File Explorer by themselves.");
         if pro {
             let r = rows.switch_row(g, "Open folders in Looker", &folders);
             let on = self.open_folders_on();
@@ -960,7 +989,7 @@ impl App {
         // What it holds now, once it holds anything.
         let mb = crate::index::bytes() >> 20;
         let held = if mb > 0 { format!(" Now {mb} MB in memory.") } else { String::new() };
-        let desc = format!("Instant search across your drives, built quietly in the background.{held}{tag}");
+        let desc = format!("Instant search across your drives, built quietly in the background.{held}");
         if pro {
             let r = rows.switch_row(g, "Search index", &desc);
             self.switch(g, r, Setting::SearchIndex, self.settings.search_index, open);
@@ -968,10 +997,15 @@ impl App {
             let r = rows.locked_row(g, "Search index", &desc);
             self.locked_switch(g, r, Setting::SearchIndex, open);
         }
-        let r = rows.switch_row(g, "Remember window size and position", "");
-        self.switch(g, r, Setting::Window, self.settings.remember_window, open);
-        let r = rows.switch_row(g, "Folder icon on the taskbar", "Each window's taskbar button shows the icon of the folder it has open, as File Explorer's does");
-        self.switch(g, r, Setting::TaskbarIcon, self.settings.taskbar_folder_icon, open);
+        // Explorer windows only (taskicon.rs), so Looker Pro's: locked in free Looker.
+        let icon = format!("Each window's taskbar button shows the icon of the folder it has open, as File Explorer's does");
+        if pro {
+            let r = rows.switch_row(g, "Folder icon on the taskbar", &icon);
+            self.switch(g, r, Setting::TaskbarIcon, self.settings.taskbar_folder_icon, open);
+        } else {
+            let r = rows.locked_row(g, "Folder icon on the taskbar", &icon);
+            self.locked_switch(g, r, Setting::TaskbarIcon, open);
+        }
     }
 
     /// How any file shows (Photos until 3.1.10.0, 2026-11-20: its rows were never photos' alone), the
@@ -1019,12 +1053,13 @@ impl App {
             self.theme_chips(g, rows, "Theme", CHIPS_ANY, open);
         }
         // No accent choice in Looker Explorer: Blue always (settings.rs).
-        let r = rows.row_room(g, "Text size", "Bigger or smaller text everywhere in Looker; icons stay as they are", 144.0, 0.0);
+        let r = rows.row_room(g, "Text size", "", 144.0, 0.0);
         self.text_size_stepper(g, right_part(r, 120.0, 30.0), open);
-        let r = rows.row_room(g, "Interface size", "Everything bigger or smaller: text, icons, buttons and panels. Photos at 100% still show every pixel as one", 144.0, 0.0);
+        let r = rows.row_room(g, "Interface size", "", 144.0, 0.0);
         self.ui_scale_stepper(g, right_part(r, 120.0, 30.0), open);
-        let r = rows.row(g, "Window backdrop", "Acrylic: frosted glass, blurring what's behind the window");
-        self.combo(g, right_part(r, 200.0, 30.0), Setting::Backdrop, open);
+        // A switch since 3.1.41.0: Acrylic was the drop-down's only choice besides Off.
+        let r = rows.switch_row(g, "Acrylic background", "Frosted glass, blurring what's behind the window");
+        self.switch(g, r, Setting::Backdrop, self.settings.backdrop == settings::Backdrop::Acrylic, open);
     }
 
     fn page_advanced(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
@@ -1241,7 +1276,7 @@ impl App {
     }
 
     /// A Looker Pro setting in free Looker (so it shows what Pro unlocks): its switch off and faded,
-    /// "Locked" before it with Pro's star (the Looker Pro section's, filled, in the accent). The row offers Pro.
+    /// Pro's star before it (the Looker Pro section's outline, in the accent; no "Locked" word). The row offers Pro.
     pub(super) fn locked_switch(&mut self, g: &Gfx, r: D2D_RECT_F, which: Setting, open: bool) {
         let id = Hit::Toggle(which);
         if open {
@@ -1251,15 +1286,10 @@ impl App {
         let st = self.state(id, open);
         let t = theme::raised();
         let sw = right_part(r, ui::SWITCH_W, ui::SWITCH_H);
-        g.push_fade(0.45, 1.0, 0.0, 0.0);
+        g.push_fade(LOCKED_DIM, 1.0, 0.0, 0.0);
         ui::toggle_switch(g, sw, 0.0, &ui::State { hover: 0.0, ..st });
         g.pop_fade();
-        let text = wide("Locked");
-        let tw = g.measure(&text, &g.fonts.body).ceil();
-        let tx = sw.left - 12.0 - tw;
-        let h = r.bottom - r.top;
-        g.text(&text, &g.fonts.body, rect(tx, r.top, tw + 2.0, h), theme::mix(t.label, t.text, st.hover), Align::Left);
-        g.text(&[0xE735], &g.fonts.body_icons, rect(tx - 24.0, r.top, 18.0, h), rgb(t.accent), Align::Center);
+        g.text(&[0xE734], &g.fonts.body_icons, rect(sw.left - 30.0, r.top, 18.0, r.bottom - r.top), rgb(t.accent), Align::Center);
     }
 
     /// A text button at the right of row `r`.

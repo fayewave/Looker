@@ -440,8 +440,12 @@ enum Hit {
     PageNext,
     /// A caption button: only ever an id for its hover fade (the buttons are hit-tested as non-client).
     Caption(Caption),
-    /// Everything under a dialog's smoke: modal, nothing to click.
+    /// Everything under a dialog's smoke: modal, nothing to click. Only the card for a dialog a press outside closes
+    /// (`DialogOutside`).
     DialogSurface,
+    /// Under a dialog that a press outside closes (the Looker Pro offer): the whole window, under
+    /// the card's `DialogSurface`.
+    DialogOutside,
     /// The batch rename card (app/batchrename.rs): behind it (the whole window), its list, Find (0) and Replace
     /// with (1), its toggles, Rename (0) and Cancel (1).
     BatchSurface,

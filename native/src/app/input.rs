@@ -571,6 +571,11 @@ impl App {
                             return Some(LRESULT(0));
                         }
                     }
+                    // A press outside a dialog that allows it (the Looker Pro offer) closes it, as Not now.
+                    if h == Some(Hit::DialogOutside) {
+                        self.dialog_choose(super::actions::Choice::Cancel);
+                        return Some(LRESULT(0));
+                    }
                     // A press outside the Settings card puts it away.
                     if h == Some(Hit::PageSurface) {
                         self.close_page();

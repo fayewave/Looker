@@ -21,6 +21,13 @@ pub(super) enum Choice {
     Discard,
 }
 
+impl DialogKind {
+    /// A press outside the card closes it, as its Cancel (the Looker Pro offer).
+    pub(super) fn light_dismiss(&self) -> bool {
+        matches!(self, DialogKind::ProOffer)
+    }
+}
+
 pub(super) enum DialogKind {
     Delete(PathBuf),
     /// The explorer's Delete on a selection.
