@@ -37,6 +37,9 @@ pub(super) struct Thumb {
     width: u32,
     height: u32,
     bmp: ID2D1Bitmap1,
+    /// Its pixels, kept only while drawing is on WARP (the first frames), so the switch to the hardware device can
+    /// upload it again at once instead of the thumbnail blinking out until it reloads (as the viewer's photos).
+    pixels: Option<Vec<u8>>,
 }
 
 type FileKey = (PathBuf, u64);
@@ -92,9 +95,18 @@ impl Thumbs {
         }
     }
 
-    /// Bitmaps die with their device (WARP to hardware): reload them.
-    pub fn device_lost(&mut self) {
-        self.cache.clear();
+    /// Bitmaps die with their device (WARP to hardware): those made on WARP are uploaded again on `g`'s (they kept
+    /// their pixels), anything else reloads.
+    pub fn device_lost(&mut self, g: &Gfx) {
+        let keys: Vec<FileKey> = self.cache.keys().cloned().collect();
+        for k in keys {
+            let Some(t) = self.cache.remove(&k) else { continue };
+            let Some(px) = &t.pixels else { continue };
+            if let Ok(bmp) = g.bitmap(t.width, t.height, px) {
+                let thumb = Thumb { size: t.size, width: t.width, height: t.height, bmp, pixels: None };
+                self.cache.insert(k, Rc::new(thumb), (t.width * t.height * 4) as usize);
+            }
+        }
     }
 }
 
@@ -414,7 +426,7 @@ impl App {
             };
             let Ok(bmp) = g.bitmap(w, h, &px) else { continue };
             let key = (done.job.path.clone(), done.job.stamp);
-            let thumb = Thumb { size: done.job.size, width: w, height: h, bmp };
+            let thumb = Thumb { size: done.job.size, width: w, height: h, bmp, pixels: g.is_warp().then_some(px) };
             self.thumbs.cache.insert(key, Rc::new(thumb), (w * h * 4) as usize);
         }
         self.invalidate();

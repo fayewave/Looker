@@ -947,6 +947,10 @@ pub struct App {
     last_drawn: Option<(ID2D1Bitmap1, D2D_RECT_F, bool)>,
     /// The files shown, for the mouse's Back and Forward buttons.
     trail: crate::trail::Trail,
+    /// `open_window` has set the window up (its place, layout, welcome): until then `render` draws nothing. A frame
+    /// drawn earlier (the frame change's WM_SIZE) laid out a half-made window, the explorer card 438 wide, and its
+    /// fades started there: the sidebar began folded and slid open over the first frames shown (2026-11-21).
+    ready: bool,
     /// The page of a document the bar points at (zero-based).
     pdf_page: usize,
     renderer: crate::pages::Renderer,
@@ -1617,7 +1621,9 @@ impl App {
             crate::trace::mark(format!("device switch failed: {e}"));
             return;
         }
-        self.thumbs.device_lost();
+        if let Some(g) = &self.gfx {
+            self.thumbs.device_lost(g);
+        }
         self.landing.device_lost();
         self.beam.device_lost();
         self.star_beam.device_lost();
@@ -1970,6 +1976,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             fade: None,
             last_drawn: None,
             trail: Default::default(),
+            ready: false,
             pdf_page: 0,
             renderer: crate::pages::Renderer::start(hwnd),
             pages_wanted: false,
@@ -2080,6 +2087,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             }
         }
         pool.set_window(hwnd);
+        app.ready = true;
         app.render();
         crate::trace::mark("first frame presented");
         if !first && multi::test_run() {

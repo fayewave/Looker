@@ -557,6 +557,9 @@ impl App {
     }
 
     pub(super) fn render(&mut self) {
+        if !self.ready {
+            return;
+        }
         let Some(mut g) = self.gfx.take() else { return };
         // The welcome covers the window: nothing under it is drawn.
         if self.welcome_covers() {

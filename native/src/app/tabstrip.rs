@@ -192,8 +192,9 @@ impl App {
         let tw_target = (TAB_W * fit).max(40.0);
         let x0 = strip.left + 6.0;
         // The tabs' width eases with their places when one opens or closes (squeezed into a narrow strip, it
-        // changes: it used to snap there); a window resize sets it at once.
-        let tab_anim = now < st.anim_until;
+        // changes: it used to snap there); a window resize sets it at once, and so does the strip's
+        // first frame (`pitch` still 0: it grew from nothing as a window opened with its tabs restored).
+        let tab_anim = now < st.anim_until && st.pitch > 0.0;
         if tab_anim {
             st.w.set([tw_target], now);
         } else {
