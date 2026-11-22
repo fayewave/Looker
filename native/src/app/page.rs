@@ -1351,7 +1351,7 @@ impl App {
 
     fn page_appearance(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
         // VEIL's screenshot app's: one theme, or (matching Windows) one for when Windows is dark and one for when it's light.
-        let r = rows.switch_row(g, "Match Windows", "Switch between a dark and a light theme when Windows does");
+        let r = rows.switch_row(g, "Match Windows Theme","Switch between a dark and a light theme when Windows does");
         self.switch(g, r, Setting::ThemeFollow, self.settings.theme_follow, open);
         if self.settings.theme_follow {
             self.theme_chips(g, rows, "When Windows is dark", CHIPS_DARK, open);
