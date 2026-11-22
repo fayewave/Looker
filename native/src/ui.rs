@@ -601,11 +601,12 @@ pub const FOCUS_STRENGTH: f32 = 0.5;
 /// panel's keyboard fade, 1 with it.
 
 /// A selected row's fill: the accent tint while its panel has the keyboard, a neutral grey without (26 % ink since
-/// 3.1.9.0, 2026-11-19: brighter, so another pane's selection still reads; was 14 %).
+/// 3.1.9.0, 2026-11-19: brighter, so another pane's selection still reads; was 14 %; `theme::unfocused_select`,
+/// the same brightness with Acrylic off as on since 3.1.74.0).
 pub fn selected_fill(k: f32) -> D2D1_COLOR_F {
     let t = theme::t();
     let d = theme::glass_dim();
-    let (a, b) = (theme::mix(t.sidebar, t.ink, 0.26 * d), rgb(theme::dim(t.selected, d)));
+    let (a, b) = (rgb(theme::unfocused_select()), rgb(theme::dim(t.selected, d)));
     let k = k.clamp(0.0, 1.0);
     D2D1_COLOR_F { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k, a: 1.0 }
 }
@@ -1246,6 +1247,8 @@ pub enum Entry<A> {
     Swatches(Vec<(A, u32, bool)>),
     /// A group's heading, not clickable (the column menu's File, Date and time, Image).
     Heading(String),
+    /// A − value + row (the view menu's Height was the last one, until 3.1.74.0; kept for the next).
+    #[allow(dead_code)]
     Stepper(Stepper<A>),
     /// A row with a chevron that opens a menu of its own beside it (the video's Audio track): its glyph, label
     /// and entries.

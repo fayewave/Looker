@@ -626,6 +626,8 @@ pub fn parse(text: &str) -> Settings {
     let mut panels2_read = false;
     // A file from before viewer windows had their own sidebar: theirs starts as the explorer windows'.
     let mut viewer_sidebar_read = false;
+    // A file from before the view menu's Height went (3.1.74.0): every view goes back to one-row rows, once.
+    let mut heights_reset = false;
     for line in text.lines() {
         let Some((k, v)) = line.split_once('=') else { continue };
         let v = v.trim();
@@ -756,6 +758,7 @@ pub fn parse(text: &str) -> Settings {
             "open_in_preview" => s.open_in_preview = v != "0",
             "pro_paused" => s.pro_paused = v == "1",
             "welcome" => s.welcome_seen = v.parse().unwrap_or(3),
+            "row_heights" => heights_reset = true,
             "search_index" => s.search_index = v == "1",
             "explorer_height" => s.explorer_height = v.parse::<u8>().map_or(1, |h| h.clamp(1, crate::explorer::HEIGHT_MAX)),
             "explorer_xsort" => s.explorer_xsort = crate::explorer::parse_xsort(v),
@@ -872,6 +875,14 @@ pub fn parse(text: &str) -> Settings {
     for (i, v) in s.views.iter_mut().enumerate() {
         if !status_at.contains(&i) {
             v.view.status_bar = s.explorer_status_bar;
+        }
+    }
+    // The view menu's Height is gone: rows are one row tall in every folder, old and new. Once;
+    // Ctrl+wheel's Details steps still change it after.
+    if !heights_reset {
+        s.explorer_height = 1;
+        for v in &mut s.views {
+            v.view.height = 1;
         }
     }
     s
@@ -992,6 +1003,7 @@ pub fn format(s: &Settings) -> String {
     out.push_str(&format!("welcome={}\n", s.welcome_seen));
     out.push_str(&format!("search_index={}\n", s.search_index as i32));
     out.push_str(&format!("explorer_height={}\n", s.explorer_height));
+    out.push_str("row_heights=1\n");
     out.push_str(&format!("explorer_xsort={}\n", crate::explorer::format_xsort(s.explorer_xsort)));
     out.push_str(&format!("explorer_layout={}\n", s.explorer_layout.format(s.explorer_column_w)));
     out.push_str(&format!("explorer_view_layout={}\n", s.explorer_view_layout.key()));

@@ -308,6 +308,11 @@ pub struct Gfx {
     /// The copy of the frame `blur_backdrop` blurs, kept while the size, format and DPI stay.
     backdrop: Option<(ID3D11Texture2D, ID2D1Bitmap1, (u32, u32, i32, u32))>,
     blur_failed: bool,
+    /// A theme change's crossfade: the next `end` keeps a copy of the frame as drawn
+    /// (`snapshot_next`), and frames after lay it over themselves at `crossfade` (1 down to 0).
+    snap_request: std::cell::Cell<bool>,
+    snapshot: std::cell::RefCell<Option<(ID3D11Texture2D, ID2D1Bitmap1, (u32, u32, i32, u32))>>,
+    crossfade: std::cell::Cell<f32>,
     /// `frost`'s copy of what's under a floating bar (grown as larger ones are asked for), and whether it failed.
     frost_copy: std::cell::RefCell<Option<(ID3D11Texture2D, ID2D1Bitmap1, (u32, u32, i32))>>,
     frost_failed: std::cell::Cell<bool>,
@@ -490,6 +495,9 @@ impl Gfx {
                 frame: Default::default(),
                 backdrop: None,
                 blur_failed: false,
+                snap_request: std::cell::Cell::new(false),
+                snapshot: std::cell::RefCell::new(None),
+                crossfade: std::cell::Cell::new(0.0),
                 frost_copy: Default::default(),
                 frost_failed: Default::default(),
                 layers: Default::default(),
@@ -528,6 +536,7 @@ impl Gfx {
             self.checker = None;
             self.ui = None;
             self.backdrop = None;
+            *self.snapshot.get_mut() = None;
             *self.frost_copy.get_mut() = None;
             self.icons.borrow_mut().clear();
             self.shadows.borrow_mut().clear();
@@ -547,6 +556,7 @@ impl Gfx {
         self.checker = None;
         self.ui = None;
         self.backdrop = None;
+        *self.snapshot.get_mut() = None;
         *self.frost_copy.get_mut() = None;
         if new_chain {
             unsafe {
@@ -569,6 +579,7 @@ impl Gfx {
         self.glass = glass;
         self.ui = None;
         self.backdrop = None;
+        *self.snapshot.get_mut() = None;
         *self.frost_copy.get_mut() = None;
         unsafe {
             let swap = swap_chain(&self.dev, self.size.0, self.size.1, self.space.is_scrgb(), glass)?;
@@ -675,6 +686,7 @@ impl Gfx {
             self.target = None;
             self.ui = None;
             self.backdrop = None;
+            *self.snapshot.get_mut() = None;
             *self.frost_copy.get_mut() = None;
             if dpi != self.dpi {
                 self.checker = None;
@@ -1002,10 +1014,88 @@ impl Gfx {
             {
                 crate::trace::mark(format!("UI layer not laid over: {e}"));
             }
+            if let Err(e) = self.crossfade_frame() {
+                crate::trace::mark(format!("theme crossfade failed: {e}"));
+                *self.snapshot.borrow_mut() = None;
+            }
             self.dev.dc.EndDraw(None, None)?;
             self.dump_frame();
             self.dump_every_frame();
             self.swap.Present(1, DXGI_PRESENT(0)).ok()
+        }
+    }
+
+    /// The next frame is kept when it ends (the old theme's last frame), for `set_crossfade` to fade out over the
+    /// frames after.
+    pub fn snapshot_next(&self) {
+        self.snap_request.set(true);
+    }
+
+    /// How much of the kept frame lies over this one (0: none, and it's let go).
+    pub fn set_crossfade(&self, k: f32) {
+        self.crossfade.set(k.clamp(0.0, 1.0));
+        if k <= 0.0 {
+            *self.snapshot.borrow_mut() = None;
+        }
+    }
+
+    /// At the end of a frame, with the whole frame in the swap chain's buffer (under scRGB the UI is laid over by
+    /// now): keeps a copy if asked, or lays the kept one over at `crossfade`. A copy of another size (the window
+    /// resized meanwhile) is dropped.
+    unsafe fn crossfade_frame(&self) -> Result<()> {
+        let take = self.snap_request.replace(false);
+        let k = self.crossfade.get();
+        if !take && (k <= 0.0 || self.snapshot.borrow().is_none()) {
+            return Ok(());
+        }
+        unsafe {
+            let dc = &self.dev.dc;
+            let Some(target) = self.target.clone() else { return Ok(()) };
+            dc.SetTarget(&target);
+            let mut prev = windows_numerics::Matrix3x2::identity();
+            dc.GetTransform(&mut prev);
+            dc.SetTransform(&windows_numerics::Matrix3x2::identity());
+            let back: ID3D11Texture2D = self.swap.GetBuffer(0)?;
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            back.GetDesc(&mut desc);
+            let key = (desc.Width, desc.Height, desc.Format.0, self.dpi.to_bits());
+            if take {
+                dc.Flush(None, None)?;
+                let copy = D3D11_TEXTURE2D_DESC {
+                    Width: desc.Width,
+                    Height: desc.Height,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: desc.Format,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                    CPUAccessFlags: 0,
+                    MiscFlags: 0,
+                };
+                let mut tex = None;
+                self.dev.d3d.CreateTexture2D(&copy, None, Some(&mut tex))?;
+                let tex = tex.ok_or(windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+                let props = D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: D2D1_PIXEL_FORMAT { format: desc.Format, alphaMode: self.alpha_mode() },
+                    dpiX: self.dpi,
+                    dpiY: self.dpi,
+                    bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                    colorContext: std::mem::ManuallyDrop::new(None),
+                };
+                let bmp = dc.CreateBitmapFromDxgiSurface(&tex.cast::<IDXGISurface>()?, Some(&props))?;
+                self.dev.d3d.GetImmediateContext()?.CopyResource(&tex, &back);
+                *self.snapshot.borrow_mut() = Some((tex, bmp, key));
+            } else {
+                let fits = self.snapshot.borrow().as_ref().is_some_and(|s| s.2 == key);
+                if !fits {
+                    *self.snapshot.borrow_mut() = None;
+                } else if let Some((_, bmp, _)) = self.snapshot.borrow().as_ref() {
+                    dc.DrawBitmap(bmp, None, k, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+                }
+            }
+            dc.SetTransform(&prev);
+            Ok(())
         }
     }
 

@@ -115,7 +115,6 @@ pub(super) enum Action {
     CloseTab,
     CloseOtherTabs,
     OpenInNewTab,
-    RowHeight(u8),
     SavedView(Option<crate::explorer::Scope>),
     SetDefaultView,
     Undo,

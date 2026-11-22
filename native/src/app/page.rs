@@ -882,6 +882,15 @@ impl App {
         self.set_accent_globals();
         let shown = shown_theme(self.settings.theme);
         let changed = theme::id() != shown;
+        // The old theme fades into the new: one more frame in the old one, kept, then laid over the
+        // new frames fading out (`render`, `Gfx::set_crossfade`).
+        if changed && crate::motion::enabled() && self.ready && self.gfx.is_some() {
+            if let Some(g) = &self.gfx {
+                g.snapshot_next();
+            }
+            self.render();
+            self.theme_fade = Some(Instant::now());
+        }
         theme::set(shown);
         if changed {
             self.viewer.theme_changed();

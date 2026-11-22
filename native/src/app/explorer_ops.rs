@@ -846,13 +846,8 @@ impl App {
         // Every folder's (Looker Pro): the Size column adds up what's in each folder.
         let pro = crate::licence::pro();
         e.push(locked_if(ticked(Action::ToggleFolderSizes, 0xEDA2, "Folder sizes", self.settings.explorer_folder_sizes && pro, true), !pro));
-        let h = v.height;
-        e.push(Entry::Stepper(crate::ui::Stepper {
-            label: "Height".into(),
-            value: if h == 1 { "1 row".into() } else { format!("{h} rows") },
-            dec: (h > 1).then_some(Action::RowHeight(h - 1)),
-            inc: (h < crate::explorer::HEIGHT_MAX).then_some(Action::RowHeight(h + 1)),
-        }));
+        // No Height stepper since 3.1.74.0: rows are one row tall (settings.rs resets old views);
+        // Ctrl+wheel's Details steps still make them taller.
         e.push(Entry::Separator);
         // Any change above is kept for this place alone ("This folder"); Save as default is the only way to change
         // what every folder shows.
@@ -1212,7 +1207,6 @@ impl App {
                 self.split_with(me, i, if across { super::panes::Side::Right } else { super::panes::Side::Bottom });
             }
             (Action::TabToOtherPane, MenuKind::Tab(i)) => self.move_to_other(i),
-            (Action::RowHeight(h), _) => self.set_row_height(h),
             (Action::SavedView(s), _) => self.set_saved_view(s),
             (Action::SetDefaultView, _) => self.confirm_default_view(),
             _ => {}

@@ -31,6 +31,10 @@ const SCROLL_MS: f32 = 150.0;
 pub(super) const WHEEL_ITEMS: f32 = 4.0;
 /// The pause after typing in a search's filter before it searches again (`research_due`).
 pub(super) const TIMER_RESEARCH: usize = 30;
+/// A row opened into a Looker View window: the window opens this long after the row's burst starts, so the burst is
+/// seen (opening the window holds the UI thread every window shares, and the new window lands over the row).
+pub(super) const TIMER_VIEWER_OPEN: usize = 31;
+const VIEWER_OPEN_MS: u32 = 140;
 /// The explorer edge's sticky change between the card and browse mode: how far a snap overshoots, and how long a
 /// bounce swings.
 const BOUNCE: f32 = 14.0;
@@ -2296,8 +2300,8 @@ impl App {
         if q.is_empty() {
             return;
         }
+        // Pro's: free Looker never gets here (Enter in the filter doesn't search there, and offers nothing).
         if !crate::licence::pro() {
-            self.offer_pro("Searching every folder inside this one");
             return;
         }
         if crate::search::Query::parse(&q).is_empty() {
@@ -2356,7 +2360,8 @@ impl App {
         }
     }
 
-    /// The rows' height, in rows (taller rows show bigger thumbnails); the cursor's row stays in view.
+    /// The rows' height, in rows (taller rows show bigger thumbnails); the cursor's row stays in view. Ctrl+wheel's
+    /// Details steps (the view menu's Height stepper went in 3.1.74.0).
     pub(super) fn set_row_height(&mut self, h: u8) {
         let h = h.clamp(1, explorer::HEIGHT_MAX);
         if self.explorer.look.height != h {
@@ -2617,8 +2622,18 @@ impl App {
             e.anchor = Some(r.path.clone());
             e.selected = [explorer::norm(&r.path)].into();
             e.reveal = Some(vi);
-            self.open_viewer_window(r.path.clone());
+            // The burst first (it never showed), the window a moment later (`viewer_open_due`).
             self.explorer.launch = Some((r.path.clone(), std::time::Instant::now()));
+            if crate::motion::enabled() {
+                if let Some((earlier, _)) = self.viewer_due.replace((r.path.clone(), std::time::Instant::now())) {
+                    self.open_viewer_window(earlier);
+                }
+                unsafe {
+                    SetTimer(Some(self.hwnd), TIMER_VIEWER_OPEN, VIEWER_OPEN_MS, None);
+                }
+            } else {
+                self.open_viewer_window(r.path.clone());
+            }
             self.invalidate();
         } else {
             // Browse mode stays as it is (it used to drop back to the card). A closed preview
@@ -2626,6 +2641,24 @@ impl App {
             // Bin's.)
             self.reopen_preview();
             self.explorer_pick(vi);
+        }
+    }
+
+    /// The Looker View window a row's double-click asked for, now its burst has had a moment (`TIMER_VIEWER_OPEN`).
+    pub(super) fn viewer_open_due(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_VIEWER_OPEN);
+        }
+        if let Some((file, _)) = self.viewer_due.take() {
+            self.open_viewer_window(file);
+        }
+    }
+
+    /// After each frame: the Looker View window asked for opens once its row's burst has shown for `VIEWER_OPEN_MS`.
+    /// The burst's frames keep the message queue busy, which holds the timer off (it's only the fallback).
+    pub(super) fn viewer_open_check(&mut self) {
+        if self.viewer_due.as_ref().is_some_and(|(_, at)| at.elapsed().as_millis() as u32 >= VIEWER_OPEN_MS) {
+            self.viewer_open_due();
         }
     }
 
@@ -2922,8 +2955,9 @@ impl App {
                     self.explorer_filter_changed();
                 }
             }
-            // Free Looker still goes on (it offers Pro); Pro only with Settings > Explorer's switch on.
-            (EField::Filter, VK_RETURN) if !self.explorer.filter.edit.units().is_empty() && self.searchable_root().is_some() && (!crate::licence::pro() || self.settings.enter_searches) => {
+            // Pro only, with Settings > Explorer's switch on. Free Looker's Enter is the plain one below, no Pro offer
+            // (it popped the offer up).
+            (EField::Filter, VK_RETURN) if !self.explorer.filter.edit.units().is_empty() && self.searchable_root().is_some() && crate::licence::pro() && self.settings.enter_searches => {
                 self.explorer_blur_field();
                 self.explorer_search();
             }

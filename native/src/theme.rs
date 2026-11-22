@@ -598,6 +598,20 @@ pub fn glass_dim() -> f32 {
     if (glass() || glass_inactive()) && t().dark { GLASS_DARKEN } else { 1.0 }
 }
 
+/// A selected row's fill in a list without the keyboard (another pane's, an unfocused tab's): `ink` over the card.
+/// Over Acrylic, a share of it over the darkened card, seen through the glass; with Acrylic off, in the dark themes,
+/// the colour that comes to on screen (over `ACRYLIC_DARK` at the card's opacity), so it reads the same either way
+/// (off, it was far brighter: 26 % ink over the plain card).
+pub fn unfocused_select() -> u32 {
+    const INK: f32 = 0.26;
+    let t = t();
+    if glass() || glass_inactive() || !t.dark {
+        return mix_u32(t.sidebar, t.ink, INK * glass_dim());
+    }
+    let g = &themes(accent())[2][id() as usize];
+    mix_u32(mix_u32(g.sidebar, g.ink, INK * GLASS_DARKEN), ACRYLIC_DARK, 1.0 - GLASS_CARD)
+}
+
 /// `c` at `k` of its luminance, its hue kept.
 pub fn dim(c: u32, k: f32) -> u32 {
     if k >= 1.0 { c } else { relight(c, luminance(c) * k) }

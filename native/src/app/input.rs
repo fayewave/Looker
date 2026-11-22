@@ -1503,6 +1503,7 @@ impl App {
                         TIMER_CARET => self.blink_caret(),
                         beam::TIMER_BEAM => self.on_beam_timer(),
                         explorer::TIMER_RESEARCH => self.research_due(),
+                        explorer::TIMER_VIEWER_OPEN => self.viewer_open_due(),
                         textview::TIMER_TEXT => self.text_poll(),
                         TIMER_EXPLORER => self.explorer_changed_due(),
                         explorer::TIMER_LOADING => {

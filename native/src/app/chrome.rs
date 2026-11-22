@@ -715,6 +715,20 @@ impl App {
         let card_moving = card_moving | self.draw_wave(&g, super::wave::Layer::Window);
         let texts_at_overlays = g.texts.borrow().as_ref().map_or(0, Vec::len);
         let overlays_moving = self.draw_overlays(&g);
+        // A theme change: the old theme's last frame fading out over this one (`apply_theme`).
+        const THEME_FADE_SECS: f32 = 0.32;
+        let theme_moving = match self.theme_fade {
+            Some(at) => {
+                let t = at.elapsed().as_secs_f32() / THEME_FADE_SECS;
+                let k = if t >= 1.0 { 0.0 } else { 1.0 - crate::motion::ease_out_soft(t) };
+                g.set_crossfade(k);
+                if k <= 0.0 {
+                    self.theme_fade = None;
+                }
+                k > 0.0
+            }
+            None => false,
+        };
         if let Err(e) = g.end() {
             crate::trace::mark(format!("present failed: {e}"));
         }
@@ -724,8 +738,10 @@ impl App {
         if let Some(t) = texts {
             self.a11y_publish(t, texts_at_page, texts_at_overlays);
         }
+        // A Looker View window waiting on its row's burst (explorer.rs `viewer_open_check`).
+        self.viewer_open_check();
         self.pump_thumbs();
-        if other_moving || text_moving || crate::ui::caret_trail_moving() || self.view.animating() || self.fades.moving || overlays_moving || card_moving || strip_moving || sliding || self.clean_moving() || page_moving || self.fade.is_some() || self.video_animating() || self.motion_animating() || self.audio_animating() || self.archive_animating() || self.model_animating() {
+        if theme_moving || other_moving || text_moving || crate::ui::caret_trail_moving() || self.view.animating() || self.fades.moving || overlays_moving || card_moving || strip_moving || sliding || self.clean_moving() || page_moving || self.fade.is_some() || self.video_animating() || self.motion_animating() || self.audio_animating() || self.archive_animating() || self.model_animating() {
             self.invalidate();
         }
     }

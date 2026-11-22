@@ -810,6 +810,10 @@ pub struct App {
     info: Option<FileInfo>,
     view: View,
     first_image_traced: bool,
+    /// A Looker View window asked for by a row's double-click, opening once its burst has shown (`viewer_open_due`).
+    viewer_due: Option<(PathBuf, std::time::Instant)>,
+    /// A theme change fading in, since when (app/page.rs `apply_theme`, `chrome.rs` `render`).
+    theme_fade: Option<std::time::Instant>,
 
     hits: ui::Hits<Hit>,
     fades: ui::Fades<Hit>,
@@ -1904,6 +1908,8 @@ fn open_window(o: Opening) -> Option<*mut App> {
             info: None,
             view: View::new(),
             first_image_traced: false,
+            viewer_due: None,
+            theme_fade: None,
             hits: ui::Hits::new(),
             fades: ui::Fades::new(),
             menu: None,
