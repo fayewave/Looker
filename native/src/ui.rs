@@ -1965,28 +1965,6 @@ pub fn toggle_switch(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State) {
     g.fill_round(knob, 6.0, mix(t.label, t.on_accent, on));
 }
 
-/// A theme to pick: a square of its page colour with its accent as a dot in the middle, then its name. Picked
-/// like a toggle when `on`.
-/// A chip with a swatch of `colour` before its name: a theme (its page colour) or an accent (its colour), as
-/// VEIL's screenshot app's; None, an empty outline (Custom).
-pub fn theme_chip(g: &Gfx, r: D2D_RECT_F, name: &str, on: bool, s: &State, colour: Option<u32>) {
-    let t = theme::t();
-    let fg = frame(g, r, 6.0, Kind::Toggle(on), s);
-    // The swatch grows with the chip: 6 clear above and below (22 in a 34 chip, 28 in Settings' 40).
-    let side = (r.bottom - r.top - 12.0).max(12.0);
-    let pad = (r.bottom - r.top - side) / 2.0 + 3.0;
-    let sw = rect(r.left + pad, g.snap(r.top + (r.bottom - r.top - side) / 2.0), side, side);
-    // The colour alone, as VEIL's screenshot app's swatches (no accent dot).
-    match colour {
-        Some(c) => {
-            g.fill_round(sw, 5.0, rgb(c));
-            stroke(g, sw, 5.0, rgba(t.ink, 0.22));
-        }
-        None => g.outline_round(sw, 5.0, rgba(t.ink, 0.55), 1.5),
-    }
-    label(g, name, &g.fonts.body, rect(sw.right + 10.0, r.top, (r.right - sw.right - 14.0).max(0.0), r.bottom - r.top), fg, Align::Left);
-}
-
 /// A boxed button with a glyph before its label, both centred (an empty label: just the glyph).
 pub fn icon_label_button(g: &Gfx, r: D2D_RECT_F, glyph: u16, text: &str, kind: Kind, s: &State) {
     let fg = button_frame(g, r, kind, s);

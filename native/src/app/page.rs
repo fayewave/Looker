@@ -1296,9 +1296,10 @@ impl App {
     /// A row of theme chips under `label`: the dark themes (`CHIPS_DARK`), the light ones, or all (`CHIPS_ANY`),
     /// each ticked as the theme for that side.
     fn theme_chips(&mut self, g: &Gfx, rows: &mut Rows, label: &str, side: u8, open: bool) {
-        // Taller and narrower, with a bigger swatch (2026-11-22; were 116 x 34).
-        const CHIP_W: f32 = 104.0;
-        const CHIP_H: f32 = 40.0;
+        // Square tiles in the theme's own colour with its name at the bottom left in its own text colour
+        // (2026-11-22; chips with a swatch before).
+        const CHIP_W: f32 = 88.0;
+        const CHIP_H: f32 = 88.0;
         let r = rows.row_with(g, label, "", CHIP_H);
         let chosen = match side {
             CHIPS_DARK => self.settings.theme_dark,
@@ -1317,8 +1318,15 @@ impl App {
             }
             self.a11y_mark(hit, super::a11y::Mark::Selected(chosen == id));
             let st = self.state(hit, open);
-            ui::theme_chip(g, c, id.label(), chosen == id, &st, Some(id.theme().content));
-            cx += CHIP_W + 6.0;
+            let (own, card) = (id.theme(), theme::raised());
+            g.fill_round(c, 8.0, rgb(own.content));
+            // Picked: an accent ring; hovered, a firmer edge; else a hairline (light tiles on a light card need it).
+            ui::stroke(g, c, 8.0, theme::mix(card.divider, card.label, 0.6 * st.hover));
+            if chosen == id {
+                g.outline_round(c, 8.0, rgb(card.accent), 2.0);
+            }
+            g.text(&wide(id.label()), &g.fonts.body, rect(c.left + 10.0, c.bottom - 30.0, CHIP_W - 14.0, 22.0), rgb(own.text), Align::Left);
+            cx += CHIP_W + 10.0;
         }
     }
 
