@@ -29,6 +29,17 @@ const CARD_SHARE_H: f32 = 0.85;
 const CHIPS_ANY: u8 = 0x00;
 const CHIPS_DARK: u8 = 0x10;
 const CHIPS_LIGHT: u8 = 0x20;
+
+/// The theme drawn for the one picked: a Looker Pro theme (`ThemeId::pro`) only with Pro, else Black (the setting
+/// is kept, so it comes back with Pro).
+pub(super) fn shown_theme(id: ThemeId) -> ThemeId {
+    if id.pro() && !crate::licence::pro() { ThemeId::Black } else { id }
+}
+
+/// A Looker Pro theme's chip (by its `Hit::ThemeChip` code) in free Looker: locked (its tooltip says so).
+pub(super) fn locked_chip(code: u8) -> bool {
+    ThemeId::PICKER.get((code & 0x0F) as usize).is_some_and(|t| t.pro()) && !crate::licence::pro()
+}
 const PANE_LEFT: f32 = 28.0;
 const PANE_RIGHT: f32 = 24.0;
 const PANE_HEAD: f32 = 64.0;
@@ -192,6 +203,10 @@ pub(super) mod link {
 pub(super) struct Page {
     /// False while it fades away (it takes no input then).
     pub open: bool,
+    /// Opened from a dialog (the Looker Pro offer's Get Looker Pro): its blur and dim start full, taking over from
+    /// the dialog's dim, instead of easing in from nothing (the backdrop cleared for a few frames
+    /// and blurred again). Until it closes.
+    pub(super) held: bool,
     pub(super) mode: Mode,
     pub(super) shown: Ease<1>,
     section: Section,
@@ -224,6 +239,7 @@ impl Page {
         shown.set([1.0], now);
         Page {
             open: true,
+            held: false,
             mode: Mode::Settings,
             shown,
             section,
@@ -510,12 +526,16 @@ impl App {
         }
     }
 
-    /// `open_page_at` without the wave (the Looker Pro offer's Get Looker Pro just goes there).
+    /// `open_page_at` without the wave (the Looker Pro offer's Get Looker Pro just goes there), its
+    /// backdrop held full from the dialog's (`Page::held`).
     pub(super) fn open_page_at_quiet(&mut self, section: Section) {
         if self.page.as_ref().is_some_and(|p| p.open && p.mode == Mode::Settings) {
             self.switch_section_now(section);
         } else {
             self.open_page_at_now(section);
+        }
+        if let Some(p) = &mut self.page {
+            p.held = true;
         }
     }
 
@@ -532,6 +552,7 @@ impl App {
             // Reopened on its way out: it comes back from where it is.
             Some(p) => {
                 p.open = true;
+                p.held = false;
                 p.shown.set([1.0], Instant::now());
                 if p.mode != Mode::Settings {
                     p.mode = Mode::Settings;
@@ -822,6 +843,10 @@ impl App {
     pub(super) fn pick_theme(&mut self, code: usize) {
         let (side, i) = (code as u8 & 0xF0, code & 0x0F);
         let Some(id) = ThemeId::PICKER.get(i).copied() else { return };
+        if id.pro() && !crate::licence::pro() {
+            self.offer_pro(&format!("The {} theme", id.label()));
+            return;
+        }
         let s = &mut self.settings;
         match side {
             CHIPS_DARK => s.theme_dark = id,
@@ -855,8 +880,9 @@ impl App {
     /// Puts the settings' theme in use, the window frame included.
     pub(super) fn apply_theme(&mut self) {
         self.set_accent_globals();
-        let changed = theme::id() != self.settings.theme;
-        theme::set(self.settings.theme);
+        let shown = shown_theme(self.settings.theme);
+        let changed = theme::id() != shown;
+        theme::set(shown);
         if changed {
             self.viewer.theme_changed();
         }
@@ -971,11 +997,13 @@ impl App {
         }
         moving |= p.step_scroll();
         let open = p.open;
+        // Under the card the viewer blurs as it comes in (dimmed only, should the blur fail); held full when it took
+        // over from a dialog.
+        let back = if p.held && p.open { 1.0 } else { shown };
         let (w, h) = self.size_dip();
         let window = rect(0.0, 0.0, w, h);
-        // Under the card the viewer blurs as it comes in (dimmed only, should the blur fail).
-        g.blur_backdrop(BACKDROP_BLUR * shown);
-        g.fill(window, gfx::rgba(0x000000, 0.5 * shown));
+        g.blur_backdrop(BACKDROP_BLUR * back);
+        g.fill(window, gfx::rgba(0x000000, 0.5 * back));
         let body = rect(0.0, TITLE_H, w, h - TITLE_H);
         let cw = ((body.right - body.left) * CARD_SHARE_W).clamp(CARD_W, CARD_MAX_W).min(body.right - body.left - 32.0).max(480.0);
         let ch = ((body.bottom - body.top) * CARD_SHARE_H).clamp(CARD_H, CARD_MAX_H).min(body.bottom - body.top - 64.0).max(240.0);
@@ -1298,45 +1326,78 @@ impl App {
     fn theme_chips(&mut self, g: &Gfx, rows: &mut Rows, label: &str, side: u8, open: bool) {
         // Square tiles in the theme's own colour with its name at the bottom left in its own text colour
         // (2026-11-22; chips with a swatch before).
-        const CHIP_W: f32 = 88.0;
-        const CHIP_H: f32 = 88.0;
-        let r = rows.row_with(g, label, "", CHIP_H);
-        let chosen = match side {
+        // Up to 88 DIPs square, smaller (to 72) so a side's tiles fit one line, wrapping past that. Looker Pro's
+        // (Midnight, Darkroom, Ambient) carry Pro's star; in free Looker they're dimmed and offer Pro.
+        const GAP: f32 = 10.0;
+        let tiles: Vec<(usize, ThemeId)> = ThemeId::PICKER
+            .into_iter()
+            .enumerate()
+            .filter(|(_, id)| !((side == CHIPS_DARK && !id.theme().dark) || (side == CHIPS_LIGHT && id.theme().dark)))
+            .collect();
+        let inner_w = rows.w - ROW_CARD_PAD * 2.0;
+        let n = tiles.len().max(1) as f32;
+        let w = ((inner_w - GAP * (n - 1.0)) / n).floor().clamp(72.0, 88.0);
+        let per = (((inner_w + GAP) / (w + GAP)).floor() as usize).max(1);
+        let lines = tiles.len().div_ceil(per).max(1);
+        let r = rows.row_with(g, label, "", lines as f32 * (w + GAP) - GAP);
+        let chosen = shown_theme(match side {
             CHIPS_DARK => self.settings.theme_dark,
             CHIPS_LIGHT => self.settings.theme_light,
             _ => self.settings.theme,
-        };
-        let mut cx = r.left;
-        for (i, id) in ThemeId::PICKER.into_iter().enumerate() {
-            if (side == CHIPS_DARK && !id.theme().dark) || (side == CHIPS_LIGHT && id.theme().dark) {
-                continue;
-            }
-            let c = rect(cx, r.bottom, CHIP_W, CHIP_H);
+        });
+        let pro = crate::licence::pro();
+        for (k, &(i, id)) in tiles.iter().enumerate() {
+            let c = rect(r.left + (k % per) as f32 * (w + GAP), r.bottom + (k / per) as f32 * (w + GAP), w, w);
             let hit = Hit::ThemeChip(side | i as u8);
             if open {
                 self.hits.add(hit, c);
             }
             self.a11y_mark(hit, super::a11y::Mark::Selected(chosen == id));
             let st = self.state(hit, open);
+            let locked = id.pro() && !pro;
+            let dim = if locked { LOCKED_DIM + (LOCKED_HOVER - LOCKED_DIM) * st.hover } else { 1.0 };
             let (own, card) = (id.theme(), theme::raised());
             // The edge is a fill under the tile's (a stroke over it came out jagged on the corners): the accent, 2
             // DIPs, for the one in use; else a pixel of the controls' line, firmer under the pointer.
-            let c = rect(g.snap(c.left), g.snap(c.top), CHIP_W, CHIP_H);
+            let c = rect(g.snap(c.left), g.snap(c.top), w, w);
             let picked = chosen == id;
             let bw = if picked { 2.0 } else { g.px() };
             let edge = if picked { rgb(card.accent) } else { theme::mix(ui::control_line(), card.label, 0.6 * st.hover) };
+            if locked {
+                g.push_fade(dim, 1.0, 0.0, 0.0);
+            }
             g.fill_round(c, 8.0, edge);
-            let inner = rect(c.left + bw, c.top + bw, CHIP_W - 2.0 * bw, CHIP_H - 2.0 * bw);
-            g.fill_round(inner, 8.0 - bw, rgb(own.content));
+            let inner = rect(c.left + bw, c.top + bw, w - 2.0 * bw, w - 2.0 * bw);
+            let radius = 8.0 - bw;
+            if id == ThemeId::Ambient {
+                // Its page is the photo's: three photos' worth of it, in bands (the top and bottom ones squared
+                // where they meet the middle).
+                let band = (inner.bottom - inner.top) / 3.0;
+                let [a, b, z] = [0xE09050, 0x5FA060, 0x4A70D0].map(|m| rgb(theme::ambient_swatch(m)));
+                g.fill_round(rect(inner.left, inner.top, inner.right - inner.left, band + radius), radius, a);
+                g.fill_round(rect(inner.left, inner.bottom - band - radius, inner.right - inner.left, band + radius), radius, z);
+                g.fill(rect(inner.left, inner.top + band, inner.right - inner.left, band), b);
+            } else {
+                g.fill_round(inner, radius, rgb(own.content));
+            }
             // Hovered: a wash of the theme's own text colour over the tile, so it shows on dark and light tiles alike.
             if st.hover > 0.0 {
-                g.fill_round(inner, 8.0 - bw, gfx::rgba(own.text, 0.1 * st.hover));
+                g.fill_round(inner, radius, gfx::rgba(own.text, 0.1 * st.hover));
             }
             // The name on the tile's bottom, as far from it as from the left edge.
             let name = wide(id.label());
-            let nh = g.measure_height(&name, &g.fonts.body, CHIP_W).ceil();
-            g.text(&name, &g.fonts.body, rect(c.left + 10.0, c.bottom - 7.0 - nh, CHIP_W - 14.0, nh), rgb(own.text), Align::Left);
-            cx += CHIP_W + 10.0;
+            let nh = g.measure_height(&name, &g.fonts.body, w).ceil();
+            g.text(&name, &g.fonts.body, rect(c.left + 10.0, c.bottom - 7.0 - nh, w - 14.0, nh), rgb(own.text), Align::Left);
+            if locked {
+                g.pop_fade();
+            }
+            if id.pro() {
+                let s = super::landing::PRO_STAR_H;
+                let star = rect(g.snap(c.right - 9.0 - s), g.snap(c.top + 9.0), s, s);
+                if let Some(bmp) = self.pro_star(g, card.accent) {
+                    g.draw_bitmap(&bmp, star, 1.0);
+                }
+            }
         }
     }
 

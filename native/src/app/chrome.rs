@@ -379,6 +379,7 @@ impl App {
             Hit::Tool(Tool::Home) => "Home",
             Hit::DefaultHintClose => "Don't show this again",
             Hit::ProStar(_) => "Requires Looker Pro",
+            Hit::ThemeChip(c) if super::page::locked_chip(c) => "Requires Looker Pro",
             Hit::Tool(Tool::Strip) => "Thumbnails (Ctrl+Shift+T)",
             Hit::Tool(Tool::Info) => "Info panel (Ctrl+I)",
             Hit::Tool(Tool::ClosePreview) => "Close the preview (Alt+P)",
@@ -590,6 +591,7 @@ impl App {
         // fill goes there). Not while the window is inactive: Windows swaps the blur for a flat light grey then, so
         // Looker draws solid over it ("super bright" inactive), in the colours the active window
         // comes to over the blur (`theme::glass_inactive_variant`).
+        let ambient_moving = self.step_ambient();
         theme::set_glass(g.glass() && self.fullscreen.is_none(), self.active, g.space().is_scrgb());
         crate::trace::early(|| {
             format!("launch: frame active={} glass={} chain_alpha={} warp={} scrgb={} {}x{}", self.active, theme::glass(), g.glass(), g.is_warp(), g.space().is_scrgb(), self.client_w, self.client_h)
@@ -724,7 +726,7 @@ impl App {
             self.a11y_publish(t, texts_at_page, texts_at_overlays);
         }
         self.pump_thumbs();
-        if other_moving || text_moving || crate::ui::caret_trail_moving() || self.view.animating() || self.fades.moving || overlays_moving || card_moving || strip_moving || sliding || self.clean_moving() || page_moving || self.fade.is_some() || self.video_animating() || self.motion_animating() || self.audio_animating() || self.archive_animating() || self.model_animating() {
+        if ambient_moving || other_moving || text_moving || crate::ui::caret_trail_moving() || self.view.animating() || self.fades.moving || overlays_moving || card_moving || strip_moving || sliding || self.clean_moving() || page_moving || self.fade.is_some() || self.video_animating() || self.motion_animating() || self.audio_animating() || self.archive_animating() || self.model_animating() {
             self.invalidate();
         }
     }

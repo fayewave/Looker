@@ -4,6 +4,7 @@
 
 mod a11y;
 mod accent;
+mod ambient;
 mod archive;
 mod actions;
 mod batchedit;
@@ -810,6 +811,8 @@ pub struct App {
     info: Option<FileInfo>,
     view: View,
     first_image_traced: bool,
+    /// The Ambient theme's page, following the photo (app/ambient.rs).
+    ambient: ambient::Ambient,
 
     hits: ui::Hits<Hit>,
     fades: ui::Fades<Hit>,
@@ -1871,7 +1874,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
         settings.follow_windows(); // Match Windows: the dark or light pick, as Windows is now
         theme::set_accent(settings.accent);
         theme::set_custom(settings.accent_custom);
-        theme::set(settings.theme);
+        theme::set(page::shown_theme(settings.theme));
         set_date_columns(settings.date_show_date, settings.date_show_time, settings.date_two_digit_year, settings.date_pad, settings.date_align);
         page::apply_frame_colours(hwnd);
         let glass = page::set_backdrop(hwnd, if page::transparency_on() { settings.backdrop } else { settings::Backdrop::Off });
@@ -1904,6 +1907,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             info: None,
             view: View::new(),
             first_image_traced: false,
+            ambient: ambient::Ambient::default(),
             hits: ui::Hits::new(),
             fades: ui::Fades::new(),
             menu: None,
