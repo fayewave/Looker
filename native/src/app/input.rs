@@ -1778,8 +1778,19 @@ impl App {
                     // in a viewer window of its own; a folder too when this is a viewer window.
                     let window = matches!(launch, crate::instance::Launch::Explorer | crate::instance::Launch::File(_))
                         || (self.view_only && matches!(launch, crate::instance::Launch::Folder(_)));
-                    self.activated(launch);
+                    // Opened once the sender has its answer: inside its SendMessage every outgoing COM call fails
+                    // (RPC_E_CANTCALLOUT_ININPUTSYNCCALL), so the folder went unregistered in the shell's window list
+                    // and the next "Show in folder" there relaunched it and hung its caller 20 s (shellwindow.rs).
+                    let boxed = Box::into_raw(Box::new(launch));
+                    if PostMessageW(Some(self.hwnd), WM_ACTIVATED, WPARAM(0), LPARAM(boxed as isize)).is_err() {
+                        self.activated(*Box::from_raw(boxed));
+                    }
                     Some(LRESULT(if window { 2 } else { 1 }))
+                }
+                WM_ACTIVATED => {
+                    let launch = Box::from_raw(lp.0 as *mut crate::instance::Launch);
+                    self.activated(*launch);
+                    Some(LRESULT(0))
                 }
                 crate::pages::WM_PAGE_RENDERED => {
                     self.on_pages_rendered();

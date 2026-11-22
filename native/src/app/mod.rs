@@ -127,6 +127,8 @@ const DEFAULT_H: f32 = 800.0;
 
 const WM_LISTED: u32 = WM_APP + 2;
 const WM_GPU_READY: u32 = WM_APP + 3;
+/// A hand-over from another launch (boxed `instance::Launch`), posted to itself out of the sender's WM_COPYDATA.
+const WM_ACTIVATED: u32 = WM_APP + 52;
 const TIMER_UPGRADE: usize = 1;
 const TIMER_TRACE: usize = 2;
 const TIMER_TOOLTIP: usize = 5;
