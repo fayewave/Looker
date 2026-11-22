@@ -3,8 +3,8 @@
 //! shell's list of folder windows (`IShellWindows`) and asks its view to select the file. With none there it opens
 //! the folder through its default verb (Looker's, with "Open folders in Looker" on) and polls the list for 20 s
 //! before giving up, blocking the caller's thread all that time. Explorer's windows are in that list; Looker puts
-//! its own there too, at the folder its explorer shows (`OnNavigate` as it moves), and takes `SelectItem` as
-//! "select this file" (`WM_SHELL_SELECT`). After RegShellWindow's demo (fafalone/RegShellWindow). Only while "Open
+//! its own there too, once per folder its panes show (`App::update_shell_window`), and takes `SelectItem` as
+//! "select this file" in the pane showing it (`WM_SHELL_SELECT`, `reveal_from_shell`). After RegShellWindow's demo (fafalone/RegShellWindow). Only while "Open
 //! folders in Looker" is on: otherwise Explorer is the folder handler and a "Show in folder" must go to it, not to a
 //! Looker window that happens to show the folder.
 //!

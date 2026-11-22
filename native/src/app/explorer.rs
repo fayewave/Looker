@@ -544,8 +544,11 @@ pub(super) struct Explorer {
     pub(super) device_open: Option<(PathBuf, PathBuf)>,
     /// A file to select once the folder showing is listed ("Show in folder" from another app).
     pub(super) reveal_next: Option<PathBuf>,
-    /// Looker's window in the shell's list of folder windows (`shellwindow.rs`), while folders open in Looker.
-    pub(super) shell_window: Option<super::shellwindow::Registered>,
+    /// Looker's window in the shell's list of folder windows (`shellwindow.rs`), while folders open in Looker: once
+    /// per folder its panes show (every pane, not only the one with the keys: a "Show in folder" for the other
+    /// pane's folder went unfound, relaunched it and hung its caller 20 s). Stays with the window's `Explorer`
+    /// (not swapped with panes).
+    pub(super) shell_windows: Vec<super::shellwindow::Registered>,
     /// Bring this view row into view on the next frame.
     pub(super) reveal: Option<usize>,
     pub(super) scroll: f32,
@@ -753,7 +756,7 @@ impl Explorer {
             search: None,
             device_open: None,
             reveal_next: None,
-            shell_window: None,
+            shell_windows: Vec::new(),
             reveal: None,
             scroll: 0.0,
             anim: None,
@@ -3950,29 +3953,45 @@ impl App {
         if i == self.explorer.active_tab { self.explorer.place.clone() } else { self.explorer.tabs.get(i).and_then(|t| t.place.clone()) }
     }
 
-    /// Keeps Looker's window in the shell's list of folder windows at the folder showing, so another app's "Show in
-    /// folder" finds it and selects the file here (`shellwindow.rs`). Only while folders open in Looker (else that
-    /// belongs to Explorer), only the installed package (or `LOOKER_SHELL_WINDOW` set, for tests).
+    /// Keeps Looker's window in the shell's list of folder windows at each folder its panes show, so another app's
+    /// "Show in folder" finds it and selects the file here (`shellwindow.rs`). The same whichever pane is swapped in
+    /// (`with_parked`): the set is the pane with the keys' and the parked panes'. Only while folders open in Looker
+    /// (else that belongs to Explorer), only the installed package (or `LOOKER_SHELL_WINDOW` set, for tests).
     pub(super) fn update_shell_window(&mut self) {
         let test = std::env::var_os("LOOKER_SHELL_WINDOW").is_some();
         let wanted = self.explorer_shown() && crate::licence::pro() && (test || (crate::store::packaged() && crate::folderhandler::enabled()));
-        let folder = self.explorer.folder().filter(|_| wanted);
-        match (folder, &mut self.explorer.shell_window) {
-            (None, Some(_)) => self.explorer.shell_window = None,
-            (Some(f), Some(r)) => {
-                if !explorer::same_path(&r.folder(), &f) {
-                    r.navigate(&f);
+        let mut folders: Vec<PathBuf> = Vec::new();
+        if wanted {
+            let parked = self.dual.as_ref().map(|d| d.parked.iter().map(|p| p.ex.folder()).collect::<Vec<_>>()).unwrap_or_default();
+            for f in std::iter::once(self.explorer.folder()).chain(parked).flatten() {
+                if !folders.iter().any(|g| explorer::same_path(g, &f)) {
+                    folders.push(f);
                 }
             }
-            (Some(f), None) => self.explorer.shell_window = super::shellwindow::register(self.hwnd, &f),
-            (None, None) => {}
+        }
+        let hwnd = self.hwnd;
+        let regs = &mut self.explorer.shell_windows;
+        regs.retain(|r| folders.iter().any(|f| explorer::same_path(&r.folder(), f)));
+        for f in folders {
+            if !regs.iter().any(|r| explorer::same_path(&r.folder(), &f)) {
+                if let Some(r) = super::shellwindow::register(hwnd, &f) {
+                    regs.push(r);
+                }
+            }
         }
     }
 
-    /// "Show in folder" from another app: the file selected in the explorer, its folder opened if it isn't showing.
+    /// "Show in folder" from another app: the file selected in the pane showing its folder (that pane takes the
+    /// keys), else its folder opened in the pane with the keys.
     pub(super) fn reveal_from_shell(&mut self, file: PathBuf) {
         let Some(dir) = file.parent().map(Path::to_path_buf) else { return };
-        let here = self.explorer.folder().is_some_and(|f| explorer::same_path(&f, &dir));
+        let shows = |e: &Explorer| e.folder().is_some_and(|f| explorer::same_path(&f, &dir));
+        if !shows(&self.explorer) {
+            if let Some(i) = self.dual.as_ref().and_then(|d| d.parked.iter().position(|p| shows(&p.ex))) {
+                self.focus_pane(i);
+            }
+        }
+        let here = shows(&self.explorer);
         if here {
             if let Some(i) = self.explorer.index_of(&file) {
                 let e = &mut self.explorer;

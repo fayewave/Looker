@@ -1993,7 +1993,7 @@ impl App {
                     None
                 }
                 WM_DESTROY => {
-                    self.explorer.shell_window = None; // out of the shell's list of folder windows
+                    self.explorer.shell_windows.clear(); // out of the shell's list of folder windows
                     self.leave_video(); // remembers where a long one was; stops the sound now, and traces its counts
                     crate::shell_icons::forget(self.hwnd);
                     crate::foldersize::forget_window(self.hwnd.0 as isize);
