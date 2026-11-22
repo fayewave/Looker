@@ -2922,7 +2922,8 @@ impl App {
                     self.explorer_filter_changed();
                 }
             }
-            (EField::Filter, VK_RETURN) if !self.explorer.filter.edit.units().is_empty() && self.searchable_root().is_some() => {
+            // Free Looker still goes on (it offers Pro); Pro only with Settings > Explorer's switch on.
+            (EField::Filter, VK_RETURN) if !self.explorer.filter.edit.units().is_empty() && self.searchable_root().is_some() && (!crate::licence::pro() || self.settings.enter_searches) => {
                 self.explorer_blur_field();
                 self.explorer_search();
             }
@@ -4849,8 +4850,8 @@ impl App {
 
     /// A drag moved: the folder it rests on starts its spring-loading time again when it changes.
     fn spring_follow(&mut self) {
-        // Spring-loaded folders are Looker Pro's.
-        if !crate::licence::pro() {
+        // Spring-loaded folders are Looker Pro's (and its switch in Settings > Explorer).
+        if !crate::licence::pro() || !self.settings.spring_folders {
             return;
         }
         // Not the folder showing (the list's own drop target), in the pane the pointer is over.
@@ -5365,7 +5366,7 @@ impl App {
             }
             // Space: browse mode's preview under the list slides up on the file under the pointer or the cursor's,
             // or back down; with the keys in the explorer, or the pointer over one of its files.
-            VK_SPACE if !ctrl && self.preview_below() && (self.explorer.focused || matches!(self.hover, Some(Hit::ExplorerRow(_)))) => {
+            VK_SPACE if !ctrl && self.settings.space_previews && self.preview_below() && (self.explorer.focused || matches!(self.hover, Some(Hit::ExplorerRow(_)))) => {
                 self.preview_space();
                 return Some(LRESULT(0));
             }

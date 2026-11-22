@@ -186,8 +186,9 @@ impl App {
     /// Shows one of the explorer's menus with Windows' rows for `target` at its end: from the cache now if this
     /// kind of item in this folder was asked before, else when they arrive.
     pub(super) fn show_menu_with_shell(&mut self, kind: MenuKind, own: Vec<Entry<Action>>, x: f32, y: f32, target: Target) {
-        // Windows' own items are Looker Pro's: free Looker shows its own only.
-        if !crate::licence::pro() {
+        // Windows' own items are Looker Pro's: free Looker shows its own only, as Pro does with Settings > Explorer's
+        // switch off.
+        if !crate::licence::pro() || !self.settings.shell_menu_items {
             self.show_menu(kind, own, x, y);
             return;
         }

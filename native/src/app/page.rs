@@ -48,6 +48,23 @@ const LOCKED_HOVER: f32 = 0.8;
 
 const STORE: &str = "ms-windows-store://pdp/?productid=9NV130N4C2GZ";
 
+/// A Looker Pro feature shown among the settings for what it is (`Setting::Showcase`): its row's label and hint, and
+/// what Looker Pro's offer calls it.
+pub(super) struct Showcased {
+    pub label: &'static str,
+    pub hint: &'static str,
+    pub offer: &'static str,
+}
+
+/// Looker Pro's features without a switch of their own, by index: General's 0, Explorer's 1-4.
+pub(super) const SHOWCASE: [Showcased; 5] = [
+    Showcased { label: "Explorer windows", hint: "Ctrl+N, Win+E and Looker's menu open the file explorer in a window of its own, with tabs", offer: "Explorer windows" },
+    Showcased { label: "Split panes", hint: "Drag a tab to any edge: up to twelve panes side by side, each with its own preview", offer: "More than one pane" },
+    Showcased { label: "Every File Explorer view", hint: "List, Tiles, Small to Extra large icons and Columns beside Details; Ctrl+wheel steps through them", offer: "File Explorer's views" },
+    Showcased { label: "Batch rename", hint: "Rename many files at once: find and replace, numbering, dates and patterns, with a preview of every name", offer: "Renaming several files at once" },
+    Showcased { label: "Compress to ZIP or 7z", hint: "Straight from a file's right-click menu, beside Extract", offer: "Compressing files into a zip or 7z" },
+];
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Setting {
     Wheel,
@@ -74,6 +91,15 @@ pub(super) enum Setting {
     OpenFolders,
     /// The search index (`index.rs`).
     SearchIndex,
+    /// Looker Pro's switches: Folder sizes, Windows' right-click items, spring-loaded folders,
+    /// Enter searching every folder inside, Space previewing the file under the pointer.
+    FolderSizes,
+    ShellItems,
+    Spring,
+    EnterSearch,
+    SpacePreview,
+    /// A Looker Pro feature shown in Settings for what it is (`SHOWCASE`): locked in free Looker, "Included" with Pro.
+    Showcase(u8),
     /// Settings > Looker Pro's "Use Looker Pro" (owners only: off pauses Pro, `licence::set_paused`).
     UsePro,
     /// The Subtitle styles card's (`substyle.rs`): the style in use's font, weight, box, italics, file colours.
@@ -743,6 +769,30 @@ impl App {
                     crate::index::ensure_started();
                 }
             }
+            // Looker Pro's: free Looker offers it.
+            Setting::FolderSizes | Setting::ShellItems | Setting::Spring | Setting::EnterSearch | Setting::SpacePreview | Setting::Showcase(_) if !crate::licence::pro() => {
+                let what = match which {
+                    Setting::FolderSizes => "Folder sizes",
+                    Setting::ShellItems => "Windows' own items in Looker's menus",
+                    Setting::Spring => "Folders that spring open under a drag",
+                    Setting::EnterSearch => "Searching every folder inside this one",
+                    Setting::SpacePreview => "The preview under the list",
+                    Setting::Showcase(i) => SHOWCASE.get(i as usize).map_or("This", |f| f.offer),
+                    _ => "This",
+                };
+                self.offer_pro(what);
+                return;
+            }
+            Setting::FolderSizes => {
+                self.toggle_folder_sizes();
+                return;
+            }
+            Setting::ShellItems => s.shell_menu_items = !s.shell_menu_items,
+            Setting::Spring => s.spring_folders = !s.spring_folders,
+            Setting::EnterSearch => s.enter_searches = !s.enter_searches,
+            Setting::SpacePreview => s.space_previews = !s.space_previews,
+            // With Pro it's simply there: nothing to switch.
+            Setting::Showcase(_) => return,
             Setting::VideoMuted => s.video_start_muted = !s.video_start_muted,
             Setting::VideoResume => s.video_resume = !s.video_resume,
             _ => {}
@@ -1056,8 +1106,16 @@ impl App {
         self.text_button(g, r, "Set as default", Hit::PageLink(link::DEFAULT_APP), ui::Kind::Standard, open);
         let r = rows.switch_row(g, "Remember window size and position", "");
         self.switch(g, r, Setting::Window, self.settings.remember_window, open);
+        self.showcase(g, rows, 0, open);
         let r = rows.switch_row(g, "Show recent files on Home", "Turning this off also clears the list");
         self.switch(g, r, Setting::Recents, self.settings.recents_enabled, open);
+    }
+
+    /// A Looker Pro feature's row for what it is (`SHOWCASE[i]`): locked in free Looker (a click offers Pro),
+    /// "Included" with Pro.
+    fn showcase(&mut self, g: &Gfx, rows: &mut Rows, i: u8, open: bool) {
+        let Some(f) = SHOWCASE.get(i as usize) else { return };
+        self.pro_switch(g, rows, f.label, f.hint, Setting::Showcase(i), true, open);
     }
 
     /// The explorer's settings (a section of their own, under General), each Looker Pro's: with
@@ -1072,15 +1130,29 @@ impl App {
             let on = self.settings.open_in_preview;
             self.pro_switch(g, rows, "Open files in the preview", "Double-clicking a photo or video opens it in the preview pane instead of a new window", Setting::OpenInPreview, on, open);
         }
+        // Explorer windows only (taskicon.rs), so Looker Pro's.
+        let on = self.settings.taskbar_folder_icon;
+        self.pro_switch(g, rows, "Folder icon on the taskbar", "Each window's taskbar button shows the icon of the folder it has open, as File Explorer's does", Setting::TaskbarIcon, on, open);
+        // Looker Pro's features among the settings: switches where there's something to switch,
+        // the rest shown for what they are.
+        self.showcase(g, rows, 1, open);
+        self.showcase(g, rows, 2, open);
+        let on = crate::licence::pro() && self.settings.explorer_folder_sizes;
+        self.pro_switch(g, rows, "Folder sizes", "The Size column adds up everything inside each folder, and keeps up as files change", Setting::FolderSizes, on, open);
         // What it holds now, once it holds anything.
         let mb = crate::index::bytes() >> 20;
         let held = if mb > 0 { format!(" Now {mb} MB in memory.") } else { String::new() };
         let desc = format!("Instant search across your drives, built quietly in the background.{held}");
         let on = self.settings.search_index;
         self.pro_switch(g, rows, "Search index", &desc, Setting::SearchIndex, on, open);
-        // Explorer windows only (taskicon.rs), so Looker Pro's.
-        let on = self.settings.taskbar_folder_icon;
-        self.pro_switch(g, rows, "Folder icon on the taskbar", "Each window's taskbar button shows the icon of the folder it has open, as File Explorer's does", Setting::TaskbarIcon, on, open);
+        let on = crate::licence::pro() && self.settings.enter_searches;
+        self.pro_switch(g, rows, "Enter searches every folder inside", "Type in the filter and press Enter to find files anywhere under the folder you're in. Off, the filter only filters", Setting::EnterSearch, on, open);
+        let on = crate::licence::pro() && self.settings.shell_menu_items;
+        self.pro_switch(g, rows, "Windows' items in right-click menus", "Other apps' menu items (7-Zip, your editors, cloud apps) at the end of Looker's own menus", Setting::ShellItems, on, open);
+        let on = crate::licence::pro() && self.settings.spring_folders;
+        self.pro_switch(g, rows, "Spring-loaded folders", "Hold a drag over a folder and it opens, so you can drop deeper inside", Setting::Spring, on, open);
+        self.showcase(g, rows, 3, open);
+        self.showcase(g, rows, 4, open);
     }
 
     /// How any file shows (Photos until 3.1.10.0, 2026-11-20: its rows were never photos' alone), the
@@ -1092,6 +1164,8 @@ impl App {
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Zoom, open);
         let r = rows.switch_row(g, "Click a photo to hide everything else", "The toolbar, panels and status bar fade away; click again to bring them back. A double-click still zooms");
         self.switch(g, r, Setting::CleanClick, self.settings.click_hides_ui, open);
+        let on = crate::licence::pro() && self.settings.space_previews;
+        self.pro_switch(g, rows, "Space shows the file under the pointer", "In the file explorer, Space opens the preview under the list on the file you're pointing at, and closes it again", Setting::SpacePreview, on, open);
         let r = rows.row(g, "Slideshow speed", "How long each photo stays on screen");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Slideshow, open);
         let r = rows.switch_row(g, "Show other files in the thumbnail strip", "Files Looker can't open appear greyed out, and the arrow keys stop on them too");
@@ -1395,8 +1469,18 @@ impl App {
         // Up to `LOCKED_HOVER`, not full (full read as too bright).
         let dim = LOCKED_DIM + (LOCKED_HOVER - LOCKED_DIM) * hov;
         let r = rows.pro_row(g, label, hint, if locked { dim } else { 1.0 });
-        let sw = right_part(r, ui::SWITCH_W, ui::SWITCH_H);
-        if locked {
+        let mut sw = right_part(r, ui::SWITCH_W, ui::SWITCH_H);
+        if !locked && matches!(which, Setting::Showcase(_)) {
+            // With Pro a showcase row has nothing to switch: a tick and "Included" where the switch would be,
+            //  the star before them.
+            let t = theme::raised();
+            let word = wide("Included");
+            let tw = g.measure(&word, &g.fonts.body).ceil();
+            let w = 16.0 + 6.0 + tw;
+            sw = rect(sw.right - w, r.top, w, r.bottom - r.top);
+            g.text(&[0xE73E], &g.fonts.small_icons, rect(sw.left, sw.top, 16.0, sw.bottom - sw.top), rgb(t.accent), Align::Center);
+            g.text(&word, &g.fonts.body, rect(sw.left + 22.0, sw.top, tw + 2.0, sw.bottom - sw.top), rgb(t.label), Align::Left);
+        } else if locked {
             let id = Hit::Toggle(which);
             if open {
                 self.hits.add(id, r);

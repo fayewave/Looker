@@ -1159,17 +1159,7 @@ impl App {
             (Action::ToggleSubfolders, _) => self.toggle_subfolders(),
             (Action::ToggleHidden, _) => self.toggle_hidden(),
             (Action::ToggleFolderSizes, _) if !crate::licence::pro() => self.offer_pro("Folder sizes"),
-            (Action::ToggleFolderSizes, _) => {
-                self.settings.explorer_folder_sizes = !self.settings.explorer_folder_sizes;
-                settings::save(&self.settings);
-                if self.settings.explorer_folder_sizes {
-                    self.request_folder_sizes();
-                } else {
-                    crate::foldersize::forget_window(self.hwnd.0 as isize);
-                    self.clear_folder_sizes();
-                }
-                self.invalidate();
-            }
+            (Action::ToggleFolderSizes, _) => self.toggle_folder_sizes(),
             (Action::ToggleSection(sec), _) => self.toggle_section(sec),
             (Action::FilterTerm(field, i), _) => self.filter_term(field, i),
             (Action::ClearFilterTerms, _) => self.clear_filter_terms(),

@@ -38,6 +38,19 @@ impl App {
         filled
     }
 
+    /// Folder sizes on or off (the view menu's, Settings > Explorer's; Looker Pro's: callers offer Pro first).
+    pub(super) fn toggle_folder_sizes(&mut self) {
+        self.settings.explorer_folder_sizes = !self.settings.explorer_folder_sizes;
+        crate::settings::save(&self.settings);
+        if self.settings.explorer_folder_sizes {
+            self.request_folder_sizes();
+        } else {
+            crate::foldersize::forget_window(self.hwnd.0 as isize);
+            self.clear_folder_sizes();
+        }
+        self.invalidate();
+    }
+
     /// Asks for the sizes of the folders listed now (Folder sizes turned on, the Size column shown, F5).
     pub(super) fn request_folder_sizes(&mut self) {
         let mut rows = std::mem::take(&mut self.explorer.rows);
