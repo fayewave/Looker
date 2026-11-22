@@ -126,6 +126,12 @@ pub fn init_text() -> Result<Text> {
 }
 
 impl Text {
+    /// The same DirectWrite factory and fonts for another window (device-independent, and every window is on the
+    /// UI thread).
+    pub fn share(&self) -> Text {
+        Text { dwrite: self.dwrite.clone(), inter: self.inter.clone(), inter_family: self.inter_family.clone(), inter_strong: self.inter_strong.clone() }
+    }
+
     /// The family holding `weight`: SemiBold's from 600 up, else Medium's.
     pub fn family(&self, weight: DWRITE_FONT_WEIGHT) -> PCWSTR {
         PCWSTR(if weight.0 >= DWRITE_FONT_WEIGHT_SEMI_BOLD.0 { self.inter_strong.as_ptr() } else { self.inter_family.as_ptr() })
@@ -454,6 +460,21 @@ impl Gfx {
     /// Shows what `draw_on` drew (after this frame's `end`).
     pub fn present_surface(&self, s: &Surface) -> Result<()> {
         unsafe { s.swap.Present(0, DXGI_PRESENT(0)).ok() }
+    }
+
+    /// This window's hardware device, with a device context of its own, and its fonts, for a new window
+    /// (a window made with a device of its own spent ~90 ms on its first frame, compiling effects and
+    /// caching glyphs again, while a row's burst stood still). None on WARP (that one's swapped out soon).
+    pub fn share_device(&self) -> Option<(Device, Text)> {
+        if self.dev.warp {
+            return None;
+        }
+        unsafe {
+            let d2d = self.dev.dc.GetDevice().ok()?;
+            let dc = d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE).ok()?;
+            dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            Some((Device { d3d: self.dev.d3d.clone(), dc, warp: false }, self.text.share()))
+        }
     }
 
     pub fn attach(dev: Device, text: Text, hwnd: HWND, width: u32, height: u32, dpi: f32, space: Space, glass: bool) -> Result<Gfx> {

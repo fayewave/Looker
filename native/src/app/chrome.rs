@@ -568,6 +568,14 @@ impl App {
             return;
         }
         crate::motion::refresh();
+        // `LOOKER_PERF_LOG`: a slow frame's parts (a new window's first frame took ~90 ms).
+        let rt0 = std::time::Instant::now();
+        let mut laps: Vec<(&str, f64)> = Vec::new();
+        let mut lap = |what: &'static str| {
+            if crate::trace::perf_on() {
+                laps.push((what, rt0.elapsed().as_secs_f64() * 1e3));
+            }
+        };
         self.sync_title();
         self.hits.clear();
         self.a11y_marks.clear();
@@ -587,6 +595,7 @@ impl App {
         self.prepare_text();
         self.prepare_subtitles(&g);
         self.prepare_style_preview(&g);
+        lap("prepared");
         // Acrylic: the page see-through over Windows' backdrop, clear under the explorer's card (its own see-through
         // fill goes there). Not while the window is inactive: Windows swaps the blur for a flat light grey then, so
         // Looker draws solid over it ("super bright" inactive), in the colours the active window
@@ -604,6 +613,7 @@ impl App {
             keep.extend(self.band_rects());
         }
         g.begin(self.theme().content, theme::page_alpha(), hole, &keep);
+        lap("begun");
         // Bottom to top: hits added later win.
         // The preview closed: the explorer is the whole window and nothing of the preview is drawn; closing or
         // opening, the explorer is drawn over it (after its bars) as it slides, and it fades into the page.
@@ -622,6 +632,7 @@ impl App {
             a.draw_viewport_photo(&mut g)
         });
         let photo = !hidden && self.draw_viewport_photo(&mut g);
+        lap("photo");
         // The UI layer starts here, once (under HDR, the 8-bit layer over the photo layer): without it the UI went
         // into the photo layer, washed out, and frames failed to present (3.0.14.0's frozen window). With no photo
         // anywhere it's opaque in the page's colour.
@@ -632,11 +643,13 @@ impl App {
         g.push_fade(ui_k, 1.0, 0.0, 0.0);
         let editing = self.edit.is_some();
         let info_moving = !editing && !hidden && self.draw_info(&g);
+        lap("viewport ui + info");
         // The explorer's hover highlights end at once, no fade out.
         self.fades.instant_out = true;
         let mut card_moving = info_moving | (!editing && gone <= 0.0 && self.draw_explorer(&g));
         self.fades.instant_out = false;
         let strip_moving = !editing && !hidden && self.draw_strip(&g);
+        lap("explorer + strip");
         let other_moving = self.draw_other_bands(|a| {
                 a.draw_viewport_ui(&mut g, ui_k);
                 g.push_fade(ui_k, 1.0, 0.0, 0.0);
@@ -678,6 +691,7 @@ impl App {
             }
         }
         self.update_media();
+        lap("other bands + bars");
         if self.chrome() && ui_on && !editing && !hidden {
             self.draw_toolbar(&g);
             self.draw_status(&g);
@@ -695,6 +709,7 @@ impl App {
         // The Settings card blurs and dims all of that; the title bar stays over it, as VEIL's screenshot app's does.
         let texts_at_page = g.texts.borrow().as_ref().map_or(0, Vec::len);
         let page_moving = self.draw_page(&mut g);
+        lap("toolbar, status, page");
         // Looker Pro's page coming on the wave (app/wave.rs).
         let page_moving = page_moving | self.draw_wave(&g, super::wave::Layer::Card);
         if self.chrome() && ui_on {
@@ -715,6 +730,7 @@ impl App {
         let card_moving = card_moving | self.draw_wave(&g, super::wave::Layer::Window);
         let texts_at_overlays = g.texts.borrow().as_ref().map_or(0, Vec::len);
         let overlays_moving = self.draw_overlays(&g);
+        lap("title, overlays");
         // A theme change: the old theme's last frame fading out over this one (`apply_theme`).
         const THEME_FADE_SECS: f32 = 0.32;
         let theme_moving = match self.theme_fade {
@@ -733,6 +749,11 @@ impl App {
             crate::trace::mark(format!("present failed: {e}"));
         }
         self.present_menu_popup(&g);
+        lap("ended");
+        if let Some(&(_, total)) = laps.last().filter(|l| l.1 > 30.0) {
+            let parts: Vec<String> = laps.iter().map(|(w, ms)| format!("{w} {ms:.1}")).collect();
+            crate::trace::perf(format!("slow frame {total:.1} ms: {}", parts.join(", ")));
+        }
         let texts = g.texts.borrow_mut().take();
         self.gfx = Some(g);
         if let Some(t) = texts {

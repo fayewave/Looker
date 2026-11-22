@@ -34,6 +34,14 @@ pub(super) const TIMER_RESEARCH: usize = 30;
 /// A row opened into a Looker View window: the window opens this long after the row's burst starts, so the burst is
 /// seen (opening the window holds the UI thread every window shares, and the new window lands over the row).
 pub(super) const TIMER_VIEWER_OPEN: usize = 31;
+
+/// What `read_places` read last, for every window (all on the UI thread): Places' folders and the drives, the cloud
+/// folders, the mapped network drives. A window opening takes them at once; F5 reads them again.
+type PlacesRead = ((Vec<(String, PathBuf, u16)>, Vec<Row>), Vec<explorer::CloudPlace>, Vec<Row>);
+
+thread_local! {
+    static PLACES_READ: std::cell::RefCell<Option<PlacesRead>> = const { std::cell::RefCell::new(None) };
+}
 const VIEWER_OPEN_MS: u32 = 140;
 /// The explorer edge's sticky change between the card and browse mode: how far a snap overshoots, and how long a
 /// bounce swings.
@@ -1895,8 +1903,10 @@ impl App {
             self.explorer_list(p, true);
         }
         self.columns_refresh();
-        // The open trees list their folders again too, and the drives are read again.
+        // The open trees list their folders again too, and the drives are read again (not taken from another
+        // window's last read).
         self.explorer.places = None;
+        PLACES_READ.with(|p| *p.borrow_mut() = None);
         self.explorer.children.remove(NET_KEY);
         let open: Vec<String> = self.explorer.expanded.iter().cloned().collect();
         for k in open {
@@ -2656,6 +2666,22 @@ impl App {
         }
     }
 
+    /// The row's Looker View window has just been made (hidden, before the burst drew): the burst and the wait to
+    /// show the window start now.
+    pub(super) fn restart_launch_clock(&mut self) {
+        let now = std::time::Instant::now();
+        if let Some(l) = self.explorer.launch.as_mut() {
+            l.1 = now;
+        }
+        if let Some(d) = self.viewer_due.as_mut() {
+            d.1 = now;
+            unsafe {
+                SetTimer(Some(self.hwnd), TIMER_VIEWER_OPEN, VIEWER_OPEN_MS, None);
+            }
+        }
+        self.invalidate();
+    }
+
     /// After each frame: the Looker View window asked for opens once its row's burst has shown for `VIEWER_OPEN_MS`.
     /// The burst's frames keep the message queue busy, which holds the timer off (it's only the fallback).
     pub(super) fn viewer_open_check(&mut self) {
@@ -3396,6 +3422,13 @@ impl App {
         if self.explorer.places.is_some() {
             return;
         }
+        // Another window read them: taken at once (a new window spent ~70 ms of its first frame here).
+        if let Some((places, cloud, net)) = PLACES_READ.with(|p| p.borrow().clone()) {
+            self.explorer.places = Some(places);
+            self.explorer.cloud = cloud;
+            self.explorer.net_drives = net;
+            return;
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         let hwnd = self.hwnd.0 as isize;
         let spawned = std::thread::Builder::new()
@@ -3419,6 +3452,14 @@ impl App {
         self.explorer.net_drives = explorer::network_drives_of(&drives);
         self.explorer.places = Some((explorer::known_places(), drives));
         self.explorer.cloud = explorer::cloud_places();
+        self.keep_places_read();
+    }
+
+    /// This window's places, as every window's last read (`PLACES_READ`).
+    fn keep_places_read(&self) {
+        if let Some(places) = self.explorer.places.clone() {
+            PLACES_READ.with(|p| *p.borrow_mut() = Some((places, self.explorer.cloud.clone(), self.explorer.net_drives.clone())));
+        }
     }
 
     /// The drives with their labels, from `read_places`' thread: swapped in when they differ.
@@ -3428,6 +3469,7 @@ impl App {
         if !same {
             *old = drives.clone();
             self.explorer.net_drives = explorer::network_drives_of(&drives);
+            self.keep_places_read();
             self.invalidate();
         }
     }

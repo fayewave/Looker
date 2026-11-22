@@ -1746,7 +1746,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     unsafe {
         // A window asked for another: opened with no App borrowed, as creating it sends messages back (multi.rs).
         if msg == multi::WM_NEW_WINDOW {
-            multi::open(Box::from_raw(lp.0 as *mut multi::NewWindow));
+            let t = std::time::Instant::now();
+            let prepared = multi::open(Box::from_raw(lp.0 as *mut multi::NewWindow), hwnd);
+            crate::trace::perf(format!("new window made in {:.1} ms", t.elapsed().as_secs_f64() * 1e3));
+            // A row's window, made before its burst's first frame: the burst (and the wait to show the window)
+            // count from now, so making it took none of them.
+            let asker = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut App;
+            if prepared && !asker.is_null() {
+                (*asker).restart_launch_clock();
+            }
+            return LRESULT(0);
+        }
+        // A Looker View window made hidden for a row: shown with no App borrowed, as showing it activates it.
+        if msg == multi::WM_SHOW_PREPARED {
+            let t = std::time::Instant::now();
+            multi::show_prepared();
+            crate::trace::perf(format!("prepared window shown in {:.1} ms", t.elapsed().as_secs_f64() * 1e3));
             return LRESULT(0);
         }
         let app = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut App;
@@ -1812,6 +1827,8 @@ pub type GfxReady = Option<(gfx::Sendable<(gfx::Device, gfx::Text)>, Option<Deco
 enum GfxSource {
     Thread(std::thread::JoinHandle<GfxReady>),
     Now,
+    /// Another window's hardware device and fonts (`Gfx::share_device`): already warm, so the first frame is quick.
+    Shared(gfx::Device, gfx::Text),
 }
 
 /// What a window opens with.
@@ -1829,6 +1846,8 @@ struct Opening {
     first: bool,
     /// A Looker View window (multi.rs).
     view_only: bool,
+    /// Made but not shown: a row's Looker View window, shown once its burst has played a moment (multi.rs).
+    hidden: bool,
 }
 
 /// Starts the decodes a window opening on `p` will ask for first (placeholder, when the window is big enough to
@@ -1853,7 +1872,14 @@ pub fn submit_launch(pool: &Pool, settings: &Settings, placement: &Placement, p:
 
 /// Creates a Looker window, draws its first frame and shows it. Its `App` lives in the window's user data.
 fn open_window(o: Opening) -> Option<*mut App> {
-    let Opening { path, launch, launch_keys, settings, placement, pool, gfx: gfx_source, place, first, view_only } = o;
+    let Opening { path, launch, launch_keys, settings, placement, pool, gfx: gfx_source, place, first, view_only, hidden } = o;
+    // `LOOKER_PERF_LOG`: how long each part of making a later window takes (they share the UI thread).
+    let t0 = std::time::Instant::now();
+    let lap = |what: &str| {
+        if !first && crate::trace::perf_on() {
+            crate::trace::perf(format!("  open_window {what} at {:.1} ms", t0.elapsed().as_secs_f64() * 1e3));
+        }
+    };
     unsafe {
         let r = placement.rect;
         let title = path.as_ref().map(|p| file_name(p)).unwrap_or_else(|| "Looker".into());
@@ -1883,6 +1909,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
         page::apply_frame_colours(hwnd);
         let glass = page::set_backdrop(hwnd, if page::transparency_on() { settings.backdrop } else { settings::Backdrop::Off });
         crate::trace::mark("window created");
+        lap("window created");
         crate::shell_icons::init(hwnd);
         DragAcceptFiles(hwnd, true); // files and folders dropped from Explorer
         if first && crate::store::packaged() {
@@ -2032,8 +2059,13 @@ fn open_window(o: Opening) -> Option<*mut App> {
         );
         app.viewer.set_fit_box(bw, bh);
 
+        lap("app made");
         let ready = match gfx_source {
             GfxSource::Thread(t) => t.join().ok().flatten(),
+            GfxSource::Shared(dev, text) => {
+                let icon_px = (TITLE_ICON * dpi as f32 / 96.0).round() as u32;
+                Some((gfx::Sendable((dev, text)), crate::imaging::wic::decode_icon(APP_ICON, icon_px).ok()))
+            }
             // A later window: the GPU driver is loaded already, so the hardware device costs little (multi.rs).
             GfxSource::Now => {
                 let icon_px = (TITLE_ICON * dpi as f32 / 96.0).round() as u32;
@@ -2056,6 +2088,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             }
         }
 
+        lap("gfx attached");
         app.set_ime(false);
         let app_ptr = Box::into_raw(app);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize);
@@ -2065,8 +2098,9 @@ fn open_window(o: Opening) -> Option<*mut App> {
         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE);
 
         if let Some(p) = path {
-            // Give a fast decode the chance to land in the very first frame.
-            if pool.wait_for(&p, 60) {
+            // Give a fast decode the chance to land in the very first frame. (Not one made hidden: it draws again
+            // when it shows, its decode in by then.)
+            if !hidden && pool.wait_for(&p, 60) {
                 crate::trace::mark("launch decode ready before first frame");
             }
             let folder = p.parent().map(Path::to_path_buf);
@@ -2076,6 +2110,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
                 app.list_folder_async(f);
             }
         }
+        lap("file shown");
         // Win+E or a folder opened in Windows ("Open folders in Looker"): the explorer, in browse mode.
         match launch {
             crate::instance::Launch::Folder(f) => app.open_as_explorer(Some(f), false),
@@ -2103,10 +2138,14 @@ fn open_window(o: Opening) -> Option<*mut App> {
             }
         }
         pool.set_window(hwnd);
+        lap("laid out");
         app.ready = true;
         app.render();
         crate::trace::mark("first frame presented");
-        if !first && multi::test_run() {
+        lap("first frame");
+        if hidden {
+            // Shown later (`multi::show_prepared`).
+        } else if !first && multi::test_run() {
             // A test's second window opens behind everything, never in front of the user (multi.rs).
             let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         } else {
@@ -2145,7 +2184,7 @@ pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: 
         // A file opened from Windows opens in a Looker View window (multi.rs); main gave it the viewer's settings.
         // Free Looker's windows are all Looker View windows (app/pro.rs).
         let view_only = path.is_some() || !crate::licence::pro();
-        let opened = open_window(Opening { path, launch, launch_keys, settings, placement, pool, gfx: GfxSource::Thread(gfx_thread), place: None, first: true, view_only });
+        let opened = open_window(Opening { path, launch, launch_keys, settings, placement, pool, gfx: GfxSource::Thread(gfx_thread), place: None, first: true, view_only, hidden: false });
         if opened.is_none() {
             panic!("CreateWindowExW");
         }

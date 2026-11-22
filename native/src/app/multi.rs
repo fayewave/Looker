@@ -125,18 +125,58 @@ pub(super) struct NewWindow {
     viewer: bool,
 }
 
-/// A Looker View window readied while its row's burst plays (the burst froze while the window was
-/// made on the UI thread): its decodes started and its GPU device and fonts made on a thread, so opening it after
-/// `VIEWER_OPEN_MS` only joins them.
+/// Posted by a window to itself: show the Looker View window made hidden for its row (`show_prepared`).
+pub(super) const WM_SHOW_PREPARED: u32 = WM_APP + 51;
+
+/// A Looker View window made hidden the moment its row is double-clicked, before the row's burst draws its first
+/// frame, and shown `VIEWER_OPEN_MS` later (2026-11-22, their 120 fps recording: the burst stood still for ~40 ms
+/// when the window was made mid-burst, all windows sharing the UI thread). The file, the window once made, and
+/// whether it's due to show (it shows as soon as it's made, if it isn't yet).
 struct Prepared {
     file: PathBuf,
-    pool: Arc<Pool>,
-    keys: Vec<Key>,
-    gfx: std::thread::JoinHandle<super::GfxReady>,
+    hwnd: Option<HWND>,
+    maximized: bool,
+    due: bool,
 }
 
 thread_local! {
-    static PREPARED: std::cell::RefCell<Option<Prepared>> = const { std::cell::RefCell::new(None) };
+    static PREPARED: std::cell::RefCell<Vec<Prepared>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Shows the prepared windows that are due and made (`WM_SHOW_PREPARED`, with no App borrowed: showing one activates
+/// it, which sends the window that asked messages).
+pub(super) fn show_prepared() {
+    let ready: Vec<Prepared> = PREPARED.with(|p| {
+        let mut p = p.borrow_mut();
+        let (go, stay): (Vec<_>, Vec<_>) = p.drain(..).partition(|w| w.due && w.hwnd.is_some());
+        *p = stay;
+        go
+    });
+    for w in ready {
+        show_one(&w);
+    }
+}
+
+/// One prepared window: a fresh frame first (its photo has landed meanwhile), then in front.
+fn show_one(p: &Prepared) {
+    let Some(hwnd) = p.hwnd else { return };
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return;
+        }
+        let app = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut App;
+        if !app.is_null() {
+            (*app).render();
+        }
+        if test_run() {
+            // A test's second window opens behind everything, never in front of the user.
+            let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        } else {
+            let _ = ShowWindow(hwnd, if p.maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+    crate::trace::mark("prepared viewer window shown");
 }
 
 fn new_pool(placement: &Placement) -> Arc<Pool> {
@@ -147,37 +187,28 @@ fn new_pool(placement: &Placement) -> Arc<Pool> {
     pool
 }
 
-/// A window's hardware device, fonts and title icon, made on a thread of its own (the driver is loaded already).
-fn gfx_thread(dpi: u32) -> Option<std::thread::JoinHandle<super::GfxReady>> {
-    std::thread::Builder::new()
-        .name("gfx-window".into())
-        .spawn(move || {
-            unsafe {
-                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            }
-            let icon_px = (TITLE_ICON * dpi as f32 / 96.0).round() as u32;
-            let dev = gfx::create_device(false).or_else(|_| gfx::create_device(true));
-            dev.and_then(|d| gfx::init_text().map(|t| (d, t)))
-                .ok()
-                .map(|r| (gfx::Sendable(r), crate::imaging::wic::decode_icon(super::APP_ICON, icon_px).ok()))
-        })
-        .ok()
+/// The new window's device: the asking window's, shared (warm: no effects to compile or glyphs to cache again, and
+/// no second device's memory), else one made now (the asker on WARP, or gone).
+fn device_from(asker: HWND) -> super::GfxSource {
+    let app = unsafe { GetWindowLongPtrW(asker, GWLP_USERDATA) as *mut App };
+    let shared = (!app.is_null()).then(|| unsafe { (*app).gfx.as_ref().and_then(|g| g.share_device()) }).flatten();
+    match shared {
+        Some((dev, text)) => super::GfxSource::Shared(dev, text),
+        None => super::GfxSource::Now,
+    }
 }
 
-/// Opens the window asked for (`wndproc`, with no App borrowed).
-pub(super) fn open(req: Box<NewWindow>) {
+/// Opens the window `asker` asked for (`wndproc`, with no App borrowed). True when it was a row's window, made hidden
+/// and waiting to show (the asker's burst then starts its clock again: `restart_launch_clock`).
+pub(super) fn open(req: Box<NewWindow>, asker: HWND) -> bool {
     let NewWindow { settings, placement, place, file, viewer } = *req;
-    // Readied for this file (a row's double-click): its pool and device are on their way.
-    let prepared = PREPARED.with(|p| p.borrow_mut().take()).filter(|p| file.as_deref().is_some_and(|f| crate::explorer::same_path(f, &p.file)));
-    let (pool, launch_keys, gfx) = match prepared {
-        Some(p) => (p.pool, p.keys, super::GfxSource::Thread(p.gfx)),
-        None => {
-            let pool = new_pool(&placement);
-            // The file's first decodes start now, while the window is made (as at launch: main.rs).
-            let keys = file.as_deref().map(|p| super::submit_launch(&pool, &settings, &placement, p)).unwrap_or_default();
-            (pool, keys, super::GfxSource::Now)
-        }
-    };
+    // Asked for by a row's double-click (`prepare_viewer_window`): made hidden, shown by `show_prepared`.
+    let for_file = file.clone();
+    let mine = move |p: &Prepared| p.hwnd.is_none() && for_file.as_deref().is_some_and(|f| crate::explorer::same_path(f, &p.file));
+    let hidden = PREPARED.with(|p| p.borrow().iter().any(&mine));
+    let pool = new_pool(&placement);
+    // The file's first decodes start now, while the window is made (as at launch: main.rs).
+    let launch_keys = file.as_deref().map(|p| super::submit_launch(&pool, &settings, &placement, p)).unwrap_or_default();
     let opening = super::Opening {
         view_only: file.is_some() || viewer,
         path: file.clone(),
@@ -186,17 +217,41 @@ pub(super) fn open(req: Box<NewWindow>) {
         settings,
         placement,
         pool,
-        gfx,
+        gfx: device_from(asker),
         place,
         first: false,
+        hidden,
     };
-    match super::open_window(opening) {
+    let made = super::open_window(opening);
+    if hidden {
+        // Its place in the queue gets the window; one that failed is dropped; one already due shows now.
+        let due = PREPARED.with(|p| {
+            let mut p = p.borrow_mut();
+            let i = p.iter().position(&mine)?;
+            match made {
+                Some(a) => {
+                    p[i].hwnd = Some(unsafe { (*a).hwnd });
+                    Some(p[i].due)
+                }
+                None => {
+                    p.remove(i);
+                    None
+                }
+            }
+        });
+        if due == Some(true) {
+            show_prepared();
+        }
+        return due == Some(false);
+    }
+    match made {
         Some(app) if !test_run() => unsafe {
             let _ = SetForegroundWindow((*app).hwnd);
         },
         Some(_) => {}
         None => crate::trace::mark("new window: CreateWindowExW failed"),
     }
+    false
 }
 
 /// `p` moved `steps` title bars' heights down and right, starting again from the work area's top left when it would
@@ -313,6 +368,18 @@ impl App {
     /// A Looker View window showing `file`, a new one each time: where viewer windows were last
     /// left, each one open already moving it a title bar's height down and right.
     pub(super) fn open_viewer_window(&mut self, file: PathBuf) {
+        // Made hidden already at the double-click: only shown now (posted: showing it activates it).
+        let ready = PREPARED.with(|p| {
+            let mut p = p.borrow_mut();
+            let w = p.iter_mut().find(|w| !w.due && crate::explorer::same_path(&w.file, &file));
+            w.map(|w| w.due = true).is_some()
+        });
+        if ready {
+            unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_SHOW_PREPARED, WPARAM(0), LPARAM(0));
+            }
+            return;
+        }
         let req = self.viewer_window_request(file);
         self.ask_window(req);
     }
@@ -334,10 +401,10 @@ impl App {
     /// and its device start now, off the UI thread, so the window opens without holding the burst up.
     pub(super) fn prepare_viewer_window(&mut self, file: &Path) {
         let req = self.viewer_window_request(file.to_path_buf());
-        let pool = new_pool(&req.placement);
-        let keys = super::submit_launch(&pool, &req.settings, &req.placement, file);
-        let Some(gfx) = gfx_thread(req.placement.dpi) else { return };
-        PREPARED.with(|p| *p.borrow_mut() = Some(Prepared { file: file.to_path_buf(), pool, keys, gfx }));
+        let maximized = req.placement.maximized;
+        PREPARED.with(|p| p.borrow_mut().push(Prepared { file: file.to_path_buf(), hwnd: None, maximized, due: false }));
+        // Posted, so it's made before the burst's first frame (WM_PAINT waits for posted messages).
+        self.ask_window(req);
     }
 
     fn ask_window(&self, req: NewWindow) {
