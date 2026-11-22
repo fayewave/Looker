@@ -378,7 +378,15 @@ impl Rows {
         // it: as far as the label's capitals sit from its top (the Theme card had twice that).
         let card_h = h + if extra > 0.0 { extra + ROW_CARD_PAD } else { 0.0 };
         let card = rect(self.x, self.y, self.w, card_h);
+        // A locked row's card is dimmed a little too, less than its text.
+        let card_alpha = 0.3 + 0.7 * alpha;
+        if card_alpha < 1.0 {
+            g.push_fade(card_alpha, 1.0, 0.0, 0.0);
+        }
         row_card(g, card, self.lit.get(self.cards.len()).copied().unwrap_or(0.0));
+        if card_alpha < 1.0 {
+            g.pop_fade();
+        }
         self.cards.push(card);
         let r = rect(self.x + ROW_CARD_PAD, self.y, inner_w, h);
         if hint.is_empty() {
@@ -1074,6 +1082,16 @@ impl App {
                 self.beam.text_light(g, r, &mask, share, t.dark);
                 g.pop_fade();
             }
+        } else if section == Section::About {
+            // About's title is Looker's wordmark, the same height as Looker Pro's.
+            if let Some(bmp) = self.about_head_mark(g) {
+                let size = unsafe { bmp.GetPixelSize() };
+                let k = 96.0 / g.dpi;
+                let (mw, mh) = (size.width as f32 * k, size.height as f32 * k);
+                g.push_fade(e, 1.0, 0.0, 0.0);
+                g.draw_bitmap(&bmp, rect(g.snap(x), g.snap((head.top + head.bottom - mh) / 2.0), mw, mh), 1.0);
+                g.pop_fade();
+            }
         } else {
             g.text(&wide(section.label()), &g.fonts.page_title, head, rgb(t.text), Align::Left);
         }
@@ -1335,15 +1353,7 @@ impl App {
     }
 
     fn page_about(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
-        const LOGO_H: f32 = super::landing::WORDMARK_H;
-        if let Some(bmp) = self.landing_wordmark(g) {
-            // At its own pixel size (rasterized at `LOGO_H`), so it's drawn 1:1.
-            let size = unsafe { bmp.GetPixelSize() };
-            let k = 96.0 / g.dpi;
-            g.draw_bitmap(&bmp, rect(rows.x, g.snap(rows.y + 6.0), size.width as f32 * k, size.height as f32 * k), 1.0);
-        }
-        // Clear of the version's card under it (with each row a card, it touched it).
-        rows.y += LOGO_H + 28.0;
+        // The wordmark is the head row's title (`draw_page_content`), as Looker Pro's is.
         self.page_updates(g, rows, open);
         rows.heading(g, "More");
         let r = rows.button_row(g, "Support", "Questions, problems or ideas: email hello@veil.page");

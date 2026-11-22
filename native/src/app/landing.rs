@@ -52,6 +52,8 @@ pub(super) struct Landing {
     title: Option<(f32, u32, u32, ID2D1Bitmap1)>,
     /// Settings > Looker Pro's title in the card's head row, for (dpi, colour, the wordmark and its PRO mask).
     pro_head: Option<(f32, u32, ProMark)>,
+    /// Settings > About's title in the head row, for (dpi, colour, bitmap).
+    about_head: Option<(f32, u32, ID2D1Bitmap1)>,
     /// VEIL's lockup, for (dpi, colour, bitmap).
     veil: Option<(f32, u32, ID2D1Bitmap1)>,
     /// Looker Pro's star in the accent and in white (the beam's mask), for (dpi, colour, bitmap).
@@ -60,13 +62,14 @@ pub(super) struct Landing {
 
 impl Landing {
     pub fn new() -> Landing {
-        Landing { wordmark: None, title: None, pro_head: None, veil: None, stars: Vec::new() }
+        Landing { wordmark: None, title: None, pro_head: None, about_head: None, veil: None, stars: Vec::new() }
     }
 
     pub fn device_lost(&mut self) {
         self.wordmark = None;
         self.title = None;
         self.pro_head = None;
+        self.about_head = None;
         self.veil = None;
         self.stars.clear();
     }
@@ -108,6 +111,20 @@ impl App {
         let bmp = svg_bitmap(g, VEIL_LOCKUP, (VEIL_H * g.dpi / 96.0).round() as u32, 5, colour)?;
         self.landing.veil = Some((g.dpi, colour, bmp.clone()));
         Some(bmp)
+    }
+
+    /// Settings > About's title: Looker's wordmark in the text's colour, `PRO_HEAD_H` tall as
+    /// Looker Pro's.
+    pub(super) fn about_head_mark(&mut self, g: &Gfx) -> Option<ID2D1Bitmap1> {
+        let colour = theme::raised().text;
+        if let Some((dpi, c, b)) = &self.landing.about_head {
+            if *dpi == g.dpi && *c == colour {
+                return Some(b.clone());
+            }
+        }
+        let b = wordmark_bitmap(g, (PRO_HEAD_H * g.dpi / 96.0).round() as u32, colour)?;
+        self.landing.about_head = Some((g.dpi, colour, b.clone()));
+        Some(b)
     }
 
     /// Settings > Looker Pro's title (in the head row beside the close button, not scrolling with
