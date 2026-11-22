@@ -750,7 +750,11 @@ impl App {
         }
         self.present_menu_popup(&g);
         lap("ended");
-        if let Some(&(_, total)) = laps.last().filter(|l| l.1 > 30.0) {
+        if crate::trace::watching() || (crate::trace::perf_on() && std::env::var_os("LOOKER_PERF_FRAMES").is_some()) {
+            crate::trace::perf(format!("frame {:?} {} active={}", self.hwnd.0, if self.view_only { "viewer" } else { "explorer" }, self.active));
+        }
+        let watched = crate::trace::watching();
+        if let Some(&(_, total)) = laps.last().filter(|l| l.1 > 30.0 || (watched && l.1 > 6.0)) {
             let parts: Vec<String> = laps.iter().map(|(w, ms)| format!("{w} {ms:.1}")).collect();
             crate::trace::perf(format!("slow frame {total:.1} ms: {}", parts.join(", ")));
         }

@@ -1784,10 +1784,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let before = multi::enter(hwnd);
             let r = (*app).handle(msg, wp, lp);
             multi::leave(before);
+            // The other windows waiting to draw take their turn now (with no App borrowed).
+            if msg == WM_PAINT {
+                multi::paint_others(hwnd);
+            }
             if let Some(t) = t {
                 let ms = t.elapsed().as_secs_f64() * 1e3;
-                if ms > 30.0 {
-                    crate::trace::perf(format!("message 0x{msg:04X} held the UI thread {ms:.1} ms"));
+                // (While a row's burst is watched, anything over 2 ms, with the window: `trace::watch_burst`.)
+                let watched = crate::trace::watching();
+                if ms > 30.0 || (watched && ms > 2.0 && msg != WM_PAINT) {
+                    crate::trace::perf(format!("message 0x{msg:04X} to {:?} held the UI thread {ms:.1} ms", hwnd.0));
                 }
             }
             if let Some(r) = r {

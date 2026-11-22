@@ -1177,6 +1177,9 @@ impl App {
         const REACH: f32 = 18.0;
         let Some((_, at)) = self.explorer.launch else { return false };
         let t = at.elapsed().as_secs_f32() / SECS;
+        if crate::trace::perf_on() {
+            crate::trace::perf(format!("burst frame t={t:.3} row drawn={} active={}", self.explorer.launch_shape.is_some(), self.active));
+        }
         if !crate::motion::enabled() || t >= 1.0 {
             self.explorer.launch = None;
             return false;

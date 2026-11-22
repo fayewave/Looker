@@ -99,15 +99,61 @@ fn perf_file() -> Option<&'static Mutex<std::fs::File>> {
 }
 
 pub fn perf_on() -> bool {
-    perf_file().is_some()
+    perf_file().is_some() || watching()
 }
 
 pub fn perf(what: impl AsRef<str>) {
-    let Some(f) = perf_file() else { return };
+    let watched = watching();
+    let file = perf_file();
+    if file.is_none() && !watched {
+        return;
+    }
     let t = now_ms();
     let thread = std::thread::current();
     let name = thread.name().unwrap_or("?").to_string();
-    if let Ok(mut f) = f.lock() {
-        let _ = writeln!(f, "{t:9.1}  [{name}] {}", what.as_ref());
+    let line = format!("{t:9.1}  [{name}] {}", what.as_ref());
+    if let Some(Ok(mut f)) = file.map(|f| f.lock()) {
+        let _ = writeln!(f, "{line}");
     }
+    if watched {
+        if let Ok(mut w) = WATCH.lock() {
+            if let Some((_, lines)) = w.as_mut() {
+                lines.push(line);
+            }
+        }
+    }
+}
+
+/// A row's burst watched (it stood still on their screen as its Looker View window opened, never in
+/// a test): for `WATCH_SECS` after a burst starts every `perf` line is kept, plus every frame and every message over
+/// a few ms, then written over `%TEMP%\looker-burst.log` (the last burst's). Nothing is kept otherwise.
+static WATCH: Mutex<Option<(std::time::Instant, Vec<String>)>> = Mutex::new(None);
+const WATCH_SECS: f32 = 1.5;
+
+/// A burst starts: watched from now (a watch still open is written first).
+pub fn watch_burst() {
+    flush_watch(true);
+    if let Ok(mut w) = WATCH.lock() {
+        *w = Some((std::time::Instant::now(), vec![format!("{:9.1}  burst starts", now_ms())]));
+    }
+}
+
+/// Being watched (and, past its time, written out now).
+pub fn watching() -> bool {
+    let over = WATCH.lock().ok().and_then(|w| w.as_ref().map(|(at, _)| at.elapsed().as_secs_f32() >= WATCH_SECS));
+    match over {
+        Some(true) => {
+            flush_watch(true);
+            false
+        }
+        Some(false) => true,
+        None => false,
+    }
+}
+
+fn flush_watch(force: bool) {
+    let taken = WATCH.lock().ok().and_then(|mut w| if force { w.take() } else { None });
+    let Some((_, lines)) = taken else { return };
+    let path = std::env::temp_dir().join("looker-burst.log");
+    let _ = std::fs::write(path, lines.join("\n") + "\n");
 }

@@ -2621,6 +2621,7 @@ impl App {
                 None => {
                     crate::shellverbs::open_default(self.hwnd, &r.path);
                     self.explorer.launch = Some((r.path.clone(), std::time::Instant::now()));
+                    crate::trace::watch_burst();
                 }
             }
             self.invalidate();
@@ -2634,6 +2635,7 @@ impl App {
             e.reveal = Some(vi);
             // The burst first (it never showed), the window a moment later (`viewer_open_due`).
             self.explorer.launch = Some((r.path.clone(), std::time::Instant::now()));
+            crate::trace::watch_burst();
             if crate::motion::enabled() {
                 if let Some((earlier, _)) = self.viewer_due.replace((r.path.clone(), std::time::Instant::now())) {
                     self.open_viewer_window(earlier);

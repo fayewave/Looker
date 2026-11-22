@@ -1889,6 +1889,7 @@ impl App {
                 WM_ACTIVATE => {
                     crate::trace::early(|| format!("launch: WM_ACTIVATE {} other {}", wp.0 & 0xFFFF, describe_window(HWND(lp.0 as _))));
                     self.active = (wp.0 & 0xFFFF) as u32 != WA_INACTIVE;
+                    crate::trace::perf(format!("WM_ACTIVATE {:?} active={}", self.hwnd.0, self.active));
                     if !self.active {
                         self.close_menu();
                         self.hide_tooltip();

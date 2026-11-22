@@ -41,6 +41,36 @@ thread_local! {
     static HANDLING: Cell<isize> = const { Cell::new(0) };
 }
 
+thread_local! {
+    /// `paint_others` is drawing the other windows (their own paints don't pass the turn on again).
+    static PASSING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// After `hwnd` drew: every other window with something to draw draws now. Windows hands WM_PAINT to the window on
+/// top first, so while one animated (a Looker View window opening over the explorer) the others never got a frame:
+/// the explorer's row burst stood still for ~250 ms, then vanished (the author's recording, 2026-11-22). Each window's
+/// `Present` waits for a vsync, so windows animating together share the refresh rate.
+pub(super) fn paint_others(hwnd: HWND) {
+    // (`LOOKER_NO_PAINT_TURNS`: off, for checking the starving it fixes.)
+    if PASSING.with(Cell::get) || std::env::var_os("LOOKER_NO_PAINT_TURNS").is_some() {
+        return;
+    }
+    let others: Vec<isize> = WINDOWS.lock().unwrap().iter().copied().filter(|&h| h != hwnd.0 as isize).collect();
+    if others.is_empty() {
+        return;
+    }
+    PASSING.with(|p| p.set(true));
+    for h in others {
+        let h = HWND(h as _);
+        unsafe {
+            if GetUpdateRect(h, None, false).as_bool() {
+                let _ = UpdateWindow(h);
+            }
+        }
+    }
+    PASSING.with(|p| p.set(false));
+}
+
 pub(super) fn add(hwnd: HWND, view_only: bool) {
     WINDOWS.lock().unwrap().push(hwnd.0 as isize);
     if view_only {
@@ -168,12 +198,15 @@ fn show_one(p: &Prepared) {
         if !app.is_null() {
             (*app).render();
         }
+        crate::trace::perf("  prepared window drawn");
         if test_run() {
             // A test's second window opens behind everything, never in front of the user.
             let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         } else {
             let _ = ShowWindow(hwnd, if p.maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
+            crate::trace::perf("  prepared window ShowWindow done");
             let _ = SetForegroundWindow(hwnd);
+            crate::trace::perf("  prepared window SetForegroundWindow done");
         }
     }
     crate::trace::mark("prepared viewer window shown");
