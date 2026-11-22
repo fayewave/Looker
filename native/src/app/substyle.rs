@@ -91,6 +91,7 @@ impl App {
                 p.shown.set([1.0], std::time::Instant::now());
                 if p.mode != Mode::Styles {
                     p.draft = None;
+                    p.styles_at = std::time::Instant::now();
                     p.mode = Mode::Styles;
                     p.switched = std::time::Instant::now();
                     p.target = 0.0;

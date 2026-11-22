@@ -1511,6 +1511,8 @@ impl App {
                         clean::TIMER_CLEAN => self.on_clean_timer(),
                         TIMER_CARET => self.blink_caret(),
                         beam::TIMER_BEAM => self.on_beam_timer(),
+                        // No frame came for a while mid-animation: one now (it re-arms itself while it moves).
+                        TIMER_FRAMES => self.render(),
                         explorer::TIMER_RESEARCH => self.research_due(),
                         explorer::TIMER_VIEWER_OPEN => self.viewer_open_due(),
                         textview::TIMER_TEXT => self.text_poll(),
@@ -1634,7 +1636,13 @@ impl App {
                 }
                 WM_SYSKEYDOWN if self.dialog.is_none() && self.menu.is_none() && self.explorer_shown() && self.explorer.focused => {
                     let vk = VIRTUAL_KEY(wp.0 as u16);
+                    let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
                     match vk {
+                        // Ctrl+Alt+arrow (should it come as a system key): split the front tab off that way.
+                        VK_LEFT if ctrl => self.split_front_tab(super::panes::Side::Left),
+                        VK_RIGHT if ctrl => self.split_front_tab(super::panes::Side::Right),
+                        VK_UP if ctrl => self.split_front_tab(super::panes::Side::Top),
+                        VK_DOWN if ctrl => self.split_front_tab(super::panes::Side::Bottom),
                         VK_LEFT => self.explorer_back(),
                         VK_RIGHT => self.explorer_forward(),
                         VK_UP => self.explorer_up(),

@@ -213,6 +213,8 @@ pub(super) struct Page {
     pub(super) shown: Ease<1>,
     section: Section,
     pub(super) switched: Instant,
+    /// When the Subtitle styles page came on (opened, or Settings turned into it): it slides in from the right.
+    pub(super) styles_at: Instant,
     /// The rows' scroll: where it's going, and where it is, how fast, and when that was (a spring).
     pub(super) target: f32,
     pub(super) pos: f32,
@@ -246,6 +248,7 @@ impl Page {
             shown,
             section,
             switched: now - std::time::Duration::from_secs(1),
+            styles_at: now,
             target: 0.0,
             pos: 0.0,
             vel: 0.0,
@@ -1049,6 +1052,8 @@ impl App {
     /// style's column centred in the rest, no wider than `STYLES_COLUMN_MAX`.
     fn draw_styles_full(&mut self, g: &mut Gfx, shown: f32, open: bool, mut moving: bool) -> bool {
         const STYLES_COLUMN_MAX: f32 = 980.0;
+        /// How far it slides in from (and out to) the right.
+        const SLIDE: f32 = 56.0;
         let (w, h) = self.size_dip();
         let window = rect(0.0, 0.0, w, h);
         let body = rect(0.0, TITLE_H, w, h - TITLE_H);
@@ -1057,7 +1062,19 @@ impl App {
             self.hits.add(Hit::PageCard, body);
         }
         let t = theme::raised();
-        g.push_fade(shown, 1.0, w / 2.0, h / 2.0);
+        // In: from the right as it fades in (it popped in), Settings turned into it too; out: the
+        // same way back as it fades.
+        let came = self.page.as_ref().map_or(1.0, |p| motion::progress(p.styles_at));
+        let k = shown.min(came);
+        moving |= came < 1.0;
+        let prev = {
+            let mut m = windows_numerics::Matrix3x2::identity();
+            unsafe { g.dev.dc.GetTransform(&mut m) };
+            m
+        };
+        g.push_fade(k, 1.0, w / 2.0, h / 2.0);
+        let dx = (SLIDE * (1.0 - k) / g.px()).round() * g.px();
+        unsafe { g.dev.dc.SetTransform(&(windows_numerics::Matrix3x2::translation(dx, 0.0) * prev)) };
         g.fill(window, rgb(t.sidebar));
         crate::ui::hairline_h(g, 0.0, g.snap(TITLE_H), w, t.divider);
         let side = rect(0.0, TITLE_H, SIDEBAR_W, h - TITLE_H);
@@ -1067,6 +1084,7 @@ impl App {
         let pane = rect(left, TITLE_H, cw, h - TITLE_H);
         self.draw_styles_sidebar(g, side, open);
         moving |= self.draw_styles_content(g, pane, open);
+        unsafe { g.dev.dc.SetTransform(&prev) };
         self.draw_captions(g, t.text, t.placeholder, t.ink);
         moving |= self.draw_accent_picker(g, body);
         g.pop_fade();

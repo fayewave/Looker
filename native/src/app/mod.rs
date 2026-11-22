@@ -139,6 +139,9 @@ const TIMER_EXPLORER: usize = 9;
 const TIMER_FOLDER: usize = 10;
 /// The Store update check, once startup has settled.
 const TIMER_UPDATES: usize = 12;
+/// A short animation's frames when WM_PAINT stops coming (`render`'s watchdog).
+const TIMER_FRAMES: usize = 42;
+const FRAMES_WATCHDOG_MS: u32 = 16;
 
 static APP_ICON: &[u8] = include_bytes!("../../assets/AppIcon.ico");
 

@@ -39,8 +39,9 @@ pub(super) fn max_panes() -> usize {
     if crate::licence::pro() { crate::vault::table().max_panes } else { 1 }
 }
 /// The drop tiles: the long side, the short side, and how far in from the pane's edges they sit.
-const TILE: f32 = 76.0;
-const TILE_S: f32 = 58.0;
+/// (A tad larger since 3.1.77.0, 2026-11-22: 76 x 58.)
+const TILE: f32 = 88.0;
+const TILE_S: f32 = 68.0;
 const EDGE_T: f32 = 14.0;
 /// A Looker View window's panes all show its one photo: one column.
 const ONE_COLUMN: u64 = u64::MAX;
@@ -1404,10 +1405,13 @@ fn drop_tile(g: &Gfx, r: D2D_RECT_F, kind: Tile, hot: f32) {
     let a = theme::t();
     let s = (r_w(&r).min(r_h(&r)) / TILE_S).min(1.0);
     let radius = 10.0 * s.max(0.7);
+    // Brighter than the popup grey, with a clear edge, so the tiles stand off the list behind them
+    // (they were too faint).
     ui::shadow(g, r, radius);
-    g.fill_round(r, radius, rgb(t.popup));
-    g.fill_round(r, radius, gfx::rgba(a.accent, 0.10 * hot));
-    g.outline_round(r, radius, theme::mix(t.divider, a.accent, hot), 1.0 + 0.5 * hot);
+    ui::shadow(g, r, radius);
+    g.fill_round(r, radius, theme::mix(t.popup, t.ink, if t.dark { 0.10 } else { 0.0 }));
+    g.fill_round(r, radius, gfx::rgba(a.accent, 0.16 * hot));
+    g.outline_round(r, radius, theme::mix(theme::mix_u32(t.divider, t.ink, 0.35), a.accent, hot), 1.5 + 0.5 * hot);
     let p = 8.0 * s;
     let inner = D2D_RECT_F { left: r.left + p, top: r.top + p, right: r.right - p, bottom: r.bottom - p };
     let gap = 4.0 * s;
@@ -1426,10 +1430,10 @@ fn drop_tile(g: &Gfx, r: D2D_RECT_F, kind: Tile, hot: f32) {
     };
     let small = 4.0 * s.max(0.7);
     if let Some(o) = other {
-        g.fill_round(o, small, gfx::rgba(t.ink, 0.06));
-        g.outline_round(o, small, gfx::rgba(t.ink, 0.22), 1.0);
+        g.fill_round(o, small, gfx::rgba(t.ink, 0.12));
+        g.outline_round(o, small, gfx::rgba(t.ink, 0.45), 1.0);
     }
-    g.fill_round(mine, small, gfx::rgba(a.accent, 0.45 + 0.55 * hot));
+    g.fill_round(mine, small, gfx::rgba(a.accent, 0.8 + 0.2 * hot));
     g.outline_round(mine, small, rgb(a.accent), 1.0);
     let glyph = match kind {
         Tile::Centre => 0xE8A0, // a tab
@@ -1438,5 +1442,5 @@ fn drop_tile(g: &Gfx, r: D2D_RECT_F, kind: Tile, hot: f32) {
         Tile::Side(Side::Top) => 0xE70E,
         Tile::Side(Side::Bottom) => 0xE70D,
     };
-    g.text(&[glyph], &g.fonts.small_icons, mine, gfx::rgba(a.on_accent, 0.75 + 0.25 * hot), Align::Center);
+    g.text(&[glyph], &g.fonts.small_icons, mine, rgb(a.on_accent), Align::Center);
 }

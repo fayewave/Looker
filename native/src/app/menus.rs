@@ -17,8 +17,8 @@ pub(super) enum Action {
     /// The explorer's: this folder in a new window; a tab's: the tab moved to a new window.
     OpenInNewWindow,
     MoveTabToWindow,
-    /// A tab's: a new pane of it to the right (true) or below; to the other pane (app/panes.rs).
-    SplitTab(bool),
+    /// A tab's: a new pane of it on this side (app/panes.rs; Ctrl+Alt+arrows); to the other pane.
+    SplitTab(super::panes::Side),
     TabToOtherPane,
     RotateRight,
     RotateLeft,

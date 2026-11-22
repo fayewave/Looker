@@ -914,6 +914,17 @@ impl App {
         self.show_menu_below(MenuKind::Layout, e, anchor);
     }
 
+    /// Ctrl+Alt+arrow: the front tab split off to `side`, as its menu's Split items (free Looker: the Pro offer).
+    pub(super) fn split_front_tab(&mut self, side: super::panes::Side) {
+        if !crate::licence::pro() {
+            self.offer_pro("More than one pane");
+            return;
+        }
+        let i = self.explorer.active_tab;
+        let me = self.explorer.pane_key();
+        self.split_with(me, i, side);
+    }
+
     /// A tab's menu (right-click), as VEIL Transient's: a new tab, close it, close the others; for a folder's tab also
     /// Bookmark, the favourite star and the colour labels, for that folder.
     pub(super) fn tab_menu(&mut self, i: usize, x: f32, y: f32) {
@@ -929,8 +940,12 @@ impl App {
         let panes = self.dual.as_ref().map_or(1, |d| d.order().len());
         // (Free Looker shows them too: they offer Looker Pro.)
         if (panes < super::panes::max_panes() || !crate::licence::pro()) && (n > 1 || panes == 1) {
-            e.push(item(Action::SplitTab(true), 0xE90D, "Split right", None, true));
-            e.push(item(Action::SplitTab(false), 0xE90E, "Split down", None, true));
+            use super::panes::Side;
+            // Hotkeys: Ctrl+Alt and the arrow towards the new pane.
+            e.push(item(Action::SplitTab(Side::Right), 0xE90D, "Split right", Some("Ctrl+Alt+\u{2192}"), true));
+            e.push(item(Action::SplitTab(Side::Left), 0xE90D, "Split left", Some("Ctrl+Alt+\u{2190}"), true));
+            e.push(item(Action::SplitTab(Side::Bottom), 0xE90E, "Split down", Some("Ctrl+Alt+\u{2193}"), true));
+            e.push(item(Action::SplitTab(Side::Top), 0xE90E, "Split up", Some("Ctrl+Alt+\u{2191}"), true));
         }
         if self.dual_on() {
             e.push(item(Action::TabToOtherPane, 0xE8AB, "Move to next pane", None, true));
@@ -1201,10 +1216,10 @@ impl App {
             }
             (Action::MoveTabToWindow, MenuKind::Tab(i)) => self.move_tab_to_window(i),
             (Action::SplitTab(_), MenuKind::Tab(_)) if !crate::licence::pro() => self.offer_pro("More than one pane"),
-            (Action::SplitTab(across), MenuKind::Tab(i)) => {
+            (Action::SplitTab(side), MenuKind::Tab(i)) => {
                 self.switch_tab(i);
                 let me = self.explorer.pane_key();
-                self.split_with(me, i, if across { super::panes::Side::Right } else { super::panes::Side::Bottom });
+                self.split_with(me, i, side);
             }
             (Action::TabToOtherPane, MenuKind::Tab(i)) => self.move_to_other(i),
             (Action::SavedView(s), _) => self.set_saved_view(s),

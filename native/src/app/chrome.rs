@@ -744,6 +744,18 @@ impl App {
         if theme_moving || other_moving || text_moving || crate::ui::caret_trail_moving() || self.view.animating() || self.fades.moving || overlays_moving || card_moving || strip_moving || sliding || self.clean_moving() || page_moving || self.fade.is_some() || self.video_animating() || self.motion_animating() || self.audio_animating() || self.archive_animating() || self.model_animating() {
             self.invalidate();
         }
+        // Short animations (a row's burst, fades, slides) also keep going when Windows stops sending WM_PAINT, as
+        // when another app opens over the window (the burst froze mid-way): a watchdog re-armed by
+        // every frame, so it only fires (`TIMER_FRAMES`: a frame drawn there and then) once frames stop coming.
+        // Not for playback, which may as well wait while nothing shows.
+        let transient = theme_moving || card_moving || overlays_moving || self.fades.moving || sliding || page_moving || strip_moving || self.fade.is_some() || self.view.animating();
+        unsafe {
+            if transient {
+                SetTimer(Some(self.hwnd), TIMER_FRAMES, FRAMES_WATCHDOG_MS, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), TIMER_FRAMES);
+            }
+        }
     }
 
     pub(super) fn draw_title(&mut self, g: &Gfx) {

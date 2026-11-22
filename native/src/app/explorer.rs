@@ -5398,6 +5398,18 @@ impl App {
                 self.cycle_tab(shift);
                 return Some(LRESULT(0));
             }
+            // Ctrl+Alt+arrow: the tab in front split off to that side (2026-11-22; the tab menu's Split items).
+            VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN if ctrl && !shift && self.explorer_shown() && unsafe { GetKeyState(VK_MENU.0 as i32) } < 0 => {
+                use super::panes::Side;
+                let side = match vk {
+                    VK_LEFT => Side::Left,
+                    VK_RIGHT => Side::Right,
+                    VK_UP => Side::Top,
+                    _ => Side::Bottom,
+                };
+                self.split_front_tab(side);
+                return Some(LRESULT(0));
+            }
             // Space: browse mode's preview under the list slides up on the file under the pointer or the cursor's,
             // or back down; with the keys in the explorer, or the pointer over one of its files.
             VK_SPACE if !ctrl && self.settings.space_previews && self.preview_below() && (self.explorer.focused || matches!(self.hover, Some(Hit::ExplorerRow(_)))) => {
