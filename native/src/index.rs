@@ -560,7 +560,7 @@ fn read_header(r: &mut impl Read, root: &Path) -> Option<(usize, usize)> {
 /// Every indexed drive.
 static VOLUMES: OnceLock<RwLock<Vec<Arc<RwLock<Volume>>>>> = OnceLock::new();
 static STARTED: AtomicBool = AtomicBool::new(false);
-/// Settings > General > Search index.
+/// Settings > Explorer > Search index.
 static ENABLED: AtomicBool = AtomicBool::new(true);
 /// Bumped when the index is switched off: that run's parker stops.
 static GENERATION: AtomicUsize = AtomicUsize::new(0);

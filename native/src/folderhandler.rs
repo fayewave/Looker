@@ -1,4 +1,4 @@
-//! "Open folders in Looker" (Settings > General): folders double-clicked in Windows (the desktop, Explorer, other
+//! "Open folders in Looker" (Settings > Explorer): folders double-clicked in Windows (the desktop, Explorer, other
 //! apps' "open folder"), drives, and Win+E open in Looker's explorer instead of File Explorer:
 //!
 //! - `HKCU\Software\Classes\Directory\shell` and `Drive\shell` get a verb `looker` (`"Looker.exe" --folder "%1"`)

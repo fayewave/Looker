@@ -841,8 +841,8 @@ impl App {
         e.push(ticked(Action::ToggleSubfolders, 0xE8B7, "Include subfolders", v.subfolders, folder && v.layout != Layout::Columns));
         // Every folder's, not the view's (as Explorer's): AppData, .git and the like.
         e.push(ticked(Action::ToggleHidden, 0xE890, "Hidden files", self.settings.explorer_hidden, true));
-        // The floating counts bar at the list's bottom right, for every folder.
-        e.push(ticked(Action::ToggleStatusBar, 0xE9D9, "Status bar", self.settings.explorer_status_bar, true));
+        // The floating counts bar at the list's bottom right: the view's, as the rest.
+        e.push(ticked(Action::ToggleStatusBar, 0xE9D9, "Status bar", v.status_bar, true));
         // Every folder's (Looker Pro): the Size column adds up what's in each folder.
         let pro = crate::licence::pro();
         e.push(locked_if(ticked(Action::ToggleFolderSizes, 0xEDA2, "Folder sizes", self.settings.explorer_folder_sizes && pro, true), !pro));
@@ -1175,8 +1175,9 @@ impl App {
             (Action::ClearFilterTerms, _) => self.clear_filter_terms(),
             (Action::ResetSectionOrder(sec), _) => self.reset_section_order(sec),
             (Action::ToggleStatusBar, _) => {
-                self.settings.explorer_status_bar = !self.settings.explorer_status_bar;
-                settings::save(&self.settings);
+                // Kept for the place showing, as every view change (Save as default makes it every folder's).
+                self.explorer.look.status_bar = !self.explorer.look.status_bar;
+                self.store_view();
                 self.invalidate();
             }
             (Action::DateOption(i), _) => {

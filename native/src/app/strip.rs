@@ -550,7 +550,9 @@ impl App {
                 let group_top = g.snap(mid - (side + 6.0 + 16.0) / 2.0);
                 let label_top = group_top + side + 6.0;
                 let icon_r = rect(inner.left, group_top, inner.right - inner.left, side);
-                let shown = !ext.is_empty() && super::explorer_view::shell_icon_at(g, &crate::shell_icons::Kind::Extension(ext.to_lowercase()), icon_r, side, 1.0, None);
+                // A program's own icon (as the explorer's rows and the viewer's cover), else its type's.
+                let kind = super::explorer_view::file_icon_of(&path, cloud);
+                let shown = !ext.is_empty() && super::explorer_view::shell_icon_at(g, &kind, icon_r, side, 1.0, None);
                 if !shown {
                     let glyph_y = if ext.is_empty() { mid - 10.0 } else { group_top + side / 2.0 - 10.0 };
                     g.text(&[0xE7C3], &g.fonts.icons, rect(inner.left, glyph_y, inner.right - inner.left, 20.0), gfx::rgba(th.icon, 0.45), Align::Center);

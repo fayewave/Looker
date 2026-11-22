@@ -77,6 +77,9 @@ const OK: u32 = 0x41D69B;
 /// "Open folders in Looker" switched on (the Pro welcome's page 3): success green in place of the accent:
 ///  the card's and pills' fill, their edge, the switch's track.
 const OK_FILL: u32 = 0x0F2A1F;
+/// How long a page's own motion runs after it comes on (its elements rising in, the feature cards unlocking): 3 s
+/// until the slower unlocks.
+const PAGE_MOTION_SECS: f32 = 3.6;
 const OK_LINE: u32 = 0x2E9E6E;
 const OK_TRACK: u32 = 0x23A26C;
 /// The switch card's icon tile while off, grey (it was the accent's fill, with a yellow folder).
@@ -361,14 +364,14 @@ impl Welcome {
             (Page::Folders, false) => "Not now",
             (Page::Folders, true) => "Continue",
             (Page::Home, _) if self.fresh => "Open This PC",
-            (Page::Home, _) => "Start using Looker",
+            (Page::Home, _) => "Start using Looker Pro",
         }
     }
 
     /// Something is moving that wants every frame (a page coming or going, the switch, the closing fade), not just
     /// the ambient 60 a second.
     fn fast(&self) -> bool {
-        motion::enabled() && (secs(self.since) < 2.7 || secs(self.folders_since) < 1.0 || self.closing.is_some() || self.photos.iter().any(Option::is_none))
+        motion::enabled() && (secs(self.since) < PAGE_MOTION_SECS - 0.3 || secs(self.folders_since) < 1.4 || self.closing.is_some() || self.photos.iter().any(Option::is_none))
     }
 
     /// Something keeps moving slowly: the photo settling, the strips, the beams, the switch's pulse.
@@ -1119,7 +1122,7 @@ impl App {
         let m = prog(wl.since, 0.1, 0.9);
         let (dy, s) = if fwd { (30.0 * (1.0 - m), 0.985 + 0.015 * m) } else { (-30.0 * (1.0 - m), 1.0) };
         let page = wl.page();
-        let since = (secs(wl.since) < 3.0).then_some(wl.since);
+        let since = (secs(wl.since) < PAGE_MOTION_SECS).then_some(wl.since);
         self.welcome_page(g, &mut wl, page, w, h, a, dy, s, since, live);
         self.welcome_chrome(g, &mut wl, w, h, live);
         g.pop_fade();
@@ -1369,11 +1372,13 @@ impl App {
         let (title, line) = if pro {
             ("Everything File Explorer does, and the things you wished it did.", "All of it is switched on already. Here's what changed.")
         } else {
-            ("One viewer for everything.", "Double-click a file in Windows and Looker shows it. Arrow keys walk through the rest of the folder, whatever mix of files it holds.")
+            // No line under the title.
+            ("One viewer for everything.", "")
         };
         let th = height(g, title, &h2, cw);
         let lw = cw.min(560.0);
-        let lh = height(g, line, &sub, lw);
+        // An empty line takes no room, nor the gap above it.
+        let lh = if line.is_empty() { -8.0 } else { height(g, line, &sub, lw) };
         let cols = if cw >= 900.0 { 4 } else { 2 };
         let gap = 14.0;
         let card_w = ((cw - gap * (cols - 1) as f32) / cols as f32).floor();
@@ -1400,10 +1405,12 @@ impl App {
         text(g, title, &h2, rect(x0, y, cw, th + 4.0), TEXT, 1.0, Align::Left);
         pop_el(g, prev);
         y += th + 8.0;
-        let (ra, rdy) = rise(since, 0.22);
-        let prev = push_el(g, ra, rdy);
-        text(g, line, &sub, rect(x0, y, lw, lh + 4.0), LABEL, 1.0, Align::Left);
-        pop_el(g, prev);
+        if !line.is_empty() {
+            let (ra, rdy) = rise(since, 0.22);
+            let prev = push_el(g, ra, rdy);
+            text(g, line, &sub, rect(x0, y, lw, lh + 4.0), LABEL, 1.0, Align::Left);
+            pop_el(g, prev);
+        }
         y += lh + 24.0;
         for (i, c) in cards.iter().enumerate() {
             let (col, row) = (i % cols, i / cols);
@@ -1423,11 +1430,12 @@ impl App {
             let ic = rect(r.left + 20.0, r.top + 20.0, 33.0, 33.0);
             // The padlock opening, a ring popping off it as it does (Looker Pro's page).
             let (open, pop) = match since {
-                // A tad slower than first made: later apart, each lock taking longer to open. The
-                // last card's pop still ends inside the page's 3 s of motion (`since`), the grid being 8 at most.
+                // Slower again (2026-11-22; 0.075 s apart, 0.7 s each on 2026-11-21): further apart, each lock
+                // taking longer to open. The last card's pop still ends inside the page's `PAGE_MOTION_SECS` of
+                // motion (`since`), the grid being 8 at most: 7 x 0.12 + 0.85 + 1.2 = 2.89 s.
                 Some(t) if pro => {
-                    let at = i as f32 * 0.075 + 0.8;
-                    (prog(t, at, 0.7), prog(t, at, 1.15))
+                    let at = i as f32 * 0.12 + 0.85;
+                    (prog(t, at, 0.8), prog(t, at, 1.2))
                 }
                 _ => (1.0, 1.0),
             };
@@ -1468,6 +1476,8 @@ impl App {
             let ph = height(g, c.body, &p, inner);
             text(g, c.body, &p, rect(r.left + 20.0, ty, inner, ph + 4.0), LABEL, words, Align::Left);
             ty += ph + 12.0;
+            // The badges dimmed with the words until the card unlocks.
+            g.push_fade(words, 1.0, 0.0, 0.0);
             if let Some(k) = c.strip {
                 let band = rect(r.left + STRIP_INSET, ty, card_w - 2.0 * STRIP_INSET, CHIP_H);
                 let strips = wl.strips.as_ref().unwrap();
@@ -1480,6 +1490,7 @@ impl App {
                     x += cw + 6.0;
                 }
             }
+            g.pop_fade();
             pop_el(g, prev);
         }
         total
@@ -1622,7 +1633,7 @@ impl App {
         let tw = cw.min(580.0);
         let t_inner = tw - 40.0 - 46.0 - 16.0 - 16.0 - 48.0;
         let tt = "Open folders in Looker";
-        let td = "You can change this any time in Settings > General.";
+        let td = "You can change this any time in Settings > Explorer.";
         let toggle_h = 18.0 + (height(g, tt, &t_f, t_inner) + 3.0 + height(g, td, &d_f, t_inner)).max(46.0) + 18.0;
         let three = cw >= 760.0;
         let cg = 12.0;
@@ -1724,7 +1735,9 @@ impl App {
         pop_el(g, prev);
         y += 22.0 + 30.0;
 
-        // The three places it changes, each one's "File Explorer" flipping to Looker.
+        // The three places it changes, each one's "File Explorer" flipping to Looker. Hidden until the switch is
+        // on: they rise in one after another as it turns on (their room kept, so nothing above
+        // moves), and fade out together as it turns off.
         for (i, (t, d, opens, to)) in CHANGES.iter().enumerate() {
             let (cx0, cy0) = if three { (x0 + i as f32 * (ccw + cg), y) } else { (x0, y + i as f32 * (card_h + cg)) };
             let r = rect(cx0, cy0, ccw, card_h);
@@ -1735,6 +1748,8 @@ impl App {
                 }
                 None => (1.0, 0.0),
             };
+            let shown = if wl.folders_on { prog(wl.folders_since, 0.15 + i as f32 * 0.08, 0.6) } else { 1.0 - prog(wl.folders_since, 0.0, 0.3) };
+            let (ca, cdy) = (ca * shown, cdy + 16.0 * (1.0 - shown));
             if ca <= 0.0 {
                 continue;
             }
@@ -1749,7 +1764,8 @@ impl App {
             let dy = r.bottom - 14.0 - 24.0;
             let ow = width(g, opens, &dest_f);
             text(g, opens, &dest_f, rect(r.left + 16.0, dy, ow + 4.0, 24.0), DIM, 1.0, Align::Left);
-            let fl = if wl.folders_on { prog(wl.folders_since, i as f32 * 0.09, 0.6) } else { 1.0 - prog(wl.folders_since, i as f32 * 0.09, 0.6) };
+            // The flip once the card is up.
+            let fl = if wl.folders_on { prog(wl.folders_since, 0.55 + i as f32 * 0.09, 0.6) } else { 1.0 - prog(wl.folders_since, i as f32 * 0.09, 0.6) };
             let px = r.left + 16.0 + ow + 8.0;
             let pill = |g: &Gfx, wl: &mut Welcome, looker: bool, sy: f32| {
                 let label = if looker { *to } else { "File Explorer" };
@@ -1809,7 +1825,7 @@ impl App {
             if wl.folders_on {
                 (true, "Folders and Win+E", " open in Looker")
             } else {
-                (false, "Folders and Win+E", " still open File Explorer. Turn on Open folders in Looker in Settings > General whenever you like")
+                (false, "Folders and Win+E", " still open File Explorer. Turn on Open folders in Looker in Settings > Explorer whenever you like")
             },
         ];
         // In a card of its own, `PAD` inside, as Looker's "You're ready".

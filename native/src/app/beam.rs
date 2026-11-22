@@ -132,14 +132,13 @@ impl Beam {
         Beam { icon: true, ..Beam::new() }
     }
 
-    /// The beam's colours for a Looker Pro switch's track, left to right: border-beam's pink,
-    /// magenta, violet and blue, through the edge's saturation, a little less brightened (at its full 1.3 the magenta
-    /// clipped and took over the track). Still (no hue swing): with Pro on the button has no beam and its timer
-    /// stops, so a drift would jump at each redraw.
-    pub fn switch_stops(dark: bool) -> [u32; 4] {
+    /// The beam's colours for a Looker Pro switch's track, left to right: its violet, turning a
+    /// little bluer across the track, so it reads as one colour (the pink-to-blue rainbow first tried was far too
+    /// loud), through the edge's saturation. Still: with Pro on the button has no beam and its timer stops.
+    pub fn switch_stops(dark: bool) -> [u32; 2] {
         let look = if dark { &DARK } else { &LIGHT };
         let m = colour_matrix(0.0, 1.1, look.saturation);
-        [0xFF3264, 0xE032B4, 0x8046FF, 0x288CFF].map(|c| {
+        [0x8A44F0, 0x6450FF].map(|c| {
             let v = [((c >> 16) & 0xFF) as f32 / 255.0, ((c >> 8) & 0xFF) as f32 / 255.0, (c & 0xFF) as f32 / 255.0];
             let q = |k: usize| ((m[k][0] * v[0] + m[k][1] * v[1] + m[k][2] * v[2]).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
             (q(0) << 16) | (q(1) << 8) | q(2)

@@ -798,6 +798,8 @@ pub struct View {
     /// Column view's columns' width (each can be dragged wider or narrower on its own for a while; "Make all
     /// columns this width" sets this).
     pub column_w: f32,
+    /// The floating counts bar at the list's foot (the folder's, as the rest; it was every folder's).
+    pub status_bar: bool,
 }
 
 pub const HEIGHT_MAX: u8 = 4;
@@ -923,7 +925,7 @@ impl Layout {
 
 impl Default for View {
     fn default() -> Self {
-        View { group: Group::default(), subfolders: false, other_files: true, height: 1, columns: ColKind::defaults(), sort: Sort::default(), xsort: None, layout: Layout::List, column_w: COLUMN_W }
+        View { group: Group::default(), subfolders: false, other_files: true, height: 1, columns: ColKind::defaults(), sort: Sort::default(), xsort: None, layout: Layout::List, column_w: COLUMN_W, status_bar: true }
     }
 }
 
@@ -979,13 +981,14 @@ pub struct SavedView {
 }
 
 impl SavedView {
-    /// `scope;group;subfolders;other;height;columns;sort;xsort;layout;path` (a `view3=` line; the path last: it
-    /// may hold anything). `xsort` is `-` or "column asc|desc"; `layout` is `Layout::format`'s.
+    /// `scope;group;subfolders;other;height;columns;sort;xsort;layout;status;path` (a `view5=` line; the path
+    /// last: it may hold anything). `xsort` is `-` or "column asc|desc"; `layout` is `Layout::format`'s;
+    /// `status` 1 or 0, the status bar.
     pub fn format(&self) -> String {
         let v = &self.view;
         let xsort = format_xsort(v.xsort);
         format!(
-            "{};{};{};{};{};{};{};{};{};{}",
+            "{};{};{};{};{};{};{};{};{};{};{}",
             self.scope.key(),
             v.group.key(),
             v.subfolders as i32,
@@ -995,11 +998,24 @@ impl SavedView {
             v.sort.to_setting(),
             xsort,
             v.layout.format(v.column_w),
+            v.status_bar as i32,
             self.path.display()
         )
     }
 
-    /// A `view3=` line (`format`).
+    /// A `view5=` line (`format`).
+    pub fn parse5(s: &str) -> Option<SavedView> {
+        let f: Vec<&str> = s.splitn(11, ';').collect();
+        if f.len() != 11 || f[10].is_empty() {
+            return None;
+        }
+        let mut sv = SavedView::parse3(&format!("{};{}", f[..9].join(";"), f[10]))?;
+        sv.view.status_bar = f[9] != "0";
+        Some(sv)
+    }
+
+    /// A `view3=` or `view4=` line (before views kept the status bar: `scope;group;subfolders;other;height;
+    /// columns;sort;xsort;layout;path`).
     pub fn parse3(s: &str) -> Option<SavedView> {
         let f: Vec<&str> = s.splitn(10, ';').collect();
         if f.len() != 10 || f[9].is_empty() {
@@ -1041,6 +1057,8 @@ impl SavedView {
             xsort: None,
             layout: Layout::List,
             column_w: COLUMN_W,
+            // Lines without it take the default's (settings.rs).
+            status_bar: true,
         };
         Some(SavedView { path: PathBuf::from(f[6]), scope, view })
     }
@@ -2281,12 +2299,16 @@ mod tests {
         one.view.xsort = Some((ColKind::Camera, true));
         one.view.layout = Layout::Columns;
         one.view.column_w = 310.0;
-        assert_eq!(SavedView::parse3(&one.format()).as_ref(), Some(&one));
+        one.view.status_bar = false;
+        assert_eq!(SavedView::parse5(&one.format()).as_ref(), Some(&one));
         // A path with semicolons in it, and a place that isn't a folder.
         one.path = PathBuf::from(r"C:\a;b\c");
-        assert_eq!(SavedView::parse3(&one.format()).as_ref(), Some(&one));
+        assert_eq!(SavedView::parse5(&one.format()).as_ref(), Some(&one));
         one.path = view_key(&Place::Collection(Collection::Colour(3)));
-        assert_eq!(SavedView::parse3(&one.format()).as_ref(), Some(&one));
+        assert_eq!(SavedView::parse5(&one.format()).as_ref(), Some(&one));
+        // A `view4=` line (no status bar) reads, with the bar on until settings.rs gives it the default's.
+        let v4 = SavedView::parse3(r"folder;mixed;0;1;1;name:0;name asc;-;tiles 240;C:\a;b").unwrap();
+        assert_eq!((v4.view.layout, v4.view.status_bar, v4.path.clone()), (Layout::Tiles, true, PathBuf::from(r"C:\a;b")));
         // A `view2=` line (no layout) reads as the list.
         let v2 = SavedView::parse(r"tree;mixed;0;1;2;name:0;name asc;-;C:\a;b").unwrap();
         assert_eq!((v2.view.layout, v2.path.clone()), (Layout::List, PathBuf::from(r"C:\a;b")));

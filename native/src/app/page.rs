@@ -94,6 +94,8 @@ pub(super) enum Mode {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Section {
     General,
+    /// The explorer's own settings (2026-11-22; they were General's Looker Pro group): each Looker Pro's.
+    Explorer,
     Viewer,
     Video,
     Appearance,
@@ -106,11 +108,12 @@ pub(super) enum Section {
 
 impl Section {
     /// Looker Pro last, under a divider of its own.
-    pub const ALL: [Section; 7] = [Section::General, Section::Viewer, Section::Video, Section::Appearance, Section::Advanced, Section::About, Section::Pro];
+    pub const ALL: [Section; 8] = [Section::General, Section::Explorer, Section::Viewer, Section::Video, Section::Appearance, Section::Advanced, Section::About, Section::Pro];
 
     fn label(self) -> &'static str {
         match self {
             Section::General => "General",
+            Section::Explorer => "Explorer",
             Section::Viewer => "Viewer",
             Section::Video => "Video and audio",
             Section::Appearance => "Appearance",
@@ -123,6 +126,7 @@ impl Section {
     fn icon(self) -> u16 {
         match self {
             Section::General => 0xE713,
+            Section::Explorer => 0xE8B7,
             Section::Viewer => 0xE890,
             Section::Video => 0xE714,
             Section::Appearance => 0xE790,
@@ -1015,6 +1019,7 @@ impl App {
         let hits_at = self.hits.len();
         match section {
             Section::General => self.page_general(g, &mut rows, open),
+            Section::Explorer => self.page_explorer(g, &mut rows, open),
             Section::Viewer => self.page_viewer(g, &mut rows, open),
             Section::Video => self.page_video(g, &mut rows, open),
             Section::Appearance => self.page_appearance(g, &mut rows, open),
@@ -1053,9 +1058,11 @@ impl App {
         self.switch(g, r, Setting::Window, self.settings.remember_window, open);
         let r = rows.switch_row(g, "Show recent files on Home", "Turning this off also clears the list");
         self.switch(g, r, Setting::Recents, self.settings.recents_enabled, open);
-        // Looker Pro's settings in a group of their own, each with Pro's star, on or locked: room
-        // under the last row's own line (a line of its own too read as two dividers).
-        rows.gap();
+    }
+
+    /// The explorer's settings (a section of their own, under General), each Looker Pro's: with
+    /// Pro's star, on or locked.
+    fn page_explorer(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
         let folders = "Folders, drives and Win+E open in Looker's explorer instead of File Explorer.";
         // Off whatever Windows' setting says without Pro: free Looker hands folders to File Explorer (shellverbs.rs).
         let on = crate::licence::pro() && self.open_folders_on();

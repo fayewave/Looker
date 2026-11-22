@@ -184,10 +184,10 @@ pub struct Settings {
     pub explorer_folder_sizes: bool,
     /// The info card's histogram folded down to a short row (a click on it folds or opens it).
     pub histogram_folded: bool,
-    /// Settings > General: an explorer window's taskbar button (and Alt+Tab) shows its folder's icon (app/taskicon.rs);
+    /// Settings > Explorer: an explorer window's taskbar button (and Alt+Tab) shows its folder's icon (app/taskicon.rs);
     /// off, always Looker's.
     pub taskbar_folder_icon: bool,
-    /// Settings > General (Looker Pro): a double-click or Enter on a file Looker shows previews it in the explorer
+    /// Settings > Explorer (Looker Pro): a double-click or Enter on a file Looker shows previews it in the explorer
     /// window, as before 3.0.48.0, instead of opening a Looker View window.
     pub open_in_preview: bool,
     /// Settings > Looker Pro: "Use Looker Pro" off, so a Pro owner sees Looker as it is without Pro
@@ -196,7 +196,7 @@ pub struct Settings {
     /// Which welcomes have shown (app/welcome.rs: 1 Looker's, 2 Looker Pro's). A file without the line (from before
     /// the welcome) has seen none: everyone sees it once.
     pub welcome_seen: u8,
-    /// Settings > General > Search index (`index.rs`).
+    /// Settings > Explorer > Search index (`index.rs`).
     pub search_index: bool,
     /// The default view's row height, in rows (1-4).
     pub explorer_height: u8,
@@ -547,6 +547,7 @@ impl Settings {
             xsort: self.explorer_xsort,
             layout: self.explorer_view_layout,
             column_w: self.explorer_column_w,
+            status_bar: self.explorer_status_bar,
         }
     }
 
@@ -562,6 +563,7 @@ impl Settings {
             self.explorer_view_layout = v.layout;
         }
         self.explorer_column_w = v.column_w;
+        self.explorer_status_bar = v.status_bar;
     }
 
     /// A folder was renamed or moved through Looker: bookmarks, History and saved views at or under it follow.
@@ -607,6 +609,8 @@ pub fn parse(text: &str) -> Settings {
     // The first style line replaces the presets; before styles, `subtitle_size` was the one setting.
     let (mut styles_read, mut legacy_size, mut styles_v) = (false, None, 1);
     let (mut view3_at, mut view_layout): (Vec<usize>, Option<crate::explorer::Layout>) = (Vec::new(), None);
+    // The views read from `view5=` lines (the ones that know their status bar).
+    let mut status_at: Vec<usize> = Vec::new();
     let mut accent_v = 1;
     // A file from before each pane had its own panels: the second pane's start as the first's.
     let mut panels2_read = false;
@@ -752,6 +756,12 @@ pub fn parse(text: &str) -> Settings {
                 }
             }
             "view4" => s.views.extend(crate::explorer::SavedView::parse3(v)),
+            "view5" => {
+                if let Some(sv) = crate::explorer::SavedView::parse5(v) {
+                    status_at.push(s.views.len());
+                    s.views.push(sv);
+                }
+            }
             "explorer_view_layout" => view_layout = Some(crate::explorer::Layout::from_key(v)),
             "explorer_layout" => (s.explorer_layout, s.explorer_column_w) = crate::explorer::Layout::parse(v),
             "sidebar_order" => s.sidebar_order = crate::explorer::SideSection::parse_list(v),
@@ -842,6 +852,12 @@ pub fn parse(text: &str) -> Settings {
     for v in &mut s.views {
         if v.view.layout == columns {
             v.view.layout = s.explorer_view_layout;
+        }
+    }
+    // Views saved before they kept the status bar (every line but `view5=`) show the default's.
+    for (i, v) in s.views.iter_mut().enumerate() {
+        if !status_at.contains(&i) {
+            v.view.status_bar = s.explorer_status_bar;
         }
     }
     s
@@ -963,7 +979,7 @@ pub fn format(s: &Settings) -> String {
     out.push_str(&format!("explorer_view_layout={}\n", s.explorer_view_layout.key()));
     // view4: as view3, but its layout counts (since 3.1.32.0).
     for v in &s.views {
-        out.push_str(&format!("view4={}\n", v.format()));
+        out.push_str(&format!("view5={}\n", v.format()));
     }
     out.push_str(&format!("sidebar_order={}\n", crate::explorer::SideSection::format(&s.sidebar_order)));
     out.push_str(&format!("sidebar_closed={}\n", crate::explorer::SideSection::format(&s.sidebar_closed)));
@@ -1276,6 +1292,19 @@ accent_custom=123456
         assert_eq!(parse("explorer_layout=columns 240\nexplorer_view_layout=small\n").explorer_view_layout, Layout::SmallIcons);
     }
 
+    /// The status bar is a view's (2026-11-22): views saved before (`view4=`) take the default's, `view5=` its own.
+    #[test]
+    fn status_bar_per_view() {
+        let cols = "name:0,modified:156,size:76,type:84";
+        let text = format!("explorer_status_bar=0\nview4=folder;mixed;0;1;1;{cols};name asc;-;list 240;C:\\a\nview5=folder;mixed;0;1;1;{cols};name asc;-;list 240;1;C:\\b\n");
+        let s = parse(&text);
+        let bars: Vec<bool> = s.views.iter().map(|v| v.view.status_bar).collect();
+        assert_eq!(bars, [false, true]);
+        assert!(!s.default_view().status_bar);
+        let again = parse(&format(&s));
+        assert_eq!(again.views.iter().map(|v| v.view.status_bar).collect::<Vec<_>>(), [false, true]);
+    }
+
     #[test]
     fn round_trips() {
         let s = Settings {
@@ -1337,7 +1366,7 @@ accent_custom=123456
                 crate::explorer::SavedView {
                     path: PathBuf::from(r"C:\Users\me\Pictures; odd"),
                     scope: crate::explorer::Scope::Tree,
-                    view: crate::explorer::View { group: crate::explorer::Group::FilesFirst, subfolders: true, other_files: true, height: 2, columns: crate::explorer::ColKind::defaults(), sort: Sort { field: crate::folder::SortField::Size, descending: true }, xsort: Some((crate::explorer::ColKind::Camera, false)), layout: crate::explorer::Layout::Tiles, column_w: 280.0 },
+                    view: crate::explorer::View { group: crate::explorer::Group::FilesFirst, subfolders: true, other_files: true, height: 2, columns: crate::explorer::ColKind::defaults(), sort: Sort { field: crate::folder::SortField::Size, descending: true }, xsort: Some((crate::explorer::ColKind::Camera, false)), layout: crate::explorer::Layout::Tiles, column_w: 280.0, status_bar: false },
                 },
                 crate::explorer::SavedView { path: PathBuf::from(r"D:\"), scope: crate::explorer::Scope::Off, view: crate::explorer::View::default() },
             ],

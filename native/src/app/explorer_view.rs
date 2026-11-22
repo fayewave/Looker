@@ -91,9 +91,15 @@ const OWN_ICON: [&str; 10] = ["exe", "lnk", "url", "ico", "cur", "ani", "scr", "
 /// nothing is read; programs, shortcuts and icon files their own, unless the file is in the cloud only (reading it
 /// would download it) or on a phone.
 pub(super) fn file_icon(r: &explorer::Row) -> shell_icons::Kind {
-    let ext = r.path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    if OWN_ICON.contains(&ext.as_str()) && !r.cloud && !r.is_device() {
-        shell_icons::Kind::Path(r.path.clone())
+    file_icon_of(&r.path, r.cloud || r.is_device())
+}
+
+/// `file_icon` for a path: its own icon if its type carries one and it can be read (`far`: in the cloud only, or on
+/// a phone), else its type's.
+pub(super) fn file_icon_of(path: &Path, far: bool) -> shell_icons::Kind {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if OWN_ICON.contains(&ext.as_str()) && !far {
+        shell_icons::Kind::Path(path.to_path_buf())
     } else {
         shell_icons::Kind::Extension(ext)
     }
@@ -1187,9 +1193,9 @@ impl App {
     }
 
     /// The room kept under the list for the floating counts bar: none but its margin while the view menu's Status bar
-    /// is off.
+    /// is off (the folder's view's).
     pub(super) fn footer_room(&self) -> f32 {
-        if self.settings.explorer_status_bar { FOOTER_H } else { BAR_MARGIN }
+        if self.explorer.look.status_bar { FOOTER_H } else { BAR_MARGIN }
     }
 
     /// The floating bar under the list: the filter box (a search glyph, the text, a clear button) and the count.
@@ -1205,7 +1211,7 @@ impl App {
         const PART_GAP: f32 = 10.0;
         /// The counts' bar: its text this far from its ends.
         const COUNT_PAD: f32 = 12.0;
-        if status.is_empty() || !self.settings.explorer_status_bar {
+        if status.is_empty() || !self.explorer.look.status_bar {
             return;
         }
         let widths: Vec<f32> = status.iter().map(|(glyph, text)| if glyph.is_some() { ICON_GAP } else { 0.0 } + g.measure_tabular(&wide(text), &g.fonts.body).ceil() + 1.0).collect();
@@ -1817,7 +1823,9 @@ impl App {
     }
 
     /// The cover for a file Looker can't open: Windows' own thumbnail of it when there is one (a video's frame,
-    /// a document's first page), else the file glyph, with its name under it, centred between the cards.
+    /// a document's first page), else its icon as the explorer and strip show it (a program's own, else its
+    /// type's), the file glyph only when Windows has none, with its name under it, centred between
+    /// the cards.
     pub(super) fn draw_placeholder(&mut self, g: &Gfx) {
         let Some((path, stamp, cloud, folder)) = self.placeholder.as_ref().map(|p| (p.path.clone(), p.stamp, p.cloud, p.folder)) else { return };
         let a = self.image_area();
@@ -1839,7 +1847,14 @@ impl App {
         let top = ((a.top + a.bottom) - (icon_h + 20.0 + name_h)) / 2.0;
         match thumb {
             Some(t) => t.draw_fit(g, rect(cx - bw / 2.0, top, bw, bh)),
-            None => g.text(&[if folder { 0xE8B7 } else { 0xE7C3 }], &g.fonts.hero_icons, rect(cx - 80.0, top, 160.0, icon_h), rgb(theme::t().icon), Align::Center),
+            None => {
+                // Windows' icon at 112 DIPs (the jumbo list's), in the glyph's place.
+                const ICON: f32 = 112.0;
+                let shown = !folder && shell_icon_at(g, &file_icon_of(&path, cloud), rect(g.snap(cx - ICON / 2.0), g.snap(top + (icon_h - ICON) / 2.0), ICON, ICON), ICON, 1.0, None);
+                if !shown {
+                    g.text(&[if folder { 0xE8B7 } else { 0xE7C3 }], &g.fonts.hero_icons, rect(cx - 80.0, top, 160.0, icon_h), rgb(theme::t().icon), Align::Center);
+                }
+            }
         }
         g.text(&name, &g.fonts.subtitle_wrap, rect(cx - w / 2.0, top + icon_h + 20.0, w, name_h + 4.0), rgb(theme::t().text), Align::Center);
     }

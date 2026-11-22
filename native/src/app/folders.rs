@@ -1,4 +1,4 @@
-//! Settings > General > "Open folders in Looker": the switch for `crate::folderhandler`. The registry work runs on
+//! Settings > Explorer > "Open folders in Looker": the switch for `crate::folderhandler`. The registry work runs on
 //! a thread (a few `reg.exe` runs); the switch shows the new state at once and goes back if Windows refused it.
 
 use super::*;
