@@ -1454,7 +1454,6 @@ pub(crate) mod wire {
                         }
                     }
                     self.u32(h.max);
-                    self.u32(h.dominant);
                 }
                 None => self.u8(0),
             }
@@ -1792,14 +1791,13 @@ pub(crate) mod wire {
         let histogram = match r.u8()? {
             0 => None,
             _ => {
-                let mut h = crate::metadata::Histogram { red: [0; 256], green: [0; 256], blue: [0; 256], luma: [0; 256], max: 1, dominant: 0x808080 };
+                let mut h = crate::metadata::Histogram { red: [0; 256], green: [0; 256], blue: [0; 256], luma: [0; 256], max: 1 };
                 for a in [&mut h.red, &mut h.green, &mut h.blue, &mut h.luma] {
                     for v in a.iter_mut() {
                         *v = r.u32()?;
                     }
                 }
                 h.max = r.u32()?;
-                h.dominant = r.u32()?;
                 Some(Box::new(h))
             }
         };

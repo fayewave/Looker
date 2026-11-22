@@ -32,19 +32,18 @@ pub enum ThemeId {
     Darkroom,
     /// Looker Pro: deep navy, Looker's blue.
     Midnight,
-    /// Looker Pro: the page takes a dark shade of the photo showing (`set_ambient`), neutral with none.
-    Ambient,
 }
 
 /// How many themes there are (the tables' width).
-const COUNT: usize = 7;
+const COUNT: usize = 6;
 
 impl ThemeId {
     /// Every theme, in `ThemeId` order.
-    pub const ALL: [ThemeId; COUNT] = [ThemeId::Black, ThemeId::Dark, ThemeId::Light, ThemeId::Paper, ThemeId::Darkroom, ThemeId::Midnight, ThemeId::Ambient];
-    /// The ones Settings offers, free Looker's then Looker Pro's: no Dark since 2026-11-17 (Black is the dark
-    /// theme). Dark stays in `ALL` and the tables, which its place indexes; a setting of it reads as Black (`parse`).
-    pub const PICKER: [ThemeId; 6] = [ThemeId::Black, ThemeId::Paper, ThemeId::Light, ThemeId::Midnight, ThemeId::Darkroom, ThemeId::Ambient];
+    pub const ALL: [ThemeId; COUNT] = [ThemeId::Black, ThemeId::Dark, ThemeId::Light, ThemeId::Paper, ThemeId::Darkroom, ThemeId::Midnight];
+    /// The ones Settings offers, darkest to lightest, Looker Pro's beside Dark: no Dark grey since
+    /// 2026-11-17 (Black is the dark theme). Dark stays in `ALL` and the tables, which its place indexes; a
+    /// setting of it reads as Black (`parse`).
+    pub const PICKER: [ThemeId; 5] = [ThemeId::Black, ThemeId::Midnight, ThemeId::Darkroom, ThemeId::Paper, ThemeId::Light];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -54,13 +53,12 @@ impl ThemeId {
             ThemeId::Paper => "Paper",
             ThemeId::Darkroom => "Darkroom",
             ThemeId::Midnight => "Midnight",
-            ThemeId::Ambient => "Ambient",
         }
     }
 
     /// A Looker Pro theme: free Looker draws Black in its place (the setting kept for when Pro comes back).
     pub fn pro(self) -> bool {
-        matches!(self, ThemeId::Darkroom | ThemeId::Midnight | ThemeId::Ambient)
+        matches!(self, ThemeId::Darkroom | ThemeId::Midnight)
     }
 
     /// Its name in Settings (Black reads as Dark; `name` stays the settings file's word).
@@ -79,15 +77,14 @@ impl ThemeId {
             3 => ThemeId::Paper,
             4 => ThemeId::Darkroom,
             5 => ThemeId::Midnight,
-            6 => ThemeId::Ambient,
             _ => ThemeId::Black,
         }
     }
 
-    /// A theme by name, old ones too: Ember, Garnet and Blush (until 2026-11-10), and Dark grey (`dark_grey`)
-    /// from before them.
+    /// A theme by name, old ones too: Ember, Garnet and Blush (until 2026-11-10), Dark grey (`dark_grey`) from before
+    /// them, and Ambient (Looker Pro, 3.1.72.0 only: the author dropped it the same day).
     pub fn parse(s: &str) -> Option<ThemeId> {
-        let old = [("ember", ThemeId::Black), ("garnet", ThemeId::Dark), ("blush", ThemeId::Light), ("dark_grey", ThemeId::Dark)];
+        let old = [("ember", ThemeId::Black), ("garnet", ThemeId::Dark), ("blush", ThemeId::Light), ("dark_grey", ThemeId::Dark), ("ambient", ThemeId::Black)];
         let t = ThemeId::ALL.into_iter().map(|t| (t.name(), t)).chain(old).find(|(n, _)| n.eq_ignore_ascii_case(s)).map(|(_, t)| t);
         t.map(|t| if t == ThemeId::Dark { ThemeId::Black } else { t })
     }
@@ -99,11 +96,6 @@ impl ThemeId {
 
     /// For popups: firmer dividers, and in the light theme a greyed field.
     pub fn raised(self) -> &'static Theme {
-        if self == ThemeId::Ambient
-            && let Some(set) = ambient_set()
-        {
-            return &set[1];
-        }
         &themes(accent())[1][self as usize]
     }
 
@@ -394,17 +386,17 @@ pub const DARKROOM: Theme = Theme {
 };
 pub const DARKROOM_RAISED: Theme = Theme { divider: 0x444444, track: 0x4A4A4A, field: 0x202020, button: 0x333333, hover_fill: 0x3A3A3A, row_select: 0x444444, ..DARKROOM };
 
-// Midnight (Looker Pro): deep navy all through, Looker's blue at night. The navy is its own, whatever
+// Midnight (Looker Pro, 2026-11-22, a tad darker the same day): deep navy all through, Looker's blue at night. The navy is its own, whatever
 // the accent (as Paper's cream is), and the checkerboard round the photo is navy too (as Paper's is warm): it's what
 // shows of the page in the viewer.
 pub const MIDNIGHT: Theme = Theme {
     dark: true,
     ink: 0xFFFFFF,
-    sidebar: 0x111827,
-    content: 0x0A0F1E,
-    stripe: 0x172033,
-    divider: 0x252E45,
-    track: 0x2D3752,
+    sidebar: 0x0D1320,
+    content: 0x070B17,
+    stripe: 0x131A2B,
+    divider: 0x212A40,
+    track: 0x29324C,
     text: 0xE9EDF6,
     label: 0xAFB7C9,
     placeholder: 0x8F98AD,
@@ -412,99 +404,21 @@ pub const MIDNIGHT: Theme = Theme {
     accent: 0xF52524,
     on_accent: 0xFFFFFF,
     accent_fill: 0x6A3030,
-    hover_fill: 0x1F2840,
-    row_select: 0x27314C,
+    hover_fill: 0x1B233A,
+    row_select: 0x222B45,
     warn: 0xF0A040,
     signal: 0xFF6B6A,
     close_hover: 0xC42B1C,
-    popup: 0x1A2238,
-    field: 0x10172A,
-    button: 0x18203A,
+    popup: 0x161D31,
+    field: 0x0D1324,
+    button: 0x141B32,
     selected: 0x602C2C,
-    checker: [0x0A0E1A, 0x0D1221],
-    bar: 0x0E1422,
-    pane: 0x0B101C,
+    checker: [0x070A14, 0x0A0E1A],
+    bar: 0x0B101C,
+    pane: 0x080C16,
 };
-pub const MIDNIGHT_RAISED: Theme = Theme { divider: 0x334060, track: 0x3A4664, field: 0x141B30, button: 0x232C48, hover_fill: 0x2A3452, row_select: 0x33405E, ..MIDNIGHT };
+pub const MIDNIGHT_RAISED: Theme = Theme { divider: 0x2E3A58, track: 0x35405E, field: 0x11172A, button: 0x1F2842, hover_fill: 0x26304C, row_select: 0x2E3A58, ..MIDNIGHT };
 
-// Ambient (Looker Pro): Dark grey's cards on a page (and checkerboard) that takes the photo's colour
-// (`set_ambient`); this neutral page is for when nothing (or no photo) shows.
-pub const AMBIENT: Theme = Theme { content: 0x161616, checker: [0x161616, 0x1A1A1A], ..DARK };
-pub const AMBIENT_RAISED: Theme = Theme { content: 0x161616, checker: [0x161616, 0x1A1A1A], ..DARK_RAISED };
-
-// --- Ambient's page ---------------------------------------------------------------------------------------------
-
-/// Ambient's page luminance: Dark grey's page, so every contrast the tests hold for it holds whatever the photo.
-const AMBIENT_Y: f32 = 0.0085;
-/// How much of the photo's own colourfulness the page takes, and the most it takes (OKLCH chroma): a shade, not a
-/// colour.
-const AMBIENT_CHROMA: f32 = 0.5;
-const AMBIENT_MAX: f32 = 0.04;
-
-/// Ambient's page for a photo whose dominant colour (sRGB, `Histogram::dominant`) is `mean`: its hue, at
-/// `AMBIENT_Y`, faintly coloured.
-pub fn ambient_page(mean: u32) -> u32 {
-    let c = (chroma(mean) * AMBIENT_CHROMA).min(AMBIENT_MAX);
-    if c < 0.004 { tone(AMBIENT_Y, 0.0, 0.0) } else { tone(AMBIENT_Y, c, oklch_hue(mean)) }
-}
-
-/// Ambient's page for `mean` lit up enough to see its colour on Settings' theme tile.
-pub fn ambient_swatch(mean: u32) -> u32 {
-    tone(AMBIENT_Y * 3.0, (chroma(mean) * AMBIENT_CHROMA).min(AMBIENT_MAX * 1.6), oklch_hue(mean))
-}
-
-/// The page with no photo.
-pub fn ambient_neutral() -> u32 {
-    ambient_page(0x808080)
-}
-
-/// `a` to `b` by `k` (0..1) in OKLab, for easing Ambient's page from one photo's to the next.
-pub fn ambient_between(a: u32, b: u32, k: f32) -> u32 {
-    let (x, y) = (to_oklab(a), to_oklab(b));
-    let k = k.clamp(0.0, 1.0);
-    from_oklab([0, 1, 2].map(|i| x[i] + (y[i] - x[i]) * k))
-}
-
-/// Ambient's page this frame (the window drawing sets it before it draws, as `set_glass`), 0x1000000 for none.
-static AMBIENT_PAGE: AtomicU32 = AtomicU32::new(NO_AMBIENT);
-const NO_AMBIENT: u32 = 0x100_0000;
-
-/// The window about to draw: Ambient's page for its photo (`None`: the neutral one).
-pub fn set_ambient(page: Option<u32>) {
-    AMBIENT_PAGE.store(page.map_or(NO_AMBIENT, |c| c & 0xFF_FFFF), Ordering::Relaxed);
-}
-
-/// Ambient's four (plain, raised, over Acrylic, inactive over Acrylic) for the page set, made the first time each
-/// page colour is met and kept: the pages are all one luminance and faint, so there are only a few hundred.
-fn ambient_set() -> Option<&'static [Theme; 4]> {
-    let page = AMBIENT_PAGE.load(Ordering::Relaxed);
-    if page == NO_AMBIENT {
-        return None;
-    }
-    let key = (accent() as u8, if accent() == Accent::Custom { custom() } else { 0 }, page);
-    static CACHE: std::sync::Mutex<Vec<((u8, u32, u32), &'static [Theme; 4])>> = std::sync::Mutex::new(Vec::new());
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, t)) = cache.iter().rev().find(|(k, _)| *k == key) {
-        return Some(t);
-    }
-    let base = themes(accent());
-    let i = ThemeId::Ambient as usize;
-    let mut set = [base[0][i], base[1][i], base[2][i], base[3][i]];
-    // The checkerboard round the photo is what shows of the page in the viewer: it takes the photo's shade too,
-    // its squares at the page's luminance and a step over.
-    let checker = [page, relight(page, luminance(page) * 1.2)];
-    for t in &mut set {
-        t.checker = checker;
-    }
-    for t in &mut set[..2] {
-        t.content = page;
-    }
-    set[2].content = relight(page, luminance(page) * GLASS_DARKEN);
-    set[3].content = mix_u32(set[2].content, ACRYLIC_DARK, 1.0 - GLASS_PAGE);
-    let t: &'static [Theme; 4] = Box::leak(Box::new(set));
-    cache.push((key, t));
-    Some(t)
-}
 
 // --- Accents (VEIL's screenshot app's, worked out Looker's way) -------------------------------------------------------------
 
@@ -649,8 +563,8 @@ fn custom_themes(c: u32) -> &'static [[Theme; COUNT]; 4] {
 /// Every theme, plain, raised and over Acrylic (`glass_variant`), in `ThemeId` order, in `h`.
 fn build(a: Accent, h: &Hue) -> [[Theme; COUNT]; 4] {
     let bases = [
-        [BLACK, DARK, LIGHT, PAPER, DARKROOM, MIDNIGHT, AMBIENT],
-        [BLACK_RAISED, DARK_RAISED, LIGHT_RAISED, PAPER_RAISED, DARKROOM_RAISED, MIDNIGHT_RAISED, AMBIENT_RAISED],
+        [BLACK, DARK, LIGHT, PAPER, DARKROOM, MIDNIGHT],
+        [BLACK_RAISED, DARK_RAISED, LIGHT_RAISED, PAPER_RAISED, DARKROOM_RAISED, MIDNIGHT_RAISED],
     ];
     let [plain, raised] = bases.map(|row| {
         std::array::from_fn(|i| {
@@ -896,11 +810,6 @@ pub fn windows_light() -> bool {
 
 /// The theme in use: while Acrylic shows (`glass`), the dark themes' glass row (`glass_variant`).
 pub fn t() -> &'static Theme {
-    if id() == ThemeId::Ambient
-        && let Some(set) = ambient_set()
-    {
-        return &set[if glass() { 2 } else if glass_inactive() { 3 } else { 0 }];
-    }
     if glass() {
         &themes(accent())[2][id() as usize]
     } else if glass_inactive() {
@@ -976,6 +885,21 @@ pub fn raised() -> &'static Theme {
     id().raised()
 }
 
+/// Looker Pro's star (a brighter purple, not the accent): a light violet on dark surfaces, a deeper one
+/// on light ones, each at 3:1 or more against every surface it's drawn on in every theme (a test checks).
+const PRO_PURPLE_DARK: u32 = 0xB48CFF;
+const PRO_PURPLE_LIGHT: u32 = 0x7A3BE6;
+
+/// The Pro star's colour on a dark (`dark`) or light surface.
+pub fn pro_star(dark: bool) -> u32 {
+    if dark { PRO_PURPLE_DARK } else { PRO_PURPLE_LIGHT }
+}
+
+/// The Pro star under the pointer: a step lighter on dark surfaces, deeper on light ones.
+pub fn pro_star_hover(dark: bool) -> u32 {
+    if dark { mix_u32(PRO_PURPLE_DARK, 0xFFFFFF, 0.35) } else { mix_u32(PRO_PURPLE_LIGHT, 0x000000, 0.25) }
+}
+
 /// `a` to `b` by `k` (0..1), opaque.
 pub fn mix(a: u32, b: u32, k: f32) -> D2D1_COLOR_F {
     let (a, b) = (rgb(a), rgb(b));
@@ -1031,26 +955,25 @@ mod tests {
         }
     }
 
-    /// Ambient's page for any photo keeps every contrast its neutral page has, and so does Darkroom's lightened accent.
+    /// The Pro star reads at 3:1 on every surface of every theme offered it can sit on (pages, cards, Settings' row cards lit or
+    /// not, popups and menus, fields, buttons, rows), in every accent, plain, raised and over Acrylic.
     #[test]
-    fn ambient_pages_keep_contrast() {
-        for mean in [0x808080, 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0xE0A060, 0x203040, 0xFF00FF, 0x10FFE0, 0x000000, 0xFFFFFF] {
-            let page = ambient_page(mean);
-            set_accent(Accent::Blue);
-            set_ambient(Some(page));
-            let set = ambient_set().expect("a page was set");
-            for (k, t) in set.iter().enumerate() {
-                assert!(contrast(t.text, t.content) >= 7.0, "{mean:06X} row {k}: text on {:06X}", t.content);
-                assert!(contrast(t.label, t.content) >= 4.5, "{mean:06X} row {k}: label on {:06X}", t.content);
-                assert!(contrast(t.placeholder, t.content) >= 4.5, "{mean:06X} row {k}: placeholder on {:06X}", t.content);
-                assert!(contrast(t.accent, t.content) >= 3.0, "{mean:06X} row {k}: accent on {:06X}", t.content);
+    fn pro_star_contrast() {
+        for a in Accent::ALL[..6].iter() {
+            for row in themes(*a).iter() {
+                // The themes Settings offers (Dark grey, kept only for its index, isn't one).
+                for t in ThemeId::PICKER.iter().map(|id| &row[*id as usize]) {
+                    let star = pro_star(t.dark);
+                    let hover = pro_star_hover(t.dark);
+                    for bg in [t.content, t.sidebar, t.stripe, t.pane, t.bar, t.popup, t.field, t.button, t.hover_fill, t.row_select] {
+                        for card in [bg, mix_u32(bg, t.text, 0.045), mix_u32(bg, t.text, 0.08)] {
+                            assert!(contrast(star, card) >= 3.0, "{} star on {card:06X}: {:.2}", a.name(), contrast(star, card));
+                            assert!(contrast(hover, card) >= 3.0, "{} hovered star on {card:06X}: {:.2}", a.name(), contrast(hover, card));
+                        }
+                    }
+                }
             }
         }
-        set_ambient(None);
-        // A colourful photo tints the page; a grey one leaves it neutral.
-        assert!(chroma(ambient_page(0xE0A060)) > 0.01);
-        assert!(chroma(ambient_page(0x808080)) < 0.004);
-        assert!(ThemeId::PICKER.iter().filter(|t| t.pro()).count() == 3);
     }
 
     /// Crimson is the themes as drawn, but for the greys' hair of tint (`tint_neutrals`).
@@ -1074,6 +997,8 @@ mod tests {
         assert_eq!(ThemeId::parse("blush"), Some(ThemeId::Light));
         assert_eq!(ThemeId::parse("dark_grey"), Some(ThemeId::Black));
         assert_eq!(ThemeId::parse("dark"), Some(ThemeId::Black));
+        assert_eq!(ThemeId::parse("ambient"), Some(ThemeId::Black));
+        assert_eq!(ThemeId::PICKER.iter().filter(|t| t.pro()).count(), 2);
         for id in ThemeId::PICKER {
             assert_eq!(ThemeId::parse(id.name()), Some(id));
         }

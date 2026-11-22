@@ -313,48 +313,12 @@ pub struct Histogram {
     pub blue: [u32; 256],
     pub luma: [u32; 256],
     pub max: u32,
-    /// The photo's dominant colour (sRGB): the mean of its most present hue, by how colourful its pixels are;
-    /// mid grey for a photo with little colour (Ambient's page, `theme::ambient_page`).
-    pub dominant: u32,
-}
-
-/// The mean colour of the most present hue in BGRA pixels (every 7th looked at): 12 hue bins, each pixel weighted by
-/// its colourfulness (max - min channel), greys left out. Mid grey when colour is under 4 % of what it could be.
-fn dominant(bgra: &[u8]) -> u32 {
-    let mut bins = [(0u64, 0u64, 0u64, 0u64); 12];
-    let mut seen = 0u64;
-    for p in bgra.chunks_exact(4).step_by(7) {
-        seen += 1;
-        let (b, g, r) = (p[0] as i32, p[1] as i32, p[2] as i32);
-        let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
-        let c = hi - lo;
-        if c < 24 {
-            continue;
-        }
-        // Hue in sixths, as HSV's.
-        let h6 = if hi == r { ((g - b) as f32 / c as f32).rem_euclid(6.0) } else if hi == g { (b - r) as f32 / c as f32 + 2.0 } else { (r - g) as f32 / c as f32 + 4.0 };
-        let bin = ((h6 * 2.0) as usize).min(11);
-        let w = c as u64;
-        let e = &mut bins[bin];
-        e.0 += w;
-        e.1 += w * r as u64;
-        e.2 += w * g as u64;
-        e.3 += w * b as u64;
-    }
-    let total: u64 = bins.iter().map(|b| b.0).sum();
-    let Some(best) = bins.iter().max_by_key(|b| b.0) else { return 0x808080 };
-    if seen == 0 || best.0 == 0 || (total as f64) < seen as f64 * 255.0 * 0.04 {
-        return 0x808080;
-    }
-    let ch = |v: u64| ((v / best.0) as u32).min(255);
-    (ch(best.1) << 16) | (ch(best.2) << 8) | ch(best.3)
 }
 
 impl Histogram {
     /// From BGRA pixels (the display decode).
     pub fn of(bgra: &[u8]) -> Histogram {
-        let mut h = Histogram { red: [0; 256], green: [0; 256], blue: [0; 256], luma: [0; 256], max: 1, dominant: 0x808080 };
-        h.dominant = dominant(bgra);
+        let mut h = Histogram { red: [0; 256], green: [0; 256], blue: [0; 256], luma: [0; 256], max: 1 };
         for p in bgra.chunks_exact(4) {
             let (b, g, r) = (p[0] as usize, p[1] as usize, p[2] as usize);
             h.red[r] += 1;
@@ -444,19 +408,5 @@ mod tests {
         assert_eq!(h.red[0], 10);
         assert_eq!(h.red[128], 1);
         assert_eq!(h.max, 1);
-    }
-
-    /// The most present hue wins (an autumn photo under a blue sky reads orange, not the grey their mean is); a grey
-    /// photo is mid grey.
-    #[test]
-    fn dominant_is_the_most_present_hue() {
-        let mut px = Vec::new();
-        for i in 0..700 {
-            px.extend(if i % 10 < 6 { [40, 110, 210, 255] } else { [200, 120, 50, 255] }); // BGRA: orange, then blue
-        }
-        let d = Histogram::of(&px).dominant;
-        assert!((d >> 16) & 0xFF > d & 0xFF, "{d:06X} should be orange");
-        let grey = vec![128u8; 4 * 700];
-        assert_eq!(Histogram::of(&grey).dominant, 0x808080);
     }
 }

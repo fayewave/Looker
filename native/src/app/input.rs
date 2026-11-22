@@ -167,6 +167,11 @@ impl App {
                     if y < TITLE_H && matches!(h, None | Some(Hit::Viewport | Hit::ExplorerCard)) {
                         return Some(LRESULT(HTCAPTION as isize));
                     }
+                    // Settings up: the title row still drags the window (a press there put Settings
+                    // away). Its surface covers the window; the title bar's own controls are hit over it.
+                    if y < TITLE_H && h == Some(Hit::PageSurface) && self.menu.is_none() {
+                        return Some(LRESULT(HTCAPTION as isize));
+                    }
                     // The sidebar folded to its icon strip: its empty space drags the window, as the title bar does.
                     if self.explorer.rail_folded && self.explorer_shown() && x < self.side_edge() && matches!(h, None | Some(Hit::Viewport | Hit::ExplorerCard)) {
                         return Some(LRESULT(HTCAPTION as isize));

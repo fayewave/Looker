@@ -591,7 +591,6 @@ impl App {
         // fill goes there). Not while the window is inactive: Windows swaps the blur for a flat light grey then, so
         // Looker draws solid over it ("super bright" inactive), in the colours the active window
         // comes to over the blur (`theme::glass_inactive_variant`).
-        let ambient_moving = self.step_ambient();
         theme::set_glass(g.glass() && self.fullscreen.is_none(), self.active, g.space().is_scrgb());
         crate::trace::early(|| {
             format!("launch: frame active={} glass={} chain_alpha={} warp={} scrgb={} {}x{}", self.active, theme::glass(), g.glass(), g.is_warp(), g.space().is_scrgb(), self.client_w, self.client_h)
@@ -726,7 +725,7 @@ impl App {
             self.a11y_publish(t, texts_at_page, texts_at_overlays);
         }
         self.pump_thumbs();
-        if ambient_moving || other_moving || text_moving || crate::ui::caret_trail_moving() || self.view.animating() || self.fades.moving || overlays_moving || card_moving || strip_moving || sliding || self.clean_moving() || page_moving || self.fade.is_some() || self.video_animating() || self.motion_animating() || self.audio_animating() || self.archive_animating() || self.model_animating() {
+        if other_moving || text_moving || crate::ui::caret_trail_moving() || self.view.animating() || self.fades.moving || overlays_moving || card_moving || strip_moving || sliding || self.clean_moving() || page_moving || self.fade.is_some() || self.video_animating() || self.motion_animating() || self.audio_animating() || self.archive_animating() || self.model_animating() {
             self.invalidate();
         }
     }
@@ -1364,9 +1363,9 @@ impl App {
             Some(Hit::MenuSwatch(i, k)) => Some((i, k)),
             _ => None,
         };
-        // Locked (Looker Pro) items' star, as Settings' (and a step lighter under the pointer).
-        let accent = theme::raised().accent;
-        let stars = self.pro_star(g, accent).zip(self.pro_star(g, theme::mix_u32(accent, 0xFFFFFF, 0.45)));
+        // Locked (Looker Pro) items' star, as Settings' (and a step lighter under the pointer): Pro's purple.
+        let dark = theme::raised().dark;
+        let stars = self.pro_star(g, theme::pro_star(dark)).zip(self.pro_star(g, theme::pro_star_hover(dark)));
         let star = stars.as_ref().map(|(a, b)| (a, b));
         let menus = std::mem::take(&mut self.menus_out);
         let open = self.menu.take();

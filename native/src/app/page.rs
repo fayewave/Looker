@@ -1327,7 +1327,7 @@ impl App {
         // Square tiles in the theme's own colour with its name at the bottom left in its own text colour
         // (2026-11-22; chips with a swatch before).
         // Up to 88 DIPs square, smaller (to 72) so a side's tiles fit one line, wrapping past that. Looker Pro's
-        // (Midnight, Darkroom, Ambient) carry Pro's star; in free Looker they're dimmed and offer Pro.
+        // (Midnight, Darkroom) carry Pro's star; in free Looker they're dimmed and offer Pro.
         const GAP: f32 = 10.0;
         let tiles: Vec<(usize, ThemeId)> = ThemeId::PICKER
             .into_iter()
@@ -1369,17 +1369,7 @@ impl App {
             g.fill_round(c, 8.0, edge);
             let inner = rect(c.left + bw, c.top + bw, w - 2.0 * bw, w - 2.0 * bw);
             let radius = 8.0 - bw;
-            if id == ThemeId::Ambient {
-                // Its page is the photo's: three photos' worth of it, in bands (the top and bottom ones squared
-                // where they meet the middle).
-                let band = (inner.bottom - inner.top) / 3.0;
-                let [a, b, z] = [0xE09050, 0x5FA060, 0x4A70D0].map(|m| rgb(theme::ambient_swatch(m)));
-                g.fill_round(rect(inner.left, inner.top, inner.right - inner.left, band + radius), radius, a);
-                g.fill_round(rect(inner.left, inner.bottom - band - radius, inner.right - inner.left, band + radius), radius, z);
-                g.fill(rect(inner.left, inner.top + band, inner.right - inner.left, band), b);
-            } else {
-                g.fill_round(inner, radius, rgb(own.content));
-            }
+            g.fill_round(inner, radius, rgb(own.content));
             // Hovered: a wash of the theme's own text colour over the tile, so it shows on dark and light tiles alike.
             if st.hover > 0.0 {
                 g.fill_round(inner, radius, gfx::rgba(own.text, 0.1 * st.hover));
@@ -1394,7 +1384,7 @@ impl App {
             if id.pro() {
                 let s = super::landing::PRO_STAR_H;
                 let star = rect(g.snap(c.right - 9.0 - s), g.snap(c.top + 9.0), s, s);
-                if let Some(bmp) = self.pro_star(g, card.accent) {
+                if let Some(bmp) = self.pro_star(g, theme::pro_star(own.dark)) {
                     g.draw_bitmap(&bmp, star, 1.0);
                 }
             }
@@ -1631,13 +1621,12 @@ impl App {
         if open {
             self.hits.add(Hit::ProStar(which), rect(star.left - 4.0, star.top - 4.0, s + 8.0, s + 8.0));
         }
-        let Some(bmp) = self.pro_star(g, t.accent) else { return };
+        let Some(bmp) = self.pro_star(g, theme::pro_star(t.dark)) else { return };
         // Plain, no beam light along its edge.
         g.draw_bitmap(&bmp, star, 1.0);
         // Hovered (locked): the star a step lighter too.
         if hov > 0.0 {
-            let light = theme::mix_u32(t.accent, 0xFFFFFF, 0.45);
-            if let Some(b) = self.pro_star(g, light) {
+            if let Some(b) = self.pro_star(g, theme::pro_star_hover(t.dark)) {
                 g.draw_bitmap(&b, star, hov);
             }
         }
