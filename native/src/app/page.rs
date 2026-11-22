@@ -776,7 +776,7 @@ impl App {
                     Setting::ShellItems => "Windows' own items in Looker's menus",
                     Setting::Spring => "Folders that spring open under a drag",
                     Setting::EnterSearch => "Searching every folder inside this one",
-                    Setting::SpacePreview => "The preview under the list",
+                    Setting::SpacePreview => "The Preview Pane",
                     Setting::Showcase(i) => SHOWCASE.get(i as usize).map_or("This", |f| f.offer),
                     _ => "This",
                 };
@@ -1168,7 +1168,7 @@ impl App {
         let r = rows.switch_row(g, "Click a photo to hide everything else", "The toolbar, panels and status bar fade away; click again to bring them back. A double-click still zooms");
         self.switch(g, r, Setting::CleanClick, self.settings.click_hides_ui, open);
         let on = crate::licence::pro() && self.settings.space_previews;
-        self.pro_switch(g, rows, "Space shows the file under the pointer", "In the file explorer, Space opens the preview under the list on the file you're pointing at, and closes it again", Setting::SpacePreview, on, open);
+        self.pro_switch(g, rows, "Space opens the Preview Pane", "Press Space to preview the file you're pointing at. Press it again to close", Setting::SpacePreview, on, open);
         let r = rows.row(g, "Slideshow speed", "How long each photo stays on screen");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Slideshow, open);
         let r = rows.switch_row(g, "Show other files in the thumbnail strip", "Files Looker can't open appear greyed out, and the arrow keys stop on them too");
