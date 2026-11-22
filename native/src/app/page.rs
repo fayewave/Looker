@@ -391,12 +391,12 @@ impl Rows {
 /// A settings row's card: its padding left and right, the room between cards, its corners.
 const ROW_CARD_PAD: f32 = 16.0;
 const ROW_CARD_GAP: f32 = 6.0;
-const ROW_CARD_R: f32 = 8.0;
+pub(super) const ROW_CARD_R: f32 = 8.0;
 
 /// A settings row's card: a faint wash of the text's colour (a step lighter than the Settings card on the dark
 /// themes, darker on the light ones) with a hairline edge.
 /// `lit`: its hover highlight, a firmer wash and edge.
-fn row_card(g: &Gfx, r: D2D_RECT_F, lit: f32) {
+pub(super) fn row_card(g: &Gfx, r: D2D_RECT_F, lit: f32) {
     let t = theme::raised();
     let (fill, edge, fill_lit, edge_lit) = if t.dark { (0.045, 0.07, 0.08, 0.11) } else { (0.035, 0.08, 0.06, 0.12) };
     let mixed = |a: f32, b: f32| a + (b - a) * lit;
@@ -1363,6 +1363,20 @@ impl App {
         ui::toggle_switch(g, right_part(r, ui::SWITCH_W, ui::SWITCH_H), k, &st);
     }
 
+    /// `switch` for Looker Pro's own switches (its settings with Pro on, Use Looker Pro): in the Looker Pro button's
+    /// beam colours, not the accent.
+    pub(super) fn beam_switch(&mut self, g: &Gfx, r: D2D_RECT_F, which: Setting, on: bool, open: bool) {
+        let id = Hit::Toggle(which);
+        if open {
+            self.hits.add(id, r);
+        }
+        self.a11y_mark(id, super::a11y::Mark::Toggle(on));
+        let st = self.state(id, open);
+        let k = self.fades.get(Hit::ToggleAnim(which), on);
+        let stops = super::beam::Beam::switch_stops(theme::t().dark);
+        ui::pro_toggle_switch(g, right_part(r, ui::SWITCH_W, ui::SWITCH_H), k, &st, &stops);
+    }
+
     /// A Looker Pro setting's row: Pro's star before its switch (the Looker Pro section's
     /// outline, in the accent), with Pro or without. In free Looker it's locked: the switch off and faded, the text
     /// dimmed, and the row offers Pro (`toggle_setting`).
@@ -1387,7 +1401,7 @@ impl App {
             ui::locked_switch(g, sw, hov);
             g.pop_fade();
         } else {
-            self.switch(g, r, which, on, open);
+            self.beam_switch(g, r, which, on, open);
         }
         let t = theme::raised();
         let s = super::landing::PRO_STAR_H;

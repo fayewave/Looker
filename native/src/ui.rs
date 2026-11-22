@@ -1896,6 +1896,29 @@ pub fn locked_switch(g: &Gfx, r: D2D_RECT_F, hover: f32) {
     g.fill_round(knob, 6.0, mix(t.label, t.text, 0.4 * hover));
 }
 
+/// A Looker Pro setting's switch with Pro on: on, its track is the Looker Pro button's beam
+/// colours across it (`stops`, left to right, from `beam::Beam::switch_stops`) rather than the accent; off, as
+/// any switch.
+pub fn pro_toggle_switch(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State, stops: &[u32]) {
+    let t = theme::t();
+    g.fill_round(r, 10.0, mix(t.track, t.hover_fill, s.hover));
+    if on < 1.0 {
+        stroke(g, r, 10.0, faded(mix(t.divider, t.accent, s.hover), 1.0 - on));
+    }
+    if on > 0.0 && stops.len() > 1 {
+        let last = (stops.len() - 1) as f32;
+        let st: Vec<(f32, D2D1_COLOR_F)> = stops.iter().enumerate().map(|(i, &c)| (i as f32 / last, faded(mix(c, 0xFFFFFF, 0.16 * s.hover), on))).collect();
+        g.fill_gradient_round(r, 10.0, true, &st);
+        if s.hover > 0.0 {
+            let w = 1.5;
+            let inner = rect(r.left + w / 2.0, r.top + w / 2.0, r.right - r.left - w, r.bottom - r.top - w);
+            g.outline_round(inner, 10.0 - w / 2.0, rgba(0xFFFFFF, 0.5 * on * s.hover), w);
+        }
+    }
+    let knob = rect(r.left + 4.0 + 16.0 * on, r.top + 4.0, 12.0, 12.0);
+    g.fill_round(knob, 6.0, mix(t.label, 0xFFFFFF, on));
+}
+
 pub fn toggle_switch(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State) {
     let t = theme::t();
     let off = mix(t.track, t.hover_fill, s.hover);
