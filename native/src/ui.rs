@@ -1837,7 +1837,10 @@ impl<A: Copy> Menu<A> {
 /// hover or while its menu is open.
 pub fn dropdown(g: &Gfx, r: D2D_RECT_F, value: &str, s: &State, open: bool) {
     let t = theme::t();
-    g.fill_round(r, 5.0, rgb(t.field));
+    // Dark themes: well under the card it sits on, as the light themes' white field stands out above theirs
+    // (it was barely darker than the row).
+    let fill = if t.dark { theme::mix(t.field, 0x000000, 0.55) } else { rgb(t.field) };
+    g.fill_round(r, 5.0, fill);
     stroke(g, r, 5.0, mix(t.divider, t.accent, if open { 1.0 } else { s.hover }));
     label(g, value, &g.fonts.body, rect(r.left + 10.0, r.top, (r.right - r.left - 34.0).max(0.0), r.bottom - r.top), rgb(t.text), Align::Left);
     g.text(&[0xE70D], &g.fonts.caption_icons, rect(r.right - 28.0, r.top, 20.0, r.bottom - r.top), rgb(t.text), Align::Center);

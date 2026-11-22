@@ -50,10 +50,8 @@ pub(super) struct Landing {
     wordmark: Option<(f32, u32, ID2D1Bitmap1)>,
     /// The title bar's, for (dpi, colour, quarter pixels down, bitmap).
     title: Option<(f32, u32, u32, ID2D1Bitmap1)>,
-    /// Settings > Looker Pro's, for (dpi, colour, bitmap).
-    pro: Option<(f32, u32, ID2D1Bitmap1)>,
-    /// Its PRO letters alone (white, the same raster as `pro`), for (dpi, bitmap, their box as shares of it).
-    pro_letters: Option<(f32, ID2D1Bitmap1, [f32; 4])>,
+    /// Settings > Looker Pro's title in the card's head row, for (dpi, colour, the wordmark and its PRO mask).
+    pro_head: Option<(f32, u32, ProMark)>,
     /// VEIL's lockup, for (dpi, colour, bitmap).
     veil: Option<(f32, u32, ID2D1Bitmap1)>,
     /// Looker Pro's star in the accent and in white (the beam's mask), for (dpi, colour, bitmap).
@@ -62,14 +60,13 @@ pub(super) struct Landing {
 
 impl Landing {
     pub fn new() -> Landing {
-        Landing { wordmark: None, title: None, pro: None, pro_letters: None, veil: None, stars: Vec::new() }
+        Landing { wordmark: None, title: None, pro_head: None, veil: None, stars: Vec::new() }
     }
 
     pub fn device_lost(&mut self) {
         self.wordmark = None;
         self.title = None;
-        self.pro = None;
-        self.pro_letters = None;
+        self.pro_head = None;
         self.veil = None;
         self.stars.clear();
     }
@@ -113,34 +110,20 @@ impl App {
         Some(bmp)
     }
 
-    /// The Looker Pro wordmark, `WORDMARK_H` tall (as About's), in the text's colour.
-    pub(super) fn pro_wordmark_bitmap(&mut self, g: &Gfx) -> Option<ID2D1Bitmap1> {
-        let colour = theme::t().text;
-        if let Some((dpi, c, bmp)) = &self.landing.pro {
+    /// Settings > Looker Pro's title (in the head row beside the close button, not scrolling with
+    /// the page): the wordmark in the text's colour, its ink `PRO_HEAD_H` tall, and its PRO letters' mask.
+    pub(super) fn pro_head_mark(&mut self, g: &Gfx) -> Option<ProMark> {
+        let colour = theme::raised().text;
+        if let Some((dpi, c, m)) = &self.landing.pro_head {
             if *dpi == g.dpi && *c == colour {
-                return Some(bmp.clone());
+                return Some(m.clone());
             }
         }
-        let bmp = svg_bitmap(g, PRO_WORDMARK, (WORDMARK_H * g.dpi / 96.0).round() as u32, 12, colour)?;
-        self.landing.pro = Some((g.dpi, colour, bmp.clone()));
-        Some(bmp)
+        let m = pro_wordmark_sized(g, (PRO_HEAD_H * g.dpi / 96.0).round() as u32, 0.45, colour)?;
+        self.landing.pro_head = Some((g.dpi, colour, m.clone()));
+        Some(m)
     }
 
-    /// The Looker Pro wordmark's PRO letters alone, white, in a raster the same size as `pro_wordmark_bitmap`'s (so
-    /// they sit over its own), and their box as shares of it (left, top, right, bottom): the beam lights them
-    /// (beam.rs `TextBeam`). The SVG's rightmost path is PRO.
-    pub(super) fn pro_letters(&mut self, g: &Gfx) -> Option<(ID2D1Bitmap1, [f32; 4])> {
-        if let Some((dpi, bmp, b)) = &self.landing.pro_letters {
-            if *dpi == g.dpi {
-                return Some((bmp.clone(), *b));
-            }
-        }
-        let (only, b, vw, vh) = pro_path()?;
-        let bmp = svg_bitmap(g, only.as_bytes(), (WORDMARK_H * g.dpi / 96.0).round() as u32, 12, 0xFFFFFF)?;
-        let share = [(b[0] / vw) as f32, (b[1] / vh) as f32, (b[2] / vw) as f32, (b[3] / vh) as f32];
-        self.landing.pro_letters = Some((g.dpi, bmp.clone(), share));
-        Some((bmp, share))
-    }
 }
 
 /// The Looker Pro wordmark SVG with only its PRO letters left in, their box in its coordinates, and its size.
@@ -216,7 +199,10 @@ fn pro_path() -> Option<(String, [f64; 4], f64, f64)> {
 /// The whole Looker Pro wordmark in `colour`, its ink `ink_px` tall with `pad` of its height spare all round, and its
 /// PRO letters alone in white in a raster the same size; then the letters' box and the ink's as shares of the raster.
 /// The welcome's last page (the wordmark, not PRO alone) lights the letters as Settings does.
-pub(super) type ProMark = (ID2D1Bitmap1, ID2D1Bitmap1, [f32; 4], [f32; 4]);
+/// Settings > Looker Pro's head-row title: the wordmark's ink this tall (DIPs).
+pub(super) const PRO_HEAD_H: f32 = 22.0;
+
+pub(super) type ProMark =(ID2D1Bitmap1, ID2D1Bitmap1, [f32; 4], [f32; 4]);
 pub(super) fn pro_wordmark_sized(g: &Gfx, ink_px: u32, pad: f64, colour: u32) -> Option<ProMark> {
     let (only, b, vw, vh) = pro_path()?;
     let p = vh * pad;

@@ -502,6 +502,15 @@ impl App {
         }
     }
 
+    /// `open_page_at` without the wave (the Looker Pro offer's Get Looker Pro just goes there).
+    pub(super) fn open_page_at_quiet(&mut self, section: Section) {
+        if self.page.as_ref().is_some_and(|p| p.open && p.mode == Mode::Settings) {
+            self.switch_section_now(section);
+        } else {
+            self.open_page_at_now(section);
+        }
+    }
+
     fn open_page_at_now(&mut self, section: Section) {
         self.stop_slideshow();
         // The Updates section asks again unless an answer that needs action is in.
@@ -1011,7 +1020,9 @@ impl App {
             let hov = self.state(id, open).hover;
             // The picked section's tile is accent-tinted, as a button that's on; hover a neutral grey.
             if hov > 0.0 && on < 1.0 {
-                g.fill_round(r, 5.0, gfx::rgba(t.button, hov * (1.0 - on)));
+                // Light themes: a wash of the text's colour (their button grey was barely there on the card).
+                let fill = if t.dark { gfx::rgba(t.button, hov * (1.0 - on)) } else { gfx::rgba(t.text, 0.08 * hov * (1.0 - on)) };
+                g.fill_round(r, 5.0, fill);
             }
             if on > 0.0 {
                 g.fill_round(r, 5.0, gfx::rgba(t.selected, on));
@@ -1048,8 +1059,22 @@ impl App {
         let x = pane.left + PANE_LEFT;
         let w = pane.right - pane.left - PANE_LEFT - PANE_RIGHT;
         let head = rect(x, pane.top + 18.0, w, 28.0);
-        // (Looker Pro's page has its wordmark for a title: app/pro.rs.)
-        if section != Section::Pro {
+        // Looker Pro's title is its wordmark, PRO lit by the beam (here in the head row beside the
+        // close button, as every section's title, not at the top of the scrolling page). It fades with the page.
+        if section == Section::Pro {
+            if let Some((bmp, mask, share, ink)) = self.pro_head_mark(g) {
+                let size = unsafe { bmp.GetPixelSize() };
+                let k = 96.0 / g.dpi;
+                let (mw, mh) = (size.width as f32 * k, size.height as f32 * k);
+                let ink_h = mh * (ink[3] - ink[1]);
+                let r = rect(g.snap(x - mw * ink[0]), g.snap((head.top + head.bottom - ink_h) / 2.0 - mh * ink[1]), mw, mh);
+                g.push_fade(e, 1.0, 0.0, 0.0);
+                self.beam.text_glow(g, r, &mask, share, t.dark);
+                g.draw_bitmap(&bmp, r, 1.0);
+                self.beam.text_light(g, r, &mask, share, t.dark);
+                g.pop_fade();
+            }
+        } else {
             g.text(&wide(section.label()), &g.fonts.page_title, head, rgb(t.text), Align::Left);
         }
         let close = rect(head.right - 30.0, head.top, 30.0, 28.0);
@@ -1061,8 +1086,7 @@ impl App {
         g.text(&[0xE8BB], &g.fonts.small_icons, close, fg, Align::Center);
 
         let view = D2D_RECT_F { left: pane.left, top: pane.top + PANE_HEAD, right: pane.right, bottom: pane.bottom - 12.0 };
-        // Looker Pro's wordmark glows past its top: the clip gives it room there until the page scrolls.
-        let room = if section == Section::Pro { (24.0 - off).max(0.0) } else { 0.0 };
+        let room = 0.0;
         // The rows run on to the card's bottom edge as they scroll (cut off 12 above it, they ended
         // in a hard line); the scroll range and scrollbar keep `view`, so the last row still ends clear of the edge.
         let shown = D2D_RECT_F { top: view.top - room, bottom: pane.bottom - 1.0, ..view };
@@ -1106,7 +1130,8 @@ impl App {
 
     fn page_general(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
         let r = rows.button_row(g, "Default file viewer", "Open files in Looker when you double-click them in File Explorer");
-        self.text_button(g, r, "Set as default", Hit::PageLink(link::DEFAULT_APP), ui::Kind::Standard, open);
+        // The page's main button.
+        self.text_button(g, r, "Set as default", Hit::PageLink(link::DEFAULT_APP), ui::Kind::Accent, open);
         let r = rows.switch_row(g, "Remember window size and position", "");
         self.switch(g, r, Setting::Window, self.settings.remember_window, open);
         self.showcase(g, rows, 0, open);
@@ -1275,7 +1300,8 @@ impl App {
         };
         let r = rows.row(g, &format!("Version {} \u{00B7} {}", env!("LOOKER_VERSION"), std::env::consts::ARCH), status);
         let idle = !matches!(self.update, UpdateStatus::Checking | UpdateStatus::Installing);
-        self.text_button(g, r, "Check now", Hit::PageLink(link::CHECK), ui::Kind::Standard, open && idle);
+        // The page's main button.
+        self.text_button(g, r, "Check now", Hit::PageLink(link::CHECK), ui::Kind::Accent, open && idle);
         if matches!(self.update, UpdateStatus::Available | UpdateStatus::Failed) {
             let (label, hint) = if github { ("Update now", "Looker closes and opens again") } else { ("Open the Store", "Get it from the Microsoft Store now") };
             let r = rows.button_row(g, "Install the update", hint);
