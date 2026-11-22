@@ -228,6 +228,10 @@ pub(super) struct Page {
     /// (which, from where, from what), where the preview was last drawn, and its subtitle's picture.
     pub(super) scene: Option<u8>,
     pub(super) style_drag: Option<(crate::substyle::Num, f32, f32)>,
+    /// A style's row held in the sidebar, maybe being dragged to another place in the list.
+    pub(super) row_drag: Option<super::substyle::RowDrag>,
+    /// The preview's two photos on the device.
+    pub(super) scenes: super::substyle::Scenes,
     pub(super) preview_rect: Option<D2D_RECT_F>,
     pub(super) preview: Option<super::substyle::Preview>,
     /// The style being changed, not saved yet (the style in use's).
@@ -258,6 +262,8 @@ impl Page {
             thumb_drag: None,
             scene: None,
             style_drag: None,
+            row_drag: None,
+            scenes: Default::default(),
             preview_rect: None,
             preview: None,
             draft: None,
@@ -1052,8 +1058,8 @@ impl App {
     /// style's column centred in the rest, no wider than `STYLES_COLUMN_MAX`.
     fn draw_styles_full(&mut self, g: &mut Gfx, shown: f32, open: bool, mut moving: bool) -> bool {
         const STYLES_COLUMN_MAX: f32 = 980.0;
-        /// How far it slides in from (and out to) the right.
-        const SLIDE: f32 = 56.0;
+        /// The size it grows from (and shrinks back to), about the window's middle.
+        const FROM: f32 = 0.94;
         let (w, h) = self.size_dip();
         let window = rect(0.0, 0.0, w, h);
         let body = rect(0.0, TITLE_H, w, h - TITLE_H);
@@ -1062,8 +1068,8 @@ impl App {
             self.hits.add(Hit::PageCard, body);
         }
         let t = theme::raised();
-        // In: from the right as it fades in (it popped in), Settings turned into it too; out: the
-        // same way back as it fades.
+        // In: growing from the middle as it fades in (it popped in; then not from the right), Settings
+        // turned into it too; out: the same way back as it fades.
         let came = self.page.as_ref().map_or(1.0, |p| motion::progress(p.styles_at));
         let k = shown.min(came);
         moving |= came < 1.0;
@@ -1073,8 +1079,11 @@ impl App {
             m
         };
         g.push_fade(k, 1.0, w / 2.0, h / 2.0);
-        let dx = (SLIDE * (1.0 - k) / g.px()).round() * g.px();
-        unsafe { g.dev.dc.SetTransform(&(windows_numerics::Matrix3x2::translation(dx, 0.0) * prev)) };
+        let s = FROM + (1.0 - FROM) * k;
+        if s < 1.0 {
+            let grow = windows_numerics::Matrix3x2::scale_around(s, s, windows_numerics::Vector2 { X: w / 2.0, Y: h / 2.0 });
+            unsafe { g.dev.dc.SetTransform(&(grow * prev)) };
+        }
         g.fill(window, rgb(t.sidebar));
         crate::ui::hairline_h(g, 0.0, g.snap(TITLE_H), w, t.divider);
         let side = rect(0.0, TITLE_H, SIDEBAR_W, h - TITLE_H);

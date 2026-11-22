@@ -125,15 +125,59 @@ pub(super) struct NewWindow {
     viewer: bool,
 }
 
-/// Opens the window asked for (`wndproc`, with no App borrowed).
-pub(super) fn open(req: Box<NewWindow>) {
-    let NewWindow { settings, placement, place, file, viewer } = *req;
+/// A Looker View window readied while its row's burst plays (the burst froze while the window was
+/// made on the UI thread): its decodes started and its GPU device and fonts made on a thread, so opening it after
+/// `VIEWER_OPEN_MS` only joins them.
+struct Prepared {
+    file: PathBuf,
+    pool: Arc<Pool>,
+    keys: Vec<Key>,
+    gfx: std::thread::JoinHandle<super::GfxReady>,
+}
+
+thread_local! {
+    static PREPARED: std::cell::RefCell<Option<Prepared>> = const { std::cell::RefCell::new(None) };
+}
+
+fn new_pool(placement: &Placement) -> Arc<Pool> {
     let workers = std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1).clamp(2, 4));
     let pool = Pool::start(workers);
     let monitor = unsafe { MonitorFromRect(&placement.rect, MONITOR_DEFAULTTONEAREST) };
     pool.set_space(crate::colour::query(monitor));
-    // The file's first decodes start now, while the window is made (as at launch: main.rs).
-    let launch_keys = file.as_deref().map(|p| super::submit_launch(&pool, &settings, &placement, p)).unwrap_or_default();
+    pool
+}
+
+/// A window's hardware device, fonts and title icon, made on a thread of its own (the driver is loaded already).
+fn gfx_thread(dpi: u32) -> Option<std::thread::JoinHandle<super::GfxReady>> {
+    std::thread::Builder::new()
+        .name("gfx-window".into())
+        .spawn(move || {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            }
+            let icon_px = (TITLE_ICON * dpi as f32 / 96.0).round() as u32;
+            let dev = gfx::create_device(false).or_else(|_| gfx::create_device(true));
+            dev.and_then(|d| gfx::init_text().map(|t| (d, t)))
+                .ok()
+                .map(|r| (gfx::Sendable(r), crate::imaging::wic::decode_icon(super::APP_ICON, icon_px).ok()))
+        })
+        .ok()
+}
+
+/// Opens the window asked for (`wndproc`, with no App borrowed).
+pub(super) fn open(req: Box<NewWindow>) {
+    let NewWindow { settings, placement, place, file, viewer } = *req;
+    // Readied for this file (a row's double-click): its pool and device are on their way.
+    let prepared = PREPARED.with(|p| p.borrow_mut().take()).filter(|p| file.as_deref().is_some_and(|f| crate::explorer::same_path(f, &p.file)));
+    let (pool, launch_keys, gfx) = match prepared {
+        Some(p) => (p.pool, p.keys, super::GfxSource::Thread(p.gfx)),
+        None => {
+            let pool = new_pool(&placement);
+            // The file's first decodes start now, while the window is made (as at launch: main.rs).
+            let keys = file.as_deref().map(|p| super::submit_launch(&pool, &settings, &placement, p)).unwrap_or_default();
+            (pool, keys, super::GfxSource::Now)
+        }
+    };
     let opening = super::Opening {
         view_only: file.is_some() || viewer,
         path: file.clone(),
@@ -142,7 +186,7 @@ pub(super) fn open(req: Box<NewWindow>) {
         settings,
         placement,
         pool,
-        gfx: super::GfxSource::Now,
+        gfx,
         place,
         first: false,
     };
@@ -269,6 +313,11 @@ impl App {
     /// A Looker View window showing `file`, a new one each time: where viewer windows were last
     /// left, each one open already moving it a title bar's height down and right.
     pub(super) fn open_viewer_window(&mut self, file: PathBuf) {
+        let req = self.viewer_window_request(file);
+        self.ask_window(req);
+    }
+
+    fn viewer_window_request(&self, file: PathBuf) -> NewWindow {
         let mut base = self.settings.clone();
         if let Some(disk) = settings::last_saved() {
             base.viewer = disk.viewer;
@@ -278,7 +327,17 @@ impl App {
         let placement = cascaded(placement, viewer_count() as i32);
         let r = placement.rect;
         settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
-        self.ask_window(NewWindow { settings, placement, place: None, file: Some(file), viewer: true });
+        NewWindow { settings, placement, place: None, file: Some(file), viewer: true }
+    }
+
+    /// A row's double-click will open `file` in a Looker View window once its burst has shown a moment: its decodes
+    /// and its device start now, off the UI thread, so the window opens without holding the burst up.
+    pub(super) fn prepare_viewer_window(&mut self, file: &Path) {
+        let req = self.viewer_window_request(file.to_path_buf());
+        let pool = new_pool(&req.placement);
+        let keys = super::submit_launch(&pool, &req.settings, &req.placement, file);
+        let Some(gfx) = gfx_thread(req.placement.dpi) else { return };
+        PREPARED.with(|p| *p.borrow_mut() = Some(Prepared { file: file.to_path_buf(), pool, keys, gfx }));
     }
 
     fn ask_window(&self, req: NewWindow) {

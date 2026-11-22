@@ -2628,6 +2628,8 @@ impl App {
                 if let Some((earlier, _)) = self.viewer_due.replace((r.path.clone(), std::time::Instant::now())) {
                     self.open_viewer_window(earlier);
                 }
+                // Its device and decodes start now, on threads (the burst froze while the window was made).
+                self.prepare_viewer_window(&r.path);
                 unsafe {
                     SetTimer(Some(self.hwnd), TIMER_VIEWER_OPEN, VIEWER_OPEN_MS, None);
                 }

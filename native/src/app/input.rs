@@ -349,6 +349,9 @@ impl App {
                     if matches!(self.pressed, Some(Hit::StyleStep(_, 2))) {
                         self.style_drag_to(x);
                     }
+                    if matches!(self.pressed, Some(Hit::StyleRow(_))) {
+                        self.style_row_drag_to(y);
+                    }
                     match self.pressed {
                         Some(Hit::TextView) => self.text_drag(x, y),
                         Some(Hit::TextScroll | Hit::TextHScroll) => self.text_scroll_drag(x, y),
@@ -666,6 +669,7 @@ impl App {
                         Some(Hit::TextSizeStep(2)) => self.text_size_drag = Some((x, self.settings.text_scale)),
                         Some(Hit::UiScaleStep(2)) => self.ui_scale_drag = Some((x * self.scale(), self.settings.ui_scale)),
                         Some(Hit::StyleStep(n, 2)) => self.style_drag_start(n, x),
+                        Some(Hit::StyleRow(i)) => self.style_row_press(i as usize, y),
                         Some(Hit::AudioWave) => self.audio_press(x),
                         Some(Hit::AudioScroll) => self.audio_scroll_press(x),
                         Some(Hit::TextView) => self.text_press(x, y, false),
@@ -700,6 +704,8 @@ impl App {
                     self.explorer.thumb_drag = None;
                     let _ = ReleaseCapture();
                     let (x, y) = self.dip_from_lparam(lp);
+                    // A style's row dragged to another place: moved there, and no click.
+                    let reordered = self.style_row_release();
                     let pressed = self.pressed.take();
                     let was_drag = self.drag.take().is_some();
                     let held = self.motion_held;
@@ -844,7 +850,7 @@ impl App {
                             Some(Hit::Combo(s)) => self.open_combo(s),
                             Some(Hit::Toggle(s) | Hit::ProStar(s)) => self.toggle_setting(s),
                             Some(Hit::PageLink(i)) => self.page_link(i),
-                            Some(Hit::StyleRow(i)) => self.style_row(i as usize),
+                            Some(Hit::StyleRow(i)) if !reordered => self.style_row(i as usize),
                             Some(Hit::StyleAct(a)) => self.style_act(a),
                             Some(Hit::StyleStep(n, k @ (0 | 1))) => self.style_step(n, k),
                             Some(Hit::StyleColour(i)) => self.open_style_picker(i as usize),

@@ -35,6 +35,34 @@ pub(super) enum Pending {
     Duplicate,
 }
 
+/// A style's row held in the sidebar (drag to sort; the list's order is every list's, the
+/// Subtitles menu and Settings' Default subtitle style too): which, where the press was, where the pointer is, and
+/// whether it has moved far enough to be a drag.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RowDrag {
+    from: usize,
+    y0: f32,
+    y: f32,
+    active: bool,
+}
+
+impl RowDrag {
+    /// The place in the list it would go to now, of `n`.
+    fn target(&self, n: usize) -> usize {
+        let step = crate::gfx::tsr(34.0);
+        ((self.from as f32 + (self.y - self.y0) / step).round().max(0.0) as usize).min(n.saturating_sub(1))
+    }
+}
+
+/// Where style `k` ends up when the one at `from` moves to `to`.
+fn moved_index(k: usize, from: usize, to: usize) -> usize {
+    if k == from {
+        return to;
+    }
+    let k = if k > from { k - 1 } else { k };
+    if k >= to { k + 1 } else { k }
+}
+
 /// The footer's height while it shows.
 const FOOTER_H: f32 = 60.0;
 
@@ -225,6 +253,42 @@ impl App {
             }
             self.style_changed();
         }
+    }
+
+    pub(super) fn style_row_press(&mut self, i: usize, y: f32) {
+        if let Some(p) = &mut self.page {
+            p.row_drag = Some(RowDrag { from: i, y0: y, y, active: false });
+        }
+    }
+
+    pub(super) fn style_row_drag_to(&mut self, y: f32) {
+        let Some(d) = self.page.as_mut().and_then(|p| p.row_drag.as_mut()) else { return };
+        d.y = y;
+        if !d.active && (y - d.y0).abs() > 4.0 {
+            d.active = true;
+            self.hide_tooltip();
+        }
+        self.invalidate();
+    }
+
+    /// The held row let go: moved to where it was dragged (true), or a click (false).
+    pub(super) fn style_row_release(&mut self) -> bool {
+        let Some(d) = self.page.as_mut().and_then(|p| p.row_drag.take()) else { return false };
+        if !d.active {
+            return false;
+        }
+        let s = &mut self.settings;
+        let n = s.subtitle_styles.len();
+        let to = d.target(n);
+        if d.from < n && to != d.from {
+            let st = s.subtitle_styles.remove(d.from);
+            s.subtitle_styles.insert(to, st);
+            s.subtitle_style = moved_index(s.subtitle_style, d.from, to);
+            s.subtitle_style_default = moved_index(s.subtitle_style_default, d.from, to);
+            self.style_changed();
+        }
+        self.invalidate();
+        true
     }
 
     /// A style row's right-click menu.
@@ -510,6 +574,11 @@ impl App {
 
     /// Before the frame begins: the preview's subtitle picture, for where the last frame put the preview.
     pub(super) fn prepare_style_preview(&mut self, g: &Gfx) {
+        if !self.styles_shown() {
+            return;
+        }
+        load_scenes();
+        self.upload_scenes(g);
         let Some(p) = self.page.as_ref().filter(|p| p.mode == Mode::Styles) else { return };
         let Some(r) = p.preview_rect else { return };
         let style = self.shown_sub_style().clone();
@@ -533,51 +602,83 @@ impl App {
         g.fill(rect(side.right, side.top + 1.0, g.px(), side.bottom - side.top - 2.0), rgb(t.divider));
         g.text(&wide("Subtitle styles"), &g.fonts.page_title, rect(side.left + 22.0, side.top + 18.0, SIDEBAR_W - 34.0, 28.0), rgb(t.text), Align::Left);
         let item_h = crate::gfx::tsr(34.0);
-        let mut y = side.top + 64.0;
+        let top = side.top + 64.0;
         let current = self.settings.subtitle_style;
         let n = self.settings.subtitle_styles.len();
         let dirty = self.style_dirty();
-        g.push_clip(rect(side.left, y, SIDEBAR_W, side.bottom - y - 8.0));
-        for i in 0..=n {
-            let r = rect(side.left + 12.0, y, SIDEBAR_W - 24.0, item_h);
-            let new = i == n;
-            let id = if new { Hit::StyleAct(act::NEW) } else { Hit::StyleRow(i as u8) };
-            let enabled = open && (!new || n < MAX_STYLES);
+        // A row dragged: the others close up and open a place where it would land; it follows the pointer, raised.
+        let drag = self.page.as_ref().and_then(|p| p.row_drag).filter(|d| d.active && d.from < n);
+        let order: Vec<usize> = match drag {
+            Some(d) => {
+                let mut o: Vec<usize> = (0..n).filter(|&k| k != d.from).collect();
+                o.insert(d.target(n).min(o.len()), d.from);
+                o
+            }
+            None => (0..n).collect(),
+        };
+        g.push_clip(rect(side.left, top, SIDEBAR_W, side.bottom - top - 8.0));
+        for slot in 0..=n {
+            let r = rect(side.left + 12.0, top + slot as f32 * item_h, SIDEBAR_W - 24.0, item_h);
+            let i = order.get(slot).copied();
+            if drag.is_some_and(|d| Some(d.from) == i) {
+                continue;
+            }
+            let id = match i {
+                Some(i) => Hit::StyleRow(i as u8),
+                None => Hit::StyleAct(act::NEW),
+            };
+            let enabled = open && (i.is_some() || n < MAX_STYLES);
             if enabled {
                 self.hits.add(id, r);
             }
-            if !new {
+            if let Some(i) = i {
                 self.a11y_mark(id, super::a11y::Mark::Selected(i == current));
             }
-            let on = if new { 0.0 } else { self.fades.get(Hit::StyleRowOn(i as u8), i == current) };
-            let hov = self.state(id, enabled).hover;
-            if hov > 0.0 && on < 1.0 {
-                g.fill_round(r, 5.0, gfx::rgba(t.button, hov * (1.0 - on)));
-            }
-            if on > 0.0 {
-                g.fill_round(r, 5.0, gfx::rgba(t.selected, on));
-            }
-            let fg = theme::mix(t.label, t.text, on.max(hov));
-            if new {
-                g.text(&[0xE710], &g.fonts.small_icons, rect(r.left + 6.0, r.top, 24.0, item_h), fg, Align::Center);
-                g.text(&wide("New style"), &g.fonts.body, rect(r.left + 38.0, r.top, r.right - r.left - 42.0, item_h), fg, Align::Left);
-            } else {
-                // A swatch of the style: its text colour on its box (or a dark square).
-                let st = if i == current { self.shown_sub_style() } else { &self.settings.subtitle_styles[i] };
-                let sw = rect(r.left + 9.0, r.top + (item_h - 18.0) / 2.0, 18.0, 18.0);
-                let bg = if st.backdrop != Backdrop::None { st.backdrop_colour } else { 0x2A2A2A };
-                g.fill_round(sw, 4.0, rgb(bg));
-                ui::stroke(g, sw, 4.0, gfx::rgba(t.ink, 0.2));
-                g.text(&wide("A"), &g.fonts.body, sw, rgb(st.colour), Align::Center);
-                g.text(&wide(&self.settings.subtitle_styles[i].name), &g.fonts.body, rect(r.left + 38.0, r.top, r.right - r.left - 56.0, item_h), fg, Align::Left);
-                // Unsaved changes, marked where they are.
-                if i == current && dirty {
-                    g.fill_round(rect(r.right - 16.0, r.top + (item_h - 7.0) / 2.0, 7.0, 7.0), 3.5, rgb(t.accent));
-                }
-            }
-            y += item_h;
+            let on = i.map_or(0.0, |i| self.fades.get(Hit::StyleRowOn(i as u8), i == current));
+            let hov = if drag.is_some() { 0.0 } else { self.state(id, enabled).hover };
+            self.draw_style_row(g, r, i, on, hov, dirty);
         }
         g.pop_clip();
+        if let Some(d) = drag {
+            let y = (top + d.from as f32 * item_h + d.y - d.y0).clamp(top - item_h / 2.0, top + (n as f32 - 0.5) * item_h);
+            let r = rect(side.left + 12.0, y, SIDEBAR_W - 24.0, item_h);
+            ui::shadow(g, r, 5.0);
+            g.fill_round(r, 5.0, rgb(t.popup));
+            ui::stroke(g, r, 5.0, rgb(t.divider));
+            let on = if d.from == current { 1.0 } else { 0.0 };
+            self.draw_style_row(g, r, Some(d.from), on, 1.0, dirty);
+        }
+    }
+
+    /// One row of the sidebar at `r`: style `i` (its swatch and name; None: New style), lit `on` and hovered `hov`.
+    fn draw_style_row(&self, g: &Gfx, r: D2D_RECT_F, i: Option<usize>, on: f32, hov: f32, dirty: bool) {
+        let t = theme::raised();
+        let item_h = r.bottom - r.top;
+        let current = self.settings.subtitle_style;
+        if hov > 0.0 && on < 1.0 {
+            g.fill_round(r, 5.0, gfx::rgba(t.button, hov * (1.0 - on)));
+        }
+        if on > 0.0 {
+            g.fill_round(r, 5.0, gfx::rgba(t.selected, on));
+        }
+        let fg = theme::mix(t.label, t.text, on.max(hov));
+        let Some(i) = i else {
+            g.text(&[0xE710], &g.fonts.small_icons, rect(r.left + 6.0, r.top, 24.0, item_h), fg, Align::Center);
+            g.text(&wide("New style"), &g.fonts.body, rect(r.left + 38.0, r.top, r.right - r.left - 42.0, item_h), fg, Align::Left);
+            return;
+        };
+        // A swatch of the style: its text colour on its box (or a dark square).
+        let st = if i == current { self.shown_sub_style() } else { &self.settings.subtitle_styles[i] };
+        let sw = rect(r.left + 9.0, r.top + (item_h - 18.0) / 2.0, 18.0, 18.0);
+        let bg = if st.backdrop != Backdrop::None { st.backdrop_colour } else { 0x2A2A2A };
+        g.fill_round(sw, 4.0, rgb(bg));
+        ui::stroke(g, sw, 4.0, gfx::rgba(t.ink, 0.2));
+        g.text(&wide("A"), &g.fonts.body, sw, rgb(st.colour), Align::Center);
+        g.text(&wide(&self.settings.subtitle_styles[i].name), &g.fonts.body, rect(r.left + 38.0, r.top, r.right - r.left - 56.0, item_h), fg, Align::Left);
+        // Unsaved changes, marked where they are.
+        if i == current && dirty {
+            g.fill_round(rect(r.right - 16.0, r.top + (item_h - 7.0) / 2.0, 7.0, 7.0), 3.5, rgb(t.accent));
+        }
     }
 
     /// The picked style: its name and buttons, the preview, its settings. True while something moves.
@@ -629,6 +730,9 @@ impl App {
             None => SCENE_NIGHT,
         };
         let had_rect = last_rect == Some(preview);
+        let scene_bitmaps = self.page.as_ref().map(|p| p.scenes.0.clone()).unwrap_or_default();
+        // Still decoding: the frames keep coming until they're in.
+        let scenes_due = scene != SCENE_VIDEO && scene_bitmaps.iter().any(Option::is_none);
         g.with_round_clip(preview, 8.0, || {
             match (scene, &video) {
                 (SCENE_VIDEO, Some((bmp, sdr))) => {
@@ -640,8 +744,11 @@ impl App {
                     let (dw, dh) = (iw * k, ih * k);
                     g.draw_photo_ui(bmp, rect(preview.left + (pw - dw) / 2.0, preview.top + (ph - dh) / 2.0, dw, dh), *sdr);
                 }
-                (SCENE_DAY, _) => draw_day(g, preview),
-                _ => draw_night(g, preview),
+                (s, _) => match scene_bitmaps[if s == SCENE_DAY { 1 } else { 0 }].as_ref() {
+                    Some(b) => g.draw_bitmap(b, preview, 1.0),
+                    None if s == SCENE_DAY => draw_day(g, preview),
+                    None => draw_night(g, preview),
+                },
             }
             if let Some((bmp, sw, sh, pad)) = &pv {
                 let text_h = sh - 2.0 * pad;
@@ -652,7 +759,7 @@ impl App {
         });
         ui::stroke(g, preview, 8.0, rgb(t.divider));
         // The first frame only learns where the preview goes: its picture comes on the next.
-        let mut moving = !had_rect;
+        let mut moving = !had_rect || scenes_due;
         if let Some(p) = &mut self.page {
             p.preview_rect = Some(preview);
         }
@@ -660,7 +767,7 @@ impl App {
         // The scenes under it.
         let mut sx = preview.left;
         let sy = preview.bottom + 10.0;
-        let scenes: Vec<(u8, &str)> = [(SCENE_VIDEO, "This video"), (SCENE_NIGHT, "Night"), (SCENE_DAY, "Day")].into_iter().filter(|(s, _)| *s != SCENE_VIDEO || video.is_some()).collect();
+        let scenes: Vec<(u8, &str)> = [(SCENE_VIDEO, "This video"), (SCENE_NIGHT, "Valley"), (SCENE_DAY, "Coast")].into_iter().filter(|(s, _)| *s != SCENE_VIDEO || video.is_some()).collect();
         for (s, label) in scenes {
             let bw = (g.measure(&wide(label), &g.fonts.body) + 24.0).ceil();
             let b = rect(sx, sy, bw, 26.0);
@@ -717,6 +824,24 @@ impl App {
         let Some(p) = &mut self.page else { return moving };
         p.content_h = used;
         p.view_h = view.bottom - view.top;
+        // Shading where rows run on past the top or the bottom, as the explorer's sidebar: fading
+        // in over the first steps of a scroll, into the page's own fill.
+        {
+            const SHADE_H: f32 = 36.0;
+            let max = (used - p.view_h).max(0.0);
+            let pos = p.pos.clamp(0.0, max);
+            let above = (pos / 24.0).clamp(0.0, 1.0);
+            let below = ((max - pos) / 24.0).clamp(0.0, 1.0);
+            let shade = |a: f32| gfx::rgba(t.sidebar, a * 0.92);
+            g.push_clip(view);
+            if above > 0.0 {
+                g.fill_vgradient(rect(view.left, view.top, view.right - view.left, SHADE_H), &[(0.0, shade(above)), (1.0, shade(0.0))]);
+            }
+            if below > 0.0 {
+                g.fill_vgradient(rect(view.left, view.bottom - SHADE_H, view.right - view.left, SHADE_H), &[(0.0, shade(0.0)), (1.0, shade(below))]);
+            }
+            g.pop_clip();
+        }
         if used > p.view_h + 0.5 {
             let max = used - p.view_h;
             let strip = rect(view.right - 10.0, view.top, 10.0, p.view_h);
@@ -830,7 +955,60 @@ impl App {
     }
 }
 
-/// A night: a deep blue sky with a moon and stars over dark hills (a dark scene, as most films are).
+/// The preview's two photos (2026-11-22, their own: a valley under a stormy sky, surf on a rocky coast), 16:9,
+/// decoded once on a thread when the page first opens; drawn by the page from bitmaps it keeps (`Scenes`).
+static SCENE_PIXELS: OnceLock<std::sync::Mutex<[Option<crate::imaging::Decoded>; 2]>> = OnceLock::new();
+
+fn load_scenes() {
+    static S1: &[u8] = include_bytes!("../../assets/Subtitles/scene1.jpg");
+    static S2: &[u8] = include_bytes!("../../assets/Subtitles/scene2.jpg");
+    if SCENE_PIXELS.set(std::sync::Mutex::new([None, None])).is_err() {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("style-scenes".into()).spawn(|| {
+        use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory2, IWICImagingFactory};
+        use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let Ok(f) = (unsafe { CoCreateInstance::<_, IWICImagingFactory>(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER) }) else { return };
+        for (i, bytes) in [S1, S2].into_iter().enumerate() {
+            match crate::imaging::decode_memory_srgb(&f, bytes, 1600, 900) {
+                Ok(d) => {
+                    if let Some(Ok(mut o)) = SCENE_PIXELS.get().map(|m| m.lock()) {
+                        o[i] = Some(d);
+                    }
+                }
+                Err(e) => crate::trace::mark(format!("subtitle preview photo {i}: {e}")),
+            }
+        }
+    });
+}
+
+/// The page's bitmaps of the preview's photos (made on its device once decoded).
+#[derive(Default)]
+pub(super) struct Scenes([Option<ID2D1Bitmap1>; 2]);
+
+impl App {
+    /// The preview's photos onto the device, once decoded (`prepare_style_preview`).
+    fn upload_scenes(&mut self, g: &Gfx) {
+        let Some(p) = self.page.as_mut() else { return };
+        if p.scenes.0.iter().all(Option::is_some) {
+            return;
+        }
+        let Some(Ok(d)) = SCENE_PIXELS.get().map(|m| m.lock()) else { return };
+        for i in 0..2 {
+            if p.scenes.0[i].is_none() {
+                if let Some(px) = d[i].as_ref() {
+                    p.scenes.0[i] = g.bitmap(px.width, px.height, &px.frames[0].pixels).ok();
+                }
+            }
+        }
+    }
+}
+
+/// A night: a deep blue sky with a moon and stars over dark hills (a dark scene, as most films are). Drawn until the
+/// photos are in.
 fn draw_night(g: &Gfx, r: D2D_RECT_F) {
     let (w, h) = (r.right - r.left, r.bottom - r.top);
     g.fill_vgradient(r, &[(0.0, rgb(0x0B1230)), (0.65, rgb(0x2B3A6B)), (1.0, rgb(0x5B4E7A))]);
@@ -872,4 +1050,26 @@ fn hills(g: &Gfx, r: D2D_RECT_F, at: f32, amp: f32, waves: f32, c: windows::Win3
     }
     pts.push((r.right, r.bottom + 1.0));
     g.fill_polygon(&pts, c);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::moved_index;
+
+    /// Every index lands where `Vec::remove` + `insert` puts its style.
+    #[test]
+    fn moved_indexes_follow_the_list() {
+        for n in 1..6 {
+            for from in 0..n {
+                for to in 0..n {
+                    let mut v: Vec<usize> = (0..n).collect();
+                    let x = v.remove(from);
+                    v.insert(to, x);
+                    for k in 0..n {
+                        assert_eq!(v[moved_index(k, from, to)], k, "n {n} from {from} to {to} k {k}");
+                    }
+                }
+            }
+        }
+    }
 }
