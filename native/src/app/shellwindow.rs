@@ -1,16 +1,26 @@
-//! "Show in folder" from other apps (a browser's downloads, an editor's "Reveal in Explorer"): they call
-//! `SHOpenFolderAndSelectItems`, which opens the folder through its default verb (Looker's, with "Open folders in
-//! Looker" on) and then waits for a window in the shell's list of folder windows (`IShellWindows`) showing it, to
-//! ask its view to select the file (`IShellBrowser::QueryActiveShellView` -> `IShellView::SelectItem`). Explorer's
-//! windows are in that list; Looker puts its own there too, at the folder its explorer shows (`OnNavigate` as it
-//! moves), and takes `SelectItem` as "select this file" (`WM_SHELL_SELECT`). After RegShellWindow's demo
-//! (fafalone/RegShellWindow). Only while "Open folders in Looker" is on: otherwise Explorer is the folder handler
-//! and a "Show in folder" must go to it, not to a Looker window that happens to show the folder.
+//! "Show in folder" from other apps (a browser's downloads, an editor's "Reveal in Explorer", the Claude app's
+//! "Show in Explorer"): they call `SHOpenFolderAndSelectItems`, which looks for a window showing the folder in the
+//! shell's list of folder windows (`IShellWindows`) and asks its view to select the file. With none there it opens
+//! the folder through its default verb (Looker's, with "Open folders in Looker" on) and polls the list for 20 s
+//! before giving up, blocking the caller's thread all that time. Explorer's windows are in that list; Looker puts
+//! its own there too, at the folder its explorer shows (`OnNavigate` as it moves), and takes `SelectItem` as
+//! "select this file" (`WM_SHELL_SELECT`). After RegShellWindow's demo (fafalone/RegShellWindow). Only while "Open
+//! folders in Looker" is on: otherwise Explorer is the folder handler and a "Show in folder" must go to it, not to a
+//! Looker window that happens to show the folder.
+//!
+//! What the shell wants of a window before it takes it (found 2026-11-22 with a stand-in object that logged every
+//! call; Looker had matched none of it since 2.1.161.0, so every "Show in folder" relaunched the folder and hung the
+//! caller for 20 s):
+//! - class `SWC_BROWSER`, and the folder's ID list byte for byte as the caller built it: the list compares them
+//!   bytes to bytes, and `SHParseDisplayName` (Chromium/Electron) and `ILCreateFromPathW` (Firefox, ...) give
+//!   different bytes for one folder (862 vs 1005 for a Dropbox folder), so each window registers once per form;
+//! - `IWebBrowserApp` on the registered object (`HWND`, then `Document`);
+//! - the `IFolderView` service of that document, as an `IShellView`, whose `SelectItem` it calls.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use windows::Win32::Foundation::{E_NOINTERFACE, E_NOTIMPL, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{E_NOINTERFACE, E_NOTIMPL, HWND, LPARAM, LRESULT, RECT, SHANDLE_PTR, VARIANT_BOOL, VARIANT_FALSE, VARIANT_TRUE, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_LOCAL_SERVER, CoCreateInstance, DISPATCH_FLAGS, DISPPARAMS, EXCEPINFO, IDispatch, IDispatch_Impl, IServiceProvider, IServiceProvider_Impl,
     ITypeInfo,
@@ -21,40 +31,61 @@ use windows::Win32::UI::Controls::{LPFNSVADDPROPSHEETPAGE, TBBUTTON};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     FOLDERSETTINGS, GPFIDL_DEFAULT, ILCombine, ILCreateFromPathW, ILFree, ILGetSize, IShellBrowser, IShellBrowser_Impl, IShellView, IShellView_Impl,
-    IShellWindows, SHGetPathFromIDListEx, SID_STopLevelBrowser, SWC_BROWSER, ShellWindows, _SVGIO,
+    IShellWindows, IWebBrowser_Impl, IWebBrowserApp, IWebBrowserApp_Impl, SHGetPathFromIDListEx, SHParseDisplayName, SID_STopLevelBrowser, SWC_BROWSER,
+    ShellWindows, _SVGIO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{HMENU, MSG, PostMessageW, WM_APP};
-use windows::core::{BOOL, GUID, HRESULT, IUnknown, IUnknownImpl, Interface, PCWSTR, Ref, implement};
+use windows::core::{BOOL, BSTR, GUID, HRESULT, HSTRING, IUnknown, IUnknownImpl, Interface, PCWSTR, Ref, implement};
 
 /// A file a "Show in folder" asked to select (boxed `PathBuf` in the LPARAM).
 pub const WM_SHELL_SELECT: u32 = WM_APP + 26;
 
-/// Looker's window as the shell sees a folder window: a browser whose view selects items.
-#[implement(IDispatch, IServiceProvider, IShellBrowser, IShellView)]
+/// The `IFolderView` service, which the shell asks the window's document for (as an `IShellView`).
+const SID_SFOLDERVIEW: GUID = GUID::from_u128(0xcde725b0_ccc9_4519_917e_325d72fab4ce);
+const SID_SSHELLBROWSER: GUID = GUID::from_u128(0x000214e2_0000_0000_c000_000000000046);
+
+/// Looker's window as the shell sees a folder window: a browser whose document is a view that selects items.
+#[implement(IWebBrowserApp, IServiceProvider, IShellBrowser, IShellView)]
 struct Window {
     hwnd: isize,
     folder: Arc<Mutex<PathBuf>>,
 }
 
-/// The registration: the shell's window list and Looker's cookie in it.
+/// The registration: the shell's window list and Looker's cookies in it (one per ID list form).
 pub struct Registered {
     windows: IShellWindows,
-    cookie: i32,
+    hwnd: i32,
+    cookies: Vec<i32>,
     /// Kept alive while registered (the shell holds it too).
     _object: IDispatch,
     folder: Arc<Mutex<PathBuf>>,
 }
 
-fn pidl_variant(path: &std::path::Path) -> Option<VARIANT> {
+fn variant(pidl: *const ITEMIDLIST) -> Option<VARIANT> {
+    unsafe { InitVariantFromBuffer(pidl as *const _, ILGetSize(Some(pidl))).ok() }
+}
+
+/// `path`'s ID list in each form callers build it (`SHParseDisplayName`'s, `ILCreateFromPathW`'s), as the shell's
+/// list takes them; one when both come out the same.
+fn pidl_variants(path: &std::path::Path) -> Vec<Vec<u8>> {
+    let name = HSTRING::from(path.as_os_str());
+    let mut forms: Vec<Vec<u8>> = Vec::new();
     unsafe {
-        let pidl = ILCreateFromPathW(&windows::core::HSTRING::from(path.as_os_str()));
-        if pidl.is_null() {
-            return None;
+        let mut parsed: *mut ITEMIDLIST = std::ptr::null_mut();
+        if SHParseDisplayName(&name, None, &mut parsed, 0, None).is_ok() && !parsed.is_null() {
+            forms.push(std::slice::from_raw_parts(parsed as *const u8, ILGetSize(Some(parsed)) as usize).to_vec());
+            ILFree(Some(parsed));
         }
-        let v = InitVariantFromBuffer(pidl as *const _, ILGetSize(Some(pidl))).ok();
-        ILFree(Some(pidl));
-        v
+        let built = ILCreateFromPathW(&name);
+        if !built.is_null() {
+            let bytes = std::slice::from_raw_parts(built as *const u8, ILGetSize(Some(built)) as usize).to_vec();
+            if !forms.contains(&bytes) {
+                forms.push(bytes);
+            }
+            ILFree(Some(built));
+        }
     }
+    forms
 }
 
 /// Puts Looker's window in the shell's list at `folder` (an STA: the UI thread). None when the shell refuses.
@@ -62,23 +93,37 @@ pub fn register(hwnd: HWND, folder: &std::path::Path) -> Option<Registered> {
     unsafe {
         let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER).ok()?;
         let shared = Arc::new(Mutex::new(folder.to_path_buf()));
-        let object: IDispatch = Window { hwnd: hwnd.0 as isize, folder: shared.clone() }.into();
-        let cookie = windows.Register(&object, hwnd.0 as i32, SWC_BROWSER).ok()?;
-        let r = Registered { windows, cookie, _object: object, folder: shared };
+        let app: IWebBrowserApp = Window { hwnd: hwnd.0 as isize, folder: shared.clone() }.into();
+        let object: IDispatch = app.into();
+        let mut r = Registered { windows, hwnd: hwnd.0 as i32, cookies: Vec::new(), _object: object, folder: shared };
         r.navigate(folder);
-        Some(r)
+        (!r.cookies.is_empty()).then_some(r)
     }
 }
 
 impl Registered {
-    /// The explorer moved to `folder`.
-    pub fn navigate(&self, folder: &std::path::Path) {
+    /// The explorer moved to `folder`: a cookie per ID list form (made or dropped as their number changes).
+    pub fn navigate(&mut self, folder: &std::path::Path) {
         if let Ok(mut f) = self.folder.lock() {
             *f = folder.to_path_buf();
         }
-        if let Some(v) = pidl_variant(folder) {
-            unsafe {
-                let _ = self.windows.OnNavigate(self.cookie, &v);
+        let forms = pidl_variants(folder);
+        unsafe {
+            while self.cookies.len() > forms.len().max(1) {
+                if let Some(c) = self.cookies.pop() {
+                    let _ = self.windows.Revoke(c);
+                }
+            }
+            for (i, bytes) in forms.iter().enumerate() {
+                if i == self.cookies.len() {
+                    match self.windows.Register(&self._object, self.hwnd, SWC_BROWSER) {
+                        Ok(c) => self.cookies.push(c),
+                        Err(_) => break,
+                    }
+                }
+                if let Some(v) = variant(bytes.as_ptr() as *const ITEMIDLIST) {
+                    let _ = self.windows.OnNavigate(self.cookies[i], &v);
+                }
             }
         }
     }
@@ -92,7 +137,9 @@ impl Registered {
 impl Drop for Registered {
     fn drop(&mut self) {
         unsafe {
-            let _ = self.windows.Revoke(self.cookie);
+            for &c in &self.cookies {
+                let _ = self.windows.Revoke(c);
+            }
         }
     }
 }
@@ -105,6 +152,14 @@ impl Window_Impl {
                 drop(Box::from_raw(ptr));
             }
         }
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.folder.lock().map(|f| f.clone()).unwrap_or_default()
+    }
+
+    fn dispatch(&self) -> IDispatch {
+        self.to_interface::<IWebBrowserApp>().into()
     }
 }
 
@@ -124,17 +179,164 @@ impl IDispatch_Impl for Window_Impl {
     }
 }
 
+/// The browser the shell takes a folder window for: it reads `HWND` and `Document` (this same object, whose
+/// `IFolderView` service is the view). The rest answers as a window that can't be driven from outside.
+#[allow(non_snake_case)]
+impl IWebBrowser_Impl for Window_Impl {
+    fn GoBack(&self) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GoForward(&self) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GoHome(&self) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GoSearch(&self) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn Navigate(&self, _: &BSTR, _: *const VARIANT, _: *const VARIANT, _: *const VARIANT, _: *const VARIANT) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn Refresh(&self) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn Refresh2(&self, _: *const VARIANT) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn Stop(&self) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn Application(&self) -> windows::core::Result<IDispatch> {
+        Ok(self.dispatch())
+    }
+    fn Parent(&self) -> windows::core::Result<IDispatch> {
+        Ok(self.dispatch())
+    }
+    fn Container(&self) -> windows::core::Result<IDispatch> {
+        Err(E_NOTIMPL.into())
+    }
+    fn Document(&self) -> windows::core::Result<IDispatch> {
+        Ok(self.dispatch())
+    }
+    fn TopLevelContainer(&self) -> windows::core::Result<VARIANT_BOOL> {
+        Ok(VARIANT_TRUE)
+    }
+    fn Type(&self) -> windows::core::Result<BSTR> {
+        Err(E_NOTIMPL.into())
+    }
+    fn Left(&self) -> windows::core::Result<i32> {
+        Err(E_NOTIMPL.into())
+    }
+    fn SetLeft(&self, _: i32) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn Top(&self) -> windows::core::Result<i32> {
+        Err(E_NOTIMPL.into())
+    }
+    fn SetTop(&self, _: i32) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn Width(&self) -> windows::core::Result<i32> {
+        Err(E_NOTIMPL.into())
+    }
+    fn SetWidth(&self, _: i32) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn Height(&self) -> windows::core::Result<i32> {
+        Err(E_NOTIMPL.into())
+    }
+    fn SetHeight(&self, _: i32) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn LocationName(&self) -> windows::core::Result<BSTR> {
+        let f = self.folder();
+        Ok(BSTR::from(f.file_name().map_or_else(|| f.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())))
+    }
+    fn LocationURL(&self) -> windows::core::Result<BSTR> {
+        Ok(BSTR::from(format!("file:///{}", self.folder().to_string_lossy().replace('\\', "/"))))
+    }
+    fn Busy(&self) -> windows::core::Result<VARIANT_BOOL> {
+        Ok(VARIANT_FALSE)
+    }
+}
+
+#[allow(non_snake_case)]
+impl IWebBrowserApp_Impl for Window_Impl {
+    fn Quit(&self) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn ClientToWindow(&self, _: *mut i32, _: *mut i32) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn PutProperty(&self, _: &BSTR, _: &VARIANT) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetProperty(&self, _: &BSTR) -> windows::core::Result<VARIANT> {
+        Err(E_NOTIMPL.into())
+    }
+    fn Name(&self) -> windows::core::Result<BSTR> {
+        Ok(BSTR::from("Looker"))
+    }
+    fn HWND(&self) -> windows::core::Result<SHANDLE_PTR> {
+        Ok(SHANDLE_PTR(self.hwnd))
+    }
+    fn FullName(&self) -> windows::core::Result<BSTR> {
+        Err(E_NOTIMPL.into())
+    }
+    fn Path(&self) -> windows::core::Result<BSTR> {
+        Err(E_NOTIMPL.into())
+    }
+    fn Visible(&self) -> windows::core::Result<VARIANT_BOOL> {
+        Ok(VARIANT_TRUE)
+    }
+    fn SetVisible(&self, _: VARIANT_BOOL) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn StatusBar(&self) -> windows::core::Result<VARIANT_BOOL> {
+        Ok(VARIANT_FALSE)
+    }
+    fn SetStatusBar(&self, _: VARIANT_BOOL) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn StatusText(&self) -> windows::core::Result<BSTR> {
+        Ok(BSTR::new())
+    }
+    fn SetStatusText(&self, _: &BSTR) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn ToolBar(&self) -> windows::core::Result<i32> {
+        Ok(0)
+    }
+    fn SetToolBar(&self, _: i32) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn MenuBar(&self) -> windows::core::Result<VARIANT_BOOL> {
+        Ok(VARIANT_FALSE)
+    }
+    fn SetMenuBar(&self, _: VARIANT_BOOL) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn FullScreen(&self) -> windows::core::Result<VARIANT_BOOL> {
+        Ok(VARIANT_FALSE)
+    }
+    fn SetFullScreen(&self, _: VARIANT_BOOL) -> windows::core::Result<()> {
+        Ok(())
+    }
+}
+
 #[allow(non_snake_case)]
 impl IServiceProvider_Impl for Window_Impl {
-    /// The shell asks the window for its browser (`SID_STopLevelBrowser`, `SID_SShellBrowser`): itself.
+    /// The shell asks the window for its browser (`SID_STopLevelBrowser`, `SID_SShellBrowser`) and its document for
+    /// its view (the `IFolderView` service): itself, each time.
     fn QueryService(&self, service: *const GUID, riid: *const GUID, out: *mut *mut core::ffi::c_void) -> windows::core::Result<()> {
         unsafe {
             if out.is_null() {
                 return Err(E_NOINTERFACE.into());
             }
             *out = std::ptr::null_mut();
-            const SID_SSHELLBROWSER: GUID = GUID::from_u128(0x000214e2_0000_0000_c000_000000000046);
-            if *service != SID_STopLevelBrowser && *service != SID_SSHELLBROWSER && *service != IShellBrowser::IID {
+            let s = *service;
+            if s != SID_STopLevelBrowser && s != SID_SSHELLBROWSER && s != IShellBrowser::IID && s != SID_SFOLDERVIEW {
                 return Err(E_NOINTERFACE.into());
             }
             let unk: IUnknown = self.to_interface();
@@ -227,9 +429,9 @@ impl IShellView_Impl for Window_Impl {
     }
     /// An item of the folder showing (an ID list relative to it): selected in Looker's explorer.
     fn SelectItem(&self, item: *const ITEMIDLIST, _: u32) -> windows::core::Result<()> {
-        let folder = self.folder.lock().map(|f| f.clone()).unwrap_or_default();
+        let folder = self.folder();
         unsafe {
-            let parent = ILCreateFromPathW(&windows::core::HSTRING::from(folder.as_os_str()));
+            let parent = ILCreateFromPathW(&HSTRING::from(folder.as_os_str()));
             if parent.is_null() || item.is_null() {
                 return Err(E_NOINTERFACE.into());
             }
@@ -258,31 +460,49 @@ impl IShellView_Impl for Window_Impl {
 mod tests {
     use super::*;
 
-    /// What `SHOpenFolderAndSelectItems` does once the folder is open, against a running Looker started with
-    /// `LOOKER_SHELL_WINDOW=1` at `LOOKER_SHELL_FOLDER`: its window is found in the shell's list, and its view selects
-    /// `LOOKER_SHELL_FILE` (check the screenshot).
+    /// Each form of a folder's ID list is registered: the shell's list matches them byte for byte.
+    #[test]
+    fn both_id_list_forms() {
+        let dir = std::env::temp_dir();
+        let forms = pidl_variants(&dir);
+        assert!(!forms.is_empty());
+        assert!(forms.len() <= 2);
+    }
+
+    /// What the Claude app's "Show in Explorer" (and every other "Show in folder") does, against a running Looker
+    /// started with `LOOKER_SHELL_WINDOW=1` at `LOOKER_SHELL_FOLDER`: `SHOpenFolderAndSelectItems` for
+    /// `LOOKER_SHELL_FILE` finds its window at once (no relaunch, no 20 s wait) and selects the file there (check
+    /// the screenshot). Both ID list forms are tried. Not with Looker as the folder handler and no test window
+    /// open: the shell would open the folder in the installed Looker.
     #[test]
     #[ignore]
     fn shell_finds_and_selects() {
-        use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoInitializeEx};
-        use windows::Win32::UI::Shell::{ILFindLastID, SVSI_DESELECTOTHERS, SVSI_ENSUREVISIBLE, SVSI_FOCUSED, SVSI_SELECT, SWFO_NEEDDISPATCH};
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+        use windows::Win32::UI::Shell::SHOpenFolderAndSelectItems;
         let folder = PathBuf::from(std::env::var_os("LOOKER_SHELL_FOLDER").unwrap());
         let file = PathBuf::from(std::env::var_os("LOOKER_SHELL_FILE").unwrap());
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).unwrap();
-            let v = pidl_variant(&folder).unwrap();
-            let empty = VARIANT::default();
-            let mut hwnd = 0i32;
-            let disp = windows.FindWindowSW(&v, &empty, SWC_BROWSER, &mut hwnd, SWFO_NEEDDISPATCH).unwrap();
-            println!("found window {hwnd:#x}");
-            let sp: IServiceProvider = disp.cast().unwrap();
-            let sb: IShellBrowser = sp.QueryService(&SID_STopLevelBrowser).unwrap();
-            let sv = sb.QueryActiveShellView().unwrap();
-            let full = ILCreateFromPathW(&windows::core::HSTRING::from(file.as_os_str()));
-            let child = ILFindLastID(full);
-            sv.SelectItem(child, (SVSI_SELECT.0 | SVSI_DESELECTOTHERS.0 | SVSI_ENSUREVISIBLE.0 | SVSI_FOCUSED.0) as u32).unwrap();
-            ILFree(Some(full));
+            for parse in [true, false] {
+                let id = |p: &std::path::Path| {
+                    let name = HSTRING::from(p.as_os_str());
+                    if parse {
+                        let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+                        SHParseDisplayName(&name, None, &mut pidl, 0, None).unwrap();
+                        pidl
+                    } else {
+                        ILCreateFromPathW(&name)
+                    }
+                };
+                let (d, f) = (id(&folder), id(&file));
+                let t = std::time::Instant::now();
+                SHOpenFolderAndSelectItems(d, Some(&[f as *const _]), 0).unwrap();
+                let ms = t.elapsed().as_millis();
+                println!("{} ID lists: selected in {ms} ms", if parse { "parsed" } else { "path" });
+                assert!(ms < 2000, "the shell didn't find Looker's window ({ms} ms)");
+                ILFree(Some(d));
+                ILFree(Some(f));
+            }
         }
     }
 }

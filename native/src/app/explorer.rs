@@ -3957,7 +3957,7 @@ impl App {
         let test = std::env::var_os("LOOKER_SHELL_WINDOW").is_some();
         let wanted = self.explorer_shown() && crate::licence::pro() && (test || (crate::store::packaged() && crate::folderhandler::enabled()));
         let folder = self.explorer.folder().filter(|_| wanted);
-        match (folder, &self.explorer.shell_window) {
+        match (folder, &mut self.explorer.shell_window) {
             (None, Some(_)) => self.explorer.shell_window = None,
             (Some(f), Some(r)) => {
                 if !explorer::same_path(&r.folder(), &f) {
