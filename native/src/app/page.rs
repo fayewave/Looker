@@ -98,6 +98,8 @@ pub(super) enum Setting {
     StripOther,
     CleanClick,
     Passthrough,
+    /// Video and audio's Default subtitle style (`Settings::subtitle_style_default`).
+    SubDefault,
     /// Open folders in Looker (`folderhandler.rs`).
     OpenFolders,
     /// The search index (`index.rs`).
@@ -326,6 +328,7 @@ fn choices(s: &Settings, which: Setting) -> (Vec<String>, usize) {
             owned(&["Never", "5 seconds", "10 seconds", "30 seconds", "1 minute", "Always"]),
             settings::LOOP_CHOICES.iter().position(|&c| c == s.video_loop_secs).unwrap_or(2),
         ),
+        Setting::SubDefault => (s.subtitle_styles.iter().map(|st| st.name.clone()).collect(), s.subtitle_style_default.min(s.subtitle_styles.len() - 1)),
         Setting::Slideshow => {
             let v = slideshow_choices(s);
             let now = s.slideshow_seconds.clamp(1, 120);
@@ -715,6 +718,7 @@ impl App {
                 return;
             }
             Setting::Slideshow => s.slideshow_seconds = slideshow[i.min(slideshow.len() - 1)],
+            Setting::SubDefault => s.subtitle_style_default = i.min(s.subtitle_styles.len() - 1),
             _ => {}
         }
         settings::save(&self.settings);
@@ -1013,8 +1017,11 @@ impl App {
         let window = rect(0.0, 0.0, w, h);
         g.blur_backdrop(BACKDROP_BLUR * back);
         g.fill(window, gfx::rgba(0x000000, 0.5 * back));
+        if self.styles_shown() {
+            return self.draw_styles_full(g, shown, open, moving);
+        }
         let body = rect(0.0, TITLE_H, w, h - TITLE_H);
-        let cw = ((body.right - body.left) * CARD_SHARE_W).clamp(CARD_W, CARD_MAX_W).min(body.right - body.left - 32.0).max(480.0);
+        let cw =((body.right - body.left) * CARD_SHARE_W).clamp(CARD_W, CARD_MAX_W).min(body.right - body.left - 32.0).max(480.0);
         let ch = ((body.bottom - body.top) * CARD_SHARE_H).clamp(CARD_H, CARD_MAX_H).min(body.bottom - body.top - 64.0).max(240.0);
         let card = rect(g.snap((w - cw) / 2.0), g.snap(body.top + ((body.bottom - body.top - ch) / 2.0).max(8.0)), cw, ch);
         if open {
@@ -1030,14 +1037,38 @@ impl App {
         ui::stroke(g, card, 10.0, rgb(t.divider));
         let side = rect(card.left, card.top, SIDEBAR_W, ch);
         let pane = D2D_RECT_F { left: side.right + 1.0, ..card };
-        if self.styles_shown() {
-            self.draw_styles_sidebar(g, side, open);
-            moving |= self.draw_styles_content(g, pane, open);
-        } else {
-            self.draw_page_sidebar(g, side, open);
-            moving |= self.draw_page_content(g, pane, open);
-        }
+        self.draw_page_sidebar(g, side, open);
+        moving |= self.draw_page_content(g, pane, open);
         moving |= self.draw_accent_picker(g, card);
+        g.pop_fade();
+        moving
+    }
+
+    /// The Subtitle styles over the whole window (a full-window page, not a card): the window's
+    /// title row with Windows' buttons (its empty space drags the window), the styles down the left, the picked
+    /// style's column centred in the rest, no wider than `STYLES_COLUMN_MAX`.
+    fn draw_styles_full(&mut self, g: &mut Gfx, shown: f32, open: bool, mut moving: bool) -> bool {
+        const STYLES_COLUMN_MAX: f32 = 980.0;
+        let (w, h) = self.size_dip();
+        let window = rect(0.0, 0.0, w, h);
+        let body = rect(0.0, TITLE_H, w, h - TITLE_H);
+        if open {
+            self.hits.add(Hit::PageSurface, window);
+            self.hits.add(Hit::PageCard, body);
+        }
+        let t = theme::raised();
+        g.push_fade(shown, 1.0, w / 2.0, h / 2.0);
+        g.fill(window, rgb(t.sidebar));
+        crate::ui::hairline_h(g, 0.0, g.snap(TITLE_H), w, t.divider);
+        let side = rect(0.0, TITLE_H, SIDEBAR_W, h - TITLE_H);
+        let room = (w - side.right - 1.0).max(0.0);
+        let cw = room.min(STYLES_COLUMN_MAX);
+        let left = g.snap(side.right + 1.0 + (room - cw) / 2.0);
+        let pane = rect(left, TITLE_H, cw, h - TITLE_H);
+        self.draw_styles_sidebar(g, side, open);
+        moving |= self.draw_styles_content(g, pane, open);
+        self.draw_captions(g, t.text, t.placeholder, t.ink);
+        moving |= self.draw_accent_picker(g, body);
         g.pop_fade();
         moving
     }
@@ -1282,8 +1313,9 @@ impl App {
         self.switch(g, r, Setting::VideoMuted, self.settings.video_start_muted, open);
         let r = rows.switch_row(g, "Resume long videos", "Videos over 5 minutes open where you stopped watching");
         self.switch(g, r, Setting::VideoResume, self.settings.video_resume, open);
-        let hint = format!("In use: {}. Font, colour, outline, shadow, a box behind, size and position", self.settings.sub_style().name);
-        let r = rows.button_row(g, "Subtitle styles", &hint);
+        let r = rows.row(g, "Default subtitle style", "What subtitles show in when they come on. The Subtitles menu changes it for one video");
+        self.combo(g, right_part(r, 200.0, 30.0), Setting::SubDefault, open);
+        let r = rows.button_row(g, "Subtitle styles", "Font, colour, outline, shadow, a box behind, size and position");
         self.text_button(g, r, "Customise\u{2026}", Hit::PageLink(link::SUB_STYLES), ui::Kind::Standard, open);
         let r = rows.switch_row(g, "Send surround sound to a receiver", "Dolby and DTS sound goes untouched to an AV receiver, when the sound output accepts it");
         self.switch(g, r, Setting::Passthrough, self.settings.video_passthrough, open);

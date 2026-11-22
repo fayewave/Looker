@@ -1,6 +1,6 @@
 //! The Subtitle styles card: the Settings card's frame (the same blur, fade, scroll and modality; `page.rs`'s
-//! `Mode::Styles`), its sidebar the styles (the one picked is the one in use, as a theme chip is) with New style
-//! under them, its pane the picked style: a preview of a video frame with two lines of subtitle on it (the video
+//! `Mode::Styles`), its sidebar the styles (it opens on the video's; picking one puts it on the video showing, as the
+//! Subtitles menu does; right-click: Rename, Duplicate, Delete, Use as default) with New style under them, its pane the picked style: a preview of a video frame with two lines of subtitle on it (the video
 //! playing, or a night or a day scene), then the style's settings. Changes go to a draft (`Page::draft`) that the
 //! preview and the subtitles behind the card show at once; a footer offers Discard and Save while it differs from
 //! the saved style, and leaving it (closing the card, another style, New, Duplicate) asks which first.
@@ -22,6 +22,8 @@ pub(super) mod act {
     pub const DELETE: u8 = 3;
     pub const SAVE: u8 = 4;
     pub const DISCARD: u8 = 5;
+    /// The row menu's Use as default (Settings > Video and audio's Default subtitle style).
+    pub const DEFAULT: u8 = 6;
 }
 
 /// What waits on the Save / Discard / Cancel question about unsaved changes.
@@ -88,6 +90,7 @@ impl App {
                 p.open = true;
                 p.shown.set([1.0], std::time::Instant::now());
                 if p.mode != Mode::Styles {
+                    p.draft = None;
                     p.mode = Mode::Styles;
                     p.switched = std::time::Instant::now();
                     p.target = 0.0;
@@ -96,6 +99,10 @@ impl App {
                 }
             }
             None => self.page = Some(page::Page::styles()),
+        }
+        // It opens on the video's style (the default's without a video).
+        if self.page.as_ref().is_some_and(|p| p.draft.is_none()) {
+            self.settings.subtitle_style = self.video_style_index();
         }
         self.invalidate();
     }
@@ -211,11 +218,95 @@ impl App {
                 return;
             }
             self.settings.subtitle_style = i;
+            self.set_video_style(i);
             if let Some(p) = &mut self.page {
                 p.switched = std::time::Instant::now();
             }
             self.style_changed();
         }
+    }
+
+    /// A style row's right-click menu.
+    pub(super) fn open_style_row_menu(&mut self, i: usize, x: f32, y: f32) {
+        use menus::{Action, item};
+        let n = self.settings.subtitle_styles.len();
+        if i >= n {
+            return;
+        }
+        let entries = vec![
+            item(Action::StyleAct(act::RENAME), 0xE8AC, "Rename", None, true),
+            item(Action::StyleAct(act::DUPLICATE), 0xE8C8, "Duplicate", None, n < MAX_STYLES),
+            item(Action::StyleAct(act::DELETE), 0xE74D, "Delete", None, n > 1),
+            ui::Entry::Separator,
+            menus::check(Action::StyleAct(act::DEFAULT), "Use as default", i == self.settings.subtitle_style_default),
+        ];
+        let Some(g) = &self.gfx else { return };
+        let bounds = self.menu_bounds();
+        self.menu = Some((menus::MenuKind::StyleRow(i), ui::Menu::open(g, entries, x, y, bounds)));
+        self.hide_tooltip();
+        self.invalidate();
+    }
+
+    /// The row menu's pick for style `i` (it needn't be the one picked in the sidebar).
+    pub(super) fn style_row_act(&mut self, i: usize, a: u8) {
+        if i >= self.settings.subtitle_styles.len() {
+            return;
+        }
+        match a {
+            act::RENAME => self.rename_style(i),
+            act::DUPLICATE => self.duplicate_style(i),
+            act::DELETE => self.ask_delete_style(i),
+            act::DEFAULT => {
+                self.settings.subtitle_style_default = i;
+                self.style_changed();
+                let name = self.settings.subtitle_styles[i].name.clone();
+                self.show_toast(&format!("Default subtitle style: {name}"), true);
+            }
+            _ => {}
+        }
+    }
+
+    /// A copy of style `i` (as saved) under it, picked unless the style picked has unsaved changes.
+    fn duplicate_style(&mut self, i: usize) {
+        let keep = self.style_dirty();
+        let s = &mut self.settings;
+        if s.subtitle_styles.len() >= MAX_STYLES || i >= s.subtitle_styles.len() {
+            return;
+        }
+        let mut copy = s.subtitle_styles[i].clone();
+        copy.name = substyle::unique_name(&s.subtitle_styles, &format!("{} copy", copy.name));
+        let at = i + 1;
+        s.subtitle_styles.insert(at, copy);
+        if s.subtitle_style_default >= at {
+            s.subtitle_style_default += 1;
+        }
+        if keep {
+            if s.subtitle_style >= at {
+                s.subtitle_style += 1;
+            }
+        } else {
+            self.discard_style_draft();
+            self.settings.subtitle_style = at;
+            if let Some(p) = &mut self.page {
+                p.switched = std::time::Instant::now();
+            }
+        }
+        self.style_changed();
+    }
+
+    fn ask_delete_style(&mut self, i: usize) {
+        let s = &self.settings;
+        if s.subtitle_styles.len() < 2 || i >= s.subtitle_styles.len() {
+            return;
+        }
+        let name = s.subtitle_styles[i].name.clone();
+        let buttons = vec![ui::DialogButton::new("Delete", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
+        let body = if i == s.subtitle_style_default {
+            "It's the default style: the style above it in the list becomes the default.".to_string()
+        } else {
+            "Videos that use it go back to the default style.".to_string()
+        };
+        self.open_dialog_ui(actions::DialogKind::DeleteStyle(i), ui::Dialog::new(format!("Delete \u{201C}{name}\u{201D}?"), body, buttons, 1, false));
     }
 
     pub(super) fn style_act(&mut self, a: u8) {
@@ -241,22 +332,20 @@ impl App {
                 s.subtitle_styles.push(SubStyle::named(&name));
                 s.subtitle_style = s.subtitle_styles.len() - 1;
                 self.style_changed();
-                self.rename_style();
+                let i = self.settings.subtitle_style;
+                self.rename_style(i);
             }
-            act::DUPLICATE if s.subtitle_styles.len() < MAX_STYLES => {
-                let mut copy = s.sub_style().clone();
-                copy.name = substyle::unique_name(&s.subtitle_styles, &format!("{} copy", copy.name));
-                let at = s.subtitle_style + 1;
-                s.subtitle_styles.insert(at, copy);
-                s.subtitle_style = at;
-                self.style_changed();
+            act::DUPLICATE => {
+                let i = s.subtitle_style;
+                self.duplicate_style(i);
             }
-            act::RENAME => self.rename_style(),
-            act::DELETE if s.subtitle_styles.len() > 1 => {
-                let (name, at) = (s.sub_style().name.clone(), s.subtitle_style);
-                let buttons = vec![ui::DialogButton::new("Delete", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
-                let body = "The subtitles go back to the style above it in the list.".to_string();
-                self.open_dialog_ui(actions::DialogKind::DeleteStyle(at), ui::Dialog::new(format!("Delete \u{201C}{name}\u{201D}?"), body, buttons, 1, false));
+            act::RENAME => {
+                let i = s.subtitle_style;
+                self.rename_style(i);
+            }
+            act::DELETE => {
+                let i = s.subtitle_style;
+                self.ask_delete_style(i);
             }
             _ => {}
         }
@@ -265,9 +354,9 @@ impl App {
         }
     }
 
-    fn rename_style(&mut self) {
-        let i = self.settings.subtitle_style;
-        let mut edit = crate::textedit::TextEdit::new(&self.settings.sub_style().name);
+    fn rename_style(&mut self, i: usize) {
+        let Some(st) = self.settings.subtitle_styles.get(i) else { return };
+        let mut edit = crate::textedit::TextEdit::new(&st.name);
         edit.select_all();
         let buttons = vec![ui::DialogButton::new("Rename", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
         let d = ui::Dialog::new("Rename style".into(), String::new(), buttons, 0, true).with_field(ui::TextField::new(edit));
@@ -282,7 +371,8 @@ impl App {
         }
         let others: Vec<SubStyle> = self.settings.subtitle_styles.iter().enumerate().filter(|(k, _)| *k != i).map(|(_, s)| s.clone()).collect();
         let name = substyle::unique_name(&others, &name);
-        self.settings.subtitle_styles[i].name = name.clone();
+        let old = std::mem::replace(&mut self.settings.subtitle_styles[i].name, name.clone());
+        self.video_style_renamed(&old, &name);
         if let Some(d) = self.page.as_mut().and_then(|p| p.draft.as_mut()).filter(|_| i == self.settings.subtitle_style) {
             d.name = name;
         }
@@ -292,12 +382,19 @@ impl App {
     pub(super) fn style_deleted(&mut self, i: usize) {
         let s = &mut self.settings;
         if s.subtitle_styles.len() > 1 && i < s.subtitle_styles.len() {
-            if let Some(p) = &mut self.page {
-                p.draft = None;
-            }
-            let s = &mut self.settings;
+            // The one picked goes: its draft with it, the one above picked. Another: the picked one stays picked.
+            let picked = s.subtitle_style == i;
             s.subtitle_styles.remove(i);
-            s.subtitle_style = i.saturating_sub(1).min(s.subtitle_styles.len() - 1);
+            let last = s.subtitle_styles.len() - 1;
+            let shift = |k: usize| if k > i { k - 1 } else if k == i { i.saturating_sub(1) } else { k }.min(last);
+            s.subtitle_style = shift(s.subtitle_style);
+            s.subtitle_style_default = shift(s.subtitle_style_default);
+            if picked {
+                if let Some(p) = &mut self.page {
+                    p.draft = None;
+                    p.switched = std::time::Instant::now();
+                }
+            }
             self.style_changed();
         }
     }
@@ -596,7 +693,7 @@ impl App {
                     self.hits.add(id, b);
                 }
                 let st = self.state(id, live);
-                let fg = ui::button_frame(g, b, kind, &st);
+                let fg = ui::field_button_frame(g, b, kind, &st);
                 g.text(&wide(label), &g.fonts.body, b, fg, Align::Center);
             }
             g.pop_fade();
@@ -722,7 +819,8 @@ impl App {
             self.hits.add(id, b);
         }
         let state = self.state(id, open);
-        let fg = ui::button_frame(g, b, ui::Kind::Standard, &state);
+        // Settings' controls' fill, as the steppers and drop-downs beside it.
+        let fg = ui::field_button_frame(g, b, ui::Kind::Standard, &state);
         let c = st.paint(paint);
         let sw = rect(b.left + 9.0, b.top + 7.0, 16.0, 16.0);
         g.fill_round(sw, 4.0, rgb(c));

@@ -929,6 +929,15 @@ impl App {
                     Some(LRESULT(0))
                 }
                 WM_RBUTTONUP => {
+                    // The Subtitle styles card's rows: Rename, Duplicate, Delete, Use as default.
+                    if self.dialog.is_none() && self.styles_shown() && self.page_open() {
+                        let (x, y) = self.dip_from_lparam(lp);
+                        if let Some(Hit::StyleRow(i)) = self.hit(x, y) {
+                            self.close_menu();
+                            self.open_style_row_menu(i as usize, x, y);
+                        }
+                        return Some(LRESULT(0));
+                    }
                     if self.dialog.is_some() || self.batch.is_some() || self.page_open() {
                         return Some(LRESULT(0));
                     }
