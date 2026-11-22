@@ -200,7 +200,7 @@ fn pro_path() -> Option<(String, [f64; 4], f64, f64)> {
 /// PRO letters alone in white in a raster the same size; then the letters' box and the ink's as shares of the raster.
 /// The welcome's last page (the wordmark, not PRO alone) lights the letters as Settings does.
 /// Settings > Looker Pro's head-row title: the wordmark's ink this tall (DIPs).
-pub(super) const PRO_HEAD_H: f32 = 22.0;
+pub(super) const PRO_HEAD_H: f32 = 27.0;
 
 pub(super) type ProMark =(ID2D1Bitmap1, ID2D1Bitmap1, [f32; 4], [f32; 4]);
 pub(super) fn pro_wordmark_sized(g: &Gfx, ink_px: u32, pad: f64, colour: u32) -> Option<ProMark> {

@@ -46,6 +46,15 @@ impl ThemeId {
         }
     }
 
+    /// Its name in Settings (Black reads as Dark; `name` stays the settings file's word).
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeId::Black => "Dark",
+            ThemeId::Dark => "Dark grey",
+            other => other.name(),
+        }
+    }
+
     fn from_u8(v: u8) -> ThemeId {
         match v {
             1 => ThemeId::Dark,

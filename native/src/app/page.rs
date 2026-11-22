@@ -1112,6 +1112,22 @@ impl App {
         let Some(p) = &mut self.page else { return false };
         p.content_h = used;
         p.view_h = view.bottom - view.top;
+        // Rows scrolled past the top or bottom fade into the card, as the explorer's sidebar's do,
+        // each shade coming in over the first 24 DIPs of scroll. Short of the right edge (the card's corner rounds).
+        {
+            let max = (used - p.view_h).max(0.0);
+            let above = (p.pos / 24.0).clamp(0.0, 1.0);
+            let below = ((max - p.pos) / 24.0).clamp(0.0, 1.0);
+            let shade = |a: f32| gfx::rgba(t.sidebar, a * 0.92);
+            const SHADE_H: f32 = 36.0;
+            let (l, w) = (pane.left, pane.right - pane.left - 10.0);
+            if above > 0.0 {
+                g.fill_vgradient(rect(l, view.top, w, SHADE_H), &[(0.0, shade(above)), (1.0, shade(0.0))]);
+            }
+            if below > 0.0 {
+                g.fill_vgradient(rect(l, shown.bottom - SHADE_H, w, SHADE_H), &[(0.0, shade(0.0)), (1.0, shade(below))]);
+            }
+        }
         // The scrollbar, when the rows don't fit.
         if used > p.view_h + 0.5 {
             let max = used - p.view_h;
@@ -1282,7 +1298,7 @@ impl App {
             }
             self.a11y_mark(hit, super::a11y::Mark::Selected(chosen == id));
             let st = self.state(hit, open);
-            ui::theme_chip(g, c, id.name(), chosen == id, &st, Some(id.theme().content));
+            ui::theme_chip(g, c, id.label(), chosen == id, &st, Some(id.theme().content));
             cx += CHIP_W + 6.0;
         }
     }
@@ -1498,17 +1514,12 @@ impl App {
         // Up to `LOCKED_HOVER`, not full (full read as too bright).
         let dim = LOCKED_DIM + (LOCKED_HOVER - LOCKED_DIM) * hov;
         let r = rows.pro_row(g, label, hint, if locked { dim } else { 1.0 });
-        let mut sw = right_part(r, ui::SWITCH_W, ui::SWITCH_H);
+        let sw = right_part(r, ui::SWITCH_W, ui::SWITCH_H);
         if !locked && matches!(which, Setting::Showcase(_)) {
-            // With Pro a showcase row has nothing to switch: a tick and "Included" where the switch would be,
-            //  the star before them.
+            // With Pro a showcase row has nothing to switch: a tick in the text's colour where the switch would be,
+            // centred in the switch's width so the stars line up (no "Included" word).
             let t = theme::raised();
-            let word = wide("Included");
-            let tw = g.measure(&word, &g.fonts.body).ceil();
-            let w = 16.0 + 6.0 + tw;
-            sw = rect(sw.right - w, r.top, w, r.bottom - r.top);
-            g.text(&[0xE73E], &g.fonts.small_icons, rect(sw.left, sw.top, 16.0, sw.bottom - sw.top), rgb(t.accent), Align::Center);
-            g.text(&word, &g.fonts.body, rect(sw.left + 22.0, sw.top, tw + 2.0, sw.bottom - sw.top), rgb(t.label), Align::Left);
+            g.text(&[0xE73E], &g.fonts.large_icons, rect(sw.left, r.top, sw.right - sw.left, r.bottom - r.top), rgb(t.text), Align::Center);
         } else if locked {
             let id = Hit::Toggle(which);
             if open {
@@ -1531,10 +1542,7 @@ impl App {
             self.hits.add(Hit::ProStar(which), rect(star.left - 4.0, star.top - 4.0, s + 8.0, s + 8.0));
         }
         let Some(bmp) = self.pro_star(g, t.accent) else { return };
-        // Free Looker's are lit by the Looker Pro button's beam, glow under and light over.
-        let mask = if locked { self.pro_star(g, 0xFFFFFF) } else { None };
-        let edge = [0.0, 0.0, 1.0, 1.0];
-        // The light along its edge only, no glow round it.
+        // Plain, no beam light along its edge.
         g.draw_bitmap(&bmp, star, 1.0);
         // Hovered (locked): the star a step lighter too.
         if hov > 0.0 {
@@ -1542,9 +1550,6 @@ impl App {
             if let Some(b) = self.pro_star(g, light) {
                 g.draw_bitmap(&b, star, hov);
             }
-        }
-        if let Some(m) = &mask {
-            self.star_beam.text_light(g, star, m, edge, t.dark);
         }
     }
 
@@ -1557,7 +1562,7 @@ impl App {
             self.hits.add(id, b);
         }
         let st = self.state(id, enabled);
-        let fg = ui::button_frame(g, b, kind, &st);
+        let fg = ui::field_button_frame(g, b, kind, &st);
         g.text(&wide(label), &g.fonts.body, b, fg, Align::Center);
     }
 }

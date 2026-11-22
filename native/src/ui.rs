@@ -231,6 +231,21 @@ pub fn button_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLOR
     frame(g, r, 5.0, kind, s)
 }
 
+/// Settings' buttons: `button_frame`, but on dark themes a Standard button sits well under the card, as the
+/// drop-downs do.
+pub fn field_button_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLOR_F {
+    let t = theme::t();
+    if !t.dark || kind != Kind::Standard || (s.pressed && s.enabled) {
+        return button_frame(g, r, kind, s);
+    }
+    let k = if s.enabled { 1.0 } else { 0.45 };
+    let h = if s.enabled { s.hover } else { 0.0 };
+    let base = theme::mix_u32(t.field, 0x000000, 0.55);
+    g.fill_round(r, 5.0, faded(mix(base, t.hover_fill, h), k));
+    stroke(g, r, 5.0, faded(mix(t.divider, t.accent, h), k));
+    faded(rgb(t.text), k)
+}
+
 /// A boxed button (or toggle while off) with no box until the pointer is on it: the fill and outline fade in with
 /// the hover, pressed is the accent as ever (the video bar's buttons).
 pub fn quiet_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLOR_F {
@@ -1839,7 +1854,7 @@ pub fn dropdown(g: &Gfx, r: D2D_RECT_F, value: &str, s: &State, open: bool) {
     let t = theme::t();
     // Dark themes: well under the card it sits on, as the light themes' white field stands out above theirs
     // (it was barely darker than the row).
-    let fill = if t.dark { theme::mix(t.field, 0x000000, 0.55) } else { rgb(t.field) };
+    let fill = if t.dark { rgb(theme::mix_u32(t.field, 0x000000, 0.55)) } else { rgb(t.field) };
     g.fill_round(r, 5.0, fill);
     stroke(g, r, 5.0, mix(t.divider, t.accent, if open { 1.0 } else { s.hover }));
     label(g, value, &g.fonts.body, rect(r.left + 10.0, r.top, (r.right - r.left - 34.0).max(0.0), r.bottom - r.top), rgb(t.text), Align::Left);
