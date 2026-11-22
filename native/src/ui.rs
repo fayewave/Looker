@@ -232,17 +232,17 @@ pub fn button_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLOR
 }
 
 /// The fill Settings' controls share: its buttons, drop-downs, steppers and switches' tracks. On
-/// dark themes well under the card they sit on (as the light themes' fields stand above theirs); on light themes
-/// the buttons' grey.
+/// dark themes well under the card they sit on; on light themes the drop-downs' field, above it (the
+/// buttons' grey barely showed on the card).
 pub fn control_fill(t: &theme::Theme) -> u32 {
-    if t.dark { theme::mix_u32(t.field, 0x000000, 0.55) } else { t.button }
+    if t.dark { theme::mix_u32(t.field, 0x000000, 0.55) } else { t.field }
 }
 
-/// Settings' buttons: `button_frame`, but on dark themes a Standard button sits well under the card, as the
-/// drop-downs do.
+/// Settings' buttons: `button_frame`, but a Standard button takes the drop-downs' fill (`control_fill`) on every
+/// theme.
 pub fn field_button_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLOR_F {
     let t = theme::t();
-    if !t.dark || kind != Kind::Standard || (s.pressed && s.enabled) {
+    if kind != Kind::Standard || (s.pressed && s.enabled) {
         return button_frame(g, r, kind, s);
     }
     let k = if s.enabled { 1.0 } else { 0.45 };
@@ -385,8 +385,8 @@ pub fn stepper_buttons(b: D2D_RECT_F) -> (D2D_RECT_F, D2D_RECT_F) {
 /// which buttons can be pressed (the other greyed), `hot` each one's hover wash (0..1).
 pub fn stepper(g: &Gfx, b: D2D_RECT_F, value: &str, on: [bool; 2], hot: [f32; 2]) {
     let t = theme::raised();
-    // Dark themes: the buttons' darker fill.
-    g.fill_round(b, 5.0, rgb(if t.dark { control_fill(theme::t()) } else { t.field }));
+    // The buttons' and drop-downs' fill.
+    g.fill_round(b, 5.0, rgb(control_fill(theme::t())));
     stroke(g, b, 5.0, rgb(t.divider));
     let (minus, plus) = stepper_buttons(b);
     for (k, r, glyph) in [(0, minus, 0xE738u16), (1, plus, 0xE710)] {
@@ -1861,7 +1861,7 @@ pub fn dropdown(g: &Gfx, r: D2D_RECT_F, value: &str, s: &State, open: bool) {
     let t = theme::t();
     // Dark themes: well under the card it sits on, as the light themes' white field stands out above theirs
     // (it was barely darker than the row).
-    let fill = if t.dark { rgb(control_fill(t)) } else { rgb(t.field) };
+    let fill = rgb(control_fill(t));
     g.fill_round(r, 5.0, fill);
     stroke(g, r, 5.0, mix(t.divider, t.accent, if open { 1.0 } else { s.hover }));
     label(g, value, &g.fonts.body, rect(r.left + 10.0, r.top, (r.right - r.left - 34.0).max(0.0), r.bottom - r.top), rgb(t.text), Align::Left);
@@ -1972,7 +1972,10 @@ pub fn toggle_switch(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State) {
 pub fn theme_chip(g: &Gfx, r: D2D_RECT_F, name: &str, on: bool, s: &State, colour: Option<u32>) {
     let t = theme::t();
     let fg = frame(g, r, 6.0, Kind::Toggle(on), s);
-    let sw = rect(r.left + 9.0, g.snap(r.top + (r.bottom - r.top - 22.0) / 2.0), 22.0, 22.0);
+    // The swatch grows with the chip: 6 clear above and below (22 in a 34 chip, 28 in Settings' 40).
+    let side = (r.bottom - r.top - 12.0).max(12.0);
+    let pad = (r.bottom - r.top - side) / 2.0 + 3.0;
+    let sw = rect(r.left + pad, g.snap(r.top + (r.bottom - r.top - side) / 2.0), side, side);
     // The colour alone, as VEIL's screenshot app's swatches (no accent dot).
     match colour {
         Some(c) => {

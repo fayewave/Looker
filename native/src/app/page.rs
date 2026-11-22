@@ -1296,8 +1296,9 @@ impl App {
     /// A row of theme chips under `label`: the dark themes (`CHIPS_DARK`), the light ones, or all (`CHIPS_ANY`),
     /// each ticked as the theme for that side.
     fn theme_chips(&mut self, g: &Gfx, rows: &mut Rows, label: &str, side: u8, open: bool) {
-        const CHIP_W: f32 = 116.0;
-        const CHIP_H: f32 = 34.0;
+        // Taller and narrower, with a bigger swatch (2026-11-22; were 116 x 34).
+        const CHIP_W: f32 = 104.0;
+        const CHIP_H: f32 = 40.0;
         let r = rows.row_with(g, label, "", CHIP_H);
         let chosen = match side {
             CHIPS_DARK => self.settings.theme_dark,
