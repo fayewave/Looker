@@ -1063,9 +1063,12 @@ impl App {
         let view = D2D_RECT_F { left: pane.left, top: pane.top + PANE_HEAD, right: pane.right, bottom: pane.bottom - 12.0 };
         // Looker Pro's wordmark glows past its top: the clip gives it room there until the page scrolls.
         let room = if section == Section::Pro { (24.0 - off).max(0.0) } else { 0.0 };
-        g.push_clip(D2D_RECT_F { top: view.top - room, ..view });
+        // The rows run on to the card's bottom edge as they scroll (cut off 12 above it, they ended
+        // in a hard line); the scroll range and scrollbar keep `view`, so the last row still ends clear of the edge.
+        let shown = D2D_RECT_F { top: view.top - room, bottom: pane.bottom - 1.0, ..view };
+        g.push_clip(shown);
         g.push_fade(e, 1.0, 0.0, 0.0);
-        let mut rows = self.settings_rows(x, w, view.top - off + (1.0 - e) * 10.0, view, open);
+        let mut rows = self.settings_rows(x, w, view.top - off + (1.0 - e) * 10.0, D2D_RECT_F { top: view.top, ..shown }, open);
         let hits_at = self.hits.len();
         match section {
             Section::General => self.page_general(g, &mut rows, open),
@@ -1078,7 +1081,7 @@ impl App {
             Section::About => self.page_about(g, &mut rows, open),
         }
         self.keep_cards(&mut rows, hits_at, open);
-        self.hits.clip_since(hits_at, view);
+        self.hits.clip_since(hits_at, D2D_RECT_F { top: view.top, ..shown });
         g.pop_fade();
         g.pop_clip();
         let used = rows.y + off - view.top + 16.0 - (1.0 - e) * 10.0;
