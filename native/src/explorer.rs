@@ -846,14 +846,12 @@ pub enum Zoom {
     Details(u8),
 }
 
-/// Ctrl+wheel's steps, smallest to largest (wheel up: bigger, as Explorer's).
-pub const ZOOM: [Zoom; 10] = [
+/// Ctrl+wheel's steps, smallest to largest (wheel up: bigger, as Explorer's). Details is one-row rows only since
+/// 3.1.75.0 (no taller rows, from the view menu or here).
+pub const ZOOM: [Zoom; 7] = [
     Zoom::View(Layout::SmallIcons),
     Zoom::View(Layout::Compact),
     Zoom::Details(1),
-    Zoom::Details(2),
-    Zoom::Details(3),
-    Zoom::Details(4),
     Zoom::View(Layout::Tiles),
     Zoom::View(Layout::Icons(IconSize::Medium)),
     Zoom::View(Layout::Icons(IconSize::Large)),

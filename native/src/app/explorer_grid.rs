@@ -159,19 +159,18 @@ impl App {
     /// it).
     pub(super) fn explorer_zoom(&mut self, up: bool, at: Option<(f32, f32)>) {
         let look = &self.explorer.look;
+        // Columns' rows don't grow any more (they stepped through the heights until 3.1.75.0).
         if look.layout == Layout::Columns {
-            let h = (look.height as i32 + if up { 1 } else { -1 }).clamp(1, explorer::HEIGHT_MAX as i32) as u8;
-            self.set_row_height(h);
             return;
         }
-        let now = if look.layout == Layout::List { Zoom::Details(look.height) } else { Zoom::View(look.layout) };
+        let now = if look.layout == Layout::List { Zoom::Details(1) } else { Zoom::View(look.layout) };
         let pos = at;
         let at = explorer::ZOOM.iter().position(|z| *z == now).unwrap_or(2);
         let to = if up { (at + 1).min(explorer::ZOOM.len() - 1) } else { at.saturating_sub(1) };
         if to == at {
             return;
         }
-        // Free Looker zooms through Details' heights only (the other views are Looker Pro's).
+        // Free Looker has Details, List and Small icons only (the grid views are Looker Pro's).
         if matches!(explorer::ZOOM[to], Zoom::View(l) if l.is_grid()) && !crate::licence::pro() {
             return;
         }
