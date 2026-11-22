@@ -530,6 +530,9 @@ impl App {
 
     /// Parked pane `i` gets the keys (a press in it, Tab).
     pub(super) fn focus_pane(&mut self, i: usize) {
+        // A pane given the keys on purpose (a press, Tab, "Show in folder") outranks the one restored at launch,
+        // which waited for the first listing and took the keys back after a "Show in folder" had moved them.
+        self.focus_second = None;
         let Some(d) = self.dual.as_ref() else { return };
         let Some(key) = d.parked.get(i).map(|p| p.ex.pane_key()) else { return };
         if !d.has(key) {
@@ -1123,6 +1126,8 @@ impl App {
             self.with_parked(i, |app| app.unpark_tab(a));
         }
         self.focus_second = (focus != 0).then(|| keys[focus]);
+        // Every pane's tabs in the shell's list of folder windows, now that they're all here.
+        self.update_shell_window();
     }
 
     /// The settings' view of the panes, for `save_tabs`: each pane's (tabs, active, layouts) in reading order, the

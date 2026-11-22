@@ -37,6 +37,20 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{HMENU, MSG, PostMessageW, WM_APP};
 use windows::core::{BOOL, BSTR, GUID, HRESULT, HSTRING, IUnknown, IUnknownImpl, Interface, PCWSTR, Ref, implement};
 
+/// One line in `%TEMP%\looker-shell-windows.log` (the last 200 kept, ms since the epoch first): what the shell's
+/// list holds for Looker and why, each hand-over and each select, to read what a real "Show in folder" did.
+pub fn log(line: &str) {
+    let Some(path) = std::env::var_os("TEMP").map(|t| PathBuf::from(t).join("looker-shell-windows.log")) else { return };
+    let old = std::fs::read_to_string(&path).unwrap_or_default();
+    let keep: Vec<&str> = old.lines().rev().take(199).collect();
+    let mut text: String = keep.into_iter().rev().map(|l| format!("{l}
+")).collect();
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    text.push_str(&format!("{ms} [{}] {line}
+", std::process::id()));
+    let _ = std::fs::write(&path, text);
+}
+
 /// A file a "Show in folder" asked to select (boxed `PathBuf` in the LPARAM).
 pub const WM_SHELL_SELECT: u32 = WM_APP + 26;
 
@@ -447,6 +461,7 @@ impl IShellView_Impl for Window_Impl {
                 return Err(E_NOINTERFACE.into());
             }
             let len = buf.iter().position(|&c| c == 0).unwrap_or(0);
+            log(&format!("select {}", String::from_utf16_lossy(&buf[..len])));
             self.post_select(PathBuf::from(String::from_utf16_lossy(&buf[..len])));
         }
         Ok(())

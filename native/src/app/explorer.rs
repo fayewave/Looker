@@ -33,6 +33,9 @@ pub(super) const WHEEL_ITEMS: f32 = 4.0;
 pub(super) const TIMER_RESEARCH: usize = 30;
 /// A row opened into a Looker View window: the window opens this long after the row's burst starts, so the burst is
 /// seen (opening the window holds the UI thread every window shares, and the new window lands over the row).
+/// `reregister_shell_windows`, twice after a hand-over (`TIMER_SHELL_AGAIN` then `TIMER_SHELL_AGAIN_2`).
+pub(super) const TIMER_SHELL_AGAIN: usize = 43;
+pub(super) const TIMER_SHELL_AGAIN_2: usize = 44;
 pub(super) const TIMER_VIEWER_OPEN: usize = 31;
 
 /// What `read_places` read last, for every window (all on the UI thread): Places' folders and the drives, the cloud
@@ -1561,11 +1564,13 @@ impl App {
         self.load_tabs();
         match folder {
             Some(f) => {
-                let place = Place::Folder(f);
-                let n = self.explorer.tabs.len();
-                match (0..n).find(|&i| self.tab_place(i).is_some_and(|p| p.same(&place))) {
-                    Some(i) => self.switch_tab(i),
-                    None => self.new_tab(Some(place)),
+                // The tab that has it, in whichever pane (the one "Show in folder" would pick), else a new one here.
+                if self.bring_folder_forward(&f) {
+                    if self.explorer.place.is_none() {
+                        self.explorer_go(Place::Folder(f), true);
+                    }
+                } else {
+                    self.new_tab(Some(Place::Folder(f)));
                 }
             }
             None if running => self.new_tab(Some(Place::Computer)),
@@ -1812,6 +1817,13 @@ impl App {
             }
             e.anchor = target.clone();
             e.cursor = target;
+        } else if let Some(r) = e.reveal_next.take().filter(|r| e.index_of(r).is_some()) {
+            // A tab brought forward re-lists as a refresh: "Show in folder" into a tab behind still selects its file
+            // (not the tab's old selection).
+            e.reveal = e.index_of(&r);
+            e.selected = [explorer::norm(&r)].into();
+            e.anchor = Some(r.clone());
+            e.cursor = Some(r);
         } else if let Some(c) = e.cursor.clone() {
             if e.index_of(&c).is_none() {
                 e.cursor = None;
@@ -3950,20 +3962,28 @@ impl App {
 
     /// Where tab `i` is (the one in front: where the explorer is).
     pub(super) fn tab_place(&self, i: usize) -> Option<Place> {
-        if i == self.explorer.active_tab { self.explorer.place.clone() } else { self.explorer.tabs.get(i).and_then(|t| t.place.clone()) }
+        let saved = || self.explorer.tabs.get(i).and_then(|t| t.place.clone());
+        if i == self.explorer.active_tab { self.explorer.place.clone().or_else(saved) } else { saved() }
     }
 
-    /// Keeps Looker's window in the shell's list of folder windows at each folder its panes show, so another app's
-    /// "Show in folder" finds it and selects the file here (`shellwindow.rs`). The same whichever pane is swapped in
-    /// (`with_parked`): the set is the pane with the keys' and the parked panes'. Only while folders open in Looker
-    /// (else that belongs to Explorer), only the installed package (or `LOOKER_SHELL_WINDOW` set, for tests).
+    /// Keeps Looker's window in the shell's list of folder windows at every folder its tabs show, in every pane, so
+    /// another app's "Show in folder" finds it whichever tab or pane shows the folder and selects the file here
+    /// (`shellwindow.rs`). Only the tabs in front were listed before: a folder in a tab behind (or in the other
+    /// pane) went unfound, the shell opened it again through the folder verb and hung its caller 20 s. The same set
+    /// whichever pane is swapped in (`with_parked`). Only while folders open in Looker (else that belongs to
+    /// Explorer), only the installed package (or `LOOKER_SHELL_WINDOW` set, for tests).
     pub(super) fn update_shell_window(&mut self) {
         let test = std::env::var_os("LOOKER_SHELL_WINDOW").is_some();
         let wanted = self.explorer_shown() && crate::licence::pro() && (test || (crate::store::packaged() && crate::folderhandler::enabled()));
         let mut folders: Vec<PathBuf> = Vec::new();
         if wanted {
-            let parked = self.dual.as_ref().map(|d| d.parked.iter().map(|p| p.ex.folder()).collect::<Vec<_>>()).unwrap_or_default();
-            for f in std::iter::once(self.explorer.folder()).chain(parked).flatten() {
+            let mut all = tab_folders(&self.explorer);
+            if let Some(d) = &self.dual {
+                for p in &d.parked {
+                    all.extend(tab_folders(&p.ex));
+                }
+            }
+            for f in all {
                 if !folders.iter().any(|g| explorer::same_path(g, &f)) {
                     folders.push(f);
                 }
@@ -3971,27 +3991,76 @@ impl App {
         }
         let hwnd = self.hwnd;
         let regs = &mut self.explorer.shell_windows;
+        let before = regs.len();
         regs.retain(|r| folders.iter().any(|f| explorer::same_path(&r.folder(), f)));
-        for f in folders {
-            if !regs.iter().any(|r| explorer::same_path(&r.folder(), &f)) {
-                if let Some(r) = super::shellwindow::register(hwnd, &f) {
-                    regs.push(r);
+        let mut changed = regs.len() != before;
+        for f in &folders {
+            if !regs.iter().any(|r| explorer::same_path(&r.folder(), f)) {
+                changed = true;
+                match super::shellwindow::register(hwnd, f) {
+                    Some(r) => regs.push(r),
+                    None => super::shellwindow::log(&format!("register refused: {}", f.display())),
                 }
             }
         }
+        if changed {
+            let list: Vec<String> = regs.iter().map(|r| r.folder().display().to_string()).collect();
+            super::shellwindow::log(&format!("window {:#x} listed at [{}]", hwnd.0 as usize, list.join(" | ")));
+        }
     }
 
-    /// "Show in folder" from another app: the file selected in the pane showing its folder (that pane takes the
-    /// keys), else its folder opened in the pane with the keys.
+    /// The shell's entries made again a moment after a hand-over: `SHOpenFolderAndSelectItems`, which opened the
+    /// folder through the verb when it found no window there, waits for a window to be *registered* there (it
+    /// watches for registrations, it doesn't look again), and the hand-over's tab was listed before it began to
+    /// wait: it then waited its full 20 s (found end to end against the installed Looker, 2026-11-22).
+    pub(super) fn reregister_shell_windows(&mut self) {
+        if self.explorer.shell_windows.is_empty() {
+            return;
+        }
+        self.explorer.shell_windows.clear();
+        super::shellwindow::log("registered again after a hand-over");
+        self.update_shell_window();
+    }
+
+    /// The tab showing `dir` comes forward, wherever it is, in this order: the pane with the keys' tab in front,
+    /// another pane's tab in front (that pane takes the keys), a tab behind in the pane with the keys, a tab behind
+    /// in another pane (that pane and tab come forward). False when no tab has it. A front tab restored at launch
+    /// may not have gone to its place yet (`Explorer::place` None): its saved place counts, and the caller goes there.
+    pub(super) fn bring_folder_forward(&mut self, dir: &Path) -> bool {
+        let shows = |e: &Explorer| {
+            let front = e.place.as_ref().or_else(|| e.tabs.get(e.active_tab).and_then(|t| t.place.as_ref()));
+            front.and_then(|p| p.folder()).is_some_and(|f| explorer::same_path(f, dir))
+        };
+        let tab_behind = |e: &Explorer| {
+            e.tabs.iter().enumerate().position(|(i, t)| i != e.active_tab && t.place.as_ref().and_then(|p| p.folder()).is_some_and(|f| explorer::same_path(f, dir)))
+        };
+        if shows(&self.explorer) {
+            return true;
+        }
+        let parked = |f: &dyn Fn(&Explorer) -> bool| self.dual.as_ref().and_then(|d| d.parked.iter().position(|p| f(&p.ex)));
+        if let Some(i) = parked(&|e| shows(e)) {
+            self.focus_pane(i);
+        } else if let Some(t) = tab_behind(&self.explorer) {
+            self.switch_tab(t);
+        } else if let Some(i) = parked(&|e| tab_behind(e).is_some()) {
+            self.focus_pane(i);
+            if let Some(t) = tab_behind(&self.explorer) {
+                self.switch_tab(t);
+            }
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// "Show in folder" from another app: the file selected where its folder shows, looked for in this order: the
+    /// pane with the keys' tab in front, another pane's tab in front (that pane takes the keys), a tab behind in the
+    /// pane with the keys, a tab behind in another pane (that pane and tab come forward). Nowhere: the folder opens
+    /// in the pane with the keys.
     pub(super) fn reveal_from_shell(&mut self, file: PathBuf) {
         let Some(dir) = file.parent().map(Path::to_path_buf) else { return };
-        let shows = |e: &Explorer| e.folder().is_some_and(|f| explorer::same_path(&f, &dir));
-        if !shows(&self.explorer) {
-            if let Some(i) = self.dual.as_ref().and_then(|d| d.parked.iter().position(|p| shows(&p.ex))) {
-                self.focus_pane(i);
-            }
-        }
-        let here = shows(&self.explorer);
+        self.bring_folder_forward(&dir);
+        let here = self.explorer.folder().is_some_and(|f| explorer::same_path(&f, &dir));
         if here {
             if let Some(i) = self.explorer.index_of(&file) {
                 let e = &mut self.explorer;
@@ -4082,7 +4151,11 @@ impl App {
         let e = &mut self.explorer;
         let i = e.active_tab;
         let Some(t) = e.tabs.get_mut(i) else { return };
-        t.place = e.place.clone();
+        // A tab restored at launch has no live place until it's gone to: it keeps its own (Looker started by a folder
+        // put aside its first tab for the folder's new one, and the first tab came back as This PC).
+        if e.place.is_some() {
+            t.place = e.place.clone();
+        }
         t.history = std::mem::take(&mut e.history);
         t.cursor = e.cursor.take();
         t.anchor = e.anchor.take();
@@ -5673,4 +5746,16 @@ pub(super) fn swap_pane(a: &mut Explorer, b: &mut Explorer) {
     std::mem::swap(&mut a.ahead, &mut b.ahead);
     std::mem::swap(&mut a.cols, &mut b.cols);
     std::mem::swap(&mut a.change_due, &mut b.change_due);
+}
+
+/// Every folder pane `e`'s tabs show: the tab in front's live place, then every tab's as saved (the front one's
+/// too: a pane restored at launch has no live place until it's drawn, and its front tab went unlisted).
+fn tab_folders(e: &Explorer) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = e.folder().into_iter().collect();
+    for t in &e.tabs {
+        if let Some(f) = t.place.as_ref().and_then(|p| p.folder()) {
+            v.push(f.to_path_buf());
+        }
+    }
+    v
 }

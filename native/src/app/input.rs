@@ -1521,6 +1521,10 @@ impl App {
                         TIMER_FRAMES => self.render(),
                         explorer::TIMER_RESEARCH => self.research_due(),
                         explorer::TIMER_VIEWER_OPEN => self.viewer_open_due(),
+                        explorer::TIMER_SHELL_AGAIN | explorer::TIMER_SHELL_AGAIN_2 => {
+                            let _ = KillTimer(Some(self.hwnd), wp.0);
+                            self.reregister_shell_windows();
+                        }
                         textview::TIMER_TEXT => self.text_poll(),
                         TIMER_EXPLORER => self.explorer_changed_due(),
                         explorer::TIMER_LOADING => {
@@ -1789,7 +1793,16 @@ impl App {
                 }
                 WM_ACTIVATED => {
                     let launch = Box::from_raw(lp.0 as *mut crate::instance::Launch);
+                    let folder = matches!(*launch, crate::instance::Launch::Folder(_));
+                    if folder {
+                        super::shellwindow::log(&format!("hand-over: {:?}", launch));
+                    }
                     self.activated(*launch);
+                    if folder {
+                        // The shell that opened it may wait for a registration: make them again once it waits.
+                        SetTimer(Some(self.hwnd), explorer::TIMER_SHELL_AGAIN, 400, None);
+                        SetTimer(Some(self.hwnd), explorer::TIMER_SHELL_AGAIN_2, 1500, None);
+                    }
                     Some(LRESULT(0))
                 }
                 crate::pages::WM_PAGE_RENDERED => {
