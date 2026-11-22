@@ -1319,13 +1319,23 @@ impl App {
             self.a11y_mark(hit, super::a11y::Mark::Selected(chosen == id));
             let st = self.state(hit, open);
             let (own, card) = (id.theme(), theme::raised());
-            g.fill_round(c, 8.0, rgb(own.content));
-            // Picked: an accent ring; hovered, a firmer edge; else a hairline (light tiles on a light card need it).
-            ui::stroke(g, c, 8.0, theme::mix(card.divider, card.label, 0.6 * st.hover));
-            if chosen == id {
-                g.outline_round(c, 8.0, rgb(card.accent), 2.0);
+            // The edge is a fill under the tile's (a stroke over it came out jagged on the corners): the accent, 2
+            // DIPs, for the one in use; else a pixel of the controls' line, firmer under the pointer.
+            let c = rect(g.snap(c.left), g.snap(c.top), CHIP_W, CHIP_H);
+            let picked = chosen == id;
+            let bw = if picked { 2.0 } else { g.px() };
+            let edge = if picked { rgb(card.accent) } else { theme::mix(ui::control_line(), card.label, 0.6 * st.hover) };
+            g.fill_round(c, 8.0, edge);
+            let inner = rect(c.left + bw, c.top + bw, CHIP_W - 2.0 * bw, CHIP_H - 2.0 * bw);
+            g.fill_round(inner, 8.0 - bw, rgb(own.content));
+            // Hovered: a wash of the theme's own text colour over the tile, so it shows on dark and light tiles alike.
+            if st.hover > 0.0 {
+                g.fill_round(inner, 8.0 - bw, gfx::rgba(own.text, 0.1 * st.hover));
             }
-            g.text(&wide(id.label()), &g.fonts.body, rect(c.left + 10.0, c.bottom - 30.0, CHIP_W - 14.0, 22.0), rgb(own.text), Align::Left);
+            // The name on the tile's bottom, as far from it as from the left edge.
+            let name = wide(id.label());
+            let nh = g.measure_height(&name, &g.fonts.body, CHIP_W).ceil();
+            g.text(&name, &g.fonts.body, rect(c.left + 10.0, c.bottom - 7.0 - nh, CHIP_W - 14.0, nh), rgb(own.text), Align::Left);
             cx += CHIP_W + 10.0;
         }
     }

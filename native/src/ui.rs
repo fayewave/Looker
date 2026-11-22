@@ -238,6 +238,18 @@ pub fn control_fill(t: &theme::Theme) -> u32 {
     if t.dark { theme::mix_u32(t.field, 0x000000, 0.55) } else { t.field }
 }
 
+/// The edge Settings' controls share: buttons, drop-downs, steppers and switches that are off.
+pub fn control_line() -> u32 {
+    theme::raised().divider
+}
+
+/// `r` on whole device pixels, so a control's hairline edge stays one pixel (a switch at a half pixel blurred its
+/// edge over two).
+fn snapped(g: &Gfx, r: D2D_RECT_F) -> D2D_RECT_F {
+    let (l, t) = (g.snap(r.left), g.snap(r.top));
+    rect(l, t, r.right - r.left, r.bottom - r.top)
+}
+
 /// Settings' buttons: `button_frame`, but a Standard button takes the drop-downs' fill (`control_fill`) on every
 /// theme.
 pub fn field_button_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLOR_F {
@@ -248,7 +260,7 @@ pub fn field_button_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1
     let k = if s.enabled { 1.0 } else { 0.45 };
     let h = if s.enabled { s.hover } else { 0.0 };
     g.fill_round(r, 5.0, faded(mix(control_fill(t), t.hover_fill, h), k));
-    stroke(g, r, 5.0, faded(mix(t.divider, t.accent, h), k));
+    stroke(g, r, 5.0, faded(mix(control_line(), t.accent, h), k));
     faded(rgb(t.text), k)
 }
 
@@ -1863,7 +1875,7 @@ pub fn dropdown(g: &Gfx, r: D2D_RECT_F, value: &str, s: &State, open: bool) {
     // (it was barely darker than the row).
     let fill = rgb(control_fill(t));
     g.fill_round(r, 5.0, fill);
-    stroke(g, r, 5.0, mix(t.divider, t.accent, if open { 1.0 } else { s.hover }));
+    stroke(g, r, 5.0, mix(control_line(), t.accent, if open { 1.0 } else { s.hover }));
     label(g, value, &g.fonts.body, rect(r.left + 10.0, r.top, (r.right - r.left - 34.0).max(0.0), r.bottom - r.top), rgb(t.text), Align::Left);
     g.text(&[0xE70D], &g.fonts.caption_icons, rect(r.right - 28.0, r.top, 20.0, r.bottom - r.top), rgb(t.text), Align::Center);
 }
@@ -1915,8 +1927,9 @@ pub fn pointer_glow(g: &Gfx, r: D2D_RECT_F, radius: f32, mouse: (f32, f32), colo
 /// A locked Looker Pro setting's switch (Settings, free Looker): off, its hover grey rather than the accent.
 pub fn locked_switch(g: &Gfx, r: D2D_RECT_F, hover: f32) {
     let t = theme::t();
+    let r = snapped(g, r);
     g.fill_round(r, 10.0, mix(control_fill(t), t.hover_fill, hover));
-    stroke(g, r, 10.0, mix(t.divider, t.label, 0.55 * hover));
+    stroke(g, r, 10.0, mix(control_line(), t.label, 0.55 * hover));
     let knob = rect(r.left + 4.0, r.top + 4.0, 12.0, 12.0);
     g.fill_round(knob, 6.0, mix(t.label, t.text, 0.4 * hover));
 }
@@ -1926,9 +1939,10 @@ pub fn locked_switch(g: &Gfx, r: D2D_RECT_F, hover: f32) {
 /// any switch.
 pub fn pro_toggle_switch(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State, stops: &[u32]) {
     let t = theme::t();
+    let r = snapped(g, r);
     g.fill_round(r, 10.0, mix(control_fill(t), t.hover_fill, s.hover));
     if on < 1.0 {
-        stroke(g, r, 10.0, faded(mix(t.divider, t.accent, s.hover), 1.0 - on));
+        stroke(g, r, 10.0, faded(mix(control_line(), t.accent, s.hover), 1.0 - on));
     }
     if on > 0.0 && stops.len() > 1 {
         let last = (stops.len() - 1) as f32;
@@ -1946,6 +1960,7 @@ pub fn pro_toggle_switch(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State, stops: &[u3
 
 pub fn toggle_switch(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State) {
     let t = theme::t();
+    let r = snapped(g, r);
     // Off, the buttons' fill (it was the lighter track grey).
     let off = mix(control_fill(t), t.hover_fill, s.hover);
     // On, the accent lightens under the pointer (only switches that were off showed a hover).
@@ -1953,7 +1968,7 @@ pub fn toggle_switch(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State) {
     let fill = D2D1_COLOR_F { r: off.r + (acc.r - off.r) * on, g: off.g + (acc.g - off.g) * on, b: off.b + (acc.b - off.b) * on, a: 1.0 };
     g.fill_round(r, 10.0, fill);
     if on < 1.0 {
-        stroke(g, r, 10.0, faded(mix(t.divider, t.accent, s.hover), 1.0 - on));
+        stroke(g, r, 10.0, faded(mix(control_line(), t.accent, s.hover), 1.0 - on));
     }
     // On, hovered: a thicker light edge with the lighter fill, so the hover reads.
     if on > 0.0 && s.hover > 0.0 {
