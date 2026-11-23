@@ -807,6 +807,12 @@ pub struct App {
     /// A Looker View window (multi.rs): only the viewer, with the explorer card beside the photo; no browse mode.
     view_only: bool,
     gfx: Option<Gfx>,
+    /// Inside a drag or resize of the window (WM_ENTERSIZEMOVE until WM_EXITSIZEMOVE): its monitor is checked as
+    /// it ends, not on every move.
+    size_moving: bool,
+    /// The monitor `check_colour` last drew for (its handle as an integer), so a move that lands on another one
+    /// without a drag (Win+Shift+arrow, Snap from the keyboard, another app) checks again.
+    colour_monitor: isize,
     dpi: u32,
     client_w: u32,
     client_h: u32,
@@ -1694,6 +1700,7 @@ impl App {
     /// SDR content brightness, its profile): draw for the space it is in now (colour.rs).
     pub(super) fn check_colour(&mut self) {
         let monitor = unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) };
+        self.colour_monitor = monitor.0 as isize;
         let space = crate::colour::query(monitor);
         if matches!(space, crate::colour::Space::Scrgb { hdr: true, .. }) {
             let m = monitor.0 as isize;
@@ -1728,6 +1735,18 @@ impl App {
     }
 
     // --- Placement ----------------------------------------------------------------------------------
+
+    /// A move outside a drag that put the window on another monitor: draw for that one's colour space (an HDR
+    /// window moved onto an SDR screen by Win+Shift+arrow kept drawing HDR, clipped there).
+    fn check_monitor_after_move(&mut self) {
+        if self.size_moving {
+            return;
+        }
+        let monitor = unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) };
+        if monitor.0 as isize != self.colour_monitor {
+            self.check_colour();
+        }
+    }
 
     fn track_normal_rect(&mut self) {
         unsafe {
@@ -1944,6 +1963,8 @@ fn open_window(o: Opening) -> Option<*mut App> {
             hwnd,
             view_only,
             gfx: None,
+            size_moving: false,
+            colour_monitor: MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST).0 as isize,
             dpi,
             client_w: (client.right - client.left) as u32,
             client_h: (client.bottom - client.top) as u32,

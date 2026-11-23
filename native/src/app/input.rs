@@ -1949,9 +1949,15 @@ impl App {
                 WM_ERASEBKGND => Some(LRESULT(1)),
                 WM_MOVE => {
                     self.track_normal_rect();
+                    self.check_monitor_after_move();
+                    None
+                }
+                WM_ENTERSIZEMOVE => {
+                    self.size_moving = true;
                     None
                 }
                 WM_EXITSIZEMOVE => {
+                    self.size_moving = false;
                     self.track_normal_rect();
                     self.check_colour();
                     None
