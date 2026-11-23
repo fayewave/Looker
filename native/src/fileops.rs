@@ -797,7 +797,12 @@ pub fn premultiplied_bgra(mut px: Vec<u8>) -> Vec<u8> {
     px
 }
 
+/// The full-size picture copy image, wallpaper and print work from: read in a decode host (a crash there sets the
+/// file aside instead of taking Looker down), else here.
 pub fn full_image(path: &Path, page: usize) -> Option<Image> {
+    if let Some(r) = crate::decodehost::full_image(path, page) {
+        return r;
+    }
     let f = wic()?;
     if format::sniff_file(path) == Format::Pdf {
         let (width, height, pixels) = imaging::pdf::render_page_of(&f, path, page)
@@ -815,6 +820,9 @@ pub fn full_image(path: &Path, page: usize) -> Option<Image> {
 /// The full-size picture an edit is saved from: in the file's own colour space with its ICC profile when it has
 /// an RGB one, else sRGB (no profile). A colour space named only by EXIF (Adobe RGB) is converted to sRGB.
 pub fn full_image_own_space(path: &Path) -> Option<(Image, Option<Vec<u8>>)> {
+    if let Some(r) = crate::decodehost::full_image_own_space(path) {
+        return r;
+    }
     let f = wic()?;
     if format::sniff_file(path) == Format::Pdf {
         return full_image(path, 0).map(|i| (i, None));

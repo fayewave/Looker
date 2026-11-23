@@ -1,5 +1,5 @@
 //! The live view of a 3D model. The decode pool's still (model/render.rs) shows first, like any image; the
-//! mesh loads on its own thread meanwhile (usually from the still's parse, kept in `model::load`), and once it
+//! mesh loads in a decode host meanwhile (`decodehost::load_mesh`; in Looker when there are none), and once it
 //! is in, the viewport draws the model on the window's own device instead: drag to orbit, right- or Shift+drag
 //! to pan, the wheel (or the zoom buttons) to move in and out, double-click or Fit to go back to the start.
 //!
@@ -114,8 +114,8 @@ impl App {
         if self.model.as_ref().is_some_and(|m| m.path == path) {
             return;
         }
-        // Read in Looker only once a decode host has read it (its still): `on_decoded` comes back here.
-        if self.host_vouches() != Some(true) {
+        // The mesh loads in a decode host (in Looker only when there are none); a file that crashed one stays aside.
+        if self.host_vouches() == Some(false) {
             self.model = None;
             return;
         }
@@ -136,12 +136,14 @@ impl App {
         std::thread::Builder::new()
             .name("model".into())
             .spawn(move || {
-                let mesh = unsafe {
-                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-                    CoCreateInstance(&windows::Win32::Graphics::Imaging::CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER)
-                }
-                .map_err(|e| e.message().to_string())
-                .and_then(|f| crate::model::load(&f, &path));
+                let mesh = crate::decodehost::load_mesh(&path).unwrap_or_else(|| {
+                    unsafe {
+                        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                        CoCreateInstance(&windows::Win32::Graphics::Imaging::CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER)
+                    }
+                    .map_err(|e| e.message().to_string())
+                    .and_then(|f| crate::model::load(&f, &path))
+                });
                 let ptr = Box::into_raw(Box::new(Loaded { path, mesh }));
                 unsafe {
                     if PostMessageW(Some(HWND(hwnd as _)), WM_MODEL_LOADED, WPARAM(0), LPARAM(ptr as isize)).is_err() {

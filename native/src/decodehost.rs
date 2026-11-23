@@ -10,7 +10,8 @@
 //! What runs there: the decode pools (decode.rs), thumbnails (thumbs.rs), Windows' icons (shell_icons.rs), the
 //! archive view's listing, thumbnails, extraction and adding files (app/archive.rs, app/extract.rs), the info
 //! card's and the explorer's metadata (metadata.rs, the explorer's columns), video and audio probes, an audio
-//! file's cover, and a motion photo's video (vetted before its player opens it).
+//! file's cover, a motion photo's video (vetted before its player opens it), playback and subtitles (sessions:
+//! mediahost.rs, subshost.rs), the full-size pictures user actions work from and the 3D viewer's mesh (jobs.rs).
 //!
 //! Looker's side keeps three sets of hosts (`Set`): MTA ones for decodes, archives and metadata, STA ones for
 //! thumbnails (shell thumbnail providers expect an apartment), and one STA host for icons (so icons never wait
@@ -23,8 +24,8 @@
 //! go after `IDLE_KEEP`, keeping one per set. Hosts sit in a job object that kills them when Looker goes, and dies
 //! on their unhandled exceptions without Windows' error reporting.
 //!
-//! Files Looker opens in its own process after their still (a player, the 3D mesh) wait until the host has read
-//! them (`App::host_vouches`): the host's read is the canary.
+//! Since 3.1.104.0 nothing that reads a file's contents is left in Looker (`App::host_vouches` still keeps a file
+//! that crashed a host from opening again).
 //!
 //! Should hosts fail to start (three in a row), everything runs in Looker as before (`active` is false). Unit
 //! tests run in Looker unless `LOOKER_DECODE_HOST_EXE` names a looker.exe; `LOOKER_DECODE_INPROC=1` forces it.
@@ -48,6 +49,9 @@ use crate::format::Format;
 use crate::imaging::archive::{Entry, Extracted};
 use crate::imaging::{Colour, Decoded, Frame};
 use crate::metadata::{Exif, ExifTime};
+
+mod jobs;
+pub use jobs::{full_image, full_image_own_space, load_mesh};
 
 /// How long a job may go without a word (an answer or progress) before its host is taken for hung and killed.
 /// Generous: a huge PSD, a RAW or a video on a slow network share can take seconds.
@@ -108,8 +112,9 @@ fn set(kind: Kind) -> &'static Set {
         Kind::Mta => (&MTA, std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1).clamp(2, 4)) + 1),
         Kind::Sta => (&STA, 3),
         Kind::Icons => (&ICONS, 1),
-        // A video and its seek bar's previews in each of two previews, an audio file's player and waveform.
-        Kind::Media => (&MEDIA, 6),
+        // A video, its subtitles and its seek bar's previews in each of two previews, an audio file's player and
+        // waveform.
+        Kind::Media => (&MEDIA, 8),
     };
     cell.get_or_init(|| Set { kind, max, hosts: Mutex::new(Hosts { idle: Vec::new(), alive: 0 }), freed: Condvar::new() })
 }
@@ -155,6 +160,12 @@ fn failed(path: &Path, stamp: u64, f: &Fail) -> String {
     let why = if matches!(f, Fail::Hung) { HUNG_TEXT } else { CRASHED };
     remember(path, stamp, why);
     why.to_string()
+}
+
+/// A failure's message without setting the file aside.
+fn quiet(f: &Fail) -> String {
+    crate::trace::mark(format!("decode host: a session {}", if matches!(f, Fail::Hung) { "hung" } else { "crashed" }));
+    (if matches!(f, Fail::Hung) { HUNG_TEXT } else { CRASHED }).to_string()
 }
 
 /// Files whose metadata (or probe) crashed a host: read without it from then on. The file itself may still show.
@@ -227,12 +238,24 @@ pub(crate) struct Session {
     cancel: Option<std::sync::Arc<Cancel>>,
     path: PathBuf,
     stamp: u64,
+    /// A crash or hang sets the file aside (not for subtitles: the video they're in still plays).
+    remember: bool,
 }
 
 impl Session {
     /// Opens a session of kind `req` on `path` (`fields` after it): itself and the host's answer (after its tag).
     /// Err(None): no host can be had (open it in Looker); Err(Some(why)): it crashed or hung opening.
     pub(crate) fn open(req: u8, path: &Path, fields: &dyn Fn(&mut wire::W)) -> Result<(Session, Vec<u8>), Option<String>> {
+        Session::open_as(req, path, fields, true)
+    }
+
+    /// `open` for a session whose crash or hang doesn't set `path` aside (a video's subtitles).
+    pub(crate) fn open_quiet(req: u8, path: &Path, fields: &dyn Fn(&mut wire::W)) -> Result<(Session, Vec<u8>), Option<String>> {
+        Session::open_as(req, path, fields, false)
+    }
+
+    fn open_as(req: u8, path: &Path, fields: &dyn Fn(&mut wire::W), remember: bool) -> Result<(Session, Vec<u8>), Option<String>> {
+        let fail = |path: &Path, stamp: u64, f: &Fail| if remember { failed(path, stamp, f) } else { quiet(f) };
         if !active() {
             return Err(None);
         }
@@ -256,14 +279,14 @@ impl Session {
             let answer = wire::read_frame(&mut host.stdout);
             let hung = busy_end(id);
             return match answer {
-                Some(a) if a.first() == Some(&0) => Ok((Session { host: Some(host), cancel, path: path.to_path_buf(), stamp }, a[1..].to_vec())),
+                Some(a) if a.first() == Some(&0) => Ok((Session { host: Some(host), cancel, path: path.to_path_buf(), stamp, remember }, a[1..].to_vec())),
                 Some(_) => {
                     discard(set, host);
-                    Err(Some(failed(path, stamp, &Fail::Crashed)))
+                    Err(Some(fail(path, stamp, &Fail::Crashed)))
                 }
                 None => {
                     discard(set, host);
-                    Err(Some(failed(path, stamp, if hung { &Fail::Hung } else { &Fail::Crashed })))
+                    Err(Some(fail(path, stamp, if hung { &Fail::Hung } else { &Fail::Crashed })))
                 }
             };
         }
@@ -290,7 +313,7 @@ impl Session {
         if let Some(h) = self.host.take() {
             discard(set(Kind::Media), h);
         }
-        failed(&self.path, self.stamp, &f)
+        if self.remember { failed(&self.path, self.stamp, &f) } else { quiet(&f) }
     }
 
     /// The host's process (for its shared textures and sections).
@@ -961,8 +984,10 @@ pub fn host_main(sta: bool) {
         let mut r = wire::R(&frame);
         let (Some(kind), Some(cancel)) = (r.u8(), r.u64()) else { break };
         // Playback's sessions (mediahost.rs) answer call by call until closed.
-        if kind == crate::mediahost::SESSION_VIDEO || kind == crate::mediahost::SESSION_AUDIO || kind == crate::mediahost::SESSION_WARM {
-            if kind == crate::mediahost::SESSION_VIDEO {
+        if kind == crate::mediahost::SESSION_VIDEO || kind == crate::mediahost::SESSION_AUDIO || kind == crate::mediahost::SESSION_WARM || kind == crate::subshost::SESSION_SUBS {
+            if kind == crate::subshost::SESSION_SUBS {
+                crate::subshost::serve(&mut r, &mut input, cancel);
+            } else if kind == crate::mediahost::SESSION_VIDEO {
                 crate::mediahost::serve_video(&mut r, &mut input, cancel);
             } else if kind == crate::mediahost::SESSION_AUDIO {
                 crate::mediahost::serve_audio(&mut r, &mut input, cancel);
@@ -1092,6 +1117,7 @@ fn run_job(kind: u8, r: &mut wire::R, w: &mut wire::W, wic: Option<&windows::Win
             let (Some(k), Some(px)) = (r.icon_kind(), r.u32()) else { return false };
             w.icon(&crate::shell_icons::fetch_here(&k, px));
         }
+        jobs::FULL | jobs::FULL_OWN | jobs::MESH => return jobs::serve(kind, &path, r, w, shared),
         wire::COVER => {
             let Some(bytes) = r.bytes() else { return false };
             let res = cover_here(&bytes);
@@ -1412,6 +1438,13 @@ pub(crate) mod wire {
         fn err(&mut self, e: &str) {
             self.u8(1);
             self.str(e);
+        }
+        /// `trace` and `err` for the jobs in jobs.rs.
+        pub(in crate::decodehost) fn trace_pub(&mut self) {
+            self.trace();
+        }
+        pub(in crate::decodehost) fn err_pub(&mut self, e: &str) {
+            self.err(e);
         }
 
         /// A decode's answer; the shared section its pixels are in.

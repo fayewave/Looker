@@ -1297,20 +1297,91 @@ pub struct SubImage {
     pub bgra: Vec<u8>,
 }
 
-/// An open subtitle stream (looker_video.c's LvSubs): `next` from one thread (the reader), `render` from another
-/// (the UI); the shim keeps libass's track behind a lock between the two.
-pub struct Subs(*mut c_void);
-// SAFETY: the shim serialises what the two threads share (libass's track); reading is one thread's.
-unsafe impl Send for Subs {}
-unsafe impl Sync for Subs {}
+/// An open subtitle stream: `next` from one thread (the reader), `render` from another (the UI). In a decode
+/// host's session when hosts are in use (subshost.rs: a crash in FFmpeg or libass ends the subtitles, not
+/// Looker), else here.
+pub enum Subs {
+    Local(LocalSubs),
+    Remote(crate::subshost::RemoteSubs),
+}
 
 /// Stops a `Subs::next` in progress from another thread.
-pub struct SubsInterrupter(*mut c_void);
-// SAFETY: lv_subs_interrupt only sets a flag; the owner keeps the stream alive while this exists.
-unsafe impl Send for SubsInterrupter {}
-unsafe impl Sync for SubsInterrupter {}
+pub enum SubsInterrupter {
+    Local(LocalInterrupter),
+    Remote(Option<crate::mediahost::RemoteInterrupt>),
+}
 
 impl SubsInterrupter {
+    pub fn interrupt(&self) {
+        match self {
+            SubsInterrupter::Local(i) => i.interrupt(),
+            SubsInterrupter::Remote(Some(i)) => i.interrupt(),
+            SubsInterrupter::Remote(None) => {}
+        }
+    }
+}
+
+impl Subs {
+    /// See `LocalSubs::open`.
+    pub fn open(path: &Path, stream: Option<i32>, zero_us: i64, fps: f64) -> Result<(Subs, SubInfo), String> {
+        if let Some(r) = crate::subshost::RemoteSubs::open(path, stream, zero_us, fps) {
+            return r.map(|(s, i)| (Subs::Remote(s), i));
+        }
+        LocalSubs::open(path, stream, zero_us, fps).map(|(s, i)| (Subs::Local(s), i))
+    }
+
+    /// See `LocalSubs::open_text`.
+    pub fn open_text(utf8: &[u8], name: &Path, fps: f64) -> Result<(Subs, SubInfo), String> {
+        if let Some(r) = crate::subshost::RemoteSubs::open_text(utf8, name, fps) {
+            return r.map(|(s, i)| (Subs::Remote(s), i));
+        }
+        LocalSubs::open_text(utf8, name, fps).map(|(s, i)| (Subs::Local(s), i))
+    }
+
+    pub fn interrupter(&self) -> SubsInterrupter {
+        match self {
+            Subs::Local(s) => SubsInterrupter::Local(s.interrupter()),
+            Subs::Remote(s) => SubsInterrupter::Remote(s.interrupter()),
+        }
+    }
+
+    pub fn seek(&self, us: i64) -> Result<(), String> {
+        match self {
+            Subs::Local(s) => s.seek(us),
+            Subs::Remote(s) => s.seek(us),
+        }
+    }
+
+    pub fn next(&self) -> Result<SubRead, String> {
+        match self {
+            Subs::Local(s) => s.next(),
+            Subs::Remote(s) => s.next(),
+        }
+    }
+
+    /// See `LocalSubs::render`. A remote one answers None (the last picture stays) while the reader's call is in
+    /// the host, so the UI never waits on it.
+    pub fn render(&self, us: i64, w: u32, h: u32, video_w: u32, video_h: u32, scale: f64) -> Result<Option<Option<SubImage>>, String> {
+        match self {
+            Subs::Local(s) => s.render(us, w, h, video_w, video_h, scale),
+            Subs::Remote(s) => s.render(us, w, h, video_w, video_h, scale),
+        }
+    }
+}
+
+/// The shim's subtitle stream (looker_video.c's LvSubs) in this process; the shim keeps libass's track behind a
+/// lock between the reader and the UI.
+pub struct LocalSubs(*mut c_void);
+// SAFETY: the shim serialises what the two threads share (libass's track); reading is one thread's.
+unsafe impl Send for LocalSubs {}
+unsafe impl Sync for LocalSubs {}
+
+pub struct LocalInterrupter(*mut c_void);
+// SAFETY: lv_subs_interrupt only sets a flag; the owner keeps the stream alive while this exists.
+unsafe impl Send for LocalInterrupter {}
+unsafe impl Sync for LocalInterrupter {}
+
+impl LocalInterrupter {
     pub fn interrupt(&self) {
         if let Ok(l) = lib() {
             unsafe { (l.subs_interrupt)(self.0) };
@@ -1318,10 +1389,10 @@ impl SubsInterrupter {
     }
 }
 
-impl Subs {
+impl LocalSubs {
     /// The video's embedded subtitle stream `stream` (a `Track::stream`), on the clock whose zero is `zero_us`
     /// in the file; or with `stream` None a binary sidecar file (VobSub's .idx). `fps`: for MicroDVD, or 0.
-    pub fn open(path: &Path, stream: Option<i32>, zero_us: i64, fps: f64) -> Result<(Subs, SubInfo), String> {
+    pub fn open(path: &Path, stream: Option<i32>, zero_us: i64, fps: f64) -> Result<(LocalSubs, SubInfo), String> {
         let l = lib()?;
         let mut p = std::ptr::null_mut();
         let mut info: SubInfo = unsafe { std::mem::zeroed() };
@@ -1329,11 +1400,11 @@ impl Subs {
         if r < 0 || p.is_null() {
             return Err(error(l, r));
         }
-        Ok((Subs(p), info))
+        Ok((LocalSubs(p), info))
     }
 
     /// A text subtitle file already turned into UTF-8; `name` (the file's) helps pick the format.
-    pub fn open_text(utf8: &[u8], name: &Path, fps: f64) -> Result<(Subs, SubInfo), String> {
+    pub fn open_text(utf8: &[u8], name: &Path, fps: f64) -> Result<(LocalSubs, SubInfo), String> {
         let l = lib()?;
         let mut p = std::ptr::null_mut();
         let mut info: SubInfo = unsafe { std::mem::zeroed() };
@@ -1341,11 +1412,11 @@ impl Subs {
         if r < 0 || p.is_null() {
             return Err(error(l, r));
         }
-        Ok((Subs(p), info))
+        Ok((LocalSubs(p), info))
     }
 
-    pub fn interrupter(&self) -> SubsInterrupter {
-        SubsInterrupter(self.0)
+    pub fn interrupter(&self) -> LocalInterrupter {
+        LocalInterrupter(self.0)
     }
 
     /// Reading goes on from the keyframe at or before `us`.
@@ -1420,7 +1491,7 @@ impl Subs {
     }
 }
 
-impl Drop for Subs {
+impl Drop for LocalSubs {
     fn drop(&mut self) {
         if let Ok(l) = lib() {
             unsafe { (l.subs_close)(self.0) };

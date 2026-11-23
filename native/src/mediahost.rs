@@ -117,7 +117,7 @@ struct Slot {
 
 /// Stops a remote decoder's or reader's current read from another thread.
 #[derive(Clone)]
-pub struct RemoteInterrupt(Arc<crate::decodehost::Cancel>);
+pub struct RemoteInterrupt(pub(crate) Arc<crate::decodehost::Cancel>);
 
 impl RemoteInterrupt {
     pub fn interrupt(&self) {
@@ -654,14 +654,14 @@ impl Drop for Ring {
 }
 
 /// The interrupt event's watcher: `interrupt` on each signal until the session ends.
-struct Watcher {
+pub(crate) struct Watcher {
     done: Arc<std::sync::atomic::AtomicBool>,
     event: isize,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Watcher {
-    fn start(event: u64, interrupt: impl Fn() + Send + 'static) -> Option<Watcher> {
+    pub(crate) fn start(event: u64, interrupt: impl Fn() + Send + 'static) -> Option<Watcher> {
         if event == 0 {
             return None;
         }
