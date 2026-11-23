@@ -166,8 +166,9 @@ impl App {
     /// has it, the cards under it (`cards_top`).
     pub(super) fn toolbar_span(&self) -> (f32, f32) {
         let (w, _) = self.size_dip();
+        // Lined up with the file list's and the info card's outer edges (it sat 4 DIPs in).
         if self.view_only {
-            return (SIDE_PAD, (w - SIDE_PAD).max(SIDE_PAD));
+            return (explorer::MARGIN, (w - explorer::MARGIN).max(explorer::MARGIN));
         }
         // The preview under the list: across its band, the info card under it, as in Looker View
         // (the card opening pushed the buttons aside).
