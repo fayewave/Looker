@@ -4,8 +4,8 @@
 //!
 //! Added up again (F5, a change inside, back after `FRESH`), a folder keeps its old size, and a band of light sweeps
 //! across it while it's walked (`TIMER_SIZE_SHINE`, ~60 a second, not every vsync: a big folder takes seconds); a
-//! size that comes back different pops: the old figure swells and fades out over an accent flash
-//! as the new one settles in from the accent to the text's colour. A first size fades in.
+//! size that comes back different pops: the old figure fades out over a white flash as the new
+//! one comes in white and settles to the column's grey, never growing. A first size fades in.
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -173,7 +173,7 @@ impl App {
     }
 
     /// A folder's Size cell, `text` right-aligned in `cr` in `base`, with its shine or pop. `lit`: on the solid
-    /// accent (no shine or flash there, the pop only swells). Returns whether it's still popping.
+    /// accent (no shine or flash there, the pop only crossfades). Returns whether it's still popping.
     pub(super) fn draw_folder_size(&self, g: &Gfx, r: &Row, text: &str, cr: D2D_RECT_F, base: D2D1_COLOR_F, lit: bool) -> bool {
         let k = crate::foldersize::key_of(&r.path);
         let now = Instant::now();
@@ -193,28 +193,20 @@ impl App {
             };
             let e = (secs(p.at, now) / POP_SECS).min(1.0);
             if !lit {
-                // The flash: up in a blink, then away.
-                let flash = (e / 0.08).min(1.0) * (1.0 - e).powi(2) * 0.24;
-                g.fill_round(rect(cx - tw / 2.0 - 7.0, cy - 10.0, tw + 14.0, 20.0), 10.0, gfx::rgba(t.accent, flash));
+                // The flash, in the text's colour (white on the dark themes): up in a blink, then away.
+                let flash = (e / 0.08).min(1.0) * (1.0 - e).powi(2) * 0.16;
+                g.fill_round(rect(cx - tw / 2.0 - 7.0, cy - 10.0, tw + 14.0, 20.0), 10.0, gfx::rgba(t.text, flash));
             }
-            // The old figure swells and fades out, quickly, so the two hardly overlap...
+            // The old figure fades out, quickly, so the two hardly overlap...
             let out = crate::motion::ease_out(e / 0.28);
             if out < 1.0 {
-                let ow = wide(&format_bytes(old));
-                let otw = g.measure_tabular(&ow, font).min(cr.right - cr.left);
-                g.push_fade((1.0 - out).powi(2), 1.0 + 0.15 * out, cr.right - otw / 2.0, cy);
-                g.text_tabular(&ow, font, cr, bright, Align::Right);
-                g.pop_fade();
+                g.text_tabular(&wide(&format_bytes(old)), font, cr, D2D1_COLOR_F { a: bright.a * (1.0 - out).powi(2), ..bright }, Align::Right);
             }
-            // ...as the new one comes in a touch large, in the accent, and settles into the column's colour.
-            // (the accent lifted toward the text's colour: Blue itself is too dark to read on the dark themes).
-            let settle = crate::motion::ease_out(e);
+            // ...as the new one comes in at full white (the text's colour) and settles into the column's grey. Same
+            // size throughout (no growing).
             let shown = crate::motion::ease_out((e - 0.1).max(0.0) / 0.3);
-            let lifted = mix(gfx::rgba(t.accent, base.a), bright, 0.35);
-            let colour = if lit { base } else { mix(lifted, base, crate::motion::ease_out((e - 0.25).max(0.0) / 0.75)) };
-            g.push_fade(shown, 1.15 - 0.15 * settle, cx, cy);
-            g.text_tabular(&w, font, cr, colour, Align::Right);
-            g.pop_fade();
+            let colour = mix(bright, base, crate::motion::ease_out((e - 0.25).max(0.0) / 0.75));
+            g.text_tabular(&w, font, cr, D2D1_COLOR_F { a: colour.a * shown, ..colour }, Align::Right);
             return e < 1.0;
         }
         if let Some(s) = self.size_fx.shine.get(&k).filter(|_| !lit) {
