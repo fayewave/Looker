@@ -39,6 +39,7 @@ mod model;
 mod motion;
 mod motionphoto;
 mod pages;
+mod palette;
 mod photoedit;
 mod print;
 mod renamer;

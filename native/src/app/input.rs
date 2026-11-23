@@ -462,7 +462,7 @@ impl App {
                         Some(Hit::EditCrop(4 | 8)) => IDC_SIZEWE,
                         Some(Hit::EditStraighten | Hit::EditExposure | Hit::EditAdjust(_) | Hit::EditCurve) => IDC_HAND,
                         Some(Hit::SideHeader(_)) => IDC_SIZEALL,
-                        Some(Hit::DialogField | Hit::BatchField(_) | Hit::ExplorerFilter | Hit::ExplorerRename | Hit::ExplorerPath | Hit::TextView | Hit::TextField(_) | Hit::InfoField) => IDC_IBEAM,
+                        Some(Hit::DialogField | Hit::BatchField(_) | Hit::PaletteField | Hit::ExplorerFilter | Hit::ExplorerRename | Hit::ExplorerPath | Hit::TextView | Hit::TextField(_) | Hit::InfoField) => IDC_IBEAM,
                         Some(Hit::Tool(t)) if self.tool_enabled(t) => IDC_HAND,
                         _ if self.text_size_drag.is_some() || self.ui_scale_drag.is_some() => IDC_SIZEWE,
                         Some(Hit::TextSizeStep(2) | Hit::UiScaleStep(2) | Hit::StyleStep(_, 2)) => IDC_SIZEWE,
@@ -600,6 +600,13 @@ impl App {
                     }
                     SetCapture(self.hwnd);
                     self.pressed = h;
+                    // The command palette has every press while it's open: its box takes the caret.
+                    if self.palette.is_some() {
+                        if h == Some(Hit::PaletteField) {
+                            self.field_press(x, false);
+                        }
+                        return Some(LRESULT(0));
+                    }
                     // The batch rename card has every press while it's open.
                     if self.batch.is_some() {
                         if let Some(Hit::BatchField(i)) = h {
@@ -864,6 +871,8 @@ impl App {
                             Some(Hit::DefaultHintClose) => self.dismiss_default_hint(),
                             Some(Hit::MenuItem(i)) => self.activate_menu(i),
                             Some(Hit::DialogButton(i)) => self.dialog_click(i),
+                            Some(Hit::PaletteRow(i)) => self.palette_run(i as usize),
+                            Some(Hit::PaletteSurface) => self.close_palette(),
                             Some(Hit::BatchToggle(i)) => self.batch_toggle(i),
                             Some(Hit::BatchButton(i)) => self.batch_button(i),
                             Some(Hit::DialogChoice(i, j)) => self.dialog_pick(i, j),
@@ -944,7 +953,7 @@ impl App {
                         }
                         return Some(LRESULT(0));
                     }
-                    if self.dialog.is_some() || self.batch.is_some() || self.page_open() {
+                    if self.dialog.is_some() || self.batch.is_some() || self.palette.is_some() || self.page_open() {
                         return Some(LRESULT(0));
                     }
                     // A right-drag of rows: dropped on a folder, its menu; one that never moved is a right-click.
@@ -1129,6 +1138,15 @@ impl App {
                             return Some(LRESULT(0));
                         }
                     }
+                    if self.palette.is_some() {
+                        if self.hit(x, y) == Some(Hit::PaletteField) {
+                            self.pressed = Some(Hit::PaletteField);
+                            SetCapture(self.hwnd);
+                            self.field_press(x, true);
+                            return Some(LRESULT(0));
+                        }
+                        return self.handle(WM_LBUTTONDOWN, wp, lp);
+                    }
                     if let Some(Hit::BatchField(i)) = self.hit(x, y) {
                         self.pressed = Some(Hit::BatchField(i));
                         SetCapture(self.hwnd);
@@ -1215,6 +1233,11 @@ impl App {
                     if self.batch.is_some() {
                         let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f32;
                         self.batch_scroll(-delta / 120.0 * 26.0 * explorer::WHEEL_ITEMS);
+                        return Some(LRESULT(0));
+                    }
+                    if self.palette.is_some() {
+                        let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f32;
+                        self.palette_scroll(-delta / 120.0 * 34.0 * 3.0);
                         return Some(LRESULT(0));
                     }
                     // Over an open menu taller than the window: the wheel scrolls it (its submenu if over that).
@@ -1403,6 +1426,15 @@ impl App {
                     }
                     if self.batch.is_some() {
                         self.batch_key(vk, shift, ctrl);
+                        return Some(LRESULT(0));
+                    }
+                    if self.palette.is_some() {
+                        self.palette_key(vk, shift, ctrl);
+                        return Some(LRESULT(0));
+                    }
+                    // Ctrl+Shift+P: the command palette, over whatever menu is open (not over Settings).
+                    if vk == VK_P && ctrl && shift && !self.page_open() {
+                        self.open_palette();
                         return Some(LRESULT(0));
                     }
                     if self.menu.is_some() {
@@ -1627,6 +1659,8 @@ impl App {
                         self.picker_char(wp.0 as u16);
                     } else if self.dialog.is_some() {
                         self.dialog_char(wp.0 as u16);
+                    } else if self.palette.is_some() {
+                        self.palette_char(wp.0 as u16);
                     } else if self.batch.is_some() {
                         self.batch_char(wp.0 as u16);
                     } else if self.info_editing() && self.menu.is_none() && !self.page_open() {

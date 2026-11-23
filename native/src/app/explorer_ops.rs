@@ -564,6 +564,19 @@ impl App {
         }
         self.explorer.cursor = Some(r.path.clone());
         let paths = self.explorer.targets();
+        let (e, skip) = self.row_entries(&r, &paths);
+        if self.explorer.place == Some(Place::RecycleBin) {
+            self.show_menu(MenuKind::Rows(paths), e, x, y);
+            return;
+        }
+        let target = crate::shellmenu::Target::Items(paths.clone(), skip.into_iter().map(String::from).collect());
+        self.show_menu_with_shell(MenuKind::Rows(paths), e, x, y, target);
+    }
+
+    /// A row's menu's own entries (`r` the row pressed, `paths` what it acts on), and the Windows verbs Looker
+    /// has its own of here (shellmenu.rs leaves them out). The command palette lists them too.
+    pub(super) fn row_entries(&self, r: &explorer::Row, paths: &[PathBuf]) -> (Vec<Entry<Action>>, Vec<&'static str>) {
+        let paths = paths.to_vec();
         if self.explorer.place == Some(Place::RecycleBin) {
             let open = if r.kind == Kind::Image { "Open" } else { "Preview" };
             let e = vec![
@@ -572,8 +585,7 @@ impl App {
                 Entry::Separator,
                 item(Action::OpenItem, 0xE8A7, open, Some("Enter"), paths.len() == 1 && !r.is_folder()),
             ];
-            self.show_menu(MenuKind::Rows(paths), e, x, y);
-            return;
+            return (e, Vec::new());
         }
         let n = paths.len();
         let single = n == 1;
@@ -679,24 +691,30 @@ impl App {
         e.push(item(Action::CopyPath, 0xE71B, "Copy path", None, single));
         e.push(item(Action::Reveal, 0xEC50, "Reveal in Explorer\u{2026}", None, true));
         e.push(item(Action::Properties, 0xE946, "Properties", None, single));
-        let target = crate::shellmenu::Target::Items(paths.clone(), skip.into_iter().map(String::from).collect());
-        self.show_menu_with_shell(MenuKind::Rows(paths), e, x, y, target);
+        (e, skip)
     }
 
     /// The list's own menu, away from any row.
     pub(super) fn explorer_bg_menu(&mut self, x: f32, y: f32) {
         self.explorer.focused = true;
+        let e = self.bg_entries();
+        match self.explorer.folder().filter(|_| self.explorer.place != Some(Place::RecycleBin)) {
+            Some(f) => self.show_menu_with_shell(MenuKind::ExplorerBg, e, x, y, crate::shellmenu::Target::Background(f)),
+            None => self.show_menu(MenuKind::ExplorerBg, e, x, y),
+        }
+    }
+
+    /// The list's own menu's entries (the command palette lists them too).
+    pub(super) fn bg_entries(&self) -> Vec<Entry<Action>> {
         if self.explorer.place == Some(Place::RecycleBin) {
             let any = !self.explorer.rows.is_empty();
-            let e = vec![
+            return vec![
                 item(Action::RestoreAll, 0xE7A7, "Restore all items", None, any),
                 item(Action::EmptyBin, 0xE74D, "Empty Recycle Bin\u{2026}", None, any),
                 Entry::Separator,
                 item(Action::SelectAll, 0xE8B3, "Select all", Some("Ctrl+A"), any),
                 item(Action::Refresh, 0xE72C, "Refresh", Some("F5"), true),
             ];
-            self.show_menu(MenuKind::ExplorerBg, e, x, y);
-            return;
         }
         let folder = self.explorer.folder().is_some();
         let undo = self.explorer.undo.last().map(|s| format!("Undo {}", s.what()));
@@ -715,10 +733,7 @@ impl App {
             e.push(Entry::Separator);
             e.push(item(Action::RipDvd, 0xE958, "Rip DVD\u{2026}", None, self.ripping.is_none()));
         }
-        match self.explorer.folder() {
-            Some(f) => self.show_menu_with_shell(MenuKind::ExplorerBg, e, x, y, crate::shellmenu::Target::Background(f)),
-            None => self.show_menu(MenuKind::ExplorerBg, e, x, y),
-        }
+        e
     }
 
     /// A sidebar row's menu.
@@ -886,6 +901,12 @@ impl App {
             self.close_menu();
             return;
         }
+        let e = self.layout_entries();
+        self.show_menu_below(MenuKind::Layout, e, anchor);
+    }
+
+    /// The Layout button's menu's entries (the command palette lists them too).
+    pub(super) fn layout_entries(&self) -> Vec<Entry<Action>> {
         let l = self.explorer.look.layout;
         let ticked = |action, glyph, label: &str, on: bool| {
             Entry::Item(MenuItem { locked: false, icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel: None, check: Some(on), enabled: true, current: false })
@@ -911,7 +932,7 @@ impl App {
         e.push(ticked(Action::Layout(Layout::Columns), glyph, label, l == Layout::Columns));
         e.push(Entry::Separator);
         e.push(Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::Layout(l), glyph: None, label: "Ctrl+wheel: smaller or bigger".into(), accel: None, check: None, enabled: false, current: false }));
-        self.show_menu_below(MenuKind::Layout, e, anchor);
+        e
     }
 
     /// Ctrl+Alt+arrow: the front tab split off to `side`, as its menu's Split items (free Looker: the Pro offer).
@@ -928,6 +949,12 @@ impl App {
     /// A tab's menu (right-click), as VEIL Transient's: a new tab, close it, close the others; for a folder's tab also
     /// Bookmark, the favourite star and the colour labels, for that folder.
     pub(super) fn tab_menu(&mut self, i: usize, x: f32, y: f32) {
+        let e = self.tab_entries(i);
+        self.show_menu(MenuKind::Tab(i), e, x, y);
+    }
+
+    /// A tab's menu's entries (the command palette lists the front tab's too).
+    pub(super) fn tab_entries(&self, i: usize) -> Vec<Entry<Action>> {
         let n = self.explorer.tabs.len();
         let mut e = vec![
             item(Action::NewTab, 0xE710, "New tab", Some("Ctrl+T"), true),
@@ -966,7 +993,7 @@ impl App {
             }
             e.extend(tags);
         }
-        self.show_menu(MenuKind::Tab(i), e, x, y);
+        e
     }
 
     /// A text tab's menu (right-click): the explorer tab's entries, for documents.

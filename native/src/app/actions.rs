@@ -346,6 +346,9 @@ impl App {
         if self.picker_field().is_some() {
             return self.picker_field();
         }
+        if self.palette.is_some() && self.dialog.is_none() {
+            return self.palette_field();
+        }
         if self.batch_open() && self.dialog.is_none() {
             return self.batch_field();
         }
@@ -362,6 +365,9 @@ impl App {
     fn active_field_rect(&self) -> Option<D2D_RECT_F> {
         if self.picker_live() {
             return self.hits.rect_of(Hit::PickerHex);
+        }
+        if self.palette.is_some() && self.dialog.is_none() {
+            return self.hits.rect_of(Hit::PaletteField);
         }
         if self.batch_open() && self.dialog.is_none() {
             return self.batch_field_rect();
@@ -403,6 +409,8 @@ impl App {
         }
         let field = if self.picker_live() {
             self.picker_field()
+        } else if self.palette.is_some() && self.dialog.is_none() {
+            self.palette_field()
         } else if self.batch_open() && self.dialog.is_none() {
             self.batch_field()
         } else if self.dialog.is_some() {
@@ -431,6 +439,7 @@ impl App {
         }
         if self.dialog.is_none() {
             self.batch_changed();
+            self.palette_changed();
         }
         self.restart_caret();
     }
@@ -498,7 +507,7 @@ impl App {
         let Some(r) = self.active_field_rect() else { return };
         let Some(g) = self.gfx.take() else { return };
         let with_clear = match &mut self.dialog {
-            None if self.batch.is_some() => false,
+            None if self.batch.is_some() || self.palette.is_some() => false,
             Some((_, d)) => {
                 let wc = d.field_focused() && d.field.as_ref().is_some_and(|f| !f.edit.units().is_empty());
                 d.focus = Focus::Field;

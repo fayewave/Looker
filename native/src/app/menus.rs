@@ -10,6 +10,8 @@ use crate::ui::{Entry, Menu, MenuItem};
 pub(super) enum Action {
     /// Looker's menu (the title bar's icon): open Settings.
     OpenSettings,
+    /// Looker's menu and Ctrl+Shift+P: the command palette (app/palette.rs).
+    CommandPalette,
     /// Looker's menu and Ctrl+N: a new window (app/multi.rs).
     /// Looker's menu: an explorer window (Looker Pro's; free Looker offers Pro), and a Looker View window at its home page.
     NewExplorerWindow,
@@ -186,7 +188,7 @@ fn toggle(action: Action, glyph: u16, label: &str, accel: &'static str, enabled:
 }
 
 impl App {
-    fn context_entries(&self) -> Vec<Entry<Action>> {
+    pub(super) fn context_entries(&self) -> Vec<Entry<Action>> {
         let has = self.viewer.current.is_some();
         // A file Looker can't open covers the photo: the file actions are for it, the image ones are off.
         let image = has && self.placeholder.is_none();
@@ -285,7 +287,7 @@ impl App {
         if self.video_shown() { self.settings.checkerboard_video } else { self.settings.checkerboard }
     }
 
-    fn sort_entries(&self) -> Vec<Entry<Action>> {
+    pub(super) fn sort_entries(&self) -> Vec<Entry<Action>> {
         let s = self.viewer_sort();
         vec![
             check(Action::SortField(SortField::Name), "Name", s.field == SortField::Name),
@@ -621,6 +623,11 @@ impl App {
         }
         let kind = self.retire_menu();
         self.invalidate();
+        self.dispatch_action(kind, action);
+    }
+
+    /// What a menu's pick does, by the kind of menu it was in (a menu's, or the command palette's).
+    pub(super) fn dispatch_action(&mut self, kind: Option<MenuKind>, action: Action) {
         match kind {
             Some(k @ (MenuKind::Layout | MenuKind::Rows(_) | MenuKind::ExplorerBg | MenuKind::NewItem | MenuKind::Side(_) | MenuKind::SideHeader(_) | MenuKind::FilterMenu | MenuKind::History | MenuKind::Group | MenuKind::Columns(_) | MenuKind::ColumnEdge(_) | MenuKind::Tab(_))) => {
                 self.run_explorer_action(action, k)
@@ -763,6 +770,7 @@ impl App {
             Action::NewExplorerWindow if !crate::licence::pro() => self.offer_pro("Explorer windows"),
             Action::NewExplorerWindow => self.new_window(None),
             Action::NewViewerWindow => self.new_viewer_window(),
+            Action::CommandPalette => self.open_palette(),
             _ => {}
         }
     }
@@ -908,17 +916,23 @@ impl App {
             self.close_menu();
             return;
         }
+        let entries = self.logo_entries();
         let Some(g) = &self.gfx else { return };
-        // Ctrl+N is Explorer's with Pro (`new_window`), a Looker View window's without.
-        let pro = crate::licence::pro();
-        let entries = vec![
-            super::explorer_ops::locked_if(item(Action::NewExplorerWindow, 0xEC50, "New Explorer window", pro.then_some("Ctrl+N"), true), !pro),
-            item(Action::NewViewerWindow, 0xE78B, "New Viewer window", (!pro).then_some("Ctrl+N"), true),
-            Entry::Separator,
-            item(Action::OpenSettings, 0xE713, "Settings", Some("Ctrl+,"), true),
-        ];
         self.menu = Some((MenuKind::Logo, Menu::below(g, entries, anchor, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
+    }
+
+    /// Looker's menu's entries (the command palette lists them too).
+    pub(super) fn logo_entries(&self) -> Vec<Entry<Action>> {
+        // Ctrl+N is Explorer's with Pro (`new_window`), a Looker View window's without.
+        let pro = crate::licence::pro();
+        vec![
+            super::explorer_ops::locked_if(item(Action::NewExplorerWindow, 0xEC50, "New Explorer window", pro.then_some("Ctrl+N"), true), !pro),
+            item(Action::NewViewerWindow, 0xE78B, "New Viewer window", (!pro).then_some("Ctrl+N"), true),
+            Entry::Separator,
+            item(Action::CommandPalette, 0xE721, "Command palette", Some("Ctrl+Shift+P"), true),
+            item(Action::OpenSettings, 0xE713, "Settings", Some("Ctrl+,"), true),
+        ]
     }
 }

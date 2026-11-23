@@ -1498,6 +1498,7 @@ impl App {
         self.menus_out = menus;
         self.menu = open;
         moving |= self.draw_batch(g);
+        moving |= self.draw_palette(g);
         if self.dialog.is_some() {
             let (w, h) = self.size_dip();
             let window = rect(0.0, 0.0, w, h);

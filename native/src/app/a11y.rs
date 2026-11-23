@@ -178,7 +178,7 @@ impl App {
         let marks: HashMap<Hit, Mark> = self.a11y_marks.drain(..).collect();
         let mut items: Vec<(Hit, D2D_RECT_F)> = self.hits.items().to_vec();
         // Under a modal surface (Settings, a dialog, the colour picker) nothing is there for a reader.
-        if let Some(i) = items.iter().rposition(|(h, _)| matches!(h, Hit::PageSurface | Hit::DialogSurface | Hit::BatchSurface | Hit::PickerOutside | Hit::WelcomeSurface)) {
+        if let Some(i) = items.iter().rposition(|(h, _)| matches!(h, Hit::PageSurface | Hit::DialogSurface | Hit::BatchSurface | Hit::PaletteSurface | Hit::PickerOutside | Hit::WelcomeSurface)) {
             items.drain(..i);
         }
         let sidebar: Vec<String> = if items.iter().any(|(h, _)| matches!(h, Hit::SideRow(_))) { self.sidebar_items().into_iter().map(|i| i.label).collect() } else { Vec::new() };
@@ -421,7 +421,12 @@ impl App {
             | Hit::DialogSurface
             | Hit::DialogOutside
             | Hit::BatchSurface
+            | Hit::PaletteSurface
+            | Hit::PaletteCard
             | Hit::TextView => return None,
+
+            Hit::PaletteField => Info::edit("Command palette", self.palette_a11y(h).unwrap_or_default()),
+            Hit::PaletteRow(_) => Info { focusable: true, ..Info::button(self.palette_a11y(h)?) },
 
             Hit::ExplorerFilterMenu => Info { focusable: true, ..Info::button("Filter by kind, size or date modified") },
             Hit::BatchField(_) | Hit::BatchToggle(_) | Hit::BatchButton(_) | Hit::BatchList => {

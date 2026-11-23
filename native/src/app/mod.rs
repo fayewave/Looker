@@ -37,6 +37,7 @@ pub(crate) mod multi;
 mod model;
 mod motionphoto;
 mod page;
+mod palette;
 mod panes;
 mod previews;
 mod pro;
@@ -480,6 +481,12 @@ enum Hit {
     BatchField(u8),
     BatchToggle(u8),
     BatchButton(u8),
+    /// The command palette (app/palette.rs): behind it (the whole window: a press there closes it), the card, its
+    /// box, a command's row (its place in the list shown).
+    PaletteSurface,
+    PaletteCard,
+    PaletteField,
+    PaletteRow(u16),
     /// A dialog's text box, and its clear button.
     DialogField,
     DialogFieldClear,
@@ -871,6 +878,8 @@ pub struct App {
     extracting: Option<extract::Extracting>,
     /// Rename with several items picked: its card while it's open (app/batchrename.rs).
     batch: Option<batchrename::BatchRename>,
+    /// The command palette (app/palette.rs), while open.
+    palette: Option<palette::Palette>,
     /// The other window a tab dragged out of this one is over (app/tabmove.rs).
     tab_out_target: Option<isize>,
     /// Clockwise quarter turns of the unsaved rotation preview.
@@ -2004,6 +2013,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             ripping: None,
             extracting: None,
             batch: None,
+            palette: None,
             tab_out_target: None,
             turns: 0,
             saving_rotation: false,
