@@ -3,7 +3,7 @@
 //! sorted by size; sizes coming back fill every pane's rows and, sorted by size, take their places.
 //!
 //! Added up again (F5, a change inside, back after `FRESH`), a folder keeps its old size, and a band of light sweeps
-//! across it while it's walked (`TIMER_SIZE_SHINE`, ~60 a second, not every vsync: a big folder takes seconds); a
+//! across it, dimmed, while it's walked (`TIMER_SIZE_SHINE`, ~60 a second, not every vsync: a big folder takes seconds); a
 //! size that comes back different pops: the old figure fades out over a white flash as the new
 //! one comes in white and settles to the column's grey, never growing. A first size fades in.
 
@@ -22,9 +22,11 @@ const SHINE_IN: f32 = 0.3;
 const SHINE_OUT: f32 = 0.4;
 /// One sweep every this many seconds, crossing the figure in `SWEEP` of it (the rest is a pause), each row a little
 /// behind the one above (`ROW_LAG` of a period per DIP): a diagonal wave down the column.
-const SHINE_PERIOD: f32 = 1.5;
-const SWEEP: f32 = 0.6;
+const SHINE_PERIOD: f32 = 2.6;
+const SWEEP: f32 = 0.65;
 const ROW_LAG: f32 = 0.0018;
+/// How far the figure dims while it shines (of its opacity), so the band of light stands out from it.
+const SHINE_DIM: f32 = 0.4;
 /// The band's half width, DIPs.
 const SHINE_HALF: f32 = 16.0;
 const POP_SECS: f32 = 0.6;
@@ -216,13 +218,17 @@ impl App {
             let tw = g.measure_tabular(&w, font).min(cr.right - cr.left);
             let epoch = self.size_fx.epoch.unwrap_or(now);
             let phase = (secs(epoch, now) / SHINE_PERIOD - cr.top * ROW_LAG).rem_euclid(1.0) / SWEEP;
+            // Dimmed while it's walked (between sweeps too), coming back as the shine goes.
+            let dim = D2D1_COLOR_F { a: base.a * (1.0 - SHINE_DIM * strength), ..base };
             if strength > 0.0 && phase < 1.0 {
                 // Eased across, so it glides in and out rather than starting and stopping at the edges.
                 let p = phase * phase * (3.0 - 2.0 * phase);
                 let centre = cr.right - tw - SHINE_HALF + p * (tw + 2.0 * SHINE_HALF);
-                g.text_tabular_shine(&w, font, cr, base, mix(base, bright, strength), centre, SHINE_HALF, Align::Right);
-                return false;
+                g.text_tabular_shine(&w, font, cr, dim, mix(dim, bright, strength), centre, SHINE_HALF, Align::Right);
+            } else {
+                g.text_tabular(&w, font, cr, dim, Align::Right);
             }
+            return false;
         }
         g.text_tabular(&w, font, cr, base, Align::Right);
         false
