@@ -319,7 +319,6 @@ pub fn srgb_to_linear(c: f32) -> f32 {
 }
 
 /// Linear 0..1 to sRGB-encoded.
-#[cfg(test)]
 pub fn srgb_encode(c: f32) -> f32 {
     if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
 }

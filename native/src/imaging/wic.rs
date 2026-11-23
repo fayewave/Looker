@@ -350,8 +350,9 @@ fn decode_with(f: &IWICImagingFactory, source: &Source, box_w: u32, box_h: u32, 
         let sw = ((w as f64 * scale).round() as u32).max(1);
         let sh = ((h as f64 * scale).round() as u32).max(1);
 
-        // Float pixels (JPEG XR's scRGB, the format of Windows HDR screenshots) stay HDR on an scRGB display.
-        if super::target().is_scrgb() && is_float(f, &frame) {
+        // Float pixels (JPEG XR's scRGB, the format of Windows HDR screenshots) stay HDR on an HDR display and are
+        // tone-mapped for any other (WIC's own conversion to 8 bits clips everything over 80 nits).
+        if is_float(f, &frame) {
             let absolute = dec.GetContainerFormat().is_ok_and(|c| c == GUID_ContainerFormatWmp);
             return decode_float(f, &frame, w, h, box_w, box_h, absolute).map(|mut d| {
                 d.taken = taken;
@@ -421,13 +422,7 @@ unsafe fn decode_float(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, w:
         let rgb: Vec<[f32; 3]> = buf.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect();
         let alpha: Vec<f32> = buf.chunks_exact(4).map(|p| p[3].clamp(0.0, 1.0)).collect();
         let opaque = alpha.iter().all(|&a| a >= 1.0);
-        let (dw, dh, rgb, alpha) = super::hdr::fit(rgb, (!opaque).then_some(alpha), w, h, box_w, box_h);
-        let peak = super::hdr::peak(&rgb);
-        crate::trace::mark(format!("float pixels: peak {peak:.2}x {}", if absolute { "80 nits" } else { "SDR white" }));
-        let mut d = Decoded::still(dw, dh, super::hdr::to_half(&rgb, alpha.as_deref()), w, h, None);
-        d.histogram = Some(Box::new(crate::metadata::Histogram::of(&super::hdr::sdr_bgra(&rgb))));
-        d.colour = Colour::Linear { absolute, peak };
-        Ok(d)
+        Ok(super::hdr::decoded(rgb, (!opaque).then_some(alpha), w, h, box_w, box_h, absolute, "float pixels"))
     }
 }
 

@@ -168,18 +168,16 @@ fn delay_ms(seconds: f64) -> u32 {
     if ms <= 10 { 100 } else { ms }
 }
 
-/// `Ok(None)` for a still AVIF, told from the first bytes alone, unless the display is HDR and the still is an
-/// HDR one (PQ or HLG), which only libavif hands over undiminished. `still` keeps the first frame only (the
-/// placeholder tier).
+/// `Ok(None)` for a still AVIF, told from the first bytes alone, unless the still is an HDR one (PQ or HLG), which
+/// only libavif hands over undiminished (WIC and libheif give its PQ/HLG code values as if they were sRGB: flat and
+/// grey on an SDR screen); hdr.rs tone-maps it for an SDR one. `still` keeps the first frame only (the placeholder
+/// tier).
 pub fn decode(f: &IWICImagingFactory, path: &std::path::Path, box_w: u32, box_h: u32, still: bool) -> Result<Option<Decoded>, String> {
     use std::io::Read;
     let mut head = [0u8; 256];
     let n = std::fs::File::open(path).and_then(|mut file| file.read(&mut head)).map_err(|e| e.to_string())?;
     if !is_sequence(&head[..n]) {
-        return match super::target() {
-            crate::colour::Space::Scrgb { hdr: true, .. } => hdr_still(path, box_w, box_h),
-            _ => Ok(None),
-        };
+        return hdr_still(path, box_w, box_h);
     }
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let l = lib()?;
@@ -350,13 +348,8 @@ fn hdr_still(path: &std::path::Path, box_w: u32, box_h: u32) -> Result<Option<De
         }
         (l.rgb_free)(&mut rgb);
         let opaque = alpha.iter().all(|&a| a >= 1.0);
-        let (dw, dh, lin, alpha) = hdr::fit(lin, (!opaque).then_some(alpha), w, h, box_w, box_h);
-        let peak = hdr::peak(&lin);
-        crate::trace::mark(format!("HDR AVIF ({}): peak {peak:.2}x SDR white", if transfer == TRANSFER_PQ { "PQ" } else { "HLG" }));
-        let mut out = Decoded::still(dw, dh, hdr::to_half(&lin, alpha.as_deref()), w, h, None);
-        out.histogram = Some(Box::new(crate::metadata::Histogram::of(&hdr::sdr_bgra(&lin))));
-        out.colour = super::Colour::Linear { absolute: false, peak };
-        Ok(Some(out))
+        let what = if pq { "HDR AVIF (PQ)" } else { "HDR AVIF (HLG)" };
+        Ok(Some(hdr::decoded(lin, (!opaque).then_some(alpha), w, h, box_w, box_h, false, what)))
     }
 }
 
