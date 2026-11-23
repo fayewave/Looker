@@ -1532,6 +1532,7 @@ impl App {
                         clean::TIMER_CLEAN => self.on_clean_timer(),
                         TIMER_CARET => self.blink_caret(),
                         beam::TIMER_BEAM => self.on_beam_timer(),
+                        foldersizes::TIMER_SIZE_SHINE => self.on_size_shine_timer(),
                         // No frame came for a while mid-animation: one now (it re-arms itself while it moves).
                         TIMER_FRAMES => self.render(),
                         explorer::TIMER_RESEARCH => self.research_due(),

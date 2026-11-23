@@ -1,9 +1,63 @@
 //! The explorer's side of folder sizes (`foldersize.rs`, Looker Pro): a listing's folders take any size already
 //! known and ask for the rest, while the Size column shows (Details with Size among its columns) or the list is
 //! sorted by size; sizes coming back fill every pane's rows and, sorted by size, take their places.
+//!
+//! Added up again (F5, a change inside, back after `FRESH`), a folder keeps its old size, and a band of light sweeps
+//! across it while it's walked (`TIMER_SIZE_SHINE`, ~60 a second, not every vsync: a big folder takes seconds); a
+//! size that comes back different pops: the old figure swells and fades out over an accent flash
+//! as the new one settles in from the accent to the text's colour. A first size fades in.
+
+use std::collections::HashMap;
+use std::time::Instant;
+
+use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 
 use super::*;
 use crate::explorer::{ColKind, Layout, Row};
+
+pub(super) const TIMER_SIZE_SHINE: usize = 45;
+const SHINE_TICK_MS: u32 = 16;
+/// Seconds the shine takes to come up, and to go once the walk is done.
+const SHINE_IN: f32 = 0.3;
+const SHINE_OUT: f32 = 0.4;
+/// One sweep every this many seconds, crossing the figure in `SWEEP` of it (the rest is a pause), each row a little
+/// behind the one above (`ROW_LAG` of a period per DIP): a diagonal wave down the column.
+const SHINE_PERIOD: f32 = 1.5;
+const SWEEP: f32 = 0.6;
+const ROW_LAG: f32 = 0.0018;
+/// The band's half width, DIPs.
+const SHINE_HALF: f32 = 16.0;
+const POP_SECS: f32 = 0.6;
+const FADE_IN_SECS: f32 = 0.3;
+
+struct Shine {
+    since: Instant,
+    ended: Option<Instant>,
+}
+
+struct Pop {
+    /// The size it had; None for a first size (that one only fades in).
+    old: Option<u64>,
+    at: Instant,
+}
+
+/// The Size column's effects, by `foldersize::key_of`.
+#[derive(Default)]
+pub(super) struct SizeFx {
+    shine: HashMap<String, Shine>,
+    pops: HashMap<String, Pop>,
+    epoch: Option<Instant>,
+    ticking: bool,
+}
+
+fn mix(a: D2D1_COLOR_F, b: D2D1_COLOR_F, t: f32) -> D2D1_COLOR_F {
+    let t = t.clamp(0.0, 1.0);
+    D2D1_COLOR_F { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: a.a + (b.a - a.a) * t }
+}
+
+fn secs(since: Instant, now: Instant) -> f32 {
+    now.saturating_duration_since(since).as_secs_f32()
+}
 
 impl App {
     /// Whether the explorer showing would show folder sizes now.
@@ -62,8 +116,130 @@ impl App {
         self.invalidate();
     }
 
+    /// Brings the shine up to date with what's being walked (each list frame, and `TIMER_SIZE_SHINE`): folders
+    /// walked now start shining, those done fade out; the timer runs while any shines.
+    pub(super) fn sync_size_fx(&mut self) {
+        let now = Instant::now();
+        let fx = &mut self.size_fx;
+        if !crate::motion::enabled() || !self.settings.explorer_folder_sizes {
+            fx.shine.clear();
+            fx.pops.clear();
+        } else {
+            let busy = crate::foldersize::busy(self.hwnd.0 as isize);
+            if !busy.is_empty() {
+                fx.epoch.get_or_insert(now);
+            }
+            for k in &busy {
+                let s = fx.shine.entry(k.clone()).or_insert(Shine { since: now, ended: None });
+                if let Some(e) = s.ended {
+                    // Walked again while it faded: back up from where it was.
+                    let left = (1.0 - secs(e, now) / SHINE_OUT).clamp(0.0, 1.0);
+                    s.since = now - std::time::Duration::from_secs_f32(left * SHINE_IN);
+                    s.ended = None;
+                }
+            }
+            for (k, s) in fx.shine.iter_mut() {
+                if s.ended.is_none() && !busy.contains(k) {
+                    s.ended = Some(now);
+                }
+            }
+            fx.shine.retain(|_, s| s.ended.is_none_or(|e| secs(e, now) < SHINE_OUT));
+            fx.pops.retain(|_, p| secs(p.at, now) < POP_SECS);
+        }
+        let tick = !fx.shine.is_empty();
+        if tick != fx.ticking {
+            fx.ticking = tick;
+            unsafe {
+                if tick {
+                    SetTimer(Some(self.hwnd), TIMER_SIZE_SHINE, SHINE_TICK_MS, None);
+                } else {
+                    let _ = KillTimer(Some(self.hwnd), TIMER_SIZE_SHINE);
+                }
+            }
+        }
+    }
+
+    /// `TIMER_SIZE_SHINE`: the next frame while a size shines.
+    pub(super) fn on_size_shine_timer(&mut self) {
+        self.sync_size_fx();
+        if self.size_fx.ticking {
+            self.invalidate();
+        }
+    }
+
+    /// Whether any folder's Size cell has an effect to draw (`draw_folder_size`).
+    pub(super) fn size_fx_on(&self) -> bool {
+        !self.size_fx.shine.is_empty() || !self.size_fx.pops.is_empty()
+    }
+
+    /// A folder's Size cell, `text` right-aligned in `cr` in `base`, with its shine or pop. `lit`: on the solid
+    /// accent (no shine or flash there, the pop only swells). Returns whether it's still popping.
+    pub(super) fn draw_folder_size(&self, g: &Gfx, r: &Row, text: &str, cr: D2D_RECT_F, base: D2D1_COLOR_F, lit: bool) -> bool {
+        let k = crate::foldersize::key_of(&r.path);
+        let now = Instant::now();
+        let t = theme::t();
+        let font = &g.fonts.body;
+        let w = wide(text);
+        let bright = if lit { base } else { gfx::rgba(t.text, base.a) };
+        let cy = (cr.top + cr.bottom) / 2.0;
+        if let Some(p) = self.size_fx.pops.get(&k) {
+            let tw = g.measure_tabular(&w, font).min(cr.right - cr.left);
+            let cx = cr.right - tw / 2.0;
+            let Some(old) = p.old else {
+                // A first size: fades in.
+                let a = crate::motion::ease_out(secs(p.at, now) / FADE_IN_SECS);
+                g.text_tabular(&w, font, cr, D2D1_COLOR_F { a: base.a * a, ..base }, Align::Right);
+                return a < 1.0;
+            };
+            let e = (secs(p.at, now) / POP_SECS).min(1.0);
+            if !lit {
+                // The flash: up in a blink, then away.
+                let flash = (e / 0.08).min(1.0) * (1.0 - e).powi(2) * 0.24;
+                g.fill_round(rect(cx - tw / 2.0 - 7.0, cy - 10.0, tw + 14.0, 20.0), 10.0, gfx::rgba(t.accent, flash));
+            }
+            // The old figure swells and fades out, quickly, so the two hardly overlap...
+            let out = crate::motion::ease_out(e / 0.28);
+            if out < 1.0 {
+                let ow = wide(&format_bytes(old));
+                let otw = g.measure_tabular(&ow, font).min(cr.right - cr.left);
+                g.push_fade((1.0 - out).powi(2), 1.0 + 0.15 * out, cr.right - otw / 2.0, cy);
+                g.text_tabular(&ow, font, cr, bright, Align::Right);
+                g.pop_fade();
+            }
+            // ...as the new one comes in a touch large, in the accent, and settles into the column's colour.
+            // (the accent lifted toward the text's colour: Blue itself is too dark to read on the dark themes).
+            let settle = crate::motion::ease_out(e);
+            let shown = crate::motion::ease_out((e - 0.1).max(0.0) / 0.3);
+            let lifted = mix(gfx::rgba(t.accent, base.a), bright, 0.35);
+            let colour = if lit { base } else { mix(lifted, base, crate::motion::ease_out((e - 0.25).max(0.0) / 0.75)) };
+            g.push_fade(shown, 1.15 - 0.15 * settle, cx, cy);
+            g.text_tabular(&w, font, cr, colour, Align::Right);
+            g.pop_fade();
+            return e < 1.0;
+        }
+        if let Some(s) = self.size_fx.shine.get(&k).filter(|_| !lit) {
+            let up = crate::motion::ease_out(secs(s.since, now) / SHINE_IN);
+            let down = s.ended.map_or(1.0, |e| 1.0 - crate::motion::ease_out(secs(e, now) / SHINE_OUT));
+            let strength = up * down;
+            let tw = g.measure_tabular(&w, font).min(cr.right - cr.left);
+            let epoch = self.size_fx.epoch.unwrap_or(now);
+            let phase = (secs(epoch, now) / SHINE_PERIOD - cr.top * ROW_LAG).rem_euclid(1.0) / SWEEP;
+            if strength > 0.0 && phase < 1.0 {
+                // Eased across, so it glides in and out rather than starting and stopping at the edges.
+                let p = phase * phase * (3.0 - 2.0 * phase);
+                let centre = cr.right - tw - SHINE_HALF + p * (tw + 2.0 * SHINE_HALF);
+                g.text_tabular_shine(&w, font, cr, base, mix(base, bright, strength), centre, SHINE_HALF, Align::Right);
+                return false;
+            }
+        }
+        g.text_tabular(&w, font, cr, base, Align::Right);
+        false
+    }
+
     /// Folder sizes turned off: the column's folders go blank.
     pub(super) fn clear_folder_sizes(&mut self) {
+        self.size_fx.shine.clear();
+        self.size_fx.pops.clear();
         for r in self.explorer.rows.iter_mut() {
             r.dir_size = None;
         }
@@ -83,28 +259,56 @@ impl App {
             return;
         }
         let sizes: std::collections::HashMap<String, u64> = got.into_iter().map(|(p, n)| (crate::explorer::norm(&p), n)).collect();
-        let apply = |rows: &mut [Row]| {
+        // Sizes that change what the cell says pop (a first one fades in).
+        let now = Instant::now();
+        let animate = crate::motion::enabled();
+        let mut pops: Vec<(String, Option<u64>)> = Vec::new();
+        let mut apply = |rows: &mut [Row]| {
             let mut any = false;
             for r in rows.iter_mut().filter(|r| r.is_folder()) {
                 if let Some(&n) = sizes.get(&crate::explorer::norm(&r.path)) {
+                    if animate && r.dir_size.is_none_or(|o| format_bytes(o) != format_bytes(n)) {
+                        pops.push((crate::foldersize::key_of(&r.path), r.dir_size));
+                    }
                     any |= r.dir_size != Some(n);
                     r.dir_size = Some(n);
                 }
             }
             any
         };
-        if apply(&mut self.explorer.rows) {
+        let resort = apply(&mut self.explorer.rows);
+        let mut parked_resort = Vec::new();
+        if let Some(d) = &mut self.dual {
+            for (i, p) in d.parked.iter_mut().enumerate() {
+                if apply(&mut p.ex.rows) {
+                    parked_resort.push(i);
+                }
+            }
+        }
+        for (k, old) in pops {
+            self.size_fx.pops.entry(k).or_insert(Pop { old, at: now });
+        }
+        if resort {
             self.resort_if_by_size();
         }
         if let Some(d) = &mut self.dual {
-            for p in d.parked.iter_mut() {
-                if apply(&mut p.ex.rows) && by_size(&p.ex.look) {
+            for i in parked_resort {
+                let p = &mut d.parked[i];
+                if by_size(&p.ex.look) {
                     let (sort, group) = (p.ex.look.sort, p.ex.look.group);
                     p.ex.resort(sort, group);
                 }
             }
         }
         self.invalidate();
+    }
+
+    /// F5 and the list's Refresh: the listing, and its folders' sizes added up again (the old ones shown meanwhile).
+    pub(super) fn explorer_refresh_all(&mut self) {
+        if let Some(f) = self.explorer.folder() {
+            crate::foldersize::refresh_under(&f);
+        }
+        self.explorer_refresh();
     }
 
     fn resort_if_by_size(&mut self) {

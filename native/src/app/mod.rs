@@ -913,6 +913,8 @@ pub struct App {
     /// The window's icon, the place's (taskicon.rs).
     task_icon: taskicon::TaskIcon,
     beam_ticking: bool,
+    /// The Size column's shine and pops (foldersizes.rs).
+    size_fx: foldersizes::SizeFx,
     /// The Settings card, while open or fading away.
     page: Option<page::Page>,
     /// The welcome on a first launch or when Looker Pro comes on (welcome.rs), while it shows or fades away.
@@ -2026,6 +2028,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             star_beam: beam::Beam::for_icons(),
             task_icon: taskicon::TaskIcon::default(),
             beam_ticking: false,
+            size_fx: Default::default(),
             page: None,
             welcome: None,
             wave: None,

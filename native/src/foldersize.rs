@@ -212,10 +212,33 @@ fn spawn_workers(s: &mut State) {
     }
 }
 
-/// F5: the sizes under `folder` (and it) are walked again next time.
-pub fn forget_under(folder: &Path) {
+/// F5: the sizes under `folder` (and it) are walked again next time. They're kept meanwhile (stale), so the
+/// Size column shows the old figures while they're added up again, not blanks.
+pub fn refresh_under(folder: &Path) {
     let k = key(folder);
-    with(|s| s.cache.retain(|c, _| !(c == &k || c.starts_with(&format!("{k}\\")))));
+    let under = format!("{k}\\");
+    with(|s| {
+        for (c, size) in s.cache.iter_mut() {
+            if c == &k || c.starts_with(&under) {
+                size.stale = true;
+            }
+        }
+    });
+}
+
+/// The folders with a size shown that are being added up again for `hwnd`, or queued to be (by `key_of`): the
+/// Size column shines on them.
+pub fn busy(hwnd: isize) -> HashSet<String> {
+    with(|s| {
+        let queued = s.queue.iter().filter(|j| j.owner.hwnd == hwnd).map(|j| &j.key);
+        let walking = s.running.iter().filter(|r| r.0.hwnd == hwnd).map(|r| &r.1);
+        queued.chain(walking).filter(|k| s.cache.contains_key(*k)).cloned().collect()
+    })
+}
+
+/// A folder as `busy` names it.
+pub fn key_of(p: &Path) -> String {
+    key(p)
 }
 
 /// The sizes ready for `hwnd` since it last took them.

@@ -2045,24 +2045,51 @@ impl Gfx {
         Some((layout, spills))
     }
 
-    fn draw_cached(&self, s: &[u16], fmt: &IDWriteTextFormat, r: D2D_RECT_F, color: D2D1_COLOR_F, align: Align, kind: LayoutKind) {
+    /// A cached layout of `s` placed in `r` (snapped to the pixel grid), with the options to draw it with.
+    fn place_cached(&self, s: &[u16], fmt: &IDWriteTextFormat, r: D2D_RECT_F, align: Align, kind: LayoutKind) -> Option<(IDWriteTextLayout, windows_numerics::Vector2, D2D1_DRAW_TEXT_OPTIONS)> {
         if let Some(t) = self.texts.borrow_mut().as_mut() {
             t.push((r, String::from_utf16_lossy(s)));
         }
         let r = self.snap_text(fmt, r);
         if !(r.right > r.left && r.bottom > r.top) {
-            return;
+            return None;
         }
         let align = match align {
             Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
             Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
             Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
         };
-        let Some((l, spills)) = self.cached_layout(s, fmt, r.right - r.left, r.bottom - r.top, align, kind) else { return };
+        let (l, spills) = self.cached_layout(s, fmt, r.right - r.left, r.bottom - r.top, align, kind)?;
         let opt = if spills { D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT } else { D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT };
+        Some((l, windows_numerics::Vector2 { X: r.left, Y: r.top }, opt))
+    }
+
+    fn draw_cached(&self, s: &[u16], fmt: &IDWriteTextFormat, r: D2D_RECT_F, color: D2D1_COLOR_F, align: Align, kind: LayoutKind) {
+        let Some((l, at, opt)) = self.place_cached(s, fmt, r, align, kind) else { return };
         unsafe {
             self.brush.SetColor(&color);
-            self.dev.dc.DrawTextLayout(windows_numerics::Vector2 { X: r.left, Y: r.top }, &l, &self.brush, opt);
+            self.dev.dc.DrawTextLayout(at, &l, &self.brush, opt);
+        }
+    }
+
+    /// `text_tabular` lit by a band of `shine` `half` DIPs either side of x = `centre`, fading to `color` at its
+    /// edges (the Size column's folders being added up again).
+    pub fn text_tabular_shine(&self, s: &[u16], fmt: &IDWriteTextFormat, r: D2D_RECT_F, color: D2D1_COLOR_F, shine: D2D1_COLOR_F, centre: f32, half: f32, align: Align) {
+        let Some((l, at, opt)) = self.place_cached(s, fmt, r, align, LayoutKind::Tabular) else { return };
+        unsafe {
+            let rt: &ID2D1RenderTarget = &self.dev.dc;
+            let stops = [
+                D2D1_GRADIENT_STOP { position: 0.0, color },
+                D2D1_GRADIENT_STOP { position: 0.5, color: shine },
+                D2D1_GRADIENT_STOP { position: 1.0, color },
+            ];
+            let Ok(coll) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: windows_numerics::Vector2 { X: centre - half, Y: r.top },
+                endPoint: windows_numerics::Vector2 { X: centre + half, Y: r.top },
+            };
+            let Ok(b) = self.dev.dc.CreateLinearGradientBrush(&props, None, &coll) else { return };
+            self.dev.dc.DrawTextLayout(at, &l, &b, opt);
         }
     }
 

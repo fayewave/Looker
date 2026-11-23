@@ -1151,7 +1151,7 @@ impl App {
             (Action::NewFolder, _) => self.explorer_new_folder(),
             (Action::NewTextFile, _) => self.explorer_new_text_file(),
             (Action::SelectAll, _) => self.explorer_select_all(),
-            (Action::Refresh, _) => self.explorer_refresh(),
+            (Action::Refresh, _) => self.explorer_refresh_all(),
             (Action::ColShift(right), MenuKind::Columns(i)) => self.col_shift(i, right),
             (Action::ColFit, MenuKind::Columns(i)) => self.col_fit(i),
             (Action::ColClose, MenuKind::Columns(i)) => self.col_close(i),

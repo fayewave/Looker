@@ -776,6 +776,12 @@ impl App {
         let list_right = body.right - 6.0;
         // The columns stop short of the scrollbar (8 wide now, always: 2 more than its old resting width).
         let (cols, slot, cols_moving) = self.col_layout(list_left, list_right - list_left - 12.0);
+        // Folder sizes being added up again shine, new ones pop (foldersizes.rs).
+        if cols.iter().any(|c| c.kind == ColKind::Size) {
+            self.sync_size_fx();
+        }
+        let size_fx = self.size_fx_on();
+        let mut popping = false;
 
         // Headers: click sorts, drag moves (the others ease aside), an edge resizes, right-click customises.
         let hy = body.top + 2.0;
@@ -977,7 +983,12 @@ impl App {
                     if !text.is_empty() {
                         let right = c.kind.right_aligned();
                         let cr = if right { rect(x, row.top, (w - 10.0).max(0.0), rh) } else { rect(x + 8.0, row.top, (w - 12.0).max(0.0), rh) };
-                        g.text_tabular(&wide(&text), &g.fonts.body, cr, ink(t.placeholder), if right { Align::Right } else { Align::Left });
+                        if size_fx && c.kind == ColKind::Size && r.is_folder() {
+                            // Being added up again (a shine), or a new size in (a pop).
+                            popping |= self.draw_folder_size(g, &r, &text, cr, ink(t.placeholder), lit);
+                        } else {
+                            g.text_tabular(&wide(&text), &g.fonts.body, cr, ink(t.placeholder), if right { Align::Right } else { Align::Left });
+                        }
                         // Cut off, in the row under the pointer: its full text for a tooltip.
                         if hovered && g.measure_tabular(&wide(&text), &g.fonts.body) > cr.right - cr.left + 0.5 {
                             self.explorer.cell_tips.push((rect(x, row.top, w, rh), text));
@@ -1060,7 +1071,7 @@ impl App {
         }
 
         self.draw_footer(g, body, list.bottom, wide_footer);
-        moving || cols_moving || bursting
+        moving || cols_moving || bursting || popping
     }
 
     /// The list's empty space: why it's empty (loading, an error, nothing matching), and Sign in for a share.

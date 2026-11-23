@@ -5677,13 +5677,7 @@ impl App {
             VK_D if ctrl => self.explorer_favourite(),
             VK_DELETE => self.explorer_delete(),
             VK_F2 => self.explorer_rename_cursor(),
-            VK_F5 => {
-                // Folder sizes are added up again too.
-                if let Some(f) = self.explorer.folder() {
-                    crate::foldersize::forget_under(&f);
-                }
-                self.explorer_refresh();
-            }
+            VK_F5 => self.explorer_refresh_all(),
             VK_BACK => self.explorer_up(),
             // Column view: Left and Right go between the columns.
             VK_LEFT if self.columns_on() => self.column_left(),
