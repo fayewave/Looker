@@ -194,7 +194,7 @@ impl App {
         let dx = w * (1.0 - self.slides.info.value());
         // Stretched or bouncing at a limit, its far side goes with it a third as much, as the explorer's does.
         let pull = self.info_stretch() * 0.33;
-        D2D_RECT_F { left: v.right - w + MARGIN + dx, top: self.cards_top().max(v.top) + MARGIN, right: v.right - MARGIN + dx - pull, bottom: v.bottom - MARGIN }
+        D2D_RECT_F { left: v.right - w + MARGIN + dx, top: self.cards_top().max(v.top) + MARGIN, right: v.right - MARGIN + dx - pull, bottom: self.cards_bottom() }
     }
 
     /// Folds the histogram to a short row, or opens it again (a click on it).

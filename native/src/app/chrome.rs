@@ -144,6 +144,24 @@ impl App {
         (left, right)
     }
 
+    /// The status row's span: the photo's column; in a Looker View window the whole window, under the file list and
+    /// the info card, as the toolbar runs over them (`cards_bottom`).
+    pub(super) fn status_span(&self) -> (f32, f32) {
+        if self.view_only && self.chrome() {
+            let (w, _) = self.size_dip();
+            return (SIDE_PAD, (w - SIDE_PAD).max(SIDE_PAD));
+        }
+        self.column_span()
+    }
+
+    /// Where the cards beside the photo end (the file list, the info card): a margin over the viewport's bottom, or
+    /// in a Looker View window the status row's top, the row running under them.
+    pub(super) fn cards_bottom(&self) -> f32 {
+        let v = self.viewport();
+        let gap = if self.view_only && self.chrome() { (status_h() * self.clean_k).max(explorer::MARGIN) } else { explorer::MARGIN };
+        v.bottom - gap
+    }
+
     /// The toolbar's span: the photo's column; in a Looker View window the whole window, as the Store's Looker
     /// has it, the cards under it (`cards_top`).
     pub(super) fn toolbar_span(&self) -> (f32, f32) {
@@ -519,7 +537,7 @@ impl App {
     pub(super) fn status_line(&self, g: &Gfx) -> (String, Option<D2D_RECT_F>) {
         const LINK: &str = STATUS_LINK;
         let (_, h) = self.size_dip();
-        let (span_l, span_r) = self.column_span();
+        let (span_l, span_r) = self.status_span();
         let parts = self.status_parts();
         let counter = self.status_rank().map_or(0.0, |s| g.measure_tabular(&wide(&s), &g.fonts.caption) + 24.0);
         let room = (span_r - span_l - counter).max(0.0);
@@ -911,9 +929,42 @@ impl App {
 
     /// Hover fade and pressed state of a hit, for drawing it: the hover comes on at once and fades out.
     pub(super) fn state(&mut self, id: Hit, enabled: bool) -> ui::State {
-        let over = self.hover == Some(id) && (self.pressed.is_none() || self.pressed == Some(id));
+        // An arrow key standing for this button: pressed as a click is, its hover fading out after as a click's does.
+        let keyed = self.key_pressed(id);
+        let over = keyed || (self.hover == Some(id) && (self.pressed.is_none() || self.pressed == Some(id)));
         let hover = self.fades.hover(id, over && enabled);
-        ui::State { hover, pressed: self.pressed == Some(id) && self.hover == Some(id), enabled }
+        ui::State { hover, pressed: keyed || (self.pressed == Some(id) && self.hover == Some(id)), enabled }
+    }
+
+    /// An arrow key in a Looker View window presses its toolbar button (Previous/Next) as a click would.
+    ///  Key repeats keep it down.
+    pub(super) fn press_tool_by_key(&mut self, tool: Tool) {
+        if !self.view_only || !self.chrome() || !self.tool_enabled(tool) {
+            return;
+        }
+        match &mut self.key_press {
+            Some((t, _, up)) if *t == tool && !*up => {}
+            _ => self.key_press = Some((tool, std::time::Instant::now(), false)),
+        }
+        self.invalidate();
+    }
+
+    /// Whether `id` shows pressed by its key: while the key is held, and `KEY_PRESS_MS` at least. Frames keep coming
+    /// until then; after, it lets go.
+    fn key_pressed(&mut self, id: Hit) -> bool {
+        let Some((tool, at, up)) = self.key_press else { return false };
+        if id != Hit::Tool(tool) {
+            return false;
+        }
+        if up && at.elapsed().as_millis() >= KEY_PRESS_MS {
+            self.key_press = None;
+            self.invalidate(); // the release's frame: the hover starts fading out
+            return false;
+        }
+        if up {
+            self.invalidate();
+        }
+        true
     }
 
     /// What the toolbar's Sort says it sorts by.
@@ -1097,7 +1148,7 @@ impl App {
         // The title bar's colour (dimmed with it when the window isn't active).
         let label = if self.active { rgb(theme::t().text) } else { rgb(theme::t().placeholder) };
         let counter_w = rank.as_ref().map_or(0.0, |s| g.measure_tabular(&wide(s), &g.fonts.caption) + 24.0);
-        let (span_l, span_r) = self.column_span();
+        let (span_l, span_r) = self.status_span();
         g.text_tabular(&wide(&text), &g.fonts.caption, rect(span_l, y, (span_r - span_l - counter_w).max(0.0), row_h), label, Align::Left);
         if let Some(r) = link {
             self.hits.add(Hit::Reveal, r);

@@ -1373,6 +1373,13 @@ impl App {
                     self.invalidate();
                     None
                 }
+                WM_KEYUP if matches!(VIRTUAL_KEY(wp.0 as u16), VK_LEFT | VK_RIGHT) && self.key_press.is_some_and(|k| !k.2) => {
+                    if let Some(k) = &mut self.key_press {
+                        k.2 = true;
+                    }
+                    self.invalidate();
+                    None
+                }
                 WM_KEYDOWN => {
                     let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
                     let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
@@ -1440,8 +1447,11 @@ impl App {
                         return Some(LRESULT(0));
                     }
                     match vk {
-                        VK_LEFT => self.step(-1),
-                        VK_RIGHT => self.step(1),
+                        VK_LEFT | VK_RIGHT => {
+                            let (tool, d) = if vk == VK_LEFT { (Tool::Previous, -1) } else { (Tool::Next, 1) };
+                            self.press_tool_by_key(tool);
+                            self.step(d)
+                        }
                         // Page Up / Down: a PDF's pages while there is one that way, else the top / bottom
                         // of the explorer's list, else the folder's first / last photo.
                         VK_PRIOR if self.page_count() > 1 && self.pdf_page > 0 => self.turn_page(-1),

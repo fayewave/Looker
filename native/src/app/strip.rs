@@ -261,7 +261,9 @@ impl App {
             (Some(l), Some(f)) => crate::explorer::same_path(&l.folder, &f),
             _ => false,
         };
-        let on = !text.trim().is_empty() && same_folder && self.explorer_shown();
+        // Kept with the file list put away too (closing it in a Looker View window dropped the
+        // filter from the strip); its rows stay as they were while it's shut.
+        let on = !text.trim().is_empty() && same_folder;
         let key = on.then(|| {
             let l = self.viewer.listing.as_ref().map_or((0, 0), |l| (l.files().as_ptr() as usize, l.files().len()));
             (text.clone(), self.explorer.serial, self.explorer.view.len(), l.0, l.1, self.settings.strip_other_files)

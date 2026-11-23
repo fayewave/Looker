@@ -103,6 +103,8 @@ const TOOLBAR_GAP: f32 = 12.0;
 /// The photo's room is this far off the toolbar and the status row (or strip): the cards' margin, so it's even all round.
 const PREVIEW_PAD: f32 = 12.0;
 fn status_h() -> f32 { crate::gfx::tsr(28.0) }
+/// The least time an arrow key's toolbar button shows pressed (`App::key_press`), so a quick tap reads as a click.
+const KEY_PRESS_MS: u128 = 110;
 const CAPTION_W: f32 = 46.0;
 /// The toolbar's boxed buttons, as VEIL's screenshot app's: 32 square, 4 apart within a group, 12 between groups, 16 from
 /// the window's edges.
@@ -981,6 +983,9 @@ pub struct App {
     tracking: bool,
     hover: Option<Hit>,
     pressed: Option<Hit>,
+    /// A toolbar button an arrow key stands for, drawn pressed as if clicked (Looker View's Previous/Next):
+    /// since when, and whether the key is up yet. Pressed while held and `KEY_PRESS_MS` at least.
+    key_press: Option<(Tool, std::time::Instant, bool)>,
     drag: Option<(f32, f32)>,
     /// A right-button press on a 3D model: where the pointer was, and whether it has moved far enough to be a
     /// pan (no context menu on release).
@@ -2040,6 +2045,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             tracking: false,
             hover: None,
             pressed: None,
+            key_press: None,
             drag: None,
             pan_drag: None,
             zoom_scrub: None,
