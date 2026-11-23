@@ -993,6 +993,11 @@ impl App {
                             self.close_menu();
                             self.explorer_menu(i, x, y);
                         }
+                        // Right-click on a filter button (the toolbar's, the filter box's funnel) clears the filter.
+                        Some(Hit::Tool(Tool::Filter) | Hit::ExplorerFilterMenu) => {
+                            self.close_menu();
+                            self.clear_filter_with_toast();
+                        }
                         Some(Hit::TextView) => {
                             self.close_menu();
                             self.text_menu(x, y);

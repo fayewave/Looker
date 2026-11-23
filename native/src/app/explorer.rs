@@ -2951,6 +2951,17 @@ impl App {
         self.invalidate();
     }
 
+    /// A right-click on a filter button: the whole filter emptied, said in a toast. Nothing to
+    /// clear, nothing happens.
+    pub(super) fn clear_filter_with_toast(&mut self) {
+        if self.explorer.filter.edit.text().trim().is_empty() {
+            return;
+        }
+        self.explorer.filter.edit.clear();
+        self.explorer_filter_changed();
+        self.show_toast("Filter cleared", false);
+    }
+
     /// Looker View's toolbar Filter: the same menu under its button, the file list open or not.
     /// The filter is the explorer's, so with the list put away it's sent to the photo's folder first (where it would
     /// open), else the filter wouldn't narrow what the viewer steps through.
