@@ -1342,6 +1342,10 @@ impl App {
         }
         let open = matches!(self.menu, Some((super::menus::MenuKind::FilterMenu, _)));
         let ffg = ui::button_frame(g, funnel, ui::Kind::Subtle, &ui::State { pressed: open || fst.pressed, ..fst });
+        // Outlined in the accent while one of its filters is on, as the toolbar's lit Filter.
+        if filtering && !(open || fst.pressed) {
+            ui::stroke(g, funnel, 4.0, rgb(t.accent));
+        }
         let fcol = if filtering { rgb(t.accent) } else if fst.hover > 0.0 { ffg } else { rgb(t.label) };
         g.text(&[0xE71C], &g.fonts.small_icons, funnel, fcol, Align::Center);
         g.pop_clip();

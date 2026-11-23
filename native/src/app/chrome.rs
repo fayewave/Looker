@@ -260,8 +260,8 @@ impl App {
             v
         };
         // No Sort while the explorer is open: its columns sort. It's the right group's first, so
-        // nothing else moves.
-        let explorer = self.explorer_shown();
+        // nothing else moves. Looker View keeps it, beside its Filter.
+        let explorer = self.explorer_shown() && !self.view_only;
         let right_of = |given: &[Give]| -> Vec<Tool> {
             // Close preview only while browsing, where the explorer can take the window.
             RIGHT_TOOLS
