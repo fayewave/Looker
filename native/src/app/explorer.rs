@@ -355,6 +355,12 @@ fn without_field(text: &str, f: Option<SearchField>) -> Vec<String> {
         .collect()
 }
 
+/// A date cell's width in the date format as set: a wide sample date, 28 December 2026 22:58, with the cell's padding.
+fn date_sample_w(g: &Gfx) -> f32 {
+    let st = SYSTEMTIME { wYear: 2026, wMonth: 12, wDay: 28, wHour: 22, wMinute: 58, wSecond: 58, ..Default::default() };
+    g.measure_tabular(&wide(&super::format_column(&st)), &g.fonts.body) + 22.0
+}
+
 /// What a row has for a filter's field, lower-cased, from its lazy columns (None until they're read).
 fn search_values(r: &Row, m: Option<&Meta>, f: SearchField) -> Option<Vec<String>> {
     use SearchField::*;
@@ -2079,6 +2085,12 @@ impl App {
             v.layout = explorer::Layout::Columns;
         } else if v.layout == explorer::Layout::Columns {
             v.layout = explorer::Layout::List;
+        }
+        // A date column at the old fixed width was never sized: its date format's width (two-digit year...).
+        for col in v.columns.iter_mut() {
+            if col.0.is_date() && col.1 == explorer::DATE_W_STOCK {
+                col.1 = explorer::date_width();
+            }
         }
         e.look = v;
     }
@@ -3924,16 +3936,45 @@ impl App {
         }
         let Some(g) = self.gfx.as_ref() else { return };
         let mut w = g.measure(&wide(c.label()), &g.fonts.body) + 34.0;
+        // A date column fits its format as set now (two-digit year, time or not...), whatever the folder holds.
+        if c.is_date() {
+            w = w.max(date_sample_w(g));
+        }
         for &i in &self.explorer.view {
             let r = &self.explorer.rows[i];
             let t = super::explorer_view::cell_text(r, c, self.explorer.meta.get(&explorer::norm(&r.path)));
-            w = w.max(g.measure(&wide(&t), &g.fonts.body) + 22.0);
+            // Measured as the cells draw (tabular figures: proportional ones measured digits too narrow).
+            w = w.max(g.measure_tabular(&wide(&t), &g.fonts.body) + 22.0);
         }
         if let Some(col) = self.explorer.look.columns.get_mut(idx) {
             col.1 = w.ceil().clamp(40.0, 600.0);
         }
         self.animate_columns();
         self.save_columns();
+    }
+
+    /// The date columns showing, fitted again to the date format (a date option changed: 2026-11-23, they kept
+    /// the old format's width), and new ones' width with them.
+    pub(super) fn col_fit_dates(&mut self) {
+        self.measure_date_width();
+        for i in 0..self.explorer.look.columns.len() {
+            if self.explorer.look.columns[i].0.is_date() {
+                self.col_fit(i);
+            }
+        }
+    }
+
+    /// A date column's default width from the date format as set (`explorer::date_width`): the window's first and
+    /// a date option changing. Date columns of the view showing that were never sized by hand take it.
+    pub(super) fn measure_date_width(&mut self) {
+        let Some(g) = self.gfx.as_ref() else { return };
+        let w = date_sample_w(g).max(g.measure(&wide(ColKind::Modified.label()), &g.fonts.body) + 34.0).ceil().clamp(40.0, 600.0);
+        explorer::set_date_width(w);
+        for col in self.explorer.look.columns.iter_mut() {
+            if col.0.is_date() && col.1 == explorer::DATE_W_STOCK {
+                col.1 = w;
+            }
+        }
     }
 
     pub(super) fn col_fit_all(&mut self) {
@@ -3983,6 +4024,10 @@ impl App {
                 self.explorer.look.columns.push((c, c.default_width()));
                 self.animate_columns();
                 self.save_columns();
+                // A date column comes in fitted to its format and the folder.
+                if c.is_date() {
+                    self.col_fit(self.explorer.look.columns.len() - 1);
+                }
             }
         }
     }

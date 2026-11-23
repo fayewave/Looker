@@ -2130,6 +2130,8 @@ fn open_window(o: Opening) -> Option<*mut App> {
             }
         }
         lap("file shown");
+        // The date columns' default width, from the date format as set (two-digit year...).
+        app.measure_date_width();
         // Win+E or a folder opened in Windows ("Open folders in Looker"): the explorer, in browse mode.
         match launch {
             crate::instance::Launch::Folder(f) => app.open_as_explorer(Some(f), false),

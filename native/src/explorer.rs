@@ -22,6 +22,23 @@ use windows::core::{HSTRING, PCWSTR};
 use crate::folder::{Sort, SortField};
 use crate::format::is_supported;
 
+/// The date columns' old fixed width (a four-digit year with the time): a date column still at it was never sized
+/// by hand, and takes `date_width` (app/explorer.rs `adopt_view`).
+pub const DATE_W_STOCK: f32 = 156.0;
+static DATE_W: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// A date column's default width: its date format's, as the app last measured it (`set_date_width`), else the stock.
+pub fn date_width() -> f32 {
+    match DATE_W.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => DATE_W_STOCK,
+        b => f32::from_bits(b),
+    }
+}
+
+pub fn set_date_width(w: f32) {
+    DATE_W.store(w.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
 pub const WM_EXPLORER_LISTED: u32 = WM_APP + 7;
 pub const WM_EXPLORER_CHANGED: u32 = WM_APP + 8;
 /// The open photo's folder changed on disk (the viewer's own watcher).
@@ -560,6 +577,11 @@ impl ColKind {
         }
     }
 
+    /// A date column (Modified, Created, Taken).
+    pub fn is_date(self) -> bool {
+        matches!(self, ColKind::Modified | ColKind::Created | ColKind::Taken)
+    }
+
     pub fn default_width(self) -> f32 {
         match self {
             ColKind::Name => 0.0,
@@ -568,7 +590,7 @@ impl ColKind {
             ColKind::Size => 76.0,
             ColKind::Parent => 140.0,
             ColKind::Path => 220.0,
-            ColKind::Modified | ColKind::Created | ColKind::Taken => 156.0,
+            ColKind::Modified | ColKind::Created | ColKind::Taken => date_width(),
             ColKind::Dimensions => 96.0,
             ColKind::Megapixels => 80.0,
             ColKind::Camera => 140.0,

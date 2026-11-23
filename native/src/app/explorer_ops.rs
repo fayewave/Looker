@@ -1195,6 +1195,7 @@ impl App {
                 }
                 super::set_date_columns(s.date_show_date, s.date_show_time, s.date_two_digit_year, s.date_pad, s.date_align);
                 settings::save(&self.settings);
+                self.col_fit_dates();
                 self.invalidate();
             }
             (Action::NewTab, MenuKind::Tab(i)) => {
