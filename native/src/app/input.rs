@@ -577,9 +577,9 @@ impl App {
                         // A toolbar drop-down pressed: its own menu just closes; another menu closes and it opens.
                         let own = matches!(
                             (h, &self.menu),
-                            (Some(Hit::Tool(Tool::Sort)), Some((menus::MenuKind::Sort, _))) | (Some(Hit::Tool(Tool::More)), Some((menus::MenuKind::More, _)))
+                            (Some(Hit::Tool(Tool::Sort)), Some((menus::MenuKind::Sort, _))) | (Some(Hit::Tool(Tool::More)), Some((menus::MenuKind::More, _))) | (Some(Hit::Tool(Tool::Filter)), Some((menus::MenuKind::FilterMenu, _)))
                         );
-                        let reopening = matches!(h, Some(Hit::Tool(Tool::Sort | Tool::More))) && !own;
+                        let reopening = matches!(h, Some(Hit::Tool(Tool::Sort | Tool::More | Tool::Filter))) && !own;
                         // A Settings drop-down pressed again: its menu just closes (it closed and
                         // opened again, the press carrying on to the drop-down).
                         let own_combo = matches!((h, &self.menu), (Some(Hit::Combo(c)), Some((menus::MenuKind::Combo(m), _))) if c == *m);

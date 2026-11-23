@@ -100,6 +100,8 @@ pub(super) enum Action {
     /// `rowfilter`'s lists, and taking them all out.
     FilterTerm(u8, u8),
     ClearFilterTerms,
+    /// The whole filter emptied, typed words too (shown when it has some).
+    ClearFilterAll,
     ResetSectionOrder(crate::explorer::SideSection),
     /// The view menu's Folder sizes (`foldersize.rs`, Looker Pro).
     ToggleFolderSizes,
@@ -603,7 +605,7 @@ impl App {
             return;
         }
         // The filter box's funnel: its ticks stay open too, so several kinds can be picked in a row.
-        if let (Some((MenuKind::FilterMenu, _)), Action::FilterTerm(..) | Action::ClearFilterTerms) = (&self.menu, action) {
+        if let (Some((MenuKind::FilterMenu, _)), Action::FilterTerm(..) | Action::ClearFilterTerms | Action::ClearFilterAll) = (&self.menu, action) {
             self.run_explorer_action(action, MenuKind::FilterMenu);
             let entries = self.filter_menu_entries();
             if let Some((_, m)) = self.menu.as_mut() {

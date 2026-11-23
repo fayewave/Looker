@@ -284,6 +284,12 @@ impl App {
         self.strip.centered = None;
     }
 
+    /// The explorer's filter narrows what the viewer shows (the strip and ←/→ follow it): Looker View's toolbar
+    /// Filter is lit.
+    pub(super) fn viewer_filtered(&self) -> bool {
+        self.strip.map.is_some()
+    }
+
     /// A cell of the unfiltered strip as it shows now (None: the filter leaves it out).
     pub(super) fn strip_cell_of(&self, raw: usize) -> Option<usize> {
         match &self.strip.map {

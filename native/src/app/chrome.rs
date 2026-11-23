@@ -194,7 +194,7 @@ impl App {
             Tool::ZoomOut | Tool::Zoom | Tool::Fit | Tool::ZoomIn => 2,
             Tool::Rotate | Tool::Edit | Tool::Delete | Tool::More => 3,
             Tool::SaveRotation => 4,
-            Tool::Sort => 10,
+            Tool::Sort | Tool::Filter => 10,
             Tool::Explorer | Tool::Strip | Tool::Info => 11,
             Tool::Fullscreen | Tool::ClosePreview | Tool::Settings => 12,
         }
@@ -268,7 +268,7 @@ impl App {
                 .iter()
                 .map(|&(t, _)| t)
                 // No explorer toggle in the preview under the list: the explorer is the window there.
-                .filter(|&t| !dropped(t, given) && !(explorer && t == Tool::Sort) && (t != Tool::ClosePreview || self.browsing()) && !(t == Tool::Explorer && self.preview_below()) && (t != Tool::Settings || self.view_only))
+                .filter(|&t| !dropped(t, given) && !(explorer && t == Tool::Sort) && (t != Tool::ClosePreview || self.browsing()) && !(t == Tool::Explorer && self.preview_below()) && (!matches!(t, Tool::Settings | Tool::Filter) || self.view_only))
                 .collect()
         };
         let (span_l, span_r) = self.toolbar_span();
@@ -328,7 +328,7 @@ impl App {
             // Not from the text editor, whose tabs close themselves (the last one goes home).
             Tool::Home => has && !self.text_shown(),
             Tool::Previous | Tool::Next => has && self.viewer.image_count() > 1,
-            Tool::Sort | Tool::Delete | Tool::More => has,
+            Tool::Sort | Tool::Filter | Tool::Delete | Tool::More => has,
             Tool::Rotate => has && self.can_rotate(),
             Tool::Edit => has && self.can_edit(),
             // Nothing to zoom while a file Looker can't open covers the photo.
@@ -349,6 +349,11 @@ impl App {
             Hit::TextTab(i) => self.text.docs.get(i as usize).map(|d| if d.untitled > 0 { d.title() } else { d.path.to_string_lossy().into_owned() }),
             Hit::InfoRow(i) if self.info_row_field(i).is_some() => Some("Click to copy, double-click to edit".to_string()),
             Hit::Tool(Tool::Sort) => Some(self.sort_tooltip()),
+            Hit::Tool(Tool::Filter) => Some(if self.viewer_filtered() {
+                format!("Filtered: {}", self.explorer.filter.edit.text().trim())
+            } else {
+                "Filter by kind, size or date modified".to_string()
+            }),
             Hit::Tool(Tool::Zoom) if self.model_active() => Some("Drag left or right to zoom, click to reset the view".to_string()),
             Hit::ExplorerRow(_)
             | Hit::Crumb(_)
@@ -1062,6 +1067,8 @@ impl App {
             let kind = match tool {
                 // A drop-down button is picked out while its menu is open.
                 Tool::Sort => ui::Kind::Toggle(matches!(self.menu, Some((menus::MenuKind::Sort, _)))),
+                // On while a filter narrows what's shown, so it's never forgotten (and while its menu is open).
+                Tool::Filter => ui::Kind::Toggle(self.viewer_filtered() || matches!(self.menu, Some((menus::MenuKind::FilterMenu, _)))),
                 Tool::More => ui::Kind::Toggle(matches!(self.menu, Some((menus::MenuKind::More, _)))),
                 _ => ui::Kind::Standard,
             };

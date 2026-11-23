@@ -170,6 +170,9 @@ enum Tool {
     /// The ⋯ menu: the right-click menu's file actions.
     More,
     Sort,
+    /// Looker View only: the explorer filter box's funnel menu (kind, size, date modified) without the file list,
+    /// lit while a filter narrows the folder.
+    Filter,
     SaveRotation,
     /// Looker View only: back to the home page (app/home.rs).
     Home,
@@ -210,6 +213,7 @@ const LEFT_TOOLS: &[(Tool, u16)] = &[
 ];
 const RIGHT_TOOLS: &[(Tool, u16)] = &[
     (Tool::Sort, 0xE8CB),
+    (Tool::Filter, 0xE71C),
     (Tool::Explorer, 0xE8B7),
     (Tool::Strip, 0xE90E),
     (Tool::Info, 0xE946),
@@ -1567,6 +1571,7 @@ impl App {
             Tool::More => self.toggle_more_menu(),
             Tool::Fullscreen => self.toggle_fullscreen(),
             Tool::Sort => self.toggle_sort_menu(),
+            Tool::Filter => self.toolbar_filter_menu(),
             Tool::Rotate => self.rotate_preview(true),
             Tool::Edit => self.begin_edit(),
             Tool::SaveRotation => self.save_rotation(),

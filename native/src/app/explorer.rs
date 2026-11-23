@@ -2951,6 +2951,25 @@ impl App {
         self.invalidate();
     }
 
+    /// Looker View's toolbar Filter: the same menu under its button, the file list open or not.
+    /// The filter is the explorer's, so with the list put away it's sent to the photo's folder first (where it would
+    /// open), else the filter wouldn't narrow what the viewer steps through.
+    pub(super) fn toolbar_filter_menu(&mut self) {
+        if matches!(self.menu, Some((super::menus::MenuKind::FilterMenu, _))) {
+            self.close_menu();
+            return;
+        }
+        if let Some(folder) = self.viewer.listing.as_ref().map(|l| l.folder.clone()) {
+            if self.explorer.folder().is_none_or(|f| !explorer::same_path(&f, &folder)) {
+                self.explorer.photo_folder = Some(folder.clone());
+                self.explorer_go(Place::Folder(folder), true);
+            }
+        }
+        if let Some(r) = self.hits.rect_of(Hit::Tool(super::Tool::Filter)) {
+            self.filter_menu(r);
+        }
+    }
+
     /// The funnel's rows, ticked from the filter as it reads now (made again after each pick: the menu stays open).
     pub(super) fn filter_menu_entries(&self) -> Vec<crate::ui::Entry<super::menus::Action>> {
         use super::menus::Action;
@@ -2961,13 +2980,22 @@ impl App {
         let sizes = SIZES.iter().enumerate().map(|(i, (w, label, ..))| tick(Action::FilterTerm(1, i as u8), label, have(SearchField::Size, w))).collect();
         let dates = DATES.iter().enumerate().map(|(i, (w, label))| tick(Action::FilterTerm(2, i as u8), label, have(SearchField::Modified, w))).collect();
         let any = explorer::filter_terms(&self.explorer.filter.edit.text()).iter().any(|t| matches!(t, Term::Field(f, _) if f.of_row()));
-        vec![
+        let mut e = vec![
             crate::ui::Entry::Sub(Some(0xE7C3), "Kind".into(), kinds),
             crate::ui::Entry::Sub(Some(0xE9D9), "Size".into(), sizes),
             crate::ui::Entry::Sub(Some(0xE787), "Date modified".into(), dates),
             crate::ui::Entry::Separator,
             super::explorer_ops::item(Action::ClearFilterTerms, 0xE894, "Clear these filters", None, any),
-        ]
+        ];
+        // Words typed into the box too (from the file list, maybe put away since): a way to clear them all, so the
+        // toolbar's lit Filter can always be turned off from here.
+        let text = self.explorer.filter.edit.text();
+        if !without_field(&text, None).is_empty() {
+            let shown: String = text.trim().chars().take(32).collect();
+            let label = format!("Clear \u{201C}{shown}\u{201D}{}", if text.trim().chars().count() > 32 { "\u{2026}" } else { "" });
+            e.push(super::explorer_ops::item(Action::ClearFilterAll, 0xE894, &label, None, true));
+        }
+        e
     }
 
     /// A filter menu pick: its word into the filter (picked again: taken out). Kinds add up (Videos and Pictures:
