@@ -71,12 +71,12 @@ impl App {
         self.invalidate();
     }
 
-    /// A video readout (volume, speed, frame step, loop): quick's fade out, held 900 ms (quick's is 350), at the
+    /// A video readout (volume, speed, frame step, loop): held as long as a normal toast (`TOAST_HOLD_MS`), at the
     /// top middle of the preview.
     pub(super) fn show_video_toast(&mut self, text: impl Into<String>) {
         let text = text.into();
         self.a11y_say(&text);
-        self.toast = Some(Toast::new(text, true, self.toast.as_ref()).video(900.0));
+        self.toast = Some(Toast::new(text, true, self.toast.as_ref()).video(crate::ui::TOAST_HOLD_MS));
         self.invalidate();
     }
 

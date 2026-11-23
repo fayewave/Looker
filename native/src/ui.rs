@@ -1105,6 +1105,9 @@ pub struct Toast {
 
 /// How long a video toast takes to fade in.
 const VIDEO_TOAST_IN_MS: f32 = 120.0;
+/// How long a toast (and a video readout) is shown fully, and how long any toast takes to fade out.
+pub const TOAST_HOLD_MS: f32 = 1500.0;
+const TOAST_OUT_MS: f32 = 300.0;
 
 pub enum ToastPhase {
     /// Moving: draw at this opacity and keep redrawing.
@@ -1118,13 +1121,14 @@ impl Toast {
     /// `quick`: a continuous readout (zoom %) that is only interesting while it changes.
     pub fn new(text: String, quick: bool, previous: Option<&Toast>) -> Toast {
         let from = previous.map_or(0.0, |p| p.opacity());
-        let (hold_ms, fade_out_ms) = if quick { (350.0, 190.0) } else { (1200.0, 380.0) };
+        // Shown fully this long once faded in, then out over `TOAST_OUT_MS` (1.5 s, quick 0.5 s,
+        // every fade out 0.3 s).
+        let hold_ms = if quick { 500.0 } else { TOAST_HOLD_MS };
         // Every toast at the top middle of the preview, as the video's are.
-        Toast { text, start: Instant::now(), from, hold_ms, fade_out_ms, top: true, seek: false }
+        Toast { text, start: Instant::now(), from, hold_ms, fade_out_ms: TOAST_OUT_MS, top: true, seek: false }
     }
 
-    /// The same, shown fully for `hold_ms` at the top middle (the video's readouts: 2026-11-10, a tad
-    /// longer than quick, and up top).
+    /// The same, shown fully for `hold_ms` at the top middle (the video's readouts: 2026-11-10, and up top).
     pub fn video(mut self, hold_ms: f32) -> Toast {
         self.hold_ms = hold_ms;
         self.top = true;
@@ -1136,12 +1140,15 @@ impl Toast {
         let t = self.start.elapsed().as_secs_f32() * 1000.0;
         let fade_in = self.fade_in_ms();
         let animate = motion::enabled();
-        if t < fade_in && animate && self.from < 1.0 {
+        let fading_in = animate && self.from < 1.0;
+        // The hold counts from fully shown.
+        let held_until = if fading_in { fade_in } else { 0.0 } + self.hold_ms;
+        if t < fade_in && fading_in {
             ToastPhase::Fading(self.from + (1.0 - self.from) * motion::ease_out(t / fade_in))
-        } else if t < self.hold_ms {
-            ToastPhase::Holding((self.hold_ms - t).ceil().max(1.0) as u32)
-        } else if t < self.hold_ms + self.fade_out_ms && animate {
-            ToastPhase::Fading(1.0 - motion::ease_out((t - self.hold_ms) / self.fade_out_ms))
+        } else if t < held_until {
+            ToastPhase::Holding((held_until - t).ceil().max(1.0) as u32)
+        } else if t < held_until + self.fade_out_ms && animate {
+            ToastPhase::Fading(1.0 - motion::ease_out((t - held_until) / self.fade_out_ms))
         } else {
             ToastPhase::Done
         }
