@@ -699,7 +699,14 @@ impl App {
             Done::Rotated { path, ok } => self.on_rotated(path, ok),
             Done::MetaWritten { results } => self.on_meta_written(results),
             Done::Edited { path, out, copy } => self.on_edited(path, out, copy),
-            Done::Recycled { path, ok } => self.on_recycled(path, ok),
+            Done::Recycled { path, ok } => {
+                self.on_recycled(path, ok);
+                // The list shows it gone at once, as after deleting several (`on_recycled_many`): left to the
+                // folder watcher, places without one (search results, collections, This PC) kept the row.
+                if ok {
+                    self.explorer_refresh();
+                }
+            }
             Done::Renamed { from, to } => self.on_renamed(from, to),
             Done::Wallpaper { ok } => self.show_toast(if ok { "Wallpaper set" } else { "Couldn't set the wallpaper" }, false),
             Done::Copied { path, image } => {
