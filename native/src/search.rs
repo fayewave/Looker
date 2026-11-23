@@ -87,14 +87,12 @@ impl Query {
         if !self.words.iter().all(|w| lower.contains(w.as_str())) {
             return false;
         }
-        if self.folders {
-            return dir;
+        // kind:folder and other kinds together: a folder or one of those files.
+        if dir {
+            return self.folders || self.exts.is_empty();
         }
         if self.exts.is_empty() {
-            return true;
-        }
-        if dir {
-            return false;
+            return !self.folders;
         }
         let ext = lower.rsplit_once('.').map_or("", |(_, e)| e);
         self.exts.iter().any(|e| ext == e)
@@ -265,6 +263,17 @@ mod tests {
         assert!(!q.matches("beach 2026", true));
         assert!(Query::parse("camera:canon").is_empty());
         assert!(Query::parse("Notes").matches("my notes", true));
+    }
+
+    #[test]
+    fn kinds_add_up() {
+        let q = Query::parse("kind:video kind:picture");
+        assert!(q.matches("a.mp4", false) && q.matches("b.jpg", false));
+        assert!(!q.matches("c.txt", false) && !q.matches("d", true));
+        let f = Query::parse("kind:folder kind:picture");
+        assert!(f.matches("d", true) && f.matches("b.jpg", false) && !f.matches("a.mp4", false));
+        let only = Query::parse("kind:folder");
+        assert!(only.matches("d", true) && !only.matches("b.jpg", false));
     }
 
     /// The walk on a scratch tree: every match at every depth, hidden ones left out, through `WM_SEARCH`'s batches

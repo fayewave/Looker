@@ -961,12 +961,21 @@ impl Explorer {
         let terms = explorer::filter_terms(&self.filter.edit.text());
         // Fields read from the files (not size, date modified or kind: the rows have those).
         self.search_fields = terms.iter().any(|t| matches!(t, Term::Field(f, _) if !f.of_row()));
+        // Kinds are any of them (kind:video kind:picture: either), every other word all of them.
+        let kinds: Vec<&str> = terms.iter().filter_map(|t| match t {
+            Term::Field(SearchField::Kind, v) => Some(v.as_str()),
+            _ => None,
+        }).collect();
         let mut unread = 0;
         let mut view = Vec::new();
         for (i, r) in self.rows.iter().enumerate() {
+            if !kinds.is_empty() && !kinds.iter().any(|k| explorer::row_matches(r, SearchField::Kind, k)) {
+                continue;
+            }
             let mut meta: Option<Option<&Meta>> = None;
             let ok = terms.iter().all(|t| match t {
                 Term::Name(w) => r.name.to_lowercase().contains(w.as_str()),
+                Term::Field(SearchField::Kind, _) => true,
                 Term::Field(f, want) if f.of_row() => explorer::row_matches(r, *f, want),
                 Term::Field(f, want) => {
                     if r.is_folder() {
@@ -2931,32 +2940,38 @@ impl App {
 
     /// The filter box's funnel: kind, size and date modified to pick from, each writing its word into the filter.
     pub(super) fn filter_menu(&mut self, anchor: D2D_RECT_F) {
-        use super::menus::Action;
-        use crate::rowfilter::{DATES, KINDS, SIZES};
         if matches!(self.menu, Some((super::menus::MenuKind::FilterMenu, _))) {
             self.close_menu();
             return;
         }
-        let have = |f: SearchField, w: &str| explorer::filter_terms(&self.explorer.filter.edit.text()).iter().any(|t| matches!(t, Term::Field(g, v) if *g == f && v == w));
-        let tick = |action: Action, label: &str, on: bool| crate::ui::Entry::Item(crate::ui::MenuItem { locked: false, icon: None, tint: None, action, glyph: None, label: label.into(), accel: None, check: Some(on), enabled: true, current: false });
-        let kinds = KINDS.iter().enumerate().map(|(i, (w, label, _))| tick(Action::FilterTerm(0, i as u8), label, have(SearchField::Kind, w))).collect();
-        let sizes = SIZES.iter().enumerate().map(|(i, (w, label, ..))| tick(Action::FilterTerm(1, i as u8), label, have(SearchField::Size, w))).collect();
-        let dates = DATES.iter().enumerate().map(|(i, (w, label))| tick(Action::FilterTerm(2, i as u8), label, have(SearchField::Modified, w))).collect();
-        let any = explorer::filter_terms(&self.explorer.filter.edit.text()).iter().any(|t| matches!(t, Term::Field(f, _) if f.of_row()));
-        let e = vec![
-            crate::ui::Entry::Sub(Some(0xE7C3), "Kind".into(), kinds),
-            crate::ui::Entry::Sub(Some(0xE9D9), "Size".into(), sizes),
-            crate::ui::Entry::Sub(Some(0xE787), "Date modified".into(), dates),
-            crate::ui::Entry::Separator,
-            super::explorer_ops::item(Action::ClearFilterTerms, 0xE894, "Clear these filters", None, any),
-        ];
+        let e = self.filter_menu_entries();
         let Some(g) = &self.gfx else { return };
         self.menu = Some((super::menus::MenuKind::FilterMenu, crate::ui::Menu::below(g, e, anchor, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
 
-    /// A filter menu pick: its word into the filter, replacing that field's (picked again: taken out).
+    /// The funnel's rows, ticked from the filter as it reads now (made again after each pick: the menu stays open).
+    pub(super) fn filter_menu_entries(&self) -> Vec<crate::ui::Entry<super::menus::Action>> {
+        use super::menus::Action;
+        use crate::rowfilter::{DATES, KINDS, SIZES};
+        let have = |f: SearchField, w: &str| explorer::filter_terms(&self.explorer.filter.edit.text()).iter().any(|t| matches!(t, Term::Field(g, v) if *g == f && v == w));
+        let tick = |action: Action, label: &str, on: bool| crate::ui::Entry::Item(crate::ui::MenuItem { locked: false, icon: None, tint: None, action, glyph: None, label: label.into(), accel: None, check: Some(on), enabled: true, current: false });
+        let kinds = KINDS.iter().enumerate().map(|(i, (w, label, _))| tick(Action::FilterTerm(0, i as u8), label, have(SearchField::Kind, w))).collect();
+        let sizes = SIZES.iter().enumerate().map(|(i, (w, label, ..))| tick(Action::FilterTerm(1, i as u8), label, have(SearchField::Size, w))).collect();
+        let dates = DATES.iter().enumerate().map(|(i, (w, label))| tick(Action::FilterTerm(2, i as u8), label, have(SearchField::Modified, w))).collect();
+        let any = explorer::filter_terms(&self.explorer.filter.edit.text()).iter().any(|t| matches!(t, Term::Field(f, _) if f.of_row()));
+        vec![
+            crate::ui::Entry::Sub(Some(0xE7C3), "Kind".into(), kinds),
+            crate::ui::Entry::Sub(Some(0xE9D9), "Size".into(), sizes),
+            crate::ui::Entry::Sub(Some(0xE787), "Date modified".into(), dates),
+            crate::ui::Entry::Separator,
+            super::explorer_ops::item(Action::ClearFilterTerms, 0xE894, "Clear these filters", None, any),
+        ]
+    }
+
+    /// A filter menu pick: its word into the filter (picked again: taken out). Kinds add up (Videos and Pictures:
+    /// either); a size or date replaces that field's.
     pub(super) fn filter_term(&mut self, field: u8, i: u8) {
         use crate::rowfilter::{DATES, KINDS, SIZES};
         let (f, w) = match field {
@@ -2967,7 +2982,12 @@ impl App {
         let Some(w) = w else { return };
         let text = self.explorer.filter.edit.text();
         let had = explorer::filter_terms(&text).iter().any(|t| matches!(t, Term::Field(g, v) if *g == f && v == w));
-        let mut words: Vec<String> = without_field(&text, Some(f));
+        let mut words: Vec<String> = if f == SearchField::Kind {
+            // Only this kind's word out (any spelling of it), the others kept.
+            text.split_whitespace().filter(|word| !matches!(explorer::filter_terms(word).first(), Some(Term::Field(g, v)) if *g == f && v == w)).map(String::from).collect()
+        } else {
+            without_field(&text, Some(f))
+        };
         if !had {
             words.push(format!("{}:{w}", f.word()));
         }

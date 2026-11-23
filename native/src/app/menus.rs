@@ -602,6 +602,21 @@ impl App {
             self.invalidate();
             return;
         }
+        // The filter box's funnel: its ticks stay open too, so several kinds can be picked in a row.
+        if let (Some((MenuKind::FilterMenu, _)), Action::FilterTerm(..) | Action::ClearFilterTerms) = (&self.menu, action) {
+            self.run_explorer_action(action, MenuKind::FilterMenu);
+            let entries = self.filter_menu_entries();
+            if let Some((_, m)) = self.menu.as_mut() {
+                if let Some((i, sub)) = m.sub.as_mut() {
+                    if let Some(Entry::Sub(_, _, rows)) = entries.get(*i) {
+                        sub.entries = rows.clone();
+                    }
+                }
+                m.entries = entries;
+            }
+            self.invalidate();
+            return;
+        }
         let kind = self.retire_menu();
         self.invalidate();
         match kind {

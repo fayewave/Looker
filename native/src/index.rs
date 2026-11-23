@@ -1071,14 +1071,12 @@ fn matches(q: &Query, name: &str, dir: bool) -> bool {
     if !q.words.iter().all(|w| contains(name, w)) {
         return false;
     }
-    if q.folders {
-        return dir;
+    // As `Query::matches`: kind:folder and other kinds together is a folder or one of those files.
+    if dir {
+        return q.folders || q.exts.is_empty();
     }
     if q.exts.is_empty() {
-        return true;
-    }
-    if dir {
-        return false;
+        return !q.folders;
     }
     let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
     q.exts.iter().any(|e| ext.eq_ignore_ascii_case(e))
