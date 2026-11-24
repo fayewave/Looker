@@ -59,7 +59,6 @@ enum Extra {
     Up,
     GoTo,
     Find,
-    Browse,
     Slideshow,
     OpenFile,
     OpenFolder,
@@ -455,9 +454,6 @@ impl App {
             add("Up a folder", "Go", 0xE74A, Some("Backspace"), Extra::Up);
             add("Go to a folder\u{2026}", "Go", 0xE8DA, Some("Ctrl+L"), Extra::GoTo);
             add("Find in this folder", "Go", 0xE721, Some("Ctrl+F"), Extra::Find);
-            if !self.view_only && file {
-                add("Browse mode", "View", 0xE8A9, Some("Ctrl+B"), Extra::Browse);
-            }
         }
         let tools: [(Tool, &str, u16, Option<&str>); 7] = [
             (Tool::Previous, "Previous file", 0xE76B, Some("\u{2190}")),
@@ -550,7 +546,6 @@ impl App {
                 Extra::Up => self.explorer_up(),
                 Extra::GoTo => self.explorer_edit_path(),
                 Extra::Find => self.explorer_find(),
-                Extra::Browse => self.toggle_browse(),
                 Extra::Slideshow => self.toggle_slideshow(),
                 Extra::OpenFile => self.open_dialog(),
                 Extra::OpenFolder => self.open_folder_dialog(),

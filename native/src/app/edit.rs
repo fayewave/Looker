@@ -555,6 +555,13 @@ impl App {
         if !self.can_edit() {
             return;
         }
+        // Edit mode is the viewer's: from an explorer window the photo opens in a Looker View window, editing.
+        if !self.view_only {
+            if let Some(p) = self.current_path().map(Path::to_path_buf) {
+                self.edit_in_viewer_window(p);
+            }
+            return;
+        }
         let Some(path) = self.current_path().map(Path::to_path_buf) else { return };
         let Some((w, h)) = self.viewer.current_entry().map(|e| (e.native_w as f32, e.native_h as f32)) else { return };
         let turns = self.turns & 3;
@@ -606,14 +613,16 @@ impl App {
 
     /// The explorer's Edit: the file opens in the viewer and edit mode follows once it's decoded (`edit_when_up`).
     pub(super) fn edit_file(&mut self, path: PathBuf) {
+        if !self.view_only {
+            self.edit_in_viewer_window(path);
+            return;
+        }
         if self.current_path().is_some_and(|p| crate::explorer::same_path(p, &path)) && self.can_edit() {
-            self.leave_browse();
             self.begin_edit();
             return;
         }
         self.edit_pending = Some((path.clone(), Instant::now()));
         self.open_file(path);
-        self.leave_browse();
         self.invalidate();
     }
 

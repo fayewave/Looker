@@ -407,8 +407,9 @@ impl App {
         g.pop_fade();
         g.pop_clip();
 
-        // The grip straddles the right border, in browse mode too; not with the preview closed (no edge then).
-        if gone <= 0.0 {
+        // The grip straddles the card's right border: a Looker View window's only (an explorer window's explorer runs
+        // across it, always browse mode).
+        if gone <= 0.0 && self.view_only {
             self.hits.add(Hit::ExplorerGrip, ui::card_grip(card.right, card.top, card.bottom, 1.0));
         }
         if gone < 1.0 {

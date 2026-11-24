@@ -1115,8 +1115,12 @@ impl App {
             }
             (Action::OpenInViewer, _) => {
                 if let Some(f) = first {
-                    self.open_folder(f);
-                    self.leave_browse();
+                    // The viewer is a Looker View window's: from an explorer window, one opens on the folder.
+                    if self.view_only {
+                        self.open_folder(f);
+                    } else {
+                        self.open_folder_in_viewer_window(f);
+                    }
                 }
             }
             (Action::Edit, MenuKind::Rows(_)) => {

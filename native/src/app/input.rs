@@ -1516,7 +1516,8 @@ impl App {
                         VK_ESCAPE if self.slideshow.running => self.stop_slideshow(),
                         VK_ESCAPE if self.clean() => self.set_clean(false),
                         VK_ESCAPE if self.fullscreen.is_some() => self.toggle_fullscreen(),
-                        VK_ESCAPE => {
+                        // A Looker View window only: an explorer window isn't closed by Escape (as File Explorer).
+                        VK_ESCAPE if self.view_only => {
                             let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
                         }
                         VK_F5 => self.toggle_slideshow(),

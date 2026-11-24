@@ -153,6 +153,19 @@ pub(super) struct NewWindow {
     file: Option<PathBuf>,
     /// A Looker View window even with no file (free Looker's windows: app/pro.rs).
     viewer: bool,
+    /// What it does once made (an explorer window handing it the viewer's work).
+    after: After,
+}
+
+/// What a new Looker View window does once it's made: an explorer window's Edit and Open in the viewer go to one.
+#[derive(Default)]
+pub(super) enum After {
+    #[default]
+    Nothing,
+    /// Edit mode on its file, once it's decoded (`edit_when_up`).
+    Edit,
+    /// The folder's photos (`open_folder`).
+    OpenFolder(PathBuf),
 }
 
 /// Posted by a window to itself: show the Looker View window made hidden for its row (`show_prepared`).
@@ -234,7 +247,8 @@ fn device_from(asker: HWND) -> super::GfxSource {
 /// Opens the window `asker` asked for (`wndproc`, with no App borrowed). True when it was a row's window, made hidden
 /// and waiting to show (the asker's burst then starts its clock again: `restart_launch_clock`).
 pub(super) fn open(req: Box<NewWindow>, asker: HWND) -> bool {
-    let NewWindow { settings, placement, place, file, viewer } = *req;
+    let NewWindow { settings, placement, place, file, viewer, after } = *req;
+    let edit_file = file.clone();
     // Asked for by a row's double-click (`prepare_viewer_window`): made hidden, shown by `show_prepared`.
     let for_file = file.clone();
     let mine = move |p: &Prepared| p.hwnd.is_none() && for_file.as_deref().is_some_and(|f| crate::explorer::same_path(f, &p.file));
@@ -256,6 +270,16 @@ pub(super) fn open(req: Box<NewWindow>, asker: HWND) -> bool {
         hidden,
     };
     let made = super::open_window(opening);
+    if let Some(a) = made {
+        // No App is borrowed here (`wndproc` opens windows before borrowing one).
+        unsafe {
+            match after {
+                After::Nothing => {}
+                After::Edit => (*a).edit_pending = edit_file.map(|f| (f, std::time::Instant::now())),
+                After::OpenFolder(f) => (*a).open_folder(f),
+            }
+        }
+    }
     if hidden {
         // Its place in the queue gets the window; one that failed is dropped; one already due shows now.
         let due = PREPARED.with(|p| {
@@ -330,7 +354,7 @@ impl App {
             let placement = cascaded(super::initial_placement(&settings), viewer_count() as i32);
             let r = placement.rect;
             settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
-            return self.ask_window(NewWindow { settings, placement, place: Some(place), file: None, viewer: true });
+            return self.ask_window(NewWindow { settings, placement, place: Some(place), file: None, viewer: true, after: After::Nothing });
         }
         let placement = self.cascade();
         let mut settings = self.explorer_settings();
@@ -342,7 +366,7 @@ impl App {
         settings.split = 0;
         let r = placement.rect;
         settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
-        self.ask_window(NewWindow { settings, placement, place: Some(place), file: None, viewer: false });
+        self.ask_window(NewWindow { settings, placement, place: Some(place), file: None, viewer: false, after: After::Nothing });
     }
 
     /// A new explorer window at `place` with its top left at screen point `at` (a tab dragged out to there), this
@@ -368,7 +392,7 @@ impl App {
         settings.tabs2.clear();
         settings.split = 0;
         settings.window = Some(SavedWindow { left, top, right: left + w, bottom: top + h, maximized: false });
-        self.ask_window(NewWindow { settings, placement, place: Some(place), file: None, viewer: false });
+        self.ask_window(NewWindow { settings, placement, place: Some(place), file: None, viewer: false, after: After::Nothing });
     }
 
     /// The settings an explorer window opened from this one starts with: a viewer window's own placement and panels
@@ -395,7 +419,7 @@ impl App {
         let placement = cascaded(super::initial_placement(&settings), viewer_count() as i32);
         let r = placement.rect;
         settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
-        self.ask_window(NewWindow { settings, placement, place: None, file: None, viewer: true });
+        self.ask_window(NewWindow { settings, placement, place: None, file: None, viewer: true, after: After::Nothing });
     }
 
     /// A Looker View window showing `file`, a new one each time: where viewer windows were last
@@ -427,7 +451,7 @@ impl App {
         let placement = cascaded(placement, viewer_count() as i32);
         let r = placement.rect;
         settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
-        NewWindow { settings, placement, place: None, file: Some(file), viewer: true }
+        NewWindow { settings, placement, place: None, file: Some(file), viewer: true, after: After::Nothing }
     }
 
     /// A row's double-click will open `file` in a Looker View window once its burst has shown a moment: its decodes
@@ -438,6 +462,26 @@ impl App {
         PREPARED.with(|p| p.borrow_mut().push(Prepared { file: file.to_path_buf(), hwnd: None, maximized, due: false }));
         // Posted, so it's made before the burst's first frame (WM_PAINT waits for posted messages).
         self.ask_window(req);
+    }
+
+    /// Edit from an explorer window: `file` opens in a Looker View window, in edit mode once it's up.
+    pub(super) fn edit_in_viewer_window(&mut self, file: PathBuf) {
+        let mut req = self.viewer_window_request(file);
+        req.after = After::Edit;
+        self.ask_window(req);
+    }
+
+    /// Open in the viewer from an explorer window: a Looker View window on the folder's photos.
+    pub(super) fn open_folder_in_viewer_window(&mut self, folder: PathBuf) {
+        let mut base = self.settings.clone();
+        if let Some(disk) = settings::last_saved() {
+            base.viewer = disk.viewer;
+        }
+        let mut settings = base.as_viewer();
+        let placement = cascaded(super::initial_placement(&settings), viewer_count() as i32);
+        let r = placement.rect;
+        settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
+        self.ask_window(NewWindow { settings, placement, place: Some(Place::Folder(folder.clone())), file: None, viewer: true, after: After::OpenFolder(folder) });
     }
 
     fn ask_window(&self, req: NewWindow) {

@@ -1185,6 +1185,10 @@ impl App {
     /// A window's first frame shows the layout it ends at: browse mode, the preview open or closed, the explorer out,
     /// none of them sliding there (a new window showed its preview, then closed it at once).
     pub(super) fn settle_layout(&mut self) {
+        if !self.view_only && self.settings.explorer_visible && !self.browsing() {
+            self.explorer.browse.jump([1.0]);
+            self.explorer.focused = true;
+        }
         let b = self.explorer.browse.target();
         self.explorer.browse.jump(b);
         let f = self.explorer.full.target();
@@ -1432,8 +1436,8 @@ impl App {
         let close = !self.preview_closed();
         self.settings.preview_closed = close;
         settings::save(&self.settings);
-        if close && !self.browsing() {
-            self.toggle_browse();
+        if close {
+            self.enter_browse();
         }
         self.sync_preview();
         if !close {
@@ -1465,6 +1469,10 @@ impl App {
     }
 
     pub(super) fn toggle_explorer(&mut self) {
+        // An explorer window is the explorer: it never hides (only a Looker View window's card does).
+        if !self.view_only && self.settings.explorer_visible {
+            return;
+        }
         if self.viewer.current.is_none() && !self.home_explorer() {
             return;
         }
@@ -1507,31 +1515,21 @@ impl App {
         self.slide_panels();
     }
 
-    /// B: browse mode, the explorer across most of the window with the photo as a preview; B again (or
-    /// opening an image from it) goes back to the card.
-    pub(super) fn toggle_browse(&mut self) {
-        // A Looker View window is the viewer only: the card beside the photo, never browse mode (multi.rs).
-        if self.view_only {
+    /// Browse mode: the explorer across the window, the file as a preview under its list. An explorer window is
+    /// always in it and a Looker View window never is ("two different things"; Esc, Ctrl+B,
+    /// Ctrl+E, the card's edge, Edit and Open in the viewer used to take an explorer window out of it, into the
+    /// viewer's layout). So this only ever turns it on, in an explorer window.
+    pub(super) fn enter_browse(&mut self) {
+        if self.view_only || self.browsing() {
             return;
         }
-        // The home page too (its browse button did nothing).
-        if self.viewer.current.is_none() && !self.home_explorer() {
-            return;
-        }
-        let on = !self.browsing();
-        if on {
-            // Always the card's width plus the sidebar's, not where its edge was last dragged.
-            self.settings.browse_share = 0.0;
-        } else {
-            // And off, the card at its default width, not where it was last dragged.
-            self.settings.explorer_width = 0.0;
-            settings::save(&self.settings);
-        }
-        if on && !self.settings.explorer_visible {
+        // Always the card's width plus the sidebar's, not where its edge was last dragged.
+        self.settings.browse_share = 0.0;
+        if !self.settings.explorer_visible {
             self.toggle_explorer();
         }
-        self.explorer.browse.set([on as u8 as f32], Instant::now());
-        self.explorer.focused = on;
+        self.explorer.browse.set([1.0], Instant::now());
+        self.explorer.focused = true;
         self.sync_preview();
         self.layout_changed();
         self.update_restart();
@@ -1594,9 +1592,7 @@ impl App {
         if self.explorer.place.is_none() {
             self.explorer_go(start, true);
         }
-        if !self.browsing() {
-            self.toggle_browse();
-        }
+        self.enter_browse();
         self.explorer.focused = true;
         self.update_restart();
         self.invalidate();
@@ -1613,16 +1609,6 @@ impl App {
             .unwrap_or(Place::Computer)
     }
 
-    pub(super) fn leave_browse(&mut self) {
-        if self.browsing() {
-            self.explorer.browse.set([0.0], Instant::now());
-            self.settings.explorer_width = 0.0;
-            settings::save(&self.settings);
-            self.sync_preview();
-            self.layout_changed();
-            self.update_restart();
-        }
-    }
 
     /// After every navigation: moving into another folder lists it; within one folder the listing stays where
     /// the user took it, and the photo's row is highlighted (and scrolled to) when it is listed.
@@ -2798,11 +2784,6 @@ impl App {
         if self.explorer.selected.len() > 1 {
             let keep = self.explorer.cursor.clone();
             self.explorer.selected = keep.iter().map(|p| explorer::norm(p)).collect();
-        } else if self.browsing() && self.viewer.current.is_some() {
-            // Only with a file to step out to: with none, browse mode's way out was the bare viewer's empty
-            // toolbar across the window and the explorer squeezed into its card (2026-11-24, after a search
-            // from the command palette: Ctrl+B already refused it).
-            self.leave_browse();
         } else {
             self.explorer.focused = false;
         }
@@ -4852,6 +4833,10 @@ impl App {
         let Some((x0, w0)) = self.explorer.drag else { return };
         let (ww, _) = self.size_dip();
         let raw = (w0 + (x - x0)).round();
+        // An explorer window has no card edge (always browse mode).
+        if !self.view_only {
+            return;
+        }
         // A Looker View window's card: up to its widest and no further (no browse mode), giving a little past either
         // end and bouncing back when let go, as the explorer window's card does.
         if self.view_only {
@@ -5624,10 +5609,6 @@ impl App {
             }
             VK_Y if ctrl => {
                 self.explorer_redo();
-                return Some(LRESULT(0));
-            }
-            VK_B if ctrl && has => {
-                self.toggle_browse();
                 return Some(LRESULT(0));
             }
             VK_T if ctrl && !shift && self.explorer_shown() => {
