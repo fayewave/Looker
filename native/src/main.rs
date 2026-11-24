@@ -119,7 +119,9 @@ fn main() {
     app::release_folders_if_free();
     // A folder or Win+E from Windows while Looker is free (Pro paused, or a renewal pending, so Windows still sends
     // them here): File Explorer opens it, and this launch is done.
-    if !licence::pro() {
+    // Never in a test run (`LOOKER_NEW_INSTANCE`): a test's `--folder` launch of a customer build opened File Explorer
+    // in front of the author (2026-11-24).
+    if !licence::pro() && std::env::var_os("LOOKER_NEW_INSTANCE").is_none() {
         match &launch {
             instance::Launch::Folder(f) => return shellverbs::open_in_file_explorer(Some(f)),
             instance::Launch::Explorer => return shellverbs::open_in_file_explorer(None),
