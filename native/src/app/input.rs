@@ -593,7 +593,7 @@ impl App {
                             return Some(LRESULT(0));
                         }
                     }
-                    // A press outside a dialog that allows it (the Looker Pro offer) closes it, as Not now.
+                    // A press outside a dialog that allows it (the Looker Pro offer, a delete's) closes it, as its Cancel.
                     if h == Some(Hit::DialogOutside) {
                         self.dialog_choose(super::actions::Choice::Cancel);
                         return Some(LRESULT(0));

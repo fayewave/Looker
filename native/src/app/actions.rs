@@ -22,9 +22,10 @@ pub(super) enum Choice {
 }
 
 impl DialogKind {
-    /// A press outside the card closes it, as its Cancel (the Looker Pro offer).
+    /// A press outside the card closes it, as its Cancel (the Looker Pro offer; 2026-11-24: every
+    /// delete's too).
     pub(super) fn light_dismiss(&self) -> bool {
-        matches!(self, DialogKind::ProOffer)
+        matches!(self, DialogKind::ProOffer | DialogKind::Delete(_) | DialogKind::DeleteMany(_) | DialogKind::DeleteForever(_) | DialogKind::EmptyBin)
     }
 }
 
@@ -240,7 +241,8 @@ impl App {
 
     // --- Delete -------------------------------------------------------------------------------------
 
-    /// Asks before recycling. Cancel is the default button, so a stray Enter never deletes.
+    /// Asks before recycling. Delete is the default button (2026-11-24; the Recycle Bin and undo bring it back);
+    /// deleting for good keeps Cancel's.
     pub(super) fn confirm_delete(&mut self, from_keyboard: bool) {
         if let Some(path) = self.target_path() {
             self.confirm_delete_path(path, from_keyboard);
@@ -253,8 +255,8 @@ impl App {
         self.hide_tooltip();
         let body = format!("Move \u{201C}{}\u{201D} to the Recycle Bin?", file_name(&path));
         let buttons = vec![DialogButton::new("Delete", Choice::Confirm), DialogButton::new("Cancel", Choice::Cancel)];
-        let title = if crate::format::is_supported(&path) { "Delete photo" } else { "Delete file" };
-        self.open_dialog_ui(DialogKind::Delete(path), Dialog::new(title.into(), body, buttons, 1, from_keyboard));
+        let title = if photo_format(crate::format::of_path(&path)) { "Delete photo" } else { "Delete file" };
+        self.open_dialog_ui(DialogKind::Delete(path), Dialog::new(title.into(), body, buttons, 0, from_keyboard));
     }
 
     // --- Rename -------------------------------------------------------------------------------------
