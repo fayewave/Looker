@@ -1021,7 +1021,8 @@ impl App {
                 }
                 let renaming = self.explorer.rename.as_ref().is_some_and(|(p, _)| explorer::same_path(p, &r.path));
                 if renaming {
-                    let fr = rect(tx - 4.0, row.top + (rh - 22.0) / 2.0, (x + w - 4.0 - (tx - 4.0)).max(40.0), 22.0);
+                    // As tall as the row.
+                    let fr = rect(tx - 4.0, row.top, (x + w - 4.0 - (tx - 4.0)).max(40.0), rh);
                     self.hits.add(Hit::ExplorerRename, fr);
                     let focused_field = self.explorer.field == Some(EField::Rename);
                     if let Some((_, f)) = self.explorer.rename.as_mut() {

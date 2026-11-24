@@ -1064,7 +1064,9 @@ impl TextField {
         if focused && a != b {
             let (xa, _, _) = g.caret_at(&layout, a);
             let (xb, _, _) = g.caret_at(&layout, b);
-            g.fill(rect(x0 + xa, r.top + 5.0, xb - xa, r.bottom - r.top - 10.0), rgb(t.accent_fill));
+            // The accent itself, see-through enough for the text over it (`accent_fill`, a dim wash,
+            // was hard to see), from just inside the box's edge to just inside the other.
+            g.fill(rect(x0 + xa, r.top + 3.0, xb - xa, r.bottom - r.top - 6.0), rgba(t.accent, if t.dark { 0.75 } else { 0.35 }));
         }
         let caret = rect(g.snap(x0 + cx), r.top + 6.0, g.px().max(1.0), r.bottom - r.top - 12.0);
         // The launcher's streak (under the text) and fading caret; a selection shows no caret.
