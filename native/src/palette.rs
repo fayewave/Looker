@@ -53,6 +53,28 @@ pub fn score(query: &str, text: &str) -> Option<(i32, Vec<usize>)> {
     Some((total, if same_len { used } else { Vec::new() }))
 }
 
+/// The typed words folded, for `in_order`.
+pub fn words(query: &str) -> Vec<Vec<char>> {
+    query.split_whitespace().map(fold).filter(|w| !w.is_empty()).collect()
+}
+
+/// Whether every word's letters appear in `text` in order (folded as `score` folds), without allocating: the cheap
+/// test that sorts out a folder's names before `score` places the letters of those left.
+pub fn in_order(words: &[Vec<char>], text: &str) -> bool {
+    words.iter().all(|w| {
+        let mut want = w.iter().peekable();
+        for c in text.chars().flat_map(char::to_lowercase).map(plain) {
+            if want.peek() == Some(&&c) {
+                want.next();
+            }
+            if want.peek().is_none() {
+                return true;
+            }
+        }
+        want.peek().is_none()
+    })
+}
+
 /// The best placing of one word's letters in `t`: every start of its first letter is tried, each then taking the
 /// next letters greedily (word starts first when one is near).
 fn best(w: &[char], t: &[char], original: &[char]) -> Option<(i32, Vec<usize>)> {
@@ -136,6 +158,14 @@ mod tests {
     fn words_match_anywhere() {
         assert!(score("tab close", "Close tab").is_some());
         assert!(score("sizes folder", "Folders and files: Folder sizes").is_some());
+    }
+
+    #[test]
+    fn in_order_agrees_with_score() {
+        for (q, t) in [("cpy", "Copy path"), ("ycp", "Copy path"), ("tab close", "Close tab"), ("CAFE", "Café"), ("dsc 12", "DSC_0012.JPG"), ("zz", "Copy")] {
+            assert_eq!(in_order(&words(q), t), score(q, t).is_some(), "{q} in {t}");
+        }
+        assert!(in_order(&words(""), "anything"));
     }
 
     #[test]

@@ -5,13 +5,24 @@
 //! explorer's for the picked rows, the list's, the Layout and Folders and files menus, the front tab's, Sort,
 //! Looker's menu), so names, icons, keys, ticks and Looker Pro's locks always agree with the menus, and a pick runs
 //! exactly what the same pick in its menu does (`dispatch_action`). Greyed-out items aren't listed. A few that only
-//! have keys or toolbar buttons are added (`Extra`). Picked commands come first next time (this session).
+//! have keys or toolbar buttons are added (`Extra`). Picked commands come first next time, across launches too
+//! (`palette-recent.txt` in the data folder, 3.1.106.0).
+//!
+//! Besides commands (3.1.106.0): the sidebar's places ("Go to Downloads", every section's, open trees' folders
+//! too), the folder's own files and folders once two letters are typed (`files_for`: `palette::in_order` sorts
+//! out the names without allocating, then the first `FILE_SCAN` left are scored; the best `MAX_FILES` listed with
+//! Windows' icons), a Looker View window's recent files, and with Looker Pro a last row that searches the folder
+//! and everything under it for what's typed (`explorer_search`, as Enter in the filter).
 
+use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use super::*;
+use super::explorer::{Explorer, FOLDER_TINT, SideTarget};
 use super::menus::{Action, MenuKind};
+use crate::explorer::Place;
 use crate::textedit::TextEdit;
 use crate::ui::{Entry, TextField};
 
@@ -19,7 +30,16 @@ const MAX_W: f32 = 640.0;
 const PAD: f32 = 10.0;
 const ROW_H: f32 = 34.0;
 const MAX_ROWS: usize = 10;
-const PLACEHOLDER: &str = "Type a command";
+const PLACEHOLDER: &str = "Type a command, a place or a file";
+/// File results listed at most, and names scored at most once the cheap test has passed them (a huge folder and
+/// two letters would otherwise score most of it on every key).
+const MAX_FILES: usize = 40;
+const FILE_SCAN: usize = 3000;
+/// Picks remembered (latest first).
+const RECENT_MAX: usize = 30;
+/// Places and files rank a little under a command matching as well.
+const PLACE_BIAS: i32 = -2;
+const FILE_BIAS: i32 = -6;
 
 /// Commands without a menu item: a key or a toolbar button.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -40,6 +60,15 @@ enum Extra {
 enum Run {
     Menu(MenuKind, Action),
     Extra(Extra),
+    /// A sidebar place: the explorer goes there.
+    Place(Place),
+    /// A row of the folder showing (its path, and its view index when the palette opened, to find it fast):
+    /// picked and opened as Enter on it would.
+    Row(PathBuf, usize),
+    /// A recent file (a Looker View window's home): opened in the viewer.
+    Recent(PathBuf),
+    /// Search the folder and everything under it for this.
+    Search(String),
 }
 
 #[derive(Clone)]
@@ -47,24 +76,44 @@ struct Command {
     label: String,
     /// Where it comes from ("Selection", "View"…), shown beside it and matched too.
     group: &'static str,
+    /// Shown in the group's place, not matched: a place's or recent file's folder.
+    detail: Option<String>,
     glyph: Option<u16>,
+    /// The glyph's colour (a folder's yellow), else the theme's icon colour.
+    tint: Option<u32>,
     /// A colour label's colour, drawn in place of a glyph.
     swatch: Option<u32>,
     accel: Option<String>,
     check: Option<bool>,
     locked: bool,
+    /// Added to its score (places and files rank a little under commands).
+    bias: i32,
     run: Run,
 }
 
 impl Command {
+    fn new(label: String, group: &'static str, glyph: Option<u16>, run: Run) -> Command {
+        Command { label, group, detail: None, glyph, tint: None, swatch: None, accel: None, check: None, locked: false, bias: 0, run }
+    }
+
+    /// What it's remembered by: a place or file by where it is, a command by its group and name.
     fn key(&self) -> String {
-        format!("{}\u{1F}{}", self.group, self.label)
+        match &self.run {
+            Run::Place(p) => format!("Go to\u{1F}{}", crate::explorer::place_key(p)),
+            Run::Row(p, _) | Run::Recent(p) => format!("File\u{1F}{}", p.display()),
+            _ => format!("{}\u{1F}{}", self.group, self.label),
+        }
     }
 }
 
 pub(super) struct Palette {
     pub(super) field: TextField,
+    /// The commands and places (the first `base`), then the files matching what's typed (made again each time).
     commands: Vec<Command>,
+    base: usize,
+    /// Whether the folder showing's rows are looked through, and whether a search row is offered.
+    files: bool,
+    can_search: bool,
     /// `commands` matching what's typed, best first.
     shown: Vec<usize>,
     cursor: usize,
@@ -74,13 +123,74 @@ pub(super) struct Palette {
     last_hover: Option<usize>,
 }
 
-/// Commands picked this session, latest first (by `Command::key`).
+/// Commands picked, latest first (by `Command::key`), read from `palette-recent.txt` the first time.
 static RECENT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static RECENT_READ: AtomicBool = AtomicBool::new(false);
+
+fn recent_file() -> Option<PathBuf> {
+    crate::settings::data_dir().map(|d| d.join("palette-recent.txt"))
+}
+
+fn recent() -> Vec<String> {
+    let mut r = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+    if !RECENT_READ.swap(true, Ordering::Relaxed) {
+        if let Some(text) = recent_file().and_then(|f| std::fs::read_to_string(f).ok()) {
+            *r = text.lines().filter(|l| !l.is_empty()).take(RECENT_MAX).map(String::from).collect();
+        }
+    }
+    r.clone()
+}
+
+/// A pick goes to the front, and the list to disk (every window shares it).
+fn remember(key: String) {
+    let mut list = recent();
+    list.retain(|x| *x != key);
+    list.insert(0, key);
+    list.truncate(RECENT_MAX);
+    if let Some(f) = recent_file() {
+        let _ = std::fs::write(f, list.iter().map(|k| format!("{k}\n")).collect::<String>());
+    }
+    *RECENT.lock().unwrap_or_else(|e| e.into_inner()) = list;
+}
+
+/// The folder showing's rows whose names match `q`, best first, as commands.
+fn files_for(e: &Explorer, q: &str) -> Vec<Command> {
+    let words = crate::palette::words(q);
+    let mut found: Vec<(i32, usize)> = Vec::new();
+    for (vi, &ri) in e.view.iter().enumerate() {
+        let Some(r) = e.rows.get(ri) else { continue };
+        if !crate::palette::in_order(&words, &r.name) {
+            continue;
+        }
+        if let Some((s, _)) = crate::palette::score(q, &r.name) {
+            found.push((s, vi));
+        }
+        if found.len() >= FILE_SCAN {
+            break;
+        }
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    found.truncate(MAX_FILES);
+    found
+        .into_iter()
+        .filter_map(|(_, vi)| {
+            let r = e.row(vi)?;
+            let mut c = Command::new(r.name.clone(), if r.is_folder() { "Folder here" } else { "File here" }, None, Run::Row(r.path.clone(), vi));
+            c.bias = FILE_BIAS;
+            Some(c)
+        })
+        .collect()
+}
 
 impl Palette {
-    fn refilter(&mut self) {
+    fn refilter(&mut self, explorer: &Explorer) {
+        self.commands.truncate(self.base);
         let q = self.field.edit.text();
-        let recent = RECENT.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if self.files && q.chars().filter(|c| !c.is_whitespace()).count() >= 2 {
+            let found = files_for(explorer, &q);
+            self.commands.extend(found);
+        }
+        let recent = recent();
         let rank = |c: &Command| recent.iter().position(|k| *k == c.key());
         if q.trim().is_empty() {
             let mut order: Vec<usize> = (0..self.commands.len()).collect();
@@ -96,7 +206,7 @@ impl Palette {
                     let own = crate::palette::score(&q, &c.label).map(|(s, _)| s);
                     let with_group = crate::palette::score(&q, &format!("{} {}", c.group, c.label)).map(|(s, _)| s - 6);
                     let s = own.max(with_group)?;
-                    Some((s + rank(c).map_or(0, |r| 10 - r.min(8) as i32), i))
+                    Some((s + c.bias + rank(c).map_or(0, |r| 10 - r.min(8) as i32), i))
                 })
                 .collect();
             scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -107,6 +217,12 @@ impl Palette {
                 scored.retain(|s| s.0 * 2 >= best);
             }
             self.shown = scored.into_iter().map(|(_, i)| i).collect();
+            // Last, whatever matched: search the folder and everything under it for what's typed.
+            if self.can_search && !q.trim().is_empty() {
+                let label = format!("Search for \u{201C}{}\u{201D} here and in every folder under it", q.trim());
+                self.commands.push(Command::new(label, "Search", Some(0xE721), Run::Search(q.trim().to_string())));
+                self.shown.push(self.commands.len() - 1);
+            }
         }
         self.cursor = 0;
         self.scroll = 0.0;
@@ -144,9 +260,20 @@ impl App {
         }
         self.close_menu();
         self.hide_tooltip();
-        let commands = self.palette_commands();
-        let mut p = Palette { field: TextField::new(TextEdit::new("")), commands, shown: Vec::new(), cursor: 0, scroll: 0.0, opened: Instant::now(), last_hover: None };
-        p.refilter();
+        let mut commands = self.palette_commands();
+        let explorer = self.explorer_shown();
+        if explorer {
+            self.palette_places(&mut commands);
+        }
+        self.palette_recents(&mut commands);
+        // The same place twice (a bookmark that's also in History): the first kept.
+        let mut seen = std::collections::HashSet::new();
+        commands.retain(|c| seen.insert(c.key()));
+        let base = commands.len();
+        let can_search = explorer && crate::licence::pro() && self.searchable_root().is_some();
+        let files = explorer && matches!(self.explorer.place, Some(Place::Folder(_)) | Some(Place::Computer) | Some(Place::Search(..)) | Some(Place::Collection(_)));
+        let mut p = Palette { field: TextField::new(TextEdit::new("")), commands, base, files, can_search, shown: Vec::new(), cursor: 0, scroll: 0.0, opened: Instant::now(), last_hover: None };
+        p.refilter(&self.explorer);
         self.palette = Some(p);
         self.set_ime(true);
         self.restart_caret();
@@ -207,10 +334,45 @@ impl App {
         out
     }
 
+    /// The sidebar's places, every section's (folded or not), as "Go to" commands; not the one showing.
+    fn palette_places(&mut self, out: &mut Vec<Command>) {
+        let here = self.explorer.place.clone();
+        for it in self.sidebar_items() {
+            let SideTarget::Place(p) = it.target else { continue };
+            if here.as_ref().is_some_and(|h| h.same(&p)) {
+                continue;
+            }
+            let mut c = Command::new(it.label, "Go to", Some(it.glyph).filter(|&g| g != 0), Run::Place(p.clone()));
+            c.tint = it.tint.or((it.glyph == 0xE8B7).then_some(FOLDER_TINT));
+            c.detail = match &p {
+                Place::Folder(f) => Some(f.display().to_string()),
+                _ => None,
+            };
+            c.bias = PLACE_BIAS;
+            out.push(c);
+        }
+    }
+
+    /// A Looker View window's recent files (its home page's).
+    fn palette_recents(&self, out: &mut Vec<Command>) {
+        if !self.view_only || !self.settings.recents_enabled {
+            return;
+        }
+        for p in &self.settings.recents {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let mut c = Command::new(name, "Recent", Some(0xE81C), Run::Recent(p.clone()));
+            c.detail = p.parent().map(|f| f.display().to_string());
+            c.bias = FILE_BIAS;
+            out.push(c);
+        }
+    }
+
     /// The commands only keys and buttons have.
     fn palette_extras(&self, out: &mut Vec<Command>, file: bool, explorer: bool) {
         let mut add = |label: &str, group: &'static str, glyph: u16, accel: Option<&str>, run: Extra| {
-            out.push(Command { label: label.into(), group, glyph: Some(glyph), swatch: None, accel: accel.map(String::from), check: None, locked: false, run: Run::Extra(run) });
+            let mut c = Command::new(label.into(), group, Some(glyph), Run::Extra(run));
+            c.accel = accel.map(String::from);
+            out.push(c);
         };
         if explorer {
             if self.explorer.history.can_back() {
@@ -254,7 +416,7 @@ impl App {
     /// Typed text changed: the list again, best first.
     pub(super) fn palette_changed(&mut self) {
         if let Some(p) = &mut self.palette {
-            p.refilter();
+            p.refilter(&self.explorer);
         }
     }
 
@@ -265,7 +427,7 @@ impl App {
             return;
         }
         p.field.edit.type_unit(unit);
-        p.refilter();
+        p.refilter(&self.explorer);
         self.restart_caret();
     }
 
@@ -305,12 +467,8 @@ impl App {
     pub(super) fn palette_run(&mut self, i: usize) {
         let Some(c) = self.palette.as_ref().and_then(|p| p.shown.get(i).and_then(|&k| p.commands.get(k))).cloned() else { return };
         self.close_palette();
-        {
-            let mut r = RECENT.lock().unwrap_or_else(|e| e.into_inner());
-            let k = c.key();
-            r.retain(|x| *x != k);
-            r.insert(0, k);
-            r.truncate(12);
+        if !matches!(c.run, Run::Search(_)) {
+            remember(c.key());
         }
         match c.run {
             Run::Menu(kind, action) => self.dispatch_action(Some(kind), action),
@@ -326,6 +484,31 @@ impl App {
                 Extra::OpenFile => self.open_dialog(),
                 Extra::OpenFolder => self.open_folder_dialog(),
             },
+            Run::Place(p) => {
+                self.explorer.focused = true;
+                self.explorer_commit_fields();
+                self.explorer_crumb(p);
+            }
+            Run::Row(path, vi) => {
+                // Where the row is now (the list may have changed since), then Enter on it.
+                let vi = if self.explorer.row(vi).is_some_and(|r| crate::explorer::same_path(&r.path, &path)) { Some(vi) } else { self.explorer.index_of(&path) };
+                if let Some(vi) = vi {
+                    let e = &mut self.explorer;
+                    e.focused = true;
+                    e.cursor = Some(path.clone());
+                    e.anchor = Some(path.clone());
+                    e.selected = [crate::explorer::norm(&path)].into();
+                    e.reveal = Some(vi);
+                    self.explorer_double_click(vi);
+                }
+            }
+            Run::Recent(path) => self.open(path),
+            Run::Search(q) => {
+                self.explorer.focused = true;
+                self.explorer.filter.edit = TextEdit::new(&q);
+                self.explorer.refilter();
+                self.explorer_search();
+            }
         }
         self.invalidate();
     }
@@ -404,6 +587,8 @@ impl App {
         let first = (p.scroll / ROW_H).floor() as usize;
         let count = (view / ROW_H).ceil() as usize + 1;
         let mut rows = Vec::new();
+        // File rows get Windows' icons (as the list's), drawn once the borrow of the palette is over.
+        let mut icons: Vec<(PathBuf, usize, D2D_RECT_F, bool)> = Vec::new();
         for vi in first..(first + count).min(p.shown.len()) {
             let c = &p.commands[p.shown[vi]];
             let y = list.top + vi as f32 * ROW_H - p.scroll;
@@ -420,10 +605,12 @@ impl App {
             let fg = if on_accent { rgb(raised.on_accent) } else { rgb(raised.text) };
             let soft = if on_accent { gfx::rgba(raised.on_accent, 0.8) } else { rgb(raised.label) };
             let icon = rect(row.left + 10.0, y, 18.0, ROW_H);
-            if let Some(colour) = c.swatch {
+            if let Run::Row(path, at) = &c.run {
+                icons.push((path.clone(), *at, rect(icon.left + 1.0, y + (ROW_H - 16.0) / 2.0, 16.0, 16.0), on_accent));
+            } else if let Some(colour) = c.swatch {
                 g.fill_round(rect(icon.left + 2.0, y + (ROW_H - 14.0) / 2.0, 14.0, 14.0), 7.0, rgb(colour));
             } else if let Some(glyph) = c.glyph {
-                g.text(&[glyph], &g.fonts.body_icons, icon, if on_accent { fg } else { rgb(raised.icon) }, Align::Center);
+                g.text(&[glyph], &g.fonts.body_icons, icon, if on_accent { fg } else { rgb(c.tint.unwrap_or(raised.icon)) }, Align::Center);
             }
             // Right: the key, then a tick for what's on; the group beside the name.
             let mut right = row.right - 12.0;
@@ -453,7 +640,8 @@ impl App {
             ui::label(g, &c.label, &g.fonts.body, rect(lx, y, lw, ROW_H), fg, Align::Left);
             let gx = lx + lw + 10.0;
             if right - gx > 30.0 {
-                ui::label(g, c.group, &g.fonts.caption, rect(gx, y, right - gx, ROW_H), soft, Align::Left);
+                let side = c.detail.as_deref().unwrap_or(c.group);
+                ui::label(g, side, &g.fonts.caption, rect(gx, y, right - gx, ROW_H), soft, Align::Left);
             }
             if c.locked {
                 g.pop_fade();
@@ -464,6 +652,16 @@ impl App {
             let th = (view * view / (p.shown.len() as f32 * ROW_H)).max(24.0);
             let ty = list.top + p.scroll / max * (view - th);
             ui::scroll_thumb(g, rect(card.right - 4.0 - ui::SCROLL_W, ty, ui::SCROLL_W, th), 0.0);
+        }
+        if !icons.is_empty() {
+            g.push_clip(list);
+            for (path, at, ib, lit) in icons {
+                let row = self.explorer.row(at).filter(|r| crate::explorer::same_path(&r.path, &path)).or_else(|| self.explorer.index_of(&path).and_then(|vi| self.explorer.row(vi))).cloned();
+                if let Some(r) = row {
+                    self.draw_row_icon(g, &r, ib, lit, 1.0, None);
+                }
+            }
+            g.pop_clip();
         }
         g.pop_fade();
         for (vi, r) in rows {
@@ -487,31 +685,20 @@ fn flatten_in(out: &mut Vec<Command>, entries: Vec<Entry<Action>>, kind: &MenuKi
         match e {
             Entry::Item(m) if m.enabled => {
                 let under = prefix.map(String::from).or_else(|| heading.clone());
-                out.push(Command {
-                    label: under.map_or(m.label.clone(), |h| format!("{h}: {}", m.label)),
-                    group,
-                    glyph: m.glyph.or(glyph),
-                    swatch: None,
-                    accel: m.accel.map(String::from),
-                    check: m.check,
-                    locked: m.locked,
-                    run: Run::Menu(kind.clone(), m.action),
-                });
+                let mut c = Command::new(under.map_or(m.label.clone(), |h| format!("{h}: {}", m.label)), group, m.glyph.or(glyph), Run::Menu(kind.clone(), m.action));
+                c.accel = m.accel.map(String::from);
+                c.check = m.check;
+                c.locked = m.locked;
+                out.push(c);
             }
             Entry::Sub(g, label, rows) => flatten_in(out, rows, kind, group, Some(&label), g),
             Entry::Swatches(v) => {
                 for (i, (action, colour, on)) in v.into_iter().enumerate() {
                     let name = crate::explorer::COLOURS.get(i).map_or("Colour", |c| c.0);
-                    out.push(Command {
-                        label: format!("Colour label: {name}"),
-                        group,
-                        glyph: None,
-                        swatch: Some(colour),
-                        accel: None,
-                        check: Some(on),
-                        locked: false,
-                        run: Run::Menu(kind.clone(), action),
-                    });
+                    let mut c = Command::new(format!("Colour label: {name}"), group, None, Run::Menu(kind.clone(), action));
+                    c.swatch = Some(colour);
+                    c.check = Some(on);
+                    out.push(c);
                 }
             }
             Entry::Heading(h) => heading = Some(h),
