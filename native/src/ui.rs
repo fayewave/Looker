@@ -916,7 +916,7 @@ impl<A: Copy> Dialog<A> {
 pub const FIELD_H: f32 = 30.0;
 /// A dialog's text box is at least this wide (the rename box).
 const FIELD_MIN_W: f32 = 320.0;
-const FIELD_PAD: f32 = 9.0;
+pub const FIELD_PAD: f32 = 9.0;
 const FIELD_CLEAR_W: f32 = 26.0;
 
 // --- The caret: VEIL's launcher's typing streak and fade --------------------------------------

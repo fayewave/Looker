@@ -483,7 +483,9 @@ impl App {
             let cap = if matches!(layout, Layout::Icons(_) | Layout::Tiles) { 256.0 } else { 48.0 };
             self.draw_row_icon_sized(g, &r, ib, lit, faded, meta.as_ref(), cap);
             if renaming {
-                let fr = rect(name_r.left - 2.0, name_r.top + if matches!(layout, Layout::Icons(_)) { 0.0 } else { (name_r.bottom - name_r.top - 22.0) / 2.0 }, name_r.right - name_r.left + 4.0, 22.0);
+                // Beside an icon (not under one) its text starts where the name was.
+                let pad = if matches!(layout, Layout::Icons(_)) { 2.0 } else { crate::ui::FIELD_PAD };
+                let fr = rect(name_r.left - pad, name_r.top + if matches!(layout, Layout::Icons(_)) { 0.0 } else { (name_r.bottom - name_r.top - 22.0) / 2.0 }, name_r.right - name_r.left + pad + 2.0, 22.0);
                 self.hits.add(Hit::ExplorerRename, fr);
                 let focused_field = self.explorer.field == Some(EField::Rename);
                 if let Some((_, f)) = self.explorer.rename.as_mut() {

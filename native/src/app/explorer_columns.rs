@@ -835,8 +835,9 @@ impl App {
             let tx = row.left + icon_w + 14.0;
             let renaming = active && self.explorer.rename.as_ref().is_some_and(|(p, _)| explorer::same_path(p, &r.path));
             if renaming {
-                // As tall as the row.
-                let fr = rect(tx - 4.0, row.top, (row.right - 4.0 - (tx - 4.0)).max(40.0), rh);
+                // As tall as the row, its text exactly where the name was (it jumped right).
+                let left = tx - crate::ui::FIELD_PAD;
+                let fr = rect(left, row.top, (row.right - 4.0 - left).max(40.0), rh);
                 self.hits.add(Hit::ExplorerRename, fr);
                 let focused_field = self.explorer.field == Some(super::explorer::EField::Rename);
                 if let Some((_, f)) = self.explorer.rename.as_mut() {
