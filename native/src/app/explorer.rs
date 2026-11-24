@@ -2798,7 +2798,10 @@ impl App {
         if self.explorer.selected.len() > 1 {
             let keep = self.explorer.cursor.clone();
             self.explorer.selected = keep.iter().map(|p| explorer::norm(p)).collect();
-        } else if self.browsing() {
+        } else if self.browsing() && self.viewer.current.is_some() {
+            // Only with a file to step out to: with none, browse mode's way out was the bare viewer's empty
+            // toolbar across the window and the explorer squeezed into its card (2026-11-24, after a search
+            // from the command palette: Ctrl+B already refused it).
             self.leave_browse();
         } else {
             self.explorer.focused = false;

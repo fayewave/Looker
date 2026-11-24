@@ -367,7 +367,7 @@ impl App {
             return self.hits.rect_of(Hit::PickerHex);
         }
         if self.palette.is_some() && self.dialog.is_none() {
-            return self.hits.rect_of(Hit::PaletteField);
+            return self.palette.as_ref().map(|p| p.text_box);
         }
         if self.batch_open() && self.dialog.is_none() {
             return self.batch_field_rect();

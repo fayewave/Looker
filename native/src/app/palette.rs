@@ -26,9 +26,18 @@ use crate::explorer::Place;
 use crate::textedit::TextEdit;
 use crate::ui::{Entry, TextField};
 
-const MAX_W: f32 = 640.0;
-const PAD: f32 = 10.0;
+/// The card's width until its edges are dragged (`Settings::palette_width` then), and the narrowest it goes.
+const DEFAULT_W: f32 = 640.0;
+const MIN_W: f32 = 360.0;
+/// Room round the box and the rows inside the card (the box is a row's width and height).
+const INSET: f32 = 6.0;
 const ROW_H: f32 = 34.0;
+/// Where a row's name starts from its left (icon 10 in, 18 wide, 10 after): the box's text lines up with it.
+const TEXT_X: f32 = 38.0;
+/// How wide each edge's grip is (half inside the card, half out).
+const EDGE_GRIP: f32 = 10.0;
+/// How fast an edge not under the pointer glides to where centring puts it (time constant).
+const EDGE_TAU: f32 = 0.07;
 const MAX_ROWS: usize = 10;
 const PLACEHOLDER: &str = "Type a command, a place or a file";
 /// File results listed at most, and names scored at most once the cheap test has passed them (a huge folder and
@@ -121,6 +130,15 @@ pub(super) struct Palette {
     opened: Instant,
     /// The row the pointer was last over: moving onto another moves the cursor there.
     last_hover: Option<usize>,
+    /// The width its edges were dragged to, centred in the window (`Settings::palette_width`, 0 = `DEFAULT_W`).
+    width: f32,
+    /// The edges as drawn (left, right), gliding to the centred ones; None until the first frame.
+    edges: Option<(f32, f32)>,
+    last_frame: Instant,
+    /// An edge being dragged: which (0 left, 1 right), where the press was, and the width then.
+    resize: Option<(u8, f32, f32)>,
+    /// Where the box's text is drawn (the caret's maths: `active_field_rect`).
+    pub(super) text_box: D2D_RECT_F,
 }
 
 /// Commands picked, latest first (by `Command::key`), read from `palette-recent.txt` the first time.
@@ -232,18 +250,50 @@ impl Palette {
         self.shown.len().clamp(1, MAX_ROWS)
     }
 
+    /// The centred edges for the width asked for, in a window `ww` wide.
+    fn target_edges(&self, ww: f32) -> (f32, f32) {
+        let w = self.target_width(ww);
+        ((ww - w) / 2.0, (ww + w) / 2.0)
+    }
+
+    fn target_width(&self, ww: f32) -> f32 {
+        let want = if self.width > 0.0 { self.width } else { DEFAULT_W };
+        want.min(ww - 32.0).max(MIN_W.min(ww - 16.0)).max(200.0)
+    }
+
+    /// Eases the drawn edges toward the centred ones (the one being dragged stays under the pointer). Returns
+    /// whether they're still moving.
+    fn settle_edges(&mut self, ww: f32) -> bool {
+        let dt = self.last_frame.elapsed().as_secs_f32().min(0.1);
+        self.last_frame = Instant::now();
+        let (tl, tr) = self.target_edges(ww);
+        let (mut l, mut r) = self.edges.unwrap_or((tl, tr));
+        let k = if crate::motion::enabled() { 1.0 - (-dt / EDGE_TAU).exp() } else { 1.0 };
+        l += (tl - l) * k;
+        r += (tr - r) * k;
+        match self.resize {
+            Some((0, ..)) => l = tl,
+            Some(_) => r = tr,
+            None => {}
+        }
+        let moving = (l - tl).abs() > 0.2 || (r - tr).abs() > 0.2;
+        self.edges = Some(if moving { (l, r) } else { (tl, tr) });
+        moving
+    }
+
     fn layout(&self, g: &Gfx, window: D2D_RECT_F) -> (D2D_RECT_F, D2D_RECT_F, D2D_RECT_F) {
         let ww = window.right - window.left;
         let wh = window.bottom - window.top;
-        let w = MAX_W.min(ww - 32.0).max(280.0);
+        let (l, r) = self.edges.unwrap_or_else(|| self.target_edges(ww));
         let rows = self.rows().min((((wh - 120.0) / ROW_H).floor() as usize).max(3));
         let list_h = rows as f32 * ROW_H;
-        let h = PAD + ui::FIELD_H + 8.0 + list_h + PAD;
-        let x = g.snap(window.left + (ww - w) / 2.0);
+        let h = INSET + ROW_H + INSET + list_h + INSET;
+        let x = g.snap(window.left + l);
+        let w = g.snap(window.left + r) - x;
         let y = g.snap(window.top + (wh * 0.12).clamp(48.0, 120.0));
         let card = rect(x, y, w, h);
-        let field = rect(x + PAD, y + PAD, w - PAD * 2.0, ui::FIELD_H);
-        let list = rect(x + PAD - 4.0, field.bottom + 8.0, w - (PAD - 4.0) * 2.0, list_h);
+        let field = rect(x + INSET, y + INSET, w - INSET * 2.0, ROW_H);
+        let list = rect(x + INSET, field.bottom + INSET, w - INSET * 2.0, list_h);
         (card, field, list)
     }
 
@@ -260,6 +310,7 @@ impl App {
         }
         self.close_menu();
         self.hide_tooltip();
+        self.palette_closing = None;
         let mut commands = self.palette_commands();
         let explorer = self.explorer_shown();
         if explorer {
@@ -272,7 +323,24 @@ impl App {
         let base = commands.len();
         let can_search = explorer && crate::licence::pro() && self.searchable_root().is_some();
         let files = explorer && matches!(self.explorer.place, Some(Place::Folder(_)) | Some(Place::Computer) | Some(Place::Search(..)) | Some(Place::Collection(_)));
-        let mut p = Palette { field: TextField::new(TextEdit::new("")), commands, base, files, can_search, shown: Vec::new(), cursor: 0, scroll: 0.0, opened: Instant::now(), last_hover: None };
+        let width = self.settings.palette_width;
+        let mut p = Palette {
+            field: TextField::new(TextEdit::new("")),
+            commands,
+            base,
+            files,
+            can_search,
+            shown: Vec::new(),
+            cursor: 0,
+            scroll: 0.0,
+            opened: Instant::now(),
+            last_hover: None,
+            width,
+            edges: None,
+            last_frame: Instant::now(),
+            resize: None,
+            text_box: rect(0.0, 0.0, 0.0, 0.0),
+        };
         p.refilter(&self.explorer);
         self.palette = Some(p);
         self.set_ime(true);
@@ -280,8 +348,11 @@ impl App {
         self.invalidate();
     }
 
+    /// Closes it: it fades and shrinks away as it came (`palette_closing`, drawn with no hits).
     pub(super) fn close_palette(&mut self) {
-        if self.palette.take().is_some() {
+        if let Some(mut p) = self.palette.take() {
+            p.resize = None;
+            self.palette_closing = Some((p, Instant::now()));
             self.text_drag = None;
             self.caret_rect = None;
             self.set_ime(false);
@@ -537,17 +608,39 @@ impl App {
 
     /// Draws the palette (from `draw_overlays`). Returns whether it's still moving.
     pub(super) fn draw_palette(&mut self, g: &Gfx) -> bool {
-        let Some(p) = &self.palette else { return false };
+        if self.palette.is_some() {
+            return self.draw_palette_card(g, None);
+        }
+        // Closing: drawn fading out (as itself, briefly back in `palette`), taking no presses.
+        let Some((p, at)) = self.palette_closing.take() else { return false };
+        let t = crate::motion::progress(at);
+        if t >= 1.0 {
+            return false;
+        }
+        self.palette = Some(p);
+        self.draw_palette_card(g, Some(1.0 - t));
+        let p = self.palette.take();
+        self.palette_closing = p.map(|p| (p, at));
+        true
+    }
+
+    /// The card, at `closing`'s opacity when it's on its way out (no hits, hover or caret then).
+    fn draw_palette_card(&mut self, g: &Gfx, closing: Option<f32>) -> bool {
         let (w, h) = self.size_dip();
         let window = rect(0.0, 0.0, w, h);
+        let Some(p) = &mut self.palette else { return false };
+        let mut moving = closing.is_none() && p.settle_edges(w);
         let (card, field, list) = p.layout(g, window);
         let max = p.max_scroll(list);
-        self.hits.add(Hit::PaletteSurface, window);
-        self.hits.add(Hit::PaletteCard, card);
-        self.hits.add(Hit::PaletteField, field);
-        let field_hover = self.state(Hit::PaletteField, true).hover;
+        let live = closing.is_none();
+        if live {
+            self.hits.add(Hit::PaletteSurface, window);
+            self.hits.add(Hit::PaletteCard, card);
+            self.hits.add(Hit::PaletteField, field);
+        }
+        let field_hover = if live { self.state(Hit::PaletteField, true).hover } else { 0.0 };
         let hover_row = match self.hover {
-            Some(Hit::PaletteRow(i)) => Some(i as usize),
+            Some(Hit::PaletteRow(i)) if live => Some(i as usize),
             _ => None,
         };
         let Some(p) = &mut self.palette else { return false };
@@ -567,7 +660,8 @@ impl App {
             p.scroll = top + ROW_H - view;
         }
         p.scroll = p.scroll.clamp(0.0, max);
-        let e = crate::motion::progress(p.opened);
+        let e = closing.unwrap_or_else(|| crate::motion::progress(p.opened));
+        moving |= live && e < 1.0;
         let raised = theme::raised();
         // A light smoke: the window stays readable round it.
         g.fill(window, gfx::rgba(0x000000, 0.28 * e));
@@ -575,9 +669,16 @@ impl App {
         ui::shadow(g, card, 10.0);
         g.fill_round(card, 10.0, rgb(raised.popup));
         ui::stroke(g, card, 10.0, rgb(raised.divider));
-        let caret = p.field.draw(g, field, raised, true, field_hover, None);
+        // The box: as wide and tall as a row, its magnifier where the rows' icons are and its text where their
+        // names start.
+        g.fill_round(field, 6.0, rgb(raised.field));
+        ui::stroke(g, field, 6.0, theme::mix(raised.divider, raised.accent, if live { 1.0 } else { field_hover * 0.5 }));
+        g.text(&[0xE721], &g.fonts.body_icons, rect(field.left + 10.0, field.top, 18.0, ROW_H), rgb(raised.icon), Align::Center);
+        let text_box = rect(field.left + TEXT_X - 9.0, field.top, field.right - field.left - TEXT_X, ROW_H);
+        p.text_box = text_box;
+        let caret = p.field.draw_text(g, text_box, raised, live, None);
         if p.field.edit.units().is_empty() {
-            let tr = rect(field.left + 10.0, field.top, field.right - field.left - 20.0, field.bottom - field.top);
+            let tr = rect(field.left + TEXT_X, field.top, field.right - field.left - TEXT_X - 10.0, ROW_H);
             ui::label(g, PLACEHOLDER, &g.fonts.body, tr, rgb(raised.placeholder), Align::Left);
         }
         g.push_clip(list);
@@ -664,12 +765,69 @@ impl App {
             g.pop_clip();
         }
         g.pop_fade();
+        if !live {
+            return true;
+        }
         for (vi, r) in rows {
             let clipped = rect(r.left, r.top.max(list.top), r.right - r.left, (r.bottom.min(list.bottom) - r.top.max(list.top)).max(0.0));
             self.hits.add(Hit::PaletteRow(vi as u16), clipped);
         }
+        // The edges drag to resize it (over the rows' ends: last added wins).
+        self.hits.add(Hit::PaletteEdge(0), rect(card.left - EDGE_GRIP / 2.0, card.top, EDGE_GRIP, card.bottom - card.top));
+        self.hits.add(Hit::PaletteEdge(1), rect(card.right - EDGE_GRIP / 2.0, card.top, EDGE_GRIP, card.bottom - card.top));
         self.caret_rect = caret;
-        e < 1.0
+        moving
+    }
+
+    /// A press on an edge: it follows the pointer, the card staying centred (the other edge glides after it).
+    pub(super) fn palette_edge_down(&mut self, side: u8, x: f32) {
+        let (w, _) = self.size_dip();
+        if let Some(p) = &mut self.palette {
+            let width = p.target_width(w);
+            p.width = width;
+            p.resize = Some((side, x, width));
+        }
+    }
+
+    pub(super) fn palette_resizing(&self) -> bool {
+        self.palette.as_ref().is_some_and(|p| p.resize.is_some())
+    }
+
+    pub(super) fn palette_edge_move(&mut self, x: f32) {
+        let (w, _) = self.size_dip();
+        let Some(p) = &mut self.palette else { return };
+        let Some((side, from, width)) = p.resize else { return };
+        // Centred, an edge moving by d makes the card 2d wider.
+        let d = if side == 0 { from - x } else { x - from };
+        p.width = (width + 2.0 * d).clamp(MIN_W.min(w - 16.0), (w - 32.0).max(MIN_W.min(w - 16.0)));
+        self.invalidate();
+    }
+
+    /// The drag ends: the width is kept for next time (every window's).
+    pub(super) fn palette_edge_up(&mut self) {
+        let Some(p) = &mut self.palette else { return };
+        if p.resize.take().is_none() {
+            return;
+        }
+        let width = p.width.round();
+        if (self.settings.palette_width - width).abs() >= 1.0 {
+            self.settings.palette_width = width;
+            settings::save(&self.settings);
+        }
+        self.invalidate();
+    }
+
+    /// A double-click on an edge: back to the width it started at.
+    pub(super) fn palette_edge_reset(&mut self) {
+        if let Some(p) = &mut self.palette {
+            p.width = DEFAULT_W;
+            p.resize = None;
+        }
+        if self.settings.palette_width != 0.0 {
+            self.settings.palette_width = 0.0;
+            settings::save(&self.settings);
+        }
+        self.invalidate();
     }
 }
 

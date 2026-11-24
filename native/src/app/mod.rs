@@ -487,6 +487,8 @@ enum Hit {
     PaletteCard,
     PaletteField,
     PaletteRow(u16),
+    /// The card's left (0) or right (1) edge: drags to resize it.
+    PaletteEdge(u8),
     /// A dialog's text box, and its clear button.
     DialogField,
     DialogFieldClear,
@@ -880,6 +882,8 @@ pub struct App {
     batch: Option<batchrename::BatchRename>,
     /// The command palette (app/palette.rs), while open.
     palette: Option<palette::Palette>,
+    /// The palette just closed, fading out (drawn, never pressed).
+    palette_closing: Option<(palette::Palette, std::time::Instant)>,
     /// The other window a tab dragged out of this one is over (app/tabmove.rs).
     tab_out_target: Option<isize>,
     /// Clockwise quarter turns of the unsaved rotation preview.
@@ -2014,6 +2018,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             extracting: None,
             batch: None,
             palette: None,
+            palette_closing: None,
             tab_out_target: None,
             turns: 0,
             saving_rotation: false,

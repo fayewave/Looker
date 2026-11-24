@@ -427,6 +427,7 @@ impl App {
 
             Hit::PaletteField => Info::edit("Command palette", self.palette_a11y(h).unwrap_or_default()),
             Hit::PaletteRow(_) => Info { focusable: true, ..Info::button(self.palette_a11y(h)?) },
+            Hit::PaletteEdge(_) => return None,
 
             Hit::ExplorerFilterMenu => Info { focusable: true, ..Info::button("Filter by kind, size or date modified") },
             Hit::BatchField(_) | Hit::BatchToggle(_) | Hit::BatchButton(_) | Hit::BatchList => {

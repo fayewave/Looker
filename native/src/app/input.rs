@@ -268,6 +268,9 @@ impl App {
                     if self.text_drag.is_some() {
                         self.field_drag(x);
                     }
+                    if self.palette_resizing() {
+                        self.palette_edge_move(x);
+                    }
                     if self.info_card.drag.is_some() {
                         self.info_grip_drag(x);
                     }
@@ -450,6 +453,8 @@ impl App {
                     let cursor = match hover {
                         // The zoom level drags left and right (all the way through a drag, wherever the pointer goes).
                         _ if self.zoom_scrub.is_some_and(|(_, moved)| moved) => IDC_SIZEWE,
+                        _ if self.palette_resizing() => IDC_SIZEWE,
+                        Some(Hit::PaletteEdge(_)) => IDC_SIZEWE,
                         Some(Hit::Tool(Tool::Zoom)) if self.tool_enabled(Tool::Zoom) => IDC_SIZEWE,
                         Some(Hit::InfoGrip | Hit::ExplorerGrip | Hit::ColEdge(_) | Hit::ColumnEdge(_) | Hit::SidebarGrip) => IDC_SIZEWE,
                         Some(Hit::PaneSplitter(i)) => if self.splitter_across(i) { IDC_SIZEWE } else { IDC_SIZENS },
@@ -602,8 +607,10 @@ impl App {
                     self.pressed = h;
                     // The command palette has every press while it's open: its box takes the caret.
                     if self.palette.is_some() {
-                        if h == Some(Hit::PaletteField) {
-                            self.field_press(x, false);
+                        match h {
+                            Some(Hit::PaletteField) => self.field_press(x, false),
+                            Some(Hit::PaletteEdge(side)) => self.palette_edge_down(side, x),
+                            _ => {}
                         }
                         return Some(LRESULT(0));
                     }
@@ -720,6 +727,7 @@ impl App {
                     let scrubbed = self.zoom_scrub.take().is_some_and(|(_, moved)| moved);
                     self.motion_release();
                     self.text_drag = None;
+                    self.palette_edge_up();
                     self.info_grip_release();
                     self.strip_grip_release();
                     self.explorer_grip_release();
@@ -1139,6 +1147,10 @@ impl App {
                         }
                     }
                     if self.palette.is_some() {
+                        if let Some(Hit::PaletteEdge(_)) = self.hit(x, y) {
+                            self.palette_edge_reset();
+                            return Some(LRESULT(0));
+                        }
                         if self.hit(x, y) == Some(Hit::PaletteField) {
                             self.pressed = Some(Hit::PaletteField);
                             SetCapture(self.hwnd);
