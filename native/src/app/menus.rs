@@ -10,7 +10,7 @@ use crate::ui::{Entry, Menu, MenuItem};
 pub(super) enum Action {
     /// Looker's menu (the title bar's icon): open Settings.
     OpenSettings,
-    /// Looker's menu and Ctrl+Shift+P: the command palette (app/palette.rs).
+    /// Looker's menu and Alt+Space (or Ctrl+Shift+P): the command palette (app/palette.rs).
     CommandPalette,
     /// Looker's menu and Ctrl+N: a new window (app/multi.rs).
     /// Looker's menu: an explorer window (Looker Pro's; free Looker offers Pro), and a Looker View window at its home page.
@@ -931,7 +931,7 @@ impl App {
             super::explorer_ops::locked_if(item(Action::NewExplorerWindow, 0xEC50, "New Explorer window", pro.then_some("Ctrl+N"), true), !pro),
             item(Action::NewViewerWindow, 0xE78B, "New Viewer window", (!pro).then_some("Ctrl+N"), true),
             Entry::Separator,
-            item(Action::CommandPalette, 0xE721, "Command palette", Some("Ctrl+Shift+P"), true),
+            item(Action::CommandPalette, 0xE721, "Command palette", Some("Alt+Space"), true),
             item(Action::OpenSettings, 0xE713, "Settings", Some("Ctrl+,"), true),
         ]
     }

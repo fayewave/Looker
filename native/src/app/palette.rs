@@ -1,5 +1,6 @@
-//! The command palette (Ctrl+Shift+P, or Looker's menu; 3.1.105.0, EXPLORER-PLAN step 4): a card near the window's
-//! top with a box to type in and every command that can run now, best match first (`crate::palette::score`).
+//! The command palette (Alt+Space since 3.1.109.0, Ctrl+Shift+P too, or Looker's menu; 3.1.105.0, EXPLORER-PLAN step
+//! 4): a card near the window's top with a box to type in and every command that can run now, best match first
+//! (`crate::palette::score`).
 //!
 //! Its commands are the menus' own, read from them as they'd open now (the viewer's right-click menu, the
 //! explorer's for the picked rows, the list's, the Layout and Folders and files menus, the front tab's, Sort,
@@ -302,7 +303,7 @@ impl Palette {
 }
 
 impl App {
-    /// Ctrl+Shift+P, or Looker's menu: the palette, its commands read from the menus as they stand now.
+    /// Alt+Space (or Ctrl+Shift+P), or Looker's menu: the palette, its commands read from the menus as they stand now.
     pub(super) fn open_palette(&mut self) {
         if self.gfx.is_none() || self.page_open() || self.dialog.is_some() || self.batch.is_some() {
             return;

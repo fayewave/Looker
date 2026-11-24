@@ -1403,6 +1403,19 @@ impl App {
                     }
                     Some(LRESULT(0))
                 }
+                // Alt+Space: the command palette (2026-11-24; Ctrl+Shift+P still works), again to close it. Never
+                // Windows' window menu: the key, its WM_SYSCHAR and the SC_KEYMENU those would make are all kept from
+                // DefWindowProc.
+                WM_SYSKEYDOWN if VIRTUAL_KEY(wp.0 as u16) == VK_SPACE => {
+                    if self.palette.is_some() {
+                        self.close_palette();
+                    } else {
+                        self.open_palette();
+                    }
+                    Some(LRESULT(0))
+                }
+                WM_SYSCHAR if wp.0 == ' ' as usize => Some(LRESULT(0)),
+                WM_SYSCOMMAND if (wp.0 & 0xFFF0) == 0xF100 && lp.0 == ' ' as isize => Some(LRESULT(0)),
                 // Alt mid-drag makes shortcuts: the card says so, and it doesn't open the window menu.
                 WM_SYSKEYDOWN | WM_SYSKEYUP if VIRTUAL_KEY(wp.0 as u16) == VK_MENU && self.explorer.row_drag.as_ref().is_some_and(|d| d.active) => {
                     self.invalidate();
