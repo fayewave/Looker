@@ -1,4 +1,4 @@
-//! Multi-page documents (PDF), the C# `PdfLayout` / `PdfPageSet` pair: the pages laid out as one horizontal
+//! Multi-page documents (PDF, Word), the C# `PdfLayout` / `PdfPageSet` pair: the pages laid out as one horizontal
 //! strip, and a thread that renders the pages the viewport draws, one at a time.
 //!
 //! The strip is the "image" the zoom works on and one page is its focus (see `View::set_focus`). Only pages
@@ -162,13 +162,28 @@ impl Drop for Renderer {
     }
 }
 
+/// A document the page thread has open.
+enum Doc {
+    Pdf(windows::Data::Pdf::PdfDocument),
+    Word(crate::imaging::docx::WordDoc),
+}
+
+impl Doc {
+    fn open(path: &std::path::Path) -> Option<Doc> {
+        match crate::format::sniff_file(path) {
+            crate::format::Format::Docx => crate::imaging::docx::open(path).ok().map(Doc::Word),
+            _ => crate::imaging::pdf::open(path).ok().map(Doc::Pdf),
+        }
+    }
+}
+
 fn worker(s: &Shared) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
     let factory: Option<IWICImagingFactory> = unsafe { CoCreateInstance(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER).ok() };
     // The open document: consecutive pages of one file don't re-read it.
-    let mut open: Option<((PathBuf, u64), windows::Data::Pdf::PdfDocument)> = None;
+    let mut open: Option<((PathBuf, u64), Doc)> = None;
     loop {
         let req = {
             let mut q = s.queue.lock().unwrap();
@@ -191,10 +206,11 @@ fn worker(s: &Shared) {
         };
         let file = (req.key.path.clone(), req.key.stamp);
         if open.as_ref().is_none_or(|(f, _)| *f != file) {
-            open = crate::imaging::pdf::open(&req.key.path).ok().map(|d| (file, d));
+            open = Doc::open(&req.key.path).map(|d| (file, d));
         }
         let result = match (&factory, &open) {
-            (Some(f), Some((_, doc))) => crate::imaging::pdf::render(f, doc, req.page as u32, req.w, req.h),
+            (Some(f), Some((_, Doc::Pdf(doc)))) => crate::imaging::pdf::render(f, doc, req.page as u32, req.w, req.h),
+            (Some(f), Some((_, Doc::Word(doc)))) => crate::imaging::docx::render(f, doc, req.page, req.w, req.h),
             (None, _) => Err("WIC is unavailable".into()),
             (_, None) => Err("the document didn't open".into()),
         };

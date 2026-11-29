@@ -547,7 +547,7 @@ impl App {
             && self.can_rotate()
             && !self.text_shown()
             && !self.archive_shown()
-            && self.viewer.current_entry().is_some_and(|e| e.frames.borrow().len() == 1 && !matches!(e.format, format::Format::Text | format::Format::Archive | format::Format::Pdf))
+            && self.viewer.current_entry().is_some_and(|e| e.frames.borrow().len() == 1 && !matches!(e.format, format::Format::Text | format::Format::Archive | format::Format::Pdf | format::Format::Docx))
     }
 
     /// Edit mode: the panel and the crop frame, the cards and bars put aside.

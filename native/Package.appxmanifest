@@ -15,7 +15,7 @@
   <Identity
     Name="fayewave.Looker-PhotoViewer"
     Publisher="CN=75645224-1CB5-47AA-A845-256EA45E9908"
-    Version="3.1.112.0"
+    Version="3.1.113.0"
     ProcessorArchitecture="x64" />
 
 
@@ -437,6 +437,38 @@
             <uap:Logo>Assets\FileIcons\hdr.png</uap:Logo>
             <uap:InfoTip>Open with Looker</uap:InfoTip>
             <uap:SupportedFileTypes><uap:FileType>.hdr</uap:FileType></uap:SupportedFileTypes>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="docx">
+            <uap:DisplayName>Word document</uap:DisplayName>
+            <uap:Logo>Assets\FileIcons\docx.png</uap:Logo>
+            <uap:InfoTip>Open with Looker</uap:InfoTip>
+            <uap:SupportedFileTypes><uap:FileType>.docx</uap:FileType></uap:SupportedFileTypes>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="docm">
+            <uap:DisplayName>Word macro-enabled document</uap:DisplayName>
+            <uap:Logo>Assets\FileIcons\docm.png</uap:Logo>
+            <uap:InfoTip>Open with Looker</uap:InfoTip>
+            <uap:SupportedFileTypes><uap:FileType>.docm</uap:FileType></uap:SupportedFileTypes>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="dotx">
+            <uap:DisplayName>Word template</uap:DisplayName>
+            <uap:Logo>Assets\FileIcons\dotx.png</uap:Logo>
+            <uap:InfoTip>Open with Looker</uap:InfoTip>
+            <uap:SupportedFileTypes><uap:FileType>.dotx</uap:FileType></uap:SupportedFileTypes>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="dotm">
+            <uap:DisplayName>Word macro-enabled template</uap:DisplayName>
+            <uap:Logo>Assets\FileIcons\dotm.png</uap:Logo>
+            <uap:InfoTip>Open with Looker</uap:InfoTip>
+            <uap:SupportedFileTypes><uap:FileType>.dotm</uap:FileType></uap:SupportedFileTypes>
           </uap:FileTypeAssociation>
         </uap:Extension>
         <uap:Extension Category="windows.fileTypeAssociation">

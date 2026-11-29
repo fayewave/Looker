@@ -804,8 +804,10 @@ pub fn full_image(path: &Path, page: usize) -> Option<Image> {
         return r;
     }
     let f = wic()?;
-    if format::sniff_file(path) == Format::Pdf {
-        let (width, height, pixels) = imaging::pdf::render_page_of(&f, path, page)
+    let kind = format::sniff_file(path);
+    if matches!(kind, Format::Pdf | Format::Docx) {
+        let rendered = if kind == Format::Pdf { imaging::pdf::render_page_of(&f, path, page) } else { imaging::docx::render_page_of(&f, path, page) };
+        let (width, height, pixels) = rendered
             .map_err(|e| crate::trace::mark(format!("page render failed: {e}")))
             .ok()?;
         return Some(Image { width, height, pixels });
@@ -824,7 +826,7 @@ pub fn full_image_own_space(path: &Path) -> Option<(Image, Option<Vec<u8>>)> {
         return r;
     }
     let f = wic()?;
-    if format::sniff_file(path) == Format::Pdf {
+    if matches!(format::sniff_file(path), Format::Pdf | Format::Docx) {
         return full_image(path, 0).map(|i| (i, None));
     }
     let d = imaging::decode_own_space(&f, path).map_err(|e| crate::trace::mark(format!("full decode failed: {e}"))).ok()?;

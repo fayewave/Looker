@@ -23,7 +23,7 @@ keeps itself up to date.
 ## Viewer
 
 - Opens in a blink, with the next files in the folder already loaded.
-- Photos, camera RAW, video, audio, PDFs, archives, 3D models and code: 288 file types.
+- Photos, camera RAW, video, audio, PDFs, Word documents, archives, 3D models and code: 288 file types.
 - Zoom up to 25600 %, fullscreen, slideshow and a thumbnail strip.
 - Info panel with EXIF and a histogram; edit titles, keywords and ratings.
 - Crop, straighten, and adjust light and colour (`E`).
@@ -83,7 +83,7 @@ Get it on [veil.page](https://veil.page/looker/buy), then paste the key into Set
   tracker modules and game audio
 - **Subtitles:** SRT, ASS/SSA, WebVTT, PGS, VobSub, DVB, teletext, closed captions and more
 - **Archives:** ZIP, 7z, RAR, TAR, gzip, bzip2, xz, Zstandard, CAB, ISO, comic books
-- **Documents:** PDF, text, Markdown, JSON, XML, YAML, TOML, INI, CSV and source code
+- **Documents:** PDF, Word (.docx), text, Markdown, JSON, XML, YAML, TOML, INI, CSV and source code
 - **3D:** OBJ, STL, PLY, 3MF, glTF
 
 </details>

@@ -12,6 +12,7 @@ pub mod heif;
 pub mod mtl;
 pub mod vtf;
 pub mod pdf;
+pub mod docx;
 mod raster;
 pub mod raw;
 pub mod svg;
@@ -133,6 +134,7 @@ enum Step {
     Float,
     Xcf,
     Pdf,
+    Docx,
     /// A text file's first page (its thumbnail; on screen it's the editor).
     Text,
     /// A Source engine texture (vtf.rs).
@@ -186,6 +188,7 @@ fn plan(f: Format) -> &'static [Step] {
         Format::Xcf => &[Xcf],
         // Magick can't read PDF without Ghostscript; the inbox renderer is the only option.
         Format::Pdf => &[Pdf],
+        Format::Docx => &[Docx],
         Format::Text => &[Text],
         Format::Vtf => &[Vtf],
         Format::Mtl => &[Mtl],
@@ -222,6 +225,7 @@ fn run(f: &IWICImagingFactory, step: Step, path: &Path, box_w: u32, box_h: u32, 
         Step::Float => fallback::float_image(f, path, box_w, box_h).map(Some),
         Step::Xcf => fallback::xcf(f, path, box_w, box_h).map(Some),
         Step::Pdf => pdf::decode(f, path, box_w, box_h).map(Some),
+        Step::Docx => docx::decode(f, path, box_w, box_h).map(Some),
         Step::Text => text::decode(f, path, box_w, box_h).map(Some),
         Step::Vtf => vtf::decode_file(path, box_w, box_h).map(Some),
         Step::Mtl => mtl::decode(f, path, box_w, box_h).map(Some),
