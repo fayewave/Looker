@@ -508,7 +508,8 @@ impl App {
                 return parts;
             }
             if c.pages > 0 {
-                parts.push((4, if c.pages == 1 { "1 page".into() } else { format!("{} pages", c.pages) }));
+                let unit = if c.format == format::Format::Slides { "slide" } else { "page" };
+                parts.push((4, if c.pages == 1 { format!("1 {unit}") } else { format!("{} {unit}s", c.pages) }));
             }
             let (w, h) = self.current_dims().unwrap_or((c.native_w, c.native_h));
             // An audio file: its format and length (its cover's size means nothing here); an archive: how many files

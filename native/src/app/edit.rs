@@ -547,7 +547,7 @@ impl App {
             && self.can_rotate()
             && !self.text_shown()
             && !self.archive_shown()
-            && self.viewer.current_entry().is_some_and(|e| e.frames.borrow().len() == 1 && !matches!(e.format, format::Format::Text | format::Format::Archive | format::Format::Pdf | format::Format::Docx | format::Format::Sheet))
+            && self.viewer.current_entry().is_some_and(|e| e.frames.borrow().len() == 1 && !matches!(e.format, format::Format::Text | format::Format::Archive | format::Format::Pdf | format::Format::Docx | format::Format::Slides | format::Format::Sheet))
     }
 
     /// Edit mode: the panel and the crop frame, the cards and bars put aside.
@@ -1685,7 +1685,7 @@ pub(super) fn editable_format(path: &std::path::Path) -> bool {
 /// `editable_format` by the format itself: a still picture (the toolbar's Rotate and Edit are for these only).
 pub(super) fn editable_kind(f: format::Format) -> bool {
     use format::Format as F;
-    !matches!(f, F::Unknown | F::Pdf | F::Docx | F::Sheet | F::Mtl | F::Text | F::Model | F::Video | F::Audio | F::Archive)
+    !matches!(f, F::Unknown | F::Pdf | F::Docx | F::Slides | F::Sheet | F::Mtl | F::Text | F::Model | F::Video | F::Audio | F::Archive)
 }
 
 pub(super) fn is_edit_hit(h: Hit) -> bool {

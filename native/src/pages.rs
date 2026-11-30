@@ -1,4 +1,4 @@
-//! Multi-page documents (PDF, Word), the C# `PdfLayout` / `PdfPageSet` pair: the pages laid out as one column, top
+//! Multi-page documents (PDF, Word, PowerPoint), the C# `PdfLayout` / `PdfPageSet` pair: the pages laid out as one column, top
 //! to bottom (side by side until 2026-11-30, the author: scroll down through a document as in a PDF reader), and a thread
 //! that renders the pages the viewport draws, one at a time.
 //!
@@ -166,14 +166,15 @@ impl Drop for Renderer {
 /// A document the page thread has open.
 enum Doc {
     Pdf(windows::Data::Pdf::PdfDocument),
-    Word(crate::imaging::docx::WordDoc),
+    /// A Word document or a presentation, laid out by Looker.
+    Office(crate::imaging::OfficeDoc),
 }
 
 impl Doc {
     fn open(path: &std::path::Path) -> Option<Doc> {
-        match crate::format::sniff_file(path) {
-            crate::format::Format::Docx => crate::imaging::docx::open(path).ok().map(Doc::Word),
-            _ => crate::imaging::pdf::open(path).ok().map(Doc::Pdf),
+        match crate::imaging::OfficeDoc::open(path) {
+            Some(d) => d.ok().map(Doc::Office),
+            None => crate::imaging::pdf::open(path).ok().map(Doc::Pdf),
         }
     }
 }
@@ -211,7 +212,7 @@ fn worker(s: &Shared) {
         }
         let result = match (&factory, &open) {
             (Some(f), Some((_, Doc::Pdf(doc)))) => crate::imaging::pdf::render(f, doc, req.page as u32, req.w, req.h),
-            (Some(f), Some((_, Doc::Word(doc)))) => crate::imaging::docx::render(f, doc, req.page, req.w, req.h),
+            (Some(f), Some((_, Doc::Office(doc)))) => doc.render(f, req.page, req.w, req.h),
             (None, _) => Err("WIC is unavailable".into()),
             (_, None) => Err("the document didn't open".into()),
         };

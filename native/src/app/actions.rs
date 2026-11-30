@@ -232,7 +232,7 @@ impl App {
     /// Ctrl+P and the viewer's Print: the photo, PDF or Word document showing (not a video, text or file Looker
     /// can't open).
     pub(super) fn print_current(&mut self) {
-        if self.placeholder.is_some() || !self.viewer.current_entry().is_some_and(|e| matches!(e.format, crate::format::Format::Pdf | crate::format::Format::Docx) || photo_format(e.format)) {
+        if self.placeholder.is_some() || !self.viewer.current_entry().is_some_and(|e| matches!(e.format, crate::format::Format::Pdf | crate::format::Format::Docx | crate::format::Format::Slides) || photo_format(e.format)) {
             return;
         }
         if let Some(p) = self.current_path().map(Path::to_path_buf) {

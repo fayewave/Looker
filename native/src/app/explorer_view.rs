@@ -2202,7 +2202,7 @@ pub(super) fn row_look(r: &explorer::Row, icon_h: f32) -> RowLook {
         badge: is_video && icon_h >= video::BADGE_MIN_H,
         moving_picture: matches!(f, Some(format::Format::Video | format::Format::Gif)),
         is_audio: f == Some(format::Format::Audio),
-        is_text: matches!(f, Some(format::Format::Text | format::Format::Pdf | format::Format::Docx | format::Format::Sheet | format::Format::Audio)),
+        is_text: matches!(f, Some(format::Format::Text | format::Format::Pdf | format::Format::Docx | format::Format::Slides | format::Format::Sheet | format::Format::Audio)),
     }
 }
 

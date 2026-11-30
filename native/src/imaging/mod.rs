@@ -13,6 +13,7 @@ pub mod mtl;
 pub mod vtf;
 pub mod pdf;
 pub mod docx;
+pub mod pptx;
 pub mod pdftext;
 pub mod sheet;
 mod raster;
@@ -137,6 +138,7 @@ enum Step {
     Xcf,
     Pdf,
     Docx,
+    Pptx,
     Sheet,
     /// A text file's first page (its thumbnail; on screen it's the editor).
     Text,
@@ -192,6 +194,7 @@ fn plan(f: Format) -> &'static [Step] {
         // Magick can't read PDF without Ghostscript; the inbox renderer is the only option.
         Format::Pdf => &[Pdf],
         Format::Docx => &[Docx],
+        Format::Slides => &[Pptx],
         Format::Sheet => &[Sheet],
         Format::Text => &[Text],
         Format::Vtf => &[Vtf],
@@ -204,11 +207,13 @@ fn plan(f: Format) -> &'static [Step] {
     }
 }
 
-/// A document page's text and where it is (selecting and copying): PDFium for a PDF, the layout for Word.
+/// A document page's text and where it is (selecting and copying): PDFium for a PDF, the layout for Word and
+/// PowerPoint.
 pub fn page_text(path: &Path, page: usize) -> Result<crate::doctext::PageText, String> {
     match crate::format::sniff_file(path) {
         Format::Pdf => pdftext::page_text(path, page),
         Format::Docx => docx::page_text_of(path, page),
+        Format::Slides => pptx::page_text_of(path, page),
         _ => Err("not a document".into()),
     }
 }
@@ -239,6 +244,7 @@ fn run(f: &IWICImagingFactory, step: Step, path: &Path, box_w: u32, box_h: u32, 
         Step::Xcf => fallback::xcf(f, path, box_w, box_h).map(Some),
         Step::Pdf => pdf::decode(f, path, box_w, box_h).map(Some),
         Step::Docx => docx::decode(f, path, box_w, box_h).map(Some),
+        Step::Pptx => pptx::decode(f, path, box_w, box_h).map(Some),
         Step::Sheet => sheet::decode(f, path, box_w, box_h).map(Some),
         Step::Text => text::decode(f, path, box_w, box_h).map(Some),
         Step::Vtf => vtf::decode_file(path, box_w, box_h).map(Some),
@@ -467,5 +473,53 @@ mod tests {
         for f in [Format::Gif, Format::Png, Format::Webp] {
             assert_eq!(plan(f)[0], Step::Animated);
         }
+    }
+}
+
+/// A Word document or a PowerPoint presentation: pages Looker lays out and draws itself (the page thread,
+/// printing and copy image open either through this).
+pub enum OfficeDoc {
+    Word(docx::WordDoc),
+    Slides(pptx::Presentation),
+}
+
+impl OfficeDoc {
+    /// The file as one of these, by what it is (None: neither).
+    pub fn open(path: &Path) -> Option<Result<OfficeDoc, String>> {
+        match crate::format::sniff_file(path) {
+            Format::Docx => Some(docx::open(path).map(OfficeDoc::Word)),
+            Format::Slides => Some(pptx::open(path).map(OfficeDoc::Slides)),
+            _ => None,
+        }
+    }
+
+    pub fn page_sizes(&self) -> Vec<(f32, f32)> {
+        match self {
+            OfficeDoc::Word(d) => d.page_sizes(),
+            OfficeDoc::Slides(d) => d.page_sizes(),
+        }
+    }
+
+    pub fn render(&self, f: &IWICImagingFactory, index: usize, w: u32, h: u32) -> Result<Vec<u8>, String> {
+        match self {
+            OfficeDoc::Word(d) => docx::render(f, d, index, w, h),
+            OfficeDoc::Slides(d) => pptx::render(f, d, index, w, h),
+        }
+    }
+
+    /// Page `index` drawn into `dc` under `base` (vectors: printing records it into a command list).
+    pub fn draw_page(&self, dc: &windows::Win32::Graphics::Direct2D::ID2D1DeviceContext, f: &IWICImagingFactory, index: usize, base: &windows_numerics::Matrix3x2) -> Result<(), String> {
+        match self {
+            OfficeDoc::Word(d) => docx::draw_page(dc, f, d, index, base),
+            OfficeDoc::Slides(d) => pptx::draw_page(dc, f, d, index, base),
+        }
+    }
+}
+
+/// One page of a Word document or presentation as large as a page renders.
+pub fn render_office_page_of(f: &IWICImagingFactory, path: &Path, index: usize) -> Result<(u32, u32, Vec<u8>), String> {
+    match crate::format::sniff_file(path) {
+        Format::Slides => pptx::render_page_of(f, path, index),
+        _ => docx::render_page_of(f, path, index),
     }
 }

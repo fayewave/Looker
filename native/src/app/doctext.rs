@@ -58,7 +58,7 @@ impl App {
         if self.turns != 0 || self.edit.is_some() || self.placeholder.is_some() {
             return None;
         }
-        self.current_doc().filter(|e| matches!(e.format, crate::format::Format::Pdf | crate::format::Format::Docx))
+        self.current_doc().filter(|e| matches!(e.format, crate::format::Format::Pdf | crate::format::Format::Docx | crate::format::Format::Slides))
     }
 
     /// The page under a window point and the point on it in page pixels (the nearest page off every page).
@@ -268,7 +268,7 @@ impl App {
 
     /// Called as the page strip draws: remembers where, and asks for the text of page `i` (on screen).
     pub(super) fn doc_page_drawn(&mut self, e: &Rc<Entry>, i: usize, dest: D2D_RECT_F) {
-        if !matches!(e.format, crate::format::Format::Pdf | crate::format::Format::Docx) {
+        if !matches!(e.format, crate::format::Format::Pdf | crate::format::Format::Docx | crate::format::Format::Slides) {
             return;
         }
         self.doc_sel.dest = Some((e.key.clone(), dest));

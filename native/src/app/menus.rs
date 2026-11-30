@@ -201,7 +201,7 @@ impl App {
         // Set as wallpaper for photos only (not videos, documents or 3D models).
         use format::Format as F;
         let kind = self.viewer.current_entry().map(|e| e.format);
-        let photo = image && kind.is_some_and(|f| !matches!(f, F::Video | F::Audio | F::Pdf | F::Docx | F::Sheet | F::Text | F::Model | F::Mtl | F::Archive));
+        let photo = image && kind.is_some_and(|f| !matches!(f, F::Video | F::Audio | F::Pdf | F::Docx | F::Slides | F::Sheet | F::Text | F::Model | F::Mtl | F::Archive));
         // Copy (the picture) for what shows one: a photo, a page, a video's first picture, an audio file's cover;
         // not a text file (its own menu copies text), an archive or a file Looker can't open.
         let copyable = image && !kind.is_some_and(|f| matches!(f, F::Text | F::Sheet | F::Archive));
@@ -250,7 +250,7 @@ impl App {
             e.push(item(Action::Share, 0xE72D, "Share\u{2026}", None, true));
         }
         // Print for photos, PDFs and Word documents (2026-11-30).
-        if photo || (image && matches!(kind, Some(F::Pdf | F::Docx))) {
+        if photo || (image && matches!(kind, Some(F::Pdf | F::Docx | F::Slides))) {
             e.push(item(Action::Print, 0xE749, "Print\u{2026}", Some("Ctrl+P"), true));
         }
         if photo {

@@ -55,7 +55,7 @@ const JOB_PAGE_APPLICATION_DEFINED: u32 = u32::MAX;
 /// The dialog's own option for how a page fills the paper.
 const SCALE_OPTION: &str = "LookerScale";
 
-/// What Print takes: photos (anything Looker shows as a picture), PDFs and Word documents.
+/// What Print takes: photos (anything Looker shows as a picture), PDFs, Word documents and presentations.
 pub fn printable(path: &std::path::Path) -> bool {
     let f = format::of_path(path);
     is_document(f) || format::is_photo(f)
@@ -63,7 +63,7 @@ pub fn printable(path: &std::path::Path) -> bool {
 
 /// A document of pages (the dialog offers duplex, page ranges and actual size for these).
 fn is_document(f: Format) -> bool {
-    matches!(f, Format::Pdf | Format::Docx)
+    matches!(f, Format::Pdf | Format::Docx | Format::Slides)
 }
 
 /// What's being printed now: set before the dialog opens, read when it asks for a task (`PrintTaskRequested`).
@@ -208,7 +208,7 @@ struct Inner {
     /// Every page, once counted (PDFs opened).
     pages: Option<Vec<Page>>,
     pdfs: Vec<Option<PdfDocument>>,
-    words: Vec<Option<crate::imaging::docx::WordDoc>>,
+    words: Vec<Option<crate::imaging::OfficeDoc>>,
     /// The last few photos as bitmaps (file, bitmap, size), newest last: a 24 MP photo is 96 MB.
     photos: Vec<(usize, ID2D1Bitmap1, (f32, f32))>,
     desc: PrintPageDescription,
@@ -245,13 +245,13 @@ impl Inner {
             let mut pages = Vec::new();
             for i in 0..self.paths.len() {
                 let kind = format::sniff_file(&self.paths[i]);
-                if kind == Format::Docx {
-                    match crate::imaging::docx::open(&self.paths[i]) {
+                if let Some(opened) = crate::imaging::OfficeDoc::open(&self.paths[i]) {
+                    match opened {
                         Ok(doc) => {
                             pages.extend((0..doc.page_sizes().len() as u32).map(|p| (i, p)));
                             self.words[i] = Some(doc);
                         }
-                        Err(e) => crate::trace::mark(format!("print: word document failed: {e}")),
+                        Err(e) => crate::trace::mark(format!("print: document failed: {e}")),
                     }
                 } else if kind == Format::Pdf {
                     match crate::imaging::pdf::open(&self.paths[i]) {
@@ -343,8 +343,8 @@ impl Inner {
                 }
                 Content::Word(i) => {
                     let (Some(doc), Some(wic)) = (self.words.get(file).and_then(|w| w.as_ref()), self.gpu.as_ref().map(|g| g.wic.clone())) else { return };
-                    if let Err(e) = crate::imaging::docx::draw_page(&dc, &wic, doc, *i, &(content_transform * base)) {
-                        crate::trace::mark(format!("print: word page failed: {e}"));
+                    if let Err(e) = doc.draw_page(&dc, &wic, *i, &(content_transform * base)) {
+                        crate::trace::mark(format!("print: document page failed: {e}"));
                     }
                 }
                 Content::Pdf(p) => {

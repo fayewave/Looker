@@ -39,6 +39,8 @@ pub enum Format {
     Pdf,
     /// A Word document (.docx and its macro/template forms), laid out into pages (`imaging/docx`).
     Docx,
+    /// A PowerPoint presentation (.pptx and its macro/show/template forms), a page per slide (`imaging/pptx`).
+    Slides,
     /// An Excel workbook (.xlsx and its macro/template forms): the spreadsheet view (`app/sheetview.rs`).
     Sheet,
     /// Wavefront material library (text; drawn as a sheet of material cards).
@@ -85,6 +87,7 @@ pub const ALL: &[Format] = &[
     Format::Radiance,
     Format::Pdf,
     Format::Docx,
+    Format::Slides,
     Format::Sheet,
     Format::Mtl,
     Format::Text,
@@ -106,6 +109,8 @@ pub const EXTENSIONS: &[&str] = &[
     "psb", "tga", "icb", "vda", "vst", "dds", "pcx", "pnm", "ppm", "pgm", "pbm", "xcf", "qoi", "svgz", "exr", "hdr",
     // Word documents (2026-11-30), shown as pages like a PDF.
     "docx", "docm", "dotx", "dotm",
+    // PowerPoint presentations (2026-11-30), a page per slide.
+    "pptx", "pptm", "ppsx", "ppsm", "potx", "potm",
     // Excel workbooks (2026-11-30): the spreadsheet view.
     "xlsx", "xlsm", "xltx", "xltm",
     // Camera RAW. No Sigma .x3f: libraw dropped Foveon and no WIC codec reads it.
@@ -201,7 +206,7 @@ fn ts_is_text(path: &Path) -> bool {
 /// A picture, still or animated (what Print and Set as wallpaper are for): not a video, audio, document, text,
 /// 3D model, archive or unknown file.
 pub fn is_photo(f: Format) -> bool {
-    !matches!(f, Format::Unknown | Format::Video | Format::Audio | Format::Pdf | Format::Docx | Format::Sheet | Format::Text | Format::Model | Format::Mtl | Format::Archive)
+    !matches!(f, Format::Unknown | Format::Video | Format::Audio | Format::Pdf | Format::Docx | Format::Slides | Format::Sheet | Format::Text | Format::Model | Format::Mtl | Format::Archive)
 }
 
 pub fn is_supported(path: &Path) -> bool {
@@ -228,6 +233,7 @@ pub fn from_extension(ext: Option<&str>) -> Format {
         "hdr" => Format::Radiance,
         "pdf" => Format::Pdf,
         "docx" | "docm" | "dotx" | "dotm" => Format::Docx,
+        "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "potm" => Format::Slides,
         "xlsx" | "xlsm" | "xltx" | "xltm" => Format::Sheet,
         "psd" | "psb" => Format::Psd,
         "jxl" => Format::JpegXl,
@@ -482,6 +488,7 @@ pub fn display_name(format: Format, path: Option<&Path>) -> Option<String> {
         Format::Raw => return Some(if ext.is_empty() { "RAW".into() } else { format!("RAW ({ext})") }),
         Format::Pdf => "PDF",
         Format::Docx => "Word",
+        Format::Slides => "PowerPoint",
         Format::Sheet => "Excel",
         Format::Text => match ext.as_str() {
             "TXT" | "" => "Text",

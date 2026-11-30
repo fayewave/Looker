@@ -1180,7 +1180,7 @@ fn share(chunks: &[&[u8]]) -> Option<HANDLE> {
 }
 
 /// Every format by its number (`Format as u8`), for the wire.
-const FORMATS: [Format; 35] = [
+const FORMATS: [Format; 36] = [
     Format::Unknown,
     Format::Jpeg,
     Format::Png,
@@ -1208,6 +1208,7 @@ const FORMATS: [Format; 35] = [
     Format::Radiance,
     Format::Pdf,
     Format::Docx,
+    Format::Slides,
     Format::Sheet,
     Format::Mtl,
     Format::Text,
@@ -2022,7 +2023,7 @@ mod tests {
         for (i, f) in FORMATS.iter().enumerate() {
             assert_eq!(*f as usize, i, "{f:?}");
         }
-        assert_eq!(Format::Archive as usize, 34);
+        assert_eq!(Format::Archive as usize, 35);
     }
 
     #[test]
