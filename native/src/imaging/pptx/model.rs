@@ -207,9 +207,112 @@ pub struct Table {
     pub rows: Vec<(f32, Vec<Cell>)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ChartKind {
+    /// Columns, or bars across when `horizontal`.
+    Bar { horizontal: bool },
+    Line,
+    Area,
+    /// A pie, or a doughnut with a hole (a share of the radius); the first slice starts `start` degrees
+    /// clockwise from twelve o'clock.
+    Pie { hole: f32, start: f32 },
+    Scatter,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stack {
+    None,
+    Stacked,
+    Percent,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Series {
+    pub name: String,
+    pub values: Vec<Option<f64>>,
+    /// A scatter series' x values.
+    pub xs: Vec<Option<f64>>,
+    pub color: Color,
+    pub line: Option<Line>,
+    /// Points coloured on their own (a pie's slices, a highlighted bar).
+    pub points: Vec<(usize, Color)>,
+    pub markers: bool,
+    /// The values' number format (Excel's).
+    pub format: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Labels {
+    pub value: bool,
+    pub percent: bool,
+    pub category: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChartGroup {
+    pub kind: ChartKind,
+    pub stack: Stack,
+    pub series: Vec<Series>,
+    /// Room between bar clusters, a share of a bar's width.
+    pub gap: f32,
+    /// How far a cluster's bars overlap (-1..1).
+    pub overlap: f32,
+    pub labels: Labels,
+    /// Every point its own colour (pies).
+    pub vary: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChartText {
+    pub font: String,
+    /// Points.
+    pub size: f32,
+    pub color: Color,
+    pub bold: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LegendAt {
+    Right,
+    Left,
+    Top,
+    Bottom,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Axis {
+    pub shown: bool,
+    pub grid: bool,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    /// Its own number format (else the first series').
+    pub format: Option<String>,
+    pub text: ChartText,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chart {
+    pub title: Option<(String, ChartText)>,
+    pub groups: Vec<ChartGroup>,
+    pub categories: Vec<String>,
+    pub legend: Option<(LegendAt, ChartText)>,
+    pub cat_axis: Axis,
+    pub val_axis: Axis,
+    /// A scatter chart's x axis.
+    pub x_axis: Axis,
+    pub labels_text: ChartText,
+    pub fill: Fill,
+    pub border: Option<Line>,
+    pub grid_line: Line,
+    pub axis_line: Line,
+    /// Points sit in the middle of their category's band (`crossBetween="between"`), else on its edges.
+    pub between: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     Shape { paths: Vec<Path>, fill: Fill, line: Option<Line> },
+    Chart(Box<Chart>),
     /// `clip`: the outline it's cut to (empty: its box).
     Picture { part: Option<String>, crop: [f32; 4], clip: Vec<Path>, line: Option<Line> },
     Table(Table),
@@ -969,7 +1072,7 @@ fn symbol_bullet(c: &str, font: &str) -> Option<String> {
 
 /// Points on an ellipse arc as cubic Béziers: centre (cx, cy), radii, from `start` sweeping `sweep` degrees
 /// (clockwise on screen). The path's pen must already be at the arc's start.
-fn arc(out: &mut Vec<Cmd>, cx: f32, cy: f32, rx: f32, ry: f32, start: f32, sweep: f32) {
+pub(super) fn arc(out: &mut Vec<Cmd>, cx: f32, cy: f32, rx: f32, ry: f32, start: f32, sweep: f32) {
     let n = (sweep.abs() / 90.0).ceil().max(1.0) as usize;
     let step = sweep / n as f32;
     let mut a = start.to_radians();
@@ -1554,6 +1657,8 @@ struct Part<'p, 'a, 'i> {
     master_ph: &'p [Ph<'a, 'i>],
     /// Placeholders on this part are drawn (only a slide's are).
     draw_ph: bool,
+    /// Chart parts' XML by relationship id.
+    charts: &'p HashMap<String, std::rc::Rc<String>>,
 }
 
 struct Reader<'r, 't> {
@@ -1720,6 +1825,13 @@ impl Reader<'_, '_> {
                 self.out.push(Shape { xf, kind: Kind::Table(t), text: None, text_box: [0.0, 0.0, xf.w, xf.h] });
             }
             return;
+        }
+        if let Some(c) = ch(data, "chart") {
+            let id = c.attributes().find(|a| a.name() == "id").map(|a| a.value());
+            if let Some(chart) = id.and_then(|id| part.charts.get(id)).and_then(|x| read_chart(x, self.ctx)) {
+                self.out.push(Shape { xf, kind: Kind::Chart(Box::new(chart)), text: None, text_box: [0.0, 0.0, xf.w, xf.h] });
+                return;
+            }
         }
         // An embedded object or chart with a picture of itself: draw the picture.
         let pic = data.descendants().find(|n| n.is_element() && n.tag_name().name() == "pic");
@@ -2135,6 +2247,325 @@ impl Reader<'_, '_> {
     }
 }
 
+// --- Charts -----------------------------------------------------------------------------------------
+
+/// A cache's points (`c:strCache`/`c:numCache` or the reference holding one) by index, as text.
+fn cache_points(n: Option<Node>) -> Vec<Option<String>> {
+    let Some(n) = n else { return Vec::new() };
+    let cache = n.descendants().find(|d| d.is_element() && matches!(d.tag_name().name(), "strCache" | "numCache" | "strLit" | "numLit" | "lvl"));
+    let Some(cache) = cache else { return Vec::new() };
+    let count = ch(cache, "ptCount").and_then(|c| fnum(c, "val")).map_or(0, |v| v as usize).min(100_000);
+    let mut out = vec![None; count];
+    for pt in kids(cache).filter(|k| k.tag_name().name() == "pt") {
+        let idx = fnum(pt, "idx").map_or(0, |v| v as usize);
+        if idx >= 100_000 {
+            continue;
+        }
+        if idx >= out.len() {
+            out.resize(idx + 1, None);
+        }
+        out[idx] = ch(pt, "v").and_then(|v| v.text()).map(str::to_string);
+    }
+    out
+}
+
+fn cache_format(n: Option<Node>) -> Option<String> {
+    n?.descendants().find(|d| d.is_element() && d.tag_name().name() == "formatCode").and_then(|f| f.text()).map(str::to_string)
+}
+
+fn val(n: Node, name: &str) -> Option<String> {
+    ch(n, name).and_then(|c| attr(c, "val")).map(str::to_string)
+}
+
+fn on_val(n: Node, name: &str) -> Option<bool> {
+    ch(n, name).map(|c| !matches!(attr(c, "val"), Some("0" | "false")))
+}
+
+impl Ctx<'_> {
+    fn scheme(&self, name: &str, mods: &[(&str, f32)]) -> Color {
+        self.color(&ColorSpec { base: Base::Scheme(name.into()), mods: mods.iter().map(|(k, v)| (k.to_string(), *v)).collect() }, None)
+    }
+
+    /// A chart's text settings (`c:txPr`'s default run), over `base`.
+    fn chart_text(&self, n: Option<Node>, base: &ChartText) -> ChartText {
+        let mut t = base.clone();
+        let Some(r) = n.and_then(|n| n.descendants().find(|d| d.is_element() && matches!(d.tag_name().name(), "defRPr" | "rPr"))) else { return t };
+        let empty = HashMap::new();
+        let rp = read_rprops(r, &empty);
+        if let Some(sz) = rp.size {
+            t.size = sz;
+        }
+        if let Some(b) = rp.bold {
+            t.bold = b;
+        }
+        if let Some(f) = &rp.font {
+            t.font = self.font(f);
+        }
+        if let Some(Fill::Solid(c)) = rp.color.as_ref().map(|f| self.fill(f, None, &Fill::None)) {
+            t.color = c;
+        }
+        t
+    }
+}
+
+/// The text of a chart title (`c:tx` > `c:rich` paragraphs, or a reference's cache).
+fn rich_text(tx: Node) -> Option<String> {
+    if let Some(rich) = ch(tx, "rich") {
+        let lines: Vec<String> = kids(rich).filter(|p| p.tag_name().name() == "p").map(|p| p.descendants().filter(|d| d.is_element() && d.tag_name().name() == "t").filter_map(|t| t.text()).collect::<String>()).collect();
+        let s = lines.join("\n");
+        return (!s.trim().is_empty()).then_some(s);
+    }
+    if let Some(v) = ch(tx, "v").and_then(|v| v.text()) {
+        return Some(v.to_string());
+    }
+    cache_points(Some(tx)).into_iter().flatten().next()
+}
+
+/// Office's series colours: the accents, then darker and lighter turns of them.
+fn auto_color(ctx: &Ctx, i: usize) -> Color {
+    let accent = format!("accent{}", i % 6 + 1);
+    match i / 6 {
+        0 => ctx.scheme(&accent, &[]),
+        1 => ctx.scheme(&accent, &[("lumMod", 0.6)]),
+        2 => ctx.scheme(&accent, &[("lumMod", 0.8), ("lumOff", 0.2)]),
+        _ => ctx.scheme(&accent, &[("lumMod", 0.8)]),
+    }
+}
+
+fn read_chart(xml: &str, ctx: &Ctx) -> Option<Chart> {
+    let x = parse(xml)?;
+    let space = x.root_element();
+    let chart = ch(space, "chart")?;
+    let plot = ch(chart, "plotArea")?;
+    let empty = HashMap::new();
+    // Office 2016's defaults: dark grey text, 12 pt (titles 18.6), light grey gridlines.
+    let base = ctx.chart_text(ch(space, "txPr"), &ChartText { font: ctx.theme.minor.clone(), size: 12.0, color: ctx.scheme("tx1", &[("lumMod", 0.65), ("lumOff", 0.35)]), bold: false });
+    let grid_color = ctx.scheme("tx1", &[("lumMod", 0.15), ("lumOff", 0.85)]);
+    let thin = |c: Color| Line { color: c, width: 1.0, dash: Dash::Solid, head: Arrow::None, tail: Arrow::None };
+
+    let mut groups = Vec::new();
+    let mut categories: Vec<String> = Vec::new();
+    let mut n_series = 0usize;
+    for g in kids(plot) {
+        let name = g.tag_name().name();
+        let kind = match name {
+            "barChart" | "bar3DChart" => ChartKind::Bar { horizontal: val(g, "barDir").as_deref() == Some("bar") },
+            "lineChart" | "line3DChart" | "stockChart" | "radarChart" => ChartKind::Line,
+            "areaChart" | "area3DChart" => ChartKind::Area,
+            "pieChart" | "pie3DChart" | "ofPieChart" => ChartKind::Pie { hole: 0.0, start: ch(g, "firstSliceAng").and_then(|f| fnum(f, "val")).unwrap_or(0.0) },
+            "doughnutChart" => ChartKind::Pie { hole: ch(g, "holeSize").and_then(|f| fnum(f, "val")).unwrap_or(50.0).clamp(10.0, 90.0) / 100.0, start: ch(g, "firstSliceAng").and_then(|f| fnum(f, "val")).unwrap_or(0.0) },
+            "scatterChart" | "bubbleChart" => ChartKind::Scatter,
+            _ => continue,
+        };
+        let stack = match val(g, "grouping").as_deref() {
+            Some("stacked") => Stack::Stacked,
+            Some("percentStacked") => Stack::Percent,
+            _ => Stack::None,
+        };
+        let labels_of = |n: Option<Node>, into: &mut Labels| {
+            let Some(d) = n else { return };
+            if let Some(v) = on_val(d, "showVal") {
+                into.value = v;
+            }
+            if let Some(v) = on_val(d, "showPercent") {
+                into.percent = v;
+            }
+            if let Some(v) = on_val(d, "showCatName") {
+                into.category = v;
+            }
+        };
+        let mut labels = Labels::default();
+        labels_of(ch(g, "dLbls"), &mut labels);
+        let group_markers = on_val(g, "marker").unwrap_or(true);
+        let vary = on_val(g, "varyColors").unwrap_or(false) && matches!(kind, ChartKind::Pie { .. });
+        let mut series = Vec::new();
+        for ser in kids(g).filter(|k| k.tag_name().name() == "ser") {
+            let i = ch(ser, "idx").and_then(|c| fnum(c, "val")).map_or(n_series, |v| v as usize);
+            n_series += 1;
+            let name = ch(ser, "tx").and_then(rich_text).unwrap_or_else(|| format!("Series {}", i + 1));
+            let (vals_node, cats_node) = match kind {
+                ChartKind::Scatter => (ch(ser, "yVal"), ch(ser, "xVal")),
+                _ => (ch(ser, "val"), ch(ser, "cat")),
+            };
+            let values: Vec<Option<f64>> = cache_points(vals_node).into_iter().map(|v| v.and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite())).collect();
+            let cats = cache_points(cats_node);
+            let xs = if kind == ChartKind::Scatter { cats.iter().map(|v| v.as_ref().and_then(|v| v.trim().parse::<f64>().ok())).collect() } else { Vec::new() };
+            if kind != ChartKind::Scatter && categories.len() < cats.len() {
+                let fmt = cache_format(cats_node);
+                categories = cats
+                    .iter()
+                    .map(|c| match (c, &fmt) {
+                        (Some(v), Some(f)) => v.trim().parse::<f64>().map(|n| crate::xlsx::numfmt::format(n, f, false).text).unwrap_or_else(|_| v.clone()),
+                        (Some(v), None) => v.clone(),
+                        (None, _) => String::new(),
+                    })
+                    .collect();
+            }
+            let sppr = ch(ser, "spPr");
+            let fill = sppr.and_then(|s| fill_spec(s, &empty)).map(|f| ctx.fill(&f, None, &Fill::None));
+            let auto = auto_color(ctx, i);
+            let color = match &fill {
+                Some(Fill::Solid(c)) => *c,
+                Some(Fill::Grad { stops, .. }) => stops[stops.len() / 2].1,
+                Some(Fill::None) => Color { rgb: auto.rgb, a: 0.0 },
+                _ => auto,
+            };
+            let mut ls = LineSpec::default();
+            if let Some(ln) = sppr.and_then(|s| ch(s, "ln")) {
+                ls = line_spec(ln, &empty);
+            }
+            let line = match kind {
+                ChartKind::Line | ChartKind::Scatter => {
+                    let mut l = LineSpec { fill: Some(FillSpec::Solid(ColorSpec { base: Base::Rgb(auto.rgb), mods: Vec::new() })), width: Some(emu(28575.0)), ..Default::default() };
+                    l.over(&ls);
+                    ctx.line(&l, None)
+                }
+                ChartKind::Pie { .. } => {
+                    let mut l = LineSpec { fill: Some(FillSpec::Solid(ColorSpec { base: Base::Scheme("bg1".into()), mods: Vec::new() })), width: Some(emu(19050.0)), ..Default::default() };
+                    l.over(&ls);
+                    ctx.line(&l, None)
+                }
+                _ => ls.fill.is_some().then(|| ctx.line(&ls, None)).flatten(),
+            };
+            let line_color = line.as_ref().map(|l| l.color);
+            let color = if matches!(kind, ChartKind::Line | ChartKind::Scatter) && fill.is_none() { line_color.unwrap_or(color) } else { color };
+            let markers = match ch(ser, "marker").and_then(|m| val(m, "symbol")) {
+                Some(s) => s != "none",
+                None => match kind {
+                    ChartKind::Scatter => val(g, "scatterStyle").as_deref().is_none_or(|s| s.contains("arker")),
+                    ChartKind::Line => group_markers,
+                    _ => false,
+                },
+            };
+            let points = kids(ser)
+                .filter(|k| k.tag_name().name() == "dPt")
+                .filter_map(|d| {
+                    let idx = ch(d, "idx").and_then(|c| fnum(c, "val"))? as usize;
+                    match ch(d, "spPr").and_then(|s| fill_spec(s, &empty)).map(|f| ctx.fill(&f, None, &Fill::None)) {
+                        Some(Fill::Solid(c)) => Some((idx, c)),
+                        Some(Fill::Grad { stops, .. }) => Some((idx, stops[0].1)),
+                        _ => None,
+                    }
+                })
+                .collect();
+            let mut l = labels;
+            labels_of(ch(ser, "dLbls"), &mut l);
+            labels.value |= l.value;
+            labels.percent |= l.percent;
+            labels.category |= l.category;
+            let mut points: Vec<(usize, Color)> = points;
+            if vary {
+                for idx in 0..values.len() {
+                    if !points.iter().any(|p| p.0 == idx) {
+                        points.push((idx, auto_color(ctx, idx)));
+                    }
+                }
+            }
+            series.push(Series { name, values, xs, color, line, points, markers, format: cache_format(vals_node).unwrap_or_else(|| "General".into()) });
+        }
+        if series.is_empty() {
+            continue;
+        }
+        let (gap, overlap) = (ch(g, "gapWidth").and_then(|c| fnum(c, "val")).unwrap_or(150.0) / 100.0, ch(g, "overlap").and_then(|c| fnum(c, "val")).unwrap_or(if stack == Stack::None { 0.0 } else { 100.0 }) / 100.0);
+        groups.push(ChartGroup { kind, stack, series, gap, overlap: overlap.clamp(-1.0, 1.0), labels, vary });
+    }
+    if groups.is_empty() {
+        return None;
+    }
+
+    let axis = |name: &str, base_text: &ChartText| -> Axis {
+        let a = kids(plot).find(|k| k.tag_name().name() == name);
+        let deleted = a.and_then(|a| on_val(a, "delete")).unwrap_or(a.is_none());
+        let scaling = a.and_then(|a| ch(a, "scaling"));
+        Axis {
+            shown: !deleted,
+            grid: a.is_some_and(|a| ch(a, "majorGridlines").is_some()),
+            min: scaling.and_then(|s| ch(s, "min")).and_then(|m| fnum(m, "val")).map(f64::from),
+            max: scaling.and_then(|s| ch(s, "max")).and_then(|m| fnum(m, "val")).map(f64::from),
+            format: a.and_then(|a| ch(a, "numFmt")).filter(|f| !matches!(attr(*f, "sourceLinked"), Some("1" | "true"))).and_then(|f| attr(f, "formatCode")).map(str::to_string),
+            text: ctx.chart_text(a.and_then(|a| ch(a, "txPr")), base_text),
+        }
+    };
+    let scatter = groups.iter().all(|g| g.kind == ChartKind::Scatter);
+    let (cat_axis, val_axis, x_axis) = if scatter {
+        // Both scatter axes are value axes: the first is x.
+        let vals: Vec<Node> = kids(plot).filter(|k| k.tag_name().name() == "valAx").collect();
+        let one = |n: Option<&Node>| -> Axis {
+            let deleted = n.and_then(|a| on_val(*a, "delete")).unwrap_or(n.is_none());
+            let scaling = n.and_then(|a| ch(*a, "scaling"));
+            Axis {
+                shown: !deleted,
+                grid: n.is_some_and(|a| ch(*a, "majorGridlines").is_some()),
+                min: scaling.and_then(|s| ch(s, "min")).and_then(|m| fnum(m, "val")).map(f64::from),
+                max: scaling.and_then(|s| ch(s, "max")).and_then(|m| fnum(m, "val")).map(f64::from),
+                format: n.and_then(|a| ch(*a, "numFmt")).filter(|f| !matches!(attr(*f, "sourceLinked"), Some("1" | "true"))).and_then(|f| attr(f, "formatCode")).map(str::to_string),
+                text: ctx.chart_text(n.and_then(|a| ch(*a, "txPr")), &base),
+            }
+        };
+        // The vertical one is placed left or right.
+        let vertical = vals.iter().position(|a| matches!(val(*a, "axPos").as_deref(), Some("l" | "r"))).unwrap_or(1.min(vals.len().saturating_sub(1)));
+        let horizontal = if vertical == 0 { 1 } else { 0 };
+        (axis("catAx", &base), one(vals.get(vertical)), one(vals.get(horizontal)))
+    } else {
+        let mut v = axis("valAx", &base);
+        if !kids(plot).any(|k| k.tag_name().name() == "valAx") {
+            v.shown = false;
+        }
+        (axis("catAx", &base), v, axis("dateAx", &base))
+    };
+    let cat_axis = if kids(plot).any(|k| k.tag_name().name() == "catAx") || scatter { cat_axis } else { x_axis.clone() };
+
+    // The title: its own text, else (one series) the series' name.
+    let deleted = on_val(chart, "autoTitleDeleted").unwrap_or(false);
+    let title = match ch(chart, "title") {
+        Some(t) => {
+            let text = ch(t, "tx").and_then(rich_text).or_else(|| (groups.iter().map(|g| g.series.len()).sum::<usize>() == 1).then(|| groups[0].series[0].name.clone())).unwrap_or_else(|| "Chart Title".into());
+            // Office's title is 18.6 pt over its 12 pt text, or a fifth bigger than the chart's own text size.
+            let sized = ch(space, "txPr").is_some_and(|t| t.descendants().any(|d| d.tag_name().name() == "defRPr" && attr(d, "sz").is_some()));
+            let style = ChartText { size: if sized { base.size * 1.2 } else { 18.6 }, ..base.clone() };
+            let rich_run = ch(t, "tx").and_then(|x| ch(x, "rich"));
+            let style = ctx.chart_text(ch(t, "txPr").or(rich_run), &style);
+            Some((text, style))
+        }
+        None if !deleted && groups.iter().map(|g| g.series.len()).sum::<usize>() == 1 && matches!(groups[0].kind, ChartKind::Pie { .. }) => Some((groups[0].series[0].name.clone(), ChartText { size: 18.6, ..base.clone() })),
+        None => None,
+    };
+    let legend = ch(chart, "legend").map(|l| {
+        let at = match val(l, "legendPos").as_deref() {
+            Some("b") => LegendAt::Bottom,
+            Some("t") => LegendAt::Top,
+            Some("l") => LegendAt::Left,
+            _ => LegendAt::Right,
+        };
+        (at, ctx.chart_text(ch(l, "txPr"), &base))
+    });
+    let sp = ch(space, "spPr");
+    let fill = sp.and_then(|s| fill_spec(s, &empty)).map(|f| ctx.fill(&f, None, &Fill::None)).unwrap_or(Fill::None);
+    let border = sp.and_then(|s| ch(s, "ln")).and_then(|ln| ctx.line(&line_spec(ln, &empty), None));
+    let grid_line = kids(plot)
+        .filter_map(|a| path(a, &["majorGridlines", "spPr", "ln"]))
+        .next()
+        .and_then(|ln| {
+            let mut l = LineSpec { fill: Some(FillSpec::Solid(ColorSpec { base: Base::Rgb(grid_color.rgb), mods: Vec::new() })), width: Some(1.0), ..Default::default() };
+            l.over(&line_spec(ln, &empty));
+            ctx.line(&l, None)
+        })
+        .unwrap_or(thin(grid_color));
+    let axis_line = kids(plot)
+        .filter(|a| a.tag_name().name() == "catAx")
+        .filter_map(|a| path(a, &["spPr", "ln"]))
+        .next()
+        .map(|ln| {
+            let mut l = LineSpec { fill: Some(FillSpec::Solid(ColorSpec { base: Base::Rgb(grid_color.rgb), mods: Vec::new() })), width: Some(1.0), ..Default::default() };
+            l.over(&line_spec(ln, &empty));
+            ctx.line(&l, None).unwrap_or(Line { color: Color { rgb: 0, a: 0.0 }, ..thin(grid_color) })
+        })
+        .unwrap_or(thin(grid_color));
+    let labels_text = ctx.chart_text(kids(plot).find_map(|g| path(g, &["dLbls", "txPr"])), &ChartText { size: base.size * 0.9, ..base.clone() });
+    let between = kids(plot).find(|k| k.tag_name().name() == "valAx").and_then(|v| val(v, "crossBetween")).is_none_or(|v| v != "midCat");
+    Some(Chart { title, groups, categories, legend, cat_axis, val_axis, x_axis, labels_text, fill, border, grid_line, axis_line, between })
+}
+
 // --- The presentation -------------------------------------------------------------------------------
 
 fn color_map(n: Option<Node>, into: &mut HashMap<String, String>) {
@@ -2251,20 +2682,22 @@ pub fn read(bytes: Vec<u8>) -> Result<Deck, String> {
         let stree = path(sroot, &["cSld", "spTree"]);
         let (master_ph, layout_ph) = (placeholders(mtree), placeholders(ltree));
         let shows = |r: Option<Node>| r.and_then(|r| flag(r, "showMasterSp")).unwrap_or(true);
+        let no_charts = HashMap::new();
+        let charts: HashMap<String, std::rc::Rc<String>> = srels.iter().filter(|(_, (k, _))| k == "chart").filter_map(|(id, (_, t))| Some((id.clone(), pkg.part(t)?))).collect();
         let mut reader = Reader { ctx: &ctx, styles: &styles, table_styles: &table_styles, media: &mut media_parts, out: Vec::new() };
         let mut groups = Vec::new();
         if shows(Some(sroot)) {
             if shows(lroot) {
                 if let Some(t) = mtree {
-                    reader.tree(t, &Part { rels: &mrels, layout_ph: &[], master_ph: &[], draw_ph: false }, &mut groups, &Fill::None, 0);
+                    reader.tree(t, &Part { rels: &mrels, layout_ph: &[], master_ph: &[], draw_ph: false, charts: &no_charts }, &mut groups, &Fill::None, 0);
                 }
             }
             if let Some(t) = ltree {
-                reader.tree(t, &Part { rels: &lrels, layout_ph: &[], master_ph: &master_ph, draw_ph: false }, &mut groups, &Fill::None, 0);
+                reader.tree(t, &Part { rels: &lrels, layout_ph: &[], master_ph: &master_ph, draw_ph: false, charts: &no_charts }, &mut groups, &Fill::None, 0);
             }
         }
         if let Some(t) = stree {
-            reader.tree(t, &Part { rels: &srels, layout_ph: &layout_ph, master_ph: &master_ph, draw_ph: true }, &mut groups, &Fill::None, 0);
+            reader.tree(t, &Part { rels: &srels, layout_ph: &layout_ph, master_ph: &master_ph, draw_ph: true, charts: &charts }, &mut groups, &Fill::None, 0);
         }
         // SmartArt keeps a drawing of itself: its shapes go where the diagram's frame is.
         for (kind, target) in srels.values() {
@@ -2285,7 +2718,7 @@ pub fn read(bytes: Vec<u8>) -> Result<Deck, String> {
                 // The drawing's coordinates are the frame's, from its top left.
                 g.push(Group { ch: (0.0, 0.0, xf.w, xf.h), to: xf });
             }
-            reader.tree(dtree, &Part { rels: &drels, layout_ph: &[], master_ph: &[], draw_ph: true }, &mut g, &Fill::None, 0);
+            reader.tree(dtree, &Part { rels: &drels, layout_ph: &[], master_ph: &[], draw_ph: true, charts: &no_charts }, &mut g, &Fill::None, 0);
         }
         let shapes = std::mem::take(&mut reader.out);
         for s in &shapes {
@@ -2468,6 +2901,31 @@ pub(crate) mod tests {
         assert_eq!(c[0].fill, Fill::Solid(Color::rgb(0x123456)));
         assert_eq!(c[0].span, (2, 1));
         assert!(c[1].covered);
+    }
+
+    #[test]
+    fn charts_read_their_series_and_categories() {
+        let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:autoTitleDeleted val="0"/><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:varyColors val="0"/>
+        <c:ser><c:idx val="0"/><c:order val="0"/><c:tx><c:strRef><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>Sales</c:v></c:pt></c:strCache></c:strRef></c:tx>
+        <c:cat><c:strRef><c:strCache><c:ptCount val="3"/><c:pt idx="0"><c:v>A</c:v></c:pt><c:pt idx="1"><c:v>B</c:v></c:pt><c:pt idx="2"><c:v>C</c:v></c:pt></c:strCache></c:strRef></c:cat>
+        <c:val><c:numRef><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="3"/><c:pt idx="0"><c:v>1.5</c:v></c:pt><c:pt idx="2"><c:v>3</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser>
+        <c:ser><c:idx val="1"/><c:tx><c:v>Costs</c:v></c:tx><c:spPr><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></c:spPr><c:val><c:numLit><c:ptCount val="3"/><c:pt idx="0"><c:v>2</c:v></c:pt></c:numLit></c:val></c:ser>
+        <c:gapWidth val="219"/><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:delete val="0"/></c:catAx><c:valAx><c:axId val="2"/><c:delete val="0"/><c:majorGridlines/></c:valAx></c:plotArea><c:legend><c:legendPos val="b"/></c:legend></c:chart></c:chartSpace>"#;
+        let theme = read_theme(&theme(), &HashMap::new());
+        let ctx = Ctx { theme: &theme, map: HashMap::new(), slide_no: 1 };
+        let c = read_chart(xml, &ctx).unwrap();
+        assert_eq!(c.categories, vec!["A", "B", "C"]);
+        let g = &c.groups[0];
+        assert_eq!(g.kind, ChartKind::Bar { horizontal: false });
+        assert!((g.gap - 2.19).abs() < 1e-6);
+        assert_eq!(g.series[0].name, "Sales");
+        assert_eq!(g.series[0].values, vec![Some(1.5), None, Some(3.0)]);
+        assert_eq!(g.series[0].color.rgb, 0x4472C4);
+        assert_eq!(g.series[1].name, "Costs");
+        assert_eq!(g.series[1].color.rgb, 0xFF0000);
+        assert!(c.val_axis.shown && c.val_axis.grid && c.cat_axis.shown);
+        assert_eq!(c.legend.as_ref().unwrap().0, LegendAt::Bottom);
+        assert!(c.title.is_none());
     }
 
     #[test]

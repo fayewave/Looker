@@ -4,9 +4,13 @@
 //! page is asked for, or into any device context (printing draws through `draw_page`, so a printed slide is
 //! vectors). Read-only: Looker shows a presentation, it doesn't edit one.
 //!
-//! Not drawn: charts (unless the frame carries a picture of one), effects (shadows, glow, 3-D, reflections),
+//! Charts are drawn from the values their parts cache (`chart`): bars and columns, lines, areas, pies and
+//! doughnuts, scatter, with titles, legends, axes and data labels.
+//!
+//! Not drawn: radar, bubble and 3-D charts' depth (drawn flat), effects (shadows, glow, 3-D, reflections),
 //! WordArt transforms, text columns, animations and transitions, speaker notes, EMF/WMF pictures (grey boxes).
 
+mod chart;
 mod model;
 
 use std::cell::RefCell;
@@ -137,6 +141,7 @@ enum Laid {
     Text(LaidText),
     /// Cells in slide coordinates (tables don't turn).
     Table(Vec<LaidCell>),
+    Chart(chart::LaidChart),
 }
 
 struct Engine {
@@ -481,6 +486,7 @@ pub fn open_bytes(bytes: Vec<u8>) -> Result<Presentation, String> {
         for sh in &s.shapes {
             items.push(match (&sh.kind, &sh.text) {
                 (Kind::Table(t), _) => Laid::Table(e.table(t, &sh.xf)?),
+                (Kind::Chart(c), _) => Laid::Chart(chart::lay_out(&mut e, c, &sh.xf)?),
                 (_, Some(b)) => Laid::Text(e.text(b, &sh.xf, sh.text_box)?),
                 _ => Laid::None,
             });
@@ -941,6 +947,35 @@ pub fn draw_page(dc: &ID2D1DeviceContext, f: &IWICImagingFactory, doc: &Presenta
                         }
                         dc.SetTransform(base);
                     }
+                    Kind::Chart(_) => {
+                        let Laid::Chart(c) = l else { continue };
+                        let frame: ID2D1Geometry = p.factory.CreateRectangleGeometry(&c.frame).map_err(err)?.cast().map_err(err)?;
+                        dc.SetTransform(&mul(&translate(c.frame.left, c.frame.top), base));
+                        let local: ID2D1Geometry = p.factory.CreateRectangleGeometry(&rect(0.0, 0.0, c.frame.right - c.frame.left, c.frame.bottom - c.frame.top)).map_err(err)?.cast().map_err(err)?;
+                        p.fill(&local, &c.fill, c.frame.right - c.frame.left, c.frame.bottom - c.frame.top)?;
+                        dc.SetTransform(base);
+                        for item in &c.items {
+                            match item {
+                                chart::Item::Fill(path, col) => {
+                                    if let Some(g) = p.geometry(std::slice::from_ref(path), true)? {
+                                        let b = p.brush(*col)?;
+                                        dc.FillGeometry(&g, &b, None);
+                                    }
+                                }
+                                chart::Item::Stroke(path, line) => {
+                                    if let Some(g) = p.geometry(std::slice::from_ref(path), false)? {
+                                        let style = p.stroke_style(line, true)?;
+                                        let b = p.brush(line.color)?;
+                                        dc.DrawGeometry(&g, &b, line.width.max(1.0 / p.k), style.as_ref());
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(line) = &c.border {
+                            p.stroke(&frame, line, &[])?;
+                        }
+                        p.text(&c.text)?;
+                    }
                     Kind::Table(_) => {
                         let Laid::Table(cells) = l else { continue };
                         for c in cells {
@@ -989,6 +1024,7 @@ pub fn page_text(doc: &Presentation, index: usize) -> Result<crate::doctext::Pag
         match l {
             Laid::Text(t) => texts.push(t),
             Laid::Table(cells) => texts.extend(cells.iter().filter_map(|c| c.text.as_ref())),
+            Laid::Chart(c) => texts.push(&c.text),
             Laid::None => {}
         }
     }
