@@ -710,7 +710,7 @@ impl App {
                 }
                 g.pop_fade();
                 // Its hover washes fading too (its own fades, swapped in).
-                panels || a.view.animating() || a.video_animating() || a.audio_animating() || a.archive_animating() || a.model_animating() || a.fade.is_some() || a.fades.moving
+                panels || a.view.animating() || a.video_animating() || a.audio_animating() || a.archive_animating() || a.model_animating() || a.fade.is_some() || a.fades.moving || a.doc_find_animating()
             });
         // The other preview's top edge resizes it too, lit and with its cursor (over the band, whose hits fold into
         // `Hit::OtherPane`): a press there gives that pane the keys and goes on as a drag of its own grip.
@@ -804,7 +804,7 @@ impl App {
         // A Looker View window waiting on its row's burst (explorer.rs `viewer_open_check`).
         self.viewer_open_check();
         self.pump_thumbs();
-        if theme_moving || other_moving || text_moving || crate::ui::caret_trail_moving() || self.view.animating() || self.fades.moving || overlays_moving || card_moving || strip_moving || sliding || self.clean_moving() || page_moving || self.fade.is_some() || self.video_animating() || self.motion_animating() || self.audio_animating() || self.archive_animating() || self.model_animating() {
+        if theme_moving || other_moving || text_moving || crate::ui::caret_trail_moving() || self.view.animating() || self.fades.moving || overlays_moving || card_moving || strip_moving || sliding || self.clean_moving() || page_moving || self.fade.is_some() || self.video_animating() || self.motion_animating() || self.audio_animating() || self.archive_animating() || self.model_animating() || self.doc_find_animating() {
             self.invalidate();
         }
         // Short animations (a row's burst, fades, slides) also keep going when Windows stops sending WM_PAINT, as

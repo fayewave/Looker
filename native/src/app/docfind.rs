@@ -20,6 +20,10 @@ const MATCH: u32 = 0xFFD84D;
 const MATCH_ALPHA: f32 = 0.5;
 const CURRENT: u32 = 0xFF8A1F;
 const CURRENT_ALPHA: f32 = 0.6;
+/// The current match "pops": a box shrinking onto it from round it, as it fades in.
+const POP_SECS: f32 = 0.55;
+/// The bar slides down this far as it fades in (and back up as it goes).
+const BAR_DROP: f32 = 8.0;
 
 pub(super) struct DocFind {
     pub(super) field: crate::ui::TextField,
@@ -34,6 +38,17 @@ pub(super) struct DocFind {
     file: Option<(PathBuf, u64)>,
     loaded: usize,
     pages: usize,
+    /// When it opened, and when it began closing (it fades out, then goes).
+    opened: std::time::Instant,
+    closing: Option<std::time::Instant>,
+    /// When the current match last changed (its pop).
+    pop: Option<std::time::Instant>,
+}
+
+impl DocFind {
+    fn open(&self) -> bool {
+        self.closing.is_none()
+    }
 }
 
 impl App {
@@ -43,7 +58,20 @@ impl App {
     }
 
     pub(super) fn doc_find_focused(&self) -> bool {
-        self.doc_find.as_ref().is_some_and(|f| f.focused)
+        self.doc_find.as_ref().is_some_and(|f| f.focused && f.open())
+    }
+
+    fn doc_find_open(&self) -> bool {
+        self.doc_find.as_ref().is_some_and(DocFind::open)
+    }
+
+    /// The bar coming or going, or a match popping: frames keep coming.
+    pub(super) fn doc_find_animating(&self) -> bool {
+        let Some(f) = self.doc_find.as_ref() else { return false };
+        if !crate::motion::enabled() {
+            return f.closing.is_some();
+        }
+        f.closing.is_some() || f.opened.elapsed().as_secs_f32() < crate::motion::EASE + 0.05 || f.pop.is_some_and(|p| p.elapsed().as_secs_f32() < POP_SECS)
     }
 
     /// Opens the find bar (or gives it the keys again with its text selected), and asks for every page's text.
@@ -52,6 +80,9 @@ impl App {
         self.cancel_page_entry();
         match self.doc_find.as_mut() {
             Some(f) => {
+                if f.closing.take().is_some() {
+                    f.opened = std::time::Instant::now();
+                }
                 f.focused = true;
                 f.field.edit.select_all();
             }
@@ -65,6 +96,9 @@ impl App {
                     file: None,
                     loaded: 0,
                     pages: 0,
+                    opened: std::time::Instant::now(),
+                    closing: None,
+                    pop: None,
                 });
             }
         }
@@ -79,10 +113,16 @@ impl App {
         }
     }
 
+    /// Closes the bar: it fades out and goes (`draw_doc_find` drops it once gone); keys and presses stop now.
     pub(super) fn close_doc_find(&mut self) {
-        if self.doc_find.take().is_some() {
-            self.invalidate();
+        let Some(f) = self.doc_find.as_mut() else { return };
+        if !crate::motion::enabled() {
+            self.doc_find = None;
+        } else if f.closing.is_none() {
+            f.closing = Some(std::time::Instant::now());
+            f.focused = false;
         }
+        self.invalidate();
     }
 
     /// Keys while the find box has them.
@@ -103,7 +143,7 @@ impl App {
             self.open_doc_find();
             return true;
         }
-        if self.doc_find.is_none() || self.text_doc().is_none() {
+        if !self.doc_find_open() || self.text_doc().is_none() {
             return false;
         }
         match vk {
@@ -126,14 +166,14 @@ impl App {
 
     /// The query changed (typed, pasted, deleted): find again and go to the first match from the page showing.
     pub(super) fn doc_find_changed(&mut self) {
-        if self.doc_find.is_some() {
+        if self.doc_find_open() {
             self.doc_find_search(true);
         }
     }
 
     /// Pages' text came in: find again, keeping the current match.
     pub(super) fn doc_find_refresh(&mut self) {
-        if self.doc_find.is_some() {
+        if self.doc_find_open() {
             self.doc_find_search(false);
         }
     }
@@ -196,6 +236,9 @@ impl App {
     /// Glides match `i` into view (its page becomes the current one).
     fn show_find_match(&mut self, i: usize) {
         let Some(e) = self.text_doc() else { return };
+        if let Some(f) = self.doc_find.as_mut() {
+            f.pop = Some(std::time::Instant::now());
+        }
         let Some(&(p, a, b)) = self.doc_find.as_ref().and_then(|f| f.matches.get(i)) else { return };
         let Some(page) = e.layout.as_ref().and_then(|l| l.pages.get(p)).copied() else { return };
         let Some(t) = self.page_text_of(&e.key, p) else { return };
@@ -218,7 +261,7 @@ impl App {
     /// A press anywhere: in the find box it takes the keys (caret under the pointer); on the bar's other parts
     /// nothing (its buttons act on release); elsewhere the box lets the keys go, the bar staying open.
     pub(super) fn doc_find_press(&mut self, h: Option<Hit>, x: f32) {
-        if self.doc_find.is_none() {
+        if !self.doc_find_open() {
             return;
         }
         match h {
@@ -250,22 +293,36 @@ impl App {
     /// The bar, at the top right of the pages.
     pub(super) fn draw_doc_find(&mut self, g: &Gfx) {
         let Some(e) = self.text_doc() else { return };
-        if self.doc_find.is_none() {
-            return;
-        }
+        let Some(f) = self.doc_find.as_ref() else { return };
+        // Opening: fades in, sliding down and growing from 97 %; closing, the same backwards, then it's gone.
+        let k = match f.closing {
+            Some(t) => {
+                let p = crate::motion::progress(t);
+                if p >= 1.0 {
+                    self.doc_find = None;
+                    return;
+                }
+                1.0 - p
+            }
+            None => crate::motion::progress(f.opened),
+        };
+        let open = f.open();
         // Another file came up with the bar open: find in that one.
-        if self.doc_find.as_ref().is_some_and(|f| f.file.as_ref() != Some(&(e.key.path.clone(), e.key.stamp))) {
+        if open && f.file.as_ref() != Some(&(e.key.path.clone(), e.key.stamp)) {
             self.want_all_page_text(&e);
             self.doc_find_search(false);
         }
         let a = self.image_area();
         let w = BAR_W.min(a.right - a.left - 24.0).max(200.0);
         let h = BAR_PAD * 2.0 + BAR_BTN;
-        let r = rect(g.snap(a.right - 12.0 - w), g.snap(a.top + 8.0), w, h);
+        let r = rect(g.snap(a.right - 12.0 - w), g.snap(a.top + 8.0 - BAR_DROP * (1.0 - k)), w, h);
+        g.push_fade(k, 0.97 + 0.03 * k, (r.left + r.right) / 2.0, r.top);
         let raised = theme::raised();
         ui::shadow(g, r, 8.0);
         g.fill_round(r, 8.0, rgb(raised.popup));
         ui::stroke(g, r, 8.0, rgb(raised.divider));
+        // Going, it takes no presses (they reach what's under it).
+        let hits_from = self.hits.len();
         self.hits.add(Hit::DocFind, r);
         let y = r.top + BAR_PAD;
         let close = rect(r.right - BAR_PAD - BAR_BTN, y, BAR_BTN, BAR_BTN);
@@ -304,14 +361,19 @@ impl App {
                 g.text(&wide("Find in document"), &g.fonts.body, hint, rgb(raised.label), Align::Left);
             }
         }
+        g.pop_fade();
+        if !open {
+            self.hits.truncate(hits_from);
+        }
     }
 
     /// The matches on page `i` (drawn at `r`, `scale` screen per page pixel), the current one brighter.
     pub(super) fn draw_find_matches(&self, g: &Gfx, e: &Rc<Entry>, i: usize, r: D2D_RECT_F, scale: f32) {
-        let Some(f) = self.doc_find.as_ref() else { return };
+        let Some(f) = self.doc_find.as_ref().filter(|f| f.open()) else { return };
         if f.file.as_ref() != Some(&(e.key.path.clone(), e.key.stamp)) || f.matches.is_empty() {
             return;
         }
+        let pop = f.pop.map(|p| p.elapsed().as_secs_f32() / POP_SECS).filter(|&t| t < 1.0 && crate::motion::enabled());
         let Some(t) = self.page_text_of(&e.key, i) else { return };
         let start = f.matches.partition_point(|m| m.0 < i);
         for (k, &(p, a, b)) in f.matches.iter().enumerate().skip(start) {
@@ -322,7 +384,24 @@ impl App {
             let mut c = g.photo_rgb(if current { CURRENT } else { MATCH });
             c.a = if current { CURRENT_ALPHA } else { MATCH_ALPHA };
             for (l, top, rr, bb) in t.rects(a, b) {
-                g.fill(D2D_RECT_F { left: r.left + l * scale, top: r.top + top * scale, right: r.left + rr * scale, bottom: r.top + bb * scale }, c);
+                let mut m = D2D_RECT_F { left: r.left + l * scale, top: r.top + top * scale, right: r.left + rr * scale, bottom: r.top + bb * scale };
+                if let (true, Some(t)) = (current, pop) {
+                    // The highlight swells a little and settles, as a ring closes on it from well round the word
+                    // and a glow fills in behind it.
+                    let k = crate::motion::ease_out(t);
+                    let h = m.bottom - m.top;
+                    let swell = (std::f32::consts::PI * t).sin() * (h * 0.18 + 1.5);
+                    let grow = (1.0 - k) * (h * 1.6 + 14.0);
+                    let big = D2D_RECT_F { left: m.left - grow, top: m.top - grow, right: m.right + grow, bottom: m.bottom + grow };
+                    let mut glow = g.photo_rgb(CURRENT);
+                    glow.a = 0.7 * k * (1.0 - t);
+                    g.fill_round(big, 4.0 + grow * 0.3, glow);
+                    let mut ring = g.photo_rgb(CURRENT);
+                    ring.a = (1.0 - t).min(1.0);
+                    g.outline_round(big, 4.0 + grow * 0.3, ring, 2.5);
+                    m = D2D_RECT_F { left: m.left - swell, top: m.top - swell, right: m.right + swell, bottom: m.bottom + swell };
+                }
+                g.fill(m, c);
             }
         }
     }

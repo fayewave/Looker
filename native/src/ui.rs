@@ -934,6 +934,9 @@ const TRAIL_ALPHA: f32 = 0.8;
 const TRAIL_MS: f32 = 90.0;
 const CARET_SOLID: f32 = 0.5;
 const CARET_FADE: f32 = 1.1;
+/// A caret not drawn for this long was in a box without the keys: drawn again, it starts solid (a
+/// box clicked back into went on from wherever the fade was, sometimes fading in).
+const CARET_AWAY: f32 = 0.25;
 
 struct CaretFx {
     key: usize,
@@ -965,7 +968,7 @@ pub fn caret_fx(key: usize, x: f32, y: f32) -> (Option<f32>, f32) {
         let mut c = c.borrow_mut();
         let fresh = || CaretFx { key, y, head: x, tail: x, last: now, moved: now };
         let f = c.get_or_insert_with(fresh);
-        if f.key != key || (f.y - y).abs() > 0.5 {
+        if f.key != key || (f.y - y).abs() > 0.5 || (now - f.last).as_secs_f32() > CARET_AWAY {
             *f = fresh();
         } else if (x - f.head).abs() > 0.01 {
             if typed && x > f.head {
@@ -2035,6 +2038,24 @@ pub fn tooltip(g: &Gfx, text: &str, anchor: D2D_RECT_F, bounds: D2D_RECT_F) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_caret_back_in_its_box_starts_solid() {
+        let blinks = !matches!(unsafe { windows::Win32::UI::WindowsAndMessaging::GetCaretBlinkTime() }, 0 | u32::MAX);
+        assert_eq!(caret_fx(7, 10.0, 0.0).1, 1.0);
+        // Drawn every frame, it goes on fading: 0.9 s in, it's part-way through.
+        let mut a = 1.0;
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            a = caret_fx(7, 10.0, 0.0).1;
+        }
+        if blinks {
+            assert!(a < 1.0, "fading by now: {a}");
+        }
+        // Not drawn for a while (the box lost the keys), then drawn again: solid.
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert_eq!(caret_fx(7, 10.0, 0.0).1, 1.0);
+    }
 
     #[test]
     fn hits_prefer_the_topmost() {
