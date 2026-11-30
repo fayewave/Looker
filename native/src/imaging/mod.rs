@@ -13,6 +13,7 @@ pub mod mtl;
 pub mod vtf;
 pub mod pdf;
 pub mod docx;
+pub mod pdftext;
 mod raster;
 pub mod raw;
 pub mod svg;
@@ -197,6 +198,15 @@ fn plan(f: Format) -> &'static [Step] {
         Format::Audio => &[Audio],
         Format::Archive => &[Archive],
         Format::Unknown => &[],
+    }
+}
+
+/// A document page's text and where it is (selecting and copying): PDFium for a PDF, the layout for Word.
+pub fn page_text(path: &Path, page: usize) -> Result<crate::doctext::PageText, String> {
+    match crate::format::sniff_file(path) {
+        Format::Pdf => pdftext::page_text(path, page),
+        Format::Docx => docx::page_text_of(path, page),
+        _ => Err("not a document".into()),
     }
 }
 

@@ -51,7 +51,7 @@ use crate::imaging::{Colour, Decoded, Frame};
 use crate::metadata::{Exif, ExifTime};
 
 mod jobs;
-pub use jobs::{full_image, full_image_own_space, load_mesh};
+pub use jobs::{full_image, full_image_own_space, load_mesh, page_text};
 
 /// How long a job may go without a word (an answer or progress) before its host is taken for hung and killed.
 /// Generous: a huge PSD, a RAW or a video on a slow network share can take seconds.
@@ -1117,7 +1117,7 @@ fn run_job(kind: u8, r: &mut wire::R, w: &mut wire::W, wic: Option<&windows::Win
             let (Some(k), Some(px)) = (r.icon_kind(), r.u32()) else { return false };
             w.icon(&crate::shell_icons::fetch_here(&k, px));
         }
-        jobs::FULL | jobs::FULL_OWN | jobs::MESH => return jobs::serve(kind, &path, r, w, shared),
+        jobs::FULL | jobs::FULL_OWN | jobs::MESH | jobs::PAGE_TEXT => return jobs::serve(kind, &path, r, w, shared),
         wire::COVER => {
             let Some(bytes) = r.bytes() else { return false };
             let res = cover_here(&bytes);

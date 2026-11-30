@@ -76,6 +76,26 @@ pub struct Text {
     pub colors: Vec<(u32, u32, u32)>,
     /// Superscripts' and subscripts' own layouts (drawn by their inline objects) and their colours.
     pub nested: Vec<(IDWriteTextLayout, u32)>,
+    /// The layout's characters (for selecting and copying), and what each inline object stands for in them: a
+    /// tab, a superscript's text, nothing for an indent or a picture.
+    pub chars: Vec<u16>,
+    pub objects: Vec<(usize, String)>,
+    /// A list label (its text runs on into the paragraph's, with no line end between).
+    pub label: bool,
+}
+
+fn object_texts(b: &Building) -> Vec<(usize, String)> {
+    b.objects
+        .iter()
+        .map(|(at, o)| {
+            let s = match o {
+                Obj::Tab { .. } => "\t".to_string(),
+                Obj::Raised(t, _) => t.clone(),
+                Obj::Space(_) | Obj::Image(_) => String::new(),
+            };
+            (*at, s)
+        })
+        .collect()
 }
 
 pub struct Laid {
@@ -475,7 +495,7 @@ impl<'d> Engine<'d> {
             };
             lead = start.max(0.0);
             let base = first_baseline(&ll).unwrap_or(0.0);
-            self.texts.push(Text { layout: ll, colors: colors_of(&b), nested });
+            self.texts.push(Text { layout: ll, colors: colors_of(&b), nested, chars: b.text.clone(), objects: object_texts(&b), label: true });
             label = Some((self.texts.len() - 1, lx, base));
         }
         let b = self.assemble(p, lead);
@@ -549,7 +569,7 @@ impl<'d> Engine<'d> {
             }
         }
         let floats = p.inlines.iter().filter_map(|i| if let Inline::Image(img) = i { matches!(img.place, Place::Absolute { .. }).then(|| img.clone()) } else { None }).collect();
-        self.texts.push(Text { layout: l, colors: colors_of(&b), nested });
+        self.texts.push(Text { layout: l, colors: colors_of(&b), nested, chars: b.text.clone(), objects: object_texts(&b), label: false });
         let label = label.map(|(t, x, base)| (t, x, lines[0].2 - base));
         Ok(Built { text: self.texts.len() - 1, lines, height: top, extras, label, floats, left })
     }

@@ -72,7 +72,7 @@ impl App {
     pub(super) fn sync_page_to_view(&mut self) {
         let Some(e) = self.current_doc() else { return };
         let l = e.layout.as_ref().unwrap();
-        let i = l.page_at(self.view.center_content_x());
+        let i = l.page_at(self.view.center_content_y());
         if i != self.pdf_page {
             self.pdf_page = i;
             self.view.set_focus(Some(l.pages[i]), false);
@@ -136,6 +136,9 @@ impl App {
                     }
                 }
             }
+            // Its text (for selecting) and the selection on it.
+            self.doc_page_drawn(e, i, dest);
+            self.draw_doc_selection(g, e, i, r, s as f32);
         }
         wanted.sort_by_key(|r| r.page.abs_diff(self.pdf_page));
         self.want_pages(wanted);

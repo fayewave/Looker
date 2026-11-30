@@ -14,6 +14,7 @@ mod code;
 mod colour;
 mod decode;
 mod decodehost;
+mod doctext;
 mod mediahost;
 mod subshost;
 mod describe;

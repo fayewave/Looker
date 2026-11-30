@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// How far a wheel notch scrolls a document's pages, in DIPs.
+const DOC_WHEEL_STEP: f64 = 120.0;
+
 impl App {
     // --- Window messages ----------------------------------------------------------------------------
 
@@ -337,6 +340,9 @@ impl App {
                     if self.pressed == Some(Hit::Viewport) {
                         self.motion_moved(x, y);
                     }
+                    if self.doc_select_dragging() {
+                        self.doc_select_move(x, y, wp.0 & 0x1 != 0);
+                    }
                     if matches!(self.pressed, Some(Hit::AudioWave | Hit::AudioScroll)) {
                         self.audio_pointer(x);
                     }
@@ -455,6 +461,7 @@ impl App {
                         _ if self.zoom_scrub.is_some_and(|(_, moved)| moved) => IDC_SIZEWE,
                         _ if self.palette_resizing() => IDC_SIZEWE,
                         Some(Hit::PaletteEdge(_)) => IDC_SIZEWE,
+                        Some(Hit::Viewport) if self.doc_ibeam() => IDC_IBEAM,
                         Some(Hit::Tool(Tool::Zoom)) if self.tool_enabled(Tool::Zoom) => IDC_SIZEWE,
                         Some(Hit::InfoGrip | Hit::ExplorerGrip | Hit::ColEdge(_) | Hit::ColumnEdge(_) | Hit::SidebarGrip) => IDC_SIZEWE,
                         Some(Hit::PaneSplitter(i)) => if self.splitter_across(i) { IDC_SIZEWE } else { IDC_SIZENS },
@@ -698,7 +705,9 @@ impl App {
                     }
                     self.press_at = (x, y);
                     // Dragging the view cube orbits as the model itself does (a click without moving snaps).
-                    if h == Some(Hit::Viewport) && (self.photo_up() || self.model_active()) || h == Some(Hit::ModelCube) && self.model_active() {
+                    // On a document a drag selects text (Ctrl+drag pans, app/doctext.rs).
+                    let selecting = h == Some(Hit::Viewport) && self.doc_select_press(x, y);
+                    if !selecting && (h == Some(Hit::Viewport) && (self.photo_up() || self.model_active()) || h == Some(Hit::ModelCube) && self.model_active()) {
                         self.drag = Some((x, y));
                     }
                     if h == Some(Hit::Viewport) {
@@ -755,10 +764,11 @@ impl App {
                         settings::save(&self.settings);
                     }
                     let h = self.hit(x, y);
+                    let doc_press = self.doc_select_release();
                     // A click on the video (not a pan) plays or pauses it.
                     if pressed == Some(Hit::Viewport) && h == pressed && self.video_shown() && (x - self.press_at.0).abs() + (y - self.press_at.1).abs() <= self.click_slop() {
                         self.video_click();
-                    } else if pressed == Some(Hit::Viewport) && h == pressed && !held && (x - self.press_at.0).abs() + (y - self.press_at.1).abs() <= self.click_slop() {
+                    } else if pressed == Some(Hit::Viewport) && h == pressed && !held && !doc_press && (x - self.press_at.0).abs() + (y - self.press_at.1).abs() <= self.click_slop() {
                         // A click on the photo (not a pan, nor a Live Photo held): clean view on or off.
                         self.clean_click();
                     }
@@ -1188,6 +1198,8 @@ impl App {
                         self.video_double_click();
                     } else if self.hit(x, y) == Some(Hit::Viewport) && self.model_active() {
                         self.model_reset();
+                    } else if self.hit(x, y) == Some(Hit::Viewport) && self.doc_select_word(x, y) {
+                        // A word on a document's page selected.
                     } else if self.hit(x, y) == Some(Hit::Viewport) && self.photo_up() {
                         let (ax, ay) = self.zoom_anchor(x, y);
                         self.view.toggle_fit_actual(ax, ay);
@@ -1380,6 +1392,19 @@ impl App {
                             self.video_volume_by(delta as f32 / 120.0 * 0.05);
                             return Some(LRESULT(0));
                         }
+                        // A document scrolls through its pages (top to bottom since 2026-11-30); Shift scrolls
+                        // across, Ctrl+wheel zooms as on a photo.
+                        if self.current_doc().is_some() && !ctrl && self.placeholder.is_none() {
+                            let step = delta / 120.0 * DOC_WHEEL_STEP;
+                            if GetKeyState(VK_SHIFT.0 as i32) < 0 {
+                                self.view.pan(step, 0.0);
+                            } else {
+                                self.view.pan(0.0, step);
+                            }
+                            self.sync_page_to_view();
+                            self.invalidate();
+                            return Some(LRESULT(0));
+                        }
                         if self.settings.wheel_navigates && !ctrl {
                             // A notch a step: down is next. Fine-grained wheels add up to a notch first.
                             self.wheel_acc += delta;
@@ -1559,7 +1584,13 @@ impl App {
                         VK_I if ctrl => self.toggle_info(),
                         VK_T if ctrl && shift => self.toggle_strip(),
                         VK_C if ctrl && shift => self.copy_path(),
-                        VK_C if ctrl => self.copy_image(),
+                        VK_C if ctrl => {
+                            // Text selected on a document is what Ctrl+C copies; else the picture, as before.
+                            if !(self.doc_has_selection() && self.copy_doc_text()) {
+                                self.copy_image();
+                            }
+                        }
+                        VK_A if ctrl && self.doc_select_all() => {}
                         VK_R if ctrl => self.rotate_preview(!shift),
                         VK_P if ctrl && !shift => self.print_current(),
                         VK_S if ctrl => {
@@ -1879,6 +1910,10 @@ impl App {
                         SetTimer(Some(self.hwnd), explorer::TIMER_SHELL_AGAIN, 400, None);
                         SetTimer(Some(self.hwnd), explorer::TIMER_SHELL_AGAIN_2, 1500, None);
                     }
+                    Some(LRESULT(0))
+                }
+                crate::doctext::WM_DOC_TEXT => {
+                    self.on_doc_text();
                     Some(LRESULT(0))
                 }
                 crate::pages::WM_PAGE_RENDERED => {

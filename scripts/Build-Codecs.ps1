@@ -158,6 +158,9 @@ foreach ($port in 'libraw', 'lcms', 'jasper', 'zlib') {
     Copy-Item (Join-Path $rawInstalled "share\$port\copyright") (Join-Path $OutDir "licenses\$port.txt")
 }
 
+# PDFium (PDF text, for selecting and copying), prebuilt and pinned: Get-Pdfium.ps1.
+& (Join-Path $PSScriptRoot 'Get-Pdfium.ps1') -OutDir $OutDir | Out-Null
+
 $dev = Join-Path $env:LOCALAPPDATA 'Looker\native-target\release\codecs'
 if (Test-Path (Split-Path $dev)) {
     if (Test-Path $dev) { Remove-Item $dev -Recurse -Force }

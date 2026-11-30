@@ -25,6 +25,8 @@ pub(super) enum Action {
     RotateRight,
     RotateLeft,
     CopyImage,
+    /// The text selected on a document's pages (app/doctext.rs).
+    CopyText,
     CopyPath,
     Rename,
     Delete,
@@ -222,8 +224,12 @@ impl App {
         if !e.is_empty() {
             e.push(Entry::Separator);
         }
+        let text = self.doc_has_selection();
+        if text {
+            e.push(item(Action::CopyText, 0xE8C8, "Copy text", Some("Ctrl+C"), true));
+        }
         if copyable {
-            e.push(item(Action::CopyImage, 0xE8C8, "Copy", Some("Ctrl+C"), true));
+            e.push(item(Action::CopyImage, 0xE8C8, if text { "Copy page" } else { "Copy" }, if text { None } else { Some("Ctrl+C") }, true));
         }
         e.extend([
             item(Action::CopyPath, 0xE71B, "Copy path", Some("Ctrl+Shift+C"), file),
@@ -707,6 +713,9 @@ impl App {
         match a {
             Action::CopyPath => self.copy_path(),
             Action::CopyImage => self.copy_image(),
+            Action::CopyText => {
+                self.copy_doc_text();
+            }
             Action::RotateRight => self.rotate_preview(true),
             Action::RotateLeft => self.rotate_preview(false),
             Action::Delete => self.confirm_delete(false),

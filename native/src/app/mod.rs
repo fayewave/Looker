@@ -11,6 +11,7 @@ mod batchrename;
 mod beam;
 mod chrome;
 mod clean;
+mod doctext;
 mod document;
 mod dropin;
 mod edit;
@@ -998,6 +999,11 @@ pub struct App {
     /// The render thread has a wish list (so an empty one is sent once, to cancel it).
     pages_wanted: bool,
     page_failed: std::collections::HashSet<(Key, usize)>,
+    /// Text selected on a document's pages (app/doctext.rs); each preview has its own.
+    doc_sel: doctext::DocSel,
+    /// Pages' text (a PDF's through PDFium, a Word document's from its layout), read off the UI thread.
+    doc_reader: crate::doctext::Reader,
+    doc_texts: crate::doctext::Cache,
     icon: Option<ID2D1Bitmap1>,
     icon_pixels: Option<Decoded>,
     /// The accent `icon` was tinted to (`draw_title` tints it again when the accent changes).
@@ -2081,6 +2087,9 @@ fn open_window(o: Opening) -> Option<*mut App> {
             renderer: crate::pages::Renderer::start(hwnd),
             pages_wanted: false,
             page_failed: Default::default(),
+            doc_sel: Default::default(),
+            doc_reader: crate::doctext::Reader::start(hwnd),
+            doc_texts: Default::default(),
             icon: None,
             icon_pixels: None,
             icon_tint: u32::MAX,

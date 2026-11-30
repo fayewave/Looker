@@ -221,6 +221,84 @@ pub fn draw_page(dc: &ID2D1DeviceContext, f: &IWICImagingFactory, doc: &WordDoc,
     Ok(())
 }
 
+/// A page's characters and their boxes (`crate::doctext`), in the order the page draws its text: a paragraph's
+/// characters, then a line end; a list label, then a space; headers and footers last.
+pub fn page_text(doc: &WordDoc, index: usize) -> Result<crate::doctext::PageText, String> {
+    use crate::doctext::Ch;
+    use windows::Win32::Graphics::DirectWrite::DWRITE_HIT_TEST_METRICS;
+    let page = doc.laid.pages.get(index).ok_or("no such page")?;
+    let mut chars = Vec::new();
+    let gap = |c: char| Ch { c, l: 0.0, t: 0.0, r: 0.0, b: 0.0 };
+    for item in &page.items {
+        let Item::Text { at, x, y, clip } = item else { continue };
+        let Some(t) = doc.laid.texts.get(*at) else { continue };
+        let before = chars.len();
+        let mut i = 0;
+        while i < t.chars.len() {
+            let u = t.chars[i];
+            let (c, width) = match char::decode_utf16([u, t.chars.get(i + 1).copied().unwrap_or(0)]).next() {
+                Some(Ok(c)) => (c, c.len_utf16()),
+                _ => ('\u{FFFD}', 1),
+            };
+            let (mut px, mut py) = (0.0f32, 0.0f32);
+            let mut m = DWRITE_HIT_TEST_METRICS::default();
+            unsafe {
+                let _ = t.layout.HitTestTextPosition(i as u32, false, &mut px, &mut py, &mut m);
+            }
+            let (l, top, r, b) = (x + m.left, y + m.top, x + m.left + m.width, y + m.top + m.height);
+            let mid = (top + b) / 2.0;
+            if clip.is_none_or(|(a, z)| mid >= a && mid <= z) {
+                match c {
+                    '\u{2028}' => {
+                        chars.push(gap('\r'));
+                        chars.push(gap('\n'));
+                    }
+                    '\u{FFFC}' => {
+                        let s = t.objects.iter().find(|(p, _)| *p == i).map(|(_, s)| s.as_str()).unwrap_or("");
+                        let n = s.chars().count().max(1) as f32;
+                        let w = (r - l) / n;
+                        for (k, c) in s.chars().enumerate() {
+                            if c == '\t' {
+                                chars.push(gap(c));
+                            } else {
+                                chars.push(Ch { c, l: l + w * k as f32, t: top, r: l + w * (k + 1) as f32, b });
+                            }
+                        }
+                    }
+                    c => chars.push(Ch { c, l, t: top, r: r.max(l + 0.5), b }),
+                }
+            }
+            i += width;
+        }
+        if chars.len() > before {
+            if t.label {
+                chars.push(gap(' '));
+            } else {
+                chars.push(gap('\r'));
+                chars.push(gap('\n'));
+            }
+        }
+    }
+    Ok(crate::doctext::PageText { chars })
+}
+
+thread_local! {
+    /// The Word document whose text was asked for last: its pages are usually asked for one after another.
+    static TEXT_DOC: RefCell<Option<((std::path::PathBuf, u64), WordDoc)>> = const { RefCell::new(None) };
+}
+
+/// `page_text` of a file, keeping the document laid out for the next page's.
+pub fn page_text_of(path: &Path, index: usize) -> Result<crate::doctext::PageText, String> {
+    let file = (path.to_path_buf(), crate::engine::stamp(path));
+    TEXT_DOC.with(|d| {
+        let mut d = d.borrow_mut();
+        if d.as_ref().is_none_or(|(f, _)| *f != file) {
+            *d = Some((file, open(path)?));
+        }
+        page_text(&d.as_ref().unwrap().1, index)
+    })
+}
+
 pub fn decode(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32) -> Result<Decoded, String> {
     let doc = open(path)?;
     let sizes = doc.page_sizes();
@@ -268,6 +346,20 @@ mod tests {
         // White paper with dark text on it.
         assert!(px.chunks_exact(4).any(|p| p[0] < 128));
         assert!(px.chunks_exact(4).filter(|p| p[0] == 255).count() > px.len() / 8);
+    }
+
+    #[test]
+    fn pages_give_their_text_in_order_with_boxes() {
+        let body = r#"<w:p><w:r><w:t>Hello world</w:t></w:r></w:p><w:p><w:r><w:t>Second</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:t>2</w:t></w:r></w:p>"#;
+        let doc = open_bytes(model::tests::package(&model::tests::doc(body), None, None)).unwrap();
+        let t = page_text(&doc, 0).unwrap();
+        assert_eq!(t.text(0, t.len()), "Hello world\r\nSecond2\r\n");
+        let h = t.chars.iter().find(|c| c.c == 'H').unwrap();
+        let s = t.chars.iter().find(|c| c.c == 'S').unwrap();
+        assert!(h.boxed() && s.boxed());
+        assert!(s.t > h.t, "the second paragraph is lower");
+        assert!((h.l - 96.0).abs() < 1.0, "text starts at the 1-inch margin: {}", h.l);
+        assert_eq!(t.caret_at(h.l + 1.0, h.t + 2.0), 0);
     }
 
     #[test]

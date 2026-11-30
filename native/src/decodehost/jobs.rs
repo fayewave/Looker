@@ -18,6 +18,23 @@ use crate::model::{Material, Mesh, Part, Vertex};
 pub const FULL: u8 = 17;
 pub const FULL_OWN: u8 = 18;
 pub const MESH: u8 = 19;
+/// A document page's text and where each character is (`crate::doctext`): PDFium parses the PDF here, not in
+/// Looker.
+pub const PAGE_TEXT: u8 = 21;
+
+/// `imaging::page_text` in a host: None when no host can be had (read it in Looker), Some(None) when it couldn't.
+pub fn page_text(path: &Path, page: usize) -> Option<Option<crate::doctext::PageText>> {
+    one(path, PAGE_TEXT, &|w| w.u32(page as u32), |b, _| {
+        let mut r = wire::R(b);
+        match r.status()? {
+            Ok(()) => Some(crate::doctext::PageText::read(&mut r)),
+            Err(e) => {
+                crate::trace::mark(format!("page text: {e}"));
+                Some(None)
+            }
+        }
+    })
+}
 
 /// `fileops::full_image` in a host. None: no host can be had (do it in Looker); Some(None): it couldn't be read.
 pub fn full_image(path: &Path, page: usize) -> Option<Option<Image>> {
@@ -126,6 +143,21 @@ pub fn serve(kind: u8, path: &Path, r: &mut wire::R, w: &mut wire::W, shared: &m
                 None => w.u8(0),
             }
             *shared = write_image(w, got.as_ref().map(|(i, _)| i));
+        }
+        PAGE_TEXT => {
+            let Some(page) = r.u32() else { return false };
+            let got = crate::imaging::page_text(path, page as usize);
+            w.trace_pub();
+            match got {
+                Ok(t) => {
+                    w.u8(0);
+                    t.write(w);
+                }
+                Err(e) => {
+                    w.u8(1);
+                    w.str(&e);
+                }
+            }
         }
         MESH => {
             let mesh = unsafe {
