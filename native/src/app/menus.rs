@@ -236,8 +236,8 @@ impl App {
             e.extend(self.open_with_entry(std::slice::from_ref(&path)));
             e.push(item(Action::Share, 0xE72D, "Share\u{2026}", None, true));
         }
-        // Print for photos and PDFs.
-        if photo || (image && kind == Some(F::Pdf)) {
+        // Print for photos, PDFs and Word documents (2026-11-30).
+        if photo || (image && matches!(kind, Some(F::Pdf | F::Docx))) {
             e.push(item(Action::Print, 0xE749, "Print\u{2026}", Some("Ctrl+P"), true));
         }
         if photo {

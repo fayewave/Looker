@@ -5,7 +5,8 @@
 //! `ID2D1PrintControl` turns into the print job).
 //!
 //! Photos print one to a page, fitted to the printable area or filling it; PDF pages print as vectors through
-//! the inbox renderer (`IPdfRendererNative`), fitted or at actual size. Either turns a quarter when its shape
+//! the inbox renderer (`IPdfRendererNative`), fitted or at actual size, and so do Word documents' pages, drawn by
+//! `imaging::docx::draw_page` (text as glyphs, lines as lines). Each turns a quarter when its shape
 //! and the paper's disagree (as the old Print Pictures wizard and PDF readers do), so a landscape photo fills
 //! portrait paper.
 
@@ -54,10 +55,15 @@ const JOB_PAGE_APPLICATION_DEFINED: u32 = u32::MAX;
 /// The dialog's own option for how a page fills the paper.
 const SCALE_OPTION: &str = "LookerScale";
 
-/// What Print takes: photos (anything Looker shows as a picture) and PDFs.
+/// What Print takes: photos (anything Looker shows as a picture), PDFs and Word documents.
 pub fn printable(path: &std::path::Path) -> bool {
     let f = format::of_path(path);
-    f == Format::Pdf || format::is_photo(f)
+    is_document(f) || format::is_photo(f)
+}
+
+/// A document of pages (the dialog offers duplex, page ranges and actual size for these).
+fn is_document(f: Format) -> bool {
+    matches!(f, Format::Pdf | Format::Docx)
 }
 
 /// What's being printed now: set before the dialog opens, read when it asks for a task (`PrintTaskRequested`).
@@ -108,7 +114,7 @@ impl<T> Sendable<T> {
 /// The dialog asked for a task: the document source, the options it shows, and Looker's Scale option.
 fn task_requested(args: &PrintTaskRequestedEventArgs) -> Result<()> {
     let paths = JOB.lock().unwrap().clone();
-    let pdfs = paths.iter().filter(|p| format::of_path(p) == Format::Pdf).count();
+    let pdfs = paths.iter().filter(|p| is_document(format::of_path(p))).count();
     let photos = paths.len() - pdfs;
     let title = match paths.as_slice() {
         [one] => one.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -202,13 +208,15 @@ struct Inner {
     /// Every page, once counted (PDFs opened).
     pages: Option<Vec<Page>>,
     pdfs: Vec<Option<PdfDocument>>,
+    words: Vec<Option<crate::imaging::docx::WordDoc>>,
     /// The last few photos as bitmaps (file, bitmap, size), newest last: a 24 MP photo is 96 MB.
     photos: Vec<(usize, ID2D1Bitmap1, (f32, f32))>,
     desc: PrintPageDescription,
     scale: Scale,
 }
 
-// Used under the mutex by one thread at a time; Direct2D's factory is multithreaded, the PDF documents agile.
+// Used under the mutex by one thread at a time; Direct2D's factory is multithreaded, the PDF documents agile, a
+// Word document's DirectWrite layouts free-threaded (and its picture cache only touched under the mutex).
 unsafe impl Send for Inner {}
 
 struct Gpu {
@@ -222,7 +230,7 @@ struct Gpu {
 impl Inner {
     fn new(paths: Vec<PathBuf>) -> Inner {
         let n = paths.len();
-        Inner { paths, gpu: None, pages: None, pdfs: (0..n).map(|_| None).collect(), photos: Vec::new(), desc: PrintPageDescription::default(), scale: Scale::Fit }
+        Inner { paths, gpu: None, pages: None, pdfs: (0..n).map(|_| None).collect(), words: (0..n).map(|_| None).collect(), photos: Vec::new(), desc: PrintPageDescription::default(), scale: Scale::Fit }
     }
 
     fn gpu(&mut self) -> Result<&Gpu> {
@@ -236,7 +244,16 @@ impl Inner {
         if self.pages.is_none() {
             let mut pages = Vec::new();
             for i in 0..self.paths.len() {
-                if format::sniff_file(&self.paths[i]) == Format::Pdf {
+                let kind = format::sniff_file(&self.paths[i]);
+                if kind == Format::Docx {
+                    match crate::imaging::docx::open(&self.paths[i]) {
+                        Ok(doc) => {
+                            pages.extend((0..doc.page_sizes().len() as u32).map(|p| (i, p)));
+                            self.words[i] = Some(doc);
+                        }
+                        Err(e) => crate::trace::mark(format!("print: word document failed: {e}")),
+                    }
+                } else if kind == Format::Pdf {
                     match crate::imaging::pdf::open(&self.paths[i]) {
                         Ok(doc) => {
                             let n = doc.PageCount().unwrap_or(0);
@@ -289,14 +306,17 @@ impl Inner {
         enum Content {
             Photo(ID2D1Bitmap1),
             Pdf(windows::Data::Pdf::PdfPage),
+            Word(usize),
         }
-        let (content, (cw, ch)) = match self.pdfs.get(file).cloned().flatten() {
-            Some(doc) => {
+        let word = self.words.get(file).and_then(|w| w.as_ref()).and_then(|d| d.page_sizes().get(page as usize).copied());
+        let (content, (cw, ch)) = match (word, self.pdfs.get(file).cloned().flatten()) {
+            (Some(size), _) => (Content::Word(page as usize), size),
+            (None, Some(doc)) => {
                 let Ok(p) = doc.GetPage(page) else { return };
                 let s = p.Size().unwrap_or_default();
                 (Content::Pdf(p), (s.Width, s.Height))
             }
-            None => match self.photo(file) {
+            (None, None) => match self.photo(file) {
                 Some((b, s)) => (Content::Photo(b), s),
                 None => return,
             },
@@ -320,6 +340,12 @@ impl Inner {
             match &content {
                 Content::Photo(b) => {
                     dc.DrawBitmap(b, Some(&D2D_RECT_F { left: 0.0, top: 0.0, right: cw, bottom: ch }), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                }
+                Content::Word(i) => {
+                    let (Some(doc), Some(wic)) = (self.words.get(file).and_then(|w| w.as_ref()), self.gpu.as_ref().map(|g| g.wic.clone())) else { return };
+                    if let Err(e) = crate::imaging::docx::draw_page(&dc, &wic, doc, *i, &(content_transform * base)) {
+                        crate::trace::mark(format!("print: word page failed: {e}"));
+                    }
                 }
                 Content::Pdf(p) => {
                     if let (Some(pdf), Ok(unk)) = (self.gpu.as_ref().and_then(|g| g.pdf.clone()), p.cast::<IUnknown>()) {

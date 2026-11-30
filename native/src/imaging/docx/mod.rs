@@ -118,6 +118,24 @@ pub fn render(f: &IWICImagingFactory, doc: &WordDoc, index: usize, w: u32, h: u3
         let rt = super::svg::factory()?.CreateWicBitmapRenderTarget(&bmp, &props).map_err(err)?;
         let dc: ID2D1DeviceContext = rt.cast().map_err(err)?;
         dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        dc.BeginDraw();
+        dc.Clear(Some(&colour(0xFFFFFF)));
+        let (sx, sy) = (w as f32 / page.w.max(1.0), h as f32 / page.h.max(1.0));
+        let drawn = draw_page(&dc, f, doc, index, &windows_numerics::Matrix3x2 { M11: sx, M12: 0.0, M21: 0.0, M22: sy, M31: 0.0, M32: 0.0 });
+        dc.EndDraw(None, None).map_err(err)?;
+        drawn?;
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        bmp.CopyPixels(std::ptr::null(), w * 4, &mut px).map_err(err)?;
+        Ok(px)
+    }
+}
+
+/// Draws page `index` into `dc` (between its BeginDraw and EndDraw) on white paper, page coordinates (DIPs
+/// from the page's top left) mapped by `base`. Text stays text and lines stay lines: printing draws through
+/// this into a command list, so a printed page is vectors. Leaves the transform at `base`.
+pub fn draw_page(dc: &ID2D1DeviceContext, f: &IWICImagingFactory, doc: &WordDoc, index: usize, base: &windows_numerics::Matrix3x2) -> Result<(), String> {
+    let page = doc.laid.pages.get(index).ok_or("no such page")?;
+    unsafe {
         let mut brushes: HashMap<u32, ID2D1SolidColorBrush> = HashMap::new();
         let mut brush = |c: u32| -> Result<ID2D1SolidColorBrush, String> {
             if let Some(b) = brushes.get(&c) {
@@ -128,11 +146,10 @@ pub fn render(f: &IWICImagingFactory, doc: &WordDoc, index: usize, w: u32, h: u3
             Ok(b)
         };
         let black = brush(0)?;
-        dc.BeginDraw();
-        dc.Clear(Some(&colour(0xFFFFFF)));
-        let (sx, sy) = (w as f32 / page.w.max(1.0), h as f32 / page.h.max(1.0));
-        dc.SetTransform(&windows_numerics::Matrix3x2 { M11: sx, M12: 0.0, M21: 0.0, M22: sy, M31: 0.0, M32: 0.0 });
-        let page_px = |v: f32| v * sx.max(sy);
+        dc.SetTransform(base);
+        dc.FillRectangle(&rect(0.0, 0.0, page.w, page.h), &brush(0xFFFFFF)?);
+        // Device pixels per page pixel, for lines that must stay visible however small the page draws.
+        let k = (base.M11 * base.M11 + base.M12 * base.M12).sqrt().max(0.01);
         // Pictures behind the text first, then everything in order.
         let behind = page.items.iter().filter(|i| matches!(i, Item::Image { behind: true, .. }));
         let rest = page.items.iter().filter(|i| !matches!(i, Item::Image { behind: true, .. }));
@@ -141,7 +158,7 @@ pub fn render(f: &IWICImagingFactory, doc: &WordDoc, index: usize, w: u32, h: u3
                 Item::Fill { x, y, w, h, color } => dc.FillRectangle(&rect(*x, *y, *w, *h), &brush(*color)?),
                 Item::Line { x0, y0, x1, y1, width, color } => {
                     // At least a device pixel, so hairline borders don't vanish on a small page.
-                    let width = width.max(1.0 / sx.max(sy).max(0.01));
+                    let width = width.max(1.0 / k);
                     dc.DrawLine(
                         windows_numerics::Vector2 { X: *x0, Y: *y0 },
                         windows_numerics::Vector2 { X: *x1, Y: *y1 },
@@ -174,7 +191,7 @@ pub fn render(f: &IWICImagingFactory, doc: &WordDoc, index: usize, w: u32, h: u3
                         }
                         None => {
                             dc.FillRectangle(&r, &brush(0xEEEEEE)?);
-                            dc.DrawRectangle(&r, &brush(0xBBBBBB)?, page_px(1.0).recip().max(0.5), None);
+                            dc.DrawRectangle(&r, &brush(0xBBBBBB)?, (1.0 / k).max(0.5), None);
                         }
                     }
                 }
@@ -200,11 +217,8 @@ pub fn render(f: &IWICImagingFactory, doc: &WordDoc, index: usize, w: u32, h: u3
                 }
             }
         }
-        dc.EndDraw(None, None).map_err(err)?;
-        let mut px = vec![0u8; (w * h * 4) as usize];
-        bmp.CopyPixels(std::ptr::null(), w * 4, &mut px).map_err(err)?;
-        Ok(px)
     }
+    Ok(())
 }
 
 pub fn decode(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32) -> Result<Decoded, String> {
