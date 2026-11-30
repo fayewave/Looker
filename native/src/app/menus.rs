@@ -228,6 +228,8 @@ impl App {
         }
         if self.text_doc().is_some() {
             e.push(item(Action::FindInDocument, 0xE721, "Find in document", Some("Ctrl+F"), true));
+        } else if self.sheet_loaded() {
+            e.push(item(Action::FindInDocument, 0xE721, "Find in workbook", Some("Ctrl+F"), true));
         }
         let text = self.doc_has_selection();
         if text {

@@ -4,6 +4,9 @@
 //! (`crate::doctext`); a long document is searched as its pages' text comes in.
 //!
 //! In an explorer window whose file list has the keys, Ctrl+F stays the list's (its filter box, as Explorer's).
+//!
+//! The same bar finds in an Excel workbook (`app/sheetview.rs`): every visible sheet's cells as they show, a match
+//! being (sheet, row, column); stepping to one goes to its sheet, picks the cell and scrolls it into view.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -38,6 +41,8 @@ pub(super) struct DocFind {
     file: Option<(PathBuf, u64)>,
     loaded: usize,
     pages: usize,
+    /// Finding in a workbook: matches are (sheet, row, column).
+    sheet: bool,
     /// When it opened, and when it began closing (it fades out, then goes).
     opened: std::time::Instant,
     closing: Option<std::time::Instant>,
@@ -54,7 +59,15 @@ impl DocFind {
 impl App {
     /// Ctrl+F reaches the document: one is showing, and (in an explorer window) the file list doesn't have the keys.
     fn doc_find_wanted(&self) -> bool {
-        self.text_doc().is_some() && (self.view_only || !(self.explorer_shown() && self.explorer.focused))
+        (self.text_doc().is_some() || self.sheet_loaded()) && (self.view_only || !(self.explorer_shown() && self.explorer.focused))
+    }
+
+    /// What the bar finds in: a document's file or a workbook's, and whether it's a workbook.
+    fn find_target(&self) -> Option<((PathBuf, u64), bool)> {
+        if let Some(e) = self.text_doc() {
+            return Some(((e.key.path.clone(), e.key.stamp), false));
+        }
+        self.sheet_file().map(|f| (f, true))
     }
 
     pub(super) fn doc_find_focused(&self) -> bool {
@@ -76,13 +89,15 @@ impl App {
 
     /// Opens the find bar (or gives it the keys again with its text selected), and asks for every page's text.
     pub(super) fn open_doc_find(&mut self) {
-        let Some(e) = self.text_doc() else { return };
+        let doc = self.text_doc();
+        let Some((_, sheet)) = self.find_target() else { return };
         self.cancel_page_entry();
         match self.doc_find.as_mut() {
             Some(f) => {
                 if f.closing.take().is_some() {
                     f.opened = std::time::Instant::now();
                 }
+                f.sheet = sheet;
                 f.focused = true;
                 f.field.edit.select_all();
             }
@@ -96,13 +111,16 @@ impl App {
                     file: None,
                     loaded: 0,
                     pages: 0,
+                    sheet,
                     opened: std::time::Instant::now(),
                     closing: None,
                     pop: None,
                 });
             }
         }
-        self.want_all_page_text(&e);
+        if let Some(e) = doc {
+            self.want_all_page_text(&e);
+        }
         self.restart_caret();
         self.invalidate();
     }
@@ -143,7 +161,7 @@ impl App {
             self.open_doc_find();
             return true;
         }
-        if !self.doc_find_open() || self.text_doc().is_none() {
+        if !self.doc_find_open() || self.find_target().is_none() {
             return false;
         }
         match vk {
@@ -180,9 +198,17 @@ impl App {
 
     fn doc_find_search(&mut self, typed: bool) {
         let doc = self.text_doc();
-        let here = self.pdf_page;
+        let mut here = (self.pdf_page, 0, 0);
         let mut matches = Vec::new();
         let mut loaded = 0;
+        let q = self.doc_find.as_ref().map(|f| f.field.edit.text()).unwrap_or_default();
+        let sheet = doc.is_none() && self.sheet_loaded();
+        if sheet {
+            matches = self.sheet_find(&q);
+            if let Some(at) = self.sheet_here() {
+                here = at;
+            }
+        }
         let (file, pages) = match &doc {
             Some(e) => {
                 let q = self.doc_find.as_ref().map(|f| f.field.edit.text()).unwrap_or_default();
@@ -194,10 +220,12 @@ impl App {
                 }
                 (Some((e.key.path.clone(), e.key.stamp)), e.page_count())
             }
+            None if sheet => (self.sheet_file(), 0),
             None => (None, 0),
         };
         let Some(f) = self.doc_find.as_mut() else { return };
         let before = f.current.and_then(|i| f.matches.get(i).copied());
+        f.sheet = sheet;
         f.matches = matches;
         f.file = file;
         f.loaded = loaded;
@@ -206,7 +234,7 @@ impl App {
         f.current = if f.matches.is_empty() {
             None
         } else if typed || before.is_none() {
-            let i = f.matches.iter().position(|m| m.0 >= here).unwrap_or(0);
+            let i = f.matches.iter().position(|m| if sheet { *m >= here } else { m.0 >= here.0 }).unwrap_or(0);
             jump = Some(i);
             Some(i)
         } else {
@@ -235,10 +263,16 @@ impl App {
 
     /// Glides match `i` into view (its page becomes the current one).
     fn show_find_match(&mut self, i: usize) {
-        let Some(e) = self.text_doc() else { return };
         if let Some(f) = self.doc_find.as_mut() {
             f.pop = Some(std::time::Instant::now());
         }
+        if self.doc_find.as_ref().is_some_and(|f| f.sheet) {
+            if let Some(&(s, r, c)) = self.doc_find.as_ref().and_then(|f| f.matches.get(i)) {
+                self.sheet_show_cell(s, r as u32, c as u32);
+            }
+            return;
+        }
+        let Some(e) = self.text_doc() else { return };
         let Some(&(p, a, b)) = self.doc_find.as_ref().and_then(|f| f.matches.get(i)) else { return };
         let Some(page) = e.layout.as_ref().and_then(|l| l.pages.get(p)).copied() else { return };
         let Some(t) = self.page_text_of(&e.key, p) else { return };
@@ -292,7 +326,7 @@ impl App {
 
     /// The bar, at the top right of the pages.
     pub(super) fn draw_doc_find(&mut self, g: &Gfx) {
-        let Some(e) = self.text_doc() else { return };
+        let Some((file, sheet)) = self.find_target() else { return };
         let Some(f) = self.doc_find.as_ref() else { return };
         // Opening: fades in, sliding down and growing from 97 %; closing, the same backwards, then it's gone.
         let k = match f.closing {
@@ -308,11 +342,14 @@ impl App {
         };
         let open = f.open();
         // Another file came up with the bar open: find in that one.
-        if open && f.file.as_ref() != Some(&(e.key.path.clone(), e.key.stamp)) {
-            self.want_all_page_text(&e);
+        if open && f.file.as_ref() != Some(&file) {
+            if let Some(e) = self.text_doc() {
+                self.want_all_page_text(&e);
+            }
             self.doc_find_search(false);
         }
-        let a = self.image_area();
+        // Over a workbook, at the top right of its cells (the formula bar stays clear).
+        let a = if sheet { self.sheet_grid_rect().unwrap_or_else(|| self.image_area()) } else { self.image_area() };
         let w = BAR_W.min(a.right - a.left - 24.0).max(200.0);
         let h = BAR_PAD * 2.0 + BAR_BTN;
         let r = rect(g.snap(a.right - 12.0 - w), g.snap(a.top + 8.0 - BAR_DROP * (1.0 - k)), w, h);
@@ -358,7 +395,7 @@ impl App {
             f.field.draw(g, field, &raised, focused, hover, None);
             if f.field.edit.units().is_empty() {
                 let hint = D2D_RECT_F { left: field.left + ui::FIELD_PAD, ..field };
-                g.text(&wide("Find in document"), &g.fonts.body, hint, rgb(raised.label), Align::Left);
+                g.text(&wide(if sheet { "Find in workbook" } else { "Find in document" }), &g.fonts.body, hint, rgb(raised.label), Align::Left);
             }
         }
         g.pop_fade();
@@ -367,9 +404,17 @@ impl App {
         }
     }
 
+    /// A workbook's matched cells on sheet `s`: (row, column, current?), and how far the current one's pop is.
+    pub(super) fn find_cells_on(&self, s: usize) -> (Vec<(u32, u32, bool)>, Option<f32>) {
+        let Some(f) = self.doc_find.as_ref().filter(|f| f.open() && f.sheet) else { return (Vec::new(), None) };
+        let cells = f.matches.iter().enumerate().filter(|(_, m)| m.0 == s).map(|(k, m)| (m.1 as u32, m.2 as u32, f.current == Some(k))).collect();
+        let pop = f.pop.map(|p| p.elapsed().as_secs_f32() / POP_SECS).filter(|&t| t < 1.0 && crate::motion::enabled());
+        (cells, pop)
+    }
+
     /// The matches on page `i` (drawn at `r`, `scale` screen per page pixel), the current one brighter.
     pub(super) fn draw_find_matches(&self, g: &Gfx, e: &Rc<Entry>, i: usize, r: D2D_RECT_F, scale: f32) {
-        let Some(f) = self.doc_find.as_ref().filter(|f| f.open()) else { return };
+        let Some(f) = self.doc_find.as_ref().filter(|f| f.open() && !f.sheet) else { return };
         if f.file.as_ref() != Some(&(e.key.path.clone(), e.key.stamp)) || f.matches.is_empty() {
             return;
         }

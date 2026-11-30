@@ -321,6 +321,64 @@ impl App {
         self.invalidate();
     }
 
+    /// A workbook is showing and has been read.
+    pub(super) fn sheet_loaded(&self) -> bool {
+        self.sheet_shown() && self.sheet.as_ref().is_some_and(|s| s.book.is_some())
+    }
+
+    pub(super) fn sheet_file(&self) -> Option<(PathBuf, u64)> {
+        self.sheet.as_ref().filter(|_| self.sheet_loaded()).map(|s| (s.path.clone(), s.stamp))
+    }
+
+    /// Where the cells are drawn (the find bar sits at their top right).
+    pub(super) fn sheet_grid_rect(&self) -> Option<D2D_RECT_F> {
+        self.sheet.as_ref()?.rects.map(|r| r.grid)
+    }
+
+    /// Every visible sheet's cells containing `q` (ignoring case), as (sheet, row, column), sheet by sheet, row by row.
+    pub(super) fn sheet_find(&self, q: &str) -> Vec<(usize, usize, usize)> {
+        let q = q.trim().to_lowercase();
+        let Some(book) = self.sheet.as_ref().and_then(|s| s.book.as_ref()) else { return Vec::new() };
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (i, s) in book.sheets.iter().enumerate().filter(|(_, s)| !s.hidden) {
+            for row in &s.rows {
+                for cell in &row.cells {
+                    if !cell.text.is_empty() && cell.text.to_lowercase().contains(&q) {
+                        out.push((i, row.row as usize, cell.col as usize));
+                        if out.len() >= 100_000 {
+                            return out;
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The sheet and cell showing, where a new find starts from.
+    pub(super) fn sheet_here(&self) -> Option<(usize, usize, usize)> {
+        let s = self.sheet.as_ref()?;
+        let (r, c) = s.states.get(s.active).map_or((0, 0), |st| st.anchor);
+        Some((s.active, r as usize, c as usize))
+    }
+
+    /// A find's match: its sheet comes up, the cell is picked and scrolled into view.
+    pub(super) fn sheet_show_cell(&mut self, sheet: usize, r: u32, c: u32) {
+        let Some(sv) = self.sheet.as_mut() else { return };
+        if sv.active != sheet {
+            sv.active = sheet;
+            sv.geom = None;
+        }
+        let st = sv.state();
+        st.anchor = (r, c);
+        st.cursor = (r, c);
+        self.sheet_reveal();
+        self.invalidate();
+    }
+
     pub(super) fn sheet_shown(&self) -> bool {
         self.sheet.is_some() && self.placeholder.is_none()
     }
@@ -468,6 +526,26 @@ impl App {
         }
         if fr > 0 {
             g.fill(rect(r.grid.left, r.grid.top + fh - 0.5, gw, 1.0), rgb(0xA6A6A6));
+        }
+        // A find's matches: every matched cell lit, the current one brighter, popping when it changes.
+        let (found, pop) = self.find_cells_on(active);
+        if !found.is_empty() {
+            g.push_clip(r.grid);
+            for &(fr_, fc_, current) in &found {
+                let m = D2D_RECT_F { left: sxf(fc_), top: syf(fr_), right: sxe(fc_), bottom: sye(fr_) };
+                if m.right < r.grid.left || m.left > r.grid.right || m.bottom < r.grid.top || m.top > r.grid.bottom {
+                    continue;
+                }
+                g.fill(m, rgba(if current { 0xFF8A1F } else { 0xFFD84D }, if current { 0.45 } else { 0.4 }));
+                if let (true, Some(t)) = (current, pop) {
+                    let k = crate::motion::ease_out(t);
+                    let grow = (1.0 - k) * ((m.bottom - m.top) * 1.2 + 14.0);
+                    let big = D2D_RECT_F { left: m.left - grow, top: m.top - grow, right: m.right + grow, bottom: m.bottom + grow };
+                    g.fill_round(big, 3.0 + grow * 0.3, rgba(0xFF8A1F, 0.5 * k * (1.0 - t)));
+                    g.outline_round(big, 3.0 + grow * 0.3, rgba(0xFF8A1F, 1.0 - t), 2.5);
+                }
+            }
+            g.pop_clip();
         }
         // The pick: a wash over the range, the cell with the keys left clear, a green edge round it all (Excel's).
         g.push_clip(r.grid);
