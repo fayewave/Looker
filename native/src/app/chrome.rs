@@ -398,6 +398,7 @@ impl App {
             Hit::Tool(Tool::ZoomIn) => "Zoom in (Ctrl++)",
             Hit::Tool(Tool::PagePrevious) => "Previous page (Page Up)",
             Hit::Tool(Tool::PageNext) => "Next page (Page Down)",
+            Hit::Tool(Tool::Page) => "Go to page: click and type its number",
             Hit::Tool(Tool::More) => "More",
             Hit::Tool(Tool::Fullscreen) => "Fullscreen (F11)",
             Hit::Tool(Tool::Settings) => "Settings (Ctrl+,)",
@@ -1053,8 +1054,21 @@ impl App {
                 let fg = ui::segment(g, b, r, on, &st);
                 if tool == Tool::Page {
                     let n = self.page_count();
-                    let label = format!("{} / {}", self.pdf_page.min(n.saturating_sub(1)) + 1, n);
-                    g.text_tabular(&wide(&label), &g.fonts.body, r, fg, Align::Center);
+                    if self.page_entry.is_some() {
+                        // Typing a page number: the number's box, "/ 12" after it.
+                        let total = wide(&format!("/ {n}"));
+                        let tw = g.measure(&total, &g.fonts.body).ceil();
+                        let total_r = D2D_RECT_F { left: r.right - tw - 12.0, right: r.right - 6.0, ..r };
+                        g.text_tabular(&total, &g.fonts.body, total_r, rgb(t.label), Align::Right);
+                        let field_r = D2D_RECT_F { left: r.left + 2.0, right: total_r.left - 2.0, ..r };
+                        if let Some(p) = self.page_entry.as_mut() {
+                            p.rect = field_r;
+                            p.field.draw_text(g, field_r, &t, true, None);
+                        }
+                    } else {
+                        let label = format!("{} / {}", self.pdf_page.min(n.saturating_sub(1)) + 1, n);
+                        g.text_tabular(&wide(&label), &g.fonts.body, r, fg, Align::Center);
+                    }
                 } else if tool == Tool::Zoom {
                     if self.model_active() {
                         g.text(&[0xE9A6], &g.fonts.icons, r, fg, Align::Center);

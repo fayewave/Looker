@@ -13,6 +13,13 @@ use crate::viewer::Entry;
 /// A page not rendered yet: a blank sheet.
 const PAPER: u32 = 0xFFFFFF;
 
+/// The toolbar's page count while a page number is being typed in it.
+pub(super) struct PageEntry {
+    pub(super) field: crate::ui::TextField,
+    /// Where its text is drawn (set as the toolbar draws), for placing the caret under a press.
+    pub(super) rect: D2D_RECT_F,
+}
+
 impl App {
     /// The current image when it is a document (any page count).
     pub(super) fn current_doc(&self) -> Option<Rc<Entry>> {
@@ -139,6 +146,50 @@ impl App {
         }
         wanted.sort_by_key(|r| r.page.abs_diff(self.pdf_page));
         self.want_pages(wanted);
+    }
+
+    /// A click on the toolbar's page count: it becomes a box to type a page number in, the current one selected.
+    ///  Enter goes there, Escape or a press anywhere else leaves it.
+    pub(super) fn begin_page_entry(&mut self) {
+        if self.page_entry.is_some() || self.page_count() < 2 {
+            return;
+        }
+        let mut edit = crate::textedit::TextEdit::new(&(self.pdf_page + 1).to_string());
+        edit.select_all();
+        self.page_entry = Some(PageEntry { field: crate::ui::TextField::new(edit), rect: D2D_RECT_F::default() });
+        self.restart_caret();
+    }
+
+    /// A typed character: digits only.
+    pub(super) fn page_entry_char(&mut self, unit: u16) {
+        let Some(p) = self.page_entry.as_mut() else { return };
+        if (b'0' as u16..=b'9' as u16).contains(&unit) {
+            p.field.edit.type_unit(unit);
+            self.restart_caret();
+        }
+    }
+
+    pub(super) fn page_entry_key(&mut self, vk: VIRTUAL_KEY, shift: bool, ctrl: bool) {
+        match vk {
+            VK_RETURN => {
+                let typed = self.page_entry.take().and_then(|p| p.field.edit.text().trim().parse::<usize>().ok());
+                if let Some(n) = typed {
+                    // Past the last page goes to the last; 0 to the first.
+                    self.go_to_page(n.max(1) - 1);
+                }
+                self.invalidate();
+            }
+            VK_ESCAPE => self.cancel_page_entry(),
+            _ => {
+                self.field_key(vk, shift, ctrl);
+            }
+        }
+    }
+
+    pub(super) fn cancel_page_entry(&mut self) {
+        if self.page_entry.take().is_some() {
+            self.invalidate();
+        }
     }
 
     /// Hands the render thread its new wish list (only when there is one, or one to cancel).

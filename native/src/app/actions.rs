@@ -361,6 +361,9 @@ impl App {
         if self.info_editing() {
             return self.info_field_mut();
         }
+        if self.page_entry.is_some() {
+            return self.page_entry.as_mut().map(|p| &mut p.field);
+        }
         self.explorer_field_mut()
     }
 
@@ -380,6 +383,9 @@ impl App {
         }
         if self.info_editing() {
             return self.hits.rect_of(Hit::InfoField);
+        }
+        if let Some(p) = &self.page_entry {
+            return Some(p.rect);
         }
         let h = self.explorer_field_hit()?;
         let r = self.hits.rect_of(h)?;
@@ -420,6 +426,8 @@ impl App {
             self.dialog.as_mut().filter(|(_, d)| d.field_focused()).and_then(|(_, d)| d.field.as_mut())
         } else if self.info_editing() {
             self.info_field_mut()
+        } else if self.page_entry.is_some() {
+            self.page_entry.as_mut().map(|p| &mut p.field)
         } else {
             self.explorer_field_mut()
         };

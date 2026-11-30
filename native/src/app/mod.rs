@@ -1005,6 +1005,8 @@ pub struct App {
     page_failed: std::collections::HashSet<(Key, usize)>,
     /// Text selected on a document's pages (app/doctext.rs); each preview has its own.
     doc_sel: doctext::DocSel,
+    /// The toolbar's page count turned into a box to type a page number in (document.rs).
+    page_entry: Option<document::PageEntry>,
     /// Pages' text (a PDF's through PDFium, a Word document's from its layout), read off the UI thread.
     doc_reader: crate::doctext::Reader,
     doc_texts: crate::doctext::Cache,
@@ -1601,7 +1603,7 @@ impl App {
             Tool::Zoom => self.status_zoom_click(),
             Tool::PagePrevious => self.turn_page(-1),
             Tool::PageNext => self.turn_page(1),
-            Tool::Page => {}
+            Tool::Page => self.begin_page_entry(),
             Tool::More => self.toggle_more_menu(),
             Tool::Fullscreen => self.toggle_fullscreen(),
             Tool::Sort => self.toggle_sort_menu(),
@@ -2095,6 +2097,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             pages_wanted: false,
             page_failed: Default::default(),
             doc_sel: Default::default(),
+            page_entry: None,
             doc_reader: crate::doctext::Reader::start(hwnd),
             doc_texts: Default::default(),
             icon: None,

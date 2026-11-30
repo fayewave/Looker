@@ -3,8 +3,8 @@
 
 use super::*;
 
-/// How far a wheel notch scrolls a document's pages, in DIPs (120 was too strong).
-const DOC_WHEEL_STEP: f64 = 60.0;
+/// How far a wheel notch scrolls a document's pages, in DIPs (120 too strong, 60 too weak).
+const DOC_WHEEL_STEP: f64 = 80.0;
 
 impl App {
     // --- Window messages ----------------------------------------------------------------------------
@@ -462,6 +462,7 @@ impl App {
                         _ if self.palette_resizing() => IDC_SIZEWE,
                         Some(Hit::PaletteEdge(_)) => IDC_SIZEWE,
                         Some(Hit::Viewport) if self.doc_ibeam() => IDC_IBEAM,
+                        Some(Hit::Tool(Tool::Page)) if self.page_entry.is_some() => IDC_IBEAM,
                         Some(Hit::Tool(Tool::Zoom)) if self.tool_enabled(Tool::Zoom) => IDC_SIZEWE,
                         Some(Hit::InfoGrip | Hit::ExplorerGrip | Hit::ColEdge(_) | Hit::ColumnEdge(_) | Hit::SidebarGrip) => IDC_SIZEWE,
                         Some(Hit::PaneSplitter(i)) => if self.splitter_across(i) { IDC_SIZEWE } else { IDC_SIZENS },
@@ -700,6 +701,14 @@ impl App {
                     }
                     if !matches!(h, Some(Hit::TextView | Hit::TextScroll | Hit::TextHScroll | Hit::TextBar | Hit::TextField(_) | Hit::TextButton(_) | Hit::TextFoot(_) | Hit::TextTab(_) | Hit::TextTabClose(_) | Hit::TextTabNew | Hit::TextMenuBar(_) | Hit::MenuItem(_) | Hit::MenuSurface)) {
                         self.text_blur();
+                    }
+                    // The page number box: a press in it places the caret, anywhere else leaves it.
+                    if self.page_entry.is_some() {
+                        if h == Some(Hit::Tool(Tool::Page)) {
+                            self.field_press(x, false);
+                        } else {
+                            self.cancel_page_entry();
+                        }
                     }
                     self.press_at = (x, y);
                     // Dragging the view cube orbits as the model itself does (a click without moving snaps).
@@ -1478,6 +1487,10 @@ impl App {
                         self.palette_key(vk, shift, ctrl);
                         return Some(LRESULT(0));
                     }
+                    if self.page_entry.is_some() && self.menu.is_none() {
+                        self.page_entry_key(vk, shift, ctrl);
+                        return Some(LRESULT(0));
+                    }
                     // Ctrl+Shift+P: the command palette, over whatever menu is open (not over Settings).
                     if vk == VK_P && ctrl && shift && !self.page_open() {
                         self.open_palette();
@@ -1716,6 +1729,8 @@ impl App {
                         self.palette_char(wp.0 as u16);
                     } else if self.batch.is_some() {
                         self.batch_char(wp.0 as u16);
+                    } else if self.page_entry.is_some() && self.menu.is_none() {
+                        self.page_entry_char(wp.0 as u16);
                     } else if self.info_editing() && self.menu.is_none() && !self.page_open() {
                         self.info_edit_char(wp.0 as u16);
                     } else if self.text_focused() && self.menu.is_none() && !self.page_open() {
