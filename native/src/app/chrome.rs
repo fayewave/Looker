@@ -193,6 +193,7 @@ impl App {
             Tool::Home => 0,
             Tool::Previous | Tool::Next => 1,
             Tool::ZoomOut | Tool::Zoom | Tool::Fit | Tool::ZoomIn => 2,
+            Tool::PagePrevious | Tool::Page | Tool::PageNext => 5,
             Tool::Rotate | Tool::Edit | Tool::Delete | Tool::More => 3,
             Tool::SaveRotation => 4,
             Tool::Sort | Tool::Filter => 10,
@@ -203,7 +204,7 @@ impl App {
 
     /// The zoom control and the panel switches are each one box of segments.
     pub(super) fn tool_joined(t: Tool) -> bool {
-        matches!(Self::tool_group(t), 2 | 11)
+        matches!(Self::tool_group(t), 2 | 5 | 11)
     }
 
     pub(super) fn tool_rects(&self) -> Vec<(Tool, u16, D2D_RECT_F)> {
@@ -215,8 +216,9 @@ impl App {
             SortLabel,
         }
         // The photo's column can be narrow beside both cards: then Edit, Home and Previous/Next go too.
-        const GIVE: [Give; 9] = [
+        const GIVE: [Give; 10] = [
             Give::Drop(&[Tool::ZoomOut, Tool::ZoomIn]),
+            Give::Drop(&[Tool::PagePrevious, Tool::PageNext]),
             Give::Drop(&[Tool::Fullscreen]),
             Give::Drop(&[Tool::Rotate]),
             Give::SortLabel,
@@ -235,11 +237,15 @@ impl App {
                 BAR_GAP
             }
         };
+        // The page count's segment fits "12 / 34": wider for documents of hundreds or thousands of pages.
+        let digits = self.page_count().max(1).to_string().len() as f32;
+        let page_w = (28.0 + 14.0 * digits).max(ZOOM_W);
         let width = |t: Tool, given: &[Give]| match t {
             Tool::Sort if given.iter().any(|g| matches!(g, Give::SortLabel)) => SORT_W,
             Tool::Sort => SORT_LABEL_W,
             Tool::SaveRotation => SAVE_W,
             Tool::Zoom => ZOOM_W,
+            Tool::Page => page_w,
             _ => BUTTON_W,
         };
         let run = |tools: &[Tool], given: &[Give]| {
@@ -318,6 +324,7 @@ impl App {
             Tool::Rotate => picture,
             Tool::Edit => picture && e.frames.borrow().len() <= 1,
             Tool::ZoomOut | Tool::Zoom | Tool::ZoomIn | Tool::Fit => !cover && !matches!(e.format, F::Audio | F::Text | F::Archive),
+            Tool::PagePrevious | Tool::Page | Tool::PageNext => !cover && self.page_count() > 1,
             _ => true,
         }
     }
@@ -334,6 +341,9 @@ impl App {
             Tool::Edit => has && self.can_edit(),
             // Nothing to zoom while a file Looker can't open covers the photo.
             Tool::ZoomIn | Tool::ZoomOut | Tool::Fit | Tool::Zoom => has && self.placeholder.is_none(),
+            Tool::PagePrevious => has && self.pdf_page > 0,
+            Tool::PageNext => has && self.pdf_page + 1 < self.page_count(),
+            Tool::Page => has,
             Tool::SaveRotation => !self.saving_rotation,
             Tool::Info | Tool::Strip => has,
             Tool::Explorer => has || self.home_explorer(),
@@ -386,6 +396,8 @@ impl App {
             Hit::Tool(Tool::Fit) => "Fit to window (Ctrl+0)",
             Hit::Tool(Tool::Zoom) => "Drag left or right to zoom, click for fit or 100 %",
             Hit::Tool(Tool::ZoomIn) => "Zoom in (Ctrl++)",
+            Hit::Tool(Tool::PagePrevious) => "Previous page (Page Up)",
+            Hit::Tool(Tool::PageNext) => "Next page (Page Down)",
             Hit::Tool(Tool::More) => "More",
             Hit::Tool(Tool::Fullscreen) => "Fullscreen (F11)",
             Hit::Tool(Tool::Settings) => "Settings (Ctrl+,)",
@@ -418,8 +430,6 @@ impl App {
             Hit::InfoAdd => "Add a field this photo doesn't have yet",
             Hit::InfoHistogram => "Histogram (click to fold or open)",
             Hit::InfoStar(_) => "Set the rating (the same star again clears it)",
-            Hit::PagePrevious => "Previous page (Page Up)",
-            Hit::PageNext => "Next page (Page Down)",
             Hit::VideoPlay => "Play or pause (Space)",
             Hit::VideoStop => "Stop",
             Hit::TextButton(0) => "Previous result (Shift+F3)",
@@ -680,9 +690,6 @@ impl App {
                 // Its own info card and strip (each preview's own: `Band::panels`).
                 let panels = a.edit.is_none() && (a.draw_info(&g) | a.draw_strip(&g));
                 if a.viewer.current.is_some() && a.placeholder.is_none() {
-                    if ui_on {
-                        a.draw_page_bar(&g);
-                    }
                     a.draw_view_cube(&g);
                     a.draw_video_flash(&g);
                     a.draw_video_bar(&g);
@@ -704,9 +711,6 @@ impl App {
         if editing {
             self.draw_edit_panel(&g);
         } else if !hidden && self.viewer.current.is_some() && self.placeholder.is_none() {
-            if ui_on {
-                self.draw_page_bar(&g);
-            }
             self.draw_view_cube(&g);
             self.draw_video_flash(&g);
             self.draw_video_bar(&g);
@@ -1047,7 +1051,11 @@ impl App {
                     _ => false,
                 };
                 let fg = ui::segment(g, b, r, on, &st);
-                if tool == Tool::Zoom {
+                if tool == Tool::Page {
+                    let n = self.page_count();
+                    let label = format!("{} / {}", self.pdf_page.min(n.saturating_sub(1)) + 1, n);
+                    g.text_tabular(&wide(&label), &g.fonts.body, r, fg, Align::Center);
+                } else if tool == Tool::Zoom {
                     if self.model_active() {
                         g.text(&[0xE9A6], &g.fonts.icons, r, fg, Align::Center);
                     } else {

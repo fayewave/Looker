@@ -512,8 +512,6 @@ impl App {
                             | Hit::RecentClear
                             | Hit::DefaultHint
                             | Hit::DefaultHintClose
-                            | Hit::PagePrevious
-                            | Hit::PageNext
                             | Hit::TextButton(_)
                             | Hit::TextFoot(_)
                             | Hit::TextTab(_)
@@ -898,8 +896,6 @@ impl App {
                             Some(Hit::ExtractCancel) => self.cancel_extract(),
                             Some(Hit::PasteCancel) => self.cancel_paste(),
                             Some(Hit::DialogFieldClear) => self.field_clear(),
-                            Some(Hit::PagePrevious) => self.turn_page(-1),
-                            Some(Hit::PageNext) => self.turn_page(1),
                             Some(Hit::TextButton(i)) => self.text_bar_button(i),
                         Some(Hit::TextFoot(i)) => self.text_foot_click(i),
                         Some(Hit::TextTabClose(i)) => self.text_close_tab(i as usize),

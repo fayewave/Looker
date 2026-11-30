@@ -164,6 +164,11 @@ enum Tool {
     /// The zoom control's level: fit or 100 %.
     Zoom,
     ZoomIn,
+    /// A document's pages (more than one): up a page, "3 / 12", down a page, one box like the zoom control's
+    /// (2026-11-30; a floating pill at the bottom before).
+    PagePrevious,
+    Page,
+    PageNext,
     Fullscreen,
     Rotate,
     /// Edit mode: crop, straighten, exposure (app/edit.rs).
@@ -208,6 +213,9 @@ const LEFT_TOOLS: &[(Tool, u16)] = &[
     (Tool::ZoomOut, 0xE738),
     (Tool::Zoom, 0),
     (Tool::ZoomIn, 0xE710),
+    (Tool::PagePrevious, 0xE70E),
+    (Tool::Page, 0),
+    (Tool::PageNext, 0xE70D),
     (Tool::Rotate, 0xE7AD),
     (Tool::Edit, 0xE70F),
     (Tool::Delete, 0xE74D),
@@ -463,10 +471,6 @@ enum Hit {
     AudioLoop,
     /// The 3D view's cube (which face: worked out from the point).
     ModelCube,
-    /// A document's page bar: the pill, and its two buttons.
-    PageBar,
-    PagePrevious,
-    PageNext,
     /// A caption button: only ever an id for its hover fade (the buttons are hit-tested as non-client).
     Caption(Caption),
     /// Everything under a dialog's smoke: modal, nothing to click. Only the card for a dialog a press outside closes
@@ -1595,6 +1599,9 @@ impl App {
             }
             Tool::Zoom if self.model_active() => self.model_reset(),
             Tool::Zoom => self.status_zoom_click(),
+            Tool::PagePrevious => self.turn_page(-1),
+            Tool::PageNext => self.turn_page(1),
+            Tool::Page => {}
             Tool::More => self.toggle_more_menu(),
             Tool::Fullscreen => self.toggle_fullscreen(),
             Tool::Sort => self.toggle_sort_menu(),

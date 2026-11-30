@@ -416,7 +416,6 @@ impl App {
             | Hit::TextScroll
             | Hit::TextHScroll
             | Hit::TextBar
-            | Hit::PageBar
             | Hit::Caption(_)
             | Hit::DialogSurface
             | Hit::DialogOutside
@@ -458,6 +457,7 @@ impl App {
                 Info { focusable: true, invoke: false, ..Info::new(role, name) }
             }
             Hit::Tool(Tool::Zoom) => Info { value: Some(inside()), ..Info::button("Zoom") }.help("Fit or 100 %; drag left or right to zoom"),
+            Hit::Tool(Tool::Page) => Info { value: Some(inside()), ..Info::new(UIA_TextControlTypeId, "Page") },
             Hit::TabNew | Hit::TabClose(_) => match self.explorer_tooltip(h) {
                 Some(t) => {
                     let (name, accel) = split_accel(&t);
@@ -466,7 +466,7 @@ impl App {
                 None => Info::button(if h == Hit::TabNew { "New tab" } else { "Close tab" }),
             },
             Hit::Tool(_) | Hit::Reveal | Hit::InfoPath | Hit::InfoEdit(_) | Hit::InfoSave | Hit::InfoDiscard | Hit::InfoAdd | Hit::InfoHistogram => named(self, "Button"),
-            Hit::PagePrevious | Hit::PageNext | Hit::DefaultHintClose | Hit::VideoPlay | Hit::VideoStop | Hit::VideoMute | Hit::VideoSettings | Hit::VideoTime | Hit::VideoFullscreen | Hit::MotionBadge => {
+            Hit::DefaultHintClose | Hit::VideoPlay | Hit::VideoStop | Hit::VideoMute | Hit::VideoSettings | Hit::VideoTime | Hit::VideoFullscreen | Hit::MotionBadge => {
                 let mut i = named(self, "Button");
                 if h == Hit::VideoPlay {
                     let playing = self.player_ref().is_some_and(|p| p.playing());

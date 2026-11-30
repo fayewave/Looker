@@ -1,6 +1,7 @@
 //! Multi-page documents in the window: which page the bar points at, turning pages (the bar's buttons and
 //! Page Up / Page Down; the arrow keys keep stepping through the folder, so a PDF in a photo folder never
-//! interrupts browsing), drawing the page strip with the pages rendered so far, and the page bar.
+//! interrupts browsing) and drawing the page strip with the pages rendered so far; the toolbar's page box is
+//! chrome.rs's (`Tool::Page`).
 
 use std::rc::Rc;
 
@@ -9,10 +10,6 @@ use crate::pages::Request;
 use crate::view::Rect;
 use crate::viewer::Entry;
 
-const BAR_BUTTON: f32 = 32.0;
-const BAR_PAD_X: f32 = 6.0;
-const BAR_PAD_Y: f32 = 4.0;
-const BAR_LABEL_MARGIN: f32 = 10.0;
 /// A page not rendered yet: a blank sheet.
 const PAPER: u32 = 0xFFFFFF;
 
@@ -151,43 +148,5 @@ impl App {
         }
         self.pages_wanted = !wanted.is_empty();
         self.renderer.want(wanted);
-    }
-
-    fn page_bar_rect(&self, g: &Gfx, label: &str) -> D2D_RECT_F {
-        let a = self.image_area();
-        let lw = g.measure(&wide(label), &g.fonts.body).ceil();
-        let w = BAR_PAD_X * 2.0 + BAR_BUTTON * 2.0 + 4.0 + BAR_LABEL_MARGIN * 2.0 + lw;
-        let h = BAR_PAD_Y * 2.0 + BAR_BUTTON;
-        let x = g.snap((a.left + a.right - w) / 2.0);
-        rect(x, g.snap(a.bottom - 16.0 - h), w, h)
-    }
-
-    /// The floating "‹ Page 3 of 12 ›" pill, bottom-centre of the space between the cards, for a document
-    /// of more than one page (a single page has nothing to turn).
-    pub(super) fn draw_page_bar(&mut self, g: &Gfx) {
-        let n = self.page_count();
-        if n < 2 {
-            return;
-        }
-        let i = self.pdf_page.min(n - 1);
-        let label = format!("Page {} of {}", i + 1, n);
-        let r = self.page_bar_rect(g, &label);
-        let raised = theme::raised();
-        ui::shadow(g, r, 8.0);
-        g.fill_round(r, 8.0, rgb(raised.popup));
-        ui::stroke(g, r, 8.0, rgb(raised.divider));
-        let y = r.top + BAR_PAD_Y;
-        let prev = rect(r.left + BAR_PAD_X, y, BAR_BUTTON, BAR_BUTTON);
-        let next = rect(r.right - BAR_PAD_X - BAR_BUTTON, y, BAR_BUTTON, BAR_BUTTON);
-        // The pill itself swallows clicks so a near miss doesn't start a pan.
-        self.hits.add(Hit::PageBar, r);
-        for (id, b, glyph, enabled) in [(Hit::PagePrevious, prev, 0xE76Bu16, i > 0), (Hit::PageNext, next, 0xE76C, i + 1 < n)] {
-            self.hits.add(id, b);
-            let st = self.state(id, enabled);
-            let fg = ui::button_frame(g, b, ui::Kind::Subtle, &st);
-            g.text(&[glyph], &g.fonts.body_icons, b, fg, Align::Center);
-        }
-        let text = rect(prev.right + 2.0 + BAR_LABEL_MARGIN, y, next.left - 2.0 - BAR_LABEL_MARGIN - (prev.right + 2.0 + BAR_LABEL_MARGIN), BAR_BUTTON);
-        g.text(&wide(&label), &g.fonts.body, text, rgb(raised.text), Align::Center);
     }
 }
