@@ -3,8 +3,8 @@
 
 use super::*;
 
-/// How far a wheel notch scrolls a document's pages, in DIPs.
-const DOC_WHEEL_STEP: f64 = 120.0;
+/// How far a wheel notch scrolls a document's pages, in DIPs (120 was too strong).
+const DOC_WHEEL_STEP: f64 = 60.0;
 
 impl App {
     // --- Window messages ----------------------------------------------------------------------------
@@ -1397,9 +1397,9 @@ impl App {
                         if self.current_doc().is_some() && !ctrl && self.placeholder.is_none() {
                             let step = delta / 120.0 * DOC_WHEEL_STEP;
                             if GetKeyState(VK_SHIFT.0 as i32) < 0 {
-                                self.view.pan(step, 0.0);
+                                self.view.glide(step, 0.0);
                             } else {
-                                self.view.pan(0.0, step);
+                                self.view.glide(0.0, step);
                             }
                             self.sync_page_to_view();
                             self.invalidate();

@@ -14,6 +14,8 @@ const MAX_SCALE_FACTOR: f64 = 32.0;
 const MAX_ACTUAL_FACTOR: f64 = 256.0;
 const MIN_VISIBLE_FRACTION: f64 = 0.2;
 const ANIM_MS: f64 = 160.0;
+/// A wheel scroll's glide: the explorer list's (app/explorer.rs SCROLL_MS) and its curve, `motion::ease_out`.
+const GLIDE_MS: f64 = 150.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode {
@@ -39,6 +41,8 @@ pub struct View {
     target: Pose,
     from: Pose,
     anim_start: Option<Instant>,
+    /// The animation running is a wheel scroll's glide (`glide`), not a zoom or fit.
+    gliding: bool,
     /// The part of the content that fit and centre refer to instead of all of it: a PDF is one wide strip of
     /// pages, and fitting means fitting the current page. Pan and clamp still use the whole content, so the
     /// neighbouring pages stay reachable. `None` = the whole content (every image).
@@ -79,6 +83,7 @@ impl View {
             target: Pose { scale: 1.0, x: 0.0, y: 0.0 },
             from: Pose::default(),
             anim_start: None,
+            gliding: false,
             focus: None, upscale: false,
         }
     }
@@ -175,6 +180,32 @@ impl View {
     fn begin_anim(&mut self) {
         self.from = self.current_pose();
         self.anim_start = Some(Instant::now());
+        self.gliding = false;
+    }
+
+    /// A wheel scroll: moves by (dx, dy) gliding there as the app's lists do. A notch mid-glide adds to where the
+    /// glide is going, so a fast spin runs on smoothly.
+    pub fn glide(&mut self, dx: f64, dy: f64) {
+        if !self.has_content() {
+            return;
+        }
+        let now = self.current_pose();
+        let mut to = if self.anim_start.is_some() && self.gliding { self.target } else { now };
+        to.x += dx;
+        to.y += dy;
+        self.from = now;
+        self.target = to;
+        self.clamp_offset_by(true);
+        if crate::motion::enabled() {
+            self.anim_start = Some(Instant::now());
+            self.gliding = true;
+        } else {
+            self.anim_start = None;
+        }
+    }
+
+    fn anim_ms(&self) -> f64 {
+        if self.gliding { GLIDE_MS } else { ANIM_MS }
     }
 
     pub fn fit(&mut self) {
@@ -248,8 +279,9 @@ impl View {
     pub fn frame(&mut self) -> Rect {
         let p = self.current_pose();
         if let Some(t0) = self.anim_start {
-            if t0.elapsed().as_secs_f64() * 1000.0 >= ANIM_MS {
+            if t0.elapsed().as_secs_f64() * 1000.0 >= self.anim_ms() {
                 self.anim_start = None;
+                self.gliding = false;
             }
         }
         Rect { x: p.x, y: p.y, w: self.cw * p.scale, h: self.ch * p.scale }
@@ -263,8 +295,8 @@ impl View {
 
     fn current_pose(&self) -> Pose {
         let Some(t0) = self.anim_start else { return self.target };
-        let t = (t0.elapsed().as_secs_f64() * 1000.0 / ANIM_MS).min(1.0);
-        let k = ease_out_cubic(t);
+        let t = (t0.elapsed().as_secs_f64() * 1000.0 / self.anim_ms()).min(1.0);
+        let k = if self.gliding { crate::motion::ease_out(t as f32) as f64 } else { ease_out_cubic(t) };
         // Interpolate the scale geometrically and the offsets so the anchored point stays put mid-flight.
         let (a, b) = (self.from, self.target);
         let scale = a.scale * (b.scale / a.scale).powf(k);
@@ -398,6 +430,24 @@ mod tests {
         v.set_focus(Some(l.pages[1]), false);
         assert_eq!(v.target_rect().y, y);
         assert!(v.at_fit_position());
+    }
+
+    #[test]
+    fn wheel_glides_add_up() {
+        let l = crate::pages::Layout::compute(&[(816.0, 1056.0); 3]);
+        let mut v = View::new();
+        v.reset(1600.0, 1200.0, l.width, l.height, 1.0, Some(l.pages[0]));
+        v.anim_start = None;
+        let y0 = v.target_rect().y;
+        v.glide(0.0, -60.0);
+        v.glide(0.0, -60.0); // a second notch mid-glide goes on from where the first was heading
+        assert_eq!(v.target_rect().y, y0 - 120.0);
+        if crate::motion::enabled() {
+            assert!(v.animating());
+            assert!(v.frame().y > y0 - 120.0, "not there at once");
+        }
+        v.anim_start = None;
+        assert_eq!(v.frame().y, y0 - 120.0);
     }
 
     #[test]
