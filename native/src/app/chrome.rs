@@ -239,7 +239,7 @@ impl App {
         };
         // The page count's segment fits "12 / 34": wider for documents of hundreds or thousands of pages.
         let digits = self.page_count().max(1).to_string().len() as f32;
-        let page_w = (28.0 + 14.0 * digits).max(ZOOM_W);
+        let page_w = (32.0 + 16.0 * digits).max(ZOOM_W);
         let width = |t: Tool, given: &[Give]| match t {
             Tool::Sort if given.iter().any(|g| matches!(g, Give::SortLabel)) => SORT_W,
             Tool::Sort => SORT_LABEL_W,
@@ -399,6 +399,9 @@ impl App {
             Hit::Tool(Tool::PagePrevious) => "Previous page (Page Up)",
             Hit::Tool(Tool::PageNext) => "Next page (Page Down)",
             Hit::Tool(Tool::Page) => "Go to page: click and type its number",
+            Hit::DocFindButton(0) => "Previous match (Shift+Enter)",
+            Hit::DocFindButton(1) => "Next match (Enter)",
+            Hit::DocFindButton(_) => "Close (Esc)",
             Hit::Tool(Tool::More) => "More",
             Hit::Tool(Tool::Fullscreen) => "Fullscreen (F11)",
             Hit::Tool(Tool::Settings) => "Settings (Ctrl+,)",
@@ -691,6 +694,9 @@ impl App {
                 // Its own info card and strip (each preview's own: `Band::panels`).
                 let panels = a.edit.is_none() && (a.draw_info(&g) | a.draw_strip(&g));
                 if a.viewer.current.is_some() && a.placeholder.is_none() {
+                    if ui_on {
+                        a.draw_doc_find(&g);
+                    }
                     a.draw_view_cube(&g);
                     a.draw_video_flash(&g);
                     a.draw_video_bar(&g);
@@ -712,6 +718,9 @@ impl App {
         if editing {
             self.draw_edit_panel(&g);
         } else if !hidden && self.viewer.current.is_some() && self.placeholder.is_none() {
+            if ui_on {
+                self.draw_doc_find(&g);
+            }
             self.draw_view_cube(&g);
             self.draw_video_flash(&g);
             self.draw_video_bar(&g);
@@ -1058,9 +1067,11 @@ impl App {
                         // Typing a page number: the number's box, "/ 12" after it.
                         let total = wide(&format!("/ {n}"));
                         let tw = g.measure(&total, &g.fonts.body).ceil();
-                        let total_r = D2D_RECT_F { left: r.right - tw - 12.0, right: r.right - 6.0, ..r };
+                        let total_r = D2D_RECT_F { left: r.right - tw - 10.0, right: r.right - 6.0, ..r };
                         g.text_tabular(&total, &g.fonts.body, total_r, rgb(t.label), Align::Right);
-                        let field_r = D2D_RECT_F { left: r.left + 2.0, right: total_r.left - 2.0, ..r };
+                        // The text box pads its text by FIELD_PAD each side: here the segment is the box, so its
+                        // text runs from 6 DIPs in to just before "/ n" (a 2-digit count left it no room at all).
+                        let field_r = D2D_RECT_F { left: r.left + 6.0 - ui::FIELD_PAD, right: total_r.left - 2.0 + ui::FIELD_PAD, ..r };
                         if let Some(p) = self.page_entry.as_mut() {
                             p.rect = field_r;
                             p.field.draw_text(g, field_r, &t, true, None);

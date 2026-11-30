@@ -11,6 +11,7 @@ mod batchrename;
 mod beam;
 mod chrome;
 mod clean;
+mod docfind;
 mod doctext;
 mod document;
 mod dropin;
@@ -471,6 +472,10 @@ enum Hit {
     AudioLoop,
     /// The 3D view's cube (which face: worked out from the point).
     ModelCube,
+    /// A document's find bar (app/docfind.rs): the bar, its box, its buttons (0 previous, 1 next, 2 close).
+    DocFind,
+    DocFindField,
+    DocFindButton(u8),
     /// A caption button: only ever an id for its hover fade (the buttons are hit-tested as non-client).
     Caption(Caption),
     /// Everything under a dialog's smoke: modal, nothing to click. Only the card for a dialog a press outside closes
@@ -1007,6 +1012,8 @@ pub struct App {
     doc_sel: doctext::DocSel,
     /// The toolbar's page count turned into a box to type a page number in (document.rs).
     page_entry: Option<document::PageEntry>,
+    /// Ctrl+F's find bar over a document's pages (app/docfind.rs).
+    doc_find: Option<docfind::DocFind>,
     /// Pages' text (a PDF's through PDFium, a Word document's from its layout), read off the UI thread.
     doc_reader: crate::doctext::Reader,
     doc_texts: crate::doctext::Cache,
@@ -2098,6 +2105,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             page_failed: Default::default(),
             doc_sel: Default::default(),
             page_entry: None,
+            doc_find: None,
             doc_reader: crate::doctext::Reader::start(hwnd),
             doc_texts: Default::default(),
             icon: None,

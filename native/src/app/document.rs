@@ -143,6 +143,7 @@ impl App {
             // Its text (for selecting) and the selection on it.
             self.doc_page_drawn(e, i, dest);
             self.draw_doc_selection(g, e, i, r, s as f32);
+            self.draw_find_matches(g, e, i, r, s as f32);
         }
         wanted.sort_by_key(|r| r.page.abs_diff(self.pdf_page));
         self.want_pages(wanted);
@@ -153,6 +154,9 @@ impl App {
     pub(super) fn begin_page_entry(&mut self) {
         if self.page_entry.is_some() || self.page_count() < 2 {
             return;
+        }
+        if let Some(f) = self.doc_find.as_mut() {
+            f.focused = false;
         }
         let mut edit = crate::textedit::TextEdit::new(&(self.pdf_page + 1).to_string());
         edit.select_all();

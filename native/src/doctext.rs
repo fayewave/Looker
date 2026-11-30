@@ -118,6 +118,53 @@ impl PageText {
         out
     }
 
+    /// Where `query` is on the page, as character ranges: ignoring case, any run of spaces, tabs and line ends in
+    /// either counting as one space (a phrase that wraps onto the next line is still found). Matches don't overlap.
+    pub fn find(&self, query: &str) -> Vec<(usize, usize)> {
+        let mut q: Vec<char> = Vec::new();
+        for c in query.trim().chars() {
+            if c.is_whitespace() {
+                if q.last() != Some(&' ') {
+                    q.push(' ');
+                }
+            } else {
+                q.extend(c.to_lowercase());
+            }
+        }
+        if q.is_empty() {
+            return Vec::new();
+        }
+        // The page as one lower-case line, each character remembering which page character it came from.
+        let (mut hay, mut from) = (Vec::with_capacity(self.chars.len()), Vec::with_capacity(self.chars.len()));
+        for (i, c) in self.chars.iter().enumerate() {
+            if c.c == '\u{00AD}' {
+                continue; // a soft hyphen
+            }
+            if c.c.is_whitespace() {
+                if hay.last().is_some_and(|&l| l != ' ') {
+                    hay.push(' ');
+                    from.push(i);
+                }
+            } else {
+                for l in c.c.to_lowercase() {
+                    hay.push(l);
+                    from.push(i);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        let mut s = 0;
+        while s + q.len() <= hay.len() {
+            if hay[s..s + q.len()] == q[..] {
+                out.push((from[s], from[s + q.len() - 1] + 1));
+                s += q.len();
+            } else {
+                s += 1;
+            }
+        }
+        out
+    }
+
     /// The text of characters `a..b`, with Windows line ends.
     pub fn text(&self, a: usize, b: usize) -> String {
         let s: String = self.chars.get(a.min(self.len())..b.min(self.len())).unwrap_or(&[]).iter().map(|c| c.c).collect();
@@ -299,6 +346,17 @@ mod tests {
         assert_eq!(t.rects(3, 15), vec![(30.0, 0.0, 110.0, 20.0), (0.0, 30.0, 20.0, 50.0)]);
         assert_eq!(t.text(6, 15), "world\r\nag");
         assert!(t.over_text(5.0, 5.0) && !t.over_text(5.0, 25.0));
+    }
+
+    #[test]
+    fn finds_across_case_and_line_ends() {
+        let t = sample();
+        assert_eq!(t.find("WORLD"), vec![(6, 11)]);
+        assert_eq!(t.find("world  a"), vec![(6, 14)]); // over the line break
+        assert_eq!(t.find("l"), vec![(2, 3), (3, 4), (9, 10)]);
+        assert_eq!(t.find("o w"), vec![(4, 7)]);
+        assert!(t.find("   ").is_empty());
+        assert!(t.find("nowhere").is_empty());
     }
 
     #[test]

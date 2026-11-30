@@ -421,10 +421,13 @@ impl App {
             | Hit::DialogOutside
             | Hit::BatchSurface
             | Hit::PaletteSurface
+            | Hit::DocFind
             | Hit::PaletteCard
             | Hit::TextView => return None,
 
             Hit::PaletteField => Info::edit("Command palette", self.palette_a11y(h).unwrap_or_default()),
+            Hit::DocFindField => Info::edit("Find in document", self.doc_find.as_ref().map(|f| f.field.edit.text()).unwrap_or_default()),
+            Hit::DocFindButton(_) => named(self, "Button"),
             Hit::PaletteRow(_) => Info { focusable: true, ..Info::button(self.palette_a11y(h)?) },
             Hit::PaletteEdge(_) => return None,
 

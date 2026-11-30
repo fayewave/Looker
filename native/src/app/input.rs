@@ -463,6 +463,8 @@ impl App {
                         Some(Hit::PaletteEdge(_)) => IDC_SIZEWE,
                         Some(Hit::Viewport) if self.doc_ibeam() => IDC_IBEAM,
                         Some(Hit::Tool(Tool::Page)) if self.page_entry.is_some() => IDC_IBEAM,
+                        Some(Hit::DocFindField) => IDC_IBEAM,
+                        Some(Hit::DocFindButton(_)) => IDC_HAND,
                         Some(Hit::Tool(Tool::Zoom)) if self.tool_enabled(Tool::Zoom) => IDC_SIZEWE,
                         Some(Hit::InfoGrip | Hit::ExplorerGrip | Hit::ColEdge(_) | Hit::ColumnEdge(_) | Hit::SidebarGrip) => IDC_SIZEWE,
                         Some(Hit::PaneSplitter(i)) => if self.splitter_across(i) { IDC_SIZEWE } else { IDC_SIZENS },
@@ -702,6 +704,7 @@ impl App {
                     if !matches!(h, Some(Hit::TextView | Hit::TextScroll | Hit::TextHScroll | Hit::TextBar | Hit::TextField(_) | Hit::TextButton(_) | Hit::TextFoot(_) | Hit::TextTab(_) | Hit::TextTabClose(_) | Hit::TextTabNew | Hit::TextMenuBar(_) | Hit::MenuItem(_) | Hit::MenuSurface)) {
                         self.text_blur();
                     }
+                    self.doc_find_press(h, x);
                     // The page number box: a press in it places the caret, anywhere else leaves it.
                     if self.page_entry.is_some() {
                         if h == Some(Hit::Tool(Tool::Page)) {
@@ -783,6 +786,7 @@ impl App {
                         let r = h.and_then(|h| self.hits.rect_of(h));
                         match h {
                             Some(p @ (Hit::PickerPreset(_) | Hit::PickerDone | Hit::PickerCancel)) => self.picker_click(p),
+                            Some(Hit::DocFindButton(i)) => self.doc_find_click(i),
                             Some(Hit::AudioMode(i)) => self.set_audio_mode(i),
                             Some(Hit::MotionBadge) => self.toggle_motion_open(),
                             Some(Hit::ArchiveCrumb(i)) => self.archive_crumb(i as usize),
@@ -1491,6 +1495,10 @@ impl App {
                         self.page_entry_key(vk, shift, ctrl);
                         return Some(LRESULT(0));
                     }
+                    if self.doc_find_focused() && self.menu.is_none() {
+                        self.doc_find_key(vk, shift, ctrl);
+                        return Some(LRESULT(0));
+                    }
                     // Ctrl+Shift+P: the command palette, over whatever menu is open (not over Settings).
                     if vk == VK_P && ctrl && shift && !self.page_open() {
                         self.open_palette();
@@ -1501,6 +1509,10 @@ impl App {
                         return Some(LRESULT(0));
                     }
                     self.hide_tooltip();
+                    // Ctrl+F on a document: its find bar; F3 and Escape for the bar while it's open.
+                    if !self.page_open() && self.doc_find_global_key(vk, ctrl, shift) {
+                        return Some(LRESULT(0));
+                    }
                     if self.info_editing() && !self.page_open() {
                         self.info_edit_key(vk, shift, ctrl);
                         return Some(LRESULT(0));
@@ -1729,6 +1741,8 @@ impl App {
                         self.palette_char(wp.0 as u16);
                     } else if self.batch.is_some() {
                         self.batch_char(wp.0 as u16);
+                    } else if self.doc_find_focused() && self.menu.is_none() {
+                        self.doc_find_char(wp.0 as u16);
                     } else if self.page_entry.is_some() && self.menu.is_none() {
                         self.page_entry_char(wp.0 as u16);
                     } else if self.info_editing() && self.menu.is_none() && !self.page_open() {

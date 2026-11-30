@@ -27,6 +27,8 @@ pub(super) enum Action {
     CopyImage,
     /// The text selected on a document's pages (app/doctext.rs).
     CopyText,
+    /// Ctrl+F's find bar on a document (app/docfind.rs).
+    FindInDocument,
     CopyPath,
     Rename,
     Delete,
@@ -223,6 +225,9 @@ impl App {
         }
         if !e.is_empty() {
             e.push(Entry::Separator);
+        }
+        if self.text_doc().is_some() {
+            e.push(item(Action::FindInDocument, 0xE721, "Find in document", Some("Ctrl+F"), true));
         }
         let text = self.doc_has_selection();
         if text {
@@ -716,6 +721,7 @@ impl App {
             Action::CopyText => {
                 self.copy_doc_text();
             }
+            Action::FindInDocument => self.open_doc_find(),
             Action::RotateRight => self.rotate_preview(true),
             Action::RotateLeft => self.rotate_preview(false),
             Action::Delete => self.confirm_delete(false),

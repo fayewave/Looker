@@ -361,6 +361,9 @@ impl App {
         if self.info_editing() {
             return self.info_field_mut();
         }
+        if self.doc_find_focused() {
+            return self.doc_find.as_mut().map(|f| &mut f.field);
+        }
         if self.page_entry.is_some() {
             return self.page_entry.as_mut().map(|p| &mut p.field);
         }
@@ -383,6 +386,9 @@ impl App {
         }
         if self.info_editing() {
             return self.hits.rect_of(Hit::InfoField);
+        }
+        if let Some(f) = self.doc_find.as_ref().filter(|f| f.focused) {
+            return Some(f.rect);
         }
         if let Some(p) = &self.page_entry {
             return Some(p.rect);
@@ -426,6 +432,8 @@ impl App {
             self.dialog.as_mut().filter(|(_, d)| d.field_focused()).and_then(|(_, d)| d.field.as_mut())
         } else if self.info_editing() {
             self.info_field_mut()
+        } else if self.doc_find_focused() {
+            self.doc_find.as_mut().map(|f| &mut f.field)
         } else if self.page_entry.is_some() {
             self.page_entry.as_mut().map(|p| &mut p.field)
         } else {
@@ -451,6 +459,9 @@ impl App {
         if self.dialog.is_none() {
             self.batch_changed();
             self.palette_changed();
+            if self.doc_find_focused() {
+                self.doc_find_changed();
+            }
         }
         self.restart_caret();
     }

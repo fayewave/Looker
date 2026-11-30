@@ -48,6 +48,7 @@ pub(super) struct Preview {
     page_failed: std::collections::HashSet<(Key, usize)>,
     doc_sel: doctext::DocSel,
     page_entry: Option<document::PageEntry>,
+    doc_find: Option<docfind::DocFind>,
     /// What its info card shows (the file's metadata, scroll); edits waiting stay the window's.
     card: info::Card,
 }
@@ -99,6 +100,7 @@ impl Preview {
             page_failed: Default::default(),
             doc_sel: Default::default(),
             page_entry: None,
+            doc_find: None,
             card: info::Card::new(),
         })
     }
@@ -141,6 +143,7 @@ impl Preview {
         swap(&mut self.page_failed, &mut app.page_failed);
         swap(&mut self.doc_sel, &mut app.doc_sel);
         swap(&mut self.page_entry, &mut app.page_entry);
+        swap(&mut self.doc_find, &mut app.doc_find);
         self.card.swap_view(&mut app.info_card);
     }
 

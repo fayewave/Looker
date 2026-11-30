@@ -54,7 +54,7 @@ fn ctrl_down() -> bool {
 
 impl App {
     /// The document showing, when its text can be selected (a PDF or Word document, not turned, not editing).
-    fn text_doc(&self) -> Option<Rc<Entry>> {
+    pub(super) fn text_doc(&self) -> Option<Rc<Entry>> {
         if self.turns != 0 || self.edit.is_some() || self.placeholder.is_some() {
             return None;
         }
@@ -83,7 +83,7 @@ impl App {
         Some((e.clone(), i, (sx - r.x) as f32, (sy - r.y) as f32))
     }
 
-    fn page_text_of(&self, key: &Key, page: usize) -> Option<&Arc<PageText>> {
+    pub(super) fn page_text_of(&self, key: &Key, page: usize) -> Option<&Arc<PageText>> {
         self.doc_texts.get(key, page)
     }
 
@@ -101,10 +101,12 @@ impl App {
         if self.doc_sel.copy_waiting {
             self.copy_doc_text();
         }
+        self.doc_find_refresh();
         self.for_bands(|a| {
             if a.doc_sel.copy_waiting {
                 a.copy_doc_text();
             }
+            a.doc_find_refresh();
         });
         self.invalidate();
     }

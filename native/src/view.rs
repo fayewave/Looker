@@ -153,6 +153,29 @@ impl View {
         }
     }
 
+    /// Brings content rect `r` into view, gliding: on each axis it's partly outside, centred on it there (a find's
+    /// match). Nothing moves when it's already in view.
+    pub fn show(&mut self, r: Rect) {
+        if !self.has_content() {
+            return;
+        }
+        let s = self.target.scale;
+        let (x0, y0) = (self.target.x + r.x * s, self.target.y + r.y * s);
+        let out_x = x0 < 0.0 || x0 + r.w * s > self.vw;
+        let out_y = y0 < 0.0 || y0 + r.h * s > self.vh;
+        if !out_x && !out_y {
+            return;
+        }
+        self.begin_anim();
+        if out_x {
+            self.target.x = self.vw / 2.0 - (r.x + r.w / 2.0) * s;
+        }
+        if out_y {
+            self.target.y = self.vh / 2.0 - (r.y + r.h / 2.0) * s;
+        }
+        self.clamp_offset_by(true);
+    }
+
     /// The content y under the middle of the view, once settled (which page of a document the view is on).
     pub fn center_content_y(&self) -> f64 {
         (self.vh / 2.0 - self.target.y) / self.target.scale
