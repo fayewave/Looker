@@ -394,6 +394,7 @@ impl App {
         let last = ((((scroll + drawn) / line_len).ceil() as usize + 1) * per).min(n);
         let keys = self.fades.get(Hit::Tab(u8::MAX), self.explorer.focused);
         let target = self.explorer.row_drag.as_ref().filter(|d| d.active).and_then(|d| d.target.clone());
+        let hover_tint = theme::mix(t.sidebar, t.accent, 0.2 * theme::glass_dim());
         let mut lazy_wanted = Vec::new();
 
         g.push_clip(D2D_RECT_F { left: body.left, right: body.right, ..list });
@@ -436,14 +437,16 @@ impl App {
             } else if selected || is_target {
                 ui::surface(g, shape, 5.0, if is_target { rgb(theme::dim(t.selected, theme::glass_dim())) } else { ui::selected_fill(keys) }, theme::glass_card());
             } else if hover > 0.0 {
-                ui::surface_over(g, shape, 5.0, t.sidebar, gfx::rgba(ui::hover_fill(t.sidebar, theme::glass_dim()), hover), theme::glass_card());
+                ui::surface_over(g, shape, 5.0, t.sidebar, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_card());
             }
             let lit = pressed || solid > 0.5;
             if !lit {
                 if is_target {
                     ui::stroke(g, shape, 5.0, rgb(t.accent));
-                } else if cursor && keys > 0.0 {
+                } else if cursor && keys > hover {
                     ui::stroke(g, shape, 5.0, gfx::rgba(t.accent, keys));
+                } else if hover > 0.0 {
+                    ui::stroke(g, shape, 5.0, gfx::rgba(t.accent, hover));
                 }
             }
             let faded = if r.hidden || self.explorer.is_cut(&r.path) { 0.45 } else { 1.0 };
