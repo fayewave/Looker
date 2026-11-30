@@ -497,7 +497,6 @@ impl App {
         g.push_clip(D2D_RECT_F { left: card.left, right: card.right, ..list });
         let first = (scroll / rh).floor() as usize;
         let last = (((scroll + view_h) / rh).ceil() as usize + 1).min(total);
-        let hover_tint = theme::mix(t.sidebar, t.accent, 0.2);
         let dragging = self.explorer.row_drag.as_ref().is_some_and(|d| d.active);
         let drop_dir = self.explorer.row_drag.as_ref().filter(|d| d.active).and_then(|d| d.into.clone());
         let many = a.selected.len() > 1;
@@ -531,16 +530,15 @@ impl App {
             } else if selected || is_target {
                 g.fill_round(row_r, 4.0, if is_target { rgb(t.selected) } else { ui::selected_fill(keys) });
             } else if hover > 0.0 {
-                g.fill_round(row_r, 4.0, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint });
+                let base = if vi % 2 == 1 { t.stripe } else { t.sidebar };
+                g.fill_round(row_r, 4.0, gfx::rgba(ui::hover_fill(base, 1.0), hover));
             }
             let lit = lit || solid > 0.5;
             if !lit {
                 if is_target {
                     ui::stroke(g, row_r, 4.0, rgb(t.accent));
-                } else if cursor && selected && keys > hover {
+                } else if cursor && selected && keys > 0.0 {
                     ui::stroke(g, row_r, 4.0, gfx::rgba(t.accent, keys));
-                } else if hover > 0.0 {
-                    ui::stroke(g, row_r, 4.0, gfx::rgba(t.accent, hover));
                 }
             }
             let ink = |c: u32| if lit { rgb(t.on_accent) } else { rgb(c) };

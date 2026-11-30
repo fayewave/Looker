@@ -611,6 +611,20 @@ pub fn selected_fill(k: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k, a: 1.0 }
 }
 
+/// How far a hovered row goes toward `ink`: lighter in the dark themes, darker in the light ones.
+const HOVER_INK_DARK: f32 = 0.14;
+const HOVER_INK_LIGHT: f32 = 0.07;
+
+/// A hovered row's fill (the explorer's list, grids, columns, sidebar, an archive's list): the row's own colour
+/// `base` lifted toward `ink`, no accent wash or outline. `dim` is `theme::glass_dim()` on the
+/// glass card and sidebar (the darkened card shows through: the same share of ink there would read far brighter),
+/// 1 on solid surfaces. Under [`unfocused_select`](theme::unfocused_select)'s 26 % so a selection still stands out.
+pub fn hover_fill(base: u32, dim: f32) -> u32 {
+    let t = theme::t();
+    let k = if t.dark { HOVER_INK_DARK } else { HOVER_INK_LIGHT };
+    theme::mix_u32(base, t.ink, k * dim)
+}
+
 // --- Dialogs -----------------------------------------------------------------------------------------
 
 const DIALOG_PAD: f32 = 20.0;

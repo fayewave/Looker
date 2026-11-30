@@ -919,7 +919,7 @@ impl App {
             let cursor = self.explorer.cursor.as_deref().is_some_and(|c| explorer::same_path(c, &r.path));
             let is_target = false;
             // VEIL Transient's row states: pressed, solid accent with white text; selected, the accent-tinted fill;
-            // hovered, the hover tint with an accent outline; the cursor outlined.
+            // hovered, the row lifted toward ink (`ui::hover_fill`, no outline); the cursor outlined.
             let hovered = self.hover == Some(Hit::ExplorerRow(vi)) && target.is_none();
             let hover = self.fades.hover(Hit::ExplorerRow(vi), hovered);
             let lit = hovered && self.pressed == Some(Hit::ExplorerRow(vi)) && !self.explorer.row_drag.as_ref().is_some_and(|d| d.active);
@@ -947,16 +947,14 @@ impl App {
             } else if selected || is_target {
                 ui::surface(g, row, 4.0, if is_target { rgb(theme::dim(t.selected, theme::glass_dim())) } else { ui::selected_fill(keys) }, theme::glass_card());
             } else if hover > 0.0 {
-                ui::surface_over(g, row, 4.0, base, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_card());
+                ui::surface_over(g, row, 4.0, base, gfx::rgba(ui::hover_fill(base, theme::glass_dim()), hover), theme::glass_card());
             }
             let lit = lit || solid > 0.5;
             if !lit {
                 if is_target {
                     ui::stroke(g, row, 4.0, rgb(t.accent));
-                } else if cursor && keys > hover {
+                } else if cursor && keys > 0.0 {
                     ui::stroke(g, row, 4.0, gfx::rgba(t.accent, keys));
-                } else if hover > 0.0 {
-                    ui::stroke(g, row, 4.0, gfx::rgba(t.accent, hover));
                 }
             }
             let faded = if r.hidden || self.explorer.is_cut(&r.path) { 0.45 } else { 1.0 };
@@ -1769,10 +1767,7 @@ impl App {
                             ui::stroke(g, row, 4.0, rgb(t.accent));
                         }
                     } else if hover > 0.0 {
-                        ui::surface_over(g, row, 4.0, t.pane, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_pane());
-                    }
-                    if hover > 0.0 && !is_target {
-                        ui::stroke(g, row, 4.0, gfx::rgba(t.accent, hover));
+                        ui::surface_over(g, row, 4.0, t.pane, gfx::rgba(ui::hover_fill(t.pane, theme::glass_dim()), hover), theme::glass_pane());
                     }
                     let x = row.left + 4.0 + (it.depth.saturating_sub(1)) as f32 * 14.0;
                     if let Some(node) = &it.node {
