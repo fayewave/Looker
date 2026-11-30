@@ -79,7 +79,7 @@ pub fn kind_of(path: &Path, is_dir: bool) -> Option<&'static str> {
         Format::Audio => "music",
         Format::Archive => "archive",
         Format::Model => "model",
-        Format::Pdf | Format::Docx | Format::Text => "document",
+        Format::Pdf | Format::Docx | Format::Sheet | Format::Text => "document",
         _ => "picture",
     })
 }

@@ -68,6 +68,7 @@ mod ui;
 mod vault;
 mod view;
 mod viewer;
+mod xlsx;
 mod waveform;
 mod wave;
 mod yuv;

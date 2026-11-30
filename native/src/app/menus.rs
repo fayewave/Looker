@@ -201,13 +201,13 @@ impl App {
         // Set as wallpaper for photos only (not videos, documents or 3D models).
         use format::Format as F;
         let kind = self.viewer.current_entry().map(|e| e.format);
-        let photo = image && kind.is_some_and(|f| !matches!(f, F::Video | F::Audio | F::Pdf | F::Text | F::Model | F::Mtl | F::Archive));
+        let photo = image && kind.is_some_and(|f| !matches!(f, F::Video | F::Audio | F::Pdf | F::Docx | F::Sheet | F::Text | F::Model | F::Mtl | F::Archive));
         // Copy (the picture) for what shows one: a photo, a page, a video's first picture, an audio file's cover;
         // not a text file (its own menu copies text), an archive or a file Looker can't open.
-        let copyable = image && !kind.is_some_and(|f| matches!(f, F::Text | F::Archive));
+        let copyable = image && !kind.is_some_and(|f| matches!(f, F::Text | F::Sheet | F::Archive));
         // The checkerboard only where it shows behind something: not an audio file (it sits on the page), text, an
         // archive's card or a file Looker can't open.
-        let checker = image && !kind.is_some_and(|f| matches!(f, F::Audio | F::Text | F::Archive));
+        let checker = image && !kind.is_some_and(|f| matches!(f, F::Audio | F::Text | F::Sheet | F::Archive));
         // Rotate only for what can turn: otherwise not there at all, rather than greyed.
         let mut e = Vec::new();
         if rotate {

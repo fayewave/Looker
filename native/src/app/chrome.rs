@@ -323,7 +323,7 @@ impl App {
         match t {
             Tool::Rotate => picture,
             Tool::Edit => picture && e.frames.borrow().len() <= 1,
-            Tool::ZoomOut | Tool::Zoom | Tool::ZoomIn | Tool::Fit => !cover && !matches!(e.format, F::Audio | F::Text | F::Archive),
+            Tool::ZoomOut | Tool::Zoom | Tool::ZoomIn | Tool::Fit => !cover && !matches!(e.format, F::Audio | F::Text | F::Sheet | F::Archive),
             Tool::PagePrevious | Tool::Page | Tool::PageNext => !cover && self.page_count() > 1,
             _ => true,
         }
@@ -485,6 +485,17 @@ impl App {
                 }
                 return parts;
             }
+            // A workbook: its sheets (the still is only its thumbnail).
+            if c.format == format::Format::Sheet {
+                if let Some(s) = self.sheet_status() {
+                    parts.push((1, s));
+                }
+                if let Some(i) = &self.info {
+                    parts.push((3, format_bytes(i.size)));
+                    parts.push((6, format!("Modified {}", format_time(i.modified))));
+                }
+                return parts;
+            }
             // A model has triangles, not pixels (and the still's zoom means nothing).
             if c.format == format::Format::Model {
                 if let Some(s) = self.model_status() {
@@ -631,6 +642,7 @@ impl App {
         self.prepare_audio(&g);
         self.prepare_archive(&g);
         self.prepare_text();
+        self.prepare_sheet();
         self.prepare_subtitles(&g);
         self.prepare_style_preview(&g);
         lap("prepared");
@@ -666,6 +678,7 @@ impl App {
             a.prepare_audio(&g);
             a.prepare_archive(&g);
             a.prepare_text();
+            a.prepare_sheet();
             a.prepare_subtitles(&g);
             a.draw_viewport_photo(&mut g)
         });
@@ -710,7 +723,7 @@ impl App {
                 }
                 g.pop_fade();
                 // Its hover washes fading too (its own fades, swapped in).
-                panels || a.view.animating() || a.video_animating() || a.audio_animating() || a.archive_animating() || a.model_animating() || a.fade.is_some() || a.fades.moving || a.doc_find_animating()
+                panels || a.view.animating() || a.video_animating() || a.audio_animating() || a.archive_animating() || a.model_animating() || a.fade.is_some() || a.fades.moving || a.doc_find_animating() || a.sheet_animating()
             });
         // The other preview's top edge resizes it too, lit and with its cursor (over the band, whose hits fold into
         // `Hit::OtherPane`): a press there gives that pane the keys and goes on as a drag of its own grip.
@@ -804,7 +817,7 @@ impl App {
         // A Looker View window waiting on its row's burst (explorer.rs `viewer_open_check`).
         self.viewer_open_check();
         self.pump_thumbs();
-        if theme_moving || other_moving || text_moving || crate::ui::caret_trail_moving() || self.view.animating() || self.fades.moving || overlays_moving || card_moving || strip_moving || sliding || self.clean_moving() || page_moving || self.fade.is_some() || self.video_animating() || self.motion_animating() || self.audio_animating() || self.archive_animating() || self.model_animating() || self.doc_find_animating() {
+        if theme_moving || other_moving || text_moving || crate::ui::caret_trail_moving() || self.view.animating() || self.fades.moving || overlays_moving || card_moving || strip_moving || sliding || self.clean_moving() || page_moving || self.fade.is_some() || self.video_animating() || self.motion_animating() || self.audio_animating() || self.archive_animating() || self.model_animating() || self.doc_find_animating() || self.sheet_animating() {
             self.invalidate();
         }
         // Short animations (a row's burst, fades, slides) also keep going when Windows stops sending WM_PAINT, as
@@ -1175,7 +1188,7 @@ impl App {
     fn draw_status_row(&mut self, g: &Gfx) {
         let h = self.viewport().bottom;
         // A photo's camera and exposure come from its EXIF (read once per file, as the info card does).
-        if self.placeholder.is_none() && self.viewer.current_entry().is_some_and(|c| !matches!(c.format, format::Format::Video | format::Format::Audio | format::Format::Model | format::Format::Text)) {
+        if self.placeholder.is_none() && self.viewer.current_entry().is_some_and(|c| !matches!(c.format, format::Format::Video | format::Format::Audio | format::Format::Model | format::Format::Text | format::Format::Sheet)) {
             self.request_exif();
         }
         // Centred in the whole row (an inset box sat the text 1.5 px high).
@@ -1230,7 +1243,7 @@ impl App {
         }
         // A file Looker can't open covers the photo: the photo isn't drawn at all (it would show around the
         // cover, behind the floating bars).
-        let model = self.draw_model(g) || self.draw_audio_photo(g) || self.text_shown() || self.archive_shown();
+        let model = self.draw_model(g) || self.draw_audio_photo(g) || self.text_shown() || self.sheet_shown() || self.archive_shown();
         if let Some(c) = self.viewer.shown.clone().filter(|_| self.placeholder.is_none() && !model) {
             {
                 let r = self.view.frame();
@@ -1306,6 +1319,7 @@ impl App {
         let bg = self.photo_layer();
         self.draw_audio(g);
         self.draw_text_view(g);
+        self.draw_sheet_view(g);
         self.draw_archive(g);
         // Not under a placeholder (a folder, or a file Looker can't open, picked in the explorer): its own card
         // says what it is, and the viewer's error is the last file's (the text sat across the card's icon).
@@ -1314,7 +1328,7 @@ impl App {
         }
         // Still decoding past the moment the last file's picture stays up (`Viewer::on_stale_timer`). Not for what
         // draws its own view over the photo (a video's player, a document, an archive, text, a model).
-        if self.viewer.loading() && self.placeholder.is_none() && !self.archive_shown() && !self.video_shown() && !self.text_shown() && self.model.is_none() {
+        if self.viewer.loading() && self.placeholder.is_none() && !self.archive_shown() && !self.video_shown() && !self.text_shown() && !self.sheet_shown() && self.model.is_none() {
             g.text(&wide("Loading\u{2026}"), &g.fonts.body, self.image_area(), rgb(theme::t().label), Align::Center);
         }
         self.draw_placeholder(g);

@@ -472,6 +472,38 @@
           </uap:FileTypeAssociation>
         </uap:Extension>
         <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="xlsx">
+            <uap:DisplayName>Excel workbook</uap:DisplayName>
+            <uap:Logo>Assets\FileIcons\xlsx.png</uap:Logo>
+            <uap:InfoTip>Open with Looker</uap:InfoTip>
+            <uap:SupportedFileTypes><uap:FileType>.xlsx</uap:FileType></uap:SupportedFileTypes>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="xlsm">
+            <uap:DisplayName>Excel macro-enabled workbook</uap:DisplayName>
+            <uap:Logo>Assets\FileIcons\xlsm.png</uap:Logo>
+            <uap:InfoTip>Open with Looker</uap:InfoTip>
+            <uap:SupportedFileTypes><uap:FileType>.xlsm</uap:FileType></uap:SupportedFileTypes>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="xltx">
+            <uap:DisplayName>Excel template</uap:DisplayName>
+            <uap:Logo>Assets\FileIcons\xltx.png</uap:Logo>
+            <uap:InfoTip>Open with Looker</uap:InfoTip>
+            <uap:SupportedFileTypes><uap:FileType>.xltx</uap:FileType></uap:SupportedFileTypes>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="xltm">
+            <uap:DisplayName>Excel macro-enabled template</uap:DisplayName>
+            <uap:Logo>Assets\FileIcons\xltm.png</uap:Logo>
+            <uap:InfoTip>Open with Looker</uap:InfoTip>
+            <uap:SupportedFileTypes><uap:FileType>.xltm</uap:FileType></uap:SupportedFileTypes>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
+        <uap:Extension Category="windows.fileTypeAssociation">
           <uap:FileTypeAssociation Name="cr2">
             <uap:DisplayName>CR2 camera RAW</uap:DisplayName>
             <uap:Logo>Assets\FileIcons\cr2.png</uap:Logo>

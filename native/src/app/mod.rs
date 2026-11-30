@@ -12,6 +12,7 @@ mod beam;
 mod chrome;
 mod clean;
 mod docfind;
+mod sheetview;
 mod doctext;
 mod document;
 mod dropin;
@@ -476,6 +477,16 @@ enum Hit {
     DocFind,
     DocFindField,
     DocFindButton(u8),
+    /// The spreadsheet view (app/sheetview.rs): its card, cells, headers, corner, scrollbars and sheet tabs.
+    SheetCard,
+    SheetGrid,
+    SheetColHeader,
+    SheetRowHeader,
+    SheetCorner,
+    SheetVScroll,
+    SheetHScroll,
+    SheetTab(u16),
+    SheetTabs,
     /// A caption button: only ever an id for its hover fade (the buttons are hit-tested as non-client).
     Caption(Caption),
     /// Everything under a dialog's smoke: modal, nothing to click. Only the card for a dialog a press outside closes
@@ -1014,6 +1025,8 @@ pub struct App {
     page_entry: Option<document::PageEntry>,
     /// Ctrl+F's find bar over a document's pages (app/docfind.rs).
     doc_find: Option<docfind::DocFind>,
+    /// An Excel workbook's view (app/sheetview.rs).
+    sheet: Option<sheetview::SheetView>,
     /// Pages' text (a PDF's through PDFium, a Word document's from its layout), read off the UI thread.
     doc_reader: crate::doctext::Reader,
     doc_texts: crate::doctext::Cache,
@@ -2106,6 +2119,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             doc_sel: Default::default(),
             page_entry: None,
             doc_find: None,
+            sheet: None,
             doc_reader: crate::doctext::Reader::start(hwnd),
             doc_texts: Default::default(),
             icon: None,

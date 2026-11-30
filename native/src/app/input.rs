@@ -363,6 +363,7 @@ impl App {
                     }
                     match self.pressed {
                         Some(Hit::TextView) => self.text_drag(x, y),
+                        _ if self.sheet_dragging() => self.sheet_drag(x, y),
                         Some(Hit::TextScroll | Hit::TextHScroll) => self.text_scroll_drag(x, y),
                         _ => {}
                     }
@@ -465,6 +466,7 @@ impl App {
                         Some(Hit::Tool(Tool::Page)) if self.page_entry.is_some() => IDC_IBEAM,
                         Some(Hit::DocFindField) => IDC_IBEAM,
                         Some(Hit::DocFindButton(_)) => IDC_HAND,
+                        Some(Hit::SheetTab(_)) => IDC_HAND,
                         Some(Hit::Tool(Tool::Zoom)) if self.tool_enabled(Tool::Zoom) => IDC_SIZEWE,
                         Some(Hit::InfoGrip | Hit::ExplorerGrip | Hit::ColEdge(_) | Hit::ColumnEdge(_) | Hit::SidebarGrip) => IDC_SIZEWE,
                         Some(Hit::PaneSplitter(i)) => if self.splitter_across(i) { IDC_SIZEWE } else { IDC_SIZENS },
@@ -699,10 +701,14 @@ impl App {
                         Some(Hit::TextHScroll) => self.text_scroll_press(x, y, true),
                         Some(Hit::TextField(i)) => self.text_field_press(i, x),
                         Some(Hit::TextTab(i)) => self.text_tab_press(i as usize, x),
+                        Some(h @ (Hit::SheetGrid | Hit::SheetColHeader | Hit::SheetRowHeader | Hit::SheetCorner | Hit::SheetVScroll | Hit::SheetHScroll)) => self.sheet_press(h, x, y),
                         _ => {}
                     }
                     if !matches!(h, Some(Hit::TextView | Hit::TextScroll | Hit::TextHScroll | Hit::TextBar | Hit::TextField(_) | Hit::TextButton(_) | Hit::TextFoot(_) | Hit::TextTab(_) | Hit::TextTabClose(_) | Hit::TextTabNew | Hit::TextMenuBar(_) | Hit::MenuItem(_) | Hit::MenuSurface)) {
                         self.text_blur();
+                    }
+                    if !matches!(h, Some(Hit::SheetCard | Hit::SheetGrid | Hit::SheetColHeader | Hit::SheetRowHeader | Hit::SheetCorner | Hit::SheetVScroll | Hit::SheetHScroll | Hit::SheetTab(_) | Hit::SheetTabs | Hit::MenuItem(_) | Hit::MenuSurface)) {
+                        self.sheet_blur();
                     }
                     self.doc_find_press(h, x);
                     // The page number box: a press in it places the caret, anywhere else leaves it.
@@ -761,6 +767,7 @@ impl App {
                     if pressed == Some(Hit::TextView) {
                         self.text_release();
                     }
+                    self.sheet_release();
                     if matches!(pressed, Some(Hit::TextScroll | Hit::TextHScroll)) {
                         self.text_scroll_release();
                     }
@@ -787,6 +794,7 @@ impl App {
                         match h {
                             Some(p @ (Hit::PickerPreset(_) | Hit::PickerDone | Hit::PickerCancel)) => self.picker_click(p),
                             Some(Hit::DocFindButton(i)) => self.doc_find_click(i),
+                            Some(Hit::SheetTab(i)) => self.sheet_tab_click(i),
                             Some(Hit::AudioMode(i)) => self.set_audio_mode(i),
                             Some(Hit::MotionBadge) => self.toggle_motion_open(),
                             Some(Hit::ArchiveCrumb(i)) => self.archive_crumb(i as usize),
@@ -1382,6 +1390,14 @@ impl App {
                         self.archive_wheel(delta as f32);
                         return Some(LRESULT(0));
                     }
+                    if matches!(self.hit(x, y), Some(Hit::SheetCard | Hit::SheetGrid | Hit::SheetColHeader | Hit::SheetRowHeader | Hit::SheetCorner | Hit::SheetVScroll | Hit::SheetHScroll)) {
+                        self.sheet_wheel(delta as f32, GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_SHIFT.0 as i32) < 0);
+                        return Some(LRESULT(0));
+                    }
+                    if matches!(self.hit(x, y), Some(Hit::SheetTab(_) | Hit::SheetTabs)) {
+                        self.sheet_tabs_wheel(delta as f32);
+                        return Some(LRESULT(0));
+                    }
                     if matches!(self.hit(x, y), Some(Hit::TextView | Hit::TextScroll | Hit::TextHScroll)) {
                         self.text_wheel(delta as f32, GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_SHIFT.0 as i32) < 0);
                         return Some(LRESULT(0));
@@ -1522,6 +1538,9 @@ impl App {
                         return Some(LRESULT(0));
                     }
                     if self.text_focused() && !self.page_open() && self.text_key(vk, shift, ctrl) {
+                        return Some(LRESULT(0));
+                    }
+                    if self.sheet_focused() && !self.page_open() && self.sheet_key(vk, shift, ctrl) {
                         return Some(LRESULT(0));
                     }
                     // Ctrl+N: a new window (the text editor's Ctrl+N, a new document, went first).
@@ -1944,6 +1963,15 @@ impl App {
                 crate::pages::WM_PAGE_RENDERED => {
                     self.on_pages_rendered();
                     self.for_bands(|a| a.on_pages_rendered());
+                    Some(LRESULT(0))
+                }
+                sheetview::WM_SHEET_LOADED => {
+                    let l = Box::from_raw(lp.0 as *mut sheetview::Loaded);
+                    let mut l = Some(*l);
+                    self.on_sheet_loaded(&mut l);
+                    if l.is_some() {
+                        self.for_bands(|a| a.on_sheet_loaded(&mut l));
+                    }
                     Some(LRESULT(0))
                 }
                 model::WM_MODEL_LOADED => {

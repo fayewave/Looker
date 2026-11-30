@@ -416,6 +416,14 @@ impl App {
             | Hit::TextScroll
             | Hit::TextHScroll
             | Hit::TextBar
+            | Hit::SheetCard
+            | Hit::SheetGrid
+            | Hit::SheetColHeader
+            | Hit::SheetRowHeader
+            | Hit::SheetCorner
+            | Hit::SheetVScroll
+            | Hit::SheetHScroll
+            | Hit::SheetTabs
             | Hit::Caption(_)
             | Hit::DialogSurface
             | Hit::DialogOutside
@@ -428,6 +436,7 @@ impl App {
             Hit::PaletteField => Info::edit("Command palette", self.palette_a11y(h).unwrap_or_default()),
             Hit::DocFindField => Info::edit("Find in document", self.doc_find.as_ref().map(|f| f.field.edit.text()).unwrap_or_default()),
             Hit::DocFindButton(_) => named(self, "Button"),
+            Hit::SheetTab(_) => named(self, "Button"),
             Hit::PaletteRow(_) => Info { focusable: true, ..Info::button(self.palette_a11y(h)?) },
             Hit::PaletteEdge(_) => return None,
 
