@@ -425,6 +425,11 @@ impl App {
                     if self.pointer_over_menu_popup() {
                         return Some(LRESULT(0));
                     }
+                    // Test hook: a posted move's hover stays (the real pointer elsewhere ends it at once otherwise),
+                    // so a capture can show it.
+                    if super::multi::test_run() && std::env::var_os("LOOKER_TEST_KEEP_HOVER").is_some() {
+                        return Some(LRESULT(0));
+                    }
                     if self.video.is_some() {
                         self.invalidate(); // a playing video's bar goes
                     }
