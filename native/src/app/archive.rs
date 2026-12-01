@@ -497,7 +497,7 @@ impl App {
         g.push_clip(D2D_RECT_F { left: card.left, right: card.right, ..list });
         let first = (scroll / rh).floor() as usize;
         let last = (((scroll + view_h) / rh).ceil() as usize + 1).min(total);
-        let hover_tint = theme::mix(t.sidebar, t.accent, 0.2);
+        let hover_tint = ui::hover_tint(1.0);
         let dragging = self.explorer.row_drag.as_ref().is_some_and(|d| d.active);
         let drop_dir = self.explorer.row_drag.as_ref().filter(|d| d.active).and_then(|d| d.into.clone());
         let many = a.selected.len() > 1;

@@ -757,7 +757,7 @@ impl App {
         // As the list: the accent and the cursor only while the explorer has the keyboard.
         let keys = self.fades.get(Hit::Tab(u8::MAX), self.explorer.focused);
         let target = self.explorer.row_drag.as_ref().filter(|d| d.active).and_then(|d| d.target.clone());
-        let hover_tint = theme::mix(t.sidebar, t.accent, 0.2 * theme::glass_dim());
+        let hover_tint = ui::hover_tint(theme::glass_dim());
         let many = self.explorer.selected.len() > 1 && keys > 0.5;
         let mut wanted_meta = Vec::new();
         let mut burst = None;

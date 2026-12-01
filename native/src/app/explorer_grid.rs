@@ -394,7 +394,7 @@ impl App {
         let last = ((((scroll + drawn) / line_len).ceil() as usize + 1) * per).min(n);
         let keys = self.fades.get(Hit::Tab(u8::MAX), self.explorer.focused);
         let target = self.explorer.row_drag.as_ref().filter(|d| d.active).and_then(|d| d.target.clone());
-        let hover_tint = theme::mix(t.sidebar, t.accent, 0.2 * theme::glass_dim());
+        let hover_tint = ui::hover_tint(theme::glass_dim());
         let mut lazy_wanted = Vec::new();
 
         g.push_clip(D2D_RECT_F { left: body.left, right: body.right, ..list });

@@ -799,7 +799,7 @@ impl App {
         // Each header as VEIL Transient's: a box stopping 4 DIPs short of the edges either side; hovered, the hover
         // tint with an accent outline; pressed (or its menu open), solid accent with white text. Titles all sit
         // left, the sort arrow at the column's right edge.
-        let hover_tint = theme::mix(t.sidebar, t.accent, 0.2 * theme::glass_dim());
+        let hover_tint = ui::hover_tint(theme::glass_dim());
         let header_dragging = self.explorer.header_drag.as_ref().is_some_and(|d| d.active);
         for c in &cols {
             let r = rect(c.x, hy, c.w, HEADER);
@@ -1690,7 +1690,7 @@ impl App {
             }
         }
 
-        let hover_tint = theme::mix(t.sidebar, t.accent, 0.2 * theme::glass_dim());
+        let hover_tint = ui::hover_tint(theme::glass_dim());
         g.push_clip(r);
         if let (Some(di), Some(sy)) = (dragged, slot) {
             let sr = rect(r.left + 6.0, origin + sy + 4.0, r.right - r.left - 12.0, blocks[di].3 - 6.0);

@@ -611,6 +611,24 @@ pub fn selected_fill(k: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k, a: 1.0 }
 }
 
+/// How far a hovered row's fill goes toward `ink` before the accent wash: lighter in the dark themes, darker in
+/// the light ones.
+const HOVER_INK_DARK: f32 = 0.14;
+const HOVER_INK_LIGHT: f32 = 0.08;
+/// The accent wash over it.
+const HOVER_ACCENT: f32 = 0.2;
+
+/// The hover tint of rows and headers (the explorer's list, grids, columns, headers, sidebar, an archive's list),
+/// drawn with an accent outline: the sidebar colour lifted toward `ink`, then washed with the accent
+/// (the outline kept, the fill with more contrast; 3.1.125.0's ink alone, no outline, was undone). `dim`
+/// is `theme::glass_dim()` on the glass card and sidebar (the darkened card shows through: the same share would
+/// read far brighter), 1 on solid surfaces. Under [`unfocused_select`](theme::unfocused_select)'s 26 % ink.
+pub fn hover_tint(dim: f32) -> D2D1_COLOR_F {
+    let t = theme::t();
+    let k = if t.dark { HOVER_INK_DARK } else { HOVER_INK_LIGHT };
+    theme::mix(theme::mix_u32(t.sidebar, t.ink, k * dim), t.accent, HOVER_ACCENT * dim)
+}
+
 // --- Dialogs -----------------------------------------------------------------------------------------
 
 const DIALOG_PAD: f32 = 20.0;
