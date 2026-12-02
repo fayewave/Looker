@@ -29,6 +29,18 @@ pub(super) const MARGIN: f32 = 12.0;
 const SCROLL_MS: f32 = 150.0;
 /// A wheel notch scrolls this many items, everywhere in Looker (it was 52 DIPs, two rows).
 pub(super) const WHEEL_ITEMS: f32 = 4.0;
+
+/// How far a wheel notch scrolls a grid view (Small icons, Tiles, the icons) whose lines are `line` DIPs tall
+/// (four lines of big thumbnails, 1,200 DIPs a notch at Extra large, scrolled far too much). It
+/// starts from Details' notch (four rows) and grows only gently with the cells (`GRID_WHEEL_GROWTH`), so every view
+/// scrolls about as far as Details: Small icons 104 DIPs, Tiles ~149, Medium ~191, Large ~216, Extra large ~247
+/// (about a line of thumbnails).
+const GRID_WHEEL_GROWTH: f32 = 0.35;
+
+pub(super) fn grid_wheel_step(line: f32) -> f32 {
+    let row = super::explorer_view::row_h();
+    row * WHEEL_ITEMS * (line / row).max(1.0).powf(GRID_WHEEL_GROWTH)
+}
 /// The pause after typing in a search's filter before it searches again (`research_due`).
 pub(super) const TIMER_RESEARCH: usize = 30;
 /// A row opened into a Looker View window: the window opens this long after the row's burst starts, so the burst is
@@ -2803,10 +2815,11 @@ impl App {
         let e = &mut self.explorer;
         let (now, _) = e.scroll_now();
         let target = e.anim.map_or(e.scroll, |(_, to, _)| to);
-        // Four rows (or lines of a grid; one column of Explorer's List, which scrolls sideways).
+        // Details: four rows. A grid goes by its view's cells (one column of Explorer's List, which scrolls sideways);
+        // Tiles and icons by `grid_wheel_step`, so bigger cells don't send a notch flying.
         let step = match e.grid {
             Some(g) if g.across => g.line_len(),
-            Some(g) => g.line_len() * WHEEL_ITEMS,
+            Some(g) => grid_wheel_step(g.line_len()),
             None => e.list_geom.map_or(super::explorer_view::row_h(), |(_, rh, _)| rh) * WHEEL_ITEMS,
         };
         let to = (target - delta / 120.0 * step).clamp(0.0, e.max_scroll.max(0.0));
