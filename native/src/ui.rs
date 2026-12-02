@@ -613,7 +613,7 @@ pub fn selected_fill(k: f32) -> D2D1_COLOR_F {
 
 /// How far a hovered row's fill goes toward `ink` before the accent wash: lighter in the dark themes, darker in
 /// the light ones.
-const HOVER_INK_DARK: f32 = 0.14;
+const HOVER_INK_DARK: f32 = 0.24;
 const HOVER_INK_LIGHT: f32 = 0.08;
 /// The accent wash over it.
 const HOVER_ACCENT: f32 = 0.2;
