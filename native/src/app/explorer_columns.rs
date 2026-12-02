@@ -799,7 +799,7 @@ impl App {
                 } else if cursor && keys > hover {
                     ui::stroke(g, row, 4.0, gfx::rgba(t.accent, keys));
                 } else if hover > 0.0 {
-                    ui::stroke(g, row, 4.0, gfx::rgba(t.accent, hover));
+                    ui::stroke(g, row, 4.0, ui::hover_line(hover));
                 }
             }
             let faded = if r.hidden || self.explorer.is_cut(&r.path) { 0.45 } else { 1.0 };

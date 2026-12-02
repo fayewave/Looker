@@ -540,7 +540,7 @@ impl App {
                 } else if cursor && selected && keys > hover {
                     ui::stroke(g, row_r, 4.0, gfx::rgba(t.accent, keys));
                 } else if hover > 0.0 {
-                    ui::stroke(g, row_r, 4.0, gfx::rgba(t.accent, hover));
+                    ui::stroke(g, row_r, 4.0, ui::hover_line(hover));
                 }
             }
             let ink = |c: u32| if lit { rgb(t.on_accent) } else { rgb(c) };

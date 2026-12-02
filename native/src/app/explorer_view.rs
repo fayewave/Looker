@@ -819,7 +819,7 @@ impl App {
                 g.fill_round(hb, 4.0, rgb(t.accent));
             } else if hovered {
                 ui::surface(g, hb, 4.0, hover_tint, theme::glass_card());
-                ui::stroke(g, hb, 4.0, rgb(t.accent));
+                ui::stroke(g, hb, 4.0, ui::hover_line(1.0));
             }
             let sorted = match xsort {
                 Some((k, d)) => (k == c.kind).then_some(d),
@@ -956,7 +956,7 @@ impl App {
                 } else if cursor && keys > hover {
                     ui::stroke(g, row, 4.0, gfx::rgba(t.accent, keys));
                 } else if hover > 0.0 {
-                    ui::stroke(g, row, 4.0, gfx::rgba(t.accent, hover));
+                    ui::stroke(g, row, 4.0, ui::hover_line(hover));
                 }
             }
             let faded = if r.hidden || self.explorer.is_cut(&r.path) { 0.45 } else { 1.0 };
@@ -1737,7 +1737,7 @@ impl App {
                         g.fill_round(box_, 4.0, rgb(t.accent));
                     } else if hover > 0.0 {
                         ui::surface_over(g, box_, 4.0, t.pane, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_pane());
-                        ui::stroke(g, box_, 4.0, gfx::rgba(t.accent, hover));
+                        ui::stroke(g, box_, 4.0, ui::hover_line(hover));
                     }
                     let (c, chev) = if pressed { (t.on_accent, t.on_accent) } else if hovered { (t.text, t.label) } else { (t.label, t.placeholder) };
                     // The section's icon a size up from the text's (12 read small beside the
@@ -1772,7 +1772,7 @@ impl App {
                         ui::surface_over(g, row, 4.0, t.pane, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_pane());
                     }
                     if hover > 0.0 && !is_target {
-                        ui::stroke(g, row, 4.0, gfx::rgba(t.accent, hover));
+                        ui::stroke(g, row, 4.0, ui::hover_line(hover));
                     }
                     let x = row.left + 4.0 + (it.depth.saturating_sub(1)) as f32 * 14.0;
                     if let Some(node) = &it.node {

@@ -629,6 +629,14 @@ pub fn hover_tint(dim: f32) -> D2D1_COLOR_F {
     theme::mix(theme::mix_u32(t.sidebar, t.ink, k * dim), t.accent, HOVER_ACCENT * dim)
 }
 
+/// How strong a hovered row's or header's accent outline is (a tad softer than the full accent).
+const HOVER_LINE: f32 = 0.65;
+
+/// The accent outline round a hovered row or header, `k` its hover fade.
+pub fn hover_line(k: f32) -> D2D1_COLOR_F {
+    rgba(theme::t().accent, HOVER_LINE * k)
+}
+
 // --- Dialogs -----------------------------------------------------------------------------------------
 
 const DIALOG_PAD: f32 = 20.0;
