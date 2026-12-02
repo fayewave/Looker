@@ -1299,7 +1299,7 @@ impl App {
         // What it holds now, once it holds anything.
         let mb = crate::index::bytes() >> 20;
         let held = if mb > 0 { format!(" Now {mb} MB in memory.") } else { String::new() };
-        let desc = format!("Instant search across your drives, built quietly in the background.{held}");
+        let desc = format!("Looker indexes your drives in the background, so searches are instant.{held}");
         let on = self.settings.search_index;
         self.pro_switch(g, rows, "Search index", &desc, Setting::SearchIndex, on, open);
         let on = crate::licence::pro() && self.settings.enter_searches;
@@ -1365,7 +1365,7 @@ impl App {
         let r = rows.row_room(g, "Interface size", "", 144.0, 0.0);
         self.ui_scale_stepper(g, right_part(r, 120.0, 30.0), open);
         // A switch since 3.1.41.0: Acrylic was the drop-down's only choice besides Off.
-        let r = rows.switch_row(g, "Acrylic background", "Frosted glass, blurring what's behind the window");
+        let r = rows.switch_row(g, "Acrylic background", "Blurs whatever is behind the window");
         self.switch(g, r, Setting::Backdrop, self.settings.backdrop == settings::Backdrop::Acrylic, open);
     }
 

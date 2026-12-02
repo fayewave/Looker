@@ -166,25 +166,25 @@ struct Card {
 }
 
 const FREE_CARDS: [Card; 8] = [
-    Card { icon: "photo", title: "Photos, in their true colours", body: "Every common format and camera RAW, colour-managed to your screen.", strip: Some(0), chips: &[] },
-    Card { icon: "video", title: "Video and music", body: "Nearly any video or audio file, with chapters, subtitles you can restyle and a waveform.", strip: Some(1), chips: &[] },
-    Card { icon: "hdr", title: "HDR that glows", body: "HDR photos and video shine on an HDR screen and stay true on the rest.", strip: None, chips: &[] },
-    Card { icon: "sliders", title: "Quick edits", body: "Crop, straighten, light, colour and curves. Copy an edit onto a whole batch.", strip: None, chips: &[] },
-    Card { icon: "cube", title: "3D models", body: "OBJ, STL, glTF and 3MF. Drag to orbit, scroll to zoom.", strip: None, chips: &[] },
-    Card { icon: "doc", title: "PDFs, text and code", body: "Read PDFs and Markdown. Edit code with colours and problems underlined.", strip: None, chips: &[] },
+    Card { icon: "photo", title: "Photos and camera RAW", body: "Looker reads every common format and matches the colours to your screen.", strip: Some(0), chips: &[] },
+    Card { icon: "video", title: "Video and music", body: "Plays nearly any video or audio file, with chapters, subtitles you can restyle and a waveform.", strip: Some(1), chips: &[] },
+    Card { icon: "hdr", title: "HDR photos and video", body: "They play at full brightness on an HDR screen and are toned down to fit any other.", strip: None, chips: &[] },
+    Card { icon: "sliders", title: "Quick edits", body: "Crop, straighten and adjust light, colour and curves, then copy the edit onto other photos.", strip: None, chips: &[] },
+    Card { icon: "cube", title: "3D models", body: "Opens OBJ, STL, glTF and 3MF files. Drag to turn the model and scroll to zoom.", strip: None, chips: &[] },
+    Card { icon: "doc", title: "Documents and code", body: "Read PDFs and Office files, and edit code with its syntax coloured and mistakes underlined.", strip: None, chips: &[] },
     Card { icon: "archive", title: "Inside archives", body: "Look through ZIP, 7z and RAR without unpacking them first.", strip: None, chips: &[] },
-    Card { icon: "bolt", title: "No waiting", body: "Native code, drawn on your graphics card. Photos open the moment you double-click.", strip: None, chips: &[] },
+    Card { icon: "bolt", title: "Fast to open", body: "Looker is native code that draws on your graphics card, so photos open as you double-click.", strip: None, chips: &[] },
 ];
 
 const PRO_CARDS: [Card; 8] = [
-    Card { icon: "", title: "Split view, built in", body: "Drag a tab to any edge to split the window, or out into a window of its own.", strip: None, chips: &[] },
+    Card { icon: "", title: "Split view", body: "Drag a tab to any edge to split the window, or out into a window of its own.", strip: None, chips: &[] },
     Card { icon: "", title: "Your folders open here", body: "Folders, drives and Win+E open in Looker. So does \u{201C}Show in folder\u{201D} from other apps.", strip: None, chips: &[] },
     Card { icon: "", title: "Search every drive", body: "Looker keeps its own index: a folder search takes about 12 ms.", strip: None, chips: &["size:", "modified:", "kind:"] },
-    Card { icon: "", title: "Recycle Bin, phones, cameras", body: "Browse, restore and copy from them like any folder.", strip: None, chips: &[] },
-    Card { icon: "", title: "Windows' right-click items", body: "Your other apps' menu items, merged into Looker's own menus.", strip: None, chips: &[] },
-    Card { icon: "", title: "Batch rename", body: "Find and replace, numbering, dates and regex, with a preview of every new name.", strip: None, chips: &[] },
-    Card { icon: "", title: "Compress and folder sizes", body: "ZIP or 7z from the row menu. Folder sizes add up as you browse.", strip: None, chips: &[] },
-    Card { icon: "", title: "Every view", body: "Details, List, Tiles, Icons and Columns. Ctrl + wheel walks between them.", strip: None, chips: &[] },
+    Card { icon: "", title: "Recycle Bin, phones, cameras", body: "Browse them like any folder, restore what you deleted and copy photos off your phone.", strip: None, chips: &[] },
+    Card { icon: "", title: "Windows' right-click items", body: "Items your other apps add to the right-click menu show up in Looker's menus too.", strip: None, chips: &[] },
+    Card { icon: "", title: "Batch rename", body: "Rename many files at once with find and replace, numbering or dates, and see every new name first.", strip: None, chips: &[] },
+    Card { icon: "", title: "Compress and folder sizes", body: "Make a ZIP or 7z from a file's right-click menu. The Size column shows how big each folder is.", strip: None, chips: &[] },
+    Card { icon: "", title: "File Explorer's views", body: "Details, List, Tiles, Icons and Columns are all here. Hold Ctrl and turn the wheel to switch.", strip: None, chips: &[] },
 ];
 
 /// The free done page's keys: the caps, then what they do.
@@ -205,7 +205,7 @@ const UPSELL: [&str; 4] = [
 
 /// Pro's done page: icon, title, line, keys (the last key's text after a "+" is a word, not a cap).
 const SHORTCUTS: [(&str, &str, &str, &[&str]); 5] = [
-    ("panes", "Next pane", "Hand the keys to the other side", &["Tab"]),
+    ("panes", "Next pane", "Switch to the pane beside this one", &["Tab"]),
     ("search", "Search", "Type, then Enter to search every subfolder", &["Ctrl", "F"]),
     ("grid", "Change the view", "From Details to extra large icons", &["Ctrl", "+ wheel"]),
     ("tabs", "New tab", "Drag it to an edge to split", &["Ctrl", "T"]),
@@ -213,7 +213,7 @@ const SHORTCUTS: [(&str, &str, &str, &[&str]); 5] = [
 ];
 
 const CHANGES: [(&str, &str, &str, &str); 3] = [
-    ("Double-click a folder", "On the desktop, in a zip, anywhere in Windows.", "Opens in", "Looker"),
+    ("Double-click a folder", "On the desktop, inside a zip or anywhere else in Windows.", "Opens in", "Looker"),
     ("Press Win+E", "From anywhere, even over a game or a full-screen app.", "Opens", "Looker at This PC"),
     ("Show in folder", "From your browser's downloads and other apps.", "Lands in", "Looker, file picked"),
 ];
@@ -360,7 +360,7 @@ impl Welcome {
             (Page::Hello, _) => "Get started",
             (Page::Opens | Page::Powers, _) => "Continue",
             (Page::Ready, _) => "Start using Looker",
-            (Page::ProHello, _) => "Show me around",
+            (Page::ProHello, _) => "See what's new",
             (Page::Folders, false) => "Not now",
             (Page::Folders, true) => "Continue",
             (Page::Home, _) if self.fresh => "Open This PC",
@@ -1281,11 +1281,11 @@ impl App {
     fn welcome_hero(&mut self, g: &Gfx, wl: &mut Welcome, pro: bool, x0: f32, cw: f32, w: f32, y0: f32, since: Option<Instant>, draw: bool) -> f32 {
         let h1 = font(g, 600, clampf(30.0, w * 0.046, 54.0), 1.08);
         let lede = font(g, 400, clampf(15.0, w * 0.015, 17.5), 1.55);
-        let title = if pro { "Your files have a new home." } else { "The better way to open your files." };
+        let title = if pro { "Looker Pro is on." } else { "Looker opens nearly every file you have." };
         let body = if pro {
-            "Looker is now your file explorer as well as your viewer. Same speed, same preview, and a lot more room to work."
+            "Looker now opens your folders as well as your files. Its explorer windows are as quick as the viewer, show the same preview and give you tabs and panes to work in."
         } else {
-            "Looker is a viewer for Windows\u{A0}11 that opens your photos, videos, music, PDFs, 3D models and archives in a blink, in true colour."
+            "It's a viewer for Windows\u{A0}11. Photos, videos, music, documents, 3D models and archives open as soon as you double-click them, with their colours shown accurately."
         };
         let lede_w = cw.min(560.0);
         // Two lines of about the same length when it doesn't fit on one ("files." alone on the
@@ -1370,10 +1370,10 @@ impl App {
         let p = font(g, 400, 13.5, 1.5);
         let chip_f = font(g, 600, 10.5, 0.0);
         let (title, line) = if pro {
-            ("Everything File Explorer does, and the things you wished it did.", "All of it is switched on already. Here's what changed.")
+            ("Here's what Looker Pro adds.", "All of it is already switched on.")
         } else {
             // No line under the title.
-            ("One viewer for everything.", "")
+            ("Here's what Looker can do.", "")
         };
         let th = height(g, title, &h2, cw);
         let lw = cw.min(560.0);
@@ -1523,7 +1523,7 @@ impl App {
         let inner = rw - 52.0;
         let t1 = "Want Looker to replace File Explorer?";
         let t2 = "Looker Pro turns it into a full file manager, with the same speed and the same preview.";
-        let t3 = "One-time purchase. Settings > Looker Pro, any time.";
+        let t3 = "You pay once, from Settings > Looker Pro whenever you like.";
         let (h3h, ph, sh) = (height(g, t1, &h3, inner), height(g, t2, &p, inner), height(g, t3, &small, inner));
         let items: Vec<f32> = UPSELL.iter().map(|s| height(g, s, &p, inner - 26.0)).collect();
         let list_h = items.iter().sum::<f32>() + 9.0 * (items.len() - 1) as f32;
@@ -1813,11 +1813,11 @@ impl App {
         let h4 = font(g, 600, 14.0, 0.0);
         let sp = font(g, 400, 12.5, 0.0);
         let key_f = font(g, 600, 11.5, 0.0);
-        let head = "Welcome home.";
+        let head = "You're ready.";
         let body = if wl.fresh {
             "Looker opens with This PC beside your Desktop, so you can start moving things straight away."
         } else {
-            "Everything is ready in your explorer windows, so you can start moving things straight away."
+            "Your explorer windows are set up, so you can start moving things straight away."
         };
         let checks: [(bool, &str, &str); 3] = [
             (true, "Looker Pro is active", " on this PC"),
