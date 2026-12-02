@@ -22,8 +22,9 @@ pub(super) const WASH: f32 = 0.20;
 pub(super) const WASH_BELOW: f32 = 72.0;
 /// A tab's widest (they narrow to fit the strip): 180 since 3.0.70.0 ("a tad wider"; was 155).
 const TAB_W: f32 = 180.0;
-/// How far the pointer moves before a press on a tab becomes a drag of it.
-const DRAG_START: f32 = 4.0;
+/// How far the pointer moves from the press, either way, before a press on a tab becomes a drag of it
+/// (4 started the drag at the slightest nudge; a tab is pressed far more often than it's moved).
+const DRAG_START: f32 = 10.0;
 
 /// A tab dragged along the strip: it follows the pointer, the others ease aside around an outlined slot.
 pub(super) struct TabDrag {
@@ -369,11 +370,14 @@ impl App {
         (strip.bottom, moving)
     }
 
-    /// A press on a tab: moving on drags it.
-    pub(super) fn strip_press(&mut self, kind: StripKind, i: usize, x: f32) {
+    /// A press on a tab at (x, y): moving on drags it. `y` None: the tab's middle (the text editor's strip, whose
+    /// tabs only move along it).
+    pub(super) fn strip_press(&mut self, kind: StripKind, i: usize, x: f32, y: Option<f32>) {
         let r = self.hits.rect_of(kind.tab(i));
         let left = r.map_or(x, |r| r.left);
-        let y = r.map_or(0.0, |r| (r.top + r.bottom) / 2.0);
+        // From where it was pressed, not the tab's middle: a press near its top or bottom edge started the drag at
+        // the first move (more than DRAG_START off the middle already).
+        let y = y.unwrap_or_else(|| r.map_or(0.0, |r| (r.top + r.bottom) / 2.0));
         self.strip_mut(kind).drag = Some(TabDrag { idx: i, start_x: x, x, grab: x - left, active: false, insert: i, start_y: y, y, in_band: true });
     }
 

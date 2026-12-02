@@ -302,7 +302,7 @@ impl App {
         }
         self.set_ime(true);
         self.restart_caret();
-        self.strip_press(super::tabstrip::StripKind::Text, i, x);
+        self.strip_press(super::tabstrip::StripKind::Text, i, x, None);
     }
 
     /// The document in front changed: the keyboard goes with it (it belongs to the editor, not to a tab).

@@ -1935,6 +1935,7 @@ impl App {
         // window's last read).
         self.explorer.places = None;
         PLACES_READ.with(|p| *p.borrow_mut() = None);
+        crate::drivespace::refresh();
         self.explorer.children.remove(NET_KEY);
         let open: Vec<String> = self.explorer.expanded.iter().cloned().collect();
         for k in open {
@@ -4431,9 +4432,9 @@ impl App {
     }
 
     /// A press on a tab brings it to the front (VEIL Transient's); moving on drags it.
-    pub(super) fn tab_press(&mut self, i: usize, x: f32) {
+    pub(super) fn tab_press(&mut self, i: usize, x: f32, y: f32) {
         self.switch_tab(i);
-        self.strip_press(super::tabstrip::StripKind::Explorer, i, x);
+        self.strip_press(super::tabstrip::StripKind::Explorer, i, x, Some(y));
     }
 
     pub(super) fn tab_drag_move(&mut self, x: f32, y: f32) {

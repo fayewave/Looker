@@ -1503,7 +1503,15 @@ impl App {
         self.hits.add(Hit::Sidebar, r);
         let hits_from = self.hits.len();
         let items = self.sidebar_items();
-        let item_h = |it: &super::explorer::SideItem| if matches!(it.target, SideTarget::Header(_)) { 34.0 } else { row_h() };
+        let item_h = |it: &super::explorer::SideItem| {
+            if matches!(it.target, SideTarget::Header(_)) {
+                34.0
+            } else if drive_bar(it).is_some() {
+                row_h() + DRIVE_BAR_ROOM
+            } else {
+                row_h()
+            }
+        };
         let target = self.explorer.row_drag.as_ref().filter(|d| d.active).and_then(|d| d.target.clone());
         let place = self.explorer.place.clone();
 
@@ -1756,7 +1764,10 @@ impl App {
                     g.text(&wide(&it.label), &g.fonts.body, rect(r.left + 20.0, y, r.right - r.left - 28.0, row_h()), rgb(t.placeholder), Align::Left);
                 }
                 SideTarget::Place(p) => {
-                    let row = rect(r.left + 6.0, y, r.right - r.left - 12.0, row_h());
+                    let bar_root = drive_bar(it);
+                    let row = rect(r.left + 6.0, y, r.right - r.left - 12.0, item_h(it));
+                    // The icon, chevron and name's line: a drive's sits a DIP down, its space bar under it.
+                    let line = if bar_root.is_some() { y + 1.0 } else { y };
                     if row.bottom > r.top && row.top < r.bottom {
                         self.hits.add(Hit::SideRow(i), row);
                     }
@@ -1776,7 +1787,7 @@ impl App {
                     }
                     let x = row.left + 4.0 + (it.depth.saturating_sub(1)) as f32 * 14.0;
                     if let Some(node) = &it.node {
-                        let cr = rect(x, row.top, 16.0, row_h());
+                        let cr = rect(x, line, 16.0, row_h());
                         self.hits.add(Hit::SideChevron(i), cr);
                         let _ = node;
                         g.text(&[if it.expanded { 0xE70D } else { 0xE76C }], &g.fonts.caption_icons, cr, rgb(t.placeholder), Align::Center);
@@ -1792,18 +1803,21 @@ impl App {
                         _ => None,
                     };
                     let shell = if it.depth > 1 { Some(shell_icons::Kind::Folder) } else { cloud.or_else(|| place_icon(p)) };
-                    let drew = shell.is_some_and(|k| shell_icon(g, &k, rect(ix, row.top, 16.0, row_h()), 1.0, None));
+                    let drew = shell.is_some_and(|k| shell_icon(g, &k, rect(ix, line, 16.0, row_h()), 1.0, None));
                     if drew {
                         // Drawn.
                     } else if it.glyph == 0xEA3B {
                         // A colour collection: its swatch as a dot.
                         let c = it.tint.unwrap_or(t.icon);
-                        g.fill_round(rect(ix + 3.0, row.top + (row_h() - 10.0) / 2.0, 10.0, 10.0), 5.0, rgb(c));
+                        g.fill_round(rect(ix + 3.0, line + (row_h() - 10.0) / 2.0, 10.0, 10.0), 5.0, rgb(c));
                     } else {
                         let glyph = if it.glyph == 0xE8B7 { 0xE8D5 } else { it.glyph };
-                        g.text(&[glyph], &g.fonts.body_icons, rect(ix, row.top, 16.0, row_h()), rgb(it.tint.unwrap_or(t.icon)), Align::Center);
+                        g.text(&[glyph], &g.fonts.body_icons, rect(ix, line, 16.0, row_h()), rgb(it.tint.unwrap_or(t.icon)), Align::Center);
                     }
-                    g.text(&wide(&it.label), &g.fonts.body, rect(ix + 24.0, row.top, (row.right - ix - 28.0).max(0.0), row_h()), rgb(t.text), Align::Left);
+                    g.text(&wide(&it.label), &g.fonts.body, rect(ix + 24.0, line, (row.right - ix - 28.0).max(0.0), row_h()), rgb(t.text), Align::Left);
+                    if let Some(root) = bar_root {
+                        draw_drive_bar(g, rect(ix + 24.0, line + row_h() - 3.0, (row.right - ix - 34.0).max(0.0), DRIVE_BAR_H), crate::drivespace::get(&root, self.hwnd));
+                    }
                 }
             }
             if cut {
@@ -2241,4 +2255,41 @@ fn card_parts(frame: D2D_RECT_F, bands: &[D2D_RECT_F]) -> Vec<D2D_RECT_F> {
             out
         })
         .collect()
+}
+
+/// The room a Storage drive's row takes under its name for its space bar, and the bar's height.
+const DRIVE_BAR_ROOM: f32 = 8.0;
+const DRIVE_BAR_H: f32 = 4.0;
+
+/// A sidebar row that's a drive with a space bar: its root (Storage's own drive rows, not their folders, phones or
+/// mapped network drives, which sit under Network; no optical drives).
+fn drive_bar(it: &super::explorer::SideItem) -> Option<PathBuf> {
+    if it.depth != 1 || !it.node.as_ref().is_some_and(|k| k.starts_with("d:")) {
+        return None;
+    }
+    let SideTarget::Place(Place::Folder(p)) = &it.target else { return None };
+    crate::drivespace::has_bar(p).then(|| p.clone())
+}
+
+/// A drive's space bar: the used share filled over a faint track, in the accent while there's room, yellow when
+/// there's not much left, red when there's barely any (`drivespace::level`). Just the track until the figures come.
+fn draw_drive_bar(g: &Gfx, r: D2D_RECT_F, space: Option<(u64, u64)>) {
+    if r.right - r.left < 8.0 {
+        return;
+    }
+    let t = theme::t();
+    let radius = DRIVE_BAR_H / 2.0;
+    g.fill_round(r, radius, gfx::rgba(t.text, if t.dark { 0.12 } else { 0.10 }));
+    let Some((free, total)) = space.filter(|&(_, total)| total > 0) else { return };
+    let used = (total - free) as f64 / total as f64;
+    let w = ((r.right - r.left) as f64 * used) as f32;
+    if w <= 0.0 {
+        return;
+    }
+    let colour = match crate::drivespace::level(free, total) {
+        crate::drivespace::Level::Fine => t.accent,
+        crate::drivespace::Level::Low => if t.dark { 0xF2C94C } else { 0xB88700 },
+        crate::drivespace::Level::Critical => if t.dark { 0xE5484D } else { 0xC4262B },
+    };
+    g.fill_round(rect(r.left, r.top, w.max(DRIVE_BAR_H), DRIVE_BAR_H), radius, rgb(colour));
 }

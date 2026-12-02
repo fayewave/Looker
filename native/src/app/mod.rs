@@ -1849,6 +1849,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         // Gone while other windows stay: its App goes, and its decode workers end. (The last one's process ends.)
         if msg == WM_NCDESTROY && !app.is_null() {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            crate::drivespace::forget(hwnd);
             if multi::count() > 0 {
                 (*app).viewer.pool.stop();
                 drop(Box::from_raw(app));

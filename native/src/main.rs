@@ -18,6 +18,7 @@ mod doctext;
 mod mediahost;
 mod subshost;
 mod describe;
+mod drivespace;
 mod dvd;
 mod engine;
 mod explorer;

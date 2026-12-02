@@ -667,7 +667,7 @@ impl App {
                         Some(Hit::SideHeader(s)) => self.section_press(s, y),
                         Some(Hit::RailIcon(s)) => self.rail_press(s, y),
                         Some(Hit::SideRow(i)) => self.side_row_press(i, y),
-                        Some(Hit::Tab(i)) => self.tab_press(i as usize, x),
+                        Some(Hit::Tab(i)) => self.tab_press(i as usize, x, y),
                         Some(Hit::PaneSplitter(i)) => self.splitter_press(i, x, y),
                         Some(Hit::ArchiveRow(_) | Hit::ArchiveList) => self.archive_press(x, y),
                         _ => {}
