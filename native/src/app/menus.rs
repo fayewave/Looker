@@ -102,6 +102,8 @@ pub(super) enum Action {
     ToggleStatusBar,
     /// A sidebar heading's menu: fold or open the section, and its rows' order back to the default.
     ToggleSection(crate::explorer::SideSection),
+    /// The Storage heading's Drive space: the space bars under the drives on or off.
+    ToggleDriveSpace,
     /// The filter box's funnel (app/explorer.rs `filter_menu`): a kind (0), size (1) or date (2) word by its index in
     /// `rowfilter`'s lists, and taking them all out.
     FilterTerm(u8, u8),

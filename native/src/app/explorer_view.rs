@@ -1503,11 +1503,18 @@ impl App {
         self.hits.add(Hit::Sidebar, r);
         let hits_from = self.hits.len();
         let items = self.sidebar_items();
+        // The drives' space bars, shown or folding away (the Storage heading's menu).
+        let now = Instant::now();
+        let want = if self.settings.sidebar_drive_space { 1.0 } else { 0.0 };
+        let ds = self.explorer.drive_space.get_or_insert_with(|| crate::motion::Ease::at([want]));
+        ds.set([want], now);
+        let drive_moving = ds.moving(now);
+        let drive_k = ds.value(now)[0].clamp(0.0, 1.0);
         let item_h = |it: &super::explorer::SideItem| {
             if matches!(it.target, SideTarget::Header(_)) {
                 34.0
-            } else if drive_bar(it).is_some() {
-                row_h() + DRIVE_BAR_ROOM
+            } else if drive_k > 0.0 && drive_bar(it).is_some() {
+                row_h() + DRIVE_BAR_ROOM * drive_k
             } else {
                 row_h()
             }
@@ -1533,7 +1540,6 @@ impl App {
         }
         // A folded section is its heading alone; folding or opening, its height eases and its rows are cut off
         // at its bottom.
-        let now = Instant::now();
         let mut opens: Vec<f32> = vec![1.0; blocks.len()];
         let mut folding = false;
         for (k, b) in blocks.iter_mut().enumerate() {
@@ -1596,7 +1602,7 @@ impl App {
             }
         }
         let animate = drag.is_some() || now < self.explorer.section_anim_until;
-        let mut moving = drag.is_some() || folding || scrolling;
+        let mut moving = drag.is_some() || folding || scrolling || drive_moving;
         let mut ys: Vec<Option<f32>> = vec![None; items.len()];
         let mut bottoms: Vec<f32> = vec![f32::MAX; items.len()];
         // Where a dragged bookmark or collection would land: its slot's top and height.
@@ -1764,14 +1770,15 @@ impl App {
                     g.text(&wide(&it.label), &g.fonts.body, rect(r.left + 20.0, y, r.right - r.left - 28.0, row_h()), rgb(t.placeholder), Align::Left);
                 }
                 SideTarget::Place(p) => {
-                    let bar_root = drive_bar(it);
+                    let bar_root = if drive_k > 0.0 { drive_bar(it) } else { None };
                     let row = rect(r.left + 6.0, y, r.right - r.left - 12.0, item_h(it));
                     // The icon and chevron are centred in the row; a drive's name and space bar are centred in it
                     // together (they sat low): the name's capitals, `DRIVE_BAR_GAP`, the bar.
                     let mid = y + (row.bottom - row.top) / 2.0;
                     let icon_line = mid - row_h() / 2.0;
-                    let line = if bar_root.is_some() { mid - (DRIVE_CAP_H + DRIVE_BAR_GAP + DRIVE_BAR_H) / 2.0 + DRIVE_CAP_H / 2.0 - row_h() / 2.0 } else { y };
-                    let bar_top = mid + (DRIVE_CAP_H + DRIVE_BAR_GAP + DRIVE_BAR_H) / 2.0 - DRIVE_BAR_H;
+                    // As the bars fold away the name eases down to the row's middle, the bar under it fading.
+                    let line = if bar_root.is_some() { mid - drive_k * (DRIVE_BAR_GAP + DRIVE_BAR_H) / 2.0 - row_h() / 2.0 } else { y };
+                    let bar_top = line + row_h() / 2.0 + DRIVE_CAP_H / 2.0 + DRIVE_BAR_GAP;
                     if row.bottom > r.top && row.top < r.bottom {
                         self.hits.add(Hit::SideRow(i), row);
                     }
@@ -1820,7 +1827,7 @@ impl App {
                     }
                     g.text(&wide(&it.label), &g.fonts.body, rect(ix + 24.0, line, (row.right - ix - 28.0).max(0.0), row_h()), rgb(t.text), Align::Left);
                     if let Some(root) = bar_root {
-                        draw_drive_bar(g, rect(ix + 24.0, bar_top, (row.right - ix - 34.0).max(0.0), DRIVE_BAR_H), crate::drivespace::get(&root, self.hwnd));
+                        draw_drive_bar(g, rect(ix + 24.0, bar_top, (row.right - ix - 34.0).max(0.0), DRIVE_BAR_H), crate::drivespace::get(&root, self.hwnd), drive_k * drive_k);
                     }
                 }
             }
@@ -2281,13 +2288,14 @@ fn drive_bar(it: &super::explorer::SideItem) -> Option<PathBuf> {
 
 /// A drive's space bar: the used share filled over a faint track, in the accent while there's room, yellow when
 /// there's not much left, red when there's barely any (`drivespace::level`). Just the track until the figures come.
-fn draw_drive_bar(g: &Gfx, r: D2D_RECT_F, space: Option<(u64, u64)>) {
-    if r.right - r.left < 8.0 {
+/// `alpha`: its opacity (folding away).
+fn draw_drive_bar(g: &Gfx, r: D2D_RECT_F, space: Option<(u64, u64)>, alpha: f32) {
+    if r.right - r.left < 8.0 || alpha <= 0.0 {
         return;
     }
     let t = theme::t();
     let radius = DRIVE_BAR_H / 2.0;
-    g.fill_round(r, radius, gfx::rgba(t.text, if t.dark { 0.12 } else { 0.10 }));
+    g.fill_round(r, radius, gfx::rgba(t.text, alpha * if t.dark { 0.12 } else { 0.10 }));
     let Some((free, total)) = space.filter(|&(_, total)| total > 0) else { return };
     let used = (total - free) as f64 / total as f64;
     let w = ((r.right - r.left) as f64 * used) as f32;
@@ -2299,5 +2307,5 @@ fn draw_drive_bar(g: &Gfx, r: D2D_RECT_F, space: Option<(u64, u64)>) {
         crate::drivespace::Level::Low => if t.dark { 0xF2C94C } else { 0xB88700 },
         crate::drivespace::Level::Critical => if t.dark { 0xE5484D } else { 0xC4262B },
     };
-    g.fill_round(rect(r.left, r.top, w.max(DRIVE_BAR_H), DRIVE_BAR_H), radius, rgb(colour));
+    g.fill_round(rect(r.left, r.top, w.max(DRIVE_BAR_H), DRIVE_BAR_H), radius, gfx::rgba(colour, alpha));
 }

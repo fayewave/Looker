@@ -1209,6 +1209,12 @@ impl App {
                 self.explorer_filter_changed();
             }
             (Action::ResetSectionOrder(sec), _) => self.reset_section_order(sec),
+            (Action::ToggleDriveSpace, _) => {
+                // The bars fold away (or open out) with their rows' extra room (`draw_sidebar`'s `drive_space`).
+                self.settings.sidebar_drive_space = !self.settings.sidebar_drive_space;
+                settings::save(&self.settings);
+                self.invalidate();
+            }
             (Action::ToggleStatusBar, _) => {
                 // Kept for the place showing, as every view change (Save as default makes it every folder's).
                 self.explorer.look.status_bar = !self.explorer.look.status_bar;

@@ -692,6 +692,9 @@ pub(super) struct Explorer {
     pub(super) row_anim_until: Instant,
     /// How open each section is (1 open, 0 folded to its heading), eased.
     pub(super) section_open: HashMap<SideSection, Ease<1>>,
+    /// How far the Storage drives' space bars are out (1 shown, 0 folded away with their rows' room), eased to
+    /// `Settings::sidebar_drive_space`; None until the sidebar first draws (starts where the setting is).
+    pub(super) drive_space: Option<Ease<1>>,
     /// The box over the folder a drag would drop into: eased from one target to the next, its opacity, and the
     /// card's height (taller once it says what a drop does).
     pub(super) drop_box: Option<Ease<4>>,
@@ -847,6 +850,7 @@ impl Explorer {
             row_pos: HashMap::new(),
             row_anim_until: Instant::now(),
             section_open: HashMap::new(),
+            drive_space: None,
             drop_box: None,
             drop_shade: Ease::at([0.0]),
             drop_card_h: Ease::at([30.0]),
@@ -4636,11 +4640,15 @@ impl App {
             _ => return,
         };
         let closed = self.settings.sidebar_closed.contains(&sec);
-        let e = vec![
-            super::explorer_ops::item(super::menus::Action::ToggleSection(sec), if closed { 0xE70D } else { 0xE70E }, if closed { "Expand" } else { "Collapse" }, None, true),
+        let mut e = vec![super::explorer_ops::item(super::menus::Action::ToggleSection(sec), if closed { 0xE70D } else { 0xE70E }, if closed { "Expand" } else { "Collapse" }, None, true)];
+        if sec == SideSection::Storage {
+            // The drives' space bars, a tick as the view menu's toggles.
+            e.push(crate::ui::Entry::Item(crate::ui::MenuItem { locked: false, icon: None, tint: None, action: super::menus::Action::ToggleDriveSpace, glyph: Some(0xEDA2), label: "Drive space".into(), accel: None, check: Some(self.settings.sidebar_drive_space), enabled: true, current: false }));
+        }
+        e.extend([
             crate::ui::Entry::Separator,
             super::explorer_ops::item(super::menus::Action::ResetSectionOrder(sec), 0xE72C, "Reset to default", None, custom),
-        ];
+        ]);
         self.show_menu(super::menus::MenuKind::SideHeader(sec), e, x, y);
     }
 
