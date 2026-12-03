@@ -44,6 +44,7 @@ mod pages;
 mod palette;
 mod photoedit;
 mod print;
+mod quickfind;
 mod renamer;
 mod rowfilter;
 mod player;

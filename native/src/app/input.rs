@@ -1970,6 +1970,11 @@ impl App {
                     self.for_bands(|a| a.on_pages_rendered());
                     Some(LRESULT(0))
                 }
+                crate::quickfind::WM_QUICK_FOUND => {
+                    let a = Box::from_raw(lp.0 as *mut crate::quickfind::Answer);
+                    self.on_quick_found(*a);
+                    Some(LRESULT(0))
+                }
                 sheetview::WM_SHEET_LOADED => {
                     let l = Box::from_raw(lp.0 as *mut sheetview::Loaded);
                     let mut l = Some(*l);

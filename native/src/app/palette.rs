@@ -14,6 +14,13 @@
 //! out the names without allocating, then the first `FILE_SCAN` left are scored; the best `MAX_FILES` listed with
 //! Windows' icons), a Looker View window's recent files, and with Looker Pro a last row that searches the folder
 //! and everything under it for what's typed (`explorer_search`, as Enter in the filter).
+//!
+//! With Looker Pro and the search index on, every file and folder on the local drives too (3.1.137.0):
+//! each key asks Looker's name index on a thread of its own (`quickfind.rs`), the best matches
+//! come back as rows with their folder beside them (`Run::Disk`), the last answer's rows that still match staying
+//! meanwhile. Enter opens one as a double-click in the list would (a folder in the explorer, a picture in a Looker
+//! View window, anything else with its app), Shift+Enter (or Shift+click) opens the folder it's in with it
+//! picked. A last row lists every match on This PC in the explorer (`Run::SearchAll`).
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -41,6 +48,8 @@ const EDGE_GRIP: f32 = 10.0;
 const EDGE_TAU: f32 = 0.07;
 const MAX_ROWS: usize = 10;
 const PLACEHOLDER: &str = "Type a command, a place or a file";
+/// With the whole computer searched (Looker Pro).
+const PLACEHOLDER_PC: &str = "Type a command, a place, or any file or folder on this PC";
 /// File results listed at most, and names scored at most once the cheap test has passed them (a huge folder and
 /// two letters would otherwise score most of it on every key).
 const MAX_FILES: usize = 40;
@@ -50,6 +59,10 @@ const RECENT_MAX: usize = 30;
 /// Places and files rank a little under a command matching as well.
 const PLACE_BIAS: i32 = -2;
 const FILE_BIAS: i32 = -6;
+/// Files and folders from the rest of the computer rank under the folder's own.
+const DISK_BIAS: i32 = -8;
+/// Letters typed (spaces aside) before the folder's files, and the whole computer, are looked through.
+const MIN_TYPED: usize = 2;
 
 /// Commands without a menu item: a key or a toolbar button.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -78,6 +91,10 @@ enum Run {
     Recent(PathBuf),
     /// Search the folder and everything under it for this.
     Search(String),
+    /// A file or folder anywhere on the computer, from the index (`quickfind.rs`).
+    Disk(Box<crate::explorer::Row>),
+    /// Every drive searched for this, the results in the explorer.
+    SearchAll(String),
 }
 
 #[derive(Clone)]
@@ -110,6 +127,7 @@ impl Command {
         match &self.run {
             Run::Place(p) => format!("Go to\u{1F}{}", crate::explorer::place_key(p)),
             Run::Row(p, _) | Run::Recent(p) => format!("File\u{1F}{}", p.display()),
+            Run::Disk(r) => format!("File\u{1F}{}", r.path.display()),
             _ => format!("{}\u{1F}{}", self.group, self.label),
         }
     }
@@ -123,6 +141,16 @@ pub(super) struct Palette {
     /// Whether the folder showing's rows are looked through, and whether a search row is offered.
     files: bool,
     can_search: bool,
+    /// The whole computer is looked through (Looker Pro with the index on), and what it last answered: the text
+    /// asked, its rows, every match, drives searched of those indexed; and the serial of the answer awaited.
+    disk: bool,
+    disk_text: String,
+    disk_rows: Vec<crate::explorer::Row>,
+    disk_total: usize,
+    disk_drives: (usize, usize),
+    disk_serial: u64,
+    /// A last row offers every drive's matches in the explorer (Looker Pro, and the folder row isn't This PC's).
+    search_all: bool,
     /// `commands` matching what's typed, best first.
     shown: Vec<usize>,
     cursor: usize,
@@ -204,10 +232,35 @@ impl Palette {
     fn refilter(&mut self, explorer: &Explorer) {
         self.commands.truncate(self.base);
         let q = self.field.edit.text();
-        if self.files && q.chars().filter(|c| !c.is_whitespace()).count() >= 2 {
+        let typed = q.chars().filter(|c| !c.is_whitespace()).count();
+        if self.files && typed >= MIN_TYPED {
             let found = files_for(explorer, &q);
             self.commands.extend(found);
         }
+        // The computer's matches: the last answer's rows that still match what's typed (the next answer is on its
+        // way), not those the folder's own rows already list.
+        let (dq, path_words) = crate::quickfind::parse(&q);
+        let disk_from = self.commands.len();
+        if self.disk && typed >= MIN_TYPED {
+            let here: std::collections::HashSet<String> = self.commands[self.base..].iter().filter_map(|c| if let Run::Row(p, _) = &c.run { Some(crate::explorer::norm(p)) } else { None }).collect();
+            for r in &self.disk_rows {
+                if !crate::quickfind::name_has(&r.name, &dq.words) || here.contains(&crate::explorer::norm(&r.path)) {
+                    continue;
+                }
+                if !path_words.is_empty() {
+                    let p = r.path.to_string_lossy().to_lowercase();
+                    if !path_words.iter().all(|w| p.contains(w.as_str())) {
+                        continue;
+                    }
+                }
+                let mut c = Command::new(r.name.clone(), if r.is_folder() { "Folder" } else { "File" }, None, Run::Disk(Box::new(r.clone())));
+                c.detail = Some(crate::quickfind::folder_of(&r.path));
+                c.bias = DISK_BIAS;
+                self.commands.push(c);
+            }
+        }
+        // They're matched by their names' words alone (not `ext:` or a path).
+        let disk_words = dq.words.join(" ");
         let recent = recent();
         let rank = |c: &Command| recent.iter().position(|k| *k == c.key());
         if q.trim().is_empty() {
@@ -221,8 +274,13 @@ impl Palette {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, c)| {
+                    if i >= disk_from && matches!(c.run, Run::Disk(_)) {
+                        return Some((crate::palette::score(&disk_words, &c.label).map_or(0, |(s, _)| s) + c.bias, i));
+                    }
                     let own = crate::palette::score(&q, &c.label).map(|(s, _)| s);
-                    let with_group = crate::palette::score(&q, &format!("{} {}", c.group, c.label)).map(|(s, _)| s - 6);
+                    // A match on the group alone ("Looker" for Settings) ranks well under one on the name: typing a file's
+                    // name shouldn't bring up every command of a group that shares it.
+                    let with_group = crate::palette::score(&q, &format!("{} {}", c.group, c.label)).map(|(s, _)| s - if own.is_some() { 6 } else { 30 });
                     let s = own.max(with_group)?;
                     Some((s + c.bias + rank(c).map_or(0, |r| 10 - r.min(8) as i32), i))
                 })
@@ -239,6 +297,23 @@ impl Palette {
             if self.can_search && !q.trim().is_empty() {
                 let label = format!("Search for \u{201C}{}\u{201D} here and in every folder under it", q.trim());
                 self.commands.push(Command::new(label, "Search", Some(0xE721), Run::Search(q.trim().to_string())));
+                self.shown.push(self.commands.len() - 1);
+            }
+            // And every drive's matches, as many as there are, in the explorer.
+            if self.search_all && typed >= MIN_TYPED && !crate::search::Query::parse(&q).is_empty() {
+                let answered = self.disk && self.disk_text == q;
+                let label = if answered && self.disk_total > 0 {
+                    let n = self.disk_total;
+                    format!("Show all {} {} on this PC", super::info::grouped(n as u64), if n == 1 { "match" } else { "matches" })
+                } else {
+                    format!("Search this PC for \u{201C}{}\u{201D}", q.trim())
+                };
+                let mut c = Command::new(label, "Search", Some(0xEC4E), Run::SearchAll(q.trim().to_string()));
+                let (ready, drives) = self.disk_drives;
+                if self.disk && ready < drives {
+                    c.detail = Some(format!("Still indexing {} of {} drives", drives - ready, drives));
+                }
+                self.commands.push(c);
                 self.shown.push(self.commands.len() - 1);
             }
         }
@@ -322,6 +397,11 @@ impl App {
         commands.retain(|c| seen.insert(c.key()));
         let base = commands.len();
         let can_search = explorer && crate::licence::pro() && self.searchable_root().is_some();
+        let disk = crate::licence::pro() && self.settings.search_index && std::env::var_os("LOOKER_NO_INDEX").is_none();
+        if disk {
+            crate::index::warm();
+        }
+        let search_all = crate::licence::pro() && !(can_search && self.searchable_root() == Some(Place::Computer));
         let files = explorer && matches!(self.explorer.place, Some(Place::Folder(_)) | Some(Place::Computer) | Some(Place::Search(..)) | Some(Place::Collection(_)));
         let width = self.settings.palette_width;
         let mut p = Palette {
@@ -330,6 +410,13 @@ impl App {
             base,
             files,
             can_search,
+            disk,
+            disk_text: String::new(),
+            disk_rows: Vec::new(),
+            disk_total: 0,
+            disk_drives: (0, 0),
+            disk_serial: 0,
+            search_all,
             shown: Vec::new(),
             cursor: 0,
             scroll: 0.0,
@@ -351,6 +438,9 @@ impl App {
     /// Closes it: it fades and shrinks away as it came (`palette_closing`, drawn with no hits).
     pub(super) fn close_palette(&mut self) {
         if let Some(mut p) = self.palette.take() {
+            if p.disk {
+                crate::quickfind::cancel();
+            }
             p.resize = None;
             self.palette_closing = Some((p, Instant::now()));
             self.text_drag = None;
@@ -486,6 +576,48 @@ impl App {
         if let Some(p) = &mut self.palette {
             p.refilter(&self.explorer);
         }
+        self.palette_ask_disk();
+    }
+
+    /// What's typed asked of the whole computer (an answer comes as `WM_QUICK_FOUND`), or the last answer dropped
+    /// when too little is typed.
+    fn palette_ask_disk(&mut self) {
+        let hwnd = self.hwnd;
+        let Some(p) = self.palette.as_mut().filter(|p| p.disk) else { return };
+        let q = p.field.edit.text();
+        if q.chars().filter(|c| !c.is_whitespace()).count() < MIN_TYPED {
+            crate::quickfind::cancel();
+            p.disk_rows.clear();
+            p.disk_text.clear();
+            p.disk_serial = 0;
+            return;
+        }
+        if q != p.disk_text {
+            p.disk_serial = crate::quickfind::ask(hwnd, &q);
+        }
+    }
+
+    /// The whole computer's answer: its rows replace the last, the cursor kept on the row it was on (unless that
+    /// was the first, which stays first).
+    pub(super) fn on_quick_found(&mut self, a: crate::quickfind::Answer) {
+        let Some(p) = self.palette.as_mut() else { return };
+        if a.serial != p.disk_serial || a.text != p.field.edit.text() {
+            return;
+        }
+        let keep = (p.cursor > 0).then(|| p.shown.get(p.cursor).and_then(|&k| p.commands.get(k)).map(Command::key)).flatten();
+        p.disk_text = a.text;
+        p.disk_rows = a.rows;
+        p.disk_total = a.total;
+        p.disk_drives = (a.ready, a.drives);
+        let scroll = p.scroll;
+        p.refilter(&self.explorer);
+        if let Some(k) = keep {
+            if let Some(i) = p.shown.iter().position(|&i| p.commands[i].key() == k) {
+                p.cursor = i;
+                p.scroll = scroll;
+            }
+        }
+        self.invalidate();
     }
 
     pub(super) fn palette_char(&mut self, unit: u16) {
@@ -496,6 +628,7 @@ impl App {
         }
         p.field.edit.type_unit(unit);
         p.refilter(&self.explorer);
+        self.palette_ask_disk();
         self.restart_caret();
     }
 
@@ -510,7 +643,7 @@ impl App {
             VK_ESCAPE => self.close_palette(),
             VK_RETURN => {
                 let i = self.palette.as_ref().map_or(0, |p| p.cursor);
-                self.palette_run(i);
+                self.palette_run_as(i, shift);
             }
             VK_UP | VK_DOWN => {
                 if let Some(p) = &mut self.palette {
@@ -533,9 +666,15 @@ impl App {
 
     /// Runs the command at row `i` (of those shown): the palette goes first, then it runs as its menu pick would.
     pub(super) fn palette_run(&mut self, i: usize) {
+        let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
+        self.palette_run_as(i, shift);
+    }
+
+    /// `palette_run`, Shift held or not: a file or folder from the computer then opens the folder it's in instead.
+    fn palette_run_as(&mut self, i: usize, shift: bool) {
         let Some(c) = self.palette.as_ref().and_then(|p| p.shown.get(i).and_then(|&k| p.commands.get(k))).cloned() else { return };
         self.close_palette();
-        if !matches!(c.run, Run::Search(_)) {
+        if !matches!(c.run, Run::Search(_) | Run::SearchAll(_)) {
             remember(c.key());
         }
         match c.run {
@@ -576,8 +715,65 @@ impl App {
                 self.explorer.refilter();
                 self.explorer_search();
             }
+            Run::Disk(r) if shift => self.open_found_location(r.path),
+            Run::Disk(r) => self.open_found(*r),
+            Run::SearchAll(q) => {
+                let place = Place::Search(Box::new(Place::Computer), q.clone());
+                if self.view_only || !self.explorer_shown() {
+                    self.new_window(Some(place));
+                } else {
+                    self.explorer.focused = true;
+                    self.explorer_commit_fields();
+                    self.explorer_go(place, true);
+                    self.explorer.filter.edit = TextEdit::new(&q);
+                    self.explorer.refilter();
+                }
+            }
         }
         self.invalidate();
+    }
+
+    /// A file or folder from anywhere, opened as a double-click on its row would: a folder in the explorer (a new
+    /// explorer window from a Looker View window), a file Looker shows in a Looker View window (in this one, from a
+    /// Looker View window or with Open files in the preview), anything else with its app.
+    fn open_found(&mut self, r: crate::explorer::Row) {
+        let path = r.path.clone();
+        if r.is_folder() {
+            let place = Place::Folder(path);
+            if self.view_only || !self.explorer_shown() {
+                self.new_window(Some(place));
+            } else {
+                self.explorer.focused = true;
+                self.explorer_commit_fields();
+                self.explorer_crumb(place);
+            }
+        } else if r.kind == crate::explorer::Kind::Other || (!self.view_only && r.kind == crate::explorer::Kind::Image && !crate::shellverbs::opens_in_looker(&path)) {
+            match crate::shellverbs::link_target(&path).filter(|t| t.is_dir()) {
+                Some(dir) => self.open_found(crate::explorer::row_from(dir, true, 0, 0, 0, 0)),
+                None => crate::shellverbs::open_default(self.hwnd, &path),
+            }
+        } else if self.view_only {
+            self.open(path);
+        } else if !self.settings.open_in_preview && self.explorer_shown() {
+            self.open_viewer_window(path);
+        } else {
+            self.reopen_preview();
+            self.open_found_location(path.clone());
+            self.open(path);
+        }
+    }
+
+    /// Shift+Enter on a file or folder from anywhere: the folder it's in, with it picked.
+    fn open_found_location(&mut self, path: PathBuf) {
+        if self.view_only || !self.explorer_shown() {
+            if let Some(dir) = path.parent() {
+                self.new_window(Some(Place::Folder(dir.to_path_buf())));
+            }
+            return;
+        }
+        self.explorer.focused = true;
+        self.explorer_commit_fields();
+        self.reveal_from_shell(path);
     }
 
     pub(super) fn palette_scroll(&mut self, by: f32) {
@@ -675,7 +871,7 @@ impl App {
         let caret = p.field.draw_text(g, text_box, raised, live, None);
         if p.field.edit.units().is_empty() {
             let tr = rect(field.left + TEXT_X, field.top, field.right - field.left - TEXT_X - 10.0, ROW_H);
-            ui::label(g, PLACEHOLDER, &g.fonts.body, tr, rgb(raised.placeholder), Align::Left);
+            ui::label(g, if p.disk { PLACEHOLDER_PC } else { PLACEHOLDER }, &g.fonts.body, tr, rgb(raised.placeholder), Align::Left);
         }
         g.push_clip(list);
         if p.shown.is_empty() {
@@ -686,6 +882,7 @@ impl App {
         let mut rows = Vec::new();
         // File rows get Windows' icons (as the list's), drawn once the borrow of the palette is over.
         let mut icons: Vec<(PathBuf, usize, D2D_RECT_F, bool)> = Vec::new();
+        let mut disk_icons: Vec<(crate::explorer::Row, D2D_RECT_F, bool)> = Vec::new();
         for vi in first..(first + count).min(p.shown.len()) {
             let c = &p.commands[p.shown[vi]];
             let y = list.top + vi as f32 * ROW_H - p.scroll;
@@ -704,6 +901,8 @@ impl App {
             let icon = rect(row.left + 10.0, y, 18.0, ROW_H);
             if let Run::Row(path, at) = &c.run {
                 icons.push((path.clone(), *at, rect(icon.left + 1.0, y + (ROW_H - 16.0) / 2.0, 16.0, 16.0), on_accent));
+            } else if let Run::Disk(r) = &c.run {
+                disk_icons.push(((**r).clone(), rect(icon.left + 1.0, y + (ROW_H - 16.0) / 2.0, 16.0, 16.0), on_accent));
             } else if let Some(colour) = c.swatch {
                 g.fill_round(rect(icon.left + 2.0, y + (ROW_H - 14.0) / 2.0, 14.0, 14.0), 7.0, rgb(colour));
             } else if let Some(glyph) = c.glyph {
@@ -727,7 +926,9 @@ impl App {
                 g.text(&[0xE735], &g.fonts.small_icons, rect(right - 14.0, y, 14.0, ROW_H), rgb(star), Align::Center);
                 right -= 24.0;
             }
-            if let Some(a) = &c.accel {
+            // The row the keys are on says what Shift+Enter does for a file or folder from the computer.
+            let hint = (hot && matches!(c.run, Run::Disk(_))).then_some("Shift+Enter opens its folder");
+            if let Some(a) = c.accel.as_deref().or(hint) {
                 let aw = g.measure(&wide(a), &g.fonts.caption).ceil();
                 ui::label(g, a, &g.fonts.caption, rect(right - aw, y, aw, ROW_H), soft, Align::Right);
                 right -= aw + 14.0;
@@ -749,6 +950,13 @@ impl App {
             let th = (view * view / (p.shown.len() as f32 * ROW_H)).max(24.0);
             let ty = list.top + p.scroll / max * (view - th);
             ui::scroll_thumb(g, rect(card.right - 4.0 - ui::SCROLL_W, ty, ui::SCROLL_W, th), 0.0);
+        }
+        if !disk_icons.is_empty() {
+            g.push_clip(list);
+            for (r, ib, lit) in disk_icons {
+                self.draw_row_icon(g, &r, ib, lit, 1.0, None);
+            }
+            g.pop_clip();
         }
         if !icons.is_empty() {
             g.push_clip(list);

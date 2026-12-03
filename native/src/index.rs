@@ -1156,6 +1156,149 @@ pub fn search(roots: &[PathBuf], q: &Query) -> Option<Vec<Row>> {
     Some(rows)
 }
 
+/// What the command palette's search of the whole computer found (`quick_find`).
+#[derive(Default, Debug)]
+pub struct Found {
+    /// The best matches, best first: path and whether it's a folder.
+    pub hits: Vec<(PathBuf, bool)>,
+    /// Every match on the drives searched.
+    pub total: usize,
+    /// Drives searched, and drives the index covers (the others are still being walked the first time).
+    pub ready: usize,
+    pub drives: usize,
+}
+
+impl Volume {
+    /// The `keep` best matches here by `rank` (higher first; each item's name, whether it's a folder and how deep it
+    /// is), and how many match. `path_words` must each be in the item's whole path (lower case, `\`). None when
+    /// `cancelled` says so partway.
+    fn best(&self, q: &Query, path_words: &[String], keep: usize, rank: &(dyn Fn(&str, bool, u32) -> u32 + Sync), cancelled: &(dyn Fn() -> bool + Sync)) -> Option<(Vec<(u32, u32)>, usize)> {
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+        let n = self.entries.len();
+        let threads = std::thread::available_parallelism().map_or(4, |t| t.get()).clamp(1, 8);
+        let chunk = n.div_ceil(threads).max(1);
+        let parts: Vec<Option<(BinaryHeap<Reverse<(u32, Reverse<u32>)>>, usize)>> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..threads)
+                .map(|t| {
+                    s.spawn(move || {
+                        let mut heap: BinaryHeap<Reverse<(u32, Reverse<u32>)>> = BinaryHeap::with_capacity(keep + 1);
+                        let mut total = 0usize;
+                        for i in (t * chunk).max(1)..((t + 1) * chunk).min(n) {
+                            if i % 65_536 == 0 && cancelled() {
+                                return None;
+                            }
+                            let e = &self.entries[i];
+                            let dir = e.flags & DIR != 0;
+                            if e.flags & GONE != 0 || !matches(q, self.name(i as u32), dir) {
+                                continue;
+                            }
+                            // Still there, not hidden away, and how deep.
+                            let Some(depth) = self.depth_shown(i as u32) else { continue };
+                            if !path_words.is_empty() {
+                                let p = self.path(i as u32).to_string_lossy().to_lowercase();
+                                if !path_words.iter().all(|w| p.contains(w.as_str())) {
+                                    continue;
+                                }
+                            }
+                            total += 1;
+                            let r = rank(self.name(i as u32), dir, depth);
+                            if heap.len() < keep {
+                                heap.push(Reverse((r, Reverse(i as u32))));
+                            } else if heap.peek().is_some_and(|Reverse((low, _))| r > *low) {
+                                heap.pop();
+                                heap.push(Reverse((r, Reverse(i as u32))));
+                            }
+                        }
+                        Some((heap, total))
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().ok().flatten()).collect()
+        });
+        let mut all: Vec<(u32, u32)> = Vec::new();
+        let mut total = 0;
+        for p in parts {
+            let (heap, t) = p?;
+            total += t;
+            all.extend(heap.into_iter().map(|Reverse((r, Reverse(i)))| (r, i)));
+        }
+        all.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        all.truncate(keep);
+        Some((all, total))
+    }
+
+    /// How many folders down item `i` is, if it and every folder above it are still there and (with Hidden files
+    /// off) none is hidden.
+    fn depth_shown(&self, mut i: u32) -> Option<u32> {
+        let mut depth = 0;
+        loop {
+            let e = &self.entries[i as usize];
+            if e.flags & GONE != 0 {
+                return None;
+            }
+            if i == 0 {
+                return Some(depth);
+            }
+            let attrs = if e.flags & HIDDEN != 0 { 2 } else { 0 } | if e.flags & SYSTEM != 0 { 4 } else { 0 };
+            if crate::explorer::left_out(attrs) {
+                return None;
+            }
+            depth += 1;
+            i = e.parent;
+        }
+    }
+}
+
+/// The command palette's search of every indexed drive (Looker Pro's, `quickfind.rs`): the `keep` best matches by
+/// `rank`, from what's loaded now (a drive still being walked the first time is left out; one parked is loaded).
+/// Nothing is read from disk but parked drives' index files. None when cancelled, or the index is off.
+pub fn quick_find(q: &Query, path_words: &[String], keep: usize, rank: &(dyn Fn(&str, bool, u32) -> u32 + Sync), cancelled: &(dyn Fn() -> bool + Sync)) -> Option<Found> {
+    if !ENABLED.load(Ordering::Relaxed) {
+        return None;
+    }
+    touch();
+    let vols = volumes().read().ok()?.clone();
+    let mut found = Found { drives: vols.len(), ..Found::default() };
+    let mut ranked: Vec<(u32, PathBuf, bool)> = Vec::new();
+    for vol in vols {
+        if cancelled() {
+            return None;
+        }
+        if !ensure_loaded(&vol, false) {
+            continue;
+        }
+        let Ok(v) = vol.read() else { continue };
+        if !v.ready || v.parked {
+            continue;
+        }
+        found.ready += 1;
+        let (best, total) = v.best(q, path_words, keep, rank, cancelled)?;
+        found.total += total;
+        ranked.extend(best.into_iter().map(|(r, i)| (r, v.path(i), v.entries[i as usize].flags & DIR != 0)));
+    }
+    // Drives in turn, best first across them (shorter paths among equals).
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.as_os_str().len().cmp(&b.1.as_os_str().len())));
+    ranked.truncate(keep);
+    found.hits = ranked.into_iter().map(|(_, p, d)| (p, d)).collect();
+    Some(found)
+}
+
+/// Loads every indexed drive in the background (the palette opened: its first search answers without waiting for
+/// the files), and starts the index if it isn't yet.
+pub fn warm() {
+    if !ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
+    ensure_started();
+    touch();
+    let _ = std::thread::Builder::new().name("index-warm".into()).spawn(|| {
+        for vol in volumes().read().map(|v| v.clone()).unwrap_or_default() {
+            ensure_loaded(&vol, false);
+        }
+    });
+}
+
 /// How far indexing has got: drives ready, drives in all, items indexed.
 pub fn progress() -> (usize, usize, usize) {
     let vols = volumes().read().map(|v| v.clone()).unwrap_or_default();
@@ -1173,6 +1316,38 @@ mod tests {
         let mut n: Vec<String> = (1..v.len() as u32).filter(|&i| v.shown_live(i) && matches(&q, v.name(i), false)).map(|i| v.name(i).to_string()).collect();
         n.sort();
         n
+    }
+
+    /// The palette's lookup: the best matches by rank, a count of all, and path words.
+    #[test]
+    fn finds_the_best_matches() {
+        let root = std::env::temp_dir().join(format!("looker-quickfind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("deep").join("er").join("looker")).unwrap();
+        std::fs::create_dir_all(root.join("looker")).unwrap();
+        std::fs::write(root.join("looker").join("my looker notes.txt"), b"x").unwrap();
+        std::fs::write(root.join("deep").join("Looker.exe"), b"x").unwrap();
+        std::fs::write(root.join("other.txt"), b"x").unwrap();
+        let mut start = Volume::new(root.clone());
+        start.intern = Some(HashMap::new());
+        let vol = Arc::new(RwLock::new(start));
+        build(&vol);
+        let v = vol.read().unwrap();
+        let (q, path_words) = crate::quickfind::parse("looker");
+        let whole = q.words.join(" ");
+        let rank = |n: &str, d: bool, depth: u32| crate::quickfind::rank(n, &q.words, &whole, d, depth);
+        let (best, total) = v.best(&q, &path_words, 3, &rank, &|| false).unwrap();
+        assert_eq!(total, 4);
+        let paths: Vec<PathBuf> = best.iter().map(|&(_, i)| v.path(i)).collect();
+        // The name typed first; a folder down beats the same name further down.
+        assert_eq!(paths, vec![root.join("looker"), root.join("deep").join("Looker.exe"), root.join("deep").join("er").join("looker")]);
+        let (q, path_words) = crate::quickfind::parse("deep\\er\\ looker");
+        let (best, total) = v.best(&q, &path_words, 10, &rank, &|| false).unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(v.path(best[0].1), root.join("deep").join("er").join("looker"));
+        assert!(v.best(&q, &path_words, 10, &rank, &|| true).is_none_or(|(_, t)| t <= 1));
+        drop(v);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A scratch tree indexed, changed (as notifications name changes), saved, loaded and brought up to date from
