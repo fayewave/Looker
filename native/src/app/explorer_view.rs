@@ -1136,7 +1136,7 @@ impl App {
             }
         } else if r.kind == Kind::Image {
             if let Some(th) = self.thumbs.get(&r.path, r.stamp) {
-                g.fill_round(ib, 2.0, rgb(t.field));
+                // No plate behind it: a transparent picture shows the list through.
                 th.draw_fit(g, ib);
                 drew = true;
                 if moving_picture {
