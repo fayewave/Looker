@@ -135,7 +135,13 @@ pub(crate) fn load(wic: Option<&IWICImagingFactory>, job: &Job) -> Option<(u32, 
     if matches!(format, Format::Svg | Format::Pdf | Format::Docx | Format::Slides | Format::Sheet | Format::Text | Format::Mtl | Format::Model) {
         return ours();
     }
-    if let Some(t) = shell(&job.path, job.size, true).or_else(|| shell(&job.path, job.size, false)) {
+    // The cache answers with the nearest size it holds *below* the one asked for (96 x 64 for 256: the big icon
+    // views drew it blown up), so a cached one that falls short is made again at the size wanted
+    // (Windows then caches that); the small one only if that fails.
+    let cached = shell(&job.path, job.size, true);
+    let enough = cached.as_ref().is_some_and(|t| t.0.max(t.1) >= job.size);
+    let found = if enough { cached } else { shell(&job.path, job.size, false).or(cached) };
+    if let Some(t) = found {
         // The shell's cache sometimes holds a transparent picture flattened onto black (an entry made from
         // a cloud provider's thumbnail, say): an opaque thumbnail of a file that says it has transparency is
         // decoded again here.

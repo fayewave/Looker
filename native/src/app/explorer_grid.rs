@@ -473,7 +473,8 @@ impl App {
             let RowLook { badge, is_audio, is_text, .. } = row_look(&r, icon_h);
             if r.kind == Kind::Image && !is_audio {
                 if !is_text {
-                    let want = (((ib.right - ib.left) * self.scale() / 64.0).ceil() as u32 * 64).clamp(64, 256);
+                    // The cell's own pixels (Extra large is 256 DIPs: 384 px at 150 %), in steps of 64.
+                    let want = (((ib.right - ib.left) * self.scale() / 64.0).ceil() as u32 * 64).clamp(64, 512);
                     self.thumbs.want(&r.path, r.stamp, want, r.cloud, selected);
                 }
                 if badge {

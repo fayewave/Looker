@@ -47,6 +47,8 @@ const EDGE_GRIP: f32 = 10.0;
 /// How fast an edge not under the pointer glides to where centring puts it (time constant).
 const EDGE_TAU: f32 = 0.07;
 const MAX_ROWS: usize = 10;
+/// How long a scroll glides (wheel notches and the cursor's row coming into view), as the explorer's lists.
+const SCROLL_MS: f32 = 150.0;
 const PLACEHOLDER: &str = "Type a command, a place or a file";
 /// With the whole computer searched (Looker Pro).
 const PLACEHOLDER_PC: &str = "Type a command, a place, or any file or folder on this PC";
@@ -154,7 +156,13 @@ pub(super) struct Palette {
     /// `commands` matching what's typed, best first.
     shown: Vec<usize>,
     cursor: usize,
+    /// Where the list is scrolled to; it's drawn gliding there from `scroll_from` since `scroll_at`.
     scroll: f32,
+    scroll_from: f32,
+    scroll_at: Option<Instant>,
+    /// The keys moved the cursor: its row is brought into view at the next frame (not on every frame, which undid
+    /// the wheel).
+    reveal: bool,
     opened: Instant,
     /// The row the pointer was last over: moving onto another moves the cursor there.
     last_hover: Option<usize>,
@@ -319,6 +327,34 @@ impl Palette {
         }
         self.cursor = 0;
         self.scroll = 0.0;
+        self.scroll_at = None;
+    }
+
+    /// How far the list is scrolled as drawn this frame (the explorer list's ease-out).
+    fn scroll_now(&self) -> f32 {
+        match self.scroll_at {
+            Some(at) if crate::motion::enabled() => {
+                let t = at.elapsed().as_secs_f32() * 1000.0 / SCROLL_MS;
+                if t >= 1.0 { self.scroll } else { self.scroll_from + (self.scroll - self.scroll_from) * crate::motion::ease_out(t) }
+            }
+            _ => self.scroll,
+        }
+    }
+
+    fn scroll_moving(&self) -> bool {
+        self.scroll_at.is_some_and(|at| crate::motion::enabled() && at.elapsed().as_secs_f32() * 1000.0 < SCROLL_MS)
+    }
+
+    /// Glides to `to` from where it's drawn now (wheel notches in a row add up to one glide).
+    fn ease_scroll(&mut self, to: f32) {
+        if (to - self.scroll).abs() < 0.01 {
+            return;
+        }
+        if crate::motion::enabled() {
+            self.scroll_from = self.scroll_now();
+            self.scroll_at = Some(Instant::now());
+        }
+        self.scroll = to;
     }
 
     fn rows(&self) -> usize {
@@ -420,6 +456,9 @@ impl App {
             shown: Vec::new(),
             cursor: 0,
             scroll: 0.0,
+            scroll_from: 0.0,
+            scroll_at: None,
+            reveal: false,
             opened: Instant::now(),
             last_hover: None,
             width,
@@ -615,6 +654,7 @@ impl App {
             if let Some(i) = p.shown.iter().position(|&i| p.commands[i].key() == k) {
                 p.cursor = i;
                 p.scroll = scroll;
+                p.scroll_from = scroll;
             }
         }
         self.invalidate();
@@ -648,12 +688,14 @@ impl App {
             VK_UP | VK_DOWN => {
                 if let Some(p) = &mut self.palette {
                     step(p, if vk == VK_UP { -1 } else { 1 });
+                    p.reveal = true;
                 }
             }
             VK_PRIOR | VK_NEXT if n > 0 => {
                 if let Some(p) = &mut self.palette {
                     let by = MAX_ROWS as isize - 1;
                     p.cursor = (p.cursor as isize + if vk == VK_PRIOR { -by } else { by }).clamp(0, n as isize - 1) as usize;
+                    p.reveal = true;
                 }
             }
             VK_P if ctrl && shift => self.close_palette(),
@@ -783,7 +825,8 @@ impl App {
         let (_, _, list) = p.layout(g, rect(0.0, 0.0, w, h));
         let max = p.max_scroll(list);
         if let Some(p) = &mut self.palette {
-            p.scroll = (p.scroll + by).clamp(0.0, max);
+            let to = (p.scroll + by).clamp(0.0, max);
+            p.ease_scroll(to);
         }
         self.invalidate();
     }
@@ -843,15 +886,24 @@ impl App {
             }
             p.last_hover = hover_row;
         }
-        // The cursor's row in view.
         let view = list.bottom - list.top;
-        let top = p.cursor as f32 * ROW_H;
-        if top < p.scroll {
-            p.scroll = top;
-        } else if top + ROW_H > p.scroll + view {
-            p.scroll = top + ROW_H - view;
+        if p.scroll > max {
+            p.scroll = max;
+            p.scroll_at = None;
         }
-        p.scroll = p.scroll.clamp(0.0, max);
+        // The keys moved the cursor: its row glides into view.
+        if std::mem::take(&mut p.reveal) {
+            let top = p.cursor as f32 * ROW_H;
+            let mut to = p.scroll;
+            if top < to {
+                to = top;
+            } else if top + ROW_H > to + view {
+                to = top + ROW_H - view;
+            }
+            p.ease_scroll(to.clamp(0.0, max));
+        }
+        moving |= live && p.scroll_moving();
+        let scroll = p.scroll_now();
         let e = closing.unwrap_or_else(|| crate::motion::progress(p.opened));
         moving |= live && e < 1.0;
         let raised = theme::raised();
@@ -877,7 +929,7 @@ impl App {
         if p.shown.is_empty() {
             ui::label(g, "No command matches", &g.fonts.body, rect(list.left + 12.0, list.top, list.right - list.left - 24.0, ROW_H), rgb(raised.label), Align::Left);
         }
-        let first = (p.scroll / ROW_H).floor() as usize;
+        let first = (scroll / ROW_H).floor() as usize;
         let count = (view / ROW_H).ceil() as usize + 1;
         let mut rows = Vec::new();
         // File rows get Windows' icons (as the list's), drawn once the borrow of the palette is over.
@@ -885,7 +937,7 @@ impl App {
         let mut disk_icons: Vec<(crate::explorer::Row, D2D_RECT_F, bool)> = Vec::new();
         for vi in first..(first + count).min(p.shown.len()) {
             let c = &p.commands[p.shown[vi]];
-            let y = list.top + vi as f32 * ROW_H - p.scroll;
+            let y = list.top + vi as f32 * ROW_H - scroll;
             let row = rect(list.left, y, list.right - list.left, ROW_H);
             rows.push((vi, row));
             let hot = vi == p.cursor;
@@ -948,7 +1000,7 @@ impl App {
         g.pop_clip();
         if max > 0.0 {
             let th = (view * view / (p.shown.len() as f32 * ROW_H)).max(24.0);
-            let ty = list.top + p.scroll / max * (view - th);
+            let ty = list.top + scroll / max * (view - th);
             ui::scroll_thumb(g, rect(card.right - 4.0 - ui::SCROLL_W, ty, ui::SCROLL_W, th), 0.0);
         }
         if !disk_icons.is_empty() {

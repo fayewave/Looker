@@ -1283,7 +1283,7 @@ impl App {
                     }
                     if self.palette.is_some() {
                         let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f32;
-                        self.palette_scroll(-delta / 120.0 * 34.0 * 3.0);
+                        self.palette_scroll(-delta / 120.0 * 34.0 * explorer::WHEEL_ITEMS);
                         return Some(LRESULT(0));
                     }
                     // Over an open menu taller than the window: the wheel scrolls it (its submenu if over that).
