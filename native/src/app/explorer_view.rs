@@ -1201,11 +1201,15 @@ impl App {
         let Some((shape, radius)) = self.explorer.launch_shape else { return true };
         let e = crate::motion::ease_out(t);
         let grow = REACH * e;
-        // Sideways a third as far: a wide row bursting as far as it is tall reads as a thin line flying off.
-        let r = D2D_RECT_F { left: shape.left - grow * 0.33, top: shape.top - grow, right: shape.right + grow * 0.33, bottom: shape.bottom + grow };
+        // A long row (Details, List, a column) goes sideways a third as far: bursting as far as it is tall it reads
+        // as a thin line flying off. A grid's cell (Tiles, the icons) grows evenly all round, its corners with it,
+        // so the ring keeps the cell's outline (it went out uneven, taller than wide).
+        let long = shape.right - shape.left > 6.0 * (shape.bottom - shape.top);
+        let (side, round) = if long { (0.33, 0.5) } else { (1.0, 1.0) };
+        let r = D2D_RECT_F { left: shape.left - grow * side, top: shape.top - grow, right: shape.right + grow * side, bottom: shape.bottom + grow };
         // Bold as it leaves the row, thinning to a hairline as it spreads.
         let width = (2.5 - 1.5 * e).max(g.px());
-        g.outline_round(r, radius + grow * 0.5, gfx::rgba(theme::t().accent, (1.0 - t).powf(1.6)), width);
+        g.outline_round(r, radius + grow * round, gfx::rgba(theme::t().accent, (1.0 - t).powf(1.6)), width);
         true
     }
 
