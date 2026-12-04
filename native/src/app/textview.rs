@@ -229,6 +229,8 @@ pub(super) struct TextView {
     hash: u64,
     meta_dirty: bool,
     scroll: f32,
+    /// The wheel's glide under way (`motion::glide_by`); anything else that scrolls drops it.
+    glide: Option<crate::motion::Glide>,
     scroll_x: f32,
     /// Where on a scrollbar thumb the pointer took it (DIPs from its start), while it's dragged.
     thumb_grab: Option<f32>,
@@ -476,6 +478,7 @@ impl TextView {
             hash: h,
             meta_dirty: false,
             scroll: 0.0,
+            glide: None,
             scroll_x: 0.0,
             thumb_grab: None,
             size: font.px,
@@ -1303,12 +1306,17 @@ impl App {
         let focused_any = self.text_focused();
         let (mouse, pressed) = (self.mouse, self.pressed);
 
+        // The wheel's glide, a step on.
+        if self.text.cur_mut().is_some_and(|tv| crate::motion::glide_step(&mut tv.glide, &mut tv.scroll)) {
+            self.invalidate();
+        }
         // A drag held past the top or bottom keeps scrolling, as it does in Notepad.
         if let Some(tv) = self.text.cur_mut() {
             if matches!(tv.drag, Some(Drag::Select | Drag::Move { to: Some(_), .. })) && pressed == Some(Hit::TextView) {
                 let over = if mouse.1 < r.text.top { mouse.1 - r.text.top } else if mouse.1 > r.text.bottom { mouse.1 - r.text.bottom } else { 0.0 };
                 let side = if !wrap && mouse.0 < r.text.left { mouse.0 - r.text.left } else if !wrap && mouse.0 > r.text.right { mouse.0 - r.text.right } else { 0.0 };
                 if over != 0.0 || side != 0.0 {
+                    tv.glide = None;
                     tv.scroll += over.clamp(-60.0, 60.0) * 0.5;
                     tv.scroll_x = (tv.scroll_x + side.clamp(-60.0, 60.0) * 0.5).max(0.0);
                     self.invalidate();
@@ -1330,6 +1338,7 @@ impl App {
         // The caret into view after a key or an edit.
         if tv.reveal {
             tv.reveal = false;
+            tv.glide = None;
             let (x, top, h) = tv.caret_xy(g, &tops, tv.edit.caret(), width, wrap);
             if top < tv.scroll {
                 tv.scroll = top;
@@ -1349,6 +1358,9 @@ impl App {
         let total_h = *tops.last().unwrap_or(&0.0) + view_h * 0.5;
         let max_scroll = (total_h - view_h).max(0.0);
         tv.scroll = tv.scroll.clamp(0.0, max_scroll);
+        if let Some(gl) = &mut tv.glide {
+            gl.to = gl.to.clamp(0.0, max_scroll);
+        }
         let vw = r.text.right - r.text.left;
         let max_x = if wrap { 0.0 } else { (tv.max_w + 40.0 - vw).max(0.0) };
         tv.scroll_x = tv.scroll_x.clamp(0.0, max_x);
@@ -1961,6 +1973,7 @@ impl App {
             if horizontal {
                 tv.scroll_x = v;
             } else {
+                tv.glide = None;
                 tv.scroll = v;
             }
         });
@@ -1983,7 +1996,8 @@ impl App {
         } else if shift {
             tv.scroll_x = (tv.scroll_x - delta / 120.0 * tv.metrics.1 * 6.0).max(0.0);
         } else {
-            tv.scroll -= delta / 120.0 * tv.row_h() * super::explorer::WHEEL_ITEMS;
+            let by = -delta / 120.0 * tv.row_h() * super::explorer::WHEEL_ITEMS;
+            crate::motion::glide_by(&mut tv.glide, &mut tv.scroll, by, f32::MAX);
         }
         self.invalidate();
     }
@@ -2676,6 +2690,7 @@ impl App {
             VK_UP if !ctrl => vertical = Some((-1.0, false)),
             VK_DOWN if !ctrl => vertical = Some((1.0, false)),
             VK_UP | VK_DOWN => {
+                tv.glide = None;
                 tv.scroll += if vk == VK_UP { -tv.row_h() } else { tv.row_h() };
                 moved = false;
             }
@@ -2750,6 +2765,7 @@ impl App {
                 tv.edit.select(anchor, pos);
                 tv.goal_x = Some(gx);
                 if by_page {
+                    tv.glide = None;
                     tv.scroll += dir * page;
                 }
             }

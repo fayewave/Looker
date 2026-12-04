@@ -34,6 +34,39 @@ pub fn scroll_ease(t: f32) -> f32 {
     ease_out_soft(t)
 }
 
+/// A wheel scroll under way (the text editor's, the archive card's): from where it was drawn to `to`.
+#[derive(Clone, Copy, Debug)]
+pub struct Glide {
+    from: f32,
+    pub to: f32,
+    at: Instant,
+}
+
+/// The wheel moves a scroll by `by`: from where a glide under way is going (or `value`), kept in 0..=`max`. It
+/// glides there from `value`, the scroll as drawn; with animation effects off it's there at once.
+pub fn glide_by(glide: &mut Option<Glide>, value: &mut f32, by: f32, max: f32) {
+    let to = (glide.map_or(*value, |g| g.to) + by).clamp(0.0, max.max(0.0));
+    if enabled() {
+        *glide = Some(Glide { from: *value, to, at: Instant::now() });
+    } else {
+        *value = to;
+        *glide = None;
+    }
+}
+
+/// The scroll this frame: `value` set from the glide. True while it's still moving (draw again).
+pub fn glide_step(glide: &mut Option<Glide>, value: &mut f32) -> bool {
+    let Some(g) = *glide else { return false };
+    let t = g.at.elapsed().as_secs_f32() * 1000.0 / SCROLL_MS;
+    if t >= 1.0 || !enabled() {
+        *value = g.to;
+        *glide = None;
+        return false;
+    }
+    *value = g.from + (g.to - g.from) * scroll_ease(t);
+    true
+}
+
 /// Reads Windows' "Animation effects" (once per frame is plenty: the window calls this before drawing).
 pub fn refresh() {
     let mut on = BOOL(1);

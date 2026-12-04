@@ -70,6 +70,8 @@ pub(super) struct ArchiveView {
     /// The cursor (the last row clicked or stepped to) and where a Shift-click reaches from.
     anchor: Option<usize>,
     scroll: f32,
+    /// The wheel's glide under way (`motion::glide_by`); anything else that scrolls drops it.
+    glide: Option<crate::motion::Glide>,
     /// Folders visited, for Back and Forward.
     back: Vec<String>,
     forward: Vec<String>,
@@ -111,6 +113,7 @@ impl ArchiveView {
         self.pending = None;
         self.rubber = None;
         self.scroll = 0.0;
+        self.glide = None;
         let Some(list) = self.list() else { return };
         let prefix = if self.dir.is_empty() { String::new() } else { format!("{}/", self.dir) };
         let mut rows: Vec<usize> = list
@@ -298,6 +301,7 @@ impl App {
                     selected: BTreeSet::new(),
                     anchor: None,
                     scroll: 0.0,
+                    glide: None,
                     back: Vec::new(),
                     forward: Vec::new(),
                     rubber: None,
@@ -487,7 +491,10 @@ impl App {
             g.text(&wide("Date modified"), &g.fonts.body, D2D_RECT_F { left: size_r + 8.0, right: list.right, ..col_y }, rgb(t.placeholder), Align::Left);
         }
 
-        // The rows, as the explorer draws them.
+        // The rows, as the explorer draws them, the wheel's glide a step on.
+        if self.archive.as_mut().is_some_and(|a| crate::motion::glide_step(&mut a.glide, &mut a.scroll)) {
+            self.invalidate();
+        }
         let Some(a) = self.archive.as_ref() else { return };
         let total = a.rows.len();
         let view_h = (list.bottom - list.top).max(1.0);
@@ -705,6 +712,7 @@ impl App {
         let out = if y < geo.list.top { y - geo.list.top } else if y > geo.list.bottom { y - geo.list.bottom } else { 0.0 };
         let max = (a.rows.len() as f32 * geo.rh - (geo.list.bottom - geo.list.top)).max(0.0);
         if out != 0.0 {
+            a.glide = None;
             a.scroll = (a.scroll + out * 0.5).clamp(0.0, max);
         }
         let m = a.rubber.as_ref().unwrap();
@@ -1086,7 +1094,7 @@ impl App {
         let geo = self.archive_geom();
         let Some(a) = self.archive.as_mut() else { return };
         let max = (a.rows.len() as f32 * geo.rh - (geo.list.bottom - geo.list.top)).max(0.0);
-        a.scroll = (a.scroll - delta / 120.0 * geo.rh * super::explorer::WHEEL_ITEMS).clamp(0.0, max);
+        crate::motion::glide_by(&mut a.glide, &mut a.scroll, -delta / 120.0 * geo.rh * super::explorer::WHEEL_ITEMS, max);
         self.invalidate();
     }
 
@@ -1113,6 +1121,7 @@ impl App {
                 a.anchor = Some(next);
                 let y = next as f32 * geo.rh;
                 let h = geo.list.bottom - geo.list.top;
+                a.glide = None;
                 if y < a.scroll {
                     a.scroll = y;
                 } else if y + geo.rh > a.scroll + h {
