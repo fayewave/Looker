@@ -584,13 +584,7 @@ impl App {
         if let Some(icon) = &self.icon {
             g.draw_bitmap(icon, rect(g.snap(cx - s / 2.0), g.snap(cy - s / 2.0), s, s), 1.0);
         }
-        let (w, _) = self.size_dip();
-        let left = cx + TITLE_ICON_BUTTON / 2.0 + 6.0;
-        let right = w - 3.0 * CAPTION_W - 8.0;
-        if right - left > 40.0 {
-            let fg = if self.active { rgb(t.text) } else { rgb(t.placeholder) };
-            g.text(&wide("Batch rename"), &g.fonts.body, rect(left, 0.0, right - left, TITLE_H), fg, Align::Left);
-        }
+        self.draw_title_text(g, "Batch rename", t.text, t.placeholder, 1.0);
     }
 
     /// The picked preset's column: the head, the boxes and toggles, the list, the footer. True while it moves.

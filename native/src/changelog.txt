@@ -1,3 +1,6 @@
+3.1.148.0 2026-12-04
+- The subtitle styles page shows its name in the title bar too, with Looker's icon beside it.
+
 3.1.147.0 2026-12-04
 - The batch rename window has its name in its title bar, with Looker's icon beside it.
 

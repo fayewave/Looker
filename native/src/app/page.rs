@@ -663,6 +663,12 @@ impl App {
         self.invalidate();
     }
 
+    /// How far the subtitle styles page shows (0 to 1), for the title row to be its title.
+    pub(super) fn styles_title_k(&self) -> f32 {
+        let Some(p) = self.page.as_ref().filter(|p| p.mode == Mode::Styles) else { return 0.0 };
+        p.shown.value(Instant::now())[0].min(motion::progress(p.styles_at)).clamp(0.0, 1.0)
+    }
+
     /// The Settings card is all the way in (and taking input).
     pub(super) fn page_settled(&self) -> bool {
         self.page.as_ref().is_some_and(|p| p.open && !p.shown.moving(Instant::now()) && p.shown.value(Instant::now())[0] >= 0.999)

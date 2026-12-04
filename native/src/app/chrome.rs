@@ -895,20 +895,25 @@ impl App {
             None => icon_button.right,
         };
         let button = D2D_RECT_F { right, ..icon_button };
-        self.hits.add(Hit::TitleLogo, button);
-        let open = matches!(self.menu, Some((menus::MenuKind::Logo, _)));
-        let mut st = self.state(Hit::TitleLogo, true);
-        if open {
-            st.hover = 1.0;
+        // Over the subtitle styles page the row is that page's title (2026-12-04, as the batch rename window's):
+        // the icon, no longer a button, and "Subtitle styles", fading in with the page as the rest fades out.
+        let styles = self.styles_title_k();
+        if styles < 0.5 {
+            self.hits.add(Hit::TitleLogo, button);
+            let open = matches!(self.menu, Some((menus::MenuKind::Logo, _)));
+            let mut st = self.state(Hit::TitleLogo, true);
+            if open {
+                st.hover = 1.0;
+            }
+            ui::button_frame(g, button, ui::Kind::Subtle, &st);
         }
-        ui::button_frame(g, button, ui::Kind::Subtle, &st);
         if let Some(icon) = &self.icon {
             let (x, y) = (g.snap(cx - s / 2.0), g.snap(cy - s / 2.0));
             g.draw_bitmap(icon, rect(x, y, s, s), 1.0);
         }
         if let Some((wm, r, k, side)) = &wordmark {
             g.push_clip(rect(0.0, 0.0, side - TITLE_WORDMARK_GAP, TITLE_H));
-            g.draw_bitmap(wm, *r, k * k);
+            g.draw_bitmap(wm, *r, k * k * (1.0 - styles));
             g.pop_clip();
         }
         // A Looker View window's title bar is a row of its own across the window: the icon, its
@@ -916,15 +921,10 @@ impl App {
         if self.view_only {
             let name = self.window_file_name();
             if !name.is_empty() {
-                let (w, _) = self.size_dip();
-                let left = button.right + 6.0;
-                let right = w - 3.0 * CAPTION_W - 8.0;
-                if right - left > 40.0 {
-                    let fg = if self.active { rgb(t.text) } else { rgb(t.placeholder) };
-                    g.text(&wide(&name), &g.fonts.body, rect(left, 0.0, right - left, TITLE_H), fg, Align::Left);
-                }
+                self.draw_title_text(g, &name, t.text, t.placeholder, 1.0 - styles);
             }
         }
+        self.draw_title_text(g, "Subtitle styles", t.text, t.placeholder, styles);
         // The accent dot: a newer version is waiting (Settings > Updates, in this button's menu; it sat on the
         // toolbar's Settings button until 3.0.19.0). On the sidebar's Settings bar instead while that shows.
         if self.update == crate::store::UpdateStatus::Available && self.hits.rect_of(Hit::SideSettings).is_none() {
@@ -963,6 +963,21 @@ impl App {
 
     /// The file the window shows, as its title names it ("name - Looker", set wherever the file changes: a
     /// navigation, a placeholder, a rename); empty with none.
+    /// A window's title beside the corner's icon (a Looker View window's file name, the batch rename window's and the
+    /// subtitle styles page's name), at `k` opacity, dimmed while the window isn't active.
+    pub(super) fn draw_title_text(&self, g: &Gfx, text: &str, fg: u32, dim: u32, k: f32) {
+        if k <= 0.0 {
+            return;
+        }
+        let (w, _) = self.size_dip();
+        let left = super::explorer_view::RAIL_W / 2.0 + super::TITLE_ICON_BUTTON / 2.0 + 6.0;
+        let right = w - 3.0 * CAPTION_W - 8.0;
+        if right - left > 40.0 {
+            let c = gfx::rgba(if self.active { fg } else { dim }, k);
+            g.text(&wide(text), &g.fonts.body, rect(left, 0.0, right - left, TITLE_H), c, Align::Left);
+        }
+    }
+
     fn window_file_name(&self) -> String {
         let mut buf = [0u16; 512];
         let n = unsafe { GetWindowTextW(self.hwnd, &mut buf) }.max(0) as usize;
