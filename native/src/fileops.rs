@@ -61,7 +61,7 @@ pub enum Done {
     NewFolder { path: Result<PathBuf, String>, origin: Origin, file: bool },
     FolderRemoved { path: PathBuf, ok: bool, origin: Origin, file: bool },
     /// Rip DVD: the disc read (or why it can't be ripped), and a finished rip.
-    DvdOpened(Result<Box<crate::dvd::Disc>, String>),
+    DvdOpened { path: PathBuf, result: Result<Box<crate::dvd::Disc>, String> },
     Ripped { out: PathBuf, result: Result<(), String> },
     /// Archives extracted from the explorer's menu (app/extract.rs).
     Extracted(crate::app::ExtractResult),

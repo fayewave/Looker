@@ -42,6 +42,8 @@ pub(super) enum DialogKind {
     DefaultView,
     /// Rip DVD's dialog, and a message with only OK.
     Rip(Box<super::rip::RipSetup>),
+    /// A copy-protected disc in a drive and no libdvdcss added: Choose file… (Confirm) adds one, then reads it again.
+    DvdNeedsCss(PathBuf),
     Notice,
     /// Closing a text tab with unsaved edits: Save, Don't save, Cancel (the tab's id).
     TextClose(u64),
@@ -608,6 +610,7 @@ impl App {
             DialogKind::TextClose(_) | DialogKind::InfoClose | DialogKind::PresetUnsaved(..) | DialogKind::ProOffer | DialogKind::ProKey => {}
             DialogKind::InfoDiscard => self.info_discard_all(),
             DialogKind::Notice => {}
+            DialogKind::DvdNeedsCss(path) => self.choose_dvdcss(Some(path)),
             DialogKind::Rip(setup) => {
                 let (title, mp4) = (d.picked(0), d.picked(1) == 1);
                 let name = d.field.map(|f| f.edit.text()).unwrap_or_default();
@@ -745,7 +748,7 @@ impl App {
                     self.show_toast("Copied", false);
                 }
             }
-            Done::DvdOpened(r) => self.on_dvd_opened(r),
+            Done::DvdOpened { path, result } => self.on_dvd_opened(path, result),
             Done::Ripped { out, result } => self.on_ripped(out, result),
             Done::Extracted(r) => self.on_extracted(r),
             Done::Compressed { dest, result } => self.on_compressed(dest, result),

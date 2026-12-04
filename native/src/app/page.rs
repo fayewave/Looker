@@ -204,6 +204,9 @@ pub(super) mod link {
     /// About: Support (an email to hello@veil.page) and VEIL's lockup (veil.page).
     pub const SUPPORT: u8 = 17;
     pub const VEIL: u8 = 18;
+    /// Video and audio: add or remove the user's libdvdcss (copy-protected DVDs, dvdcss.rs).
+    pub const DVDCSS_ADD: u8 = 20;
+    pub const DVDCSS_REMOVE: u8 = 21;
 }
 
 pub(super) struct Page {
@@ -984,6 +987,12 @@ impl App {
             }
             link::CHECK => self.check_updates(),
             link::SUB_STYLES => self.open_sub_styles(),
+            link::DVDCSS_ADD => self.choose_dvdcss(None),
+            link::DVDCSS_REMOVE => {
+                crate::dvdcss::remove();
+                self.show_toast("Removed libdvdcss", false);
+                self.invalidate();
+            }
             link::PRO_BUY | link::PRO_KEY | link::PRO_DEACTIVATE | link::PRO_ACCOUNT => self.pro_link(i),
             link::LOGS => {
                 shell_open(&std::env::temp_dir().to_string_lossy());
@@ -1370,6 +1379,15 @@ impl App {
         self.text_button(g, r, "Customise\u{2026}", Hit::PageLink(link::SUB_STYLES), ui::Kind::Standard, open);
         let r = rows.switch_row(g, "Send surround sound to a receiver", "Dolby and DTS sound goes untouched to an AV receiver, when the sound output accepts it");
         self.switch(g, r, Setting::Passthrough, self.settings.video_passthrough, open);
+        // The user's own libdvdcss for Rip DVD (people provide the file; Looker carries none).
+        use crate::dvdcss::Added;
+        let (hint, button, id) = match crate::dvdcss::added() {
+            Added::No => ("Add your own 64-bit libdvdcss-2.dll and Rip DVD can decrypt them".to_string(), "Choose file\u{2026}", link::DVDCSS_ADD),
+            Added::Yes(v) => (format!("Rip DVD decrypts them with the libdvdcss you added{}", v.map(|v| format!(" (version {v})")).unwrap_or_default()), "Remove", link::DVDCSS_REMOVE),
+            Added::Broken => ("The libdvdcss you added won't load any more. Choose another copy".to_string(), "Choose file\u{2026}", link::DVDCSS_ADD),
+        };
+        let r = rows.button_row(g, "Copy-protected DVDs", &hint);
+        self.text_button(g, r, button, Hit::PageLink(id), ui::Kind::Standard, open);
         rows.note(g, "Over a video the mouse wheel changes the volume; hold Ctrl to zoom.");
     }
 
