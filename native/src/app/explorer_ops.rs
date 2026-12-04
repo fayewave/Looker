@@ -684,12 +684,13 @@ impl App {
         e.push(item(Action::Rename, 0xE8AC, &rename, Some("F2"), !drive));
         e.push(item(Action::Delete, 0xE74D, &if single { "Delete".to_string() } else { format!("Delete {n} items") }, Some("Del"), !drive));
         e.push(Entry::Separator);
-        e.extend(self.tag_entries(&paths));
-        e.push(Entry::Separator);
+        // Bookmark sits with the favourites star and the colours, as in a tab's menu.
         if folder {
             let marked = self.settings.is_bookmarked(&r.path);
-            e.push(item(Action::Bookmark, if marked { 0xE840 } else { 0xE718 }, if marked { "Remove bookmark" } else { "Bookmark" }, None, true));
+            e.push(item(Action::Bookmark, if marked { 0xE840 } else { 0xE718 }, if marked { "Remove bookmark" } else { "Add bookmark" }, None, true));
         }
+        e.extend(self.tag_entries(&paths));
+        e.push(Entry::Separator);
         e.push(item(Action::CopyPath, 0xE71B, "Copy path", None, single));
         e.push(item(Action::Reveal, 0xEC50, "Reveal in Explorer\u{2026}", None, true));
         e.push(item(Action::Properties, 0xE946, "Properties", None, single));
@@ -748,7 +749,7 @@ impl App {
             e.push(item(Action::OpenInNewWindow, 0xE78B, "Open in new window", None, true));
             e.push(Entry::Separator);
             let marked = self.settings.is_bookmarked(Path::new(explorer::BIN_TARGET));
-            e.push(item(Action::Bookmark, if marked { 0xE840 } else { 0xE718 }, if marked { "Remove bookmark" } else { "Bookmark" }, None, true));
+            e.push(item(Action::Bookmark, if marked { 0xE840 } else { 0xE718 }, if marked { "Remove bookmark" } else { "Add bookmark" }, None, true));
             e.push(item(Action::EmptyBin, 0xE74D, "Empty Recycle Bin\u{2026}", None, true));
         }
         if let Place::Folder(f) = &p {
@@ -757,7 +758,7 @@ impl App {
             e.push(item(Action::OpenInNewWindow, 0xE78B, "Open in new window", None, true));
             e.push(Entry::Separator);
             let marked = self.settings.is_bookmarked(f);
-            e.push(item(Action::Bookmark, if marked { 0xE840 } else { 0xE718 }, if marked { "Remove bookmark" } else { "Bookmark" }, None, true));
+            e.push(item(Action::Bookmark, if marked { 0xE840 } else { 0xE718 }, if marked { "Remove bookmark" } else { "Add bookmark" }, None, true));
             e.push(item(Action::PasteInto, 0xE77F, "Paste into this folder", None, clipboard_has_files()));
             e.push(Entry::Separator);
             e.push(item(Action::CopyPath, 0xE71B, "Copy path", None, true));
@@ -982,12 +983,12 @@ impl App {
         if self.tab_place(i) == Some(Place::RecycleBin) {
             let marked = self.settings.is_bookmarked(Path::new(explorer::BIN_TARGET));
             e.push(Entry::Separator);
-            e.push(item(Action::Bookmark, if marked { 0xE840 } else { 0xE718 }, if marked { "Remove bookmark" } else { "Bookmark" }, None, true));
+            e.push(item(Action::Bookmark, if marked { 0xE840 } else { 0xE718 }, if marked { "Remove bookmark" } else { "Add bookmark" }, None, true));
         }
         if let Some(Place::Folder(f)) = self.tab_place(i) {
             let marked = self.settings.is_bookmarked(&f);
             e.push(Entry::Separator);
-            e.push(item(Action::Bookmark, if marked { 0xE840 } else { 0xE718 }, if marked { "Remove bookmark" } else { "Bookmark" }, None, true));
+            e.push(item(Action::Bookmark, if marked { 0xE840 } else { 0xE718 }, if marked { "Remove bookmark" } else { "Add bookmark" }, None, true));
             let mut tags = self.tag_entries(std::slice::from_ref(&f));
             // The star's Ctrl+D is the selection's, not the tab's.
             if let Some(Entry::Item(it)) = tags.first_mut() {

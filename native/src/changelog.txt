@@ -1,3 +1,6 @@
+3.1.150.0 2026-12-04
+- In a folder's right-click menu, Add bookmark now sits with Add to favourites and the colour labels.
+
 3.1.149.0 2026-12-04
 - Subtitle styles opens as a panel over the window again, like Settings, instead of taking over the whole window. Its name is no longer in the title bar.
 
