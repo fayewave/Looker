@@ -1,5 +1,11 @@
-//! Rename with several items picked (F2, the row menu's Rename, the command row's): a page over the whole window,
-//! as the Subtitle styles page (2026-12-04; `presets.rs` draws both): the presets down the left (picked, dragged
+//! Rename with several items picked (F2, the row menu's Rename, the command row's): a window of its own beside the
+//! explorer window ("so you can both look at the files and the rename panel at the same time"),
+//! owned by it, so it stays over it. It follows what's picked there as it changes (`sync_rename_window`, each frame
+//! the explorer window draws, sends the items when the picked set, the cursor or the listing changed), and Rename
+//! leaves it open: the explorer window renames (its undo step, its toast), keeps the renamed items picked, and the
+//! window shows them under their new names. Close, Escape or the window's own close button close it.
+//!
+//! Its page is the Subtitle styles page's (2026-12-04; `presets.rs` draws both): the presets down the left (picked, dragged
 //! to sort, right-click: Rename, Duplicate, Delete; New preset keeps the options in the boxes), the picked preset's
 //! column on the right: Find and Replace with boxes, Match case / Regular expression / Include extension / case
 //! toggles, and every item's new name listed as it will be (`renamer::plan`), problems in the warning colour. The
@@ -9,6 +15,7 @@
 //! one, so swaps work) as one undo step (`Step::RenameMany`). Looker Pro (3.1.14.0; the page 3.1.143.0).
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::time::Instant;
 
 use super::presets::{FOOTER_H, PANE_LEFT, PANE_RIGHT, PresetList};
@@ -25,12 +32,27 @@ const ROW_H: f32 = 26.0;
 const TOGGLE_H: f32 = 30.0;
 const BUTTON_H: f32 = 30.0;
 
+/// Explorer window to its batch rename window: the items picked now (a boxed [`Items`] in lparam).
+pub(super) const WM_RENAME_ITEMS: u32 = WM_APP + 56;
+/// Batch rename window to its explorer window: rename these (a boxed `Vec<(PathBuf, PathBuf)>` in lparam).
+pub(super) const WM_RENAME_PAIRS: u32 = WM_APP + 57;
+/// Explorer window to its batch rename window: how many were renamed (wparam) and how many couldn't be (lparam).
+pub(super) const WM_RENAME_DONE: u32 = WM_APP + 58;
+
+/// What's picked in the explorer window, and its listing's serial (the folders' names are read again when it changes).
+pub(super) struct Items {
+    items: Vec<Item>,
+    serial: usize,
+}
+
 const HELP: &str = "Leave Find empty to replace each whole name. In Replace with, {n} counts up (1, 2, 3; {nn} 01, 02), {name} is the old name, {date} the date taken, {folder} its folder.";
 
 pub(super) struct BatchRename {
     items: Vec<Item>,
-    /// The lower-cased names in each folder the items are in (`renamer::plan`'s clashes).
+    /// The lower-cased names in each folder the items are in (`renamer::plan`'s clashes), and the explorer
+    /// listing's serial they were read for.
     existing: HashMap<String, HashSet<String>>,
+    existing_serial: usize,
     /// Find, Replace with.
     pub(super) fields: [TextField; 2],
     pub(super) focus: usize,
@@ -41,7 +63,6 @@ pub(super) struct BatchRename {
     glide: Option<Glide>,
     /// The list's furthest scroll, as last drawn.
     max_scroll: f32,
-    opened: Instant,
     /// Another preset picked: the column's content eases in.
     switched: Instant,
 }
@@ -76,6 +97,23 @@ impl BatchRename {
         self.opts.clone()
     }
 
+    /// What's picked in the explorer window now: the new names again (the list keeps its place where it can).
+    fn set_items(&mut self, items: Vec<Item>, serial: usize) {
+        if serial != self.existing_serial {
+            self.existing.clear();
+            self.existing_serial = serial;
+        }
+        for it in &items {
+            let k = renamer::folder_key(&it.path);
+            if !self.existing.contains_key(&k) {
+                let names = it.path.parent().and_then(|d| std::fs::read_dir(d).ok()).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_lowercase()).collect()).unwrap_or_default();
+                self.existing.insert(k, names);
+            }
+        }
+        self.items = items;
+        self.replan();
+    }
+
     /// Takes `o` (a preset picked, a draft discarded): the boxes say what it says.
     fn set_options(&mut self, o: Options) {
         self.fields = [TextField::new(TextEdit::new(&o.find)), TextField::new(TextEdit::new(&o.replace))];
@@ -105,15 +143,19 @@ impl BatchRename {
     fn whereabouts(&self) -> String {
         let folders: HashSet<String> = self.items.iter().map(|it| renamer::folder_key(&it.path)).collect();
         let n = self.items.len();
+        if n == 0 {
+            return "Pick the files you want to rename in the explorer window.".into();
+        }
+        let what = if n == 1 { "1 item".to_string() } else { format!("{n} items") };
         match (folders.len(), self.items.first().and_then(|it| it.path.parent())) {
-            (1, Some(dir)) => format!("{n} items in \u{201C}{}\u{201D}", dir.file_name().map_or_else(|| dir.to_string_lossy().into_owned(), |f| f.to_string_lossy().into_owned())),
-            (k, _) => format!("{n} items in {k} folders"),
+            (1, Some(dir)) => format!("{what} in \u{201C}{}\u{201D}", dir.file_name().map_or_else(|| dir.to_string_lossy().into_owned(), |f| f.to_string_lossy().into_owned())),
+            (k, _) => format!("{what} in {k} folders"),
         }
     }
 }
 
 impl App {
-    /// Rename with more than one item picked: the page (Looker Pro).
+    /// Rename with more than one item picked: the batch rename window (Looker Pro), or the one open brought forward.
     pub(super) fn open_batch_rename(&mut self, paths: Vec<PathBuf>) {
         if !crate::licence::pro() {
             self.offer_pro("Renaming several files at once");
@@ -126,10 +168,27 @@ impl App {
             }
             return;
         }
-        // In the list's order, so {n} counts as the rows read.
+        if let Some(h) = multi::renamer_of(self.hwnd) {
+            self.rename_sent = 0;
+            self.invalidate();
+            if !multi::test_run() {
+                unsafe {
+                    let _ = SetForegroundWindow(h);
+                }
+            }
+            return;
+        }
+        let items = self.rename_items(paths);
+        self.rename_sent = self.rename_signature();
+        self.open_rename_window(items);
+    }
+
+    /// `paths` as the renamer's items, in the list's order (so {n} counts as the rows read), with the dates {date}
+    /// gives: taken, else modified.
+    fn rename_items(&self, paths: Vec<PathBuf>) -> Vec<Item> {
         let mut ordered: Vec<(usize, PathBuf)> = paths.into_iter().map(|p| (self.explorer.index_of(&p).unwrap_or(usize::MAX), p)).collect();
         ordered.sort_by_key(|(i, _)| *i);
-        let items: Vec<Item> = ordered
+        ordered
             .into_iter()
             .map(|(vi, p)| {
                 let row = self.explorer.row(vi).filter(|r| crate::explorer::same_path(&r.path, &p)).cloned();
@@ -138,22 +197,59 @@ impl App {
                 let date = taken.unwrap_or_else(|| modified_date(row.as_ref().map_or(0, |r| r.stamp)));
                 Item { path: p, is_dir, date }
             })
-            .collect();
-        let mut existing: HashMap<String, HashSet<String>> = HashMap::new();
-        for it in &items {
-            let k = renamer::folder_key(&it.path);
-            if !existing.contains_key(&k) {
-                let names = it.path.parent().and_then(|d| std::fs::read_dir(d).ok()).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_lowercase()).collect()).unwrap_or_default();
-                existing.insert(k, names);
+            .collect()
+    }
+
+    /// What's picked in the explorer, cheaply: the listing, the picked set (in any order), the cursor, the rows
+    /// showing. A change means the batch rename window is sent the items again. (The rows' buffers are part of it:
+    /// the serial moves when a listing is asked for, the rows only when it lands, as after a rename.)
+    fn rename_signature(&self) -> u64 {
+        let e = &self.explorer;
+        let mut set = 0u64;
+        for k in &e.selected {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            k.hash(&mut h);
+            set = set.wrapping_add(h.finish());
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (e.serial, e.selected.len(), set, &e.cursor, e.view.len(), e.rows.len(), e.rows.as_ptr() as usize, e.view.as_ptr() as usize).hash(&mut h);
+        h.finish() | 1
+    }
+
+    /// An explorer window with a batch rename window (each frame it draws): the items picked now, sent when they
+    /// changed.
+    pub(super) fn sync_rename_window(&mut self) {
+        if self.rename_owner.is_some() {
+            return;
+        }
+        let Some(h) = multi::renamer_of(self.hwnd) else {
+            self.rename_sent = 0;
+            return;
+        };
+        let sig = self.rename_signature();
+        if sig == self.rename_sent {
+            return;
+        }
+        self.rename_sent = sig;
+        let paths: Vec<PathBuf> = self.explorer.targets().into_iter().filter(|p| !fileops::is_shell_name(p) && p.parent().is_some()).collect();
+        let items = Box::into_raw(Box::new(Items { items: self.rename_items(paths), serial: self.explorer.serial }));
+        unsafe {
+            if PostMessageW(Some(h), WM_RENAME_ITEMS, WPARAM(0), LPARAM(items as isize)).is_err() {
+                drop(Box::from_raw(items));
             }
         }
-        // The options used last, else the picked preset's.
+    }
+
+    /// A batch rename window opening (`open_window`): the page, for `items`, with the options used last, else the
+    /// picked preset's.
+    pub(super) fn begin_rename_window(&mut self, owner: HWND, items: Vec<Item>) {
+        self.rename_owner = Some(owner);
         let s = &self.settings;
         let opts = s.rename_last.clone().unwrap_or_else(|| s.rename_presets[s.rename_preset.min(s.rename_presets.len() - 1)].opts.clone());
-        let now = Instant::now();
         let mut b = BatchRename {
-            items,
-            existing,
+            items: Vec::new(),
+            existing: HashMap::new(),
+            existing_serial: 0,
             fields: [TextField::new(TextEdit::new("")), TextField::new(TextEdit::new(""))],
             focus: 0,
             opts: Options::default(),
@@ -161,18 +257,69 @@ impl App {
             scroll: 0.0,
             glide: None,
             max_scroll: 0.0,
-            opened: now,
-            switched: now,
+            switched: Instant::now() - std::time::Duration::from_secs(1),
         };
         b.set_options(opts);
+        b.set_items(items, 0);
         b.fields[0].edit.select_all();
-        self.close_menu();
-        self.hide_tooltip();
-        self.batch_closing = None;
         self.batch = Some(b);
         self.set_ime(true);
         self.restart_caret();
+    }
+
+    /// The explorer window's picked items, sent as they change.
+    pub(super) fn on_rename_items(&mut self, lp: LPARAM) {
+        let Items { items, serial } = *unsafe { Box::from_raw(lp.0 as *mut Items) };
+        if let Some(b) = &mut self.batch {
+            b.set_items(items, serial);
+        }
         self.invalidate();
+    }
+
+    /// The batch rename window asked: the explorer window renames them (on a file-op thread, one undo step).
+    pub(super) fn on_rename_pairs(&mut self, lp: LPARAM) {
+        let pairs = *unsafe { Box::from_raw(lp.0 as *mut Vec<(PathBuf, PathBuf)>) };
+        fileops::spawn(self.hwnd, false, move || {
+            let (done, failed) = fileops::rename_many(&pairs);
+            Done::RenamedMany { pairs: done, failed, origin: Origin::User }
+        });
+    }
+
+    /// Back in the batch rename window: how it went.
+    pub(super) fn on_rename_done(&mut self, done: usize, failed: usize) {
+        let what = if done == 1 { "1 item".to_string() } else { format!("{done} items") };
+        let msg = match (done, failed) {
+            (0, _) => "Nothing could be renamed".to_string(),
+            (_, 0) => format!("Renamed {what}"),
+            (_, f) => format!("Renamed {what} ({f} couldn't be)"),
+        };
+        self.show_toast(msg, false);
+        self.invalidate();
+    }
+
+    /// The options as left, remembered for next time (None when they're the picked preset's own).
+    fn remember_rename_options(&mut self) {
+        let Some(b) = &self.batch else { return };
+        let s = &mut self.settings;
+        let preset = &s.rename_presets[s.rename_preset.min(s.rename_presets.len() - 1)].opts;
+        let last = (b.opts != *preset).then(|| b.opts.clone());
+        if last != s.rename_last {
+            s.rename_last = last;
+            settings::save(&self.settings);
+        }
+    }
+
+    /// The batch rename window closing (WM_CLOSE): the options as left and where the window was, remembered.
+    pub(super) fn rename_window_closing(&mut self) {
+        let r = self.normal_rect;
+        if r.right > r.left && r.bottom > r.top {
+            self.settings.rename_window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: false });
+        }
+        let Some(b) = &self.batch else { return };
+        let s = &mut self.settings;
+        let preset = &s.rename_presets[s.rename_preset.min(s.rename_presets.len() - 1)].opts;
+        s.rename_last = (b.opts != *preset).then(|| b.opts.clone());
+        settings::save(&self.settings);
     }
 
     pub(super) fn batch_open(&self) -> bool {
@@ -250,7 +397,7 @@ impl App {
         Some(match h {
             Hit::BatchField(i) => ((if i == 0 { "Find" } else { "Replace with" }).into(), Some(b.fields[(i as usize).min(1)].edit.text()), None, true),
             Hit::BatchToggle(i) => (b.toggle_label(i as usize).into(), None, (i < 3).then(|| b.toggle_on(i as usize)), true),
-            Hit::BatchButton(i) => ((if i == 0 { "Rename" } else { "Cancel" }).into(), None, None, i != 0 || b.can_rename()),
+            Hit::BatchButton(i) => ((if i == 0 { "Rename" } else { "Close" }).into(), None, None, i != 0 || b.can_rename()),
             Hit::BatchList => {
                 let n = b.changes();
                 (format!("{n} of {} will change", b.items.len()), None, None, true)
@@ -271,28 +418,15 @@ impl App {
         self.invalidate();
     }
 
-    /// Away (Cancel, Escape, Close, Rename): the options are remembered as they were left, and the page fades out.
+    /// Away (Close, Escape, the head's Close): the window closes (remembering the options: `rename_window_closing`).
     pub(super) fn close_batch(&mut self) {
-        let Some(b) = self.batch.take() else { return };
-        let s = &mut self.settings;
-        let preset = &s.rename_presets[s.rename_preset.min(s.rename_presets.len() - 1)].opts;
-        let last = (b.opts != *preset).then(|| b.opts.clone());
-        if last != s.rename_last {
-            s.rename_last = last;
-            settings::save(&self.settings);
-        }
-        self.batch_closing = Some((b, Instant::now()));
-        self.preset_drag = None;
-        self.text_drag = None;
-        self.caret_rect = None;
-        self.set_ime(false);
         unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_CARET);
+            let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
-        self.invalidate();
     }
 
-    /// Rename (Enter): every item whose name changes, if none has a problem.
+    /// Rename (Enter): every item whose name changes, if none has a problem, renamed by the explorer window. The
+    /// window stays: the renamed items stay picked there, and come back here under their new names.
     fn batch_commit(&mut self) {
         let Some(b) = &self.batch else { return };
         if !b.can_rename() {
@@ -300,11 +434,14 @@ impl App {
         }
         let Ok(plan) = &b.plan else { return };
         let pairs: Vec<(PathBuf, PathBuf)> = b.items.iter().zip(plan).filter(|(it, p)| p.changed(&it.name())).map(|(it, p)| (it.path.clone(), it.path.with_file_name(&p.new))).collect();
-        self.close_batch();
-        fileops::spawn(self.hwnd, false, move || {
-            let (done, failed) = fileops::rename_many(&pairs);
-            Done::RenamedMany { pairs: done, failed, origin: Origin::User }
-        });
+        let Some(owner) = self.rename_owner else { return };
+        self.remember_rename_options();
+        let pairs = Box::into_raw(Box::new(pairs));
+        unsafe {
+            if PostMessageW(Some(owner), WM_RENAME_PAIRS, WPARAM(0), LPARAM(pairs as isize)).is_err() {
+                drop(Box::from_raw(pairs));
+            }
+        }
     }
 
     /// Back from the file-op thread: tags, history and tabs follow, the renamed rows stay picked, one undo step.
@@ -318,9 +455,18 @@ impl App {
             }
             self.on_renamed(from.clone(), Ok(to.clone()));
         }
-        if origin == Origin::User && !pairs.is_empty() {
+        // The items stay picked under their new names (or their old ones again, undone), so the batch rename
+        // window follows them.
+        if !pairs.is_empty() {
             self.explorer.selected = pairs.iter().map(|(_, to)| crate::explorer::norm(to)).collect();
             self.explorer.cursor = pairs.first().map(|(_, to)| to.clone());
+        }
+        if origin == Origin::User {
+            if let Some(h) = multi::renamer_of(self.hwnd) {
+                unsafe {
+                    let _ = PostMessageW(Some(h), WM_RENAME_DONE, WPARAM(pairs.len()), LPARAM(failed.len() as isize));
+                }
+            }
         }
         let n = pairs.len();
         let what = |n: usize| if n == 1 { "1 item".to_string() } else { format!("{n} items") };
@@ -392,43 +538,35 @@ impl App {
 
     // --- Drawing ---------------------------------------------------------------------------------------------
 
-    /// Draws the page (over the Settings page's place in the frame, before the title and the menus) and the one
-    /// closing, fading out. Returns whether it's still moving.
-    pub(super) fn draw_batch(&mut self, g: &mut Gfx) -> bool {
-        let open = self.batch.is_some();
-        let k = if open {
-            self.batch.as_ref().map_or(1.0, |b| motion::progress(b.opened))
-        } else {
-            match &self.batch_closing {
-                Some((_, at)) => 1.0 - motion::progress(*at),
-                None => return false,
-            }
-        };
-        if !open && k <= 0.0 {
-            self.batch_closing = None;
-            return false;
-        }
-        // The one closing is drawn from `batch` for this frame only, taking no input.
-        if !open {
-            let Some((b, at)) = self.batch_closing.take() else { return false };
-            self.batch = Some(b);
-            self.draw_batch_page(g, k, false);
-            self.batch_closing = self.batch.take().map(|b| (b, at));
-            return true;
-        }
-        self.draw_batch_page(g, k, true) || k < 1.0
-    }
-
-    fn draw_batch_page(&mut self, g: &mut Gfx, k: f32, open: bool) -> bool {
-        let (w, h) = self.size_dip();
-        g.blur_backdrop(super::page::BACKDROP_BLUR * k);
-        g.fill(rect(0.0, 0.0, w, h), gfx::rgba(0x000000, 0.5 * k));
-        let (frame, side, pane) = self.begin_preset_frame(g, k, open, Hit::BatchSurface, Hit::BatchSurface);
-        self.draw_preset_sidebar(g, PresetList::Rename, side, open);
-        let moving = self.draw_batch_column(g, pane, open);
-        self.end_preset_frame(g, frame);
+    /// A batch rename window's frame: its page over the whole window, then its menus, dialogs, tooltips and toasts.
+    pub(super) fn render_rename(&mut self, mut g: Gfx) {
+        crate::motion::refresh();
+        self.hits.clear();
+        self.a11y_marks.clear();
+        *g.texts.borrow_mut() = self.a11y_recording().then(Vec::new);
+        self.fades.begin();
+        theme::set_glass(false, self.active, g.space().is_scrgb());
+        let bg = theme::raised().sidebar;
+        g.begin(bg, 1.0, None, &[]);
+        g.begin_ui(Some(bg));
+        let (frame, side, pane) = self.begin_preset_frame(&g, 1.0, true, Hit::BatchSurface, Hit::BatchSurface);
+        self.draw_preset_sidebar(&g, PresetList::Rename, side, true);
+        let moving = self.draw_batch_column(&g, pane, true);
+        self.end_preset_frame(&g, frame);
         g.pop_fade();
-        moving
+        let overlays = self.draw_overlays(&g);
+        if let Err(e) = g.end() {
+            crate::trace::mark(format!("present failed: {e}"));
+        }
+        self.present_menu_popup(&g);
+        let texts = g.texts.borrow_mut().take();
+        self.gfx = Some(g);
+        if let Some(t) = texts {
+            self.a11y_publish(t, 0, 0);
+        }
+        if moving || overlays || self.fades.moving || crate::ui::caret_trail_moving() {
+            self.invalidate();
+        }
     }
 
     /// The picked preset's column: the head, the boxes and toggles, the list, the footer. True while it moves.
@@ -456,7 +594,7 @@ impl App {
         let bw = |s: &str| (g.measure(&wide(s), &g.fonts.body) + 32.0).ceil().max(100.0);
         let rw = bw(&rename_label);
         let rename_b = rect(g.snap(row.right - rw), g.snap(row.top), rw, BUTTON_H);
-        let cw = bw("Cancel");
+        let cw = bw("Close");
         let cancel_b = rect(g.snap(rename_b.left - 8.0 - cw), g.snap(row.top), cw, BUTTON_H);
         for (i, r) in [(0u8, rename_b), (1, cancel_b)] {
             let live = open && (i == 1 || can);
@@ -467,7 +605,7 @@ impl App {
             let kind = if i == 0 { Kind::Accent } else { Kind::Standard };
             let fg = ui::field_button_frame(g, r, kind, &st);
             let fg = if live { fg } else { rgb(t.placeholder) };
-            ui::label(g, if i == 0 { &rename_label } else { "Cancel" }, &g.fonts.body, r, fg, Align::Center);
+            ui::label(g, if i == 0 { &rename_label } else { "Close" }, &g.fonts.body, r, fg, Align::Center);
         }
         let f = self.fades.get(Hit::PresetFooter(PresetList::Rename), dirty);
         g.push_clip(rect(row.left, foot_top + 1.0, (cancel_b.left - 12.0 - row.left).max(0.0), FOOTER_H - 1.0));

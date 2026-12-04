@@ -678,16 +678,18 @@ impl App {
         }
     }
 
-    /// The column's head at `head`: the picked preset's name, then Rename, Duplicate, Delete and Close.
+    /// The column's head at `head`: the picked preset's name, then Rename, Duplicate, Delete and Close. (No Close
+    /// in a batch rename window: Windows' own close button is just above.)
     pub(super) fn draw_preset_head(&mut self, g: &Gfx, list: PresetList, head: D2D_RECT_F, open: bool) {
         let t = theme::raised();
         let count = self.preset_len(list);
         let name = self.preset_names(list).get(self.preset_current(list)).cloned().unwrap_or_default();
         let mut bx = head.right;
+        let closes = self.rename_owner.is_none();
         let buttons = [(act::CLOSE, 0xE8BB, true), (act::DELETE, 0xE74D, count > 1), (act::DUPLICATE, 0xE8C8, count < Self::preset_max(list)), (act::RENAME, 0xE8AC, true)];
-        for (k, (a, glyph, enabled)) in buttons.into_iter().enumerate() {
+        for (k, (a, glyph, enabled)) in buttons.into_iter().enumerate().filter(|(k, _)| closes || *k > 0) {
             bx -= 30.0;
-            if k == 1 {
+            if k == 1 && closes {
                 bx -= 10.0; // a gap between the preset's buttons and Close
             }
             let id = Hit::PresetAct(list, a);

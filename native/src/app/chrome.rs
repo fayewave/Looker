@@ -618,6 +618,11 @@ impl App {
             self.render_welcome(g);
             return;
         }
+        // A batch rename window is its page alone (app/batchrename.rs).
+        if self.rename_owner.is_some() {
+            self.render_rename(g);
+            return;
+        }
         crate::motion::refresh();
         // `LOOKER_PERF_LOG`: a slow frame's parts (a new window's first frame took ~90 ms).
         let rt0 = std::time::Instant::now();
@@ -762,8 +767,6 @@ impl App {
         // The Settings card blurs and dims all of that; the title bar stays over it, as VEIL's screenshot app's does.
         let texts_at_page = g.texts.borrow().as_ref().map_or(0, Vec::len);
         let page_moving = self.draw_page(&mut g);
-        // The batch rename page, over the window as Settings' pages are (app/batchrename.rs).
-        let page_moving = page_moving | self.draw_batch(&mut g);
         lap("toolbar, status, page");
         // Looker Pro's page coming on the wave (app/wave.rs).
         let page_moving = page_moving | self.draw_wave(&g, super::wave::Layer::Card);
@@ -820,6 +823,8 @@ impl App {
         }
         // A Looker View window waiting on its row's burst (explorer.rs `viewer_open_check`).
         self.viewer_open_check();
+        // The batch rename window follows what's picked here (app/batchrename.rs).
+        self.sync_rename_window();
         self.pump_thumbs();
         if theme_moving || other_moving || text_moving || crate::ui::caret_trail_moving() || self.view.animating() || self.fades.moving || overlays_moving || card_moving || strip_moving || sliding || self.clean_moving() || page_moving || self.fade.is_some() || self.video_animating() || self.motion_animating() || self.audio_animating() || self.archive_animating() || self.model_animating() || self.doc_find_animating() || self.sheet_animating() {
             self.invalidate();
@@ -1425,7 +1430,7 @@ impl App {
     }
 
     /// The toast, menus, dialogs and tooltips, above everything. Returns whether any of them is moving.
-    fn draw_overlays(&mut self, g: &Gfx) -> bool {
+    pub(super) fn draw_overlays(&mut self, g: &Gfx) -> bool {
         let mut moving = false;
         if self.explorer_shown() {
             moving |= self.draw_crumb_popup(g);

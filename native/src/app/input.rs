@@ -2178,10 +2178,28 @@ impl App {
                     self.text_uia_select();
                     Some(LRESULT(0))
                 }
+                super::batchrename::WM_RENAME_ITEMS => {
+                    self.on_rename_items(lp);
+                    Some(LRESULT(0))
+                }
+                super::batchrename::WM_RENAME_PAIRS => {
+                    self.on_rename_pairs(lp);
+                    Some(LRESULT(0))
+                }
+                super::batchrename::WM_RENAME_DONE => {
+                    self.on_rename_done(wp.0, lp.0 as usize);
+                    Some(LRESULT(0))
+                }
+                // A batch rename window: remembers how it was left, nothing else of a window's.
+                WM_CLOSE if self.rename_owner.is_some() => {
+                    self.rename_window_closing();
+                    None
+                }
                 WM_CLOSE => {
                     if self.ask_info_close() {
                         return Some(LRESULT(0));
                     }
+                    multi::close_renamer_of(self.hwnd);
                     self.close_text(); // unsaved edits are saved, as when moving to another file
                     self.stop_rip_for_close();
                     self.stop_extract_for_close();

@@ -901,10 +901,12 @@ pub struct App {
     ripping: Option<rip::Ripping>,
     /// Archives being extracted from the explorer's menu (app/extract.rs).
     extracting: Option<extract::Extracting>,
-    /// Rename with several items picked: its card while it's open (app/batchrename.rs).
+    /// A batch rename window's page (app/batchrename.rs): always there in one, never in any other window.
     batch: Option<batchrename::BatchRename>,
-    /// The batch rename page fading out after it closed (drawn, no input), and when it began to.
-    batch_closing: Option<(batchrename::BatchRename, std::time::Instant)>,
+    /// This is a batch rename window: the explorer window whose picked items it renames.
+    rename_owner: Option<HWND>,
+    /// An explorer window with a batch rename window: what its picked items were when last sent there.
+    rename_sent: u64,
     /// A preset's row held in a preset page's sidebar, maybe being dragged to another place (`presets.rs`).
     preset_drag: Option<presets::PresetDrag>,
     /// The command palette (app/palette.rs), while open.
@@ -1942,6 +1944,8 @@ struct Opening {
     view_only: bool,
     /// Made but not shown: a row's Looker View window, shown once its burst has played a moment (multi.rs).
     hidden: bool,
+    /// A batch rename window: the explorer window it belongs to (its owner) and the items picked there.
+    rename: Option<(HWND, Vec<crate::renamer::Item>)>,
 }
 
 /// Starts the decodes a window opening on `p` will ask for first (placeholder, when the window is big enough to
@@ -1966,7 +1970,8 @@ pub fn submit_launch(pool: &Pool, settings: &Settings, placement: &Placement, p:
 
 /// Creates a Looker window, draws its first frame and shows it. Its `App` lives in the window's user data.
 fn open_window(o: Opening) -> Option<*mut App> {
-    let Opening { path, launch, launch_keys, settings, placement, pool, gfx: gfx_source, place, first, view_only, hidden } = o;
+    let Opening { path, launch, launch_keys, settings, placement, pool, gfx: gfx_source, place, first, view_only, hidden, rename } = o;
+    let rename_owner = rename.as_ref().map(|(o, _)| *o);
     // `LOOKER_PERF_LOG`: how long each part of making a later window takes (they share the UI thread).
     let t0 = std::time::Instant::now();
     let lap = |what: &str| {
@@ -1976,19 +1981,25 @@ fn open_window(o: Opening) -> Option<*mut App> {
     };
     unsafe {
         let r = placement.rect;
-        let title = path.as_ref().map(|p| file_name(p)).unwrap_or_else(|| "Looker".into());
+        let title = match &rename {
+            Some(_) => "Rename items - Looker".into(),
+            None => path.as_ref().map(|p| file_name(p)).unwrap_or_else(|| "Looker".into()),
+        };
         let hwnd = CreateWindowExW(
             // No GDI surface: everything is drawn through DirectComposition, and Mica shows where it's see-through
             // (`page::set_backdrop`).
             WS_EX_NOREDIRECTIONBITMAP,
-            w!("LookerWindow"),
+            // A batch rename window is a class of its own, so a hand-over from Windows (instance.rs looks for
+            // "LookerWindow") never lands in it; owned by its explorer window, it stays over it and has no taskbar
+            // button.
+            if rename.is_some() { w!("LookerRenameWindow") } else { w!("LookerWindow") },
             &HSTRING::from(title),
             WS_OVERLAPPEDWINDOW,
             r.left,
             r.top,
             r.right - r.left,
             r.bottom - r.top,
-            None,
+            rename_owner,
             None,
             Some(HINSTANCE(GetModuleHandleW(None).unwrap_or_default().0)),
             None,
@@ -2005,11 +2016,16 @@ fn open_window(o: Opening) -> Option<*mut App> {
         crate::trace::mark("window created");
         lap("window created");
         crate::shell_icons::init(hwnd);
-        DragAcceptFiles(hwnd, true); // files and folders dropped from Explorer
+        if rename.is_none() {
+            DragAcceptFiles(hwnd, true); // files and folders dropped from Explorer
+        }
         if first && crate::store::packaged() {
             SetTimer(Some(hwnd), TIMER_UPDATES, 1500, None);
         }
         multi::add(hwnd, view_only);
+        if let Some(owner) = rename_owner {
+            multi::add_renamer(hwnd, owner);
+        }
         // Settings saved while it opens are this window's (a viewer window's go to its own lines: multi.rs).
         let handling = multi::enter(hwnd);
 
@@ -2059,7 +2075,8 @@ fn open_window(o: Opening) -> Option<*mut App> {
             ripping: None,
             extracting: None,
             batch: None,
-            batch_closing: None,
+            rename_owner,
+            rename_sent: 0,
             preset_drag: None,
             palette: None,
             palette_closing: None,
@@ -2201,7 +2218,9 @@ fn open_window(o: Opening) -> Option<*mut App> {
         let app_ptr = Box::into_raw(app);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize);
         let app = &mut *app_ptr;
-        dropin::register(hwnd);
+        if rename.is_none() {
+            dropin::register(hwnd);
+        }
         // Re-run the frame calculation now that the handler is attached (drops the system caption).
         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE);
 
@@ -2227,7 +2246,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             crate::instance::Launch::Explorer => app.open_as_explorer(None, false),
             // A bare launch: no home page any more, the explorer at the folder last viewed.
             // A Looker View window's is its home page.
-            crate::instance::Launch::File(None) if place.is_none() && !app.view_only => app.open_as_explorer(None, false),
+            crate::instance::Launch::File(None) if place.is_none() && !app.view_only && rename.is_none() => app.open_as_explorer(None, false),
             crate::instance::Launch::File(_) => {}
         }
         // A window opened from another (New window, Open in new window, Win+E while running): its own explorer.
@@ -2241,6 +2260,10 @@ fn open_window(o: Opening) -> Option<*mut App> {
             app.slides.strip.gentle();
         }
         app.settle_layout();
+        // A batch rename window: its page, for the items picked in its explorer window.
+        if let Some((owner, items)) = rename {
+            app.begin_rename_window(owner, items);
+        }
         // A new user's first launch, or Looker Pro just on: the welcome, in place before the first frame.
         if first {
             if let Some(flow) = welcome::wanted(&app.settings) {
@@ -2291,10 +2314,12 @@ pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: 
             ..Default::default()
         };
         RegisterClassExW(&class);
+        // The batch rename windows' (app/batchrename.rs): the same windows, under a name of their own.
+        RegisterClassExW(&WNDCLASSEXW { lpszClassName: w!("LookerRenameWindow"), ..class });
         // A file opened from Windows opens in a Looker View window (multi.rs); main gave it the viewer's settings.
         // Free Looker's windows are all Looker View windows (app/pro.rs).
         let view_only = path.is_some() || !crate::licence::pro();
-        let opened = open_window(Opening { path, launch, launch_keys, settings, placement, pool, gfx: GfxSource::Thread(gfx_thread), place: None, first: true, view_only, hidden: false });
+        let opened = open_window(Opening { path, launch, launch_keys, settings, placement, pool, gfx: GfxSource::Thread(gfx_thread), place: None, first: true, view_only, hidden: false, rename: None });
         if opened.is_none() {
             panic!("CreateWindowExW");
         }

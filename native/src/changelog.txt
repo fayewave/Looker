@@ -1,3 +1,8 @@
+3.1.145.0 2026-12-04
+- Renaming several files at once now opens in its own window, so you can see your files and the rename options side by side.
+- The rename window follows what you pick in the file list: pick other files and it shows their new names straight away.
+- After you rename, the window stays open with the renamed files still picked, ready for another change. Undo works from the file list as before.
+
 3.1.144.0 2026-12-04
 - Right-click a picture and choose Convert to to save a copy in another format: JPG, PNG, WebP, AVIF, TIFF, GIF, BMP, icon, JPEG XR, TGA, QOI or PPM. The copy goes in the same folder and the original stays as it is.
 - You can convert many pictures at once, and a bar at the bottom shows how far it has got.

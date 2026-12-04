@@ -33,6 +33,8 @@ pub(super) const WM_SETTINGS_SYNC: u32 = WM_APP + 46;
 static WINDOWS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 /// The ones of them that are Looker View windows, oldest first.
 static VIEWERS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+/// The batch rename windows and the explorer window each belongs to (app/batchrename.rs).
+static RENAMERS: Mutex<Vec<(isize, isize)>> = Mutex::new(Vec::new());
 /// The settings as last saved, for the other windows to take.
 static SAVED: Mutex<Option<Settings>> = Mutex::new(None);
 
@@ -78,8 +80,40 @@ pub(super) fn add(hwnd: HWND, view_only: bool) {
     }
 }
 
+/// `hwnd` is `owner`'s batch rename window.
+pub(super) fn add_renamer(hwnd: HWND, owner: HWND) {
+    RENAMERS.lock().unwrap().push((hwnd.0 as isize, owner.0 as isize));
+}
+
+/// `owner`'s batch rename window, if it has one open.
+pub(super) fn renamer_of(owner: HWND) -> Option<HWND> {
+    let r = RENAMERS.lock().unwrap();
+    r.iter().find(|(_, o)| *o == owner.0 as isize).map(|(h, _)| HWND(*h as _))
+}
+
+fn is_renamer(h: isize) -> bool {
+    RENAMERS.lock().unwrap().iter().any(|(r, _)| *r == h)
+}
+
+/// The settings being saved are a batch rename window's (only its own settings are written: settings.rs).
+pub(crate) fn saving_from_rename() -> bool {
+    let h = HANDLING.get();
+    h != 0 && is_renamer(h)
+}
+
+/// `owner` is closing: its batch rename window closes first, so it remembers how it was left (as an owned window
+/// it would otherwise go with no WM_CLOSE). Sent, with no App of the rename window's borrowed.
+pub(super) fn close_renamer_of(owner: HWND) {
+    if let Some(h) = renamer_of(owner) {
+        unsafe {
+            let _ = SendMessageW(h, WM_CLOSE, None, None);
+        }
+    }
+}
+
 /// The window is going; how many stay.
 pub(super) fn remove(hwnd: HWND) -> usize {
+    RENAMERS.lock().unwrap().retain(|&(h, o)| h != hwnd.0 as isize && o != hwnd.0 as isize);
     VIEWERS.lock().unwrap().retain(|&h| h != hwnd.0 as isize);
     let mut w = WINDOWS.lock().unwrap();
     w.retain(|&h| h != hwnd.0 as isize);
@@ -96,10 +130,10 @@ pub(crate) fn post_all(msg: u32) {
     }
 }
 
-/// The explorer windows (every window but the Looker View ones).
+/// The explorer windows (every window but the Looker View ones and the batch rename ones).
 pub(super) fn explorer_windows() -> Vec<isize> {
     let viewers = VIEWERS.lock().unwrap().clone();
-    WINDOWS.lock().unwrap().iter().copied().filter(|h| !viewers.contains(h)).collect()
+    WINDOWS.lock().unwrap().iter().copied().filter(|h| !viewers.contains(h) && !is_renamer(*h)).collect()
 }
 
 pub(super) fn count() -> usize {
@@ -127,7 +161,8 @@ fn viewer_count() -> usize {
 
 /// Every window open is a Looker View window (free Looker's only kind).
 pub(super) fn only_viewers() -> bool {
-    count() > 0 && viewer_count() == count()
+    let n = count() - RENAMERS.lock().unwrap().len();
+    n > 0 && viewer_count() == n
 }
 
 /// `settings::save` wrote the file: the other windows take the shared settings.
@@ -155,6 +190,8 @@ pub(super) struct NewWindow {
     viewer: bool,
     /// What it does once made (an explorer window handing it the viewer's work).
     after: After,
+    /// A batch rename window for the explorer window that asked, with the items picked there.
+    rename: Option<(HWND, Vec<crate::renamer::Item>)>,
 }
 
 /// What a new Looker View window does once it's made: an explorer window's Edit and Open in the viewer go to one.
@@ -247,13 +284,14 @@ fn device_from(asker: HWND) -> super::GfxSource {
 /// Opens the window `asker` asked for (`wndproc`, with no App borrowed). True when it was a row's window, made hidden
 /// and waiting to show (the asker's burst then starts its clock again: `restart_launch_clock`).
 pub(super) fn open(req: Box<NewWindow>, asker: HWND) -> bool {
-    let NewWindow { settings, placement, place, file, viewer, after } = *req;
+    let NewWindow { settings, placement, place, file, viewer, after, rename } = *req;
     let edit_file = file.clone();
     // Asked for by a row's double-click (`prepare_viewer_window`): made hidden, shown by `show_prepared`.
     let for_file = file.clone();
     let mine = move |p: &Prepared| p.hwnd.is_none() && for_file.as_deref().is_some_and(|f| crate::explorer::same_path(f, &p.file));
     let hidden = PREPARED.with(|p| p.borrow().iter().any(&mine));
-    let pool = new_pool(&placement);
+    // (A batch rename window decodes nothing: one worker.)
+    let pool = if rename.is_some() { Pool::start(1) } else { new_pool(&placement) };
     // The file's first decodes start now, while the window is made (as at launch: main.rs).
     let launch_keys = file.as_deref().map(|p| super::submit_launch(&pool, &settings, &placement, p)).unwrap_or_default();
     let opening = super::Opening {
@@ -268,6 +306,7 @@ pub(super) fn open(req: Box<NewWindow>, asker: HWND) -> bool {
         place,
         first: false,
         hidden,
+        rename,
     };
     let made = super::open_window(opening);
     if let Some(a) = made {
@@ -354,7 +393,7 @@ impl App {
             let placement = cascaded(super::initial_placement(&settings), viewer_count() as i32);
             let r = placement.rect;
             settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
-            return self.ask_window(NewWindow { settings, placement, place: Some(place), file: None, viewer: true, after: After::Nothing });
+            return self.ask_window(NewWindow { settings, placement, place: Some(place), file: None, viewer: true, after: After::Nothing, rename: None });
         }
         let placement = self.cascade();
         let mut settings = self.explorer_settings();
@@ -366,7 +405,7 @@ impl App {
         settings.split = 0;
         let r = placement.rect;
         settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
-        self.ask_window(NewWindow { settings, placement, place: Some(place), file: None, viewer: false, after: After::Nothing });
+        self.ask_window(NewWindow { settings, placement, place: Some(place), file: None, viewer: false, after: After::Nothing, rename: None });
     }
 
     /// A new explorer window at `place` with its top left at screen point `at` (a tab dragged out to there), this
@@ -392,7 +431,7 @@ impl App {
         settings.tabs2.clear();
         settings.split = 0;
         settings.window = Some(SavedWindow { left, top, right: left + w, bottom: top + h, maximized: false });
-        self.ask_window(NewWindow { settings, placement, place: Some(place), file: None, viewer: false, after: After::Nothing });
+        self.ask_window(NewWindow { settings, placement, place: Some(place), file: None, viewer: false, after: After::Nothing, rename: None });
     }
 
     /// The settings an explorer window opened from this one starts with: a viewer window's own placement and panels
@@ -419,7 +458,7 @@ impl App {
         let placement = cascaded(super::initial_placement(&settings), viewer_count() as i32);
         let r = placement.rect;
         settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
-        self.ask_window(NewWindow { settings, placement, place: None, file: None, viewer: true, after: After::Nothing });
+        self.ask_window(NewWindow { settings, placement, place: None, file: None, viewer: true, after: After::Nothing, rename: None });
     }
 
     /// A Looker View window showing `file`, a new one each time: where viewer windows were last
@@ -451,7 +490,7 @@ impl App {
         let placement = cascaded(placement, viewer_count() as i32);
         let r = placement.rect;
         settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
-        NewWindow { settings, placement, place: None, file: Some(file), viewer: true, after: After::Nothing }
+        NewWindow { settings, placement, place: None, file: Some(file), viewer: true, after: After::Nothing, rename: None }
     }
 
     /// A row's double-click will open `file` in a Looker View window once its burst has shown a moment: its decodes
@@ -481,7 +520,35 @@ impl App {
         let placement = cascaded(super::initial_placement(&settings), viewer_count() as i32);
         let r = placement.rect;
         settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
-        self.ask_window(NewWindow { settings, placement, place: Some(Place::Folder(folder.clone())), file: None, viewer: true, after: After::OpenFolder(folder) });
+        self.ask_window(NewWindow { settings, placement, place: Some(Place::Folder(folder.clone())), file: None, viewer: true, after: After::OpenFolder(folder), rename: None });
+    }
+
+    /// This explorer window's batch rename window, with `items` to start with: where it was last left (on a monitor
+    /// still there), else centred over this window.
+    pub(super) fn open_rename_window(&mut self, items: Vec<crate::renamer::Item>) {
+        let base = self.cascade();
+        let scale = base.dpi as f32 / 96.0 * self.settings.ui_scale;
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(self.hwnd, &mut r);
+        }
+        let rect = match self.settings.rename_window {
+            Some(w) if unsafe { !MonitorFromRect(&RECT { left: w.left, top: w.top, right: w.right, bottom: w.bottom }, MONITOR_DEFAULTTONULL).is_invalid() } => {
+                RECT { left: w.left, top: w.top, right: w.right, bottom: w.bottom }
+            }
+            _ => {
+                let work = base.work;
+                let w = ((1000.0 * scale) as i32).min(work.right - work.left);
+                let h = ((720.0 * scale) as i32).min(work.bottom - work.top);
+                let left = ((r.left + r.right) / 2 - w / 2).clamp(work.left, (work.right - w).max(work.left));
+                let top = ((r.top + r.bottom) / 2 - h / 2).clamp(work.top, (work.bottom - h).max(work.top));
+                RECT { left, top, right: left + w, bottom: top + h }
+            }
+        };
+        let placement = Placement { rect, maximized: false, ..base };
+        let mut settings = self.settings.clone();
+        settings.window = Some(SavedWindow { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, maximized: false });
+        self.ask_window(NewWindow { settings, placement, place: None, file: None, viewer: false, after: After::Nothing, rename: Some((self.hwnd, items)) });
     }
 
     fn ask_window(&self, req: NewWindow) {
