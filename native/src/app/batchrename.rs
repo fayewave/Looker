@@ -1,26 +1,29 @@
-//! Rename with several items picked (F2, the row menu's Rename, the command row's): a card over the window, in
-//! the dialogs' style, with Find and Replace with boxes, Match case / Regular expression / Include extension /
-//! case toggles, and every item's new name listed as it will be (`renamer::plan`), problems in the warning colour.
-//! Rename does them all on a file-op thread (two passes when one's new name is another's old one, so swaps work)
-//! as one undo step (`Step::RenameMany`). Looker Pro (3.1.14.0).
+//! Rename with several items picked (F2, the row menu's Rename, the command row's): a page over the whole window,
+//! as the Subtitle styles page (2026-12-04; `presets.rs` draws both): the presets down the left (picked, dragged
+//! to sort, right-click: Rename, Duplicate, Delete; New preset keeps the options in the boxes), the picked preset's
+//! column on the right: Find and Replace with boxes, Match case / Regular expression / Include extension / case
+//! toggles, and every item's new name listed as it will be (`renamer::plan`), problems in the warning colour. The
+//! options are a draft of the picked preset: the footer offers Discard and Save while they differ, and picking
+//! another preset asks first. They're remembered as they were left (`Settings::rename_last`), so the page opens with
+//! the options used last. Rename does them all on a file-op thread (two passes when one's new name is another's old
+//! one, so swaps work) as one undo step (`Step::RenameMany`). Looker Pro (3.1.14.0; the page 3.1.143.0).
 
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
+use super::presets::{FOOTER_H, PANE_LEFT, PANE_RIGHT, PresetList};
 use super::*;
 use crate::fileops::{self, Done, Origin};
+use crate::motion::{self, Glide};
 use crate::renamer::{self, Item, Options, Planned};
 use crate::textedit::TextEdit;
 use crate::theme::mix;
 use crate::ui::{Kind, State, TextField};
 
-const PAD: f32 = 20.0;
 const HEAD: f32 = 24.0;
 const ROW_H: f32 = 26.0;
 const TOGGLE_H: f32 = 30.0;
 const BUTTON_H: f32 = 30.0;
-const MAX_W: f32 = 700.0;
-const MAX_ROWS: usize = 10;
 
 const HELP: &str = "Leave Find empty to replace each whole name. In Replace with, {n} counts up (1, 2, 3; {nn} 01, 02), {name} is the old name, {date} the date taken, {folder} its folder.";
 
@@ -31,22 +34,16 @@ pub(super) struct BatchRename {
     /// Find, Replace with.
     pub(super) fields: [TextField; 2],
     pub(super) focus: usize,
+    /// The options as they are now: a draft of the picked preset's (Find and Replace with follow the boxes).
     opts: Options,
     plan: Result<Vec<Planned>, String>,
     scroll: f32,
+    glide: Option<Glide>,
+    /// The list's furthest scroll, as last drawn.
+    max_scroll: f32,
     opened: Instant,
-}
-
-pub(super) struct Layout {
-    card: D2D_RECT_F,
-    title: D2D_RECT_F,
-    heads: [D2D_RECT_F; 2],
-    pub(super) fields: [D2D_RECT_F; 2],
-    help: D2D_RECT_F,
-    toggles: [D2D_RECT_F; 4],
-    status: D2D_RECT_F,
-    list: D2D_RECT_F,
-    buttons: [D2D_RECT_F; 2],
+    /// Another preset picked: the column's content eases in.
+    switched: Instant,
 }
 
 impl BatchRename {
@@ -74,6 +71,18 @@ impl BatchRename {
         self.plan = renamer::plan(&self.items, &self.opts, &self.existing);
     }
 
+    /// The options as they are now.
+    pub(super) fn options(&self) -> Options {
+        self.opts.clone()
+    }
+
+    /// Takes `o` (a preset picked, a draft discarded): the boxes say what it says.
+    fn set_options(&mut self, o: Options) {
+        self.fields = [TextField::new(TextEdit::new(&o.find)), TextField::new(TextEdit::new(&o.replace))];
+        self.opts = o;
+        self.replan();
+    }
+
     fn toggle_label(&self, i: usize) -> &'static str {
         match i {
             0 => "Match case",
@@ -92,64 +101,19 @@ impl BatchRename {
         }
     }
 
-    fn rows_shown(&self) -> usize {
-        self.items.len().clamp(3, MAX_ROWS)
-    }
-
-    pub(super) fn layout(&self, g: &Gfx, window: D2D_RECT_F) -> Layout {
-        let ww = window.right - window.left;
-        let wh = window.bottom - window.top;
-        let w = MAX_W.min(ww - 32.0).max(360.0);
-        let inner = w - PAD * 2.0;
-        let help_h = g.measure_height(&wide(HELP), &g.fonts.caption_wrap, inner).ceil();
-        let fixed = 18.0 + 22.0 + 14.0 + (HEAD + ui::FIELD_H) * 2.0 + 8.0 + 6.0 + help_h + 12.0 + TOGGLE_H + 14.0 + HEAD + 18.0 + BUTTON_H + 18.0;
-        // As many rows as fit, at least three.
-        let room = ((wh - 32.0 - fixed) / ROW_H).floor().max(3.0) as usize;
-        let rows = self.rows_shown().min(room).max(3);
-        let h = fixed + rows as f32 * ROW_H + 2.0;
-        let x = g.snap(window.left + (ww - w) / 2.0);
-        let y = g.snap(window.top + ((wh - h) / 2.0).max(16.0));
-        let card = rect(x, y, w, h);
-        let left = x + PAD;
-        let mut cy = y + 18.0;
-        let title = rect(left, cy, inner, 22.0);
-        cy += 22.0 + 14.0;
-        let mut heads = [rect(0.0, 0.0, 0.0, 0.0); 2];
-        let mut fields = [rect(0.0, 0.0, 0.0, 0.0); 2];
-        for i in 0..2 {
-            heads[i] = rect(left, cy, inner, HEAD - 8.0);
-            cy += HEAD;
-            fields[i] = rect(left, cy, inner, ui::FIELD_H);
-            cy += ui::FIELD_H + if i == 0 { 8.0 } else { 6.0 };
+    /// Where the items are, for the line under the head: one folder by name, else how many.
+    fn whereabouts(&self) -> String {
+        let folders: HashSet<String> = self.items.iter().map(|it| renamer::folder_key(&it.path)).collect();
+        let n = self.items.len();
+        match (folders.len(), self.items.first().and_then(|it| it.path.parent())) {
+            (1, Some(dir)) => format!("{n} items in \u{201C}{}\u{201D}", dir.file_name().map_or_else(|| dir.to_string_lossy().into_owned(), |f| f.to_string_lossy().into_owned())),
+            (k, _) => format!("{n} items in {k} folders"),
         }
-        let help = rect(left, cy, inner, help_h);
-        cy += help_h + 12.0;
-        let mut toggles = [rect(0.0, 0.0, 0.0, 0.0); 4];
-        let mut tx = left;
-        for (i, t) in toggles.iter_mut().enumerate() {
-            let label_w = ["Match case", "Regular expression", "Include extension", "Title Case"].map(|s| g.measure(&wide(s), &g.fonts.body)).iter().copied().fold(0.0, f32::max);
-            let tw = if i == 3 { (label_w + 28.0).ceil() } else { (g.measure(&wide(self.toggle_label(i)), &g.fonts.body) + 24.0).ceil() };
-            *t = rect(tx, cy, tw, TOGGLE_H);
-            tx += tw + 8.0;
-        }
-        cy += TOGGLE_H + 14.0;
-        let status = rect(left, cy, inner, HEAD - 8.0);
-        cy += HEAD;
-        let list = rect(left, cy, inner, rows as f32 * ROW_H + 2.0);
-        let by = y + h - 18.0 - BUTTON_H;
-        let bw = |s: &str| (g.measure(&wide(s), &g.fonts.body) + 32.0).ceil().max(80.0);
-        let rw = bw("Rename");
-        let buttons = [rect(x + w - PAD - rw, by, rw, BUTTON_H), rect(left, by, bw("Cancel"), BUTTON_H)];
-        Layout { card, title, heads, fields, help, toggles, status, list, buttons }
-    }
-
-    fn max_scroll(&self, l: &Layout) -> f32 {
-        (self.items.len() as f32 * ROW_H - (l.list.bottom - l.list.top - 2.0)).max(0.0)
     }
 }
 
 impl App {
-    /// Rename with more than one item picked: the card (Looker Pro).
+    /// Rename with more than one item picked: the page (Looker Pro).
     pub(super) fn open_batch_rename(&mut self, paths: Vec<PathBuf>) {
         if !crate::licence::pro() {
             self.offer_pro("Renaming several files at once");
@@ -183,6 +147,10 @@ impl App {
                 existing.insert(k, names);
             }
         }
+        // The options used last, else the picked preset's.
+        let s = &self.settings;
+        let opts = s.rename_last.clone().unwrap_or_else(|| s.rename_presets[s.rename_preset.min(s.rename_presets.len() - 1)].opts.clone());
+        let now = Instant::now();
         let mut b = BatchRename {
             items,
             existing,
@@ -191,13 +159,20 @@ impl App {
             opts: Options::default(),
             plan: Ok(Vec::new()),
             scroll: 0.0,
-            opened: Instant::now(),
+            glide: None,
+            max_scroll: 0.0,
+            opened: now,
+            switched: now,
         };
-        b.replan();
+        b.set_options(opts);
+        b.fields[0].edit.select_all();
         self.close_menu();
+        self.hide_tooltip();
+        self.batch_closing = None;
         self.batch = Some(b);
         self.set_ime(true);
         self.restart_caret();
+        self.invalidate();
     }
 
     pub(super) fn batch_open(&self) -> bool {
@@ -241,7 +216,7 @@ impl App {
                 }
                 self.restart_caret();
             }
-            VK_PRIOR | VK_NEXT => self.batch_scroll(if vk == VK_PRIOR { -1.0 } else { 1.0 } * ROW_H * 8.0),
+            VK_PRIOR | VK_NEXT => self.batch_wheel(if vk == VK_PRIOR { -2.0 } else { 2.0 }),
             _ => {
                 self.field_key(vk, shift, ctrl);
             }
@@ -288,28 +263,33 @@ impl App {
         if i == 0 { self.batch_commit() } else { self.close_batch() }
     }
 
-    pub(super) fn batch_scroll(&mut self, by: f32) {
-        let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        let Some(b) = &self.batch else { return };
-        let l = b.layout(g, rect(0.0, 0.0, w, h));
-        let max = b.max_scroll(&l);
-        if let Some(b) = &mut self.batch {
-            b.scroll = (b.scroll + by).clamp(0.0, max);
-        }
+    /// The wheel over the page (`notches`, down positive): the list glides, four rows a notch.
+    pub(super) fn batch_wheel(&mut self, notches: f32) {
+        let Some(b) = &mut self.batch else { return };
+        let max = b.max_scroll;
+        motion::glide_by(&mut b.glide, &mut b.scroll, notches * ROW_H * explorer::WHEEL_ITEMS, max);
         self.invalidate();
     }
 
+    /// Away (Cancel, Escape, Close, Rename): the options are remembered as they were left, and the page fades out.
     pub(super) fn close_batch(&mut self) {
-        if self.batch.take().is_some() {
-            self.text_drag = None;
-            self.caret_rect = None;
-            self.set_ime(false);
-            unsafe {
-                let _ = KillTimer(Some(self.hwnd), TIMER_CARET);
-            }
-            self.invalidate();
+        let Some(b) = self.batch.take() else { return };
+        let s = &mut self.settings;
+        let preset = &s.rename_presets[s.rename_preset.min(s.rename_presets.len() - 1)].opts;
+        let last = (b.opts != *preset).then(|| b.opts.clone());
+        if last != s.rename_last {
+            s.rename_last = last;
+            settings::save(&self.settings);
         }
+        self.batch_closing = Some((b, Instant::now()));
+        self.preset_drag = None;
+        self.text_drag = None;
+        self.caret_rect = None;
+        self.set_ime(false);
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_CARET);
+        }
+        self.invalidate();
     }
 
     /// Rename (Enter): every item whose name changes, if none has a problem.
@@ -361,56 +341,198 @@ impl App {
         self.explorer_tags_changed();
     }
 
-    /// Draws the card (from `draw_overlays`). Returns whether it's still moving.
-    pub(super) fn draw_batch(&mut self, g: &Gfx) -> bool {
-        let Some(b) = &self.batch else { return false };
+    // --- The presets' side (presets.rs asks) -----------------------------------------------------------------
+
+    fn rename_saved_options(&self) -> &Options {
+        let s = &self.settings;
+        &s.rename_presets[s.rename_preset.min(s.rename_presets.len() - 1)].opts
+    }
+
+    /// The options differ from the picked preset's.
+    pub(super) fn rename_dirty(&self) -> bool {
+        self.batch.as_ref().is_some_and(|b| b.opts != *self.rename_saved_options())
+    }
+
+    pub(super) fn rename_switched(&mut self) {
+        if let Some(b) = &mut self.batch {
+            b.switched = Instant::now();
+            b.glide = None;
+            b.scroll = 0.0;
+        }
+        self.invalidate();
+    }
+
+    /// The picked preset's options into the boxes.
+    pub(super) fn rename_load_preset(&mut self) {
+        let o = self.rename_saved_options().clone();
+        if let Some(b) = &mut self.batch {
+            b.set_options(o);
+        }
+        self.restart_caret();
+        self.invalidate();
+    }
+
+    /// Save: the options become the picked preset's.
+    pub(super) fn save_rename_draft(&mut self) {
+        let Some(o) = self.batch.as_ref().map(|b| b.options()) else { return };
+        let s = &mut self.settings;
+        let i = s.rename_preset.min(s.rename_presets.len() - 1);
+        s.rename_presets[i].opts = o;
+        settings::save(&self.settings);
+        self.show_toast("Preset saved", true);
+        self.invalidate();
+    }
+
+    /// Discard: the picked preset's options back (nothing to do when they're the same).
+    pub(super) fn discard_rename_draft(&mut self) {
+        if self.rename_dirty() {
+            self.rename_load_preset();
+        }
+    }
+
+    // --- Drawing ---------------------------------------------------------------------------------------------
+
+    /// Draws the page (over the Settings page's place in the frame, before the title and the menus) and the one
+    /// closing, fading out. Returns whether it's still moving.
+    pub(super) fn draw_batch(&mut self, g: &mut Gfx) -> bool {
+        let open = self.batch.is_some();
+        let k = if open {
+            self.batch.as_ref().map_or(1.0, |b| motion::progress(b.opened))
+        } else {
+            match &self.batch_closing {
+                Some((_, at)) => 1.0 - motion::progress(*at),
+                None => return false,
+            }
+        };
+        if !open && k <= 0.0 {
+            self.batch_closing = None;
+            return false;
+        }
+        // The one closing is drawn from `batch` for this frame only, taking no input.
+        if !open {
+            let Some((b, at)) = self.batch_closing.take() else { return false };
+            self.batch = Some(b);
+            self.draw_batch_page(g, k, false);
+            self.batch_closing = self.batch.take().map(|b| (b, at));
+            return true;
+        }
+        self.draw_batch_page(g, k, true) || k < 1.0
+    }
+
+    fn draw_batch_page(&mut self, g: &mut Gfx, k: f32, open: bool) -> bool {
         let (w, h) = self.size_dip();
-        let window = rect(0.0, 0.0, w, h);
-        let l = b.layout(g, window);
-        let max = b.max_scroll(&l);
-        self.hits.add(Hit::BatchSurface, window);
-        self.hits.add(Hit::BatchList, l.list);
-        let field_hover = [self.state(Hit::BatchField(0), true).hover, self.state(Hit::BatchField(1), true).hover];
-        let toggle_states: Vec<State> = (0..4u8).map(|i| self.state(Hit::BatchToggle(i), true)).collect();
-        let can = self.batch.as_ref().is_some_and(|b| b.can_rename());
-        let button_states = [State { enabled: can, ..self.state(Hit::BatchButton(0), can) }, self.state(Hit::BatchButton(1), true)];
-        for i in 0..2u8 {
-            self.hits.add(Hit::BatchField(i), l.fields[i as usize]);
+        g.blur_backdrop(super::page::BACKDROP_BLUR * k);
+        g.fill(rect(0.0, 0.0, w, h), gfx::rgba(0x000000, 0.5 * k));
+        let (frame, side, pane) = self.begin_preset_frame(g, k, open, Hit::BatchSurface, Hit::BatchSurface);
+        self.draw_preset_sidebar(g, PresetList::Rename, side, open);
+        let moving = self.draw_batch_column(g, pane, open);
+        self.end_preset_frame(g, frame);
+        g.pop_fade();
+        moving
+    }
+
+    /// The picked preset's column: the head, the boxes and toggles, the list, the footer. True while it moves.
+    fn draw_batch_column(&mut self, g: &Gfx, pane: D2D_RECT_F, open: bool) -> bool {
+        let t = theme::raised();
+        let x = pane.left + PANE_LEFT;
+        let w = pane.right - pane.left - PANE_LEFT - PANE_RIGHT;
+        let dirty = self.rename_dirty();
+        self.draw_preset_head(g, PresetList::Rename, rect(x, pane.top + 18.0, w, 28.0), open);
+        let Some(b) = &self.batch else { return false };
+        let e = motion::progress(b.switched);
+        let (changes, can) = (b.changes(), b.can_rename());
+        let labels: [&'static str; 4] = std::array::from_fn(|i| b.toggle_label(i));
+        g.text(&wide(&b.whereabouts()), &g.fonts.caption, rect(x, pane.top + 48.0, w, 18.0), rgb(t.label), Align::Left);
+
+        // The footer: unsaved changes on the left, Cancel and Rename on the right.
+        let foot_top = pane.bottom - FOOTER_H;
+        g.hline(pane.left, g.snap(foot_top), pane.right - pane.left, rgb(t.divider));
+        let row = rect(x, foot_top + (FOOTER_H - BUTTON_H) / 2.0, w, BUTTON_H);
+        let rename_label = match changes {
+            0 => "Rename".to_string(),
+            1 => "Rename 1 item".to_string(),
+            n => format!("Rename {n} items"),
+        };
+        let bw = |s: &str| (g.measure(&wide(s), &g.fonts.body) + 32.0).ceil().max(100.0);
+        let rw = bw(&rename_label);
+        let rename_b = rect(g.snap(row.right - rw), g.snap(row.top), rw, BUTTON_H);
+        let cw = bw("Cancel");
+        let cancel_b = rect(g.snap(rename_b.left - 8.0 - cw), g.snap(row.top), cw, BUTTON_H);
+        for (i, r) in [(0u8, rename_b), (1, cancel_b)] {
+            let live = open && (i == 1 || can);
+            if open {
+                self.hits.add(Hit::BatchButton(i), r);
+            }
+            let st = State { enabled: live, ..self.state(Hit::BatchButton(i), live) };
+            let kind = if i == 0 { Kind::Accent } else { Kind::Standard };
+            let fg = ui::field_button_frame(g, r, kind, &st);
+            let fg = if live { fg } else { rgb(t.placeholder) };
+            ui::label(g, if i == 0 { &rename_label } else { "Cancel" }, &g.fonts.body, r, fg, Align::Center);
         }
-        for (i, r) in l.toggles.iter().enumerate() {
-            self.hits.add(Hit::BatchToggle(i as u8), *r);
+        let f = self.fades.get(Hit::PresetFooter(PresetList::Rename), dirty);
+        g.push_clip(rect(row.left, foot_top + 1.0, (cancel_b.left - 12.0 - row.left).max(0.0), FOOTER_H - 1.0));
+        self.draw_preset_unsaved(g, PresetList::Rename, row, f, true, open);
+        g.pop_clip();
+        let mut moving = f > 0.0 && f < 1.0;
+
+        // The options, easing in when another preset is picked.
+        let rise = (1.0 - e) * 10.0;
+        let body = rect(pane.left, pane.top + 74.0, pane.right - pane.left, (foot_top - 12.0 - pane.top - 74.0).max(0.0));
+        g.push_clip(body);
+        g.push_fade(e, 1.0, 0.0, 0.0);
+        let mut cy = body.top + rise;
+        let mut heads = [rect(0.0, 0.0, 0.0, 0.0); 2];
+        let mut fields = [rect(0.0, 0.0, 0.0, 0.0); 2];
+        for i in 0..2 {
+            heads[i] = rect(x, cy, w, HEAD - 8.0);
+            cy += HEAD;
+            fields[i] = rect(x, cy, w, ui::FIELD_H);
+            cy += ui::FIELD_H + if i == 0 { 10.0 } else { 8.0 };
         }
-        for (i, r) in l.buttons.iter().enumerate() {
-            self.hits.add(Hit::BatchButton(i as u8), *r);
+        let help_h = g.measure_height(&wide(HELP), &g.fonts.caption_wrap, w).ceil();
+        let help = rect(x, cy, w, help_h);
+        cy += help_h + 14.0;
+        let mut toggles = [rect(0.0, 0.0, 0.0, 0.0); 4];
+        let mut tx = x;
+        let case_w = ["Case as is", "lowercase", "UPPERCASE", "Title Case"].map(|s| g.measure(&wide(s), &g.fonts.body)).iter().copied().fold(0.0, f32::max);
+        for (i, r) in toggles.iter_mut().enumerate() {
+            let tw = if i == 3 { (case_w + 28.0).ceil() } else { (g.measure(&wide(labels[i]), &g.fonts.body) + 24.0).ceil() };
+            *r = rect(tx, cy, tw, TOGGLE_H);
+            tx += tw + 8.0;
         }
-        let Some(b) = &mut self.batch else { return false };
-        b.scroll = b.scroll.clamp(0.0, max);
-        let e = crate::motion::progress(b.opened);
-        let raised = theme::raised();
-        g.fill(window, gfx::rgba(0x000000, 0.5 * e));
-        let c = l.card;
-        g.push_fade(e, 0.96 + 0.04 * e, (c.left + c.right) / 2.0, (c.top + c.bottom) / 2.0);
-        ui::shadow(g, c, 10.0);
-        g.fill_round(c, 10.0, rgb(raised.popup));
-        ui::stroke(g, c, 10.0, rgb(raised.divider));
-        let title = format!("Rename {} items", b.items.len());
-        ui::label(g, &title, &g.fonts.title, l.title, rgb(raised.text), Align::Left);
+        cy += TOGGLE_H + 16.0;
+        let status_r = rect(x, cy, w, HEAD - 8.0);
+        cy += HEAD;
+        let list = rect(x, cy, w, (body.bottom - cy).max(ROW_H * 3.0 + 2.0));
+
+        if open {
+            self.hits.add(Hit::BatchList, list);
+            for i in 0..2u8 {
+                self.hits.add(Hit::BatchField(i), fields[i as usize]);
+            }
+            for (i, r) in toggles.iter().enumerate() {
+                self.hits.add(Hit::BatchToggle(i as u8), *r);
+            }
+        }
+        let field_hover = [self.state(Hit::BatchField(0), open).hover, self.state(Hit::BatchField(1), open).hover];
+        let toggle_states: Vec<State> = (0..4u8).map(|i| self.state(Hit::BatchToggle(i), open)).collect();
+        let Some(b) = &mut self.batch else { return moving };
         for (i, head) in ["FIND", "REPLACE WITH"].iter().enumerate() {
-            g.text(&wide(head), &g.fonts.overline, l.heads[i], rgb(raised.label), Align::Left);
+            g.text(&wide(head), &g.fonts.overline, heads[i], rgb(t.label), Align::Left);
         }
         let mut caret = None;
         for i in 0..2 {
-            let focused = b.focus == i;
-            if let Some(r) = b.fields[i].draw(g, l.fields[i], raised, focused, field_hover[i], None) {
+            let focused = open && b.focus == i;
+            if let Some(r) = b.fields[i].draw(g, fields[i], t, focused, field_hover[i], None) {
                 caret = Some(r);
             }
         }
-        g.text(&wide(HELP), &g.fonts.caption_wrap, l.help, rgb(raised.label), Align::Left);
-        for (i, r) in l.toggles.iter().enumerate() {
+        g.text(&wide(HELP), &g.fonts.caption_wrap, help, rgb(t.label), Align::Left);
+        for (i, r) in toggles.iter().enumerate() {
             let fg = ui::button_frame(g, *r, Kind::Toggle(b.toggle_on(i)), &toggle_states[i]);
             ui::label(g, b.toggle_label(i), &g.fonts.body, *r, fg, Align::Center);
         }
-        // The status line: how many change, or what's wrong.
+        // The status line: how many change, or what's wrong (and the first problem spelt out).
         let (status, bad) = match &b.plan {
             Err(e) => (e.clone(), true),
             Ok(_) => {
@@ -424,14 +546,28 @@ impl App {
                 }
             }
         };
-        g.text(&wide(&status), &g.fonts.caption, l.status, if bad { rgb(raised.warn) } else { rgb(raised.label) }, Align::Left);
-        // The list: old name, an arrow, the new one.
-        let list = l.list;
-        g.fill_round(list, 6.0, rgb(raised.field));
-        ui::stroke(g, list, 6.0, rgb(raised.divider));
-        g.push_clip(rect(list.left + 1.0, list.top + 1.0, list.right - list.left - 2.0, list.bottom - list.top - 2.0));
+        g.text(&wide(&status), &g.fonts.caption, status_r, if bad { rgb(t.warn) } else { rgb(t.label) }, Align::Left);
+        if let Ok(p) = &b.plan {
+            if let Some((i, pr)) = p.iter().enumerate().find_map(|(i, p)| p.problem.map(|pr| (i, pr))) {
+                let why = format!("{}: {}", p[i].new, pr.text());
+                let left = status_r.left + g.measure(&wide(&status), &g.fonts.caption) + 12.0;
+                ui::label(g, &why, &g.fonts.caption, D2D_RECT_F { left, ..status_r }, rgb(t.label), Align::Left);
+            }
+        }
+
+        // The list: old name, an arrow, the new one; it glides on the wheel.
+        let view = list.bottom - list.top - 2.0;
+        b.max_scroll = (b.items.len() as f32 * ROW_H - view).max(0.0);
+        if let Some(gl) = &mut b.glide {
+            gl.to = gl.to.min(b.max_scroll);
+        }
+        moving |= motion::glide_step(&mut b.glide, &mut b.scroll);
+        b.scroll = b.scroll.clamp(0.0, b.max_scroll);
+        g.fill_round(list, 6.0, rgb(t.field));
+        ui::stroke(g, list, 6.0, rgb(t.divider));
+        g.push_clip(rect(list.left + 1.0, list.top + 1.0, list.right - list.left - 2.0, view));
         let first = (b.scroll / ROW_H).floor() as usize;
-        let shown = ((list.bottom - list.top) / ROW_H).ceil() as usize + 1;
+        let shown = (view / ROW_H).ceil() as usize + 1;
         let half = (list.right - list.left - 40.0) / 2.0;
         for i in first..(first + shown).min(b.items.len()) {
             let top = list.top + 1.0 + i as f32 * ROW_H - b.scroll;
@@ -442,41 +578,26 @@ impl App {
             };
             let changed = new != old;
             if i % 2 == 1 {
-                g.fill(rect(list.left + 1.0, top, list.right - list.left - 2.0, ROW_H), gfx::rgba(raised.ink, 0.03));
+                g.fill(rect(list.left + 1.0, top, list.right - list.left - 2.0, ROW_H), gfx::rgba(t.ink, 0.03));
             }
-            let lr = rect(list.left + 10.0, top, half - 10.0, ROW_H);
-            ui::label(g, &old, &g.fonts.body, lr, rgb(if changed { raised.label } else { raised.text }), Align::Left);
-            let ar = rect(list.left + half, top, 40.0, ROW_H);
-            g.text(&[0xE72A], &g.fonts.small_icons, ar, rgb(raised.label), Align::Center);
-            let nr = rect(list.left + half + 40.0, top, half - 10.0, ROW_H);
-            let fg = if problem.is_some() { rgb(raised.warn) } else if changed { rgb(raised.text) } else { mix(raised.label, raised.popup, 0.4) };
-            ui::label(g, if changed || problem.is_some() { &new } else { "\u{2014}" }, &g.fonts.body, nr, fg, Align::Left);
+            ui::label(g, &old, &g.fonts.body, rect(list.left + 12.0, top, half - 12.0, ROW_H), rgb(if changed { t.label } else { t.text }), Align::Left);
+            g.text(&[0xE72A], &g.fonts.small_icons, rect(list.left + half, top, 40.0, ROW_H), rgb(t.label), Align::Center);
+            let fg = if problem.is_some() { rgb(t.warn) } else if changed { rgb(t.text) } else { mix(t.label, t.field, 0.4) };
+            ui::label(g, if changed || problem.is_some() { &new } else { "\u{2014}" }, &g.fonts.body, rect(list.left + half + 40.0, top, half - 12.0, ROW_H), fg, Align::Left);
         }
         g.pop_clip();
-        if max > 0.0 {
-            let view = list.bottom - list.top - 2.0;
+        if b.max_scroll > 0.0 {
             let total = b.items.len() as f32 * ROW_H;
             let th = (view * view / total).max(24.0);
-            let ty = list.top + 1.0 + b.scroll / max * (view - th);
+            let ty = list.top + 1.0 + b.scroll / b.max_scroll * (view - th);
             ui::scroll_thumb(g, rect(list.right - 3.0 - ui::SCROLL_W, ty, ui::SCROLL_W, th), 0.0);
         }
-        // A problem's reason as the row's tooltip would hide under the pointer; the first one is spelt out here.
-        if let Ok(p) = &b.plan {
-            if let Some((i, pr)) = p.iter().enumerate().find_map(|(i, p)| p.problem.map(|pr| (i, pr))) {
-                let why = format!("{}: {}", p[i].new, pr.text());
-                let r = rect(l.status.left + g.measure(&wide(&status), &g.fonts.caption) + 12.0, l.status.top, l.status.right - l.status.left, l.status.bottom - l.status.top);
-                let r = D2D_RECT_F { right: l.status.right, ..r };
-                ui::label(g, &why, &g.fonts.caption, r, rgb(raised.label), Align::Left);
-            }
-        }
-        for (i, r) in l.buttons.iter().enumerate() {
-            let kind = if i == 0 { Kind::Accent } else { Kind::Standard };
-            let fg = ui::button_frame(g, *r, kind, &button_states[i]);
-            ui::label(g, if i == 0 { "Rename" } else { "Cancel" }, &g.fonts.body, *r, fg, Align::Center);
-        }
         g.pop_fade();
-        let moving = e < 1.0;
-        self.caret_rect = caret;
+        g.pop_clip();
+        moving |= e < 1.0;
+        if open {
+            self.caret_rect = caret;
+        }
         moving
     }
 }

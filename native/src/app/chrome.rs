@@ -382,7 +382,8 @@ impl App {
             | Hit::Tab(_)
             | Hit::RailIcon(_)
             | Hit::SideRow(_) => self.explorer_tooltip(h),
-            Hit::StyleAct(_) | Hit::StyleColour(_) | Hit::StyleStep(..) => Self::style_tooltip(h).map(String::from),
+            Hit::PresetAct(list, a) => Self::preset_tooltip(list, a).map(String::from),
+            Hit::StyleColour(_) | Hit::StyleStep(..) => Self::style_tooltip(h).map(String::from),
             _ => Self::tooltip_text(h).map(String::from),
         }
     }
@@ -761,6 +762,8 @@ impl App {
         // The Settings card blurs and dims all of that; the title bar stays over it, as VEIL's screenshot app's does.
         let texts_at_page = g.texts.borrow().as_ref().map_or(0, Vec::len);
         let page_moving = self.draw_page(&mut g);
+        // The batch rename page, over the window as Settings' pages are (app/batchrename.rs).
+        let page_moving = page_moving | self.draw_batch(&mut g);
         lap("toolbar, status, page");
         // Looker Pro's page coming on the wave (app/wave.rs).
         let page_moving = page_moving | self.draw_wave(&g, super::wave::Layer::Card);
@@ -1545,7 +1548,6 @@ impl App {
         }
         self.menus_out = menus;
         self.menu = open;
-        moving |= self.draw_batch(g);
         moving |= self.draw_palette(g);
         if self.dialog.is_some() {
             let (w, h) = self.size_dip();

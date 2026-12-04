@@ -43,6 +43,7 @@ mod page;
 mod palette;
 mod panes;
 mod previews;
+mod presets;
 mod pro;
 pub(crate) use pro::{release_folders_if_free, wake_all as wake_for_licence, welcome_layout};
 mod rip;
@@ -282,14 +283,15 @@ enum Hit {
     PickerDone,
     PickerCancel,
     PageLink(u8),
-    /// The styles card's footer (only its rise animates under it).
-    StyleFooter,
-    /// The Subtitle styles card (substyle.rs): a style in its list (and the id its wash eases under), a button
-    /// (`substyle::act`), a stepper's − (0), + (1) or number (2) for `substyle::Num::ALL[n]`, a colour button
+    /// A preset page's footer (`presets.rs`; only its rise animates under it).
+    PresetFooter(presets::PresetList),
+    /// A preset page's list (`presets.rs`): a preset's row (and the id its wash eases under), a button
+    /// (`presets::act`; New is the list's last row).
+    PresetRow(presets::PresetList, u8),
+    PresetRowOn(presets::PresetList, u8),
+    PresetAct(presets::PresetList, u8),
+    /// The Subtitle styles page (substyle.rs): a stepper's − (0), + (1) or number (2) for `substyle::Num::ALL[n]`, a colour button
     /// (`substyle::Paint::ALL`), a preview scene.
-    StyleRow(u8),
-    StyleRowOn(u8),
-    StyleAct(u8),
     StyleStep(u8, u8),
     StyleColour(u8),
     StyleScene(u8),
@@ -901,6 +903,10 @@ pub struct App {
     extracting: Option<extract::Extracting>,
     /// Rename with several items picked: its card while it's open (app/batchrename.rs).
     batch: Option<batchrename::BatchRename>,
+    /// The batch rename page fading out after it closed (drawn, no input), and when it began to.
+    batch_closing: Option<(batchrename::BatchRename, std::time::Instant)>,
+    /// A preset's row held in a preset page's sidebar, maybe being dragged to another place (`presets.rs`).
+    preset_drag: Option<presets::PresetDrag>,
     /// The command palette (app/palette.rs), while open.
     palette: Option<palette::Palette>,
     /// The palette just closed, fading out (drawn, never pressed).
@@ -2053,6 +2059,8 @@ fn open_window(o: Opening) -> Option<*mut App> {
             ripping: None,
             extracting: None,
             batch: None,
+            batch_closing: None,
+            preset_drag: None,
             palette: None,
             palette_closing: None,
             tab_out_target: None,

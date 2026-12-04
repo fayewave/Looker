@@ -371,8 +371,8 @@ impl App {
             | Hit::WelcomeSurface
             | Hit::PageCard
             | Hit::PageNavOn(_)
-            | Hit::StyleRowOn(_)
-            | Hit::StyleFooter
+            | Hit::PresetRowOn(..)
+            | Hit::PresetFooter(_)
             | Hit::PageThumb
             | Hit::SettingCard(_)
             | Hit::ToggleAnim(_)
@@ -519,9 +519,13 @@ impl App {
             Hit::TextSizeStep(k) => Info::button(if k == 0 { "Smaller text" } else { "Larger text" }),
             Hit::UiScaleStep(2) => Info { value: Some(inside()), ..Info::new(UIA_TextControlTypeId, "Interface size".to_string()) },
             Hit::UiScaleStep(k) => Info::button(if k == 0 { "Smaller interface" } else { "Larger interface" }),
-            Hit::StyleRow(i) => Info::item(UIA_ListItemControlTypeId, self.settings.subtitle_styles.get(i as usize).map_or_else(inside, |s| s.name.clone()), matches!(marks.get(&h), Some(Mark::Selected(true)))),
+            Hit::PresetRow(list, i) => Info::item(UIA_ListItemControlTypeId, self.preset_name(list, i as usize).unwrap_or_else(inside), matches!(marks.get(&h), Some(Mark::Selected(true)))),
+            Hit::PresetAct(list, a) => match Self::preset_tooltip(list, a) {
+                Some(name) => Info::button(name),
+                None => named(self, "Button"),
+            },
             Hit::StyleScene(_) => Info::item(UIA_RadioButtonControlTypeId, inside(), matches!(marks.get(&h), Some(Mark::Selected(true)))),
-            Hit::StyleAct(_) | Hit::StyleColour(_) => named(self, "Button"),
+            Hit::StyleColour(_) => named(self, "Button"),
             Hit::StyleStep(_, k) => {
                 // Named after its row's label (the text left of it on the same line).
                 let row = texts.iter().filter(|(t, s)| !s.trim().is_empty() && t.right <= r.left && t.top < r.bottom && t.bottom > r.top).map(|(_, s)| s.trim().to_string()).next().unwrap_or_default();

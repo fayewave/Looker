@@ -49,11 +49,11 @@ pub(super) enum DialogKind {
     InfoClose,
     /// The info card's Discard all.
     InfoDiscard,
-    /// The Subtitle styles card's Rename and Delete, for the style at this place in the list.
-    RenameStyle(usize),
-    DeleteStyle(usize),
-    /// Unsaved changes to a subtitle style: Save, Discard or Cancel, then what was asked.
-    StyleUnsaved(super::substyle::Pending),
+    /// A preset page's Rename and Delete, for the preset at this place in the list (`presets.rs`).
+    RenamePreset(super::presets::PresetList, usize),
+    DeletePreset(super::presets::PresetList, usize),
+    /// Unsaved changes to a preset: Save, Discard or Cancel, then what was asked.
+    PresetUnsaved(super::presets::PresetList, super::presets::Pending),
     /// A Pro feature in free Looker: Get Looker Pro (Confirm), Enter key (Discard), Not now (app/pro.rs).
     ProOffer,
     /// The Looker Pro key's text box.
@@ -594,8 +594,8 @@ impl App {
         if let DialogKind::InfoClose = kind {
             return self.info_close_answer(choice);
         }
-        if let DialogKind::StyleUnsaved(then) = kind {
-            return self.style_leave_answer(then, choice);
+        if let DialogKind::PresetUnsaved(list, then) = kind {
+            return self.preset_leave_answer(list, then, choice);
         }
         if matches!(kind, DialogKind::ProOffer | DialogKind::ProKey) {
             let field = d.field.map(|f| f.edit.text());
@@ -605,7 +605,7 @@ impl App {
             return;
         }
         match kind {
-            DialogKind::TextClose(_) | DialogKind::InfoClose | DialogKind::StyleUnsaved(_) | DialogKind::ProOffer | DialogKind::ProKey => {}
+            DialogKind::TextClose(_) | DialogKind::InfoClose | DialogKind::PresetUnsaved(..) | DialogKind::ProOffer | DialogKind::ProKey => {}
             DialogKind::InfoDiscard => self.info_discard_all(),
             DialogKind::Notice => {}
             DialogKind::Rip(setup) => {
@@ -614,11 +614,11 @@ impl App {
                 self.start_rip(*setup, title, mp4, name);
             }
             DialogKind::Reset => self.reset_app(),
-            DialogKind::RenameStyle(i) => {
+            DialogKind::RenamePreset(list, i) => {
                 let name = d.field.map(|f| f.edit.text()).unwrap_or_default();
-                self.style_renamed(i, &name);
+                self.preset_renamed(list, i, &name);
             }
-            DialogKind::DeleteStyle(i) => self.style_deleted(i),
+            DialogKind::DeletePreset(list, i) => self.preset_deleted(list, i),
             DialogKind::DefaultView => self.set_default_view(),
             DialogKind::Rename(path) => {
                 let name = d.field.map(|f| f.edit.text()).unwrap_or_default();

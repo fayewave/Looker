@@ -48,7 +48,7 @@ const CONTROL_ROOM: f32 = 224.0;
 /// The slideshow's choices, in seconds (a value set otherwise shows among them too).
 const SLIDESHOW_CHOICES: [u32; 7] = [2, 3, 5, 10, 15, 30, 60];
 /// The backdrop's blur, fully in (DIPs).
-const BACKDROP_BLUR: f32 = 6.0;
+pub(super) const BACKDROP_BLUR: f32 = 6.0;
 const WHEEL_STEP: f32 = 160.0;
 /// What a Looker Pro setting's star takes before the switch, in free Looker (`locked_switch`).
 const LOCKED_W: f32 = 34.0;
@@ -232,8 +232,6 @@ pub(super) struct Page {
     /// (which, from where, from what), where the preview was last drawn, and its subtitle's picture.
     pub(super) scene: Option<u8>,
     pub(super) style_drag: Option<(crate::substyle::Num, f32, f32)>,
-    /// A style's row held in the sidebar, maybe being dragged to another place in the list.
-    pub(super) row_drag: Option<super::substyle::RowDrag>,
     /// The preview's two photos on the device.
     pub(super) scenes: super::substyle::Scenes,
     pub(super) preview_rect: Option<D2D_RECT_F>,
@@ -275,7 +273,6 @@ impl Page {
             thumb_drag: None,
             scene: None,
             style_drag: None,
-            row_drag: None,
             scenes: Default::default(),
             preview_rect: None,
             preview: None,
@@ -604,7 +601,7 @@ impl App {
     /// Escape, the close button, a press outside: the styles card asks about unsaved changes first.
     pub(super) fn close_page(&mut self) {
         if self.page.as_ref().is_some_and(|p| p.open && p.mode == Mode::Styles) {
-            self.styles_close();
+            self.preset_close(super::presets::PresetList::SubStyles);
         } else {
             self.close_page_now();
         }
@@ -1071,45 +1068,15 @@ impl App {
     /// title row with Windows' buttons (its empty space drags the window), the styles down the left, the picked
     /// style's column centred in the rest, no wider than `STYLES_COLUMN_MAX`.
     fn draw_styles_full(&mut self, g: &mut Gfx, shown: f32, open: bool, mut moving: bool) -> bool {
-        const STYLES_COLUMN_MAX: f32 = 980.0;
-        /// The size it grows from (and shrinks back to), about the window's middle.
-        const FROM: f32 = 0.94;
-        let (w, h) = self.size_dip();
-        let window = rect(0.0, 0.0, w, h);
-        let body = rect(0.0, TITLE_H, w, h - TITLE_H);
-        if open {
-            self.hits.add(Hit::PageSurface, window);
-            self.hits.add(Hit::PageCard, body);
-        }
-        let t = theme::raised();
-        // In: growing from the middle as it fades in (it popped in; then not from the right), Settings
-        // turned into it too; out: the same way back as it fades.
+        // Settings turned into it grows in the same way.
         let came = self.page.as_ref().map_or(1.0, |p| motion::progress(p.styles_at));
-        let k = shown.min(came);
         moving |= came < 1.0;
-        let prev = {
-            let mut m = windows_numerics::Matrix3x2::identity();
-            unsafe { g.dev.dc.GetTransform(&mut m) };
-            m
-        };
-        g.push_fade(k, 1.0, w / 2.0, h / 2.0);
-        let s = FROM + (1.0 - FROM) * k;
-        if s < 1.0 {
-            let grow = windows_numerics::Matrix3x2::scale_around(s, s, windows_numerics::Vector2 { X: w / 2.0, Y: h / 2.0 });
-            unsafe { g.dev.dc.SetTransform(&(grow * prev)) };
-        }
-        g.fill(window, rgb(t.sidebar));
-        crate::ui::hairline_h(g, 0.0, g.snap(TITLE_H), w, t.divider);
-        let side = rect(0.0, TITLE_H, SIDEBAR_W, h - TITLE_H);
-        let room = (w - side.right - 1.0).max(0.0);
-        let cw = room.min(STYLES_COLUMN_MAX);
-        let left = g.snap(side.right + 1.0 + (room - cw) / 2.0);
-        let pane = rect(left, TITLE_H, cw, h - TITLE_H);
-        self.draw_styles_sidebar(g, side, open);
+        let (frame, side, pane) = self.begin_preset_frame(g, shown.min(came), open, Hit::PageSurface, Hit::PageCard);
+        self.draw_preset_sidebar(g, super::presets::PresetList::SubStyles, side, open);
         moving |= self.draw_styles_content(g, pane, open);
-        unsafe { g.dev.dc.SetTransform(&prev) };
-        self.draw_captions(g, t.text, t.placeholder, t.ink);
-        moving |= self.draw_accent_picker(g, body);
+        self.end_preset_frame(g, frame);
+        let (w, h) = self.size_dip();
+        moving |= self.draw_accent_picker(g, rect(0.0, TITLE_H, w, h - TITLE_H));
         g.pop_fade();
         moving
     }

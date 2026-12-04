@@ -172,7 +172,7 @@ impl App {
                     }
                     // Settings up: the title row still drags the window (a press there put Settings
                     // away). Its surface covers the window; the title bar's own controls are hit over it.
-                    if y < TITLE_H && h == Some(Hit::PageSurface) && self.menu.is_none() {
+                    if y < TITLE_H && matches!(h, Some(Hit::PageSurface | Hit::BatchSurface)) && self.menu.is_none() {
                         return Some(LRESULT(HTCAPTION as isize));
                     }
                     // The sidebar folded to its icon strip: its empty space drags the window, as the title bar does.
@@ -358,8 +358,8 @@ impl App {
                     if matches!(self.pressed, Some(Hit::StyleStep(_, 2))) {
                         self.style_drag_to(x);
                     }
-                    if matches!(self.pressed, Some(Hit::StyleRow(_))) {
-                        self.style_row_drag_to(y);
+                    if matches!(self.pressed, Some(Hit::PresetRow(..))) {
+                        self.preset_row_drag_to(y);
                     }
                     match self.pressed {
                         Some(Hit::TextView) => self.text_drag(x, y),
@@ -510,8 +510,8 @@ impl App {
                             | Hit::Toggle(_)
                             | Hit::ThemeChip(_)
                             | Hit::PageLink(_)
-                            | Hit::StyleRow(_)
-                            | Hit::StyleAct(_)
+                            | Hit::PresetRow(..)
+                            | Hit::PresetAct(..)
                             | Hit::StyleStep(_, 0 | 1)
                             | Hit::StyleColour(_)
                             | Hit::StyleScene(_)
@@ -629,10 +629,12 @@ impl App {
                         }
                         return Some(LRESULT(0));
                     }
-                    // The batch rename card has every press while it's open.
-                    if self.batch.is_some() {
-                        if let Some(Hit::BatchField(i)) = h {
-                            self.batch_field_press(i, x, false);
+                    // The batch rename page has every press while it's open (a dialog over it has its own).
+                    if self.batch.is_some() && self.dialog.is_none() {
+                        match h {
+                            Some(Hit::BatchField(i)) => self.batch_field_press(i, x, false),
+                            Some(Hit::PresetRow(list, i)) => self.preset_row_press(list, i as usize, y),
+                            _ => {}
                         }
                         return Some(LRESULT(0));
                     }
@@ -698,7 +700,7 @@ impl App {
                         Some(Hit::TextSizeStep(2)) => self.text_size_drag = Some((x, self.settings.text_scale)),
                         Some(Hit::UiScaleStep(2)) => self.ui_scale_drag = Some((x * self.scale(), self.settings.ui_scale)),
                         Some(Hit::StyleStep(n, 2)) => self.style_drag_start(n, x),
-                        Some(Hit::StyleRow(i)) => self.style_row_press(i as usize, y),
+                        Some(Hit::PresetRow(list, i)) => self.preset_row_press(list, i as usize, y),
                         Some(Hit::AudioWave) => self.audio_press(x),
                         Some(Hit::AudioScroll) => self.audio_scroll_press(x),
                         Some(Hit::TextView) => self.text_press(x, y, false),
@@ -748,8 +750,8 @@ impl App {
                     self.explorer.thumb_drag = None;
                     let _ = ReleaseCapture();
                     let (x, y) = self.dip_from_lparam(lp);
-                    // A style's row dragged to another place: moved there, and no click.
-                    let reordered = self.style_row_release();
+                    // A preset's row dragged to another place: moved there, and no click.
+                    let reordered = self.preset_row_release();
                     let pressed = self.pressed.take();
                     let was_drag = self.drag.take().is_some();
                     let held = self.motion_held;
@@ -899,8 +901,8 @@ impl App {
                             Some(Hit::Combo(s)) => self.open_combo(s),
                             Some(Hit::Toggle(s) | Hit::ProStar(s)) => self.toggle_setting(s),
                             Some(Hit::PageLink(i)) => self.page_link(i),
-                            Some(Hit::StyleRow(i)) if !reordered => self.style_row(i as usize),
-                            Some(Hit::StyleAct(a)) => self.style_act(a),
+                            Some(Hit::PresetRow(list, i)) if !reordered => self.preset_row(list, i as usize),
+                            Some(Hit::PresetAct(list, a)) => self.preset_act(list, a),
                             Some(Hit::StyleStep(n, k @ (0 | 1))) => self.style_step(n, k),
                             Some(Hit::StyleColour(i)) => self.open_style_picker(i as usize),
                             Some(Hit::StyleScene(i)) => self.style_scene(i),
@@ -984,12 +986,14 @@ impl App {
                     Some(LRESULT(0))
                 }
                 WM_RBUTTONUP => {
-                    // The Subtitle styles card's rows: Rename, Duplicate, Delete, Use as default.
-                    if self.dialog.is_none() && self.styles_shown() && self.page_open() {
+                    // A preset page's rows: Rename, Duplicate, Delete (and the subtitle styles' Use as default).
+                    if self.dialog.is_none() && ((self.styles_shown() && self.page_open()) || self.batch.is_some()) {
                         let (x, y) = self.dip_from_lparam(lp);
-                        if let Some(Hit::StyleRow(i)) = self.hit(x, y) {
-                            self.close_menu();
-                            self.open_style_row_menu(i as usize, x, y);
+                        if let Some(Hit::PresetRow(list, i)) = self.hit(x, y) {
+                            if self.preset_page_open(list) {
+                                self.close_menu();
+                                self.open_preset_row_menu(list, i as usize, x, y);
+                            }
                         }
                         return Some(LRESULT(0));
                     }
@@ -1197,7 +1201,7 @@ impl App {
                         self.batch_field_press(i, x, true);
                         return Some(LRESULT(0));
                     }
-                    if self.batch.is_some() {
+                    if self.batch.is_some() && self.dialog.is_none() {
                         return self.handle(WM_LBUTTONDOWN, wp, lp);
                     }
                     if let Some(f @ (Hit::DialogField | Hit::ExplorerFilter | Hit::ExplorerRename | Hit::ExplorerPath)) = self.hit(x, y) {
@@ -1278,7 +1282,7 @@ impl App {
                     }
                     if self.batch.is_some() {
                         let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f32;
-                        self.batch_scroll(-delta / 120.0 * 26.0 * explorer::WHEEL_ITEMS);
+                        self.batch_wheel(-delta / 120.0);
                         return Some(LRESULT(0));
                     }
                     if self.palette.is_some() {
@@ -1504,7 +1508,7 @@ impl App {
                         self.dialog_key(vk, shift, ctrl);
                         return Some(LRESULT(0));
                     }
-                    if self.batch.is_some() {
+                    if self.batch.is_some() && self.menu.is_none() {
                         self.batch_key(vk, shift, ctrl);
                         return Some(LRESULT(0));
                     }

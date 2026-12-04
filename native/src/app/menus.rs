@@ -75,9 +75,9 @@ pub(super) enum Action {
     /// A subtitle style (its place in the settings' list), and "Customise styles…" (the Subtitle styles card).
     SubStyle(usize),
     SubStyles,
-    /// The Subtitle styles card's row menu (`MenuKind::StyleRow`): Rename, Duplicate, Delete or Use as default
-    /// (`substyle::act`'s codes).
-    StyleAct(u8),
+    /// A preset page's row menu (`MenuKind::PresetRow`): Rename, Duplicate, Delete or (subtitle styles) Use as
+    /// default (`presets::act`'s codes).
+    PresetAct(u8),
     // The explorer's (explorer_ops.rs).
     OpenInViewer,
     /// A DVD drive's or VIDEO_TS folder's: Rip DVD (app/rip.rs).
@@ -649,9 +649,9 @@ impl App {
             }
             Some(MenuKind::DropHere) => self.drop_here(action),
             Some(MenuKind::Recent(path)) => self.remove_recent(&path),
-            Some(MenuKind::StyleRow(i)) => {
-                if let Action::StyleAct(a) = action {
-                    self.style_row_act(i, a);
+            Some(MenuKind::PresetRow(list, i)) => {
+                if let Action::PresetAct(a) = action {
+                    self.preset_row_act(list, i, a);
                 }
             }
             Some(MenuKind::Archive) => self.archive_action(action),
@@ -837,8 +837,8 @@ pub(super) enum MenuKind {
     Combo(page::Setting),
     /// A recent file on the home page.
     Recent(PathBuf),
-    /// A style's row in the Subtitle styles card's sidebar, by its place in the list.
-    StyleRow(usize),
+    /// A preset's row in a preset page's sidebar, by its place in the list.
+    PresetRow(super::presets::PresetList, usize),
     /// The video bar's Settings menu: speed, loop and Timecode/Frames.
     VideoSettings,
     /// The menu off the video bar's times: Timecode or Frames.

@@ -32,6 +32,16 @@ impl Case {
         }
     }
 
+    /// Its word in a settings line.
+    fn key(self) -> &'static str {
+        match self {
+            Case::AsIs => "as-is",
+            Case::Lower => "lower",
+            Case::Upper => "upper",
+            Case::Title => "title",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Case::AsIs => "Case as is",
@@ -42,7 +52,7 @@ impl Case {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Options {
     pub find: String,
     pub replace: String,
@@ -51,6 +61,108 @@ pub struct Options {
     /// The extension is part of what's matched and replaced (folders always are whole).
     pub extension: bool,
     pub case: Case,
+}
+
+impl Options {
+    /// The settings line's value: `key=value` parts between tabs, the texts escaped (backslash, tab, line breaks)
+    /// so a regex's backslashes come back as they went.
+    pub fn to_line(&self) -> String {
+        let b = |v: bool| if v { "1" } else { "0" };
+        [
+            format!("find={}", escape(&self.find)),
+            format!("replace={}", escape(&self.replace)),
+            format!("match_case={}", b(self.match_case)),
+            format!("regex={}", b(self.regex)),
+            format!("extension={}", b(self.extension)),
+            format!("case={}", self.case.key()),
+        ]
+        .join("\t")
+    }
+
+    /// Reads `to_line`'s value (parts it doesn't know are skipped, missing ones keep the default).
+    pub fn from_line(line: &str) -> Options {
+        let mut o = Options::default();
+        for part in line.split('\t') {
+            let Some((k, v)) = part.split_once('=') else { continue };
+            match k {
+                "find" => o.find = unescape(v),
+                "replace" => o.replace = unescape(v),
+                "match_case" => o.match_case = v == "1",
+                "regex" => o.regex = v == "1",
+                "extension" => o.extension = v == "1",
+                "case" => o.case = [Case::AsIs, Case::Lower, Case::Upper, Case::Title].into_iter().find(|c| c.key() == v).unwrap_or_default(),
+                _ => {}
+            }
+        }
+        o
+    }
+}
+
+fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('t') => out.push('\t'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some(o) => out.push(o),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// A saved set of options with a name (the rename page's sidebar, `rename_preset=` lines).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preset {
+    pub name: String,
+    pub opts: Options,
+}
+
+/// How many presets there can be.
+pub const MAX_PRESETS: usize = 100;
+
+impl Preset {
+    pub fn to_line(&self) -> String {
+        format!("name={}\t{}", escape(&self.name.replace(['\t', '\n', '\r'], " ")), self.opts.to_line())
+    }
+
+    /// None without a name.
+    pub fn from_line(line: &str) -> Option<Preset> {
+        let name = line.split('\t').find_map(|p| p.strip_prefix("name=")).map(unescape).filter(|n| !n.trim().is_empty())?;
+        Some(Preset { name, opts: Options::from_line(line) })
+    }
+}
+
+/// The presets Looker starts with.
+pub fn presets() -> Vec<Preset> {
+    let p = |name: &str, find: &str, replace: &str, case: Case| Preset { name: name.into(), opts: Options { find: find.into(), replace: replace.into(), case, ..Options::default() } };
+    vec![
+        p("Find and replace", "", "", Case::AsIs),
+        p("Folder and number", "", "{folder} {nn}", Case::AsIs),
+        p("Date first", "", "{date} {name}", Case::AsIs),
+        p("Spaces to dashes", " ", "-", Case::AsIs),
+        p("Lowercase", "", "", Case::Lower),
+    ]
 }
 
 /// One item to rename.
@@ -289,6 +401,18 @@ pub fn valid(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn options_and_presets_round_trip() {
+        let o = Options { find: "(\\d+)\tx\\".into(), replace: "a=b\n{nn}\r".into(), match_case: true, regex: true, extension: false, case: Case::Title };
+        assert!(!o.to_line().contains(['\n', '\r']));
+        assert_eq!(Options::from_line(&o.to_line()), o);
+        for p in presets() {
+            assert_eq!(Preset::from_line(&p.to_line()), Some(p));
+        }
+        assert_eq!(Preset::from_line("find=x"), None);
+        assert_eq!(Options::from_line(""), Options::default());
+    }
 
     fn items(names: &[&str]) -> Vec<Item> {
         names.iter().map(|n| Item { path: PathBuf::from(format!(r"C:\p\{n}")), is_dir: !n.contains('.'), date: (2026, 11, 20) }).collect()

@@ -1,3 +1,8 @@
+3.1.143.0 2026-12-04
+- Renaming several files at once now opens a full page, with your rename presets down the left like the subtitle styles page.
+- You can make presets from the options you've set, rename them, delete them and drag them into the order you want.
+- The rename page opens with the options you used last time.
+
 3.1.142.0 2026-12-04
 - The text editor and the archive view now glide when you scroll with the mouse wheel, like the rest of Looker.
 
