@@ -119,6 +119,26 @@ pub fn progress(since: Instant) -> f32 {
     ease_out((since.elapsed().as_secs_f32() + FRAME) / EASE)
 }
 
+/// A page switching to another (Settings' sections, the subtitle styles and batch rename presets): the old page's
+/// last frame fades out over `SWITCH_OUT` (`switch_out`, laid over by `Gfx::set_crossfade`), then the new page fades
+/// in over `SWITCH_IN` (`switch_in`), neither moving (the new page used to rise 10 DIPs as it came).
+pub const SWITCH_OUT: f32 = 0.08;
+pub const SWITCH_IN: f32 = 0.14;
+
+/// How much of the old page still shows, for a switch made at `since` (1 down to 0).
+pub fn switch_out(since: Instant) -> f32 {
+    let t = since.elapsed().as_secs_f32() / SWITCH_OUT;
+    if !enabled() || t >= 1.0 { 0.0 } else { 1.0 - ease_out_soft(t) }
+}
+
+/// How far the new page has faded in, for a switch made at `since` (0 while the old one fades out, then up to 1).
+pub fn switch_in(since: Instant) -> f32 {
+    if !enabled() {
+        return 1.0;
+    }
+    ease_out_soft((since.elapsed().as_secs_f32() - SWITCH_OUT) / SWITCH_IN)
+}
+
 /// An eased group of N values (a rect is 4).
 #[derive(Clone, Copy, Debug)]
 pub struct Ease<const N: usize> {

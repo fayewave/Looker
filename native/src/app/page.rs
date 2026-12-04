@@ -625,6 +625,9 @@ impl App {
     pub(super) fn page_section(&mut self, i: usize) {
         let Some(sec) = Section::ALL.get(i).copied() else { return };
         // (No wave when Looker Pro's row is clicked: 2026-11-20. It plays when something else opens the page.)
+        if self.page.as_ref().is_some_and(|p| p.mode == Mode::Settings && p.section != sec) && self.page_settled() {
+            self.begin_switch_fade();
+        }
         if let Some(p) = &mut self.page {
             p.mode = Mode::Settings;
             if p.section != sec {
@@ -901,6 +904,40 @@ impl App {
         }
     }
 
+    /// A page is about to switch (another section, another preset): the frame as it is now is kept, for the new
+    /// page to lay over its column fading out (`switch_fade_column`, `step_switch_fade`). Called before the switch.
+    pub(super) fn begin_switch_fade(&mut self) {
+        if crate::motion::enabled() && self.ready && self.gfx.is_some() && self.theme_fade.is_none() {
+            if let Some(g) = &self.gfx {
+                g.snapshot_next();
+            }
+            self.render();
+            self.switch_fade = Some(Instant::now());
+        }
+    }
+
+    /// The switching page's column drew in `r`: the kept frame fades out there only.
+    pub(super) fn switch_fade_column(&self, g: &Gfx, r: D2D_RECT_F) {
+        if self.switch_fade.is_some() {
+            g.set_crossfade_clip(Some(r));
+        }
+    }
+
+    /// End of a frame: the kept frame's share of the column. It goes at once when no column drew (the page
+    /// closed), never over the whole window. True while it fades.
+    pub(super) fn step_switch_fade(&mut self, g: &Gfx) -> bool {
+        let Some(at) = self.switch_fade else { return false };
+        let k = crate::motion::switch_out(at);
+        if k <= 0.0 || !g.crossfade_clipped() {
+            g.set_crossfade_clip(None);
+            g.set_crossfade(0.0);
+            self.switch_fade = None;
+            return false;
+        }
+        g.set_crossfade(k);
+        true
+    }
+
     /// Puts the settings' theme in use, the window frame included.
     pub(super) fn apply_theme(&mut self) {
         self.set_accent_globals();
@@ -912,6 +949,7 @@ impl App {
             if let Some(g) = &self.gfx {
                 g.snapshot_next();
             }
+            self.switch_fade = None;
             self.render();
             self.theme_fade = Some(Instant::now());
         }
@@ -1138,8 +1176,9 @@ impl App {
         let Some(p) = &self.page else { return false };
         let t = theme::raised();
         let section = p.section;
-        let e = motion::progress(p.switched);
+        let e = motion::switch_in(p.switched);
         let off = (p.pos / g.px()).round() * g.px();
+        self.switch_fade_column(g, pane);
         let x = pane.left + PANE_LEFT;
         let w = pane.right - pane.left - PANE_LEFT - PANE_RIGHT;
         let head = rect(x, pane.top + 18.0, w, 28.0);
@@ -1169,7 +1208,9 @@ impl App {
                 g.pop_fade();
             }
         } else {
+            g.push_fade(e, 1.0, 0.0, 0.0);
             g.text(&wide(section.label()), &g.fonts.page_title, head, rgb(t.text), Align::Left);
+            g.pop_fade();
         }
         let close = rect(head.right - 30.0, head.top, 30.0, 28.0);
         if open {
@@ -1186,7 +1227,7 @@ impl App {
         let shown = D2D_RECT_F { top: view.top - room, bottom: pane.bottom - 1.0, ..view };
         g.push_clip(shown);
         g.push_fade(e, 1.0, 0.0, 0.0);
-        let mut rows = self.settings_rows(x, w, view.top - off + (1.0 - e) * 10.0, D2D_RECT_F { top: view.top, ..shown }, open);
+        let mut rows = self.settings_rows(x, w, view.top - off, D2D_RECT_F { top: view.top, ..shown }, open);
         let hits_at = self.hits.len();
         match section {
             Section::General => self.page_general(g, &mut rows, open),
@@ -1203,7 +1244,7 @@ impl App {
         self.hits.clip_since(hits_at, D2D_RECT_F { top: view.top, ..shown });
         g.pop_fade();
         g.pop_clip();
-        let used = rows.y + off - view.top + 16.0 - (1.0 - e) * 10.0;
+        let used = rows.y + off - view.top + 16.0;
         let Some(p) = &mut self.page else { return false };
         p.content_h = used;
         p.view_h = view.bottom - view.top;

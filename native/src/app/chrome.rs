@@ -795,13 +795,14 @@ impl App {
             Some(at) => {
                 let t = at.elapsed().as_secs_f32() / THEME_FADE_SECS;
                 let k = if t >= 1.0 { 0.0 } else { 1.0 - crate::motion::ease_out_soft(t) };
+                g.set_crossfade_clip(None);
                 g.set_crossfade(k);
                 if k <= 0.0 {
                     self.theme_fade = None;
                 }
                 k > 0.0
             }
-            None => false,
+            None => self.step_switch_fade(&g),
         };
         if let Err(e) = g.end() {
             crate::trace::mark(format!("present failed: {e}"));

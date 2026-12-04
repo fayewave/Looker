@@ -1,3 +1,6 @@
+3.1.146.0 2026-12-04
+- Moving between pages in Settings, subtitle styles and rename presets now fades quickly from one page to the next, instead of sliding the new page up.
+
 3.1.145.0 2026-12-04
 - Renaming several files at once now opens in its own window, so you can see your files and the rename options side by side.
 - The rename window follows what you pick in the file list: pick other files and it shows their new names straight away.

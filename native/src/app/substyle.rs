@@ -292,8 +292,9 @@ impl App {
     pub(super) fn draw_styles_content(&mut self, g: &Gfx, pane: D2D_RECT_F, open: bool) -> bool {
         let Some(p) = &self.page else { return false };
         let t = theme::raised();
-        let e = motion::progress(p.switched);
+        let e = motion::switch_in(p.switched);
         let off = (p.pos / g.px()).round() * g.px();
+        self.switch_fade_column(g, pane);
         let (picked_scene, last_rect) = (p.scene, p.preview_rect);
         let pv = p.preview.as_ref().map(|pv| (pv.bitmap.clone(), pv.w, pv.h, pv.pad));
         let x = pane.left + PANE_LEFT;
@@ -390,14 +391,14 @@ impl App {
         let view = D2D_RECT_F { left: pane.left, top: sy + 26.0 + 10.0, right: pane.right, bottom: pane.bottom - 12.0 - fh };
         g.push_clip(view);
         g.push_fade(e, 1.0, 0.0, 0.0);
-        let mut rows = self.settings_rows(x, w, view.top - off + (1.0 - e) * 10.0, view, open);
+        let mut rows = self.settings_rows(x, w, view.top - off, view, open);
         let hits_at = self.hits.len();
         self.style_rows(g, &mut rows, &style, open);
         self.keep_cards(&mut rows, hits_at, open);
         self.hits.clip_since(hits_at, view);
         g.pop_fade();
         g.pop_clip();
-        let used = rows.y + off - view.top + 16.0 - (1.0 - e) * 10.0;
+        let used = rows.y + off - view.top + 16.0;
         let Some(p) = &mut self.page else { return moving };
         p.content_h = used;
         p.view_h = view.bottom - view.top;

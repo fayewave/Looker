@@ -319,6 +319,9 @@ pub struct Gfx {
     snap_request: std::cell::Cell<bool>,
     snapshot: std::cell::RefCell<Option<(ID3D11Texture2D, ID2D1Bitmap1, (u32, u32, i32, u32))>>,
     crossfade: std::cell::Cell<f32>,
+    /// Where this frame lays the kept copy over (`set_crossfade_clip`, in untransformed DIPs; taken each frame):
+    /// a page switch fades out only the page's column. None: the whole frame.
+    crossfade_clip: std::cell::Cell<Option<D2D_RECT_F>>,
     /// `frost`'s copy of what's under a floating bar (grown as larger ones are asked for), and whether it failed.
     frost_copy: std::cell::RefCell<Option<(ID3D11Texture2D, ID2D1Bitmap1, (u32, u32, i32))>>,
     frost_failed: std::cell::Cell<bool>,
@@ -519,6 +522,7 @@ impl Gfx {
                 snap_request: std::cell::Cell::new(false),
                 snapshot: std::cell::RefCell::new(None),
                 crossfade: std::cell::Cell::new(0.0),
+                crossfade_clip: std::cell::Cell::new(None),
                 frost_copy: Default::default(),
                 frost_failed: Default::default(),
                 layers: Default::default(),
@@ -1060,12 +1064,34 @@ impl Gfx {
         }
     }
 
+    /// This frame lays the kept copy over `r` only (as drawn under the current transform, which must only scale
+    /// and move), or over the whole frame. Asked for each frame: `end` lets it go.
+    pub fn set_crossfade_clip(&self, r: Option<D2D_RECT_F>) {
+        let r = r.map(|r| unsafe {
+            let mut m = windows_numerics::Matrix3x2::identity();
+            self.dev.dc.GetTransform(&mut m);
+            D2D_RECT_F {
+                left: r.left * m.M11 + m.M31,
+                top: r.top * m.M22 + m.M32,
+                right: r.right * m.M11 + m.M31,
+                bottom: r.bottom * m.M22 + m.M32,
+            }
+        });
+        self.crossfade_clip.set(r);
+    }
+
+    /// A clip was asked for this frame (a page's column drew while switching).
+    pub fn crossfade_clipped(&self) -> bool {
+        self.crossfade_clip.get().is_some()
+    }
+
     /// At the end of a frame, with the whole frame in the swap chain's buffer (under scRGB the UI is laid over by
     /// now): keeps a copy if asked, or lays the kept one over at `crossfade`. A copy of another size (the window
     /// resized meanwhile) is dropped.
     unsafe fn crossfade_frame(&self) -> Result<()> {
         let take = self.snap_request.replace(false);
         let k = self.crossfade.get();
+        let clip = self.crossfade_clip.take();
         if !take && (k <= 0.0 || self.snapshot.borrow().is_none()) {
             return Ok(());
         }
@@ -1112,7 +1138,13 @@ impl Gfx {
                 if !fits {
                     *self.snapshot.borrow_mut() = None;
                 } else if let Some((_, bmp, _)) = self.snapshot.borrow().as_ref() {
+                    if let Some(c) = clip {
+                        dc.PushAxisAlignedClip(&c, D2D1_ANTIALIAS_MODE_ALIASED);
+                    }
                     dc.DrawBitmap(bmp, None, k, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+                    if clip.is_some() {
+                        dc.PopAxisAlignedClip();
+                    }
                 }
             }
             dc.SetTransform(&prev);

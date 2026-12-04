@@ -195,6 +195,9 @@ impl App {
 
     /// Preset `i` picked (the question about unsaved changes already answered).
     fn preset_pick_now(&mut self, list: PresetList, i: usize) {
+        if self.preset_page_open(list) && (list == PresetList::Rename || self.page_settled()) {
+            self.begin_switch_fade();
+        }
         match list {
             PresetList::SubStyles => {
                 self.settings.subtitle_style = i;

@@ -863,6 +863,9 @@ pub struct App {
     viewer_due: Option<(PathBuf, std::time::Instant)>,
     /// A theme change fading in, since when (app/page.rs `apply_theme`, `chrome.rs` `render`).
     theme_fade: Option<std::time::Instant>,
+    /// A page switch's fade (Settings' sections, the preset pages): when it was made, the frame before it kept
+    /// (`begin_switch_fade`); its page's column lays that frame over itself fading out (`motion::switch_out`).
+    switch_fade: Option<std::time::Instant>,
 
     hits: ui::Hits<Hit>,
     fades: ui::Fades<Hit>,
@@ -2052,6 +2055,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             first_image_traced: false,
             viewer_due: None,
             theme_fade: None,
+            switch_fade: None,
             hits: ui::Hits::new(),
             fades: ui::Fades::new(),
             menu: None,

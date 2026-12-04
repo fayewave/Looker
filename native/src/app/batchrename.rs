@@ -555,6 +555,7 @@ impl App {
         self.end_preset_frame(&g, frame);
         g.pop_fade();
         let overlays = self.draw_overlays(&g);
+        let switching = self.step_switch_fade(&g);
         if let Err(e) = g.end() {
             crate::trace::mark(format!("present failed: {e}"));
         }
@@ -564,7 +565,7 @@ impl App {
         if let Some(t) = texts {
             self.a11y_publish(t, 0, 0);
         }
-        if moving || overlays || self.fades.moving || crate::ui::caret_trail_moving() {
+        if moving || overlays || switching || self.fades.moving || crate::ui::caret_trail_moving() {
             self.invalidate();
         }
     }
@@ -577,7 +578,8 @@ impl App {
         let dirty = self.rename_dirty();
         self.draw_preset_head(g, PresetList::Rename, rect(x, pane.top + 18.0, w, 28.0), open);
         let Some(b) = &self.batch else { return false };
-        let e = motion::progress(b.switched);
+        let e = motion::switch_in(b.switched);
+        self.switch_fade_column(g, pane);
         let (changes, can) = (b.changes(), b.can_rename());
         let labels: [&'static str; 4] = std::array::from_fn(|i| b.toggle_label(i));
         g.text(&wide(&b.whereabouts()), &g.fonts.caption, rect(x, pane.top + 48.0, w, 18.0), rgb(t.label), Align::Left);
@@ -613,12 +615,11 @@ impl App {
         g.pop_clip();
         let mut moving = f > 0.0 && f < 1.0;
 
-        // The options, easing in when another preset is picked.
-        let rise = (1.0 - e) * 10.0;
+        // The options, fading in when another preset is picked.
         let body = rect(pane.left, pane.top + 74.0, pane.right - pane.left, (foot_top - 12.0 - pane.top - 74.0).max(0.0));
         g.push_clip(body);
         g.push_fade(e, 1.0, 0.0, 0.0);
-        let mut cy = body.top + rise;
+        let mut cy = body.top;
         let mut heads = [rect(0.0, 0.0, 0.0, 0.0); 2];
         let mut fields = [rect(0.0, 0.0, 0.0, 0.0); 2];
         for i in 0..2 {
