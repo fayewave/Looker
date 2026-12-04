@@ -1621,7 +1621,7 @@ fn quarter_turns(turns: u8, cx: f32, cy: f32) -> windows_numerics::Matrix3x2 {
 /// mark in the logo's colour, nothing inside it). The plate is the icon's commonest opaque colour, the eyes the
 /// commonest one far from it (black or white, whichever the icon file has); each pixel's place between the two says
 /// how much plate it is, which becomes its alpha.
-fn tinted_icon(g: &Gfx, i: &crate::imaging::Decoded, colour: u32) -> Option<ID2D1Bitmap1> {
+pub(super) fn tinted_icon(g: &Gfx, i: &crate::imaging::Decoded, colour: u32) -> Option<ID2D1Bitmap1> {
     let mut px = i.frames[0].pixels.clone();
     let mut counts = std::collections::HashMap::new();
     for p in px.chunks_exact(4).filter(|p| p[3] == 255) {

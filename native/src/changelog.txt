@@ -1,3 +1,6 @@
+3.1.147.0 2026-12-04
+- The batch rename window has its name in its title bar, with Looker's icon beside it.
+
 3.1.146.0 2026-12-04
 - Moving between pages in Settings, subtitle styles and rename presets now fades quickly from one page to the next, instead of sliding the new page up.
 

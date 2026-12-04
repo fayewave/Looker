@@ -1985,7 +1985,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
     unsafe {
         let r = placement.rect;
         let title = match &rename {
-            Some(_) => "Rename items - Looker".into(),
+            Some(_) => "Batch rename - Looker".into(),
             None => path.as_ref().map(|p| file_name(p)).unwrap_or_else(|| "Looker".into()),
         };
         let hwnd = CreateWindowExW(

@@ -554,6 +554,7 @@ impl App {
         let moving = self.draw_batch_column(&g, pane, true);
         self.end_preset_frame(&g, frame);
         g.pop_fade();
+        self.draw_rename_title(&g);
         let overlays = self.draw_overlays(&g);
         let switching = self.step_switch_fade(&g);
         if let Err(e) = g.end() {
@@ -567,6 +568,28 @@ impl App {
         }
         if moving || overlays || switching || self.fades.moving || crate::ui::caret_trail_moving() {
             self.invalidate();
+        }
+    }
+
+    /// The window's title row: Looker's icon in the corner, where an explorer window has it, and
+    /// "Batch rename" beside it, as a Looker View window shows its file's name. Neither is a button.
+    fn draw_rename_title(&mut self, g: &Gfx) {
+        let t = theme::raised();
+        if self.icon_tint != t.text {
+            self.icon = self.icon_pixels.as_ref().and_then(|i| super::chrome::tinted_icon(g, i, t.text));
+            self.icon_tint = t.text;
+        }
+        let s = TITLE_ICON;
+        let (cx, cy) = (super::explorer_view::RAIL_W / 2.0, TITLE_H / 2.0);
+        if let Some(icon) = &self.icon {
+            g.draw_bitmap(icon, rect(g.snap(cx - s / 2.0), g.snap(cy - s / 2.0), s, s), 1.0);
+        }
+        let (w, _) = self.size_dip();
+        let left = cx + TITLE_ICON_BUTTON / 2.0 + 6.0;
+        let right = w - 3.0 * CAPTION_W - 8.0;
+        if right - left > 40.0 {
+            let fg = if self.active { rgb(t.text) } else { rgb(t.placeholder) };
+            g.text(&wide("Batch rename"), &g.fonts.body, rect(left, 0.0, right - left, TITLE_H), fg, Align::Left);
         }
     }
 
