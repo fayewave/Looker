@@ -1,3 +1,6 @@
+3.1.149.0 2026-12-04
+- Subtitle styles opens as a panel over the window again, like Settings, instead of taking over the whole window. Its name is no longer in the title bar.
+
 3.1.148.0 2026-12-04
 - The subtitle styles page shows its name in the title bar too, with Looker's icon beside it.
 

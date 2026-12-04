@@ -1,8 +1,8 @@
-//! Named presets down the left of a full-window page, the rest of the page the picked one's settings
-//! (the batch rename page as the Subtitle styles page, on one system so both can be tweaked together).
-//! `PresetList` says whose list: the Subtitle styles (`substyle.rs`, inside the Settings page's `Mode::Styles`) or
-//! the batch rename presets (`batchrename.rs`). Shared here: the page's frame (the window's title row with Windows'
-//! buttons, growing in from the middle), the sidebar (a row per preset, dragged to sort, right-click: Rename,
+//! Named presets down the left of a page, the rest of the page the picked one's settings (the
+//! batch rename page as the Subtitle styles page, on one system so both can be tweaked together). `PresetList` says
+//! whose list: the Subtitle styles (`substyle.rs`, in the Settings card as its `Mode::Styles`: a floating panel
+//! again since 3.1.149.0) or the batch rename presets (`batchrename.rs`, its own window). Shared here: the batch
+//! rename window's frame (its title row with Windows' buttons), the sidebar (a row per preset, dragged to sort, right-click: Rename,
 //! Duplicate, Delete; New under them), the head (the name, Rename/Duplicate/Delete, Close), the footer's unsaved
 //! changes (Discard, Save), and the Save/Discard/Cancel question before leaving unsaved changes. What differs per
 //! list (where the presets live, what a draft is, what New starts from) is in the `preset_*` primitives below.
@@ -549,7 +549,7 @@ impl App {
 
     // --- Drawing ---------------------------------------------------------------------------------------------
 
-    /// The page over the whole window, `k` of the way in (a full-window page, not a card): the
+    /// The batch rename window's page over the whole window, `k` of the way in: the
     /// window's title row (its empty space drags the window; `surface` covers the rest, modal), the sidebar's room
     /// down the left, the column centred in the rest, no wider than `COLUMN_MAX`. Returns the sidebar's and the
     /// column's rectangles; `end_preset_frame` after drawing them.

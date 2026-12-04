@@ -217,8 +217,8 @@ pub(super) struct Page {
     pub(super) shown: Ease<1>,
     section: Section,
     pub(super) switched: Instant,
-    /// When the Subtitle styles page came on (opened, or Settings turned into it): it slides in from the right.
-    pub(super) styles_at: Instant,
+    /// Settings and the Subtitle styles swapped in the card: the switch's fade covers the whole card, sidebar too.
+    pub(super) switch_card: bool,
     /// The rows' scroll: where it's going, and where it is, how fast, and when that was (a spring).
     pub(super) target: f32,
     pub(super) pos: f32,
@@ -263,7 +263,7 @@ impl Page {
             shown,
             section,
             switched: now - std::time::Duration::from_secs(1),
-            styles_at: now,
+            switch_card: false,
             target: 0.0,
             pos: 0.0,
             vel: 0.0,
@@ -571,6 +571,10 @@ impl App {
         self.close_menu();
         self.hide_tooltip();
         self.pressed = None;
+        let swap = self.page.as_ref().is_some_and(|p| p.mode != Mode::Settings) && self.page_settled();
+        if swap {
+            self.begin_switch_fade();
+        }
         match &mut self.page {
             // Reopened on its way out: it comes back from where it is.
             Some(p) => {
@@ -578,6 +582,7 @@ impl App {
                 p.held = false;
                 p.shown.set([1.0], Instant::now());
                 if p.mode != Mode::Settings {
+                    p.switch_card = swap;
                     p.mode = Mode::Settings;
                     p.section = section;
                     p.switched = Instant::now();
@@ -661,12 +666,6 @@ impl App {
             p.vel = 0.0;
         }
         self.invalidate();
-    }
-
-    /// How far the subtitle styles page shows (0 to 1), for the title row to be its title.
-    pub(super) fn styles_title_k(&self) -> f32 {
-        let Some(p) = self.page.as_ref().filter(|p| p.mode == Mode::Styles) else { return 0.0 };
-        p.shown.value(Instant::now())[0].min(motion::progress(p.styles_at)).clamp(0.0, 1.0)
     }
 
     /// The Settings card is all the way in (and taking input).
@@ -1081,9 +1080,6 @@ impl App {
         let window = rect(0.0, 0.0, w, h);
         g.blur_backdrop(BACKDROP_BLUR * back);
         g.fill(window, gfx::rgba(0x000000, 0.5 * back));
-        if self.styles_shown() {
-            return self.draw_styles_full(g, shown, open, moving);
-        }
         let body = rect(0.0, TITLE_H, w, h - TITLE_H);
         let cw =((body.right - body.left) * CARD_SHARE_W).clamp(CARD_W, CARD_MAX_W).min(body.right - body.left - 32.0).max(480.0);
         let ch = ((body.bottom - body.top) * CARD_SHARE_H).clamp(CARD_H, CARD_MAX_H).min(body.bottom - body.top - 64.0).max(240.0);
@@ -1101,26 +1097,25 @@ impl App {
         ui::stroke(g, card, 10.0, rgb(t.divider));
         let side = rect(card.left, card.top, SIDEBAR_W, ch);
         let pane = D2D_RECT_F { left: side.right + 1.0, ..card };
-        self.draw_page_sidebar(g, side, open);
-        moving |= self.draw_page_content(g, pane, open);
+        // The Subtitle styles share the card (a floating panel again, as before 3.1.76.0's
+        // full-window page), its styles down the left.
+        if self.styles_shown() {
+            self.draw_preset_sidebar(g, super::presets::PresetList::SubStyles, side, open);
+            moving |= self.draw_styles_content(g, pane, open);
+        } else {
+            self.draw_page_sidebar(g, side, open);
+            moving |= self.draw_page_content(g, pane, open);
+        }
+        if let Some(p) = &mut self.page
+            && p.switch_card
+        {
+            if self.switch_fade.is_some() {
+                g.set_crossfade_clip(Some(card));
+            } else {
+                p.switch_card = false;
+            }
+        }
         moving |= self.draw_accent_picker(g, card);
-        g.pop_fade();
-        moving
-    }
-
-    /// The Subtitle styles over the whole window (a full-window page, not a card): the window's
-    /// title row with Windows' buttons (its empty space drags the window), the styles down the left, the picked
-    /// style's column centred in the rest, no wider than `STYLES_COLUMN_MAX`.
-    fn draw_styles_full(&mut self, g: &mut Gfx, shown: f32, open: bool, mut moving: bool) -> bool {
-        // Settings turned into it grows in the same way.
-        let came = self.page.as_ref().map_or(1.0, |p| motion::progress(p.styles_at));
-        moving |= came < 1.0;
-        let (frame, side, pane) = self.begin_preset_frame(g, shown.min(came), open, Hit::PageSurface, Hit::PageCard);
-        self.draw_preset_sidebar(g, super::presets::PresetList::SubStyles, side, open);
-        moving |= self.draw_styles_content(g, pane, open);
-        self.end_preset_frame(g, frame);
-        let (w, h) = self.size_dip();
-        moving |= self.draw_accent_picker(g, rect(0.0, TITLE_H, w, h - TITLE_H));
         g.pop_fade();
         moving
     }

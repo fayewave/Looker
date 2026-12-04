@@ -1,5 +1,5 @@
-//! The Subtitle styles page: the Settings page's blur, fade, scroll and modality (`page.rs`'s `Mode::Styles`) over
-//! the whole window, the styles down the left (`presets.rs`, shared with the batch rename page: it opens on the
+//! The Subtitle styles page: the Settings card (`page.rs`'s `Mode::Styles`: its blur, fade, scroll and modality; a
+//! floating panel again since 3.1.149.0, 2026-12-04, after the full-window page of 3.1.76.0), the styles down the left (`presets.rs`, shared with the batch rename page: it opens on the
 //! video's; picking one puts it on the video showing, as the Subtitles menu does; right-click: Rename, Duplicate,
 //! Delete, Use as default) with New style under them, its column the picked style: a preview of a video frame with
 //! two lines of subtitle on it (the video playing, or a valley or a coast), then the style's settings. Changes go to
@@ -59,13 +59,18 @@ impl App {
         self.close_menu();
         self.hide_tooltip();
         self.pressed = None;
+        // Settings turning into it: the card's contents fade across (`begin_switch_fade`, the whole card).
+        let swap = self.page.as_ref().is_some_and(|p| p.mode != Mode::Styles) && self.page_settled();
+        if swap {
+            self.begin_switch_fade();
+        }
         match &mut self.page {
             Some(p) => {
                 p.open = true;
                 p.shown.set([1.0], std::time::Instant::now());
                 if p.mode != Mode::Styles {
                     p.draft = None;
-                    p.styles_at = std::time::Instant::now();
+                    p.switch_card = swap;
                     p.mode = Mode::Styles;
                     p.switched = std::time::Instant::now();
                     p.target = 0.0;
