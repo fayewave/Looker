@@ -9,6 +9,7 @@
 
 mod app;
 mod audio;
+mod changelog;
 mod clipboard;
 mod code;
 mod colour;

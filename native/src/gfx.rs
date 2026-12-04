@@ -2131,6 +2131,19 @@ impl Gfx {
         self.metrics(s, fmt, width, 10_000.0, LayoutKind::Plain).map_or(0.0, |m| m.height)
     }
 
+    /// `measure_height` without keeping the layout: for measuring many texts once (Settings > What's New), which
+    /// would fill the layout cache with ones never drawn.
+    pub fn measure_height_once(&self, s: &[u16], fmt: &IDWriteTextFormat, width: f32) -> f32 {
+        unsafe {
+            let Ok(l) = self.text.dwrite.CreateTextLayout(s, fmt, width.max(1.0), 10_000.0) else { return 0.0 };
+            let mut m = DWRITE_TEXT_METRICS::default();
+            if l.GetMetrics(&mut m).is_err() {
+                return 0.0;
+            }
+            m.height
+        }
+    }
+
     /// A single-line, left-aligned layout of `s`, `height` tall (text vertically centred): for text boxes,
     /// which need caret positions and hit-testing.
     pub fn layout(&self, s: &[u16], fmt: &IDWriteTextFormat, height: f32) -> Option<IDWriteTextLayout> {

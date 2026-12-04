@@ -143,11 +143,13 @@ pub(super) enum Section {
     Pro,
     /// The version, updates, links and licences.
     About,
+    /// Every release's changes, newest first (`changelog.rs`).
+    WhatsNew,
 }
 
 impl Section {
     /// Looker Pro last, under a divider of its own.
-    pub const ALL: [Section; 8] = [Section::General, Section::Explorer, Section::Viewer, Section::Video, Section::Appearance, Section::Advanced, Section::About, Section::Pro];
+    pub const ALL: [Section; 9] = [Section::General, Section::Explorer, Section::Viewer, Section::Video, Section::Appearance, Section::Advanced, Section::About, Section::WhatsNew, Section::Pro];
 
     fn label(self) -> &'static str {
         match self {
@@ -159,6 +161,7 @@ impl Section {
             Section::Advanced => "Advanced",
             Section::Pro => "Looker Pro",
             Section::About => "About",
+            Section::WhatsNew => "What's New",
         }
     }
 
@@ -172,6 +175,7 @@ impl Section {
             Section::Advanced => 0xE9E9,
             Section::Pro => 0xE734,
             Section::About => 0xE946,
+            Section::WhatsNew => 0xE81C,
         }
     }
 }
@@ -238,6 +242,15 @@ pub(super) struct Page {
     pub(super) draft: Option<crate::substyle::SubStyle>,
     /// Where each row's card was drawn last frame (`Rows::cards`): the one under the pointer lights up.
     pub(super) cards: Vec<D2D_RECT_F>,
+    /// What's New's measured cards, for the width and text size they were measured at.
+    notes: Option<Notes>,
+}
+
+/// What's New's layout: each release's card height and its changes' wrapped heights, measured once for a width,
+/// text size and DPI (several hundred releases: measuring them every frame would cost more than drawing).
+struct Notes {
+    key: (f32, f32, f32),
+    cards: Vec<(f32, Vec<f32>)>,
 }
 
 impl Page {
@@ -268,6 +281,7 @@ impl Page {
             preview: None,
             draft: None,
             cards: Vec::new(),
+            notes: None,
         }
     }
 
@@ -1216,6 +1230,7 @@ impl App {
             Section::Advanced => self.page_advanced(g, &mut rows, open),
             Section::Pro => self.page_pro(g, &mut rows, open),
             Section::About => self.page_about(g, &mut rows, open),
+            Section::WhatsNew => self.page_whats_new(g, &mut rows, shown),
         }
         self.keep_cards(&mut rows, hits_at, open);
         self.hits.clip_since(hits_at, D2D_RECT_F { top: view.top, ..shown });
@@ -1516,6 +1531,54 @@ impl App {
             g.draw_bitmap(&bmp, r, 0.55 + 0.45 * hov);
         }
         rows.y += super::landing::VEIL_H + 24.0;
+    }
+
+    /// Every release's changes, newest first, a card each: the version and its date on top, the changes under it.
+    /// Measured once (`Notes`); only the cards inside `view` are drawn.
+    fn page_whats_new(&mut self, g: &Gfx, rows: &mut Rows, view: D2D_RECT_F) {
+        const PAD_Y: f32 = 13.0;
+        const BULLET_W: f32 = 14.0;
+        const CHANGE_GAP: f32 = 5.0;
+        let t = theme::raised();
+        let releases = crate::changelog::releases();
+        let inner = rows.w - ROW_CARD_PAD * 2.0;
+        let text_w = (inner - BULLET_W).max(80.0);
+        let head_h = crate::gfx::tsr(19.0);
+        let key = (rows.w, crate::gfx::tsr(100.0), g.dpi);
+        let Some(p) = &mut self.page else { return };
+        if p.notes.as_ref().is_none_or(|n| n.key != key) {
+            let cards = releases
+                .iter()
+                .map(|r| {
+                    let lines: Vec<f32> = r.changes.iter().map(|c| g.measure_height_once(&wide(c), &g.fonts.caption_wrap, text_w).ceil()).collect();
+                    let h = PAD_Y * 2.0 + head_h + 4.0 + lines.iter().sum::<f32>() + CHANGE_GAP * lines.len().saturating_sub(1) as f32;
+                    (h, lines)
+                })
+                .collect();
+            p.notes = Some(Notes { key, cards });
+        }
+        let Some(notes) = &p.notes else { return };
+        let mut y = rows.y;
+        for (r, (h, lines)) in releases.iter().zip(&notes.cards) {
+            if y + h >= view.top && y <= view.bottom {
+                let card = rect(rows.x, y, rows.w, *h);
+                row_card(g, card, 0.0);
+                let x = rows.x + ROW_CARD_PAD;
+                let top = y + PAD_Y;
+                g.text(&wide(r.version), &g.fonts.body, rect(x, top, inner * 0.5, head_h), rgb(t.text), Align::Left);
+                g.text(&wide(&r.date), &g.fonts.caption, rect(x + inner * 0.5, top, inner * 0.5, head_h), rgb(t.label), Align::Right);
+                let mut ly = top + head_h + 4.0;
+                for (c, lh) in r.changes.iter().zip(lines) {
+                    if ly + lh >= view.top && ly <= view.bottom {
+                        g.text(&[0x2022], &g.fonts.caption_wrap, rect(x + 2.0, ly, BULLET_W, *lh), rgb(t.label), Align::Left);
+                        g.text(&wide(c), &g.fonts.caption_wrap, rect(x + BULLET_W, ly, text_w, *lh), rgb(t.text), Align::Left);
+                    }
+                    ly += lh + CHANGE_GAP;
+                }
+            }
+            y += h + ROW_CARD_GAP;
+        }
+        rows.y = y;
     }
 
     /// The text size: VEIL Transient's stepper, − 100% +, in 5 % steps (the menus' Height stepper, at a row's size).
