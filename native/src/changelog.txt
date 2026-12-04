@@ -1,3 +1,6 @@
+3.1.151.0 2026-12-04
+- Right-click the Bookmarks heading and pick Add File Explorer's pinned folders to bring in the folders you pinned to Quick access, in the same order. Folders already in the sidebar aren't added twice.
+
 3.1.150.0 2026-12-04
 - In a folder's right-click menu, Add bookmark now sits with Add to favourites and the colour labels.
 

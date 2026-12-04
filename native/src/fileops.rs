@@ -86,6 +86,8 @@ pub enum Done {
     Fetched(Result<(PathBuf, PathBuf), String>),
     /// The list's "Sign in…" for a share: signed in (true), cancelled (false), or why not.
     SignedIn(Result<bool, String>),
+    /// The folders pinned to File Explorer's Quick access, for the Bookmarks heading's import (`shellplace`).
+    QuickAccess(Vec<PathBuf>),
     /// Paste edits onto photos picked in the explorer (app/batchedit.rs).
     EditsPasted(crate::app::PasteResult),
 }

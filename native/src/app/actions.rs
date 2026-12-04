@@ -753,6 +753,7 @@ impl App {
             Done::RenamedMany { pairs, failed, origin } => self.on_renamed_many(pairs, failed, origin),
             Done::EditsPasted(r) => self.on_edits_pasted(r),
             Done::SignedIn(r) => self.on_signed_in(r),
+            Done::QuickAccess(pins) => self.on_quick_access(pins),
             Done::BinDone { what, result } => self.on_bin_done(what, result),
             Done::Fetched(r) => self.on_fetched(r),
             Done::Shortcuts { dest, made, failed, origin } => self.on_shortcuts(dest, made, failed, origin),

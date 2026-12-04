@@ -558,6 +558,18 @@ impl Settings {
         }
     }
 
+    /// Adds `pins` (File Explorer's Quick access, in its order) to the end of the bookmarks, leaving out any already
+    /// bookmarked and any in `skip` (the sidebar's Places shows those). Returns how many went in.
+    pub fn import_bookmarks(&mut self, pins: &[PathBuf], skip: &[PathBuf]) -> usize {
+        let before = self.bookmarks.len();
+        for p in pins {
+            if !self.is_bookmarked(p) && !skip.iter().any(|s| same_file(s, p)) {
+                self.bookmarks.push(p.clone());
+            }
+        }
+        self.bookmarks.len() - before
+    }
+
     /// While the theme follows Windows, picks the dark or light one to match its app mode. True if that changed
     /// the theme (VEIL's screenshot app's).
     pub fn follow_windows(&mut self) -> bool {
@@ -1288,6 +1300,19 @@ fn order_list(v: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Quick access's pins go in after the bookmarks already there, in their order, once each, without the Places.
+    #[test]
+    fn imports_quick_access_pins() {
+        let mut s = Settings::default();
+        s.bookmarks = vec![PathBuf::from(r"F:\Code")];
+        let pins: Vec<PathBuf> = [r"C:\Users\me\Downloads", r"f:\code", r"\\nas", "::recyclebin", r"E:\Games"].iter().map(PathBuf::from).collect();
+        assert_eq!(s.import_bookmarks(&pins, &[PathBuf::from(r"C:\Users\me\Downloads")]), 3);
+        let want: Vec<PathBuf> = [r"F:\Code", r"\\nas", "::recyclebin", r"E:\Games"].iter().map(PathBuf::from).collect();
+        assert_eq!(s.bookmarks, want);
+        assert_eq!(s.import_bookmarks(&pins, &[]), 1, "only Downloads is left");
+        assert_eq!(s.import_bookmarks(&pins, &[]), 0);
+    }
 
     /// The welcome shows once to everyone: no file and a file from before the welcome have seen nothing, and what's
     /// seen is kept.

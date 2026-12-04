@@ -211,6 +211,35 @@ pub fn empty(owner: isize) -> Result<(), String> {
     unsafe { SHEmptyRecycleBinW(Some(HWND(owner as _)), None, SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI) }.map_err(|e| why(&e))
 }
 
+// --- File Explorer's Quick access ----------------------------------------------------------------------------
+
+/// System.Home.IsPinned: true for the folders pinned to Quick access, false for the ones it lists as frequent.
+const PKEY_HOME_IS_PINNED: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x30c8eef4_a832_41e2_ab32_e3c3ca28fd29), pid: 4 };
+/// Explorer's Frequent Places folder: Quick access's folders, pinned ones first in the order they're pinned in.
+const FREQUENT_PLACES: &str = "shell:::{3936E9E4-D92C-4EEE-A85A-BC16D5EA0819}";
+
+/// The folders pinned to File Explorer's Quick access, in its order, as bookmarks would hold them: a folder's path
+/// (shares' `\\server\…` too), the Recycle Bin as `explorer::BIN_TARGET`. Shell-only places (This PC, libraries)
+/// are left out. Empty if Windows has no such list. Reads only names and one property: nothing is downloaded.
+pub fn quick_access_pins() -> Vec<PathBuf> {
+    com();
+    let Ok(qa) = (unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(FREQUENT_PLACES), None) }) else { return Vec::new() };
+    let mut out = Vec::new();
+    for item in children(&qa).unwrap_or_default() {
+        let pinned = item.cast::<IShellItem2>().is_ok_and(|i2| unsafe { i2.GetBool(&PKEY_HOME_IS_PINNED) }.is_ok_and(|b| b.as_bool()));
+        if !pinned || !is_folder(&item) {
+            continue;
+        }
+        let Some(parsing) = name_of(&item, SIGDN_DESKTOPABSOLUTEPARSING) else { continue };
+        if parsing.eq_ignore_ascii_case(RECYCLE_BIN_PARSING) {
+            out.push(PathBuf::from(crate::explorer::BIN_TARGET));
+        } else if !parsing.starts_with("::") {
+            out.push(PathBuf::from(parsing));
+        }
+    }
+    out
+}
+
 // --- Phones and cameras --------------------------------------------------------------------------------------
 
 /// This PC's devices that aren't drives: phones, cameras, media players (MTP), each a row at the shell's name for it.
@@ -290,6 +319,17 @@ pub fn fetch(parsing: &str, name: &str, dir: &Path) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Read-only: `cargo test --release -- --ignored --nocapture reads_quick_access_pins` lists the pins.
+    #[test]
+    #[ignore]
+    fn reads_quick_access_pins() {
+        let pins = quick_access_pins();
+        for p in &pins {
+            println!("pinned: {}", p.display());
+        }
+        assert!(!pins.is_empty(), "this machine has folders pinned to Quick access");
+    }
 
     /// Reads (never changes) this machine's Recycle Bin and devices. Run: `cargo test --release -- --ignored
     /// --nocapture reads_shell_places`.

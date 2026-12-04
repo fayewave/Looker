@@ -1213,6 +1213,7 @@ impl App {
                 self.explorer_filter_changed();
             }
             (Action::ResetSectionOrder(sec), _) => self.reset_section_order(sec),
+            (Action::ImportQuickAccess, _) => self.import_quick_access(),
             (Action::ToggleDriveSpace, _) => {
                 // The bars fold away (or open out) with their rows' extra room (`draw_sidebar`'s `drive_space`).
                 self.settings.sidebar_drive_space = !self.settings.sidebar_drive_space;

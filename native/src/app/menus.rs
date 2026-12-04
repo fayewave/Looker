@@ -111,6 +111,8 @@ pub(super) enum Action {
     /// The whole filter emptied, typed words too (shown when it has some).
     ClearFilterAll,
     ResetSectionOrder(crate::explorer::SideSection),
+    /// The Bookmarks heading's "Add File Explorer's pinned folders": Quick access's pins added as bookmarks.
+    ImportQuickAccess,
     /// The view menu's Folder sizes (`foldersize.rs`, Looker Pro).
     ToggleFolderSizes,
     /// A search result's: its folder opened with it selected.

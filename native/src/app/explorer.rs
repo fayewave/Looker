@@ -4637,6 +4637,7 @@ impl App {
             SideSection::Storage => !self.settings.storage_order.is_empty(),
             SideSection::Network => !self.settings.network_order.is_empty(),
             SideSection::Collections => !self.settings.collection_order.is_empty(),
+            SideSection::Bookmarks => false,
             _ => return,
         };
         let closed = self.settings.sidebar_closed.contains(&sec);
@@ -4645,11 +4646,40 @@ impl App {
             // The drives' space bars, a tick as the view menu's toggles.
             e.push(crate::ui::Entry::Item(crate::ui::MenuItem { locked: false, icon: None, tint: None, action: super::menus::Action::ToggleDriveSpace, glyph: Some(0xEDA2), label: "Drive space".into(), accel: None, check: Some(self.settings.sidebar_drive_space), enabled: true, current: false }));
         }
-        e.extend([
-            crate::ui::Entry::Separator,
-            super::explorer_ops::item(super::menus::Action::ResetSectionOrder(sec), 0xE72C, "Reset to default", None, custom),
-        ]);
+        e.push(crate::ui::Entry::Separator);
+        if sec == SideSection::Bookmarks {
+            // File Explorer's Quick access pins, once: its order is kept; rows drag as any bookmark.
+            e.push(super::explorer_ops::item(super::menus::Action::ImportQuickAccess, 0xE896, "Add File Explorer's pinned folders", None, true));
+        } else {
+            e.push(super::explorer_ops::item(super::menus::Action::ResetSectionOrder(sec), 0xE72C, "Reset to default", None, custom));
+        }
         self.show_menu(super::menus::MenuKind::SideHeader(sec), e, x, y);
+    }
+
+    /// The Bookmarks heading's import: Quick access is read on a thread of its own (the shell), then
+    /// `on_quick_access` adds what's new.
+    pub(super) fn import_quick_access(&mut self) {
+        crate::fileops::spawn(self.hwnd, true, || crate::fileops::Done::QuickAccess(crate::shellplace::quick_access_pins()));
+    }
+
+    /// Quick access's pins added at the end of the bookmarks, once each; the sidebar's Places (Desktop, Downloads...)
+    /// are left out, as they're there already.
+    pub(super) fn on_quick_access(&mut self, pins: Vec<PathBuf>) {
+        let places: Vec<PathBuf> = explorer::known_places().into_iter().map(|(_, p, _)| p).collect();
+        let added = self.settings.import_bookmarks(&pins, &places);
+        if added > 0 {
+            self.settings.sidebar_closed.retain(|s| *s != SideSection::Bookmarks);
+            settings::save(&self.settings);
+            self.explorer.row_anim_until = Instant::now() + std::time::Duration::from_millis(400);
+        }
+        let msg = match (added, pins.is_empty()) {
+            (0, true) => "File Explorer has no folders pinned to Quick access".to_string(),
+            (0, false) => "Every folder pinned in File Explorer is already in your sidebar".to_string(),
+            (1, _) => "Added 1 folder from File Explorer".to_string(),
+            (n, _) => format!("Added {n} folders from File Explorer"),
+        };
+        self.show_toast(&msg, false);
+        self.invalidate();
     }
 
     /// Reset to default: the section's rows in their own order again.
