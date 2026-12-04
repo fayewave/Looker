@@ -16,6 +16,8 @@ use std::sync::{Arc, Mutex};
 use super::*;
 use crate::fileops::{self, Done};
 use crate::imaging::archive as arc;
+use crate::ui::{Entry, MenuItem};
+use super::menus::Action;
 
 pub(super) const TIMER_EXTRACT: usize = 15;
 
@@ -239,6 +241,103 @@ impl App {
             }
             Err(e) if e == "cancelled" => self.show_toast("Compressing cancelled", false),
             Err(e) => self.show_toast(format!("Couldn't compress: {e}"), false),
+        }
+        self.invalidate();
+    }
+
+    /// The row and viewer menus' Convert to ▸ for `paths`: None unless every one is a still picture on a disk.
+    /// A format every one of them already is isn't offered.
+    pub(super) fn convert_entry(&self, paths: &[PathBuf]) -> Option<Entry<Action>> {
+        use crate::convert::Target;
+        if paths.is_empty() || !paths.iter().all(|p| !fileops::is_shell_name(p) && p.is_file() && super::edit::editable_format(p)) {
+            return None;
+        }
+        let free = self.extracting.is_none();
+        let row = |t: Target| {
+            Entry::Item(MenuItem {
+                locked: false,
+                icon: None,
+                tint: None,
+                action: Action::Convert(t),
+                glyph: None,
+                label: t.label().into(),
+                accel: None,
+                check: None,
+                enabled: free,
+                current: false,
+            })
+        };
+        let offered = |t: &Target| !paths.iter().all(|p| Target::of_path(p) == Some(*t));
+        let mut rows: Vec<Entry<Action>> = Target::MAIN.iter().filter(|t| offered(t)).map(|&t| row(t)).collect();
+        rows.push(Entry::Separator);
+        rows.extend(Target::MORE.iter().filter(|t| offered(t)).map(|&t| row(t)));
+        Some(Entry::Sub(Some(0xEE71), "Convert to".into(), rows))
+    }
+
+    /// Convert to: each picture written again as `t` beside itself, on a file-op thread under the pill.
+    pub(super) fn convert_files(&mut self, paths: Vec<PathBuf>, t: crate::convert::Target) {
+        let paths: Vec<PathBuf> = paths.into_iter().filter(|p| crate::convert::Target::of_path(p) != Some(t)).collect();
+        if self.extracting.is_some() || paths.is_empty() {
+            return;
+        }
+        let ex = Extracting {
+            verb: "Converting",
+            label: Arc::new(Mutex::new(format!("to {}", t.label()))),
+            cancel: Arc::new(AtomicBool::new(false)),
+            done: Arc::new(AtomicU64::new(0)),
+            total: Arc::new(AtomicU64::new(paths.len() as u64)),
+        };
+        let (cancel, done) = (ex.cancel.clone(), ex.done.clone());
+        fileops::spawn(self.hwnd, false, move || {
+            let mut written = Vec::new();
+            let mut failed = Vec::new();
+            let mut cancelled = false;
+            for (i, p) in paths.iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    cancelled = true;
+                    break;
+                }
+                match crate::convert::convert(p, t) {
+                    Ok(out) => written.push(out),
+                    Err(e) => {
+                        crate::trace::mark(format!("convert {}: {e}", p.display()));
+                        failed.push((p.clone(), e));
+                    }
+                }
+                done.store(i as u64 + 1, Ordering::Relaxed);
+            }
+            Done::Converted { target: t, written, failed, cancelled }
+        });
+        self.extracting = Some(ex);
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_EXTRACT, 250, None);
+        }
+        self.invalidate();
+    }
+
+    pub(super) fn on_converted(&mut self, target: crate::convert::Target, written: Vec<PathBuf>, failed: Vec<(PathBuf, String)>, cancelled: bool) {
+        self.extracting = None;
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_EXTRACT);
+        }
+        let n = written.len();
+        let msg = match (n, failed.len()) {
+            (1, 0) => format!("Saved \u{201c}{}\u{201d}", file_name(&written[0])),
+            (n, 0) => format!("Converted {n} pictures to {}", target.label()),
+            (0, 1) => format!("Couldn't convert \u{201c}{}\u{201d}: {}", file_name(&failed[0].0), failed[0].1),
+            (0, f) => format!("Couldn't convert {f} pictures"),
+            (n, f) => format!("Converted {n} pictures to {}, {f} couldn't be read", target.label()),
+        };
+        let msg = if cancelled { format!("Converting stopped. {msg}") } else { msg };
+        self.show_toast(msg, false);
+        // One picture written into the folder showing: picked once it's listed.
+        if let [one] = written.as_slice() {
+            if self.explorer.folder().is_some_and(|f| one.parent().is_some_and(|p| crate::explorer::same_path(p, &f))) {
+                self.explorer.reveal_next = Some(one.clone());
+            }
+        }
+        if n > 0 {
+            self.explorer_refresh();
         }
         self.invalidate();
     }

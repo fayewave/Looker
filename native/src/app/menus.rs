@@ -167,6 +167,8 @@ pub(super) enum Action {
     ArchiveExtractTo,
     /// The explorer's row menu: Compress to ▸ ZIP file / 7z file (app/extract.rs).
     Compress(crate::imaging::archive::NewKind),
+    /// Convert to ▸ a format (app/extract.rs, convert.rs): the explorer's rows or the viewer's picture.
+    Convert(crate::convert::Target),
     ArchiveCopy,
     ArchiveSelectAll,
     /// Open with (shellverbs.rs): the app at this place in the list for the file's type, or Windows' picker.
@@ -223,6 +225,9 @@ impl App {
             e.push(item(Action::Edit, 0xE70F, "Edit", Some("E"), true));
             if self.has_edit_clipboard() {
                 e.push(item(Action::PasteEdits(false), 0xE77F, "Paste edits", None, true));
+            }
+            if let Some(p) = self.target_path() {
+                e.extend(self.convert_entry(&[p]));
             }
         }
         if !e.is_empty() {
@@ -731,6 +736,11 @@ impl App {
             Action::Delete => self.confirm_delete(false),
             Action::Wallpaper => self.set_wallpaper(),
             Action::Edit => self.begin_edit(),
+            Action::Convert(t) => {
+                if let Some(p) = self.target_path() {
+                    self.convert_files(vec![p], t);
+                }
+            }
             Action::PasteEdits(_) => {
                 self.begin_edit();
                 self.edit_paste();

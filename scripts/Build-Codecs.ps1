@@ -16,6 +16,7 @@
     (native/codecs/ports/looker-video), sharing dav1d. Subtitles: libass from an overlay port (native/codecs/ports/libass:
     FreeType without its optional zlib/PNG/brotli/bzip2, fonts from DirectWrite), with HarfBuzz and FriBidi, each a
     DLL (libass ISC, FreeType FTL, HarfBuzz MIT, FriBidi LGPL-2.1).
+    Convert to's encoders: libaom (BSD) inside libavif for AVIF, libwebp (BSD, with libsharpyuv) for lossy WebP.
     Only the DLLs Looker loads (and theirs) are collected, whatever else the dependency graph left in bin\.
 
     vcpkg itself lives in %LOCALAPPDATA%\Looker\vcpkg (cloned and bootstrapped on first run). NativeLayout.ps1
@@ -49,8 +50,9 @@ if (-not (Test-Path (Join-Path $Vcpkg 'vcpkg.exe'))) {
     --overlay-ports (Join-Path $codecs 'ports') --overlay-triplets (Join-Path $codecs 'triplets') `
     --x-install-root $installRoot --clean-after-build
 if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed ($LASTEXITCODE)" }
-# libavif shares the dav1d DLL above (its own default build has no decoder at all).
-& (Join-Path $Vcpkg 'vcpkg.exe') install 'libavif[dav1d]' --triplet $triplet `
+# libavif shares the dav1d DLL above (its own default build has no decoder at all); aom is Convert to's AVIF
+# encoder (BSD), and libwebp its lossy WebP one.
+& (Join-Path $Vcpkg 'vcpkg.exe') install 'libavif[dav1d,aom]' 'libwebp' --triplet $triplet `
     --overlay-ports (Join-Path $codecs 'ports') --overlay-triplets (Join-Path $codecs 'triplets') `
     --x-install-root $installRoot --clean-after-build
 if ($LASTEXITCODE -ne 0) { throw "vcpkg install libavif failed ($LASTEXITCODE)" }
@@ -81,7 +83,7 @@ $installed = Join-Path $installRoot $triplet
 $rawInstalled = Join-Path $installRoot $rawTriplet
 if (Test-Path $OutDir) { Remove-Item $OutDir -Recurse -Force }
 New-Item -ItemType Directory (Join-Path $OutDir 'licenses') | Out-Null
-foreach ($dll in 'heif.dll', 'libde265.dll', 'dav1d.dll', 'avif.dll') {
+foreach ($dll in 'heif.dll', 'libde265.dll', 'dav1d.dll') {
     Copy-Item (Join-Path $installed "bin\$dll") $OutDir
 }
 Copy-Item (Join-Path $rawInstalled 'bin\raw_r.dll') $OutDir
@@ -119,6 +121,8 @@ function Get-PeImports([string]$Path) {
 $queue = [Collections.Generic.Queue[string]]::new()
 $queue.Enqueue('looker_video.dll')
 $queue.Enqueue('archive.dll')
+$queue.Enqueue('avif.dll')
+$queue.Enqueue('libwebp.dll')
 $shipped = @{}
 while ($queue.Count -gt 0) {
     $name = $queue.Dequeue()
@@ -129,10 +133,10 @@ while ($queue.Count -gt 0) {
     Copy-Item $src $OutDir
     foreach ($dep in Get-PeImports $src) { $queue.Enqueue($dep) }
 }
-Write-Host "looker_video.dll ships with: $(($shipped.Keys | Sort-Object) -join ', ')"
+Write-Host "looker_video.dll, archive.dll, avif.dll and libwebp.dll ship with: $(($shipped.Keys | Sort-Object) -join ', ')"
 foreach ($port in 'libheif', 'libde265', 'dav1d', 'libavif', 'ffmpeg', 'libass', 'freetype', 'harfbuzz', 'fribidi', 'zlib',
     'fluidsynth', 'libopenmpt', 'mpg123', 'libogg', 'libvorbis', 'libzvbi', 'liblc3', 'libaribcaption',
-    'libarchive', 'bzip2', 'lz4', 'liblzma', 'zstd') {
+    'libarchive', 'bzip2', 'lz4', 'liblzma', 'zstd', 'aom', 'libwebp') {
     $c = Join-Path $installed "share\$port\copyright"
     if (Test-Path $c) { Copy-Item $c (Join-Path $OutDir "licenses\$port.txt") }
 }

@@ -669,6 +669,8 @@ impl App {
             e.push(Entry::Sub(Some(0xF012), "Compress to".into(), rows));
             skip.push("compress");
         }
+        // Convert to ▸ (3.1.144.0): still pictures written again in another format beside themselves.
+        e.extend(self.convert_entry(&paths));
         let drive = r.kind == Kind::Drive;
         e.push(item(Action::Cut, 0xE8C6, "Cut", Some("Ctrl+X"), !drive));
         e.push(item(Action::CopyFiles, 0xE8C8, "Copy", Some("Ctrl+C"), !drive));
@@ -1137,6 +1139,7 @@ impl App {
             (Action::PasteEdits(copy), MenuKind::Rows(_)) => self.paste_edits(paths, copy),
             (Action::ArchiveExtractTo, MenuKind::Rows(_)) => self.extract_archives(paths, true),
             (Action::Compress(kind), MenuKind::Rows(_)) => self.compress(paths, kind),
+            (Action::Convert(t), MenuKind::Rows(_)) => self.convert_files(paths, t),
             (Action::Cut, _) => self.explorer_clip(true),
             (Action::CopyFiles, _) => self.explorer_clip(false),
             (Action::Paste, _) => self.explorer_paste(None),

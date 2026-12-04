@@ -69,6 +69,8 @@ pub enum Done {
     RenamedMany { pairs: Vec<(PathBuf, PathBuf)>, failed: Vec<(PathBuf, String)>, origin: Origin },
     /// Compress to: the archive written (or why not) and how many files went in (app/extract.rs).
     Compressed { dest: PathBuf, result: Result<usize, String> },
+    /// Convert to: the files written, the pictures that couldn't be converted and why, whether it was stopped.
+    Converted { target: crate::convert::Target, written: Vec<PathBuf>, failed: Vec<(PathBuf, String)>, cancelled: bool },
     /// The info card's Ctrl+S: each file, the edits written into it, and how it went.
     MetaWritten { results: Vec<(PathBuf, Vec<(crate::metawrite::Field, Option<String>)>, Result<(), String>)> },
     /// An edit saved (app/edit.rs): the photo, the file written (or why not), and whether it was a copy.

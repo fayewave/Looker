@@ -1,3 +1,8 @@
+3.1.144.0 2026-12-04
+- Right-click a picture and choose Convert to to save a copy in another format: JPG, PNG, WebP, AVIF, TIFF, GIF, BMP, icon, JPEG XR, TGA, QOI or PPM. The copy goes in the same folder and the original stays as it is.
+- You can convert many pictures at once, and a bar at the bottom shows how far it has got.
+- Icon files now open at their largest size instead of the smallest.
+
 3.1.143.0 2026-12-04
 - Renaming several files at once now opens a full page, with your rename presets down the left like the subtitle styles page.
 - You can make presets from the options you've set, rename them, delete them and drag them into the order you want.

@@ -331,11 +331,37 @@ fn mean_luma(px: &[u8]) -> u64 {
     px.chunks_exact(4).map(|c| (c[0] as u64 + c[1] as u64 + c[2] as u64) / 3).sum::<u64>() / n
 }
 
+/// The frame a file is shown as: the first, but an icon's biggest (WIC lists an ICO's sizes smallest first
+/// whatever the file's order, so icons showed at 16 x 16).
+unsafe fn main_frame(dec: &IWICBitmapDecoder) -> Result<IWICBitmapFrameDecode> {
+    unsafe {
+        let first = dec.GetFrame(0)?;
+        if dec.GetContainerFormat().ok() != Some(GUID_ContainerFormatIco) {
+            return Ok(first);
+        }
+        let area = |fr: &IWICBitmapFrameDecode| {
+            let (mut w, mut h) = (0u32, 0u32);
+            let _ = fr.GetSize(&mut w, &mut h);
+            w as u64 * h as u64
+        };
+        let mut best = (area(&first), first);
+        for i in 1..dec.GetFrameCount().unwrap_or(1) {
+            if let Ok(fr) = dec.GetFrame(i) {
+                let a = area(&fr);
+                if a > best.0 {
+                    best = (a, fr);
+                }
+            }
+        }
+        Ok(best.1)
+    }
+}
+
 fn decode_with(f: &IWICImagingFactory, source: &Source, box_w: u32, box_h: u32, allow_preview: bool) -> Result<(Decoded, bool)> {
     unsafe {
         let mut from_preview = false;
         let dec = open(f, source)?;
-        let frame = dec.GetFrame(0)?;
+        let frame = main_frame(&dec)?;
         let (mut w, mut h) = (0u32, 0u32);
         frame.GetSize(&mut w, &mut h)?;
 

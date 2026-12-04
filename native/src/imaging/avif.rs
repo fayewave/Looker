@@ -87,6 +87,32 @@ struct RgbImage {
     row_bytes: u32,
 }
 
+/// The leading fields of libavif 1.4's `avifEncoder`, up to its quality settings (set on libavif's own struct).
+#[repr(C)]
+struct EncoderPrefix {
+    codec_choice: c_int,
+    max_threads: c_int,
+    speed: c_int,
+    keyframe_interval: c_int,
+    timescale: u64,
+    repetition_count: c_int,
+    extra_layer_count: u32,
+    quality: c_int,
+    quality_alpha: c_int,
+}
+
+#[repr(C)]
+struct RwData {
+    data: *mut u8,
+    size: usize,
+}
+
+const PIXEL_FORMAT_YUV420: c_int = 3;
+const PIXEL_FORMAT_YUV444: c_int = 1;
+const PRIMARIES_BT709: u16 = 1;
+const TRANSFER_SRGB: u16 = 13;
+const MATRIX_BT601: u16 = 6;
+
 #[repr(C)]
 #[derive(Default)]
 struct Timing {
@@ -109,6 +135,13 @@ struct Lib {
     rgb_free: unsafe extern "C" fn(*mut RgbImage),
     yuv_to_rgb: unsafe extern "C" fn(*const Image, *mut RgbImage) -> c_int,
     result_to_string: unsafe extern "C" fn(c_int) -> *const c_char,
+    image_create: unsafe extern "C" fn(u32, u32, u32, c_int) -> *mut Image,
+    image_destroy: unsafe extern "C" fn(*mut Image),
+    rgb_to_yuv: unsafe extern "C" fn(*mut Image, *const RgbImage) -> c_int,
+    encoder_create: unsafe extern "C" fn() -> *mut EncoderPrefix,
+    encoder_destroy: unsafe extern "C" fn(*mut EncoderPrefix),
+    encoder_write: unsafe extern "C" fn(*mut EncoderPrefix, *const Image, *mut RwData) -> c_int,
+    rw_data_free: unsafe extern "C" fn(*mut RwData),
 }
 
 static LIB: OnceLock<Result<Lib, String>> = OnceLock::new();
@@ -136,6 +169,13 @@ fn load() -> Result<Lib, String> {
             rgb_free: sym!("avifRGBImageFreePixels"),
             yuv_to_rgb: sym!("avifImageYUVToRGB"),
             result_to_string: sym!("avifResultToString"),
+            image_create: sym!("avifImageCreate"),
+            image_destroy: sym!("avifImageDestroy"),
+            rgb_to_yuv: sym!("avifImageRGBToYUV"),
+            encoder_create: sym!("avifEncoderCreate"),
+            encoder_destroy: sym!("avifEncoderDestroy"),
+            encoder_write: sym!("avifEncoderWrite"),
+            rw_data_free: sym!("avifRWDataFree"),
         })
     }
 }
@@ -350,6 +390,74 @@ fn hdr_still(path: &std::path::Path, box_w: u32, box_h: u32) -> Result<Option<De
         let opaque = alpha.iter().all(|&a| a >= 1.0);
         let what = if pq { "HDR AVIF (PQ)" } else { "HDR AVIF (HLG)" };
         Ok(Some(hdr::decoded(lin, (!opaque).then_some(alpha), w, h, box_w, box_h, false, what)))
+    }
+}
+
+/// Straight (not premultiplied) 8-bit sRGB `rgba` (`w` x `h`) as an AVIF still through libavif and libaom:
+/// `quality` 0..100 (libavif's scale), 4:2:0 below 90 and 4:4:4 from it, tagged sRGB (BT.709 primaries, sRGB
+/// transfer, BT.601 matrix as JPEG). Convert to's AVIF.
+pub fn encode(rgba: &[u8], w: u32, h: u32, quality: i32) -> Result<Vec<u8>, String> {
+    if w == 0 || h == 0 || rgba.len() < w as usize * h as usize * 4 {
+        return Err("no picture".into());
+    }
+    let l = lib()?;
+    let err = |what: &str, r: c_int| {
+        let s = unsafe { (l.result_to_string)(r) };
+        let s = if s.is_null() { String::new() } else { unsafe { CStr::from_ptr(s) }.to_string_lossy().into_owned() };
+        format!("libavif {what}: {s}")
+    };
+    unsafe {
+        let yuv = if quality >= 90 { PIXEL_FORMAT_YUV444 } else { PIXEL_FORMAT_YUV420 };
+        let image = (l.image_create)(w, h, 8, yuv);
+        if image.is_null() {
+            return Err("libavif: out of memory".into());
+        }
+        struct ImageGuard<'a>(&'a Lib, *mut Image);
+        impl Drop for ImageGuard<'_> {
+            fn drop(&mut self) {
+                unsafe { (self.0.image_destroy)(self.1) }
+            }
+        }
+        let _ig = ImageGuard(l, image);
+        let prefix = image as *mut ImagePrefix;
+        (*prefix).color_primaries = PRIMARIES_BT709;
+        (*prefix).transfer_characteristics = TRANSFER_SRGB;
+        (*prefix).matrix_coefficients = MATRIX_BT601;
+        let mut rgb: RgbImage = std::mem::zeroed();
+        (l.rgb_set_defaults)(&mut rgb, image);
+        rgb.format = RGB_FORMAT_RGBA;
+        rgb.depth = 8;
+        rgb.pixels = rgba.as_ptr() as *mut u8;
+        rgb.row_bytes = w * 4;
+        rgb.ignore_alpha = if rgba.chunks_exact(4).all(|p| p[3] == 255) { 1 } else { 0 };
+        let r = (l.rgb_to_yuv)(image, &rgb);
+        if r != RESULT_OK {
+            return Err(err("colour conversion", r));
+        }
+        let enc = (l.encoder_create)();
+        if enc.is_null() {
+            return Err("libavif: out of memory".into());
+        }
+        struct EncGuard<'a>(&'a Lib, *mut EncoderPrefix);
+        impl Drop for EncGuard<'_> {
+            fn drop(&mut self) {
+                unsafe { (self.0.encoder_destroy)(self.1) }
+            }
+        }
+        let _eg = EncGuard(l, enc);
+        (*enc).max_threads = std::thread::available_parallelism().map_or(2, |n| n.get().min(16)) as c_int;
+        (*enc).speed = 6;
+        (*enc).quality = quality.clamp(0, 100);
+        (*enc).quality_alpha = quality.clamp(0, 100);
+        let mut out = RwData { data: std::ptr::null_mut(), size: 0 };
+        let r = (l.encoder_write)(enc, image, &mut out);
+        if r != RESULT_OK {
+            (l.rw_data_free)(&mut out);
+            return Err(err("encode", r));
+        }
+        let bytes = if out.data.is_null() { Vec::new() } else { std::slice::from_raw_parts(out.data, out.size).to_vec() };
+        (l.rw_data_free)(&mut out);
+        if bytes.is_empty() { Err("libavif wrote nothing".into()) } else { Ok(bytes) }
     }
 }
 

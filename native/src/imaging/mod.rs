@@ -4,7 +4,7 @@
 //! written to the trace so a fallback is never silent (the C# router's swallowed exceptions cost days).
 
 mod animated;
-mod avif;
+pub mod avif;
 mod fallback;
 mod gainmap;
 pub(crate) mod hdr;
@@ -24,6 +24,7 @@ pub use text::{ansi as text_ansi, to_ansi};
 pub mod archive;
 pub mod audio;
 pub mod video;
+pub mod webp;
 pub mod wic;
 
 use std::path::Path;

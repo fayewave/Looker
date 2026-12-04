@@ -13,6 +13,7 @@ mod changelog;
 mod clipboard;
 mod code;
 mod colour;
+mod convert;
 mod decode;
 mod decodehost;
 mod doctext;
