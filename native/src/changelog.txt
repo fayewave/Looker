@@ -1,3 +1,6 @@
+3.1.141.0 2026-12-04
+- Scrolling with the mouse wheel starts more gently and glides a little longer, in the file list, sidebar, menus, command palette, documents, workbooks and Settings.
+
 3.1.140.0 2026-12-04
 - Settings has a What's New page that lists the changes in every Looker update, newest first.
 

@@ -1344,7 +1344,7 @@ pub struct Menu<A> {
 /// A scrolled menu moves as the explorer's lists do (3 rows a notch over the one curve with a
 /// frame's head start felt jumpy): this far a wheel notch, easing over this long, from the frame the wheel turned.
 pub const MENU_SCROLL_STEP: f32 = 100.0; // four rows
-const MENU_SCROLL_MS: f32 = 150.0;
+const MENU_SCROLL_MS: f32 = motion::SCROLL_MS;
 
 /// The strip at a scrolled menu's top or bottom with a chevron saying there's more that way.
 const MENU_MORE: f32 = 14.0;
@@ -1423,7 +1423,7 @@ impl<A: Copy> Menu<A> {
         match self.scroll_at {
             Some(at) if motion::enabled() => {
                 let t = at.elapsed().as_secs_f32() * 1000.0 / MENU_SCROLL_MS;
-                if t >= 1.0 { self.scroll } else { self.scroll_from + (self.scroll - self.scroll_from) * motion::ease_out(t) }
+                if t >= 1.0 { self.scroll } else { self.scroll_from + (self.scroll - self.scroll_from) * motion::scroll_ease(t) }
             }
             _ => self.scroll,
         }

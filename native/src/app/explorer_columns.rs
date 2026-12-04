@@ -47,12 +47,12 @@ impl Pane {
             self.scroll = to;
             return (to, false);
         }
-        (from + (to - from) * crate::motion::ease_out(t), true)
+        (from + (to - from) * crate::motion::scroll_ease(t), true)
     }
 }
 
 /// The wheel's easing in a column, the list's (explorer.rs SCROLL_MS).
-const PANE_SCROLL_MS: f32 = 150.0;
+const PANE_SCROLL_MS: f32 = crate::motion::SCROLL_MS;
 
 #[derive(Default)]
 pub(super) struct Columns {

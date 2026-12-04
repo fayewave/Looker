@@ -15,7 +15,7 @@ const MAX_ACTUAL_FACTOR: f64 = 256.0;
 const MIN_VISIBLE_FRACTION: f64 = 0.2;
 const ANIM_MS: f64 = 160.0;
 /// A wheel scroll's glide: the explorer list's (app/explorer.rs SCROLL_MS) and its curve, `motion::ease_out`.
-const GLIDE_MS: f64 = 150.0;
+const GLIDE_MS: f64 = crate::motion::SCROLL_MS as f64;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode {
@@ -319,7 +319,7 @@ impl View {
     fn current_pose(&self) -> Pose {
         let Some(t0) = self.anim_start else { return self.target };
         let t = (t0.elapsed().as_secs_f64() * 1000.0 / self.anim_ms()).min(1.0);
-        let k = if self.gliding { crate::motion::ease_out(t as f32) as f64 } else { ease_out_cubic(t) };
+        let k = if self.gliding { crate::motion::scroll_ease(t as f32) as f64 } else { ease_out_cubic(t) };
         // Interpolate the scale geometrically and the offsets so the anchored point stays put mid-flight.
         let (a, b) = (self.from, self.target);
         let scale = a.scale * (b.scale / a.scale).powf(k);

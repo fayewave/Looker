@@ -19,7 +19,7 @@ const THUMB_W: f32 = 48.0;
 const THUMB_H: f32 = 36.0;
 const FILE_ATTRIBUTE_RECALL: u32 = 0x1000 | 0x40000 | 0x400000;
 /// The wheel's glide, as the info card's.
-const SCROLL_MS: f32 = 150.0;
+const SCROLL_MS: f32 = crate::motion::SCROLL_MS;
 
 #[derive(Clone)]
 pub(super) struct Recent {

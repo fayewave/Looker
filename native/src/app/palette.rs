@@ -48,7 +48,7 @@ const EDGE_GRIP: f32 = 10.0;
 const EDGE_TAU: f32 = 0.07;
 const MAX_ROWS: usize = 10;
 /// How long a scroll glides (wheel notches and the cursor's row coming into view), as the explorer's lists.
-const SCROLL_MS: f32 = 150.0;
+const SCROLL_MS: f32 = crate::motion::SCROLL_MS;
 const PLACEHOLDER: &str = "Type a command, a place or a file";
 /// With the whole computer searched (Looker Pro).
 const PLACEHOLDER_PC: &str = "Type a command, a place, or any file or folder on this PC";
@@ -335,7 +335,7 @@ impl Palette {
         match self.scroll_at {
             Some(at) if crate::motion::enabled() => {
                 let t = at.elapsed().as_secs_f32() * 1000.0 / SCROLL_MS;
-                if t >= 1.0 { self.scroll } else { self.scroll_from + (self.scroll - self.scroll_from) * crate::motion::ease_out(t) }
+                if t >= 1.0 { self.scroll } else { self.scroll_from + (self.scroll - self.scroll_from) * crate::motion::scroll_ease(t) }
             }
             _ => self.scroll,
         }

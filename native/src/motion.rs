@@ -24,6 +24,16 @@ pub fn ease_out_soft(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
 
+/// A wheel scroll's glide, everywhere one eases (the explorer's list, sidebar and columns, menus, the palette,
+/// documents, workbooks, the cards): `SCROLL_MS` on `scroll_ease`. A notch mid-glide starts a new curve from where
+/// the list is, so the curve's start speed is felt on every notch: 150 ms of quart (four times the average speed at
+/// the start) felt snappy and harsh; cubic over 190 ms starts at about half that.
+pub const SCROLL_MS: f32 = 190.0;
+
+pub fn scroll_ease(t: f32) -> f32 {
+    ease_out_soft(t)
+}
+
 /// Reads Windows' "Animation effects" (once per frame is plenty: the window calls this before drawing).
 pub fn refresh() {
     let mut on = BOOL(1);

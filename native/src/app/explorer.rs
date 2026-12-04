@@ -26,7 +26,7 @@ use crate::textedit::TextEdit;
 use crate::ui::TextField;
 
 pub(super) const MARGIN: f32 = 12.0;
-const SCROLL_MS: f32 = 150.0;
+const SCROLL_MS: f32 = crate::motion::SCROLL_MS;
 /// A wheel notch scrolls this many items, everywhere in Looker (it was 52 DIPs, two rows).
 pub(super) const WHEEL_ITEMS: f32 = 4.0;
 
@@ -926,7 +926,7 @@ impl Explorer {
             self.scroll = to;
             return (to, false);
         }
-        (from + (to - from) * crate::motion::ease_out(t), true)
+        (from + (to - from) * crate::motion::scroll_ease(t), true)
     }
 
     /// The sidebar's scroll this frame, and whether it's still easing.
@@ -938,7 +938,7 @@ impl Explorer {
             self.side_scroll = to;
             return (to, false);
         }
-        (from + (to - from) * crate::motion::ease_out(t), true)
+        (from + (to - from) * crate::motion::scroll_ease(t), true)
     }
 
     /// The view row of `path`.

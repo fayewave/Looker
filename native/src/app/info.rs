@@ -23,7 +23,7 @@ const ROW_GAP: f32 = 8.0;
 const TITLE_H: f32 = 16.0;
 /// The footer that holds still under the rows while there are unsaved edits.
 const FOOTER_H: f32 = 46.0;
-const SCROLL_MS: f32 = 150.0;
+const SCROLL_MS: f32 = crate::motion::SCROLL_MS;
 /// Pixels scrolled per wheel notch.
 const SCROLL_STEP: f32 = 96.0;
 /// The image keeps at least this much width when the card is dragged wider.

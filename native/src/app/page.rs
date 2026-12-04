@@ -297,7 +297,7 @@ impl Page {
     /// Scrolling follows a critically damped spring rather than the ease: each wheel notch moves the target and
     /// the speed carries on smoothly instead of restarting the curve. True while it moves.
     fn step_scroll(&mut self) -> bool {
-        const OMEGA: f32 = 38.0;
+        const OMEGA: f32 = 30.0;
         let now = Instant::now();
         self.target = self.target.clamp(0.0, self.max_scroll());
         if !motion::enabled() {

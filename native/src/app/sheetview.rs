@@ -27,7 +27,7 @@ pub(super) const WM_SHEET_LOADED: u32 = WM_APP + 54;
 const BAR_H: f32 = 32.0;
 const HEAD_H: f32 = 22.0;
 const TABS_H: f32 = 34.0;
-const SCROLL_MS: f32 = 150.0;
+const SCROLL_MS: f32 = crate::motion::SCROLL_MS;
 /// Rows a wheel notch scrolls (Excel's three).
 const WHEEL_ROWS: f32 = 3.0;
 /// Text's room from a cell's edges (Excel's is about two pixels).
@@ -162,7 +162,7 @@ impl SheetView {
             (st.x, st.y) = to;
             return (to, false);
         }
-        let k = crate::motion::ease_out(t);
+        let k = crate::motion::scroll_ease(t);
         ((from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k), true)
     }
     fn target(&mut self) -> (f32, f32) {
