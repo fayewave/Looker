@@ -20,7 +20,7 @@
 - Thumbnails in the explorer no longer sit on a grey plate.
 
 3.1.134.0 2026-12-03
-- The welcome pages, Settings > Looker Pro and the Looker Pro offer use plainer wording, and the welcome's second page now says what Looker can do, including opening Office files.
+- The welcome pages use plainer wording, and the welcome's second page now says what Looker can do, including opening Office files.
 
 3.1.133.0 2026-12-02
 - Right-click the Storage heading in the sidebar to turn Drive space on or off; turning it off folds the drives back to plain rows.
@@ -122,9 +122,6 @@
 3.1.105.0 2026-11-24
 - Looker has a command palette: press Ctrl+Shift+P or choose it from Looker's menu, then type to find anything the menus can do, plus commands that only have a shortcut. Enter runs it, and the ones you used recently come first.
 
-3.1.104.0 2026-11-24
-- Subtitles, 3D models and the full-size images used for copying, wallpaper, printing and saving edits are now read in a separate process, so a broken file can't crash Looker. If subtitles fail, the video keeps playing.
-
 3.1.103.0 2026-11-23
 - Folder sizes that are being counted again dim while they shine, and the shine sweeps across more slowly.
 
@@ -211,7 +208,6 @@
 - Ctrl+wheel no longer makes rows taller, and views saved with taller rows go back to one-line rows.
 
 3.1.74.0 2026-11-22
-- Pressing Enter in the filter box in free Looker no longer offers Looker Pro.
 - The selection in an unfocused list looks the same with Acrylic background off as with it on.
 - A row opened into a Looker View window plays its open animation first.
 - The Height option is gone from the view menu, and views with taller rows go back to one-line rows.
@@ -225,8 +221,7 @@
 
 3.1.72.0 2026-11-22
 - Looker Pro adds three themes: Midnight in navy, Darkroom in neutral grey, and Ambient, which tints the page with a dark shade of the photo's main colour (Looker Pro).
-- The theme tiles in Settings > Appearance fit on one line and show Looker Pro's star, locked in free Looker.
-- Settings opened from the Looker Pro offer keeps the window behind it blurred, and the Looker Pro page starts with "What is Looker Pro?"
+- The theme tiles in Settings > Appearance fit on one line.
 
 3.1.71.0 2026-11-22
 - Theme tiles in Settings > Appearance have smoother corners, a hover highlight and the theme's name at the bottom.
@@ -242,7 +237,6 @@
 3.1.68.0 2026-11-22
 - Settings > About shows Looker's wordmark as its title, like the Looker Pro page.
 - Switch tracks match the buttons on every theme, and steppers are darker on dark themes.
-- Locked Looker Pro rows in Settings are dimmed a little more.
 
 3.1.67.0 2026-11-22
 - Rows in Settings fade into the card as they scroll past the top or bottom.
@@ -257,13 +251,12 @@
 - In Settings, Looker Pro's wordmark is the page's title beside the close button.
 - Check now and Set as default are accent-coloured buttons.
 - The hover in Settings' sidebar is firmer on light themes, and drop-downs are darker on dark themes.
-- Get Looker Pro in the Looker Pro offer opens Settings > Looker Pro straight away, without the wave animation.
 
 3.1.65.0 2026-11-22
 - Rows in Settings now scroll all the way to the card's bottom edge instead of being cut off above it.
 
 3.1.64.0 2026-11-22
-- Settings now shows what Looker Pro includes, with new switches for Folder sizes, Enter searching every folder inside, Windows' items in right-click menus, spring-loaded folders and Space previewing the file under the pointer. Rows for features like split panes and batch rename read "Included" with Pro and are locked in free Looker.
+- Settings has new switches for Folder sizes, Enter searching every folder inside, Windows' items in right-click menus, spring-loaded folders and Space previewing the file under the pointer (Looker Pro).
 - The checklist cards in Settings > Looker Pro are spaced evenly under the blue cards.
 
 3.1.63.0 2026-11-22
@@ -275,7 +268,6 @@
 
 3.1.62.0 2026-11-22
 - Looker Pro switches in Settings, Use Looker Pro included, now use the Pro button's pink-to-blue colours instead of the accent colour.
-- Get Looker Pro in the Looker Pro offer now opens Settings > Looker Pro instead of the website.
 - Each checklist item in Settings > Looker Pro now sits on a card of its own under the two blue cards.
 
 3.1.61.0 2026-11-21
@@ -294,14 +286,10 @@
 - A Looker View window shows the Looker wordmark beside the icon in its title bar while it's on its home page.
 - The Theme card in Settings has the same padding below its colour chips as above its label.
 
-3.1.57.0 2026-11-21
-- The Pro stars on locked menu items sit a little higher and are dimmed along with their rows.
-
 3.1.56.0 2026-11-21
 - Fixed the Looker wordmark in Settings > About touching the version card below it.
 
 3.1.55.0 2026-11-21
-- In free Looker, Looker Pro items in menus are now dimmed and marked with Pro's star instead of having "(Pro)" after their names.
 - Each row in Settings is now a card of its own instead of being separated by dividers.
 
 3.1.54.0 2026-11-21
@@ -317,7 +305,6 @@
 - Fixed windows shifting as they open: the sidebar no longer starts folded and slides open, tabs appear at their full width straight away, and thumbnails that already loaded stay visible.
 
 3.1.50.0 2026-11-21
-- The Pro stars in Settings keep their edge light without the glow, and locked rows light up less, in grey, when you hover over them.
 - In the Looker Pro welcome, the second page's card text stays dim until each padlock opens, with a bigger pop when it does.
 - On the welcome's third page the switch icon starts grey and turns green once switched on, and the last page's welcome sits in a card.
 
@@ -334,20 +321,16 @@
 - A soft light follows the pointer over the cards in the welcome and in Settings > Looker Pro.
 - The welcome's "You're ready" card is brighter.
 - The sidebar's rows fade out where they scroll past its top or bottom.
-- In free Looker, the stars on Pro settings are lit by a rainbow light, and locked Pro rows light up as a whole when you hover over them.
 - Clicking a drop-down in Settings again while it's open now just closes it.
 
 3.1.46.0 2026-11-21
 - The sidebar's Places section now lists only your known folders, and a new Storage section holds This PC, your drives and the Recycle Bin.
-- In free Looker, the stars on Pro settings glow and say "Requires Looker Pro" when you hover over them.
 - Switches that are on show a firmer edge when you hover over them.
 - The Open folders in Looker hint is shorter.
 - Free Looker's welcome now ends on a clean home page.
 
 3.1.45.0 2026-11-21
-- Looker Pro settings keep their star when Pro is on, and locked ones are less dimmed.
 - The groups in Settings > General are separated by a single divider.
-- Use Looker Pro now sits at the bottom of the Settings > Looker Pro page.
 - The Memory for photos hint is shorter.
 
 3.1.44.0 2026-11-21
@@ -362,19 +345,9 @@
 - The Logs hint in Settings > Advanced now gives hello@veil.page as the address for support.
 
 3.1.41.0 2026-11-21
-- Locked Pro rows in Settings now show an outline star with their text dimmed, and Folder icon on the taskbar is locked in free Looker too.
 - In Settings > General, the Pro rows sit under a divider below Default file viewer and Remember window.
-- The Looker Pro offer closes when you click outside it.
 - Acrylic background in Settings > Appearance is now a switch instead of a drop-down.
 - Text size and Interface size no longer have hints under them.
-
-3.1.40.0 2026-11-21
-- In free Looker, folders opened from Windows and Win+E now open in File Explorer.
-- In free Looker, Settings' Pro switches show as off and locked with a star, and clicking one offers Looker Pro.
-
-3.1.39.0 2026-11-21
-- The Looker Pro button in Settings no longer has its moving light while Pro is on.
-- A new Use Looker Pro switch in Settings > Looker Pro pauses Pro and reopens Looker as the free version; turning it back on reopens Looker with Pro and keeps your tabs.
 
 3.1.38.0 2026-11-21
 - The file counter in the status row now counts only the files the explorer's filter lets through, whether the thumbnail strip is showing or not.
@@ -392,7 +365,6 @@
 - Fixed sidebar rows that had scrolled out of view still catching clicks under the title bar.
 - Switches and toggle buttons that are on now react when you hover over them.
 - The Solid status bar option is gone.
-- A tick appears beside Looker Pro in Settings while Pro is on.
 - Looker View windows have Settings at the right end of the toolbar, an exit button in full screen, and File explorer back in the right-click menu.
 
 3.1.35.0 2026-11-21
@@ -435,7 +407,7 @@
 - Settings > Advanced > Show welcome plays the welcome again, with Looker Pro's pages if you have Pro.
 
 3.1.23.0 2026-11-20
-- Clicking Looker Pro in Settings no longer plays the wave; it still plays when the welcome or a Pro offer opens that page.
+- Clicking Looker Pro in Settings no longer plays the wave.
 
 3.1.22.0 2026-11-20
 - The welcome now opens inside the Looker window instead of full screen, with Windows' buttons and a title bar you can drag.
@@ -486,7 +458,6 @@
 - The first launch with Looker Pro opens two panes, This PC and Desktop.
 - Clicking a row in another pane now selects it straight away, without a flash of the old selection.
 - Selected rows in panes without the focus are brighter.
-- Settings > Looker Pro reads the same whether you've bought it or not, and its two cards are shorter.
 - Close other tabs uses the same icon as Close tab.
 
 3.1.8.0 2026-11-19
@@ -503,7 +474,6 @@
 - Fixed labels overlapping the icons in menus of Windows' icons, such as Send to.
 
 3.1.6.0 2026-11-18
-- Activating Looker Pro reopens Looker as the full explorer.
 - The wordmark in the title bar sits a little more precisely beside the icon.
 
 3.1.5.0 2026-11-18
@@ -519,12 +489,10 @@
 - Fixed square corners showing behind the floating file list card in Looker View windows when the window is active.
 
 3.1.1.0 2026-11-18
-- Free Looker opens Looker View windows, the viewer with the file list beside it, and explorer windows are part of Looker Pro.
-- The command row (New, Cut, Copy, Paste, Rename, Share, Delete) is available in free Looker too.
 - The Looker Pro wordmark now sits on the same baseline as Looker's.
 
 3.1.0.0 2026-11-18
-- Looker 3 brings Looker Pro, unlocked with a VEIL licence key, which turns Looker into a replacement for File Explorer. Pro features offer Looker Pro when you try them in free Looker.
+- Looker 3 brings Looker Pro, which turns Looker into a replacement for File Explorer.
 - Settings > Looker Pro explains what Pro adds, with its two main points (fast and light, and replacing File Explorer) on cards of their own and a checklist of the rest.
 
 3.0.95.0 2026-11-17
@@ -736,11 +704,7 @@
 3.0.34.0 2026-11-17
 - With two previews, GIFs animate in both, each has its own thumbnail strip and info card, and each pane's preview comes back the way you left it.
 - A file that takes a while to load now shows Loading instead of the previous file's picture, and the zoom level is hidden when no photo is showing.
-- Archives, file details, icons and album covers are now read in separate helper processes, and video and audio play there too, so a damaged file can't crash Looker.
 - Videos start playing right away, without waiting for a still frame first.
-
-3.0.33.0 2026-11-17
-- Previews, thumbnails and archive listings are now made in separate helper processes, so a damaged file can't crash Looker.
 
 3.0.32.0 2026-11-17
 - Fixed the explorer's glass looking solid beside a photo under HDR, and the glass now looks as see-through on an HDR screen as on an SDR one.
@@ -915,7 +879,6 @@
 - The explorer can open the Recycle Bin and connected phones.
 
 2.1.163.0 2026-11-15
-- Windows' right-click items are loaded in a separate process, so a misbehaving one can't freeze or crash Looker.
 - Making shortcuts can be undone.
 
 2.1.161.0 2026-11-15
