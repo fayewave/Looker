@@ -40,6 +40,8 @@ function New-NativeLayout([string]$Root, [string]$OutDir, [int]$Revision = -1, [
     if (Test-Path (Join-Path $codecs 'heif.dll')) {
         Copy-Item $codecs (Join-Path $OutDir 'codecs') -Recurse
         Copy-Item (Join-Path $Root 'native\assets\Fonts\Inter-LICENSE.txt') (Join-Path $OutDir 'codecs\licenses\Inter.txt')
+        # Windows 10's icons (LookerIcons*.ttf, built into the exe) are Fluent UI System Icons (MIT).
+        Copy-Item (Join-Path $Root 'native\assets\Fonts\FluentSystemIcons-LICENSE.txt') (Join-Path $OutDir 'codecs\licenses\Fluent UI System Icons.txt')
     }
     elseif ($RequireCodecs) { throw "Codec DLLs missing ($codecs): run scripts/Build-Codecs.ps1 first." }
     else { Write-Warning "Codec DLLs missing ($codecs): HEIC/AVIF need the Windows extensions in this build. Run scripts/Build-Codecs.ps1." }

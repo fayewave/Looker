@@ -25,6 +25,15 @@ use crate::colour::{self, Space};
 /// cut set the type looser and heavier at Looker's small sizes.
 static INTER_MEDIUM: &[u8] = include_bytes!("../assets/Fonts/Inter_24pt-Medium.ttf");
 static INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/Fonts/Inter_24pt-SemiBold.ttf");
+/// Looker's icons for Windows 10, which has no Segoe Fluent Icons: Microsoft's Fluent UI System Icons (MIT) at
+/// Segoe's code points, one font per design size (`scripts/icons/Build-IconFonts.py`, map in `icons.tsv`).
+static ICON_FONTS: [(u32, &[u8]); 5] = [
+    (12, include_bytes!("../assets/Fonts/LookerIcons12.ttf")),
+    (16, include_bytes!("../assets/Fonts/LookerIcons16.ttf")),
+    (20, include_bytes!("../assets/Fonts/LookerIcons20.ttf")),
+    (24, include_bytes!("../assets/Fonts/LookerIcons24.ttf")),
+    (48, include_bytes!("../assets/Fonts/LookerIcons48.ttf")),
+];
 
 pub struct Device {
     d3d: ID3D11Device,
@@ -88,6 +97,25 @@ pub struct Text {
     /// come out as separate families, as in VEIL Transient).
     inter_family: Vec<u16>,
     inter_strong: Vec<u16>,
+    /// Looker's own icon fonts (`ICON_FONTS`), loaded only where Segoe Fluent Icons isn't installed (Windows 10).
+    icons: Option<IDWriteFontCollection1>,
+}
+
+/// Whether Windows has Segoe Fluent Icons (Windows 11). `LOOKER_FALLBACK_ICONS=1` says no, to see Windows 10's
+/// icons on Windows 11.
+fn has_fluent_icons(dw: &IDWriteFactory5) -> bool {
+    if std::env::var_os("LOOKER_FALLBACK_ICONS").is_some() {
+        return false;
+    }
+    unsafe {
+        let mut col: Option<IDWriteFontCollection1> = None;
+        if dw.GetSystemFontCollection(false, &mut col, false).is_err() {
+            return true;
+        }
+        let Some(col) = col else { return true };
+        let (mut idx, mut exists) = (0u32, windows::core::BOOL(0));
+        col.FindFamilyName(w!("Segoe Fluent Icons"), &mut idx, &mut exists).is_err() || exists.as_bool()
+    }
 }
 
 pub fn init_text() -> Result<Text> {
@@ -121,7 +149,18 @@ pub fn init_text() -> Result<Text> {
             inter_strong = inter_family.clone();
         }
         crate::trace::mark("gfx: Inter loaded");
-        Ok(Text { dwrite, inter, inter_family, inter_strong })
+        let icons = if has_fluent_icons(&dwrite) {
+            None
+        } else {
+            let builder = dwrite.CreateFontSetBuilder()?;
+            for (_, bytes) in ICON_FONTS {
+                let file = loader.CreateInMemoryFontFileReference(&dwrite, bytes.as_ptr() as _, bytes.len() as u32, None)?;
+                builder.AddFontFile(&file)?;
+            }
+            crate::trace::mark("gfx: fallback icon fonts loaded");
+            Some(dwrite.CreateFontCollectionFromFontSet(&builder.CreateFontSet()?)?)
+        };
+        Ok(Text { dwrite, inter, inter_family, inter_strong, icons })
     }
 }
 
@@ -1978,27 +2017,6 @@ pub fn tsr(v: f32) -> f32 {
     (v * ts()).round()
 }
 
-/// The icon font: Segoe Fluent Icons comes with Windows 11 only; Windows 10 has Segoe MDL2 Assets, its
-/// predecessor, with every glyph Looker draws at the same code point (checked against both fonts' cmaps,
-/// 2026-12-05). Without the fallback every icon drew as a box on Windows 10. `LOOKER_MDL2_ICONS=1` forces it
-/// (to see Windows 10's icons on Windows 11).
-fn icon_family(dw: &IDWriteFactory5) -> PCWSTR {
-    static FLUENT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let fluent = *FLUENT.get_or_init(|| unsafe {
-        if std::env::var_os("LOOKER_MDL2_ICONS").is_some() {
-            return false;
-        }
-        let mut col: Option<IDWriteFontCollection1> = None;
-        if dw.GetSystemFontCollection(false, &mut col, false).is_err() {
-            return true;
-        }
-        let Some(col) = col else { return true };
-        let (mut idx, mut exists) = (0u32, windows::core::BOOL(0));
-        col.FindFamilyName(w!("Segoe Fluent Icons"), &mut idx, &mut exists).is_err() || exists.as_bool()
-    });
-    if fluent { w!("Segoe Fluent Icons") } else { w!("Segoe MDL2 Assets") }
-}
-
 fn make_fonts(core: &Text, scale: f32) -> Result<Fonts> {
     unsafe {
         let dw = &core.dwrite;
@@ -2035,11 +2053,22 @@ fn make_fonts(core: &Text, scale: f32) -> Result<Fonts> {
         heading_wrap.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK)?;
         heading_wrap.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
         heading_wrap.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 19.0 * scale, 14.0 * scale)?;
-        let family = icon_family(dw);
+        // Segoe Fluent Icons, or on Windows 10 Looker's own (`ICON_FONTS`): Segoe's glyphs fill more of the em than
+        // Fluent's, so each size takes Fluent's design a size up (the font is scaled to Segoe's size).
         let icon = |size: f32| -> Result<IDWriteTextFormat> {
+            let own = core.icons.as_ref().map(|c| {
+                let design = match size as u32 {
+                    0..=10 => 12,
+                    11..=14 => 16,
+                    15..=16 => 20,
+                    17..=32 => 24,
+                    _ => 48,
+                };
+                (windows::core::HSTRING::from(format!("Looker Icons {design}")), c)
+            });
             let f = dw.CreateTextFormat(
-                family,
-                None,
+                own.as_ref().map_or(w!("Segoe Fluent Icons"), |(n, _)| PCWSTR(n.as_ptr())),
+                own.as_ref().and_then(|(_, c)| c.cast::<IDWriteFontCollection>().ok()).as_ref(),
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
