@@ -1,5 +1,5 @@
 3.1.159.0 2026-12-05
-- Icons show properly on Windows 10. They used to draw as empty boxes there, because Windows 10 has an older icon font than Windows 11.
+- Icons show properly on Windows 10, where they used to draw as empty boxes. Looker now brings its own set for Windows 10, drawn in the same style as on Windows 11.
 
 3.1.158.0 2026-12-05
 - A Refresh button sits next to Up at the top of the file list. It lists the tab's folder again, the same as pressing F5.
