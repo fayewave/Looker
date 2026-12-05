@@ -553,6 +553,16 @@ impl App {
         ]
     }
 
+    /// The favourites row and the colours for one folder that isn't the selection (a tab's, a sidebar row's): the
+    /// star's Ctrl+D is the selection's, so it isn't shown.
+    fn folder_tag_entries(&self, f: &Path) -> Vec<Entry<Action>> {
+        let mut tags = self.tag_entries(&[f.to_path_buf()]);
+        if let Some(Entry::Item(it)) = tags.first_mut() {
+            it.accel = None;
+        }
+        tags
+    }
+
     /// A row's menu (right-click): what Explorer offers for it, on the selection when it's part of one.
     pub(super) fn explorer_menu(&mut self, vi: usize, x: f32, y: f32) {
         let Some(r) = self.explorer.row(vi).cloned() else { return };
@@ -757,9 +767,13 @@ impl App {
             e.push(item(Action::OpenInNewTab, 0xE8A0, "Open in new tab", None, true));
             e.push(item(Action::OpenInNewWindow, 0xE78B, "Open in new window", None, true));
             e.push(Entry::Separator);
+            e.push(item(Action::PasteInto, 0xE77F, "Paste into this folder", None, clipboard_has_files()));
+            e.push(Entry::Separator);
+            // Bookmark, the favourites star and the colours, as a folder's row and tab have them
+            // (the sidebar's folders had Bookmark alone).
             let marked = self.settings.is_bookmarked(f);
             e.push(item(Action::Bookmark, if marked { 0xE840 } else { 0xE718 }, if marked { "Remove bookmark" } else { "Add bookmark" }, None, true));
-            e.push(item(Action::PasteInto, 0xE77F, "Paste into this folder", None, clipboard_has_files()));
+            e.extend(self.folder_tag_entries(f));
             e.push(Entry::Separator);
             e.push(item(Action::CopyPath, 0xE71B, "Copy path", None, true));
             e.push(item(Action::Reveal, 0xEC50, "Reveal in Explorer\u{2026}", None, true));
@@ -989,12 +1003,7 @@ impl App {
             let marked = self.settings.is_bookmarked(&f);
             e.push(Entry::Separator);
             e.push(item(Action::Bookmark, if marked { 0xE840 } else { 0xE718 }, if marked { "Remove bookmark" } else { "Add bookmark" }, None, true));
-            let mut tags = self.tag_entries(std::slice::from_ref(&f));
-            // The star's Ctrl+D is the selection's, not the tab's.
-            if let Some(Entry::Item(it)) = tags.first_mut() {
-                it.accel = None;
-            }
-            e.extend(tags);
+            e.extend(self.folder_tag_entries(&f));
         }
         e
     }
@@ -1152,8 +1161,8 @@ impl App {
                 }
             }
             (Action::Delete, _) => self.explorer_delete(),
-            (Action::Favourite, MenuKind::Tab(_)) => self.favourite_paths(paths),
-            (Action::Colour(c), MenuKind::Tab(_)) => self.colour_paths(paths, c),
+            (Action::Favourite, MenuKind::Tab(_) | MenuKind::Side(_)) => self.favourite_paths(paths),
+            (Action::Colour(c), MenuKind::Tab(_) | MenuKind::Side(_)) => self.colour_paths(paths, c),
             (Action::Favourite, _) => self.explorer_favourite(),
             (Action::Colour(c), _) => self.explorer_colour(c),
             (Action::Bookmark, MenuKind::Side(p)) => self.explorer_toggle_bookmark(explorer::bookmark_key(&p)),

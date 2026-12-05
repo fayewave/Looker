@@ -1,3 +1,6 @@
+3.1.154.0 2026-12-05
+- Right-clicking a folder in the sidebar now offers Add to favourites and the colour labels beside Add bookmark, as it does in the file list and on tabs.
+
 3.1.153.0 2026-12-05
 - The Recycle Bin is now in the sidebar's Places section, after your known folders, instead of under Storage.
 
