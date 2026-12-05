@@ -2823,6 +2823,27 @@ pub fn tsr(v: f32) -> f32 {
     (v * ts()).round()
 }
 
+/// The icon font: Segoe Fluent Icons comes with Windows 11 only; Windows 10 has Segoe MDL2 Assets, its
+/// predecessor, with every glyph Looker draws at the same code point (checked against both fonts' cmaps,
+/// 2026-12-05). Without the fallback every icon drew as a box on Windows 10. `LOOKER_MDL2_ICONS=1` forces it
+/// (to see Windows 10's icons on Windows 11).
+fn icon_family(dw: &IDWriteFactory5) -> PCWSTR {
+    static FLUENT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let fluent = *FLUENT.get_or_init(|| unsafe {
+        if std::env::var_os("LOOKER_MDL2_ICONS").is_some() {
+            return false;
+        }
+        let mut col: Option<IDWriteFontCollection1> = None;
+        if dw.GetSystemFontCollection(false, &mut col, false).is_err() {
+            return true;
+        }
+        let Some(col) = col else { return true };
+        let (mut idx, mut exists) = (0u32, windows::core::BOOL(0));
+        col.FindFamilyName(w!("Segoe Fluent Icons"), &mut idx, &mut exists).is_err() || exists.as_bool()
+    });
+    if fluent { w!("Segoe Fluent Icons") } else { w!("Segoe MDL2 Assets") }
+}
+
 fn make_fonts(core: &Text, scale: f32) -> Result<Fonts> {
     unsafe {
         let dw = &core.dwrite;
@@ -2859,9 +2880,10 @@ fn make_fonts(core: &Text, scale: f32) -> Result<Fonts> {
         heading_wrap.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK)?;
         heading_wrap.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
         heading_wrap.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 19.0 * scale, 14.0 * scale)?;
+        let family = icon_family(dw);
         let icon = |size: f32| -> Result<IDWriteTextFormat> {
             let f = dw.CreateTextFormat(
-                w!("Segoe Fluent Icons"),
+                family,
                 None,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_FONT_STYLE_NORMAL,
