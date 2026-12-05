@@ -3448,6 +3448,10 @@ impl App {
                     for (name, path, glyph) in known {
                         self.push_tree(&mut out, "p", &path, name, glyph, 1);
                     }
+                    // The Recycle Bin is a place, not storage (2026-12-05; it was Storage's last row).
+                    if crate::licence::pro() {
+                        out.push(SideItem { depth: 1, glyph: 0xE74D, tint: None, label: explorer::RECYCLE_BIN_NAME.into(), target: SideTarget::Place(Place::RecycleBin), node: None, expanded: false });
+                    }
                     order_entries(&mut out, from, &self.settings.places_order);
                 }
                 SideSection::Storage => {
@@ -3469,9 +3473,6 @@ impl App {
                             // Mapped network drives go under Network.
                             self.push_tree(&mut out, "d", &d.path, d.name.clone(), 0xEDA2, 1);
                         }
-                    }
-                    if pro {
-                        out.push(SideItem { depth: 1, glyph: 0xE74D, tint: None, label: explorer::RECYCLE_BIN_NAME.into(), target: SideTarget::Place(Place::RecycleBin), node: None, expanded: false });
                     }
                     order_entries(&mut out, from, &self.settings.storage_order);
                 }

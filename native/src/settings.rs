@@ -236,7 +236,7 @@ pub struct Settings {
     /// (`explorer::place_key`), any not listed after these in their own order. Empty = the default.
     pub cloud_order: Vec<String>,
     pub places_order: Vec<String>,
-    /// Storage's rows (This PC, drives, the Recycle Bin), as `places_order` (3.1.46.0).
+    /// Storage's rows (This PC, drives, phones), as `places_order` (3.1.46.0; the Recycle Bin is in Places since 3.1.153.0).
     pub storage_order: Vec<String>,
     pub network_order: Vec<String>,
     /// The explorer's tabs, left to right (`explorer::place_key`), and the one in front.

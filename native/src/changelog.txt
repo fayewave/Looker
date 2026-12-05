@@ -1,3 +1,6 @@
+3.1.153.0 2026-12-05
+- The Recycle Bin is now in the sidebar's Places section, after your known folders, instead of under Storage.
+
 3.1.152.0 2026-12-04
 - Rip DVD can now rip copy-protected discs once you give Looker your own copy of libdvdcss, the 64-bit libdvdcss-2.dll. When a protected disc comes up, Looker asks for the file and keeps a copy for next time; you can also add or remove it in Settings > Video and audio. Discs have to be ripped from the drive, since a folder copied off a protected disc can't be decrypted.
 
