@@ -321,6 +321,8 @@ enum Hit {
     ExplorerBack,
     ExplorerForward,
     ExplorerUp,
+    /// The nav row's Refresh, beside Up: lists the tab's folder again (F5).
+    ExplorerRefresh,
     ExplorerHistory,
     /// The card's Bookmarks and Collections drop-downs (browse mode has them in its sidebar).
     ExplorerBookmarks,

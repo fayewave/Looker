@@ -551,6 +551,7 @@ impl App {
                             | Hit::CrumbMore
                             | Hit::StripCell(_)
                             | Hit::ExplorerUp
+                            | Hit::ExplorerRefresh
                             | Hit::ExplorerHistory
                             | Hit::ExplorerBookmarks
                             | Hit::ExplorerCollections
@@ -819,6 +820,7 @@ impl App {
                                 self.audio_clear_region();
                             }
                             Some(Hit::ExplorerUp) => self.explorer_up(),
+                            Some(Hit::ExplorerRefresh) => self.explorer_refresh_all(),
                             Some(Hit::ExplorerHistory) => self.explorer_history_menu(r.unwrap_or_default()),
                             Some(Hit::ExplorerBookmarks) => self.explorer_jump_menu(false, r.unwrap_or_default()),
                             Some(Hit::ExplorerCollections) => self.explorer_jump_menu(true, r.unwrap_or_default()),

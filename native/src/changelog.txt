@@ -1,3 +1,6 @@
+3.1.158.0 2026-12-05
+- A Refresh button sits next to Up at the top of the file list. It lists the tab's folder again, the same as pressing F5.
+
 3.1.157.0 2026-12-05
 - Hover over a drive in the sidebar's Storage section to see how much space is used and how much is free.
 - Right-click menus now open out from where you clicked, even when a long menu has to sit against the top of the screen.

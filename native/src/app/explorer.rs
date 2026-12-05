@@ -5604,6 +5604,7 @@ impl App {
             Hit::ExplorerBack => Some("Back (Alt+Left)".into()),
             Hit::ExplorerForward => Some("Forward (Alt+Right)".into()),
             Hit::ExplorerUp => Some("Up (Backspace)".into()),
+            Hit::ExplorerRefresh => Some("Refresh (F5)".into()),
             Hit::ExplorerHistory => Some("Recent folders".into()),
             Hit::ExplorerBookmarks => Some("Bookmarks".into()),
             Hit::ExplorerCollections => Some("Collections".into()),
@@ -5714,6 +5715,7 @@ impl App {
                     | Hit::ExplorerBack
                     | Hit::ExplorerForward
                     | Hit::ExplorerUp
+                    | Hit::ExplorerRefresh
                     | Hit::ExplorerHistory
                     | Hit::ExplorerBookmarks
                     | Hit::ExplorerCollections

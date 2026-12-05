@@ -372,6 +372,7 @@ impl App {
             | Hit::ExplorerBack
             | Hit::ExplorerForward
             | Hit::ExplorerUp
+            | Hit::ExplorerRefresh
             | Hit::ExplorerHistory
             | Hit::ExplorerBookmarks
             | Hit::ExplorerCollections

@@ -539,7 +539,7 @@ impl App {
         self.draw_tab_strip(g, StripKind::Explorer, strip, inner, 9.0, &specs, front, focused, n > 1 || self.dual_on())
     }
 
-    /// The buttons above the list, and the crumbs: back, forward, up, history, then the crumbs along the top row;
+    /// The buttons above the list, and the crumbs: back, forward, up, refresh, history, then the crumbs along the top row;
     /// the preview, layout and folder settings buttons on the row under it, at its right (they
     /// had the top row's right end, the crumbs a row of their own).
     fn draw_nav(&mut self, g: &Gfx, main: D2D_RECT_F) -> f32 {
@@ -551,6 +551,7 @@ impl App {
             (Hit::ExplorerBack, 0xE72Bu16, self.explorer.history.can_back()),
             (Hit::ExplorerForward, 0xE72A, self.explorer.history.can_forward()),
             (Hit::ExplorerUp, 0xE74A, can_up),
+            (Hit::ExplorerRefresh, 0xE72C, true),
         ] {
             self.nav_button(g, rect(x, y, NAV, NAV), id, glyph, enabled, false);
             x += NAV + 2.0;
