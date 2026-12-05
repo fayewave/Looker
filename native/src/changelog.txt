@@ -1,3 +1,7 @@
+3.1.157.0 2026-12-05
+- Hover over a drive in the sidebar's Storage section to see how much space is used and how much is free.
+- Right-click menus now open out from where you clicked, even when a long menu has to sit against the top of the screen.
+
 3.1.156.0 2026-12-05
 - USB drives, discs, phones and cameras now show up in the sidebar as soon as you plug them in or put a disc in, and disappear when you take them out. This PC updates the same way.
 

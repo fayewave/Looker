@@ -1475,10 +1475,9 @@ impl<A: Copy> Menu<A> {
         if width <= self.width {
             return;
         }
-        // Opened leftwards of the pointer (its corner on its right): it grows to the left.
-        if self.origin.0 > self.x + 1.0 {
+        // Opened leftwards of the pointer (its corner on its right): it grows to the left, the corner staying put.
+        if self.origin.0 >= self.x + self.width - 1.0 {
             self.x -= width - self.width;
-            self.origin.0 = self.x + width;
         }
         self.width = width;
         if self.x + width > bounds.right - 4.0 {
@@ -1507,8 +1506,9 @@ impl<A: Copy> Menu<A> {
             ox = x + width;
         }
         let y = (row.top - MENU_PAD_TOP).min(bounds.bottom - 4.0 - h).max(bounds.top + 4.0);
+        let oy = (row.top - MENU_PAD_TOP).clamp(y, y + h);
         self.close_sub();
-        self.sub = Some((i, Box::new(Self::make(entries, x, y, width, (ox, y)).capped(room))));
+        self.sub = Some((i, Box::new(Self::make(entries, x, y, width, (ox, oy)).capped(room))));
     }
 
     /// Closes the submenu, which then plays its opening backwards.
@@ -1576,16 +1576,17 @@ impl<A: Copy> Menu<A> {
         let width = Self::natural_width(g, &entries);
         let room = menu_room(bounds);
         let h = Self::height_of(&entries).min(room);
-        let (mut mx, mut my, mut ox, mut oy) = (x, y, x, y);
+        let (mut mx, mut my) = (x, y);
         if mx + width > bounds.right - 4.0 {
             mx = (x - width).max(bounds.left + 4.0);
-            ox = mx + width;
         }
         if my + h > bounds.bottom - 4.0 {
             my = (y - h).max(bounds.top + 4.0);
-            oy = my + h;
         }
-        Self::make(entries, mx, my, width, (ox, oy)).capped(room)
+        // It grows from the pointer, wherever that is on it: a long menu pushed against the screen's
+        // top, fitting neither below nor above the pointer, grew from its far corner before, nowhere near the click.
+        let origin = (x.clamp(mx, mx + width), y.clamp(my, my + h));
+        Self::make(entries, mx, my, width, origin).capped(room)
     }
 
     /// A menu hanging 4 DIPs below `anchor` (a drop-down, the sort button), at least as wide as it; above it
@@ -1605,7 +1606,7 @@ impl<A: Copy> Menu<A> {
             (anchor.bottom + 4.0, anchor.bottom + 4.0)
         };
         let y = y.min(bounds.bottom - 4.0 - h).max(bounds.top + 4.0);
-        Self::make(entries, x, y, width, (ox, oy)).capped(room)
+        Self::make(entries, x, y, width, (ox, oy.clamp(y, y + h))).capped(room)
     }
 
     fn height_of(entries: &[Entry<A>]) -> f32 {
@@ -2047,8 +2048,12 @@ pub const TOOLTIP_DELAY_MS: u32 = 550;
 /// A tooltip under (or above, near the bottom edge) an anchor rect, clamped into `bounds`.
 pub fn tooltip(g: &Gfx, text: &str, anchor: D2D_RECT_F, bounds: D2D_RECT_F) {
     let raised = theme::raised();
-    let w = (g.measure(&wide(text), &g.fonts.caption) + 16.0).ceil();
-    let h = 26.0;
+    // One line per `\n` (a drive's path, then its space), each centred, the box as wide as the widest.
+    let lines: Vec<&str> = text.split('\n').collect();
+    let widest = lines.iter().map(|l| g.measure(&wide(l), &g.fonts.caption)).fold(0.0f32, f32::max);
+    let w = (widest + 16.0).ceil();
+    const LINE_H: f32 = 17.0;
+    let h = 26.0 + LINE_H * (lines.len() - 1) as f32;
     let mut x = (anchor.left + anchor.right) / 2.0 - w / 2.0;
     let mut y = anchor.bottom + 6.0;
     if y + h > bounds.bottom - 4.0 {
@@ -2058,7 +2063,11 @@ pub fn tooltip(g: &Gfx, text: &str, anchor: D2D_RECT_F, bounds: D2D_RECT_F) {
     let r = rect(g.snap(x), g.snap(y), w, h);
     g.fill_round(r, 5.0, rgb(raised.popup));
     stroke(g, r, 5.0, rgb(raised.divider));
-    label(g, text, &g.fonts.caption, r, rgb(raised.text), Align::Center);
+    for (i, l) in lines.iter().enumerate() {
+        let top = r.top + 4.0 + LINE_H * i as f32;
+        let fg = if i == 0 { raised.text } else { raised.label };
+        label(g, l, &g.fonts.caption, rect(r.left, top, w, h - 8.0 - LINE_H * (lines.len() - 1) as f32), rgb(fg), Align::Center);
+    }
 }
 
 #[cfg(test)]

@@ -5629,6 +5629,14 @@ impl App {
             Hit::SideRow(i) => {
                 let it = self.sidebar_items().into_iter().nth(i)?;
                 match it.target {
+                    // A Storage drive: how much is used and free under its path.
+                    SideTarget::Place(Place::Folder(p)) if it.depth == 1 && it.node.as_ref().is_some_and(|k| k.starts_with("d:")) && crate::drivespace::has_bar(&p) => {
+                        let path = p.to_string_lossy().into_owned();
+                        Some(match crate::drivespace::get(&p, self.hwnd) {
+                            Some((free, total)) => format!("{path}\n{} used, {} free of {}", space_text(total.saturating_sub(free)), space_text(free), space_text(total)),
+                            None => path,
+                        })
+                    }
                     SideTarget::Place(Place::Folder(p)) => Some(p.to_string_lossy().into_owned()),
                     _ => Some(it.label),
                 }
@@ -5871,6 +5879,26 @@ impl App {
 /// A section's rows from `from` on put in `order` (place keys): each top-level row moves with the open tree
 /// under it; rows not in `order` follow in their own order; hints (not places) stay last.
 /// A section's heading as the toast names it.
+/// A drive's size for its tooltip, as Explorer words it: "412 GB", "8.5 GB", "1.82 TB" (three figures at most).
+fn space_text(b: u64) -> String {
+    const UNITS: [&str; 5] = ["bytes", "KB", "MB", "GB", "TB"];
+    let mut v = b as f64;
+    let mut u = 0;
+    while v >= 1000.0 && u < UNITS.len() - 1 {
+        v /= 1024.0;
+        u += 1;
+    }
+    if u == 0 {
+        format!("{b} bytes")
+    } else if v >= 100.0 {
+        format!("{v:.0} {}", UNITS[u])
+    } else if v >= 10.0 {
+        format!("{v:.1} {}", UNITS[u])
+    } else {
+        format!("{v:.2} {}", UNITS[u])
+    }
+}
+
 fn sec_name(sec: SideSection) -> &'static str {
     match sec {
         SideSection::Bookmarks => "Bookmarks",
