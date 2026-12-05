@@ -1,3 +1,6 @@
+3.1.156.0 2026-12-05
+- USB drives, discs, phones and cameras now show up in the sidebar as soon as you plug them in or put a disc in, and disappear when you take them out. This PC updates the same way.
+
 3.1.155.0 2026-12-05
 - Right-click a row in the sidebar's Collections, Cloud, Places, Storage or Network section and pick Hide from sidebar to put it away. To bring it back, right-click the section's heading and pick it under Show hidden items, or pick Reset to default to show everything in that section again.
 

@@ -48,6 +48,10 @@ pub(super) const TIMER_RESEARCH: usize = 30;
 /// `reregister_shell_windows`, twice after a hand-over (`TIMER_SHELL_AGAIN` then `TIMER_SHELL_AGAIN_2`).
 pub(super) const TIMER_SHELL_AGAIN: usize = 43;
 pub(super) const TIMER_SHELL_AGAIN_2: usize = 44;
+/// A drive, disc, phone or mapped drive came or went (WM_DEVICECHANGE): the drives are read again once Windows has
+/// been quiet this long (`devices_changed_due`), since one plug-in sends a burst of messages.
+pub(super) const TIMER_DEVICES: usize = 46;
+const DEVICES_SETTLE_MS: u32 = 400;
 pub(super) const TIMER_VIEWER_OPEN: usize = 31;
 
 /// What `read_places` read last, for every window (all on the UI thread): Places' folders and the drives, the cloud
@@ -3550,6 +3554,41 @@ impl App {
         self.keep_places_read();
     }
 
+    /// WM_DEVICECHANGE (USB sticks, discs and phones should come and go in the sidebar by
+    /// themselves): the drives are read again after the burst settles.
+    pub(super) fn devices_changed(&mut self) {
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_DEVICES, DEVICES_SETTLE_MS, None);
+        }
+    }
+
+    /// The burst settled: the drives (with phones and cameras) are read on a thread, and `on_drives` swaps them in
+    /// if anything differs. The labels already shown stay until then, so nothing flickers.
+    pub(super) fn devices_changed_due(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_DEVICES);
+        }
+        if self.explorer.places.is_none() {
+            return; // never read in this window: the next read is fresh anyway
+        }
+        PLACES_READ.with(|p| *p.borrow_mut() = None);
+        crate::drivespace::refresh();
+        let hwnd = self.hwnd.0 as isize;
+        std::thread::Builder::new()
+            .name("drives".into())
+            .spawn(move || {
+                let mut drives = explorer::drives();
+                drives.extend(crate::shellplace::devices());
+                let ptr = Box::into_raw(Box::new(drives));
+                unsafe {
+                    if PostMessageW(Some(HWND(hwnd as _)), explorer::WM_DRIVES, WPARAM(1), LPARAM(ptr as isize)).is_err() {
+                        drop(Box::from_raw(ptr));
+                    }
+                }
+            })
+            .ok();
+    }
+
     /// This window's places, as every window's last read (`PLACES_READ`).
     fn keep_places_read(&self) {
         if let Some(places) = self.explorer.places.clone() {
@@ -3558,14 +3597,34 @@ impl App {
     }
 
     /// The drives with their labels, from `read_places`' thread: swapped in when they differ.
-    pub(super) fn on_drives(&mut self, drives: Vec<Row>) {
+    pub(super) fn on_drives(&mut self, drives: Vec<Row>, from_device: bool) {
         let Some((_, old)) = &mut self.explorer.places else { return };
         let same = old.len() == drives.len() && old.iter().zip(&drives).all(|(a, b)| a.name == b.name && a.path == b.path);
         if !same {
             *old = drives.clone();
             self.explorer.net_drives = explorer::network_drives_of(&drives);
             self.keep_places_read();
+            // A drive came or went (or a disc's name changed): This PC's list shows it too, in every pane on it.
+            if from_device {
+                self.relist_computer_panes();
+            }
             self.invalidate();
+        }
+    }
+
+    /// Every pane showing This PC lists it again.
+    fn relist_computer_panes(&mut self) {
+        if self.explorer.place == Some(Place::Computer) {
+            self.explorer_list(Place::Computer, true);
+        }
+        if self.other_band {
+            return;
+        }
+        let n = self.dual.as_ref().map_or(0, |d| d.parked.len());
+        for i in 0..n {
+            if self.dual.as_ref().is_some_and(|d| d.parked.get(i).is_some_and(|p| p.ex.place == Some(Place::Computer))) {
+                self.with_parked(i, |a| a.explorer_list(Place::Computer, true));
+            }
         }
     }
 

@@ -1675,6 +1675,7 @@ impl App {
                         TIMER_FRAMES => self.render(),
                         explorer::TIMER_RESEARCH => self.research_due(),
                         explorer::TIMER_VIEWER_OPEN => self.viewer_open_due(),
+                        explorer::TIMER_DEVICES => self.devices_changed_due(),
                         explorer::TIMER_SHELL_AGAIN | explorer::TIMER_SHELL_AGAIN_2 => {
                             let _ = KillTimer(Some(self.hwnd), wp.0);
                             self.reregister_shell_windows();
@@ -1867,7 +1868,7 @@ impl App {
                 }
                 crate::explorer::WM_DRIVES => {
                     let d = Box::from_raw(lp.0 as *mut Vec<crate::explorer::Row>);
-                    self.on_drives(*d);
+                    self.on_drives(*d, wp.0 == 1);
                     Some(LRESULT(0))
                 }
                 crate::explorer::WM_SUBFOLDERS => {
@@ -2127,6 +2128,12 @@ impl App {
                 }
                 WM_DISPLAYCHANGE => {
                     self.check_colour();
+                    None
+                }
+                // A USB drive, disc, phone or mapped drive came or went: Windows tells every top-level window (volumes
+                // as arrival/removal, phones and other devices as DBT_DEVNODES_CHANGED). The sidebar follows.
+                WM_DEVICECHANGE if matches!(wp.0 as u32, 0x8000 | 0x8004 | 0x0007) => {
+                    self.devices_changed();
                     None
                 }
                 // Windows went dark or light: a theme that matches Windows follows it.
