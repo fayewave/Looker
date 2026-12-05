@@ -111,6 +111,10 @@ pub(super) enum Action {
     /// The whole filter emptied, typed words too (shown when it has some).
     ClearFilterAll,
     ResetSectionOrder(crate::explorer::SideSection),
+    /// A sidebar row's "Hide from sidebar" (the row is the menu's `MenuKind::Side` place; this its section).
+    HideSideRow(crate::explorer::SideSection),
+    /// A heading's "Show hidden items" pick: the index in `Settings::sidebar_hidden`.
+    ShowSideRow(usize),
     /// The Bookmarks heading's "Add File Explorer's pinned folders": Quick access's pins added as bookmarks.
     ImportQuickAccess,
     /// The view menu's Folder sizes (`foldersize.rs`, Looker Pro).

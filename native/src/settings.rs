@@ -239,6 +239,9 @@ pub struct Settings {
     /// Storage's rows (This PC, drives, phones), as `places_order` (3.1.46.0; the Recycle Bin is in Places since 3.1.153.0).
     pub storage_order: Vec<String>,
     pub network_order: Vec<String>,
+    /// Default sidebar rows hidden with "Hide from sidebar", each `<section>:<place key>`
+    /// (`explorer::hidden_key`); a heading's Reset to default brings its own back. `sidebar_hidden=`, `|`-separated.
+    pub sidebar_hidden: Vec<String>,
     /// The explorer's tabs, left to right (`explorer::place_key`), and the one in front.
     pub tabs: Vec<String>,
     pub tab_active: usize,
@@ -507,7 +510,7 @@ impl Backdrop {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, bars_opaque: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_other_files: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, panels2: Panels { preview_h: PREVIEW_H, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, explorer_subfolders: false, explorer_hidden: false, explorer_status_bar: true, explorer_folder_sizes: true, sidebar_drive_space: true, histogram_folded: false, palette_width: 0.0, taskbar_folder_icon: true, shell_menu_items: true, spring_folders: true, enter_searches: true, space_previews: true, open_in_preview: false, pro_paused: false, welcome_seen: 0, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, explorer_view_layout: crate::explorer::Layout::List, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), cloud_order: Vec::new(), places_order: Vec::new(), storage_order: Vec::new(), network_order: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: true, date_pad: true, date_align: true, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, subtitle_style_default: 0, rename_presets: crate::renamer::presets(), rename_preset: 0, rename_last: None, rename_window: None, text_scale: 1.0, ui_scale: 1.0, click_hides_ui: false, viewer: ViewerSide::default() }
+        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, bars_opaque: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_other_files: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, panels2: Panels { preview_h: PREVIEW_H, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, explorer_subfolders: false, explorer_hidden: false, explorer_status_bar: true, explorer_folder_sizes: true, sidebar_drive_space: true, histogram_folded: false, palette_width: 0.0, taskbar_folder_icon: true, shell_menu_items: true, spring_folders: true, enter_searches: true, space_previews: true, open_in_preview: false, pro_paused: false, welcome_seen: 0, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, explorer_view_layout: crate::explorer::Layout::List, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), cloud_order: Vec::new(), places_order: Vec::new(), storage_order: Vec::new(), network_order: Vec::new(), sidebar_hidden: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: true, date_pad: true, date_align: true, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, subtitle_style_default: 0, rename_presets: crate::renamer::presets(), rename_preset: 0, rename_last: None, rename_window: None, text_scale: 1.0, ui_scale: 1.0, click_hides_ui: false, viewer: ViewerSide::default() }
     }
 }
 
@@ -843,6 +846,7 @@ pub fn parse(text: &str) -> Settings {
             "places_order" => s.places_order = order_list(v),
             "storage_order" => s.storage_order = order_list(v),
             "network_order" => s.network_order = order_list(v),
+            "sidebar_hidden" => s.sidebar_hidden = order_list(v),
             "tab" if !v.is_empty() && s.tabs.len() < 64 => s.tabs.push(v.to_string()),
             "tab_active" => s.tab_active = v.parse().unwrap_or(0),
             "tab2" if !v.is_empty() && s.tabs2.len() < 64 => s.tabs2.push(v.to_string()),
@@ -1089,6 +1093,7 @@ pub fn format(s: &Settings) -> String {
     out.push_str(&format!("places_order={}\n", s.places_order.join("|")));
     out.push_str(&format!("storage_order={}\n", s.storage_order.join("|")));
     out.push_str(&format!("network_order={}\n", s.network_order.join("|")));
+    out.push_str(&format!("sidebar_hidden={}\n", s.sidebar_hidden.join("|")));
     for t in &s.tabs {
         out.push_str(&format!("tab={t}\n"));
     }
@@ -1509,6 +1514,7 @@ accent_custom=123456
             places_order: vec!["::pc".into(), r"C:\".into()],
             storage_order: vec![r"D:\".into(), "::pc".into()],
             network_order: Vec::new(),
+            sidebar_hidden: vec![r"places:C:\Users\me\Desktop".into(), "storage:::pc".into()],
             tabs: vec![r"C:\Users\me\Pictures".into(), "::favourites".into()],
             tab_active: 1,
             tab_layouts: vec![crate::explorer::Layout::Columns, crate::explorer::Layout::List],

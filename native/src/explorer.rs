@@ -730,7 +730,8 @@ pub enum SideSection {
     Cloud,
     /// Desktop, Downloads, Documents, Pictures, Videos (the drives went to Storage).
     Places,
-    /// This PC, the drives, phones and cameras, the Recycle Bin: out of Places since 3.1.46.0.
+    /// This PC, the drives, phones and cameras: out of Places since 3.1.46.0 (the Recycle Bin went back to Places
+    /// in 3.1.153.0).
     Storage,
     Network,
     History,
@@ -741,6 +742,23 @@ impl SideSection {
     /// where Explorer has them (2026-11-19).
     pub const DEFAULT: [SideSection; 7] =
         [SideSection::Bookmarks, SideSection::Collections, SideSection::Cloud, SideSection::Places, SideSection::Storage, SideSection::Network, SideSection::History];
+
+    /// Sections of Looker's own rows, any of which can be hidden ("Hide from sidebar").
+    /// Bookmarks are removed rather than hidden, and History is what was visited.
+    pub fn hides(self) -> bool {
+        matches!(self, SideSection::Collections | SideSection::Cloud | SideSection::Places | SideSection::Storage | SideSection::Network)
+    }
+
+    /// A hidden row's key in `Settings::sidebar_hidden`: its section and place, so hiding Desktop in Places
+    /// leaves a Desktop bookmark alone.
+    pub fn hidden_key(self, p: &Place) -> String {
+        format!("{}{}", self.hidden_prefix(), place_key(p))
+    }
+
+    /// What every one of this section's `hidden_key`s starts with.
+    pub fn hidden_prefix(self) -> String {
+        format!("{}:", self.key())
+    }
 
     fn key(self) -> &'static str {
         match self {

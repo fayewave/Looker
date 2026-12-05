@@ -1,3 +1,6 @@
+3.1.155.0 2026-12-05
+- Right-click a row in the sidebar's Collections, Cloud, Places, Storage or Network section and pick Hide from sidebar to put it away. To bring it back, right-click the section's heading and pick it under Show hidden items, or pick Reset to default to show everything in that section again.
+
 3.1.154.0 2026-12-05
 - Right-clicking a folder in the sidebar now offers Add to favourites and the colour labels beside Add bookmark, as it does in the file list and on tabs.
 

@@ -779,6 +779,12 @@ impl App {
             e.push(item(Action::Reveal, 0xEC50, "Reveal in Explorer\u{2026}", None, true));
             e.push(item(Action::Properties, 0xE946, "Properties", None, true));
         }
+        // One of Looker's own rows (not a bookmark, a folder opened out under one, or History) can be hidden; its
+        // heading's menu shows it again.
+        if let Some((sec, _)) = self.side_entry(i).filter(|(s, _)| s.hides()) {
+            e.push(Entry::Separator);
+            e.push(item(Action::HideSideRow(sec), 0xED1A, "Hide from sidebar", None, true));
+        }
         match &p {
             Place::Folder(f) => {
                 let target = crate::shellmenu::Target::Items(vec![f.clone()], Vec::new());
@@ -1222,6 +1228,8 @@ impl App {
                 self.explorer_filter_changed();
             }
             (Action::ResetSectionOrder(sec), _) => self.reset_section_order(sec),
+            (Action::HideSideRow(sec), MenuKind::Side(p)) => self.hide_side_row(sec, &p),
+            (Action::ShowSideRow(i), _) => self.show_side_row(i),
             (Action::ImportQuickAccess, _) => self.import_quick_access(),
             (Action::ToggleDriveSpace, _) => {
                 // The bars fold away (or open out) with their rows' extra room (`draw_sidebar`'s `drive_space`).

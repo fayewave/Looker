@@ -3407,8 +3407,8 @@ impl App {
                 }
                 SideSection::Collections => {
                     out.push(heading(sec, "Collections", 0xE734));
-                    // In the order they were dragged into.
-                    for k in self.collection_order() {
+                    // In the order they were dragged into, less those hidden.
+                    for k in self.collection_order().into_iter().filter(|&k| !self.collection_hidden(k)) {
                         if k == 0 {
                             out.push(SideItem { depth: 1, glyph: 0xE735, tint: Some(0xF2C94C), label: "Favourites".into(), target: SideTarget::Place(Place::Collection(Collection::Favourites)), node: None, expanded: false });
                         } else {
@@ -3437,6 +3437,7 @@ impl App {
                         for c in cloud {
                             self.push_tree(&mut out, "c", &c.path, c.name, 0xE753, 1);
                         }
+                        hide_entries(&mut out, from, sec, &self.settings.sidebar_hidden);
                         order_entries(&mut out, from, &self.settings.cloud_order);
                     }
                 }
@@ -3452,6 +3453,7 @@ impl App {
                     if crate::licence::pro() {
                         out.push(SideItem { depth: 1, glyph: 0xE74D, tint: None, label: explorer::RECYCLE_BIN_NAME.into(), target: SideTarget::Place(Place::RecycleBin), node: None, expanded: false });
                     }
+                    hide_entries(&mut out, from, sec, &self.settings.sidebar_hidden);
                     order_entries(&mut out, from, &self.settings.places_order);
                 }
                 SideSection::Storage => {
@@ -3474,6 +3476,7 @@ impl App {
                             self.push_tree(&mut out, "d", &d.path, d.name.clone(), 0xEDA2, 1);
                         }
                     }
+                    hide_entries(&mut out, from, sec, &self.settings.sidebar_hidden);
                     order_entries(&mut out, from, &self.settings.storage_order);
                 }
                 SideSection::Network => {
@@ -3498,6 +3501,7 @@ impl App {
                     } else if computers.is_empty() && self.explorer.net_drives.is_empty() {
                         out.push(SideItem { depth: 1, glyph: 0, tint: None, label: "No computers found".into(), target: SideTarget::Hint, node: None, expanded: false });
                     }
+                    hide_entries(&mut out, from, sec, &self.settings.sidebar_hidden);
                     order_entries(&mut out, from, &self.settings.network_order);
                 }
             }
@@ -4534,7 +4538,7 @@ impl App {
 
     /// The sidebar row `i`'s section and its place among the section's entries, when it's a bookmark or a collection
     /// (what can be dragged into another order).
-    fn side_entry(&mut self, i: usize) -> Option<(SideSection, usize)> {
+    pub(super) fn side_entry(&mut self, i: usize) -> Option<(SideSection, usize)> {
         let items = self.sidebar_items();
         let it = items.get(i)?;
         if it.depth != 1 || !matches!(it.target, SideTarget::Place(_)) {
@@ -4588,11 +4592,13 @@ impl App {
                     }
                 }
                 SideSection::Collections => {
-                    let mut order = self.collection_order();
+                    // The rows showing move; hidden ones keep their places after them.
+                    let (mut order, hidden): (Vec<u8>, Vec<u8>) = self.collection_order().into_iter().partition(|&k| !self.collection_hidden(k));
                     if d.from < order.len() {
                         let it = order.remove(d.from);
                         order.insert(d.insert.min(order.len()), it);
                     }
+                    order.extend(hidden);
                     self.settings.collection_order = order;
                 }
                 sec => {
@@ -4641,6 +4647,8 @@ impl App {
             SideSection::Bookmarks => false,
             _ => return,
         };
+        let hidden = self.hidden_rows(sec);
+        let custom = custom || !hidden.is_empty();
         let closed = self.settings.sidebar_closed.contains(&sec);
         let mut e = vec![super::explorer_ops::item(super::menus::Action::ToggleSection(sec), if closed { 0xE70D } else { 0xE70E }, if closed { "Expand" } else { "Collapse" }, None, true)];
         if sec == SideSection::Storage {
@@ -4652,9 +4660,69 @@ impl App {
             // File Explorer's Quick access pins, once: its order is kept; rows drag as any bookmark.
             e.push(super::explorer_ops::item(super::menus::Action::ImportQuickAccess, 0xE896, "Add File Explorer's pinned folders", None, true));
         } else {
+            // Rows hidden with "Hide from sidebar", brought back one at a time.
+            if !hidden.is_empty() {
+                let rows = hidden.into_iter().map(|(i, label)| super::explorer_ops::item(super::menus::Action::ShowSideRow(i), 0xE890, &label, None, true)).collect();
+                e.push(crate::ui::Entry::Sub(Some(0xE890), "Show hidden items".into(), rows));
+            }
+            // Puts the rows back in their own order and shows every hidden one again.
             e.push(super::explorer_ops::item(super::menus::Action::ResetSectionOrder(sec), 0xE72C, "Reset to default", None, custom));
         }
         self.show_menu(super::menus::MenuKind::SideHeader(sec), e, x, y);
+    }
+
+    /// Whether a collection (0 Favourites, else a colour + 1) is hidden from the sidebar.
+    fn collection_hidden(&self, k: u8) -> bool {
+        let c = if k == 0 { Collection::Favourites } else { Collection::Colour(k - 1) };
+        let key = SideSection::Collections.hidden_key(&Place::Collection(c));
+        self.settings.sidebar_hidden.iter().any(|h| h.eq_ignore_ascii_case(&key))
+    }
+
+    /// A section's hidden rows that would show if they weren't hidden: (index in `sidebar_hidden`, name), in the
+    /// order the section lists them.
+    fn hidden_rows(&mut self, sec: SideSection) -> Vec<(usize, String)> {
+        if !sec.hides() || self.settings.sidebar_hidden.is_empty() {
+            return Vec::new();
+        }
+        let hidden = std::mem::take(&mut self.settings.sidebar_hidden);
+        let items = self.sidebar_items();
+        self.settings.sidebar_hidden = hidden;
+        let Some(head) = items.iter().position(|it| matches!(it.target, SideTarget::Header(s) if s == sec)) else { return Vec::new() };
+        items[head + 1..]
+            .iter()
+            .take_while(|it| !matches!(it.target, SideTarget::Header(_)))
+            .filter(|it| it.depth == 1)
+            .filter_map(|it| {
+                let SideTarget::Place(p) = &it.target else { return None };
+                let key = sec.hidden_key(p);
+                let i = self.settings.sidebar_hidden.iter().position(|h| h.eq_ignore_ascii_case(&key))?;
+                Some((i, it.label.clone()))
+            })
+            .collect()
+    }
+
+    /// "Hide from sidebar" on one of a section's own rows.
+    pub(super) fn hide_side_row(&mut self, sec: SideSection, p: &Place) {
+        let key = sec.hidden_key(p);
+        // The name as the row showed it (a drive's label, a cloud service's name).
+        let label = self.sidebar_items().into_iter().find(|it| it.depth == 1 && matches!(&it.target, SideTarget::Place(q) if sec.hidden_key(q) == key)).map_or_else(|| p.name(), |it| it.label);
+        if !self.settings.sidebar_hidden.iter().any(|h| h.eq_ignore_ascii_case(&key)) {
+            self.settings.sidebar_hidden.push(key);
+        }
+        settings::save(&self.settings);
+        self.show_toast(format!("{label} is hidden. Right-click the {} heading to show it again", sec_name(sec)), false);
+        self.explorer.row_anim_until = Instant::now() + std::time::Duration::from_millis(400);
+        self.invalidate();
+    }
+
+    /// A heading's "Show hidden items" pick: that row back where it was.
+    pub(super) fn show_side_row(&mut self, i: usize) {
+        if i < self.settings.sidebar_hidden.len() {
+            self.settings.sidebar_hidden.remove(i);
+            settings::save(&self.settings);
+        }
+        self.explorer.row_anim_until = Instant::now() + std::time::Duration::from_millis(400);
+        self.invalidate();
     }
 
     /// The Bookmarks heading's import: Quick access is read on a thread of its own (the shell), then
@@ -4683,7 +4751,7 @@ impl App {
         self.invalidate();
     }
 
-    /// Reset to default: the section's rows in their own order again.
+    /// Reset to default: the section's rows in their own order again, none hidden.
     pub(super) fn reset_section_order(&mut self, sec: SideSection) {
         match sec {
             SideSection::Cloud => self.settings.cloud_order.clear(),
@@ -4693,6 +4761,8 @@ impl App {
             SideSection::Collections => self.settings.collection_order.clear(),
             _ => return,
         }
+        let prefix = sec.hidden_prefix();
+        self.settings.sidebar_hidden.retain(|h| !h.starts_with(&prefix));
         settings::save(&self.settings);
         self.explorer.row_anim_until = Instant::now() + std::time::Duration::from_millis(400);
         self.invalidate();
@@ -5741,6 +5811,46 @@ impl App {
 
 /// A section's rows from `from` on put in `order` (place keys): each top-level row moves with the open tree
 /// under it; rows not in `order` follow in their own order; hints (not places) stay last.
+/// A section's heading as the toast names it.
+fn sec_name(sec: SideSection) -> &'static str {
+    match sec {
+        SideSection::Bookmarks => "Bookmarks",
+        SideSection::Collections => "Collections",
+        SideSection::Cloud => "Cloud",
+        SideSection::Places => "Places",
+        SideSection::Storage => "Storage",
+        SideSection::Network => "Network",
+        SideSection::History => "History",
+    }
+}
+
+/// Takes out a section's rows hidden with "Hide from sidebar" (`items[from..]`), each with the tree rows open
+/// under it.
+fn hide_entries(items: &mut Vec<SideItem>, from: usize, sec: SideSection, hidden: &[String]) {
+    if hidden.is_empty() || from >= items.len() {
+        return;
+    }
+    let mut dropping = false;
+    let mut i = from;
+    while i < items.len() {
+        let it = &items[i];
+        if it.depth <= 1 {
+            dropping = match &it.target {
+                SideTarget::Place(p) => {
+                    let key = sec.hidden_key(p);
+                    hidden.iter().any(|h| h.eq_ignore_ascii_case(&key))
+                }
+                _ => false,
+            };
+        }
+        if dropping {
+            items.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+}
+
 fn order_entries(items: &mut Vec<SideItem>, from: usize, order: &[String]) {
     if order.is_empty() || from >= items.len() {
         return;
