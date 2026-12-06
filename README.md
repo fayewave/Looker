@@ -96,7 +96,7 @@ Buy a key on [veil.page](https://veil.page/looker/buy), then paste it into Setti
 
 | Key | Action |
 |---|---|
-| `←` `→` | Previous / next (in a video: back / forward 5 seconds; `Shift+←` `Shift+→` for the previous / next file) |
+| `←` `→` | Previous / next |
 | Wheel, `Ctrl+0`, `Ctrl+1` | Zoom, fit, 100 % |
 | `F11`, `F5`, `Space` | Fullscreen, slideshow, play / pause |
 | `Ctrl+E`, `Ctrl+I`, `Ctrl+Shift+T` | File explorer, info panel, thumbnails |

@@ -1,3 +1,6 @@
+3.1.161.0 2026-12-06
+- In a video, Shift with the left or right arrow key jumps back or forward 5 seconds again, and the arrow keys alone go to the previous or next file. The last update had these the other way round.
+
 3.1.160.0 2026-12-06
 - In a video, the left and right arrow keys now jump back or forward 5 seconds. Hold Shift with them to go to the previous or next file.
 
