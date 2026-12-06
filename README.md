@@ -331,7 +331,7 @@ A `.ts` that's TypeScript rather than video opens as text.
 
 | Key | Action |
 |---|---|
-| `←` `→`, `Home` `End` | Previous / next, first / last (in a video, `←` `→` jump back / forward 5 seconds and `Shift+←` `Shift+→` go to the previous / next file) |
+| `←` `→`, `Home` `End` | Previous / next, first / last |
 | Wheel, `Ctrl` `+` `-` | Zoom at the pointer |
 | `Ctrl+0`, `Ctrl+1`, double-click | Fit, 100 %, toggle |
 | `Ctrl+E`, `Ctrl+B`, `Ctrl+Shift+T`, `Ctrl+I` | File explorer, browse mode, thumbnail strip, info panel |
