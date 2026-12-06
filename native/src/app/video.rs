@@ -10,7 +10,7 @@
 //! Keys (agreed with the author): Space, or a click on the video, plays/pauses (a click flashes a
 //! play or pause in the middle); a double-click undoes the click and resets the zoom when zoomed or panned, else
 //! goes in or out of fullscreen; K pauses; L plays, then 2x, 4x; J slows back down, then plays
-//! backwards (2x, 4x again; L slows that, then plays forwards); `,` / `.` step a picture; Shift+Left/Right jump 5 s; M mutes; Up/Down (when the explorer isn't shown) and
+//! backwards (2x, 4x again; L slows that, then plays forwards); `,` / `.` step a picture; Left/Right jump 5 s (Shift+Left/Right go to the previous/next file); M mutes; Up/Down (when the explorer isn't shown) and
 //! the wheel over the video change the volume (Ctrl+wheel zooms).
 
 use std::cell::RefCell;
@@ -29,7 +29,7 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FO
 /// The hardware device couldn't be made: videos play from the CPU on WARP rather than wait for it.
 pub(super) static HW_FAILED: AtomicBool = AtomicBool::new(false);
 
-/// What a jump (Shift+arrow; J and L for sound) moves.
+/// What a jump (Left/Right; J and L for sound) moves. Shift+Left/Right go to the previous/next file instead.
 const JUMP_US: i64 = 5_000_000;
 /// The bar fades this long after the pointer last moved, while the video plays.
 const BAR_IDLE: Duration = Duration::from_millis(2500);
@@ -926,7 +926,7 @@ impl App {
             _ => {
                 let Some(p) = self.player() else {
                     // Not open yet: the keys that would act on it are still taken, not passed to the photo keys.
-                    return matches!(vk, VK_SPACE | VK_K | VK_L | VK_J | VK_OEM_COMMA | VK_OEM_PERIOD) || (shift && matches!(vk, VK_LEFT | VK_RIGHT));
+                    return matches!(vk, VK_SPACE | VK_K | VK_L | VK_J | VK_OEM_COMMA | VK_OEM_PERIOD) || (!shift && matches!(vk, VK_LEFT | VK_RIGHT));
                 };
                 let mut toast = None;
                 // Sound only: no speeds or pictures to step; J and L jump back and forward.
@@ -938,7 +938,7 @@ impl App {
                             let t = p.position() + if vk == VK_L { JUMP_US } else { -JUMP_US };
                             p.seek(t, true);
                         }
-                        VK_LEFT | VK_RIGHT if shift => {
+                        VK_LEFT | VK_RIGHT if !shift => {
                             let t = p.position() + if vk == VK_RIGHT { JUMP_US } else { -JUMP_US };
                             p.seek(t, true);
                         }
@@ -997,7 +997,7 @@ impl App {
                         p.step_back();
                         toast = Some("Previous frame".to_string());
                     }
-                    VK_LEFT | VK_RIGHT if shift => {
+                    VK_LEFT | VK_RIGHT if !shift => {
                         let t = p.position() + if vk == VK_RIGHT { JUMP_US } else { -JUMP_US };
                         p.seek(t, true);
                     }

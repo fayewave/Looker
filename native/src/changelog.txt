@@ -1,3 +1,6 @@
+3.1.160.0 2026-12-06
+- In a video, the left and right arrow keys now jump back or forward 5 seconds. Hold Shift with them to go to the previous or next file.
+
 3.1.159.0 2026-12-05
 - Icons show properly on Windows 10, where they used to draw as empty boxes. Looker now brings its own set for Windows 10, drawn in the same style as on Windows 11.
 
