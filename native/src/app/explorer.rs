@@ -215,6 +215,10 @@ pub(super) struct RowDrag {
     pub external: Option<External>,
     /// Rows dragged with the right button: the drop asks (Copy here, Move here, Create shortcuts here).
     pub right: bool,
+    /// Folders over a section of the sidebar that a release would add them to (app/sidedrop.rs; `target` is None).
+    pub side: Option<super::sidedrop::SideDrop>,
+    /// Whether everything dragged is a folder, once looked up.
+    pub folders: Option<bool>,
 }
 
 /// What a drop does: copy, move, make shortcuts (Alt, or Ctrl+Shift, as Explorer), or ask (a right-drag).
@@ -3455,6 +3459,7 @@ impl App {
                         for c in cloud {
                             self.push_tree(&mut out, "c", &c.path, c.name, 0xE753, 1);
                         }
+                        self.push_added(&mut out, from, sec, "c");
                         hide_entries(&mut out, from, sec, &self.settings.sidebar_hidden);
                         order_entries(&mut out, from, &self.settings.cloud_order);
                     }
@@ -3471,6 +3476,7 @@ impl App {
                     if crate::licence::pro() {
                         out.push(SideItem { depth: 1, glyph: 0xE74D, tint: None, label: explorer::RECYCLE_BIN_NAME.into(), target: SideTarget::Place(Place::RecycleBin), node: None, expanded: false });
                     }
+                    self.push_added(&mut out, from, sec, "p");
                     hide_entries(&mut out, from, sec, &self.settings.sidebar_hidden);
                     order_entries(&mut out, from, &self.settings.places_order);
                 }
@@ -3494,6 +3500,7 @@ impl App {
                             self.push_tree(&mut out, "d", &d.path, d.name.clone(), 0xEDA2, 1);
                         }
                     }
+                    self.push_added(&mut out, from, sec, "d");
                     hide_entries(&mut out, from, sec, &self.settings.sidebar_hidden);
                     order_entries(&mut out, from, &self.settings.storage_order);
                 }
@@ -3514,6 +3521,7 @@ impl App {
                         let name = c.to_string_lossy().trim_start_matches('\\').to_string();
                         self.push_tree(&mut out, "n", c, name, 0xE977, 1);
                     }
+                    self.push_added(&mut out, from, sec, "n");
                     if self.explorer.net_searching > 0 {
                         out.push(SideItem { depth: 1, glyph: 0, tint: None, label: "Looking for computers\u{2026}".into(), target: SideTarget::Hint, node: None, expanded: false });
                     } else if computers.is_empty() && self.explorer.net_drives.is_empty() {
@@ -3672,7 +3680,7 @@ impl App {
     }
 
     /// A tree node and, while it's open, its listed children under it (listing them if they aren't).
-    fn push_tree(&mut self, out: &mut Vec<SideItem>, section: &str, path: &Path, label: String, glyph: u16, depth: u8) {
+    pub(super) fn push_tree(&mut self, out: &mut Vec<SideItem>, section: &str, path: &Path, label: String, glyph: u16, depth: u8) {
         let key = format!("{section}:{}", explorer::norm(path));
         let expanded = self.explorer.expanded.contains(&key);
         let tint = (glyph == 0xE8B7).then_some(FOLDER_TINT);
@@ -4681,11 +4689,8 @@ impl App {
                         let it = order.remove(d.from);
                         order.insert(d.insert.min(order.len()), it);
                     }
-                    match sec {
-                        SideSection::Cloud => self.settings.cloud_order = order,
-                        SideSection::Places => self.settings.places_order = order,
-                        SideSection::Storage => self.settings.storage_order = order,
-                        _ => self.settings.network_order = order,
+                    if let Some(o) = self.settings.section_order(sec) {
+                        *o = order;
                     }
                 }
             }
@@ -4697,7 +4702,7 @@ impl App {
     }
 
     /// The place keys of a section's top-level rows, in the order they show.
-    fn section_keys(&mut self, sec: SideSection) -> Vec<String> {
+    pub(super) fn section_keys(&mut self, sec: SideSection) -> Vec<String> {
         let items = self.sidebar_items();
         let Some(head) = items.iter().position(|it| matches!(it.target, SideTarget::Header(s) if s == sec)) else { return Vec::new() };
         items[head + 1..]
@@ -4721,7 +4726,7 @@ impl App {
             _ => return,
         };
         let hidden = self.hidden_rows(sec);
-        let custom = custom || !hidden.is_empty();
+        let custom = custom || !hidden.is_empty() || self.settings.sidebar_added.iter().any(|a| a.starts_with(&sec.hidden_prefix()));
         let closed = self.settings.sidebar_closed.contains(&sec);
         let mut e = vec![super::explorer_ops::item(super::menus::Action::ToggleSection(sec), if closed { 0xE70D } else { 0xE70E }, if closed { "Expand" } else { "Collapse" }, None, true)];
         if sec == SideSection::Storage {
@@ -4738,7 +4743,7 @@ impl App {
                 let rows = hidden.into_iter().map(|(i, label)| super::explorer_ops::item(super::menus::Action::ShowSideRow(i), 0xE890, &label, None, true)).collect();
                 e.push(crate::ui::Entry::Sub(Some(0xE890), "Show hidden items".into(), rows));
             }
-            // Puts the rows back in their own order and shows every hidden one again.
+            // Puts the rows back in their own order, shows every hidden one again and takes out folders added.
             e.push(super::explorer_ops::item(super::menus::Action::ResetSectionOrder(sec), 0xE72C, "Reset to default", None, custom));
         }
         self.show_menu(super::menus::MenuKind::SideHeader(sec), e, x, y);
@@ -4824,7 +4829,7 @@ impl App {
         self.invalidate();
     }
 
-    /// Reset to default: the section's rows in their own order again, none hidden.
+    /// Reset to default: the section's rows in their own order again, none hidden, none added.
     pub(super) fn reset_section_order(&mut self, sec: SideSection) {
         match sec {
             SideSection::Cloud => self.settings.cloud_order.clear(),
@@ -4836,6 +4841,7 @@ impl App {
         }
         let prefix = sec.hidden_prefix();
         self.settings.sidebar_hidden.retain(|h| !h.starts_with(&prefix));
+        self.settings.sidebar_added.retain(|a| !a.starts_with(&prefix));
         settings::save(&self.settings);
         self.explorer.row_anim_until = Instant::now() + std::time::Duration::from_millis(400);
         self.invalidate();
@@ -5162,7 +5168,7 @@ impl App {
         }
         let Some(r) = self.explorer.row(vi).cloned() else { return };
         let paths = if self.explorer.is_selected(&r.path) { self.explorer.targets() } else { vec![r.path] };
-        self.explorer.row_drag = Some(RowDrag { start: (x, y), paths, active: false, target: None, target_rect: None, opened: Instant::now(), archive: None, into: None, external: None, right: false });
+        self.explorer.row_drag = Some(RowDrag { start: (x, y), paths, active: false, target: None, target_rect: None, opened: Instant::now(), archive: None, into: None, external: None, right: false, side: None, folders: None });
     }
 
     /// Whether a press at (x, y) on the list starts a selection rectangle rather than a drag of rows: on empty
@@ -5264,7 +5270,9 @@ impl App {
             }
             return;
         }
-        let target = self.drop_target_at(x, y);
+        // Folders on a section's heading or between its rows: into the section. Else the folder under the pointer.
+        let side = self.side_drop_at(x, y);
+        let target = if side.is_some() { None } else { self.drop_target_at(x, y) };
         // Over an archive's card: into the archive (files only; its own rows aren't dropped back in).
         let into = if target.is_none() { self.archive_drop_at(x, y) } else { None };
         let archive = self.archive.as_ref().map(|a| a.path.clone());
@@ -5274,12 +5282,13 @@ impl App {
                 d.opened = Instant::now();
             }
             d.active = true;
+            d.side = side.map(|s| s.0);
             if let (Some((dir, r)), Some(ar)) = (into, archive) {
                 d.target_rect = r;
                 d.target = Some(ar);
                 d.into = Some(dir);
             } else {
-                d.target_rect = target.as_ref().map(|t| t.1);
+                d.target_rect = side.filter(|s| s.0.acts()).map(|s| s.1).or(target.as_ref().map(|t| t.1));
                 d.target = target.map(|t| t.0);
                 d.into = None;
             }
@@ -5468,6 +5477,10 @@ impl App {
         let Some(d) = self.explorer.row_drag.take() else { return false };
         if !d.active {
             return false;
+        }
+        if let Some(s) = d.side {
+            self.drop_into_section(s, d.paths);
+            return true;
         }
         if let Some(dest) = d.target {
             if let Some(src) = d.archive {
@@ -5915,7 +5928,7 @@ fn space_text(b: u64) -> String {
     }
 }
 
-fn sec_name(sec: SideSection) -> &'static str {
+pub(super) fn sec_name(sec: SideSection) -> &'static str {
     match sec {
         SideSection::Bookmarks => "Bookmarks",
         SideSection::Collections => "Collections",

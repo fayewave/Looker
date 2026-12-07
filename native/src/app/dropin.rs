@@ -234,6 +234,8 @@ impl App {
             into: None,
             external: Some(External { keys, allowed, mine, virtual_files }),
             right: false,
+            side: None,
+            folders: None,
         });
         self.hide_tooltip();
         self.drag_in_over(keys, x, y)
@@ -252,6 +254,11 @@ impl App {
     fn drag_in_effect(&self) -> DROPEFFECT {
         let Some(d) = self.explorer.row_drag.as_ref() else { return DROPEFFECT_NONE };
         let Some(ext) = d.external else { return DROPEFFECT_NONE };
+        // Into a section of the sidebar: the folders stay where they are (never a move).
+        if let Some(s) = d.side {
+            let link = if ext.allowed & DROPEFFECT_LINK.0 != 0 { DROPEFFECT_LINK } else { DROPEFFECT(DROPEFFECT_COPY.0 & ext.allowed) };
+            return if s.acts() { link } else { DROPEFFECT_NONE };
+        }
         match &d.target {
             // Into an archive: real files only.
             Some(_) if d.into.is_some() && ext.virtual_files => DROPEFFECT_NONE,
@@ -298,6 +305,10 @@ impl App {
         self.invalidate();
         if effect == DROPEFFECT_NONE {
             return (DROPEFFECT_NONE, false);
+        }
+        if let Some(s) = d.side {
+            self.drop_into_section(s, d.paths);
+            return (effect, false);
         }
         let ext = d.external.unwrap_or(External { keys, allowed: 0, mine: false, virtual_files: false });
         if d.target.as_deref().is_some_and(crate::explorer::is_bin_target) {

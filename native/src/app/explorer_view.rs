@@ -2113,8 +2113,13 @@ impl App {
             moving |= b.moving(now);
             let v = b.value(now);
             let r = rect(v[0], v[1], v[2], v[3]);
-            g.fill_round(r, 4.0, gfx::rgba(raised.accent, 0.22 * shade));
-            g.outline_round(r, 4.0, gfx::rgba(raised.accent, shade), 1.0);
+            // Between two of the sidebar's rows it's a line: solid, the box thinning into it as it glides there.
+            let thin = ((14.0 - v[3]) / 10.0).clamp(0.0, 1.0);
+            let radius = (v[3] / 2.0).min(4.0);
+            g.fill_round(r, radius, gfx::rgba(raised.accent, (0.22 + 0.78 * thin) * shade));
+            if thin < 1.0 {
+                g.outline_round(r, radius, gfx::rgba(raised.accent, shade), 1.0);
+            }
             if shade <= 0.0 {
                 e.drop_box = None;
             }
@@ -2136,6 +2141,8 @@ impl App {
                 super::explorer::DropOp::Ask => format!("Copy, move or link to {}\u{2026}", explorer::folder_name(dest)),
             },
         });
+        // Folders over a section of the sidebar: "Add to bookmarks".
+        let action = action.or_else(|| self.explorer.row_drag.as_ref().and_then(|d| d.side).map(|s| s.label()));
         // Dragged in from another app, over the photo or the landing page: a drop opens it.
         let action = action.or_else(|| self.drag_in_opens().then(|| "Open".to_string()));
         // Over an archive that can't take files: why not.

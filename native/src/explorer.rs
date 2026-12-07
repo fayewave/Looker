@@ -749,6 +749,11 @@ impl SideSection {
         matches!(self, SideSection::Collections | SideSection::Cloud | SideSection::Places | SideSection::Storage | SideSection::Network)
     }
 
+    /// Sections folders can be dropped into (app/sidedrop.rs): those made of folders, but History.
+    pub fn takes_folders(self) -> bool {
+        matches!(self, SideSection::Bookmarks | SideSection::Cloud | SideSection::Places | SideSection::Storage | SideSection::Network)
+    }
+
     /// A hidden row's key in `Settings::sidebar_hidden`: its section and place, so hiding Desktop in Places
     /// leaves a Desktop bookmark alone.
     pub fn hidden_key(self, p: &Place) -> String {

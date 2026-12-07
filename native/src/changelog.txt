@@ -1,3 +1,8 @@
+3.1.164.0 2026-12-07
+- Drag a folder onto the sidebar's Bookmarks heading to bookmark it. Cloud, Places, Storage and Network take folders the same way.
+- Drag a folder between two rows of one of those sections to put it exactly there. A line shows where it will go, and the middle of a row still moves the folder into that one.
+- To take out a folder you added to Cloud, Places, Storage or Network, right-click it and pick Remove from sidebar.
+
 3.1.163.0 2026-12-07
 - While Looker works out a folder's size for the first time, the Size column shows a bar with a light moving across it, and the size fades in when it's ready.
 - Folder sizes now fill in straight away when you add the Size column or switch a folder to Details. They used to stay blank until the folder was refreshed.

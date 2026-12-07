@@ -49,6 +49,7 @@ pub(crate) use pro::{release_folders_if_free, wake_all as wake_for_licence, welc
 mod rip;
 mod shellitems;
 mod shellwindow;
+mod sidedrop;
 mod slideshow;
 mod audio;
 mod subtitles;

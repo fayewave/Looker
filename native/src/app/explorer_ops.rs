@@ -783,7 +783,9 @@ impl App {
         // heading's menu shows it again.
         if let Some((sec, _)) = self.side_entry(i).filter(|(s, _)| s.hides()) {
             e.push(Entry::Separator);
-            e.push(item(Action::HideSideRow(sec), 0xED1A, "Hide from sidebar", None, true));
+            // A folder dropped into the section is taken out instead.
+            let (glyph, label) = if self.side_row_added(sec, &p) { (0xE738, "Remove from sidebar") } else { (0xED1A, "Hide from sidebar") };
+            e.push(item(Action::HideSideRow(sec), glyph, label, None, true));
         }
         match &p {
             Place::Folder(f) => {
@@ -1228,6 +1230,7 @@ impl App {
                 self.explorer_filter_changed();
             }
             (Action::ResetSectionOrder(sec), _) => self.reset_section_order(sec),
+            (Action::HideSideRow(sec), MenuKind::Side(p)) if self.side_row_added(sec, &p) => self.remove_side_row(sec, &p),
             (Action::HideSideRow(sec), MenuKind::Side(p)) => self.hide_side_row(sec, &p),
             (Action::ShowSideRow(i), _) => self.show_side_row(i),
             (Action::ImportQuickAccess, _) => self.import_quick_access(),

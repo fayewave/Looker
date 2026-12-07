@@ -810,6 +810,8 @@ impl App {
         let src = super::explorer::ArchiveSource { archive: a.path.clone(), entries, strip: a.dir.clone() };
         self.explorer.row_drag = Some(super::explorer::RowDrag {
             right: false,
+            side: None,
+            folders: None,
             start: (x, y),
             paths,
             active: false,

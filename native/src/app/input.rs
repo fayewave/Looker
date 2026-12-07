@@ -1008,6 +1008,10 @@ impl App {
                         let _ = ReleaseCapture();
                         if d.active {
                             self.invalidate();
+                            if let Some(s) = d.side {
+                                self.drop_into_section(s, d.paths);
+                                return Some(LRESULT(0));
+                            }
                             if let Some(dest) = d.target.filter(|_| d.archive.is_none() && d.into.is_none()) {
                                 if crate::explorer::is_bin_target(&dest) {
                                     self.recycle_many(d.paths, None);
