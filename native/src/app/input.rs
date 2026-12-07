@@ -1689,6 +1689,7 @@ impl App {
                             self.invalidate();
                         }
                         TIMER_FOLDER => {
+                            self.folder_change_due = None;
                             self.refresh_folder();
                             self.for_bands(|a| a.refresh_folder());
                         }
@@ -1846,7 +1847,8 @@ impl App {
                 }
                 crate::explorer::WM_FOLDER_CHANGED => {
                     if self.folder_watch.is_some() || self.dual.as_ref().is_some_and(|d| d.bands.iter().any(|b| b.preview.watching())) {
-                        SetTimer(Some(self.hwnd), TIMER_FOLDER, explorer::REFRESH_MS, None);
+                        let since = *self.folder_change_due.get_or_insert_with(std::time::Instant::now);
+                        SetTimer(Some(self.hwnd), TIMER_FOLDER, explorer::folder_settle_wait(since), None);
                     }
                     Some(LRESULT(0))
                 }

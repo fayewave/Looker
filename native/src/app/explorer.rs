@@ -105,6 +105,19 @@ const LIST_ABOVE_MIN: f32 = 180.0;
 const PANE_LIST_MIN: f32 = 140.0;
 /// Changes on disk often come in bursts (a copy writes, renames, sets times): re-list once they settle.
 pub(super) const REFRESH_MS: u32 = 150;
+/// ...but a folder that never settles (a long download, a render writing into it) lists again this often meanwhile.
+const REFRESH_MAX_MS: u32 = 1000;
+
+/// How long the changes timer waits after a change, the first not listed yet having come at `since`: `quiet` ms for
+/// the burst to settle, never past `max` ms from that first one.
+pub(super) fn settle_wait(since: Instant, quiet: u32, max: u32) -> u32 {
+    quiet.min(max.saturating_sub(since.elapsed().as_millis() as u32))
+}
+
+/// The same for the viewer's folder.
+pub(super) fn folder_settle_wait(since: Instant) -> u32 {
+    settle_wait(since, REFRESH_MS, REFRESH_MAX_MS)
+}
 /// Moving this far with a row pressed starts dragging it.
 const DRAG_START: f32 = 5.0;
 
@@ -750,8 +763,9 @@ pub(super) struct Explorer {
     pub(super) redo: Vec<super::explorer_ops::Step>,
     /// Column view's columns (explorer_columns.rs); empty while the list shows.
     pub(super) cols: super::explorer_columns::Columns,
-    /// Its folder changed on disk and is due to list again (`TIMER_EXPLORER`; per pane, app/panes.rs).
-    pub(super) change_due: bool,
+    /// Its folder changed on disk and is due to list again (`TIMER_EXPLORER`; per pane, app/panes.rs): when the first
+    /// change not listed yet came.
+    pub(super) change_due: Option<Instant>,
 }
 
 impl Explorer {
@@ -884,7 +898,7 @@ impl Explorer {
             undo: Vec::new(),
             redo: Vec::new(),
             cols: Default::default(),
-            change_due: false,
+            change_due: None,
         }
     }
 
@@ -1857,11 +1871,11 @@ impl App {
     /// already left only re-lists the current one, which is harmless.)
     pub(super) fn on_explorer_changed(&mut self) {
         if self.explorer.watcher.is_some() {
-            self.explorer.change_due = true;
+            let since = *self.explorer.change_due.get_or_insert_with(Instant::now);
+            // A very big folder waits longer for the burst to settle: each re-list reads it all again.
+            let k = if self.explorer.rows.len() > 20_000 { 4 } else { 1 };
             unsafe {
-                // A very big folder waits longer for the burst to settle: each re-list reads it all again.
-                let wait = if self.explorer.rows.len() > 20_000 { REFRESH_MS * 4 } else { REFRESH_MS };
-                SetTimer(Some(self.hwnd), TIMER_EXPLORER, wait, None);
+                SetTimer(Some(self.hwnd), TIMER_EXPLORER, settle_wait(since, REFRESH_MS * k, REFRESH_MAX_MS * k), None);
             }
         }
     }
@@ -1875,14 +1889,14 @@ impl App {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_EXPLORER);
         }
-        if std::mem::take(&mut self.explorer.change_due) {
+        if self.explorer.change_due.take().is_some() {
             self.explorer_changed();
         }
         let n = self.dual.as_ref().map_or(0, |d| d.parked.len());
         for i in 0..n {
-            if self.dual.as_ref().is_some_and(|d| d.parked.get(i).is_some_and(|p| p.ex.change_due)) {
+            if self.dual.as_ref().is_some_and(|d| d.parked.get(i).is_some_and(|p| p.ex.change_due.is_some())) {
                 self.with_parked(i, |a| {
-                    a.explorer.change_due = false;
+                    a.explorer.change_due = None;
                     a.explorer_changed();
                 });
             }
@@ -1904,8 +1918,8 @@ impl App {
     /// used to stop it under a change the other pane's watcher had just reported, and that pane never listed again
     /// (a file dragged into the other pane didn't show there).
     fn settle_changes(&mut self) {
-        self.explorer.change_due = false;
-        if !self.dual.as_ref().is_some_and(|d| d.parked.iter().any(|p| p.ex.change_due)) {
+        self.explorer.change_due = None;
+        if !self.dual.as_ref().is_some_and(|d| d.parked.iter().any(|p| p.ex.change_due.is_some())) {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_EXPLORER);
             }

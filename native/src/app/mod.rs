@@ -950,6 +950,8 @@ pub struct App {
     pending_cover: Option<PathBuf>,
     /// Keeps the open folder's listing (navigation, strip, counter) live.
     folder_watch: Option<(PathBuf, crate::explorer::Watcher)>,
+    /// When the first change to it not listed yet came (`TIMER_FOLDER`, every preview's).
+    folder_change_due: Option<std::time::Instant>,
     landing: landing::Landing,
     /// Looker View's home page: the recent files (app/home.rs).
     home: home::Home,
@@ -1899,6 +1901,31 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
 }
 
+/// After `painted` drew: timers that are due run now. Windows only hands out WM_TIMER when no window needs drawing, so
+/// anything that draws every frame (a playing video, an animation) held every timer back for as long as it went on: a
+/// file downloaded into the folder showing never appeared until F5.
+fn timers_turn(painted: HWND) {
+    let mut t = MSG::default();
+    // A few a frame at most, so the input waiting behind them is never far off.
+    for _ in 0..4 {
+        unsafe {
+            if !PeekMessageW(&mut t, None, WM_TIMER, WM_TIMER, PM_REMOVE).as_bool() {
+                return;
+            }
+            // (Peeking takes WM_QUIT whatever it's asked for: back for the message loop.)
+            if t.message == WM_QUIT {
+                PostQuitMessage(t.wParam.0 as i32);
+                return;
+            }
+            // The frames watchdog stands in for WM_PAINT when it stops coming: this window just had one.
+            if t.hwnd == painted && t.wParam.0 == TIMER_FRAMES {
+                continue;
+            }
+            DispatchMessageW(&t);
+        }
+    }
+}
+
 /// Picks the ICO entry closest above `size` and makes an HICON from it (entries here are PNG).
 fn load_icon(bytes: &[u8], size: i32) -> Option<HICON> {
     let rd16 = |o: usize| u16::from_le_bytes([bytes[o], bytes[o + 1]]);
@@ -2104,6 +2131,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             pending_folder: None,
             pending_cover: None,
             folder_watch: None,
+            folder_change_due: None,
             landing: landing::Landing::new(),
             home: home::Home::new(),
             beam: beam::Beam::new(),
@@ -2334,6 +2362,9 @@ pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: 
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
+            if msg.message == WM_PAINT {
+                timers_turn(msg.hwnd);
+            }
         }
         // A key just turned Looker Pro on: the explorer opens in a new process (pro.rs).
         pro::reopen_if_asked();

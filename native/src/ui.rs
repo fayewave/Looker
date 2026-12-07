@@ -1021,9 +1021,11 @@ pub fn caret_fx(key: usize, x: f32, y: f32) -> (Option<f32>, f32) {
     })
 }
 
-/// A streak is still shrinking (the window keeps drawing frames until it's gone).
+/// A streak is still shrinking (the window keeps drawing frames until it's gone). Only while its caret is being drawn:
+/// a box closed mid-streak (a name typed, then Enter at once) never shrinks it, and every window drew flat out from
+/// then on, until another box had the keys (found 2026-12-07, hours into the author's session).
 pub fn caret_trail_moving() -> bool {
-    CARET_FX.with(|c| c.borrow().as_ref().is_some_and(|f| f.head - f.tail >= 0.5))
+    CARET_FX.with(|c| c.borrow().as_ref().is_some_and(|f| f.head - f.tail >= 0.5 && f.last.elapsed().as_secs_f32() < CARET_AWAY))
 }
 
 /// Draws the streak from `tail` to `head` (screen DIPs) at the caret's height: under the text, as the launcher's.
@@ -2090,6 +2092,17 @@ mod tests {
         // Not drawn for a while (the box lost the keys), then drawn again: solid.
         std::thread::sleep(std::time::Duration::from_millis(400));
         assert_eq!(caret_fx(7, 10.0, 0.0).1, 1.0);
+    }
+
+    #[test]
+    fn a_streak_ends_with_its_box() {
+        caret_fx(8, 10.0, 0.0);
+        caret_typed();
+        caret_fx(8, 40.0, 0.0);
+        assert!(caret_trail_moving(), "typing leaves a streak");
+        // The box closes: its caret isn't drawn again, and no more frames are asked for.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!caret_trail_moving());
     }
 
     #[test]

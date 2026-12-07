@@ -1,3 +1,8 @@
+3.1.162.0 2026-12-07
+- Files saved into an open folder, such as images downloaded from a browser, show up by themselves again. After a file was renamed quickly, the list could stop updating until you pressed Refresh.
+- Looker no longer keeps the processor busy after you type in a box and press Enter straight away.
+- A folder that is being written to all the time, such as during a long download, now updates about once a second. It used to wait until the writing stopped.
+
 3.1.161.0 2026-12-06
 - In a video, Shift with the left or right arrow key jumps back or forward 5 seconds again, and the arrow keys alone go to the previous or next file. The last update had these the other way round.
 
