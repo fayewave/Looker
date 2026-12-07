@@ -2153,6 +2153,18 @@ impl Gfx {
     /// edges (the Size column's folders being added up again).
     pub fn text_tabular_shine(&self, s: &[u16], fmt: &IDWriteTextFormat, r: D2D_RECT_F, color: D2D1_COLOR_F, shine: D2D1_COLOR_F, centre: f32, half: f32, align: Align) {
         let Some((l, at, opt)) = self.place_cached(s, fmt, r, align, LayoutKind::Tabular) else { return };
+        let Some(b) = self.shine_brush(color, shine, centre, half) else { return };
+        unsafe { self.dev.dc.DrawTextLayout(at, &l, &b, opt) };
+    }
+
+    /// `fill_round` lit by the same band (the Size column's folders with no size yet).
+    pub fn fill_round_shine(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F, shine: D2D1_COLOR_F, centre: f32, half: f32) {
+        let Some(b) = self.shine_brush(color, shine, centre, half) else { return };
+        unsafe { self.dev.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &b) };
+    }
+
+    /// `color` with a band of `shine` at x = `centre`, gone `half` DIPs either side of it.
+    fn shine_brush(&self, color: D2D1_COLOR_F, shine: D2D1_COLOR_F, centre: f32, half: f32) -> Option<ID2D1LinearGradientBrush> {
         unsafe {
             let rt: &ID2D1RenderTarget = &self.dev.dc;
             let stops = [
@@ -2160,13 +2172,12 @@ impl Gfx {
                 D2D1_GRADIENT_STOP { position: 0.5, color: shine },
                 D2D1_GRADIENT_STOP { position: 1.0, color },
             ];
-            let Ok(coll) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+            let coll = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;
             let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                startPoint: windows_numerics::Vector2 { X: centre - half, Y: r.top },
-                endPoint: windows_numerics::Vector2 { X: centre + half, Y: r.top },
+                startPoint: windows_numerics::Vector2 { X: centre - half, Y: 0.0 },
+                endPoint: windows_numerics::Vector2 { X: centre + half, Y: 0.0 },
             };
-            let Ok(b) = self.dev.dc.CreateLinearGradientBrush(&props, None, &coll) else { return };
-            self.dev.dc.DrawTextLayout(at, &l, &b, opt);
+            self.dev.dc.CreateLinearGradientBrush(&props, None, &coll).ok()
         }
     }
 

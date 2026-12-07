@@ -1,3 +1,7 @@
+3.1.163.0 2026-12-07
+- While Looker works out a folder's size for the first time, the Size column shows a bar with a light moving across it, and the size fades in when it's ready.
+- Folder sizes now fill in straight away when you add the Size column or switch a folder to Details. They used to stay blank until the folder was refreshed.
+
 3.1.162.0 2026-12-07
 - Files saved into an open folder, such as images downloaded from a browser, show up by themselves again. After a file was renamed quickly, the list could stop updating until you pressed Refresh.
 - Looker no longer keeps the processor busy after you type in a box and press Enter straight away.

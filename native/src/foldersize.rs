@@ -154,7 +154,8 @@ pub fn request(owner: Owner, folders: Vec<PathBuf>) {
         for f in local {
             let k = key(&f);
             let fresh = s.cache.get(&k).is_some_and(|c| !c.stale && c.at.elapsed() < FRESH);
-            let walking = s.running.iter().any(|(o, rk, _)| *o == owner && *rk == k);
+            // (Not one told to stop: gone from the folder and back before it noticed, nothing would walk it.)
+            let walking = s.running.iter().any(|(o, rk, stop)| *o == owner && *rk == k && !stop.load(Ordering::Relaxed));
             if fresh || walking {
                 continue;
             }
@@ -234,6 +235,11 @@ pub fn busy(hwnd: isize) -> HashSet<String> {
         let walking = s.running.iter().filter(|r| r.0.hwnd == hwnd).map(|r| &r.1);
         queued.chain(walking).filter(|k| s.cache.contains_key(*k)).cloned().collect()
     })
+}
+
+/// Whether `folder`'s size would be worked out if asked for (it's on a local drive).
+pub fn walks(folder: &Path) -> bool {
+    with(|s| is_local(s, folder))
 }
 
 /// A folder as `busy` names it.

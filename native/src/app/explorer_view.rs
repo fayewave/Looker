@@ -11,6 +11,7 @@ use std::time::Instant;
 use super::explorer::{EField, FOLDER_TINT, Meta, SideTarget};
 use super::*;
 use super::explorer::LOADING_MS;
+use super::foldersizes::Blank;
 use crate::explorer::{self, ColKind, Kind, Place};
 use crate::shell_icons;
 
@@ -783,6 +784,8 @@ impl App {
             self.sync_size_fx();
         }
         let size_fx = self.size_fx_on();
+        let sizes_wanted = self.wants_folder_sizes();
+        let (mut size_bars, mut sizes_unasked) = (false, false);
         let mut popping = false;
 
         // Headers: click sorts, drag moves (the others ease aside), an edge resizes, right-click customises.
@@ -982,9 +985,20 @@ impl App {
                 }
                 if c.kind != ColKind::Name {
                     let text = cell_text(&r, c.kind, meta.as_ref());
+                    let right = c.kind.right_aligned();
+                    let cr = if right { rect(x, row.top, (w - 10.0).max(0.0), rh) } else { rect(x + 8.0, row.top, (w - 12.0).max(0.0), rh) };
+                    if text.is_empty() && sizes_wanted && c.kind == ColKind::Size {
+                        // A folder still being added up: a bar where its size will be.
+                        match self.blank_size(&r) {
+                            Blank::Waiting(since) => {
+                                self.draw_size_bar(g, since, cr, ink(t.placeholder), lit);
+                                size_bars = true;
+                            }
+                            Blank::Unasked => sizes_unasked = true,
+                            Blank::Nothing => {}
+                        }
+                    }
                     if !text.is_empty() {
-                        let right = c.kind.right_aligned();
-                        let cr = if right { rect(x, row.top, (w - 10.0).max(0.0), rh) } else { rect(x + 8.0, row.top, (w - 12.0).max(0.0), rh) };
                         if size_fx && c.kind == ColKind::Size && r.is_folder() {
                             // Being added up again (a shine), or a new size in (a pop).
                             popping |= self.draw_folder_size(g, &r, &text, cr, ink(t.placeholder), lit);
@@ -1075,7 +1089,14 @@ impl App {
         }
 
         self.draw_footer(g, body, list.bottom, wide_footer);
-        moving || cols_moving || bursting || popping
+        if size_bars {
+            self.size_bars_drawn();
+        }
+        // Listed before the Size column showed: asked for now, and drawn next frame.
+        if sizes_unasked {
+            self.request_folder_sizes();
+        }
+        moving || cols_moving || bursting || popping || sizes_unasked
     }
 
     /// The list's empty space: why it's empty (loading, an error, nothing matching), and Sign in for a share.
