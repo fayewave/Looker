@@ -103,6 +103,20 @@ pub struct Text {
     icons: IDWriteFontCollection1,
 }
 
+/// The font Windows draws its own window buttons with: Segoe Fluent Icons on Windows 11, Segoe MDL2 Assets on
+/// Windows 10 (the same code points). `LOOKER_WIN10_CAPTIONS=1` shows Windows 10's on Windows 11.
+fn window_button_font(dw: &IDWriteFactory5) -> windows::core::PCWSTR {
+    let fluent = std::env::var_os("LOOKER_WIN10_CAPTIONS").is_none()
+        && unsafe {
+            let mut col: Option<IDWriteFontCollection1> = None;
+            let (mut i, mut exists) = (0u32, windows::core::BOOL(0));
+            let found = dw.GetSystemFontCollection(false, &mut col, false).is_ok()
+                && col.is_some_and(|c| c.FindFamilyName(w!("Segoe Fluent Icons"), &mut i, &mut exists).is_ok());
+            found && exists.as_bool()
+        };
+    if fluent { w!("Segoe Fluent Icons") } else { w!("Segoe MDL2 Assets") }
+}
+
 pub fn init_text() -> Result<Text> {
     unsafe {
         let dwrite: IDWriteFactory5 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
@@ -241,6 +255,8 @@ pub struct Fonts {
     /// Looker's icons (`ICON_FONTS`), 16 px (toolbar) and 10 px (caption buttons, chevrons).
     pub icons: IDWriteTextFormat,
     pub caption_icons: IDWriteTextFormat,
+    /// Windows' own Minimise, Maximise, Restore and Close, 10 px (`window_button_font`): 2026-12-13.
+    pub window_buttons: IDWriteTextFormat,
     /// 12 px icons: a text box's clear button, the Settings card's section icons.
     pub small_icons: IDWriteTextFormat,
     /// 14 px icons: menu rows, glyphs on text buttons.
@@ -2857,6 +2873,17 @@ fn make_fonts(core: &Text, scale: f32) -> Result<Fonts> {
         heading_wrap.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
         heading_wrap.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 19.0 * scale, 14.0 * scale)?;
         // Looker's icons: the font made for each size (`ICON_FONTS`).
+        let window_buttons = dw.CreateTextFormat(
+            window_button_font(dw),
+            None,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            10.0,
+            w!("en-us"),
+        )?;
+        prep(&window_buttons)?;
+        window_buttons.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
         let icon = |size: f32| -> Result<IDWriteTextFormat> {
             debug_assert!(ICON_FONTS.iter().any(|(n, _)| *n == size as u32));
             let f = dw.CreateTextFormat(
@@ -2874,7 +2901,7 @@ fn make_fonts(core: &Text, scale: f32) -> Result<Fonts> {
         };
         let tabular = dw.CreateTypography()?;
         tabular.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 })?;
-        Ok(Fonts { caption, body, body_wrap, title, caption_wrap, overline, page_title, body_large, icons: icon(16.0)?, caption_icons: icon(10.0)?, small_icons: icon(12.0)?, body_icons: icon(14.0)?, large_icons: icon(18.0)?, hero_icons: icon(96.0)?, subtitle_wrap, heading_wrap, tabular, _ellipsis: ellipsis })
+        Ok(Fonts { caption, body, body_wrap, title, caption_wrap, overline, page_title, body_large, icons: icon(16.0)?, caption_icons: icon(10.0)?, window_buttons, small_icons: icon(12.0)?, body_icons: icon(14.0)?, large_icons: icon(18.0)?, hero_icons: icon(96.0)?, subtitle_wrap, heading_wrap, tabular, _ellipsis: ellipsis })
     }
 }
 
@@ -3230,8 +3257,8 @@ mod tests {
             for part in text.split("0x").skip(1) {
                 let hex: String = part.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
                 let code = if hex.len() == 4 { u32::from_str_radix(&hex, 16).unwrap() } else { 0 };
-                // 0xF100: a system command's, not an icon.
-                if (0xE700..=0xF8FF).contains(&code) && code != 0xF100 {
+                // 0xF100: a system command's, not an icon. Windows' own font draws the window buttons.
+                if (0xE700..=0xF8FF).contains(&code) && code != 0xF100 && !(0xE921..=0xE923).contains(&code) {
                     assert!(table.contains(&code), "{code:04X} in {} isn't in icons.tsv", f.display());
                     drawn.insert(code);
                 }

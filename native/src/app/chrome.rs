@@ -945,13 +945,13 @@ impl App {
             if c == Caption::Close {
                 g.fill(r, gfx::rgba(close_hover, if pressed { 0.9 } else { k }));
                 let fg = if pressed { gfx::rgba(0xFFFFFF, 0.7) } else { theme::mix(if self.active { text } else { faint }, 0xFFFFFF, k) };
-                g.text(&[glyph], &g.fonts.caption_icons, r, fg, Align::Center);
+                g.text(&[glyph], &g.fonts.window_buttons, r, fg, Align::Center);
             } else {
                 let a = if pressed { 0.04 } else { 0.06 * k };
                 if a > 0.0 {
                     g.fill(r, gfx::rgba(ink, a));
                 }
-                g.text(&[glyph], &g.fonts.caption_icons, r, idle, Align::Center);
+                g.text(&[glyph], &g.fonts.window_buttons, r, idle, Align::Center);
             }
         }
     }
