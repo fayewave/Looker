@@ -17,9 +17,14 @@ pub(super) const WORDMARK_H: f32 = 42.0;
 static VEIL_LOCKUP: &[u8] = include_bytes!("../../assets/Brand/veil_lockup.svg");
 /// Its height in DIPs, rasterized at it (drawn 1:1).
 pub(super) const VEIL_H: f32 = 24.0;
-/// Looker Pro's star beside its settings: an outline star in the swap colour. An SVG rather than
-/// Segoe's glyph so free Looker's beam light (beam.rs `text_light`, masked by the same raster in white) lines up.
-const PRO_STAR: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12.00 2.70 L14.76 9.10 L21.70 9.75 L16.47 14.35 L18.00 21.15 L12.00 17.60 L6.00 21.15 L7.53 14.35 L2.30 9.75 L9.24 9.10 Z" fill="none" stroke="#F52524" stroke-width="1.7" stroke-linejoin="round"/></svg>"##;
+/// Looker Pro's star beside its settings: Lucide's star in the swap colour. An SVG rather than the
+/// icon fonts' glyph so free Looker's beam light (beam.rs `text_light`, masked by the same raster in white) lines up.
+fn pro_star_svg() -> String {
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#F52524\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">{}</svg>",
+        crate::lucide::markup("star")
+    )
+}
 /// The star's size in DIPs.
 pub(super) const PRO_STAR_H: f32 = 16.0;
 
@@ -94,7 +99,7 @@ impl App {
         if let Some((_, _, bmp)) = self.landing.stars.iter().find(|(d, c, _)| *d == g.dpi && *c == colour) {
             return Some(bmp.clone());
         }
-        let bmp = svg_bitmap(g, PRO_STAR.as_bytes(), (PRO_STAR_H * g.dpi / 96.0).round() as u32, 1, colour)?;
+        let bmp = svg_bitmap(g, pro_star_svg().as_bytes(), (PRO_STAR_H * g.dpi / 96.0).round() as u32, 1, colour)?;
         self.landing.stars.retain(|(d, _, _)| *d == g.dpi);
         self.landing.stars.push((g.dpi, colour, bmp.clone()));
         Some(bmp)

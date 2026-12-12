@@ -25,14 +25,16 @@ use crate::colour::{self, Space};
 /// cut set the type looser and heavier at Looker's small sizes.
 static INTER_MEDIUM: &[u8] = include_bytes!("../assets/Fonts/Inter_24pt-Medium.ttf");
 static INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/Fonts/Inter_24pt-SemiBold.ttf");
-/// Looker's icons for Windows 10, which has no Segoe Fluent Icons: Microsoft's Fluent UI System Icons (MIT) at
-/// Segoe's code points, one font per design size (`scripts/icons/Build-IconFonts.py`, map in `icons.tsv`).
-static ICON_FONTS: [(u32, &[u8]); 5] = [
+/// Looker's icons: Lucide's (lucide.dev; 2026-12-13; Windows' Segoe Fluent Icons before),
+/// one font per size they're drawn at, in DIPs, so the line keeps its weight (`scripts/icons/Build-IconFonts.py`,
+/// what each code point is in `icons.tsv`).
+static ICON_FONTS: [(u32, &[u8]); 6] = [
+    (10, include_bytes!("../assets/Fonts/LookerIcons10.ttf")),
     (12, include_bytes!("../assets/Fonts/LookerIcons12.ttf")),
+    (14, include_bytes!("../assets/Fonts/LookerIcons14.ttf")),
     (16, include_bytes!("../assets/Fonts/LookerIcons16.ttf")),
-    (20, include_bytes!("../assets/Fonts/LookerIcons20.ttf")),
-    (24, include_bytes!("../assets/Fonts/LookerIcons24.ttf")),
-    (48, include_bytes!("../assets/Fonts/LookerIcons48.ttf")),
+    (18, include_bytes!("../assets/Fonts/LookerIcons18.ttf")),
+    (96, include_bytes!("../assets/Fonts/LookerIcons96.ttf")),
 ];
 
 pub struct Device {
@@ -97,25 +99,8 @@ pub struct Text {
     /// come out as separate families, as in VEIL Transient).
     inter_family: Vec<u16>,
     inter_strong: Vec<u16>,
-    /// Looker's own icon fonts (`ICON_FONTS`), loaded only where Segoe Fluent Icons isn't installed (Windows 10).
-    icons: Option<IDWriteFontCollection1>,
-}
-
-/// Whether Windows has Segoe Fluent Icons (Windows 11). `LOOKER_FALLBACK_ICONS=1` says no, to see Windows 10's
-/// icons on Windows 11.
-fn has_fluent_icons(dw: &IDWriteFactory5) -> bool {
-    if std::env::var_os("LOOKER_FALLBACK_ICONS").is_some() {
-        return false;
-    }
-    unsafe {
-        let mut col: Option<IDWriteFontCollection1> = None;
-        if dw.GetSystemFontCollection(false, &mut col, false).is_err() {
-            return true;
-        }
-        let Some(col) = col else { return true };
-        let (mut idx, mut exists) = (0u32, windows::core::BOOL(0));
-        col.FindFamilyName(w!("Segoe Fluent Icons"), &mut idx, &mut exists).is_err() || exists.as_bool()
-    }
+    /// Looker's icons (`ICON_FONTS`).
+    icons: IDWriteFontCollection1,
 }
 
 pub fn init_text() -> Result<Text> {
@@ -149,17 +134,13 @@ pub fn init_text() -> Result<Text> {
             inter_strong = inter_family.clone();
         }
         crate::trace::mark("gfx: Inter loaded");
-        let icons = if has_fluent_icons(&dwrite) {
-            None
-        } else {
-            let builder = dwrite.CreateFontSetBuilder()?;
-            for (_, bytes) in ICON_FONTS {
-                let file = loader.CreateInMemoryFontFileReference(&dwrite, bytes.as_ptr() as _, bytes.len() as u32, None)?;
-                builder.AddFontFile(&file)?;
-            }
-            crate::trace::mark("gfx: fallback icon fonts loaded");
-            Some(dwrite.CreateFontCollectionFromFontSet(&builder.CreateFontSet()?)?)
-        };
+        let builder = dwrite.CreateFontSetBuilder()?;
+        for (_, bytes) in ICON_FONTS {
+            let file = loader.CreateInMemoryFontFileReference(&dwrite, bytes.as_ptr() as _, bytes.len() as u32, None)?;
+            builder.AddFontFile(&file)?;
+        }
+        let icons = dwrite.CreateFontCollectionFromFontSet(&builder.CreateFontSet()?)?;
+        crate::trace::mark("gfx: icon fonts loaded");
         Ok(Text { dwrite, inter, inter_family, inter_strong, icons })
     }
 }
@@ -257,7 +238,7 @@ pub struct Fonts {
     pub page_title: IDWriteTextFormat,
     /// 14 px medium, one line: the video's toasts.
     pub body_large: IDWriteTextFormat,
-    /// Segoe Fluent Icons, 16 px (toolbar) and 10 px (caption buttons, chevrons).
+    /// Looker's icons (`ICON_FONTS`), 16 px (toolbar) and 10 px (caption buttons, chevrons).
     pub icons: IDWriteTextFormat,
     pub caption_icons: IDWriteTextFormat,
     /// 12 px icons: a text box's clear button, the Settings card's section icons.
@@ -2487,20 +2468,6 @@ impl Gfx {
         }
     }
 
-    /// `r` less a disc at (cx, cy) of radius `rad`.
-    fn rect_with_hole(&self, r: D2D_RECT_F, cx: f32, cy: f32, rad: f32) -> Option<ID2D1Geometry> {
-        unsafe {
-            let f = self.dev.dc.GetFactory().ok()?;
-            let outer = f.CreateRectangleGeometry(&r).ok()?;
-            let disc = f.CreateEllipseGeometry(&D2D1_ELLIPSE { point: windows_numerics::Vector2 { X: cx, Y: cy }, radiusX: rad, radiusY: rad }).ok()?;
-            let path = f.CreatePathGeometry().ok()?;
-            let sink = path.Open().ok()?;
-            outer.CombineWithGeometry(&disc, D2D1_COMBINE_MODE_EXCLUDE, None, D2D1_DEFAULT_FLATTENING_TOLERANCE, &sink).ok()?;
-            sink.Close().ok()?;
-            path.cast().ok()
-        }
-    }
-
     /// What `draw` paints, inside `r` with its corners rounded by `radius`.
     pub fn with_round_clip(&self, r: D2D_RECT_F, radius: f32, draw: impl FnOnce()) {
         let mask: Option<ID2D1Geometry> = unsafe {
@@ -2529,34 +2496,8 @@ impl Gfx {
         }
     }
 
-    /// What `draw` paints, everywhere in `r` but a disc at (cx, cy) of radius `rad`: an icon with a notch cut out
-    /// for a badge, whatever is behind it (the explorer's folder and gear).
-    pub fn with_hole(&self, r: D2D_RECT_F, cx: f32, cy: f32, rad: f32, draw: impl FnOnce()) {
-        let Some(mask) = self.rect_with_hole(r, cx, cy, rad) else {
-            draw();
-            return;
-        };
-        unsafe {
-            let params = D2D1_LAYER_PARAMETERS1 {
-                contentBounds: r,
-                geometricMask: std::mem::ManuallyDrop::new(Some(mask)),
-                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                maskTransform: windows_numerics::Matrix3x2::identity(),
-                opacity: 1.0,
-                opacityBrush: std::mem::ManuallyDrop::new(None),
-                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-            };
-            self.dev.dc.PushLayer(&params, None);
-            self.layers.set(self.layers.get() + 1);
-            draw();
-            self.dev.dc.PopLayer();
-            self.layers.set(self.layers.get().saturating_sub(1));
-            drop(std::mem::ManuallyDrop::into_inner(params.geometricMask));
-        }
-    }
-
     /// A filled polygon with its corners rounded: each corner starts and ends `radius` along its edges, curved
-    /// through the corner (a quadratic Bézier): the play triangle as Segoe draws it, filled.
+    /// through the corner (a quadratic Bézier): the play triangle, filled.
     pub fn fill_rounded_polygon(&self, points: &[(f32, f32)], radius: f32, color: D2D1_COLOR_F) {
         let n = points.len();
         if n < 3 {
@@ -2915,22 +2856,12 @@ fn make_fonts(core: &Text, scale: f32) -> Result<Fonts> {
         heading_wrap.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK)?;
         heading_wrap.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
         heading_wrap.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 19.0 * scale, 14.0 * scale)?;
-        // Segoe Fluent Icons, or on Windows 10 Looker's own (`ICON_FONTS`): Segoe's glyphs fill more of the em than
-        // Fluent's, so each size takes Fluent's design a size up (the font is scaled to Segoe's size).
+        // Looker's icons: the font made for each size (`ICON_FONTS`).
         let icon = |size: f32| -> Result<IDWriteTextFormat> {
-            let own = core.icons.as_ref().map(|c| {
-                let design = match size as u32 {
-                    0..=10 => 12,
-                    11..=14 => 16,
-                    15..=16 => 20,
-                    17..=32 => 24,
-                    _ => 48,
-                };
-                (windows::core::HSTRING::from(format!("Looker Icons {design}")), c)
-            });
+            debug_assert!(ICON_FONTS.iter().any(|(n, _)| *n == size as u32));
             let f = dw.CreateTextFormat(
-                own.as_ref().map_or(w!("Segoe Fluent Icons"), |(n, _)| PCWSTR(n.as_ptr())),
-                own.as_ref().and_then(|(_, c)| c.cast::<IDWriteFontCollection>().ok()).as_ref(),
+                &windows::core::HSTRING::from(format!("Looker Icons {size}")),
+                &core.icons,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
@@ -3280,6 +3211,48 @@ fn prep(f: &IDWriteTextFormat) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// Every icon the code draws is in icons.tsv and in each of the fonts, and icons.tsv has none nobody draws: one
+    /// that's missing shows as a box (three did on Windows 10 until 2026-12-13).
+    #[test]
+    fn every_icon_is_in_the_fonts() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let table: std::collections::BTreeSet<u32> = std::fs::read_to_string(root.join("../scripts/icons/icons.tsv"))
+            .unwrap()
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.starts_with("svg"))
+            .filter_map(|l| u32::from_str_radix(l.split('\t').next()?, 16).ok())
+            .collect();
+        let mut files: Vec<_> = std::fs::read_dir(root.join("src/app")).unwrap().map(|f| f.unwrap().path()).collect();
+        files.extend(["ui.rs", "explorer.rs", "rowfilter.rs"].map(|f| root.join("src").join(f)));
+        let mut drawn = std::collections::BTreeSet::new();
+        for f in files.iter().filter(|f| f.extension().is_some_and(|e| e == "rs")) {
+            let text = std::fs::read_to_string(f).unwrap();
+            for part in text.split("0x").skip(1) {
+                let hex: String = part.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+                let code = if hex.len() == 4 { u32::from_str_radix(&hex, 16).unwrap() } else { 0 };
+                // 0xF100: a system command's, not an icon.
+                if (0xE700..=0xF8FF).contains(&code) && code != 0xF100 {
+                    assert!(table.contains(&code), "{code:04X} in {} isn't in icons.tsv", f.display());
+                    drawn.insert(code);
+                }
+            }
+        }
+        let idle: Vec<String> = table.difference(&drawn).map(|c| format!("{c:04X}")).collect();
+        assert!(idle.is_empty(), "icons.tsv has icons nothing draws: {idle:?}");
+        let text = super::init_text().unwrap();
+        for (size, _) in super::ICON_FONTS {
+            unsafe {
+                let (mut i, mut exists) = (0, windows::core::BOOL(0));
+                text.icons.FindFamilyName(&windows::core::HSTRING::from(format!("Looker Icons {size}")), &mut i, &mut exists).unwrap();
+                assert!(exists.as_bool(), "no font for {size}");
+                let font: super::IDWriteFont = windows::core::Interface::cast(&text.icons.GetFontFamily(i).unwrap().GetFont(0).unwrap()).unwrap();
+                for c in &table {
+                    assert!(font.HasCharacter(*c).unwrap().as_bool(), "{c:04X} isn't in the {size} font");
+                }
+            }
+        }
+    }
+
     use super::*;
 
     fn half(h: u16) -> f32 {

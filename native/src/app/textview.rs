@@ -1671,7 +1671,7 @@ impl App {
         let wrap_btn = take(btn);
         button(self, 4, wrap_btn, 0xE8EE, Some(wrap_around), true);
         let case_btn = take(btn);
-        button(self, 3, case_btn, 0xE8D2, Some(case), true);
+        button(self, 3, case_btn, 0xF80A, Some(case), true);
         let next = take(btn);
         button(self, 1, next, 0xE70D, None, has_query);
         let prev = take(btn);
@@ -2157,7 +2157,7 @@ impl App {
             item(TextAct::TimeDate, 0xEC92, "Time/Date", Some("F5"), !ro),
             Entry::Separator,
             item(TextAct::Find, 0xE721, "Find", Some("Ctrl+F"), true),
-            item(TextAct::Replace, 0xE8AC, "Replace", Some("Ctrl+H"), !ro),
+            item(TextAct::Replace, 0xF804, "Replace", Some("Ctrl+H"), !ro),
             item(TextAct::GoTo, 0xE8FD, "Go to line", Some("Ctrl+G"), true),
             Entry::Separator,
             Entry::Item(ui::MenuItem { locked: false, icon: None, tint: None, action: menus::Action::Text(TextAct::Wrap), glyph: Some(0xE7FD), label: "Word wrap".into(), accel: None, check: Some(wrap), enabled: true, current: false }),

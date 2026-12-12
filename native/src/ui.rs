@@ -1238,7 +1238,7 @@ const MENU_ICON_X: f32 = 12.0;
 #[derive(Clone)]
 pub struct MenuItem<A> {
     pub action: A,
-    /// A Segoe Fluent glyph in the icon column.
+    /// An icon (icons.tsv) in the icon column.
     pub glyph: Option<u16>,
     pub label: String,
     /// A shortcut, set small at the right.

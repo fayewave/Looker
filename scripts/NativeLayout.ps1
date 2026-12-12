@@ -64,8 +64,8 @@ function Find-SdkTool([string]$name) {
     if (Test-Path (Join-Path $codecs 'heif.dll')) {
         Copy-Item $codecs (Join-Path $OutDir 'codecs') -Recurse
         Copy-Item (Join-Path $Root 'native\assets\Fonts\Inter-LICENSE.txt') (Join-Path $OutDir 'codecs\licenses\Inter.txt')
-        # Windows 10's icons (LookerIcons*.ttf, built into the exe) are Fluent UI System Icons (MIT).
-        Copy-Item (Join-Path $Root 'native\assets\Fonts\FluentSystemIcons-LICENSE.txt') (Join-Path $OutDir 'codecs\licenses\Fluent UI System Icons.txt')
+        # The icons (LookerIcons*.ttf, built into the exe) are Lucide's (ISC and MIT).
+        Copy-Item (Join-Path $Root 'native\assets\Fonts\Lucide-LICENSE.txt') (Join-Path $OutDir 'codecs\licenses\Lucide.txt')
         # The border beam and the distortion wave are ports of libraries.dev's (MIT): its notice ships with them.
         Copy-Item (Join-Path $Root 'native\assets\Licences\libraries-dev-LICENSE.txt') (Join-Path $OutDir 'codecs\licenses\libraries.dev.txt')
     }

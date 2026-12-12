@@ -166,14 +166,14 @@ struct Card {
 }
 
 const FREE_CARDS: [Card; 8] = [
-    Card { icon: "photo", title: "Photos and camera RAW", body: "Looker reads every common format and matches the colours to your screen.", strip: Some(0), chips: &[] },
-    Card { icon: "video", title: "Video and music", body: "Plays nearly any video or audio file, with chapters, subtitles you can restyle and a waveform.", strip: Some(1), chips: &[] },
-    Card { icon: "hdr", title: "HDR photos and video", body: "They play at full brightness on an HDR screen and are toned down to fit any other.", strip: None, chips: &[] },
-    Card { icon: "sliders", title: "Quick edits", body: "Crop, straighten and adjust light, colour and curves, then copy the edit onto other photos.", strip: None, chips: &[] },
-    Card { icon: "cube", title: "3D models", body: "Opens OBJ, STL, glTF and 3MF files. Drag to turn the model and scroll to zoom.", strip: None, chips: &[] },
-    Card { icon: "doc", title: "Documents and code", body: "Read PDFs and Office files, and edit code with its syntax coloured and mistakes underlined.", strip: None, chips: &[] },
+    Card { icon: "image", title: "Photos and camera RAW", body: "Looker reads every common format and matches the colours to your screen.", strip: Some(0), chips: &[] },
+    Card { icon: "film", title: "Video and music", body: "Plays nearly any video or audio file, with chapters, subtitles you can restyle and a waveform.", strip: Some(1), chips: &[] },
+    Card { icon: "sun", title: "HDR photos and video", body: "They play at full brightness on an HDR screen and are toned down to fit any other.", strip: None, chips: &[] },
+    Card { icon: "sliders-horizontal", title: "Quick edits", body: "Crop, straighten and adjust light, colour and curves, then copy the edit onto other photos.", strip: None, chips: &[] },
+    Card { icon: "box", title: "3D models", body: "Opens OBJ, STL, glTF and 3MF files. Drag to turn the model and scroll to zoom.", strip: None, chips: &[] },
+    Card { icon: "file-text", title: "Documents and code", body: "Read PDFs and Office files, and edit code with its syntax coloured and mistakes underlined.", strip: None, chips: &[] },
     Card { icon: "archive", title: "Inside archives", body: "Look through ZIP, 7z and RAR without unpacking them first.", strip: None, chips: &[] },
-    Card { icon: "bolt", title: "Fast to open", body: "Looker is native code that draws on your graphics card, so photos open as you double-click.", strip: None, chips: &[] },
+    Card { icon: "zap", title: "Fast to open", body: "Looker is native code that draws on your graphics card, so photos open as you double-click.", strip: None, chips: &[] },
 ];
 
 const PRO_CARDS: [Card; 8] = [
@@ -205,11 +205,11 @@ const UPSELL: [&str; 4] = [
 
 /// Pro's done page: icon, title, line, keys (the last key's text after a "+" is a word, not a cap).
 const SHORTCUTS: [(&str, &str, &str, &[&str]); 5] = [
-    ("panes", "Next pane", "Switch to the pane beside this one", &["Tab"]),
+    ("columns-2", "Next pane", "Switch to the pane beside this one", &["Tab"]),
     ("search", "Search", "Type, then Enter to search every subfolder", &["Ctrl", "F"]),
-    ("grid", "Change the view", "From Details to extra large icons", &["Ctrl", "+ wheel"]),
-    ("tabs", "New tab", "Drag it to an edge to split", &["Ctrl", "T"]),
-    ("photo", "Preview", "Show or hide the file under the pointer", &["Space"]),
+    ("layout-grid", "Change the view", "From Details to extra large icons", &["Ctrl", "+ wheel"]),
+    ("panel-top", "New tab", "Drag it to an edge to split", &["Ctrl", "T"]),
+    ("image", "Preview", "Show or hide the file under the pointer", &["Space"]),
 ];
 
 const CHANGES: [(&str, &str, &str, &str); 3] = [
@@ -218,29 +218,8 @@ const CHANGES: [(&str, &str, &str, &str); 3] = [
     ("Show in folder", "From your browser's downloads and other apps.", "Lands in", "Looker, file picked"),
 ];
 
-/// The mockup's icons (24-unit SVG paths, stroked 1.6).
-fn icon_path(name: &str) -> &'static str {
-    match name {
-        "photo" => "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M21 15l-5-5-9 9 M9 8.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3z",
-        "video" => "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z M10 9l5 3-5 3z",
-        "hdr" => "M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8z M12 2v2 M12 20v2 M4.9 4.9l1.4 1.4 M17.7 17.7l1.4 1.4 M2 12h2 M20 12h2 M4.9 19.1l1.4-1.4 M17.7 6.3l1.4-1.4",
-        "sliders" => "M4 6h9 M17 6h3 M15 4v4 M4 12h3 M11 12h9 M9 10v4 M4 18h11 M19 18h1 M17 16v4",
-        "doc" => "M7 3h7l5 5v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z M14 3v5h5 M9 13h6 M9 17h6",
-        "cube" => "M12 3l8 4.5v9L12 21l-8-4.5v-9z M12 12l8-4.5 M12 12v9 M12 12L4 7.5",
-        "archive" => "M4 8h16v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z M3 4h18v4H3z M10 12h4",
-        "bolt" => "M13 3L5 14h6l-1 7 8-11h-6z",
-        "folder" => "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
-        "panes" => "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z M12 5v14",
-        "search" => "M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14z M20 20l-4-4",
-        "grid" => "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z",
-        "tabs" => "M3 9h18v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z M3 9V6a1 1 0 0 1 1-1h6l2 4",
-        "check" => "M5 12.5l4.5 4.5L19 7",
-        "yes" => "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M8 12.5l3 3 5-6",
-        "no" => "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M12 8v5 M12 16v.5",
-        "shackle" => "M8 11V7.5a4 4 0 0 1 8 0V9",
-        _ => "",
-    }
-}
+/// The padlock's shackle: Lucide's lock's, its right leg cut short so it can open off the body.
+const SHACKLE: &str = r#"<path d="M7 11V7a5 5 0 0 1 10 0v2"/>"#;
 
 // --- State -------------------------------------------------------------------------------------------
 
@@ -552,7 +531,7 @@ impl Welcome {
         }
     }
 
-    /// One of the icons (`icon_path`), `dips` square, stroked in `colour`.
+    /// One of Lucide's icons (`lucide::markup`; "shackle" is the padlock's), `dips` square, stroked in `colour`.
     fn icon(&mut self, g: &Gfx, name: &str, dips: f32, colour: u32) -> Option<ID2D1Bitmap1> {
         self.check_dpi(g);
         let n = (dips * g.dpi / 96.0).round().max(1.0) as u32;
@@ -561,8 +540,8 @@ impl Welcome {
             .entry(key)
             .or_insert_with(|| {
                 let svg = format!(
-                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\"><path d=\"{}\" fill=\"none\" stroke=\"#{colour:06X}\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>",
-                    icon_path(name)
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#{colour:06X}\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\">{}</svg>",
+                    if name == "shackle" { SHACKLE } else { crate::lucide::markup(name) }
                 );
                 svg_raster(g, &svg, n, n)
             })
@@ -578,7 +557,7 @@ impl Welcome {
             .entry(format!("lock:{n}:{body:06X}:{hole:06X}"))
             .or_insert_with(|| {
                 let svg = format!(
-                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\"><rect x=\"5\" y=\"11\" width=\"14\" height=\"10\" rx=\"2.2\" fill=\"#{body:06X}\"/><circle cx=\"12\" cy=\"16\" r=\"1.6\" fill=\"#{hole:06X}\"/></svg>"
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\"><rect x=\"3\" y=\"11\" width=\"18\" height=\"11\" rx=\"2\" fill=\"#{body:06X}\"/><circle cx=\"12\" cy=\"16.5\" r=\"1.6\" fill=\"#{hole:06X}\"/></svg>"
                 );
                 svg_raster(g, &svg, n, n)
             })
@@ -1866,7 +1845,7 @@ impl App {
         let (ra, rdy) = rise(since, 0.52);
         let prev = push_el(g, ra, rdy);
         for ((yes, bold, rest), lh) in checks.iter().zip(&lines) {
-            if let Some(ic) = wl.icon(g, if *yes { "yes" } else { "no" }, 18.0, if *yes { OK } else { DIM }) {
+            if let Some(ic) = wl.icon(g, if *yes { "circle-check" } else { "circle-alert" }, 18.0, if *yes { OK } else { DIM }) {
                 blit(g, &ic, g.snap(x0), g.snap(y + 1.0), 1.0);
             }
             rich_line(g, bold, rest, &li_b, &li, rect(x0 + 28.0, y, cl_w, lh + 4.0));

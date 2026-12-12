@@ -524,10 +524,10 @@ impl App {
         let any = self.explorer.cols.panes.iter().any(|p| p.width.is_some());
         let default = (self.explorer.look.column_w - explorer::COLUMN_W).abs() < 0.5;
         let e = vec![
-            super::explorer_ops::item(Action::ColumnFit, 0xE9A6, "Size column to fit", Some("Double-click edge"), true),
-            super::explorer_ops::item(Action::ColumnFitAll, 0xE9A6, "Size all columns to fit", None, true),
+            super::explorer_ops::item(Action::ColumnFit, 0xF808, "Size column to fit", Some("Double-click edge"), true),
+            super::explorer_ops::item(Action::ColumnFitAll, 0xF808, "Size all columns to fit", None, true),
             crate::ui::Entry::Separator,
-            super::explorer_ops::item(Action::ColumnAllThis, 0xE8A9, "Make all columns this width", None, true),
+            super::explorer_ops::item(Action::ColumnAllThis, 0xE89A, "Make all columns this width", None, true),
             super::explorer_ops::item(Action::ColumnReset, 0xE7A7, "Reset this column", None, own),
             super::explorer_ops::item(Action::ColumnResetAll, 0xE7A7, "Reset all columns to default width", None, any || !default),
         ];

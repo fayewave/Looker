@@ -55,7 +55,7 @@ const RESUME_CAP: usize = 200;
 const FLASH: Duration = Duration::from_millis(450);
 const FLASH_D: f32 = 84.0;
 const FLASH_R: f32 = 18.0;
-/// Which the flash shows (Segoe's play and pause code points, though it draws them as shapes).
+/// Which the flash shows (the play and pause code points, though it draws them as shapes).
 const PLAY_GLYPH: u16 = 0xE768;
 const PAUSE_GLYPH: u16 = 0xE769;
 
@@ -843,7 +843,7 @@ impl App {
         self.invalidate();
     }
 
-    /// The click's play/pause: a dark rounded square with a solid play (rounded, as Segoe's) or pause, fading out.
+    /// The click's play/pause: a dark rounded square with a solid play (rounded) or pause, fading out.
     pub(super) fn draw_video_flash(&mut self, g: &Gfx) {
         let area = self.image_area();
         // The middle of where the video fits (above the bar's band).
@@ -1285,7 +1285,7 @@ impl App {
             let fg = button(self, Hit::MotionBadge, r, ui::Kind::Toggle(true));
             super::motionphoto::draw_mark(g, (r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, fg);
         }
-        let glyph = if ended { 0xE72C } else if playing { 0xE769 } else { 0xE768 };
+        let glyph = if ended { 0xF800 } else if playing { 0xE769 } else { 0xE768 };
         if let Some(r) = l.play {
             // The app's boxed buttons and toggles, as the toolbar's.
             let fg = button(self, Hit::VideoPlay, r, ui::Kind::Standard);
@@ -1417,7 +1417,7 @@ impl App {
         }
         if let Some(r) = l.full {
             let fg = button(self, Hit::VideoFullscreen, r, ui::Kind::Standard);
-            // Segoe's back-to-window in fullscreen, full screen otherwise.
+            // Back to window in fullscreen, full screen otherwise.
             let glyph = if self.fullscreen.is_some() { 0xE73F } else { 0xE740 };
             g.text(&[glyph], &g.fonts.icons, r, fg, Align::Center);
         }

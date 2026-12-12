@@ -223,7 +223,7 @@ impl App {
         if rotate {
             e.extend([
                 item(Action::RotateRight, 0xE7AD, "Rotate right", Some("Ctrl+R"), true),
-                item(Action::RotateLeft, 0xE7AD, "Rotate left", Some("Ctrl+Shift+R"), true),
+                item(Action::RotateLeft, 0xF800, "Rotate left", Some("Ctrl+Shift+R"), true),
             ]);
         }
         // Edit for what edit mode takes, not there otherwise, as Rotate.
@@ -432,7 +432,7 @@ impl App {
             }
             entries.push(Entry::Separator);
         }
-        entries.push(item(Action::InfoCopyAll, 0xE8A4, "Copy all details", None, true));
+        entries.push(item(Action::InfoCopyAll, 0xF803, "Copy all details", None, true));
         let Some(g) = &self.gfx else { return };
         self.menu = Some((MenuKind::Info(i), Menu::open(g, entries, x, y, self.menu_bounds())));
         self.hide_tooltip();

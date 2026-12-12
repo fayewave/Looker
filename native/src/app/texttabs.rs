@@ -602,7 +602,7 @@ impl App {
                     item(TextAct::Find, 0xE721, "Find", Some("Ctrl+F"), true),
                     item(TextAct::FindNext, 0xE70D, "Find next", Some("F3"), true),
                     item(TextAct::FindPrev, 0xE70E, "Find previous", Some("Shift+F3"), true),
-                    item(TextAct::Replace, 0xE8AC, "Replace", Some("Ctrl+H"), !ro),
+                    item(TextAct::Replace, 0xF804, "Replace", Some("Ctrl+H"), !ro),
                     item(TextAct::GoTo, 0xE8FD, "Go to line", Some("Ctrl+G"), true),
                     Entry::Separator,
                     item(TextAct::SelectAll, 0xE8B3, "Select all", Some("Ctrl+A"), true),

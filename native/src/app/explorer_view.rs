@@ -501,19 +501,13 @@ impl App {
         g.text(&[glyph], &g.fonts.body_icons, r, fg, Align::Center);
     }
 
-    /// The Folders and files button: a folder with a gear at its bottom right, the gear in a
-    /// notch cut out of the folder.
+    /// The Folders and files button: a folder with a gear at its bottom right.
     fn folder_settings_button(&mut self, g: &Gfx, r: D2D_RECT_F, on: bool) {
         let id = Hit::ExplorerGroup;
         self.hits.add(id, r);
         let st = self.state(id, true);
         let fg = ui::button_frame(g, r, if on { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
-        let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
-        // The folder a touch up and left of centre, so the pair is centred; the gear over its corner.
-        let folder = rect(cx - 9.0, cy - 9.0, 16.0, 16.0);
-        let (gx, gy) = (g.snap(cx + 4.5), g.snap(cy + 4.5));
-        g.with_hole(folder, gx, gy, 6.0, || g.text(&[0xE8B7], &g.fonts.body_icons, folder, fg, Align::Center));
-        g.text(&[0xE713], &g.fonts.caption_icons, rect(gx - 6.0, gy - 6.0, 12.0, 12.0), fg, Align::Center);
+        g.text(&[0xF801], &g.fonts.icons, r, fg, Align::Center);
     }
 
     /// The breadcrumb rows: the buttons, then the crumbs under them. Returns where they end.
@@ -1153,7 +1147,7 @@ impl App {
             // Windows' icon for the type, rather than a picture of the page.
             drew = shell_icon_at(g, &file_icon(r), ib, type_dip, type_opacity, lit.then_some(t.on_accent));
             if !drew && is_audio {
-                draw_wave_icon(g, ib, ink(t.icon));
+                g.text(&[0xF802], if icon_h >= 96.0 { &g.fonts.hero_icons } else if icon_h >= 32.0 { &g.fonts.large_icons } else { &g.fonts.body_icons }, ib, ink(t.icon), Align::Center);
                 drew = true;
             }
         } else if r.kind == Kind::Image {
@@ -2166,7 +2160,7 @@ impl App {
                 g.text(&[0xE8D5], &g.fonts.body_icons, ir, rgb(FOLDER_TINT), Align::Center);
             }
         } else {
-            g.text(&[if n == 1 { 0xE91B } else { 0xE8B3 }], &g.fonts.body_icons, ir, rgb(raised.icon), Align::Center);
+            g.text(&[if n == 1 { 0xE91B } else { 0xF809 }], &g.fonts.body_icons, ir, rgb(raised.icon), Align::Center);
         }
         g.push_clip(rect(fr.left, fr.top, fr.right - fr.left - 10.0, fr.bottom - fr.top));
         g.text(&wide(&what), &g.fonts.body, rect(fr.left + 34.0, fr.top + 7.0, fr.right - fr.left - 44.0, 16.0), rgb(raised.text), Align::Left);
@@ -2176,22 +2170,6 @@ impl App {
         g.pop_clip();
         g.pop_fade();
         moving
-    }
-}
-
-/// A generic waveform: bars of set heights, centred in `r` (an audio file's icon in the explorer's rows).
-fn draw_wave_icon(g: &Gfx, r: D2D_RECT_F, colour: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
-    const BARS: [f32; 7] = [0.3, 0.62, 1.0, 0.5, 0.82, 0.42, 0.24];
-    let side = (r.right - r.left).min(r.bottom - r.top).min(64.0);
-    let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
-    let h = side * 0.62;
-    let pitch = side * 0.62 / BARS.len() as f32;
-    let bar = (pitch * 0.55).max(1.5);
-    let x0 = cx - pitch * BARS.len() as f32 / 2.0 + (pitch - bar) / 2.0;
-    for (i, k) in BARS.iter().enumerate() {
-        let bh = (h * k).max(bar);
-        let x = g.snap(x0 + i as f32 * pitch);
-        g.fill_round(rect(x, cy - bh / 2.0, bar, bh), bar / 2.0, colour);
     }
 }
 

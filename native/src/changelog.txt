@@ -1,3 +1,7 @@
+3.1.165.0 2026-12-13
+- Looker has new icons throughout: the toolbar, the menus, the sidebar, Settings and the welcome pages now use Lucide's line icons, and they look the same on Windows 10 and Windows 11.
+- On Windows 10, the Minimise button, the photo editor's Before button and the count of selected files showed a box instead of an icon. They show their icons now.
+
 3.1.164.0 2026-12-07
 - Drag a folder onto the sidebar's Bookmarks heading to bookmark it. Cloud, Places, Storage and Network take folders the same way.
 - Drag a folder between two rows of one of those sections to put it exactly there. A line shows where it will go, and the middle of a row still moves the folder into that one.

@@ -882,7 +882,7 @@ impl App {
         // Every folder's, not the view's (as Explorer's): AppData, .git and the like.
         e.push(ticked(Action::ToggleHidden, 0xE890, "Hidden files", self.settings.explorer_hidden, true));
         // The floating counts bar at the list's bottom right: the view's, as the rest.
-        e.push(ticked(Action::ToggleStatusBar, 0xE9D9, "Status bar", v.status_bar, true));
+        e.push(ticked(Action::ToggleStatusBar, 0xF807, "Status bar", v.status_bar, true));
         // Every folder's (Looker Pro): the Size column adds up what's in each folder.
         let pro = crate::licence::pro();
         e.push(locked_if(ticked(Action::ToggleFolderSizes, 0xEDA2, "Folder sizes", self.settings.explorer_folder_sizes && pro, true), !pro));
@@ -994,10 +994,10 @@ impl App {
         if (panes < super::panes::max_panes() || !crate::licence::pro()) && (n > 1 || panes == 1) {
             use super::panes::Side;
             // Hotkeys: Ctrl+Alt and the arrow towards the new pane.
-            e.push(item(Action::SplitTab(Side::Right), 0xE90D, "Split right", Some("Ctrl+Alt+\u{2192}"), true));
-            e.push(item(Action::SplitTab(Side::Left), 0xE90D, "Split left", Some("Ctrl+Alt+\u{2190}"), true));
-            e.push(item(Action::SplitTab(Side::Bottom), 0xE90E, "Split down", Some("Ctrl+Alt+\u{2193}"), true));
-            e.push(item(Action::SplitTab(Side::Top), 0xE90E, "Split up", Some("Ctrl+Alt+\u{2191}"), true));
+            e.push(item(Action::SplitTab(Side::Right), 0xF805, "Split right", Some("Ctrl+Alt+\u{2192}"), true));
+            e.push(item(Action::SplitTab(Side::Left), 0xF805, "Split left", Some("Ctrl+Alt+\u{2190}"), true));
+            e.push(item(Action::SplitTab(Side::Bottom), 0xF806, "Split down", Some("Ctrl+Alt+\u{2193}"), true));
+            e.push(item(Action::SplitTab(Side::Top), 0xF806, "Split up", Some("Ctrl+Alt+\u{2191}"), true));
         }
         if self.dual_on() {
             e.push(item(Action::TabToOtherPane, 0xE8AB, "Move to next pane", None, true));
@@ -1042,10 +1042,10 @@ impl App {
         let mut e = vec![
             item(Action::ColShift(false), 0xE76B, "Shift column left", None, idx > 0),
             item(Action::ColShift(true), 0xE76C, "Shift column right", None, idx + 1 < cols.len()),
-            item(Action::ColFit, 0xE9A6, "Size column to fit", Some("Double-click edge"), c != ColKind::Name),
+            item(Action::ColFit, 0xF808, "Size column to fit", Some("Double-click edge"), c != ColKind::Name),
             item(Action::ColClose, 0xE711, "Close column", Some("Middle-click"), c != ColKind::Name),
             Entry::Separator,
-            item(Action::ColFitAll, 0xE9A6, "Size all columns to fit", None, true),
+            item(Action::ColFitAll, 0xF808, "Size all columns to fit", None, true),
             item(Action::ColRestore, 0xE7A7, "Restore default columns", None, true),
         ];
         e.push(Entry::Separator);

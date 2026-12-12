@@ -37,6 +37,7 @@ mod imaging;
 mod media;
 mod instance;
 mod keyvalues;
+mod lucide;
 mod licence;
 mod metadata;
 mod metawrite;

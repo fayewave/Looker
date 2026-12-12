@@ -164,7 +164,7 @@ impl App {
         } else if self.page_open() {
             texts.drain(..at_page.min(texts.len()));
         }
-        // Icons are glyphs of Segoe Fluent's private use area: not words.
+        // Icons are glyphs of the private use area: not words.
         let texts: Vec<(D2D_RECT_F, String)> = texts
             .into_iter()
             .map(|(r, t)| (r, t.chars().filter(|c| !('\u{E000}'..='\u{F8FF}').contains(c)).collect::<String>().trim().trim_end_matches(',').trim().to_string()))
