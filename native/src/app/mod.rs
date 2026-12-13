@@ -251,7 +251,7 @@ enum Hit {
     DefaultHint,
     DefaultHintClose,
     Reveal,
-    /// The status row's chevron in a Looker View window: opens the row out to every detail, or folds it.
+    /// The status row's text and chevron: opens the row out to every detail, or folds it.
     StatusMore,
     Viewport,
     /// The Settings card: the window under it (modal: a press there puts it away), the card, a section in its
@@ -576,7 +576,7 @@ pub(super) struct Slides {
     info: ui::Slide,
     explorer: ui::Slide,
     strip: ui::Slide,
-    /// How far a Looker View window's status row is opened out (`Settings::status_open`).
+    /// How far the status row is opened out (`Settings::status_open`).
     status: ui::Slide,
 }
 
@@ -2300,9 +2300,10 @@ fn open_window(o: Opening) -> Option<*mut App> {
             app.slides.info.gentle();
             app.slides.explorer.gentle();
             app.slides.strip.gentle();
-            app.slides.status.gentle();
-            app.slides.status.snap(app.settings.status_open);
         }
+        // The status row's details slide as softly in every window: they go further than a panel.
+        app.slides.status.gentle();
+        app.slides.status.snap(app.settings.status_open);
         app.settle_layout();
         // A batch rename window: its page, for the items picked in its explorer window.
         if let Some((owner, items)) = rename {

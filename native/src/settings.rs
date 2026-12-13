@@ -187,7 +187,7 @@ pub struct Settings {
     pub sidebar_drive_space: bool,
     /// The info card's histogram folded down to a short row (a click on it folds or opens it).
     pub histogram_folded: bool,
-    /// A Looker View window's status row opened out to all its details (its chevron). Folded, the
+    /// The status row under the photo opened out to all its details (its chevron). Folded, the
     /// default, it's the type, resolution and size.
     pub status_open: bool,
     /// The command palette's width as its edges were last dragged (0: its own default).

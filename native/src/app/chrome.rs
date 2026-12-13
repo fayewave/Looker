@@ -68,7 +68,7 @@ impl App {
                 snapped = true;
             }
         }
-        // The status row opening out or folding (here, or in another Looker View window): no layout to redo for it.
+        // The status row opening out or folding (here, or in another window): no layout to redo for it.
         sl.status.animate(self.settings.status_open);
         let status = sl.status.moving();
         sl.status.settle();
@@ -574,15 +574,14 @@ impl App {
     }
 
     /// The status row as it fits beside the counter. A narrow window drops parts (the date first, the format last),
-    /// then the "Reveal in Explorer…" link. A Looker View window's has the details a folded row leaves out after
-    /// the ones it keeps, and a chevron that opens and folds them; none when there's nothing
-    /// more to show, or no room for it.
+    /// then the "Reveal in Explorer…" link. The details a folded row leaves out come after the ones it keeps, with a
+    /// chevron that opens and folds them; none when there's nothing more to show, or no room.
     fn status_row(&self, g: &Gfx) -> StatusRow {
         let (span_l, span_r) = self.status_span();
         let width = |s: &str| g.measure_tabular(&wide(s), &g.fonts.caption);
         let counter = self.status_rank().map_or(0.0, |s| width(&s) + 24.0);
         let room = (span_r - span_l - counter).max(0.0);
-        let (main, more): (Vec<_>, Vec<_>) = self.status_parts().into_iter().partition(|p| p.main || !self.view_only);
+        let (main, more): (Vec<_>, Vec<_>) = self.status_parts().into_iter().partition(|p| p.main);
         let can_link = self.viewer.current.is_some();
         let lw = width(STATUS_LINK);
         // Every detail goes before any of the parts a folded row shows.
@@ -612,13 +611,12 @@ impl App {
         keep(1) // trimmed with an ellipsis
     }
 
-    /// The status row's chevron: opens the row out to every detail, or folds it, for every Looker View window and
-    /// the next launch.
+    /// The status row's chevron, or its text: opens the row out to every detail, or folds it, for every window and the next
+    /// launch.
     pub(super) fn toggle_status_details(&mut self) {
         self.settings.status_open = !self.settings.status_open;
         settings::save(&self.settings);
-        // The button slides out from under the pointer.
-        self.set_hover(None);
+        self.hide_tooltip();
         self.invalidate();
     }
 
@@ -1268,7 +1266,13 @@ impl App {
                 g.pop_clip();
             }
             let b = rect(edge + STATUS_MORE_GAP, y + (row_h - STATUS_MORE_W) / 2.0, STATUS_MORE_W, STATUS_MORE_W);
-            self.hits.add(Hit::StatusMore, D2D_RECT_F { top: y, bottom: y + row_h, ..b });
+            // A click on the text does it too; the chevron lights up for both.
+            let hit = D2D_RECT_F { left: span_l, top: y, right: b.right, bottom: y + row_h };
+            self.hits.add(Hit::StatusMore, hit);
+            // Folding, it slides out from under a pointer that hasn't moved.
+            if self.hover == Some(Hit::StatusMore) && !ui::contains(&hit, self.mouse.0, self.mouse.1) {
+                self.hover = None;
+            }
             let st = self.state(Hit::StatusMore, true);
             ui::link_fill(g, b, st.hover, st.pressed);
             let fg = ui::link_color(st.hover);
