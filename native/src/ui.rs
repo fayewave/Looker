@@ -302,9 +302,23 @@ pub fn acrylic_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLO
     let t = theme::t();
     let k = if s.enabled { 1.0 } else { 0.45 };
     let h = if s.enabled { s.hover } else { 0.0 };
-    g.fill_round(r, CONTROL_R, faded(mix(t.button, t.hover_fill, h), ACRYLIC_FILL * k));
-    stroke(g, r, CONTROL_R, faded(mix(t.divider, t.accent, h), k));
+    acrylic_fill(g, r, faded(mix(t.button, t.hover_fill, h), ACRYLIC_FILL * k));
+    stroke(g, r, CONTROL_R, faded(mix(t.divider, t.accent, h), ACRYLIC_FILL * k));
     faded(rgb(t.text), k)
+}
+
+/// A box's fill over in-window acrylic, one device pixel in from its edge: its outline goes see-through too
+/// (`ACRYLIC_FILL`), and laid over the fill it would come out more solid than either.
+fn acrylic_fill(g: &Gfx, r: D2D_RECT_F, c: D2D1_COLOR_F) {
+    let px = g.px();
+    let inner = D2D_RECT_F { left: r.left + px, top: r.top + px, right: r.right - px, bottom: r.bottom - px };
+    g.fill_round(inner, CONTROL_R - px, c);
+}
+
+/// Where a joined box's hairline between two segments goes: before `r`, the right one (`group_edges` draws it
+/// when neither is on).
+fn divider_x(g: &Gfx, r: D2D_RECT_F) -> f32 {
+    g.snap(r.left - g.px() / 2.0)
 }
 
 /// A boxed button (or toggle while off) with no box until the pointer is on it: the fill and outline fade in with
@@ -364,10 +378,31 @@ pub fn frame(g: &Gfx, r: D2D_RECT_F, radius: f32, kind: Kind, s: &State) -> D2D1
 // ends are round), then `group_edges` the outline, the hairlines between buttons and an on button's accent edge.
 
 /// `acrylic`: over in-window acrylic (`Gfx::frost`), the fill see-through (`ACRYLIC_FILL`).
-pub fn group_frame(g: &Gfx, b: D2D_RECT_F, enabled: bool, acrylic: bool) {
+/// `segs` (acrylic only): the box's buttons left to right and whether each is on, so the fill leaves out the
+/// hairlines between them as it does the outline (`acrylic_fill`).
+pub fn group_frame(g: &Gfx, b: D2D_RECT_F, segs: &[(D2D_RECT_F, bool)], enabled: bool, acrylic: bool) {
     let t = theme::t();
     let k = if enabled { 1.0 } else { 0.45 };
-    g.fill_round(b, CONTROL_R, faded(rgb(t.button), if acrylic { ACRYLIC_FILL * k } else { k }));
+    if !acrylic {
+        g.fill_round(b, CONTROL_R, faded(rgb(t.button), k));
+        return;
+    }
+    let c = faded(rgb(t.button), ACRYLIC_FILL * k);
+    let px = g.px();
+    let mut left = b.left;
+    for pair in segs.windows(2) {
+        let ((_, a_on), (r, b_on)) = (pair[0], pair[1]);
+        if !a_on && !b_on {
+            let x = divider_x(g, r);
+            g.push_clip(D2D_RECT_F { left, right: x, ..b });
+            acrylic_fill(g, b, c);
+            g.pop_clip();
+            left = x + px;
+        }
+    }
+    g.push_clip(D2D_RECT_F { left, ..b });
+    acrylic_fill(g, b, c);
+    g.pop_clip();
 }
 
 /// One button of a joined box `b`; returns its content colour. `acrylic` as `group_frame`'s: the hover's wash
@@ -384,7 +419,11 @@ pub fn segment(g: &Gfx, b: D2D_RECT_F, r: D2D_RECT_F, on: bool, s: &State, acryl
         if on {
             g.fill_round(b, CONTROL_R, faded(rgb(t.selected), k));
         } else if h > 0.0 {
-            g.fill_round(b, CONTROL_R, rgba(t.hover_fill, if acrylic { ACRYLIC_FILL * h } else { h }));
+            if acrylic {
+                acrylic_fill(g, b, rgba(t.hover_fill, ACRYLIC_FILL * h));
+            } else {
+                g.fill_round(b, CONTROL_R, rgba(t.hover_fill, h));
+            }
         }
         faded(rgb(t.text), k)
     };
@@ -394,16 +433,18 @@ pub fn segment(g: &Gfx, b: D2D_RECT_F, r: D2D_RECT_F, on: bool, s: &State, acryl
 
 /// `segs`: the box's buttons left to right, each with whether it's on and how hovered (0..1). A hovered button's
 /// edges turn to the accent as a lone button's outline does (the joined ones only filled).
-pub fn group_edges(g: &Gfx, b: D2D_RECT_F, segs: &[(D2D_RECT_F, bool, f32)], enabled: bool) {
+/// `acrylic`: the lines see-through as the fill is (`ACRYLIC_FILL`), but for an on button's accent edge.
+pub fn group_edges(g: &Gfx, b: D2D_RECT_F, segs: &[(D2D_RECT_F, bool, f32)], enabled: bool, acrylic: bool) {
     let t = theme::t();
     let k = if enabled { 1.0 } else { 0.45 };
+    let line_k = if acrylic { ACRYLIC_FILL * k } else { k };
     let px = g.px();
-    stroke(g, b, CONTROL_R, faded(rgb(t.divider), k));
+    stroke(g, b, CONTROL_R, faded(rgb(t.divider), line_k));
     for pair in segs.windows(2) {
         let ((_, a_on, _), (r, b_on, _)) = (pair[0], pair[1]);
         if !a_on && !b_on {
-            let x = g.snap(r.left - px / 2.0);
-            g.fill(D2D_RECT_F { left: x, right: x + px, ..b }, faded(rgb(t.divider), k));
+            let x = divider_x(g, r);
+            g.fill(D2D_RECT_F { left: x, right: x + px, ..b }, faded(rgb(t.divider), line_k));
         }
     }
     for (i, &(r, on, hover)) in segs.iter().enumerate() {
@@ -411,7 +452,7 @@ pub fn group_edges(g: &Gfx, b: D2D_RECT_F, segs: &[(D2D_RECT_F, bool, f32)], ena
         if !on && hover <= 0.0 {
             continue;
         }
-        let accent = if on { faded(rgb(t.accent), k) } else { mix(t.divider, t.accent, hover) };
+        let accent = if on { faded(rgb(t.accent), k) } else { faded(mix(t.divider, t.accent, hover), if acrylic { ACRYLIC_FILL } else { 1.0 }) };
         g.push_clip(r);
         stroke(g, b, CONTROL_R, accent);
         g.pop_clip();

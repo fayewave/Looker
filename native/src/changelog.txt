@@ -1,3 +1,6 @@
+3.1.176.0 2026-12-14
+- The outlines of those buttons let the photo show through as well.
+
 3.1.175.0 2026-12-13
 - The buttons along the top of a photo, in a viewer window and in the explorer's preview, now blur the photo behind them like frosted glass.
 

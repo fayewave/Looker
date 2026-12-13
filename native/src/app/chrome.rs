@@ -338,6 +338,16 @@ impl App {
         }
     }
 
+    /// A joined toolbar button that shows a panel: on while it shows.
+    fn tool_on(&self, t: Tool) -> bool {
+        match t {
+            Tool::Info => self.info_shown(),
+            Tool::Strip => self.strip_shown(),
+            Tool::Explorer => self.explorer_shown(),
+            _ => false,
+        }
+    }
+
     pub(super) fn tool_enabled(&self, t: Tool) -> bool {
         let has = self.viewer.current.is_some();
         match t {
@@ -1157,7 +1167,9 @@ impl App {
                     if !acrylic {
                         g.fill_round(b, ui::CONTROL_R, page);
                     }
-                    ui::group_frame(g, b, enabled, acrylic);
+                    let mut segs: Vec<(D2D_RECT_F, bool)> = tools.iter().filter(|(x, _, _)| Self::tool_group(*x) == Self::tool_group(tool)).map(|&(x, _, r)| (r, self.tool_on(x))).collect();
+                    segs.sort_by(|a, b| a.0.left.total_cmp(&b.0.left));
+                    ui::group_frame(g, b, &segs, enabled, acrylic);
                     boxes.push((Self::tool_group(tool), b));
                 }
             }
@@ -1170,13 +1182,7 @@ impl App {
             let st = self.state(id, enabled);
             hovers.push((tool, if st.pressed { 0.0 } else { st.hover }));
             if let Some(&(_, b)) = boxes.iter().find(|(gr, _)| Self::tool_joined(tool) && *gr == Self::tool_group(tool)) {
-                let on = match tool {
-                    Tool::Info => self.info_shown(),
-                    Tool::Strip => self.strip_shown(),
-                    Tool::Explorer => self.explorer_shown(),
-                    _ => false,
-                };
-                let fg = ui::segment(g, b, r, on, &st, frosted(b));
+                let fg = ui::segment(g, b, r, self.tool_on(tool), &st, frosted(b));
                 if tool == Tool::Page {
                     let n = self.page_count();
                     if self.page_entry.is_some() {
@@ -1246,14 +1252,11 @@ impl App {
             let mut segs: Vec<(D2D_RECT_F, bool, f32)> = tools
                 .iter()
                 .filter(|(x, _, _)| Self::tool_group(*x) == group)
-                .map(|&(x, _, r)| {
-                    let on = matches!(x, Tool::Info if self.info_shown()) || matches!(x, Tool::Strip if self.strip_shown()) || matches!(x, Tool::Explorer if self.explorer_shown());
-                    (r, on, hovers.iter().find(|h| h.0 == x).map_or(0.0, |h| h.1))
-                })
+                .map(|&(x, _, r)| (r, self.tool_on(x), hovers.iter().find(|h| h.0 == x).map_or(0.0, |h| h.1)))
                 .collect();
             segs.sort_by(|a, b| a.0.left.total_cmp(&b.0.left));
             let enabled = tools.iter().any(|(x, _, _)| Self::tool_group(*x) == group && self.tool_enabled(*x));
-            ui::group_edges(g, b, &segs, enabled);
+            ui::group_edges(g, b, &segs, enabled, frosted(b));
         }
     }
 
