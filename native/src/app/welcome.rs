@@ -1621,7 +1621,6 @@ impl App {
         let sub = font(g, 400, 15.0, 1.55);
         let t_f = font(g, 600, 16.0, 1.3);
         let d_f = font(g, 400, 13.0, 1.45);
-        let st_f = font(g, 400, 13.0, 0.0);
         let head = "Make Looker your File Explorer?";
         let line = "Folders, drives and Win+E open here instead, with your tabs, panes and preview. File Explorer is still there whenever you want it.";
         let lw = cw.min(540.0);
@@ -1632,8 +1631,9 @@ impl App {
         let tt = "Open folders in Looker";
         let td = "You can change this any time in Settings > Explorer.";
         let toggle_h = 18.0 + (height(g, tt, &t_f, t_inner) + 3.0 + height(g, td, &d_f, t_inner)).max(46.0) + 18.0;
-        // (The three cards under the switch, saying what it changes, went: 2026-12-13.)
-        let total = hh + 8.0 + lh + 30.0 + toggle_h + 14.0 + 22.0;
+        // (The three cards under the switch, saying what it changes, and the line saying it worked went:
+        // 2026-12-13.)
+        let total = hh + 8.0 + lh + 30.0 + toggle_h;
         if !draw {
             return total;
         }
@@ -1709,22 +1709,7 @@ impl App {
         let knob = rect(sw.left + 3.0 + 22.0 * on, sw.top + 4.0, 18.0, 18.0);
         g.fill_round(knob, 9.0, theme::mix(TEXT, 0xFFFFFF, on));
         pop_el(g, prev);
-        y += toggle_h + 14.0;
-
-        // Switched on, what it means (the line keeps its room off, empty: 2026-11-21 dropped "Off for now").
-        let (ra, rdy) = rise(since, 0.48);
-        let prev = push_el(g, ra, rdy);
-        let yes_t = "Done. Press Win+E to try it.";
-        if on > 0.0 {
-            let ww = width(g, yes_t, &st_f);
-            let yy = y + 6.0 * (1.0 - on);
-            let x = g.snap(cx - (ww + 23.0) / 2.0);
-            if let Some(c) = wl.icon(g, "check", 16.0, OK) {
-                blit(g, &c, x, g.snap(yy + 3.0), on);
-            }
-            text(g, yes_t, &st_f, rect(x + 23.0, yy, ww + 4.0, 22.0), OK, on, Align::Left);
-        }
-        pop_el(g, prev);
+        // (The "Done. Press Win+E to try it." line under the switch went too: 2026-12-13.)
         total
     }
 

@@ -96,10 +96,13 @@ pub(super) fn file_icon(r: &explorer::Row) -> shell_icons::Kind {
 }
 
 /// `file_icon` for a path: its own icon if its type carries one and it can be read (`far`: in the cloud only, or on
-/// a phone), else its type's.
+/// a phone), else its type's. Every archive but comic books takes Windows' zip icon, the zipped folder
+/// (7z, RAR and the rest too, whose own icon is often a blank page).
 pub(super) fn file_icon_of(path: &Path, far: bool) -> shell_icons::Kind {
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    if OWN_ICON.contains(&ext.as_str()) && !far {
+    if plain_archive(path) {
+        shell_icons::Kind::Extension("zip".into())
+    } else if OWN_ICON.contains(&ext.as_str()) && !far {
         shell_icons::Kind::Path(path.to_path_buf())
     } else {
         shell_icons::Kind::Extension(ext)
@@ -2232,11 +2235,15 @@ pub(super) struct RowLook {
 /// Comic book archives keep their cover as their picture.
 const COMIC_EXTS: [&str; 3] = ["cbz", "cbr", "cb7"];
 
+/// An archive shown by the zip icon rather than a picture inside: any but a comic book.
+fn plain_archive(path: &Path) -> bool {
+    format::of_path(path) == format::Format::Archive && !path.extension().is_some_and(|e| COMIC_EXTS.iter().any(|c| e.eq_ignore_ascii_case(c)))
+}
+
 pub(super) fn row_look(r: &explorer::Row, icon_h: f32) -> RowLook {
     let f = (r.kind == Kind::Image).then(|| format::of_path(&r.path));
     let is_video = matches!(f, Some(format::Format::Video | format::Format::Audio));
-    let plain_archive = f == Some(format::Format::Archive)
-        && !r.path.extension().is_some_and(|e| COMIC_EXTS.iter().any(|c| e.eq_ignore_ascii_case(c)));
+    let plain_archive = f.is_some() && plain_archive(&r.path);
     RowLook {
         badge: is_video && icon_h >= video::BADGE_MIN_H,
         moving_picture: matches!(f, Some(format::Format::Video | format::Format::Gif)),

@@ -1,3 +1,7 @@
+3.1.174.0 2026-12-13
+- Every archive, such as 7z, RAR and tar files, now shows the zipped folder icon. Comic book archives still show their cover.
+- In the Looker Pro welcome, the page about opening folders no longer has a line under the switch.
+
 3.1.173.0 2026-12-13
 - Text boxes, drop-downs and steppers have the same rounder corners as buttons.
 - Zip files and other archives show Windows' icon for their type instead of the first picture inside. Comic book archives still show their cover.
