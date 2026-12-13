@@ -1,8 +1,8 @@
 3.1.171.0 2026-12-13
-- The File explorer panel always slides in when you open it. The first time in a window it could skip most of the slide and just appear, because Looker was still reading your drives. The Info panel and thumbnail strip no longer skip ahead when something slows Looker down either.
+- Various bug fixes.
 
 3.1.170.0 2026-12-13
-- The Thumbnails button's icon is now a large frame with two small ones under it, like a photo above its thumbnail strip. The menus show the same icon beside Thumbnail strip.
+- Various bug fixes.
 
 3.1.169.0 2026-12-13
 - Click anywhere on the file type, resolution and size under a photo to show the rest of the details or fold them away. The arrow beside them still does it too.
@@ -10,15 +10,13 @@
 
 3.1.168.0 2026-12-13
 - In a viewer window, the row under the photo now shows the file type, resolution and size. Click the arrow beside them to slide out the rest, such as the camera, exposure and date, and click it again to fold them away. Looker remembers which way you left it.
-- The toolbar's Thumbnails button has a picture icon that matches the File explorer and Info panel buttons beside it.
+- Various bug fixes.
 
 3.1.167.0 2026-12-13
 - The row under the pointer, and files selected in a pane you aren't using, are now tinted blue instead of grey.
 - A selected file always stands out more than the one under the pointer, and its outline no longer dims when you point at it.
 - With several files selected, the one you point at or press lights up, and an outline shows which one the arrow keys will move from.
-- Hidden and cut files stay faded while they are part of a selection.
-- Columns view leaves a thin gap between selected files, as the other views do.
-- The preview button's icon shows the panel at the bottom, where the preview opens, and Bookmarks in the sidebar has an outlined icon like the other headings.
+- Various bug fixes.
 
 3.1.166.0 2026-12-13
 - Minimise, Maximise and Close use Windows' own icons again, so they match your other windows on Windows 10 and Windows 11.
