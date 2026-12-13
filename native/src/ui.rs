@@ -600,33 +600,66 @@ pub const FOCUS_STRENGTH: f32 = 0.5;
 /// none is dimmed without it (2026-11-13 to -15): the others' selection is grey and their cursor hidden. `k` is the
 /// panel's keyboard fade, 1 with it.
 
-/// A selected row's fill: the accent tint while its panel has the keyboard, a neutral grey without (26 % ink since
-/// 3.1.9.0, 2026-11-19: brighter, so another pane's selection still reads; was 14 %; `theme::unfocused_select`,
-/// the same brightness with Acrylic off as on since 3.1.74.0).
-pub fn selected_fill(k: f32) -> D2D1_COLOR_F {
-    let t = theme::t();
-    let d = theme::glass_dim();
-    let (a, b) = (rgb(theme::unfocused_select()), rgb(theme::dim(t.selected, d)));
-    let k = k.clamp(0.0, 1.0);
-    D2D1_COLOR_F { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k, a: 1.0 }
+/// A selected row's fill: the accent tint while its panel has the keyboard; without, the accent at the brightness of
+/// the 26 % ink grey it was until 3.1.167.0 (2026-12-13; 26 % since 3.1.9.0, so another pane's selection still
+/// reads; `theme::unfocused_select`, the same brightness with Acrylic off as on since 3.1.74.0).
+/// `hover` lifts it a little toward the accent.
+pub fn selected_fill(k: f32, hover: f32) -> D2D1_COLOR_F {
+    let c = theme::mix(theme::unfocused_select(), theme::picked(), k);
+    let (h, l) = (rgb(theme::t().accent), SELECTED_LIFT * hover.clamp(0.0, 1.0));
+    D2D1_COLOR_F { r: c.r + (h.r - c.r) * l, g: c.g + (h.g - c.g) * l, b: c.b + (h.b - c.b) * l, a: 1.0 }
 }
 
-/// How far a hovered row's fill goes toward `ink` before the accent wash: lighter in the dark themes, darker in
-/// the light ones.
-const HOVER_INK_DARK: f32 = 0.24;
-const HOVER_INK_LIGHT: f32 = 0.08;
-/// The accent wash over it.
-const HOVER_ACCENT: f32 = 0.2;
+/// How far a picked row under the pointer goes toward the accent.
+const SELECTED_LIFT: f32 = 0.12;
+
+/// The accent over a pressed row and over each of several picked, softer than solid; of several,
+/// the one under the pointer and the one pressed are stronger (nothing showed there).
+const SOLID: f32 = 0.6;
+const SOLID_HOVER: f32 = 0.78;
+const SOLID_PRESSED: f32 = 0.92;
+
+/// The fill of one of several picked rows, `k` its fade.
+pub fn solid_fill(k: f32, hover: f32, pressed: bool) -> D2D1_COLOR_F {
+    let a = if pressed { SOLID_PRESSED } else { SOLID + (SOLID_HOVER - SOLID) * hover.clamp(0.0, 1.0) };
+    rgba(theme::t().accent, a * k)
+}
+
+/// The fill of a row pressed that isn't one of several picked.
+pub fn pressed_fill() -> D2D1_COLOR_F {
+    rgba(theme::t().accent, SOLID)
+}
+
+/// A row's outline: `cursor` is the keyboard's fade on the row it's at, else 0. At full strength there whatever the
+/// pointer does (hovering a picked row used to dim it), the hover's on any other row; on one of several picked
+/// (`solid`), the text's colour, only at the cursor.
+pub fn row_line(g: &Gfx, r: D2D_RECT_F, radius: f32, cursor: f32, hover: f32, solid: bool) {
+    let t = theme::t();
+    let c = if solid { rgba(t.on_accent, SOLID_LINE * cursor) } else { rgba(t.accent, cursor.max(HOVER_LINE * hover)) };
+    if c.a > 0.0 {
+        stroke(g, r, radius, c);
+    }
+}
+
+/// The cursor's outline on one of several picked rows.
+const SOLID_LINE: f32 = 0.7;
+
+/// How much of a cut or hidden file shows, and on the solid accent (it came up to full there).
+pub const FADED: f32 = 0.45;
+const FADED_SOLID: f32 = 0.62;
+
+/// A row's opacity on the solid accent, given its own (`FADED` or 1).
+pub fn solid_opacity(faded: f32) -> f32 {
+    if faded < 1.0 { FADED_SOLID } else { 1.0 }
+}
 
 /// The hover tint of rows and headers (the explorer's list, grids, columns, headers, sidebar, an archive's list),
 /// drawn with an accent outline: the sidebar colour lifted toward `ink`, then washed with the accent
-/// (the outline kept, the fill with more contrast; 3.1.125.0's ink alone, no outline, was undone). `dim`
-/// is `theme::glass_dim()` on the glass card and sidebar (the darkened card shows through: the same share would
-/// read far brighter), 1 on solid surfaces. Under [`unfocused_select`](theme::unfocused_select)'s 26 % ink.
-pub fn hover_tint(dim: f32) -> D2D1_COLOR_F {
-    let t = theme::t();
-    let k = if t.dark { HOVER_INK_DARK } else { HOVER_INK_LIGHT };
-    theme::mix(theme::mix_u32(t.sidebar, t.ink, k * dim), t.accent, HOVER_ACCENT * dim)
+/// (the outline kept, the fill with more contrast; 3.1.125.0's ink alone, no outline, was undone). Under
+/// [`unfocused_select`](theme::unfocused_select)'s 26 % ink, the same on screen with Acrylic on or off. All of it in
+/// the accent's hue, as bright as that mix (`theme::accent_tone`, 2026-12-13: it read grey).
+pub fn hover_tint() -> D2D1_COLOR_F {
+    rgb(theme::hover_tone())
 }
 
 /// How strong a hovered row's or header's accent outline is (a tad softer than the full accent).

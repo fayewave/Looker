@@ -504,7 +504,7 @@ impl App {
         g.push_clip(D2D_RECT_F { left: card.left, right: card.right, ..list });
         let first = (scroll / rh).floor() as usize;
         let last = (((scroll + view_h) / rh).ceil() as usize + 1).min(total);
-        let hover_tint = ui::hover_tint(1.0);
+        let hover_tint = ui::hover_tint();
         let dragging = self.explorer.row_drag.as_ref().is_some_and(|d| d.active);
         let drop_dir = self.explorer.row_drag.as_ref().filter(|d| d.active).and_then(|d| d.into.clone());
         let many = a.selected.len() > 1;
@@ -527,29 +527,27 @@ impl App {
             if vi % 2 == 1 {
                 g.fill_round(row_r, 4.0, rgb(t.stripe));
             }
-            const SOLID: f32 = 0.6;
-            if lit {
-                g.fill_round(row_r, 4.0, gfx::rgba(t.accent, SOLID));
+            if lit && solid <= 0.5 {
+                g.fill_round(row_r, 4.0, ui::pressed_fill());
             } else if solid > 0.01 {
                 if solid < 0.99 && selected {
-                    g.fill_round(fr, 4.0, ui::selected_fill(keys));
+                    g.fill_round(fr, 4.0, ui::selected_fill(keys, hover));
                 }
-                g.fill_round(fr, 4.0, gfx::rgba(t.accent, solid * SOLID));
+                g.fill_round(fr, 4.0, ui::solid_fill(solid, hover, lit));
             } else if selected || is_target {
-                g.fill_round(row_r, 4.0, if is_target { rgb(t.selected) } else { ui::selected_fill(keys) });
+                g.fill_round(row_r, 4.0, if is_target { rgb(t.selected) } else { ui::selected_fill(keys, hover) });
             } else if hover > 0.0 {
                 g.fill_round(row_r, 4.0, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint });
             }
-            let lit = lit || solid > 0.5;
-            if !lit {
-                if is_target {
-                    ui::stroke(g, row_r, 4.0, rgb(t.accent));
-                } else if cursor && selected && keys > hover {
-                    ui::stroke(g, row_r, 4.0, gfx::rgba(t.accent, keys));
-                } else if hover > 0.0 {
-                    ui::stroke(g, row_r, 4.0, ui::hover_line(hover));
-                }
+            let at_cursor = if cursor && selected { keys } else { 0.0 };
+            if solid > 0.5 {
+                ui::row_line(g, fr, 4.0, at_cursor, hover, true);
+            } else if is_target {
+                ui::stroke(g, row_r, 4.0, rgb(t.accent));
+            } else if !lit {
+                ui::row_line(g, row_r, 4.0, at_cursor, hover, false);
             }
+            let lit = lit || solid > 0.5;
             let ink = |c: u32| if lit { rgb(t.on_accent) } else { rgb(c) };
             let fade: f32 = if e.encrypted { 0.45 } else { 1.0 };
             // The picture: its thumbnail, else Windows' icon for the type, a folder's.

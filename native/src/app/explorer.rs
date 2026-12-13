@@ -3414,7 +3414,7 @@ impl App {
         for sec in self.settings.sidebar_order.clone() {
             match sec {
                 SideSection::Bookmarks => {
-                    out.push(heading(sec, "Bookmarks", 0xE840));
+                    out.push(heading(sec, "Bookmarks", 0xE718));
                     if self.settings.bookmarks.is_empty() {
                         out.push(SideItem { depth: 1, glyph: 0, tint: None, label: "Pin folders with the bookmark button".into(), target: SideTarget::Hint, node: None, expanded: false });
                     }

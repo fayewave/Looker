@@ -757,7 +757,7 @@ impl App {
         // As the list: the accent and the cursor only while the explorer has the keyboard.
         let keys = self.fades.get(Hit::Tab(u8::MAX), self.explorer.focused);
         let target = self.explorer.row_drag.as_ref().filter(|d| d.active).and_then(|d| d.target.clone());
-        let hover_tint = ui::hover_tint(theme::glass_dim());
+        let hover_tint = ui::hover_tint();
         let many = self.explorer.selected.len() > 1 && keys > 0.5;
         let mut wanted_meta = Vec::new();
         let mut burst = None;
@@ -782,28 +782,29 @@ impl App {
             };
             let is_target = target.as_deref().is_some_and(|tp| explorer::same_path(tp, &r.path));
             let lit = active && hovered && self.pressed == Some(id) && !self.explorer.row_drag.as_ref().is_some_and(|d| d.active);
-            // Several picked: solid accent, as the list's.
+            // Several picked: solid accent, a pixel apart, as the list's.
             let solid = active && selected && many;
-            const SOLID: f32 = 0.6;
-            if lit || solid {
-                g.fill_round(row, 4.0, gfx::rgba(t.accent, SOLID));
+            let fr = D2D_RECT_F { bottom: row.bottom - g.px(), ..row };
+            if solid {
+                g.fill_round(fr, 4.0, ui::solid_fill(1.0, hover, lit));
+            } else if lit {
+                g.fill_round(row, 4.0, ui::pressed_fill());
             } else if selected || is_target {
-                ui::surface(g, row, 4.0, if is_target { rgb(theme::dim(t.selected, theme::glass_dim())) } else { ui::selected_fill(keys) }, theme::glass_card());
+                ui::surface(g, row, 4.0, if is_target { rgb(theme::dim(t.selected, theme::glass_dim())) } else { ui::selected_fill(keys, hover) }, theme::glass_card());
             } else if hover > 0.0 {
                 ui::surface_over(g, row, 4.0, t.sidebar, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_card());
             }
-            let lit = lit || solid;
-            if !lit {
-                if is_target {
-                    ui::stroke(g, row, 4.0, rgb(t.accent));
-                } else if cursor && keys > hover {
-                    ui::stroke(g, row, 4.0, gfx::rgba(t.accent, keys));
-                } else if hover > 0.0 {
-                    ui::stroke(g, row, 4.0, ui::hover_line(hover));
-                }
+            let at_cursor = if cursor { keys } else { 0.0 };
+            if solid {
+                ui::row_line(g, fr, 4.0, at_cursor, hover, true);
+            } else if is_target {
+                ui::stroke(g, row, 4.0, rgb(t.accent));
+            } else if !lit {
+                ui::row_line(g, row, 4.0, at_cursor, hover, false);
             }
-            let faded = if r.hidden || self.explorer.is_cut(&r.path) { 0.45 } else { 1.0 };
-            let ink = |c: u32| if lit { rgb(t.on_accent) } else { gfx::rgba(c, faded) };
+            let lit = lit || solid;
+            let faded = if r.hidden || self.explorer.is_cut(&r.path) { ui::FADED } else { 1.0 };
+            let ink = |c: u32| if lit { gfx::rgba(t.on_accent, ui::solid_opacity(faded)) } else { gfx::rgba(c, faded) };
             let look = super::explorer_view::row_look(&r, icon_h);
             if r.kind == Kind::Image && !look.is_audio {
                 if !look.is_text {

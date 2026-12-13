@@ -601,15 +601,96 @@ pub fn glass_dim() -> f32 {
 /// A selected row's fill in a list without the keyboard (another pane's, an unfocused tab's): `ink` over the card.
 /// Over Acrylic, a share of it over the darkened card, seen through the glass; with Acrylic off, in the dark themes,
 /// the colour that comes to on screen (over `ACRYLIC_DARK` at the card's opacity), so it reads the same either way
-/// (off, it was far brighter: 26 % ink over the plain card).
+/// (off, it was far brighter: 26 % ink over the plain card). That grey's brightness in the accent's
+/// hue (`accent_tone`, 2026-12-13: no grey fills on rows).
 pub fn unfocused_select() -> u32 {
     const INK: f32 = 0.26;
+    accent_tone(on_card(|t, dim| mix_u32(t.sidebar, t.ink, INK * dim)))
+}
+
+/// A row's fill made by `mix` (the theme, how far to go), as it's drawn now: over Acrylic, over the darkened card;
+/// with Acrylic off in the dark themes, what that comes to on screen.
+fn on_card(mix: impl Fn(&Theme, f32) -> u32) -> u32 {
     let t = t();
     if glass() || glass_inactive() || !t.dark {
-        return mix_u32(t.sidebar, t.ink, INK * glass_dim());
+        return mix(&t, glass_dim());
     }
-    let g = &themes(accent())[2][id() as usize];
-    mix_u32(mix_u32(g.sidebar, g.ink, INK * GLASS_DARKEN), ACRYLIC_DARK, 1.0 - GLASS_CARD)
+    through_glass(mix(&themes(accent())[2][id() as usize], GLASS_DARKEN))
+}
+
+/// What a dark fill on the glass card comes to on screen.
+fn through_glass(c: u32) -> u32 {
+    mix_u32(c, ACRYLIC_DARK, 1.0 - GLASS_CARD)
+}
+
+/// `c` in the theme's colour at the luminance it had: the picked row's hue and colourfulness (`Theme::selected`),
+/// so what reads on `c` still does. With an accent that has no colour (White) it stays as it is.
+pub fn accent_tone(c: u32) -> u32 {
+    let selected = t().selected;
+    accent_kept(c ^ 0xFF00_0000, |_| toned(c, selected))
+}
+
+/// `make(key)`, kept between frames while the theme and accent stay: it's asked for every picked row.
+fn accent_kept(key: u32, make: impl FnOnce(u32) -> u32) -> u32 {
+    thread_local! {
+        static KEPT: std::cell::RefCell<Vec<(u32, u32, u32)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let selected = t().selected;
+    KEPT.with_borrow_mut(|kept| {
+        if let Some(&(_, _, out)) = kept.iter().find(|k| k.0 == key && k.1 == selected) {
+            return out;
+        }
+        if kept.len() >= 16 {
+            kept.clear();
+        }
+        let out = make(key);
+        kept.push((key, selected, out));
+        out
+    })
+}
+
+/// How far a hovered row's fill goes toward `ink` before the accent wash: lighter in the dark themes, darker in
+/// the light ones, and the accent wash over it (less of both in the light ones since 3.1.167.0: a hovered row read
+/// darker than the picked one).
+const HOVER_DARK: (f32, f32) = (0.24, 0.2);
+const HOVER_LIGHT: (f32, f32) = (0.03, 0.1);
+
+/// A hovered row's fill (`ui::hover_tint`): that mix over the card, in the accent's hue at its own brightness.
+pub fn hover_tone() -> u32 {
+    accent_tone(on_card(hover_mix))
+}
+
+fn hover_mix(t: &Theme, dim: f32) -> u32 {
+    let (ink, wash) = if t.dark { HOVER_DARK } else { HOVER_LIGHT };
+    mix_u32(mix_u32(t.sidebar, t.ink, ink * dim), t.accent, wash * dim)
+}
+
+/// The fill of the row picked in the list with the keyboard, and of the sidebar's place: more colourful than a
+/// hovered row's and further from the card, so the row under the pointer never outshines it, but
+/// never so far that the dates on it stop reading (`DATES_LEAST`).
+pub fn picked() -> u32 {
+    let t = t();
+    accent_kept(on_card(hover_mix), |hover| picked_of(&t, hover))
+}
+
+/// The least contrast of a row's dimmer text (its date, size and type) on the picked fill.
+const DATES_LEAST: f32 = 3.2;
+
+/// [`picked`] for theme `t`, whose hovered row is `hover` (its brightness).
+fn picked_of(t: &Theme, hover: u32) -> u32 {
+    let dates = luminance(t.placeholder) + 0.05;
+    let y = if t.dark {
+        (luminance(hover) * 1.2).min(dates / DATES_LEAST - 0.05)
+    } else {
+        (luminance(t.selected) * 0.84).max(dates * DATES_LEAST - 0.05)
+    };
+    tone(y, (chroma(t.selected) * 1.8).min(chroma(t.accent)), oklch_hue(t.selected))
+}
+
+/// [`accent_tone`] against a given picked row's colour.
+fn toned(c: u32, selected: u32) -> u32 {
+    let k = chroma(selected);
+    if k < NEUTRAL / 2.0 { c } else { tone(luminance(c), k.max(chroma(c)), oklch_hue(selected)) }
 }
 
 /// `c` at `k` of its luminance, its hue kept.
@@ -965,6 +1046,44 @@ mod tests {
                     assert!(contrast(t.on_accent, t.accent) >= on_accent_min, "{at}: text on the accent {:.2}", contrast(t.on_accent, t.accent));
                     assert!(contrast(t.accent, t.content) >= 3.0, "{at}: accent on the page {:.2}", contrast(t.accent, t.content));
                 }
+            }
+        }
+    }
+
+    /// The rows' fills in the accent are as bright as the greys they were made from, in every theme, and coloured.
+    #[test]
+    fn accent_tones_keep_brightness() {
+        for row in themes(Accent::DEFAULT).iter() {
+            for t in ThemeId::PICKER.iter().map(|id| &row[*id as usize]) {
+                for k in [0.1, 0.26] {
+                    let grey = mix_u32(t.sidebar, t.ink, k);
+                    let c = toned(grey, t.selected);
+                    assert!((contrast(c, grey) - 1.0).abs() < 0.03, "{grey:06X} became {c:06X}");
+                    assert!(chroma(c) > 0.02, "{grey:06X} stayed grey: {c:06X}");
+                }
+            }
+        }
+    }
+
+    /// The picked row's fill stands further from the card than any theme's hovered one, and its name still reads.
+    #[test]
+    fn picked_beats_hover() {
+        // Acrylic off (the dark themes drawing what it comes to), over Acrylic, inactive over Acrylic.
+        let all = themes(Accent::DEFAULT);
+        for set in [0, 2, 3] {
+            for id in ThemeId::PICKER {
+                let t = &all[set][id as usize];
+                let mixed = match (t.dark, set) {
+                    (false, _) => hover_mix(t, 1.0),
+                    (true, 0) => through_glass(hover_mix(&all[2][id as usize], GLASS_DARKEN)),
+                    (true, _) => hover_mix(t, GLASS_DARKEN),
+                };
+                let hover = toned(mixed, t.selected);
+                let picked = picked_of(t, mixed);
+                // Further from the card, and (in the dark themes, where dates hold it back) more colourful.
+                assert!(contrast(picked, t.sidebar) > contrast(hover, t.sidebar) * 1.02 && chroma(picked) > chroma(hover), "{} picked {picked:06X} hover {hover:06X}", id.name());
+                assert!(contrast(t.placeholder, picked) >= 3.15, "{} dates on {picked:06X}", id.name());
+                assert!(contrast(t.text, picked) >= 6.0, "{} name on {picked:06X}", id.name());
             }
         }
     }

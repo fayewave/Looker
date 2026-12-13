@@ -797,7 +797,7 @@ impl App {
         // Each header as VEIL Transient's: a box stopping 4 DIPs short of the edges either side; hovered, the hover
         // tint with an accent outline; pressed (or its menu open), solid accent with white text. Titles all sit
         // left, the sort arrow at the column's right edge.
-        let hover_tint = ui::hover_tint(theme::glass_dim());
+        let hover_tint = ui::hover_tint();
         let header_dragging = self.explorer.header_drag.as_ref().is_some_and(|d| d.active);
         for c in &cols {
             let r = rect(c.x, hy, c.w, HEADER);
@@ -895,7 +895,7 @@ impl App {
         let first = (scroll / rh).floor() as usize;
         let last = (((scroll + drawn_h) / rh).ceil() as usize + 1).min(n);
         let want = ((icon_w * self.scale() / 64.0).ceil() as u32 * 64).clamp(64, 256);
-        // The keyboard's fade: the selection in the accent and the cursor shown only with it (grey and hidden without).
+        // The keyboard's fade: the selection in the accent and the cursor shown only with it (dimmer and hidden without).
         let keys = self.fades.get(Hit::Tab(u8::MAX), self.explorer.focused);
         let target = self.explorer.row_drag.as_ref().filter(|d| d.active).and_then(|d| d.target.clone());
         let lazy_shown = cols.iter().any(|c| c.kind.lazy());
@@ -923,7 +923,7 @@ impl App {
             let lit = hovered && self.pressed == Some(Hit::ExplorerRow(vi)) && !self.explorer.row_drag.as_ref().is_some_and(|d| d.active);
             // Several selected (VEIL Transient's): each of them solid accent with white text (icons kept),
             // easing in and out, a pixel apart so a run of them still reads as rows.
-            // (Solid only with the keyboard: without, each just grey.)
+            // (Solid only with the keyboard: without, each as one picked is.)
             let solid = self.fades.get(Hit::RowSolid(vi), selected && self.explorer.selected.len() > 1) * keys;
             let fr = D2D_RECT_F { bottom: row.bottom - g.px(), ..row };
             if self.launching(&r.path) {
@@ -933,33 +933,30 @@ impl App {
             if vi % 2 == 1 {
                 ui::surface(g, row, 4.0, rgb(t.stripe), theme::glass_card());
             }
-            // The accent fills at 60 %, softer than solid.
-            const SOLID: f32 = 0.6;
-            if lit {
-                g.fill_round(row, 4.0, gfx::rgba(t.accent, SOLID));
+            if lit && solid <= 0.5 {
+                g.fill_round(row, 4.0, ui::pressed_fill());
             } else if solid > 0.01 {
                 if solid < 0.99 && selected {
-                    ui::surface(g, fr, 4.0, ui::selected_fill(keys), theme::glass_card());
+                    ui::surface(g, fr, 4.0, ui::selected_fill(keys, hover), theme::glass_card());
                 }
-                g.fill_round(fr, 4.0, gfx::rgba(t.accent, solid * SOLID));
+                g.fill_round(fr, 4.0, ui::solid_fill(solid, hover, lit));
             } else if selected || is_target {
-                ui::surface(g, row, 4.0, if is_target { rgb(theme::dim(t.selected, theme::glass_dim())) } else { ui::selected_fill(keys) }, theme::glass_card());
+                ui::surface(g, row, 4.0, if is_target { rgb(theme::dim(t.selected, theme::glass_dim())) } else { ui::selected_fill(keys, hover) }, theme::glass_card());
             } else if hover > 0.0 {
                 ui::surface_over(g, row, 4.0, base, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_card());
             }
-            let lit = lit || solid > 0.5;
-            if !lit {
-                if is_target {
-                    ui::stroke(g, row, 4.0, rgb(t.accent));
-                } else if cursor && keys > hover {
-                    ui::stroke(g, row, 4.0, gfx::rgba(t.accent, keys));
-                } else if hover > 0.0 {
-                    ui::stroke(g, row, 4.0, ui::hover_line(hover));
-                }
+            let at_cursor = if cursor { keys } else { 0.0 };
+            if solid > 0.5 {
+                ui::row_line(g, fr, 4.0, at_cursor, hover, true);
+            } else if is_target {
+                ui::stroke(g, row, 4.0, rgb(t.accent));
+            } else if !lit {
+                ui::row_line(g, row, 4.0, at_cursor, hover, false);
             }
-            let faded = if r.hidden || self.explorer.is_cut(&r.path) { 0.45 } else { 1.0 };
+            let lit = lit || solid > 0.5;
+            let faded = if r.hidden || self.explorer.is_cut(&r.path) { ui::FADED } else { 1.0 };
             // On the solid accent everything is white.
-            let ink = |c: u32| if lit { rgb(t.on_accent) } else { gfx::rgba(c, faded) };
+            let ink = |c: u32| if lit { gfx::rgba(t.on_accent, ui::solid_opacity(faded)) } else { gfx::rgba(c, faded) };
             let RowLook { badge, is_audio, is_text, .. } = row_look(&r, icon_h);
             if r.kind == Kind::Image && !is_audio {
                 if !is_text {
@@ -1138,11 +1135,11 @@ impl App {
     pub(super) fn draw_row_icon_sized(&mut self, g: &Gfx, r: &explorer::Row, ib: D2D_RECT_F, lit: bool, faded: f32, meta: Option<&Meta>, cap: f32) {
         let t = theme::t();
         let icon_h = ib.bottom - ib.top;
-        let ink = |c: u32| if lit { rgb(t.on_accent) } else { gfx::rgba(c, faded) };
+        let ink = |c: u32| if lit { gfx::rgba(t.on_accent, ui::solid_opacity(faded)) } else { gfx::rgba(c, faded) };
         let RowLook { badge, moving_picture, is_audio, is_text } = row_look(r, icon_h);
         let mut drew = false;
         let type_dip = if icon_h >= 32.0 { icon_h.min(cap).floor() } else { SHELL_ICON };
-        let type_opacity = if lit { 1.0 } else { faded.max(0.8) };
+        let type_opacity = if lit { ui::solid_opacity(faded) } else { faded.max(0.8) };
         if is_text {
             // Windows' icon for the type, rather than a picture of the page.
             drew = shell_icon_at(g, &file_icon(r), ib, type_dip, type_opacity, lit.then_some(t.on_accent));
@@ -1172,7 +1169,7 @@ impl App {
             // Windows' icon; on the solid accent recoloured white, as VEIL Transient does a picked folder. Big cells get it
             // big (the jumbo list goes to 256).
             let dip = if cap > 48.0 && icon_h >= 32.0 { icon_h.min(cap).floor() } else { SHELL_ICON };
-            drew = shell_icon_at(g, &row_icon(r), ib, dip, if lit { 1.0 } else { faded }, lit.then_some(t.on_accent));
+            drew = shell_icon_at(g, &row_icon(r), ib, dip, if lit { ui::solid_opacity(faded) } else { faded }, lit.then_some(t.on_accent));
         }
         if !drew {
             let (glyph, tint) = match r.kind {
@@ -1724,7 +1721,7 @@ impl App {
             }
         }
 
-        let hover_tint = ui::hover_tint(theme::glass_dim());
+        let hover_tint = ui::hover_tint();
         g.push_clip(r);
         if let (Some(di), Some(sy)) = (dragged, slot) {
             let sr = rect(r.left + 6.0, origin + sy + 4.0, r.right - r.left - 12.0, blocks[di].3 - 6.0);
@@ -1806,7 +1803,7 @@ impl App {
                     let is_target = false;
                     let hover = self.fades.hover(Hit::SideRow(i), self.hover == Some(Hit::SideRow(i)) && target.is_none());
                     if current || is_target {
-                        ui::surface(g, row, 4.0, rgb(theme::dim(t.selected, theme::glass_dim())), theme::glass_pane());
+                        ui::surface(g, row, 4.0, ui::selected_fill(1.0, hover), theme::glass_pane());
                         if is_target {
                             ui::stroke(g, row, 4.0, rgb(t.accent));
                         }

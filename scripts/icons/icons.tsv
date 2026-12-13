@@ -101,7 +101,7 @@ E8EC	tag	l	Colour labels
 E8EE	repeat	l	Loop, wrap around
 E8F4	folder-plus	l	New folder
 E8FD	list	l	Details
-E90D	panel-right	l	Preview
+E90D	panel-bottom	l	Preview (under the list)
 E90E	gallery-thumbnails	l	Thumbnail strip
 E91B	image	l	Pictures
 E930	circle-check	l

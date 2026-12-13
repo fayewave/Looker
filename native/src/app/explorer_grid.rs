@@ -394,7 +394,7 @@ impl App {
         let last = ((((scroll + drawn) / line_len).ceil() as usize + 1) * per).min(n);
         let keys = self.fades.get(Hit::Tab(u8::MAX), self.explorer.focused);
         let target = self.explorer.row_drag.as_ref().filter(|d| d.active).and_then(|d| d.target.clone());
-        let hover_tint = ui::hover_tint(theme::glass_dim());
+        let hover_tint = ui::hover_tint();
         let mut lazy_wanted = Vec::new();
 
         g.push_clip(D2D_RECT_F { left: body.left, right: body.right, ..list });
@@ -426,31 +426,29 @@ impl App {
             let pressed = hovered && self.pressed == Some(Hit::ExplorerRow(vi)) && !self.explorer.row_drag.as_ref().is_some_and(|d| d.active);
             let solid = self.fades.get(Hit::RowSolid(vi), selected && self.explorer.selected.len() > 1) * keys;
             let is_target = target.as_deref().is_some_and(|p| explorer::same_path(p, &r.path));
-            const SOLID: f32 = 0.6;
-            if pressed {
-                g.fill_round(shape, 5.0, gfx::rgba(t.accent, SOLID));
+            if pressed && solid <= 0.5 {
+                g.fill_round(shape, 5.0, ui::pressed_fill());
             } else if solid > 0.01 {
                 if solid < 0.99 && selected {
-                    ui::surface(g, shape, 5.0, ui::selected_fill(keys), theme::glass_card());
+                    ui::surface(g, shape, 5.0, ui::selected_fill(keys, hover), theme::glass_card());
                 }
-                g.fill_round(shape, 5.0, gfx::rgba(t.accent, solid * SOLID));
+                g.fill_round(shape, 5.0, ui::solid_fill(solid, hover, pressed));
             } else if selected || is_target {
-                ui::surface(g, shape, 5.0, if is_target { rgb(theme::dim(t.selected, theme::glass_dim())) } else { ui::selected_fill(keys) }, theme::glass_card());
+                ui::surface(g, shape, 5.0, if is_target { rgb(theme::dim(t.selected, theme::glass_dim())) } else { ui::selected_fill(keys, hover) }, theme::glass_card());
             } else if hover > 0.0 {
                 ui::surface_over(g, shape, 5.0, t.sidebar, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_card());
             }
             let lit = pressed || solid > 0.5;
-            if !lit {
-                if is_target {
-                    ui::stroke(g, shape, 5.0, rgb(t.accent));
-                } else if cursor && keys > hover {
-                    ui::stroke(g, shape, 5.0, gfx::rgba(t.accent, keys));
-                } else if hover > 0.0 {
-                    ui::stroke(g, shape, 5.0, ui::hover_line(hover));
-                }
+            let at_cursor = if cursor { keys } else { 0.0 };
+            if solid > 0.5 {
+                ui::row_line(g, shape, 5.0, at_cursor, hover, true);
+            } else if is_target {
+                ui::stroke(g, shape, 5.0, rgb(t.accent));
+            } else if !lit {
+                ui::row_line(g, shape, 5.0, at_cursor, hover, false);
             }
-            let faded = if r.hidden || self.explorer.is_cut(&r.path) { 0.45 } else { 1.0 };
-            let ink = |c: u32| if lit { rgb(t.on_accent) } else { gfx::rgba(c, faded) };
+            let faded = if r.hidden || self.explorer.is_cut(&r.path) { ui::FADED } else { 1.0 };
+            let ink = |c: u32| if lit { gfx::rgba(t.on_accent, ui::solid_opacity(faded)) } else { gfx::rgba(c, faded) };
             let meta = self.explorer.meta.get(&explorer::norm(&r.path)).cloned();
             let renaming = self.explorer.rename.as_ref().is_some_and(|(p, _)| explorer::same_path(p, &r.path));
             // Where the picture and the name go in this view.
