@@ -12,6 +12,8 @@ use windows::core::BOOL;
 /// Seconds.
 pub const EASE: f32 = 0.19;
 const FRAME: f32 = 1.0 / 60.0;
+/// A frame this long after the last one was held up (`Ease::frame`). A steady 25 frames a second isn't.
+const LATE: f32 = 0.04;
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
 
@@ -197,6 +199,18 @@ impl<const N: usize> Ease<N> {
         self.start = Some(now - Duration::from_secs_f32(FRAME));
     }
 
+    /// A frame is being drawn at `now`, the one before it at `last` (None: the first since `set`). One that comes late
+    /// moves the curve on by a single frame instead of by all the time lost: a slow first draw of what's sliding in
+    /// used up most of the curve, and it seemed to just appear.
+    pub fn frame(&mut self, last: Option<Instant>, now: Instant) {
+        let Some(start) = self.start else { return };
+        let frame = Duration::from_secs_f32(FRAME);
+        let gap = now.saturating_duration_since(last.unwrap_or(start + frame));
+        if gap.as_secs_f32() > LATE {
+            self.start = Some(start + (gap - frame));
+        }
+    }
+
     pub fn moving(&self, now: Instant) -> bool {
         self.start.is_some_and(|s| now.saturating_duration_since(s).as_secs_f32() < self.secs)
     }
@@ -224,5 +238,31 @@ mod tests {
         assert!(mid > 0.3 && mid < 1.0, "{mid}");
         assert_eq!(e.value(t0 + Duration::from_millis(400))[0], 1.0);
         assert!(!e.moving(t0 + Duration::from_millis(400)));
+    }
+
+    #[test]
+    fn a_late_frame_holds_the_curve() {
+        let ms = Duration::from_millis;
+        let t0 = Instant::now();
+        let mut e = Ease::at([0.0]).over(0.32).soft();
+        e.set([1.0], t0);
+        // Frames on time leave it alone.
+        e.frame(None, t0 + ms(3));
+        e.frame(Some(t0 + ms(3)), t0 + ms(33));
+        let before = e.value(t0 + ms(33))[0];
+        // Half a second late: on by one frame, not to its end.
+        e.frame(Some(t0 + ms(33)), t0 + ms(533));
+        let after = e.value(t0 + ms(533))[0];
+        assert!(after > before && after < before + 0.15, "{before} {after}");
+        assert!(e.moving(t0 + ms(533)));
+        // The first frame itself late: it starts where it would have.
+        let mut e = Ease::at([0.0]).over(0.32).soft();
+        e.set([1.0], t0);
+        e.frame(None, t0 + ms(300));
+        assert!(e.value(t0 + ms(300))[0] < 0.3);
+        // Done: nothing to hold.
+        let mut e = Ease::at([1.0]);
+        e.frame(None, t0);
+        assert_eq!(e.value(t0), [1.0]);
     }
 }

@@ -70,10 +70,15 @@ impl App {
         }
         // The status row opening out or folding (here, or in another window): no layout to redo for it.
         sl.status.animate(self.settings.status_open);
+        for slide in [&mut sl.info, &mut sl.explorer, &mut sl.strip, &mut sl.status] {
+            slide.step();
+        }
         let status = sl.status.moving();
         sl.status.settle();
         let moving = sl.info.moving() || sl.explorer.moving() || sl.strip.moving();
         let landed = sl.info.settle() | sl.explorer.settle() | sl.strip.settle();
+        // The other panes' previews' (one still sliding when the keys went to another pane).
+        let others = self.dual.as_mut().is_some_and(|d| d.bands.iter_mut().fold(false, |m, b| m | b.step_slides()));
         let browse = self.browse_moving() | self.info_settling() | self.strip_settling();
         let (moving, landed) = (moving || browse, landed);
         // A snap moves the insets too: the layout done by whatever changed the state (a page closing) measured
@@ -81,7 +86,7 @@ impl App {
         if moving || landed || snapped {
             self.layout_changed();
         }
-        moving || status
+        moving || status || others
     }
 
     /// Where the image fits and zooms: the viewport minus the floating cards.

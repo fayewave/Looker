@@ -210,6 +210,18 @@ impl Band {
         self.slides = (ui::Slide::new(panels.info_visible), ui::Slide::new(panels.strip_visible));
     }
 
+    /// Its info card and strip move on a frame. True while one is moving.
+    pub(super) fn step_slides(&mut self) -> bool {
+        let (info, strip) = &mut self.slides;
+        let mut moving = false;
+        for s in [info, strip] {
+            s.step();
+            moving |= s.moving();
+            s.settle();
+        }
+        moving
+    }
+
     /// Trades places with the preview of the column with the keys (`app`'s fields).
     pub(super) fn swap(&mut self, app: &mut App) {
         use std::mem::swap;

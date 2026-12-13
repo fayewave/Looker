@@ -49,16 +49,31 @@ pub const GENTLE_SECS: f32 = 0.32;
 
 pub struct Slide {
     e: Ease<1>,
+    /// The frame it was last drawn for, while it moves (`step`): everything in a frame sees it in one place, however
+    /// long the frame takes to draw.
+    at: Option<Instant>,
 }
 
 impl Slide {
     pub fn new(shown: bool) -> Slide {
-        Slide { e: Ease::at([shown as u8 as f32]) }
+        Slide { e: Ease::at([shown as u8 as f32]), at: None }
     }
 
-    /// How far in the panel is now.
+    fn now(&self) -> Instant {
+        self.at.unwrap_or_else(Instant::now)
+    }
+
+    /// A frame is about to be drawn: the panel moves on to where it is in it. After a frame that took too long it
+    /// carries on from where it was seen (`Ease::frame`).
+    pub fn step(&mut self) {
+        let now = Instant::now();
+        self.e.frame(self.at, now);
+        self.at = Some(now);
+    }
+
+    /// How far in the panel is, as last drawn.
     pub fn value(&self) -> f32 {
-        self.e.value(Instant::now())[0]
+        self.e.value(self.now())[0]
     }
 
     /// Where it is going.
@@ -67,12 +82,12 @@ impl Slide {
     }
 
     pub fn moving(&self) -> bool {
-        self.e.moving(Instant::now())
+        self.e.moving(self.now())
     }
 
     /// Slides from wherever it is now (a toggle mid-slide turns it round).
     pub fn animate(&mut self, shown: bool) {
-        self.e.set([shown as u8 as f32], Instant::now());
+        self.e.set([shown as u8 as f32], self.now());
     }
 
     /// Jumps there (the launch, the landing page), keeping its pace.
@@ -88,7 +103,11 @@ impl Slide {
 
     /// True once, on the first call after the slide has run its course.
     pub fn settle(&mut self) -> bool {
-        self.e.settle(Instant::now())
+        let landed = self.e.settle(self.now());
+        if !self.e.moving(self.now()) {
+            self.at = None; // at rest: the next slide starts when it's asked for
+        }
+        landed
     }
 }
 

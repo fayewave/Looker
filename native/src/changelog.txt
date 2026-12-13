@@ -1,3 +1,6 @@
+3.1.171.0 2026-12-13
+- The File explorer panel always slides in when you open it. The first time in a window it could skip most of the slide and just appear, because Looker was still reading your drives. The Info panel and thumbnail strip no longer skip ahead when something slows Looker down either.
+
 3.1.170.0 2026-12-13
 - The Thumbnails button's icon is now a large frame with two small ones under it, like a photo above its thumbnail strip. The menus show the same icon beside Thumbnail strip.
 

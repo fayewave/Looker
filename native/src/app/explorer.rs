@@ -3556,8 +3556,10 @@ impl App {
             .name("drives".into())
             .spawn(move || {
                 let mut drives = explorer::drives();
-                drives.extend(crate::shellplace::devices());
+                // Phones and cameras come with WM_DRIVES: looking for them took longer than the wait below every time,
+                // so the explorer's first frame always spent all of it.
                 let _ = tx.send(drives.clone());
+                drives.extend(crate::shellplace::devices());
                 let ptr = Box::into_raw(Box::new(drives));
                 unsafe {
                     if PostMessageW(Some(HWND(hwnd as _)), explorer::WM_DRIVES, WPARAM(0), LPARAM(ptr as isize)).is_err() {
