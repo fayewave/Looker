@@ -1294,7 +1294,7 @@ impl App {
     /// the logo when no button shows).
     fn draw_side_settings(&mut self, g: &Gfx, bar: D2D_RECT_F, open: f32) {
         let t = theme::t();
-        let radius = 5.0 + 4.0 * open;
+        let radius = ui::BUTTON_R + (9.0 - ui::BUTTON_R) * open;
         self.hits.add(Hit::SideSettings, bar);
         let frost = g.frost(bar, 6.0);
         ui::shadow(g, bar, radius);

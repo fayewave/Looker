@@ -245,9 +245,13 @@ impl State {
 const SUBTLE_HOVER: f32 = 0.12;
 const SUBTLE_PRESSED: f32 = 0.08;
 
+/// Every button's corner radius: boxed, accent, toggle and subtle ones, joined groups, the focus ring round a button
+/// and the welcome's buttons. Was 5 (6).
+pub const BUTTON_R: f32 = 6.0;
+
 /// Draws a button's frame in `r` and returns its content colour.
 pub fn button_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLOR_F {
-    frame(g, r, 5.0, kind, s)
+    frame(g, r, BUTTON_R, kind, s)
 }
 
 /// The fill Settings' controls share: its buttons, drop-downs, steppers and switches' tracks. On
@@ -278,8 +282,8 @@ pub fn field_button_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1
     }
     let k = if s.enabled { 1.0 } else { 0.45 };
     let h = if s.enabled { s.hover } else { 0.0 };
-    g.fill_round(r, 5.0, faded(mix(control_fill(t), t.hover_fill, h), k));
-    stroke(g, r, 5.0, faded(mix(control_line(), t.accent, h), k));
+    g.fill_round(r, BUTTON_R, faded(mix(control_fill(t), t.hover_fill, h), k));
+    stroke(g, r, BUTTON_R, faded(mix(control_line(), t.accent, h), k));
     faded(rgb(t.text), k)
 }
 
@@ -292,8 +296,8 @@ pub fn quiet_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLOR_
     let t = theme::t();
     let h = if s.enabled { s.hover } else { 0.0 };
     if h > 0.0 {
-        g.fill_round(r, 5.0, rgba(t.hover_fill, h));
-        stroke(g, r, 5.0, faded(mix(t.divider, t.accent, h), h));
+        g.fill_round(r, BUTTON_R, rgba(t.hover_fill, h));
+        stroke(g, r, BUTTON_R, faded(mix(t.divider, t.accent, h), h));
     }
     faded(rgb(t.text), if s.enabled { 1.0 } else { 0.45 })
 }
@@ -341,7 +345,7 @@ pub fn frame(g: &Gfx, r: D2D_RECT_F, radius: f32, kind: Kind, s: &State) -> D2D1
 
 pub fn group_frame(g: &Gfx, b: D2D_RECT_F, enabled: bool) {
     let t = theme::t();
-    g.fill_round(b, 5.0, faded(rgb(t.button), if enabled { 1.0 } else { 0.45 }));
+    g.fill_round(b, BUTTON_R, faded(rgb(t.button), if enabled { 1.0 } else { 0.45 }));
 }
 
 /// One button of a joined box `b`; returns its content colour.
@@ -351,13 +355,13 @@ pub fn segment(g: &Gfx, b: D2D_RECT_F, r: D2D_RECT_F, on: bool, s: &State) -> D2
     let h = if s.enabled { s.hover } else { 0.0 };
     g.push_clip(r);
     let fg = if s.pressed && s.enabled {
-        g.fill_round(b, 5.0, rgb(t.accent));
+        g.fill_round(b, BUTTON_R, rgb(t.accent));
         rgb(t.on_accent)
     } else {
         if on {
-            g.fill_round(b, 5.0, faded(rgb(t.selected), k));
+            g.fill_round(b, BUTTON_R, faded(rgb(t.selected), k));
         } else if h > 0.0 {
-            g.fill_round(b, 5.0, rgba(t.hover_fill, h));
+            g.fill_round(b, BUTTON_R, rgba(t.hover_fill, h));
         }
         faded(rgb(t.text), k)
     };
@@ -371,7 +375,7 @@ pub fn group_edges(g: &Gfx, b: D2D_RECT_F, segs: &[(D2D_RECT_F, bool, f32)], ena
     let t = theme::t();
     let k = if enabled { 1.0 } else { 0.45 };
     let px = g.px();
-    stroke(g, b, 5.0, faded(rgb(t.divider), k));
+    stroke(g, b, BUTTON_R, faded(rgb(t.divider), k));
     for pair in segs.windows(2) {
         let ((_, a_on, _), (r, b_on, _)) = (pair[0], pair[1]);
         if !a_on && !b_on {
@@ -386,7 +390,7 @@ pub fn group_edges(g: &Gfx, b: D2D_RECT_F, segs: &[(D2D_RECT_F, bool, f32)], ena
         }
         let accent = if on { faded(rgb(t.accent), k) } else { mix(t.divider, t.accent, hover) };
         g.push_clip(r);
-        stroke(g, b, 5.0, accent);
+        stroke(g, b, BUTTON_R, accent);
         g.pop_clip();
         // Two on side by side share one line between them, drawn by the left one (each drew its own: a double
         // line).
@@ -967,7 +971,7 @@ impl<A: Copy> Dialog<A> {
                 label(g, detail, &g.fonts.caption, rect(r.left + 12.0, r.top + 23.0, r.right - r.left - 24.0, 15.0), rgb(raised.label), Align::Left);
             }
             if on && self.focus_visible && self.focus == Focus::Choices(i) {
-                focus_ring(g, r, 5.0);
+                focus_ring(g, r, BUTTON_R);
             }
         }
         let focused = self.focus == Focus::Field;
@@ -981,7 +985,7 @@ impl<A: Copy> Dialog<A> {
             let fg = button_frame(g, *r, kind, &st);
             label(g, &b.label, &g.fonts.body, *r, fg, Align::Center);
             if self.focus_visible && self.focus == Focus::Button(i) {
-                focus_ring(g, *r, 5.0);
+                focus_ring(g, *r, BUTTON_R);
             }
         }
         g.pop_fade();

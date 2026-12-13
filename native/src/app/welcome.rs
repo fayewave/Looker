@@ -1189,14 +1189,14 @@ impl App {
         let st = self.state(id, live);
         let asking = wl.page() == Page::Folders && !wl.folders_on;
         if asking {
-            g.fill_round(nr, 5.0, theme::mix(BUTTON, HOVER, st.hover));
-            g.outline_round(nr, 5.0, theme::mix(LINE, ACCENT_LINE, st.hover), 1.0);
+            g.fill_round(nr, ui::BUTTON_R, theme::mix(BUTTON, HOVER, st.hover));
+            g.outline_round(nr, ui::BUTTON_R, theme::mix(LINE, ACCENT_LINE, st.hover), 1.0);
         } else {
-            g.fill_round(nr, 5.0, rgb(ACCENT));
+            g.fill_round(nr, ui::BUTTON_R, rgb(ACCENT));
         }
         // Not "Not now": the beam is for going on.
         if wl.flow == Flow::Pro && !asking {
-            wl.button_beam.draw(g, nr, 5.0, true);
+            wl.button_beam.draw(g, nr, ui::BUTTON_R, true);
         }
         let fg = if asking { TEXT } else { 0xFFFFFF };
         text(g, label, &bf, nr, fg, 1.0, Align::Center);
@@ -1209,7 +1209,7 @@ impl App {
             }
             let st = self.state(id, live);
             if st.hover > 0.0 {
-                g.fill_round(br, 5.0, rgba(WASH, 0.12 * st.hover));
+                g.fill_round(br, ui::BUTTON_R, rgba(WASH, 0.12 * st.hover));
             }
             text(g, "Back", &bf, br, TEXT, 1.0, Align::Center);
         }
@@ -1584,9 +1584,9 @@ impl App {
             }
         }
         let st = self.state(id, live);
-        g.fill_round(br, 5.0, theme::mix(BUTTON, HOVER, st.hover));
-        g.outline_round(br, 5.0, theme::mix(LINE, ACCENT_LINE, st.hover), 1.0);
-        wl.button_beam.draw(g, br, 5.0, true);
+        g.fill_round(br, ui::BUTTON_R, theme::mix(BUTTON, HOVER, st.hover));
+        g.outline_round(br, ui::BUTTON_R, theme::mix(LINE, ACCENT_LINE, st.hover), 1.0);
+        wl.button_beam.draw(g, br, ui::BUTTON_R, true);
         text(g, label, &btn_f, br, TEXT, 1.0, Align::Center);
         y += 36.0 + 12.0;
         text(g, t3, &small, rect(x, y, inner, sh + 4.0), DIM, 1.0, Align::Left);
