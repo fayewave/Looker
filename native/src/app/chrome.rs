@@ -720,6 +720,18 @@ impl App {
             a.draw_viewport_photo(&mut g)
         });
         let photo = !hidden && self.draw_viewport_photo(&mut g);
+        // The toolbars' acrylic, each band's and this one's: the photo blurred under their buttons, while the photo
+        // layer is still the target (`frost_toolbar`).
+        self.toolbar_frost.clear();
+        self.draw_other_bands(|a| {
+            if a.chrome() && ui_on {
+                a.frost_toolbar(&g, ui_k);
+            }
+            false
+        });
+        if self.chrome() && ui_on && self.edit.is_none() && !hidden {
+            self.frost_toolbar(&g, ui_k);
+        }
         lap("photo");
         // The UI layer starts here, once (under HDR, the 8-bit layer over the photo layer): without it the UI went
         // into the photo layer, washed out, and frames failed to present (3.0.14.0's frozen window). With no photo
@@ -1085,12 +1097,51 @@ impl App {
         g.text(&[0xE73F], &g.fonts.icons, r, fg, Align::Center);
     }
 
+    /// The toolbar's boxes: each joined group's once, each lone button's, not the accent Save (solid anyway).
+    fn toolbar_shapes(tools: &[(Tool, u16, D2D_RECT_F)]) -> Vec<D2D_RECT_F> {
+        let mut out: Vec<(Option<u8>, D2D_RECT_F)> = Vec::new();
+        for &(tool, _, r) in tools {
+            if tool == Tool::SaveRotation {
+                continue;
+            }
+            if !Self::tool_joined(tool) {
+                out.push((None, r));
+                continue;
+            }
+            let gr = Self::tool_group(tool);
+            match out.iter_mut().find(|(x, _)| *x == Some(gr)) {
+                Some((_, b)) => *b = D2D_RECT_F { left: b.left.min(r.left), right: b.right.max(r.right), ..*b },
+                None => out.push((Some(gr), r)),
+            }
+        }
+        out.into_iter().map(|(_, b)| b).collect()
+    }
+
+    /// The photo blurred under the toolbar's buttons (in-window acrylic), at `k` (clean view's
+    /// fade). Drawn into the photo layer before the UI layer starts, so under HDR it's the photo that blurs (the
+    /// UI layer has nothing of it); `draw_toolbar` then fills its boxes see-through where this went
+    /// (`toolbar_frost`). Nothing when the blur can't be made: the toolbar stays solid.
+    pub(super) fn frost_toolbar(&mut self, g: &Gfx, k: f32) {
+        if k <= 0.0 {
+            return;
+        }
+        let shapes = Self::toolbar_shapes(&self.tool_rects());
+        let Some(area) = shapes.iter().copied().reduce(|a, b| D2D_RECT_F { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) }) else { return };
+        let Some(brush) = g.frost(area, ui::ACRYLIC_BLUR) else { return };
+        for s in shapes {
+            g.fill_round_brush(s, ui::CONTROL_R, &brush, k);
+            self.toolbar_frost.push(s);
+        }
+    }
+
     pub(super) fn draw_toolbar(&mut self, g: &Gfx) {
         let t = theme::t();
         let tools = self.tool_rects();
         // The buttons float on the photo: the page colour under their (translucent) boxes keeps them looking the
-        // same whatever is behind.
+        // same whatever is behind; where `frost_toolbar` blurred the photo under them, see-through over that.
         let page = rgb(t.content);
+        let frost = self.toolbar_frost.clone();
+        let frosted = |b: D2D_RECT_F| frost.iter().any(|f| (f.left - b.left).abs() < 0.01 && (f.top - b.top).abs() < 0.01 && (f.right - b.right).abs() < 0.01 && (f.bottom - b.bottom).abs() < 0.01);
         // A joined group's box: drawn once under its segments, at 45 % when none of them can be used.
         let box_of = |tool: Tool| {
             let mut members = tools.iter().filter(|(x, _, _)| Self::tool_joined(*x) && Self::tool_group(*x) == Self::tool_group(tool));
@@ -1102,8 +1153,11 @@ impl App {
             if Self::tool_joined(tool) && !boxes.iter().any(|(gr, _)| *gr == Self::tool_group(tool)) {
                 if let Some(b) = box_of(tool) {
                     let enabled = tools.iter().any(|(x, _, _)| Self::tool_group(*x) == Self::tool_group(tool) && self.tool_enabled(*x));
-                    g.fill_round(b, ui::CONTROL_R, page);
-                    ui::group_frame(g, b, enabled);
+                    let acrylic = frosted(b);
+                    if !acrylic {
+                        g.fill_round(b, ui::CONTROL_R, page);
+                    }
+                    ui::group_frame(g, b, enabled, acrylic);
                     boxes.push((Self::tool_group(tool), b));
                 }
             }
@@ -1122,7 +1176,7 @@ impl App {
                     Tool::Explorer => self.explorer_shown(),
                     _ => false,
                 };
-                let fg = ui::segment(g, b, r, on, &st);
+                let fg = ui::segment(g, b, r, on, &st, frosted(b));
                 if tool == Tool::Page {
                     let n = self.page_count();
                     if self.page_entry.is_some() {
@@ -1154,7 +1208,10 @@ impl App {
                 }
                 continue;
             }
-            g.fill_round(r, ui::CONTROL_R, page);
+            let acrylic = frosted(r);
+            if !acrylic {
+                g.fill_round(r, ui::CONTROL_R, page);
+            }
             if tool == Tool::SaveRotation {
                 let fg = ui::button_frame(g, r, ui::Kind::Accent, &st);
                 g.text(&wide("Save"), &g.fonts.body, r, fg, Align::Center);
@@ -1168,7 +1225,7 @@ impl App {
                 Tool::More => ui::Kind::Toggle(matches!(self.menu, Some((menus::MenuKind::More, _)))),
                 _ => ui::Kind::Standard,
             };
-            let fg = ui::button_frame(g, r, kind, &st);
+            let fg = if acrylic { ui::acrylic_frame(g, r, kind, &st) } else { ui::button_frame(g, r, kind, &st) };
             if tool == Tool::Sort {
                 // Icon, label and chevron from the left, the same padding at both ends (the chevron a pixel right:
                 // its ink sits that far in from its cell). A narrow window drops the label.

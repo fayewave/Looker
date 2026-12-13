@@ -1066,6 +1066,9 @@ pub struct App {
     /// A toolbar button an arrow key stands for, drawn pressed as if clicked (Looker View's Previous/Next):
     /// since when, and whether the key is up yet. Pressed while held and `KEY_PRESS_MS` at least.
     key_press: Option<(Tool, std::time::Instant, bool)>,
+    /// The toolbar shapes (every window's and band's) given in-window acrylic this frame (`frost_toolbar`): their
+    /// buttons draw see-through over it.
+    toolbar_frost: Vec<D2D_RECT_F>,
     drag: Option<(f32, f32)>,
     /// A right-button press on a 3D model: where the pointer was, and whether it has moved far enough to be a
     /// pan (no context menu on release).
@@ -2199,6 +2202,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             hover: None,
             pressed: None,
             key_press: None,
+            toolbar_frost: Vec::new(),
             drag: None,
             pan_drag: None,
             zoom_scrub: None,

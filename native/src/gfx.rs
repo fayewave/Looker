@@ -955,6 +955,15 @@ impl Gfx {
         }
     }
 
+    /// `r` rounded, filled with `brush` (a `frost`) at `opacity`, over what's there (the photo toolbar's acrylic,
+    /// drawn into the photo layer: nothing to replace there, and a fade blends it with the sharp photo).
+    pub fn fill_round_brush(&self, r: D2D_RECT_F, radius: f32, brush: &ID2D1Brush, opacity: f32) {
+        unsafe {
+            brush.SetOpacity(opacity.clamp(0.0, 1.0));
+            self.dev.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, brush);
+        }
+    }
+
     /// `fill_tab`, replacing what's there (`fill_copy`).
     pub fn fill_tab_copy(&self, r: D2D_RECT_F, top: f32, flare: f32, color: D2D1_COLOR_F) {
         self.mark_copy(CopyShape::Tab(r, top, flare));

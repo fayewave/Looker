@@ -1,3 +1,6 @@
+3.1.175.0 2026-12-13
+- The buttons along the top of a photo, in a viewer window and in the explorer's preview, now blur the photo behind them like frosted glass.
+
 3.1.174.0 2026-12-13
 - Every archive, such as 7z, RAR and tar files, now shows the zipped folder icon. Comic book archives still show their cover.
 - In the Looker Pro welcome, the page about opening folders no longer has a line under the switch.

@@ -288,6 +288,25 @@ pub fn field_button_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1
     faded(rgb(t.text), k)
 }
 
+/// How opaque a button's fill is over in-window acrylic (the photo toolbar's), and the blur
+/// under it in DIPs (the explorer's floating bars' 6).
+pub const ACRYLIC_FILL: f32 = 0.5;
+pub const ACRYLIC_BLUR: f32 = 6.0;
+
+/// `button_frame` over in-window acrylic (`Gfx::frost` already drawn under it): a Standard button or a toggle
+/// that's off fills see-through (`ACRYLIC_FILL`), so the blur shows; pressed, on and accent buttons as ever.
+pub fn acrylic_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLOR_F {
+    if !matches!(kind, Kind::Standard | Kind::Toggle(false)) || (s.pressed && s.enabled) {
+        return button_frame(g, r, kind, s);
+    }
+    let t = theme::t();
+    let k = if s.enabled { 1.0 } else { 0.45 };
+    let h = if s.enabled { s.hover } else { 0.0 };
+    g.fill_round(r, CONTROL_R, faded(mix(t.button, t.hover_fill, h), ACRYLIC_FILL * k));
+    stroke(g, r, CONTROL_R, faded(mix(t.divider, t.accent, h), k));
+    faded(rgb(t.text), k)
+}
+
 /// A boxed button (or toggle while off) with no box until the pointer is on it: the fill and outline fade in with
 /// the hover, pressed is the accent as ever (the video bar's buttons).
 pub fn quiet_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLOR_F {
@@ -344,13 +363,16 @@ pub fn frame(g: &Gfx, r: D2D_RECT_F, radius: f32, kind: Kind, s: &State) -> D2D1
 // box, `segment` draws each button's hover, pressed or on state inside it (clipped to the button, so only the box's
 // ends are round), then `group_edges` the outline, the hairlines between buttons and an on button's accent edge.
 
-pub fn group_frame(g: &Gfx, b: D2D_RECT_F, enabled: bool) {
+/// `acrylic`: over in-window acrylic (`Gfx::frost`), the fill see-through (`ACRYLIC_FILL`).
+pub fn group_frame(g: &Gfx, b: D2D_RECT_F, enabled: bool, acrylic: bool) {
     let t = theme::t();
-    g.fill_round(b, CONTROL_R, faded(rgb(t.button), if enabled { 1.0 } else { 0.45 }));
+    let k = if enabled { 1.0 } else { 0.45 };
+    g.fill_round(b, CONTROL_R, faded(rgb(t.button), if acrylic { ACRYLIC_FILL * k } else { k }));
 }
 
-/// One button of a joined box `b`; returns its content colour.
-pub fn segment(g: &Gfx, b: D2D_RECT_F, r: D2D_RECT_F, on: bool, s: &State) -> D2D1_COLOR_F {
+/// One button of a joined box `b`; returns its content colour. `acrylic` as `group_frame`'s: the hover's wash
+/// see-through too.
+pub fn segment(g: &Gfx, b: D2D_RECT_F, r: D2D_RECT_F, on: bool, s: &State, acrylic: bool) -> D2D1_COLOR_F {
     let t = theme::t();
     let k = if s.enabled { 1.0 } else { 0.45 };
     let h = if s.enabled { s.hover } else { 0.0 };
@@ -362,7 +384,7 @@ pub fn segment(g: &Gfx, b: D2D_RECT_F, r: D2D_RECT_F, on: bool, s: &State) -> D2
         if on {
             g.fill_round(b, CONTROL_R, faded(rgb(t.selected), k));
         } else if h > 0.0 {
-            g.fill_round(b, CONTROL_R, rgba(t.hover_fill, h));
+            g.fill_round(b, CONTROL_R, rgba(t.hover_fill, if acrylic { ACRYLIC_FILL * h } else { h }));
         }
         faded(rgb(t.text), k)
     };
