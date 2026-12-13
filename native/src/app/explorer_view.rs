@@ -1294,7 +1294,7 @@ impl App {
     /// the logo when no button shows).
     fn draw_side_settings(&mut self, g: &Gfx, bar: D2D_RECT_F, open: f32) {
         let t = theme::t();
-        let radius = ui::BUTTON_R + (9.0 - ui::BUTTON_R) * open;
+        let radius = ui::CONTROL_R + (9.0 - ui::CONTROL_R) * open;
         self.hits.add(Hit::SideSettings, bar);
         let frost = g.frost(bar, 6.0);
         ui::shadow(g, bar, radius);
@@ -1338,7 +1338,7 @@ impl App {
         g.push_clip(fr);
         let edge = theme::mix(t.divider, t.accent, lit.max(active * 0.85).max(hover * 0.5));
         let edge = if theme::glass() { windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: theme::glass_card(), ..edge } } else { edge };
-        g.copy_blend(|| ui::stroke(g, fr, 5.0, edge));
+        g.copy_blend(|| ui::stroke(g, fr, ui::CONTROL_R, edge));
         let h = fr.bottom - fr.top;
         // The funnel at the right end (kind, size, date modified: `filter_menu`), lit while one of those is on.
         let funnel = rect(fr.right - 30.0, fr.top + 3.0, 26.0, h - 6.0);
@@ -1972,8 +1972,8 @@ impl App {
         let fr = rect(x + 8.0, y + 8.0, up.left - 8.0 - (x + 8.0), 28.0);
         self.hits.add(Hit::ExplorerPath, fr);
         let focused = self.explorer.field == Some(EField::Path);
-        g.fill_round(fr, 5.0, rgb(raised.field));
-        ui::stroke(g, fr, 5.0, theme::mix(raised.divider, raised.accent, if focused { 1.0 } else { 0.0 }));
+        g.fill_round(fr, ui::CONTROL_R, rgb(raised.field));
+        ui::stroke(g, fr, ui::CONTROL_R, theme::mix(raised.divider, raised.accent, if focused { 1.0 } else { 0.0 }));
         g.text(&[0xE8B7], &g.fonts.small_icons, rect(fr.left + 4.0, fr.top, 20.0, 28.0), rgb(raised.placeholder), Align::Center);
         let clear = (!empty).then(|| {
             let cr = ui::TextField::clear_rect(fr);
@@ -2224,18 +2224,24 @@ pub(super) struct RowLook {
     pub moving_picture: bool,
     /// Audio shows a plain waveform icon, not the file's own waveform.
     pub is_audio: bool,
-    /// Text, PDFs and audio show Looker's red icon for the type, not a picture.
+    /// Text, documents, audio and archives show Windows' icon for the type, not a picture (2026-11-11; archives
+    /// 2026-12-13: a zip is its zipped folder icon, not the first picture inside).
     pub is_text: bool,
 }
+
+/// Comic book archives keep their cover as their picture.
+const COMIC_EXTS: [&str; 3] = ["cbz", "cbr", "cb7"];
 
 pub(super) fn row_look(r: &explorer::Row, icon_h: f32) -> RowLook {
     let f = (r.kind == Kind::Image).then(|| format::of_path(&r.path));
     let is_video = matches!(f, Some(format::Format::Video | format::Format::Audio));
+    let plain_archive = f == Some(format::Format::Archive)
+        && !r.path.extension().is_some_and(|e| COMIC_EXTS.iter().any(|c| e.eq_ignore_ascii_case(c)));
     RowLook {
         badge: is_video && icon_h >= video::BADGE_MIN_H,
         moving_picture: matches!(f, Some(format::Format::Video | format::Format::Gif)),
         is_audio: f == Some(format::Format::Audio),
-        is_text: matches!(f, Some(format::Format::Text | format::Format::Pdf | format::Format::Docx | format::Format::Slides | format::Format::Sheet | format::Format::Audio)),
+        is_text: plain_archive || matches!(f, Some(format::Format::Text | format::Format::Pdf | format::Format::Docx | format::Format::Slides | format::Format::Sheet | format::Format::Audio)),
     }
 }
 

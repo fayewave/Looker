@@ -742,6 +742,9 @@ const TEXT_TINT: f32 = 0.03;
 const INK_TINT: f32 = 0.06;
 /// The dark themes' text, as a share of its luminance: a tad off white, so it isn't glaring.
 const DARK_TEXT: f32 = 0.88;
+/// The dark themes' `label` and `placeholder` greys, moved this share of the way to the text's luminance
+/// (a bit brighter across the UI).
+const SECONDARY_LIFT: f32 = 0.2;
 
 /// `c` mixed `k` of the way to `to`, in sRGB values.
 pub fn mix_u32(c: u32, to: u32, k: f32) -> u32 {
@@ -773,6 +776,12 @@ fn tint_neutrals(t: &mut Theme) {
     }
     if t.dark {
         t.text = relight(t.text, luminance(t.text) * DARK_TEXT);
+        // Secondary text (Details' cells, column names, hints, placeholders) a step brighter, toward the text.
+        let ty = luminance(t.text);
+        for c in [&mut t.label, &mut t.placeholder] {
+            let y = luminance(*c);
+            *c = relight(*c, y + (ty - y) * SECONDARY_LIFT);
+        }
     }
     t.ink = mix_u32(t.ink, accent, INK_TINT);
 }

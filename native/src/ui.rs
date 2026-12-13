@@ -245,13 +245,14 @@ impl State {
 const SUBTLE_HOVER: f32 = 0.12;
 const SUBTLE_PRESSED: f32 = 0.08;
 
-/// Every button's corner radius: boxed, accent, toggle and subtle ones, joined groups, the focus ring round a button
-/// and the welcome's buttons. Was 5 (6).
-pub const BUTTON_R: f32 = 6.0;
+/// Every control's corner radius: buttons (boxed, accent, toggle, subtle), joined groups, the focus ring round a
+/// button, text boxes (the explorer's filter and path too), drop-downs, steppers and the welcome's buttons. Was 5
+/// (6).
+pub const CONTROL_R: f32 = 6.0;
 
 /// Draws a button's frame in `r` and returns its content colour.
 pub fn button_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLOR_F {
-    frame(g, r, BUTTON_R, kind, s)
+    frame(g, r, CONTROL_R, kind, s)
 }
 
 /// The fill Settings' controls share: its buttons, drop-downs, steppers and switches' tracks. On
@@ -282,8 +283,8 @@ pub fn field_button_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1
     }
     let k = if s.enabled { 1.0 } else { 0.45 };
     let h = if s.enabled { s.hover } else { 0.0 };
-    g.fill_round(r, BUTTON_R, faded(mix(control_fill(t), t.hover_fill, h), k));
-    stroke(g, r, BUTTON_R, faded(mix(control_line(), t.accent, h), k));
+    g.fill_round(r, CONTROL_R, faded(mix(control_fill(t), t.hover_fill, h), k));
+    stroke(g, r, CONTROL_R, faded(mix(control_line(), t.accent, h), k));
     faded(rgb(t.text), k)
 }
 
@@ -296,8 +297,8 @@ pub fn quiet_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLOR_
     let t = theme::t();
     let h = if s.enabled { s.hover } else { 0.0 };
     if h > 0.0 {
-        g.fill_round(r, BUTTON_R, rgba(t.hover_fill, h));
-        stroke(g, r, BUTTON_R, faded(mix(t.divider, t.accent, h), h));
+        g.fill_round(r, CONTROL_R, rgba(t.hover_fill, h));
+        stroke(g, r, CONTROL_R, faded(mix(t.divider, t.accent, h), h));
     }
     faded(rgb(t.text), if s.enabled { 1.0 } else { 0.45 })
 }
@@ -345,7 +346,7 @@ pub fn frame(g: &Gfx, r: D2D_RECT_F, radius: f32, kind: Kind, s: &State) -> D2D1
 
 pub fn group_frame(g: &Gfx, b: D2D_RECT_F, enabled: bool) {
     let t = theme::t();
-    g.fill_round(b, BUTTON_R, faded(rgb(t.button), if enabled { 1.0 } else { 0.45 }));
+    g.fill_round(b, CONTROL_R, faded(rgb(t.button), if enabled { 1.0 } else { 0.45 }));
 }
 
 /// One button of a joined box `b`; returns its content colour.
@@ -355,13 +356,13 @@ pub fn segment(g: &Gfx, b: D2D_RECT_F, r: D2D_RECT_F, on: bool, s: &State) -> D2
     let h = if s.enabled { s.hover } else { 0.0 };
     g.push_clip(r);
     let fg = if s.pressed && s.enabled {
-        g.fill_round(b, BUTTON_R, rgb(t.accent));
+        g.fill_round(b, CONTROL_R, rgb(t.accent));
         rgb(t.on_accent)
     } else {
         if on {
-            g.fill_round(b, BUTTON_R, faded(rgb(t.selected), k));
+            g.fill_round(b, CONTROL_R, faded(rgb(t.selected), k));
         } else if h > 0.0 {
-            g.fill_round(b, BUTTON_R, rgba(t.hover_fill, h));
+            g.fill_round(b, CONTROL_R, rgba(t.hover_fill, h));
         }
         faded(rgb(t.text), k)
     };
@@ -375,7 +376,7 @@ pub fn group_edges(g: &Gfx, b: D2D_RECT_F, segs: &[(D2D_RECT_F, bool, f32)], ena
     let t = theme::t();
     let k = if enabled { 1.0 } else { 0.45 };
     let px = g.px();
-    stroke(g, b, BUTTON_R, faded(rgb(t.divider), k));
+    stroke(g, b, CONTROL_R, faded(rgb(t.divider), k));
     for pair in segs.windows(2) {
         let ((_, a_on, _), (r, b_on, _)) = (pair[0], pair[1]);
         if !a_on && !b_on {
@@ -390,7 +391,7 @@ pub fn group_edges(g: &Gfx, b: D2D_RECT_F, segs: &[(D2D_RECT_F, bool, f32)], ena
         }
         let accent = if on { faded(rgb(t.accent), k) } else { mix(t.divider, t.accent, hover) };
         g.push_clip(r);
-        stroke(g, b, BUTTON_R, accent);
+        stroke(g, b, CONTROL_R, accent);
         g.pop_clip();
         // Two on side by side share one line between them, drawn by the left one (each drew its own: a double
         // line).
@@ -421,8 +422,8 @@ pub fn stepper_buttons(b: D2D_RECT_F) -> (D2D_RECT_F, D2D_RECT_F) {
 pub fn stepper(g: &Gfx, b: D2D_RECT_F, value: &str, on: [bool; 2], hot: [f32; 2]) {
     let t = theme::raised();
     // The buttons' and drop-downs' fill.
-    g.fill_round(b, 5.0, rgb(control_fill(theme::t())));
-    stroke(g, b, 5.0, rgb(t.divider));
+    g.fill_round(b, CONTROL_R, rgb(control_fill(theme::t())));
+    stroke(g, b, CONTROL_R, rgb(t.divider));
     let (minus, plus) = stepper_buttons(b);
     for (k, r, glyph) in [(0, minus, 0xE738u16), (1, plus, 0xE710)] {
         if on[k] && hot[k] > 0.0 {
@@ -971,7 +972,7 @@ impl<A: Copy> Dialog<A> {
                 label(g, detail, &g.fonts.caption, rect(r.left + 12.0, r.top + 23.0, r.right - r.left - 24.0, 15.0), rgb(raised.label), Align::Left);
             }
             if on && self.focus_visible && self.focus == Focus::Choices(i) {
-                focus_ring(g, r, BUTTON_R);
+                focus_ring(g, r, CONTROL_R);
             }
         }
         let focused = self.focus == Focus::Field;
@@ -985,7 +986,7 @@ impl<A: Copy> Dialog<A> {
             let fg = button_frame(g, *r, kind, &st);
             label(g, &b.label, &g.fonts.body, *r, fg, Align::Center);
             if self.focus_visible && self.focus == Focus::Button(i) {
-                focus_ring(g, *r, BUTTON_R);
+                focus_ring(g, *r, CONTROL_R);
             }
         }
         g.pop_fade();
@@ -1123,9 +1124,9 @@ impl TextField {
     /// Draws the box in theme `t`'s colours; `clear` is the clear button's rect and state while it shows.
     /// Returns the caret rect when focused.
     pub fn draw(&mut self, g: &Gfx, r: D2D_RECT_F, t: &Theme, focused: bool, hover: f32, clear: Option<(D2D_RECT_F, State)>) -> Option<D2D_RECT_F> {
-        g.fill_round(r, 5.0, rgb(t.field));
+        g.fill_round(r, CONTROL_R, rgb(t.field));
         let edge = if focused { 1.0 } else { hover * 0.5 };
-        stroke(g, r, 5.0, mix(t.divider, t.accent, edge));
+        stroke(g, r, CONTROL_R, mix(t.divider, t.accent, edge));
         self.draw_text(g, r, t, focused, clear)
     }
 
@@ -1974,8 +1975,8 @@ pub fn dropdown(g: &Gfx, r: D2D_RECT_F, value: &str, s: &State, open: bool) {
     // Dark themes: well under the card it sits on, as the light themes' white field stands out above theirs
     // (it was barely darker than the row).
     let fill = rgb(control_fill(t));
-    g.fill_round(r, 5.0, fill);
-    stroke(g, r, 5.0, mix(control_line(), t.accent, if open { 1.0 } else { s.hover }));
+    g.fill_round(r, CONTROL_R, fill);
+    stroke(g, r, CONTROL_R, mix(control_line(), t.accent, if open { 1.0 } else { s.hover }));
     label(g, value, &g.fonts.body, rect(r.left + 10.0, r.top, (r.right - r.left - 34.0).max(0.0), r.bottom - r.top), rgb(t.text), Align::Left);
     g.text(&[0xE70D], &g.fonts.caption_icons, rect(r.right - 28.0, r.top, 20.0, r.bottom - r.top), rgb(t.text), Align::Center);
 }

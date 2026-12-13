@@ -1,3 +1,10 @@
+3.1.173.0 2026-12-13
+- Text boxes, drop-downs and steppers have the same rounder corners as buttons.
+- Zip files and other archives show Windows' icon for their type instead of the first picture inside. Comic book archives still show their cover.
+- When you preview an archive, the highlight under the pointer goes as soon as the pointer leaves, as it does in the file list.
+- Grey text, such as the dates and sizes in Details and the column names, is a little brighter in the dark themes.
+- In the Looker Pro welcome, Open folders in Looker starts switched on. You can turn it off on that page or later in Settings.
+
 3.1.172.0 2026-12-13
 - Buttons have slightly rounder corners.
 

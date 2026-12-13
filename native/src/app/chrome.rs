@@ -1080,7 +1080,7 @@ impl App {
         let id = Hit::Tool(Tool::Fullscreen);
         self.hits.add(id, r);
         let st = self.state(id, true);
-        g.fill_round(r, ui::BUTTON_R, rgb(t.content));
+        g.fill_round(r, ui::CONTROL_R, rgb(t.content));
         let fg = ui::button_frame(g, r, ui::Kind::Standard, &st);
         g.text(&[0xE73F], &g.fonts.icons, r, fg, Align::Center);
     }
@@ -1102,7 +1102,7 @@ impl App {
             if Self::tool_joined(tool) && !boxes.iter().any(|(gr, _)| *gr == Self::tool_group(tool)) {
                 if let Some(b) = box_of(tool) {
                     let enabled = tools.iter().any(|(x, _, _)| Self::tool_group(*x) == Self::tool_group(tool) && self.tool_enabled(*x));
-                    g.fill_round(b, ui::BUTTON_R, page);
+                    g.fill_round(b, ui::CONTROL_R, page);
                     ui::group_frame(g, b, enabled);
                     boxes.push((Self::tool_group(tool), b));
                 }
@@ -1154,7 +1154,7 @@ impl App {
                 }
                 continue;
             }
-            g.fill_round(r, ui::BUTTON_R, page);
+            g.fill_round(r, ui::CONTROL_R, page);
             if tool == Tool::SaveRotation {
                 let fg = ui::button_frame(g, r, ui::Kind::Accent, &st);
                 g.text(&wide("Save"), &g.fonts.body, r, fg, Align::Center);
@@ -1407,7 +1407,10 @@ impl App {
         self.draw_audio(g);
         self.draw_text_view(g);
         self.draw_sheet_view(g);
+        // Its rows' hover ends at once, as the explorer's.
+        let was = std::mem::replace(&mut self.fades.instant_out, true);
         self.draw_archive(g);
+        self.fades.instant_out = was;
         // Not under a placeholder (a folder, or a file Looker can't open, picked in the explorer): its own card
         // says what it is, and the viewer's error is the last file's (the text sat across the card's icon).
         if self.viewer.shown.is_none() && self.viewer.error.is_some() && !self.archive_shown() && self.placeholder.is_none() {

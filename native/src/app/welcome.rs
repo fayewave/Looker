@@ -212,12 +212,6 @@ const SHORTCUTS: [(&str, &str, &str, &[&str]); 5] = [
     ("image", "Preview", "Show or hide the file under the pointer", &["Space"]),
 ];
 
-const CHANGES: [(&str, &str, &str, &str); 3] = [
-    ("Double-click a folder", "On the desktop, inside a zip or anywhere else in Windows.", "Opens in", "Looker"),
-    ("Press Win+E", "From anywhere, even over a game or a full-screen app.", "Opens", "Looker at This PC"),
-    ("Show in folder", "From your browser's downloads and other apps.", "Lands in", "Looker, file picked"),
-];
-
 /// The padlock's shackle: Lucide's lock's, its right leg cut short so it can open off the body.
 const SHACKLE: &str = r#"<path d="M7 11V7a5 5 0 0 1 10 0v2"/>"#;
 
@@ -236,6 +230,9 @@ pub(super) struct Welcome {
     folders_since: Instant,
     /// The switch really changes Windows' folder handler (the installed package, not a test run).
     folders_real: bool,
+    /// The switch's state has gone to Windows: its page (or one past it) came on, or it was flipped. It starts on,
+    ///  so it's put in place once the page shows it, not before.
+    folders_set: bool,
     closing: Option<Instant>,
     /// Waiting for its wave to bring it in (the bare page until then: app/wave.rs).
     opening: bool,
@@ -272,6 +269,7 @@ impl Welcome {
             folders_on,
             folders_since: now - std::time::Duration::from_secs(5),
             folders_real,
+            folders_set: false,
             closing: None,
             opening: motion::enabled(),
             wp: (wallpaper_for(flow, 0), now),
@@ -765,7 +763,9 @@ impl App {
     /// Starts the welcome in this window (before its first frame).
     pub(super) fn start_welcome(&mut self, flow: Flow) {
         let real = crate::store::packaged() && !multi::test_run();
-        let on = flow == Flow::Pro && real && self.open_folders_on();
+        // Open folders in Looker starts on: `settle_welcome_folders` turns it on in Windows once
+        // its page comes on, and the switch there turns it off.
+        let on = flow == Flow::Pro;
         let box_w = unsafe {
             let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
             let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -799,6 +799,7 @@ impl App {
             return;
         }
         let flow = wl.flow;
+        self.settle_welcome_folders(true);
         // Free Looker's first look after it is a clean slate: the home page with the file list put
         // away. A file the launch opened stays open.
         if flow != Flow::Pro && self.view_only && self.viewer.current.is_none() && self.settings.explorer_visible {
@@ -872,6 +873,7 @@ impl App {
                 let on = !wl.folders_on;
                 wl.folders_on = on;
                 wl.folders_since = Instant::now();
+                wl.folders_set = true;
                 if wl.folders_real && self.open_folders_on() != on {
                     self.toggle_open_folders();
                 }
@@ -886,7 +888,26 @@ impl App {
             }
             _ => {}
         }
+        self.settle_welcome_folders(false);
         self.invalidate();
+    }
+
+    /// Puts the Folders page's switch in place in Windows the first time that page, or one after it, comes on (or
+    /// the welcome closes, `finishing`), so the switch that starts on is true from when it shows.
+    fn settle_welcome_folders(&mut self, finishing: bool) {
+        let Some(wl) = &mut self.welcome else { return };
+        if wl.flow != Flow::Pro || wl.folders_set {
+            return;
+        }
+        let reached = finishing || wl.flow.pages().iter().position(|&p| p == Page::Folders).is_some_and(|i| wl.at >= i);
+        if !reached {
+            return;
+        }
+        wl.folders_set = true;
+        let (real, on) = (wl.folders_real, wl.folders_on);
+        if real && on && !self.open_folders_on() {
+            self.toggle_open_folders();
+        }
     }
 
     /// The folder handler's answer while the welcome shows: its own line says so (no toast); a refusal puts the
@@ -1189,14 +1210,14 @@ impl App {
         let st = self.state(id, live);
         let asking = wl.page() == Page::Folders && !wl.folders_on;
         if asking {
-            g.fill_round(nr, ui::BUTTON_R, theme::mix(BUTTON, HOVER, st.hover));
-            g.outline_round(nr, ui::BUTTON_R, theme::mix(LINE, ACCENT_LINE, st.hover), 1.0);
+            g.fill_round(nr, ui::CONTROL_R, theme::mix(BUTTON, HOVER, st.hover));
+            g.outline_round(nr, ui::CONTROL_R, theme::mix(LINE, ACCENT_LINE, st.hover), 1.0);
         } else {
-            g.fill_round(nr, ui::BUTTON_R, rgb(ACCENT));
+            g.fill_round(nr, ui::CONTROL_R, rgb(ACCENT));
         }
         // Not "Not now": the beam is for going on.
         if wl.flow == Flow::Pro && !asking {
-            wl.button_beam.draw(g, nr, ui::BUTTON_R, true);
+            wl.button_beam.draw(g, nr, ui::CONTROL_R, true);
         }
         let fg = if asking { TEXT } else { 0xFFFFFF };
         text(g, label, &bf, nr, fg, 1.0, Align::Center);
@@ -1209,7 +1230,7 @@ impl App {
             }
             let st = self.state(id, live);
             if st.hover > 0.0 {
-                g.fill_round(br, ui::BUTTON_R, rgba(WASH, 0.12 * st.hover));
+                g.fill_round(br, ui::CONTROL_R, rgba(WASH, 0.12 * st.hover));
             }
             text(g, "Back", &bf, br, TEXT, 1.0, Align::Center);
         }
@@ -1584,9 +1605,9 @@ impl App {
             }
         }
         let st = self.state(id, live);
-        g.fill_round(br, ui::BUTTON_R, theme::mix(BUTTON, HOVER, st.hover));
-        g.outline_round(br, ui::BUTTON_R, theme::mix(LINE, ACCENT_LINE, st.hover), 1.0);
-        wl.button_beam.draw(g, br, ui::BUTTON_R, true);
+        g.fill_round(br, ui::CONTROL_R, theme::mix(BUTTON, HOVER, st.hover));
+        g.outline_round(br, ui::CONTROL_R, theme::mix(LINE, ACCENT_LINE, st.hover), 1.0);
+        wl.button_beam.draw(g, br, ui::CONTROL_R, true);
         text(g, label, &btn_f, br, TEXT, 1.0, Align::Center);
         y += 36.0 + 12.0;
         text(g, t3, &small, rect(x, y, inner, sh + 4.0), DIM, 1.0, Align::Left);
@@ -1601,9 +1622,6 @@ impl App {
         let t_f = font(g, 600, 16.0, 1.3);
         let d_f = font(g, 400, 13.0, 1.45);
         let st_f = font(g, 400, 13.0, 0.0);
-        let h4 = font(g, 600, 13.5, 1.3);
-        let p = font(g, 400, 12.5, 1.45);
-        let dest_f = font(g, 400, 12.0, 0.0);
         let head = "Make Looker your File Explorer?";
         let line = "Folders, drives and Win+E open here instead, with your tabs, panes and preview. File Explorer is still there whenever you want it.";
         let lw = cw.min(540.0);
@@ -1614,13 +1632,8 @@ impl App {
         let tt = "Open folders in Looker";
         let td = "You can change this any time in Settings > Explorer.";
         let toggle_h = 18.0 + (height(g, tt, &t_f, t_inner) + 3.0 + height(g, td, &d_f, t_inner)).max(46.0) + 18.0;
-        let three = cw >= 760.0;
-        let cg = 12.0;
-        let ccw = if three { ((cw - 2.0 * cg) / 3.0).floor() } else { cw };
-        let inner = ccw - 32.0;
-        let card_h = CHANGES.iter().map(|(t, d, _, _)| 16.0 + height(g, t, &h4, inner) + 4.0 + height(g, d, &p, inner) + 10.0 + 24.0 + 14.0).fold(0.0, f32::max);
-        let grid_h = if three { card_h } else { 3.0 * card_h + 2.0 * cg };
-        let total = hh + 8.0 + lh + 30.0 + toggle_h + 14.0 + 22.0 + 30.0 + grid_h;
+        // (The three cards under the switch, saying what it changes, went: 2026-12-13.)
+        let total = hh + 8.0 + lh + 30.0 + toggle_h + 14.0 + 22.0;
         if !draw {
             return total;
         }
@@ -1712,71 +1725,6 @@ impl App {
             text(g, yes_t, &st_f, rect(x + 23.0, yy, ww + 4.0, 22.0), OK, on, Align::Left);
         }
         pop_el(g, prev);
-        y += 22.0 + 30.0;
-
-        // The three places it changes, each one's "File Explorer" flipping to Looker. Hidden until the switch is
-        // on: they rise in one after another as it turns on (their room kept, so nothing above
-        // moves), and fade out together as it turns off.
-        for (i, (t, d, opens, to)) in CHANGES.iter().enumerate() {
-            let (cx0, cy0) = if three { (x0 + i as f32 * (ccw + cg), y) } else { (x0, y + i as f32 * (card_h + cg)) };
-            let r = rect(cx0, cy0, ccw, card_h);
-            let (ca, cdy) = match since {
-                Some(s) => {
-                    let k = prog(s, i as f32 * 0.07 + 0.45, 0.8);
-                    (k, 16.0 * (1.0 - k))
-                }
-                None => (1.0, 0.0),
-            };
-            let shown = if wl.folders_on { prog(wl.folders_since, 0.15 + i as f32 * 0.08, 0.6) } else { 1.0 - prog(wl.folders_since, 0.0, 0.3) };
-            let (ca, cdy) = (ca * shown, cdy + 16.0 * (1.0 - shown));
-            if ca <= 0.0 {
-                continue;
-            }
-            let prev = push_el(g, ca, cdy);
-            card(g, r, 10.0, self.mouse);
-            let mut ty = r.top + 16.0;
-            let hh = height(g, t, &h4, inner);
-            text(g, t, &h4, rect(r.left + 16.0, ty, inner, hh + 4.0), TEXT, 1.0, Align::Left);
-            ty += hh + 4.0;
-            let ph = height(g, d, &p, inner);
-            text(g, d, &p, rect(r.left + 16.0, ty, inner, ph + 4.0), LABEL, 1.0, Align::Left);
-            let dy = r.bottom - 14.0 - 24.0;
-            let ow = width(g, opens, &dest_f);
-            text(g, opens, &dest_f, rect(r.left + 16.0, dy, ow + 4.0, 24.0), DIM, 1.0, Align::Left);
-            // The flip once the card is up.
-            let fl = if wl.folders_on { prog(wl.folders_since, 0.55 + i as f32 * 0.09, 0.6) } else { 1.0 - prog(wl.folders_since, i as f32 * 0.09, 0.6) };
-            let px = r.left + 16.0 + ow + 8.0;
-            let pill = |g: &Gfx, wl: &mut Welcome, looker: bool, sy: f32| {
-                let label = if looker { *to } else { "File Explorer" };
-                let lw = width(g, label, &dest_f);
-                let iw = if looker { 17.0 } else { 13.0 };
-                let pr = rect(px, dy, 9.0 + iw + 6.0 + lw + 9.0, 24.0);
-                let prev = xf(g);
-                set_xf(g, &(Matrix3x2::scale_around(1.0, sy.max(0.001), Vector2 { X: px, Y: dy + 12.0 }) * prev));
-                if looker {
-                    g.fill_round(pr, 5.0, rgb(OK_FILL));
-                    g.outline_round(pr, 5.0, rgb(OK_LINE), 1.0);
-                    if let Some(m) = wl.mark(g, 10.0, OK, 0) {
-                        blit(g, &m, g.snap(px + 9.0), g.snap(dy + 7.0), 1.0);
-                    }
-                    text(g, label, &dest_f, rect(px + 9.0 + iw + 6.0, dy, lw + 4.0, 24.0), TEXT, 1.0, Align::Left);
-                } else {
-                    g.fill_round(pr, 5.0, rgb(BUTTON));
-                    g.outline_round(pr, 5.0, rgb(LINE), 1.0);
-                    if let Some(f) = wl.icon(g, "folder", 13.0, LABEL) {
-                        blit(g, &f, g.snap(px + 9.0), g.snap(dy + 5.5), 1.0);
-                    }
-                    text(g, label, &dest_f, rect(px + 9.0 + iw + 6.0, dy, lw + 4.0, 24.0), LABEL, 1.0, Align::Left);
-                }
-                set_xf(g, &prev);
-            };
-            if fl < 0.5 {
-                pill(g, wl, false, 1.0 - 2.0 * fl);
-            } else {
-                pill(g, wl, true, 2.0 * fl - 1.0);
-            }
-            pop_el(g, prev);
-        }
         total
     }
 
