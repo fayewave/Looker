@@ -1,3 +1,6 @@
+3.1.170.0 2026-12-13
+- The Thumbnails button's icon is now a large frame with two small ones under it, like a photo above its thumbnail strip. The menus show the same icon beside Thumbnail strip.
+
 3.1.169.0 2026-12-13
 - Click anywhere on the file type, resolution and size under a photo to show the rest of the details or fold them away. The arrow beside them still does it too.
 - The explorer's preview folds the row under the photo in the same way as the viewer: it shows the file type, resolution and size, and the arrow beside them slides out the rest. Opening or folding it in one window does the same in the others.

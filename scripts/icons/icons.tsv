@@ -102,7 +102,7 @@ E8EE	repeat	l	Loop, wrap around
 E8F4	folder-plus	l	New folder
 E8FD	list	l	Details
 E90D	panel-bottom	l	Preview (under the list)
-E90E	image	l	Thumbnail strip
+E90E	layout-panel-top	l	Thumbnail strip
 E91B	image	l	Pictures
 E930	circle-check	l
 E945	zap	l	Fast
