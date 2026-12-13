@@ -463,7 +463,7 @@ impl App {
                 if let (Some(i), Some(l)) = (self.viewer.index, self.viewer.listing.as_ref()) {
                     words.push(format!("{} of {}", i + 1, l.images.len()));
                 }
-                words.extend(parts.into_iter().map(|p| p.1));
+                words.extend(parts.into_iter().map(|p| p.text));
                 let name = words.join(", ");
                 let role = if self.video_shown() { UIA_PaneControlTypeId } else { UIA_ImageControlTypeId };
                 Info { focusable: true, invoke: false, ..Info::new(role, name) }
@@ -477,7 +477,7 @@ impl App {
                 }
                 None => Info::button(if h == Hit::TabNew { "New tab" } else { "Close tab" }),
             },
-            Hit::Tool(_) | Hit::Reveal | Hit::InfoPath | Hit::InfoEdit(_) | Hit::InfoSave | Hit::InfoDiscard | Hit::InfoAdd | Hit::InfoHistogram => named(self, "Button"),
+            Hit::Tool(_) | Hit::Reveal | Hit::StatusMore | Hit::InfoPath | Hit::InfoEdit(_) | Hit::InfoSave | Hit::InfoDiscard | Hit::InfoAdd | Hit::InfoHistogram => named(self, "Button"),
             Hit::DefaultHintClose | Hit::VideoPlay | Hit::VideoStop | Hit::VideoMute | Hit::VideoSettings | Hit::VideoTime | Hit::VideoFullscreen | Hit::MotionBadge => {
                 let mut i = named(self, "Button");
                 if h == Hit::VideoPlay {

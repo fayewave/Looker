@@ -122,6 +122,9 @@ const BAR_APART: f32 = BAR_GAP;
 const SIDE_PAD: f32 = 16.0;
 /// The status row's link, worded as the right-click menu's (it was "Open in Explorer").
 const STATUS_LINK: &str = "Reveal in Explorer\u{2026}";
+/// Between the status row's details, and its chevron's button (square, like the link's hover box in height).
+const STATUS_SEP: &str = "   ·   ";
+const STATUS_MORE_W: f32 = 18.0;
 /// The sort button: its icon and a chevron, and between them what it sorts by unless the window is narrow.
 const SORT_W: f32 = 62.0;
 const SORT_LABEL_W: f32 = 100.0;
@@ -248,6 +251,8 @@ enum Hit {
     DefaultHint,
     DefaultHintClose,
     Reveal,
+    /// The status row's chevron in a Looker View window: opens the row out to every detail, or folds it.
+    StatusMore,
     Viewport,
     /// The Settings card: the window under it (modal: a press there puts it away), the card, a section in its
     /// sidebar (and the id the picked one's wash eases under), its close button, its scrollbar, a drop-down, a
@@ -571,6 +576,8 @@ pub(super) struct Slides {
     info: ui::Slide,
     explorer: ui::Slide,
     strip: ui::Slide,
+    /// How far a Looker View window's status row is opened out (`Settings::status_open`).
+    status: ui::Slide,
 }
 
 /// A file the explorer or the strip landed on that Looker can't show (see `show_placeholder`).
@@ -2149,7 +2156,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             skip_placement_save: false,
             wheel_acc: 0.0,
             slideshow: Default::default(),
-            slides: Slides { info: ui::Slide::new(false), explorer: ui::Slide::new(false), strip: ui::Slide::new(false) },
+            slides: Slides { info: ui::Slide::new(false), explorer: ui::Slide::new(false), strip: ui::Slide::new(false), status: ui::Slide::new(false) },
             clean_view: false,
             clean_fade: crate::motion::Ease::at([1.0]),
             text_ease: crate::motion::Ease::at([crate::gfx::ts()]),
@@ -2293,6 +2300,8 @@ fn open_window(o: Opening) -> Option<*mut App> {
             app.slides.info.gentle();
             app.slides.explorer.gentle();
             app.slides.strip.gentle();
+            app.slides.status.gentle();
+            app.slides.status.snap(app.settings.status_open);
         }
         app.settle_layout();
         // A batch rename window: its page, for the items picked in its explorer window.

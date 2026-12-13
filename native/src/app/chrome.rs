@@ -68,6 +68,10 @@ impl App {
                 snapped = true;
             }
         }
+        // The status row opening out or folding (here, or in another Looker View window): no layout to redo for it.
+        sl.status.animate(self.settings.status_open);
+        let status = sl.status.moving();
+        sl.status.settle();
         let moving = sl.info.moving() || sl.explorer.moving() || sl.strip.moving();
         let landed = sl.info.settle() | sl.explorer.settle() | sl.strip.settle();
         let browse = self.browse_moving() | self.info_settling() | self.strip_settling();
@@ -77,7 +81,7 @@ impl App {
         if moving || landed || snapped {
             self.layout_changed();
         }
-        moving
+        moving || status
     }
 
     /// Where the image fits and zooms: the viewport minus the floating cards.
@@ -365,6 +369,7 @@ impl App {
             } else {
                 "Filter by kind, size or date modified".to_string()
             }),
+            Hit::StatusMore => Some(if self.settings.status_open { "Show fewer details" } else { "Show more details" }.to_string()),
             Hit::Tool(Tool::Zoom) if self.model_active() => Some("Drag left or right to zoom, click to reset the view".to_string()),
             Hit::ExplorerRow(_)
             | Hit::Crumb(_)
@@ -462,93 +467,95 @@ impl App {
         })
     }
 
-    /// The status row's parts in order, each with how soon it goes when the row is narrow (higher goes first;
-    /// 0 stays).
-    pub(super) fn status_parts(&self) -> Vec<(u8, String)> {
+    /// The status row's parts in order.
+    pub(super) fn status_parts(&self) -> Vec<StatusPart> {
         if let Some(s) = self.placeholder_status() {
-            return vec![(0, s)];
+            return vec![StatusPart::main(0, s)];
         }
         let Some(path) = self.current_path() else { return Vec::new() };
         let mut parts = Vec::new();
         let cached = self.viewer.current_entry();
         if let Some(c) = cached {
             if let Some(name) = format::display_name(c.format, Some(path)) {
-                parts.push((0, name));
+                parts.push(StatusPart::main(0, name));
             }
             // A text file: its lines and characters (the still is only its thumbnail).
             if c.format == format::Format::Text {
                 if let Some((lines, chars)) = self.text_facts() {
-                    parts.push((1, format!("{lines} lines")));
-                    parts.push((4, format!("{chars} characters")));
+                    parts.push(StatusPart::main(1, format!("{lines} lines")));
+                    parts.push(StatusPart::more(4, format!("{chars} characters")));
                 }
                 if let Some(i) = &self.info {
-                    parts.push((3, format_bytes(i.size)));
-                    parts.push((6, format!("Modified {}", format_time(i.modified))));
+                    parts.push(StatusPart::main(3, format_bytes(i.size)));
+                    parts.push(StatusPart::more(6, format!("Modified {}", format_time(i.modified))));
                 }
                 return parts;
             }
             // A workbook: its sheets (the still is only its thumbnail).
             if c.format == format::Format::Sheet {
                 if let Some(s) = self.sheet_status() {
-                    parts.push((1, s));
+                    parts.push(StatusPart::main(1, s));
                 }
                 if let Some(i) = &self.info {
-                    parts.push((3, format_bytes(i.size)));
-                    parts.push((6, format!("Modified {}", format_time(i.modified))));
+                    parts.push(StatusPart::main(3, format_bytes(i.size)));
+                    parts.push(StatusPart::more(6, format!("Modified {}", format_time(i.modified))));
                 }
                 return parts;
             }
             // A model has triangles, not pixels (and the still's zoom means nothing).
             if c.format == format::Format::Model {
                 if let Some(s) = self.model_status() {
-                    parts.push((1, s));
+                    parts.push(StatusPart::main(1, s));
                 }
                 if let Some(i) = &self.info {
-                    parts.push((3, format_bytes(i.size)));
-                    parts.push((6, format!("Modified {}", format_time(i.modified))));
+                    parts.push(StatusPart::main(3, format_bytes(i.size)));
+                    parts.push(StatusPart::more(6, format!("Modified {}", format_time(i.modified))));
                 }
                 return parts;
             }
             if c.pages > 0 {
                 let unit = if c.format == format::Format::Slides { "slide" } else { "page" };
-                parts.push((4, if c.pages == 1 { format!("1 {unit}") } else { format!("{} {unit}s", c.pages) }));
+                parts.push(StatusPart::main(4, if c.pages == 1 { format!("1 {unit}") } else { format!("{} {unit}s", c.pages) }));
             }
             let (w, h) = self.current_dims().unwrap_or((c.native_w, c.native_h));
             // An audio file: its format and length (its cover's size means nothing here); an archive: how many files
             // (its thumbnail is a picture inside).
             if c.format == format::Format::Archive {
                 if let Some((files, _)) = self.archive_facts() {
-                    parts.push((1, format!("{files} file{}", if files == 1 { "" } else { "s" })));
+                    parts.push(StatusPart::main(1, format!("{files} file{}", if files == 1 { "" } else { "s" })));
                 }
             } else if c.format != format::Format::Audio {
-                parts.push((1, format!("{w} × {h}")));
+                // A document's page size matters less than how many pages it has.
+                parts.push(StatusPart { give: 1, main: c.pages == 0, text: format!("{w} × {h}") });
             }
             // A video: its frame rate, codec, HDR, length and bit rate instead of megapixels.
             if matches!(c.format, format::Format::Video | format::Format::Audio) {
-                parts.extend(self.video_status());
+                // A sound file's length stands where a picture's resolution does.
+                let audio = c.format == format::Format::Audio;
+                parts.extend(self.video_status().into_iter().map(|(give, text)| StatusPart { give, main: audio && give == 2, text }));
             } else if let Some(e) = self.current_exif() {
                 // A photo: the camera and its exposure, when the file says.
                 if let Some(s) = crate::metadata::exposure_label(e) {
-                    parts.push((4, s));
+                    parts.push(StatusPart::more(4, s));
                 }
                 if let Some(s) = crate::metadata::camera_label(e) {
-                    parts.push((5, s));
+                    parts.push(StatusPart::more(5, s));
                 }
             }
             if c.pages == 0 && !matches!(c.format, format::Format::Video | format::Format::Audio | format::Format::Archive) {
                 // a page's 96-dpi size is not a pixel count
-                parts.push((5, format!("{:.1} MP", c.native_w as f64 * c.native_h as f64 / 1_000_000.0)));
+                parts.push(StatusPart::more(5, format!("{:.1} MP", c.native_w as f64 * c.native_h as f64 / 1_000_000.0)));
             }
         }
         if let Some(i) = &self.info {
             if i.size > 0 {
-                parts.push((3, format_bytes(i.size)));
+                parts.push(StatusPart::main(3, format_bytes(i.size)));
             }
         }
         if let Some(t) = cached.and_then(|c| c.taken) {
-            parts.push((6, format!("Taken {}", format_time(t))));
+            parts.push(StatusPart::more(6, format!("Taken {}", format_time(t))));
         } else if let Some(i) = &self.info {
-            parts.push((6, format!("Modified {}", format_time(i.modified))));
+            parts.push(StatusPart::more(6, format!("Modified {}", format_time(i.modified))));
         }
         parts
     }
@@ -566,34 +573,53 @@ impl App {
         rank.map(|(r, n)| format!("{} / {}", r + 1, n))
     }
 
-    /// The status row as it fits beside the counter: its text and, when there's room for it too, the "Reveal in
-    /// Explorer…" link's rect. A narrow window drops parts (the date first, the format last), then the link.
-    pub(super) fn status_line(&self, g: &Gfx) -> (String, Option<D2D_RECT_F>) {
-        const LINK: &str = STATUS_LINK;
-        let (_, h) = self.size_dip();
+    /// The status row as it fits beside the counter. A narrow window drops parts (the date first, the format last),
+    /// then the "Reveal in Explorer…" link. A Looker View window's has the details a folded row leaves out after
+    /// the ones it keeps, and a chevron that opens and folds them; none when there's nothing
+    /// more to show, or no room for it.
+    fn status_row(&self, g: &Gfx) -> StatusRow {
         let (span_l, span_r) = self.status_span();
-        let parts = self.status_parts();
-        let counter = self.status_rank().map_or(0.0, |s| g.measure_tabular(&wide(&s), &g.fonts.caption) + 24.0);
+        let width = |s: &str| g.measure_tabular(&wide(s), &g.fonts.caption);
+        let counter = self.status_rank().map_or(0.0, |s| width(&s) + 24.0);
         let room = (span_r - span_l - counter).max(0.0);
-        let lw = g.measure_tabular(&wide(LINK), &g.fonts.caption);
+        let (main, more): (Vec<_>, Vec<_>) = self.status_parts().into_iter().partition(|p| p.main || !self.view_only);
         let can_link = self.viewer.current.is_some();
-        let join = |keep_below: u8| parts.iter().filter(|(p, _)| *p < keep_below).map(|(_, s)| s.as_str()).collect::<Vec<_>>().join("   ·   ");
-        for with_link in [true, false] {
-            if with_link && !can_link {
+        let lw = width(STATUS_LINK);
+        // Every detail goes before any of the parts a folded row shows.
+        let keep = |below: u8| -> StatusRow {
+            let main: Vec<&str> = main.iter().filter(|p| p.give < below).map(|p| p.text.as_str()).collect();
+            let main = main.join(STATUS_SEP);
+            let more = more.iter().filter(|p| p.give + STATUS_MORE_GIVE < below).map(|p| {
+                let text = format!("{STATUS_SEP}{}", p.text);
+                let w = width(&text).ceil();
+                (text, w)
+            });
+            StatusRow { main_w: width(&main).ceil(), main, more: more.collect(), link: None }
+        };
+        for link in [true, false] {
+            if link && !can_link {
                 continue;
             }
-            for keep_below in (1..=8).rev() {
-                let text = join(keep_below);
-                let tw = g.measure_tabular(&wide(&text), &g.fonts.caption);
-                let need = tw + if with_link { 16.0 + lw } else { 0.0 };
-                if need <= room {
-                    // A little wider than its measured text: exactly as wide, rounding cut its last letter off.
-                    let link = with_link.then(|| rect(span_l + tw + 16.0, h - status_h(), lw + 4.0, status_h()));
-                    return (text, link);
+            for below in (1..=STATUS_MORE_GIVE + 8).rev() {
+                let mut row = keep(below);
+                // A little wider than its measured text: exactly as wide, rounding cut its last letter off.
+                row.link = link.then_some(lw + 4.0);
+                if row.link_x(1.0) + row.link.unwrap_or(0.0) <= room {
+                    return row;
                 }
             }
         }
-        (join(1), None) // trimmed with an ellipsis
+        keep(1) // trimmed with an ellipsis
+    }
+
+    /// The status row's chevron: opens the row out to every detail, or folds it, for every Looker View window and
+    /// the next launch.
+    pub(super) fn toggle_status_details(&mut self) {
+        self.settings.status_open = !self.settings.status_open;
+        settings::save(&self.settings);
+        // The button slides out from under the pointer.
+        self.set_hover(None);
+        self.invalidate();
     }
 
     /// What is under a point, from the regions the last frame drew.
@@ -1214,8 +1240,8 @@ impl App {
         // Centred in the whole row (an inset box sat the text 1.5 px high).
         let y = h - status_h();
         let row_h = status_h();
-        let (text, link) = self.status_line(g);
-        if text.is_empty() {
+        let row = self.status_row(g);
+        if row.main.is_empty() {
             return;
         }
         let rank = self.status_rank();
@@ -1223,8 +1249,40 @@ impl App {
         let label = if self.active { rgb(theme::t().text) } else { rgb(theme::t().placeholder) };
         let counter_w = rank.as_ref().map_or(0.0, |s| g.measure_tabular(&wide(s), &g.fonts.caption) + 24.0);
         let (span_l, span_r) = self.status_span();
-        g.text_tabular(&wide(&text), &g.fonts.caption, rect(span_l, y, (span_r - span_l - counter_w).max(0.0), row_h), label, Align::Left);
-        if let Some(r) = link {
+        let main_r = span_l + if row.more.is_empty() { (span_r - span_l - counter_w).max(0.0) } else { row.main_w + 4.0 };
+        g.text_tabular(&wide(&row.main), &g.fonts.caption, D2D_RECT_F { left: span_l, top: y, right: main_r, bottom: y + row_h }, label, Align::Left);
+        let open = self.slides.status.value();
+        if !row.more.is_empty() {
+            // The details come out from behind the chevron as it slides right, each fading in as it's uncovered.
+            let edge = span_l + row.edge(open);
+            if open > 0.0 {
+                g.push_clip(D2D_RECT_F { left: span_l, top: y, right: edge, bottom: y + row_h });
+                let mut x = span_l + row.main_w;
+                for (text, w) in &row.more {
+                    let k = ((edge - x) / w.max(1.0)).clamp(0.0, 1.0);
+                    if k > 0.0 {
+                        g.text_tabular(&wide(text), &g.fonts.caption, rect(x, y, w + 4.0, row_h), windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: label.a * k, ..label }, Align::Left);
+                    }
+                    x += w;
+                }
+                g.pop_clip();
+            }
+            let b = rect(edge + STATUS_MORE_GAP, y + (row_h - STATUS_MORE_W) / 2.0, STATUS_MORE_W, STATUS_MORE_W);
+            self.hits.add(Hit::StatusMore, D2D_RECT_F { top: y, bottom: y + row_h, ..b });
+            let st = self.state(Hit::StatusMore, true);
+            ui::link_fill(g, b, st.hover, st.pressed);
+            let fg = ui::link_color(st.hover);
+            // It points where the next click sends it, turning over on the way.
+            if open > 0.0 && open < 1.0 {
+                let (sin, cos) = (std::f32::consts::PI * open).sin_cos();
+                let m = turned(cos, sin, (b.left + b.right) / 2.0, (b.top + b.bottom) / 2.0);
+                g.with_transform(&m, || g.text(&[0xE76C], &g.fonts.caption_icons, b, fg, Align::Center));
+            } else {
+                g.text(&[if open > 0.0 { 0xE76B } else { 0xE76C }], &g.fonts.caption_icons, b, fg, Align::Center);
+            }
+        }
+        if let Some(w) = row.link {
+            let r = rect(span_l + row.link_x(open), y, w, row_h);
             self.hits.add(Hit::Reveal, r);
             let st = self.state(Hit::Reveal, true);
             ui::link_fill(g, D2D_RECT_F { left: r.left - 6.0, top: r.top + 5.0, right: r.right + 6.0, bottom: r.bottom - 5.0 }, st.hover, st.pressed);
@@ -1617,6 +1675,11 @@ fn quarter_turns(turns: u8, cx: f32, cy: f32) -> windows_numerics::Matrix3x2 {
         3 => (0.0, -1.0),
         _ => (1.0, 0.0),
     };
+    turned(cos, sin, cx, cy)
+}
+
+/// A turn about (cx, cy) by the angle with this cosine and sine.
+fn turned(cos: f32, sin: f32, cx: f32, cy: f32) -> windows_numerics::Matrix3x2 {
     windows_numerics::Matrix3x2 {
         M11: cos,
         M12: sin,
@@ -1624,6 +1687,51 @@ fn quarter_turns(turns: u8, cx: f32, cy: f32) -> windows_numerics::Matrix3x2 {
         M22: cos,
         M31: cx - (cx * cos - cy * sin),
         M32: cy - (cx * sin + cy * cos),
+    }
+}
+
+/// A fact on the status row. `give`: how soon it goes when the row is narrow (higher goes first; 0 stays). `main`:
+/// a folded row still shows it (the type, the resolution or what stands for it, the size).
+pub(super) struct StatusPart {
+    give: u8,
+    main: bool,
+    pub(super) text: String,
+}
+
+impl StatusPart {
+    fn main(give: u8, text: String) -> StatusPart {
+        StatusPart { give, main: true, text }
+    }
+    fn more(give: u8, text: String) -> StatusPart {
+        StatusPart { give, main: false, text }
+    }
+}
+
+/// Added to `StatusPart::give` for the details a folded row leaves out, so they all go before the ones it keeps.
+const STATUS_MORE_GIVE: u8 = 10;
+/// Before the status row's chevron.
+const STATUS_MORE_GAP: f32 = 6.0;
+
+/// The status row as it fits (`App::status_row`), widths in DIPs from the row's left.
+struct StatusRow {
+    main: String,
+    main_w: f32,
+    /// What opening it out adds, each with its separator and its width; empty, and there's no chevron.
+    more: Vec<(String, f32)>,
+    /// The link's width, when there's room for it.
+    link: Option<f32>,
+}
+
+impl StatusRow {
+    /// Where the text ends, opened out this far (0 to 1).
+    fn edge(&self, open: f32) -> f32 {
+        self.main_w + self.more.iter().map(|(_, w)| w).sum::<f32>() * open
+    }
+    /// Where the link starts: 16 after the text, or past the chevron, their hover boxes 4 apart. With no link, where
+    /// the row ends.
+    fn link_x(&self, open: f32) -> f32 {
+        let (chevron, gap) = if self.more.is_empty() { (0.0, 16.0) } else { (STATUS_MORE_GAP + STATUS_MORE_W, 10.0) };
+        self.edge(open) + chevron + if self.link.is_some() { gap } else { 0.0 }
     }
 }
 

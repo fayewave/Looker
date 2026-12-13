@@ -492,6 +492,7 @@ impl App {
                         // The explorer's tabs keep the arrow; their close and + buttons take the hand.
                         Some(
                             Hit::Reveal
+                            | Hit::StatusMore
                             | Hit::InfoPath
                             | Hit::InfoRow(_)
                             | Hit::InfoEdit(_)
@@ -873,6 +874,7 @@ impl App {
                             Some(Hit::TextSizeStep(k @ (0 | 1))) => self.text_size_step(k),
                             Some(Hit::UiScaleStep(k @ (0 | 1))) => self.ui_scale_step(k),
                             Some(Hit::Reveal | Hit::InfoPath) => self.reveal(),
+                            Some(Hit::StatusMore) => self.toggle_status_details(),
                             Some(Hit::InfoRow(i)) => self.info_copy(i),
                             Some(Hit::InfoEdit(i)) => {
                                 if let Some(f) = self.info_row_field(i) {

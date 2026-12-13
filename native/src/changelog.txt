@@ -1,3 +1,7 @@
+3.1.168.0 2026-12-13
+- In a viewer window, the row under the photo now shows the file type, resolution and size. Click the arrow beside them to slide out the rest, such as the camera, exposure and date, and click it again to fold them away. Looker remembers which way you left it.
+- The toolbar's Thumbnails button has a picture icon that matches the File explorer and Info panel buttons beside it.
+
 3.1.167.0 2026-12-13
 - The row under the pointer, and files selected in a pane you aren't using, are now tinted blue instead of grey.
 - A selected file always stands out more than the one under the pointer, and its outline no longer dims when you point at it.
