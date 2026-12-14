@@ -275,7 +275,7 @@ impl App {
                         self.field_drag(x);
                     }
                     if self.palette_resizing() {
-                        self.palette_edge_move(x);
+                        self.palette_edge_move(x, y);
                     }
                     if self.info_card.drag.is_some() {
                         self.info_grip_drag(x);
@@ -471,7 +471,9 @@ impl App {
                     let cursor = match hover {
                         // The zoom level drags left and right (all the way through a drag, wherever the pointer goes).
                         _ if self.zoom_scrub.is_some_and(|(_, moved)| moved) => IDC_SIZEWE,
+                        _ if self.palette_resizing_height() => IDC_SIZENS,
                         _ if self.palette_resizing() => IDC_SIZEWE,
+                        Some(Hit::PaletteEdge(2)) => IDC_SIZENS,
                         Some(Hit::PaletteEdge(_)) => IDC_SIZEWE,
                         Some(Hit::Viewport) if self.doc_ibeam() => IDC_IBEAM,
                         Some(Hit::Tool(Tool::Page)) if self.page_entry.is_some() => IDC_IBEAM,
@@ -637,7 +639,7 @@ impl App {
                     if self.palette.is_some() {
                         match h {
                             Some(Hit::PaletteField) => self.field_press(x, false),
-                            Some(Hit::PaletteEdge(side)) => self.palette_edge_down(side, x),
+                            Some(Hit::PaletteEdge(side)) => self.palette_edge_down(side, x, y),
                             _ => {}
                         }
                         return Some(LRESULT(0));
@@ -1215,8 +1217,8 @@ impl App {
                         }
                     }
                     if self.palette.is_some() {
-                        if let Some(Hit::PaletteEdge(_)) = self.hit(x, y) {
-                            self.palette_edge_reset();
+                        if let Some(Hit::PaletteEdge(side)) = self.hit(x, y) {
+                            self.palette_edge_reset(side);
                             return Some(LRESULT(0));
                         }
                         if self.hit(x, y) == Some(Hit::PaletteField) {

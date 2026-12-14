@@ -173,8 +173,15 @@ pub(super) struct Palette {
     /// The edges as drawn (left, right), gliding to the centred ones; None until the first frame.
     edges: Option<(f32, f32)>,
     last_frame: Instant,
-    /// An edge being dragged: which (0 left, 1 right), where the press was, and the width then.
+    /// An edge being dragged: which (0 left, 1 right, 2 the bottom), where the press was (x, or y for the bottom),
+    /// and the width or results height then.
     resize: Option<(u8, f32, f32)>,
+    /// The results area's height as its bottom edge was dragged to (`Settings::palette_height`, 0 = as tall as the
+    /// results, up to `MAX_ROWS`), and as drawn: gliding there after a double-click, None until the first frame.
+    height: f32,
+    list_h: Option<f32>,
+    /// The results area is gliding to its height (after a double-click on the bottom edge).
+    gliding_h: bool,
     /// Where the box's text is drawn (the caret's maths: `active_field_rect`).
     pub(super) text_box: D2D_RECT_F,
 }
@@ -363,6 +370,27 @@ impl Palette {
         self.shown.len().clamp(1, MAX_ROWS)
     }
 
+    /// The card's top in a window `wh` tall.
+    fn top(wh: f32) -> f32 {
+        (wh * 0.12).clamp(48.0, 120.0)
+    }
+
+    /// The most the results area can take in a window `wh` tall (16 DIPs kept under the card).
+    fn most_list_h(wh: f32) -> f32 {
+        (wh - Self::top(wh) - FIELD_H - INSET * 2.0 - 16.0).max(ROW_H * 3.0)
+    }
+
+    /// The results area's height to be: dragged, else as many rows as there are results up to `MAX_ROWS`.
+    fn target_list_h(&self, wh: f32) -> f32 {
+        let most = Self::most_list_h(wh);
+        if self.height > 0.0 {
+            self.height.clamp((ROW_H * 3.0).min(most), most)
+        } else {
+            let rows = self.rows().min((((wh - 120.0) / ROW_H).floor() as usize).max(3));
+            (rows as f32 * ROW_H).min(most)
+        }
+    }
+
     /// The centred edges for the width asked for, in a window `ww` wide.
     fn target_edges(&self, ww: f32) -> (f32, f32) {
         let w = self.target_width(ww);
@@ -376,7 +404,7 @@ impl Palette {
 
     /// Eases the drawn edges toward the centred ones (the one being dragged stays under the pointer). Returns
     /// whether they're still moving.
-    fn settle_edges(&mut self, ww: f32) -> bool {
+    fn settle_edges(&mut self, ww: f32, wh: f32) -> bool {
         let dt = self.last_frame.elapsed().as_secs_f32().min(0.1);
         self.last_frame = Instant::now();
         let (tl, tr) = self.target_edges(ww);
@@ -386,24 +414,32 @@ impl Palette {
         r += (tr - r) * k;
         match self.resize {
             Some((0, ..)) => l = tl,
-            Some(_) => r = tr,
-            None => {}
+            Some((1, ..)) => r = tr,
+            _ => {}
         }
         let moving = (l - tl).abs() > 0.2 || (r - tr).abs() > 0.2;
         self.edges = Some(if moving { (l, r) } else { (tl, tr) });
-        moving
+        // The bottom: under the pointer while dragged, the results' count changing jumps, a double-click glides.
+        let th = self.target_list_h(wh);
+        let h = match (self.list_h, self.resize) {
+            (Some(h), None) if self.gliding_h => h + (th - h) * k,
+            _ => th,
+        };
+        let tall = (h - th).abs() > 0.2;
+        self.gliding_h &= tall;
+        self.list_h = Some(if tall { h } else { th });
+        moving || tall
     }
 
     fn layout(&self, g: &Gfx, window: D2D_RECT_F) -> (D2D_RECT_F, D2D_RECT_F, D2D_RECT_F) {
         let ww = window.right - window.left;
         let wh = window.bottom - window.top;
         let (l, r) = self.edges.unwrap_or_else(|| self.target_edges(ww));
-        let rows = self.rows().min((((wh - 120.0) / ROW_H).floor() as usize).max(3));
-        let list_h = rows as f32 * ROW_H;
+        let list_h = g.snap(self.list_h.unwrap_or_else(|| self.target_list_h(wh)));
         let h = FIELD_H + INSET + list_h + INSET;
         let x = g.snap(window.left + l);
         let w = g.snap(window.left + r) - x;
-        let y = g.snap(window.top + (wh * 0.12).clamp(48.0, 120.0));
+        let y = g.snap(window.top + Self::top(wh));
         let card = rect(x, y, w, h);
         let field = rect(x, y, w, FIELD_H);
         let list = rect(x + INSET, field.bottom + INSET, w - INSET * 2.0, list_h);
@@ -464,6 +500,9 @@ impl App {
             opened: Instant::now(),
             last_hover: None,
             width,
+            height: self.settings.palette_height,
+            list_h: None,
+            gliding_h: false,
             edges: None,
             last_frame: Instant::now(),
             resize: None,
@@ -866,7 +905,7 @@ impl App {
         let (w, h) = self.size_dip();
         let window = rect(0.0, 0.0, w, h);
         let Some(p) = &mut self.palette else { return false };
-        let mut moving = closing.is_none() && p.settle_edges(w);
+        let mut moving = closing.is_none() && p.settle_edges(w, h);
         let (card, field, list) = p.layout(g, window);
         let max = p.max_scroll(list);
         let live = closing.is_none();
@@ -1041,28 +1080,48 @@ impl App {
         // The edges drag to resize it (over the rows' ends: last added wins).
         self.hits.add(Hit::PaletteEdge(0), rect(card.left - EDGE_GRIP / 2.0, card.top, EDGE_GRIP, card.bottom - card.top));
         self.hits.add(Hit::PaletteEdge(1), rect(card.right - EDGE_GRIP / 2.0, card.top, EDGE_GRIP, card.bottom - card.top));
+        // The bottom drags for more (or fewer) results.
+        self.hits.add(Hit::PaletteEdge(2), rect(card.left + EDGE_GRIP / 2.0, card.bottom - EDGE_GRIP / 2.0, card.right - card.left - EDGE_GRIP, EDGE_GRIP));
         self.caret_rect = caret;
         moving
     }
 
     /// A press on an edge: it follows the pointer, the card staying centred (the other edge glides after it).
-    pub(super) fn palette_edge_down(&mut self, side: u8, x: f32) {
-        let (w, _) = self.size_dip();
+    pub(super) fn palette_edge_down(&mut self, side: u8, x: f32, y: f32) {
+        let (w, h) = self.size_dip();
         if let Some(p) = &mut self.palette {
-            let width = p.target_width(w);
-            p.width = width;
-            p.resize = Some((side, x, width));
+            if side == 2 {
+                let list_h = p.list_h.unwrap_or_else(|| p.target_list_h(h));
+                p.height = list_h;
+                p.gliding_h = false;
+                p.resize = Some((2, y, list_h));
+            } else {
+                let width = p.target_width(w);
+                p.width = width;
+                p.resize = Some((side, x, width));
+            }
         }
+    }
+
+    /// Whether the edge held is the bottom (the cursor is the up-down one).
+    pub(super) fn palette_resizing_height(&self) -> bool {
+        self.palette.as_ref().is_some_and(|p| matches!(p.resize, Some((2, ..))))
     }
 
     pub(super) fn palette_resizing(&self) -> bool {
         self.palette.as_ref().is_some_and(|p| p.resize.is_some())
     }
 
-    pub(super) fn palette_edge_move(&mut self, x: f32) {
-        let (w, _) = self.size_dip();
+    pub(super) fn palette_edge_move(&mut self, x: f32, y: f32) {
+        let (w, h) = self.size_dip();
         let Some(p) = &mut self.palette else { return };
         let Some((side, from, width)) = p.resize else { return };
+        if side == 2 {
+            let most = Palette::most_list_h(h);
+            p.height = (width + y - from).clamp((ROW_H * 3.0).min(most), most);
+            self.invalidate();
+            return;
+        }
         // Centred, an edge moving by d makes the card 2d wider.
         let d = if side == 0 { from - x } else { x - from };
         p.width = (width + 2.0 * d).clamp(MIN_W.min(w - 16.0), (w - 32.0).max(MIN_W.min(w - 16.0)));
@@ -1072,7 +1131,14 @@ impl App {
     /// The drag ends: the width is kept for next time (every window's).
     pub(super) fn palette_edge_up(&mut self) {
         let Some(p) = &mut self.palette else { return };
-        if p.resize.take().is_none() {
+        let Some((side, ..)) = p.resize.take() else { return };
+        if side == 2 {
+            let height = p.height.round();
+            if (self.settings.palette_height - height).abs() >= 1.0 {
+                self.settings.palette_height = height;
+                settings::save(&self.settings);
+            }
+            self.invalidate();
             return;
         }
         let width = p.width.round();
@@ -1083,8 +1149,22 @@ impl App {
         self.invalidate();
     }
 
-    /// A double-click on an edge: back to the width it started at.
-    pub(super) fn palette_edge_reset(&mut self) {
+    /// A double-click on an edge: back to the width it started at; on the bottom, as tall as its results again,
+    /// gliding there.
+    pub(super) fn palette_edge_reset(&mut self, side: u8) {
+        if side == 2 {
+            if let Some(p) = &mut self.palette {
+                p.height = 0.0;
+                p.resize = None;
+                p.gliding_h = true;
+            }
+            if self.settings.palette_height != 0.0 {
+                self.settings.palette_height = 0.0;
+                settings::save(&self.settings);
+            }
+            self.invalidate();
+            return;
+        }
         if let Some(p) = &mut self.palette {
             p.width = DEFAULT_W;
             p.resize = None;
