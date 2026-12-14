@@ -42,6 +42,8 @@ const INSET: f32 = 6.0;
 const ROW_H: f32 = 34.0;
 /// The search row across the card's top (as the filter menu's): taller than a row.
 const FIELD_H: f32 = 44.0;
+/// The text box inside it: the other boxes' height (`FILTER_H`), so its caret is theirs.
+const FIELD_TEXT_H: f32 = 28.0;
 /// Where a row's name starts from its left (icon 10 in, 18 wide, 10 after): the box's text lines up with it.
 const TEXT_X: f32 = 38.0;
 /// How wide each edge's grip is (half inside the card, half out).
@@ -970,11 +972,14 @@ impl App {
         g.hline(card.left + 1.0, g.snap(field.bottom) - g.px(), card.right - card.left - 2.0, rgb(raised.divider));
         let left = field.left + INSET;
         g.text(&[0xE721], &g.fonts.body_icons, rect(left + 10.0, field.top, 18.0, FIELD_H), rgb(raised.icon), Align::Center);
-        let text_box = rect(left + TEXT_X - 9.0, field.top, field.right - INSET - left - TEXT_X, FIELD_H);
+        // A text box's height in the middle of the row, so the caret is the other boxes' (it ran the
+        // row's height).
+        let text_box = rect(left + TEXT_X - 9.0, field.top + (FIELD_H - FIELD_TEXT_H) / 2.0, field.right - INSET - left - TEXT_X, FIELD_TEXT_H);
         p.text_box = text_box;
         let caret = p.field.draw_text(g, text_box, raised, live, None);
         if p.field.edit.units().is_empty() {
-            let tr = rect(left + TEXT_X, field.top, field.right - INSET - left - TEXT_X - 10.0, FIELD_H);
+            // A little right of the caret (it sat on the hint's first letter).
+            let tr = rect(left + TEXT_X + 4.0, field.top, field.right - INSET - left - TEXT_X - 14.0, FIELD_H);
             ui::label(g, if p.disk { PLACEHOLDER_PC } else { PLACEHOLDER }, &g.fonts.body, tr, rgb(raised.placeholder), Align::Left);
         }
         g.push_clip(area);
