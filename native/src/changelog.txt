@@ -1,3 +1,7 @@
+3.1.200.0 2026-12-15
+- Settings > Explorer has one Looker Pro badge beside its title instead of a star on every row. Click it to see what Looker Pro adds.
+- The Looker Pro features you don't switch on or off, such as split panes and batch rename, are now tiles at the bottom of Explorer.
+
 3.1.199.0 2026-12-15
 - Settings has a new layout. Related settings sit together in groups under a heading, and each page says what it covers.
 - Advanced's settings are now at the bottom of General, and General starts with the button to make Looker your default viewer.

@@ -71,21 +71,24 @@ const LOCKED_HOVER: f32 = 0.8;
 
 const STORE: &str = "ms-windows-store://pdp/?productid=9NV130N4C2GZ";
 
-/// A Looker Pro feature shown among the settings for what it is (`Setting::Showcase`): its row's label and hint, and
-/// what Looker Pro's offer calls it.
+/// A Looker Pro feature without a switch of its own (`Setting::Showcase`): Explorer's tiles under "Also in Looker
+/// Pro", and what Looker Pro's offer calls it.
 pub(super) struct Showcased {
     pub label: &'static str,
     pub hint: &'static str,
     pub offer: &'static str,
+    /// Its tile's Lucide icon (icons.tsv).
+    pub icon: u16,
 }
 
-/// Looker Pro's features without a switch of their own, by index: General's 0, Explorer's 1-4.
+/// Looker Pro's features without a switch of their own, by index; tiles at the foot of Explorer
+/// since the settings redesign.
 pub(super) const SHOWCASE: [Showcased; 5] = [
-    Showcased { label: "Explorer windows", hint: "Ctrl+N, Win+E and Looker's menu open the file explorer in a window of its own, with tabs", offer: "Explorer windows" },
-    Showcased { label: "Split panes", hint: "Drag a tab to any edge: up to twelve panes side by side, each with its own preview", offer: "More than one pane" },
-    Showcased { label: "Every File Explorer view", hint: "List, Tiles, Small to Extra large icons and Columns beside Details; Ctrl+wheel steps through them", offer: "File Explorer's views" },
-    Showcased { label: "Batch rename", hint: "Rename many files at once: find and replace, numbering, dates and patterns, with a preview of every name", offer: "Renaming several files at once" },
-    Showcased { label: "Compress to ZIP or 7z", hint: "Straight from a file's right-click menu, beside Extract", offer: "Compressing files into a zip or 7z" },
+    Showcased { label: "Explorer windows", hint: "Ctrl+N, Win+E and Looker's menu open the explorer in a window of its own, with tabs", offer: "Explorer windows", icon: 0xE78B },
+    Showcased { label: "Split panes", hint: "Drag a tab to any edge for up to twelve panes, each with its own preview", offer: "More than one pane", icon: 0xF805 },
+    Showcased { label: "Every File Explorer view", hint: "List, Tiles, icons and Columns beside Details. Hold Ctrl and scroll to step through them", offer: "File Explorer's views", icon: 0xE8A9 },
+    Showcased { label: "Batch rename", hint: "Rename many files at once with find and replace, numbering and dates", offer: "Renaming several files at once", icon: 0xE8AC },
+    Showcased { label: "Compress to ZIP or 7z", hint: "Straight from a file's right-click menu, beside Extract", offer: "Compressing files into a zip or 7z", icon: 0xF012 },
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -240,6 +243,8 @@ pub(super) mod link {
     /// About: every release (What's New), and from there back to About.
     pub const WHATS_NEW: u8 = 22;
     pub const BACK: u8 = 23;
+    /// Explorer's Looker Pro badge, by its title: opens the Looker Pro section.
+    pub const PRO_BADGE: u8 = 24;
 }
 
 pub(super) struct Page {
@@ -476,10 +481,10 @@ impl Rows {
         self.row_room(g, label, hint, ui::SWITCH_W + 32.0, 0.0)
     }
 
-    /// A Looker Pro setting's row: room for its star before the switch (`App::pro_switch`), its text dimmed
-    /// while locked.
-    pub(super) fn pro_row(&mut self, g: &Gfx, label: &str, hint: &str, alpha: f32) -> D2D_RECT_F {
-        self.row_text(g, label, hint, ui::SWITCH_W + 32.0 + LOCKED_W, 0.0, alpha)
+    /// A Looker Pro setting's row: room for its star (if it has one) before the switch (`App::pro_switch`), its
+    /// text dimmed while locked.
+    pub(super) fn pro_row(&mut self, g: &Gfx, label: &str, hint: &str, alpha: f32, star: bool) -> D2D_RECT_F {
+        self.row_text(g, label, hint, ui::SWITCH_W + 32.0 + if star { LOCKED_W } else { 0.0 }, 0.0, alpha)
     }
 
     /// A row whose control is a text button.
@@ -1101,6 +1106,7 @@ impl App {
             }
             link::WHATS_NEW => self.show_section(Section::WhatsNew),
             link::BACK => self.show_section(Section::About),
+            link::PRO_BADGE => self.show_section(Section::Pro),
             link::WELCOME_NEXT => {
                 // Not seen: the next launch shows it as a first one does (Looker Pro's pages with Pro).
                 self.settings.welcome_seen = 0;
@@ -1361,6 +1367,27 @@ impl App {
                 title.left += 28.0;
             }
             g.text(&wide(section.label()), &g.fonts.page_title, title, rgb(t.text), Align::Left);
+            // Explorer's rows are all Looker Pro's: a badge by its title says so once (the settings redesign,
+            // 2026-12-15: a star on every row before), and opens the Looker Pro section.
+            if section == Section::Explorer {
+                let tw = g.measure(&wide(section.label()), &g.fonts.page_title);
+                let pro = theme::pro_star(t.dark);
+                let s = super::landing::PRO_STAR_H;
+                let bw = (8.0 + s + 5.0 + g.measure(&wide("Looker Pro"), &g.fonts.overline) + 10.0).ceil();
+                let badge = rect(g.snap(title.left + tw + 12.0), g.snap((head.top + head.bottom) / 2.0 - 12.0), bw, 24.0);
+                let id = Hit::PageLink(link::PRO_BADGE);
+                if open {
+                    self.hits.add(id, badge);
+                }
+                let hov = self.state(id, open).hover;
+                let k = if t.dark { 0.16 } else { 0.12 } + 0.08 * hov;
+                g.fill_round(badge, 12.0, theme::mix(t.sidebar, pro, k));
+                if let Some(bmp) = self.pro_star(g, pro) {
+                    g.draw_bitmap(&bmp, rect(badge.left + 8.0, g.snap(badge.top + (24.0 - s) / 2.0), s, s), 1.0);
+                }
+                let label = rect(badge.left + 8.0 + s + 5.0, badge.top, bw, 24.0);
+                g.text(&wide("Looker Pro"), &g.fonts.overline, label, rgb(pro), Align::Left);
+            }
             g.pop_fade();
         }
         let blurb = section.blurb();
@@ -1467,15 +1494,9 @@ impl App {
         self.text_button(g, r, "Reset\u{2026}", Hit::PageLink(link::RESET), ui::Kind::Standard, open);
     }
 
-    /// A Looker Pro feature's row for what it is (`SHOWCASE[i]`): locked in free Looker (a click offers Pro),
-    /// "Included" with Pro.
-    fn showcase(&mut self, g: &Gfx, rows: &mut Rows, i: u8, open: bool) {
-        let Some(f) = SHOWCASE.get(i as usize) else { return };
-        self.pro_switch(g, rows, f.label, f.hint, Setting::Showcase(i), true, open);
-    }
-
-    /// The explorer's settings (a section of their own, under General), each Looker Pro's: with
-    /// Pro's star, on or locked. In groups by what they change since the redesign.
+    /// The explorer's settings (a section of their own, under General), each Looker Pro's. In groups
+    /// by what they change since the redesign, the badge by the title saying once that they're
+    /// Pro's (no star on each row), and Pro's features with nothing to switch as tiles at the foot.
     fn page_explorer(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
         rows.heading(g, "Opening folders and files");
         let folders = "Folders, drives and Win+E open in Looker's explorer instead of File Explorer.";
@@ -1490,9 +1511,6 @@ impl App {
         // Explorer windows only (taskicon.rs), so Looker Pro's.
         let on = self.settings.taskbar_folder_icon;
         self.pro_switch(g, rows, "Folder icon on the taskbar", "Each window's taskbar button shows the icon of the folder it has open, as File Explorer's does", Setting::TaskbarIcon, on, open);
-        // Looker Pro's features among the settings: switches where there's something to switch,
-        // the rest shown for what they are. Explorer windows was General's until the redesign.
-        self.showcase(g, rows, 0, open);
         rows.heading(g, "File list");
         let on = crate::licence::pro() && self.settings.explorer_folder_sizes;
         self.pro_switch(g, rows, "Folder sizes", "The Size column adds up everything inside each folder, and keeps up as files change", Setting::FolderSizes, on, open);
@@ -1511,10 +1529,7 @@ impl App {
         let on = crate::licence::pro() && self.settings.shell_menu_items;
         self.pro_switch(g, rows, "Windows' items in right-click menus", "Other apps' menu items (7-Zip, your editors, cloud apps) at the end of Looker's own menus", Setting::ShellItems, on, open);
         rows.heading(g, "Also in Looker Pro");
-        self.showcase(g, rows, 1, open);
-        self.showcase(g, rows, 2, open);
-        self.showcase(g, rows, 3, open);
-        self.showcase(g, rows, 4, open);
+        self.pro_tiles(g, rows, open);
     }
 
     /// How any file shows (Photos until 3.1.10.0, 2026-11-20: its rows were never photos' alone), the
@@ -1926,35 +1941,33 @@ impl App {
     }
 
     /// A Looker Pro setting's row: Pro's star before its switch (the Looker Pro section's
-    /// outline, in the accent), with Pro or without. In free Looker it's locked: the switch off and faded, the text
-    /// dimmed, and the row offers Pro (`toggle_setting`).
+    /// outline, in the accent), with Pro or without. On Explorer there's no star: the badge by its title says once
+    /// that every row there is Pro's (the settings redesign). In free Looker it's locked: the switch
+    /// off and faded, the text dimmed, and the row offers Pro (`toggle_setting`).
     pub(super) fn pro_switch(&mut self, g: &Gfx, rows: &mut Rows, label: &str, hint: &str, which: Setting, on: bool, open: bool) {
         let locked = !crate::licence::pro();
+        let star = self.page.as_ref().is_none_or(|p| p.section != Section::Explorer);
         // Locked, the whole row lights up under the pointer: its text, switch and star come up from
         // dimmed. Read before the row draws (the hover is last frame's, as every control's).
         let hov = if locked { self.state(Hit::Toggle(which), open).hover.max(self.state(Hit::ProStar(which), open).hover) } else { 0.0 };
         // Up to `LOCKED_HOVER`, not full (full read as too bright).
         let dim = LOCKED_DIM + (LOCKED_HOVER - LOCKED_DIM) * hov;
-        let r = rows.pro_row(g, label, hint, if locked { dim } else { 1.0 });
+        let r = rows.pro_row(g, label, hint, if locked { dim } else { 1.0 }, star);
         let sw = right_part(r, ui::SWITCH_W, ui::SWITCH_H);
-        if !locked && matches!(which, Setting::Showcase(_)) {
-            // With Pro a showcase row has nothing to switch: a tick in the text's colour where the switch would be,
-            // centred in the switch's width so the stars line up (no "Included" word).
-            let t = theme::raised();
-            g.text(&[0xE73E], &g.fonts.large_icons, rect(sw.left, r.top, sw.right - sw.left, r.bottom - r.top), rgb(t.text), Align::Center);
-        } else if locked {
+        if locked {
             let id = Hit::Toggle(which);
             if open {
                 self.hits.add(id, r);
             }
             self.a11y_mark(id, super::a11y::Mark::Toggle(false));
-            let st = self.state(id, open);
-            let _ = st;
             g.push_fade(dim, 1.0, 0.0, 0.0);
             ui::locked_switch(g, sw, hov);
             g.pop_fade();
         } else {
             self.beam_switch(g, r, which, on, open);
+        }
+        if !star {
+            return;
         }
         let t = theme::raised();
         let s = super::landing::PRO_STAR_H;
@@ -1972,6 +1985,57 @@ impl App {
                 g.draw_bitmap(&b, star, hov);
             }
         }
+    }
+
+    /// Looker Pro's features with nothing to switch (`SHOWCASE`) as tiles, three to a line where their names fit
+    /// (the settings redesign, 2026-12-15: they were rows with a tick where a switch would be, which read as
+    /// switches that didn't work). Each is a card of the page's, so it lights under the pointer; in free Looker its
+    /// text is dimmed as a locked row's and a click offers Pro (`toggle_setting`).
+    fn pro_tiles(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
+        const GAP: f32 = 10.0;
+        const PAD: f32 = 14.0;
+        const ICON: f32 = 30.0;
+        rows.end_group();
+        let t = theme::raised();
+        let locked = !crate::licence::pro();
+        let pro = theme::pro_star(t.dark);
+        let widest = SHOWCASE.iter().map(|f| g.measure(&wide(f.label), &g.fonts.body)).fold(0.0, f32::max);
+        let cols = if (rows.w - GAP * 2.0) / 3.0 - PAD * 2.0 >= widest { 3 } else { 2 };
+        let tw = ((rows.w - GAP * (cols as f32 - 1.0)) / cols as f32).floor();
+        let inner = tw - PAD * 2.0;
+        let line = crate::gfx::tsr(19.0);
+        let hint_h: Vec<f32> = SHOWCASE.iter().map(|f| g.measure_height(&wide(f.hint), &g.fonts.caption_wrap, inner).ceil()).collect();
+        for (line_at, chunk) in SHOWCASE.chunks(cols).enumerate() {
+            let first = line_at * cols;
+            let h = g.snap(PAD + ICON + 10.0 + line + chunk.iter().enumerate().map(|(j, _)| hint_h[first + j]).fold(0.0, f32::max) + PAD - 2.0);
+            let top = g.snap(rows.y);
+            for (j, f) in chunk.iter().enumerate() {
+                let i = first + j;
+                let which = Setting::Showcase(i as u8);
+                let card = rect(g.snap(rows.x + (tw + GAP) * j as f32), top, tw, h);
+                let lit = rows.lit.get(rows.cards.len()).copied().unwrap_or(0.0);
+                rows.cards.push(card);
+                g.fill_round(card, ROW_CARD_R, row_fill(t, lit));
+                let alpha = if locked {
+                    let id = Hit::Toggle(which);
+                    if open {
+                        self.hits.add(id, card);
+                    }
+                    self.a11y_mark(id, super::a11y::Mark::Toggle(false));
+                    LOCKED_DIM + (LOCKED_HOVER - LOCKED_DIM) * self.state(id, open).hover
+                } else {
+                    1.0
+                };
+                let icon = rect(card.left + PAD, card.top + PAD, ICON, ICON);
+                g.fill_round(icon, ui::CONTROL_R + 2.0, theme::mix(t.sidebar, pro, if t.dark { 0.16 } else { 0.12 }));
+                g.text(&[f.icon], &g.fonts.icons, icon, gfx::rgba(pro, alpha), Align::Center);
+                let ty = icon.bottom + 10.0;
+                g.text(&wide(f.label), &g.fonts.body, rect(icon.left, ty, inner, line + 1.0), gfx::rgba(t.text, alpha), Align::Left);
+                g.text(&wide(f.hint), &g.fonts.caption_wrap, rect(icon.left, ty + line, inner, hint_h[i]), gfx::rgba(t.label, alpha), Align::Left);
+            }
+            rows.y = top + h + GAP;
+        }
+        rows.y -= GAP;
     }
 
     /// A text button at the right of row `r`.
