@@ -397,8 +397,8 @@ impl App {
         }
         let h = self.explorer_field_hit()?;
         let r = self.hits.rect_of(h)?;
-        // The filter's text starts after its search glyph.
-        Some(if h == Hit::ExplorerFilter { D2D_RECT_F { left: r.left + super::explorer_view::FILTER_TEXT_X, ..r } } else { r })
+        // The filter's text starts after its search glyph, inside its box.
+        Some(if h == Hit::ExplorerFilter { super::explorer_view::filter_text_rect(r) } else { r })
     }
 
     /// Shows the caret and restarts its blink (after any edit or move).

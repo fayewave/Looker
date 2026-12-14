@@ -1,3 +1,6 @@
+3.1.180.0 2026-12-14
+- The file list's filter box sits in its own box at the right of the command bar, and when the window is too narrow for it, it shrinks smoothly into a search button.
+
 3.1.179.0 2026-12-14
 - The filter menu, in the file list and on a photo's toolbar, lists the types of file in the folder with how many of each. Tick one or more to show only those.
 - The frosted buttons above a photo are brighter, so they stand out more from the photo behind them.

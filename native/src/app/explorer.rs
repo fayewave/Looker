@@ -605,6 +605,9 @@ pub(super) struct Explorer {
     pub focused: bool,
     pub(super) field: Option<EField>,
     pub(super) filter: TextField,
+    /// The filter box's width while it was last open (`draw_nav`): shrinking into its magnifier eases from there,
+    /// whatever made it shrink.
+    pub(super) filter_open_w: f32,
     pub(super) rename: Option<(PathBuf, TextField)>,
     pub(super) path_edit: Option<CrumbPopup>,
     /// The crumb popup just closed, fading out as menus do (`draw_crumb_popup`), and when it closed.
@@ -813,6 +816,7 @@ impl Explorer {
             focused: false,
             field: None,
             filter: TextField::new(TextEdit::new("")),
+            filter_open_w: 0.0,
             rename: None,
             path_edit: None,
             popup_closing: None,
@@ -6122,6 +6126,7 @@ pub(super) fn swap_pane(a: &mut Explorer, b: &mut Explorer) {
     std::mem::swap(&mut a.hidden_crumbs, &mut b.hidden_crumbs);
     std::mem::swap(&mut a.field, &mut b.field);
     std::mem::swap(&mut a.filter, &mut b.filter);
+    std::mem::swap(&mut a.filter_open_w, &mut b.filter_open_w);
     std::mem::swap(&mut a.rename, &mut b.rename);
     std::mem::swap(&mut a.path_edit, &mut b.path_edit);
     std::mem::swap(&mut a.pending_rename, &mut b.pending_rename);

@@ -31,14 +31,22 @@ pub(super) const RAIL_SNAP: f32 = 60.0;
 const LIST_MIN: f32 = 300.0;
 const HEADER: f32 = 26.0;
 pub(super) const FILTER_H: f32 = 28.0;
-/// Where the filter's text starts in its box (after the search glyph); the caret maths uses it too.
-pub(super) const FILTER_TEXT_X: f32 = 20.0;
-/// The filter box in the command row: its width, and its narrowest before it folds to a magnifier button.
+/// Where the filter's text starts in its box (after the search glyph); the caret maths uses it too
+/// (`filter_text_rect`).
+pub(super) const FILTER_TEXT_X: f32 = 25.0;
+/// The filter box at the command row's right: its width, its narrowest before it shrinks to the magnifier's
+/// square, and the gap between it and the command bar.
 const FILTER_W: f32 = 260.0;
 const FILTER_MIN: f32 = 140.0;
+const FILTER_GAP: f32 = 8.0;
+
+/// Where the filter's text goes in its box `fr` (the whole box is the text box: `draw_filter_box`).
+pub(super) fn filter_text_rect(fr: D2D_RECT_F) -> D2D_RECT_F {
+    D2D_RECT_F { left: fr.left + FILTER_TEXT_X, top: fr.top + BAR_PAD, right: fr.right - BAR_PAD - 26.0, bottom: fr.bottom - BAR_PAD }
+}
 /// The floating bar under the list (it was a strip joined to the list's bottom): the filter
 /// box and the counts in a rounded bar of their own, `BAR_PAD` round the box, `BAR_MARGIN` off the card's edges.
-const BAR_PAD: f32 = 5.0;
+pub(super) const BAR_PAD: f32 = 5.0;
 const BAR_MARGIN: f32 = 8.0;
 const BAR_H: f32 = FILTER_H + 2.0 * BAR_PAD;
 /// The room under the list for the bar (the list stops above it).
@@ -572,9 +580,58 @@ impl App {
         // The row is a floating bar like the counts' under the list: rounded, its shadow under it,
         // the pane's surface, inset from the card's edges, no divider under it; its buttons `BAR_PAD` inside it.
         let y = y + NAV + 4.0 + BAR_PAD;
-        let cmd_bar = rect(main.left + BAR_MARGIN, y - BAR_PAD, (main.right - main.left - 2.0 * BAR_MARGIN).max(0.0), BAR_H);
+        let (row_l, row_r) = (main.left + BAR_MARGIN, main.right - BAR_MARGIN);
+        // The filter is a box of its own at the row's right end (out of the command bar), level
+        // with the bar, the text box being the whole box. The commands keep their room first: the box narrows to
+        // `FILTER_MIN`, then shrinks into a square with the magnifier alone, eased both ways (`Hit::FilterOpen`);
+        // in use there, it opens leftwards over the command bar, which fades under it.
+        let right_buttons = if self.view_only { 2.0 } else { 3.0 };
+        let cmd_w = |label: &str| if label.is_empty() { NAV } else { 22.0 + g.measure(&wide(label), &g.fonts.body) + 24.0 };
+        let all_cmds: f32 = COMMANDS.iter().map(|&(_, l)| cmd_w(l) + 2.0).sum::<f32>() + 8.0;
+        let bar_natural = BAR_PAD + all_cmds + 8.0 + (NAV + 2.0) * right_buttons - 2.0 + BAR_PAD;
+        let room = row_r - (row_l + bar_natural) - FILTER_GAP;
+        let in_use = self.explorer.field == Some(EField::Filter) || !self.explorer.filter.edit.units().is_empty();
+        let narrow = room < FILTER_MIN;
+        let open = self.fades.get(Hit::FilterOpen, !narrow || in_use);
+        // Shrinking, from the width it was open at (it would jump down to what's left beside the bar).
+        let open_w = if !narrow {
+            room.min(FILTER_W)
+        } else if in_use {
+            FILTER_W.min(row_r - row_l)
+        } else {
+            self.explorer.filter_open_w.max(BAR_H)
+        };
+        if !narrow || in_use {
+            self.explorer.filter_open_w = open_w;
+        }
+        let w = BAR_H + (open_w - BAR_H) * open;
+        let search = rect(row_r - w, y - BAR_PAD, w, BAR_H);
+        // The command bar up to the box (to its square while it opens over the bar).
+        let bar_right = if narrow { row_r - BAR_H - FILTER_GAP } else { search.left - FILTER_GAP };
+        let cmd_bar = rect(row_l, y - BAR_PAD, (bar_right - row_l).max(0.0), BAR_H);
+        let bar_k = if narrow { 1.0 - open } else { 1.0 };
+        let bar_hits = self.hits.len();
+        if bar_k > 0.005 {
+            if bar_k < 1.0 {
+                g.push_fade(bar_k, 1.0, 0.0, 0.0);
+            }
+            self.draw_cmd_bar(g, cmd_bar, y, right_buttons);
+            if bar_k < 1.0 {
+                g.pop_fade();
+                // While the box moves over it the bar takes no clicks.
+                self.hits.truncate(bar_hits);
+            }
+        }
+        self.draw_filter_box(g, search, open);
+        let _ = t;
+        cmd_bar.bottom + 4.0
+    }
+
+    /// The command bar `bar` (its buttons' row at `y`): the file commands along its left, as many as fit, then
+    /// the preview, layout and folder settings buttons at its right.
+    fn draw_cmd_bar(&mut self, g: &Gfx, cmd_bar: D2D_RECT_F, y: f32, right_buttons: f32) {
+        let t = theme::t();
         {
-            let t = theme::t();
             self.hits.add(Hit::ExplorerCard, cmd_bar);
             ui::shadow(g, cmd_bar, 9.0);
             ui::surface(g, cmd_bar, 9.0, rgb(t.pane), theme::glass_pane());
@@ -583,54 +640,11 @@ impl App {
         let mut rx = cmd_bar.right - BAR_PAD - NAV;
         // Along its left, the file commands, as Explorer's command bar: New (a drop-down), then
         // Cut, Copy, Paste, Rename, Share, Delete; as many as fit before the buttons at the right.
-        let right_buttons = if self.view_only { 2.0 } else { 3.0 };
         let buttons_left = rx - (NAV + 2.0) * (right_buttons - 1.0);
+        let limit = buttons_left - 8.0;
         let mut cx = cmd_bar.left + BAR_PAD;
         let new_open = matches!(self.menu, Some((menus::MenuKind::NewItem, _))) && !self.drawing_other;
-        // The filter at the row's right end, before those buttons (up from under the list, where
-        // file managers keep search, beside the place it searches). The commands keep their room first: the box
-        // narrows to `FILTER_MIN`, then folds to a magnifier; while it's in use there, it spreads over the commands.
-        let cmd_w = |label: &str| if label.is_empty() { NAV } else { 22.0 + g.measure(&wide(label), &g.fonts.body) + 24.0 };
-        let all_cmds: f32 = COMMANDS.iter().map(|&(_, l)| cmd_w(l) + 2.0).sum::<f32>() + 8.0;
-        let box_right = buttons_left - 8.0;
-        let room = box_right - (cx + all_cmds + 8.0);
-        let in_use = self.explorer.field == Some(EField::Filter) || !self.explorer.filter.edit.units().is_empty();
-        let narrow = room < FILTER_MIN;
-        // Folded, the box opens out of its magnifier leftwards and back (smoothly), the commands
-        // fading out under it, cut at its edge; the glyph stays put, where the magnifier's was.
-        let open = self.fades.get(Hit::FilterOpen, !narrow || in_use);
-        // The magnifier spaced as the buttons beside it are (2 apart; 2026-11-17: it sat 8 off them).
-        let mag = rect(buttons_left - 2.0 - NAV, y, NAV, NAV);
-        // It opens both ways: right too, over the preview, layout and folder settings buttons, to
-        // the row's end; they fade out under it as the commands do.
-        let row_right = rx + NAV;
-        let right_edge = mag.right + (row_right - mag.right) * open;
-        let right_k = if narrow { 1.0 - open } else { 1.0 };
-        let (limit, cut, cmd_k) = if !narrow {
-            let w = room.min(FILTER_W);
-            self.draw_filter_box(g, rect(box_right - w, y, w, NAV), 1.0);
-            (box_right - w - 8.0, f32::INFINITY, 1.0)
-        } else if open <= 0.005 {
-            // The magnifier: its glyph as big and where the box's is, so opening doesn't jump.
-            self.hits.add(Hit::ExplorerFilter, mag);
-            let st = self.state(Hit::ExplorerFilter, true);
-            let fg = ui::button_frame(g, mag, ui::Kind::Subtle, &st);
-            g.text(&[0xE721], &g.fonts.icons, rect(mag.left + 3.0, y, 22.0, NAV), fg, Align::Center);
-            (mag.left - 8.0, f32::INFINITY, 1.0)
-        } else {
-            let left = mag.left + (cx - mag.left) * open;
-            self.draw_filter_box(g, rect(left, y, right_edge - left, NAV), open);
-            (mag.left - 8.0, left - 8.0, 1.0 - open)
-        };
-        let fading = cmd_k < 1.0;
-        if cmd_k <= 0.005 {
-            cx = limit; // all covered: none drawn
-        } else if fading {
-            g.push_clip(rect(main.left, y, (cut - main.left).max(0.0), NAV));
-            g.push_fade(cmd_k, 1.0, 0.0, 0.0);
-        }
-        // While the box moves over them the commands take no clicks (they'd sit over the box's).
-        let cmd_hits = self.hits.len();
+        g.push_clip(cmd_bar);
         for (i, &(glyph, label)) in COMMANDS.iter().enumerate() {
             let i = i as u8;
             let w = if label.is_empty() { NAV } else { 22.0 + g.measure(&wide(label), &g.fonts.body) + 24.0 };
@@ -657,20 +671,8 @@ impl App {
                 cx += 8.0;
             }
         }
-        if fading && cmd_k > 0.005 {
-            g.pop_fade();
-            g.pop_clip();
-            self.hits.truncate(cmd_hits);
-        }
-        // The buttons at the right: covered by the opened filter (none drawn), or fading under it, cut at its edge and
-        // taking no clicks while it moves.
-        let right_fading = right_k < 1.0;
-        if right_k > 0.005 {
-            if right_fading {
-                g.push_clip(rect(right_edge + 8.0, y, (main.right - right_edge - 8.0).max(0.0), NAV));
-                g.push_fade(right_k, 1.0, 0.0, 0.0);
-            }
-            let right_hits = self.hits.len();
+        // The buttons at the right, if the bar has room for them (a very narrow card's has not).
+        if buttons_left >= cmd_bar.left + BAR_PAD {
             let group_open = matches!(self.menu, Some((menus::MenuKind::Group, _)));
             self.folder_settings_button(g, rect(rx, y, NAV, NAV), group_open);
             // Layout, beside it: its glyph is the layout showing.
@@ -686,14 +688,8 @@ impl App {
                 let shown = !self.preview_closed() && self.band_under_drawing_pane();
                 self.nav_button(g, rect(rx, y, NAV, NAV), Hit::ExplorerPreview, 0xE90D, true, shown);
             }
-            if right_fading {
-                g.pop_fade();
-                g.pop_clip();
-                self.hits.truncate(right_hits);
-            }
         }
-        let _ = t;
-        cmd_bar.bottom + 4.0
+        g.pop_clip();
     }
 
     /// Crumbs from `x0` to `x1`: ancestors are links, the last one (where you are) is plain; clicking it edits
@@ -1324,9 +1320,10 @@ impl App {
         }
     }
 
-    /// The filter box in `fr` (the command row's right end): a search glyph, the text or a placeholder, a clear
-    /// button; outlined, no fill of its own, the outline lit with the hover and the focus.
-    /// `k`: how far it has opened out of its magnifier (1 open), its outline and contents fading in with it.
+    /// The filter box `fr` at the command row's right end, a floating box of its own as the command bar is: its
+    /// edge is the text box's, lit with the hover and the focus (no box inside a bar). The search
+    /// glyph at its left, the text or a placeholder, a clear button, the funnel at its right. `k`: how far it's open
+    /// (0: shrunk to the magnifier's square), its contents fading and its outline taking the bar's grey with it.
     fn draw_filter_box(&mut self, g: &Gfx, fr: D2D_RECT_F, k: f32) {
         let t = theme::t();
         self.hits.add(Hit::ExplorerFilter, fr);
@@ -1337,57 +1334,65 @@ impl App {
         // Text in it but not the keys: the outline stays lit, so it's plain the list is filtered.
         let has_text = !self.explorer.filter.edit.units().is_empty();
         let active = self.fades.get(Hit::FilterActive, has_text && !focused);
-        g.push_fade(k, 1.0, 0.0, 0.0);
-        g.push_clip(fr);
+        ui::shadow(g, fr, 9.0);
+        ui::surface(g, fr, 9.0, rgb(t.pane), theme::glass_pane());
         let edge = theme::mix(t.divider, t.accent, lit.max(active * 0.85).max(hover * 0.5));
         let edge = if theme::glass() { windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: theme::glass_card(), ..edge } } else { edge };
-        g.copy_blend(|| ui::stroke(g, fr, ui::CONTROL_R, edge));
+        g.copy_blend(|| ui::stroke(g, fr, 9.0, edge));
         let h = fr.bottom - fr.top;
-        // The funnel at the right end (type, size, date modified: `filter_menu`), lit while one of those is on.
-        let funnel = rect(fr.right - 30.0, fr.top + 3.0, 26.0, h - 6.0);
-        self.hits.add(Hit::ExplorerFilterMenu, funnel);
-        let filtering = explorer::filter_terms(&self.explorer.filter.edit.text()).iter().any(|t| matches!(t, explorer::Term::Field(f, _) if f.of_row()));
-        let fst = self.state(Hit::ExplorerFilterMenu, true);
-        let text_r = D2D_RECT_F { left: fr.left + FILTER_TEXT_X, right: funnel.left, ..fr };
-        let empty = self.explorer.filter.edit.units().is_empty();
-        let clear = (!empty).then(|| {
-            let cr = ui::TextField::clear_rect(text_r);
-            self.hits.add(Hit::ExplorerFilterClear, cr);
-            (cr, self.state(Hit::ExplorerFilterClear, true))
-        });
-        if empty && !focused {
-            let n = self.explorer.rows.len();
-            let what = if n == 1 { "1 item".to_string() } else { format!("{n} items") };
-            // Enter searches under the place showing (`explorer_search`); the longest that fits.
-            let room = text_r.right - text_r.left - 12.0;
-            let long = (self.searchable_root().is_some() && crate::licence::pro()).then(|| format!("Filter {what}, Enter searches subfolders   Ctrl+F"));
-            let ph = long
-                .into_iter()
-                .chain([format!("Filter {what}\u{2026}   Ctrl+F"), format!("Filter {what}\u{2026}")])
-                .find(|p| g.measure(&wide(p), &g.fonts.body) <= room)
-                .unwrap_or_else(|| format!("Filter {what}\u{2026}"));
-            // A step dimmer than other placeholders: toward the surface's own colour.
-            g.text(&wide(&ph), &g.fonts.body, rect(text_r.left + 9.0, fr.top, room, h), theme::mix(t.placeholder, t.sidebar, 0.3), Align::Left);
-        } else {
-            let caret = self.explorer.filter.draw_text(g, text_r, t, focused, clear);
-            if focused {
-                self.caret_rect = caret;
+        if k > 0.005 {
+            g.push_fade(k, 1.0, 0.0, 0.0);
+            g.push_clip(fr);
+            // The funnel at the right end (type, size, date modified: `filter_menu`), lit while one of those is on.
+            let funnel = rect(fr.right - BAR_PAD - 26.0, fr.top + BAR_PAD + 3.0, 26.0, h - 2.0 * BAR_PAD - 6.0);
+            let open_enough = k > 0.5;
+            if open_enough {
+                self.hits.add(Hit::ExplorerFilterMenu, funnel);
             }
+            let filtering = explorer::filter_terms(&self.explorer.filter.edit.text()).iter().any(|t| matches!(t, explorer::Term::Field(f, _) if f.of_row()));
+            let fst = self.state(Hit::ExplorerFilterMenu, true);
+            let text_r = filter_text_rect(fr);
+            let empty = self.explorer.filter.edit.units().is_empty();
+            let clear = (!empty).then(|| {
+                let cr = ui::TextField::clear_rect(text_r);
+                if open_enough {
+                    self.hits.add(Hit::ExplorerFilterClear, cr);
+                }
+                (cr, self.state(Hit::ExplorerFilterClear, true))
+            });
+            if empty && !focused {
+                let n = self.explorer.rows.len();
+                let what = if n == 1 { "1 item".to_string() } else { format!("{n} items") };
+                // Enter searches under the place showing (`explorer_search`); the longest that fits.
+                let room = text_r.right - text_r.left - 12.0;
+                let long = (self.searchable_root().is_some() && crate::licence::pro()).then(|| format!("Filter {what}, Enter searches subfolders   Ctrl+F"));
+                let ph = long
+                    .into_iter()
+                    .chain([format!("Filter {what}\u{2026}   Ctrl+F"), format!("Filter {what}\u{2026}")])
+                    .find(|p| g.measure(&wide(p), &g.fonts.body) <= room)
+                    .unwrap_or_else(|| format!("Filter {what}\u{2026}"));
+                // A step dimmer than other placeholders: toward the surface's own colour.
+                g.text(&wide(&ph), &g.fonts.body, rect(text_r.left + 9.0, fr.top, room, h), theme::mix(t.placeholder, t.sidebar, 0.3), Align::Left);
+            } else {
+                let caret = self.explorer.filter.draw_text(g, text_r, t, focused, clear);
+                if focused {
+                    self.caret_rect = caret;
+                }
+            }
+            let open = matches!(self.menu, Some((super::menus::MenuKind::FilterMenu, _)));
+            let ffg = ui::button_frame(g, funnel, ui::Kind::Subtle, &ui::State { pressed: open || fst.pressed, ..fst });
+            // Outlined in the accent while one of its filters is on, as the toolbar's lit Filter.
+            if filtering && !(open || fst.pressed) {
+                ui::stroke(g, funnel, 4.0, rgb(t.accent));
+            }
+            let fcol = if filtering { rgb(t.accent) } else if fst.hover > 0.0 { ffg } else { rgb(t.label) };
+            g.text(&[0xE71C], &g.fonts.small_icons, funnel, fcol, Align::Center);
+            g.pop_clip();
+            g.pop_fade();
         }
-        let open = matches!(self.menu, Some((super::menus::MenuKind::FilterMenu, _)));
-        let ffg = ui::button_frame(g, funnel, ui::Kind::Subtle, &ui::State { pressed: open || fst.pressed, ..fst });
-        // Outlined in the accent while one of its filters is on, as the toolbar's lit Filter.
-        if filtering && !(open || fst.pressed) {
-            ui::stroke(g, funnel, 4.0, rgb(t.accent));
-        }
-        let fcol = if filtering { rgb(t.accent) } else if fst.hover > 0.0 { ffg } else { rgb(t.label) };
-        g.text(&[0xE71C], &g.fonts.small_icons, funnel, fcol, Align::Center);
-        g.pop_clip();
-        g.pop_fade();
-        // The search glyph at 16 (larger; it was 12), unfaded: it's the magnifier's, leading the
-        // box's edge out of it, in the magnifier button's colour (the same in the box as folded).
-        let _ = k;
-        g.text(&[0xE721], &g.fonts.icons, rect(fr.left + 3.0, fr.top, 22.0, h), rgb(t.text), Align::Center);
+        // The search glyph, unfaded, in the middle of the box's square end: shrunk, the box is that square
+        // (it shrinks smoothly into the magnifier).
+        g.text(&[0xE721], &g.fonts.icons, rect(fr.left, fr.top, BAR_H, h), rgb(t.text), Align::Center);
     }
 
     /// The counts under the list, as VEIL Transient's: a file icon and the files, a folder icon and the folders,
