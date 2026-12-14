@@ -1972,8 +1972,14 @@ impl<A: Copy> Menu<A> {
                     // The menu's whole top is the box (no box inside the menu's box): a magnifier
                     // where the rows' icons are, the text where their labels start, the caret as every text box's
                     // (`caret_fx`: solid after a keystroke with the streak, then fading in and out), the divider under.
+                    // Filled a step darker than the menu (the text boxes' own colour), its top
+                    // corners the menu's, a divider along its foot, then the menu's top padding to the first row.
                     let top = if i == 0 { panel.top } else { y };
-                    let b = rect(panel.left, top, self.width, y + MENU_FIELD_H - top);
+                    let b = rect(panel.left, top, self.width, y + MENU_FIELD_H - MENU_PAD_TOP - top);
+                    g.push_clip(b);
+                    g.fill_round(rect(b.left, b.top, b.right - b.left, b.bottom - b.top + 10.0), 8.0, rgb(raised.field));
+                    g.pop_clip();
+                    g.hline(panel.left + 1.0, g.snap(b.bottom) - g.px(), self.width - 2.0, rgb(raised.divider));
                     g.text(&[0xE721], &g.fonts.body_icons, rect(panel.left + MENU_ICON_X, b.top, 16.0, b.bottom - b.top), rgb(raised.icon), Align::Center);
                     let tx = panel.left + label_x;
                     let tr = rect(tx, b.top, (b.right - 12.0 - tx).max(0.0), b.bottom - b.top);

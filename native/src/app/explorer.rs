@@ -3100,7 +3100,7 @@ impl App {
         };
         let all: Vec<(usize, String, usize)> = self.folder_types().into_iter().enumerate().map(|(i, (k, n))| (i, k, n)).collect();
         let any = terms.iter().any(|t| matches!(t, Term::Field(f, _) if f.of_row()));
-        let mut e = vec![Entry::Field(self.filter_query.clone(), "Search types, sizes and dates".into()), Entry::Separator];
+        let mut e = vec![Entry::Field(self.filter_query.clone(), "Search types, sizes and dates".into())];
         let q = self.filter_query.trim().to_lowercase();
         if q.is_empty() {
             let mut types = limited(all);
