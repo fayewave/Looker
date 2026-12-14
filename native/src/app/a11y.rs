@@ -405,13 +405,11 @@ impl App {
             | Hit::FilterOpen
             | Hit::FilterFocus
             | Hit::FilterActive
-            | Hit::RowSolid(_)
             | Hit::InfoCard
             | Hit::InfoGrip
             | Hit::VideoBar
             | Hit::ArchiveCard
             | Hit::ArchiveList
-            | Hit::ArchiveSolid(_)
             | Hit::AudioScroll
             | Hit::TextScroll
             | Hit::TextHScroll

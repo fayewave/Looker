@@ -655,10 +655,15 @@ fn accent_kept(key: u32, make: impl FnOnce(u32) -> u32) -> u32 {
 const HOVER_DARK: (f32, f32) = (0.24, 0.2);
 const HOVER_LIGHT: (f32, f32) = (0.03, 0.1);
 
-/// A hovered row's fill (`ui::hover_tint`): that mix over the card, in the accent's hue at its own brightness.
+/// A hovered row's fill (`ui::hover_tint`): a neutral lift of the card toward `ink`, no accent (the controls
+/// audit, 2026-12-14: blue means picked). `hover_mix` (with its wash) still sets how far the picked row goes.
 pub fn hover_tone() -> u32 {
-    accent_tone(on_card(hover_mix))
+    on_card(|t, dim| mix_u32(t.sidebar, t.ink, if t.dark { LIFT_DARK } else { LIFT_LIGHT } * dim))
 }
+
+/// How far a hovered row lifts toward `ink`.
+const LIFT_DARK: f32 = 0.2;
+const LIFT_LIGHT: f32 = 0.07;
 
 fn hover_mix(t: &Theme, dim: f32) -> u32 {
     let (ink, wash) = if t.dark { HOVER_DARK } else { HOVER_LIGHT };

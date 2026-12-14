@@ -219,13 +219,13 @@ impl<T: Copy + Eq + Hash> Fades<T> {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
-    /// The boxed button.
+    /// Tonal: a light fill of the text's colour, no outline (the controls audit).
     Standard,
-    /// Solid accent, white content: the one thing to press (Save, a dialog's action).
+    /// Primary: solid accent, white content: the one thing to press (Save, a dialog's action).
     Accent,
-    /// A boxed toggle: the selection fill and an accent outline while on.
+    /// A toggle: tonal while off, the accent tint (`on_fill`) while on.
     Toggle(bool),
-    /// No box: an ink wash on hover (icon buttons, a card's close button).
+    /// Ghost: no fill until hovered (icon buttons, a card's close button, the command row).
     Subtle,
 }
 
@@ -240,63 +240,124 @@ impl State {
     pub const IDLE: State = State { hover: 0.0, pressed: false, enabled: true };
 }
 
-/// The subtle buttons' hover wash (`Kind::Subtle`, `link_fill`: the explorer's command row and nav buttons, crumbs,
-/// paths), of `t.ink`, and while pressed. Was 0.06 / 0.04 (brighter).
-const SUBTLE_HOVER: f32 = 0.12;
-const SUBTLE_PRESSED: f32 = 0.08;
+// Every control's colours (the controls audit): no outlines. A control is the text's colour (the
+// theme's `ink`; Midnight a mid blue, so its fills stay navy) laid over whatever it sits on, a step stronger for
+// hover and again for pressed; "on" is the accent tint; outlines are left for the keyboard's focus and cursor.
 
-/// Every control's corner radius: buttons (boxed, accent, toggle, subtle), joined groups, the focus ring round a
-/// button, text boxes (the explorer's filter and path too), drop-downs, steppers and the welcome's buttons. Was 5
-/// (6).
+/// The ink controls are made of.
+pub fn control_ink(t: &Theme) -> u32 {
+    if t.dark && theme::id() == theme::ThemeId::Midnight { MIDNIGHT_INK } else { t.ink }
+}
+const MIDNIGHT_INK: u32 = 0x96AFFF;
+
+/// A tonal control's ink at rest, hovered and pressed (dark themes, light themes, Midnight's blue).
+const CONTROL_DARK: [f32; 3] = [0.11, 0.17, 0.23];
+const CONTROL_LIGHT: [f32; 3] = [0.09, 0.14, 0.19];
+const CONTROL_MIDNIGHT: [f32; 3] = [0.14, 0.21, 0.28];
+/// A text box's well, at rest (hover adds `FIELD_HOVER`).
+const FIELD_DARK: f32 = 0.10;
+const FIELD_LIGHT: f32 = 0.06;
+const FIELD_HOVER: f32 = 0.03;
+/// A switch's or slider's track while off.
+const TRACK_DARK: f32 = 0.30;
+const TRACK_LIGHT: f32 = 0.32;
+const TRACK_MIDNIGHT: f32 = 0.42;
+/// "On": the accent at this opacity (dark, light).
+const ON_DARK: f32 = 0.40;
+const ON_LIGHT: f32 = 0.20;
+/// A disabled control's content, and its fill as a share of the resting one.
+const DISABLED_TEXT: f32 = 0.4;
+const DISABLED_FILL: f32 = 0.6;
+
+fn control_steps(t: &Theme) -> [f32; 3] {
+    if !t.dark {
+        CONTROL_LIGHT
+    } else if control_ink(t) == MIDNIGHT_INK {
+        CONTROL_MIDNIGHT
+    } else {
+        CONTROL_DARK
+    }
+}
+
+/// A tonal control's fill at `step`: 0 at rest, 1 hovered, 2 pressed (eased between).
+pub fn control_fill_at(t: &Theme, step: f32) -> D2D1_COLOR_F {
+    let c = control_steps(t);
+    let a = if step <= 1.0 { c[0] + (c[1] - c[0]) * step.max(0.0) } else { c[1] + (c[2] - c[1]) * (step - 1.0).min(1.0) };
+    rgba(control_ink(t), a)
+}
+
+/// The wash a ghost control or a row gets over what's under it: `step` as `control_fill_at`'s, 0 = nothing.
+pub fn ghost_fill(t: &Theme, step: f32) -> D2D1_COLOR_F {
+    let c = control_steps(t);
+    let a = if step <= 1.0 { c[1] * step.max(0.0) } else { c[1] + (c[2] - c[1]) * (step - 1.0).min(1.0) };
+    rgba(control_ink(t), a)
+}
+
+/// The accent tint of something that's on (a toggle, a group's button, a menu's current item).
+pub fn on_fill(t: &Theme) -> D2D1_COLOR_F {
+    rgba(t.accent, if t.dark { ON_DARK } else { ON_LIGHT })
+}
+
+/// The text and icons on `on_fill`: the accent, lighter on the dark themes, deeper on the light ones.
+pub fn on_ink(t: &Theme) -> D2D1_COLOR_F {
+    if t.dark { mix(t.accent, 0xFFFFFF, 0.6) } else { mix(t.accent, 0x000000, 0.35) }
+}
+
+/// A text box's well, `hover` 0..1.
+pub fn field_fill(t: &Theme, hover: f32) -> D2D1_COLOR_F {
+    rgba(control_ink(t), if t.dark { FIELD_DARK } else { FIELD_LIGHT } + FIELD_HOVER * hover)
+}
+
+/// A switch's or slider's track while off, `hover` 0..1.
+pub fn track_fill(t: &Theme, hover: f32) -> D2D1_COLOR_F {
+    let a = if !t.dark { TRACK_LIGHT } else if control_ink(t) == MIDNIGHT_INK { TRACK_MIDNIGHT } else { TRACK_DARK };
+    rgba(control_ink(t), a + 0.1 * hover)
+}
+
+/// A disabled control's content colour.
+pub fn disabled_text(t: &Theme) -> D2D1_COLOR_F {
+    rgba(t.text, DISABLED_TEXT)
+}
+
+/// The keyboard focus inside a text box (or a box drawn by its owner): the accent, 1.5 DIPs.
+pub fn field_ring(g: &Gfx, r: D2D_RECT_F, radius: f32, k: f32) {
+    if k > 0.0 {
+        let w = 1.5;
+        let inner = rect(r.left + w / 2.0, r.top + w / 2.0, r.right - r.left - w, r.bottom - r.top - w);
+        g.outline_round(inner, radius - w / 2.0, rgba(theme::t().accent, k), w);
+    }
+}
+
+/// Every control's corner radius: buttons, groups, the focus ring round a button, text boxes (the explorer's filter
+/// and path too), drop-downs, steppers and the welcome's buttons. Was 5 (6). The others: `R_SMALL`
+/// for rows and what sits inside a control, `R_SURFACE` for what floats (cards, menus, dialogs, toasts).
 pub const CONTROL_R: f32 = 6.0;
+pub const R_SMALL: f32 = 4.0;
+pub const R_SURFACE: f32 = 10.0;
 
 /// Draws a button's frame in `r` and returns its content colour.
 pub fn button_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLOR_F {
     frame(g, r, CONTROL_R, kind, s)
 }
 
-/// The fill Settings' controls share: its buttons, drop-downs, steppers and switches' tracks. On
-/// dark themes well under the card they sit on; on light themes the drop-downs' field, above it (the
-/// buttons' grey barely showed on the card).
-pub fn control_fill(t: &theme::Theme) -> u32 {
-    if t.dark { theme::mix_u32(t.field, 0x000000, 0.55) } else { t.field }
-}
-
-/// The edge Settings' controls share: buttons, drop-downs, steppers and switches that are off.
-pub fn control_line() -> u32 {
-    theme::raised().divider
-}
-
-/// `r` on whole device pixels, so a control's hairline edge stays one pixel (a switch at a half pixel blurred its
-/// edge over two).
+/// `r` on whole device pixels, so a control's edge stays crisp (a switch at a half pixel blurred over two).
 fn snapped(g: &Gfx, r: D2D_RECT_F) -> D2D_RECT_F {
     let (l, t) = (g.snap(r.left), g.snap(r.top));
     rect(l, t, r.right - r.left, r.bottom - r.top)
 }
 
-/// Settings' buttons: `button_frame`, but a Standard button takes the drop-downs' fill (`control_fill`) on every
-/// theme.
+/// Settings' buttons: the same tonal button as everywhere (it had a fill of its own until the controls audit).
 pub fn field_button_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLOR_F {
-    let t = theme::t();
-    if kind != Kind::Standard || (s.pressed && s.enabled) {
-        return button_frame(g, r, kind, s);
-    }
-    let k = if s.enabled { 1.0 } else { 0.45 };
-    let h = if s.enabled { s.hover } else { 0.0 };
-    g.fill_round(r, CONTROL_R, faded(mix(control_fill(t), t.hover_fill, h), k));
-    stroke(g, r, CONTROL_R, faded(mix(control_line(), t.accent, h), k));
-    faded(rgb(t.text), k)
+    button_frame(g, r, kind, s)
 }
 
 /// How opaque a button's fill is over in-window acrylic (the photo toolbar's), and the blur
 /// under it in DIPs (the explorer's floating bars' 6).
 pub const ACRYLIC_FILL: f32 = 0.7;
-/// How opaque the outlines and hairlines are there (`acrylic_colours`).
-pub const ACRYLIC_LINE: f32 = 0.55;
 
 /// The fill and line colours of a button over in-window acrylic: brighter than a button in
-/// every theme, and more opaque (`ACRYLIC_FILL`), so they stand off the photo (3.1.181.0, the author: brighter again;
-/// 3.1.177.0-3.1.178.0 had the dark themes' half way to black); the lines a little darker than the fill.
+/// every theme, and more opaque (`ACRYLIC_FILL`), so they stand off the photo; the line a little darker (the
+/// capsules' edge).
 pub fn acrylic_colours(t: &theme::Theme) -> (u32, u32) {
     if t.dark {
         let fill = theme::mix_u32(t.button, 0xFFFFFF, 0.16);
@@ -305,213 +366,111 @@ pub fn acrylic_colours(t: &theme::Theme) -> (u32, u32) {
         (theme::mix_u32(t.button, 0xFFFFFF, 0.9), t.divider)
     }
 }
-
-/// A button's fill over in-window acrylic, `h` hovered (0..1): brighter as the pointer comes (a touch darker on the
-/// light themes), the same for a lone button and a joined one's segment (3.1.181.0, the author: hovers didn't read; the
-/// hover went towards `hover_fill`, darker than this fill on the dark themes).
-fn acrylic_hover_fill(t: &theme::Theme, h: f32, k: f32) -> D2D1_COLOR_F {
-    let (fill, _) = acrylic_colours(t);
-    faded(mix(fill, acrylic_hot(t), h), (ACRYLIC_FILL + (1.0 - ACRYLIC_FILL) * 0.5 * h) * k)
-}
-
-/// The fill a hovered button over acrylic goes to.
-fn acrylic_hot(t: &theme::Theme) -> u32 {
-    let (fill, _) = acrylic_colours(t);
-    if t.dark { theme::mix_u32(fill, 0xFFFFFF, 0.14) } else { theme::mix_u32(fill, 0x000000, 0.06) }
-}
-
-/// The outline's opacity over acrylic, `h` hovered: see-through at rest, solid accent once hovered.
-fn acrylic_line_k(h: f32) -> f32 {
-    ACRYLIC_LINE + (1.0 - ACRYLIC_LINE) * h
-}
 pub const ACRYLIC_BLUR: f32 = 6.0;
 
-/// `button_frame` over in-window acrylic (`Gfx::frost` already drawn under it): a Standard button or a toggle
-/// that's off fills see-through (`ACRYLIC_FILL`), so the blur shows; pressed, on and accent buttons as ever.
+/// `button_frame` over in-window acrylic (`Gfx::frost` already drawn under it): a tonal button or a toggle that's
+/// off fills see-through (`ACRYLIC_FILL`), so the blur shows, with the ghost wash over it as the pointer comes.
 pub fn acrylic_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLOR_F {
-    if !matches!(kind, Kind::Standard | Kind::Toggle(false)) || (s.pressed && s.enabled) {
+    if !matches!(kind, Kind::Standard | Kind::Toggle(false)) {
         return button_frame(g, r, kind, s);
     }
     let t = theme::t();
     let k = if s.enabled { 1.0 } else { 0.45 };
-    let h = if s.enabled { s.hover } else { 0.0 };
-    let (_, line) = acrylic_colours(&t);
-    acrylic_fill(g, r, acrylic_hover_fill(&t, h, k));
-    stroke(g, r, CONTROL_R, faded(mix(line, t.accent, h), acrylic_line_k(h) * k));
-    faded(rgb(t.text), k)
+    acrylic_fill(g, r, faded(rgb(acrylic_colours(t).0), ACRYLIC_FILL * k));
+    button_frame(g, r, Kind::Subtle, s)
 }
 
-/// A box's fill over in-window acrylic, one device pixel in from its edge: its outline goes see-through too
-/// (`ACRYLIC_FILL`), and laid over the fill it would come out more solid than either.
-fn acrylic_fill(g: &Gfx, r: D2D_RECT_F, c: D2D1_COLOR_F) {
-    let px = g.px();
-    let inner = D2D_RECT_F { left: r.left + px, top: r.top + px, right: r.right - px, bottom: r.bottom - px };
-    g.fill_round(inner, CONTROL_R - px, c);
+/// A box's fill over in-window acrylic.
+pub fn acrylic_fill(g: &Gfx, r: D2D_RECT_F, c: D2D1_COLOR_F) {
+    g.fill_round(r, CONTROL_R, c);
 }
 
-/// Where a joined box's hairline between two segments goes: before `r`, the right one (`group_edges` draws it
-/// when neither is on).
-fn divider_x(g: &Gfx, r: D2D_RECT_F) -> f32 {
-    g.snap(r.left - g.px() / 2.0)
-}
-
-/// A boxed button (or toggle while off) with no box until the pointer is on it: the fill and outline fade in with
-/// the hover, pressed is the accent as ever (the video bar's buttons).
+/// A tonal button or toggle that's off with no fill until the pointer is on it: the ghost button (the video bar's).
 pub fn quiet_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLOR_F {
-    if !matches!(kind, Kind::Standard | Kind::Toggle(false)) || (s.pressed && s.enabled) {
-        return button_frame(g, r, kind, s);
-    }
-    let t = theme::t();
-    let h = if s.enabled { s.hover } else { 0.0 };
-    if h > 0.0 {
-        g.fill_round(r, CONTROL_R, rgba(t.hover_fill, h));
-        stroke(g, r, CONTROL_R, faded(mix(t.divider, t.accent, h), h));
-    }
-    faded(rgb(t.text), if s.enabled { 1.0 } else { 0.45 })
+    let kind = if matches!(kind, Kind::Standard | Kind::Toggle(false)) { Kind::Subtle } else { kind };
+    button_frame(g, r, kind, s)
 }
 
 /// `button_frame` with a radius of its own (the theme chips).
 pub fn frame(g: &Gfx, r: D2D_RECT_F, radius: f32, kind: Kind, s: &State) -> D2D1_COLOR_F {
     let t = theme::t();
-    // Disabled: drawn at 45 %, and nothing reacts.
-    let k = if s.enabled { 1.0 } else { 0.45 };
-    let h = if s.enabled { s.hover } else { 0.0 };
-    let pressed = s.pressed && s.enabled;
+    if !s.enabled {
+        // Disabled: a faint tonal box (a primary one too: a faded accent went muddy) and dim content.
+        if kind != Kind::Subtle {
+            let c = control_fill_at(t, 0.0);
+            g.fill_round(r, radius, D2D1_COLOR_F { a: c.a * DISABLED_FILL, ..c });
+        }
+        return disabled_text(t);
+    }
+    let step = if s.pressed { 2.0 } else { s.hover };
     match kind {
         Kind::Accent => {
-            g.fill_round(r, radius, faded(rgb(t.accent), k));
-            faded(rgb(t.on_accent), k)
+            let c = if s.pressed { mix(t.accent, 0x000000, 0.16) } else { mix(t.accent, 0xFFFFFF, 0.14 * s.hover) };
+            g.fill_round(r, radius, c);
+            rgb(t.on_accent)
         }
         Kind::Subtle => {
-            let a = if pressed { SUBTLE_PRESSED } else { SUBTLE_HOVER * h };
-            if a > 0.0 {
-                g.fill_round(r, radius, rgba(t.ink, a));
+            if step > 0.0 {
+                g.fill_round(r, radius, ghost_fill(t, step));
             }
-            faded(rgb(t.text), k)
+            rgb(t.text)
         }
-        Kind::Standard | Kind::Toggle(_) => {
-            if pressed {
-                g.fill_round(r, radius, rgb(t.accent));
-                return rgb(t.on_accent);
+        Kind::Toggle(true) => {
+            g.fill_round(r, radius, on_fill(t));
+            if step > 0.0 {
+                g.fill_round(r, radius, rgba(control_ink(t), 0.07 * step));
             }
-            if kind == Kind::Toggle(true) {
-                // On, it lightens a little under the pointer too (on buttons showed no hover).
-                g.fill_round(r, radius, faded(mix(t.selected, t.ink, 0.08 * h), k));
-                stroke(g, r, radius, faded(rgb(t.accent), k));
-                return faded(rgb(t.text), k);
-            }
-            g.fill_round(r, radius, faded(mix(t.button, t.hover_fill, h), k));
-            stroke(g, r, radius, faded(mix(t.divider, t.accent, h), k));
-            faded(rgb(t.text), k)
+            on_ink(t)
+        }
+        Kind::Standard | Kind::Toggle(false) => {
+            g.fill_round(r, radius, control_fill_at(t, step));
+            rgb(t.text)
         }
     }
 }
 
-// A row of buttons joined into one box (the toolbar's zoom control and panel switches): `group_frame` fills the
-// box, `segment` draws each button's hover, pressed or on state inside it (clipped to the button, so only the box's
-// ends are round), then `group_edges` the outline, the hairlines between buttons and an on button's accent edge.
+// A row of buttons joined into one box (the toolbar's zoom control, the edit panel's aspects): `group_frame` fills
+// the track, `segment` draws each button's hover, pressed or on state inside it (clipped to the button, so only
+// the box's ends are round). No outlines or hairlines between them (the controls audit).
 
-/// `acrylic`: over in-window acrylic (`Gfx::frost`), the fill see-through (`ACRYLIC_FILL`).
-/// `segs` (acrylic only): the box's buttons left to right and whether each is on, so the fill leaves out the
-/// hairlines between them as it does the outline (`acrylic_fill`).
-pub fn group_frame(g: &Gfx, b: D2D_RECT_F, segs: &[(D2D_RECT_F, bool)], enabled: bool, acrylic: bool) {
+/// `acrylic`: over in-window acrylic (`Gfx::frost`), the fill see-through (`ACRYLIC_FILL`). `segs` is unused now
+/// (the hairlines between the buttons are gone) but kept for the callers' layout.
+pub fn group_frame(g: &Gfx, b: D2D_RECT_F, _segs: &[(D2D_RECT_F, bool)], enabled: bool, acrylic: bool) {
     let t = theme::t();
-    let k = if enabled { 1.0 } else { 0.45 };
-    if !acrylic {
-        g.fill_round(b, CONTROL_R, faded(rgb(t.button), k));
-        return;
-    }
-    let c = faded(rgb(acrylic_colours(&t).0), ACRYLIC_FILL * k);
-    let px = g.px();
-    let mut left = b.left;
-    for pair in segs.windows(2) {
-        let ((_, a_on), (r, b_on)) = (pair[0], pair[1]);
-        if !a_on && !b_on {
-            let x = divider_x(g, r);
-            g.push_clip(D2D_RECT_F { left, right: x, ..b });
-            acrylic_fill(g, b, c);
-            g.pop_clip();
-            left = x + px;
-        }
-    }
-    g.push_clip(D2D_RECT_F { left, ..b });
-    acrylic_fill(g, b, c);
-    g.pop_clip();
-}
-
-/// One button of a joined box `b`; returns its content colour. `acrylic` as `group_frame`'s: the hover's wash
-/// see-through too.
-pub fn segment(g: &Gfx, b: D2D_RECT_F, r: D2D_RECT_F, on: bool, s: &State, acrylic: bool) -> D2D1_COLOR_F {
-    let t = theme::t();
-    let k = if s.enabled { 1.0 } else { 0.45 };
-    let h = if s.enabled { s.hover } else { 0.0 };
-    g.push_clip(r);
-    let fg = if s.pressed && s.enabled {
-        g.fill_round(b, CONTROL_R, rgb(t.accent));
-        rgb(t.on_accent)
+    let k = if enabled { 1.0 } else { DISABLED_FILL };
+    if acrylic {
+        acrylic_fill(g, b, faded(rgb(acrylic_colours(t).0), ACRYLIC_FILL * k));
     } else {
-        if on {
-            g.fill_round(b, CONTROL_R, faded(rgb(t.selected), k));
-        } else if acrylic {
-            // Over the box's fill (`group_frame`): laid on at half the hover, it comes to `acrylic_hover_fill`'s
-            // colour and opacity, as a lone button's hover does.
-            if h > 0.0 {
-                acrylic_fill(g, b, rgba(acrylic_hot(&t), 0.5 * h * k));
-            }
-        } else if h > 0.0 {
-            {
-                g.fill_round(b, CONTROL_R, rgba(t.hover_fill, h));
-            }
-        }
-        faded(rgb(t.text), k)
-    };
-    g.pop_clip();
-    fg
+        let c = control_fill_at(t, 0.0);
+        g.fill_round(b, CONTROL_R, D2D1_COLOR_F { a: c.a * k, ..c });
+    }
 }
 
-/// `segs`: the box's buttons left to right, each with whether it's on and how hovered (0..1). A hovered button's
-/// edges turn to the accent as a lone button's outline does (the joined ones only filled).
-/// `acrylic`: the lines see-through as the fill is (`ACRYLIC_FILL`), but for an on button's accent edge.
-pub fn group_edges(g: &Gfx, b: D2D_RECT_F, segs: &[(D2D_RECT_F, bool, f32)], enabled: bool, acrylic: bool) {
+/// How far a joined box's button's own fill sits in from the box's edge.
+const SEGMENT_INSET: f32 = 2.0;
+
+/// One button of a joined box `b`; returns its content colour. Its hover, pressed and on fills are a rounded box of
+/// their own, `SEGMENT_INSET` in from the box's edges: bare buttons inside one capsule.
+pub fn segment(g: &Gfx, b: D2D_RECT_F, r: D2D_RECT_F, on: bool, s: &State, _acrylic: bool) -> D2D1_COLOR_F {
     let t = theme::t();
-    let k = if enabled { 1.0 } else { 0.45 };
-    let line_k = if acrylic { ACRYLIC_LINE * k } else { k };
-    let line = if acrylic { acrylic_colours(&t).1 } else { t.divider };
-    let px = g.px();
-    stroke(g, b, CONTROL_R, faded(rgb(line), line_k));
-    for pair in segs.windows(2) {
-        let ((_, a_on, _), (r, b_on, _)) = (pair[0], pair[1]);
-        if !a_on && !b_on {
-            let x = divider_x(g, r);
-            g.fill(D2D_RECT_F { left: x, right: x + px, ..b }, faded(rgb(line), line_k));
-        }
+    if !s.enabled {
+        return disabled_text(t);
     }
-    for (i, &(r, on, hover)) in segs.iter().enumerate() {
-        let hover = if enabled { hover } else { 0.0 };
-        if !on && hover <= 0.0 {
-            continue;
-        }
-        let accent = if on { faded(rgb(t.accent), k) } else { faded(mix(line, t.accent, hover), if acrylic { acrylic_line_k(hover) } else { 1.0 }) };
-        g.push_clip(r);
-        stroke(g, b, CONTROL_R, accent);
-        g.pop_clip();
-        // Two on side by side share one line between them, drawn by the left one (each drew its own: a double
-        // line).
-        // A hovered one leaves a line it shares with an on neighbour to that neighbour.
-        let left_on = i > 0 && segs[i - 1].1;
-        let right_on = segs.get(i + 1).is_some_and(|s| s.1);
-        if r.left > b.left + 0.5 && !left_on {
-            let x = g.snap(r.left);
-            g.fill(D2D_RECT_F { left: x, right: x + px, ..r }, accent);
-        }
-        if r.right < b.right - 0.5 && (on || !right_on) {
-            // On whole device pixels, one wide, as the outline is (straddling two it read thicker).
-            let x = if right_on { g.snap(r.right - px / 2.0) } else { g.snap(r.right - px) };
-            let line = D2D_RECT_F { left: x, right: x + px, ..r };
-            g.fill(line, accent);
-        }
+    let step = if s.pressed { 2.0 } else { s.hover };
+    let i = SEGMENT_INSET;
+    let f = D2D_RECT_F { left: r.left.max(b.left + i), top: b.top + i, right: r.right.min(b.right - i), bottom: b.bottom - i };
+    let radius = CONTROL_R - i;
+    if on {
+        g.fill_round(f, radius, on_fill(t));
     }
+    if step > 0.0 {
+        g.fill_round(f, radius, rgba(control_ink(t), if on { 0.07 * step } else { ghost_fill(t, step).a * 0.8 }));
+    }
+    if on { on_ink(t) } else { rgb(t.text) }
 }
+
+/// Was the joined box's outline and hairlines: nothing now (kept so its callers needn't change).
+pub fn group_edges(_g: &Gfx, _b: D2D_RECT_F, _segs: &[(D2D_RECT_F, bool, f32)], _enabled: bool, _acrylic: bool) {}
 
 /// A stepper's − and + buttons in its box `b` (square, 2 in from its ends).
 pub fn stepper_buttons(b: D2D_RECT_F) -> (D2D_RECT_F, D2D_RECT_F) {
@@ -519,19 +478,17 @@ pub fn stepper_buttons(b: D2D_RECT_F) -> (D2D_RECT_F, D2D_RECT_F) {
     (rect(b.left + 2.0, b.top + 2.0, s, s), rect(b.right - 2.0 - s, b.top + 2.0, s, s))
 }
 
-/// A stepper (VEIL Transient's): a field box with − at the left, + at the right and `value` between them. `on` says
+/// A stepper (VEIL Transient's): a tonal box with − at the left, + at the right and `value` between them. `on` says
 /// which buttons can be pressed (the other greyed), `hot` each one's hover wash (0..1).
 pub fn stepper(g: &Gfx, b: D2D_RECT_F, value: &str, on: [bool; 2], hot: [f32; 2]) {
-    let t = theme::raised();
-    // The buttons' and drop-downs' fill.
-    g.fill_round(b, CONTROL_R, rgb(control_fill(theme::t())));
-    stroke(g, b, CONTROL_R, rgb(t.divider));
+    let t = theme::t();
+    g.fill_round(b, CONTROL_R, control_fill_at(t, 0.0));
     let (minus, plus) = stepper_buttons(b);
     for (k, r, glyph) in [(0, minus, 0xE738u16), (1, plus, 0xE710)] {
         if on[k] && hot[k] > 0.0 {
-            g.fill_round(r, 3.0, rgba(t.hover_fill, hot[k]));
+            g.fill_round(r, R_SMALL, ghost_fill(t, hot[k]));
         }
-        g.text(&[glyph], &g.fonts.caption_icons, r, rgb(if on[k] { t.text } else { t.placeholder }), Align::Center);
+        g.text(&[glyph], &g.fonts.caption_icons, r, if on[k] { rgb(t.text) } else { disabled_text(t) }, Align::Center);
     }
     g.text_tabular(&wide(value), &g.fonts.body, rect(minus.right, b.top, plus.left - minus.right, b.bottom - b.top), rgb(t.text), Align::Center);
 }
@@ -541,48 +498,37 @@ pub fn stroke(g: &Gfx, r: D2D_RECT_F, radius: f32, c: D2D1_COLOR_F) {
     g.outline_round(r, radius, c, g.px());
 }
 
-/// The wash behind a text link (a breadcrumb, a path): fades in with the hover.
+/// The wash behind a text link (a breadcrumb, a path): the ghost button's.
 pub fn link_fill(g: &Gfx, r: D2D_RECT_F, hover: f32, pressed: bool) {
-    let a = if pressed { SUBTLE_PRESSED } else { SUBTLE_HOVER * hover };
-    if a > 0.0 {
-        g.fill_round(r, 4.0, rgba(theme::t().ink, a));
+    let step = if pressed { 2.0 } else { hover };
+    if step > 0.0 {
+        g.fill_round(r, R_SMALL, ghost_fill(theme::t(), step));
     }
 }
 
-/// VEIL Transient's states for things like crumbs: pressed, solid accent; hover, the hover fill with an accent
-/// outline (fading out); `on` (its popup is open), the accent tint with the outline. Returns the text colour.
 /// The breadcrumb row's empty space hovered (`h`): a click there edits the path, so the whole row lights, fainter
 /// than a crumb's hover. The last crumb lights with it, drawn over this.
 pub fn crumb_area_frame(g: &Gfx, r: D2D_RECT_F, h: f32) {
-    if h <= 0.0 {
-        return;
+    if h > 0.0 {
+        g.fill_round(r, R_SMALL, ghost_fill(theme::t(), 0.5 * h));
     }
-    let t = theme::t();
-    let tint = theme::mix(t.sidebar, t.accent, 0.1 * theme::glass_dim());
-    surface_over(g, r, 4.0, t.sidebar, D2D1_COLOR_F { a: h, ..tint }, theme::glass_card());
-    stroke(g, r, 4.0, faded(rgb(t.accent), 0.4 * h));
 }
 
+/// A crumb's states: pressed and hovered, the ghost button's; `on` (its popup is open), the accent tint. Returns
+/// the text colour.
 pub fn crumb_frame(g: &Gfx, r: D2D_RECT_F, s: &State, on: bool, idle_text: D2D1_COLOR_F) -> D2D1_COLOR_F {
     let t = theme::t();
-    if s.pressed {
-        g.fill_round(r, 4.0, rgb(t.accent));
-        return rgb(t.on_accent);
-    }
-    // On the explorer's glass card: the column headers' accent-tinted hover at the card's see-through, not the
-    // neutral `hover_fill` laid on opaque (it read flat grey).
     if on {
-        surface(g, r, 4.0, rgb(theme::dim(t.selected, theme::glass_dim())), theme::glass_card());
-        stroke(g, r, 4.0, rgb(t.accent));
-        return rgb(t.text);
+        g.fill_round(r, R_SMALL, on_fill(t));
+        return on_ink(t);
     }
-    if s.hover > 0.0 {
-        let tint = theme::mix(t.sidebar, t.accent, 0.2 * theme::glass_dim());
-        surface_over(g, r, 4.0, t.sidebar, D2D1_COLOR_F { a: s.hover, ..tint }, theme::glass_card());
-        stroke(g, r, 4.0, faded(rgb(t.accent), s.hover));
+    let step = if s.pressed { 2.0 } else { s.hover };
+    if step > 0.0 {
+        g.fill_round(r, R_SMALL, ghost_fill(t, step));
     }
-    let k = s.hover;
-    D2D1_COLOR_F { r: idle_text.r + (rgb(t.text).r - idle_text.r) * k, g: idle_text.g + (rgb(t.text).g - idle_text.g) * k, b: idle_text.b + (rgb(t.text).b - idle_text.b) * k, a: 1.0 }
+    let k = s.hover.max(if s.pressed { 1.0 } else { 0.0 });
+    let to = rgb(t.text);
+    D2D1_COLOR_F { r: idle_text.r + (to.r - idle_text.r) * k, g: idle_text.g + (to.g - idle_text.g) * k, b: idle_text.b + (to.b - idle_text.b) * k, a: 1.0 }
 }
 
 /// A link's text colour: the label colour, warming to the text colour with the hover.
@@ -752,61 +698,27 @@ pub fn selected_fill(k: f32, hover: f32) -> D2D1_COLOR_F {
 /// How far a picked row under the pointer goes toward the accent.
 const SELECTED_LIFT: f32 = 0.12;
 
-/// The accent over a pressed row and over each of several picked, softer than solid; of several,
-/// the one under the pointer and the one pressed are stronger (nothing showed there).
-const SOLID: f32 = 0.6;
-const SOLID_HOVER: f32 = 0.78;
-const SOLID_PRESSED: f32 = 0.92;
-
-/// The fill of one of several picked rows, `k` its fade.
-pub fn solid_fill(k: f32, hover: f32, pressed: bool) -> D2D1_COLOR_F {
-    let a = if pressed { SOLID_PRESSED } else { SOLID + (SOLID_HOVER - SOLID) * hover.clamp(0.0, 1.0) };
-    rgba(theme::t().accent, a * k)
-}
-
-/// The fill of a row pressed that isn't one of several picked.
+/// The wash over a pressed row, picked or not.
 pub fn pressed_fill() -> D2D1_COLOR_F {
-    rgba(theme::t().accent, SOLID)
+    let t = theme::t();
+    rgba(control_ink(t), if t.dark { 0.09 * theme::glass_dim().max(0.6) } else { 0.07 })
 }
 
-/// A row's outline: `cursor` is the keyboard's fade on the row it's at, else 0. At full strength there whatever the
-/// pointer does (hovering a picked row used to dim it), the hover's on any other row; on one of several picked
-/// (`solid`), the text's colour, only at the cursor.
-pub fn row_line(g: &Gfx, r: D2D_RECT_F, radius: f32, cursor: f32, hover: f32, solid: bool) {
-    let t = theme::t();
-    let c = if solid { rgba(t.on_accent, SOLID_LINE * cursor) } else { rgba(t.accent, cursor.max(HOVER_LINE * hover)) };
-    if c.a > 0.0 {
-        stroke(g, r, radius, c);
+/// A row's outline: the keyboard's cursor, `cursor` its fade on the row it's at, else 0. Hovered rows have none
+/// (the controls audit).
+pub fn row_line(g: &Gfx, r: D2D_RECT_F, radius: f32, cursor: f32) {
+    if cursor > 0.0 {
+        stroke(g, r, radius, rgba(theme::t().accent, cursor));
     }
 }
 
-/// The cursor's outline on one of several picked rows.
-const SOLID_LINE: f32 = 0.7;
-
-/// How much of a cut or hidden file shows, and on the solid accent (it came up to full there).
+/// How much of a cut or hidden file shows.
 pub const FADED: f32 = 0.45;
-const FADED_SOLID: f32 = 0.62;
 
-/// A row's opacity on the solid accent, given its own (`FADED` or 1).
-pub fn solid_opacity(faded: f32) -> f32 {
-    if faded < 1.0 { FADED_SOLID } else { 1.0 }
-}
-
-/// The hover tint of rows and headers (the explorer's list, grids, columns, headers, sidebar, an archive's list),
-/// drawn with an accent outline: the sidebar colour lifted toward `ink`, then washed with the accent
-/// (the outline kept, the fill with more contrast; 3.1.125.0's ink alone, no outline, was undone). Under
-/// [`unfocused_select`](theme::unfocused_select)'s 26 % ink, the same on screen with Acrylic on or off. All of it in
-/// the accent's hue, as bright as that mix (`theme::accent_tone`, 2026-12-13: it read grey).
+/// The hover of rows and headers (the explorer's list, grids, columns, headers, sidebar, an archive's list): a
+/// neutral lift of the card (the controls audit, 2026-12-14: no accent outline or wash; blue means picked).
 pub fn hover_tint() -> D2D1_COLOR_F {
     rgb(theme::hover_tone())
-}
-
-/// How strong a hovered row's or header's accent outline is (a tad softer than the full accent).
-const HOVER_LINE: f32 = 0.65;
-
-/// The accent outline round a hovered row or header, `k` its hover fade.
-pub fn hover_line(k: f32) -> D2D1_COLOR_F {
-    rgba(theme::t().accent, HOVER_LINE * k)
 }
 
 // --- Dialogs -----------------------------------------------------------------------------------------
@@ -1241,9 +1153,9 @@ impl TextField {
     /// Draws the box in theme `t`'s colours; `clear` is the clear button's rect and state while it shows.
     /// Returns the caret rect when focused.
     pub fn draw(&mut self, g: &Gfx, r: D2D_RECT_F, t: &Theme, focused: bool, hover: f32, clear: Option<(D2D_RECT_F, State)>) -> Option<D2D_RECT_F> {
-        g.fill_round(r, CONTROL_R, rgb(t.field));
-        let edge = if focused { 1.0 } else { hover * 0.5 };
-        stroke(g, r, CONTROL_R, mix(t.divider, t.accent, edge));
+        // A well with no edge; the accent ring while it has the keys (the controls audit).
+        g.fill_round(r, CONTROL_R, field_fill(t, if focused { 0.0 } else { hover }));
+        field_ring(g, r, CONTROL_R, if focused { 1.0 } else { 0.0 });
         self.draw_text(g, r, t, focused, clear)
     }
 
@@ -1389,8 +1301,8 @@ impl Toast {
         let (ox, oy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
         g.push_fade(opacity, scale, ox, oy);
         shadow(g, r, 8.0);
-        g.fill_round(r, 8.0, rgb(raised.popup));
-        stroke(g, r, 8.0, rgb(raised.divider));
+        g.fill_round(r, R_SURFACE, rgb(raised.popup));
+        stroke(g, r, R_SURFACE, rgb(raised.divider));
         label(g, &self.text, font, r, rgb(raised.text), Align::Center);
         g.pop_fade();
     }
@@ -1962,9 +1874,9 @@ impl<A: Copy> Menu<A> {
         let raised = theme::raised();
         g.push_fade(e, 0.94 + 0.06 * e, self.origin.0, self.origin.1);
         let panel = self.bounds();
-        shadow(g, panel, 8.0);
-        g.fill_round(panel, 8.0, rgb(raised.popup));
-        stroke(g, panel, 8.0, rgb(raised.divider));
+        shadow(g, panel, R_SURFACE);
+        g.fill_round(panel, R_SURFACE, rgb(raised.popup));
+        stroke(g, panel, R_SURFACE, rgb(raised.divider));
         let icons = icon_column(&self.entries);
         let checks = self.entries.iter().any(|e| matches!(e, Entry::Item(i) if i.check.is_some()));
         let label_x = if icons { MENU_LABEL_X_ICONS } else { MENU_LABEL_X };
@@ -1979,11 +1891,11 @@ impl<A: Copy> Menu<A> {
                     let open = self.sub.as_ref().is_some_and(|(k, _)| *k == i);
                     let hot = hover == Some(i) || open || (hover.is_none() && self.cursor == Some(i));
                     if hot {
-                        g.fill_round(row, 4.0, rgb(raised.accent));
+                        g.fill_round(row, R_SMALL, ghost_fill(raised, 1.0));
                     }
-                    let fg = if hot { rgb(raised.on_accent) } else { rgb(raised.text) };
+                    let fg = rgb(raised.text);
                     if let Some(glyph) = glyph {
-                        g.text(&[*glyph], &g.fonts.body_icons, rect(panel.left + MENU_ICON_X, y, 16.0, menu_row()), if hot { fg } else { rgb(raised.icon) }, Align::Center);
+                        g.text(&[*glyph], &g.fonts.body_icons, rect(panel.left + MENU_ICON_X, y, 16.0, menu_row()), rgb(raised.icon), Align::Center);
                     }
                     label(g, text, &g.fonts.body, rect(panel.left + label_x, y, self.width - label_x - 30.0, menu_row()), fg, Align::Left);
                     g.text(&[0xE76C], &g.fonts.caption_icons, rect(panel.right - 27.0, y, 16.0, menu_row()), fg, Align::Center);
@@ -2008,9 +1920,9 @@ impl<A: Copy> Menu<A> {
                     // corners the menu's, a divider along its foot, then the menu's top padding to the first row.
                     let b = Self::field_box_at(panel, i, y, self.width);
                     g.push_clip(b);
-                    g.fill_round(rect(b.left, b.top, b.right - b.left, b.bottom - b.top + 10.0), 8.0, rgb(raised.field));
+                    g.fill_round(rect(b.left, b.top, b.right - b.left, b.bottom - b.top + 10.0), R_SURFACE, rgb(raised.field));
                     // The menu's outline again over it (the fill covered its top and sides).
-                    stroke(g, panel, 8.0, rgb(raised.divider));
+                    stroke(g, panel, R_SURFACE, rgb(raised.divider));
                     g.pop_clip();
                     g.hline(panel.left + 1.0, g.snap(b.bottom) - g.px(), self.width - 2.0, rgb(raised.divider));
                     g.text(&[0xE721], &g.fonts.body_icons, rect(panel.left + MENU_ICON_X, b.top, 16.0, b.bottom - b.top), rgb(raised.icon), Align::Center);
@@ -2067,18 +1979,20 @@ impl<A: Copy> Menu<A> {
             if it.locked {
                 let dim = if lit { LOCKED_HOVER } else { LOCKED_DIM };
                 if lit {
-                    g.fill_round(row, 4.0, rgb(raised.hover_fill));
+                    g.fill_round(row, R_SMALL, ghost_fill(raised, 1.0));
                 }
                 g.push_fade(dim, 1.0, 0.0, 0.0);
             }
-            if hot {
-                g.fill_round(row, 4.0, rgb(raised.accent));
-            } else if it.current {
-                g.fill_round(row, 4.0, rgb(raised.selected));
-                stroke(g, row, 4.0, rgb(raised.accent));
+            // The row under the pointer or the keys: the ghost wash; the current choice: the accent tint (the
+            // controls audit, 2026-12-14: no solid accent rows).
+            if it.current {
+                g.fill_round(row, R_SMALL, on_fill(raised));
             }
-            let fg = if hot {
-                rgb(raised.on_accent)
+            if hot {
+                g.fill_round(row, R_SMALL, ghost_fill(raised, 1.0));
+            }
+            let fg = if it.current && it.enabled {
+                on_ink(raised)
             } else if it.enabled {
                 rgb(raised.text)
             } else {
@@ -2091,7 +2005,7 @@ impl<A: Copy> Menu<A> {
             } else if matches!(shell, Some(crate::shell_icons::Lookup::Pending)) {
                 // Loading: nothing yet (it redraws when it arrives).
             } else if let Some(glyph) = it.glyph {
-                let ic = if hot || !it.enabled { fg } else { it.tint.map_or(rgb(raised.icon), rgb) };
+                let ic = if !it.enabled || it.current { fg } else { it.tint.map_or(rgb(raised.icon), rgb) };
                 if glyph == 0xEA3B && it.tint.is_some() {
                     let c = it.tint.map_or(fg, rgb);
                     g.fill_round(rect(panel.left + MENU_ICON_X + 3.0, y + (menu_row() - 10.0) / 2.0, 10.0, 10.0), 5.0, c);
@@ -2105,14 +2019,13 @@ impl<A: Copy> Menu<A> {
                 let b = rect(panel.right - 11.0 - 16.0, y + (menu_row() - 16.0) / 2.0, 16.0, 16.0);
                 match it.check {
                     Some(true) => {
-                        let on = if hot { rgb(raised.on_accent) } else { faded(rgb(raised.accent), if it.enabled { 1.0 } else { 0.45 }) };
-                        g.fill_round(b, 4.0, on);
-                        let tick = if hot { rgb(raised.accent) } else { rgb(raised.on_accent) };
+                        g.fill_round(b, R_SMALL, faded(rgb(raised.accent), if it.enabled { 1.0 } else { 0.45 }));
+                        let tick = rgb(raised.on_accent);
                         // Drawn, not the font's tick: a heavier stroke.
                         let (x, y) = (b.left, b.top);
                         g.polyline(&[(x + 4.2, y + 8.3), (x + 6.9, y + 11.0), (x + 11.9, y + 5.6)], tick, 1.9);
                     }
-                    Some(false) => stroke(g, b, 4.0, if hot { rgb(raised.on_accent) } else { rgb(raised.divider) }),
+                    Some(false) => g.fill_round(b, R_SMALL, track_fill(raised, if hot { 0.5 } else { 0.0 })),
                     None => {}
                 }
                 right = b.left - 8.0;
@@ -2122,7 +2035,7 @@ impl<A: Copy> Menu<A> {
                 right = star_x - 10.0;
             }
             if let Some(a) = it.accel {
-                let hc = if hot { faded(rgb(raised.on_accent), 0.8) } else { rgb(raised.label) };
+                let hc = rgb(raised.label);
                 label(g, a, &g.fonts.caption, rect(right - 200.0, y, 200.0, menu_row()), hc, Align::Right);
             }
             if it.locked {
@@ -2151,15 +2064,11 @@ impl<A: Copy> Menu<A> {
 
 // --- Drop-down, switch, theme chip -------------------------------------------------------------------
 
-/// A closed drop-down: the value and a chevron in a field-styled box, its outline warming to the accent on
-/// hover or while its menu is open.
+/// A closed drop-down: the value and a chevron in a tonal box, a step stronger while hovered or its menu is open.
 pub fn dropdown(g: &Gfx, r: D2D_RECT_F, value: &str, s: &State, open: bool) {
     let t = theme::t();
-    // Dark themes: well under the card it sits on, as the light themes' white field stands out above theirs
-    // (it was barely darker than the row).
-    let fill = rgb(control_fill(t));
-    g.fill_round(r, CONTROL_R, fill);
-    stroke(g, r, CONTROL_R, mix(control_line(), t.accent, if open { 1.0 } else { s.hover }));
+    let step = if s.pressed { 2.0 } else if open { 1.0 } else { s.hover };
+    g.fill_round(r, CONTROL_R, control_fill_at(t, step));
     label(g, value, &g.fonts.body, rect(r.left + 10.0, r.top, (r.right - r.left - 34.0).max(0.0), r.bottom - r.top), rgb(t.text), Align::Left);
     g.text(&[0xE70D], &g.fonts.caption_icons, rect(r.right - 28.0, r.top, 20.0, r.bottom - r.top), rgb(t.text), Align::Center);
 }
@@ -2208,14 +2117,37 @@ pub fn pointer_glow(g: &Gfx, r: D2D_RECT_F, radius: f32, mouse: (f32, f32), colo
     }
 }
 
+/// A switch's knob: 14 DIPs, 3 in from the track's ends, `on` 0..1 along it; pressed, it stretches 4 DIPs toward
+/// where it will go.
+fn switch_knob(g: &Gfx, r: D2D_RECT_F, on: f32, pressed: bool, c: D2D1_COLOR_F) {
+    let w = if pressed { 18.0 } else { 14.0 };
+    let x = r.left + 3.0 + (SWITCH_W - 6.0 - w) * on;
+    g.fill_round(rect(x, r.top + 3.0, w, 14.0), 7.0, c);
+}
+
+/// The knob's colour on a track that's off: the text's on the dark themes, white on the light ones.
+fn knob_off(t: &Theme) -> u32 {
+    if t.dark { t.text } else { 0xFFFFFF }
+}
+
 /// A locked Looker Pro setting's switch (Settings, free Looker): off, its hover grey rather than the accent.
 pub fn locked_switch(g: &Gfx, r: D2D_RECT_F, hover: f32) {
     let t = theme::t();
     let r = snapped(g, r);
-    g.fill_round(r, 10.0, mix(control_fill(t), t.hover_fill, hover));
-    stroke(g, r, 10.0, mix(control_line(), t.label, 0.55 * hover));
-    let knob = rect(r.left + 4.0, r.top + 4.0, 12.0, 12.0);
-    g.fill_round(knob, 6.0, mix(t.label, t.text, 0.4 * hover));
+    g.fill_round(r, 10.0, track_fill(t, 0.5 * hover));
+    switch_knob(g, r, 0.0, false, mix(knob_off(t), t.label, 0.5 - 0.3 * hover));
+}
+
+/// The track of a switch: off, `track_fill`; on, the accent (a touch lighter hovered, deeper pressed), `on` 0..1.
+fn switch_track(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State, t: &Theme) {
+    let off = track_fill(t, if s.pressed { 2.0 } else { s.hover });
+    if on < 1.0 {
+        g.fill_round(r, 10.0, off);
+    }
+    if on > 0.0 {
+        let acc = if s.pressed { mix(t.accent, 0x000000, 0.16) } else { mix(t.accent, 0xFFFFFF, 0.14 * s.hover) };
+        g.fill_round(r, 10.0, D2D1_COLOR_F { a: on, ..acc });
+    }
 }
 
 /// A Looker Pro setting's switch with Pro on: on, its track is the Looker Pro button's beam
@@ -2224,44 +2156,28 @@ pub fn locked_switch(g: &Gfx, r: D2D_RECT_F, hover: f32) {
 pub fn pro_toggle_switch(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State, stops: &[u32]) {
     let t = theme::t();
     let r = snapped(g, r);
-    g.fill_round(r, 10.0, mix(control_fill(t), t.hover_fill, s.hover));
     if on < 1.0 {
-        stroke(g, r, 10.0, faded(mix(control_line(), t.accent, s.hover), 1.0 - on));
+        g.fill_round(r, 10.0, track_fill(t, if s.pressed { 2.0 } else { s.hover }));
     }
     if on > 0.0 && stops.len() > 1 {
         let last = (stops.len() - 1) as f32;
         let st: Vec<(f32, D2D1_COLOR_F)> = stops.iter().enumerate().map(|(i, &c)| (i as f32 / last, faded(mix(c, 0xFFFFFF, 0.16 * s.hover), on))).collect();
         g.fill_gradient_round(r, 10.0, true, &st);
-        if s.hover > 0.0 {
-            let w = 1.5;
-            let inner = rect(r.left + w / 2.0, r.top + w / 2.0, r.right - r.left - w, r.bottom - r.top - w);
-            g.outline_round(inner, 10.0 - w / 2.0, rgba(0xFFFFFF, 0.5 * on * s.hover), w);
-        }
     }
-    let knob = rect(r.left + 4.0 + 16.0 * on, r.top + 4.0, 12.0, 12.0);
-    g.fill_round(knob, 6.0, mix(t.label, 0xFFFFFF, on));
+    let knob = mix(knob_off(t), 0xFFFFFF, on);
+    switch_knob(g, r, on, s.pressed, knob);
 }
 
+/// A switch's track and knob in `r` (36 x 20), `on` eased 0..1 so the knob slides and the track fills: off, the
+/// track ink; on, the accent. No outline either way (the controls audit).
 pub fn toggle_switch(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State) {
     let t = theme::t();
     let r = snapped(g, r);
-    // Off, the buttons' fill (it was the lighter track grey).
-    let off = mix(control_fill(t), t.hover_fill, s.hover);
-    // On, the accent lightens under the pointer (only switches that were off showed a hover).
-    let acc = mix(t.accent, t.on_accent, 0.16 * s.hover);
-    let fill = D2D1_COLOR_F { r: off.r + (acc.r - off.r) * on, g: off.g + (acc.g - off.g) * on, b: off.b + (acc.b - off.b) * on, a: 1.0 };
-    g.fill_round(r, 10.0, fill);
-    if on < 1.0 {
-        stroke(g, r, 10.0, faded(mix(control_line(), t.accent, s.hover), 1.0 - on));
-    }
-    // On, hovered: a thicker light edge with the lighter fill, so the hover reads.
-    if on > 0.0 && s.hover > 0.0 {
-        let w = 1.5;
-        let inner = rect(r.left + w / 2.0, r.top + w / 2.0, r.right - r.left - w, r.bottom - r.top - w);
-        g.outline_round(inner, 10.0 - w / 2.0, faded(mix(t.accent, t.on_accent, 0.55), on * s.hover), w);
-    }
-    let knob = rect(r.left + 4.0 + 16.0 * on, r.top + 4.0, 12.0, 12.0);
-    g.fill_round(knob, 6.0, mix(t.label, t.on_accent, on));
+    switch_track(g, r, on, s, t);
+    let off = rgb(knob_off(t));
+    let onc = rgb(t.on_accent);
+    let c = D2D1_COLOR_F { r: off.r + (onc.r - off.r) * on, g: off.g + (onc.g - off.g) * on, b: off.b + (onc.b - off.b) * on, a: 1.0 };
+    switch_knob(g, r, on, s.pressed, c);
 }
 
 /// A boxed button with a glyph before its label, both centred (an empty label: just the glyph).
@@ -2303,8 +2219,8 @@ pub fn tooltip(g: &Gfx, text: &str, anchor: D2D_RECT_F, bounds: D2D_RECT_F) {
     }
     x = x.clamp(bounds.left + 4.0, (bounds.right - w - 4.0).max(bounds.left + 4.0));
     let r = rect(g.snap(x), g.snap(y), w, h);
-    g.fill_round(r, 5.0, rgb(raised.popup));
-    stroke(g, r, 5.0, rgb(raised.divider));
+    g.fill_round(r, CONTROL_R, rgb(raised.popup));
+    stroke(g, r, CONTROL_R, rgb(raised.divider));
     for (i, l) in lines.iter().enumerate() {
         let top = r.top + 4.0 + LINE_H * i as f32;
         let fg = if i == 0 { raised.text } else { raised.label };

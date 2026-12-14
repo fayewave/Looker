@@ -1152,12 +1152,11 @@ impl App {
             let hov = self.state(id, open).hover;
             // The picked section's tile is accent-tinted, as a button that's on; hover a neutral grey.
             if hov > 0.0 && on < 1.0 {
-                // Light themes: a wash of the text's colour (their button grey was barely there on the card).
-                let fill = if t.dark { gfx::rgba(t.button, hov * (1.0 - on)) } else { gfx::rgba(t.text, 0.08 * hov * (1.0 - on)) };
-                g.fill_round(r, 5.0, fill);
+                g.fill_round(r, ui::CONTROL_R, ui::ghost_fill(t, hov * (1.0 - on)));
             }
             if on > 0.0 {
-                g.fill_round(r, 5.0, gfx::rgba(t.selected, on));
+                let c = ui::on_fill(t);
+                g.fill_round(r, ui::CONTROL_R, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: c.a * on, ..c });
             }
             // Looker Pro's button: a rainbow light riding its edge (beam.rs), under its label. Not
             // once Pro is on (the tick says it); the page's PRO letters still need the beam's timer.
@@ -1472,7 +1471,7 @@ impl App {
             let c = rect(g.snap(c.left), g.snap(c.top), w, w);
             let picked = chosen == id;
             let bw = if picked { 2.0 } else { g.px() };
-            let edge = if picked { rgb(card.accent) } else { theme::mix(ui::control_line(), card.label, 0.6 * st.hover) };
+            let edge = if picked { rgb(card.accent) } else { theme::mix(card.divider, card.label, 0.6 * st.hover) };
             if locked {
                 g.push_fade(dim, 1.0, 0.0, 0.0);
             }

@@ -211,9 +211,10 @@ impl App {
         }
     }
 
-    /// The zoom control and the panel switches are each one box of segments.
+    /// Every group is one capsule of bare buttons (the controls audit), but Save, a primary
+    /// button of its own.
     pub(super) fn tool_joined(t: Tool) -> bool {
-        matches!(Self::tool_group(t), 2 | 5 | 11)
+        Self::tool_group(t) != 4
     }
 
     pub(super) fn tool_rects(&self) -> Vec<(Tool, u16, D2D_RECT_F)> {
@@ -338,12 +339,16 @@ impl App {
         }
     }
 
-    /// A joined toolbar button that shows a panel: on while it shows.
+    /// A toolbar button that's on: a panel's while it shows, a drop-down's while its menu is open, Filter while a
+    /// filter narrows what's shown (so it's never forgotten).
     fn tool_on(&self, t: Tool) -> bool {
         match t {
             Tool::Info => self.info_shown(),
             Tool::Strip => self.strip_shown(),
             Tool::Explorer => self.explorer_shown(),
+            Tool::Sort => matches!(self.menu, Some((menus::MenuKind::Sort, _))),
+            Tool::Filter => self.viewer_filtered() || matches!(self.menu, Some((menus::MenuKind::FilterMenu, _))),
+            Tool::More => matches!(self.menu, Some((menus::MenuKind::More, _))),
             _ => false,
         }
     }
@@ -1210,6 +1215,8 @@ impl App {
                         let level = if self.photo_up() { format!("{:.0}%", self.view.zoom_percent()) } else { "\u{2013}".into() };
                         g.text_tabular(&wide(&level), &g.fonts.body, r, fg, Align::Center);
                     }
+                } else if tool == Tool::Sort {
+                    self.draw_sort_label(g, r, glyph, fg);
                 } else {
                     g.text(&[glyph], &g.fonts.icons, r, fg, Align::Center);
                 }
@@ -1234,16 +1241,7 @@ impl App {
             };
             let fg = ui::acrylic_frame(g, r, kind, &st);
             if tool == Tool::Sort {
-                // Icon, label and chevron from the left, the same padding at both ends (the chevron a pixel right:
-                // its ink sits that far in from its cell). A narrow window drops the label.
-                let pad = if r.right - r.left >= SORT_LABEL_W { 12.0 } else { 14.0 };
-                g.text(&[glyph], &g.fonts.icons, rect(r.left + pad, r.top, 16.0, BUTTON_H), fg, Align::Center);
-                let chevron = r.right - pad - 12.0 + 1.0;
-                if r.right - r.left >= SORT_LABEL_W {
-                    let x = r.left + pad + 16.0 + 6.0;
-                    g.text(&wide(self.sort_label()), &g.fonts.body, rect(x, r.top, (chevron - 4.0 - x).max(0.0), BUTTON_H), fg, Align::Left);
-                }
-                g.text(&[0xE70D], &g.fonts.caption_icons, rect(chevron, r.top, 12.0, BUTTON_H), fg, Align::Center);
+                self.draw_sort_label(g, r, glyph, fg);
             } else {
                 g.text(&[glyph], &g.fonts.icons, r, fg, Align::Center);
             }
@@ -1259,6 +1257,19 @@ impl App {
             let enabled = tools.iter().any(|(x, _, _)| Self::tool_group(*x) == group && self.tool_enabled(*x));
             ui::group_edges(g, b, &segs, enabled, true);
         }
+    }
+
+    /// Sort's icon, label and chevron from the left, the same padding at both ends (the chevron a pixel right: its
+    /// ink sits that far in from its cell). A narrow window drops the label.
+    fn draw_sort_label(&self, g: &Gfx, r: D2D_RECT_F, glyph: u16, fg: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
+        let pad = if r.right - r.left >= SORT_LABEL_W { 12.0 } else { 14.0 };
+        g.text(&[glyph], &g.fonts.icons, rect(r.left + pad, r.top, 16.0, BUTTON_H), fg, Align::Center);
+        let chevron = r.right - pad - 12.0 + 1.0;
+        if r.right - r.left >= SORT_LABEL_W {
+            let x = r.left + pad + 16.0 + 6.0;
+            g.text(&wide(self.sort_label()), &g.fonts.body, rect(x, r.top, (chevron - 4.0 - x).max(0.0), BUTTON_H), fg, Align::Left);
+        }
+        g.text(&[0xE70D], &g.fonts.caption_icons, rect(chevron, r.top, 12.0, BUTTON_H), fg, Align::Center);
     }
 
     /// The toolbar's zoom level clicked: fit or 100 % about the middle of the photo's area.

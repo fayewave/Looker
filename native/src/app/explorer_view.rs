@@ -819,10 +819,10 @@ impl App {
                 g.fill_round(hb, 4.0, hover_tint);
                 ui::stroke(g, hb, 4.0, rgb(t.accent));
             } else if pressed {
-                g.fill_round(hb, 4.0, rgb(t.accent));
+                ui::surface(g, hb, 4.0, hover_tint, theme::glass_card());
+                g.fill_round(hb, 4.0, ui::pressed_fill());
             } else if hovered {
                 ui::surface(g, hb, 4.0, hover_tint, theme::glass_card());
-                ui::stroke(g, hb, 4.0, ui::hover_line(1.0));
             }
             let sorted = match xsort {
                 Some((k, d)) => (k == c.kind).then_some(d),
@@ -921,16 +921,11 @@ impl App {
             let selected = self.explorer.is_selected(&r.path);
             let cursor = self.explorer.cursor.as_deref().is_some_and(|c| explorer::same_path(c, &r.path));
             let is_target = false;
-            // VEIL Transient's row states: pressed, solid accent with white text; selected, the accent-tinted fill;
-            // hovered, the hover tint with an accent outline; the cursor outlined.
+            // Row states (the controls audit): picked, the accent tint (one or several alike);
+            // hovered, a neutral lift; pressed, a wash over either; the keyboard's cursor outlined.
             let hovered = self.hover == Some(Hit::ExplorerRow(vi)) && target.is_none();
             let hover = self.fades.hover(Hit::ExplorerRow(vi), hovered);
             let lit = hovered && self.pressed == Some(Hit::ExplorerRow(vi)) && !self.explorer.row_drag.as_ref().is_some_and(|d| d.active);
-            // Several selected (VEIL Transient's): each of them solid accent with white text (icons kept),
-            // easing in and out, a pixel apart so a run of them still reads as rows.
-            // (Solid only with the keyboard: without, each as one picked is.)
-            let solid = self.fades.get(Hit::RowSolid(vi), selected && self.explorer.selected.len() > 1) * keys;
-            let fr = D2D_RECT_F { bottom: row.bottom - g.px(), ..row };
             if self.launching(&r.path) {
                 burst = Some(row);
             }
@@ -938,30 +933,22 @@ impl App {
             if vi % 2 == 1 {
                 ui::surface(g, row, 4.0, rgb(t.stripe), theme::glass_card());
             }
-            if lit && solid <= 0.5 {
-                g.fill_round(row, 4.0, ui::pressed_fill());
-            } else if solid > 0.01 {
-                if solid < 0.99 && selected {
-                    ui::surface(g, fr, 4.0, ui::selected_fill(keys, hover), theme::glass_card());
-                }
-                g.fill_round(fr, 4.0, ui::solid_fill(solid, hover, lit));
-            } else if selected || is_target {
+            if selected || is_target {
                 ui::surface(g, row, 4.0, if is_target { rgb(theme::dim(t.selected, theme::glass_dim())) } else { ui::selected_fill(keys, hover) }, theme::glass_card());
             } else if hover > 0.0 {
                 ui::surface_over(g, row, 4.0, base, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_card());
             }
-            let at_cursor = if cursor { keys } else { 0.0 };
-            if solid > 0.5 {
-                ui::row_line(g, fr, 4.0, at_cursor, hover, true);
-            } else if is_target {
-                ui::stroke(g, row, 4.0, rgb(t.accent));
-            } else if !lit {
-                ui::row_line(g, row, 4.0, at_cursor, hover, false);
+            if lit {
+                g.fill_round(row, 4.0, ui::pressed_fill());
             }
-            let lit = lit || solid > 0.5;
+            let at_cursor = if cursor { keys } else { 0.0 };
+            if is_target {
+                ui::stroke(g, row, 4.0, rgb(t.accent));
+            } else {
+                ui::row_line(g, row, 4.0, at_cursor);
+            }
             let faded = if r.hidden || self.explorer.is_cut(&r.path) { ui::FADED } else { 1.0 };
-            // On the solid accent everything is white.
-            let ink = |c: u32| if lit { gfx::rgba(t.on_accent, ui::solid_opacity(faded)) } else { gfx::rgba(c, faded) };
+            let ink = |c: u32| gfx::rgba(c, faded);
             let RowLook { badge, is_audio, is_text, .. } = row_look(&r, icon_h);
             if r.kind == Kind::Image && !is_audio {
                 if !is_text {
@@ -1015,7 +1002,7 @@ impl App {
                 if squeezed {
                     g.push_clip(rect(x, row.top, w.max(0.0), rh));
                 }
-                self.draw_row_icon(g, &r, ib, lit, faded, meta.as_ref());
+                self.draw_row_icon(g, &r, ib, false, faded, meta.as_ref());
                 if squeezed {
                     g.pop_clip();
                 }
@@ -1140,11 +1127,11 @@ impl App {
     pub(super) fn draw_row_icon_sized(&mut self, g: &Gfx, r: &explorer::Row, ib: D2D_RECT_F, lit: bool, faded: f32, meta: Option<&Meta>, cap: f32) {
         let t = theme::t();
         let icon_h = ib.bottom - ib.top;
-        let ink = |c: u32| if lit { gfx::rgba(t.on_accent, ui::solid_opacity(faded)) } else { gfx::rgba(c, faded) };
+        let ink = |c: u32| if lit { gfx::rgba(t.on_accent, 1.0) } else { gfx::rgba(c, faded) };
         let RowLook { badge, moving_picture, is_audio, is_text } = row_look(r, icon_h);
         let mut drew = false;
         let type_dip = if icon_h >= 32.0 { icon_h.min(cap).floor() } else { SHELL_ICON };
-        let type_opacity = if lit { ui::solid_opacity(faded) } else { faded.max(0.8) };
+        let type_opacity = if lit { 1.0 } else { faded.max(0.8) };
         if is_text {
             // Windows' icon for the type, rather than a picture of the page.
             drew = shell_icon_at(g, &file_icon(r), ib, type_dip, type_opacity, lit.then_some(t.on_accent));
@@ -1174,7 +1161,7 @@ impl App {
             // Windows' icon; on the solid accent recoloured white, as VEIL Transient does a picked folder. Big cells get it
             // big (the jumbo list goes to 256).
             let dip = if cap > 48.0 && icon_h >= 32.0 { icon_h.min(cap).floor() } else { SHELL_ICON };
-            drew = shell_icon_at(g, &row_icon(r), ib, dip, if lit { ui::solid_opacity(faded) } else { faded }, lit.then_some(t.on_accent));
+            drew = shell_icon_at(g, &row_icon(r), ib, dip, if lit { 1.0 } else { faded }, lit.then_some(t.on_accent));
         }
         if !drew {
             let (glyph, tint) = match r.kind {
@@ -1341,11 +1328,11 @@ impl App {
         // Text in it but not the keys: the outline stays lit, so it's plain the list is filtered.
         let has_text = !self.explorer.filter.edit.units().is_empty();
         let active = self.fades.get(Hit::FilterActive, has_text && !focused);
-        ui::shadow(g, fr, 9.0);
-        ui::surface(g, fr, 9.0, rgb(t.pane), theme::glass_pane());
-        let edge = theme::mix(t.divider, t.accent, lit.max(active * 0.85).max(hover * 0.5));
-        let edge = if theme::glass() { windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: theme::glass_card(), ..edge } } else { edge };
-        g.copy_blend(|| ui::stroke(g, fr, 9.0, edge));
+        // A well with no edge; the accent ring with the keys, fainter while it filters without them (the controls
+        // audit).
+        ui::surface(g, fr, ui::CONTROL_R, rgb(t.pane), theme::glass_pane());
+        g.fill_round(fr, ui::CONTROL_R, ui::field_fill(t, hover * (1.0 - lit)));
+        ui::field_ring(g, fr, ui::CONTROL_R, lit.max(active * 0.6));
         let h = fr.bottom - fr.top;
         if k > 0.005 {
             g.push_fade(k, 1.0, 0.0, 0.0);
@@ -1387,12 +1374,10 @@ impl App {
                 }
             }
             let open = matches!(self.menu, Some((super::menus::MenuKind::FilterMenu, _)));
-            let ffg = ui::button_frame(g, funnel, ui::Kind::Subtle, &ui::State { pressed: open || fst.pressed, ..fst });
-            // Outlined in the accent while one of its filters is on, as the toolbar's lit Filter.
-            if filtering && !(open || fst.pressed) {
-                ui::stroke(g, funnel, 4.0, rgb(t.accent));
-            }
-            let fcol = if filtering { rgb(t.accent) } else if fst.hover > 0.0 { ffg } else { rgb(t.label) };
+            // On while one of its filters is, as the toolbar's lit Filter.
+            let kind = if filtering { ui::Kind::Toggle(true) } else { ui::Kind::Subtle };
+            let ffg = ui::button_frame(g, funnel, kind, &ui::State { pressed: open || fst.pressed, ..fst });
+            let fcol = if filtering || fst.hover > 0.0 { ffg } else { rgb(t.label) };
             g.text(&[0xE71C], &g.fonts.small_icons, funnel, fcol, Align::Center);
             g.pop_clip();
             g.pop_fade();
@@ -1779,13 +1764,13 @@ impl App {
                     let hovered = self.hover == Some(hid) && drag.is_none() && target.is_none();
                     let hover = self.fades.hover(hid, hovered);
                     let pressed = hovered && self.pressed == Some(hid);
-                    if pressed {
-                        g.fill_round(box_, 4.0, rgb(t.accent));
-                    } else if hover > 0.0 {
+                    if hover > 0.0 {
                         ui::surface_over(g, box_, 4.0, t.pane, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_pane());
-                        ui::stroke(g, box_, 4.0, ui::hover_line(hover));
                     }
-                    let (c, chev) = if pressed { (t.on_accent, t.on_accent) } else if hovered { (t.text, t.label) } else { (t.label, t.placeholder) };
+                    if pressed {
+                        g.fill_round(box_, 4.0, ui::pressed_fill());
+                    }
+                    let (c, chev) = if hovered { (t.text, t.label) } else { (t.label, t.placeholder) };
                     // The section's icon a size up from the text's (12 read small beside the
                     // rows' 16 DIP icons).
                     g.text(&[it.glyph], &g.fonts.body_icons, rect(hr.left, hr.top, 16.0, row_h()), rgb(c), Align::Center);
@@ -1824,9 +1809,6 @@ impl App {
                         }
                     } else if hover > 0.0 {
                         ui::surface_over(g, row, 4.0, t.pane, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_pane());
-                    }
-                    if hover > 0.0 && !is_target {
-                        ui::stroke(g, row, 4.0, ui::hover_line(hover));
                     }
                     let x = row.left + 4.0 + (it.depth.saturating_sub(1)) as f32 * 14.0;
                     if let Some(node) = &it.node {
@@ -1987,8 +1969,8 @@ impl App {
         let fr = rect(x + 8.0, y + 8.0, up.left - 8.0 - (x + 8.0), 28.0);
         self.hits.add(Hit::ExplorerPath, fr);
         let focused = self.explorer.field == Some(EField::Path);
-        g.fill_round(fr, ui::CONTROL_R, rgb(raised.field));
-        ui::stroke(g, fr, ui::CONTROL_R, theme::mix(raised.divider, raised.accent, if focused { 1.0 } else { 0.0 }));
+        g.fill_round(fr, ui::CONTROL_R, ui::field_fill(raised, 0.0));
+        ui::field_ring(g, fr, ui::CONTROL_R, if focused { 1.0 } else { 0.0 });
         g.text(&[0xE8B7], &g.fonts.small_icons, rect(fr.left + 4.0, fr.top, 20.0, 28.0), rgb(raised.placeholder), Align::Center);
         let clear = (!empty).then(|| {
             let cr = ui::TextField::clear_rect(fr);
@@ -2032,11 +2014,10 @@ impl App {
             let row = rect(list.left, list.top + k as f32 * popup_row() - scroll, list.right - list.left, popup_row());
             self.hits.add(Hit::CrumbPopupRow(k), D2D_RECT_F { top: row.top.max(list.top), bottom: row.bottom.min(list.bottom), ..row });
             let hover = self.fades.hover(Hit::CrumbPopupRow(k), self.hover == Some(Hit::CrumbPopupRow(k)));
-            if cursor == Some(k) {
-                g.fill_round(row, 4.0, rgb(raised.selected));
-                ui::stroke(g, row, 4.0, rgb(raised.accent));
-            } else if hover > 0.0 {
-                g.fill_round(row, 4.0, gfx::rgba(raised.hover_fill, hover));
+            // As a menu's rows: the ghost wash under the pointer or the keys.
+            let lit = if cursor == Some(k) { 1.0 } else { hover };
+            if lit > 0.0 {
+                g.fill_round(row, ui::R_SMALL, ui::ghost_fill(raised, lit));
             }
             let ir = rect(row.left + 8.0, row.top, 18.0, popup_row());
             // Each row's icon as the list shows it (files all had the one placeholder glyph).

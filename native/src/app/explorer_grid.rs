@@ -424,31 +424,23 @@ impl App {
             let hovered = self.hover == Some(Hit::ExplorerRow(vi)) && target.is_none();
             let hover = self.fades.hover(Hit::ExplorerRow(vi), hovered);
             let pressed = hovered && self.pressed == Some(Hit::ExplorerRow(vi)) && !self.explorer.row_drag.as_ref().is_some_and(|d| d.active);
-            let solid = self.fades.get(Hit::RowSolid(vi), selected && self.explorer.selected.len() > 1) * keys;
             let is_target = target.as_deref().is_some_and(|p| explorer::same_path(p, &r.path));
-            if pressed && solid <= 0.5 {
-                g.fill_round(shape, 5.0, ui::pressed_fill());
-            } else if solid > 0.01 {
-                if solid < 0.99 && selected {
-                    ui::surface(g, shape, 5.0, ui::selected_fill(keys, hover), theme::glass_card());
-                }
-                g.fill_round(shape, 5.0, ui::solid_fill(solid, hover, pressed));
-            } else if selected || is_target {
+            if selected || is_target {
                 ui::surface(g, shape, 5.0, if is_target { rgb(theme::dim(t.selected, theme::glass_dim())) } else { ui::selected_fill(keys, hover) }, theme::glass_card());
             } else if hover > 0.0 {
                 ui::surface_over(g, shape, 5.0, t.sidebar, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_card());
             }
-            let lit = pressed || solid > 0.5;
+            if pressed {
+                g.fill_round(shape, 5.0, ui::pressed_fill());
+            }
             let at_cursor = if cursor { keys } else { 0.0 };
-            if solid > 0.5 {
-                ui::row_line(g, shape, 5.0, at_cursor, hover, true);
-            } else if is_target {
+            if is_target {
                 ui::stroke(g, shape, 5.0, rgb(t.accent));
-            } else if !lit {
-                ui::row_line(g, shape, 5.0, at_cursor, hover, false);
+            } else {
+                ui::row_line(g, shape, 5.0, at_cursor);
             }
             let faded = if r.hidden || self.explorer.is_cut(&r.path) { ui::FADED } else { 1.0 };
-            let ink = |c: u32| if lit { gfx::rgba(t.on_accent, ui::solid_opacity(faded)) } else { gfx::rgba(c, faded) };
+            let ink = |c: u32| gfx::rgba(c, faded);
             let meta = self.explorer.meta.get(&explorer::norm(&r.path)).cloned();
             let renaming = self.explorer.rename.as_ref().is_some_and(|(p, _)| explorer::same_path(p, &r.path));
             // Where the picture and the name go in this view.
@@ -480,7 +472,7 @@ impl App {
                 }
             }
             let cap = if matches!(layout, Layout::Icons(_) | Layout::Tiles) { 256.0 } else { 48.0 };
-            self.draw_row_icon_sized(g, &r, ib, lit, faded, meta.as_ref(), cap);
+            self.draw_row_icon_sized(g, &r, ib, false, faded, meta.as_ref(), cap);
             if renaming {
                 // Beside an icon (not under one) its text starts where the name was.
                 let pad = if matches!(layout, Layout::Icons(_)) { 2.0 } else { crate::ui::FIELD_PAD };

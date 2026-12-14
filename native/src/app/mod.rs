@@ -400,8 +400,6 @@ enum Hit {
     /// Not a hit: the filter box's outline staying lit while it has text but not the keys.
     FilterActive,
     SideRow(usize),
-    /// Not a hit: the key a row's multi-selection fill eases under.
-    RowSolid(usize),
     /// The explorer's tabs: one, its close button, and the + after them.
     Tab(u8),
     TabClose(u8),
@@ -449,8 +447,6 @@ enum Hit {
     ArchiveCard,
     ArchiveList,
     ArchiveRow(u32),
-    /// Not a place: the key of a selected row's solid fill (a fade), as `RowSolid` is the explorer's.
-    ArchiveSolid(u32),
     ArchiveBack,
     ArchiveForward,
     ArchiveUp,

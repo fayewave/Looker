@@ -915,8 +915,8 @@ impl App {
         ui::stroke(g, card, 10.0, rgb(raised.divider));
         // The box: as wide and tall as a row, its magnifier where the rows' icons are and its text where their
         // names start.
-        g.fill_round(field, 6.0, rgb(raised.field));
-        ui::stroke(g, field, 6.0, theme::mix(raised.divider, raised.accent, if live { 1.0 } else { field_hover * 0.5 }));
+        g.fill_round(field, ui::CONTROL_R, ui::field_fill(raised, if live { 0.0 } else { field_hover }));
+        ui::field_ring(g, field, ui::CONTROL_R, if live { 1.0 } else { 0.0 });
         g.text(&[0xE721], &g.fonts.body_icons, rect(field.left + 10.0, field.top, 18.0, ROW_H), rgb(raised.icon), Align::Center);
         let text_box = rect(field.left + TEXT_X - 9.0, field.top, field.right - field.left - TEXT_X, ROW_H);
         p.text_box = text_box;
@@ -941,10 +941,11 @@ impl App {
             let row = rect(list.left, y, list.right - list.left, ROW_H);
             rows.push((vi, row));
             let hot = vi == p.cursor;
+            // The keys' row: a menu's ghost wash (the controls audit, 2026-12-14: no solid accent rows).
             if hot {
-                g.fill_round(row, 6.0, rgb(if c.locked { raised.hover_fill } else { raised.accent }));
+                g.fill_round(row, ui::CONTROL_R, ui::ghost_fill(raised, 1.0));
             }
-            let on_accent = hot && !c.locked;
+            let on_accent = false;
             if c.locked {
                 g.push_fade(if hot { 0.8 } else { 0.6 }, 1.0, 0.0, 0.0);
             }
@@ -965,11 +966,10 @@ impl App {
             if let Some(on) = c.check {
                 let b = rect(right - 16.0, y + (ROW_H - 16.0) / 2.0, 16.0, 16.0);
                 if on {
-                    g.fill_round(b, 4.0, if on_accent { rgb(raised.on_accent) } else { rgb(raised.accent) });
-                    let tick = if on_accent { rgb(raised.accent) } else { rgb(raised.on_accent) };
-                    g.polyline(&[(b.left + 4.2, b.top + 8.3), (b.left + 6.9, b.top + 11.0), (b.left + 11.9, b.top + 5.6)], tick, 1.9);
+                    g.fill_round(b, ui::R_SMALL, rgb(raised.accent));
+                    g.polyline(&[(b.left + 4.2, b.top + 8.3), (b.left + 6.9, b.top + 11.0), (b.left + 11.9, b.top + 5.6)], rgb(raised.on_accent), 1.9);
                 } else {
-                    ui::stroke(g, b, 4.0, if on_accent { rgb(raised.on_accent) } else { rgb(raised.divider) });
+                    g.fill_round(b, ui::R_SMALL, ui::track_fill(raised, 0.0));
                 }
                 right = b.left - 10.0;
             }

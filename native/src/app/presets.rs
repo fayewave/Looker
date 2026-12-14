@@ -652,10 +652,11 @@ impl App {
         let t = theme::raised();
         let item_h = r.bottom - r.top;
         if hov > 0.0 && on < 1.0 {
-            g.fill_round(r, 5.0, gfx::rgba(t.button, hov * (1.0 - on)));
+            g.fill_round(r, ui::CONTROL_R, ui::ghost_fill(t, hov * (1.0 - on)));
         }
         if on > 0.0 {
-            g.fill_round(r, 5.0, gfx::rgba(t.selected, on));
+            let c = ui::on_fill(t);
+            g.fill_round(r, ui::CONTROL_R, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: c.a * on, ..c });
         }
         let fg = theme::mix(t.label, t.text, on.max(hov));
         let Some(i) = i else {

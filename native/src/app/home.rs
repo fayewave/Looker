@@ -300,12 +300,11 @@ impl App {
                 if let Some(h) = clickable(row) {
                     self.hits.add(id, h);
                 }
-                // A list row: the grey hover fill, firmer while pressed.
+                // A list row: the ghost wash, firmer while pressed.
                 let st = self.state(id, true);
-                if st.pressed {
-                    g.fill_round(row, 5.0, rgb(th.row_select));
-                } else if st.hover > 0.0 {
-                    g.fill_round(row, 5.0, gfx::rgba(th.hover_fill, st.hover));
+                let step = if st.pressed { 2.0 } else { st.hover };
+                if step > 0.0 {
+                    g.fill_round(row, crate::ui::CONTROL_R, crate::ui::ghost_fill(th, step));
                 }
                 let tb = rect(row.left + 6.0, row.top + (row.bottom - row.top - THUMB_H) / 2.0, THUMB_W, THUMB_H);
                 g.fill_round(tb, 4.0, rgb(th.field));

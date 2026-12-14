@@ -815,8 +815,7 @@ impl App {
         let Some(h) = self.viewer.current_entry().and_then(|e| e.histogram.clone()) else { return };
         let t = theme::t();
         let st = self.state(Hit::InfoHistogram, true);
-        g.fill_round(r, 5.0, theme::mix(t.field, t.button, 0.6 * st.hover));
-        ui::stroke(g, r, 5.0, theme::mix(t.divider, t.label, 0.35 * st.hover));
+        g.fill_round(r, ui::CONTROL_R, ui::control_fill_at(t, st.hover));
         if open > 0.0 {
             let p = D2D_RECT_F { left: r.left + 7.0, top: r.top + 7.0, right: r.right - 7.0, bottom: r.bottom - 7.0 };
             let (pw, ph) = (p.right - p.left, (p.bottom - p.top).max(0.0));
