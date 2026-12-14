@@ -92,8 +92,13 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
         let owner = HWND(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as _);
         match msg {
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            // The window picks it from what's under the pointer (a menu's search row takes the text cursor), else an
+            // arrow.
             WM_SETCURSOR => {
-                SetCursor(LoadCursorW(None, IDC_ARROW).ok());
+                let lp = LPARAM((HTCLIENT as isize) | ((WM_MOUSEMOVE as isize) << 16));
+                if SendMessageW(owner, WM_SETCURSOR, Some(WPARAM(owner.0 as usize)), Some(lp)).0 == 0 {
+                    SetCursor(LoadCursorW(None, IDC_ARROW).ok());
+                }
                 LRESULT(1)
             }
             WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP => {

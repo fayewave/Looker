@@ -662,8 +662,8 @@ pub fn hover_tone() -> u32 {
 }
 
 /// How far a hovered row lifts toward `ink`.
-const LIFT_DARK: f32 = 0.2;
-const LIFT_LIGHT: f32 = 0.07;
+const LIFT_DARK: f32 = 0.3;
+const LIFT_LIGHT: f32 = 0.11;
 
 fn hover_mix(t: &Theme, dim: f32) -> u32 {
     let (ink, wash) = if t.dark { HOVER_DARK } else { HOVER_LIGHT };

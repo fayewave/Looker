@@ -1,3 +1,8 @@
+3.1.189.0 2026-12-14
+- The highlight on the row under the pointer is easier to see in every theme.
+- In Looker View, Filter is its own button next to Sort, labelled with its name.
+- The filter menu's search box shows the text cursor when you point at it.
+
 3.1.188.0 2026-12-14
 - The selection rectangle fades out when you let go instead of vanishing.
 - The file list's search box sits on the same frosted bar as the commands beside it.

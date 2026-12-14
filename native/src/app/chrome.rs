@@ -205,7 +205,9 @@ impl App {
             Tool::PagePrevious | Tool::Page | Tool::PageNext => 5,
             Tool::Rotate | Tool::Edit | Tool::Delete | Tool::More => 3,
             Tool::SaveRotation => 4,
-            Tool::Sort | Tool::Filter => 10,
+            Tool::Sort => 10,
+            // A capsule of its own beside Sort (they're separate things).
+            Tool::Filter => 9,
             Tool::Explorer | Tool::Strip | Tool::Info => 11,
             Tool::Fullscreen | Tool::ClosePreview | Tool::Settings => 12,
         }
@@ -255,6 +257,8 @@ impl App {
         let width = |t: Tool, given: &[Give]| match t {
             Tool::Sort if given.iter().any(|g| matches!(g, Give::SortLabel)) => SORT_W,
             Tool::Sort => SORT_LABEL_W,
+            Tool::Filter if given.iter().any(|g| matches!(g, Give::SortLabel)) => BUTTON_W,
+            Tool::Filter => FILTER_LABEL_W,
             Tool::SaveRotation => SAVE_W,
             Tool::Zoom => ZOOM_W,
             Tool::Page => page_w,
@@ -1223,6 +1227,8 @@ impl App {
                     }
                 } else if tool == Tool::Sort {
                     self.draw_sort_label(g, r, glyph, fg);
+                } else if tool == Tool::Filter {
+                    Self::draw_filter_label(g, r, glyph, fg);
                 } else {
                     g.text(&[glyph], &g.fonts.icons, r, fg, Align::Center);
                 }
@@ -1248,6 +1254,8 @@ impl App {
             let fg = ui::acrylic_frame(g, r, kind, &st);
             if tool == Tool::Sort {
                 self.draw_sort_label(g, r, glyph, fg);
+            } else if tool == Tool::Filter {
+                Self::draw_filter_label(g, r, glyph, fg);
             } else {
                 g.text(&[glyph], &g.fonts.icons, r, fg, Align::Center);
             }
@@ -1276,6 +1284,17 @@ impl App {
             g.text(&wide(self.sort_label()), &g.fonts.body, rect(x, r.top, (chevron - 4.0 - x).max(0.0), BUTTON_H), fg, Align::Left);
         }
         g.text(&[0xE70D], &g.fonts.caption_icons, rect(chevron, r.top, 12.0, BUTTON_H), fg, Align::Center);
+    }
+
+    /// Filter's funnel and, given the room, the word "Filter" after it, the pair centred in `r`.
+    fn draw_filter_label(g: &Gfx, r: D2D_RECT_F, glyph: u16, fg: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
+        if r.right - r.left < FILTER_LABEL_W {
+            g.text(&[glyph], &g.fonts.icons, r, fg, Align::Center);
+            return;
+        }
+        let x = r.left + 12.0;
+        g.text(&[glyph], &g.fonts.icons, rect(x, r.top, 16.0, BUTTON_H), fg, Align::Center);
+        g.text(&wide("Filter"), &g.fonts.body, rect(x + 16.0 + 6.0, r.top, (r.right - x - 22.0).max(0.0), BUTTON_H), fg, Align::Left);
     }
 
     /// The toolbar's zoom level clicked: fit or 100 % about the middle of the photo's area.

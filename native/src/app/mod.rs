@@ -131,6 +131,8 @@ const STATUS_MORE_W: f32 = 18.0;
 /// The sort button: its icon and a chevron, and between them what it sorts by unless the window is narrow.
 const SORT_W: f32 = 62.0;
 const SORT_LABEL_W: f32 = 100.0;
+/// Looker View's Filter with its word beside the funnel.
+const FILTER_LABEL_W: f32 = 76.0;
 /// The zoom control's middle: the zoom level (a click fits or goes to 100 %).
 const ZOOM_W: f32 = 56.0;
 /// The accent "Save" button that appears while a rotation preview is unsaved.
