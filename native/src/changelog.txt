@@ -1,3 +1,7 @@
+3.1.183.0 2026-12-14
+- Dialogs no longer open with a ring round a button. It shows once you move between buttons with Tab or the arrow keys, and it is thinner.
+- With two panes side by side, the search box in one stops looking active once you click into the other.
+
 3.1.182.0 2026-12-14
 - The filter menu has a search box at the top: type to find a file type, size or date.
 - The Type list shows the ten most common types in the folder, with Show more for the rest, and opens quickly in folders with many kinds of files.

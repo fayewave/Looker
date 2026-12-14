@@ -543,6 +543,11 @@ impl App {
         if let Some(p) = self.player().filter(|p| p.playing() && !same) {
             p.set_playing(false);
         }
+        // The pane losing the keys lets its search box go: it stayed lit (and kept the caret) while another pane
+        // had the keys. Its text, and so the filter, stays.
+        if self.explorer.field == Some(super::explorer::EField::Filter) {
+            self.explorer.field = None;
+        }
         let Some(mut d) = self.dual.take() else { return };
         self.swap_in_pane(&mut d, i);
         std::mem::swap(&mut self.fades, &mut d.parked[i].fades);

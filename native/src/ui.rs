@@ -619,9 +619,10 @@ pub fn shadow_faded(g: &Gfx, r: D2D_RECT_F, radius: f32, opacity: f32) {
     }
 }
 
-/// The keyboard focus: a 2 px ring in the signal red just outside the control.
+/// The keyboard focus: a 1.5 DIP ring in the signal colour just outside the control.
 pub fn focus_ring(g: &Gfx, r: D2D_RECT_F, radius: f32) {
-    g.outline_round(grow(r, 3.0), radius + 3.0, rgb(theme::t().signal), 2.0);
+    // 1.5 DIPs, 2 out (was 2 and 3: the author found it large and thick).
+    g.outline_round(grow(r, 2.0), radius + 2.0, rgb(theme::t().signal), 1.5);
 }
 
 /// Every scrollbar's width: what the explorer's grew to on hover, now always.
@@ -874,7 +875,7 @@ pub struct Dialog<A> {
     pub buttons: Vec<DialogButton<A>>,
     pub default: usize,
     pub focus: Focus,
-    /// Show the focus ring (the dialog was opened from the keyboard, or Tab was pressed).
+    /// Show the focus ring (Tab or an arrow moved the focus).
     pub focus_visible: bool,
     opened: Instant,
 }
@@ -894,8 +895,10 @@ pub struct DialogLayout {
 }
 
 impl<A: Copy> Dialog<A> {
-    pub fn new(title: String, body: String, buttons: Vec<DialogButton<A>>, default: usize, from_keyboard: bool) -> Dialog<A> {
-        Dialog { title, body, field: None, choices: Vec::new(), field_label: None, buttons, default, focus: Focus::Button(default), focus_visible: from_keyboard, opened: Instant::now() }
+    /// `_from_keyboard`: no longer shows the focus ring at once (Delete's dialog opened with a thick
+    /// ring round Delete); like a browser's focus-visible, it shows once Tab or an arrow moves the focus.
+    pub fn new(title: String, body: String, buttons: Vec<DialogButton<A>>, default: usize, _from_keyboard: bool) -> Dialog<A> {
+        Dialog { title, body, field: None, choices: Vec::new(), field_label: None, buttons, default, focus: Focus::Button(default), focus_visible: false, opened: Instant::now() }
     }
 
     /// Adds lists of options; the first takes the keyboard focus (unless there is a text box).
