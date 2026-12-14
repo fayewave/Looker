@@ -40,6 +40,8 @@ const MIN_W: f32 = 360.0;
 /// Room round the box and the rows inside the card (the box is a row's width and height).
 const INSET: f32 = 6.0;
 const ROW_H: f32 = 34.0;
+/// The search row across the card's top (as the filter menu's): taller than a row.
+const FIELD_H: f32 = 44.0;
 /// Where a row's name starts from its left (icon 10 in, 18 wide, 10 after): the box's text lines up with it.
 const TEXT_X: f32 = 38.0;
 /// How wide each edge's grip is (half inside the card, half out).
@@ -398,12 +400,12 @@ impl Palette {
         let (l, r) = self.edges.unwrap_or_else(|| self.target_edges(ww));
         let rows = self.rows().min((((wh - 120.0) / ROW_H).floor() as usize).max(3));
         let list_h = rows as f32 * ROW_H;
-        let h = INSET + ROW_H + INSET + list_h + INSET;
+        let h = FIELD_H + INSET + list_h + INSET;
         let x = g.snap(window.left + l);
         let w = g.snap(window.left + r) - x;
         let y = g.snap(window.top + (wh * 0.12).clamp(48.0, 120.0));
         let card = rect(x, y, w, h);
-        let field = rect(x + INSET, y + INSET, w - INSET * 2.0, ROW_H);
+        let field = rect(x, y, w, FIELD_H);
         let list = rect(x + INSET, field.bottom + INSET, w - INSET * 2.0, list_h);
         (card, field, list)
     }
@@ -913,16 +915,24 @@ impl App {
         ui::shadow(g, card, 10.0);
         g.fill_round(card, 10.0, rgb(raised.popup));
         ui::stroke(g, card, 10.0, rgb(raised.divider));
-        // The box: as wide and tall as a row, its magnifier where the rows' icons are and its text where their
-        // names start.
-        g.fill_round(field, ui::CONTROL_R, ui::field_fill(raised, if live { 0.0 } else { field_hover }));
-        ui::field_ring(g, field, ui::CONTROL_R, if live { 1.0 } else { 0.0 });
-        g.text(&[0xE721], &g.fonts.body_icons, rect(field.left + 10.0, field.top, 18.0, ROW_H), rgb(raised.icon), Align::Center);
-        let text_box = rect(field.left + TEXT_X - 9.0, field.top, field.right - field.left - TEXT_X, ROW_H);
+        // The search is the card's whole top (2026-12-14, as the filter menu's): the text boxes' colour with
+        // the card's top corners, a divider along its foot; its magnifier where the rows' icons are and its text
+        // where their names start.
+        g.push_clip(field);
+        g.fill_round(rect(field.left, field.top, field.right - field.left, FIELD_H + 10.0), 10.0, rgb(raised.field));
+        if !live && field_hover > 0.0 {
+            g.fill_round(rect(field.left, field.top, field.right - field.left, FIELD_H + 10.0), 10.0, ui::ghost_fill(raised, field_hover * 0.5));
+        }
+        ui::stroke(g, card, 10.0, rgb(raised.divider));
+        g.pop_clip();
+        g.hline(card.left + 1.0, g.snap(field.bottom) - g.px(), card.right - card.left - 2.0, rgb(raised.divider));
+        let left = field.left + INSET;
+        g.text(&[0xE721], &g.fonts.body_icons, rect(left + 10.0, field.top, 18.0, FIELD_H), rgb(raised.icon), Align::Center);
+        let text_box = rect(left + TEXT_X - 9.0, field.top, field.right - INSET - left - TEXT_X, FIELD_H);
         p.text_box = text_box;
         let caret = p.field.draw_text(g, text_box, raised, live, None);
         if p.field.edit.units().is_empty() {
-            let tr = rect(field.left + TEXT_X, field.top, field.right - field.left - TEXT_X - 10.0, ROW_H);
+            let tr = rect(left + TEXT_X, field.top, field.right - INSET - left - TEXT_X - 10.0, FIELD_H);
             ui::label(g, if p.disk { PLACEHOLDER_PC } else { PLACEHOLDER }, &g.fonts.body, tr, rgb(raised.placeholder), Align::Left);
         }
         g.push_clip(list);
