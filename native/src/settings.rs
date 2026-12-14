@@ -282,6 +282,8 @@ pub struct Settings {
     pub date_pad: bool,
     /// A one-digit hour padded to line up with two (VEIL Transient's Align times; default on, saved as `n` when off).
     pub date_align: bool,
+    /// Times in 24-hour form whatever the locale's (default off: the locale's own; saved as `h`).
+    pub date_24h: bool,
     /// Video sound: 0..1, and muted.
     pub video_volume: f32,
     pub video_muted: bool,
@@ -523,7 +525,7 @@ impl Backdrop {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, bars_opaque: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_other_files: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, panels2: Panels { preview_h: PREVIEW_H, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, fly_width: FLY_WIDTH, explorer_subfolders: false, explorer_hidden: false, explorer_status_bar: true, explorer_folder_sizes: true, sidebar_drive_space: true, histogram_folded: false, status_open: false, palette_width: 0.0, palette_height: 0.0, taskbar_folder_icon: true, shell_menu_items: true, spring_folders: true, enter_searches: true, space_previews: true, open_in_preview: false, pro_paused: false, welcome_seen: 0, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, explorer_view_layout: crate::explorer::Layout::List, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), cloud_order: Vec::new(), places_order: Vec::new(), storage_order: Vec::new(), network_order: Vec::new(), sidebar_hidden: Vec::new(), sidebar_added: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: true, date_pad: true, date_align: true, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, subtitle_style_default: 0, rename_presets: crate::renamer::presets(), rename_preset: 0, rename_last: None, rename_window: None, text_scale: 1.0, ui_scale: 1.0, click_hides_ui: false, viewer: ViewerSide::default() }
+        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, bars_opaque: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_other_files: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, panels2: Panels { preview_h: PREVIEW_H, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, fly_width: FLY_WIDTH, explorer_subfolders: false, explorer_hidden: false, explorer_status_bar: true, explorer_folder_sizes: true, sidebar_drive_space: true, histogram_folded: false, status_open: false, palette_width: 0.0, palette_height: 0.0, taskbar_folder_icon: true, shell_menu_items: true, spring_folders: true, enter_searches: true, space_previews: true, open_in_preview: false, pro_paused: false, welcome_seen: 0, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, explorer_view_layout: crate::explorer::Layout::List, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), cloud_order: Vec::new(), places_order: Vec::new(), storage_order: Vec::new(), network_order: Vec::new(), sidebar_hidden: Vec::new(), sidebar_added: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: true, date_pad: true, date_align: true, date_24h: false, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, subtitle_style_default: 0, rename_presets: crate::renamer::presets(), rename_preset: 0, rename_last: None, rename_window: None, text_scale: 1.0, ui_scale: 1.0, click_hides_ui: false, viewer: ViewerSide::default() }
     }
 }
 
@@ -927,6 +929,7 @@ pub fn parse(text: &str) -> Settings {
                 s.date_two_digit_year = v.contains('y');
                 s.date_pad = !v.contains('u');
                 s.date_align = !v.contains('n');
+                s.date_24h = v.contains('h');
             }
             "browse_share" => s.browse_share = v.parse::<f32>().map_or(0.0, |f| if (0.2..=0.95).contains(&f) { f } else { 0.0 }),
             _ => {}
@@ -1174,12 +1177,13 @@ pub fn format(s: &Settings) -> String {
         ));
     }
     out.push_str(&format!(
-        "explorer_dates={}{}{}{}{}\n",
+        "explorer_dates={}{}{}{}{}{}\n",
         if s.date_show_date { "d" } else { "" },
         if s.date_show_time { "t" } else { "" },
         if s.date_two_digit_year { "y" } else { "" },
         if s.date_pad { "" } else { "u" },
-        if s.date_align { "" } else { "n" }
+        if s.date_align { "" } else { "n" },
+        if s.date_24h { "h" } else { "" }
     ));
     out
 }
@@ -1588,6 +1592,7 @@ accent_custom=123456
             date_two_digit_year: true,
             date_pad: false,
             date_align: false,
+            date_24h: true,
             video_volume: 0.35,
             video_muted: true,
             video_autoplay: false,

@@ -70,7 +70,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use windows::Win32::Foundation::*;
-use windows::Win32::Globalization::{DATE_SHORTDATE, GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, LOCALE_SSHORTDATE, TIME_NOSECONDS};
+use windows::Win32::Globalization::{DATE_SHORTDATE, GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, LOCALE_SSHORTDATE, LOCALE_SSHORTTIME, TIME_NOSECONDS};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
@@ -732,15 +732,44 @@ fn format_time(ft: FILETIME) -> String {
 }
 
 /// How the explorer's date columns read: the date, the time, a two-digit year, leading zeros in the date, times
-/// aligned (bits 1, 2, 4, 8, 16).
+/// aligned, 24-hour times (bits 1, 2, 4, 8, 16, 32).
 static DATE_COLUMNS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(3 | 8 | 16);
 
 /// What pads a one-digit hour when times are aligned: a figure space, as wide as a digit in the list's tabular
 /// figures, so " 4:55 PM" lines up under "11:55 PM" without a zero (VEIL Transient's).
 const HOUR_PAD: char = '\u{2007}';
 
-pub(super) fn set_date_columns(date: bool, time: bool, yy: bool, pad: bool, align: bool) {
-    DATE_COLUMNS.store(date as u8 | (time as u8) << 1 | (yy as u8) << 2 | (pad as u8) << 3 | (align as u8) << 4, std::sync::atomic::Ordering::Relaxed);
+pub(super) fn set_date_columns(s: &settings::Settings) {
+    let bits = s.date_show_date as u8 | (s.date_show_time as u8) << 1 | (s.date_two_digit_year as u8) << 2 | (s.date_pad as u8) << 3 | (s.date_align as u8) << 4 | (s.date_24h as u8) << 5;
+    DATE_COLUMNS.store(bits, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A short-time picture in 24-hour form: its hours as H, its AM/PM marker (t's) and the space before it gone
+/// ("h:mm tt" to "H:mm", "tt hh:mm" to "HH:mm"); quoted text is kept.
+fn time_picture_24h(picture: &str) -> String {
+    let mut out = String::new();
+    let mut quoted = false;
+    for c in picture.chars() {
+        match c {
+            '\'' => {
+                quoted = !quoted;
+                out.push(c);
+            }
+            'h' if !quoted => out.push('H'),
+            't' if !quoted => {}
+            _ => out.push(c),
+        }
+    }
+    out.trim().to_string()
+}
+
+#[cfg(test)]
+#[test]
+fn time_pictures_go_24_hour() {
+    assert_eq!(time_picture_24h("h:mm tt"), "H:mm");
+    assert_eq!(time_picture_24h("tt hh:mm"), "HH:mm");
+    assert_eq!(time_picture_24h("HH:mm"), "HH:mm");
+    assert_eq!(time_picture_24h("H.mm' Uhr'"), "H.mm' Uhr'");
 }
 
 /// A time as the locale writes it, a one-digit hour padded to line up with two (`HOUR_PAD`).
@@ -816,8 +845,14 @@ fn format_column(local: &SYSTEMTIME) -> String {
             out.push(String::from_utf16_lossy(&d[..(dn.max(1) - 1) as usize]));
         }
         if time {
+            // 24-hour times: the locale's short-time picture with its hours as H and no AM/PM.
+            let mut pic = [0u16; 80];
+            let pn = if bits & 32 != 0 { GetLocaleInfoEx(PCWSTR::null(), LOCALE_SSHORTTIME, Some(&mut pic)) } else { 0 };
+            let picture_w = (pn > 1).then(|| HSTRING::from(time_picture_24h(&String::from_utf16_lossy(&pic[..(pn - 1) as usize])).as_str()));
+            let fmt = picture_w.as_ref().map_or(PCWSTR::null(), |p| PCWSTR(p.as_ptr()));
+            let flags = if picture_w.is_some() { Default::default() } else { TIME_NOSECONDS };
             let mut t = [0u16; 64];
-            let tn = GetTimeFormatEx(PCWSTR::null(), TIME_NOSECONDS, Some(local), PCWSTR::null(), Some(&mut t));
+            let tn = GetTimeFormatEx(PCWSTR::null(), flags, Some(local), fmt, Some(&mut t));
             let s = String::from_utf16_lossy(&t[..(tn.max(1) - 1) as usize]);
             out.push(if align { align_time(s) } else { s });
         }
@@ -2065,7 +2100,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
         theme::set_accent(settings.accent);
         theme::set_custom(settings.accent_custom);
         theme::set(page::shown_theme(settings.theme));
-        set_date_columns(settings.date_show_date, settings.date_show_time, settings.date_two_digit_year, settings.date_pad, settings.date_align);
+        set_date_columns(&settings);
         page::apply_frame_colours(hwnd);
         let glass = page::set_backdrop(hwnd, if page::transparency_on() { settings.backdrop } else { settings::Backdrop::Off });
         crate::trace::mark("window created");

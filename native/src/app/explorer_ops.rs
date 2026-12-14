@@ -1062,12 +1062,12 @@ impl App {
             if kinds.contains(&ColKind::Modified) {
                 e_sub.push(Entry::Separator);
                 let s = &self.settings;
-                for (i, label, on) in [(0u8, "Show the date", s.date_show_date), (1, "Show the time", s.date_show_time), (2, "Two-digit year", s.date_two_digit_year), (3, "Leading zeros in the date", s.date_pad), (4, "Align times", s.date_align)] {
+                for (i, label, on) in [(0u8, "Show the date", s.date_show_date), (1, "Show the time", s.date_show_time), (2, "Two-digit year", s.date_two_digit_year), (3, "Leading zeros in the date", s.date_pad), (4, "Align times", s.date_align), (5, "24-hour time", s.date_24h)] {
                     // The date can't go while the time is off (something has to show), nor the year without the date.
                     let enabled = match i {
                         0 => s.date_show_time,
                         2 => s.date_show_date,
-                        4 => s.date_show_time,
+                        4 | 5 => s.date_show_time,
                         _ => s.date_show_date,
                     };
                     e_sub.push(Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::DateOption(i), glyph: None, label: label.into(), accel: None, check: Some(on), enabled, current: false }));
@@ -1254,9 +1254,10 @@ impl App {
                     1 => s.date_show_time = !s.date_show_time,
                     2 => s.date_two_digit_year = !s.date_two_digit_year,
                     3 => s.date_pad = !s.date_pad,
-                    _ => s.date_align = !s.date_align,
+                    4 => s.date_align = !s.date_align,
+                    _ => s.date_24h = !s.date_24h,
                 }
-                super::set_date_columns(s.date_show_date, s.date_show_time, s.date_two_digit_year, s.date_pad, s.date_align);
+                super::set_date_columns(s);
                 settings::save(&self.settings);
                 self.col_fit_dates();
                 self.invalidate();
