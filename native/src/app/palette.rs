@@ -928,6 +928,9 @@ impl App {
             p.last_hover = hover_row;
         }
         let view = list.bottom - list.top;
+        // The rows scroll under the search's divider and out at the card's foot (they stopped
+        // `INSET` short of both); the padding stays at the ends of the list.
+        let area = D2D_RECT_F { top: field.bottom, bottom: card.bottom - 1.0, ..list };
         if p.scroll > max {
             p.scroll = max;
             p.scroll_at = None;
@@ -974,12 +977,12 @@ impl App {
             let tr = rect(left + TEXT_X, field.top, field.right - INSET - left - TEXT_X - 10.0, FIELD_H);
             ui::label(g, if p.disk { PLACEHOLDER_PC } else { PLACEHOLDER }, &g.fonts.body, tr, rgb(raised.placeholder), Align::Left);
         }
-        g.push_clip(list);
+        g.push_clip(area);
         if p.shown.is_empty() {
             ui::label(g, "No command matches", &g.fonts.body, rect(list.left + 12.0, list.top, list.right - list.left - 24.0, ROW_H), rgb(raised.label), Align::Left);
         }
-        let first = (scroll / ROW_H).floor() as usize;
-        let count = (view / ROW_H).ceil() as usize + 1;
+        let first = ((scroll - INSET).max(0.0) / ROW_H).floor() as usize;
+        let count = ((view + 2.0 * INSET) / ROW_H).ceil() as usize + 2;
         let mut rows = Vec::new();
         // File rows get Windows' icons (as the list's), drawn once the borrow of the palette is over.
         let mut icons: Vec<(PathBuf, usize, D2D_RECT_F, bool)> = Vec::new();
@@ -1053,14 +1056,14 @@ impl App {
             ui::scroll_thumb(g, rect(card.right - 4.0 - ui::SCROLL_W, ty, ui::SCROLL_W, th), 0.0);
         }
         if !disk_icons.is_empty() {
-            g.push_clip(list);
+            g.push_clip(area);
             for (r, ib, lit) in disk_icons {
                 self.draw_row_icon(g, &r, ib, lit, 1.0, None);
             }
             g.pop_clip();
         }
         if !icons.is_empty() {
-            g.push_clip(list);
+            g.push_clip(area);
             for (path, at, ib, lit) in icons {
                 let row = self.explorer.row(at).filter(|r| crate::explorer::same_path(&r.path, &path)).or_else(|| self.explorer.index_of(&path).and_then(|vi| self.explorer.row(vi))).cloned();
                 if let Some(r) = row {
@@ -1074,7 +1077,7 @@ impl App {
             return true;
         }
         for (vi, r) in rows {
-            let clipped = rect(r.left, r.top.max(list.top), r.right - r.left, (r.bottom.min(list.bottom) - r.top.max(list.top)).max(0.0));
+            let clipped = rect(r.left, r.top.max(area.top), r.right - r.left, (r.bottom.min(area.bottom) - r.top.max(area.top)).max(0.0));
             self.hits.add(Hit::PaletteRow(vi as u16), clipped);
         }
         // The edges drag to resize it (over the rows' ends: last added wins).
