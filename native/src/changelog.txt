@@ -1,5 +1,6 @@
 3.1.191.0 2026-12-14
 - The command palette's search runs across the whole top of the palette, like the filter menu's.
+- In the Paper theme, every other row in the file list is a lighter shade.
 
 3.1.190.0 2026-12-14
 - With the sidebar folded to its icons, the section that opens from an icon is wider. Drag its edge to resize it, or double-click the edge to put it back.
