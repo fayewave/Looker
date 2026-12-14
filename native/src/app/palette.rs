@@ -986,9 +986,10 @@ impl App {
         p.text_box = text_box;
         let caret = p.field.draw_text(g, text_box, raised, live, None);
         if p.field.edit.units().is_empty() {
-            // A little right of the caret (it sat on the hint's first letter).
-            let tr = rect(left + TEXT_X + 4.0, field.top, field.right - INSET - left - TEXT_X - 14.0, FIELD_H);
-            ui::label(g, if p.disk { PLACEHOLDER_PC } else { PLACEHOLDER }, &g.fonts.search, tr, rgb(raised.placeholder), Align::Left);
+            // A little right of the caret (it sat on the hint's first letter), a third of the way to
+            // the row's colour (more see-through).
+            let tr = rect(left + TEXT_X + 2.0, field.top, field.right - INSET - left - TEXT_X - 12.0, FIELD_H);
+            ui::label(g, if p.disk { PLACEHOLDER_PC } else { PLACEHOLDER }, &g.fonts.search, tr, theme::mix(raised.placeholder, raised.field, 0.35), Align::Left);
         }
         g.push_clip(area);
         if p.shown.is_empty() {
