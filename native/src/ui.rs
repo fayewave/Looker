@@ -1475,8 +1475,10 @@ pub enum Entry<A> {
     Field(String, String),
 }
 
-/// A menu's search box row (`Entry::Field`): a row and a bit, the box inset in it.
+/// A menu's search box row (`Entry::Field`): taller than a row, the menu's own top padding with it.
 const MENU_FIELD_H: f32 = 36.0;
+/// The caret's key in `caret_fx` for a menu's search box (one has the keys at a time).
+const MENU_FIELD_KEY: usize = 0x4D45_4E55;
 
 /// A submenu's rows are hit as `Hit::MenuItem(MENU_SUB + i)`, its menu's entry `i`.
 pub const MENU_SUB: usize = 1000;
@@ -1967,22 +1969,27 @@ impl<A: Copy> Menu<A> {
                     continue;
                 }
                 Entry::Field(text, placeholder) => {
-                    // The box as the explorer's text boxes, lit as one with the keys; a magnifier where the rows'
-                    // icons are, the text where their labels start.
-                    let b = rect(panel.left + MENU_INSET, y + 4.0, self.width - MENU_INSET * 2.0, MENU_FIELD_H - 8.0);
-                    g.fill_round(b, CONTROL_R, rgb(raised.field));
-                    stroke(g, b, CONTROL_R, faded(rgb(raised.accent), 0.85));
+                    // The menu's whole top is the box (no box inside the menu's box): a magnifier
+                    // where the rows' icons are, the text where their labels start, the caret as every text box's
+                    // (`caret_fx`: solid after a keystroke with the streak, then fading in and out), the divider under.
+                    let top = if i == 0 { panel.top } else { y };
+                    let b = rect(panel.left, top, self.width, y + MENU_FIELD_H - top);
                     g.text(&[0xE721], &g.fonts.body_icons, rect(panel.left + MENU_ICON_X, b.top, 16.0, b.bottom - b.top), rgb(raised.icon), Align::Center);
                     let tx = panel.left + label_x;
-                    let tr = rect(tx, b.top, (b.right - 8.0 - tx).max(0.0), b.bottom - b.top);
+                    let tr = rect(tx, b.top, (b.right - 12.0 - tx).max(0.0), b.bottom - b.top);
                     if text.is_empty() {
                         label(g, placeholder, &g.fonts.body, tr, rgb(raised.placeholder), Align::Left);
                     } else {
                         label(g, text, &g.fonts.body, tr, rgb(raised.text), Align::Left);
                     }
                     let w = if text.is_empty() { 0.0 } else { g.measure(&wide(text), &g.fonts.body) };
-                    let cx = g.snap((tx + w + 1.0).min(tr.right));
-                    g.fill(D2D_RECT_F { left: cx, right: cx + g.px().max(1.0), top: b.top + 7.0, bottom: b.bottom - 7.0 }, rgb(raised.text));
+                    let (tail, alpha) = caret_fx(MENU_FIELD_KEY, w, b.top);
+                    let cx = g.snap((tx + w).min(tr.right));
+                    let (ct, ch) = ((b.top + b.bottom) / 2.0 - 9.0, 18.0);
+                    if let Some(tail) = tail {
+                        draw_caret_trail(g, tx + tail, cx, ct, ch);
+                    }
+                    g.fill(rect(cx, ct, g.px().max(1.0), ch), rgba(raised.text, alpha));
                     y += MENU_FIELD_H;
                     continue;
                 }

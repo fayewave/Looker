@@ -1333,7 +1333,8 @@ impl App {
     fn draw_filter_box(&mut self, g: &Gfx, fr: D2D_RECT_F, k: f32) {
         let t = theme::t();
         self.hits.add(Hit::ExplorerFilter, fr);
-        let focused = self.explorer.field == Some(EField::Filter);
+        // Not while the filter menu's own search box has the keys (two boxes looked active).
+        let focused = self.explorer.field == Some(EField::Filter) && !self.filter_menu_open();
         let hover = self.state(Hit::ExplorerFilter, true).hover;
         // The outline eases to the accent with the focus, as the hover's half does.
         let lit = self.fades.get(Hit::FilterFocus, focused);

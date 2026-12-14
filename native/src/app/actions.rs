@@ -420,6 +420,11 @@ impl App {
     }
 
     pub(super) fn blink_caret(&mut self) {
+        // The filter menu's search box has the keys while it's open (its caret is drawn by the clock).
+        if self.filter_menu_open() && self.dialog.is_none() {
+            self.invalidate();
+            return;
+        }
         // The text editor (or its find bar) has the keyboard: its caret.
         if !self.picker_live() && self.dialog.is_none() && self.text_blink() {
             return;

@@ -3004,6 +3004,8 @@ impl App {
         let e = self.filter_menu_entries();
         let Some(g) = &self.gfx else { return };
         self.menu = Some((super::menus::MenuKind::FilterMenu, crate::ui::Menu::below(g, e, anchor, self.menu_bounds())));
+        // Its search box has the keys: the caret's ticks (`blink_caret` draws while it's open).
+        self.restart_caret();
         self.hide_tooltip();
         self.invalidate();
     }
@@ -6298,7 +6300,9 @@ impl App {
         }
         if let Some(c) = char::from_u32(u as u32).filter(|c| !c.is_control()) {
             self.filter_query.push(c);
+            crate::ui::caret_typed();
             self.remake_filter_menu(true);
+            self.restart_caret();
         }
         true
     }

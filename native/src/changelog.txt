@@ -1,3 +1,6 @@
+3.1.184.0 2026-12-14
+- The filter menu's search fills the top of the menu and has a blinking cursor. While the menu is open, the search box in the file list no longer looks active.
+
 3.1.183.0 2026-12-14
 - Dialogs no longer open with a ring round a button. It shows once you move between buttons with Tab or the arrow keys, and it is thinner.
 - With two panes side by side, the search box in one stops looking active once you click into the other.
