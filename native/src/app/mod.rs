@@ -117,6 +117,9 @@ const CAPTION_W: f32 = 46.0;
 const BUTTON_W: f32 = 32.0;
 const BUTTON_H: f32 = 32.0;
 const BAR_GAP: f32 = 4.0;
+/// A toolbar capsule's room round its buttons, and between two of them (the controls audit).
+const CAPSULE_PAD: f32 = 3.0;
+const CAPSULE_GAP: f32 = 2.0;
 /// Between the toolbar's groups: the same small gap as inside them (it was 12).
 const BAR_APART: f32 = BAR_GAP;
 const SIDE_PAD: f32 = 16.0;

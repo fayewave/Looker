@@ -848,15 +848,12 @@ impl App {
         }
         // The selection rectangle, in the active column.
         if active {
-            if let Some(m) = self.explorer.marquee.as_ref().filter(|m| m.active) {
+            let live = self.explorer.marquee.as_ref().filter(|m| m.active).map(|m| {
                 let (x0, y0) = (m.start.0, m.start.1 - scroll + list.top);
                 let (x1, y1) = m.pointer;
-                let r = D2D_RECT_F { left: x0.min(x1).max(list.left), top: y0.min(y1).max(list.top), right: x0.max(x1).min(list.right), bottom: y0.max(y1).min(list.bottom) };
-                if r.right > r.left && r.bottom > r.top {
-                    g.fill(r, gfx::rgba(t.accent, 0.14));
-                    g.outline_round(r, 0.0, rgb(t.accent), g.px());
-                }
-            }
+                D2D_RECT_F { left: x0.min(x1).max(list.left), top: y0.min(y1).max(list.top), right: x0.max(x1).min(list.right), bottom: y0.max(y1).min(list.bottom) }
+            });
+            self.draw_marquee(g, live);
         }
         let bursting = self.draw_burst(g, burst, 4.0);
         g.pop_clip();

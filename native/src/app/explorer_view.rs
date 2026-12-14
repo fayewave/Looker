@@ -17,6 +17,8 @@ use crate::shell_icons;
 
 pub(super) fn row_h() -> f32 { crate::gfx::tsr(26.0) }
 const NAV: f32 = 28.0;
+/// How long a let-go selection rectangle takes to fade out.
+const MARQUEE_FADE: f32 = 0.18;
 /// The nav rows' height under a pane's tab strip: the crumbs' row and the floating command bar (`draw_nav`).
 pub(super) const NAV_ROWS: f32 = 6.0 + NAV + 4.0 + BAR_H;
 /// The tab strip's height (VEIL Transient's).
@@ -438,7 +440,32 @@ impl App {
         }
         // A tab dragged: its drop targets and itself, over everything in the card (app/panes.rs).
         moving |= self.draw_tab_drop(g);
+        moving |= self.explorer.marquee_fade.is_some();
         moving
+    }
+
+    /// The selection rectangle: `live` while it's dragged; let go, the last one fades out over `MARQUEE_FADE`
+    /// (it vanished at once).
+    pub(super) fn draw_marquee(&mut self, g: &Gfx, live: Option<D2D_RECT_F>) {
+        let paint = |r: D2D_RECT_F, k: f32| {
+            if r.right > r.left && r.bottom > r.top && k > 0.0 {
+                let t = theme::t();
+                g.fill(r, gfx::rgba(t.accent, 0.14 * k));
+                g.outline_round(r, 0.0, gfx::rgba(t.accent, k), g.px());
+            }
+        };
+        if let Some(r) = live {
+            self.explorer.marquee_shown = Some(r);
+            self.explorer.marquee_fade = None;
+            paint(r, 1.0);
+        } else if let Some((r, at)) = self.explorer.marquee_fade {
+            let p = at.elapsed().as_secs_f32() / MARQUEE_FADE;
+            if p >= 1.0 {
+                self.explorer.marquee_fade = None;
+            } else {
+                paint(r, 1.0 - crate::motion::ease_out(p));
+            }
+        }
     }
 
     /// The explorer's card as `draw_explorer` lays its frame out, while it draws: with Mica the page is left
@@ -1050,15 +1077,12 @@ impl App {
             self.want_meta(&all);
         }
         // The selection rectangle, from its press (scrolled with the list) to the pointer, inside the list.
-        if let Some(m) = self.explorer.marquee.as_ref().filter(|m| m.active) {
+        let live = self.explorer.marquee.as_ref().filter(|m| m.active).map(|m| {
             let (x0, y0) = (m.start.0, m.start.1 - scroll + list.top);
             let (x1, y1) = m.pointer;
-            let r = D2D_RECT_F { left: x0.min(x1).max(list.left), top: y0.min(y1).max(list.top), right: x0.max(x1).min(list.right), bottom: y0.max(y1).min(list.bottom) };
-            if r.right > r.left && r.bottom > r.top {
-                g.fill(r, gfx::rgba(t.accent, 0.14));
-                g.outline_round(r, 0.0, rgb(t.accent), g.px());
-            }
-        }
+            D2D_RECT_F { left: x0.min(x1).max(list.left), top: y0.min(y1).max(list.top), right: x0.max(x1).min(list.right), bottom: y0.max(y1).min(list.bottom) }
+        });
+        self.draw_marquee(g, live);
 
         // The scrollbar, whenever the list overflows: drag the thumb, or press the track to jump there.
         if self.explorer.max_scroll > 0.0 {
@@ -1328,11 +1352,16 @@ impl App {
         // Text in it but not the keys: the outline stays lit, so it's plain the list is filtered.
         let has_text = !self.explorer.filter.edit.units().is_empty();
         let active = self.fades.get(Hit::FilterActive, has_text && !focused);
-        // A well with no edge; the accent ring with the keys, fainter while it filters without them (the controls
-        // audit).
-        ui::surface(g, fr, ui::CONTROL_R, rgb(t.pane), theme::glass_pane());
-        g.fill_round(fr, ui::CONTROL_R, ui::field_fill(t, hover * (1.0 - lit)));
-        ui::field_ring(g, fr, ui::CONTROL_R, lit.max(active * 0.6));
+        // The command bar's own surface, shadow and edge beside it; the accent ring with the keys,
+        // fainter while it filters without them, and a ghost wash under the pointer.
+        ui::shadow(g, fr, 9.0);
+        ui::surface(g, fr, 9.0, rgb(t.pane), theme::glass_pane());
+        g.copy_blend(|| ui::stroke(g, fr, 9.0, ui::glass_line(t.divider)));
+        let wash = hover * (1.0 - lit) * 0.5;
+        if wash > 0.0 {
+            g.fill_round(fr, 9.0, ui::ghost_fill(t, wash));
+        }
+        ui::field_ring(g, fr, 9.0, lit.max(active * 0.6));
         let h = fr.bottom - fr.top;
         if k > 0.005 {
             g.push_fade(k, 1.0, 0.0, 0.0);

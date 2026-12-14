@@ -676,6 +676,9 @@ pub(super) struct Explorer {
     /// The selection rectangle being dragged, and where the list was drawn last (its rect, row height and Name
     /// column's span), for it.
     pub(super) marquee: Option<Marquee>,
+    /// The selection rectangle as last drawn, and, let go, it fading out from when (`App::draw_marquee`).
+    pub(super) marquee_shown: Option<D2D_RECT_F>,
+    pub(super) marquee_fade: Option<(D2D_RECT_F, std::time::Instant)>,
     pub(super) list_geom: Option<(D2D_RECT_F, f32, (f32, f32))>,
     /// The list's visible area as last drawn (above the floating bar): a drag over it drops into the folder showing,
     /// and it's what lights up then, as VEIL Transient's list does.
@@ -860,6 +863,8 @@ impl Explorer {
             rail_pos: HashMap::new(),
             side_row_drag: None,
             marquee: None,
+            marquee_shown: None,
+            marquee_fade: None,
             list_geom: None,
             drop_area: None,
             popup_toggled: None,
@@ -5356,6 +5361,8 @@ impl App {
     pub(super) fn marquee_release(&mut self) -> bool {
         let active = self.explorer.marquee.take().is_some_and(|m| m.active);
         if active {
+            // It fades out where it was last drawn (`draw_marquee`).
+            self.explorer.marquee_fade = self.explorer.marquee_shown.take().map(|r| (r, std::time::Instant::now()));
             self.invalidate();
         }
         active
@@ -6197,6 +6204,8 @@ pub(super) fn swap_pane(a: &mut Explorer, b: &mut Explorer) {
     std::mem::swap(&mut a.thumb_drag, &mut b.thumb_drag);
     std::mem::swap(&mut a.look, &mut b.look);
     std::mem::swap(&mut a.marquee, &mut b.marquee);
+    std::mem::swap(&mut a.marquee_shown, &mut b.marquee_shown);
+    std::mem::swap(&mut a.marquee_fade, &mut b.marquee_fade);
     std::mem::swap(&mut a.list_geom, &mut b.list_geom);
     std::mem::swap(&mut a.drop_area, &mut b.drop_area);
     std::mem::swap(&mut a.grid, &mut b.grid);

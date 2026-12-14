@@ -1,3 +1,8 @@
+3.1.188.0 2026-12-14
+- The selection rectangle fades out when you let go instead of vanishing.
+- The file list's search box sits on the same frosted bar as the commands beside it.
+- Various bug fixes.
+
 3.1.187.0 2026-12-14
 - Buttons, drop-downs, steppers and switches have a new, simpler look in every theme: filled shapes with no outlines, a stronger shade when you point at them and again when you press them.
 - Blue now only marks what's picked, on, or the main action. Rows you point at get a neutral highlight instead of a blue outline, and several picked files are tinted the same way as one.

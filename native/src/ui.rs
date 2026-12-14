@@ -446,11 +446,13 @@ pub fn group_frame(g: &Gfx, b: D2D_RECT_F, _segs: &[(D2D_RECT_F, bool)], enabled
     }
 }
 
-/// How far a joined box's button's own fill sits in from the box's edge.
-const SEGMENT_INSET: f32 = 2.0;
+/// How far a joined box's buttons' fills sit in from its top and bottom (its ends leave the same room round them:
+/// the toolbar's `CAPSULE_PAD`).
+const SEGMENT_INSET: f32 = 3.0;
 
 /// One button of a joined box `b`; returns its content colour. Its hover, pressed and on fills are a rounded box of
-/// their own, `SEGMENT_INSET` in from the box's edges: bare buttons inside one capsule.
+/// their own, the button's whole width and `SEGMENT_INSET` in from the box's top and bottom: bare buttons inside one
+/// capsule, each icon centred in its fill.
 pub fn segment(g: &Gfx, b: D2D_RECT_F, r: D2D_RECT_F, on: bool, s: &State, _acrylic: bool) -> D2D1_COLOR_F {
     let t = theme::t();
     if !s.enabled {
@@ -458,8 +460,8 @@ pub fn segment(g: &Gfx, b: D2D_RECT_F, r: D2D_RECT_F, on: bool, s: &State, _acry
     }
     let step = if s.pressed { 2.0 } else { s.hover };
     let i = SEGMENT_INSET;
-    let f = D2D_RECT_F { left: r.left.max(b.left + i), top: b.top + i, right: r.right.min(b.right - i), bottom: b.bottom - i };
-    let radius = CONTROL_R - i;
+    let f = D2D_RECT_F { left: r.left, top: b.top + i, right: r.right, bottom: b.bottom - i };
+    let radius = R_SMALL;
     if on {
         g.fill_round(f, radius, on_fill(t));
     }

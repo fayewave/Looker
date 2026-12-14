@@ -238,11 +238,13 @@ impl App {
             Give::Drop(&[Tool::Home]),
             Give::Drop(&[Tool::Previous, Tool::Next]),
         ];
+        // A capsule's padding counts as part of the gap round it.
+        let pad = |t: Tool| if Self::tool_joined(t) { CAPSULE_PAD } else { 0.0 };
         let gap = |a: Tool, b: Tool| {
             if Self::tool_group(a) != Self::tool_group(b) {
-                BAR_APART
+                BAR_APART + pad(a) + pad(b)
             } else if Self::tool_joined(a) {
-                0.0
+                CAPSULE_GAP
             } else {
                 BAR_GAP
             }
@@ -259,7 +261,7 @@ impl App {
             _ => BUTTON_W,
         };
         let run = |tools: &[Tool], given: &[Give]| {
-            let mut w = 0.0;
+            let mut w = tools.first().map_or(0.0, |&t| pad(t)) + tools.last().map_or(0.0, |&t| pad(t));
             for (i, &t) in tools.iter().enumerate() {
                 if i > 0 {
                     w += gap(tools[i - 1], t);
@@ -298,9 +300,10 @@ impl App {
         let y = self.toolbar_y();
         let glyph = |t: Tool| LEFT_TOOLS.iter().chain(RIGHT_TOOLS).find(|(x, _)| *x == t).map_or(0, |&(_, g)| g);
         let mut out = Vec::new();
-        let mut x = span_l;
+        let lefts = left_of(given);
+        let mut x = span_l + lefts.first().map_or(0.0, |&t| pad(t));
         let mut prev: Option<Tool> = None;
-        for t in left_of(given) {
+        for t in lefts {
             if let Some(p) = prev {
                 x += gap(p, t);
             }
@@ -308,9 +311,10 @@ impl App {
             x += width(t, given);
             prev = Some(t);
         }
-        let mut x = span_r;
+        let rights = right_of(given);
+        let mut x = span_r - rights.last().map_or(0.0, |&t| pad(t));
         let mut prev: Option<Tool> = None;
-        for t in right_of(given).into_iter().rev() {
+        for t in rights.into_iter().rev() {
             if let Some(p) = prev {
                 x -= gap(t, p);
             }
@@ -1129,7 +1133,8 @@ impl App {
                 None => out.push((Some(gr), r)),
             }
         }
-        out.into_iter().map(|(_, b)| b).collect()
+        // A capsule reaches `CAPSULE_PAD` past its buttons' ends.
+        out.into_iter().map(|(gr, b)| if gr.is_some() { D2D_RECT_F { left: b.left - CAPSULE_PAD, right: b.right + CAPSULE_PAD, ..b } } else { b }).collect()
     }
 
     /// The photo blurred under the toolbar's buttons (in-window acrylic), at `k` (clean view's
@@ -1162,7 +1167,8 @@ impl App {
         let box_of = |tool: Tool| {
             let mut members = tools.iter().filter(|(x, _, _)| Self::tool_joined(*x) && Self::tool_group(*x) == Self::tool_group(tool));
             let first = members.next()?.2;
-            Some(members.fold(first, |a, (_, _, r)| D2D_RECT_F { left: a.left.min(r.left), right: a.right.max(r.right), ..a }))
+            let b = members.fold(first, |a, (_, _, r)| D2D_RECT_F { left: a.left.min(r.left), right: a.right.max(r.right), ..a });
+            Some(D2D_RECT_F { left: b.left - CAPSULE_PAD, right: b.right + CAPSULE_PAD, ..b })
         };
         let mut boxes: Vec<(u8, D2D_RECT_F)> = Vec::new();
         for &(tool, _, _) in &tools {
