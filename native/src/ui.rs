@@ -1127,11 +1127,17 @@ pub struct TextField {
     scroll: f32,
     /// The caret's blink phase (reset to visible on every edit or move).
     pub caret_on: bool,
+    /// In `Fonts::search` rather than `body` (the command palette's).
+    pub large: bool,
 }
 
 impl TextField {
     pub fn new(edit: TextEdit) -> TextField {
-        TextField { edit, scroll: 0.0, caret_on: true }
+        TextField { edit, scroll: 0.0, caret_on: true, large: false }
+    }
+
+    fn font<'a>(&self, g: &'a Gfx) -> &'a IDWriteTextFormat {
+        if self.large { &g.fonts.search } else { &g.fonts.body }
     }
 
     pub fn clear_rect(r: D2D_RECT_F) -> D2D_RECT_F {
@@ -1146,7 +1152,7 @@ impl TextField {
     /// The caret position under DIP `x` (mouse press or drag), for a box drawn at `r`.
     pub fn position_at(&self, g: &Gfx, r: D2D_RECT_F, with_clear: bool, x: f32) -> usize {
         let tr = Self::text_rect(r, with_clear);
-        match g.layout(self.edit.units(), &g.fonts.body, r.bottom - r.top) {
+        match g.layout(self.edit.units(), self.font(g), r.bottom - r.top) {
             Some(l) => g.position_at(&l, x - tr.left + self.scroll),
             None => 0,
         }
@@ -1165,7 +1171,7 @@ impl TextField {
     /// icon in it, say). Returns the caret rect when focused.
     pub fn draw_text(&mut self, g: &Gfx, r: D2D_RECT_F, t: &Theme, focused: bool, clear: Option<(D2D_RECT_F, State)>) -> Option<D2D_RECT_F> {
         let tr = Self::text_rect(r, clear.is_some());
-        let Some(layout) = g.layout(self.edit.units(), &g.fonts.body, r.bottom - r.top) else { return None };
+        let Some(layout) = g.layout(self.edit.units(), self.font(g), r.bottom - r.top) else { return None };
         let width = tr.right - tr.left;
         let (cx, _, _) = g.caret_at(&layout, self.edit.caret());
         // Keep the caret in view, and never scroll further than the text needs.

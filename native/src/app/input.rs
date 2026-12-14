@@ -277,6 +277,7 @@ impl App {
                     if self.palette_resizing() {
                         self.palette_edge_move(x, y);
                     }
+                    self.palette_thumb_move(y);
                     if self.info_card.drag.is_some() {
                         self.info_grip_drag(x);
                     }
@@ -640,6 +641,7 @@ impl App {
                         match h {
                             Some(Hit::PaletteField) => self.field_press(x, false),
                             Some(Hit::PaletteEdge(side)) => self.palette_edge_down(side, x, y),
+                            Some(Hit::PaletteThumb) => self.palette_thumb_press(y),
                             _ => {}
                         }
                         return Some(LRESULT(0));
@@ -777,6 +779,7 @@ impl App {
                     self.motion_release();
                     self.text_drag = None;
                     self.palette_edge_up();
+                    self.palette_thumb_up();
                     self.info_grip_release();
                     self.strip_grip_release();
                     self.explorer_grip_release();

@@ -43,7 +43,9 @@ const ROW_H: f32 = 34.0;
 /// The search row across the card's top (as the filter menu's): taller than a row.
 const FIELD_H: f32 = 44.0;
 /// The text box inside it: the other boxes' height (`FILTER_H`), so its caret is theirs.
-const FIELD_TEXT_H: f32 = 28.0;
+const FIELD_TEXT_H: f32 = 34.0;
+/// The room right of the rows for the scrollbar when the list scrolls.
+const SCROLL_GUTTER: f32 = 14.0;
 /// Where a row's name starts from its left (icon 10 in, 18 wide, 10 after): the box's text lines up with it.
 const TEXT_X: f32 = 38.0;
 /// How wide each edge's grip is (half inside the card, half out).
@@ -182,6 +184,8 @@ pub(super) struct Palette {
     /// results, up to `MAX_ROWS`), and as drawn: gliding there after a double-click, None until the first frame.
     height: f32,
     list_h: Option<f32>,
+    /// The scrollbar held: where on the thumb the press was.
+    thumb_drag: Option<f32>,
     /// The results area is gliding to its height (after a double-click on the bottom edge).
     gliding_h: bool,
     /// Where the box's text is drawn (the caret's maths: `active_field_rect`).
@@ -481,7 +485,7 @@ impl App {
         let files = explorer && matches!(self.explorer.place, Some(Place::Folder(_)) | Some(Place::Computer) | Some(Place::Search(..)) | Some(Place::Collection(_)));
         let width = self.settings.palette_width;
         let mut p = Palette {
-            field: TextField::new(TextEdit::new("")),
+            field: { let mut f = TextField::new(TextEdit::new("")); f.large = true; f },
             commands,
             base,
             files,
@@ -508,6 +512,7 @@ impl App {
             edges: None,
             last_frame: Instant::now(),
             resize: None,
+            thumb_drag: None,
             text_box: rect(0.0, 0.0, 0.0, 0.0),
         };
         p.refilter(&self.explorer);
@@ -933,6 +938,8 @@ impl App {
         // The rows scroll under the search's divider and out at the card's foot (they stopped
         // `INSET` short of both); the padding stays at the ends of the list.
         let area = D2D_RECT_F { top: field.bottom, bottom: card.bottom - 1.0, ..list };
+        // With a scrollbar the rows stop short of it, so it never sits over their ends.
+        let row_w = list.right - list.left - if max > 0.0 { SCROLL_GUTTER } else { 0.0 };
         if p.scroll > max {
             p.scroll = max;
             p.scroll_at = None;
@@ -971,7 +978,8 @@ impl App {
         g.pop_clip();
         g.hline(card.left + 1.0, g.snap(field.bottom) - g.px(), card.right - card.left - 2.0, rgb(raised.divider));
         let left = field.left + INSET;
-        g.text(&[0xE721], &g.fonts.body_icons, rect(left + 10.0, field.top, 18.0, FIELD_H), rgb(raised.icon), Align::Center);
+        // Larger than the rows' icons, as the text is.
+        g.text(&[0xE721], &g.fonts.large_icons, rect(left + 7.0, field.top, 24.0, FIELD_H), rgb(raised.icon), Align::Center);
         // A text box's height in the middle of the row, so the caret is the other boxes' (it ran the
         // row's height).
         let text_box = rect(left + TEXT_X - 9.0, field.top + (FIELD_H - FIELD_TEXT_H) / 2.0, field.right - INSET - left - TEXT_X, FIELD_TEXT_H);
@@ -980,7 +988,7 @@ impl App {
         if p.field.edit.units().is_empty() {
             // A little right of the caret (it sat on the hint's first letter).
             let tr = rect(left + TEXT_X + 4.0, field.top, field.right - INSET - left - TEXT_X - 14.0, FIELD_H);
-            ui::label(g, if p.disk { PLACEHOLDER_PC } else { PLACEHOLDER }, &g.fonts.body, tr, rgb(raised.placeholder), Align::Left);
+            ui::label(g, if p.disk { PLACEHOLDER_PC } else { PLACEHOLDER }, &g.fonts.search, tr, rgb(raised.placeholder), Align::Left);
         }
         g.push_clip(area);
         if p.shown.is_empty() {
@@ -995,7 +1003,7 @@ impl App {
         for vi in first..(first + count).min(p.shown.len()) {
             let c = &p.commands[p.shown[vi]];
             let y = list.top + vi as f32 * ROW_H - scroll;
-            let row = rect(list.left, y, list.right - list.left, ROW_H);
+            let row = rect(list.left, y, row_w, ROW_H);
             rows.push((vi, row));
             let hot = vi == p.cursor;
             // The keys' row: a menu's ghost wash (the controls audit, 2026-12-14: no solid accent rows).
@@ -1055,10 +1063,11 @@ impl App {
             }
         }
         g.pop_clip();
-        if max > 0.0 {
-            let th = (view * view / (p.shown.len() as f32 * ROW_H)).max(24.0);
-            let ty = list.top + scroll / max * (view - th);
-            ui::scroll_thumb(g, rect(card.right - 4.0 - ui::SCROLL_W, ty, ui::SCROLL_W, th), 0.0);
+        let thumb_held = p.thumb_drag.is_some();
+        let thumb = (max > 0.0).then(|| Self::palette_thumb_at(list, view, max, scroll, p.shown.len()));
+        if let Some((tr, ty, th)) = thumb {
+            let lit = self.fades.hover(Hit::PaletteThumb, live && (thumb_held || self.hover == Some(Hit::PaletteThumb)));
+            ui::scroll_thumb(g, rect(tr.left + (tr.right - tr.left - ui::SCROLL_W) / 2.0, ty, ui::SCROLL_W, th), lit);
         }
         if !disk_icons.is_empty() {
             g.push_clip(area);
@@ -1085,6 +1094,9 @@ impl App {
             let clipped = rect(r.left, r.top.max(area.top), r.right - r.left, (r.bottom.min(area.bottom) - r.top.max(area.top)).max(0.0));
             self.hits.add(Hit::PaletteRow(vi as u16), clipped);
         }
+        if let Some((tr, ..)) = thumb {
+            self.hits.add(Hit::PaletteThumb, tr);
+        }
         // The edges drag to resize it (over the rows' ends: last added wins).
         self.hits.add(Hit::PaletteEdge(0), rect(card.left - EDGE_GRIP / 2.0, card.top, EDGE_GRIP, card.bottom - card.top));
         self.hits.add(Hit::PaletteEdge(1), rect(card.right - EDGE_GRIP / 2.0, card.top, EDGE_GRIP, card.bottom - card.top));
@@ -1107,6 +1119,53 @@ impl App {
                 let width = p.target_width(w);
                 p.width = width;
                 p.resize = Some((side, x, width));
+            }
+        }
+    }
+
+    /// The scrollbar's track (the gutter right of the rows, the list's height) and its thumb's top and height.
+    fn palette_thumb_at(list: D2D_RECT_F, view: f32, max: f32, scroll: f32, n: usize) -> (D2D_RECT_F, f32, f32) {
+        let track = D2D_RECT_F { left: list.right - SCROLL_GUTTER + 2.0, right: list.right + 2.0, ..list };
+        let th = (view * view / (n as f32 * ROW_H)).max(24.0).min(view);
+        (track, list.top + scroll / max * (view - th), th)
+    }
+
+    /// A press on the scrollbar: on the thumb it holds where it was taken, elsewhere the thumb's middle jumps there;
+    /// then it follows the pointer.
+    pub(super) fn palette_thumb_press(&mut self, y: f32) {
+        let Some(g) = &self.gfx else { return };
+        let (w, h) = self.size_dip();
+        let Some(p) = &mut self.palette else { return };
+        let (_, _, list) = p.layout(g, rect(0.0, 0.0, w, h));
+        let max = p.max_scroll(list);
+        if max <= 0.0 {
+            return;
+        }
+        let (_, ty, th) = Self::palette_thumb_at(list, list.bottom - list.top, max, p.scroll_now(), p.shown.len());
+        p.thumb_drag = Some(if y >= ty && y < ty + th { y - ty } else { th / 2.0 });
+        p.scroll_at = None;
+        self.palette_thumb_move(y);
+    }
+
+    pub(super) fn palette_thumb_move(&mut self, y: f32) {
+        let Some(g) = &self.gfx else { return };
+        let (w, h) = self.size_dip();
+        let Some(p) = &mut self.palette else { return };
+        let Some(offset) = p.thumb_drag else { return };
+        let (_, _, list) = p.layout(g, rect(0.0, 0.0, w, h));
+        let max = p.max_scroll(list);
+        let view = list.bottom - list.top;
+        let (_, _, th) = Self::palette_thumb_at(list, view, max.max(1.0), 0.0, p.shown.len());
+        let travel = (view - th).max(1.0);
+        p.scroll = ((y - offset - list.top) / travel).clamp(0.0, 1.0) * max;
+        p.scroll_at = None;
+        self.invalidate();
+    }
+
+    pub(super) fn palette_thumb_up(&mut self) {
+        if let Some(p) = &mut self.palette {
+            if p.thumb_drag.take().is_some() {
+                self.invalidate();
             }
         }
     }

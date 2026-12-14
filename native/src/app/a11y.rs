@@ -438,7 +438,7 @@ impl App {
             Hit::DocFindButton(_) => named(self, "Button"),
             Hit::SheetTab(_) => named(self, "Button"),
             Hit::PaletteRow(_) => Info { focusable: true, ..Info::button(self.palette_a11y(h)?) },
-            Hit::PaletteEdge(_) => return None,
+            Hit::PaletteEdge(_) | Hit::PaletteThumb => return None,
 
             Hit::ExplorerFilterMenu => Info { focusable: true, ..Info::button("Filter by type, size or date modified") },
             Hit::BatchField(_) | Hit::BatchToggle(_) | Hit::BatchButton(_) | Hit::BatchList => {

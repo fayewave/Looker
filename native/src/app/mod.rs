@@ -525,6 +525,8 @@ enum Hit {
     PaletteRow(u16),
     /// The card's left (0) or right (1) edge: drags to resize it.
     PaletteEdge(u8),
+    /// The command palette's scrollbar (its whole track): a press jumps there, then drags.
+    PaletteThumb,
     /// A dialog's text box, and its clear button.
     DialogField,
     DialogFieldClear,
