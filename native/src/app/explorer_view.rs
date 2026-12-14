@@ -47,7 +47,7 @@ const FILTER_GAP: f32 = 8.0;
 
 /// Where the filter's text goes in its box `fr` (the whole box is the text box: `draw_filter_box`).
 pub(super) fn filter_text_rect(fr: D2D_RECT_F) -> D2D_RECT_F {
-    D2D_RECT_F { left: fr.left + FILTER_TEXT_X, top: fr.top + BAR_PAD, right: fr.right - BAR_PAD - 26.0, bottom: fr.bottom - BAR_PAD }
+    D2D_RECT_F { left: fr.left + FILTER_TEXT_X, top: fr.top + BAR_PAD, right: fr.right - BAR_PAD - NAV, bottom: fr.bottom - BAR_PAD }
 }
 /// The floating bar under the list (it was a strip joined to the list's bottom): the filter
 /// box and the counts in a rounded bar of their own, `BAR_PAD` round the box, `BAR_MARGIN` off the card's edges.
@@ -1379,7 +1379,8 @@ impl App {
             g.push_fade(k, 1.0, 0.0, 0.0);
             g.push_clip(fr);
             // The funnel at the right end (type, size, date modified: `filter_menu`), lit while one of those is on.
-            let funnel = rect(fr.right - BAR_PAD - 26.0, fr.top + BAR_PAD + 3.0, 26.0, h - 2.0 * BAR_PAD - 6.0);
+            // The command row's buttons' size (it was shorter).
+            let funnel = rect(fr.right - BAR_PAD - NAV, fr.top + BAR_PAD, NAV, NAV);
             let open_enough = k > 0.5;
             if open_enough {
                 self.hits.add(Hit::ExplorerFilterMenu, funnel);
@@ -1419,7 +1420,7 @@ impl App {
             let kind = if filtering { ui::Kind::Toggle(true) } else { ui::Kind::Subtle };
             let ffg = ui::button_frame(g, funnel, kind, &ui::State { pressed: open || fst.pressed, ..fst });
             let fcol = if filtering || fst.hover > 0.0 { ffg } else { rgb(t.label) };
-            g.text(&[0xE71C], &g.fonts.small_icons, funnel, fcol, Align::Center);
+            g.text(&[0xE71C], &g.fonts.body_icons, funnel, fcol, Align::Center);
             g.pop_clip();
             g.pop_fade();
         }
