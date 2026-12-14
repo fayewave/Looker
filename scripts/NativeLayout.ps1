@@ -19,6 +19,30 @@ function Find-SdkTool([string]$name) {
 # no LTO, incremental, ~20 s after a change: the installs between releases).
 #
 # at or before its version, which is the rule the licence server follows. THE SERVER MUST HAVE THE KEY BEFORE THE
+# Throws when any file under $Dir holds the Windows user name (or the user folder's name), as 8-bit or UTF-16 text,
+# any case: build paths such as C:\Users\<name>\.cargo\registry\... written into a binary.
+function Assert-NoUserName([string]$Dir) {
+    $names = @($env:USERNAME, (Split-Path $env:USERPROFILE -Leaf)) | Where-Object { $_ -and $_.Length -ge 3 } | Select-Object -Unique
+    $latin1 = [Text.Encoding]::Latin1
+    $found = foreach ($f in Get-ChildItem $Dir -Recurse -File) {
+        $s = $latin1.GetString([IO.File]::ReadAllBytes($f.FullName))
+        foreach ($n in $names) {
+            $wide = $latin1.GetString([Text.Encoding]::Unicode.GetBytes($n))
+            $at = $s.IndexOf($n, [StringComparison]::OrdinalIgnoreCase)
+            if ($at -lt 0) { $at = $s.IndexOf($wide, [StringComparison]::OrdinalIgnoreCase) }
+            if ($at -ge 0) {
+                $from = [Math]::Max(0, $at - 30)
+                $near = ($s.Substring($from, [Math]::Min(90, $s.Length - $from)) -replace '[^ -~]', '.')
+                "$($f.FullName.Substring($Dir.Length + 1)): ...$near..."
+                break
+            }
+        }
+    }
+    if ($found) {
+        throw "These files hold the Windows user name (a build path); refusing to package them:`n$($found -join "`n")"
+    }
+}
+
     $native = Join-Path $Root 'native'
     $exe = Join-Path $env:LOCALAPPDATA "Looker\native-target\$CargoProfile\looker.exe"
 
@@ -27,6 +51,9 @@ function Find-SdkTool([string]$name) {
             $bytes = [byte[]]::new(32); [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
         }
     }
+
+    # This machine's build paths rewritten in the exe (the user folder holds the Windows user name).
+    & (Join-Path $PSScriptRoot 'Update-PathRemap.ps1')
 
     Push-Location $native
     try {
@@ -97,6 +124,10 @@ function Find-SdkTool([string]$name) {
     $cfg.Save($config)
     & $makepri new /pr $OutDir /cf $config /mn $manifestPath /of (Join-Path $OutDir 'resources.pri') /o | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "makepri new failed ($LASTEXITCODE)" }
+
+    # Nothing shipped may name the person who built it: build paths hold the Windows user name.
+    # Update-PathRemap.ps1 keeps it out of the exes, the codec triplets out of the DLLs; this refuses what slips by.
+    Assert-NoUserName $OutDir
 
     return ([xml]$manifest).Package.Identity.Version
 }

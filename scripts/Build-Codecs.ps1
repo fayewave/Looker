@@ -60,6 +60,22 @@ if ($LASTEXITCODE -ne 0) { throw "vcpkg install libavif failed ($LASTEXITCODE)" 
 & (Join-Path $Vcpkg 'vcpkg.exe') remove "looker-video:$triplet" "ffmpeg:$triplet" "libass:$triplet" --x-install-root $installRoot --overlay-ports (Join-Path $codecs 'ports') --overlay-triplets (Join-Path $codecs 'triplets') | Out-Null
 # FreeType and HarfBuzz named with [core]: classic mode would otherwise build their default features (zlib, PNG,
 # brotli, bzip2 beside FreeType) whatever libass asks for.
+# HarfBuzz first, with its build folders where they really are: through a junction (%LOCALAPPDATA%\Looker is one, to
+# F:) meson sees its sources on F: and its build folder on C:, and HarfBuzz's gen-harfbuzzcc.py fails ("path is on
+# mount 'C:', start on mount 'F:"). FFmpeg's configure can't take the real path's space, so only HarfBuzz goes there.
+function Get-RealPath([string]$path) {
+    $full = [IO.Path]::GetFullPath($path)
+    for ($item = Get-Item -LiteralPath $full; $item; $item = $item.Parent) {
+        if ($item.LinkType -in 'Junction', 'SymbolicLink') {
+            return Join-Path ($item.Target | Select-Object -First 1) $full.Substring($item.FullName.TrimEnd('\').Length)
+        }
+    }
+    $full
+}
+& (Join-Path $Vcpkg 'vcpkg.exe') install 'freetype[core]' 'harfbuzz[core,freetype]' --triplet $triplet `
+    --overlay-ports (Join-Path $codecs 'ports') --overlay-triplets (Join-Path $codecs 'triplets') `
+    --x-install-root $installRoot --x-buildtrees-root (Join-Path (Get-RealPath $Vcpkg) 'buildtrees') --clean-after-build
+if ($LASTEXITCODE -ne 0) { throw "vcpkg install harfbuzz failed ($LASTEXITCODE)" }
 & (Join-Path $Vcpkg 'vcpkg.exe') install 'looker-video' 'freetype[core]' 'harfbuzz[core,freetype]' --triplet $triplet `
     --overlay-ports (Join-Path $codecs 'ports') --overlay-triplets (Join-Path $codecs 'triplets') `
     --x-install-root $installRoot --clean-after-build
