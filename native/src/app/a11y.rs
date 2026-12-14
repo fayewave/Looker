@@ -502,6 +502,7 @@ impl App {
                 c if c >= welcome::code::DOT => Info::button(format!("Page {}", c - welcome::code::DOT + 1)),
                 _ => named(self, "Next"),
             },
+            Hit::PageLink(super::page::link::BACK) => Info::button("Back to About"),
             Hit::PageLink(_) | Hit::PickerDone | Hit::PickerCancel | Hit::HomeFile | Hit::HomeFolder | Hit::RecentClear | Hit::DefaultHint | Hit::GetExtension | Hit::ArchiveBack | Hit::ArchiveForward | Hit::ArchiveUp | Hit::ArchiveExtractAll | Hit::ArchiveExtractTo | Hit::ArchiveCancel | Hit::AudioClear | Hit::RipCancel | Hit::ExtractCancel | Hit::PasteCancel | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::PathClear | Hit::ExplorerFilterClear | Hit::DialogFieldClear => {
                 let fallback = match h {
                     Hit::ArchiveBack => "Back",

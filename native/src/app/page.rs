@@ -1,7 +1,9 @@
 //! The Settings card, as VEIL's screenshot app has it: a card in the middle of the window over the viewer, which blurs and
-//! dims behind it as the card fades in and grows from 96 %. A sidebar of sections at the left (General, Viewer,
-//! Video and audio, Appearance, Advanced, About); the picked section's rows at the right, each a
-//! label with a hint under it (wrapped, never cut short) and its control at the right, divided by hairlines. A new section fades in with its rows rising 10 px;
+//! dims behind it as the card fades in and grows from 96 %. A sidebar of sections at the left (General, Appearance,
+//! Viewer, Video and audio, Explorer, About, and Looker Pro as a card at its foot: the settings redesign);
+//! the picked section's title and a line about it, then its rows in groups under headings, each row a
+//! label with a hint under it (wrapped, never cut short) and its control at the right, a hairline between the rows
+//! of a group (`Rows::band`). A new section fades in with its rows rising 10 px;
 //! the rows scroll on a spring when they don't fit. Every control applies the moment it changes; there is no
 //! Save. Escape, the close button, Ctrl+, or a press outside the card puts it away.
 //!
@@ -14,6 +16,7 @@ use crate::motion::{self, Ease};
 use crate::settings::CACHE_CHOICES;
 use crate::store::UpdateStatus;
 use crate::theme::{self, ThemeId};
+use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 
 const SIDEBAR_W: f32 = 210.0;
 fn item_h() -> f32 { crate::gfx::tsr(34.0) }
@@ -42,7 +45,16 @@ pub(super) fn locked_chip(code: u8) -> bool {
 }
 const PANE_LEFT: f32 = 28.0;
 const PANE_RIGHT: f32 = 24.0;
-const PANE_HEAD: f32 = 64.0;
+/// The pane's head: the section's title and the line under it (`Section::blurb`).
+const PANE_HEAD: f32 = 84.0;
+/// The head of a section with no line under its title: Looker Pro and About, whose titles are their wordmarks.
+const PANE_HEAD_BARE: f32 = 64.0;
+/// Where the sidebar's sections start, under its title.
+const NAV_TOP: f32 = 64.0;
+/// The Looker Pro card at the sidebar's foot.
+const PRO_CARD_H: f32 = 52.0;
+/// How many releases About shows (its "See every release" opens them all).
+const ABOUT_RELEASES: usize = 3;
 /// A row's label and hint stop this far short of the right edge: the room for its control (a drop-down is 200).
 const CONTROL_ROOM: f32 = 224.0;
 /// The slideshow's choices, in seconds (a value set otherwise shows among them too).
@@ -138,18 +150,19 @@ pub(super) enum Section {
     Viewer,
     Video,
     Appearance,
-    Advanced,
     /// Looker Pro: what it adds, buying it, its key (app/pro.rs).
     Pro,
-    /// The version, updates, links and licences.
+    /// The version, updates, the latest changes, links and licences (What's New's latest releases since the
+    /// redesign).
     About,
-    /// Every release's changes, newest first (`changelog.rs`).
+    /// Every release's changes, newest first (`changelog.rs`): About's "See every release", not in the sidebar.
     WhatsNew,
 }
 
 impl Section {
-    /// Looker Pro last, under a divider of its own.
-    pub const ALL: [Section; 9] = [Section::General, Section::Explorer, Section::Viewer, Section::Video, Section::Appearance, Section::Advanced, Section::About, Section::WhatsNew, Section::Pro];
+    /// The sidebar's sections (the settings redesign, 2026-12-15: Advanced went into General, What's New into
+    /// About). Looker Pro last, a card at the sidebar's foot.
+    pub const ALL: [Section; 7] = [Section::General, Section::Appearance, Section::Viewer, Section::Video, Section::Explorer, Section::About, Section::Pro];
 
     fn label(self) -> &'static str {
         match self {
@@ -158,10 +171,23 @@ impl Section {
             Section::Viewer => "Viewer",
             Section::Video => "Video and audio",
             Section::Appearance => "Appearance",
-            Section::Advanced => "Advanced",
             Section::Pro => "Looker Pro",
             Section::About => "About",
             Section::WhatsNew => "What's New",
+        }
+    }
+
+    /// The line under the section's title.
+    fn blurb(self) -> &'static str {
+        match self {
+            Section::General => "Choose how Looker opens files and what it keeps between sessions.",
+            Section::Explorer => "How Looker's own explorer windows open, list and search your files.",
+            Section::Viewer => "How photos and other files behave once they're open.",
+            Section::Video => "Playback, subtitles and sound for videos and music.",
+            Section::Appearance => "Pick a theme and set how large text and controls are.",
+            Section::About => "",
+            Section::WhatsNew => "Every release's changes, newest first.",
+            Section::Pro => "",
         }
     }
 
@@ -172,11 +198,15 @@ impl Section {
             Section::Viewer => 0xE890,
             Section::Video => 0xE714,
             Section::Appearance => 0xE790,
-            Section::Advanced => 0xE9E9,
             Section::Pro => 0xE734,
             Section::About => 0xE946,
             Section::WhatsNew => 0xE81C,
         }
+    }
+
+    /// The sidebar row lit for it: What's New is About's.
+    fn nav(self) -> Section {
+        if self == Section::WhatsNew { Section::About } else { self }
     }
 }
 
@@ -207,6 +237,9 @@ pub(super) mod link {
     /// Video and audio: add or remove the user's libdvdcss (copy-protected DVDs, dvdcss.rs).
     pub const DVDCSS_ADD: u8 = 20;
     pub const DVDCSS_REMOVE: u8 = 21;
+    /// About: every release (What's New), and from there back to About.
+    pub const WHATS_NEW: u8 = 22;
+    pub const BACK: u8 = 23;
 }
 
 pub(super) struct Page {
@@ -250,7 +283,7 @@ pub(super) struct Page {
 /// What's New's layout: each release's card height and its changes' wrapped heights, measured once for a width,
 /// text size and DPI (several hundred releases: measuring them every frame would cost more than drawing).
 struct Notes {
-    key: (f32, f32, f32),
+    key: (f32, f32, f32, usize),
     cards: Vec<(f32, Vec<f32>)>,
 }
 
@@ -369,9 +402,70 @@ pub(super) struct Rows {
     /// Each card as drawn, in order, and how lit each is (its hover fade, by the same order last frame).
     pub(super) cards: Vec<D2D_RECT_F>,
     pub(super) lit: Vec<f32>,
+    /// The row above, when the next one joins it in a group: where its band ends and its fill (`Rows::band`).
+    pub(super) prev: Option<(f32, D2D1_COLOR_F)>,
+    /// Where the rows began (a heading there has no room above it).
+    pub(super) top: f32,
 }
 
 impl Rows {
+    /// A row's band in a group (2026-12-15, the settings redesign: rows in a group share one card, a hairline
+    /// between them, where each was a card of its own). Rows one under the other join: the band above had its
+    /// bottom corners rounded (it might have been the last), so they're filled square now, and this one's top is
+    /// square, with the hairline over the seam. Its bottom corners round until a row joins it. The fills are
+    /// opaque (the card behind is), so the pieces can overlap. Returns the band; the next row starts at its bottom.
+    pub(super) fn band(&mut self, g: &Gfx, h: f32, lit: f32) -> D2D_RECT_F {
+        let t = theme::raised();
+        let top = g.snap(self.y);
+        let h = g.snap(h).max(g.px());
+        let card = rect(self.x, top, self.w, h);
+        let fill = row_fill(t, lit);
+        g.fill_round(card, ROW_CARD_R, fill);
+        if let Some((bottom, above)) = self.prev.filter(|(b, _)| (*b - top).abs() < 0.5) {
+            let r = ROW_CARD_R;
+            g.fill(rect(self.x, bottom - r, r, r), above);
+            g.fill(rect(self.x + self.w - r, bottom - r, r, r), above);
+            g.fill(rect(self.x, top, self.w, r), fill);
+            g.fill(rect(self.x, top, self.w, g.px()), row_seam(t));
+        }
+        self.prev = Some((top + h, fill));
+        self.y = top + h;
+        card
+    }
+
+    /// The group ends: the next row starts a new one.
+    pub(super) fn end_group(&mut self) {
+        self.prev = None;
+    }
+
+    /// A row on an accent-tinted card of its own, an icon on a tile before its label and hint (General's Default
+    /// file viewer: the settings redesign). Returns the row as `row` does, for its button.
+    pub(super) fn feature(&mut self, g: &Gfx, icon: u16, label: &str, hint: &str) -> D2D_RECT_F {
+        const TILE: f32 = 36.0;
+        const TILE_GAP: f32 = 14.0;
+        self.end_group();
+        let t = theme::raised();
+        let inner_w = self.w - ROW_CARD_PAD * 2.0;
+        let tw = (inner_w - TILE - TILE_GAP - 150.0).max(160.0);
+        let hint_h = g.measure_height(&wide(hint), &g.fonts.caption_wrap, tw).ceil();
+        let line = crate::gfx::tsr(19.0);
+        let block = line + hint_h;
+        let h = g.snap((block + 30.0).max(TILE + 28.0));
+        let lit = self.lit.get(self.cards.len()).copied().unwrap_or(0.0);
+        let card = rect(self.x, g.snap(self.y), self.w, h);
+        g.fill_round(card, ROW_CARD_R, theme::mix(t.sidebar, t.accent, 0.10 + 0.05 * lit));
+        let tile = rect(card.left + ROW_CARD_PAD, g.snap(card.top + (h - TILE) / 2.0), TILE, TILE);
+        g.fill_round(tile, ui::CONTROL_R + 2.0, theme::mix(t.sidebar, t.accent, 0.32));
+        g.text(&[icon], &g.fonts.large_icons, tile, rgb(t.text), Align::Center);
+        let tx = tile.right + TILE_GAP;
+        let top = card.top + ((h - block) / 2.0 - 1.0).round();
+        g.text(&wide(label), &g.fonts.body, rect(tx, top, tw, line + 1.0), rgb(t.text), Align::Left);
+        g.text(&wide(hint), &g.fonts.caption_wrap, rect(tx, top + line, tw, hint_h), rgb(t.label), Align::Left);
+        self.cards.push(card);
+        self.y = card.bottom;
+        rect(card.left + ROW_CARD_PAD, card.top, inner_w, h)
+    }
+
     /// A row with `label` (and a hint under it, if any), its divider below; returns the row rect.
     pub(super) fn row(&mut self, g: &Gfx, label: &str, hint: &str) -> D2D_RECT_F {
         self.row_room(g, label, hint, CONTROL_ROOM, 0.0)
@@ -415,22 +509,17 @@ impl Rows {
         // The label's line, and the row, grow with the text size.
         let (row_h, line) = (crate::gfx::tsr(ROW_H), crate::gfx::tsr(19.0));
         let block = line + hint_h;
-        let h = if hint.is_empty() { row_h } else { (row_h + 10.0).max(block + 19.0) };
+        // No label (the theme tiles under a heading that names them): only the padding above what it holds.
+        let h = if label.is_empty() && hint.is_empty() { ROW_CARD_PAD } else if hint.is_empty() { row_h } else { (row_h + 10.0).max(block + 19.0) };
         // Room under the row's own controls (theme chips) stays inside the card, with the card's side padding under
         // it: as far as the label's capitals sit from its top (the Theme card had twice that).
         let card_h = h + if extra > 0.0 { extra + ROW_CARD_PAD } else { 0.0 };
-        let card = rect(self.x, self.y, self.w, card_h);
-        // A locked row's card is dimmed a little too, less than its text.
-        let card_alpha = 0.3 + 0.7 * alpha;
-        if card_alpha < 1.0 {
-            g.push_fade(card_alpha, 1.0, 0.0, 0.0);
-        }
-        row_card(g, card, self.lit.get(self.cards.len()).copied().unwrap_or(0.0));
-        if card_alpha < 1.0 {
-            g.pop_fade();
-        }
+        // In a group a locked row's band is as bright as the others' (it was dimmed a little as a card of its own):
+        // its text and switch say it's locked.
+        let lit = self.lit.get(self.cards.len()).copied().unwrap_or(0.0);
+        let card = self.band(g, card_h, lit);
         self.cards.push(card);
-        let r = rect(self.x + ROW_CARD_PAD, self.y, inner_w, h);
+        let r = rect(self.x + ROW_CARD_PAD, card.top, inner_w, h);
         if hint.is_empty() {
             g.text(&wide(label), &g.fonts.body, rect(r.left, r.top, tw, h), gfx::rgba(t.text, alpha), Align::Left);
         } else {
@@ -440,7 +529,6 @@ impl Rows {
             g.text(&wide(label), &g.fonts.body, rect(r.left, top, tw, line + 1.0), gfx::rgba(t.text, alpha), Align::Left);
             g.text(&wide(hint), &g.fonts.caption_wrap, rect(r.left, top + line, tw, hint_h), gfx::rgba(t.label, alpha), Align::Left);
         }
-        self.y += card_h + ROW_CARD_GAP;
         r
     }
 
@@ -449,39 +537,48 @@ impl Rows {
         self.gap();
     }
 
-    /// Room between groups of rows.
+    /// Room between groups of rows; the next row starts a new group.
     pub(super) fn gap(&mut self) {
-        self.y += 14.0;
+        self.end_group();
+        self.y += GROUP_GAP;
     }
 
-    pub(super) fn heading(&mut self, g: &Gfx, text: &str) {
-        self.y += 18.0;
-        ui::section(g, text, rect(self.x, self.y, self.w, crate::gfx::tsr(20.0)));
+    /// A group's heading over its rows. Returns its line (for a link at its right).
+    pub(super) fn heading(&mut self, g: &Gfx, text: &str) -> D2D_RECT_F {
+        self.end_group();
+        // Room above it, but not at the top of the page (the section's line is above it there).
+        self.y += if self.y - self.top < 0.5 { 0.0 } else { 18.0 };
+        let r = rect(self.x, self.y, self.w, crate::gfx::tsr(20.0));
+        ui::section(g, text, rect(r.left + 2.0, r.top, r.right - r.left - 2.0, r.bottom - r.top));
         self.y += crate::gfx::tsr(24.0);
+        r
     }
 
     /// Wrapped small text in the label colour, under the rows.
     pub(super) fn note(&mut self, g: &Gfx, text: &str) {
-        let h = g.measure_height(&wide(text), &g.fonts.caption_wrap, self.w).ceil();
-        g.text(&wide(text), &g.fonts.caption_wrap, rect(self.x, self.y + 10.0, self.w, h), rgb(theme::raised().label), Align::Left);
+        self.end_group();
+        let h = g.measure_height(&wide(text), &g.fonts.caption_wrap, self.w - 4.0).ceil();
+        g.text(&wide(text), &g.fonts.caption_wrap, rect(self.x + 2.0, self.y + 10.0, self.w - 4.0, h), rgb(theme::raised().label), Align::Left);
         self.y += h + 14.0;
     }
 }
 
-/// A settings row's card: its padding left and right, the room between cards, its corners.
+/// A settings row's padding left and right, the room between groups, the corners.
 const ROW_CARD_PAD: f32 = 16.0;
-const ROW_CARD_GAP: f32 = 6.0;
+const GROUP_GAP: f32 = 14.0;
 pub(super) const ROW_CARD_R: f32 = 8.0;
 
-/// A settings row's card: a faint wash of the text's colour (a step lighter than the Settings card on the dark
-/// themes, darker on the light ones) with a hairline edge.
-/// `lit`: its hover highlight, a firmer wash and edge.
-pub(super) fn row_card(g: &Gfx, r: D2D_RECT_F, lit: f32) {
-    let t = theme::raised();
-    let (fill, edge, fill_lit, edge_lit) = if t.dark { (0.045, 0.07, 0.08, 0.11) } else { (0.035, 0.08, 0.06, 0.12) };
-    let mixed = |a: f32, b: f32| a + (b - a) * lit;
-    g.fill_round(r, ROW_CARD_R, gfx::rgba(t.text, mixed(fill, fill_lit)));
-    ui::stroke(g, r, ROW_CARD_R, gfx::rgba(t.text, mixed(edge, edge_lit)));
+/// A settings row's fill: the Settings card's colour a step toward the text's (lighter on the dark themes, darker on
+/// the light ones), opaque so a group's bands can meet and overlap (`Rows::band`; it was a wash with a hairline edge
+/// round each row). `lit`: its hover highlight, a step firmer.
+fn row_fill(t: &theme::Theme, lit: f32) -> D2D1_COLOR_F {
+    let (fill, fill_lit) = if t.dark { (0.05, 0.085) } else { (0.045, 0.07) };
+    theme::mix(t.sidebar, t.text, fill + (fill_lit - fill) * lit)
+}
+
+/// The hairline between two rows of a group.
+fn row_seam(t: &theme::Theme) -> D2D1_COLOR_F {
+    theme::mix(t.sidebar, t.text, 0.11)
 }
 
 impl App {
@@ -493,7 +590,7 @@ impl App {
         let cards = self.page.as_ref().map(|p| p.cards.clone()).unwrap_or_default();
         let over = if open && self.menu.is_none() && inside(&view) { cards.iter().position(inside) } else { None };
         let lit = (0..cards.len().min(256)).map(|i| self.fades.hover(Hit::SettingCard(i as u8), over == Some(i))).collect();
-        Rows { x, w, y, cards: Vec::new(), lit }
+        Rows { x, w, y, cards: Vec::new(), lit, prev: None, top: y }
     }
 
     /// After the rows drew: their cards kept for the next frame, and each a hit under the rows' own (added since
@@ -523,7 +620,7 @@ impl App {
     /// The Settings card is up and taking input (not on its way out).
     /// The Settings section showing, by place in its sidebar.
     pub(super) fn page_section_shown(&self) -> Option<usize> {
-        self.page.as_ref().map(|p| Section::ALL.iter().position(|s| *s == p.section).unwrap_or(0))
+        self.page.as_ref().map(|p| Section::ALL.iter().position(|s| *s == p.section.nav()).unwrap_or(0))
     }
 
     pub(super) fn page_open(&self) -> bool {
@@ -632,6 +729,11 @@ impl App {
 
     pub(super) fn page_section(&mut self, i: usize) {
         let Some(sec) = Section::ALL.get(i).copied() else { return };
+        self.show_section(sec);
+    }
+
+    /// Settings switches to `sec`, its rows fading in.
+    fn show_section(&mut self, sec: Section) {
         // (No wave when Looker Pro's row is clicked: 2026-11-20. It plays when something else opens the page.)
         if self.page.as_ref().is_some_and(|p| p.mode == Mode::Settings && p.section != sec) && self.page_settled() {
             self.begin_switch_fade();
@@ -997,6 +1099,8 @@ impl App {
             link::LOGS => {
                 shell_open(&std::env::temp_dir().to_string_lossy());
             }
+            link::WHATS_NEW => self.show_section(Section::WhatsNew),
+            link::BACK => self.show_section(Section::About),
             link::WELCOME_NEXT => {
                 // Not seen: the next launch shows it as a first one does (Looker Pro's pages with Pro).
                 self.settings.welcome_seen = 0;
@@ -1133,43 +1237,68 @@ impl App {
         let t = theme::raised();
         g.fill(rect(side.right, side.top + 1.0, g.px(), side.bottom - side.top - 2.0), rgb(t.divider));
         g.text(&wide("Settings"), &g.fonts.page_title, rect(side.left + 22.0, side.top + 18.0, SIDEBAR_W - 34.0, 28.0), rgb(t.text), Align::Left);
-        let current = self.page.as_ref().map(|p| p.section);
-        let mut y = side.top + PANE_HEAD;
+        let current = self.page.as_ref().map(|p| p.section.nav());
+        let mut y = side.top + NAV_TOP;
         let mut beam_animates = false;
         for (i, sec) in Section::ALL.into_iter().enumerate() {
-            if sec == Section::Pro {
-                // Looker Pro in a group of its own, a divider over it.
-                y += 8.0;
-                crate::ui::hairline_h(g, side.left + 22.0, g.snap(y), SIDEBAR_W - 44.0, t.divider);
-                y += 9.0;
-            }
-            let r = rect(side.left + 12.0, y, SIDEBAR_W - 24.0, item_h());
+            let pro = sec == Section::Pro;
+            // Looker Pro is a card at the sidebar's foot (the settings redesign), saying whether it's
+            // on; it was a row of its own under a divider.
+            let r = if pro {
+                let h = crate::gfx::tsr(PRO_CARD_H);
+                rect(side.left + 12.0, g.snap(side.bottom - 12.0 - h), SIDEBAR_W - 24.0, h)
+            } else {
+                rect(side.left + 12.0, y, SIDEBAR_W - 24.0, item_h())
+            };
             let id = Hit::PageNav(i as u8);
             if open {
                 self.hits.add(id, r);
             }
             let on = self.fades.get(Hit::PageNavOn(i as u8), current == Some(sec));
             let hov = self.state(id, open).hover;
-            // The picked section's tile is accent-tinted, as a button that's on; hover a neutral grey.
-            if hov > 0.0 && on < 1.0 {
-                g.fill_round(r, ui::CONTROL_R, ui::ghost_fill(t, hov * (1.0 - on)));
+            let radius = if pro { ROW_CARD_R } else { ui::CONTROL_R };
+            if pro {
+                // A settings row's fill, lit under the pointer as they are.
+                g.fill_round(r, radius, row_fill(t, hov * (1.0 - on)));
+            } else if hov > 0.0 && on < 1.0 {
+                // The picked section's tile is accent-tinted, as a button that's on; hover a neutral grey.
+                g.fill_round(r, radius, ui::ghost_fill(t, hov * (1.0 - on)));
             }
             if on > 0.0 {
                 let c = ui::on_fill(t);
-                g.fill_round(r, ui::CONTROL_R, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: c.a * on, ..c });
-            }
-            // Looker Pro's button: a rainbow light riding its edge (beam.rs), under its label. Not
-            // once Pro is on (the tick says it); the page's PRO letters still need the beam's timer.
-            if sec == Section::Pro {
-                beam_animates = if crate::licence::pro() { crate::motion::enabled() && current == Some(Section::Pro) } else { self.beam.draw(g, r, 5.0, t.dark) };
+                g.fill_round(r, radius, D2D1_COLOR_F { a: c.a * on, ..c });
             }
             let fg = theme::mix(t.label, t.text, on.max(hov));
-            g.text(&[sec.icon()], &g.fonts.body_icons, rect(r.left + 6.0, r.top, 24.0, item_h()), fg, Align::Center);
-            g.text(&wide(sec.label()), &g.fonts.body, rect(r.left + 38.0, r.top, r.right - r.left - 42.0, item_h()), fg, Align::Left);
-            // Looker Pro on: a tick at its right, white (the accent was barely there).
-            if sec == Section::Pro && crate::licence::pro() {
-                let tick = if t.dark { 0xFFFFFF } else { t.text };
-                g.text(&[0xE73E], &g.fonts.body_icons, rect(r.right - 30.0, r.top, 24.0, item_h()), rgb(tick), Align::Center);
+            if !pro {
+                g.text(&[sec.icon()], &g.fonts.body_icons, rect(r.left + 6.0, r.top, 24.0, item_h()), fg, Align::Center);
+                g.text(&wide(sec.label()), &g.fonts.body, rect(r.left + 38.0, r.top, r.right - r.left - 42.0, item_h()), fg, Align::Left);
+            } else {
+                // Looker Pro's card: a rainbow light riding its edge (beam.rs). Not once Pro is on
+                // (the tick says it); the page's PRO letters still need the beam's timer.
+                beam_animates = if crate::licence::pro() { crate::motion::enabled() && current == Some(Section::Pro) } else { self.beam.draw(g, r, radius, t.dark) };
+                let s = super::landing::PRO_STAR_H;
+                let mid = (r.top + r.bottom) / 2.0;
+                if let Some(bmp) = self.pro_star(g, theme::pro_star(t.dark)) {
+                    g.draw_bitmap(&bmp, rect(g.snap(r.left + 14.0), g.snap(mid - s / 2.0), s, s), 1.0);
+                }
+                let status = if crate::licence::paused() {
+                    "Turned off for now"
+                } else if crate::licence::pro() {
+                    "On for this PC"
+                } else {
+                    "See what it adds"
+                };
+                let line = crate::gfx::tsr(17.0);
+                let tx = r.left + 24.0 + s;
+                let tw = r.right - tx - 30.0;
+                g.text(&wide("Looker Pro"), &g.fonts.overline, rect(tx, mid - line, tw, line), rgb(t.text), Align::Left);
+                g.text(&wide(status), &g.fonts.caption, rect(tx, mid, tw, line), fg, Align::Left);
+                // Looker Pro on: a tick at its right, white (the accent was barely there).
+                if crate::licence::pro() {
+                    let tick = if t.dark { 0xFFFFFF } else { t.text };
+                    g.text(&[0xE73E], &g.fonts.body_icons, rect(r.right - 30.0, r.top, 24.0, r.bottom - r.top), rgb(tick), Align::Center);
+                }
+                continue;
             }
             // The update waiting, marked where it is.
             if sec == Section::About && self.update == UpdateStatus::Available {
@@ -1218,7 +1347,26 @@ impl App {
             }
         } else {
             g.push_fade(e, 1.0, 0.0, 0.0);
-            g.text(&wide(section.label()), &g.fonts.page_title, head, rgb(t.text), Align::Left);
+            let mut title = head;
+            // What's New is About's: a back arrow before its title.
+            if section == Section::WhatsNew {
+                let back = rect(head.left - 6.0, head.top, 28.0, 28.0);
+                let id = Hit::PageLink(link::BACK);
+                if open {
+                    self.hits.add(id, back);
+                }
+                let st = self.state(id, open);
+                let fg = ui::button_frame(g, back, ui::Kind::Subtle, &st);
+                g.text(&[0xE72B], &g.fonts.body_icons, back, fg, Align::Center);
+                title.left += 28.0;
+            }
+            g.text(&wide(section.label()), &g.fonts.page_title, title, rgb(t.text), Align::Left);
+            g.pop_fade();
+        }
+        let blurb = section.blurb();
+        if !blurb.is_empty() {
+            g.push_fade(e, 1.0, 0.0, 0.0);
+            g.text(&wide(blurb), &g.fonts.caption, rect(x, head.bottom + 2.0, w - 40.0, crate::gfx::tsr(18.0)), rgb(t.label), Align::Left);
             g.pop_fade();
         }
         let close = rect(head.right - 30.0, head.top, 30.0, 28.0);
@@ -1229,7 +1377,7 @@ impl App {
         let fg = ui::button_frame(g, close, ui::Kind::Subtle, &st);
         g.text(&[0xE8BB], &g.fonts.small_icons, close, fg, Align::Center);
 
-        let view = D2D_RECT_F { left: pane.left, top: pane.top + PANE_HEAD, right: pane.right, bottom: pane.bottom - 12.0 };
+        let view = D2D_RECT_F { left: pane.left, top: pane.top + if section.blurb().is_empty() { PANE_HEAD_BARE } else { PANE_HEAD }, right: pane.right, bottom: pane.bottom - 12.0 };
         let room = 0.0;
         // The rows run on to the card's bottom edge as they scroll (cut off 12 above it, they ended
         // in a hard line); the scroll range and scrollbar keep `view`, so the last row still ends clear of the edge.
@@ -1244,10 +1392,9 @@ impl App {
             Section::Viewer => self.page_viewer(g, &mut rows, open),
             Section::Video => self.page_video(g, &mut rows, open),
             Section::Appearance => self.page_appearance(g, &mut rows, open),
-            Section::Advanced => self.page_advanced(g, &mut rows, open),
             Section::Pro => self.page_pro(g, &mut rows, open),
             Section::About => self.page_about(g, &mut rows, open),
-            Section::WhatsNew => self.page_whats_new(g, &mut rows, shown),
+            Section::WhatsNew => self.page_whats_new(g, &mut rows, shown, usize::MAX),
         }
         self.keep_cards(&mut rows, hits_at, open);
         self.hits.clip_since(hits_at, D2D_RECT_F { top: view.top, ..shown });
@@ -1290,14 +1437,34 @@ impl App {
     }
 
     fn page_general(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
-        let r = rows.button_row(g, "Default file viewer", "Open files in Looker when you double-click them in File Explorer");
+        // What most people open Settings for, on a card of its own at the top (the settings redesign).
+        let r = rows.feature(g, 0xE91B, "Default file viewer", "Open files in Looker when you double-click them in File Explorer");
         // The page's main button.
         self.text_button(g, r, "Set as default", Hit::PageLink(link::DEFAULT_APP), ui::Kind::Accent, open);
+        rows.heading(g, "Windows and Home");
         let r = rows.switch_row(g, "Remember window size and position", "");
         self.switch(g, r, Setting::Window, self.settings.remember_window, open);
-        self.showcase(g, rows, 0, open);
         let r = rows.switch_row(g, "Show recent files on Home", "Turning this off also clears the list");
         self.switch(g, r, Setting::Recents, self.settings.recents_enabled, open);
+        // Advanced's rows: it was a section of its own until the redesign.
+        rows.heading(g, "Memory and troubleshooting");
+        let r = rows.row(g, "Memory for photos", "Keeps photos you've opened ready, so going back is instant");
+        self.combo(g, right_part(r, 200.0, 30.0), Setting::Cache, open);
+        let r = rows.button_row(g, "Logs", "Helpful when reporting a problem. For support, email hello@veil.page");
+        self.text_button(g, r, "Open folder", Hit::PageLink(link::LOGS), ui::Kind::Standard, open);
+        // On the next launch (to test a first launch), as on a first one: Looker Pro's pages with
+        // Pro, Looker's without; once set, the button restarts Looker to show it now
+        // (`link::WELCOME_RESTART`).
+        let pending = self.settings.welcome_seen & super::welcome::SEEN_FREE == 0;
+        let note = if pending { "It shows the next time Looker opens" } else { "Show the welcome the next time Looker opens, as on a first launch" };
+        let r = rows.button_row(g, "Welcome on next launch", note);
+        if pending {
+            self.text_button(g, r, "Restart now", Hit::PageLink(link::WELCOME_RESTART), ui::Kind::Standard, open);
+        } else {
+            self.text_button(g, r, "Show next time", Hit::PageLink(link::WELCOME_NEXT), ui::Kind::Standard, open);
+        }
+        let r = rows.button_row(g, "Reset Looker", "Every setting back to its default. Your files aren't touched");
+        self.text_button(g, r, "Reset\u{2026}", Hit::PageLink(link::RESET), ui::Kind::Standard, open);
     }
 
     /// A Looker Pro feature's row for what it is (`SHOWCASE[i]`): locked in free Looker (a click offers Pro),
@@ -1308,8 +1475,9 @@ impl App {
     }
 
     /// The explorer's settings (a section of their own, under General), each Looker Pro's: with
-    /// Pro's star, on or locked.
+    /// Pro's star, on or locked. In groups by what they change since the redesign.
     fn page_explorer(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
+        rows.heading(g, "Opening folders and files");
         let folders = "Folders, drives and Win+E open in Looker's explorer instead of File Explorer.";
         // Off whatever Windows' setting says without Pro: free Looker hands folders to File Explorer (shellverbs.rs).
         let on = crate::licence::pro() && self.open_folders_on();
@@ -1323,11 +1491,14 @@ impl App {
         let on = self.settings.taskbar_folder_icon;
         self.pro_switch(g, rows, "Folder icon on the taskbar", "Each window's taskbar button shows the icon of the folder it has open, as File Explorer's does", Setting::TaskbarIcon, on, open);
         // Looker Pro's features among the settings: switches where there's something to switch,
-        // the rest shown for what they are.
-        self.showcase(g, rows, 1, open);
-        self.showcase(g, rows, 2, open);
+        // the rest shown for what they are. Explorer windows was General's until the redesign.
+        self.showcase(g, rows, 0, open);
+        rows.heading(g, "File list");
         let on = crate::licence::pro() && self.settings.explorer_folder_sizes;
         self.pro_switch(g, rows, "Folder sizes", "The Size column adds up everything inside each folder, and keeps up as files change", Setting::FolderSizes, on, open);
+        let on = crate::licence::pro() && self.settings.spring_folders;
+        self.pro_switch(g, rows, "Spring-loaded folders", "Hold a drag over a folder and it opens, so you can drop deeper inside", Setting::Spring, on, open);
+        rows.heading(g, "Search");
         // What it holds now, once it holds anything.
         let mb = crate::index::bytes() >> 20;
         let held = if mb > 0 { format!(" Now {mb} MB in memory.") } else { String::new() };
@@ -1336,10 +1507,12 @@ impl App {
         self.pro_switch(g, rows, "Search index", &desc, Setting::SearchIndex, on, open);
         let on = crate::licence::pro() && self.settings.enter_searches;
         self.pro_switch(g, rows, "Enter searches every folder inside", "Type in the filter and press Enter to find files anywhere under the folder you're in. Off, the filter only filters", Setting::EnterSearch, on, open);
+        rows.heading(g, "Right-click menus");
         let on = crate::licence::pro() && self.settings.shell_menu_items;
         self.pro_switch(g, rows, "Windows' items in right-click menus", "Other apps' menu items (7-Zip, your editors, cloud apps) at the end of Looker's own menus", Setting::ShellItems, on, open);
-        let on = crate::licence::pro() && self.settings.spring_folders;
-        self.pro_switch(g, rows, "Spring-loaded folders", "Hold a drag over a folder and it opens, so you can drop deeper inside", Setting::Spring, on, open);
+        rows.heading(g, "Also in Looker Pro");
+        self.showcase(g, rows, 1, open);
+        self.showcase(g, rows, 2, open);
         self.showcase(g, rows, 3, open);
         self.showcase(g, rows, 4, open);
     }
@@ -1347,10 +1520,12 @@ impl App {
     /// How any file shows (Photos until 3.1.10.0, 2026-11-20: its rows were never photos' alone), the
     /// checkerboards with it (they were Appearance's since 2026-11-13).
     fn page_viewer(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
+        rows.heading(g, "Mouse and zoom");
         let r = rows.row(g, "Mouse wheel", "Hold Ctrl and the wheel always zooms");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Wheel, open);
         let r = rows.row(g, "Zoom towards", "Where the wheel and a double-click zoom in. Ctrl + and Ctrl − always zoom into the middle");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Zoom, open);
+        rows.heading(g, "Viewing");
         let r = rows.switch_row(g, "Click a photo to hide everything else", "The toolbar, panels and status bar fade away; click again to bring them back. A double-click still zooms");
         self.switch(g, r, Setting::CleanClick, self.settings.click_hides_ui, open);
         let on = crate::licence::pro() && self.settings.space_previews;
@@ -1359,6 +1534,7 @@ impl App {
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Slideshow, open);
         let r = rows.switch_row(g, "Show other files in the thumbnail strip", "Files Looker can't open appear greyed out, and the arrow keys stop on them too");
         self.switch(g, r, Setting::StripOther, self.settings.strip_other_files, open);
+        rows.heading(g, "Transparency");
         let r = rows.switch_row(g, "Checkerboard behind transparency", "Shows which parts of a picture are see-through");
         self.switch(g, r, Setting::Checkerboard, self.settings.checkerboard, open);
         let r = rows.switch_row(g, "Checkerboard behind videos", "");
@@ -1366,16 +1542,19 @@ impl App {
     }
 
     fn page_video(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
+        rows.heading(g, "Playback");
         let r = rows.row(g, "Loop videos shorter than", "Short clips repeat like an animated GIF. The loop button changes it for one video");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::VideoLoop, open);
         let r = rows.switch_row(g, "Start videos muted", "Press M or the speaker button to turn the sound on");
         self.switch(g, r, Setting::VideoMuted, self.settings.video_start_muted, open);
         let r = rows.switch_row(g, "Resume long videos", "Videos over 5 minutes open where you stopped watching");
         self.switch(g, r, Setting::VideoResume, self.settings.video_resume, open);
+        rows.heading(g, "Subtitles");
         let r = rows.row(g, "Default subtitle style", "What subtitles show in when they come on. The Subtitles menu changes it for one video");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::SubDefault, open);
         let r = rows.button_row(g, "Subtitle styles", "Font, colour, outline, shadow, a box behind, size and position");
         self.text_button(g, r, "Customise\u{2026}", Hit::PageLink(link::SUB_STYLES), ui::Kind::Standard, open);
+        rows.heading(g, "Sound and discs");
         let r = rows.switch_row(g, "Send surround sound to a receiver", "Dolby and DTS sound goes untouched to an AV receiver, when the sound output accepts it");
         self.switch(g, r, Setting::Passthrough, self.settings.video_passthrough, open);
         // The user's own libdvdcss for Rip DVD (people provide the file; Looker carries none).
@@ -1391,6 +1570,7 @@ impl App {
     }
 
     fn page_appearance(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
+        rows.heading(g, "Theme");
         // VEIL's screenshot app's: one theme, or (matching Windows) one for when Windows is dark and one for when it's light.
         let r = rows.switch_row(g, "Match Windows Theme","Switch between a dark and a light theme when Windows does");
         self.switch(g, r, Setting::ThemeFollow, self.settings.theme_follow, open);
@@ -1398,9 +1578,10 @@ impl App {
             self.theme_chips(g, rows, "When Windows is dark", CHIPS_DARK, open);
             self.theme_chips(g, rows, "When Windows is light", CHIPS_LIGHT, open);
         } else {
-            self.theme_chips(g, rows, "Theme", CHIPS_ANY, open);
+            self.theme_chips(g, rows, "", CHIPS_ANY, open);
         }
         // No accent choice in Looker Explorer: Blue always (settings.rs).
+        rows.heading(g, "Size and backdrop");
         let r = rows.row_room(g, "Text size", "", 144.0, 0.0);
         self.text_size_stepper(g, right_part(r, 120.0, 30.0), open);
         let r = rows.row_room(g, "Interface size", "", 144.0, 0.0);
@@ -1408,26 +1589,6 @@ impl App {
         // A switch since 3.1.41.0: Acrylic was the drop-down's only choice besides Off.
         let r = rows.switch_row(g, "Acrylic background", "Blurs whatever is behind the window");
         self.switch(g, r, Setting::Backdrop, self.settings.backdrop == settings::Backdrop::Acrylic, open);
-    }
-
-    fn page_advanced(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
-        let r = rows.row(g, "Memory for photos", "Keeps photos you've opened ready, so going back is instant");
-        self.combo(g, right_part(r, 200.0, 30.0), Setting::Cache, open);
-        // On the next launch (to test a first launch; the buttons that showed it at once are gone), as on a first one: Looker Pro's pages with Pro, or (a row of its own then) Looker's.
-        // Looker Pro's pages with Pro, Looker's without; once set, the button restarts Looker to show
-        // it now (`link::WELCOME_RESTART`).
-        let pending = self.settings.welcome_seen & super::welcome::SEEN_FREE == 0;
-        let note = if pending { "It shows the next time Looker opens" } else { "Show the welcome the next time Looker opens, as on a first launch" };
-        let r = rows.button_row(g, "Welcome on next launch", note);
-        if pending {
-            self.text_button(g, r, "Restart now", Hit::PageLink(link::WELCOME_RESTART), ui::Kind::Standard, open);
-        } else {
-            self.text_button(g, r, "Show next time", Hit::PageLink(link::WELCOME_NEXT), ui::Kind::Standard, open);
-        }
-        let r = rows.button_row(g, "Logs", "Helpful when reporting a problem. For support, email hello@veil.page");
-        self.text_button(g, r, "Open folder", Hit::PageLink(link::LOGS), ui::Kind::Standard, open);
-        let r = rows.button_row(g, "Reset Looker", "Every setting back to its default. Your files aren't touched");
-        self.text_button(g, r, "Reset\u{2026}", Hit::PageLink(link::RESET), ui::Kind::Standard, open);
     }
 
     /// A row of theme chips under `label`: the dark themes (`CHIPS_DARK`), the light ones, or all (`CHIPS_ANY`),
@@ -1534,7 +1695,13 @@ impl App {
     fn page_about(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
         // The wordmark is the head row's title (`draw_page_content`), as Looker Pro's is.
         self.page_updates(g, rows, open);
-        rows.heading(g, "More");
+        // What's New's latest releases, every one a click away (it was a section of its own until the settings
+        // redesign).
+        let head = rows.heading(g, "What's New");
+        self.heading_link(g, head, "See every release", Hit::PageLink(link::WHATS_NEW), open);
+        let all = D2D_RECT_F { left: f32::MIN, top: f32::MIN, right: f32::MAX, bottom: f32::MAX };
+        self.page_whats_new(g, rows, all, ABOUT_RELEASES);
+        rows.heading(g, "Help and links");
         let r = rows.button_row(g, "Support", "Questions, problems or ideas: email hello@veil.page");
         self.text_button(g, r, "Email", Hit::PageLink(link::SUPPORT), ui::Kind::Standard, open);
         let r = rows.button_row(g, "Microsoft Store", "Rate Looker, or install it on another PC");
@@ -1559,18 +1726,33 @@ impl App {
         rows.y += super::landing::VEIL_H + 24.0;
     }
 
-    /// Every release's changes, newest first, a card each: the version and its date on top, the changes under it.
-    /// Measured once (`Notes`); only the cards inside `view` are drawn.
-    fn page_whats_new(&mut self, g: &Gfx, rows: &mut Rows, view: D2D_RECT_F) {
+    /// A small text button at the right of a group's heading line (`Rows::heading`).
+    fn heading_link(&mut self, g: &Gfx, head: D2D_RECT_F, label: &str, id: Hit, open: bool) {
+        let h = 24.0;
+        let bw = (g.measure(&wide(label), &g.fonts.body) + 20.0).ceil();
+        let b = rect(g.snap(head.right - bw), g.snap((head.top + head.bottom - h) / 2.0), bw, h);
+        if open {
+            self.hits.add(id, b);
+        }
+        let st = self.state(id, open);
+        let fg = ui::button_frame(g, b, ui::Kind::Subtle, &st);
+        g.text(&wide(label), &g.fonts.body, b, fg, Align::Center);
+    }
+
+    /// The newest `limit` releases' changes, one group, a band each: the version and its date on top, the changes
+    /// under it (every release on What's New, the latest few on About). Measured once (`Notes`); only the bands
+    /// inside `view` are drawn.
+    fn page_whats_new(&mut self, g: &Gfx, rows: &mut Rows, view: D2D_RECT_F, limit: usize) {
         const PAD_Y: f32 = 13.0;
         const BULLET_W: f32 = 14.0;
         const CHANGE_GAP: f32 = 5.0;
         let t = theme::raised();
-        let releases = crate::changelog::releases();
+        let all = crate::changelog::releases();
+        let releases = &all[..limit.min(all.len())];
         let inner = rows.w - ROW_CARD_PAD * 2.0;
         let text_w = (inner - BULLET_W).max(80.0);
         let head_h = crate::gfx::tsr(19.0);
-        let key = (rows.w, crate::gfx::tsr(100.0), g.dpi);
+        let key = (rows.w, crate::gfx::tsr(100.0), g.dpi, releases.len());
         let Some(p) = &mut self.page else { return };
         if p.notes.as_ref().is_none_or(|n| n.key != key) {
             let cards = releases
@@ -1584,27 +1766,30 @@ impl App {
             p.notes = Some(Notes { key, cards });
         }
         let Some(notes) = &p.notes else { return };
-        let mut y = rows.y;
+        rows.end_group();
         for (r, (h, lines)) in releases.iter().zip(&notes.cards) {
-            if y + h >= view.top && y <= view.bottom {
-                let card = rect(rows.x, y, rows.w, *h);
-                row_card(g, card, 0.0);
-                let x = rows.x + ROW_CARD_PAD;
-                let top = y + PAD_Y;
-                g.text(&wide(r.version), &g.fonts.body, rect(x, top, inner * 0.5, head_h), rgb(t.text), Align::Left);
-                g.text(&wide(&r.date), &g.fonts.caption, rect(x + inner * 0.5, top, inner * 0.5, head_h), rgb(t.label), Align::Right);
-                let mut ly = top + head_h + 4.0;
-                for (c, lh) in r.changes.iter().zip(lines) {
-                    if ly + lh >= view.top && ly <= view.bottom {
-                        g.text(&[0x2022], &g.fonts.caption_wrap, rect(x + 2.0, ly, BULLET_W, *lh), rgb(t.label), Align::Left);
-                        g.text(&wide(c), &g.fonts.caption_wrap, rect(x + BULLET_W, ly, text_w, *lh), rgb(t.text), Align::Left);
-                    }
-                    ly += lh + CHANGE_GAP;
-                }
+            let h = g.snap(*h);
+            if rows.y + h < view.top || rows.y > view.bottom {
+                // Out of sight: its band isn't drawn, and the next one drawn starts its own (out of sight too).
+                rows.end_group();
+                rows.y = g.snap(rows.y) + h;
+                continue;
             }
-            y += h + ROW_CARD_GAP;
+            let card = rows.band(g, h, 0.0);
+            let x = rows.x + ROW_CARD_PAD;
+            let top = card.top + PAD_Y;
+            g.text(&wide(r.version), &g.fonts.body, rect(x, top, inner * 0.5, head_h), rgb(t.text), Align::Left);
+            g.text(&wide(&r.date), &g.fonts.caption, rect(x + inner * 0.5, top, inner * 0.5, head_h), rgb(t.label), Align::Right);
+            let mut ly = top + head_h + 4.0;
+            for (c, lh) in r.changes.iter().zip(lines) {
+                if ly + lh >= view.top && ly <= view.bottom {
+                    g.text(&[0x2022], &g.fonts.caption_wrap, rect(x + 2.0, ly, BULLET_W, *lh), rgb(t.label), Align::Left);
+                    g.text(&wide(c), &g.fonts.caption_wrap, rect(x + BULLET_W, ly, text_w, *lh), rgb(t.text), Align::Left);
+                }
+                ly += lh + CHANGE_GAP;
+            }
         }
-        rows.y = y;
+        rows.end_group();
     }
 
     /// The text size: VEIL Transient's stepper, − 100% +, in 5 % steps (the menus' Height stepper, at a row's size).

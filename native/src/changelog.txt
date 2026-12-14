@@ -1,3 +1,9 @@
+3.1.199.0 2026-12-15
+- Settings has a new layout. Related settings sit together in groups under a heading, and each page says what it covers.
+- Advanced's settings are now at the bottom of General, and General starts with the button to make Looker your default viewer.
+- About shows the latest changes, with a button for every release, so What's New is no longer a page of its own in the sidebar.
+- Looker Pro has a card at the foot of the Settings sidebar that says whether it's on.
+
 3.1.198.0 2026-12-14
 - The column menu's Date and time options include 24-hour time, so 4:55 PM shows as 16:55.
 
