@@ -292,15 +292,16 @@ pub fn field_button_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1
 /// under it in DIPs (the explorer's floating bars' 6).
 pub const ACRYLIC_FILL: f32 = 0.5;
 /// How opaque the outlines and hairlines are there (`acrylic_colours`).
-pub const ACRYLIC_LINE: f32 = 0.7;
+pub const ACRYLIC_LINE: f32 = 0.55;
 
 /// The fill and line colours of a button over in-window acrylic: the fill a shade darker than
-/// a button in the dark themes and lighter in the light ones, the lines darker than the fill in both.
+/// a button in the dark themes and lighter in the light ones, the lines a little darker than the fill in both
+/// (3.1.178.0, the author: 3.1.177.0's read too strong).
 pub fn acrylic_colours(t: &theme::Theme) -> (u32, u32) {
     if t.dark {
-        (theme::mix_u32(t.button, 0x000000, 0.5), theme::mix_u32(t.button, 0x000000, 0.85))
+        (theme::mix_u32(t.button, 0x000000, 0.5), theme::mix_u32(t.button, 0x000000, 0.7))
     } else {
-        (theme::mix_u32(t.button, 0xFFFFFF, 0.6), theme::mix_u32(t.divider, 0x000000, 0.15))
+        (theme::mix_u32(t.button, 0xFFFFFF, 0.6), t.divider)
     }
 }
 pub const ACRYLIC_BLUR: f32 = 6.0;

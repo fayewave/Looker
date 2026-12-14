@@ -1,3 +1,6 @@
+3.1.178.0 2026-12-14
+- Various bug fixes.
+
 3.1.177.0 2026-12-14
 - Those frosted buttons are darker in the dark themes and lighter in the light ones, with darker outlines.
 
