@@ -1147,8 +1147,9 @@ impl App {
     pub(super) fn draw_toolbar(&mut self, g: &Gfx) {
         let t = theme::t();
         let tools = self.tool_rects();
-        // The buttons float on the photo: the page colour under their (translucent) boxes keeps them looking the
-        // same whatever is behind; where `frost_toolbar` blurred the photo under them, see-through over that.
+        // The buttons float on the photo, see-through over `frost_toolbar`'s blur of it; where there's no blur, over
+        // the page's colour, so they look the same in a Looker View window and an explorer's preview whatever is
+        // behind (the preview's fell back to the solid buttons).
         let page = rgb(t.content);
         let frost = self.toolbar_frost.clone();
         let frosted = |b: D2D_RECT_F| frost.iter().any(|f| (f.left - b.left).abs() < 0.01 && (f.top - b.top).abs() < 0.01 && (f.right - b.right).abs() < 0.01 && (f.bottom - b.bottom).abs() < 0.01);
@@ -1169,7 +1170,7 @@ impl App {
                     }
                     let mut segs: Vec<(D2D_RECT_F, bool)> = tools.iter().filter(|(x, _, _)| Self::tool_group(*x) == Self::tool_group(tool)).map(|&(x, _, r)| (r, self.tool_on(x))).collect();
                     segs.sort_by(|a, b| a.0.left.total_cmp(&b.0.left));
-                    ui::group_frame(g, b, &segs, enabled, acrylic);
+                    ui::group_frame(g, b, &segs, enabled, true);
                     boxes.push((Self::tool_group(tool), b));
                 }
             }
@@ -1182,7 +1183,7 @@ impl App {
             let st = self.state(id, enabled);
             hovers.push((tool, if st.pressed { 0.0 } else { st.hover }));
             if let Some(&(_, b)) = boxes.iter().find(|(gr, _)| Self::tool_joined(tool) && *gr == Self::tool_group(tool)) {
-                let fg = ui::segment(g, b, r, self.tool_on(tool), &st, frosted(b));
+                let fg = ui::segment(g, b, r, self.tool_on(tool), &st, true);
                 if tool == Tool::Page {
                     let n = self.page_count();
                     if self.page_entry.is_some() {
@@ -1231,7 +1232,7 @@ impl App {
                 Tool::More => ui::Kind::Toggle(matches!(self.menu, Some((menus::MenuKind::More, _)))),
                 _ => ui::Kind::Standard,
             };
-            let fg = if acrylic { ui::acrylic_frame(g, r, kind, &st) } else { ui::button_frame(g, r, kind, &st) };
+            let fg = ui::acrylic_frame(g, r, kind, &st);
             if tool == Tool::Sort {
                 // Icon, label and chevron from the left, the same padding at both ends (the chevron a pixel right:
                 // its ink sits that far in from its cell). A narrow window drops the label.
@@ -1256,7 +1257,7 @@ impl App {
                 .collect();
             segs.sort_by(|a, b| a.0.left.total_cmp(&b.0.left));
             let enabled = tools.iter().any(|(x, _, _)| Self::tool_group(*x) == group && self.tool_enabled(*x));
-            ui::group_edges(g, b, &segs, enabled, frosted(b));
+            ui::group_edges(g, b, &segs, enabled, true);
         }
     }
 

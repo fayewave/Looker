@@ -173,6 +173,8 @@ pub(super) struct CrumbPopup {
     pub cursor: Option<usize>,
     pub scroll: f32,
     pub max_scroll: f32,
+    /// A wheel scroll under way (`motion::glide_by`, the one glide every list scrolls on).
+    pub glide: Option<crate::motion::Glide>,
     /// When it opened: it fades in growing from 94 % about its top-left corner, as menus do.
     pub opened: Instant,
     /// The crumb it's for (shown outlined while it's open).
@@ -3232,7 +3234,7 @@ impl App {
         let mut edit = TextEdit::new(&text);
         edit.select_all();
         self.explorer.path_edit =
-            Some(CrumbPopup { field: TextField::new(edit), anchor, listed: None, serial: 0, entries: Vec::new(), icons: Vec::new(), shown: Vec::new(), cursor: None, scroll: 0.0, max_scroll: 0.0, opened: Instant::now(), crumb: None });
+            Some(CrumbPopup { field: TextField::new(edit), anchor, listed: None, serial: 0, entries: Vec::new(), icons: Vec::new(), shown: Vec::new(), cursor: None, scroll: 0.0, max_scroll: 0.0, glide: None, opened: Instant::now(), crumb: None });
         self.popup_list(dir);
         self.explorer_focus_field(EField::Path);
     }
@@ -3254,6 +3256,7 @@ impl App {
         pp.shown.clear();
         pp.cursor = None;
         pp.scroll = 0.0;
+        pp.glide = None;
         match dir {
             None => {
                 let drives = self.explorer.places.as_ref().map(|(_, d)| d.clone()).unwrap_or_else(explorer::drives);
@@ -3333,6 +3336,7 @@ impl App {
         }
         pp.cursor = (!rest.is_empty() && !pp.shown.is_empty()).then_some(0);
         pp.scroll = 0.0;
+        pp.glide = None;
         self.invalidate();
     }
 
@@ -3353,8 +3357,10 @@ impl App {
         let (top, bottom) = (i as f32 * row, i as f32 * row + row);
         if top < pp.scroll {
             pp.scroll = top;
+            pp.glide = None;
         } else if bottom > pp.scroll + view {
             pp.scroll = bottom - view;
+            pp.glide = None;
         }
         self.invalidate();
     }
@@ -3428,7 +3434,8 @@ impl App {
 
     pub(super) fn scroll_popup(&mut self, delta: f32) {
         if let Some(pp) = &mut self.explorer.path_edit {
-            pp.scroll = (pp.scroll - delta / 120.0 * super::explorer_view::popup_row() * WHEEL_ITEMS).clamp(0.0, pp.max_scroll);
+            let by = -delta / 120.0 * super::explorer_view::popup_row() * WHEEL_ITEMS;
+            crate::motion::glide_by(&mut pp.glide, &mut pp.scroll, by, pp.max_scroll);
             self.invalidate();
         }
     }

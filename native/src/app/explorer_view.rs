@@ -573,6 +573,9 @@ impl App {
         let (cx0, cx1) = (hist.right + 6.0, main.right - 8.0);
         let crumbs = rect(cx0, y, (cx1 - cx0).max(0.0), NAV);
         self.hits.add(Hit::CrumbArea, crumbs);
+        // Its empty space hovered: the row lights, and the last crumb with it.
+        let area = self.state(Hit::CrumbArea, true).hover;
+        ui::crumb_area_frame(g, D2D_RECT_F { top: crumbs.top + 2.0, bottom: crumbs.bottom - 2.0, ..crumbs }, area);
         self.draw_crumbs(g, crumbs.left, crumbs.right, crumbs.top, NAV);
         // The row under them, from the right: the grouping, the layout. (Bookmarks and places are the sidebar's,
         // always there now; the browse mode button went, 2026-11-16: B, Ctrl+B and pulling the card's edge still
@@ -597,7 +600,7 @@ impl App {
         let open_w = if !narrow {
             room.min(FILTER_W)
         } else if in_use {
-            FILTER_W.min(row_r - row_l)
+            row_r - row_l
         } else {
             self.explorer.filter_open_w.max(BAR_H)
         };
@@ -743,7 +746,10 @@ impl App {
             let r = rect(x, y, w, h);
             let id = Hit::Crumb(i);
             self.hits.add(id, r);
-            let st = self.state(id, true);
+            let mut st = self.state(id, true);
+            if last && self.hover == Some(Hit::CrumbArea) {
+                st.hover = 1.0;
+            }
             let fill = D2D_RECT_F { top: r.top + 2.0, bottom: r.bottom - 2.0, ..r };
             let is_target = false;
             let open = self.explorer.path_edit.as_ref().is_some_and(|p| p.crumb == Some(i));
@@ -2008,6 +2014,8 @@ impl App {
         let list = rect(x + 6.0, y + 44.0, w - 12.0, rows as f32 * popup_row());
         let pp = self.explorer.path_edit.as_mut().unwrap();
         pp.max_scroll = (n as f32 * popup_row() - list.bottom + list.top).max(0.0);
+        // The wheel glides as every list's does (it jumped here).
+        let gliding = crate::motion::glide_step(&mut pp.glide, &mut pp.scroll);
         pp.scroll = pp.scroll.min(pp.max_scroll);
         let (scroll, cursor) = (pp.scroll, pp.cursor);
         let items: Vec<(usize, PathBuf, bool, Option<shell_icons::Kind>)> =
@@ -2074,7 +2082,7 @@ impl App {
             }
         }
         g.pop_fade();
-        e < 1.0
+        e < 1.0 || gliding
     }
 
     /// A drag of rows, as VEIL Transient's: an accent box over the folder a drop would go into (a row, a tab, a

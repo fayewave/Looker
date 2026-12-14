@@ -1,3 +1,9 @@
+3.1.181.0 2026-12-14
+- The buttons over a photo are brighter, and hovering one lights it clearly with a solid outline. The explorer's preview uses the same buttons as the viewer.
+- In a narrow window, the search box opens across the whole command bar.
+- Hovering the empty space after the breadcrumbs lights the path bar and the current folder, since a click there edits the path.
+- Lists in the breadcrumb popup scroll smoothly.
+
 3.1.180.0 2026-12-14
 - The file list's filter box sits in its own box at the right of the command bar, and when the window is too narrow for it, it shrinks smoothly into a search button.
 

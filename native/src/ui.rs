@@ -290,20 +290,39 @@ pub fn field_button_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1
 
 /// How opaque a button's fill is over in-window acrylic (the photo toolbar's), and the blur
 /// under it in DIPs (the explorer's floating bars' 6).
-pub const ACRYLIC_FILL: f32 = 0.62;
+pub const ACRYLIC_FILL: f32 = 0.7;
 /// How opaque the outlines and hairlines are there (`acrylic_colours`).
 pub const ACRYLIC_LINE: f32 = 0.55;
 
 /// The fill and line colours of a button over in-window acrylic: brighter than a button in
-/// every theme, and more opaque (`ACRYLIC_FILL`), so they stand off the photo (3.1.179.0, the author: more contrast;
+/// every theme, and more opaque (`ACRYLIC_FILL`), so they stand off the photo (3.1.181.0, the author: brighter again;
 /// 3.1.177.0-3.1.178.0 had the dark themes' half way to black); the lines a little darker than the fill.
 pub fn acrylic_colours(t: &theme::Theme) -> (u32, u32) {
     if t.dark {
-        let fill = theme::mix_u32(t.button, 0xFFFFFF, 0.08);
-        (fill, theme::mix_u32(fill, 0x000000, 0.45))
+        let fill = theme::mix_u32(t.button, 0xFFFFFF, 0.16);
+        (fill, theme::mix_u32(fill, 0x000000, 0.4))
     } else {
-        (theme::mix_u32(t.button, 0xFFFFFF, 0.85), t.divider)
+        (theme::mix_u32(t.button, 0xFFFFFF, 0.9), t.divider)
     }
+}
+
+/// A button's fill over in-window acrylic, `h` hovered (0..1): brighter as the pointer comes (a touch darker on the
+/// light themes), the same for a lone button and a joined one's segment (3.1.181.0, the author: hovers didn't read; the
+/// hover went towards `hover_fill`, darker than this fill on the dark themes).
+fn acrylic_hover_fill(t: &theme::Theme, h: f32, k: f32) -> D2D1_COLOR_F {
+    let (fill, _) = acrylic_colours(t);
+    faded(mix(fill, acrylic_hot(t), h), (ACRYLIC_FILL + (1.0 - ACRYLIC_FILL) * 0.5 * h) * k)
+}
+
+/// The fill a hovered button over acrylic goes to.
+fn acrylic_hot(t: &theme::Theme) -> u32 {
+    let (fill, _) = acrylic_colours(t);
+    if t.dark { theme::mix_u32(fill, 0xFFFFFF, 0.14) } else { theme::mix_u32(fill, 0x000000, 0.06) }
+}
+
+/// The outline's opacity over acrylic, `h` hovered: see-through at rest, solid accent once hovered.
+fn acrylic_line_k(h: f32) -> f32 {
+    ACRYLIC_LINE + (1.0 - ACRYLIC_LINE) * h
 }
 pub const ACRYLIC_BLUR: f32 = 6.0;
 
@@ -316,9 +335,9 @@ pub fn acrylic_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLO
     let t = theme::t();
     let k = if s.enabled { 1.0 } else { 0.45 };
     let h = if s.enabled { s.hover } else { 0.0 };
-    let (fill, line) = acrylic_colours(&t);
-    acrylic_fill(g, r, faded(mix(fill, t.hover_fill, h), ACRYLIC_FILL * k));
-    stroke(g, r, CONTROL_R, faded(mix(line, t.accent, h), ACRYLIC_LINE * k));
+    let (_, line) = acrylic_colours(&t);
+    acrylic_fill(g, r, acrylic_hover_fill(&t, h, k));
+    stroke(g, r, CONTROL_R, faded(mix(line, t.accent, h), acrylic_line_k(h) * k));
     faded(rgb(t.text), k)
 }
 
@@ -433,10 +452,14 @@ pub fn segment(g: &Gfx, b: D2D_RECT_F, r: D2D_RECT_F, on: bool, s: &State, acryl
     } else {
         if on {
             g.fill_round(b, CONTROL_R, faded(rgb(t.selected), k));
+        } else if acrylic {
+            // Over the box's fill (`group_frame`): laid on at half the hover, it comes to `acrylic_hover_fill`'s
+            // colour and opacity, as a lone button's hover does.
+            if h > 0.0 {
+                acrylic_fill(g, b, rgba(acrylic_hot(&t), 0.5 * h * k));
+            }
         } else if h > 0.0 {
-            if acrylic {
-                acrylic_fill(g, b, rgba(t.hover_fill, ACRYLIC_FILL * h));
-            } else {
+            {
                 g.fill_round(b, CONTROL_R, rgba(t.hover_fill, h));
             }
         }
@@ -468,7 +491,7 @@ pub fn group_edges(g: &Gfx, b: D2D_RECT_F, segs: &[(D2D_RECT_F, bool, f32)], ena
         if !on && hover <= 0.0 {
             continue;
         }
-        let accent = if on { faded(rgb(t.accent), k) } else { faded(mix(line, t.accent, hover), if acrylic { ACRYLIC_LINE } else { 1.0 }) };
+        let accent = if on { faded(rgb(t.accent), k) } else { faded(mix(line, t.accent, hover), if acrylic { acrylic_line_k(hover) } else { 1.0 }) };
         g.push_clip(r);
         stroke(g, b, CONTROL_R, accent);
         g.pop_clip();
@@ -528,6 +551,18 @@ pub fn link_fill(g: &Gfx, r: D2D_RECT_F, hover: f32, pressed: bool) {
 
 /// VEIL Transient's states for things like crumbs: pressed, solid accent; hover, the hover fill with an accent
 /// outline (fading out); `on` (its popup is open), the accent tint with the outline. Returns the text colour.
+/// The breadcrumb row's empty space hovered (`h`): a click there edits the path, so the whole row lights, fainter
+/// than a crumb's hover. The last crumb lights with it, drawn over this.
+pub fn crumb_area_frame(g: &Gfx, r: D2D_RECT_F, h: f32) {
+    if h <= 0.0 {
+        return;
+    }
+    let t = theme::t();
+    let tint = theme::mix(t.sidebar, t.accent, 0.1 * theme::glass_dim());
+    surface_over(g, r, 4.0, t.sidebar, D2D1_COLOR_F { a: h, ..tint }, theme::glass_card());
+    stroke(g, r, 4.0, faded(rgb(t.accent), 0.4 * h));
+}
+
 pub fn crumb_frame(g: &Gfx, r: D2D_RECT_F, s: &State, on: bool, idle_text: D2D1_COLOR_F) -> D2D1_COLOR_F {
     let t = theme::t();
     if s.pressed {
