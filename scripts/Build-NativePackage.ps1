@@ -51,18 +51,35 @@ if ($version -notmatch '\.0$') { throw "The Store needs revision 0; the manifest
 $packageDir = [IO.Path]::GetFullPath((Join-Path $OutDir $Platform))
 New-Item -ItemType Directory -Force $packageDir | Out-Null
 $msix = Join-Path $packageDir "Looker_${version}_$Platform.msix"
+
+# The PDBs of what users get (release builds: Cargo.toml keeps function names and lines in them), kept per version
+# under artifacts/symbols to read crash dumps with, and sent to the Store inside the .msixupload (below).
+$symbols = @()
+if (-not $Fast) {
+    $built = Join-Path $env:LOCALAPPDATA 'Looker\native-target\release'
+    $symbols = 'looker.pdb', 'looker_folder.pdb' | ForEach-Object { Join-Path $built $_ }
+    foreach ($pdb in $symbols) { if (-not (Test-Path $pdb)) { throw "$pdb missing: the release build made no PDB." } }
+    $keep = Join-Path $OutDir "symbols\$version"
+    New-Item -ItemType Directory -Force $keep | Out-Null
+    Copy-Item $symbols $keep -Force
+}
 $makeappx = Find-SdkTool 'makeappx.exe'
 $log = & $makeappx pack /d $layout /p $msix /o 2>&1
 if ($LASTEXITCODE -ne 0) { $log | Out-Host; throw "makeappx pack failed ($LASTEXITCODE)" }
 
 if ($Store) {
-    # An .msixupload is a zip holding the package (and optionally its symbols); the Store signs it.
+    # An .msixupload is a zip holding the package and its symbols, an .appxsym (a zip of the PDBs) of the same
+    # name: Partner Center keeps them so its crash reports name Looker's functions. The Store signs the package.
     $upload = [IO.Path]::ChangeExtension($msix, '.msixupload')
     $zip = [IO.Path]::ChangeExtension($msix, '.zip')
-    Remove-Item $upload, $zip -ErrorAction SilentlyContinue
-    Compress-Archive -Path $msix -DestinationPath $zip
+    $appxsym = [IO.Path]::ChangeExtension($msix, '.appxsym')
+    $symZip = "$appxsym.zip"
+    Remove-Item $upload, $zip, $appxsym, $symZip -ErrorAction SilentlyContinue
+    Compress-Archive -Path $symbols -DestinationPath $symZip
+    Move-Item $symZip $appxsym
+    Compress-Archive -Path $msix, $appxsym -DestinationPath $zip
     Move-Item $zip $upload
-    Remove-Item $msix
+    Remove-Item $msix, $appxsym
     Write-Host ""
     Write-Host "Store upload package: $upload"
     Write-Host "Upload it under Partner Center > Looker > Packages, then submit."

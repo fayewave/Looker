@@ -114,7 +114,11 @@ codegen-units = 1
 lto = true
 opt-level = 3
 panic = "abort"
-strip = true
+# A PDB with function names and lines (the exe itself is unchanged: MSVC keeps debug info in the PDB, and the
+# exe names it by file name only). Store packages carry it as an .appxsym (Build-NativePackage.ps1 -Store), so
+# Partner Center's crash reports name Looker's functions; `strip = true` left the PDB without them.
+debug = "line-tables-only"
+strip = "none"
 
 # Decoding and drawing run on every keypress; keep dependencies optimised even in dev builds.
 [profile.dev.package."*"]
@@ -127,3 +131,6 @@ inherits = "release"
 lto = false
 codegen-units = 16
 incremental = true
+# As release was before it kept symbols: fast rebuilds matter more than names here.
+debug = false
+strip = true
