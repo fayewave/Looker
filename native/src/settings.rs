@@ -1525,6 +1525,7 @@ accent_custom=123456
             explorer_columns: vec![(crate::explorer::ColKind::Name, 0.0), (crate::explorer::ColKind::Taken, 150.0)],
             sidebar_width: 260.0,
             sidebar_rail: true,
+            fly_width: 340.0,
             explorer_subfolders: true,
             explorer_hidden: true,
             explorer_status_bar: false,
