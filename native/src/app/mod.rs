@@ -396,6 +396,8 @@ enum Hit {
     /// A section's icon on the sidebar's icon strip (a narrow card's sidebar), and the key of its flyout's fade.
     RailIcon(crate::explorer::SideSection),
     RailFlyout,
+    /// The flyout's right edge: drag to resize, double-click for its default width.
+    FlyoutGrip,
     /// Not a hit: the key of the sticky line's guide fading in and out.
     StickyGuide,
     /// Not hits: the keys the filter box opening out of its magnifier, and its outline lighting with the focus, are

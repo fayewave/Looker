@@ -741,6 +741,10 @@ pub(super) struct Explorer {
     pub(super) strip: super::tabstrip::TabStrip,
     /// The sidebar's edge being dragged: where the press was, and its width then.
     pub(super) side_drag: Option<(f32, f32)>,
+    /// The icon strip's flyout's edge held: where the press was and the width then; and its ease back to the
+    /// default after a double-click.
+    pub(super) fly_drag: Option<(f32, f32)>,
+    pub(super) fly_settle: Option<crate::motion::Settle>,
     /// 0 the card, 1 browse mode, eased between.
     pub(super) browse: Ease<1>,
     /// 0 the preview beside the explorer, 1 the preview closed and the explorer across the whole window, eased.
@@ -896,6 +900,8 @@ impl Explorer {
             tabs_loaded: false,
             strip: Default::default(),
             side_drag: None,
+            fly_drag: None,
+            fly_settle: None,
             browse: Ease::at([0.0]).over(EDGE_SECS),
             full: Ease::at([0.0]).over(EDGE_SECS),
             reopen_browse: false,
@@ -5016,6 +5022,42 @@ impl App {
         if self.explorer.side_drag.take().is_some() {
             settings::save(&self.settings);
         }
+    }
+
+    /// The icon strip's flyout's width, easing back to its default after a double-click on its edge.
+    pub(super) fn fly_w(&self) -> f32 {
+        let w = self.settings.fly_width;
+        match self.explorer.fly_settle {
+            Some(s) if s.moving() => s.value(w),
+            _ => w,
+        }
+    }
+
+    pub(super) fn fly_grip_press(&mut self, x: f32) {
+        self.explorer.fly_settle = None;
+        self.explorer.fly_drag = Some((x, self.settings.fly_width));
+    }
+
+    /// The flyout's edge dragged: wider or narrower, between `FLY_MIN` and `FLY_MAX`.
+    pub(super) fn fly_grip_drag(&mut self, x: f32) {
+        use super::explorer_view::{FLY_MAX, FLY_MIN};
+        let Some((x0, w0)) = self.explorer.fly_drag else { return };
+        self.settings.fly_width = (w0 + x - x0).round().clamp(FLY_MIN, FLY_MAX);
+        self.invalidate();
+    }
+
+    pub(super) fn fly_grip_release(&mut self) {
+        if self.explorer.fly_drag.take().is_some() {
+            settings::save(&self.settings);
+        }
+    }
+
+    /// Double-click on the flyout's edge: it eases back to its default width.
+    pub(super) fn fly_grip_reset(&mut self) {
+        self.explorer.fly_settle = Some(crate::motion::Settle::from(self.fly_w()));
+        self.settings.fly_width = crate::settings::FLY_WIDTH;
+        settings::save(&self.settings);
+        self.invalidate();
     }
 
     /// Double-click on its edge: open at its default width.

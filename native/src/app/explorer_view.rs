@@ -26,6 +26,9 @@ const STRIP_H: f32 = super::tabstrip::STRIP_H;
 /// The sidebar column's width range (its width is the user's, `Settings::sidebar_width`).
 pub(super) const SIDEBAR_MIN: f32 = 150.0;
 pub(super) const SIDEBAR_MAX: f32 = 420.0;
+/// The icon strip's flyout's narrowest and widest (its default is `settings::FLY_WIDTH`).
+pub(super) const FLY_MIN: f32 = 200.0;
+pub(super) const FLY_MAX: f32 = 640.0;
 /// The sidebar folded to its icon strip: the strip's width, how far past its narrowest its edge is pulled to fold it
 /// (and out of the strip to open it), and the list's narrowest beside the open sidebar (narrower, it's the strip).
 pub(super) const RAIL_W: f32 = 44.0;
@@ -403,9 +406,10 @@ impl App {
             self.explorer.rail_fly = None;
         }
         let fly = self.fades.get(Hit::RailFlyout, self.explorer.rail_fly.is_some());
-        moving |= fly > 0.0 && fly < 1.0;
+        moving |= fly > 0.0 && fly < 1.0 || self.explorer.fly_settle.is_some_and(|s| s.moving());
         if let (true, Some(sec)) = (fly > 0.0, self.explorer.fly_shown) {
-            let fw = full_w.min(w - side_w - 16.0).max(SIDEBAR_MIN.min(w - side_w));
+            // Its own width (wider than the sidebar by default, and its edge resizes it).
+            let fw = g.snap(self.fly_w().clamp(FLY_MIN, FLY_MAX).min(w - side_w - 16.0).max(SIDEBAR_MIN.min(w - side_w)));
             let dx = g.snap(-12.0 * (1.0 - fly));
             let fr = D2D_RECT_F { left: side.right + 1.0 + dx, right: side.right + 1.0 + dx + fw, ..inner };
             g.push_fade(fly, 1.0, 0.0, 0.0);
@@ -413,6 +417,14 @@ impl App {
             ui::surface(g, fr, 0.0, rgb(theme::t().pane), theme::glass_pane());
             crate::ui::hairline(g, rect(fr.right, fr.top, g.px(), fr.bottom - fr.top), theme::t().divider);
             moving |= self.draw_sidebar(g, fr, Some(sec), 0.0);
+            // Its right edge resizes it, lit like the sidebar's.
+            if fly >= 1.0 {
+                let grip = rect(fr.right - 4.0, fr.top, 8.0, fr.bottom - fr.top);
+                self.hits.add(Hit::FlyoutGrip, grip);
+                let dragging = self.explorer.fly_drag.is_some();
+                let k = self.fades.hover(Hit::FlyoutGrip, self.hover == Some(Hit::FlyoutGrip) || dragging);
+                ui::grip_line(g, rect(fr.right - 1.0, fr.top + 10.0, 2.0, fr.bottom - fr.top - 20.0), k, dragging);
+            }
             g.pop_fade();
         }
         if let Some(grip) = side_grip {

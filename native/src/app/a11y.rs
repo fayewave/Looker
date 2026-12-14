@@ -401,6 +401,7 @@ impl App {
             | Hit::OtherPreviewGrip(_)
             | Hit::SidebarColumn
             | Hit::RailFlyout
+            | Hit::FlyoutGrip
             | Hit::StickyGuide
             | Hit::FilterOpen
             | Hit::FilterFocus

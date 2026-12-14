@@ -328,6 +328,9 @@ impl App {
                     if self.explorer.side_drag.is_some() {
                         self.sidebar_grip_drag(x);
                     }
+                    if self.explorer.fly_drag.is_some() {
+                        self.fly_grip_drag(x);
+                    }
                     if self.explorer.preview_drag.is_some() {
                         self.preview_grip_move(y);
                     }
@@ -476,7 +479,7 @@ impl App {
                         Some(Hit::DocFindButton(_)) => IDC_HAND,
                         Some(Hit::SheetTab(_)) => IDC_HAND,
                         Some(Hit::Tool(Tool::Zoom)) if self.tool_enabled(Tool::Zoom) => IDC_SIZEWE,
-                        Some(Hit::InfoGrip | Hit::ExplorerGrip | Hit::ColEdge(_) | Hit::ColumnEdge(_) | Hit::SidebarGrip) => IDC_SIZEWE,
+                        Some(Hit::InfoGrip | Hit::ExplorerGrip | Hit::ColEdge(_) | Hit::ColumnEdge(_) | Hit::SidebarGrip | Hit::FlyoutGrip) => IDC_SIZEWE,
                         Some(Hit::PaneSplitter(i)) => if self.splitter_across(i) { IDC_SIZEWE } else { IDC_SIZENS },
                         Some(Hit::PreviewGrip | Hit::OtherPreviewGrip(_)) => IDC_SIZENS,
                         Some(Hit::StripGrip) => IDC_SIZENS,
@@ -660,7 +663,7 @@ impl App {
                         }
                     }
                     // A press anywhere but the icon strip's flyout (or the strip) closes the flyout.
-                    if self.explorer.rail_fly.is_some() && !matches!(h, Some(Hit::RailIcon(_) | Hit::Sidebar | Hit::SideRow(_) | Hit::SideChevron(_) | Hit::SideHeader(_))) {
+                    if self.explorer.rail_fly.is_some() && !matches!(h, Some(Hit::RailIcon(_) | Hit::Sidebar | Hit::SideRow(_) | Hit::SideChevron(_) | Hit::SideHeader(_) | Hit::FlyoutGrip)) {
                         self.explorer.rail_fly = None;
                         self.invalidate();
                     }
@@ -674,6 +677,7 @@ impl App {
                         Some(Hit::ColumnHScroll) => self.hthumb_press(x),
                         Some(Hit::ExplorerThumb) => self.thumb_press(y),
                         Some(Hit::SidebarGrip) => self.sidebar_grip_press(x),
+                        Some(Hit::FlyoutGrip) => self.fly_grip_press(x),
                         Some(Hit::PreviewGrip) => self.preview_grip_down(y),
                         Some(Hit::OtherPreviewGrip(i)) => self.other_preview_grip_down(i, y),
                         Some(Hit::SideHeader(s)) => self.section_press(s, y),
@@ -755,6 +759,7 @@ impl App {
                     self.archive_release(dropped);
                     self.col_edge_release();
                     self.sidebar_grip_release();
+                    self.fly_grip_release();
                     self.preview_grip_up();
                     self.splitter_release();
                     self.explorer.thumb_drag = None;
@@ -1195,6 +1200,10 @@ impl App {
                         self.sidebar_grip_reset();
                         return Some(LRESULT(0));
                     }
+                    if self.hit(x, y) == Some(Hit::FlyoutGrip) {
+                        self.fly_grip_reset();
+                        return Some(LRESULT(0));
+                    }
                     if self.hit(x, y) == Some(Hit::PreviewGrip) {
                         self.preview_grip_reset();
                         return Some(LRESULT(0));
@@ -1277,6 +1286,7 @@ impl App {
                     self.column_edge_release();
                     self.explorer.cols.hthumb = None;
                     self.sidebar_grip_release();
+                    self.fly_grip_release();
                     self.preview_grip_up();
                     if self.pan_drag.take().is_some() {
                         self.model_pan_end();
