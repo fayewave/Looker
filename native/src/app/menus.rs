@@ -107,6 +107,8 @@ pub(super) enum Action {
     /// The filter box's funnel (app/explorer.rs `filter_menu`): a kind (0), size (1) or date (2) word by its index in
     /// `rowfilter`'s lists, and taking them all out.
     FilterTerm(u8, u8),
+    /// The filter menu's Type list: ten more types (`App::filter_types_shown`).
+    FilterTypesMore,
     ClearFilterTerms,
     /// The whole filter emptied, typed words too (shown when it has some).
     ClearFilterAll,
@@ -633,7 +635,7 @@ impl App {
             return;
         }
         // The filter box's funnel: its ticks stay open too, so several kinds can be picked in a row.
-        if let (Some((MenuKind::FilterMenu, _)), Action::FilterTerm(..) | Action::ClearFilterTerms | Action::ClearFilterAll) = (&self.menu, action) {
+        if let (Some((MenuKind::FilterMenu, _)), Action::FilterTerm(..) | Action::FilterTypesMore | Action::ClearFilterTerms | Action::ClearFilterAll) = (&self.menu, action) {
             self.run_explorer_action(action, MenuKind::FilterMenu);
             self.refresh_filter_menu();
             return;

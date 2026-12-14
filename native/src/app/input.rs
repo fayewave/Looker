@@ -59,6 +59,9 @@ impl App {
 
     /// Keys while a menu is open: it has them all (arrows, Enter, Escape), like a WinUI flyout.
     fn menu_key(&mut self, vk: VIRTUAL_KEY) {
+        if self.filter_menu_key(vk) {
+            return;
+        }
         let in_sub = self.menu.as_ref().is_some_and(|(_, m)| m.sub.as_ref().is_some_and(|(_, s)| s.cursor.is_some()));
         match vk {
             // Escape or Left closes an open submenu first.
@@ -1779,6 +1782,8 @@ impl App {
                         self.palette_char(wp.0 as u16);
                     } else if self.batch.is_some() {
                         self.batch_char(wp.0 as u16);
+                    } else if self.filter_menu_char(wp.0 as u16) {
+                        // The filter menu's search box took it.
                     } else if self.doc_find_focused() && self.menu.is_none() {
                         self.doc_find_char(wp.0 as u16);
                     } else if self.page_entry.is_some() && self.menu.is_none() {

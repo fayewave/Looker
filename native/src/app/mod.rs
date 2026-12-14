@@ -1069,6 +1069,10 @@ pub struct App {
     /// The toolbar shapes (every window's and band's) given in-window acrylic this frame (`frost_toolbar`): their
     /// buttons draw see-through over it.
     toolbar_frost: Vec<D2D_RECT_F>,
+    /// The filter menu's search box (`Entry::Field`), and how many of the folder's types its Type list shows
+    /// (`explorer::TYPES_STEP` at a time, Show more for the rest). Both start afresh as it opens.
+    filter_query: String,
+    filter_types_shown: usize,
     drag: Option<(f32, f32)>,
     /// A right-button press on a 3D model: where the pointer was, and whether it has moved far enough to be a
     /// pan (no context menu on release).
@@ -2203,6 +2207,8 @@ fn open_window(o: Opening) -> Option<*mut App> {
             pressed: None,
             key_press: None,
             toolbar_frost: Vec::new(),
+            filter_query: String::new(),
+            filter_types_shown: 0,
             drag: None,
             pan_drag: None,
             zoom_scrub: None,

@@ -424,6 +424,19 @@ pub fn open_default(hwnd: HWND, path: &Path) {
 /// Windows' name for a file type, as File Explorer's Type column shows it ("MP4 video", "PNG image", "File
 /// folder"), by `explorer::type_key` (an extension, `folder`, `drive`, `none`). From the registry only
 /// (`SHGFI_USEFILEATTRIBUTES`: no file read, no handler loaded); kept per type. Falls back to "MP4 file".
+/// `type_name` for every key, on a thread of its own: the filter menu's search finds types by Windows' names, and
+/// a big folder's 92 types took 68 ms to look up on the first letter typed.
+pub fn warm_type_names(keys: Vec<String>) {
+    let _ = std::thread::Builder::new().name("type-names".into()).spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        }
+        for k in keys {
+            type_name(&k);
+        }
+    });
+}
+
 pub fn type_name(key: &str) -> String {
     use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
     use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES};

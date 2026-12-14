@@ -1,3 +1,7 @@
+3.1.182.0 2026-12-14
+- The filter menu has a search box at the top: type to find a file type, size or date.
+- The Type list shows the ten most common types in the folder, with Show more for the rest, and opens quickly in folders with many kinds of files.
+
 3.1.181.0 2026-12-14
 - The buttons over a photo are brighter, and hovering one lights it clearly with a solid outline. The explorer's preview uses the same buttons as the viewer.
 - In a narrow window, the search box opens across the whole command bar.

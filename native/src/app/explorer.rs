@@ -29,6 +29,9 @@ pub(super) const MARGIN: f32 = 12.0;
 const SCROLL_MS: f32 = crate::motion::SCROLL_MS;
 /// A wheel notch scrolls this many items, everywhere in Looker (it was 52 DIPs, two rows).
 pub(super) const WHEEL_ITEMS: f32 = 4.0;
+/// The filter menu's Type list: this many types as it opens, this many more for each Show more.
+pub(super) const TYPES_STEP: usize = 10;
+pub(super) const TYPES_MORE: usize = 20;
 
 /// How far a wheel notch scrolls a grid view (Small icons, Tiles, the icons) whose lines are `line` DIPs tall
 /// (four lines of big thumbnails, 1,200 DIPs a notch at Extra large, scrolled far too much). It
@@ -2995,6 +2998,9 @@ impl App {
             self.close_menu();
             return;
         }
+        self.filter_query.clear();
+        self.filter_types_shown = TYPES_STEP;
+        crate::shellverbs::warm_type_names(self.folder_types().into_iter().map(|t| t.0).collect());
         let e = self.filter_menu_entries();
         let Some(g) = &self.gfx else { return };
         self.menu = Some((super::menus::MenuKind::FilterMenu, crate::ui::Menu::below(g, e, anchor, self.menu_bounds())));
@@ -3052,38 +3058,77 @@ impl App {
     }
 
     /// The funnel's rows, ticked from the filter as it reads now (made again after each pick: the menu stays open).
+    /// A search box on top; typed into, the rows below are what it finds among the types, sizes
+    /// and dates. The Type list shows `filter_types_shown` of the folder's types (the most common; ticked ones
+    /// always), then Show more: Windows' names and icons are looked up only for the rows shown (all 92 of a big
+    /// Downloads folder held the first open 88 ms).
     pub(super) fn filter_menu_entries(&self) -> Vec<crate::ui::Entry<super::menus::Action>> {
         use super::menus::Action;
         use crate::rowfilter::{DATES, SIZES};
-        let have = |f: SearchField, w: &str| explorer::filter_terms(&self.explorer.filter.edit.text()).iter().any(|t| matches!(t, Term::Field(g, v) if *g == f && v == w));
-        let tick = |action: Action, label: &str, on: bool| crate::ui::Entry::Item(crate::ui::MenuItem { locked: false, icon: None, tint: None, action, glyph: None, label: label.into(), accel: None, check: Some(on), enabled: true, current: false });
-        let mut types: Vec<crate::ui::Entry<Action>> = self
-            .folder_types()
-            .into_iter()
-            .enumerate()
-            .map(|(i, (key, n))| {
-                let on = explorer::filter_terms(&self.explorer.filter.edit.text()).iter().any(|t| matches!(t, Term::Field(SearchField::Ext, v) if v.trim_start_matches('.') == key));
-                let (icon, glyph) = match key.as_str() {
-                    "folder" => (Some(crate::shell_icons::Kind::Folder), None),
-                    "drive" => (None, Some(0xEDA2)),
-                    _ => (Some(super::explorer_view::file_icon_of(std::path::Path::new(&format!("x.{key}")), true)), None),
-                };
-                crate::ui::Entry::Item(crate::ui::MenuItem { locked: false, icon, tint: None, action: Action::FilterTerm(0, i as u8), glyph, label: crate::shellverbs::type_name(&key), accel: Some(count_text(n)), check: Some(on), enabled: true, current: false })
-            })
-            .collect();
-        if types.is_empty() {
-            types.push(crate::ui::Entry::Item(crate::ui::MenuItem { locked: false, icon: None, tint: None, action: Action::FilterTerm(0, u8::MAX), glyph: None, label: "Nothing in this folder".into(), accel: None, check: None, enabled: false, current: false }));
+        use crate::ui::{Entry, MenuItem};
+        let terms = explorer::filter_terms(&self.explorer.filter.edit.text());
+        let have = |f: SearchField, w: &str| terms.iter().any(|t| matches!(t, Term::Field(g, v) if *g == f && v == w));
+        let ticked = |key: &str| terms.iter().any(|t| matches!(t, Term::Field(SearchField::Ext, v) if v.trim_start_matches('.') == key));
+        let tick = |action: Action, label: &str, on: bool| Entry::Item(MenuItem { locked: false, icon: None, tint: None, action, glyph: None, label: label.into(), accel: None, check: Some(on), enabled: true, current: false });
+        let note = |label: &str| Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::FilterTerm(0, u8::MAX), glyph: None, label: label.into(), accel: None, check: None, enabled: false, current: false });
+        let type_row = |i: usize, key: &str, n: usize| {
+            let (icon, glyph) = match key {
+                "folder" => (Some(crate::shell_icons::Kind::Folder), None),
+                "drive" => (None, Some(0xEDA2)),
+                _ => (Some(super::explorer_view::file_icon_of(std::path::Path::new(&format!("x.{key}")), true)), None),
+            };
+            Entry::Item(MenuItem { locked: false, icon, tint: None, action: Action::FilterTerm(0, i as u8), glyph, label: crate::shellverbs::type_name(key), accel: Some(count_text(n)), check: Some(ticked(key)), enabled: true, current: false })
+        };
+        // The first `shown` (and any ticked further down), then Show more with how many are left.
+        let limited = |found: Vec<(usize, String, usize)>| -> Vec<Entry<Action>> {
+            let shown = self.filter_types_shown.max(TYPES_STEP);
+            let mut rows = Vec::new();
+            let mut left = 0;
+            for (k, (i, key, n)) in found.iter().enumerate() {
+                if k < shown || ticked(key) {
+                    rows.push(type_row(*i, key, *n));
+                } else {
+                    left += 1;
+                }
+            }
+            if left > 0 {
+                rows.push(Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::FilterTypesMore, glyph: Some(0xE70D), label: "Show more".into(), accel: Some(count_text(left)), check: None, enabled: true, current: false }));
+            }
+            rows
+        };
+        let all: Vec<(usize, String, usize)> = self.folder_types().into_iter().enumerate().map(|(i, (k, n))| (i, k, n)).collect();
+        let any = terms.iter().any(|t| matches!(t, Term::Field(f, _) if f.of_row()));
+        let mut e = vec![Entry::Field(self.filter_query.clone(), "Search types, sizes and dates".into()), Entry::Separator];
+        let q = self.filter_query.trim().to_lowercase();
+        if q.is_empty() {
+            let mut types = limited(all);
+            if types.is_empty() {
+                types.push(note("Nothing in this folder"));
+            }
+            let sizes = SIZES.iter().enumerate().map(|(i, (w, label, ..))| tick(Action::FilterTerm(1, i as u8), label, have(SearchField::Size, w))).collect();
+            let dates = DATES.iter().enumerate().map(|(i, (w, label))| tick(Action::FilterTerm(2, i as u8), label, have(SearchField::Modified, w))).collect();
+            e.extend([
+                Entry::Sub(Some(0xE7C3), "Type".into(), types),
+                Entry::Sub(Some(0xE9D9), "Size".into(), sizes),
+                Entry::Sub(Some(0xE787), "Date modified".into(), dates),
+            ]);
+        } else {
+            // What the words find: types by Windows' name or extension, sizes and dates by their labels.
+            let hit = |s: &str| s.to_lowercase().contains(&q);
+            let types: Vec<(usize, String, usize)> = all.into_iter().filter(|(_, k, _)| hit(k) || hit(&crate::shellverbs::type_name(k))).collect();
+            let sizes: Vec<Entry<Action>> = SIZES.iter().enumerate().filter(|(_, (_, label, ..))| hit(label)).map(|(i, (w, label, ..))| tick(Action::FilterTerm(1, i as u8), label, have(SearchField::Size, w))).collect();
+            let dates: Vec<Entry<Action>> = DATES.iter().enumerate().filter(|(_, (_, label))| hit(label)).map(|(i, (w, label))| tick(Action::FilterTerm(2, i as u8), label, have(SearchField::Modified, w))).collect();
+            if types.is_empty() && sizes.is_empty() && dates.is_empty() {
+                e.push(note("Nothing matches"));
+            }
+            for (head, rows) in [("Type", limited(types)), ("Size", sizes), ("Date modified", dates)] {
+                if !rows.is_empty() {
+                    e.push(Entry::Heading(head.into()));
+                    e.extend(rows);
+                }
+            }
         }
-        let sizes = SIZES.iter().enumerate().map(|(i, (w, label, ..))| tick(Action::FilterTerm(1, i as u8), label, have(SearchField::Size, w))).collect();
-        let dates = DATES.iter().enumerate().map(|(i, (w, label))| tick(Action::FilterTerm(2, i as u8), label, have(SearchField::Modified, w))).collect();
-        let any = explorer::filter_terms(&self.explorer.filter.edit.text()).iter().any(|t| matches!(t, Term::Field(f, _) if f.of_row()));
-        let mut e = vec![
-            crate::ui::Entry::Sub(Some(0xE7C3), "Type".into(), types),
-            crate::ui::Entry::Sub(Some(0xE9D9), "Size".into(), sizes),
-            crate::ui::Entry::Sub(Some(0xE787), "Date modified".into(), dates),
-            crate::ui::Entry::Separator,
-            super::explorer_ops::item(Action::ClearFilterTerms, 0xE894, "Clear these filters", None, any),
-        ];
+        e.extend([Entry::Separator, super::explorer_ops::item(Action::ClearFilterTerms, 0xE894, "Clear these filters", None, any)]);
         // Words typed into the box too (from the file list, maybe put away since): a way to clear them all, so the
         // toolbar's lit Filter can always be turned off from here.
         let text = self.explorer.filter.edit.text();
@@ -6194,28 +6239,94 @@ impl App {
     /// (the menu stays open), and when the folder's listing lands (the viewer's Filter sends the list to the photo's
     /// folder as it opens, so its types come in after). An open submenu whose row count changed opens again in place.
     pub(super) fn refresh_filter_menu(&mut self) {
-        if !matches!(self.menu, Some((super::menus::MenuKind::FilterMenu, _))) {
+        self.remake_filter_menu(false);
+    }
+
+    /// `refresh_filter_menu`; `searched`: the search box's text changed, so the keys' cursor goes to the first thing
+    /// found (Enter picks it), or off with the box emptied. Rows of another shape (the search's results, or the
+    /// menu back) regrow it where it is; a submenu that got longer (Show more) opens again with its cursor kept.
+    fn remake_filter_menu(&mut self, searched: bool) {
+        if !self.filter_menu_open() {
             return;
         }
         let entries = self.filter_menu_entries();
         let bounds = self.menu_bounds();
+        let query = !self.filter_query.trim().is_empty();
         let Some(g) = self.gfx.as_ref() else { return };
         if let Some((_, m)) = self.menu.as_mut() {
-            let mut reopen = None;
-            if let Some((i, sub)) = m.sub.as_mut() {
-                if let Some(crate::ui::Entry::Sub(_, _, rows)) = entries.get(*i) {
-                    if rows.len() == sub.entries.len() {
-                        sub.entries = rows.clone();
-                    } else {
-                        reopen = Some(*i);
+            let same = m.entries.len() == entries.len() && m.entries.iter().zip(&entries).all(|(a, b)| std::mem::discriminant(a) == std::mem::discriminant(b));
+            if !same {
+                m.regrow(g, entries, bounds);
+            } else {
+                let mut reopen = None;
+                if let Some((i, sub)) = m.sub.as_mut() {
+                    if let Some(crate::ui::Entry::Sub(_, _, rows)) = entries.get(*i) {
+                        if rows.len() == sub.entries.len() {
+                            sub.entries = rows.clone();
+                        } else {
+                            reopen = Some((*i, sub.cursor));
+                        }
+                    }
+                }
+                m.entries = entries;
+                if let Some((i, cursor)) = reopen {
+                    m.open_sub(g, i, bounds);
+                    if let (Some((_, s)), Some(c)) = (m.sub.as_mut(), cursor) {
+                        s.cursor = Some(c);
+                        s.reveal(c);
                     }
                 }
             }
-            m.entries = entries;
-            if let Some(i) = reopen {
-                m.open_sub(g, i, bounds);
+            if searched {
+                m.cursor = if query { m.entries.iter().position(|e| matches!(e, crate::ui::Entry::Item(it) if it.enabled)) } else { None };
+                if let Some(c) = m.cursor {
+                    m.reveal(c);
+                }
             }
         }
         self.invalidate();
+    }
+
+    pub(super) fn filter_menu_open(&self) -> bool {
+        matches!(self.menu, Some((super::menus::MenuKind::FilterMenu, _)))
+    }
+
+    /// A character typed while the filter menu is open: into its search box. True when the menu took it.
+    pub(super) fn filter_menu_char(&mut self, u: u16) -> bool {
+        if !self.filter_menu_open() {
+            return false;
+        }
+        if let Some(c) = char::from_u32(u as u32).filter(|c| !c.is_control()) {
+            self.filter_query.push(c);
+            self.remake_filter_menu(true);
+        }
+        true
+    }
+
+    /// The filter menu's search box keys: Backspace (Ctrl: all of it), Space typed (not a pick), Escape empties a
+    /// box with text before it closes the menu. True when used.
+    pub(super) fn filter_menu_key(&mut self, vk: VIRTUAL_KEY) -> bool {
+        if !self.filter_menu_open() {
+            return false;
+        }
+        let in_sub = self.menu.as_ref().is_some_and(|(_, m)| m.sub.as_ref().is_some_and(|(_, s)| s.cursor.is_some()));
+        match vk {
+            VK_BACK => {
+                if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 {
+                    self.filter_query.clear();
+                } else {
+                    self.filter_query.pop();
+                }
+                self.remake_filter_menu(true);
+                true
+            }
+            VK_SPACE => true,
+            VK_ESCAPE if !in_sub && !self.filter_query.is_empty() => {
+                self.filter_query.clear();
+                self.remake_filter_menu(true);
+                true
+            }
+            _ => false,
+        }
     }
 }
