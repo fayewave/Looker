@@ -420,3 +420,37 @@ pub fn open_default(hwnd: HWND, path: &Path) {
         }
     });
 }
+
+/// Windows' name for a file type, as File Explorer's Type column shows it ("MP4 video", "PNG image", "File
+/// folder"), by `explorer::type_key` (an extension, `folder`, `drive`, `none`). From the registry only
+/// (`SHGFI_USEFILEATTRIBUTES`: no file read, no handler loaded); kept per type. Falls back to "MP4 file".
+pub fn type_name(key: &str) -> String {
+    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
+    use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES};
+    use windows::core::PCWSTR;
+    static NAMES: std::sync::OnceLock<Mutex<HashMap<String, String>>> = std::sync::OnceLock::new();
+    let names = NAMES.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(n) = names.lock().unwrap_or_else(|e| e.into_inner()).get(key) {
+        return n.clone();
+    }
+    let fallback = match key {
+        "folder" => "File folder".to_string(),
+        "drive" => "Drive".to_string(),
+        "none" => "File".to_string(),
+        _ => format!("{} file", key.to_uppercase()),
+    };
+    let name = match key {
+        "drive" | "none" => fallback,
+        _ => {
+            let (probe, attrs) = if key == "folder" { ("folder".to_string(), FILE_ATTRIBUTE_DIRECTORY) } else { (format!("x.{key}"), FILE_ATTRIBUTE_NORMAL) };
+            let w: Vec<u16> = probe.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut sfi = SHFILEINFOW::default();
+            let ok = unsafe { SHGetFileInfoW(PCWSTR(w.as_ptr()), attrs, Some(&mut sfi), std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES) } != 0;
+            let len = sfi.szTypeName.iter().position(|&c| c == 0).unwrap_or(sfi.szTypeName.len());
+            let got = String::from_utf16_lossy(&sfi.szTypeName[..len]);
+            if ok && !got.trim().is_empty() { got } else { fallback }
+        }
+    };
+    names.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_string(), name.clone());
+    name
+}

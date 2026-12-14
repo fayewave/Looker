@@ -67,6 +67,7 @@ impl Query {
         for t in crate::explorer::filter_terms(text) {
             match t {
                 Term::Name(w) => q.words.push(w),
+                Term::Field(SearchField::Ext, v) if v == "folder" => q.folders = true,
                 Term::Field(SearchField::Ext, v) => q.exts.push(v.trim_start_matches('.').to_string()),
                 // A kind is its extensions (or folders); size and date modified filter the results (the box keeps them).
                 Term::Field(SearchField::Kind, v) if crate::rowfilter::is_folder_kind(&v) => q.folders = true,

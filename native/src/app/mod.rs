@@ -184,7 +184,7 @@ enum Tool {
     /// The ⋯ menu: the right-click menu's file actions.
     More,
     Sort,
-    /// Looker View only: the explorer filter box's funnel menu (kind, size, date modified) without the file list,
+    /// Looker View only: the explorer filter box's funnel menu (type, size, date modified) without the file list,
     /// lit while a filter narrows the folder.
     Filter,
     SaveRotation,
@@ -374,7 +374,7 @@ enum Hit {
     ExplorerThumb,
     ExplorerFilter,
     ExplorerFilterClear,
-    /// The filter box's funnel: kind, size and date modified filters (app/explorer.rs `filter_menu`).
+    /// The filter box's funnel: type, size and date modified filters (app/explorer.rs `filter_menu`).
     ExplorerFilterMenu,
     ExplorerRename,
     Sidebar,

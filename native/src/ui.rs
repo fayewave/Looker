@@ -290,18 +290,19 @@ pub fn field_button_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1
 
 /// How opaque a button's fill is over in-window acrylic (the photo toolbar's), and the blur
 /// under it in DIPs (the explorer's floating bars' 6).
-pub const ACRYLIC_FILL: f32 = 0.5;
+pub const ACRYLIC_FILL: f32 = 0.62;
 /// How opaque the outlines and hairlines are there (`acrylic_colours`).
 pub const ACRYLIC_LINE: f32 = 0.55;
 
-/// The fill and line colours of a button over in-window acrylic: the fill a shade darker than
-/// a button in the dark themes and lighter in the light ones, the lines a little darker than the fill in both
-/// (3.1.178.0, the author: 3.1.177.0's read too strong).
+/// The fill and line colours of a button over in-window acrylic: brighter than a button in
+/// every theme, and more opaque (`ACRYLIC_FILL`), so they stand off the photo (3.1.179.0, the author: more contrast;
+/// 3.1.177.0-3.1.178.0 had the dark themes' half way to black); the lines a little darker than the fill.
 pub fn acrylic_colours(t: &theme::Theme) -> (u32, u32) {
     if t.dark {
-        (theme::mix_u32(t.button, 0x000000, 0.5), theme::mix_u32(t.button, 0x000000, 0.7))
+        let fill = theme::mix_u32(t.button, 0xFFFFFF, 0.08);
+        (fill, theme::mix_u32(fill, 0x000000, 0.45))
     } else {
-        (theme::mix_u32(t.button, 0xFFFFFF, 0.6), t.divider)
+        (theme::mix_u32(t.button, 0xFFFFFF, 0.85), t.divider)
     }
 }
 pub const ACRYLIC_BLUR: f32 = 6.0;

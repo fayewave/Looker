@@ -1187,7 +1187,7 @@ pub enum SearchField {
     Artist,
     Album,
     Genre,
-    /// Read from the row itself (`rowfilter.rs`): its size, date modified, kind.
+    /// Read from the row itself (`rowfilter.rs`): its size, date modified, kind. (`Ext` too: `type_key`.)
     Size,
     Modified,
     Kind,
@@ -1196,7 +1196,7 @@ pub enum SearchField {
 impl SearchField {
     /// A field the row itself answers (no file details to read).
     pub fn of_row(self) -> bool {
-        matches!(self, SearchField::Size | SearchField::Modified | SearchField::Kind)
+        matches!(self, SearchField::Size | SearchField::Modified | SearchField::Kind | SearchField::Ext)
     }
 
     /// The name the filter menu writes it with.
@@ -1205,6 +1205,7 @@ impl SearchField {
             SearchField::Size => "size",
             SearchField::Modified => "modified",
             SearchField::Kind => "kind",
+            SearchField::Ext => "type",
             _ => "",
         }
     }
@@ -1219,7 +1220,21 @@ pub fn row_matches(r: &Row, f: SearchField, want: &str) -> bool {
         SearchField::Size => crate::rowfilter::size_matches(r.size, want),
         SearchField::Modified => want.is_empty() || crate::rowfilter::date_matches(r.stamp, want),
         SearchField::Kind => want.is_empty() || crate::rowfilter::kind_matches(&r.path, r.is_folder(), want),
+        SearchField::Ext => want.is_empty() || type_key(r) == want.trim_start_matches('.'),
         _ => true,
+    }
+}
+
+/// What `type:` calls a row (the filter menu's Type): its extension in lower case, `folder`,
+/// `drive`, or `none` for a file without one.
+pub fn type_key(r: &Row) -> String {
+    match r.kind {
+        Kind::Folder => "folder".into(),
+        Kind::Drive => "drive".into(),
+        _ => match r.path.extension() {
+            Some(e) => e.to_string_lossy().to_lowercase(),
+            None => "none".into(),
+        },
     }
 }
 
@@ -2080,6 +2095,19 @@ impl Drop for Watcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn type_words_match_rows() {
+        let clip = Row::test("Clip.MP4", Kind::Image, 1, 10);
+        let folder = Row::test("Trip", Kind::Folder, 1, 0);
+        let bare = Row::test("README", Kind::Other, 1, 1);
+        assert_eq!((type_key(&clip).as_str(), type_key(&folder).as_str(), type_key(&bare).as_str()), ("mp4", "folder", "none"));
+        assert!(row_matches(&clip, SearchField::Ext, "mp4") && row_matches(&clip, SearchField::Ext, ".mp4"));
+        assert!(!row_matches(&clip, SearchField::Ext, "png") && !row_matches(&folder, SearchField::Ext, "mp4"));
+        assert!(row_matches(&folder, SearchField::Ext, "folder") && row_matches(&bare, SearchField::Ext, "none"));
+        assert!(SearchField::Ext.of_row());
+        assert_eq!(search_field("type"), Some(SearchField::Ext));
+    }
 
     #[test]
     fn share_roots_of_network_paths() {

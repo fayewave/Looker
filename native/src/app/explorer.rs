@@ -1005,9 +1005,14 @@ impl Explorer {
         let terms = explorer::filter_terms(&self.filter.edit.text());
         // Fields read from the files (not size, date modified or kind: the rows have those).
         self.search_fields = terms.iter().any(|t| matches!(t, Term::Field(f, _) if !f.of_row()));
-        // Kinds are any of them (kind:video kind:picture: either), every other word all of them.
+        // Kinds are any of them (kind:video kind:picture: either), types too (type:mp4 type:png), every other word
+        // all of them.
         let kinds: Vec<&str> = terms.iter().filter_map(|t| match t {
             Term::Field(SearchField::Kind, v) => Some(v.as_str()),
+            _ => None,
+        }).collect();
+        let types: Vec<&str> = terms.iter().filter_map(|t| match t {
+            Term::Field(SearchField::Ext, v) => Some(v.as_str()),
             _ => None,
         }).collect();
         let mut unread = 0;
@@ -1016,10 +1021,13 @@ impl Explorer {
             if !kinds.is_empty() && !kinds.iter().any(|k| explorer::row_matches(r, SearchField::Kind, k)) {
                 continue;
             }
+            if !types.is_empty() && !types.iter().any(|k| explorer::row_matches(r, SearchField::Ext, k)) {
+                continue;
+            }
             let mut meta: Option<Option<&Meta>> = None;
             let ok = terms.iter().all(|t| match t {
                 Term::Name(w) => r.name.to_lowercase().contains(w.as_str()),
-                Term::Field(SearchField::Kind, _) => true,
+                Term::Field(SearchField::Kind | SearchField::Ext, _) => true,
                 Term::Field(f, want) if f.of_row() => explorer::row_matches(r, *f, want),
                 Term::Field(f, want) => {
                     if r.is_folder() {
@@ -1868,6 +1876,7 @@ impl App {
                 e.cursor = None;
             }
         }
+        self.refresh_filter_menu();
         self.invalidate();
     }
 
@@ -2974,7 +2983,7 @@ impl App {
         self.invalidate();
     }
 
-    /// The filter box's funnel: kind, size and date modified to pick from, each writing its word into the filter.
+    /// The filter box's funnel: type, size and date modified to pick from, each writing its word into the filter.
     pub(super) fn filter_menu(&mut self, anchor: D2D_RECT_F) {
         if matches!(self.menu, Some((super::menus::MenuKind::FilterMenu, _))) {
             self.close_menu();
@@ -3017,18 +3026,53 @@ impl App {
         }
     }
 
+    /// The filter menu's Type rows: every type in the folder showing (all its rows, whatever the
+    /// filter lets through) with how many of each, most first; a type the filter names that isn't here any more
+    /// stays (0) so it can be taken out. A pick names its type by its place in this list.
+    pub(super) fn folder_types(&self) -> Vec<(String, usize)> {
+        let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for r in &self.explorer.rows {
+            *counts.entry(explorer::type_key(r)).or_default() += 1;
+        }
+        for t in explorer::filter_terms(&self.explorer.filter.edit.text()) {
+            if let Term::Field(SearchField::Ext, v) = t {
+                counts.entry(v.trim_start_matches('.').to_string()).or_default();
+            }
+        }
+        let mut out: Vec<(String, usize)> = counts.into_iter().collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        out.truncate(250);
+        out
+    }
+
     /// The funnel's rows, ticked from the filter as it reads now (made again after each pick: the menu stays open).
     pub(super) fn filter_menu_entries(&self) -> Vec<crate::ui::Entry<super::menus::Action>> {
         use super::menus::Action;
-        use crate::rowfilter::{DATES, KINDS, SIZES};
+        use crate::rowfilter::{DATES, SIZES};
         let have = |f: SearchField, w: &str| explorer::filter_terms(&self.explorer.filter.edit.text()).iter().any(|t| matches!(t, Term::Field(g, v) if *g == f && v == w));
         let tick = |action: Action, label: &str, on: bool| crate::ui::Entry::Item(crate::ui::MenuItem { locked: false, icon: None, tint: None, action, glyph: None, label: label.into(), accel: None, check: Some(on), enabled: true, current: false });
-        let kinds = KINDS.iter().enumerate().map(|(i, (w, label, _))| tick(Action::FilterTerm(0, i as u8), label, have(SearchField::Kind, w))).collect();
+        let mut types: Vec<crate::ui::Entry<Action>> = self
+            .folder_types()
+            .into_iter()
+            .enumerate()
+            .map(|(i, (key, n))| {
+                let on = explorer::filter_terms(&self.explorer.filter.edit.text()).iter().any(|t| matches!(t, Term::Field(SearchField::Ext, v) if v.trim_start_matches('.') == key));
+                let (icon, glyph) = match key.as_str() {
+                    "folder" => (Some(crate::shell_icons::Kind::Folder), None),
+                    "drive" => (None, Some(0xEDA2)),
+                    _ => (Some(super::explorer_view::file_icon_of(std::path::Path::new(&format!("x.{key}")), true)), None),
+                };
+                crate::ui::Entry::Item(crate::ui::MenuItem { locked: false, icon, tint: None, action: Action::FilterTerm(0, i as u8), glyph, label: crate::shellverbs::type_name(&key), accel: Some(count_text(n)), check: Some(on), enabled: true, current: false })
+            })
+            .collect();
+        if types.is_empty() {
+            types.push(crate::ui::Entry::Item(crate::ui::MenuItem { locked: false, icon: None, tint: None, action: Action::FilterTerm(0, u8::MAX), glyph: None, label: "Nothing in this folder".into(), accel: None, check: None, enabled: false, current: false }));
+        }
         let sizes = SIZES.iter().enumerate().map(|(i, (w, label, ..))| tick(Action::FilterTerm(1, i as u8), label, have(SearchField::Size, w))).collect();
         let dates = DATES.iter().enumerate().map(|(i, (w, label))| tick(Action::FilterTerm(2, i as u8), label, have(SearchField::Modified, w))).collect();
         let any = explorer::filter_terms(&self.explorer.filter.edit.text()).iter().any(|t| matches!(t, Term::Field(f, _) if f.of_row()));
         let mut e = vec![
-            crate::ui::Entry::Sub(Some(0xE7C3), "Kind".into(), kinds),
+            crate::ui::Entry::Sub(Some(0xE7C3), "Type".into(), types),
             crate::ui::Entry::Sub(Some(0xE9D9), "Size".into(), sizes),
             crate::ui::Entry::Sub(Some(0xE787), "Date modified".into(), dates),
             crate::ui::Entry::Separator,
@@ -3045,21 +3089,23 @@ impl App {
         e
     }
 
-    /// A filter menu pick: its word into the filter (picked again: taken out). Kinds add up (Videos and Pictures:
-    /// either); a size or date replaces that field's.
+    /// A filter menu pick: its word into the filter (picked again: taken out). Types add up (MP4 and PNG: either;
+    /// 2026-11-23 for the kinds they replaced); a size or date replaces that field's.
     pub(super) fn filter_term(&mut self, field: u8, i: u8) {
-        use crate::rowfilter::{DATES, KINDS, SIZES};
-        let (f, w) = match field {
-            0 => (SearchField::Kind, KINDS.get(i as usize).map(|k| k.0)),
-            1 => (SearchField::Size, SIZES.get(i as usize).map(|k| k.0)),
-            _ => (SearchField::Modified, DATES.get(i as usize).map(|k| k.0)),
+        use crate::rowfilter::{DATES, SIZES};
+        let (f, w): (SearchField, Option<String>) = match field {
+            0 => (SearchField::Ext, self.folder_types().get(i as usize).map(|k| k.0.clone())),
+            1 => (SearchField::Size, SIZES.get(i as usize).map(|k| k.0.to_string())),
+            _ => (SearchField::Modified, DATES.get(i as usize).map(|k| k.0.to_string())),
         };
         let Some(w) = w else { return };
+        let w = w.as_str();
         let text = self.explorer.filter.edit.text();
-        let had = explorer::filter_terms(&text).iter().any(|t| matches!(t, Term::Field(g, v) if *g == f && v == w));
-        let mut words: Vec<String> = if f == SearchField::Kind {
+        let same = |g: &SearchField, v: &str| *g == f && (v == w || (f == SearchField::Ext && v.trim_start_matches('.') == w));
+        let had = explorer::filter_terms(&text).iter().any(|t| matches!(t, Term::Field(g, v) if same(g, v)));
+        let mut words: Vec<String> = if f == SearchField::Ext {
             // Only this kind's word out (any spelling of it), the others kept.
-            text.split_whitespace().filter(|word| !matches!(explorer::filter_terms(word).first(), Some(Term::Field(g, v)) if *g == f && v == w)).map(String::from).collect()
+            text.split_whitespace().filter(|word| !matches!(explorer::filter_terms(word).first(), Some(Term::Field(g, v)) if same(g, v))).map(String::from).collect()
         } else {
             without_field(&text, Some(f))
         };
@@ -3069,7 +3115,7 @@ impl App {
         self.set_filter_text(words.join(" "));
     }
 
-    /// Clear these filters: size, date modified and kind words out of the filter.
+    /// Clear these filters: size, date modified, type and kind words out of the filter.
     pub(super) fn clear_filter_terms(&mut self) {
         let words = without_field(&self.explorer.filter.edit.text(), None);
         self.set_filter_text(words.join(" "));
@@ -6121,4 +6167,43 @@ fn tab_folders(e: &Explorer) -> Vec<PathBuf> {
         }
     }
     v
+}
+
+/// A count as the menu's right-hand note (`MenuItem::accel` is a `&'static str`): each number made once and kept.
+fn count_text(n: usize) -> &'static str {
+    use std::sync::{Mutex, OnceLock};
+    static TEXTS: OnceLock<Mutex<HashMap<usize, &'static str>>> = OnceLock::new();
+    let mut m = TEXTS.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner());
+    m.entry(n).or_insert_with(|| Box::leak(n.to_string().into_boxed_str()))
+}
+
+impl App {
+    /// The filter menu, if open, made again from the filter and the folder's rows as they are now: after a pick
+    /// (the menu stays open), and when the folder's listing lands (the viewer's Filter sends the list to the photo's
+    /// folder as it opens, so its types come in after). An open submenu whose row count changed opens again in place.
+    pub(super) fn refresh_filter_menu(&mut self) {
+        if !matches!(self.menu, Some((super::menus::MenuKind::FilterMenu, _))) {
+            return;
+        }
+        let entries = self.filter_menu_entries();
+        let bounds = self.menu_bounds();
+        let Some(g) = self.gfx.as_ref() else { return };
+        if let Some((_, m)) = self.menu.as_mut() {
+            let mut reopen = None;
+            if let Some((i, sub)) = m.sub.as_mut() {
+                if let Some(crate::ui::Entry::Sub(_, _, rows)) = entries.get(*i) {
+                    if rows.len() == sub.entries.len() {
+                        sub.entries = rows.clone();
+                    } else {
+                        reopen = Some(*i);
+                    }
+                }
+            }
+            m.entries = entries;
+            if let Some(i) = reopen {
+                m.open_sub(g, i, bounds);
+            }
+        }
+        self.invalidate();
+    }
 }

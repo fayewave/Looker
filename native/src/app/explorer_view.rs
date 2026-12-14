@@ -1343,7 +1343,7 @@ impl App {
         let edge = if theme::glass() { windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: theme::glass_card(), ..edge } } else { edge };
         g.copy_blend(|| ui::stroke(g, fr, ui::CONTROL_R, edge));
         let h = fr.bottom - fr.top;
-        // The funnel at the right end (kind, size, date modified: `filter_menu`), lit while one of those is on.
+        // The funnel at the right end (type, size, date modified: `filter_menu`), lit while one of those is on.
         let funnel = rect(fr.right - 30.0, fr.top + 3.0, 26.0, h - 6.0);
         self.hits.add(Hit::ExplorerFilterMenu, funnel);
         let filtering = explorer::filter_terms(&self.explorer.filter.edit.text()).iter().any(|t| matches!(t, explorer::Term::Field(f, _) if f.of_row()));

@@ -29,7 +29,9 @@ pub const DATES: &[(&str, &str)] = &[
     ("lastyear", "Last year"),
 ];
 
-/// The kinds the filter menu offers: (word, label, glyph).
+/// The kinds `kind:` understands: (word, label, glyph). The filter menu offered them until its Type list took
+/// their place (3.1.179.0); typed, they still work.
+#[allow(dead_code)]
 pub const KINDS: &[(&str, &str, u16)] = &[
     ("picture", "Pictures", 0xEB9F),
     ("video", "Videos", 0xE714),

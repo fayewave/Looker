@@ -440,7 +440,7 @@ impl App {
             Hit::PaletteRow(_) => Info { focusable: true, ..Info::button(self.palette_a11y(h)?) },
             Hit::PaletteEdge(_) => return None,
 
-            Hit::ExplorerFilterMenu => Info { focusable: true, ..Info::button("Filter by kind, size or date modified") },
+            Hit::ExplorerFilterMenu => Info { focusable: true, ..Info::button("Filter by type, size or date modified") },
             Hit::BatchField(_) | Hit::BatchToggle(_) | Hit::BatchButton(_) | Hit::BatchList => {
                 let (name, value, on, enabled) = self.batch_a11y(h)?;
                 match h {

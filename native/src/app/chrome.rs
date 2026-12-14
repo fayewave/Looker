@@ -382,7 +382,7 @@ impl App {
             Hit::Tool(Tool::Filter) => Some(if self.viewer_filtered() {
                 format!("Filtered: {}", self.explorer.filter.edit.text().trim())
             } else {
-                "Filter by kind, size or date modified".to_string()
+                "Filter by type, size or date modified".to_string()
             }),
             Hit::StatusMore => Some(if self.settings.status_open { "Show fewer details" } else { "Show more details" }.to_string()),
             Hit::Tool(Tool::Zoom) if self.model_active() => Some("Drag left or right to zoom, click to reset the view".to_string()),
