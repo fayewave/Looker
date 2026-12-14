@@ -2998,7 +2998,7 @@ impl App {
             self.close_menu();
             return;
         }
-        self.filter_query.clear();
+        self.filter_field = Some(Box::new(TextField::new(TextEdit::new(""))));
         self.filter_types_shown = TYPES_STEP;
         crate::shellverbs::warm_type_names(self.folder_types().into_iter().map(|t| t.0).collect());
         let e = self.filter_menu_entries();
@@ -3100,8 +3100,9 @@ impl App {
         };
         let all: Vec<(usize, String, usize)> = self.folder_types().into_iter().enumerate().map(|(i, (k, n))| (i, k, n)).collect();
         let any = terms.iter().any(|t| matches!(t, Term::Field(f, _) if f.of_row()));
-        let mut e = vec![Entry::Field(self.filter_query.clone(), "Search types, sizes and dates".into())];
-        let q = self.filter_query.trim().to_lowercase();
+        let typed = self.filter_menu_text();
+        let mut e = vec![Entry::Field(typed.clone(), "Search types, sizes and dates".into())];
+        let q = typed.trim().to_lowercase();
         if q.is_empty() {
             let mut types = limited(all);
             if types.is_empty() {
@@ -6253,7 +6254,7 @@ impl App {
         }
         let entries = self.filter_menu_entries();
         let bounds = self.menu_bounds();
-        let query = !self.filter_query.trim().is_empty();
+        let query = !self.filter_menu_text().trim().is_empty();
         let Some(g) = self.gfx.as_ref() else { return };
         if let Some((_, m)) = self.menu.as_mut() {
             let same = m.entries.len() == entries.len() && m.entries.iter().zip(&entries).all(|(a, b)| std::mem::discriminant(a) == std::mem::discriminant(b));
@@ -6293,44 +6294,70 @@ impl App {
         matches!(self.menu, Some((super::menus::MenuKind::FilterMenu, _)))
     }
 
+    /// What's typed in the filter menu's search box.
+    pub(super) fn filter_menu_text(&self) -> String {
+        self.filter_field.as_ref().map(|f| f.edit.text()).unwrap_or_default()
+    }
+
+    /// The filter menu's search box while the menu is open (`active_field`: presses, drags, keys).
+    pub(super) fn filter_menu_field(&mut self) -> Option<&mut TextField> {
+        if self.filter_menu_open() { self.filter_field.as_deref_mut() } else { None }
+    }
+
+    /// Where its text box is drawn (`active_field_rect`).
+    pub(super) fn filter_menu_field_rect(&self) -> Option<D2D_RECT_F> {
+        self.menu.as_ref().filter(|(k, _)| matches!(k, super::menus::MenuKind::FilterMenu)).and_then(|(_, m)| m.field_rects()).map(|(_, r)| r)
+    }
+
     /// A character typed while the filter menu is open: into its search box. True when the menu took it.
     pub(super) fn filter_menu_char(&mut self, u: u16) -> bool {
         if !self.filter_menu_open() {
             return false;
         }
-        if let Some(c) = char::from_u32(u as u32).filter(|c| !c.is_control()) {
-            self.filter_query.push(c);
-            crate::ui::caret_typed();
+        // Enter, Escape, Tab and the other control characters are the keys'.
+        if u >= 32 && u != 127 {
+            if let Some(f) = self.filter_field.as_deref_mut() {
+                f.edit.type_unit(u);
+            }
             self.remake_filter_menu(true);
             self.restart_caret();
         }
         true
     }
 
-    /// The filter menu's search box keys: Backspace (Ctrl: all of it), Space typed (not a pick), Escape empties a
-    /// box with text before it closes the menu. True when used.
+    /// The filter menu's keys: Up, Down, Enter, Tab and a submenu's Left/Right are the menu's; Escape empties a box
+    /// with text before it closes the menu; the rest are its search box's, as any text box's (Left/Right, Home/End,
+    /// Shift to select, Ctrl+A/C/V/X/Z, Backspace, Delete). True when the box used it.
     pub(super) fn filter_menu_key(&mut self, vk: VIRTUAL_KEY) -> bool {
         if !self.filter_menu_open() {
             return false;
         }
-        let in_sub = self.menu.as_ref().is_some_and(|(_, m)| m.sub.as_ref().is_some_and(|(_, s)| s.cursor.is_some()));
+        let (in_sub, on_sub) = self.menu.as_ref().map_or((false, false), |(_, m)| (m.sub.as_ref().is_some_and(|(_, s)| s.cursor.is_some()), m.cursor.is_some_and(|c| m.is_sub(c))));
+        let typed = self.filter_menu_text();
         match vk {
-            VK_BACK => {
-                if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 {
-                    self.filter_query.clear();
-                } else {
-                    self.filter_query.pop();
+            VK_ESCAPE if !in_sub && !typed.is_empty() => {
+                if let Some(f) = self.filter_field.as_deref_mut() {
+                    f.edit = TextEdit::new("");
                 }
                 self.remake_filter_menu(true);
+                self.restart_caret();
                 true
             }
+            VK_UP | VK_DOWN | VK_RETURN | VK_ESCAPE | VK_TAB => false,
+            VK_LEFT if in_sub => false,
+            VK_RIGHT if in_sub || on_sub => false,
+            // Typed as a character (WM_CHAR), never a pick.
             VK_SPACE => true,
-            VK_ESCAPE if !in_sub && !self.filter_query.is_empty() => {
-                self.filter_query.clear();
-                self.remake_filter_menu(true);
+            _ => {
+                let (shift, ctrl) = unsafe { (GetKeyState(VK_SHIFT.0 as i32) < 0, GetKeyState(VK_CONTROL.0 as i32) < 0) };
+                self.field_key(vk, shift, ctrl);
+                if self.filter_menu_text() != typed {
+                    self.remake_filter_menu(true);
+                }
+                self.restart_caret();
+                self.invalidate();
                 true
             }
-            _ => false,
         }
     }
 }

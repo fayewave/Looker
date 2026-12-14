@@ -351,6 +351,9 @@ impl App {
         if self.picker_field().is_some() {
             return self.picker_field();
         }
+        if self.filter_menu_open() && self.dialog.is_none() {
+            return self.filter_menu_field();
+        }
         if self.palette.is_some() && self.dialog.is_none() {
             return self.palette_field();
         }
@@ -376,6 +379,9 @@ impl App {
     fn active_field_rect(&self) -> Option<D2D_RECT_F> {
         if self.picker_live() {
             return self.hits.rect_of(Hit::PickerHex);
+        }
+        if self.filter_menu_open() && self.dialog.is_none() {
+            return self.filter_menu_field_rect();
         }
         if self.palette.is_some() && self.dialog.is_none() {
             return self.palette.as_ref().map(|p| p.text_box);
@@ -535,8 +541,9 @@ impl App {
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
         let Some(r) = self.active_field_rect() else { return };
         let Some(g) = self.gfx.take() else { return };
+        let filter_menu = self.filter_menu_open();
         let with_clear = match &mut self.dialog {
-            None if self.batch.is_some() || self.palette.is_some() => false,
+            None if self.batch.is_some() || self.palette.is_some() || filter_menu => false,
             Some((_, d)) => {
                 let wc = d.field_focused() && d.field.as_ref().is_some_and(|f| !f.edit.units().is_empty());
                 d.focus = Focus::Field;

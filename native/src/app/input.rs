@@ -487,7 +487,7 @@ impl App {
                         Some(Hit::EditCrop(4 | 8)) => IDC_SIZEWE,
                         Some(Hit::EditStraighten | Hit::EditExposure | Hit::EditAdjust(_) | Hit::EditCurve) => IDC_HAND,
                         Some(Hit::SideHeader(_)) => IDC_SIZEALL,
-                        Some(Hit::DialogField | Hit::BatchField(_) | Hit::PaletteField | Hit::ExplorerFilter | Hit::ExplorerRename | Hit::ExplorerPath | Hit::TextView | Hit::TextField(_) | Hit::InfoField) => IDC_IBEAM,
+                        Some(Hit::DialogField | Hit::BatchField(_) | Hit::PaletteField | Hit::MenuField | Hit::ExplorerFilter | Hit::ExplorerRename | Hit::ExplorerPath | Hit::TextView | Hit::TextField(_) | Hit::InfoField) => IDC_IBEAM,
                         Some(Hit::Tool(t)) if self.tool_enabled(t) => IDC_HAND,
                         _ if self.text_size_drag.is_some() || self.ui_scale_drag.is_some() => IDC_SIZEWE,
                         Some(Hit::TextSizeStep(2) | Hit::UiScaleStep(2) | Hit::StyleStep(_, 2)) => IDC_SIZEWE,
@@ -596,7 +596,7 @@ impl App {
                         return Some(LRESULT(0));
                     }
                     // Light dismiss: a press outside an open menu only closes it.
-                    if self.menu.is_some() && !matches!(h, Some(Hit::MenuItem(_) | Hit::MenuSurface | Hit::MenuSwatch(..))) {
+                    if self.menu.is_some() && !matches!(h, Some(Hit::MenuItem(_) | Hit::MenuSurface | Hit::MenuField | Hit::MenuSwatch(..))) {
                         // On the card, a press elsewhere on it closes the menu and carries on (another drop-down).
                         let on_card = self.page_open() && h.is_some_and(|h| h != Hit::PageSurface);
                         // A toolbar drop-down pressed: its own menu just closes; another menu closes and it opens.
@@ -625,6 +625,11 @@ impl App {
                     }
                     SetCapture(self.hwnd);
                     self.pressed = h;
+                    // The filter menu's search box: the caret goes where it's pressed, a drag selects.
+                    if h == Some(Hit::MenuField) {
+                        self.field_press(x, false);
+                        return Some(LRESULT(0));
+                    }
                     // The command palette has every press while it's open: its box takes the caret.
                     if self.palette.is_some() {
                         match h {
@@ -1130,6 +1135,13 @@ impl App {
                 WM_LBUTTONDBLCLK => {
                     self.clean_cancel();
                     let (x, y) = self.dip_from_lparam(lp);
+                    // The filter menu's search box: a word picked.
+                    if self.menu.is_some() && self.hit(x, y) == Some(Hit::MenuField) {
+                        self.pressed = Some(Hit::MenuField);
+                        SetCapture(self.hwnd);
+                        self.field_press(x, true);
+                        return Some(LRESULT(0));
+                    }
                     if let Some(Hit::PaneSplitter(i)) = self.hit(x, y) {
                         self.splitter_reset(i);
                         return Some(LRESULT(0));

@@ -434,6 +434,7 @@ impl App {
             | Hit::TextView => return None,
 
             Hit::PaletteField => Info::edit("Command palette", self.palette_a11y(h).unwrap_or_default()),
+            Hit::MenuField => Info::edit("Search types, sizes and dates", self.filter_menu_text()),
             Hit::DocFindField => Info::edit("Find in document", self.doc_find.as_ref().map(|f| f.field.edit.text()).unwrap_or_default()),
             Hit::DocFindButton(_) => named(self, "Button"),
             Hit::SheetTab(_) => named(self, "Button"),

@@ -1477,8 +1477,6 @@ pub enum Entry<A> {
 
 /// A menu's search box row (`Entry::Field`): taller than a row, the menu's own top padding with it.
 const MENU_FIELD_H: f32 = 36.0;
-/// The caret's key in `caret_fx` for a menu's search box (one has the keys at a time).
-const MENU_FIELD_KEY: usize = 0x4D45_4E55;
 
 /// A submenu's rows are hit as `Hit::MenuItem(MENU_SUB + i)`, its menu's entry `i`.
 pub const MENU_SUB: usize = 1000;
@@ -1920,6 +1918,40 @@ impl<A: Copy> Menu<A> {
     /// `star`: Looker Pro's star (`PRO_STAR_H` square, in the accent) for locked items, and a lighter one for their
     /// hover.
     pub fn draw(&self, g: &Gfx, hover: Option<usize>, swatch: Option<(usize, usize)>, star: Option<(&ID2D1Bitmap1, &ID2D1Bitmap1)>) {
+        self.draw_with(g, hover, swatch, star, &|_, _| {});
+    }
+
+    /// The search box row's box (`Entry::Field` at entry `i`, its row at `y`): from the menu's top edge when it's the
+    /// first entry, down to the menu's top padding above the next row.
+    fn field_box_at(panel: D2D_RECT_F, i: usize, y: f32, width: f32) -> D2D_RECT_F {
+        let top = if i == 0 { panel.top } else { y };
+        rect(panel.left, top, width, y + MENU_FIELD_H - MENU_PAD_TOP - top)
+    }
+
+    /// Where its `TextField` goes (its text starts `FIELD_PAD` in, where the rows' labels start): 30 tall, centred.
+    fn field_text_at(b: D2D_RECT_F, icons: bool) -> D2D_RECT_F {
+        let tx = b.left + if icons { MENU_LABEL_X_ICONS } else { MENU_LABEL_X } - FIELD_PAD;
+        let cy = (b.top + b.bottom) / 2.0;
+        rect(tx, cy - 15.0, (b.right - 4.0 - tx).max(0.0), 30.0)
+    }
+
+    /// The search box row's box and its text box's rect, where they're drawn now (hits, presses and drags).
+    pub fn field_rects(&self) -> Option<(D2D_RECT_F, D2D_RECT_F)> {
+        let panel = self.bounds();
+        let icons = icon_column(&self.entries);
+        let mut y = panel.top + MENU_PAD_TOP - self.scroll_now();
+        for (i, e) in self.entries.iter().enumerate() {
+            if let Entry::Field(..) = e {
+                let b = Self::field_box_at(panel, i, y, self.width);
+                return Some((b, Self::field_text_at(b, icons)));
+            }
+            y += entry_h(e);
+        }
+        None
+    }
+
+    /// `draw`, with `field` drawing a search box row's text (its rect given), inside the menu's fade.
+    pub fn draw_with(&self, g: &Gfx, hover: Option<usize>, swatch: Option<(usize, usize)>, star: Option<(&ID2D1Bitmap1, &ID2D1Bitmap1)>, field: &dyn Fn(&Gfx, D2D_RECT_F)) {
         if let Some(s) = self.sub_out.as_ref().filter(|s| !s.gone()) {
             s.draw(g, None, None, star);
         }
@@ -1970,32 +2002,23 @@ impl<A: Copy> Menu<A> {
                 }
                 Entry::Field(text, placeholder) => {
                     // The menu's whole top is the box (no box inside the menu's box): a magnifier
-                    // where the rows' icons are, the text where their labels start, the caret as every text box's
-                    // (`caret_fx`: solid after a keystroke with the streak, then fading in and out), the divider under.
+                    // where the rows' icons are, the text where their labels start, drawn by the owner's real
+                    // `TextField` (`field`: caret, selection, the streak), the divider under.
                     // Filled a step darker than the menu (the text boxes' own colour), its top
                     // corners the menu's, a divider along its foot, then the menu's top padding to the first row.
-                    let top = if i == 0 { panel.top } else { y };
-                    let b = rect(panel.left, top, self.width, y + MENU_FIELD_H - MENU_PAD_TOP - top);
+                    let b = Self::field_box_at(panel, i, y, self.width);
                     g.push_clip(b);
                     g.fill_round(rect(b.left, b.top, b.right - b.left, b.bottom - b.top + 10.0), 8.0, rgb(raised.field));
+                    // The menu's outline again over it (the fill covered its top and sides).
+                    stroke(g, panel, 8.0, rgb(raised.divider));
                     g.pop_clip();
                     g.hline(panel.left + 1.0, g.snap(b.bottom) - g.px(), self.width - 2.0, rgb(raised.divider));
                     g.text(&[0xE721], &g.fonts.body_icons, rect(panel.left + MENU_ICON_X, b.top, 16.0, b.bottom - b.top), rgb(raised.icon), Align::Center);
-                    let tx = panel.left + label_x;
-                    let tr = rect(tx, b.top, (b.right - 12.0 - tx).max(0.0), b.bottom - b.top);
+                    let tr = Self::field_text_at(b, icons);
                     if text.is_empty() {
-                        label(g, placeholder, &g.fonts.body, tr, rgb(raised.placeholder), Align::Left);
-                    } else {
-                        label(g, text, &g.fonts.body, tr, rgb(raised.text), Align::Left);
+                        label(g, placeholder, &g.fonts.body, D2D_RECT_F { left: tr.left + FIELD_PAD, ..tr }, rgb(raised.placeholder), Align::Left);
                     }
-                    let w = if text.is_empty() { 0.0 } else { g.measure(&wide(text), &g.fonts.body) };
-                    let (tail, alpha) = caret_fx(MENU_FIELD_KEY, w, b.top);
-                    let cx = g.snap((tx + w).min(tr.right));
-                    let (ct, ch) = ((b.top + b.bottom) / 2.0 - 9.0, 18.0);
-                    if let Some(tail) = tail {
-                        draw_caret_trail(g, tx + tail, cx, ct, ch);
-                    }
-                    g.fill(rect(cx, ct, g.px().max(1.0), ch), rgba(raised.text, alpha));
+                    field(g, tr);
                     y += MENU_FIELD_H;
                     continue;
                 }

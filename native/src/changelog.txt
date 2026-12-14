@@ -1,3 +1,6 @@
+3.1.186.0 2026-12-14
+- The filter menu's search works like any other text box: click to place the cursor, drag or double-click to select, and use the usual editing keys.
+
 3.1.185.0 2026-12-14
 - Various bug fixes.
 

@@ -1638,6 +1638,9 @@ impl App {
         moving |= !self.menus_out.is_empty();
         if let Some((_, m)) = &self.menu {
             self.hits.add(Hit::MenuSurface, m.bounds());
+            if let Some((b, _)) = m.field_rects() {
+                self.hits.add(Hit::MenuField, b);
+            }
             for (i, r) in m.item_rects() {
                 self.hits.add(Hit::MenuItem(i), r);
             }
@@ -1679,12 +1682,19 @@ impl App {
         let star = stars.as_ref().map(|(a, b)| (a, b));
         let menus = std::mem::take(&mut self.menus_out);
         let open = self.menu.take();
+        // The filter menu's search box: a real text box (caret, selection, drags), drawn inside the menu's fade.
+        let search = std::cell::RefCell::new(self.filter_field.take());
+        let draw_field = |g: &Gfx, r: D2D_RECT_F| {
+            if let Some(f) = search.borrow_mut().as_mut() {
+                f.draw_text(g, r, theme::raised(), true, None);
+            }
+        };
         let draw = |g: &Gfx| {
             for m in &menus {
                 m.draw(g, None, None, star);
             }
             if let Some((_, m)) = &open {
-                m.draw(g, hover, swatch, star);
+                m.draw_with(g, hover, swatch, star, &draw_field);
                 if let Some((_, s)) = &m.sub {
                     s.draw(g, sub_hover, None, star);
                 }
@@ -1695,6 +1705,7 @@ impl App {
         }
         self.menus_out = menus;
         self.menu = open;
+        self.filter_field = search.into_inner();
         moving |= self.draw_palette(g);
         if self.dialog.is_some() {
             let (w, h) = self.size_dip();

@@ -305,6 +305,8 @@ enum Hit {
     MenuItem(usize),
     /// The menu's padding and separators: inside the menu, but nothing to click.
     MenuSurface,
+    /// A menu's search box row (`ui::Entry::Field`: the filter menu's).
+    MenuField,
     /// A dialog's button, by index.
     DialogButton(usize),
     /// The thumbnail strip: its surface (the wheel scrolls it), a cell by image index, the resize grip, and
@@ -1071,7 +1073,8 @@ pub struct App {
     toolbar_frost: Vec<D2D_RECT_F>,
     /// The filter menu's search box (`Entry::Field`), and how many of the folder's types its Type list shows
     /// (`explorer::TYPES_STEP` at a time, Show more for the rest). Both start afresh as it opens.
-    filter_query: String,
+    /// Boxed: the caret's effects are keyed by the box's address, which must hold while it's taken out to draw.
+    filter_field: Option<Box<crate::ui::TextField>>,
     filter_types_shown: usize,
     drag: Option<(f32, f32)>,
     /// A right-button press on a 3D model: where the pointer was, and whether it has moved far enough to be a
@@ -2207,7 +2210,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             pressed: None,
             key_press: None,
             toolbar_frost: Vec::new(),
-            filter_query: String::new(),
+            filter_field: None,
             filter_types_shown: 0,
             drag: None,
             pan_drag: None,
