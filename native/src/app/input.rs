@@ -1497,13 +1497,11 @@ impl App {
                             self.video_volume_by(delta as f32 / 120.0 * 0.05);
                             return Some(LRESULT(0));
                         }
-                        // On a document the wheel does what it does on a photo (zoom, or the next file), as the author
-                        // asked 2026-12-15 (it scrolled the pages from 2026-11-30); Ctrl+wheel scrolls through the
-                        // pages, Shift+wheel across.
-                        let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
-                        if self.current_doc().is_some() && (ctrl || shift) && self.placeholder.is_none() {
+                        // A document scrolls through its pages (top to bottom since 2026-11-30); Shift scrolls
+                        // across, Ctrl+wheel zooms as on a photo.
+                        if self.current_doc().is_some() && !ctrl && self.placeholder.is_none() {
                             let step = delta / 120.0 * DOC_WHEEL_STEP;
-                            if shift {
+                            if GetKeyState(VK_SHIFT.0 as i32) < 0 {
                                 self.view.glide(step, 0.0);
                             } else {
                                 self.view.glide(0.0, step);
