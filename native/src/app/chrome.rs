@@ -254,11 +254,12 @@ impl App {
         // The page count's segment fits "12 / 34": wider for documents of hundreds or thousands of pages.
         let digits = self.page_count().max(1).to_string().len() as f32;
         let page_w = (32.0 + 16.0 * digits).max(ZOOM_W);
+        let drop = [(Tool::Sort, self.drop_w(Tool::Sort, true), self.drop_w(Tool::Sort, false)), (Tool::Filter, self.drop_w(Tool::Filter, true), self.drop_w(Tool::Filter, false))];
         let width = |t: Tool, given: &[Give]| match t {
-            Tool::Sort if given.iter().any(|g| matches!(g, Give::SortLabel)) => SORT_W,
-            Tool::Sort => SORT_LABEL_W,
-            Tool::Filter if given.iter().any(|g| matches!(g, Give::SortLabel)) => BUTTON_W,
-            Tool::Filter => FILTER_LABEL_W,
+            Tool::Sort | Tool::Filter => {
+                let &(_, wide_w, narrow_w) = drop.iter().find(|d| d.0 == t).unwrap_or(&drop[0]);
+                if given.iter().any(|g| matches!(g, Give::SortLabel)) { narrow_w } else { wide_w }
+            }
             Tool::SaveRotation => SAVE_W,
             Tool::Zoom => ZOOM_W,
             Tool::Page => page_w,
@@ -701,6 +702,8 @@ impl App {
         self.video_frame.set(false);
         crate::ui::set_caret_still(!self.active);
         let Some(mut g) = self.gfx.take() else { return };
+        // Sort's and Filter's words measured for the toolbar's layout, which runs while `g` is out of `self`.
+        self.drop_text_w = [g.measure(&wide(self.drop_label(Tool::Sort)), &g.fonts.body), g.measure(&wide("Filter"), &g.fonts.body)];
         // The welcome covers the window: nothing under it is drawn.
         if self.welcome_covers() {
             self.render_welcome(g);
@@ -1304,9 +1307,9 @@ impl App {
                         g.text_tabular(&wide(&level), &g.fonts.body, r, fg, Align::Center);
                     }
                 } else if tool == Tool::Sort {
-                    self.draw_sort_label(g, r, glyph, fg);
+                    self.draw_drop_label(g, r, Tool::Sort, glyph, fg);
                 } else if tool == Tool::Filter {
-                    Self::draw_filter_label(g, r, glyph, fg);
+                    self.draw_drop_label(g, r, Tool::Filter, glyph, fg);
                 } else {
                     g.text(&[glyph], &g.fonts.icons, r, fg, Align::Center);
                 }
@@ -1331,9 +1334,9 @@ impl App {
             };
             let fg = ui::acrylic_frame(g, r, kind, &st);
             if tool == Tool::Sort {
-                self.draw_sort_label(g, r, glyph, fg);
+                self.draw_drop_label(g, r, Tool::Sort, glyph, fg);
             } else if tool == Tool::Filter {
-                Self::draw_filter_label(g, r, glyph, fg);
+                self.draw_drop_label(g, r, Tool::Filter, glyph, fg);
             } else {
                 g.text(&[glyph], &g.fonts.icons, r, fg, Align::Center);
             }
@@ -1351,28 +1354,43 @@ impl App {
         }
     }
 
-    /// Sort's icon, label and chevron from the left, the same padding at both ends (the chevron a pixel right: its
-    /// ink sits that far in from its cell). A narrow window drops the label.
-    fn draw_sort_label(&self, g: &Gfx, r: D2D_RECT_F, glyph: u16, fg: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
-        let pad = if r.right - r.left >= SORT_LABEL_W { 12.0 } else { 14.0 };
-        g.text(&[glyph], &g.fonts.icons, rect(r.left + pad, r.top, 16.0, BUTTON_H), fg, Align::Center);
-        let chevron = r.right - pad - 12.0 + 1.0;
-        if r.right - r.left >= SORT_LABEL_W {
-            let x = r.left + pad + 16.0 + 6.0;
-            g.text(&wide(self.sort_label()), &g.fonts.body, rect(x, r.top, (chevron - 4.0 - x).max(0.0), BUTTON_H), fg, Align::Left);
-        }
-        g.text(&[0xE70D], &g.fonts.caption_icons, rect(chevron, r.top, 12.0, BUTTON_H), fg, Align::Center);
+    /// Sort's or Filter's word: what Sort sorts by, or "Filter".
+    fn drop_label(&self, tool: Tool) -> &'static str {
+        if tool == Tool::Sort { self.sort_label() } else { "Filter" }
     }
 
-    /// Filter's funnel and, given the room, the word "Filter" after it, the pair centred in `r`.
-    fn draw_filter_label(g: &Gfx, r: D2D_RECT_F, glyph: u16, fg: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
-        if r.right - r.left < FILTER_LABEL_W {
-            g.text(&[glyph], &g.fonts.icons, r, fg, Align::Center);
-            return;
+    /// How far a 16 px icon's ink sits in from each side of its cell, as drawn (measured 2026-12-15: the funnel
+    /// all but fills it, arrow-up-down not quite).
+    fn icon_inset(glyph: u16) -> f32 {
+        if glyph == 0xE71C { 0.2 } else { 0.9 }
+    }
+
+    /// Sort's or Filter's width: `DROP_PAD` to the icon's ink, `DROP_GAP` to the label (when `label`) and again to the
+    /// chevron's ink, `DROP_PAD` to the end. Whole DIPs, so its edges stay on pixels.
+    pub(super) fn drop_w(&self, tool: Tool, label: bool) -> f32 {
+        let glyph = if tool == Tool::Sort { 0xE8CB } else { 0xE71C };
+        let text = if label { self.drop_text_w[(tool != Tool::Sort) as usize] + DROP_GAP } else { 0.0 };
+        (DROP_PAD * 2.0 + 16.0 - 2.0 * Self::icon_inset(glyph) + DROP_GAP + text + CHEVRON_INK).ceil()
+    }
+
+    /// Sort's or Filter's icon, label (when the button is wide enough for it) and chevron, as `drop_w` spaces them,
+    /// centred in `r`.
+    fn draw_drop_label(&self, g: &Gfx, r: D2D_RECT_F, tool: Tool, glyph: u16, fg: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
+        let inset = Self::icon_inset(glyph);
+        let label = r.right - r.left > self.drop_w(tool, false) + 0.5;
+        let text = wide(self.drop_label(tool));
+        let text_w = if label { self.drop_text_w[(tool != Tool::Sort) as usize] + DROP_GAP } else { 0.0 };
+        let content = 16.0 - 2.0 * inset + DROP_GAP + text_w + CHEVRON_INK;
+        // The ink's left edge, the room either side alike.
+        let x = r.left + ((r.right - r.left) - content) / 2.0;
+        g.text(&[glyph], &g.fonts.icons, rect(x - inset, r.top, 16.0, BUTTON_H), fg, Align::Center);
+        let mut ink = x + 16.0 - 2.0 * inset + DROP_GAP;
+        if label {
+            g.text(&text, &g.fonts.body, rect(ink, r.top, text_w, BUTTON_H), fg, Align::Left);
+            ink += text_w;
         }
-        let x = r.left + 12.0;
-        g.text(&[glyph], &g.fonts.icons, rect(x, r.top, 16.0, BUTTON_H), fg, Align::Center);
-        g.text(&wide("Filter"), &g.fonts.body, rect(x + 16.0 + 6.0, r.top, (r.right - x - 22.0).max(0.0), BUTTON_H), fg, Align::Left);
+        // chevron-down's 10 px cell, its ink centred in it.
+        g.text(&[0xE70D], &g.fonts.caption_icons, rect(ink - (10.0 - CHEVRON_INK) / 2.0, r.top, 10.0, BUTTON_H), fg, Align::Center);
     }
 
     /// The toolbar's zoom level clicked: fit or 100 % about the middle of the photo's area.

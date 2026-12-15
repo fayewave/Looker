@@ -128,11 +128,13 @@ const STATUS_LINK: &str = "Reveal in Explorer\u{2026}";
 /// Between the status row's details, and its chevron's button (square, like the link's hover box in height).
 const STATUS_SEP: &str = "   ·   ";
 const STATUS_MORE_W: f32 = 18.0;
-/// The sort button: its icon and a chevron, and between them what it sorts by unless the window is narrow.
-const SORT_W: f32 = 62.0;
-const SORT_LABEL_W: f32 = 100.0;
-/// Looker View's Filter with its word beside the funnel.
-const FILTER_LABEL_W: f32 = 76.0;
+/// Sort's and Filter's insides (the same room at both ends and round the chevron): the icon, its
+/// label unless the window is narrow, and a chevron, sized to fit. Measured to the ink, not the glyph cells: Lucide's
+/// 24-unit grid leaves each icon inset in its cell. From the button's edge to the ink, and from one ink to the next.
+const DROP_PAD: f32 = 10.0;
+const DROP_GAP: f32 = 7.0;
+/// chevron-down's ink across at 10 px (`caption_icons`), as drawn (measured 2026-12-15).
+const CHEVRON_INK: f32 = 7.5;
 /// The zoom control's middle: the zoom level (a click fits or goes to 100 %).
 const ZOOM_W: f32 = 56.0;
 /// The accent "Save" button that appears while a rotation preview is unsaved.
@@ -1188,6 +1190,8 @@ pub struct App {
     text_size_drag: Option<(f32, f32)>,
     /// The interface size stepper's number held: where (device pixels) and the size then.
     ui_scale_drag: Option<(f32, f32)>,
+    /// Sort's and Filter's words' widths, measured at the start of each frame (`drop_w`).
+    drop_text_w: [f32; 2],
     /// The slideshow stepper's number held: where, and the seconds then.
     slide_drag: Option<(f32, u32)>,
     cap_hover: Option<Caption>,
@@ -2350,6 +2354,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             text_size_drag: None,
             ui_scale_drag: None,
             slide_drag: None,
+            drop_text_w: [30.0, 34.0],
             cap_hover: None,
             cap_pressed: None,
         });

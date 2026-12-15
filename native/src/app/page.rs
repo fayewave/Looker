@@ -1857,11 +1857,11 @@ impl App {
         let r = rows.row(g, "Zoom towards", "Where the wheel and a double-click zoom in. Ctrl + and Ctrl − always zoom into the middle");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Zoom, open);
         // What a double-click does, photos and videos apart.
-        rows.keys("double click fullscreen full screen fit actual size");
-        let r = rows.row(g, "Double-click a photo", "Also documents and any other file that isn't a video");
+        rows.keys("double click fullscreen full screen fit actual size photo document");
+        let r = rows.row(g, "Double-click photos and other files", "");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::DblPhoto, open);
         rows.keys("double click fullscreen full screen fit actual size");
-        let r = rows.row(g, "Double-click a video", "A single click still plays and pauses it");
+        let r = rows.row(g, "Double-click videos", "");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::DblVideo, open);
         rows.heading(g, "Viewing");
         let r = rows.switch_row(g, "Hide the interface when you click a photo", "Click the photo again to bring it back");

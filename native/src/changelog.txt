@@ -1,3 +1,6 @@
+3.1.223.0 2026-12-15
+- Various bug fixes.
+
 3.1.222.0 2026-12-15
 - You can now choose what a double-click does in Settings > Viewer. Photos zoom to 100% and back unless you switch them to full screen, and videos go full screen unless you switch them to zoom.
 - Slideshow speed in Settings > Viewer is now a stepper: press − or + to change it, or drag the number sideways.
