@@ -109,6 +109,11 @@ build_ffmpeg() {
 
     sh "$PATH_TO_SRC_DIR/configure" "--prefix=$PATH_TO_PACKAGE_DIR" @CONFIGURE_OPTIONS@ --arch=${BUILD_ARCH} ${!OPTION_VARIABLE} $@
 
+    # Looker: the configure line (avutil_configuration()) holds this machine's build paths, and with them the
+    # Windows user name; it goes into every DLL, so it's replaced by a line without them.
+    sed -i 's|^#define FFMPEG_CONFIGURATION .*|#define FFMPEG_CONFIGURATION "vcpkg build for Looker (native/codecs/ports/ffmpeg)"|' config.h
+    grep -q '^#define FFMPEG_CONFIGURATION "vcpkg build for Looker' config.h
+
     echo "=== BUILDING ==="
 
     $MAKE_BINARY -j${JOBS} V=1

@@ -21,16 +21,29 @@ pub(super) enum Choice {
     Discard,
 }
 
+impl DialogKind {
+    /// A press outside the card closes it, as its Cancel (the Looker Pro offer; 2026-11-24: every
+    /// delete's too).
+    pub(super) fn light_dismiss(&self) -> bool {
+        matches!(self, DialogKind::ProOffer | DialogKind::Delete(_) | DialogKind::DeleteMany(_) | DialogKind::DeleteForever(_) | DialogKind::EmptyBin)
+    }
+}
+
 pub(super) enum DialogKind {
     Delete(PathBuf),
     /// The explorer's Delete on a selection.
     DeleteMany(Vec<PathBuf>),
+    /// Recycle Bin items deleted for good, and the whole bin emptied (`shellplace.rs`).
+    DeleteForever(Vec<PathBuf>),
+    EmptyBin,
     Rename(PathBuf),
     Reset,
     /// Save as default in the Folders and files menu (it replaces every saved view).
     DefaultView,
     /// Rip DVD's dialog, and a message with only OK.
     Rip(Box<super::rip::RipSetup>),
+    /// A copy-protected disc in a drive and no libdvdcss added: Choose file… (Confirm) adds one, then reads it again.
+    DvdNeedsCss(PathBuf),
     Notice,
     /// Closing a text tab with unsaved edits: Save, Don't save, Cancel (the tab's id).
     TextClose(u64),
@@ -38,11 +51,15 @@ pub(super) enum DialogKind {
     InfoClose,
     /// The info card's Discard all.
     InfoDiscard,
-    /// The Subtitle styles card's Rename and Delete, for the style at this place in the list.
-    RenameStyle(usize),
-    DeleteStyle(usize),
-    /// Unsaved changes to a subtitle style: Save, Discard or Cancel, then what was asked.
-    StyleUnsaved(super::substyle::Pending),
+    /// A preset page's Rename and Delete, for the preset at this place in the list (`presets.rs`).
+    RenamePreset(super::presets::PresetList, usize),
+    DeletePreset(super::presets::PresetList, usize),
+    /// Unsaved changes to a preset: Save, Discard or Cancel, then what was asked.
+    PresetUnsaved(super::presets::PresetList, super::presets::Pending),
+    /// A Pro feature in free Looker: Get Looker Pro (Confirm), Enter key (Discard), Not now (app/pro.rs).
+    ProOffer,
+    /// The Looker Pro key's text box.
+    ProKey,
 }
 
 pub(super) use crate::format::is_photo as photo_format;
@@ -57,12 +74,12 @@ impl App {
         self.invalidate();
     }
 
-    /// A video readout (volume, speed, frame step, loop): quick's fade out, held 900 ms (quick's is 350), at the
+    /// A video readout (volume, speed, frame step, loop): held as long as a normal toast (`TOAST_HOLD_MS`), at the
     /// top middle of the preview.
     pub(super) fn show_video_toast(&mut self, text: impl Into<String>) {
         let text = text.into();
         self.a11y_say(&text);
-        self.toast = Some(Toast::new(text, true, self.toast.as_ref()).video(900.0));
+        self.toast = Some(Toast::new(text, true, self.toast.as_ref()).video(crate::ui::TOAST_HOLD_MS));
         self.invalidate();
     }
 
@@ -181,7 +198,7 @@ impl App {
             .take(u8::MAX as usize)
             .enumerate()
             .map(|(i, a)| {
-                Entry::Item(MenuItem { icon: a.icon.clone(), tint: None, action: Action::OpenWith(i as u8), glyph: Some(0xE737), label: a.name.clone(), accel: None, check: None, enabled: true, current: false })
+                Entry::Item(MenuItem { locked: false, icon: a.icon.clone(), tint: None, action: Action::OpenWith(i as u8), glyph: Some(0xE737), label: a.name.clone(), accel: None, check: None, enabled: true, current: false })
             })
             .collect();
         if !rows.is_empty() {
@@ -214,9 +231,10 @@ impl App {
         }
     }
 
-    /// Ctrl+P and the viewer's Print: the photo or PDF showing (not a video, text or file Looker can't open).
+    /// Ctrl+P and the viewer's Print: the photo, PDF or Word document showing (not a video, text or file Looker
+    /// can't open).
     pub(super) fn print_current(&mut self) {
-        if self.placeholder.is_some() || !self.viewer.current_entry().is_some_and(|e| e.format == crate::format::Format::Pdf || photo_format(e.format)) {
+        if self.placeholder.is_some() || !self.viewer.current_entry().is_some_and(|e| matches!(e.format, crate::format::Format::Pdf | crate::format::Format::Docx | crate::format::Format::Slides) || photo_format(e.format)) {
             return;
         }
         if let Some(p) = self.current_path().map(Path::to_path_buf) {
@@ -226,7 +244,8 @@ impl App {
 
     // --- Delete -------------------------------------------------------------------------------------
 
-    /// Asks before recycling. Cancel is the default button, so a stray Enter never deletes.
+    /// Asks before recycling. Delete is the default button (2026-11-24; the Recycle Bin and undo bring it back);
+    /// deleting for good keeps Cancel's.
     pub(super) fn confirm_delete(&mut self, from_keyboard: bool) {
         if let Some(path) = self.target_path() {
             self.confirm_delete_path(path, from_keyboard);
@@ -237,10 +256,15 @@ impl App {
     pub(super) fn confirm_delete_path(&mut self, path: PathBuf, from_keyboard: bool) {
         self.close_menu();
         self.hide_tooltip();
+        // Settings > General's "Ask before moving files to the Recycle Bin" off: at once.
+        if !self.settings.confirm_recycle {
+            self.recycle_now(path);
+            return;
+        }
         let body = format!("Move \u{201C}{}\u{201D} to the Recycle Bin?", file_name(&path));
         let buttons = vec![DialogButton::new("Delete", Choice::Confirm), DialogButton::new("Cancel", Choice::Cancel)];
-        let title = if crate::format::is_supported(&path) { "Delete photo" } else { "Delete file" };
-        self.open_dialog_ui(DialogKind::Delete(path), Dialog::new(title.into(), body, buttons, 1, from_keyboard));
+        let title = if photo_format(crate::format::of_path(&path)) { "Delete photo" } else { "Delete file" };
+        self.open_dialog_ui(DialogKind::Delete(path), Dialog::new(title.into(), body, buttons, 0, from_keyboard));
     }
 
     // --- Rename -------------------------------------------------------------------------------------
@@ -273,9 +297,7 @@ impl App {
                 // The covering file keeps covering under its new name.
                 if let Some(p) = self.placeholder.as_mut().filter(|p| p.path == from) {
                     p.path = to.clone();
-                    unsafe {
-                        let _ = SetWindowTextW(self.hwnd, &HSTRING::from(format!("{} - Looker", file_name(&to))));
-                    }
+                    self.file_title(&to);
                 }
                 if self.current_path() == Some(to.as_path()) {
                     self.current_changed();
@@ -334,11 +356,29 @@ impl App {
         if self.picker_field().is_some() {
             return self.picker_field();
         }
+        if self.filter_menu_open() && self.dialog.is_none() {
+            return self.filter_menu_field();
+        }
+        if self.palette.is_some() && self.dialog.is_none() {
+            return self.palette_field();
+        }
+        if self.batch_open() && self.dialog.is_none() {
+            return self.batch_field();
+        }
         if self.dialog.is_some() {
             return self.dialog.as_mut().and_then(|(_, d)| d.field.as_mut());
         }
+        if self.find_focused() {
+            return self.page.as_mut().map(|p| &mut p.find);
+        }
         if self.info_editing() {
             return self.info_field_mut();
+        }
+        if self.doc_find_focused() {
+            return self.doc_find.as_mut().map(|f| &mut f.field);
+        }
+        if self.page_entry.is_some() {
+            return self.page_entry.as_mut().map(|p| &mut p.field);
         }
         self.explorer_field_mut()
     }
@@ -348,16 +388,34 @@ impl App {
         if self.picker_live() {
             return self.hits.rect_of(Hit::PickerHex);
         }
+        if self.filter_menu_open() && self.dialog.is_none() {
+            return self.filter_menu_field_rect();
+        }
+        if self.palette.is_some() && self.dialog.is_none() {
+            return self.palette.as_ref().map(|p| p.text_box);
+        }
+        if self.batch_open() && self.dialog.is_none() {
+            return self.batch_field_rect();
+        }
         if self.dialog.is_some() {
             return self.hits.rect_of(Hit::DialogField);
+        }
+        if self.find_focused() {
+            return self.page.as_ref().map(|p| p.find_rect);
         }
         if self.info_editing() {
             return self.hits.rect_of(Hit::InfoField);
         }
+        if let Some(f) = self.doc_find.as_ref().filter(|f| f.focused) {
+            return Some(f.rect);
+        }
+        if let Some(p) = &self.page_entry {
+            return Some(p.rect);
+        }
         let h = self.explorer_field_hit()?;
         let r = self.hits.rect_of(h)?;
-        // The filter's text starts after its search glyph.
-        Some(if h == Hit::ExplorerFilter { D2D_RECT_F { left: r.left + 18.0, ..r } } else { r })
+        // The filter's text starts after its search glyph, inside its box.
+        Some(if h == Hit::ExplorerFilter { super::explorer_view::filter_text_rect(r) } else { r })
     }
 
     /// Shows the caret and restarts its blink (after any edit or move).
@@ -368,7 +426,9 @@ impl App {
         let blink = unsafe { GetCaretBlinkTime() };
         unsafe {
             if blink != 0 && blink != u32::MAX {
-                SetTimer(Some(self.hwnd), TIMER_CARET, blink, None);
+                // The caret fades out and in by the clock (`ui::caret_fx`, VEIL's launcher's): ticks to draw it by,
+                // about 30 a second (a 1 px line fading over a second needs no more; vsync would be 360).
+                SetTimer(Some(self.hwnd), TIMER_CARET, CARET_TICK_MS, None);
             } else {
                 let _ = KillTimer(Some(self.hwnd), TIMER_CARET);
             }
@@ -377,22 +437,47 @@ impl App {
     }
 
     pub(super) fn blink_caret(&mut self) {
+        // Holding still (the window's in the background, or nothing typed for Windows' caret timeout): one last
+        // frame draws it solid, and the ticks stop until it moves again (`render` starts them). It ticked every
+        // 33 ms forever, each a whole frame, also behind other apps.
+        if !self.active || crate::ui::caret_idle() {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_CARET);
+            }
+            self.invalidate();
+            return;
+        }
+        // The filter menu's search box has the keys while it's open (its caret is drawn by the clock).
+        if self.filter_menu_open() && self.dialog.is_none() {
+            self.invalidate();
+            return;
+        }
         // The text editor (or its find bar) has the keyboard: its caret.
         if !self.picker_live() && self.dialog.is_none() && self.text_blink() {
             return;
         }
         let field = if self.picker_live() {
             self.picker_field()
+        } else if self.palette.is_some() && self.dialog.is_none() {
+            self.palette_field()
+        } else if self.batch_open() && self.dialog.is_none() {
+            self.batch_field()
         } else if self.dialog.is_some() {
             self.dialog.as_mut().filter(|(_, d)| d.field_focused()).and_then(|(_, d)| d.field.as_mut())
+        } else if self.find_focused() {
+            self.page.as_mut().map(|p| &mut p.find)
         } else if self.info_editing() {
             self.info_field_mut()
+        } else if self.doc_find_focused() {
+            self.doc_find.as_mut().map(|f| &mut f.field)
+        } else if self.page_entry.is_some() {
+            self.page_entry.as_mut().map(|p| &mut p.field)
         } else {
             self.explorer_field_mut()
         };
         match field {
             Some(f) => {
-                f.caret_on = !f.caret_on;
+                f.caret_on = true;
                 self.invalidate();
             }
             None => unsafe {
@@ -406,6 +491,16 @@ impl App {
         if let Some((DialogKind::Rename(_), d)) = &mut self.dialog {
             let blank = d.field.as_ref().is_none_or(|f| f.edit.text().trim().is_empty());
             d.buttons[0].enabled = !blank;
+        }
+        if self.dialog.is_none() {
+            self.batch_changed();
+            self.palette_changed();
+            if self.doc_find_focused() {
+                self.doc_find_changed();
+            }
+            if self.find_focused() {
+                self.find_changed();
+            }
         }
         self.restart_caret();
     }
@@ -472,7 +567,11 @@ impl App {
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
         let Some(r) = self.active_field_rect() else { return };
         let Some(g) = self.gfx.take() else { return };
+        let filter_menu = self.filter_menu_open();
+        let find = self.find_focused();
         let with_clear = match &mut self.dialog {
+            None if find => false,
+            None if self.batch.is_some() || self.palette.is_some() || filter_menu => false,
             Some((_, d)) => {
                 let wc = d.field_focused() && d.field.as_ref().is_some_and(|f| !f.edit.units().is_empty());
                 d.focus = Focus::Field;
@@ -537,27 +636,32 @@ impl App {
         if let DialogKind::InfoClose = kind {
             return self.info_close_answer(choice);
         }
-        if let DialogKind::StyleUnsaved(then) = kind {
-            return self.style_leave_answer(then, choice);
+        if let DialogKind::PresetUnsaved(list, then) = kind {
+            return self.preset_leave_answer(list, then, choice);
+        }
+        if matches!(kind, DialogKind::ProOffer | DialogKind::ProKey) {
+            let field = d.field.map(|f| f.edit.text());
+            return self.pro_dialog_answer(&kind, choice, field);
         }
         if choice != Choice::Confirm {
             return;
         }
         match kind {
-            DialogKind::TextClose(_) | DialogKind::InfoClose | DialogKind::StyleUnsaved(_) => {}
+            DialogKind::TextClose(_) | DialogKind::InfoClose | DialogKind::PresetUnsaved(..) | DialogKind::ProOffer | DialogKind::ProKey => {}
             DialogKind::InfoDiscard => self.info_discard_all(),
             DialogKind::Notice => {}
+            DialogKind::DvdNeedsCss(path) => self.choose_dvdcss(Some(path)),
             DialogKind::Rip(setup) => {
                 let (title, mp4) = (d.picked(0), d.picked(1) == 1);
                 let name = d.field.map(|f| f.edit.text()).unwrap_or_default();
                 self.start_rip(*setup, title, mp4, name);
             }
             DialogKind::Reset => self.reset_app(),
-            DialogKind::RenameStyle(i) => {
+            DialogKind::RenamePreset(list, i) => {
                 let name = d.field.map(|f| f.edit.text()).unwrap_or_default();
-                self.style_renamed(i, &name);
+                self.preset_renamed(list, i, &name);
             }
-            DialogKind::DeleteStyle(i) => self.style_deleted(i),
+            DialogKind::DeletePreset(list, i) => self.preset_deleted(list, i),
             DialogKind::DefaultView => self.set_default_view(),
             DialogKind::Rename(path) => {
                 let name = d.field.map(|f| f.edit.text()).unwrap_or_default();
@@ -570,14 +674,19 @@ impl App {
                 });
             }
             DialogKind::DeleteMany(paths) => self.recycle_many(paths, None),
-            DialogKind::Delete(path) => {
-                let owner = self.hwnd.0 as isize;
-                fileops::spawn(self.hwnd, true, move || {
-                    let ok = fileops::recycle(&path, owner);
-                    Done::Recycled { path, ok }
-                });
-            }
+            DialogKind::DeleteForever(paths) => self.bin_op("delete", move |owner| crate::shellplace::delete_forever(&paths, owner)),
+            DialogKind::EmptyBin => self.bin_op("empty", crate::shellplace::empty),
+            DialogKind::Delete(path) => self.recycle_now(path),
         }
+    }
+
+    /// One file to the Recycle Bin (asked, or not with the setting off).
+    pub(super) fn recycle_now(&mut self, path: PathBuf) {
+        let owner = self.hwnd.0 as isize;
+        fileops::spawn(self.hwnd, true, move || {
+            let ok = fileops::recycle(&path, owner);
+            Done::Recycled { path, ok }
+        });
     }
 
     /// Keys while a dialog is up: it has them all.
@@ -635,9 +744,10 @@ impl App {
         // The covering file: the strip's next file takes its place when the strip lists them all, else the
         // photo underneath comes back.
         if self.placeholder.as_ref().is_some_and(|p| p.path == path) {
-            let rank = self.viewer.listing.as_ref().and_then(|l| l.rank_of(&path)).filter(|_| self.strip_lists_all());
+            let rank = self.viewer.listing.as_ref().and_then(|l| l.rank_of(&path)).filter(|_| self.strip_lists_all()).and_then(|r| self.strip_cell_of(r));
             self.viewer.remove(&path, self.gfx.as_ref());
             self.placeholder = None;
+            self.sync_strip_filter();
             let n = self.strip_len();
             match rank {
                 Some(r) if n > 0 => self.open_strip_item(r.min(n - 1)),
@@ -655,7 +765,7 @@ impl App {
                 self.apply(out);
                 self.current_changed();
             }
-            Removed::Emptied => self.close(),
+            Removed::Emptied => self.close_to_empty(),
         }
     }
 
@@ -666,7 +776,14 @@ impl App {
             Done::Rotated { path, ok } => self.on_rotated(path, ok),
             Done::MetaWritten { results } => self.on_meta_written(results),
             Done::Edited { path, out, copy } => self.on_edited(path, out, copy),
-            Done::Recycled { path, ok } => self.on_recycled(path, ok),
+            Done::Recycled { path, ok } => {
+                self.on_recycled(path, ok);
+                // The list shows it gone at once, as after deleting several (`on_recycled_many`): left to the
+                // folder watcher, places without one (search results, collections, This PC) kept the row.
+                if ok {
+                    self.explorer_refresh();
+                }
+            }
             Done::Renamed { from, to } => self.on_renamed(from, to),
             Done::Wallpaper { ok } => self.show_toast(if ok { "Wallpaper set" } else { "Couldn't set the wallpaper" }, false),
             Done::Copied { path, image } => {
@@ -674,10 +791,19 @@ impl App {
                     self.show_toast("Copied", false);
                 }
             }
-            Done::DvdOpened(r) => self.on_dvd_opened(r),
+            Done::DvdOpened { path, result } => self.on_dvd_opened(path, result),
             Done::Ripped { out, result } => self.on_ripped(out, result),
             Done::Extracted(r) => self.on_extracted(r),
+            Done::Compressed { dest, result } => self.on_compressed(dest, result),
+            Done::Converted { target, written, failed, cancelled } => self.on_converted(target, written, failed, cancelled),
+            Done::RenamedMany { pairs, failed, origin } => self.on_renamed_many(pairs, failed, origin),
             Done::EditsPasted(r) => self.on_edits_pasted(r),
+            Done::SignedIn(r) => self.on_signed_in(r),
+            Done::QuickAccess(pins) => self.on_quick_access(pins),
+            Done::BinDone { what, result } => self.on_bin_done(what, result),
+            Done::Fetched(r) => self.on_fetched(r),
+            Done::Shortcuts { dest, made, failed, origin } => self.on_shortcuts(dest, made, failed, origin),
+            Done::VirtualDropped { written, open } => self.on_virtual_dropped(written, open),
             other => self.on_explorer_file_op(other),
         }
     }

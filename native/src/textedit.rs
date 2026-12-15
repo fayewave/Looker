@@ -313,6 +313,9 @@ impl TextEdit {
             return;
         }
         let kind = if self.has_selection() { Kind::Other } else { kind };
+        if !units.is_empty() {
+            crate::ui::caret_typed();
+        }
         self.remember(kind);
         let (a, b) = self.selection();
         self.replace(a, b, units);

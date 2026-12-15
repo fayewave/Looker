@@ -10,16 +10,26 @@ use std::time::Instant;
 
 use super::explorer::{EField, FOLDER_TINT, Meta, SideTarget};
 use super::*;
+use super::explorer::LOADING_MS;
+use super::foldersizes::Blank;
 use crate::explorer::{self, ColKind, Kind, Place};
 use crate::shell_icons;
 
 pub(super) fn row_h() -> f32 { crate::gfx::tsr(26.0) }
 const NAV: f32 = 28.0;
+/// How long a let-go selection rectangle takes to fade out.
+/// takes to sweep away (a touch longer than the plain fade it was, 0.18 s, so the sweep reads).
+const MARQUEE_FADE: f32 = 0.28;
+/// The nav rows' height under a pane's tab strip: the crumbs' row and the floating command bar (`draw_nav`).
+pub(super) const NAV_ROWS: f32 = 6.0 + NAV + 4.0 + BAR_H;
 /// The tab strip's height (VEIL Transient's).
-const STRIP_H: f32 = 32.0;
+const STRIP_H: f32 = super::tabstrip::STRIP_H;
 /// The sidebar column's width range (its width is the user's, `Settings::sidebar_width`).
 pub(super) const SIDEBAR_MIN: f32 = 150.0;
 pub(super) const SIDEBAR_MAX: f32 = 420.0;
+/// The icon strip's flyout's narrowest and widest (its default is `settings::FLY_WIDTH`).
+pub(super) const FLY_MIN: f32 = 200.0;
+pub(super) const FLY_MAX: f32 = 640.0;
 /// The sidebar folded to its icon strip: the strip's width, how far past its narrowest its edge is pulled to fold it
 /// (and out of the strip to open it), and the list's narrowest beside the open sidebar (narrower, it's the strip).
 pub(super) const RAIL_W: f32 = 44.0;
@@ -27,6 +37,50 @@ pub(super) const RAIL_SNAP: f32 = 60.0;
 const LIST_MIN: f32 = 300.0;
 const HEADER: f32 = 26.0;
 pub(super) const FILTER_H: f32 = 28.0;
+/// Where the filter's text starts in its box (after the search glyph); the caret maths uses it too
+/// (`filter_text_rect`).
+pub(super) const FILTER_TEXT_X: f32 = 25.0;
+/// The filter box at the command row's right: its width, its narrowest before it shrinks to the magnifier's
+/// square, and the gap between it and the command bar.
+const FILTER_W: f32 = 260.0;
+const FILTER_MIN: f32 = 140.0;
+const FILTER_GAP: f32 = 8.0;
+
+/// How dark the command row's shadow is (the command bar and the filter box): fainter on the light themes, Paper and
+/// Light (too strong there).
+fn cmd_row_shadow() -> f32 {
+    if theme::t().dark { 1.0 } else { 0.5 }
+}
+
+/// Where the filter's text goes in its box `fr` (the whole box is the text box: `draw_filter_box`).
+pub(super) fn filter_text_rect(fr: D2D_RECT_F) -> D2D_RECT_F {
+    D2D_RECT_F { left: fr.left + FILTER_TEXT_X, top: fr.top + BAR_PAD, right: fr.right - BAR_PAD - NAV, bottom: fr.bottom - BAR_PAD }
+}
+/// The floating bar under the list (it was a strip joined to the list's bottom): the filter
+/// box and the counts in a rounded bar of their own, `BAR_PAD` round the box, `BAR_MARGIN` off the card's edges.
+pub(super) const BAR_PAD: f32 = 5.0;
+const BAR_MARGIN: f32 = 8.0;
+const BAR_H: f32 = FILTER_H + 2.0 * BAR_PAD;
+/// The room under the list for the bar (the list stops above it).
+pub(super) const FOOTER_H: f32 = BAR_H + 2.0 * BAR_MARGIN;
+/// The sidebar keeps no Settings bar when shorter than this (the logo's menu still has Settings).
+const SIDE_SETTINGS_MIN: f32 = 140.0;
+
+/// The Settings button at the foot of the sidebar `side`: a square at its left (no label),
+/// `open` from 0 (folded to its strip: 32 DIPs, as the strip's icons) to 1 (open: the counts bar's height,
+/// `BAR_MARGIN` in, level with it).
+/// Folders, files and their bytes among `rows` (the status bar's counts), in one pass.
+fn tally<'a>(rows: impl Iterator<Item = &'a explorer::Row>) -> (usize, usize, u64) {
+    rows.fold((0, 0, 0), |(d, f, b), r| if r.is_folder() { (d + 1, f, b + r.size) } else { (d, f + 1, b + r.size) })
+}
+
+fn side_settings_rect(side: D2D_RECT_F, open: f32) -> D2D_RECT_F {
+    let folded = 32.0;
+    let h = folded + (BAR_H - folded) * open;
+    let m = ((RAIL_W - folded) / 2.0) + (BAR_MARGIN - (RAIL_W - folded) / 2.0) * open;
+    let bottom = side.bottom - BAR_MARGIN;
+    rect(side.left + m, bottom - h, h, h)
+}
 pub(super) const ICON_W: f32 = 24.0;
 /// The crumb popup's rows, and how many show before it scrolls.
 pub(super) fn popup_row() -> f32 { crate::gfx::tsr(25.0) }
@@ -45,14 +99,6 @@ pub(super) fn shell_icon(g: &Gfx, kind: &shell_icons::Kind, r: D2D_RECT_F, opaci
 /// The same, `dip` across (the system image lists go to 48 at 100 %).
 pub(super) fn shell_icon_at(g: &Gfx, kind: &shell_icons::Kind, r: D2D_RECT_F, dip: f32, opacity: f32, tint: Option<u32>) -> bool {
     let px = (dip * g.dpi / 96.0).round() as u32;
-    // A text type, PDF or audio file Looker opens: Looker's own red icon for it, not Notepad's, a PDF reader's or
-    // a player's.
-    if let shell_icons::Kind::Extension(e) = kind {
-        if let Some(icon) = crate::file_icons::explorer_icon(e, px) {
-            g.draw_icon(&icon, r, dip, opacity, tint);
-            return true;
-        }
-    }
     match shell_icons::get(kind, px) {
         shell_icons::Lookup::Ready(icon) => {
             g.draw_icon(&icon, r, dip, opacity, tint);
@@ -63,10 +109,42 @@ pub(super) fn shell_icon_at(g: &Gfx, kind: &shell_icons::Kind, r: D2D_RECT_F, di
     }
 }
 
+/// Types whose files each carry their own icon in Explorer (a program's, a shortcut's target's, an icon file's).
+const OWN_ICON: [&str; 10] = ["exe", "lnk", "url", "ico", "cur", "ani", "scr", "cpl", "msc", "appref-ms"];
+
+/// The icon Windows' Explorer shows for a listed file (Windows' icons, not Looker's own; a type
+/// set to open in Looker shows Looker's because that's Windows' icon for it then). By type, by attributes only, so
+/// nothing is read; programs, shortcuts and icon files their own, unless the file is in the cloud only (reading it
+/// would download it) or on a phone.
+pub(super) fn file_icon(r: &explorer::Row) -> shell_icons::Kind {
+    file_icon_of(&r.path, r.cloud || r.is_device())
+}
+
+/// `file_icon` for a path: its own icon if its type carries one and it can be read (`far`: in the cloud only, or on
+/// a phone), else its type's. Every archive but comic books takes Windows' zip icon, the zipped folder
+/// (7z, RAR and the rest too, whose own icon is often a blank page).
+pub(super) fn file_icon_of(path: &Path, far: bool) -> shell_icons::Kind {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if plain_archive(path) {
+        shell_icons::Kind::Extension("zip".into())
+    } else if OWN_ICON.contains(&ext.as_str()) && !far {
+        shell_icons::Kind::Path(path.to_path_buf())
+    } else {
+        shell_icons::Kind::Extension(ext)
+    }
+}
+
 /// The icon a listed folder or drive gets: drives and customised folders (Desktop, Downloads, …) their own, by
 /// path; any other folder the one folder icon, never read from disk.
-fn row_icon(r: &explorer::Row) -> shell_icons::Kind {
-    if r.kind == Kind::Drive || r.custom_icon { shell_icons::Kind::Path(r.path.clone()) } else { shell_icons::Kind::Folder }
+pub(super) fn row_icon(r: &explorer::Row) -> shell_icons::Kind {
+    if r.is_device() && r.kind == Kind::Drive {
+        // A phone or camera: its own icon, by the shell's name for it.
+        shell_icons::Kind::Shell(r.path.to_string_lossy().into_owned())
+    } else if r.kind == Kind::Drive || r.custom_icon {
+        shell_icons::Kind::Path(r.path.clone())
+    } else {
+        shell_icons::Kind::Folder
+    }
 }
 
 /// A place's icon (a tab's, a sidebar row's): a folder by path, This PC.
@@ -75,6 +153,10 @@ pub(super) fn place_icon(p: &Place) -> Option<shell_icons::Kind> {
         Place::Folder(f) => Some(shell_icons::Kind::Path(f.clone())),
         Place::Computer => Some(shell_icons::Kind::Computer),
         Place::Collection(_) => None,
+        Place::RecycleBin => Some(shell_icons::Kind::Shell(crate::shellplace::RECYCLE_BIN_PARSING.into())),
+        Place::Shell(chain) if chain.len() == 1 => Some(shell_icons::Kind::Shell(chain[0].0.clone())),
+        Place::Shell(_) => Some(shell_icons::Kind::Folder),
+        Place::Search(..) => None,
     }
 }
 
@@ -86,8 +168,9 @@ pub(super) fn cell_text(r: &explorer::Row, c: ColKind, m: Option<&Meta>) -> Stri
         ColKind::Extension if !r.is_folder() => r.path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default(),
         ColKind::Type => r.type_name(),
         ColKind::Size if !r.is_folder() => format_bytes(r.size),
-        ColKind::Parent => r.path.parent().map(explorer::folder_name).unwrap_or_default(),
-        ColKind::Path => r.path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        ColKind::Size => r.dir_size.map(format_bytes).unwrap_or_default(),
+        ColKind::Parent => r.shown_parent().map(|p| explorer::folder_name(&p)).unwrap_or_default(),
+        ColKind::Path => r.shown_parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
         ColKind::Modified if r.kind != Kind::Drive => ft(r.stamp),
         ColKind::Created if r.kind != Kind::Drive => ft(r.created),
         ColKind::Taken => m.and_then(|m| m.taken).map_or(String::new(), |t| {
@@ -117,25 +200,31 @@ struct ColDraw {
     dragged: bool,
 }
 
-/// Name's narrowest: the layout drops columns that would leave it less, and an edge drag stops there too (it let Name
-/// go to 120, so a drag past 160 made the last column vanish).
+/// Name's narrowest while there's room: past it every column shrinks together, and an edge drag stops there too (it
+/// let Name go to 120, so a drag past 160 made the last column vanish).
 pub(super) const NAME_MIN: f32 = 160.0;
 
+/// The command row's buttons (`Hit::ExplorerCommand` by place): glyph, and a label (New only; the rest show
+/// their glyph, the tooltip says what).
+pub(super) const COMMANDS: [(u16, &str); 7] = [(0xE710, "New"), (0xE8C6, ""), (0xE8C8, ""), (0xE77F, ""), (0xE8AC, ""), (0xE72D, ""), (0xE74D, "")];
+
 impl App {
-    /// The columns that fit `avail`, in the user's order, Name taking what the others leave (those that would
-    /// leave it under 160 DIPs drop off the end). While a header is dragged it follows the pointer and the
-    /// others close round the slot it would land in; columns ease to their places while they're moving.
-    /// Returns them (the dragged one last), its slot, and whether any is still moving.
+    /// Every column, in the user's order, Name taking what the others leave. Once that would leave Name under
+    /// `NAME_MIN`, all of them (Name at `NAME_MIN`) scale down together to fit `avail`, however narrow: none is
+    /// hidden (2026-11-17; they used to drop off the end). The scale is kept in `col_scale` for edge drags.
+    /// While a header is dragged it follows the pointer and the others close round the slot it would land in;
+    /// columns ease to their places while they're moving. Returns them (the dragged one last), its slot, and
+    /// whether any is still moving.
     fn col_layout(&mut self, left: f32, avail: f32) -> (Vec<ColDraw>, Option<(f32, f32)>, bool) {
         let cols = self.explorer.look.columns.clone();
-        let mut shown: Vec<usize> = (0..cols.len()).collect();
-        let others = |shown: &[usize]| shown.iter().filter(|&&i| cols[i].0 != ColKind::Name).map(|&i| cols[i].1).sum::<f32>();
-        while others(&shown) > avail - NAME_MIN {
-            let Some(pos) = shown.iter().rposition(|&i| cols[i].0 != ColKind::Name) else { break };
-            shown.remove(pos);
-        }
-        let name_w = (avail - others(&shown)).max(NAME_MIN.min(avail));
-        let width = |i: usize| if cols[i].0 == ColKind::Name { name_w } else { cols[i].1 };
+        let shown: Vec<usize> = (0..cols.len()).collect();
+        let others: f32 = cols.iter().filter(|c| c.0 != ColKind::Name).map(|c| c.1).sum();
+        let has_name = cols.iter().any(|c| c.0 == ColKind::Name);
+        let natural = others + if has_name { NAME_MIN } else { 0.0 };
+        let scale = if natural > avail && natural > 0.0 { (avail.max(0.0) / natural).min(1.0) } else { 1.0 };
+        self.explorer.col_scale = scale;
+        let name_w = if scale < 1.0 { NAME_MIN * scale } else { avail - others };
+        let width = |i: usize| if cols[i].0 == ColKind::Name { name_w } else { cols[i].1 * scale };
         self.explorer.col_shown = shown.iter().map(|&i| (i, cols[i].0, width(i))).collect();
 
         // A dragged header: the others in order, and where its middle falls among them.
@@ -191,6 +280,7 @@ impl App {
     }
 
     pub(super) fn draw_explorer(&mut self, g: &Gfx) -> bool {
+        self.explorer.title_right = None;
         if self.slides.explorer.value() <= 0.0 {
             return false;
         }
@@ -198,14 +288,23 @@ impl App {
         if card.bottom - card.top < 120.0 || card.right - card.left < 120.0 {
             return false;
         }
-        self.hits.add(Hit::ExplorerCard, card);
-        ui::card(g, card);
-        let inner = D2D_RECT_F { left: card.left + 1.0, top: card.top + 1.0, right: card.right - 1.0, bottom: card.bottom - 1.0 };
+        // Part of the window: its frame runs on past the window's left, top and bottom edges, so no corner is
+        // rounded and only its edge beside the photo has an outline (`explorer_frame`).
+        // The whole window (the preview closed): past the right edge too. Browse mode is always the whole window,
+        // its preview a band cut out of the list side's bottom (`preview_below`): the card's frame stops at the
+        // band's top (its outline the line between them) and the sidebar runs on down beside it.
+        let below = self.preview_below();
+        let gone = if below { 1.0 } else { self.preview_gone() };
+        // (A Looker View window's card floats, as the info card: every edge shows, every corner rounds.)
+        let frame = self.explorer_frame(card, gone);
+        let inner = D2D_RECT_F { left: card.left, top: card.top, right: card.right - 1.0, bottom: card.bottom };
+        // The title bar's row: the tabs run along it, and the sidebar keeps it clear for the title bar's icon and
+        // "Looker" (`draw_title`), so the window drags from there.
+        let title_row = if self.chrome() && !self.view_only { TITLE_H } else { 0.0 };
+        let frame_inner = D2D_RECT_F { left: frame.left + 1.0, top: frame.top + 1.0, right: frame.right - 1.0, bottom: frame.bottom - 1.0 };
         let w = inner.right - inner.left;
-        g.push_clip(inner);
-        // Never dimmed without the keyboard (2026-11-13; it was, 2026-11-12): the selection's colour and the
-        // cursor (in the list) still say where the keys are.
-        g.push_fade(1.0, 1.0, 0.0, 0.0);
+        // (Never dimmed without the keyboard (2026-11-13; it was, 2026-11-12): the selection's colour and the
+        // cursor (in the list) still say where the keys are.)
         // The sidebar is always there, in the card and in browse mode (it used to come only with
         // browse mode's width, and nobody would find it): open, or folded to its icon strip when its edge is dragged
         // in past its narrowest or the card leaves the list too little room beside it. It eases between the two.
@@ -218,23 +317,92 @@ impl App {
         let stretch = if resizable { self.sidebar_stretch() } else { 0.0 };
         let side_w = g.snap((RAIL_W + (full_w - RAIL_W) * open + stretch).max(RAIL_W * 0.6));
         let side = D2D_RECT_F { right: inner.left + side_w, ..inner };
-        // Its own fill, a step further from the page than the list's (theme `pane`), inside the card's corners.
+        let side_body = D2D_RECT_F { top: side.top + title_row, ..side };
+        self.explorer.title_right = Some(side.right);
+        self.explorer.side_edge = Some(side.right + 1.0);
+        // The list side, and the previews' bands: each pane's cut out of its own bottom (any pane
+        // opens a preview of its own), the one with the keys' in `App`'s own fields (app/previews.rs).
+        let main_full = D2D_RECT_F { left: side.right + 1.0, ..inner };
+        let rooms = self.pane_rooms(main_full);
+        // A band at the list side's right edge runs on to the card's (the window's).
+        let to_edge = |(l, r): (f32, f32)| (l, if r >= main_full.right - 0.5 { card.right } else { r });
+        let live = self.explorer.pane_key();
+        let mut bands = Vec::new();
+        let mut cuts = Vec::new();
+        for &(k, r) in &rooms {
+            let span = to_edge((r.left, r.right));
+            if k == live || self.dual.is_none() {
+                self.explorer.band_room = Some((r.top, r.bottom));
+                let top = self.preview_band_top().min(r.bottom);
+                let shown = below && top < r.bottom;
+                self.explorer.band_span = shown.then_some(span);
+                if shown {
+                    bands.push(D2D_RECT_F { left: span.0, top, right: span.1, bottom: r.bottom });
+                    cuts.push((k, top));
+                }
+            } else if let Some(j) = self.dual.as_ref().and_then(|d| d.band_of(k)) {
+                // Kept even while closed (it's where its band slides up from).
+                if let Some(b) = self.dual.as_mut().map(|d| &mut d.bands[j]) {
+                    b.band_span = Some(span);
+                    b.band_room = Some((r.top, r.bottom));
+                }
+                if let Some(b) = self.band_rect(j).filter(|b| b.top < r.bottom) {
+                    bands.push(b);
+                    cuts.push((k, b.top));
+                }
+            }
+        }
+        // The card (and its hit) everywhere but the bands: above them, and beside them.
+        let parts = card_parts(frame, &bands);
+        for p in &parts {
+            self.hits.add(Hit::ExplorerCard, D2D_RECT_F { left: p.left.max(card.left), top: p.top.max(card.top), right: p.right.min(card.right), bottom: p.bottom.min(card.bottom) });
+        }
+        if parts.len() == 1 {
+            ui::glass_card(g, frame);
+        } else {
+            for p in &parts {
+                g.push_clip(*p);
+                ui::glass_card(g, frame);
+                g.pop_clip();
+            }
+            // Each band's outline: along its top (its sides are the sidebar's edge and the splitter).
+            let t = theme::t();
+            for b in &bands {
+                crate::ui::hairline_h(g, b.left, b.top - g.px(), b.right - b.left, t.divider);
+            }
+        }
+        g.push_clip(inner);
+        g.push_fade(1.0, 1.0, 0.0, 0.0);
+        // Its own fill, a step further from the page than the list's (theme `pane`), inside the card's corners
+        // (down past the card's frame, beside the preview under the list).
         g.push_clip(side);
-        g.fill_round(inner, 9.0, rgb(theme::t().pane));
+        if below {
+            ui::surface(g, side, 0.0, rgb(theme::t().pane), theme::glass_pane());
+        } else {
+            ui::surface(g, frame_inner, 9.0, rgb(theme::t().pane), theme::glass_pane());
+        }
         // Open: the sections at their full width (so nothing reflows as it eases), cut off at its edge; folded,
         // the strip's icons. Each fades over the other.
+        // Settings floats at its foot (it was only in the title bar's logo menu); the rows run
+        // under it as the list's run under the counts bar, scrolling far enough to clear it.
+        let gear = (side_body.bottom - side_body.top >= SIDE_SETTINGS_MIN).then(|| side_settings_rect(side, open));
+        let foot = if gear.is_some() { FOOTER_H } else { 0.0 };
         if open > 0.0 {
             g.push_fade(open, 1.0, 0.0, 0.0);
-            moving |= self.draw_sidebar(g, D2D_RECT_F { right: inner.left + full_w.max(side_w), ..side }, None);
+            moving |= self.draw_sidebar(g, D2D_RECT_F { right: inner.left + full_w.max(side_w), ..side_body }, None, foot);
             g.pop_fade();
         }
+        self.explorer.rail_folded = open < 0.5;
         if open < 1.0 {
             g.push_fade(1.0 - open, 1.0, 0.0, 0.0);
-            moving |= self.draw_rail(g, side, open < 0.5);
+            moving |= self.draw_rail(g, D2D_RECT_F { bottom: side_body.bottom - foot, ..side_body }, open < 0.5);
             g.pop_fade();
         }
+        if let Some(bar) = gear {
+            self.draw_side_settings(g, bar, open);
+        }
         g.pop_clip();
-        g.fill(rect(side.right, inner.top, g.px(), inner.bottom - inner.top), rgb(theme::t().divider));
+        crate::ui::hairline(g, rect(side.right, inner.top, g.px(), inner.bottom - inner.top), theme::t().divider);
         // Its edge resizes it: a line in the accent while held, the ink on hover.
         // (Its hit goes in after the list's, which would otherwise take the half over it.)
         let side_grip = resizable.then(|| rect(side.right - ui::GRIP / 2.0, inner.top, ui::GRIP, inner.bottom - inner.top));
@@ -243,32 +411,32 @@ impl App {
             let k = self.fades.hover(Hit::SidebarGrip, self.hover == Some(Hit::SidebarGrip) || dragging);
             ui::grip_line(g, rect(side.right - 1.0, inner.top + 10.0, 2.0, inner.bottom - inner.top - 20.0), k, dragging);
         }
-        let main = D2D_RECT_F { left: side.right + 1.0, ..inner };
-        let (strip_bottom, strip_moving) = self.draw_tabs(g, main, inner);
-        moving |= strip_moving;
-        let main = D2D_RECT_F { top: strip_bottom, ..main };
-        let top = self.draw_nav(g, main);
-        let body = D2D_RECT_F { top, ..main };
-        if self.columns_on() {
-            moving |= self.draw_columns(g, body);
-        } else {
-            moving |= self.draw_list(g, body);
-        }
+        // One pane, or several (app/panes.rs): each stops above the band under it.
+        moving |= self.draw_panes(g, main_full, frame_inner, &cuts);
         // The strip's flyout: its section's tree over the list, beside the strip, sliding and fading in.
         if open >= 0.5 && self.explorer.rail_fly.is_some() {
             self.explorer.rail_fly = None;
         }
         let fly = self.fades.get(Hit::RailFlyout, self.explorer.rail_fly.is_some());
-        moving |= fly > 0.0 && fly < 1.0;
+        moving |= fly > 0.0 && fly < 1.0 || self.explorer.fly_settle.is_some_and(|s| s.moving());
         if let (true, Some(sec)) = (fly > 0.0, self.explorer.fly_shown) {
-            let fw = full_w.min(w - side_w - 16.0).max(SIDEBAR_MIN.min(w - side_w));
+            // Its own width (wider than the sidebar by default, and its edge resizes it).
+            let fw = g.snap(self.fly_w().clamp(FLY_MIN, FLY_MAX).min(w - side_w - 16.0).max(SIDEBAR_MIN.min(w - side_w)));
             let dx = g.snap(-12.0 * (1.0 - fly));
             let fr = D2D_RECT_F { left: side.right + 1.0 + dx, right: side.right + 1.0 + dx + fw, ..inner };
             g.push_fade(fly, 1.0, 0.0, 0.0);
             ui::shadow(g, fr, 0.0);
-            g.fill(fr, rgb(theme::t().pane));
-            g.fill(rect(fr.right, fr.top, g.px(), fr.bottom - fr.top), rgb(theme::t().divider));
-            moving |= self.draw_sidebar(g, fr, Some(sec));
+            ui::surface(g, fr, 0.0, rgb(theme::t().pane), theme::glass_pane());
+            crate::ui::hairline(g, rect(fr.right, fr.top, g.px(), fr.bottom - fr.top), theme::t().divider);
+            moving |= self.draw_sidebar(g, fr, Some(sec), 0.0);
+            // Its right edge resizes it, lit like the sidebar's.
+            if fly >= 1.0 {
+                let grip = rect(fr.right - 4.0, fr.top, 8.0, fr.bottom - fr.top);
+                self.hits.add(Hit::FlyoutGrip, grip);
+                let dragging = self.explorer.fly_drag.is_some();
+                let k = self.fades.hover(Hit::FlyoutGrip, self.hover == Some(Hit::FlyoutGrip) || dragging);
+                ui::grip_line(g, rect(fr.right - 1.0, fr.top + 10.0, 2.0, fr.bottom - fr.top - 20.0), k, dragging);
+            }
             g.pop_fade();
         }
         if let Some(grip) = side_grip {
@@ -277,12 +445,122 @@ impl App {
         g.pop_fade();
         g.pop_clip();
 
-        // The grip straddles the right border, in browse mode too.
-        self.hits.add(Hit::ExplorerGrip, ui::card_grip(card.right, card.top, card.bottom, 1.0));
-        let dragging = self.explorer.drag.is_some();
-        let t = self.fades.hover(Hit::ExplorerGrip, self.hover == Some(Hit::ExplorerGrip) || dragging);
-        ui::card_edge(g, card, true, t, dragging);
+        // The grip straddles the card's right border: a Looker View window's only (an explorer window's explorer runs
+        // across it, always browse mode).
+        if gone <= 0.0 && self.view_only {
+            self.hits.add(Hit::ExplorerGrip, ui::card_grip(card.right, card.top, card.bottom, 1.0));
+        }
+        if gone < 1.0 {
+            let dragging = self.explorer.drag.is_some();
+            let t = self.fades.hover(Hit::ExplorerGrip, self.hover == Some(Hit::ExplorerGrip) || dragging);
+            ui::card_edge(g, card, true, t, dragging);
+        }
+        // The preview's top edge under the list resizes it (double-click: its default).
+        if let Some(grip) = self.preview_grip() {
+            self.hits.add(Hit::PreviewGrip, grip);
+            let dragging = self.explorer.preview_drag.is_some();
+            let k = self.fades.hover(Hit::PreviewGrip, self.hover == Some(Hit::PreviewGrip) || dragging);
+            ui::grip_line(g, rect(grip.left + 10.0, self.preview_band_top() - 1.0, (grip.right - grip.left - 20.0).max(0.0), 2.0), k, dragging);
+        }
+        // A tab dragged: its drop targets and itself, over everything in the card (app/panes.rs).
+        moving |= self.draw_tab_drop(g);
+        moving |= self.explorer.marquee_fade.is_some();
         moving
+    }
+
+    /// The selection rectangle: `live` while it's dragged; let go, the last one fades out over `MARQUEE_FADE`
+    /// (it vanished at once).
+    pub(super) fn draw_marquee(&mut self, g: &Gfx, live: Option<D2D_RECT_F>) {
+        let paint = |r: D2D_RECT_F, k: f32| {
+            if r.right > r.left && r.bottom > r.top && k > 0.0 {
+                let t = theme::t();
+                g.fill(r, gfx::rgba(t.accent, 0.14 * k));
+                g.outline_round(r, 0.0, gfx::rgba(t.accent, k), g.px());
+            }
+        };
+        if let Some(r) = live {
+            self.explorer.marquee_shown = Some(r);
+            self.explorer.marquee_fade = None;
+            paint(r, 1.0);
+        } else if let Some((r, at, from)) = self.explorer.marquee_fade {
+            let p = at.elapsed().as_secs_f32() / MARQUEE_FADE;
+            if p >= 1.0 {
+                self.explorer.marquee_fade = None;
+            } else {
+                // A soft edge sweeps from the corner let go of to the one across, wiping the rectangle away behind it
+                // (as though it's let go of).
+                const SOFT: f32 = 0.5;
+                let to = (r.left + r.right - from.0, r.top + r.bottom - from.1);
+                let front = -SOFT + (1.0 + SOFT) * crate::motion::ease_out(p);
+                let bounds = D2D_RECT_F { left: r.left - 2.0, top: r.top - 2.0, right: r.right + 2.0, bottom: r.bottom + 2.0 };
+                g.push_sweep_layer(bounds, from, to, front, SOFT);
+                paint(r, 1.0);
+                g.pop_layer();
+            }
+        }
+    }
+
+    /// The explorer's card as `draw_explorer` lays its frame out, while it draws: with Mica the page is left
+    /// clear there (`Gfx::begin`), its own see-through fill going in its place.
+    pub(super) fn explorer_glass_rect(&self) -> Option<D2D_RECT_F> {
+        if self.slides.explorer.value() <= 0.0 {
+            return None;
+        }
+        let card = self.explorer_rect();
+        if card.bottom - card.top < 120.0 || card.right - card.left < 120.0 {
+            return None;
+        }
+        let gone = if self.preview_below() { 1.0 } else { self.preview_gone() };
+        Some(self.explorer_frame(card, gone))
+    }
+
+    /// The card's frame: past the window's edges it's attached to (`OFF`, so no corner rounds there), or in a
+    /// Looker View window the card itself, floating.
+    fn explorer_frame(&self, card: D2D_RECT_F, gone: f32) -> D2D_RECT_F {
+        const OFF: f32 = 16.0;
+        if self.view_only {
+            return card;
+        }
+        D2D_RECT_F { left: card.left - OFF, top: card.top - OFF, right: card.right + OFF * gone, bottom: card.bottom + OFF }
+    }
+
+    /// One pane of the explorer in `main`: its tab strip, its buttons and crumbs, its files. (The strip's fill
+    /// follows `frame_inner`, the card, square at the window's top.)
+    pub(super) fn draw_pane(&mut self, g: &Gfx, main: D2D_RECT_F, frame_inner: D2D_RECT_F) -> bool {
+        let (strip_bottom, mut moving) = self.draw_tabs(g, main, frame_inner);
+        let main = D2D_RECT_F { top: strip_bottom, ..main };
+        // The front tab's accent wash runs on down through the buttons and crumbs, fading out (tabstrip.rs).
+        let wash = super::tabstrip::WASH * self.tab_wash();
+        if wash > 0.0 {
+            use super::tabstrip::{STRIP_H, WASH_BELOW};
+            let t = theme::t();
+            let foot = wash * WASH_BELOW / (STRIP_H - 4.0 + WASH_BELOW);
+            let r = D2D_RECT_F { bottom: (strip_bottom + WASH_BELOW).min(main.bottom), ..main };
+            g.fill_vgradient(r, &[(0.0, gfx::rgba(t.accent, foot)), (1.0, gfx::rgba(t.accent, 0.0))]);
+        }
+        let top = self.draw_nav(g, main);
+        let body = D2D_RECT_F { top, ..main };
+        self.explorer.grid = None;
+        moving |= self.draw_files_zooming(g, body);
+        moving
+    }
+
+    /// Tab `k`'s title and icon (its strip, and the tab dragged).
+    pub(super) fn tab_spec(&self, k: usize) -> super::tabstrip::TabSpec {
+        use super::tabstrip::{TabIcon, TabSpec};
+        let t = theme::t();
+        let place = self.tab_place(k);
+        let icon = match &place {
+            Some(Place::Collection(explorer::Collection::Favourites)) => TabIcon::Glyph(0xE735, 0xF2C94C),
+            Some(Place::Collection(explorer::Collection::Colour(c))) => TabIcon::Dot(explorer::COLOURS[*c as usize].1),
+            Some(Place::Computer) | None => TabIcon::Shell(shell_icons::Kind::Computer, 0xE7F8, t.icon),
+            Some(Place::Folder(f)) => TabIcon::Shell(shell_icons::Kind::Path(f.clone()), 0xE8D5, FOLDER_TINT),
+            Some(Place::RecycleBin) => TabIcon::Shell(shell_icons::Kind::Shell(crate::shellplace::RECYCLE_BIN_PARSING.into()), 0xE74D, t.icon),
+            Some(p @ Place::Shell(_)) => TabIcon::Shell(place_icon(p).unwrap_or(shell_icons::Kind::Folder), 0xE8EA, t.icon),
+            Some(Place::Search(..)) => TabIcon::Glyph(0xE721, t.icon),
+        };
+        let title = place.as_ref().map_or_else(|| explorer::COMPUTER_NAME.to_string(), Place::name);
+        TabSpec { id: self.explorer.tabs.get(k).map_or(0, |t| t.id), title, icon, dirty: false }
     }
 
     /// A small borderless icon button of the breadcrumb row.
@@ -293,47 +571,42 @@ impl App {
         g.text(&[glyph], &g.fonts.body_icons, r, fg, Align::Center);
     }
 
-    /// The Folders and files button: a folder with a gear at its bottom right, the gear in a
-    /// notch cut out of the folder.
+    /// The Folders and files button: a folder with a gear at its bottom right.
     fn folder_settings_button(&mut self, g: &Gfx, r: D2D_RECT_F, on: bool) {
         let id = Hit::ExplorerGroup;
         self.hits.add(id, r);
         let st = self.state(id, true);
         let fg = ui::button_frame(g, r, if on { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
-        let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
-        // The folder a touch up and left of centre, so the pair is centred; the gear over its corner.
-        let folder = rect(cx - 9.0, cy - 9.0, 16.0, 16.0);
-        let (gx, gy) = (g.snap(cx + 4.5), g.snap(cy + 4.5));
-        g.with_hole(folder, gx, gy, 6.0, || g.text(&[0xE8B7], &g.fonts.body_icons, folder, fg, Align::Center));
-        g.text(&[0xE713], &g.fonts.caption_icons, rect(gx - 6.0, gy - 6.0, 12.0, 12.0), fg, Align::Center);
+        g.text(&[0xF801], &g.fonts.icons, r, fg, Align::Center);
     }
 
     /// The breadcrumb rows: the buttons, then the crumbs under them. Returns where they end.
     /// The tab strip along the top (tabstrip.rs, shared with the text editor). Returns the strip's bottom, and
     /// whether the tabs are still moving.
     fn draw_tabs(&mut self, g: &Gfx, main: D2D_RECT_F, inner: D2D_RECT_F) -> (f32, bool) {
-        use super::tabstrip::{StripKind, TabIcon, TabSpec};
+        use super::tabstrip::{StripKind, TabSpec};
         let t = theme::t();
         let n = self.explorer.tabs.len();
-        let specs: Vec<TabSpec> = (0..n)
-            .map(|k| {
-                let place = self.tab_place(k);
-                let icon = match &place {
-                    Some(Place::Collection(explorer::Collection::Favourites)) => TabIcon::Glyph(0xE735, 0xF2C94C),
-                    Some(Place::Collection(explorer::Collection::Colour(c))) => TabIcon::Dot(explorer::COLOURS[*c as usize].1),
-                    Some(Place::Computer) | None => TabIcon::Shell(shell_icons::Kind::Computer, 0xE7F8, t.icon),
-                    Some(Place::Folder(f)) => TabIcon::Shell(shell_icons::Kind::Path(f.clone()), 0xE8D5, FOLDER_TINT),
-                };
-                let title = place.as_ref().map_or_else(|| explorer::COMPUTER_NAME.to_string(), Place::name);
-                TabSpec { id: self.explorer.tabs[k].id, title, icon, dirty: false }
-            })
-            .collect();
-        let strip = rect(main.left, main.top, main.right - main.left, STRIP_H);
+        let specs: Vec<TabSpec> = (0..n).map(|k| self.tab_spec(k)).collect();
+        // Clear of Windows' buttons when the explorer reaches the window's right edge (the preview closed), in the
+        // title bar's row.
+        let right = if self.chrome() && main.top < TITLE_H { main.right.min(self.size_dip().0 - CAPTION_W * 3.0 - 8.0) } else { main.right };
+        let strip = rect(main.left, main.top, (right - main.left).max(0.0), STRIP_H);
         let (front, focused) = (self.explorer.active_tab, self.explorer.focused);
-        self.draw_tab_strip(g, StripKind::Explorer, strip, inner, 9.0, &specs, front, focused, n > 1)
+        // Under Windows' buttons the strip's fill and line run on to the explorer's edge.
+        if right < main.right {
+            let gap = rect(right, main.top, main.right - right, STRIP_H);
+            g.push_clip(gap);
+            ui::surface(g, inner, 9.0, rgb(t.pane), theme::glass_pane());
+            g.pop_clip();
+            crate::ui::hairline_h(g, gap.left, gap.bottom - g.px(), gap.right - gap.left, t.divider);
+        }
+        self.draw_tab_strip(g, StripKind::Explorer, strip, inner, 9.0, &specs, front, focused, n > 1 || self.dual_on())
     }
 
-    /// The buttons above the list, and the crumbs.
+    /// The buttons above the list, and the crumbs: back, forward, up, refresh, history, then the crumbs along the top row;
+    /// the preview, layout and folder settings buttons on the row under it, at its right (they
+    /// had the top row's right end, the crumbs a row of their own).
     fn draw_nav(&mut self, g: &Gfx, main: D2D_RECT_F) -> f32 {
         let t = theme::t();
         let y = main.top + 6.0;
@@ -343,6 +616,7 @@ impl App {
             (Hit::ExplorerBack, 0xE72Bu16, self.explorer.history.can_back()),
             (Hit::ExplorerForward, 0xE72A, self.explorer.history.can_forward()),
             (Hit::ExplorerUp, 0xE74A, can_up),
+            (Hit::ExplorerRefresh, 0xE72C, true),
         ] {
             self.nav_button(g, rect(x, y, NAV, NAV), id, glyph, enabled, false);
             x += NAV + 2.0;
@@ -354,39 +628,130 @@ impl App {
         let fg = ui::button_frame(g, hist, if open { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
         g.text(&[0xE70D], &g.fonts.caption_icons, hist, fg, Align::Center);
 
-        // From the right: browse mode, the grouping, the layout. (Bookmarks and places are the sidebar's, always
-        // there now.)
-        let mut rx = main.right - 6.0 - NAV;
-        let browsing = self.browsing();
-        let glyph = if browsing { 0xE73F } else { 0xE740 };
-        // Pulled at the sticky line, the button leans the way it's pulled: its "on" look fades in
-        // with the stretch towards browse mode (and out, in browse mode, towards the card), back as it springs.
-        let pull = (self.explorer_stretch() / 23.0).clamp(-1.0, 1.0);
-        let on = if browsing { 1.0 - (-pull).max(0.0) * 0.8 } else { pull.max(0.0) * 0.8 };
-        let br = rect(rx, y, NAV, NAV);
-        self.nav_button(g, br, Hit::ExplorerBrowse, glyph, true, on >= 0.999);
-        if on > 0.001 && on < 0.999 {
-            g.push_fade(on, 1.0, (br.left + br.right) / 2.0, (br.top + br.bottom) / 2.0);
-            let fg = ui::button_frame(g, br, ui::Kind::Toggle(true), &ui::State::IDLE);
-            g.text(&[glyph], &g.fonts.body_icons, br, fg, Align::Center);
-            g.pop_fade();
-        }
-        rx -= NAV + 2.0;
-        let group_open = matches!(self.menu, Some((menus::MenuKind::Group, _)));
-        self.folder_settings_button(g, rect(rx, y, NAV, NAV), group_open);
-        // Layout, beside it: its glyph is the layout showing.
-        rx -= NAV + 2.0;
-        let layout_open = matches!(self.menu, Some((menus::MenuKind::Layout, _)));
-        let glyph = if self.explorer.look.layout == explorer::Layout::Columns { 0xE89A } else { 0xE8FD };
-        self.nav_button(g, rect(rx, y, NAV, NAV), Hit::ExplorerLayout, glyph, true, layout_open);
-        // The crumbs always have a row of their own under the buttons.
-        let (cx0, cx1, cy) = (main.left + 8.0, main.right - 8.0, y + NAV + 4.0);
-        let crumbs = rect(cx0, cy, (cx1 - cx0).max(0.0), NAV);
+        // The crumbs, beside the buttons.
+        let (cx0, cx1) = (hist.right + 6.0, main.right - 8.0);
+        let crumbs = rect(cx0, y, (cx1 - cx0).max(0.0), NAV);
         self.hits.add(Hit::CrumbArea, crumbs);
+        // Its empty space hovered: the row lights, and the last crumb with it.
+        let area = self.state(Hit::CrumbArea, true).hover;
+        ui::crumb_area_frame(g, D2D_RECT_F { top: crumbs.top + 2.0, bottom: crumbs.bottom - 2.0, ..crumbs }, area);
         self.draw_crumbs(g, crumbs.left, crumbs.right, crumbs.top, NAV);
-        let bottom = cy + NAV + 6.0;
-        g.hline(main.left, g.snap(bottom), main.right - main.left, rgb(t.divider));
-        bottom + 1.0
+        // The row under them, from the right: the grouping, the layout. (Bookmarks and places are the sidebar's,
+        // always there now; the browse mode button went, 2026-11-16: B, Ctrl+B and pulling the card's edge still
+        // switch.)
+        // The row is a floating bar like the counts' under the list: rounded, its shadow under it,
+        // the pane's surface, inset from the card's edges, no divider under it; its buttons `BAR_PAD` inside it.
+        let y = y + NAV + 4.0 + BAR_PAD;
+        let (row_l, row_r) = (main.left + BAR_MARGIN, main.right - BAR_MARGIN);
+        // The filter is a box of its own at the row's right end (out of the command bar), level
+        // with the bar, the text box being the whole box. The commands keep their room first: the box narrows to
+        // `FILTER_MIN`, then shrinks into a square with the magnifier alone, eased both ways (`Hit::FilterOpen`);
+        // in use there, it opens leftwards over the command bar, which fades under it.
+        let right_buttons = if self.view_only { 2.0 } else { 3.0 };
+        let cmd_w = |label: &str| if label.is_empty() { NAV } else { 22.0 + g.measure(&wide(label), &g.fonts.body) + 24.0 };
+        let all_cmds: f32 = COMMANDS.iter().map(|&(_, l)| cmd_w(l) + 2.0).sum::<f32>() + 8.0;
+        let bar_natural = BAR_PAD + all_cmds + 8.0 + (NAV + 2.0) * right_buttons - 2.0 + BAR_PAD;
+        let room = row_r - (row_l + bar_natural) - FILTER_GAP;
+        let in_use = self.explorer.field == Some(EField::Filter) || !self.explorer.filter.edit.units().is_empty();
+        let narrow = room < FILTER_MIN;
+        let open = self.fades.get(Hit::FilterOpen, !narrow || in_use);
+        // Shrinking, from the width it was open at (it would jump down to what's left beside the bar).
+        let open_w = if !narrow {
+            room.min(FILTER_W)
+        } else if in_use {
+            row_r - row_l
+        } else {
+            self.explorer.filter_open_w.max(BAR_H)
+        };
+        if !narrow || in_use {
+            self.explorer.filter_open_w = open_w;
+        }
+        let w = BAR_H + (open_w - BAR_H) * open;
+        let search = rect(row_r - w, y - BAR_PAD, w, BAR_H);
+        // The command bar up to the box (to its square while it opens over the bar).
+        let bar_right = if narrow { row_r - BAR_H - FILTER_GAP } else { search.left - FILTER_GAP };
+        let cmd_bar = rect(row_l, y - BAR_PAD, (bar_right - row_l).max(0.0), BAR_H);
+        let bar_k = if narrow { 1.0 - open } else { 1.0 };
+        let bar_hits = self.hits.len();
+        if bar_k > 0.005 {
+            if bar_k < 1.0 {
+                g.push_fade(bar_k, 1.0, 0.0, 0.0);
+            }
+            self.draw_cmd_bar(g, cmd_bar, y, right_buttons);
+            if bar_k < 1.0 {
+                g.pop_fade();
+                // While the box moves over it the bar takes no clicks.
+                self.hits.truncate(bar_hits);
+            }
+        }
+        self.draw_filter_box(g, search, open);
+        let _ = t;
+        cmd_bar.bottom + 4.0
+    }
+
+    /// The command bar `bar` (its buttons' row at `y`): the file commands along its left, as many as fit, then
+    /// the preview, layout and folder settings buttons at its right.
+    fn draw_cmd_bar(&mut self, g: &Gfx, cmd_bar: D2D_RECT_F, y: f32, right_buttons: f32) {
+        let t = theme::t();
+        {
+            self.hits.add(Hit::ExplorerCard, cmd_bar);
+            ui::shadow_faded(g, cmd_bar, 9.0, cmd_row_shadow());
+            ui::surface(g, cmd_bar, 9.0, rgb(t.pane), theme::glass_pane());
+            g.copy_blend(|| ui::stroke(g, cmd_bar, 9.0, ui::glass_line(t.divider)));
+        }
+        let mut rx = cmd_bar.right - BAR_PAD - NAV;
+        // Along its left, the file commands, as Explorer's command bar: New (a drop-down), then
+        // Cut, Copy, Paste, Rename, Share, Delete; as many as fit before the buttons at the right.
+        let buttons_left = rx - (NAV + 2.0) * (right_buttons - 1.0);
+        let limit = buttons_left - 8.0;
+        let mut cx = cmd_bar.left + BAR_PAD;
+        let new_open = matches!(self.menu, Some((menus::MenuKind::NewItem, _))) && !self.drawing_other;
+        g.push_clip(cmd_bar);
+        for (i, &(glyph, label)) in COMMANDS.iter().enumerate() {
+            let i = i as u8;
+            let w = if label.is_empty() { NAV } else { 22.0 + g.measure(&wide(label), &g.fonts.body) + 24.0 };
+            if cx + w > limit {
+                break;
+            }
+            let r = rect(cx, y, w, NAV);
+            let id = Hit::ExplorerCommand(i);
+            let enabled = self.explorer_command_enabled(i);
+            if label.is_empty() {
+                self.nav_button(g, r, id, glyph, enabled, false);
+            } else {
+                self.hits.add(id, r);
+                let st = self.state(id, enabled);
+                let fg = ui::button_frame(g, r, if new_open { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
+                g.text(&[glyph], &g.fonts.body_icons, rect(r.left + 6.0, r.top, 18.0, NAV), fg, Align::Center);
+                g.text(&wide(label), &g.fonts.body, rect(r.left + 28.0, r.top, w - 28.0 - 18.0, NAV), fg, Align::Left);
+                g.text(&[0xE70D], &g.fonts.caption_icons, rect(r.right - 18.0, r.top, 14.0, NAV), fg, Align::Center);
+            }
+            cx += w + 2.0;
+            // A divider after New, as Explorer's.
+            if i == 0 {
+                crate::ui::hairline(g, rect(g.snap(cx + 3.0), y + 7.0, g.px(), NAV - 14.0), t.divider);
+                cx += 8.0;
+            }
+        }
+        // The buttons at the right, if the bar has room for them (a very narrow card's has not).
+        if buttons_left >= cmd_bar.left + BAR_PAD {
+            let group_open = matches!(self.menu, Some((menus::MenuKind::Group, _)));
+            self.folder_settings_button(g, rect(rx, y, NAV, NAV), group_open);
+            // Layout, beside it: its glyph is the layout showing.
+            rx -= NAV + 2.0;
+            let layout_open = matches!(self.menu, Some((menus::MenuKind::Layout, _)));
+            let glyph = self.explorer.look.layout.label().1;
+            self.nav_button(g, rect(rx, y, NAV, NAV), Hit::ExplorerLayout, glyph, true, layout_open);
+            // The preview: lit while it shows under this pane; a click closes it (the explorer takes the window), opens
+            // it again, or (two panes side by side, it under the other) brings it under this one.
+            // (Not in a Looker View window's card: its photo is the window's.)
+            if !self.view_only {
+                rx -= NAV + 2.0;
+                let shown = !self.preview_closed() && self.band_under_drawing_pane();
+                self.nav_button(g, rect(rx, y, NAV, NAV), Hit::ExplorerPreview, 0xE90D, true, shown);
+            }
+        }
+        g.pop_clip();
     }
 
     /// Crumbs from `x0` to `x1`: ancestors are links, the last one (where you are) is plain; clicking it edits
@@ -440,7 +805,10 @@ impl App {
             let r = rect(x, y, w, h);
             let id = Hit::Crumb(i);
             self.hits.add(id, r);
-            let st = self.state(id, true);
+            let mut st = self.state(id, true);
+            if last && self.hover == Some(Hit::CrumbArea) {
+                st.hover = 1.0;
+            }
             let fill = D2D_RECT_F { top: r.top + 2.0, bottom: r.bottom - 2.0, ..r };
             let is_target = false;
             let open = self.explorer.path_edit.as_ref().is_some_and(|p| p.crumb == Some(i));
@@ -461,14 +829,22 @@ impl App {
     }
 
     /// The headers, the rows and the footer. True while the list scrolls.
-    fn draw_list(&mut self, g: &Gfx, body: D2D_RECT_F) -> bool {
+    pub(super) fn draw_list(&mut self, g: &Gfx, body: D2D_RECT_F) -> bool {
         let t = theme::t();
         let wide_footer = body.right - body.left >= 420.0;
-        let footer_h = FILTER_H + 16.0; // one line always
+        let footer_h = self.footer_room(); // one line always
         let list_left = body.left + 6.0;
         let list_right = body.right - 6.0;
         // The columns stop short of the scrollbar (8 wide now, always: 2 more than its old resting width).
         let (cols, slot, cols_moving) = self.col_layout(list_left, list_right - list_left - 12.0);
+        // Folder sizes being added up again shine, new ones pop (foldersizes.rs).
+        if cols.iter().any(|c| c.kind == ColKind::Size) {
+            self.sync_size_fx();
+        }
+        let size_fx = self.size_fx_on();
+        let sizes_wanted = self.wants_folder_sizes();
+        let (mut size_bars, mut sizes_unasked) = (false, false);
+        let mut popping = false;
 
         // Headers: click sorts, drag moves (the others ease aside), an edge resizes, right-click customises.
         let hy = body.top + 2.0;
@@ -485,7 +861,7 @@ impl App {
         // Each header as VEIL Transient's: a box stopping 4 DIPs short of the edges either side; hovered, the hover
         // tint with an accent outline; pressed (or its menu open), solid accent with white text. Titles all sit
         // left, the sort arrow at the column's right edge.
-        let hover_tint = theme::mix(t.sidebar, t.accent, 0.2);
+        let hover_tint = ui::hover_tint();
         let header_dragging = self.explorer.header_drag.as_ref().is_some_and(|d| d.active);
         for c in &cols {
             let r = rect(c.x, hy, c.w, HEADER);
@@ -502,10 +878,10 @@ impl App {
                 g.fill_round(hb, 4.0, hover_tint);
                 ui::stroke(g, hb, 4.0, rgb(t.accent));
             } else if pressed {
-                g.fill_round(hb, 4.0, rgb(t.accent));
+                ui::surface(g, hb, 4.0, hover_tint, theme::glass_card());
+                g.fill_round(hb, 4.0, ui::pressed_fill());
             } else if hovered {
-                g.fill_round(hb, 4.0, hover_tint);
-                ui::stroke(g, hb, 4.0, rgb(t.accent));
+                ui::surface(g, hb, 4.0, hover_tint, theme::glass_card());
             }
             let sorted = match xsort {
                 Some((k, d)) => (k == c.kind).then_some(d),
@@ -522,7 +898,14 @@ impl App {
             });
             let arrow = if sorted.is_some() { 14.0 } else { 0.0 };
             let lr = rect(c.x + 8.0, hy, (c.w - 12.0 - arrow).max(0.0), HEADER);
-            g.text(&wide(c.kind.label()), &g.fonts.body, lr, colour, Align::Left);
+            // The Recycle Bin's columns are named as Explorer's are there.
+            let label = match (c.kind, self.explorer.place == Some(Place::RecycleBin)) {
+                (ColKind::Parent, true) => "Original location",
+                (ColKind::Path, true) => "Original path",
+                (ColKind::Modified, true) => "Date deleted",
+                (k, _) => k.label(),
+            };
+            g.text(&wide(label), &g.fonts.body, lr, colour, Align::Left);
             if let Some(desc) = sorted {
                 g.text(&[if desc { 0xE74B } else { 0xE74A }], &g.fonts.small_icons, rect(hb.right - 14.0, hy, 12.0, HEADER), colour, Align::Center);
             }
@@ -534,8 +917,8 @@ impl App {
                 let edge = rect(c.x + c.w - ui::GRIP / 2.0, hy, ui::GRIP, HEADER);
                 self.hits.add(Hit::ColEdge(c.idx as u8), edge);
                 let hot = self.hover == Some(Hit::ColEdge(c.idx as u8)) || resizing == Some(c.idx);
-                let line = if hot { rgb(t.accent) } else { gfx::rgba(t.divider, 1.0) };
-                g.fill(rect(c.x + c.w - if hot { 1.0 } else { 0.5 }, hy + 6.0, if hot { 2.0 } else { g.px() }, HEADER - 12.0), line);
+                let r = rect(c.x + c.w - if hot { 1.0 } else { 0.5 }, hy + 6.0, if hot { 2.0 } else { g.px() }, HEADER - 12.0);
+                if hot { g.fill(r, rgb(t.accent)) } else { ui::hairline(g, r, t.divider) }
             }
         }
 
@@ -544,16 +927,26 @@ impl App {
         let (icon_w, icon_h) = if self.explorer.look.height == 1 { (ICON_W, ICON_H) } else { ((rh - 8.0) * 4.0 / 3.0, rh - 8.0) };
         // The rows stop 4 short of the scrollbar (it starts 12 in from the card's edge): a picked row's outline ran
         // under it.
-        let list = D2D_RECT_F { left: list_left, top: hy + HEADER + 2.0, right: list_right - 10.0, bottom: body.bottom - footer_h };
+        // The rows run on under the floating bar; scrolling counts only what's above it, so the
+        // last row still comes up clear of it.
+        let list = D2D_RECT_F { left: list_left, top: hy + HEADER + 2.0, right: list_right - 10.0, bottom: body.bottom };
         self.hits.add(Hit::ExplorerList, D2D_RECT_F { left: body.left, right: body.right, ..list });
+        self.explorer.drop_area = Some(D2D_RECT_F { bottom: (body.bottom - self.footer_room()).max(list.top), ..list });
         self.explorer.cell_tips.clear();
         // For the selection rectangle: where the list is, its rows' height, and the Name column's span.
         let name_span = cols.iter().find(|c| c.kind == ColKind::Name).map_or((list.left, list.right), |c| (c.x, c.x + c.w));
         self.explorer.list_geom = Some((list, rh, name_span));
-        let view_h = (list.bottom - list.top).max(1.0);
+        let view_h = (list.bottom - footer_h - list.top).max(1.0);
+        let drawn_h = (list.bottom - list.top).max(1.0);
         let n = self.explorer.view.len();
         let content_h = n as f32 * rh;
         self.explorer.max_scroll = (content_h - view_h).max(0.0);
+        if let Some((i, _, ay)) = self.explorer.zoom_anchor.take() {
+            // The view changed under the pointer: the row that was there stays there.
+            self.explorer.reveal = None;
+            self.explorer.anim = None;
+            self.explorer.scroll = (i as f32 * rh + rh / 2.0 - (ay - list.top)).clamp(0.0, self.explorer.max_scroll);
+        }
         if let Some(i) = self.explorer.reveal.take() {
             let (top, bottom) = (i as f32 * rh, i as f32 * rh + rh);
             let (cur, _) = self.explorer.scroll_now();
@@ -564,9 +957,9 @@ impl App {
         let (scroll, moving) = self.explorer.scroll_now();
         let scroll = scroll.clamp(0.0, self.explorer.max_scroll);
         let first = (scroll / rh).floor() as usize;
-        let last = (((scroll + view_h) / rh).ceil() as usize + 1).min(n);
+        let last = (((scroll + drawn_h) / rh).ceil() as usize + 1).min(n);
         let want = ((icon_w * self.scale() / 64.0).ceil() as u32 * 64).clamp(64, 256);
-        // The keyboard's fade: the selection in the accent and the cursor shown only with it (grey and hidden without).
+        // The keyboard's fade: the selection in the accent and the cursor shown only with it (dimmer and hidden without).
         let keys = self.fades.get(Hit::Tab(u8::MAX), self.explorer.focused);
         let target = self.explorer.row_drag.as_ref().filter(|d| d.active).and_then(|d| d.target.clone());
         let lazy_shown = cols.iter().any(|c| c.kind.lazy());
@@ -574,17 +967,9 @@ impl App {
 
         g.push_clip(D2D_RECT_F { left: body.left, right: body.right, ..list });
         if n == 0 {
-            let msg = if self.explorer.place.is_none() {
-                ""
-            } else if !self.explorer.filter.edit.units().is_empty() {
-                "Nothing matches the filter"
-            } else if matches!(self.explorer.place, Some(Place::Collection(_))) {
-                "Nothing tagged with this yet"
-            } else {
-                "This folder is empty"
-            };
-            g.text(&wide(msg), &g.fonts.body, rect(list.left, list.top + 12.0, list.right - list.left, 24.0), rgb(t.placeholder), Align::Center);
+            self.draw_empty(g, list);
         }
+        let mut burst = None;
         for vi in first..last {
             let Some(r) = self.explorer.row(vi).cloned() else { break };
             let row = rect(list.left, g.snap(list.top + vi as f32 * rh - scroll), list.right - list.left, rh);
@@ -595,46 +980,34 @@ impl App {
             let selected = self.explorer.is_selected(&r.path);
             let cursor = self.explorer.cursor.as_deref().is_some_and(|c| explorer::same_path(c, &r.path));
             let is_target = false;
-            // VEIL Transient's row states: pressed, solid accent with white text; selected, the accent-tinted fill;
-            // hovered, the hover tint with an accent outline; the cursor outlined.
+            // Row states (the controls audit): picked, the accent tint (one or several alike);
+            // hovered, a neutral lift; pressed, a wash over either; the keyboard's cursor outlined.
             let hovered = self.hover == Some(Hit::ExplorerRow(vi)) && target.is_none();
             let hover = self.fades.hover(Hit::ExplorerRow(vi), hovered);
             let lit = hovered && self.pressed == Some(Hit::ExplorerRow(vi)) && !self.explorer.row_drag.as_ref().is_some_and(|d| d.active);
-            // Several selected (VEIL Transient's): each of them solid accent with white text (icons kept),
-            // easing in and out, a pixel apart so a run of them still reads as rows.
-            // (Solid only with the keyboard: without, each just grey.)
-            let solid = self.fades.get(Hit::RowSolid(vi), selected && self.explorer.selected.len() > 1) * keys;
-            let fr = D2D_RECT_F { bottom: row.bottom - g.px(), ..row };
+            if self.launching(&r.path) {
+                burst = Some(row);
+            }
+            let base = if vi % 2 == 1 { t.stripe } else { t.sidebar };
             if vi % 2 == 1 {
-                g.fill_round(row, 4.0, rgb(t.stripe));
+                ui::surface(g, row, 4.0, rgb(t.stripe), theme::glass_card());
             }
-            // The accent fills at 60 %, softer than solid.
-            const SOLID: f32 = 0.6;
-            if lit {
-                g.fill_round(row, 4.0, gfx::rgba(t.accent, SOLID));
-            } else if solid > 0.01 {
-                if solid < 0.99 && selected {
-                    g.fill_round(fr, 4.0, ui::selected_fill(keys));
-                }
-                g.fill_round(fr, 4.0, gfx::rgba(t.accent, solid * SOLID));
-            } else if selected || is_target {
-                g.fill_round(row, 4.0, if is_target { rgb(t.selected) } else { ui::selected_fill(keys) });
+            if selected || is_target {
+                ui::surface(g, row, 4.0, if is_target { rgb(theme::dim(t.selected, theme::glass_dim())) } else { ui::selected_fill(keys, hover) }, theme::glass_card());
             } else if hover > 0.0 {
-                g.fill_round(row, 4.0, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint });
+                ui::surface_over(g, row, 4.0, base, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_card());
             }
-            let lit = lit || solid > 0.5;
-            if !lit {
-                if is_target {
-                    ui::stroke(g, row, 4.0, rgb(t.accent));
-                } else if cursor && keys > hover {
-                    ui::stroke(g, row, 4.0, gfx::rgba(t.accent, keys));
-                } else if hover > 0.0 {
-                    ui::stroke(g, row, 4.0, gfx::rgba(t.accent, hover));
-                }
+            if lit {
+                g.fill_round(row, 4.0, ui::pressed_fill());
             }
-            let faded = if r.kind == Kind::Other || self.explorer.is_cut(&r.path) { 0.45 } else { 1.0 };
-            // On the solid accent everything is white.
-            let ink = |c: u32| if lit { rgb(t.on_accent) } else { gfx::rgba(c, faded) };
+            let at_cursor = if cursor { keys } else { 0.0 };
+            if is_target {
+                ui::stroke(g, row, 4.0, rgb(t.accent));
+            } else {
+                ui::row_line(g, row, 4.0, at_cursor);
+            }
+            let faded = if r.hidden || self.explorer.is_cut(&r.path) { ui::FADED } else { 1.0 };
+            let ink = |c: u32| gfx::rgba(c, faded);
             let RowLook { badge, is_audio, is_text, .. } = row_look(&r, icon_h);
             if r.kind == Kind::Image && !is_audio {
                 if !is_text {
@@ -645,7 +1018,7 @@ impl App {
                 }
             }
             let tag = self.explorer.tags.get(&r.path);
-            let meta = self.explorer.meta.get(&explorer::norm(&r.path)).cloned();
+            let meta = explorer::with_norm(&r.path, |k| self.explorer.meta.get(k).cloned());
             for c in &cols {
                 let (x, w) = (c.x, c.w);
                 if c.dragged {
@@ -653,11 +1026,27 @@ impl App {
                     g.fill(rect(x, row.top, w, rh), gfx::rgba(raised.popup, 0.92));
                 }
                 if c.kind != ColKind::Name {
-                    let text = cell_text(&r, c.kind, meta.as_ref());
+                    let text = cell_text(&r, c.kind, meta.as_deref());
+                    let right = c.kind.right_aligned();
+                    let cr = if right { rect(x, row.top, (w - 10.0).max(0.0), rh) } else { rect(x + 8.0, row.top, (w - 12.0).max(0.0), rh) };
+                    if text.is_empty() && sizes_wanted && c.kind == ColKind::Size {
+                        // A folder still being added up: a bar where its size will be.
+                        match self.blank_size(&r) {
+                            Blank::Waiting(since) => {
+                                self.draw_size_bar(g, since, cr, ink(t.placeholder), lit);
+                                size_bars = true;
+                            }
+                            Blank::Unasked => sizes_unasked = true,
+                            Blank::Nothing => {}
+                        }
+                    }
                     if !text.is_empty() {
-                        let right = c.kind.right_aligned();
-                        let cr = if right { rect(x, row.top, w - 10.0, rh) } else { rect(x + 8.0, row.top, w - 12.0, rh) };
-                        g.text_tabular(&wide(&text), &g.fonts.body, cr, ink(t.placeholder), if right { Align::Right } else { Align::Left });
+                        if size_fx && c.kind == ColKind::Size && r.is_folder() {
+                            // Being added up again (a shine), or a new size in (a pop).
+                            popping |= self.draw_folder_size(g, &r, &text, cr, ink(t.placeholder), lit);
+                        } else {
+                            g.text_tabular(&wide(&text), &g.fonts.body, cr, ink(t.placeholder), if right { Align::Right } else { Align::Left });
+                        }
                         // Cut off, in the row under the pointer: its full text for a tooltip.
                         if hovered && g.measure_tabular(&wide(&text), &g.fonts.body) > cr.right - cr.left + 0.5 {
                             self.explorer.cell_tips.push((rect(x, row.top, w, rh), text));
@@ -667,7 +1056,15 @@ impl App {
                 }
                 // Name: the thumbnail or glyph, the name, its tags.
                 let ib = rect(x + 6.0, row.top + (rh - icon_h) / 2.0, icon_w, icon_h);
-                self.draw_row_icon(g, &r, ib, lit, faded, meta.as_ref());
+                // Squeezed narrower than its picture (every column shrinks): kept inside the cell.
+                let squeezed = w < icon_w + 6.0;
+                if squeezed {
+                    g.push_clip(rect(x, row.top, w.max(0.0), rh));
+                }
+                self.draw_row_icon(g, &r, ib, false, faded, meta.as_deref());
+                if squeezed {
+                    g.pop_clip();
+                }
                 let tx = x + icon_w + 14.0;
                 let mut name_right = x + w - 6.0;
                 if tag.favourite {
@@ -681,7 +1078,9 @@ impl App {
                 }
                 let renaming = self.explorer.rename.as_ref().is_some_and(|(p, _)| explorer::same_path(p, &r.path));
                 if renaming {
-                    let fr = rect(tx - 4.0, row.top + (rh - 22.0) / 2.0, (x + w - 4.0 - (tx - 4.0)).max(40.0), 22.0);
+                    // As tall as the row, its text exactly where the name was (it jumped right).
+                    let left = tx - crate::ui::FIELD_PAD;
+                    let fr = rect(left, row.top, (x + w - 4.0 - left).max(40.0), rh);
                     self.hits.add(Hit::ExplorerRename, fr);
                     let focused_field = self.explorer.field == Some(EField::Rename);
                     if let Some((_, f)) = self.explorer.rename.as_mut() {
@@ -699,6 +1098,7 @@ impl App {
                 }
             }
         }
+        let bursting = self.draw_burst(g, burst, 4.0);
         g.pop_clip();
         if !lazy_wanted.is_empty() {
             self.want_meta(&lazy_wanted);
@@ -709,15 +1109,12 @@ impl App {
             self.want_meta(&all);
         }
         // The selection rectangle, from its press (scrolled with the list) to the pointer, inside the list.
-        if let Some(m) = self.explorer.marquee.as_ref().filter(|m| m.active) {
+        let live = self.explorer.marquee.as_ref().filter(|m| m.active).map(|m| {
             let (x0, y0) = (m.start.0, m.start.1 - scroll + list.top);
             let (x1, y1) = m.pointer;
-            let r = D2D_RECT_F { left: x0.min(x1).max(list.left), top: y0.min(y1).max(list.top), right: x0.max(x1).min(list.right), bottom: y0.max(y1).min(list.bottom) };
-            if r.right > r.left && r.bottom > r.top {
-                g.fill(r, gfx::rgba(t.accent, 0.14));
-                g.outline_round(r, 0.0, rgb(t.accent), g.px());
-            }
-        }
+            D2D_RECT_F { left: x0.min(x1).max(list.left), top: y0.min(y1).max(list.top), right: x0.max(x1).min(list.right), bottom: y0.max(y1).min(list.bottom) }
+        });
+        self.draw_marquee(g, live);
 
         // The scrollbar, whenever the list overflows: drag the thumb, or press the track to jump there.
         if self.explorer.max_scroll > 0.0 {
@@ -731,31 +1128,76 @@ impl App {
         }
 
         self.draw_footer(g, body, list.bottom, wide_footer);
-        moving || cols_moving
+        if size_bars {
+            self.size_bars_drawn();
+        }
+        // Listed before the Size column showed: asked for now, and drawn next frame.
+        if sizes_unasked {
+            self.request_folder_sizes();
+        }
+        moving || cols_moving || bursting || popping || sizes_unasked
+    }
+
+    /// The list's empty space: why it's empty (loading, an error, nothing matching), and Sign in for a share.
+    pub(super) fn draw_empty(&mut self, g: &Gfx, list: D2D_RECT_F) {
+        let t = theme::t();
+        let loading = self.explorer.loading.is_some_and(|t| t.elapsed().as_millis() >= LOADING_MS as u128 - 20);
+        let msg = if self.explorer.place.is_none() || (self.explorer.loading.is_some() && !loading) {
+            ""
+        } else if loading {
+            "Loading\u{2026}"
+        } else if let Some(e) = self.explorer.error.as_deref() {
+            e
+        } else if matches!(self.explorer.place, Some(Place::Search(..))) {
+            if self.explorer.search.as_ref().is_some_and(|s| !s.done) { "Searching\u{2026}" } else { "Nothing found" }
+        } else if !self.explorer.filter.edit.units().is_empty() {
+            if self.searchable_root().is_some() { "Nothing here matches: press Enter to search subfolders" } else { "Nothing matches the filter" }
+        } else if matches!(self.explorer.place, Some(Place::Collection(_))) {
+            "Nothing tagged with this yet"
+        } else if self.explorer.place == Some(Place::RecycleBin) {
+            "The Recycle Bin is empty"
+        } else {
+            "This folder is empty"
+        };
+        g.text(&wide(msg), &g.fonts.body, rect(list.left, list.top + 12.0, list.right - list.left, 24.0), rgb(t.placeholder), Align::Center);
+        if msg == explorer::SIGN_IN_ERROR {
+            let label = "Sign in\u{2026}";
+            let bw = (g.measure(&wide(label), &g.fonts.body) + 32.0).ceil().max(120.0);
+            let b = rect(g.snap((list.left + list.right - bw) / 2.0), g.snap(list.top + 46.0), bw, 30.0);
+            self.hits.add(Hit::ExplorerSignIn, b);
+            let st = self.state(Hit::ExplorerSignIn, true);
+            let fg = crate::ui::button_frame(g, b, crate::ui::Kind::Standard, &st);
+            g.text(&wide(label), &g.fonts.body, b, fg, Align::Center);
+        }
     }
 
     /// A row's picture in `ib`: its thumbnail (with a play badge, and a video's length when there's room), else
     /// Looker's red icon for the type, Windows' icon for a folder, drive or file Looker can't open, else a glyph.
-    /// `lit`: on the solid accent (everything white); `faded`: a cut or unsupported file's opacity.
+    /// `lit`: on the solid accent (everything white); `faded`: a cut or hidden file's opacity.
     pub(super) fn draw_row_icon(&mut self, g: &Gfx, r: &explorer::Row, ib: D2D_RECT_F, lit: bool, faded: f32, meta: Option<&Meta>) {
+        self.draw_row_icon_sized(g, r, ib, lit, faded, meta, 48.0);
+    }
+
+    /// `draw_row_icon` with type and folder icons up to `cap` DIPs (the grid views' big cells; the list keeps 48, its
+    /// folders 16).
+    pub(super) fn draw_row_icon_sized(&mut self, g: &Gfx, r: &explorer::Row, ib: D2D_RECT_F, lit: bool, faded: f32, meta: Option<&Meta>, cap: f32) {
         let t = theme::t();
         let icon_h = ib.bottom - ib.top;
-        let ink = |c: u32| if lit { rgb(t.on_accent) } else { gfx::rgba(c, faded) };
+        let ink = |c: u32| if lit { gfx::rgba(t.on_accent, 1.0) } else { gfx::rgba(c, faded) };
         let RowLook { badge, moving_picture, is_audio, is_text } = row_look(r, icon_h);
         let mut drew = false;
+        let type_dip = if icon_h >= 32.0 { icon_h.min(cap).floor() } else { SHELL_ICON };
+        let type_opacity = if lit { 1.0 } else { faded.max(0.8) };
         if is_text {
-            // Looker's red icon for the type, rather than a picture of the page.
-            if let Some(e) = r.path.extension().map(|e| e.to_string_lossy().to_lowercase()) {
-                let dip = if icon_h >= 32.0 { icon_h.min(48.0).floor() } else { SHELL_ICON };
-                drew = shell_icon_at(g, &shell_icons::Kind::Extension(e), ib, dip, if lit { 1.0 } else { faded.max(0.8) }, lit.then_some(t.on_accent));
-            }
+            // Windows' icon for the type, rather than a picture of the page.
+            drew = shell_icon_at(g, &file_icon(r), ib, type_dip, type_opacity, lit.then_some(t.on_accent));
             if !drew && is_audio {
-                draw_wave_icon(g, ib, ink(t.icon));
+                g.text(&[0xF802], if icon_h >= 96.0 { &g.fonts.hero_icons } else if icon_h >= 32.0 { &g.fonts.large_icons } else { &g.fonts.body_icons }, ib, ink(t.icon), Align::Center);
                 drew = true;
             }
         } else if r.kind == Kind::Image {
             if let Some(th) = self.thumbs.get(&r.path, r.stamp) {
-                g.fill_round(ib, 2.0, rgb(t.field));
+                // No plate behind it: a transparent picture shows the list through.
                 th.draw_fit(g, ib);
                 drew = true;
                 if moving_picture {
@@ -766,27 +1208,16 @@ impl App {
                 }
             }
         }
-        if !drew && r.kind == Kind::Image {
-            // No thumbnail (yet, or ever): Looker's red icon for the type, not a grey photo glyph.
-            //  The thumbnail takes over when it arrives.
-            if let Some(e) = r.path.extension().map(|e| e.to_string_lossy().to_lowercase()) {
-                let dip = if icon_h >= 32.0 { icon_h.min(48.0).floor() } else { SHELL_ICON };
-                if let Some(icon) = crate::file_icons::icon(&e, (dip * g.dpi / 96.0).round() as u32) {
-                    g.draw_icon(&icon, ib, dip, if lit { 1.0 } else { faded.max(0.8) }, lit.then_some(t.on_accent));
-                    drew = true;
-                }
-            }
-        }
-        if !drew && r.kind == Kind::Other {
-            // A file Looker can't open: Windows' icon for its type.
-            if let Some(e) = r.path.extension().map(|e| e.to_string_lossy().to_lowercase()) {
-                let dip = if icon_h >= 32.0 { icon_h.min(48.0).floor() } else { SHELL_ICON };
-                drew = shell_icon_at(g, &shell_icons::Kind::Extension(e), ib, dip, if lit { 1.0 } else { faded.max(0.8) }, lit.then_some(t.on_accent));
-            }
+        if !drew && matches!(r.kind, Kind::Image | Kind::Other) {
+            // No thumbnail (yet, or ever), or a file Looker can't open: Windows' icon for it, not a grey glyph. A
+            // thumbnail takes over when it arrives.
+            drew = shell_icon_at(g, &file_icon(r), ib, type_dip, type_opacity, lit.then_some(t.on_accent));
         }
         if !drew && r.is_folder() {
-            // Windows' icon; on the solid accent recoloured white, as VEIL Transient does a picked folder.
-            drew = shell_icon(g, &row_icon(r), ib, if lit { 1.0 } else { faded }, lit.then_some(t.on_accent));
+            // Windows' icon; on the solid accent recoloured white, as VEIL Transient does a picked folder. Big cells get it
+            // big (the jumbo list goes to 256).
+            let dip = if cap > 48.0 && icon_h >= 32.0 { icon_h.min(cap).floor() } else { SHELL_ICON };
+            drew = shell_icon_at(g, &row_icon(r), ib, dip, if lit { 1.0 } else { faded }, lit.then_some(t.on_accent));
         }
         if !drew {
             let (glyph, tint) = match r.kind {
@@ -799,49 +1230,99 @@ impl App {
         }
     }
 
-    /// The filter box (a search glyph, the text, a clear button) and the count.
+    /// Whether `path` is the row whose file was just opened with Windows (its burst still running).
+    pub(super) fn launching(&self, path: &Path) -> bool {
+        self.explorer.launch.as_ref().is_some_and(|(p, _)| explorer::same_path(p, path))
+    }
+
+    /// The launching row was drawn at `shape` (rounded `radius`): kept for `draw_burst_over`, which draws the
+    /// burst over everything once the frame's UI is in. True while it runs (or not at all: the row isn't drawn).
+    pub(super) fn draw_burst(&mut self, _g: &Gfx, shape: Option<D2D_RECT_F>, radius: f32) -> bool {
+        if let Some(s) = shape {
+            self.explorer.launch_shape = Some((s, radius));
+        }
+        self.explorer.launch.is_some()
+    }
+
+    /// A file opened with Windows from its row: the row's outline pops out and fades, on the
+    /// motion curve, over everything (the tab strip, the bars, the other pane: 3.0.43.0 drew it inside the list,
+    /// where the strip cut off a top row's), under menus. Not with Windows' animation effects off. True while it runs.
+    pub(super) fn draw_burst_over(&mut self, g: &Gfx) -> bool {
+        const SECS: f32 = 0.55;
+        const REACH: f32 = 18.0;
+        let Some((_, at)) = self.explorer.launch else { return false };
+        let t = at.elapsed().as_secs_f32() / SECS;
+        if crate::trace::perf_on() {
+            crate::trace::perf(format!("burst frame t={t:.3} row drawn={} active={}", self.explorer.launch_shape.is_some(), self.active));
+        }
+        if !crate::motion::enabled() || t >= 1.0 {
+            self.explorer.launch = None;
+            return false;
+        }
+        let Some((shape, radius)) = self.explorer.launch_shape else { return true };
+        let e = crate::motion::ease_out(t);
+        let grow = REACH * e;
+        // A long row (Details, List, a column) goes sideways a third as far: bursting as far as it is tall it reads
+        // as a thin line flying off. A grid's cell (Tiles, the icons) grows evenly all round, its corners with it,
+        // so the ring keeps the cell's outline (it went out uneven, taller than wide).
+        let long = shape.right - shape.left > 6.0 * (shape.bottom - shape.top);
+        let (side, round) = if long { (0.33, 0.5) } else { (1.0, 1.0) };
+        let r = D2D_RECT_F { left: shape.left - grow * side, top: shape.top - grow, right: shape.right + grow * side, bottom: shape.bottom + grow };
+        // Bold as it leaves the row, thinning to a hairline as it spreads.
+        let width = (2.5 - 1.5 * e).max(g.px());
+        g.outline_round(r, radius + grow * round, gfx::rgba(theme::t().accent, (1.0 - t).powf(1.6)), width);
+        true
+    }
+
+    /// The room kept under the list for the floating counts bar: none but its margin while the view menu's Status bar
+    /// is off (the folder's view's).
+    pub(super) fn footer_room(&self) -> f32 {
+        if self.explorer.look.status_bar { FOOTER_H } else { BAR_MARGIN }
+    }
+
+    /// The floating bar under the list: the filter box (a search glyph, the text, a clear button) and the count.
     pub(super) fn draw_footer(&mut self, g: &Gfx, body: D2D_RECT_F, top: f32, wide_footer: bool) {
-        let t = theme::t();
-        g.hline(body.left, g.snap(top), body.right - body.left, rgb(t.divider));
-        let _ = wide_footer;
+        let _ = (top, wide_footer);
         let status = self.explorer_status();
-        let fy = body.bottom - 8.0 - FILTER_H;
-        // One line: the counts at the right as wide as they are, the filter stretching from the
-        // left up to them; short of room the counts give way, the filter keeping at least 120.
-        // Spaced tighter (at the card's narrowest the size was cut off): 17 from an icon to its
-        // text, 10 between parts, 8 from the filter.
+        let t = theme::t();
+        // The counts in a bar floating over the rows' bottom right, as wide as they are (the filter went up to the
+        // command row). The explorer's own surface, its shadow under it, its own hit so a press on
+        // it never lands on a row under it.
+        // 17 from an icon to its text, 10 between parts (tight, so the size isn't cut off).
         const ICON_GAP: f32 = 17.0;
         const PART_GAP: f32 = 10.0;
+        /// The counts' bar: its text this far from its ends.
+        const COUNT_PAD: f32 = 12.0;
+        if status.is_empty() || !self.explorer.look.status_bar {
+            return;
+        }
         let widths: Vec<f32> = status.iter().map(|(glyph, text)| if glyph.is_some() { ICON_GAP } else { 0.0 } + g.measure_tabular(&wide(text), &g.fonts.body).ceil() + 1.0).collect();
         let total = widths.iter().sum::<f32>() + PART_GAP * widths.len().saturating_sub(1) as f32;
-        let room = body.right - body.left - 16.0;
-        let fw = (room - total - 8.0).max(120.0_f32.min(room));
-        let fr = rect(body.left + 8.0, fy, fw, FILTER_H);
-        self.hits.add(Hit::ExplorerFilter, fr);
-        let focused = self.explorer.field == Some(EField::Filter);
-        let hover = self.state(Hit::ExplorerFilter, true).hover;
-        g.fill_round(fr, 5.0, rgb(t.field));
-        ui::stroke(g, fr, 5.0, theme::mix(t.divider, t.accent, if focused { 1.0 } else { hover * 0.5 }));
-        g.text(&[0xE721], &g.fonts.small_icons, rect(fr.left + 4.0, fr.top, 20.0, FILTER_H), rgb(t.placeholder), Align::Center);
-        let text_r = D2D_RECT_F { left: fr.left + 18.0, ..fr };
-        let empty = self.explorer.filter.edit.units().is_empty();
-        let clear = (!empty).then(|| {
-            let cr = ui::TextField::clear_rect(fr);
-            self.hits.add(Hit::ExplorerFilterClear, cr);
-            (cr, self.state(Hit::ExplorerFilterClear, true))
-        });
-        if empty && !focused {
-            let n = self.explorer.rows.len();
-            let ph = format!("Filter {}\u{2026}   Ctrl+F", if n == 1 { "1 item".to_string() } else { format!("{n} items") });
-            g.text(&wide(&ph), &g.fonts.body, rect(text_r.left + 9.0, fr.top, text_r.right - text_r.left - 12.0, FILTER_H), rgb(t.placeholder), Align::Left);
-        } else {
-            let caret = self.explorer.filter.draw_text(g, text_r, t, focused, clear);
-            if focused {
-                self.caret_rect = caret;
-            }
+        let (left, right) = (body.left + BAR_MARGIN, body.right - BAR_MARGIN);
+        let y = body.bottom - BAR_MARGIN - BAR_H;
+        let l = (right - total - 2.0 * COUNT_PAD).max(left);
+        let cbar = rect(l, y, (right - l).max(0.0), BAR_H);
+        if cbar.right - cbar.left <= 2.0 * COUNT_PAD {
+            return;
         }
-        let sr = rect(fr.right + 8.0, fy, (body.right - 8.0 - fr.right - 8.0).max(0.0), FILTER_H);
-        // Each part: an icon, then its text, right-aligned beside the filter.
+        // Acrylic over the rows: the strip under the bar blurred, the pane's colour laid over, so
+        // the rows scrolled under it show through softly. A plain surface when it can't be (mid-animation).
+        /// The rows' blur under the bar, and how much of the pane's colour lies over it.
+        const FROST_BLUR: f32 = 6.0;
+        const FROST_TINT: f32 = 0.45;
+        self.hits.add(Hit::ExplorerCard, cbar);
+        let frost = g.frost(cbar, FROST_BLUR);
+        ui::shadow(g, cbar, 9.0);
+        match &frost {
+            Some(b) => {
+                g.fill_round_brush_copy(cbar, 9.0, b);
+                g.fill_round(cbar, 9.0, gfx::rgba(t.pane, FROST_TINT));
+            }
+            None => ui::surface(g, cbar, 9.0, rgb(t.pane), theme::glass_pane()),
+        }
+        g.copy_blend(|| ui::stroke(g, cbar, 9.0, ui::glass_line(t.divider)));
+        let sr = rect(cbar.left + COUNT_PAD, y + BAR_PAD, (cbar.right - cbar.left - 2.0 * COUNT_PAD).max(0.0), FILTER_H);
+        // Each part: an icon, then its text, right-aligned in its bar.
         let mut x = (sr.right - total).max(sr.left);
         g.push_clip(sr);
         for ((glyph, text), w) in status.iter().zip(widths) {
@@ -856,29 +1337,158 @@ impl App {
         g.pop_clip();
     }
 
+    /// The Settings button at the sidebar's foot (`side_settings_rect`): a square of the counts bar's glass with a
+    /// gear (its corners rounding as the counts bar's once open); the update dot sits on it (draw_title keeps it on
+    /// the logo when no button shows).
+    fn draw_side_settings(&mut self, g: &Gfx, bar: D2D_RECT_F, open: f32) {
+        let t = theme::t();
+        let radius = ui::CONTROL_R + (9.0 - ui::CONTROL_R) * open;
+        self.hits.add(Hit::SideSettings, bar);
+        let frost = g.frost(bar, 6.0);
+        ui::shadow(g, bar, radius);
+        match &frost {
+            Some(b) => {
+                g.fill_round_brush_copy(bar, radius, b);
+                g.fill_round(bar, radius, gfx::rgba(t.pane, 0.45));
+            }
+            None => ui::surface(g, bar, radius, rgb(t.pane), theme::glass_pane()),
+        }
+        let open_page = self.page_open();
+        let mut st = self.state(Hit::SideSettings, true);
+        if open_page {
+            st.hover = 1.0;
+        }
+        let fg = ui::frame(g, bar, radius, ui::Kind::Subtle, &st);
+        g.copy_blend(|| ui::stroke(g, bar, radius, ui::glass_line(t.divider)));
+        let icon = bar;
+        g.text(&[0xE713], &g.fonts.icons, icon, fg, Align::Center);
+        // A newer version is waiting (Settings > Updates): the accent dot on the gear's corner.
+        if self.update == crate::store::UpdateStatus::Available {
+            let (cx, cy) = ((icon.left + icon.right) / 2.0, (icon.top + icon.bottom) / 2.0);
+            g.fill_round(rect(cx + 4.0, cy - 10.0, 6.0, 6.0), 3.0, rgb(t.accent));
+        }
+    }
+
+    /// The filter box `fr` at the command row's right end, a floating box of its own as the command bar is: its
+    /// edge is the text box's, lit with the hover and the focus (no box inside a bar). The search
+    /// glyph at its left, the text or a placeholder, a clear button, the funnel at its right. `k`: how far it's open
+    /// (0: shrunk to the magnifier's square), its contents fading and its outline taking the bar's grey with it.
+    fn draw_filter_box(&mut self, g: &Gfx, fr: D2D_RECT_F, k: f32) {
+        let t = theme::t();
+        self.hits.add(Hit::ExplorerFilter, fr);
+        // Not while the filter menu's own search box has the keys (two boxes looked active).
+        let focused = self.explorer.field == Some(EField::Filter) && !self.filter_menu_open();
+        let hover = self.state(Hit::ExplorerFilter, true).hover;
+        // The outline eases to the accent with the focus, as the hover's half does.
+        let lit = self.fades.get(Hit::FilterFocus, focused);
+        // Text in it but not the keys: the outline stays lit, so it's plain the list is filtered.
+        let has_text = !self.explorer.filter.edit.units().is_empty();
+        let active = self.fades.get(Hit::FilterActive, has_text && !focused);
+        // The command bar's own surface, shadow and edge beside it; the accent ring with the keys,
+        // fainter while it filters without them, and a ghost wash under the pointer.
+        ui::shadow_faded(g, fr, 9.0, cmd_row_shadow());
+        ui::surface(g, fr, 9.0, rgb(t.pane), theme::glass_pane());
+        g.copy_blend(|| ui::stroke(g, fr, 9.0, ui::glass_line(t.divider)));
+        let wash = hover * (1.0 - lit) * 0.5;
+        if wash > 0.0 {
+            g.fill_round(fr, 9.0, ui::ghost_fill(t, wash));
+        }
+        ui::field_ring(g, fr, 9.0, lit.max(active * 0.6));
+        let h = fr.bottom - fr.top;
+        if k > 0.005 {
+            g.push_fade(k, 1.0, 0.0, 0.0);
+            g.push_clip(fr);
+            // The funnel at the right end (type, size, date modified: `filter_menu`), lit while one of those is on.
+            // The command row's buttons' size (it was shorter).
+            let funnel = rect(fr.right - BAR_PAD - NAV, fr.top + BAR_PAD, NAV, NAV);
+            let open_enough = k > 0.5;
+            if open_enough {
+                self.hits.add(Hit::ExplorerFilterMenu, funnel);
+            }
+            let filtering = explorer::filter_terms(&self.explorer.filter.edit.text()).iter().any(|t| matches!(t, explorer::Term::Field(f, _) if f.of_row()));
+            let fst = self.state(Hit::ExplorerFilterMenu, true);
+            let text_r = filter_text_rect(fr);
+            let empty = self.explorer.filter.edit.units().is_empty();
+            let clear = (!empty).then(|| {
+                let cr = ui::TextField::clear_rect(text_r);
+                if open_enough {
+                    self.hits.add(Hit::ExplorerFilterClear, cr);
+                }
+                (cr, self.state(Hit::ExplorerFilterClear, true))
+            });
+            if empty && !focused {
+                let n = self.explorer.rows.len();
+                let what = if n == 1 { "1 item".to_string() } else { format!("{n} items") };
+                // Enter searches under the place showing (`explorer_search`); the longest that fits.
+                let room = text_r.right - text_r.left - 12.0;
+                let long = (self.searchable_root().is_some() && crate::licence::pro()).then(|| format!("Filter {what}, Enter searches subfolders   Ctrl+F"));
+                let ph = long
+                    .into_iter()
+                    .chain([format!("Filter {what}\u{2026}   Ctrl+F"), format!("Filter {what}\u{2026}")])
+                    .find(|p| g.measure(&wide(p), &g.fonts.body) <= room)
+                    .unwrap_or_else(|| format!("Filter {what}\u{2026}"));
+                // A step dimmer than other placeholders: toward the surface's own colour.
+                g.text(&wide(&ph), &g.fonts.body, rect(text_r.left + 9.0, fr.top, room, h), theme::mix(t.placeholder, t.sidebar, 0.3), Align::Left);
+            } else {
+                let caret = self.explorer.filter.draw_text(g, text_r, t, focused, clear);
+                if focused {
+                    self.caret_rect = caret;
+                }
+            }
+            let open = matches!(self.menu, Some((super::menus::MenuKind::FilterMenu, _)));
+            // On while one of its filters is, as the toolbar's lit Filter.
+            let kind = if filtering { ui::Kind::Toggle(true) } else { ui::Kind::Subtle };
+            let ffg = ui::button_frame(g, funnel, kind, &ui::State { pressed: open || fst.pressed, ..fst });
+            let fcol = if filtering || fst.hover > 0.0 { ffg } else { rgb(t.label) };
+            g.text(&[0xE71C], &g.fonts.body_icons, funnel, fcol, Align::Center);
+            g.pop_clip();
+            g.pop_fade();
+        }
+        // The search glyph, unfaded, in the middle of the box's square end: shrunk, the box is that square
+        // (it shrinks smoothly into the magnifier).
+        g.text(&[0xE721], &g.fonts.icons, rect(fr.left, fr.top, BAR_H, h), rgb(t.text), Align::Center);
+    }
+
     /// The counts under the list, as VEIL Transient's: a file icon and the files, a folder icon and the folders,
     /// then their size; with several selected, those; with a filter on, how many of the folder's show.
     pub(super) fn explorer_status(&self) -> Vec<(Option<u16>, String)> {
         let e = &self.explorer;
-        let rows: Vec<&explorer::Row> = e.view.iter().map(|&i| &e.rows[i]).collect();
-        let sel: Vec<&&explorer::Row> = rows.iter().filter(|r| e.is_selected(&r.path)).collect();
+        // Drawn every frame: no lists of rows, and the selection looked at only when there's more than one (it ran
+        // every row through `is_selected` each frame, 7 ms in a 100,000-file folder).
+        let rows = || e.view.iter().map(|&i| &e.rows[i]);
+        let picked = || rows().filter(|r| e.is_selected(&r.path));
+        let several = e.selected.len() > 1 && picked().nth(1).is_some();
         let mut out = Vec::new();
-        let counted: Vec<&explorer::Row> = if sel.len() > 1 {
-            out.push((Some(0xE73Au16), format!("{} selected", sel.len())));
-            sel.into_iter().copied().collect()
+        let (folders, files, bytes) = if several {
+            let tally = tally(picked());
+            out.push((Some(0xE73Au16), format!("{} selected", tally.0 + tally.1)));
+            tally
         } else {
-            if rows.len() < e.rows.len() {
-                out.push((Some(0xE71Cu16), format!("{} of {}", rows.len(), e.rows.len())));
+            if e.view.len() < e.rows.len() {
+                out.push((Some(0xE71Cu16), format!("{} of {}", e.view.len(), e.rows.len())));
+            }
+            // A search still walking (`search.rs`), or stopped at its cap.
+            if let Some(s) = e.search.as_ref().filter(|_| matches!(e.place, Some(Place::Search(..)))) {
+                if !s.done {
+                    out.push((Some(0xE721u16), format!("Searching {} folders", s.scanned)));
+                } else if s.capped {
+                    out.push((Some(0xE721u16), format!("First {}", crate::search::cap())));
+                } else if s.source == crate::search::Source::Index {
+                    out.push((Some(0xE721u16), "Index".to_string()));
+                } else {
+                    // Walked because the index isn't built yet: how far it's got.
+                    let (ready, all, _) = crate::index::progress();
+                    if all > 0 && ready < all {
+                        out.push((Some(0xE721u16), format!("Indexing {ready}/{all} drives")));
+                    }
+                }
             }
             // A field filter still reading the files' details.
             if e.search_fields && e.search_unread > 0 {
                 out.push((Some(0xE72Cu16), format!("Reading {}", e.search_unread)));
             }
-            rows
+            tally(rows())
         };
-        let folders = counted.iter().filter(|r| r.is_folder()).count();
-        let files = counted.len() - folders;
-        let bytes: u64 = counted.iter().map(|r| r.size).sum();
         if files > 0 || folders == 0 {
             out.push((Some(0xE7C3), files.to_string()));
         }
@@ -966,12 +1576,29 @@ impl App {
 
     /// The sidebar in `r`: section headings and their places, scrolling; `only` one section (the icon strip's
     /// flyout: its heading a plain title, never folded or dragged).
-    /// Draws the sidebar; true while its sections are still easing.
-    fn draw_sidebar(&mut self, g: &Gfx, r: D2D_RECT_F, only: Option<explorer::SideSection>) -> bool {
+    /// Draws the sidebar; true while its sections are still easing. `foot`: room at its bottom kept clear when
+    /// scrolled to the end (the Settings bar floats there).
+    fn draw_sidebar(&mut self, g: &Gfx, r: D2D_RECT_F, only: Option<explorer::SideSection>, foot: f32) -> bool {
         let t = theme::t();
         self.hits.add(Hit::Sidebar, r);
+        let hits_from = self.hits.len();
         let items = self.sidebar_items();
-        let item_h = |it: &super::explorer::SideItem| if matches!(it.target, SideTarget::Header(_)) { 34.0 } else { row_h() };
+        // The drives' space bars, shown or folding away (the Storage heading's menu).
+        let now = Instant::now();
+        let want = if self.settings.sidebar_drive_space { 1.0 } else { 0.0 };
+        let ds = self.explorer.drive_space.get_or_insert_with(|| crate::motion::Ease::at([want]));
+        ds.set([want], now);
+        let drive_moving = ds.moving(now);
+        let drive_k = ds.value(now)[0].clamp(0.0, 1.0);
+        let item_h = |it: &super::explorer::SideItem| {
+            if matches!(it.target, SideTarget::Header(_)) {
+                34.0
+            } else if drive_k > 0.0 && drive_bar(it).is_some() {
+                row_h() + DRIVE_BAR_ROOM * drive_k
+            } else {
+                row_h()
+            }
+        };
         let target = self.explorer.row_drag.as_ref().filter(|d| d.active).and_then(|d| d.target.clone());
         let place = self.explorer.place.clone();
 
@@ -993,7 +1620,6 @@ impl App {
         }
         // A folded section is its heading alone; folding or opening, its height eases and its rows are cut off
         // at its bottom.
-        let now = Instant::now();
         let mut opens: Vec<f32> = vec![1.0; blocks.len()];
         let mut folding = false;
         for (k, b) in blocks.iter_mut().enumerate() {
@@ -1004,7 +1630,7 @@ impl App {
             opens[k] = e.value(now)[0].clamp(0.0, 1.0);
             b.3 = 34.0 + (b.3 - 34.0) * opens[k];
         }
-        let content_h = blocks.iter().map(|b| b.3).sum::<f32>() + 16.0;
+        let content_h = blocks.iter().map(|b| b.3).sum::<f32>() + 16.0 + foot;
         self.explorer.side_max = (content_h - (r.bottom - r.top)).max(0.0);
         // Eased like the list's (it jumped a whole step a notch).
         let (side_scroll, scrolling) = self.explorer.side_scroll_now();
@@ -1012,7 +1638,11 @@ impl App {
         if !scrolling {
             self.explorer.side_scroll = side_scroll; // a section folded shut: no scrolling past the end
         }
-        let origin = r.top + 6.0 - side_scroll;
+        // Each heading keeps 8 above it (the gap between sections). The first heading's box sits 6 under the
+        // sidebar's top (the card's, or the title bar's row in an explorer window), as it does off its left edge
+        // (it started 14 down, too low; Looker View first, then the explorer windows too).
+        let lead = if only.is_none() { -2.0 } else { 6.0 };
+        let origin = r.top + lead - side_scroll;
         let drag = self.explorer.section_drag.as_ref().filter(|d| d.active).map(|d| (d.sec, d.y - d.grab));
         let dragged = drag.and_then(|(sec, _)| blocks.iter().position(|b| b.0 == sec));
         let mut slot = None;
@@ -1052,7 +1682,7 @@ impl App {
             }
         }
         let animate = drag.is_some() || now < self.explorer.section_anim_until;
-        let mut moving = drag.is_some() || folding || scrolling;
+        let mut moving = drag.is_some() || folding || scrolling || drive_moving;
         let mut ys: Vec<Option<f32>> = vec![None; items.len()];
         let mut bottoms: Vec<f32> = vec![f32::MAX; items.len()];
         // Where a dragged bookmark or collection would land: its slot's top and height.
@@ -1154,7 +1784,7 @@ impl App {
             }
         }
 
-        let hover_tint = theme::mix(t.sidebar, t.accent, 0.2);
+        let hover_tint = ui::hover_tint();
         g.push_clip(r);
         if let (Some(di), Some(sy)) = (dragged, slot) {
             let sr = rect(r.left + 6.0, origin + sy + 4.0, r.right - r.left - 12.0, blocks[di].3 - 6.0);
@@ -1197,14 +1827,16 @@ impl App {
                     let hovered = self.hover == Some(hid) && drag.is_none() && target.is_none();
                     let hover = self.fades.hover(hid, hovered);
                     let pressed = hovered && self.pressed == Some(hid);
-                    if pressed {
-                        g.fill_round(box_, 4.0, rgb(t.accent));
-                    } else if hover > 0.0 {
-                        g.fill_round(box_, 4.0, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint });
-                        ui::stroke(g, box_, 4.0, gfx::rgba(t.accent, hover));
+                    if hover > 0.0 {
+                        ui::surface_over(g, box_, 4.0, t.pane, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_pane());
                     }
-                    let (c, chev) = if pressed { (t.on_accent, t.on_accent) } else if hovered { (t.text, t.label) } else { (t.label, t.placeholder) };
-                    g.text(&[it.glyph], &g.fonts.small_icons, rect(hr.left, hr.top, 16.0, row_h()), rgb(c), Align::Center);
+                    if pressed {
+                        g.fill_round(box_, 4.0, ui::pressed_fill());
+                    }
+                    let (c, chev) = if hovered { (t.text, t.label) } else { (t.label, t.placeholder) };
+                    // The section's icon a size up from the text's (12 read small beside the
+                    // rows' 16 DIP icons).
+                    g.text(&[it.glyph], &g.fonts.body_icons, rect(hr.left, hr.top, 16.0, row_h()), rgb(c), Align::Center);
                     g.text(&wide(&it.label), &g.fonts.overline, rect(hr.left + 24.0, hr.top, hr.right - hr.left - 48.0, row_h()), rgb(c), Align::Left);
                     let closed = self.settings.sidebar_closed.contains(sec);
                     let open = blocks.iter().position(|b| b.0 == *sec).map_or(1.0, |k| opens[k]);
@@ -1218,7 +1850,15 @@ impl App {
                     g.text(&wide(&it.label), &g.fonts.body, rect(r.left + 20.0, y, r.right - r.left - 28.0, row_h()), rgb(t.placeholder), Align::Left);
                 }
                 SideTarget::Place(p) => {
-                    let row = rect(r.left + 6.0, y, r.right - r.left - 12.0, row_h());
+                    let bar_root = if drive_k > 0.0 { drive_bar(it) } else { None };
+                    let row = rect(r.left + 6.0, y, r.right - r.left - 12.0, item_h(it));
+                    // The icon and chevron are centred in the row; a drive's name and space bar are centred in it
+                    // together (they sat low): the name's capitals, `DRIVE_BAR_GAP`, the bar.
+                    let mid = y + (row.bottom - row.top) / 2.0;
+                    let icon_line = mid - row_h() / 2.0;
+                    // As the bars fold away the name eases down to the row's middle, the bar under it fading.
+                    let line = if bar_root.is_some() { mid - drive_k * (DRIVE_BAR_GAP + DRIVE_BAR_H) / 2.0 - row_h() / 2.0 } else { y };
+                    let bar_top = line + row_h() / 2.0 + DRIVE_CAP_H / 2.0 + DRIVE_BAR_GAP;
                     if row.bottom > r.top && row.top < r.bottom {
                         self.hits.add(Hit::SideRow(i), row);
                     }
@@ -1226,19 +1866,16 @@ impl App {
                     let is_target = false;
                     let hover = self.fades.hover(Hit::SideRow(i), self.hover == Some(Hit::SideRow(i)) && target.is_none());
                     if current || is_target {
-                        g.fill_round(row, 4.0, rgb(t.selected));
+                        ui::surface(g, row, 4.0, ui::selected_fill(1.0, hover), theme::glass_pane());
                         if is_target {
                             ui::stroke(g, row, 4.0, rgb(t.accent));
                         }
                     } else if hover > 0.0 {
-                        g.fill_round(row, 4.0, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint });
-                    }
-                    if hover > 0.0 && !is_target {
-                        ui::stroke(g, row, 4.0, gfx::rgba(t.accent, hover));
+                        ui::surface_over(g, row, 4.0, t.pane, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_pane());
                     }
                     let x = row.left + 4.0 + (it.depth.saturating_sub(1)) as f32 * 14.0;
                     if let Some(node) = &it.node {
-                        let cr = rect(x, row.top, 16.0, row_h());
+                        let cr = rect(x, icon_line, 16.0, row_h());
                         self.hits.add(Hit::SideChevron(i), cr);
                         let _ = node;
                         g.text(&[if it.expanded { 0xE70D } else { 0xE76C }], &g.fonts.caption_icons, cr, rgb(t.placeholder), Align::Center);
@@ -1254,18 +1891,21 @@ impl App {
                         _ => None,
                     };
                     let shell = if it.depth > 1 { Some(shell_icons::Kind::Folder) } else { cloud.or_else(|| place_icon(p)) };
-                    let drew = shell.is_some_and(|k| shell_icon(g, &k, rect(ix, row.top, 16.0, row_h()), 1.0, None));
+                    let drew = shell.is_some_and(|k| shell_icon(g, &k, rect(ix, icon_line, 16.0, row_h()), 1.0, None));
                     if drew {
                         // Drawn.
                     } else if it.glyph == 0xEA3B {
                         // A colour collection: its swatch as a dot.
                         let c = it.tint.unwrap_or(t.icon);
-                        g.fill_round(rect(ix + 3.0, row.top + (row_h() - 10.0) / 2.0, 10.0, 10.0), 5.0, rgb(c));
+                        g.fill_round(rect(ix + 3.0, icon_line + (row_h() - 10.0) / 2.0, 10.0, 10.0), 5.0, rgb(c));
                     } else {
                         let glyph = if it.glyph == 0xE8B7 { 0xE8D5 } else { it.glyph };
-                        g.text(&[glyph], &g.fonts.body_icons, rect(ix, row.top, 16.0, row_h()), rgb(it.tint.unwrap_or(t.icon)), Align::Center);
+                        g.text(&[glyph], &g.fonts.body_icons, rect(ix, icon_line, 16.0, row_h()), rgb(it.tint.unwrap_or(t.icon)), Align::Center);
                     }
-                    g.text(&wide(&it.label), &g.fonts.body, rect(ix + 24.0, row.top, (row.right - ix - 28.0).max(0.0), row_h()), rgb(t.text), Align::Left);
+                    g.text(&wide(&it.label), &g.fonts.body, rect(ix + 24.0, line, (row.right - ix - 28.0).max(0.0), row_h()), rgb(t.text), Align::Left);
+                    if let Some(root) = bar_root {
+                        draw_drive_bar(g, rect(ix + 24.0, bar_top, (row.right - ix - 34.0).max(0.0), DRIVE_BAR_H), crate::drivespace::get(&root, self.hwnd), drive_k * drive_k);
+                    }
                 }
             }
             if cut {
@@ -1283,12 +1923,32 @@ impl App {
             g.text(&[it.glyph], &g.fonts.small_icons, rect(hr.left + 4.0, hr.top, 16.0, row_h()), rgb(raised.text), Align::Center);
             g.text(&wide(&it.label), &g.fonts.body, rect(hr.left + 28.0, hr.top, hr.right - hr.left - 32.0, row_h()), rgb(raised.text), Align::Left);
         }
+        // Shading where rows run on past the top or the bottom, fading in over the first steps of a
+        // scroll; the same height at both ends (the bottom's ran up past the Settings bar's room too).
+        {
+            // The rows fade into the sidebar's own fill there (black over the dark themes' near-black didn't show).
+            let dark = |a: f32| gfx::rgba(t.pane, a * 0.92);
+            let above = (side_scroll / 24.0).clamp(0.0, 1.0);
+            let below = ((self.explorer.side_max - side_scroll) / 24.0).clamp(0.0, 1.0);
+            const SHADE_H: f32 = 36.0;
+            if above > 0.0 {
+                g.fill_vgradient(rect(r.left, r.top, r.right - r.left, SHADE_H), &[(0.0, dark(above)), (1.0, dark(0.0))]);
+            }
+            if below > 0.0 {
+                g.fill_vgradient(rect(r.left, r.bottom - SHADE_H, r.right - r.left, SHADE_H), &[(0.0, dark(0.0)), (1.0, dark(below))]);
+            }
+        }
         g.pop_clip();
+        // Rows scrolled out of view take no presses (those above it, under the title bar's row,
+        // took the window's drag there).
+        self.hits.clip_since(hits_from, r);
         moving
     }
 
     /// The cover for a file Looker can't open: Windows' own thumbnail of it when there is one (a video's frame,
-    /// a document's first page), else the file glyph, with its name under it, centred between the cards.
+    /// a document's first page), else its icon as the explorer and strip show it (a program's own, else its
+    /// type's), the file glyph only when Windows has none, with its name under it, centred between
+    /// the cards.
     pub(super) fn draw_placeholder(&mut self, g: &Gfx) {
         let Some((path, stamp, cloud, folder)) = self.placeholder.as_ref().map(|p| (p.path.clone(), p.stamp, p.cloud, p.folder)) else { return };
         let a = self.image_area();
@@ -1310,7 +1970,14 @@ impl App {
         let top = ((a.top + a.bottom) - (icon_h + 20.0 + name_h)) / 2.0;
         match thumb {
             Some(t) => t.draw_fit(g, rect(cx - bw / 2.0, top, bw, bh)),
-            None => g.text(&[if folder { 0xE8B7 } else { 0xE7C3 }], &g.fonts.hero_icons, rect(cx - 80.0, top, 160.0, icon_h), rgb(theme::t().icon), Align::Center),
+            None => {
+                // Windows' icon at 112 DIPs (the jumbo list's), in the glyph's place.
+                const ICON: f32 = 112.0;
+                let shown = !folder && shell_icon_at(g, &file_icon_of(&path, cloud), rect(g.snap(cx - ICON / 2.0), g.snap(top + (icon_h - ICON) / 2.0), ICON, ICON), ICON, 1.0, None);
+                if !shown {
+                    g.text(&[if folder { 0xE8B7 } else { 0xE7C3 }], &g.fonts.hero_icons, rect(cx - 80.0, top, 160.0, icon_h), rgb(theme::t().icon), Align::Center);
+                }
+            }
         }
         g.text(&name, &g.fonts.subtitle_wrap, rect(cx - w / 2.0, top + icon_h + 20.0, w, name_h + 4.0), rgb(theme::t().text), Align::Center);
     }
@@ -1318,8 +1985,29 @@ impl App {
     /// VEIL Transient's crumb popup (explorer.rs has what it does): the path box with Up and close, the folder's
     /// entries, and a footer of keys.
     pub(super) fn draw_crumb_popup(&mut self, g: &Gfx) -> bool {
+        // Closed, it fades and shrinks away as the menus do (it vanished at once), drawn as it was
+        // with no hits; a popup opening meanwhile ends it.
+        let mut moving = false;
+        if let Some((pp, at)) = self.explorer.popup_closing.take() {
+            let k = 1.0 - crate::motion::progress(at);
+            if k > 0.0 && self.explorer.path_edit.is_none() {
+                self.explorer.path_edit = Some(pp);
+                let n = self.hits.len();
+                self.draw_crumb_popup_at(g, Some(k));
+                self.hits.truncate(n);
+                if let Some(pp) = self.explorer.path_edit.take() {
+                    self.explorer.popup_closing = Some((pp, at));
+                }
+                moving = true;
+            }
+        }
+        moving | self.draw_crumb_popup_at(g, None)
+    }
+
+    /// The popup at `fade` (None: opening, from when it opened).
+    fn draw_crumb_popup_at(&mut self, g: &Gfx, fade: Option<f32>) -> bool {
         let Some(pp) = &self.explorer.path_edit else { return false };
-        let e = crate::motion::progress(pp.opened);
+        let e = fade.unwrap_or_else(|| crate::motion::progress(pp.opened));
         let raised = theme::raised();
         let (ww, wh) = self.size_dip();
         let n = pp.shown.len();
@@ -1344,8 +2032,8 @@ impl App {
         let fr = rect(x + 8.0, y + 8.0, up.left - 8.0 - (x + 8.0), 28.0);
         self.hits.add(Hit::ExplorerPath, fr);
         let focused = self.explorer.field == Some(EField::Path);
-        g.fill_round(fr, 5.0, rgb(raised.field));
-        ui::stroke(g, fr, 5.0, theme::mix(raised.divider, raised.accent, if focused { 1.0 } else { 0.0 }));
+        g.fill_round(fr, ui::CONTROL_R, ui::field_fill(raised, 0.0));
+        ui::field_ring(g, fr, ui::CONTROL_R, if focused { 1.0 } else { 0.0 });
         g.text(&[0xE8B7], &g.fonts.small_icons, rect(fr.left + 4.0, fr.top, 20.0, 28.0), rgb(raised.placeholder), Align::Center);
         let clear = (!empty).then(|| {
             let cr = ui::TextField::clear_rect(fr);
@@ -1372,9 +2060,12 @@ impl App {
         let list = rect(x + 6.0, y + 44.0, w - 12.0, rows as f32 * popup_row());
         let pp = self.explorer.path_edit.as_mut().unwrap();
         pp.max_scroll = (n as f32 * popup_row() - list.bottom + list.top).max(0.0);
+        // The wheel glides as every list's does (it jumped here).
+        let gliding = crate::motion::glide_step(&mut pp.glide, &mut pp.scroll);
         pp.scroll = pp.scroll.min(pp.max_scroll);
         let (scroll, cursor) = (pp.scroll, pp.cursor);
-        let items: Vec<(usize, PathBuf, bool)> = pp.shown.iter().enumerate().map(|(k, &i)| (k, pp.entries[i].0.clone(), pp.entries[i].1)).collect();
+        let items: Vec<(usize, PathBuf, bool, Option<shell_icons::Kind>)> =
+            pp.shown.iter().enumerate().map(|(k, &i)| (k, pp.entries[i].0.clone(), pp.entries[i].1, pp.icons.get(i).cloned().flatten())).collect();
         let pending = pp.entries.is_empty() && pp.listed.is_some();
         g.push_clip(list);
         if items.is_empty() {
@@ -1382,19 +2073,21 @@ impl App {
             g.text(&wide(msg), &g.fonts.body, rect(list.left + 12.0, list.top, list.right - list.left - 24.0, popup_row()), rgb(raised.placeholder), Align::Left);
         }
         let first = (scroll / popup_row()).floor() as usize;
-        for (k, path, is_dir) in items.into_iter().skip(first).take(POPUP_ROWS + 1) {
+        for (k, path, is_dir, icon) in items.into_iter().skip(first).take(POPUP_ROWS + 1) {
             let row = rect(list.left, list.top + k as f32 * popup_row() - scroll, list.right - list.left, popup_row());
             self.hits.add(Hit::CrumbPopupRow(k), D2D_RECT_F { top: row.top.max(list.top), bottom: row.bottom.min(list.bottom), ..row });
             let hover = self.fades.hover(Hit::CrumbPopupRow(k), self.hover == Some(Hit::CrumbPopupRow(k)));
-            if cursor == Some(k) {
-                g.fill_round(row, 4.0, rgb(raised.selected));
-                ui::stroke(g, row, 4.0, rgb(raised.accent));
-            } else if hover > 0.0 {
-                g.fill_round(row, 4.0, gfx::rgba(raised.hover_fill, hover));
+            // As a menu's rows: the ghost wash under the pointer or the keys.
+            let lit = if cursor == Some(k) { 1.0 } else { hover };
+            if lit > 0.0 {
+                g.fill_round(row, ui::R_SMALL, ui::ghost_fill(raised, lit));
             }
             let ir = rect(row.left + 8.0, row.top, 18.0, popup_row());
+            // Each row's icon as the list shows it (files all had the one placeholder glyph).
             let shell = if path.parent().is_none() {
                 Some(shell_icons::Kind::Path(path.clone()))
+            } else if icon.is_some() {
+                icon
             } else if is_dir {
                 Some(shell_icons::Kind::Folder)
             } else {
@@ -1434,7 +2127,7 @@ impl App {
             }
         }
         g.pop_fade();
-        e < 1.0
+        e < 1.0 || gliding
     }
 
     /// A drag of rows, as VEIL Transient's: an accent box over the folder a drop would go into (a row, a tab, a
@@ -1472,8 +2165,13 @@ impl App {
             moving |= b.moving(now);
             let v = b.value(now);
             let r = rect(v[0], v[1], v[2], v[3]);
-            g.fill_round(r, 4.0, gfx::rgba(raised.accent, 0.22 * shade));
-            g.outline_round(r, 4.0, gfx::rgba(raised.accent, shade), 1.0);
+            // Between two of the sidebar's rows it's a line: solid, the box thinning into it as it glides there.
+            let thin = ((14.0 - v[3]) / 10.0).clamp(0.0, 1.0);
+            let radius = (v[3] / 2.0).min(4.0);
+            g.fill_round(r, radius, gfx::rgba(raised.accent, (0.22 + 0.78 * thin) * shade));
+            if thin < 1.0 {
+                g.outline_round(r, radius, gfx::rgba(raised.accent, shade), 1.0);
+            }
             if shade <= 0.0 {
                 e.drop_box = None;
             }
@@ -1487,8 +2185,18 @@ impl App {
             // Into an archive: "Add to photos.zip" (or its folder); out of one: "Extract to …".
             (Some(dir), _) => format!("Add to {}{}", explorer::folder_name(dest), if dir.is_empty() { String::new() } else { format!(" \u{203A} {}", dir.replace('/', " \u{203A} ")) }),
             (None, true) => format!("Extract to {}", explorer::folder_name(dest)),
-            (None, false) => format!("{} to {}", if self.drop_copies(&paths, dest) { "Copy" } else { "Move" }, explorer::folder_name(dest)),
+            (None, false) if explorer::is_bin_target(dest) => "Move to Recycle Bin".to_string(),
+            (None, false) => match self.drop_op(&paths, dest) {
+                super::explorer::DropOp::Copy => format!("Copy to {}", explorer::folder_name(dest)),
+                super::explorer::DropOp::Move => format!("Move to {}", explorer::folder_name(dest)),
+                super::explorer::DropOp::Link => format!("Create shortcut in {}", explorer::folder_name(dest)),
+                super::explorer::DropOp::Ask => format!("Copy, move or link to {}\u{2026}", explorer::folder_name(dest)),
+            },
         });
+        // Folders over a section of the sidebar: "Add to bookmarks".
+        let action = action.or_else(|| self.explorer.row_drag.as_ref().and_then(|d| d.side).map(|s| s.label()));
+        // Dragged in from another app, over the photo or the landing page: a drop opens it.
+        let action = action.or_else(|| self.drag_in_opens().then(|| "Open".to_string()));
         // Over an archive that can't take files: why not.
         let action = action.or_else(|| self.archive_drop_refused().filter(|_| !from_archive && self.hover.is_some_and(|h| matches!(h, Hit::ArchiveCard | Hit::ArchiveList | Hit::ArchiveRow(_)))).map(|why| format!("Can't add: {why}")));
         let tw = g.measure(&wide(&what), &g.fonts.body).max(action.as_ref().map_or(0.0, |a| g.measure(&wide(a), &g.fonts.body)));
@@ -1510,7 +2218,7 @@ impl App {
                 g.text(&[0xE8D5], &g.fonts.body_icons, ir, rgb(FOLDER_TINT), Align::Center);
             }
         } else {
-            g.text(&[if n == 1 { 0xE91B } else { 0xE8B3 }], &g.fonts.body_icons, ir, rgb(raised.icon), Align::Center);
+            g.text(&[if n == 1 { 0xE91B } else { 0xF809 }], &g.fonts.body_icons, ir, rgb(raised.icon), Align::Center);
         }
         g.push_clip(rect(fr.left, fr.top, fr.right - fr.left - 10.0, fr.bottom - fr.top));
         g.text(&wide(&what), &g.fonts.body, rect(fr.left + 34.0, fr.top + 7.0, fr.right - fr.left - 44.0, 16.0), rgb(raised.text), Align::Left);
@@ -1520,22 +2228,6 @@ impl App {
         g.pop_clip();
         g.pop_fade();
         moving
-    }
-}
-
-/// A generic waveform: bars of set heights, centred in `r` (an audio file's icon in the explorer's rows).
-fn draw_wave_icon(g: &Gfx, r: D2D_RECT_F, colour: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
-    const BARS: [f32; 7] = [0.3, 0.62, 1.0, 0.5, 0.82, 0.42, 0.24];
-    let side = (r.right - r.left).min(r.bottom - r.top).min(64.0);
-    let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
-    let h = side * 0.62;
-    let pitch = side * 0.62 / BARS.len() as f32;
-    let bar = (pitch * 0.55).max(1.5);
-    let x0 = cx - pitch * BARS.len() as f32 / 2.0 + (pitch - bar) / 2.0;
-    for (i, k) in BARS.iter().enumerate() {
-        let bh = (h * k).max(bar);
-        let x = g.snap(x0 + i as f32 * pitch);
-        g.fill_round(rect(x, cy - bh / 2.0, bar, bh), bar / 2.0, colour);
     }
 }
 
@@ -1593,17 +2285,106 @@ pub(super) struct RowLook {
     pub moving_picture: bool,
     /// Audio shows a plain waveform icon, not the file's own waveform.
     pub is_audio: bool,
-    /// Text, PDFs and audio show Looker's red icon for the type, not a picture.
+    /// Text, documents, audio and archives show Windows' icon for the type, not a picture (2026-11-11; archives
+    /// 2026-12-13: a zip is its zipped folder icon, not the first picture inside).
     pub is_text: bool,
+}
+
+/// Comic book archives keep their cover as their picture.
+const COMIC_EXTS: [&str; 3] = ["cbz", "cbr", "cb7"];
+
+/// An archive shown by the zip icon rather than a picture inside: any but a comic book.
+fn plain_archive(path: &Path) -> bool {
+    format::of_path(path) == format::Format::Archive && !path.extension().is_some_and(|e| COMIC_EXTS.iter().any(|c| e.eq_ignore_ascii_case(c)))
 }
 
 pub(super) fn row_look(r: &explorer::Row, icon_h: f32) -> RowLook {
     let f = (r.kind == Kind::Image).then(|| format::of_path(&r.path));
     let is_video = matches!(f, Some(format::Format::Video | format::Format::Audio));
+    let plain_archive = f.is_some() && plain_archive(&r.path);
     RowLook {
         badge: is_video && icon_h >= video::BADGE_MIN_H,
         moving_picture: matches!(f, Some(format::Format::Video | format::Format::Gif)),
         is_audio: f == Some(format::Format::Audio),
-        is_text: matches!(f, Some(format::Format::Text | format::Format::Pdf | format::Format::Audio)),
+        is_text: plain_archive || matches!(f, Some(format::Format::Text | format::Format::Pdf | format::Format::Docx | format::Format::Slides | format::Format::Sheet | format::Format::Audio)),
     }
+}
+
+/// The explorer card's `frame` less the preview's `band` cut out of its bottom: the part above it and those either
+/// side of it.
+fn card_parts(frame: D2D_RECT_F, bands: &[D2D_RECT_F]) -> Vec<D2D_RECT_F> {
+    if bands.is_empty() {
+        return vec![frame];
+    }
+    // Columns between every band edge, each running down to the top of the band under it (or the frame's bottom).
+    let mut xs = vec![frame.left, frame.right];
+    for b in bands {
+        xs.push(b.left.clamp(frame.left, frame.right));
+        xs.push(b.right.clamp(frame.left, frame.right));
+    }
+    xs.sort_by(|a, b| a.total_cmp(b));
+    xs.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+    xs.windows(2)
+        .filter(|w| w[1] - w[0] >= 0.01)
+        .flat_map(|w| {
+            let mid = (w[0] + w[1]) / 2.0;
+            // Down the column, the frame between the bands (a pane's band sits at its own bottom, panes under it).
+            let mut bs: Vec<&D2D_RECT_F> = bands.iter().filter(|b| b.left <= mid && mid <= b.right).collect();
+            bs.sort_by(|a, b| a.top.total_cmp(&b.top));
+            let mut out = Vec::new();
+            let mut y = frame.top;
+            for b in bs {
+                if b.top > y + 0.01 {
+                    out.push(D2D_RECT_F { left: w[0], top: y, right: w[1], bottom: b.top });
+                }
+                y = y.max(b.bottom);
+            }
+            if frame.bottom > y + 0.01 {
+                out.push(D2D_RECT_F { left: w[0], top: y, right: w[1], bottom: frame.bottom });
+            }
+            out
+        })
+        .collect()
+}
+
+/// The room a Storage drive's row takes under its name for its space bar, and the bar's height.
+const DRIVE_BAR_ROOM: f32 = 8.0;
+const DRIVE_BAR_H: f32 = 4.0;
+/// The name's capitals' height (Inter's at the body size, about 0.73 em) and the gap from them down to the bar: the
+/// two are centred in the row as one block.
+const DRIVE_CAP_H: f32 = 9.0;
+const DRIVE_BAR_GAP: f32 = 5.0;
+
+/// A sidebar row that's a drive with a space bar: its root (Storage's own drive rows, not their folders, phones or
+/// mapped network drives, which sit under Network; no optical drives).
+fn drive_bar(it: &super::explorer::SideItem) -> Option<PathBuf> {
+    if it.depth != 1 || !it.node.as_ref().is_some_and(|k| k.starts_with("d:")) {
+        return None;
+    }
+    let SideTarget::Place(Place::Folder(p)) = &it.target else { return None };
+    crate::drivespace::has_bar(p).then(|| p.clone())
+}
+
+/// A drive's space bar: the used share filled over a faint track, in the accent while there's room, yellow when
+/// there's not much left, red when there's barely any (`drivespace::level`). Just the track until the figures come.
+/// `alpha`: its opacity (folding away).
+fn draw_drive_bar(g: &Gfx, r: D2D_RECT_F, space: Option<(u64, u64)>, alpha: f32) {
+    if r.right - r.left < 8.0 || alpha <= 0.0 {
+        return;
+    }
+    let t = theme::t();
+    let radius = DRIVE_BAR_H / 2.0;
+    g.fill_round(r, radius, gfx::rgba(t.text, alpha * if t.dark { 0.12 } else { 0.10 }));
+    let Some((free, total)) = space.filter(|&(_, total)| total > 0) else { return };
+    let used = (total - free) as f64 / total as f64;
+    let w = ((r.right - r.left) as f64 * used) as f32;
+    if w <= 0.0 {
+        return;
+    }
+    let colour = match crate::drivespace::level(free, total) {
+        crate::drivespace::Level::Fine => t.accent,
+        crate::drivespace::Level::Low => if t.dark { 0xF2C94C } else { 0xB88700 },
+        crate::drivespace::Level::Critical => if t.dark { 0xE5484D } else { 0xC4262B },
+    };
+    g.fill_round(rect(r.left, r.top, w.max(DRIVE_BAR_H), DRIVE_BAR_H), radius, gfx::rgba(colour, alpha));
 }

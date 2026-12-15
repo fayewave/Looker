@@ -55,8 +55,23 @@ fn exe_icon() {
         group.extend_from_slice(&(i as u16 + 1).to_le_bytes());
     }
     entry(&mut res, 14, 1, 0x1030, &group);
+    // RT_MANIFEST 1: paths past 260 characters (with LongPathsEnabled, on by default since Windows 11) reach the
+    // Win32 file calls WIC, the shell and the codec DLLs make; Rust's std::fs already handles them itself.
+    entry(&mut res, 24, 1, 0x1030, MANIFEST.as_bytes());
 
     let path = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("looker-icon.res");
     std::fs::write(&path, res).expect("write looker-icon.res");
-    println!("cargo:rustc-link-arg-bins={}", path.display());
+    // Every target, the tests too (they check long paths through the manifest).
+    println!("cargo:rustc-link-arg={}", path.display());
 }
+
+const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security><requestedPrivileges><requestedExecutionLevel level="asInvoker" uiAccess="false"/></requestedPrivileges></security>
+  </trustInfo>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings><longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware></windowsSettings>
+  </application>
+</assembly>
+"#;

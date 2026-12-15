@@ -331,15 +331,6 @@ pub fn migrate_sizes(styles: &mut [SubStyle]) {
     }
 }
 
-/// `base`, or "base 2", "base 3"... whichever no style has yet.
-pub fn unique_name(styles: &[SubStyle], base: &str) -> String {
-    let taken = |n: &str| styles.iter().any(|s| s.name.eq_ignore_ascii_case(n));
-    if !taken(base) {
-        return base.to_string();
-    }
-    (2..).map(|i| format!("{base} {i}")).find(|n| !taken(n)).unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,8 +373,6 @@ mod tests {
     #[test]
     fn names_and_keys() {
         let p = presets();
-        assert_eq!(unique_name(&p, "Looker"), "Looker 2");
-        assert_eq!(unique_name(&p, "Mine"), "Mine");
         let mut a = p[0].clone();
         let k = a.key();
         a.name = "Renamed".into();

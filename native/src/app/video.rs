@@ -10,7 +10,7 @@
 //! Keys (agreed with the author): Space, or a click on the video, plays/pauses (a click flashes a
 //! play or pause in the middle); a double-click undoes the click and resets the zoom when zoomed or panned, else
 //! goes in or out of fullscreen; K pauses; L plays, then 2x, 4x; J slows back down, then plays
-//! backwards (2x, 4x again; L slows that, then plays forwards); `,` / `.` step a picture; Shift+Left/Right jump 5 s; M mutes; Up/Down (when the explorer isn't shown) and
+//! backwards (2x, 4x again; L slows that, then plays forwards); `,` / `.` step a picture; Shift+Left/Right jump 5 s (Left/Right alone go to the previous/next file); M mutes; Up/Down (when the explorer isn't shown) and
 //! the wheel over the video change the volume (Ctrl+wheel zooms).
 
 use std::cell::RefCell;
@@ -29,7 +29,7 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FO
 /// The hardware device couldn't be made: videos play from the CPU on WARP rather than wait for it.
 pub(super) static HW_FAILED: AtomicBool = AtomicBool::new(false);
 
-/// What a jump (Shift+arrow; J and L for sound) moves.
+/// What a jump (Shift+Left/Right; J and L for sound) moves. Left/Right alone go to the previous/next file.
 const JUMP_US: i64 = 5_000_000;
 /// The bar fades this long after the pointer last moved, while the video plays.
 const BAR_IDLE: Duration = Duration::from_millis(2500);
@@ -55,7 +55,7 @@ const RESUME_CAP: usize = 200;
 const FLASH: Duration = Duration::from_millis(450);
 const FLASH_D: f32 = 84.0;
 const FLASH_R: f32 = 18.0;
-/// Which the flash shows (Segoe's play and pause code points, though it draws them as shapes).
+/// Which the flash shows (the play and pause code points, though it draws them as shapes).
 const PLAY_GLYPH: u16 = 0xE768;
 const PAUSE_GLYPH: u16 = 0xE769;
 
@@ -146,9 +146,6 @@ impl VideoView {
 #[derive(Default)]
 struct Stats {
     pictures: u32,
-    /// Vsyncs that passed without a frame drawn, while playing.
-    missed: u32,
-    last: Option<Instant>,
     convert_ms: f64,
     convert_max_ms: f64,
 }
@@ -184,6 +181,39 @@ fn monitor_hz(hwnd: HWND) -> Option<f64> {
     }
     HZ.set(Some((mon.0 as isize, hz, Instant::now())));
     Some(hz)
+}
+
+/// Waits for the next vblank of the monitor the window is on, as a presented frame would (`Present(1)`), without
+/// drawing one: the pause between a video's pictures. False when it couldn't (no output found, or the wait returned
+/// at once): the caller draws a frame instead, so a failing wait can never spin the UI thread.
+pub(super) fn wait_vblank(hwnd: HWND) -> bool {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput};
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+    thread_local! {
+        static OUTPUT: RefCell<Option<(isize, IDXGIOutput)>> = const { RefCell::new(None) };
+    }
+    let mon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }.0 as isize;
+    let output = OUTPUT.with(|o| {
+        if let Some(out) = o.borrow().as_ref().filter(|(m, _)| *m == mon).map(|(_, out)| out.clone()) {
+            return Some(out);
+        }
+        // Every adapter's outputs: the monitor may hang off another GPU than the one drawing.
+        let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
+        let found = (0..).map_while(|a| unsafe { factory.EnumAdapters1(a) }.ok()).find_map(|adapter| {
+            (0..).map_while(|i| unsafe { adapter.EnumOutputs(i) }.ok()).find(|out| unsafe { out.GetDesc() }.is_ok_and(|d| d.Monitor.0 as isize == mon))
+        })?;
+        *o.borrow_mut() = Some((mon, found.clone()));
+        Some(found)
+    });
+    let Some(output) = output else { return false };
+    let t = Instant::now();
+    let ok = unsafe { output.WaitForVBlank() }.is_ok();
+    if !ok {
+        OUTPUT.with(|o| *o.borrow_mut() = None);
+    }
+    // A vblank can fall a moment after the call, but a return under a quarter of a millisecond may be a wait that
+    // doesn't wait: that time a frame is drawn (its Present waits), so this never spins.
+    ok && t.elapsed() >= Duration::from_micros(250)
 }
 
 /// When the frame being drawn now reaches the screen (the next vblank of the monitor the window is on), the
@@ -222,6 +252,15 @@ fn next_vblank(g: &Gfx, hwnd: HWND) -> (Instant, Duration, &'static str) {
 }
 
 impl VideoView {
+    /// A parked preview band's video (`App::video_frame_can_wait`): not playing, or its next picture isn't due by
+    /// `at`. Sound in a band is due every vsync (its playhead's pace is only known while it's the one drawn).
+    pub(super) fn can_wait(&self, at: Instant) -> bool {
+        match self.player.as_ref().filter(|_| !self.failed) {
+            Some(p) if p.animating() => !p.is_audio() && !p.picture_due(at),
+            _ => true,
+        }
+    }
+
     /// Textures die with their device: so does the player's decoder (its surfaces are on it), reopened where it was.
     pub(super) fn device_lost(&mut self) {
         self.conv = None;
@@ -277,17 +316,7 @@ struct BarLayout {
     stop: Option<D2D_RECT_F>,
     /// A motion photo's Motion toggle, at the far left (back to photo mode).
     motion: Option<D2D_RECT_F>,
-    /// An audio file's bar only (VEIL Transient's, at the top): previous and next file, Loop, the title and format
-    /// lines on the left, and the time on the right.
-    prev: Option<D2D_RECT_F>,
-    next: Option<D2D_RECT_F>,
-    looping: Option<D2D_RECT_F>,
-    title: Option<D2D_RECT_F>,
-    clock: Option<D2D_RECT_F>,
 }
-
-/// The audio bar's height: the title and format lines, the seek bar, the buttons.
-pub(super) const AUDIO_BAR_H: f32 = 12.0 + 40.0 + 6.0 + 18.0 + 4.0 + BAR_BTN + 10.0;
 
 /// The bar's timecode: minutes, seconds and the picture within the second, "01:05:12", or "1:02:03:12" for a video
 /// an hour or longer (to see each picture while stepping through). `fps` 0: no pictures part.
@@ -485,9 +514,8 @@ impl App {
         let s = &v.stats;
         if s.pictures > 0 {
             crate::trace::mark(format!(
-                "video: UI drew {} pictures, {} vsyncs missed while playing; picture to texture {:.2} ms average, {:.2} max",
+                "video: UI drew {} pictures; picture to texture {:.2} ms average, {:.2} max",
                 s.pictures,
-                s.missed,
                 s.convert_ms / s.pictures as f64,
                 s.convert_max_ms
             ));
@@ -537,8 +565,51 @@ impl App {
     /// Frames are moving, the player is still coming up, or a preview is on its way: draw again next vsync.
     pub(super) fn video_animating(&self) -> bool {
         self.video.as_ref().is_some_and(|v| {
-            !v.failed && (v.flash.is_some() || v.subs.busy || v.player.as_ref().is_none_or(|p| p.animating()) || v.scrub.as_ref().is_some_and(|s| s.sent != Some(s.at) || !s.exact) || v.preview.as_ref().is_some_and(|p| p.busy()))
+            !v.failed && (v.flash.is_some() || v.player.is_none() || v.scrub.as_ref().is_some_and(|s| s.sent != Some(s.at) || !s.exact))
         })
+    }
+
+    /// Playing, or the first picture still to come: a frame only when the next picture is due
+    /// (`video_frame_can_wait`), the vsyncs between waited out without drawing.
+    pub(super) fn video_playing_frames(&self) -> bool {
+        self.video.as_ref().is_some_and(|v| !v.failed && v.player.as_ref().is_some_and(|p| p.animating()))
+    }
+
+    /// Subtitles or the hover preview still on their threads: looked at again on the poll timer (`TIMER_POLL`).
+    pub(super) fn video_waiting(&self) -> bool {
+        self.video.as_ref().is_some_and(|v| !v.failed && (v.subs.busy || v.preview.as_ref().is_some_and(|p| p.busy())))
+    }
+
+    /// A frame for the video alone may wait: its next picture isn't due by the coming vsync (nothing else asked for
+    /// a frame: see `App::paint`).
+    pub(super) fn video_frame_can_wait(&self) -> bool {
+        let Some(g) = self.gfx.as_ref() else { return false };
+        let (at, _, source) = next_vblank(g, self.hwnd);
+        if source == "none" {
+            return false;
+        }
+        let own = match self.video.as_ref().filter(|v| !v.failed).and_then(|v| v.player.as_ref()) {
+            Some(p) if p.animating() && p.is_audio() => !self.audio_due(p, at),
+            Some(p) if p.animating() => !p.picture_due(at),
+            _ => true,
+        };
+        // Another preview band's video too (it drew every vsync before).
+        own && self.dual.as_ref().is_none_or(|d| d.bands.iter().enumerate().all(|(j, b)| !self.band_shown(j) || b.preview.video_can_wait(at)))
+    }
+
+    /// Sound playing alone: by `at` its playhead will have moved a device pixel on the waveform or the seek bar, or
+    /// 1/30 s gone by (its clock shows hundredths), since the last frame (which drew every vsync before:
+    /// 2026-12-15, performance audit).
+    fn audio_due(&self, p: &Engine, at: Instant) -> bool {
+        const CLOCK_STEP_US: f64 = 1e6 / 30.0;
+        let Some((drawn, mut us_per_px)) = self.audio_pace.get() else { return true };
+        if let Some(r) = self.hits.rect_of(Hit::VideoSeek) {
+            let w = ((r.right - r.left) * self.scale()).max(1.0) as f64;
+            us_per_px = us_per_px.min(p.duration().max(0) as f64 / w);
+        }
+        let ahead = at.saturating_duration_since(Instant::now()).as_micros() as i64;
+        let pos = p.position() + ahead;
+        (pos - drawn).abs() as f64 >= us_per_px.clamp(1.0, CLOCK_STEP_US)
     }
 
     /// Before the frame begins (Direct2D isn't mid-draw): opens the player once the device is right, and turns
@@ -555,12 +626,21 @@ impl App {
         self.sync_motion();
         self.sync_video();
         let slideshow = self.slideshow.running;
-        // A slideshow plays every video (to its end, without looping).
-        let (volume, muted, autoplay) = (self.settings.video_volume, self.sound_off(), self.settings.video_autoplay || slideshow);
+        // Videos and audio open paused: played by hand in the preview (2026-11-17; GIFs still animate, as the
+        // viewer's). A slideshow plays every video (to its end, without looping). A Looker View window plays each
+        // file it shows at once, as the viewer always has: opened from the explorer or Windows, or stepped to.
+        let (volume, muted, autoplay) = (self.settings.video_volume, self.sound_off(), slideshow || self.view_only);
         let (loop_secs, resume_on) = (self.settings.video_loop_secs, self.settings.video_resume);
         let mut toast = None;
+        let vouched = self.host_vouches();
         let Some(v) = self.video.as_mut().filter(|v| !v.failed) else { return };
         if v.player.is_none() {
+            // The player's decoder is a decode host's session (mediahost.rs), so it opens at once; only a file that
+            // already crashed one is refused.
+            if vouched == Some(false) {
+                v.failed = true;
+                return;
+            }
             // The first ~200 ms after launch draw on WARP: wait for the hardware device to decode on its GPU.
             if !v.audio && g.is_warp() && !HW_FAILED.load(Ordering::Relaxed) {
                 return;
@@ -587,6 +667,16 @@ impl App {
             v.player = Some(p);
         }
         let p = v.player.as_mut().unwrap();
+        // Its decoder crashed in its decode host (mediahost.rs): the player goes, and the viewer says so (the file is
+        // set aside: draw_cant_display).
+        if p.crashed() {
+            v.failed = true;
+            v.player = None;
+            self.viewer.shown = None;
+            self.viewer.error = Some(crate::decodehost::CRASHED.into());
+            self.invalidate();
+            return;
+        }
         match p.poll_open() {
             None => {}
             Some(Err(_)) => {
@@ -634,19 +724,8 @@ impl App {
         }
         // The picture for the vsync this frame will be shown at: picked by the clock at that moment, not at
         // whenever this frame happened to start (which wanders, and at 165 Hz flipped pictures a vsync early or late).
+        // (Frames come only when a picture is due, not every vsync: pictures shown late are the player's "skipped".)
         let (shown_at, period, timing) = next_vblank(g, self.hwnd);
-        if p.playing() {
-            let now = Instant::now();
-            if let Some(last) = v.stats.last {
-                let gap = now.duration_since(last).as_secs_f64() / period.as_secs_f64();
-                if gap > 1.5 {
-                    v.stats.missed += (gap - 1.0).round() as u32;
-                }
-            }
-            v.stats.last = Some(now);
-        } else {
-            v.stats.last = None;
-        }
         let Some(due) = p.due(shown_at) else { return };
         let Some(info) = p.info() else { return };
         // The display size, scaled by how the picture compares with the size the headers gave (a 1080p stream can
@@ -808,13 +887,26 @@ impl App {
         }
     }
 
-    /// A double-click on the video: its first click's play/pause undone (and its flash dropped), then back to fit
-    /// when zoomed or panned, else into or out of fullscreen.
-    pub(super) fn video_double_click(&mut self) {
+    /// A double-click on the video at (`x`, `y`): its first click's play/pause undone (and its flash dropped), then
+    /// Viewer's "Double-click a video": full screen (back to fit first when zoomed or panned), or
+    /// between fit and 100 % as a photo's.
+    pub(super) fn video_double_click(&mut self, x: f32, y: f32) {
         self.video_toggle_play();
         if let Some(v) = self.video.as_mut() {
             v.flash = None;
         }
+        if self.settings.dblclick_video_zoom {
+            let (ax, ay) = self.zoom_anchor(x, y);
+            self.view.toggle_fit_actual(ax, ay);
+            self.after_zoom();
+        } else {
+            self.fit_or_fullscreen();
+        }
+        self.invalidate();
+    }
+
+    /// A double-click's full screen: back to fit when zoomed or panned, else into or out of full screen.
+    pub(super) fn fit_or_fullscreen(&mut self) {
         if self.view.has_content() && !self.view.at_fit_position() {
             self.view.fit();
             self.after_zoom();
@@ -824,7 +916,7 @@ impl App {
         self.invalidate();
     }
 
-    /// The click's play/pause: a dark rounded square with a solid play (rounded, as Segoe's) or pause, fading out.
+    /// The click's play/pause: a dark rounded square with a solid play (rounded) or pause, fading out.
     pub(super) fn draw_video_flash(&mut self, g: &Gfx) {
         let area = self.image_area();
         // The middle of where the video fits (above the bar's band).
@@ -1041,10 +1133,9 @@ impl App {
         self.bar_layout(g).map(|l| (l.bar, l.radius))
     }
 
+    /// A video's bar, and an audio file's too (the same bar at the bottom; it was across the top,
+    /// after VEIL Transient's, with previous, next and Loop buttons and a big clock).
     fn bar_layout(&self, g: &Gfx) -> Option<BarLayout> {
-        if self.audio_shown() {
-            return self.audio_bar_layout(g);
-        }
         // Its own margin off the status row, not the photo's pad as well (its band spaces the video off it).
         let mut a = self.image_area();
         a.bottom += self.preview_pad();
@@ -1122,65 +1213,7 @@ impl App {
         let cy = y + btn / 2.0;
         let track = rect(tl, cy - SLIDER_H / 2.0, (tr - tl).max(1.0), SLIDER_H);
         let seek = rect(tl - 6.0, bar.top, (tr - tl).max(1.0) + 12.0, h);
-        Some(BarLayout { bar, radius: (h / 2.0).min(10.0), play, times, track, seek, mute, volume, settings, full, stop, motion, prev: None, next: None, looping: None, title: None, clock: None })
-    }
-
-    /// An audio file's bar, as VEIL Transient's: across the top of the photo area, the title and format top left and
-    /// the time top right, the seek bar the whole width under them, then previous, play, stop, next and Loop on
-    /// the left and the speaker with the volume on the right.
-    fn audio_bar_layout(&self, g: &Gfx) -> Option<BarLayout> {
-        let a = self.image_area();
-        let margin = 12.0;
-        let (ml, mr) = ((margin - self.left_inset()).max(0.0), (margin - self.right_inset()).max(0.0));
-        let x = g.snap(a.left + ml);
-        let w = g.snap(a.right - mr) - x;
-        if w < 200.0 || a.bottom - a.top < AUDIO_BAR_H + 40.0 {
-            return None;
-        }
-        let bar = rect(x, g.snap(a.top), w, AUDIO_BAR_H);
-        let pad = 14.0;
-        let btn = BAR_BTN;
-        let (l, r) = (bar.left + pad, bar.right - pad);
-        let clock_w = 150.0;
-        let clock = rect(r - clock_w, bar.top + 12.0, clock_w, 40.0);
-        let title = rect(l, bar.top + 12.0, (clock.left - 16.0 - l).max(0.0), 40.0);
-        let cy = clock.bottom + 6.0 + 9.0;
-        let track = rect(l, cy - SLIDER_H / 2.0, r - l, SLIDER_H);
-        let seek = rect(l - 6.0, cy - 9.0, r - l + 12.0, 18.0);
-        let y = cy + 9.0 + 4.0;
-        let mut at = l;
-        let mut next_btn = |gap: f32| {
-            let b = rect(at, y, btn, btn);
-            at += btn + gap;
-            b
-        };
-        let prev = next_btn(4.0);
-        let play = next_btn(4.0);
-        let stop = next_btn(4.0);
-        let next = next_btn(12.0);
-        let looping = next_btn(0.0);
-        let volume = rect(r - VOLUME_W - 40.0, y, VOLUME_W + 40.0, btn);
-        let mute = rect(volume.left - 4.0 - btn, y, btn, btn);
-        let fits = mute.left > looping.right + 8.0;
-        Some(BarLayout {
-            bar,
-            radius: 10.0,
-            play: Some(play),
-            times: None,
-            track,
-            seek,
-            mute: fits.then_some(mute),
-            volume: fits.then_some(volume),
-            settings: None,
-            full: None,
-            stop: Some(stop),
-            prev: Some(prev),
-            next: Some(next),
-            looping: Some(looping),
-            title: Some(title),
-            clock: Some(clock),
-            motion: None,
-        })
+        Some(BarLayout { bar, radius: (h / 2.0).min(10.0), play, times, track, seek, mute, volume, settings, full, stop, motion })
     }
 
     /// Stop: paused, back at the start.
@@ -1266,7 +1299,7 @@ impl App {
             let fg = button(self, Hit::MotionBadge, r, ui::Kind::Toggle(true));
             super::motionphoto::draw_mark(g, (r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, fg);
         }
-        let glyph = if ended { 0xE72C } else if playing { 0xE769 } else { 0xE768 };
+        let glyph = if ended { 0xF800 } else if playing { 0xE769 } else { 0xE768 };
         if let Some(r) = l.play {
             // The app's boxed buttons and toggles, as the toolbar's.
             let fg = button(self, Hit::VideoPlay, r, ui::Kind::Standard);
@@ -1275,29 +1308,6 @@ impl App {
         if let Some(r) = l.stop {
             let fg = button(self, Hit::VideoStop, r, ui::Kind::Standard);
             g.text(&[0xE71A], &g.fonts.icons, r, fg, Align::Center);
-        }
-        if let Some(r) = l.prev {
-            let fg = button(self, Hit::AudioPrev, r, ui::Kind::Standard);
-            g.text(&[0xE892], &g.fonts.icons, r, fg, Align::Center);
-        }
-        if let Some(r) = l.next {
-            let fg = button(self, Hit::AudioNext, r, ui::Kind::Standard);
-            g.text(&[0xE893], &g.fonts.icons, r, fg, Align::Center);
-        }
-        if let Some(r) = l.looping {
-            let on = self.player_ref().is_some_and(|p| p.looping());
-            let fg = button(self, Hit::AudioLoop, r, ui::Kind::Toggle(on));
-            g.text(&[0xE8EE], &g.fonts.icons, r, fg, Align::Center);
-        }
-        if let Some(r) = l.title {
-            let (title, line) = self.audio_title_lines();
-            g.text(&wide(&title), &g.fonts.title, rect(r.left, r.top, r.right - r.left, 22.0), rgb(raised.text), Align::Left);
-            g.text_tabular(&wide(&line), &g.fonts.caption, rect(r.left, r.top + 22.0, r.right - r.left, 16.0), rgb(raised.label), Align::Left);
-        }
-        if let Some(r) = l.clock {
-            let now = if ended { dur } else { pos };
-            g.text_tabular(&wide(&super::audio::precise_us(now)), &g.fonts.title, rect(r.left, r.top, r.right - r.left, 22.0), rgb(raised.text), Align::Right);
-            g.text_tabular(&wide(&format!("of {}", super::audio::precise_us(dur))), &g.fonts.caption, rect(r.left, r.top + 22.0, r.right - r.left, 16.0), rgb(raised.label), Align::Right);
         }
 
         let long = dur >= 3_600_000_000;
@@ -1398,7 +1408,7 @@ impl App {
         }
         if let Some(r) = l.full {
             let fg = button(self, Hit::VideoFullscreen, r, ui::Kind::Standard);
-            // Segoe's back-to-window in fullscreen, full screen otherwise.
+            // Back to window in fullscreen, full screen otherwise.
             let glyph = if self.fullscreen.is_some() { 0xE73F } else { 0xE740 };
             g.text(&[glyph], &g.fonts.icons, r, fg, Align::Center);
         }
@@ -1408,7 +1418,7 @@ impl App {
         }
 
         // Over the seek bar: the time there, and a picture of it once the preview decoder has one.
-        if live && over && dur > 0 && !audio {
+        if live && over && dur > 0 {
             let mx = if scrubbing { px } else { self.mouse.0.clamp(l.track.left, l.track.right) };
             let at = if scrubbing { pos } else { (((mx - l.track.left) / (l.track.right - l.track.left).max(1.0)) as f64 * dur as f64) as i64 };
             self.draw_seek_preview(g, &l, mx, at, long);
@@ -1617,9 +1627,6 @@ impl App {
         match h {
             Hit::VideoPlay => self.video_toggle_play(),
             Hit::VideoStop => self.video_stop(),
-            Hit::AudioPrev => self.step(-1),
-            Hit::AudioNext => self.step(1),
-            Hit::AudioLoop => self.toggle_video_loop(),
             Hit::VideoMute => self.toggle_mute(),
             Hit::VideoFullscreen => self.toggle_fullscreen(),
             Hit::VideoSettings => self.toggle_settings_menu(),
@@ -1641,6 +1648,12 @@ impl App {
             entries.push(ui::Entry::Sub(Some(0xEC4A), format!("Speed: {}", name(speed)), rows));
         }
         entries.push(menus::check(menus::Action::ToggleVideoLoop, "Loop", looping));
+        // An audio file's waveform or spectrogram, off until picked.
+        let graph = self.audio_graph_entries();
+        if !graph.is_empty() {
+            entries.push(ui::Entry::Separator);
+            entries.extend(graph);
+        }
         // The tracks and subtitles, as the right-click menu has them.
         let tracks = self.track_entries();
         if !tracks.is_empty() {
@@ -1805,8 +1818,7 @@ impl App {
         let Some(r) = self.hits.rect_of(Hit::VideoTime) else { return };
         let entries = self.time_display_entries();
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((menus::MenuKind::VideoTime, ui::Menu::below(g, entries, r, rect(0.0, 0.0, w, h))));
+        self.menu = Some((menus::MenuKind::VideoTime, ui::Menu::below(g, entries, r, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -1820,8 +1832,7 @@ impl App {
         let Some(r) = self.hits.rect_of(Hit::VideoSettings) else { return };
         let entries = self.video_settings_entries();
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((menus::MenuKind::VideoSettings, ui::Menu::below(g, entries, r, rect(0.0, 0.0, w, h))));
+        self.menu = Some((menus::MenuKind::VideoSettings, ui::Menu::below(g, entries, r, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -1844,6 +1855,10 @@ macro_rules! both {
 }
 
 impl Engine {
+    pub(super) fn crashed(&self) -> bool {
+        both!(self, p => p.crashed())
+    }
+
     pub(super) fn is_audio(&self) -> bool {
         matches!(self, Engine::Audio(_))
     }
@@ -1864,6 +1879,10 @@ impl Engine {
     }
     pub(super) fn animating(&self) -> bool {
         both!(self, p => p.animating())
+    }
+    /// A video's next picture is due by `at` (`Player::picture_due`); sound alone draws every vsync (its playhead).
+    fn picture_due(&self, at: Instant) -> bool {
+        if let Engine::Video(p) = self { p.picture_due(at) } else { true }
     }
     pub(super) fn playing(&self) -> bool {
         both!(self, p => p.playing())
@@ -1955,7 +1974,7 @@ fn chapter_label(c: &Chapter, i: usize, at: &str) -> String {
 
 /// The bar's own hits: the pointer over them keeps it up, and the photo's clicks and drags don't apply.
 pub(super) fn is_bar_hit(h: Hit) -> bool {
-    matches!(h, Hit::VideoBar | Hit::VideoPlay | Hit::VideoStop | Hit::AudioPrev | Hit::AudioNext | Hit::AudioLoop | Hit::VideoSeek | Hit::VideoMute | Hit::VideoVolume | Hit::VideoSettings | Hit::VideoTime | Hit::VideoFullscreen)
+    matches!(h, Hit::VideoBar | Hit::VideoPlay | Hit::VideoStop | Hit::VideoSeek | Hit::VideoMute | Hit::VideoVolume | Hit::VideoSettings | Hit::VideoTime | Hit::VideoFullscreen)
 }
 
 #[cfg(test)]

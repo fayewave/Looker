@@ -21,8 +21,13 @@ use crate::ui::{Entry, Menu, MenuItem, TextField};
 pub(super) enum Step {
     Move(Vec<(PathBuf, PathBuf)>),
     Copy(Vec<(PathBuf, PathBuf)>),
-    NewFolder(PathBuf),
+    /// A new folder, or (true) a new empty file.
+    NewFolder(PathBuf, bool),
     Rename(PathBuf, PathBuf),
+    /// Several renamed at once (app/batchrename.rs).
+    RenameMany(Vec<(PathBuf, PathBuf)>),
+    /// Shortcuts made (Alt-drag, a right-drag's menu): each target and its `.lnk`.
+    Shortcuts(Vec<(PathBuf, PathBuf)>),
 }
 
 impl Step {
@@ -31,8 +36,10 @@ impl Step {
         match self {
             Step::Move(_) => "move",
             Step::Copy(_) => "copy",
-            Step::NewFolder(_) => "new folder",
-            Step::Rename(..) => "rename",
+            Step::NewFolder(_, false) => "new folder",
+            Step::NewFolder(_, true) => "new file",
+            Step::Rename(..) | Step::RenameMany(_) => "rename",
+            Step::Shortcuts(_) => "shortcuts",
         }
     }
 }
@@ -50,15 +57,32 @@ pub(super) fn group_glyph(g: Group) -> u16 {
     }
 }
 
+/// The item locked (a Looker Pro one in free Looker: dimmed, with Pro's star) when `locked`.
+pub(super) fn locked_if(mut e: Entry<Action>, locked: bool) -> Entry<Action> {
+    if let Entry::Item(i) = &mut e {
+        i.locked = locked;
+    }
+    e
+}
+
 pub(super) fn item(action: Action, glyph: u16, label: &str, accel: Option<&'static str>, enabled: bool) -> Entry<Action> {
-    Entry::Item(MenuItem { icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel, check: None, enabled, current: false })
+    Entry::Item(MenuItem { locked: false, icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel, check: None, enabled, current: false })
 }
 
 fn clipboard_has_files() -> bool {
-    unsafe { windows::Win32::System::DataExchange::IsClipboardFormatAvailable(windows::Win32::System::Ole::CF_HDROP.0 as u32).is_ok() }
+    use windows::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
+    unsafe {
+        // Files, or shell items (a phone's, copied in Looker or Explorer).
+        IsClipboardFormatAvailable(windows::Win32::System::Ole::CF_HDROP.0 as u32).is_ok()
+            || IsClipboardFormatAvailable(RegisterClipboardFormatW(windows::core::w!("Shell IDList Array"))).is_ok()
+    }
 }
 
 impl App {
+    pub(super) fn record_step(&mut self, step: Step, origin: Origin) {
+        self.record(step, origin);
+    }
+
     fn record(&mut self, step: Step, origin: Origin) {
         let e = &mut self.explorer;
         match origin {
@@ -77,7 +101,9 @@ impl App {
         if paths.is_empty() {
             return;
         }
-        fileops::spawn(self.hwnd, false, move || Done::Transferred(fileops::transfer(&paths, &dest, copy, Origin::User)));
+        // An STA: Windows' copy engine shows its progress window and asks about name clashes, owned by ours.
+        let owner = Some(self.hwnd.0 as isize);
+        fileops::spawn(self.hwnd, true, move || Done::Transferred(fileops::transfer(&paths, &dest, copy, Origin::User, owner)));
     }
 
     fn on_transferred(&mut self, t: Transfer) {
@@ -95,6 +121,9 @@ impl App {
         let dest = t.pairs.first().and_then(|(_, to)| to.parent()).map(explorer::folder_name).unwrap_or_default();
         let verb = if t.copy { "copy" } else { "move" };
         let msg = match t.origin {
+            // Cancelled in Windows' progress window: what went before stays (and can be undone).
+            _ if t.stopped && n == 0 => String::new(),
+            _ if t.stopped => format!("Stopped after {} {}", if t.copy { "copying" } else { "moving" }, items(n)),
             Origin::User if t.copy => format!("Copied {} to {dest}", items(n)),
             Origin::User => format!("Moved {} to {dest}", items(n)),
             Origin::Undo => format!("Undid the {verb}"),
@@ -115,7 +144,7 @@ impl App {
         match t.failed.first() {
             Some((p, why)) if n == 0 => self.show_toast(format!("Couldn't {verb} {}: {why}", explorer::folder_name(p)), false),
             Some(_) => self.show_toast(format!("{msg} ({} couldn't)", t.failed.len()), false),
-            None if n > 0 => self.show_toast(msg, false),
+            None if !msg.is_empty() => self.show_toast(msg, false),
             None => {}
         }
         self.explorer_refresh();
@@ -127,11 +156,21 @@ impl App {
     /// Ctrl+C / Ctrl+X: the selection onto the clipboard as files. Cut rows show faded until they're pasted
     /// or something else goes on the clipboard.
     pub(super) fn explorer_clip(&mut self, cut: bool) {
+        // Recycled items leave the bin by Restore (their files there have the bin's own names).
+        if self.explorer.place == Some(Place::RecycleBin) {
+            self.show_toast("Restore items to use them again", false);
+            return;
+        }
         let paths = self.explorer.targets();
         if paths.is_empty() {
             return;
         }
-        match clipboard::set_files(self.hwnd, &paths, cut) {
+        let set = if paths.iter().any(|p| p.to_string_lossy().starts_with("::")) {
+            clipboard::set_shell_items(&paths)
+        } else {
+            clipboard::set_files(self.hwnd, &paths, cut)
+        };
+        match set {
             Some(seq) => {
                 self.explorer.cut = cut.then(|| (paths.iter().map(|p| explorer::norm(p)).collect(), seq));
                 self.show_toast(format!("{} {}", if cut { "Cut" } else { "Copied" }, items(paths.len())), false);
@@ -142,7 +181,7 @@ impl App {
 
     /// Ctrl+V: the clipboard's files into the folder showing (or `into`): a copy copies, a cut moves.
     pub(super) fn explorer_paste(&mut self, into: Option<PathBuf>) {
-        let Some(dest) = into.or_else(|| self.explorer.folder()) else {
+        let Some(dest) = into.or_else(|| self.write_dest()) else {
             self.show_toast("Open a folder to paste into", false);
             return;
         };
@@ -158,34 +197,43 @@ impl App {
     /// Del: the selection to the Recycle Bin, after asking (one item asks as the viewer's Delete does).
     pub(super) fn explorer_delete(&mut self) {
         let paths = self.explorer.targets();
+        if self.explorer.place == Some(Place::RecycleBin) {
+            self.ask_delete_forever(paths);
+            return;
+        }
         match paths.len() {
             0 => {}
             1 => self.confirm_delete_path(paths[0].clone(), true),
+            _ if !self.settings.confirm_recycle => self.recycle_many(paths, None),
             n => {
                 let body = format!("Move these {n} items to the Recycle Bin?");
                 let buttons = vec![ui::DialogButton::new("Delete", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
-                self.open_dialog_ui(actions::DialogKind::DeleteMany(paths), ui::Dialog::new(format!("Delete {n} items"), body, buttons, 1, true));
+                self.open_dialog_ui(actions::DialogKind::DeleteMany(paths), ui::Dialog::new(format!("Delete {n} items"), body, buttons, 0, true));
             }
         }
     }
 
-    pub(super) fn recycle_many(&mut self, paths: Vec<PathBuf>, undo_copy: Option<(Vec<(PathBuf, PathBuf)>, Origin)>) {
+    pub(super) fn recycle_many(&mut self, paths: Vec<PathBuf>, undo: Option<(Vec<(PathBuf, PathBuf)>, Origin, bool)>) {
         let owner = self.hwnd.0 as isize;
         fileops::spawn(self.hwnd, true, move || {
             let paths = paths.into_iter().map(|p| { let ok = fileops::recycle(&p, owner); (p, ok) }).collect();
-            Done::RecycledMany { paths, undo_copy }
+            Done::RecycledMany { paths, undo }
         });
     }
 
-    fn on_recycled_many(&mut self, paths: Vec<(PathBuf, bool)>, undo_copy: Option<(Vec<(PathBuf, PathBuf)>, Origin)>) {
+    fn on_recycled_many(&mut self, paths: Vec<(PathBuf, bool)>, undo: Option<(Vec<(PathBuf, PathBuf)>, Origin, bool)>) {
         let gone = paths.iter().filter(|(_, ok)| *ok).count();
         for (p, ok) in paths {
             if ok {
                 self.on_recycled(p, true);
             }
         }
-        match undo_copy {
-            Some((pairs, origin)) => {
+        match undo {
+            Some((pairs, origin, true)) => {
+                self.record(Step::Shortcuts(pairs), origin);
+                self.show_toast("Undid the shortcuts", false);
+            }
+            Some((pairs, origin, false)) => {
                 self.record(Step::Copy(pairs), origin);
                 self.show_toast("Undid the copy", false);
             }
@@ -199,18 +247,82 @@ impl App {
 
     /// Ctrl+Shift+N: "New folder" in the folder showing, its name ready to type once it's listed.
     pub(super) fn explorer_new_folder(&mut self) {
-        let Some(dir) = self.explorer.folder() else {
+        let Some(dir) = self.write_dest() else {
             self.show_toast("Open a folder to make one in", false);
             return;
         };
-        fileops::spawn(self.hwnd, false, move || Done::NewFolder { path: fileops::new_folder(&dir), origin: Origin::User });
+        fileops::spawn(self.hwnd, false, move || Done::NewFolder { path: fileops::new_folder(&dir), origin: Origin::User, file: false });
+    }
+
+    /// The command row's New ▸ Text document: "New Text Document.txt" in the folder showing, its name ready to type.
+    pub(super) fn explorer_new_text_file(&mut self) {
+        let Some(dir) = self.write_dest() else {
+            self.show_toast("Open a folder to make one in", false);
+            return;
+        };
+        fileops::spawn(self.hwnd, false, move || Done::NewFolder { path: fileops::new_text_file(&dir), origin: Origin::User, file: true });
+    }
+
+    /// The command row's New: a folder or a text document.
+    pub(super) fn explorer_new_menu(&mut self, anchor: D2D_RECT_F) {
+        if matches!(self.menu, Some((MenuKind::NewItem, _))) {
+            self.close_menu();
+            return;
+        }
+        let folder = self.write_dest().is_some();
+        let e = vec![
+            item(Action::NewFolder, 0xE8F4, "Folder", Some("Ctrl+Shift+N"), folder),
+            item(Action::NewTextFile, 0xE8A5, "Text document", None, folder),
+        ];
+        self.show_menu_below(MenuKind::NewItem, e, anchor);
+    }
+
+    /// A command row button pressed (`explorer_view::COMMANDS`).
+    pub(super) fn explorer_command(&mut self, i: u8, anchor: D2D_RECT_F) {
+        match i {
+            0 => self.explorer_new_menu(anchor),
+            1 => self.explorer_clip(true),
+            2 => self.explorer_clip(false),
+            3 => self.explorer_paste(None),
+            4 => self.explorer_rename_cursor(),
+            5 => {
+                let files: Vec<PathBuf> = self.explorer.targets().into_iter().filter(|p| !p.is_dir()).collect();
+                if files.is_empty() {
+                    self.show_toast("Pick files to share", false);
+                } else {
+                    self.share(files);
+                }
+            }
+            6 => self.explorer_delete(),
+            _ => {}
+        }
+        self.invalidate();
+    }
+
+    /// Whether command `i` can act now (cheap: drawn every frame).
+    pub(super) fn explorer_command_enabled(&self, i: u8) -> bool {
+        let e = &self.explorer;
+        let bin = e.place == Some(Place::RecycleBin);
+        let n = if e.selected.is_empty() { e.cursor.as_ref().is_some_and(|c| e.index_of(c).is_some()) as usize } else { e.selected.len() };
+        match i {
+            0 => self.write_dest().is_some(),
+            1 | 2 | 5 => n > 0 && !bin,
+            3 => self.write_dest().is_some() && clipboard_has_files(),
+            4 => n >= 1 && !bin,
+            6 => n > 0,
+            _ => false,
+        }
     }
 
     /// F2: the row's name becomes a text box, the name without its extension selected (a folder: all of it).
     pub(super) fn explorer_begin_rename(&mut self, path: PathBuf) {
+        if self.explorer.place == Some(Place::RecycleBin) {
+            return;
+        }
         let Some(vi) = self.explorer.index_of(&path) else { return };
         let is_dir = self.explorer.row(vi).is_some_and(|r| r.is_folder());
-        let name = explorer::folder_name(&path);
+        // A phone's item: its name, not its shell name's last part (an object id).
+        let name = self.explorer.row(vi).filter(|r| r.is_device()).map_or_else(|| explorer::folder_name(&path), |r| r.name.clone());
         let mut edit = TextEdit::new(&name);
         let end = match name.rfind('.') {
             Some(dot) if dot > 0 && !is_dir => name[..dot].encode_utf16().count(),
@@ -222,8 +334,12 @@ impl App {
         self.explorer_focus_field(EField::Rename);
     }
 
+    /// F2 and the command row's Rename: the row's name in place, or with several picked, the batch rename card.
     pub(super) fn explorer_rename_cursor(&mut self) {
-        if let Some(p) = self.explorer.targets().first().cloned() {
+        let targets = self.explorer.targets();
+        if targets.len() > 1 {
+            self.open_batch_rename(targets);
+        } else if let Some(p) = targets.into_iter().next() {
             self.explorer_begin_rename(p);
         }
     }
@@ -259,7 +375,9 @@ impl App {
                     self.explorer.selected = [explorer::norm(&to)].into();
                 }
                 self.on_renamed(from.clone(), Ok(to.clone()));
-                self.record(Step::Rename(from, to), origin);
+                if !fileops::is_shell_name(&to) {
+                    self.record(Step::Rename(from, to), origin);
+                }
                 if origin != Origin::User {
                     self.show_toast(if origin == Origin::Undo { "Undid the rename" } else { "Redid the rename" }, false);
                 }
@@ -322,27 +440,48 @@ impl App {
     /// Does a step the other way: a move goes back, a copy's copies are recycled (or made again, redoing it),
     /// a rename goes back, a new folder is removed while it's empty (or made again).
     fn replay(&mut self, step: Step, origin: Origin) {
+        let owner = Some(self.hwnd.0 as isize);
         match step {
-            Step::Move(pairs) => fileops::spawn(self.hwnd, false, move || Done::Transferred(fileops::transfer_back(&pairs, origin))),
+            Step::Move(pairs) => fileops::spawn(self.hwnd, true, move || Done::Transferred(fileops::transfer_back(&pairs, origin, owner))),
             Step::Copy(pairs) if origin == Origin::Undo => {
                 let copies = pairs.iter().map(|(_, c)| c.clone()).collect();
-                self.recycle_many(copies, Some((pairs, origin)));
+                self.recycle_many(copies, Some((pairs, origin, false)));
             }
             Step::Copy(pairs) => {
                 let Some(dest) = pairs.first().and_then(|(_, c)| c.parent()).map(Path::to_path_buf) else { return };
                 let srcs: Vec<PathBuf> = pairs.into_iter().map(|(s, _)| s).collect();
-                fileops::spawn(self.hwnd, false, move || Done::Transferred(fileops::transfer(&srcs, &dest, true, origin)));
+                fileops::spawn(self.hwnd, true, move || Done::Transferred(fileops::transfer(&srcs, &dest, true, origin, owner)));
             }
-            Step::NewFolder(p) if origin == Origin::Undo => {
+            Step::Shortcuts(pairs) if origin == Origin::Undo => {
+                let links = pairs.iter().map(|(_, l)| l.clone()).collect();
+                self.recycle_many(links, Some((pairs, origin, true)));
+            }
+            Step::Shortcuts(pairs) => {
+                let Some(dest) = pairs.first().and_then(|(_, l)| l.parent()).map(Path::to_path_buf) else { return };
+                let targets = pairs.into_iter().map(|(t, _)| t).collect();
+                self.make_shortcuts(targets, dest, origin);
+            }
+            Step::NewFolder(p, file) if origin == Origin::Undo => {
                 fileops::spawn(self.hwnd, false, move || {
-                    let ok = fileops::remove_empty_folder(&p);
-                    Done::FolderRemoved { path: p, ok, origin }
+                    let ok = if file { fileops::remove_empty_file(&p) } else { fileops::remove_empty_folder(&p) };
+                    Done::FolderRemoved { path: p, ok, origin, file }
                 });
             }
-            Step::NewFolder(p) => {
+            Step::NewFolder(p, file) => {
                 fileops::spawn(self.hwnd, false, move || {
-                    let path = std::fs::create_dir(&p).map(|_| p).map_err(|e| format!("Couldn't make the folder again: {e}"));
-                    Done::NewFolder { path, origin }
+                    let path = if file {
+                        fileops::make_empty_file(&p)
+                    } else {
+                        std::fs::create_dir(&p).map(|_| p).map_err(|e| format!("Couldn't make the folder again: {e}"))
+                    };
+                    Done::NewFolder { path, origin, file }
+                });
+            }
+            Step::RenameMany(pairs) => {
+                let back: Vec<(PathBuf, PathBuf)> = pairs.into_iter().map(|(f, t)| (t, f)).collect();
+                fileops::spawn(self.hwnd, false, move || {
+                    let (done, failed) = fileops::rename_many(&back);
+                    Done::RenamedMany { pairs: done, failed, origin }
                 });
             }
             Step::Rename(from, to) => {
@@ -360,21 +499,25 @@ impl App {
         match done {
             Done::Transferred(t) => self.on_transferred(t),
             Done::RenamedItem { from, to, origin } => self.on_renamed_item(from, to, origin),
-            Done::RecycledMany { paths, undo_copy } => self.on_recycled_many(paths, undo_copy),
-            Done::NewFolder { path: Ok(p), origin } => {
-                self.record(Step::NewFolder(p.clone()), origin);
+            Done::RecycledMany { paths, undo } => self.on_recycled_many(paths, undo),
+            Done::NewFolder { path: Ok(p), origin, file } => {
+                if !fileops::is_shell_name(&p) {
+                    self.record(Step::NewFolder(p.clone(), file), origin);
+                }
                 match origin {
                     Origin::User => self.explorer.pending_rename = Some(p),
-                    Origin::Redo => self.show_toast("Made the folder again", false),
+                    Origin::Redo => self.show_toast(if file { "Made the file again" } else { "Made the folder again" }, false),
                     Origin::Undo => {}
                 }
                 self.explorer_refresh();
             }
             Done::NewFolder { path: Err(e), .. } => self.show_toast(e, false),
-            Done::FolderRemoved { path, ok, origin } => {
+            Done::FolderRemoved { path, ok, origin, file } => {
                 if ok {
-                    self.record(Step::NewFolder(path), origin);
-                    self.show_toast("Removed the new folder", false);
+                    self.record(Step::NewFolder(path, file), origin);
+                    self.show_toast(if file { "Removed the new file" } else { "Removed the new folder" }, false);
+                } else if file {
+                    self.show_toast("The file isn't empty any more, so it stays", false);
                 } else {
                     self.show_toast("The folder isn't empty any more, so it stays", false);
                 }
@@ -388,16 +531,14 @@ impl App {
 
     pub(super) fn show_menu(&mut self, kind: MenuKind, entries: Vec<Entry<Action>>, x: f32, y: f32) {
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((kind, Menu::open(g, entries, x, y, rect(0.0, 0.0, w, h))));
+        self.menu = Some((kind, Menu::open(g, entries, x, y, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
 
     fn show_menu_below(&mut self, kind: MenuKind, entries: Vec<Entry<Action>>, anchor: D2D_RECT_F) {
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((kind, Menu::below(g, entries, anchor, rect(0.0, 0.0, w, h))));
+        self.menu = Some((kind, Menu::below(g, entries, anchor, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -413,6 +554,16 @@ impl App {
         ]
     }
 
+    /// The favourites row and the colours for one folder that isn't the selection (a tab's, a sidebar row's): the
+    /// star's Ctrl+D is the selection's, so it isn't shown.
+    fn folder_tag_entries(&self, f: &Path) -> Vec<Entry<Action>> {
+        let mut tags = self.tag_entries(&[f.to_path_buf()]);
+        if let Some(Entry::Item(it)) = tags.first_mut() {
+            it.accel = None;
+        }
+        tags
+    }
+
     /// A row's menu (right-click): what Explorer offers for it, on the selection when it's part of one.
     pub(super) fn explorer_menu(&mut self, vi: usize, x: f32, y: f32) {
         let Some(r) = self.explorer.row(vi).cloned() else { return };
@@ -424,17 +575,47 @@ impl App {
         }
         self.explorer.cursor = Some(r.path.clone());
         let paths = self.explorer.targets();
+        let (e, skip) = self.row_entries(&r, &paths);
+        if self.explorer.place == Some(Place::RecycleBin) {
+            self.show_menu(MenuKind::Rows(paths), e, x, y);
+            return;
+        }
+        let target = crate::shellmenu::Target::Items(paths.clone(), skip.into_iter().map(String::from).collect());
+        self.show_menu_with_shell(MenuKind::Rows(paths), e, x, y, target);
+    }
+
+    /// A row's menu's own entries (`r` the row pressed, `paths` what it acts on), and the Windows verbs Looker
+    /// has its own of here (shellmenu.rs leaves them out). The command palette lists them too.
+    pub(super) fn row_entries(&self, r: &explorer::Row, paths: &[PathBuf]) -> (Vec<Entry<Action>>, Vec<&'static str>) {
+        let paths = paths.to_vec();
+        if self.explorer.place == Some(Place::RecycleBin) {
+            let open = if r.kind == Kind::Image { "Open" } else { "Preview" };
+            let e = vec![
+                item(Action::Restore, 0xE7A7, "Restore", None, true),
+                item(Action::DeleteForever, 0xE74D, "Delete permanently\u{2026}", Some("Del"), true),
+                Entry::Separator,
+                item(Action::OpenItem, 0xE8A7, open, Some("Enter"), paths.len() == 1 && !r.is_folder()),
+            ];
+            return (e, Vec::new());
+        }
         let n = paths.len();
         let single = n == 1;
         let folder = single && r.is_folder();
         let can_paste = clipboard_has_files();
         let mut e = Vec::new();
+        if single && matches!(self.explorer.place, Some(Place::Search(..))) {
+            e.push(item(Action::OpenLocation, 0xE838, "Open file location", None, true));
+            e.push(Entry::Separator);
+        }
+        // Windows' rows Looker shows its own of here (shellmenu.rs leaves out the ones it always has).
+        let mut skip: Vec<&'static str> = Vec::new();
         if single {
             match r.kind {
                 Kind::Folder | Kind::Drive => {
                     e.push(item(Action::OpenItem, 0xE8B7, "Open", Some("Enter"), true));
                     e.push(item(Action::OpenInViewer, 0xE8A7, "Open in the viewer", None, r.kind == Kind::Folder));
                     e.push(item(Action::OpenInNewTab, 0xE8A0, "Open in new tab", Some("Middle-click"), r.kind == Kind::Folder));
+                    e.push(item(Action::OpenInNewWindow, 0xE78B, "Open in new window", None, r.kind == Kind::Folder));
                     if crate::dvd::is_dvd(&r.path) {
                         e.push(item(Action::RipDvd, 0xE958, "Rip DVD\u{2026}", None, self.ripping.is_none()));
                     }
@@ -444,9 +625,10 @@ impl App {
                     // A still picture: Edit opens it in edit mode.
                     if super::edit::editable_format(&r.path) {
                         e.push(item(Action::Edit, 0xE70F, "Edit", None, true));
+                        skip.push("edit");
                     }
                 }
-                Kind::Other => e.push(item(Action::OpenItem, 0xE8A7, "Preview", None, true)),
+                Kind::Other => e.push(item(Action::OpenItem, 0xE8A7, "Open", Some("Enter"), true)),
             }
         }
         // Open with, Share and Print (shellverbs.rs), as Explorer's menu has them: files only, Open with for one
@@ -460,6 +642,7 @@ impl App {
             e.push(item(Action::Share, 0xE72D, "Share\u{2026}", None, true));
             if paths.iter().all(|p| crate::print::printable(p)) {
                 e.push(item(Action::Print, 0xE749, "Print\u{2026}", None, true));
+                skip.push("print");
             }
         }
         if single || files {
@@ -484,6 +667,21 @@ impl App {
             e.push(item(Action::ArchiveExtractTo, 0xE8DE, "Extract to\u{2026}", None, free));
             e.push(Entry::Separator);
         }
+        // Compress to ▸ (Explorer's): files and folders on a disk, not drives, phones or search's mixed folders.
+        let on_disk = paths.iter().all(|p| !fileops::is_shell_name(p)) && r.kind != Kind::Drive;
+        if on_disk {
+            use crate::imaging::archive::NewKind;
+            let free = self.extracting.is_none();
+            let locked = !crate::licence::pro();
+            let rows = vec![
+                locked_if(item(Action::Compress(NewKind::Zip), 0xF012, "ZIP file", None, free), locked),
+                locked_if(item(Action::Compress(NewKind::SevenZip), 0xF012, "7z file", None, free), locked),
+            ];
+            e.push(Entry::Sub(Some(0xF012), "Compress to".into(), rows));
+            skip.push("compress");
+        }
+        // Convert to ▸ (3.1.144.0): still pictures written again in another format beside themselves.
+        e.extend(self.convert_entry(&paths));
         let drive = r.kind == Kind::Drive;
         e.push(item(Action::Cut, 0xE8C6, "Cut", Some("Ctrl+X"), !drive));
         e.push(item(Action::CopyFiles, 0xE8C8, "Copy", Some("Ctrl+C"), !drive));
@@ -493,24 +691,45 @@ impl App {
             e.push(item(Action::Paste, 0xE77F, "Paste", Some("Ctrl+V"), can_paste && self.explorer.folder().is_some()));
         }
         e.push(Entry::Separator);
-        e.push(item(Action::Rename, 0xE8AC, "Rename", Some("F2"), single && !drive));
+        let rename = if single { "Rename".to_string() } else { format!("Rename {n} items\u{2026}") };
+        e.push(item(Action::Rename, 0xE8AC, &rename, Some("F2"), !drive));
         e.push(item(Action::Delete, 0xE74D, &if single { "Delete".to_string() } else { format!("Delete {n} items") }, Some("Del"), !drive));
         e.push(Entry::Separator);
-        e.extend(self.tag_entries(&paths));
-        e.push(Entry::Separator);
+        // Bookmark sits with the favourites star and the colours, as in a tab's menu.
         if folder {
             let marked = self.settings.is_bookmarked(&r.path);
-            e.push(item(Action::Bookmark, if marked { 0xE840 } else { 0xE718 }, if marked { "Remove bookmark" } else { "Bookmark" }, None, true));
+            e.push(item(Action::Bookmark, if marked { 0xE840 } else { 0xE718 }, if marked { "Remove bookmark" } else { "Add bookmark" }, None, true));
         }
+        e.extend(self.tag_entries(&paths));
+        e.push(Entry::Separator);
         e.push(item(Action::CopyPath, 0xE71B, "Copy path", None, single));
         e.push(item(Action::Reveal, 0xEC50, "Reveal in Explorer\u{2026}", None, true));
         e.push(item(Action::Properties, 0xE946, "Properties", None, single));
-        self.show_menu(MenuKind::Rows(paths), e, x, y);
+        (e, skip)
     }
 
     /// The list's own menu, away from any row.
     pub(super) fn explorer_bg_menu(&mut self, x: f32, y: f32) {
         self.explorer.focused = true;
+        let e = self.bg_entries();
+        match self.explorer.folder().filter(|_| self.explorer.place != Some(Place::RecycleBin)) {
+            Some(f) => self.show_menu_with_shell(MenuKind::ExplorerBg, e, x, y, crate::shellmenu::Target::Background(f)),
+            None => self.show_menu(MenuKind::ExplorerBg, e, x, y),
+        }
+    }
+
+    /// The list's own menu's entries (the command palette lists them too).
+    pub(super) fn bg_entries(&self) -> Vec<Entry<Action>> {
+        if self.explorer.place == Some(Place::RecycleBin) {
+            let any = !self.explorer.rows.is_empty();
+            return vec![
+                item(Action::RestoreAll, 0xE7A7, "Restore all items", None, any),
+                item(Action::EmptyBin, 0xE74D, "Empty Recycle Bin\u{2026}", None, any),
+                Entry::Separator,
+                item(Action::SelectAll, 0xE8B3, "Select all", Some("Ctrl+A"), any),
+                item(Action::Refresh, 0xE72C, "Refresh", Some("F5"), true),
+            ];
+        }
         let folder = self.explorer.folder().is_some();
         let undo = self.explorer.undo.last().map(|s| format!("Undo {}", s.what()));
         let redo = self.explorer.redo.last().map(|s| format!("Redo {}", s.what()));
@@ -528,8 +747,7 @@ impl App {
             e.push(Entry::Separator);
             e.push(item(Action::RipDvd, 0xE958, "Rip DVD\u{2026}", None, self.ripping.is_none()));
         }
-        e.shrink_to_fit();
-        self.show_menu(MenuKind::ExplorerBg, e, x, y);
+        e
     }
 
     /// A sidebar row's menu.
@@ -537,19 +755,46 @@ impl App {
         let items_ = self.sidebar_items();
         let Some(SideTarget::Place(p)) = items_.get(i).map(|it| it.target.clone()) else { return };
         let mut e = vec![item(Action::OpenItem, 0xE8B7, "Open", None, true)];
+        if p == Place::RecycleBin {
+            e.push(item(Action::OpenInNewTab, 0xE8A0, "Open in new tab", None, true));
+            e.push(item(Action::OpenInNewWindow, 0xE78B, "Open in new window", None, true));
+            e.push(Entry::Separator);
+            let marked = self.settings.is_bookmarked(Path::new(explorer::BIN_TARGET));
+            e.push(item(Action::Bookmark, if marked { 0xE840 } else { 0xE718 }, if marked { "Remove bookmark" } else { "Add bookmark" }, None, true));
+            e.push(item(Action::EmptyBin, 0xE74D, "Empty Recycle Bin\u{2026}", None, true));
+        }
         if let Place::Folder(f) = &p {
             e.push(item(Action::OpenInViewer, 0xE8A7, "Open in the viewer", None, true));
             e.push(item(Action::OpenInNewTab, 0xE8A0, "Open in new tab", None, true));
+            e.push(item(Action::OpenInNewWindow, 0xE78B, "Open in new window", None, true));
             e.push(Entry::Separator);
-            let marked = self.settings.is_bookmarked(f);
-            e.push(item(Action::Bookmark, if marked { 0xE840 } else { 0xE718 }, if marked { "Remove bookmark" } else { "Bookmark" }, None, true));
             e.push(item(Action::PasteInto, 0xE77F, "Paste into this folder", None, clipboard_has_files()));
+            e.push(Entry::Separator);
+            // Bookmark, the favourites star and the colours, as a folder's row and tab have them
+            // (the sidebar's folders had Bookmark alone).
+            let marked = self.settings.is_bookmarked(f);
+            e.push(item(Action::Bookmark, if marked { 0xE840 } else { 0xE718 }, if marked { "Remove bookmark" } else { "Add bookmark" }, None, true));
+            e.extend(self.folder_tag_entries(f));
             e.push(Entry::Separator);
             e.push(item(Action::CopyPath, 0xE71B, "Copy path", None, true));
             e.push(item(Action::Reveal, 0xEC50, "Reveal in Explorer\u{2026}", None, true));
             e.push(item(Action::Properties, 0xE946, "Properties", None, true));
         }
-        self.show_menu(MenuKind::Side(p), e, x, y);
+        // One of Looker's own rows (not a bookmark, a folder opened out under one, or History) can be hidden; its
+        // heading's menu shows it again.
+        if let Some((sec, _)) = self.side_entry(i).filter(|(s, _)| s.hides()) {
+            e.push(Entry::Separator);
+            // A folder dropped into the section is taken out instead.
+            let (glyph, label) = if self.side_row_added(sec, &p) { (0xE738, "Remove from sidebar") } else { (0xED1A, "Hide from sidebar") };
+            e.push(item(Action::HideSideRow(sec), glyph, label, None, true));
+        }
+        match &p {
+            Place::Folder(f) => {
+                let target = crate::shellmenu::Target::Items(vec![f.clone()], Vec::new());
+                self.show_menu_with_shell(MenuKind::Side(p.clone()), e, x, y, target);
+            }
+            _ => self.show_menu(MenuKind::Side(p), e, x, y),
+        }
     }
 
     /// The History drop-down, as VEIL Transient's: Back and Forward's places, oldest first, each with its icon,
@@ -568,8 +813,11 @@ impl App {
                     Place::Folder(_) => 0xE8B7,
                     Place::Collection(crate::explorer::Collection::Favourites) => 0xE734,
                     Place::Collection(_) => 0xE8EC,
+                    Place::RecycleBin => 0xE74D,
+                    Place::Shell(_) => 0xE8EA,
+                    Place::Search(..) => 0xE721,
                 };
-                Entry::Item(MenuItem { icon: super::explorer_view::place_icon(p), tint: None, action: Action::HistoryJump(i), glyph: Some(glyph), label: p.name(), accel: None, check: None, enabled: true, current: Some(i) == at })
+                Entry::Item(MenuItem { locked: false, icon: super::explorer_view::place_icon(p), tint: None, action: Action::HistoryJump(i), glyph: Some(glyph), label: p.name(), accel: None, check: None, enabled: true, current: Some(i) == at })
             })
             .collect();
         self.show_menu_below(MenuKind::History, e, anchor);
@@ -581,7 +829,7 @@ impl App {
         let section = if collections { explorer::SideSection::Collections } else { explorer::SideSection::Bookmarks };
         let mut places = Vec::new();
         let mut e = Vec::new();
-        for it in self.sidebar_items() {
+        for it in self.sidebar_items().iter().cloned() {
             match &it.target {
                 SideTarget::Header(s) => {
                     if *s == section {
@@ -596,11 +844,11 @@ impl App {
                     let current = self.explorer.place.as_ref().is_some_and(|q| q.same(p));
                     let (glyph, tint) = if it.glyph == 0xE8B7 { (0xE8D5, Some(super::explorer::FOLDER_TINT)) } else { (it.glyph, it.tint) };
                     // Windows' icons, as the sidebar's (the bookmarks had the plain glyph).
-                    e.push(Entry::Item(MenuItem { icon: super::explorer_view::place_icon(p), tint, action: Action::Crumb(places.len()), glyph: Some(glyph), label: it.label.clone(), accel: None, check: None, enabled: true, current }));
+                    e.push(Entry::Item(MenuItem { locked: false, icon: super::explorer_view::place_icon(p), tint, action: Action::Crumb(places.len()), glyph: Some(glyph), label: it.label.clone(), accel: None, check: None, enabled: true, current }));
                     places.push(p.clone());
                 }
                 SideTarget::Hint if !e.is_empty() => {
-                    e.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::Crumb(usize::MAX), glyph: None, label: it.label.clone(), accel: None, check: None, enabled: false, current: false }));
+                    e.push(Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::Crumb(usize::MAX), glyph: None, label: it.label.clone(), accel: None, check: None, enabled: false, current: false }));
                 }
                 _ => {}
             }
@@ -609,7 +857,7 @@ impl App {
             return;
         }
         // Bookmarking the folder listed heads the Bookmarks (it was a button of its own).
-        if let Some(f) = self.explorer.folder().filter(|_| !collections) {
+        if let Some(f) = self.bookmarkable().filter(|_| !collections) {
             let marked = self.settings.is_bookmarked(&f);
             e.insert(0, item(Action::Bookmark, if marked { 0xE738 } else { 0xE710 }, if marked { "Remove bookmark" } else { "Add bookmark" }, None, true));
             e.insert(1, Entry::Separator);
@@ -623,7 +871,7 @@ impl App {
         let v = &self.explorer.look;
         let folder = self.explorer.folder().is_some();
         let ticked = |action, glyph, label: &str, on: bool, enabled: bool| {
-            Entry::Item(MenuItem { icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel: None, check: Some(on), enabled, current: false })
+            Entry::Item(MenuItem { locked: false, icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel: None, check: Some(on), enabled, current: false })
         };
         let mut e = vec![Entry::Heading("Folders and files".into())];
         for g in Group::ALL {
@@ -631,14 +879,16 @@ impl App {
         }
         e.push(Entry::Separator);
         // Column view lists each folder alone.
-        e.push(ticked(Action::ToggleSubfolders, 0xE8B7, "Include subfolders", v.subfolders, folder && v.layout == Layout::List));
-        let h = v.height;
-        e.push(Entry::Stepper(crate::ui::Stepper {
-            label: "Height".into(),
-            value: if h == 1 { "1 row".into() } else { format!("{h} rows") },
-            dec: (h > 1).then_some(Action::RowHeight(h - 1)),
-            inc: (h < crate::explorer::HEIGHT_MAX).then_some(Action::RowHeight(h + 1)),
-        }));
+        e.push(ticked(Action::ToggleSubfolders, 0xE8B7, "Include subfolders", v.subfolders, folder && v.layout != Layout::Columns));
+        // Every folder's, not the view's (as Explorer's): AppData, .git and the like.
+        e.push(ticked(Action::ToggleHidden, 0xE890, "Hidden files", self.settings.explorer_hidden, true));
+        // The floating counts bar at the list's bottom right: the view's, as the rest.
+        e.push(ticked(Action::ToggleStatusBar, 0xF807, "Status bar", v.status_bar, true));
+        // Every folder's (Looker Pro): the Size column adds up what's in each folder.
+        let pro = crate::licence::pro();
+        e.push(locked_if(ticked(Action::ToggleFolderSizes, 0xEDA2, "Folder sizes", self.settings.explorer_folder_sizes && pro, true), !pro));
+        // No Height stepper since 3.1.74.0: rows are one row tall (settings.rs resets old views);
+        // Ctrl+wheel's Details steps still make them taller.
         e.push(Entry::Separator);
         // Any change above is kept for this place alone ("This folder"); Save as default is the only way to change
         // what every folder shows.
@@ -656,11 +906,12 @@ impl App {
         e.push(ticked(Action::SavedView(Some(Scope::Tree)), 0xE72E, "This folder and subfolders", scope == Some(Scope::Tree), folder));
         if let Some(s) = inherited {
             let name = crate::explorer::Place::Folder(s.path.clone()).name();
-            e.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::Crumb(usize::MAX), glyph: None, label: format!("Following \u{201C}{name}\u{201D}"), accel: None, check: None, enabled: false, current: false }));
+            e.push(Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::Crumb(usize::MAX), glyph: None, label: format!("Following \u{201C}{name}\u{201D}"), accel: None, check: None, enabled: false, current: false }));
         }
         e.push(Entry::Separator);
         // Save as default also clears every saved view, so it's worth it while any exist even if this one matches.
-        let can = *v != self.settings.default_view() || self.settings.views.iter().any(|s| s.scope != Scope::Off);
+        let shown = place.map_or_else(|| v.clone(), |p| self.look_to_keep(p));
+        let can = shown != self.settings.default_view() || self.settings.views.iter().any(|s| s.scope != Scope::Off);
         e.push(item(Action::SetDefaultView, 0xE7F4, if can { "Save as default\u{2026}" } else { "Already the default" }, None, can));
         e
     }
@@ -676,38 +927,95 @@ impl App {
             self.close_menu();
             return;
         }
+        let e = self.layout_entries();
+        self.show_menu_below(MenuKind::Layout, e, anchor);
+    }
+
+    /// The Layout button's menu's entries (the command palette lists them too).
+    pub(super) fn layout_entries(&self) -> Vec<Entry<Action>> {
         let l = self.explorer.look.layout;
         let ticked = |action, glyph, label: &str, on: bool| {
-            Entry::Item(MenuItem { icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel: None, check: Some(on), enabled: true, current: false })
+            Entry::Item(MenuItem { locked: false, icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel: None, check: Some(on), enabled: true, current: false })
         };
-        let e = vec![
-            ticked(Action::Layout(Layout::List), 0xE8FD, "List", l == Layout::List),
-            ticked(Action::Layout(Layout::Columns), 0xE89A, "Columns", l == Layout::Columns),
-        ];
-        self.show_menu_below(MenuKind::Layout, e, anchor);
+        // Explorer's views, smallest to largest (Ctrl+wheel steps through them, Details' heights too), then columns.
+        use crate::explorer::IconSize;
+        let mut e = vec![Entry::Heading("View".into())];
+        for v in [
+            Layout::Icons(IconSize::ExtraLarge),
+            Layout::Icons(IconSize::Large),
+            Layout::Icons(IconSize::Medium),
+            Layout::SmallIcons,
+            Layout::Compact,
+            Layout::List,
+            Layout::Tiles,
+        ] {
+            let (label, glyph) = v.label();
+            // (Free Looker: they offer Looker Pro.)
+            e.push(locked_if(ticked(Action::Layout(v), glyph, label, l == v), v.is_grid() && !crate::licence::pro()));
+        }
+        e.push(Entry::Separator);
+        let (label, glyph) = Layout::Columns.label();
+        e.push(ticked(Action::Layout(Layout::Columns), glyph, label, l == Layout::Columns));
+        e.push(Entry::Separator);
+        e.push(Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::Layout(l), glyph: None, label: "Ctrl+wheel: smaller or bigger".into(), accel: None, check: None, enabled: false, current: false }));
+        e
+    }
+
+    /// Ctrl+Alt+arrow: the front tab split off to `side`, as its menu's Split items (free Looker: the Pro offer).
+    pub(super) fn split_front_tab(&mut self, side: super::panes::Side) {
+        if !crate::licence::pro() {
+            self.offer_pro("More than one pane");
+            return;
+        }
+        let i = self.explorer.active_tab;
+        let me = self.explorer.pane_key();
+        self.split_with(me, i, side);
     }
 
     /// A tab's menu (right-click), as VEIL Transient's: a new tab, close it, close the others; for a folder's tab also
     /// Bookmark, the favourite star and the colour labels, for that folder.
     pub(super) fn tab_menu(&mut self, i: usize, x: f32, y: f32) {
+        let e = self.tab_entries(i);
+        self.show_menu(MenuKind::Tab(i), e, x, y);
+    }
+
+    /// A tab's menu's entries (the command palette lists the front tab's too).
+    pub(super) fn tab_entries(&self, i: usize) -> Vec<Entry<Action>> {
         let n = self.explorer.tabs.len();
         let mut e = vec![
             item(Action::NewTab, 0xE710, "New tab", Some("Ctrl+T"), true),
-            item(Action::CloseTab, 0xE711, "Close tab", Some("Ctrl+W"), n > 1),
-            item(Action::CloseOtherTabs, 0xE8BB, "Close other tabs", None, n > 1),
+            item(Action::CloseTab, 0xE711, "Close tab", Some("Ctrl+W"), n > 1 || self.dual_on()),
+            item(Action::CloseOtherTabs, 0xE711, "Close other tabs", None, n > 1),
+            item(Action::ReopenClosedTab, 0xE7A7, "Reopen closed tab", Some("Ctrl+Shift+T"), !self.explorer.closed_tabs.is_empty()),
+            item(Action::MoveTabToWindow, 0xE78B, "Move to new window", None, n > 1),
+            Entry::Separator,
         ];
+        // Several panes (app/panes.rs): split this one (up to four), or send the tab to the next.
+        let panes = self.dual.as_ref().map_or(1, |d| d.order().len());
+        // (Free Looker shows them too: they offer Looker Pro.)
+        if (panes < super::panes::max_panes() || !crate::licence::pro()) && (n > 1 || panes == 1) {
+            use super::panes::Side;
+            // Hotkeys: Ctrl+Alt and the arrow towards the new pane.
+            e.push(item(Action::SplitTab(Side::Right), 0xF805, "Split right", Some("Ctrl+Alt+\u{2192}"), true));
+            e.push(item(Action::SplitTab(Side::Left), 0xF805, "Split left", Some("Ctrl+Alt+\u{2190}"), true));
+            e.push(item(Action::SplitTab(Side::Bottom), 0xF806, "Split down", Some("Ctrl+Alt+\u{2193}"), true));
+            e.push(item(Action::SplitTab(Side::Top), 0xF806, "Split up", Some("Ctrl+Alt+\u{2191}"), true));
+        }
+        if self.dual_on() {
+            e.push(item(Action::TabToOtherPane, 0xE8AB, "Move to next pane", None, true));
+        }
+        if self.tab_place(i) == Some(Place::RecycleBin) {
+            let marked = self.settings.is_bookmarked(Path::new(explorer::BIN_TARGET));
+            e.push(Entry::Separator);
+            e.push(item(Action::Bookmark, if marked { 0xE840 } else { 0xE718 }, if marked { "Remove bookmark" } else { "Add bookmark" }, None, true));
+        }
         if let Some(Place::Folder(f)) = self.tab_place(i) {
             let marked = self.settings.is_bookmarked(&f);
             e.push(Entry::Separator);
-            e.push(item(Action::Bookmark, if marked { 0xE840 } else { 0xE718 }, if marked { "Remove bookmark" } else { "Bookmark" }, None, true));
-            let mut tags = self.tag_entries(std::slice::from_ref(&f));
-            // The star's Ctrl+D is the selection's, not the tab's.
-            if let Some(Entry::Item(it)) = tags.first_mut() {
-                it.accel = None;
-            }
-            e.extend(tags);
+            e.push(item(Action::Bookmark, if marked { 0xE840 } else { 0xE718 }, if marked { "Remove bookmark" } else { "Add bookmark" }, None, true));
+            e.extend(self.folder_tag_entries(&f));
         }
-        self.show_menu(MenuKind::Tab(i), e, x, y);
+        e
     }
 
     /// A text tab's menu (right-click): the explorer tab's entries, for documents.
@@ -716,7 +1024,7 @@ impl App {
         let e = vec![
             item(Action::NewTab, 0xE710, "New tab", Some("Ctrl+T"), true),
             item(Action::CloseTab, 0xE711, "Close tab", Some("Ctrl+W"), true),
-            item(Action::CloseOtherTabs, 0xE8BB, "Close other tabs", None, n > 1),
+            item(Action::CloseOtherTabs, 0xE711, "Close other tabs", None, n > 1),
         ];
         self.show_menu(MenuKind::TextTab(i), e, x, y);
     }
@@ -736,10 +1044,10 @@ impl App {
         let mut e = vec![
             item(Action::ColShift(false), 0xE76B, "Shift column left", None, idx > 0),
             item(Action::ColShift(true), 0xE76C, "Shift column right", None, idx + 1 < cols.len()),
-            item(Action::ColFit, 0xE9A6, "Size column to fit", Some("Double-click edge"), c != ColKind::Name),
+            item(Action::ColFit, 0xF808, "Size column to fit", Some("Double-click edge"), c != ColKind::Name),
             item(Action::ColClose, 0xE711, "Close column", Some("Middle-click"), c != ColKind::Name),
             Entry::Separator,
-            item(Action::ColFitAll, 0xE9A6, "Size all columns to fit", None, true),
+            item(Action::ColFitAll, 0xF808, "Size all columns to fit", None, true),
             item(Action::ColRestore, 0xE7A7, "Restore default columns", None, true),
         ];
         e.push(Entry::Separator);
@@ -749,22 +1057,22 @@ impl App {
             for &k in kinds {
                 let shown = cols.iter().any(|(s, _)| *s == k);
                 any |= shown;
-                sub.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::ColToggle(k), glyph: None, label: k.label().into(), accel: None, check: Some(shown), enabled: k != ColKind::Name, current: false }));
+                sub.push(Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::ColToggle(k), glyph: None, label: k.label().into(), accel: None, check: Some(shown), enabled: k != ColKind::Name, current: false }));
             }
             let e_sub = &mut sub;
             // VEIL Transient's Date and Time options, under its columns: how the dates read.
             if kinds.contains(&ColKind::Modified) {
                 e_sub.push(Entry::Separator);
                 let s = &self.settings;
-                for (i, label, on) in [(0u8, "Show the date", s.date_show_date), (1, "Show the time", s.date_show_time), (2, "Two-digit year", s.date_two_digit_year), (3, "Leading zeros in the date", s.date_pad), (4, "Align times", s.date_align)] {
+                for (i, label, on) in [(0u8, "Show the date", s.date_show_date), (1, "Show the time", s.date_show_time), (2, "Two-digit year", s.date_two_digit_year), (3, "Leading zeros in the date", s.date_pad), (4, "Align times", s.date_align), (5, "24-hour time", s.date_24h)] {
                     // The date can't go while the time is off (something has to show), nor the year without the date.
                     let enabled = match i {
                         0 => s.date_show_time,
                         2 => s.date_show_date,
-                        4 => s.date_show_time,
+                        4 | 5 => s.date_show_time,
                         _ => s.date_show_date,
                     };
-                    e_sub.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::DateOption(i), glyph: None, label: label.into(), accel: None, check: Some(on), enabled, current: false }));
+                    e_sub.push(Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::DateOption(i), glyph: None, label: label.into(), accel: None, check: Some(on), enabled, current: false }));
                 }
             }
             e.push(Entry::Sub(any.then_some(0xE73E), name.into(), sub));
@@ -774,10 +1082,15 @@ impl App {
 
     /// Bookmarks the folder showing (or takes it off).
     pub(super) fn explorer_toggle_bookmark(&mut self, folder: Option<PathBuf>) {
-        let Some(f) = folder.or_else(|| self.explorer.folder()) else { return };
+        let Some(f) = folder.or_else(|| self.bookmarkable()) else { return };
         let on = self.settings.toggle_bookmark(&f);
         settings::save(&self.settings);
         self.show_toast(if on { "Bookmarked" } else { "Bookmark removed" }, false);
+    }
+
+    /// What the place showing is bookmarked as: its folder, or the Recycle Bin's `BIN_TARGET`.
+    fn bookmarkable(&self) -> Option<PathBuf> {
+        self.explorer.folder().or_else(|| self.explorer.place.as_ref().filter(|p| **p == Place::RecycleBin).and_then(explorer::bookmark_key))
     }
 
     /// Windows' own Properties window for a file or folder.
@@ -801,6 +1114,19 @@ impl App {
         };
         let first = paths.first().cloned();
         match (a, kind) {
+            (Action::OpenLocation, MenuKind::Rows(_)) => {
+                if let Some(p) = first {
+                    self.reveal_from_shell(p);
+                }
+            }
+            (Action::Restore, MenuKind::Rows(_)) => self.bin_restore(paths),
+            (Action::DeleteForever, MenuKind::Rows(_)) => self.ask_delete_forever(paths),
+            (Action::RestoreAll, _) => {
+                let all: Vec<PathBuf> = self.explorer.rows.iter().map(|r| r.path.clone()).collect();
+                self.bin_restore(all);
+            }
+            (Action::EmptyBin, _) => self.ask_empty_bin(),
+            (Action::OpenInNewTab, MenuKind::Side(Place::RecycleBin)) => self.new_tab(Some(Place::RecycleBin)),
             (Action::HistoryJump(i), _) => self.explorer_history_jump(i),
             (Action::Group(g), _) => self.set_explorer_group(g),
             (Action::OpenItem, MenuKind::Side(p)) => self.explorer_crumb(p),
@@ -811,8 +1137,12 @@ impl App {
             }
             (Action::OpenInViewer, _) => {
                 if let Some(f) = first {
-                    self.open_folder(f);
-                    self.leave_browse();
+                    // The viewer is a Looker View window's: from an explorer window, one opens on the folder.
+                    if self.view_only {
+                        self.open_folder(f);
+                    } else {
+                        self.open_folder_in_viewer_window(f);
+                    }
                 }
             }
             (Action::Edit, MenuKind::Rows(_)) => {
@@ -828,20 +1158,25 @@ impl App {
             (Action::ArchiveExtractHere, MenuKind::Rows(_)) => self.extract_archives(paths, false),
             (Action::PasteEdits(copy), MenuKind::Rows(_)) => self.paste_edits(paths, copy),
             (Action::ArchiveExtractTo, MenuKind::Rows(_)) => self.extract_archives(paths, true),
+            (Action::Compress(kind), MenuKind::Rows(_)) => self.compress(paths, kind),
+            (Action::Convert(t), MenuKind::Rows(_)) => self.convert_files(paths, t),
             (Action::Cut, _) => self.explorer_clip(true),
             (Action::CopyFiles, _) => self.explorer_clip(false),
             (Action::Paste, _) => self.explorer_paste(None),
             (Action::PasteInto, _) => self.explorer_paste(first),
+            (Action::Rename, MenuKind::Rows(_)) if paths.len() > 1 => self.open_batch_rename(paths),
             (Action::Rename, _) => {
                 if let Some(p) = first {
                     self.explorer_begin_rename(p);
                 }
             }
             (Action::Delete, _) => self.explorer_delete(),
-            (Action::Favourite, MenuKind::Tab(_)) => self.favourite_paths(paths),
-            (Action::Colour(c), MenuKind::Tab(_)) => self.colour_paths(paths, c),
+            (Action::Favourite, MenuKind::Tab(_) | MenuKind::Side(_)) => self.favourite_paths(paths),
+            (Action::Colour(c), MenuKind::Tab(_) | MenuKind::Side(_)) => self.colour_paths(paths, c),
             (Action::Favourite, _) => self.explorer_favourite(),
             (Action::Colour(c), _) => self.explorer_colour(c),
+            (Action::Bookmark, MenuKind::Side(p)) => self.explorer_toggle_bookmark(explorer::bookmark_key(&p)),
+            (Action::Bookmark, MenuKind::Tab(i)) => self.explorer_toggle_bookmark(self.tab_place(i).as_ref().and_then(explorer::bookmark_key)),
             (Action::Bookmark, _) => self.explorer_toggle_bookmark(first),
             (Action::CopyPath, _) => {
                 if let Some(p) = first {
@@ -860,6 +1195,7 @@ impl App {
                 }
             }
             (Action::Share, MenuKind::Rows(_)) => self.share(paths),
+            (Action::Shell(i), _) => self.shell_pick(i),
             (Action::Print, MenuKind::Rows(_)) => self.print(paths),
             (Action::Properties, _) => {
                 if let Some(p) = first {
@@ -867,8 +1203,9 @@ impl App {
                 }
             }
             (Action::NewFolder, _) => self.explorer_new_folder(),
+            (Action::NewTextFile, _) => self.explorer_new_text_file(),
             (Action::SelectAll, _) => self.explorer_select_all(),
-            (Action::Refresh, _) => self.explorer_refresh(),
+            (Action::Refresh, _) => self.explorer_refresh_all(),
             (Action::ColShift(right), MenuKind::Columns(i)) => self.col_shift(i, right),
             (Action::ColFit, MenuKind::Columns(i)) => self.col_fit(i),
             (Action::ColClose, MenuKind::Columns(i)) => self.col_close(i),
@@ -884,6 +1221,34 @@ impl App {
             (Action::Undo, _) => self.explorer_undo(),
             (Action::Redo, _) => self.explorer_redo(),
             (Action::ToggleSubfolders, _) => self.toggle_subfolders(),
+            (Action::ToggleHidden, _) => self.toggle_hidden(),
+            (Action::ToggleFolderSizes, _) if !crate::licence::pro() => self.offer_pro("Folder sizes"),
+            (Action::ToggleFolderSizes, _) => self.toggle_folder_sizes(),
+            (Action::ToggleSection(sec), _) => self.toggle_section(sec),
+            (Action::FilterTerm(field, i), _) => self.filter_term(field, i),
+            (Action::ClearFilterTerms, _) => self.clear_filter_terms(),
+            (Action::FilterTypesMore, _) => self.filter_types_shown += super::explorer::TYPES_MORE,
+            (Action::ClearFilterAll, _) => {
+                self.explorer.filter.edit.clear();
+                self.explorer_filter_changed();
+            }
+            (Action::ResetSectionOrder(sec), _) => self.reset_section_order(sec),
+            (Action::HideSideRow(sec), MenuKind::Side(p)) if self.side_row_added(sec, &p) => self.remove_side_row(sec, &p),
+            (Action::HideSideRow(sec), MenuKind::Side(p)) => self.hide_side_row(sec, &p),
+            (Action::ShowSideRow(i), _) => self.show_side_row(i),
+            (Action::ImportQuickAccess, _) => self.import_quick_access(),
+            (Action::ToggleDriveSpace, _) => {
+                // The bars fold away (or open out) with their rows' extra room (`draw_sidebar`'s `drive_space`).
+                self.settings.sidebar_drive_space = !self.settings.sidebar_drive_space;
+                settings::save(&self.settings);
+                self.invalidate();
+            }
+            (Action::ToggleStatusBar, _) => {
+                // Kept for the place showing, as every view change (Save as default makes it every folder's).
+                self.explorer.look.status_bar = !self.explorer.look.status_bar;
+                self.store_view();
+                self.invalidate();
+            }
             (Action::DateOption(i), _) => {
                 let s = &mut self.settings;
                 match i {
@@ -891,10 +1256,12 @@ impl App {
                     1 => s.date_show_time = !s.date_show_time,
                     2 => s.date_two_digit_year = !s.date_two_digit_year,
                     3 => s.date_pad = !s.date_pad,
-                    _ => s.date_align = !s.date_align,
+                    4 => s.date_align = !s.date_align,
+                    _ => s.date_24h = !s.date_24h,
                 }
-                super::set_date_columns(s.date_show_date, s.date_show_time, s.date_two_digit_year, s.date_pad, s.date_align);
+                super::set_date_columns(s);
                 settings::save(&self.settings);
+                self.col_fit_dates();
                 self.invalidate();
             }
             (Action::NewTab, MenuKind::Tab(i)) => {
@@ -907,12 +1274,26 @@ impl App {
             }
             (Action::CloseTab, MenuKind::Tab(i)) => self.close_tab(i),
             (Action::CloseOtherTabs, MenuKind::Tab(i)) => self.close_other_tabs(i),
+            (Action::ReopenClosedTab, _) => self.reopen_closed_tabs(),
             (Action::OpenInNewTab, _) => {
                 if let Some(f) = first.filter(|f| f.is_dir()) {
                     self.new_tab(Some(Place::Folder(f)));
                 }
             }
-            (Action::RowHeight(h), _) => self.set_row_height(h),
+            (Action::OpenInNewWindow, MenuKind::Side(p)) => self.new_window(Some(p)),
+            (Action::OpenInNewWindow, _) => {
+                if let Some(f) = first.filter(|f| f.is_dir()) {
+                    self.new_window(Some(Place::Folder(f)));
+                }
+            }
+            (Action::MoveTabToWindow, MenuKind::Tab(i)) => self.move_tab_to_window(i),
+            (Action::SplitTab(_), MenuKind::Tab(_)) if !crate::licence::pro() => self.offer_pro("More than one pane"),
+            (Action::SplitTab(side), MenuKind::Tab(i)) => {
+                self.switch_tab(i);
+                let me = self.explorer.pane_key();
+                self.split_with(me, i, side);
+            }
+            (Action::TabToOtherPane, MenuKind::Tab(i)) => self.move_to_other(i),
             (Action::SavedView(s), _) => self.set_saved_view(s),
             (Action::SetDefaultView, _) => self.confirm_default_view(),
             _ => {}

@@ -3,14 +3,14 @@
 //! minus the delay, in the UI layer (8-bit, SDR white under HDR), placed and scaled with the video's rect on
 //! screen (zoom, pan, fit):
 //!
-//! - plain text (SubRip, WebVTT, mov_text...): laid out here with DirectWrite in the subtitle style in use
-//!   (`substyle.rs`: font, colour, outline, shadow, a box behind; Looker's own look is white Inter on a dark
+//! - plain text (SubRip, WebVTT, mov_text...): laid out here with DirectWrite in the video's subtitle style
+//!   (the default from Settings > Video and audio, or the one the Subtitles menu picked for this file; `substyle.rs`: font, colour, outline, shadow, a box behind; Looker's own look is white Inter on a dark
 //!   outline and soft shadow), its italics, bold and colours kept (`Gfx::styled_text`), lifted above the
 //!   controls bar while it's up;
 //! - ASS/SSA: libass's picture of the moment, at the video rect's size in pixels, with the file's own fonts;
 //! - bitmap subtitles (PGS, VobSub, DVB): their pictures, placed on their canvas stretched over the video.
 //!
-//! The pick: what was chosen for this file before (`subs.txt` in the data dir, with its delay), else a sidecar,
+//! The pick: what was chosen for this file before (`subs.txt` in the data dir, with its delay and style), else a sidecar,
 //! else a track the file marks forced or default (`subs::pick_default`), else none. Keys (VLC's): G and H move the
 //! subtitles 10 ms earlier or later, V goes through the tracks.
 
@@ -50,6 +50,8 @@ pub(super) struct SubView {
     pub sidecars: Vec<Sidecar>,
     /// Subtitles show this much later (negative: earlier).
     pub delay_us: i64,
+    /// The style picked for this video (the Subtitles menu's, by name); None (or a name gone): the default.
+    pub style: Option<String>,
     /// Text pictures by ASS alignment (1-9).
     sprites: HashMap<u8, Sprite>,
     /// libass's last picture: the bitmap, where it sits in the frame (pixels) and the frame's size.
@@ -64,7 +66,7 @@ pub(super) struct SubView {
 
 impl Default for SubView {
     fn default() -> SubView {
-        SubView { choice: None, track: None, sidecars: Vec::new(), delay_us: 0, sprites: HashMap::new(), ass: None, pics: HashMap::new(), shown: Vec::new(), busy: false }
+        SubView { choice: None, track: None, sidecars: Vec::new(), delay_us: 0, style: None, sprites: HashMap::new(), ass: None, pics: HashMap::new(), shown: Vec::new(), busy: false }
     }
 }
 
@@ -82,27 +84,37 @@ impl SubView {
     }
 }
 
-// --- What was chosen per file: `subs.txt`, `<delay µs>\t<choice>\t<video path>` a line, newest last ---
+// --- What was chosen per file: `subs.txt`, `<delay µs>\t<choice>\t<style name>\t<video path>` a line (the style
+// empty for the default; lines before 3.1.76.0 have no style field), newest last ---
+
+/// A file's line: its path, delay, choice and style ("" = the default).
+type Memo = (PathBuf, i64, Choice, String);
 
 thread_local! {
-    static MEMORY: RefCell<Option<Vec<(PathBuf, i64, Choice)>>> = const { RefCell::new(None) };
+    static MEMORY: RefCell<Option<Vec<Memo>>> = const { RefCell::new(None) };
 }
 
 fn memory_file() -> Option<PathBuf> {
     settings::data_dir().map(|d| d.join("subs.txt"))
 }
 
-fn with_memory<R>(f: impl FnOnce(&mut Vec<(PathBuf, i64, Choice)>) -> R) -> R {
+fn with_memory<R>(f: impl FnOnce(&mut Vec<Memo>) -> R) -> R {
     MEMORY.with(|m| {
         let mut m = m.borrow_mut();
         let list = m.get_or_insert_with(|| {
             let text = memory_file().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
             text.lines()
                 .filter_map(|l| {
-                    let mut it = l.splitn(3, '\t');
-                    let delay = it.next()?.parse().ok()?;
-                    let choice = Choice::from_text(it.next()?)?;
-                    Some((PathBuf::from(it.next()?), delay, choice))
+                    // Paths hold no tabs: four fields carry a style, three are an older line.
+                    let fields: Vec<&str> = l.splitn(4, '\t').collect();
+                    let (style, path) = match fields.len() {
+                        4 => (fields[2], fields[3]),
+                        3 => ("", fields[2]),
+                        _ => return None,
+                    };
+                    let delay = fields[0].parse().ok()?;
+                    let choice = Choice::from_text(fields[1])?;
+                    Some((PathBuf::from(path), delay, choice, style.to_string()))
                 })
                 .collect()
         });
@@ -110,19 +122,20 @@ fn with_memory<R>(f: impl FnOnce(&mut Vec<(PathBuf, i64, Choice)>) -> R) -> R {
     })
 }
 
-fn remembered(video: &Path) -> Option<(i64, Choice)> {
-    with_memory(|l| l.iter().rev().find(|(p, _, _)| crate::explorer::same_path(p, video)).map(|(_, d, c)| (*d, c.clone())))
+fn remembered(video: &Path) -> Option<(i64, Choice, Option<String>)> {
+    with_memory(|l| l.iter().rev().find(|(p, ..)| crate::explorer::same_path(p, video)).map(|(_, d, c, st)| (*d, c.clone(), Some(st.clone()).filter(|st| !st.is_empty()))))
 }
 
-fn remember(video: &Path, delay: i64, choice: &Choice) {
+fn remember(video: &Path, delay: i64, choice: &Choice, style: Option<&str>) {
+    let style = style.unwrap_or("").replace(['\t', '\n', '\r'], " ");
     with_memory(|l| {
-        l.retain(|(p, _, _)| !crate::explorer::same_path(p, video));
-        l.push((video.to_path_buf(), delay, choice.clone()));
+        l.retain(|(p, ..)| !crate::explorer::same_path(p, video));
+        l.push((video.to_path_buf(), delay, choice.clone(), style));
         if l.len() > MEMORY_CAP {
             l.drain(..l.len() - MEMORY_CAP);
         }
         let Some(file) = memory_file() else { return };
-        let text: String = l.iter().map(|(p, d, c)| format!("{d}\t{}\t{}\n", c.to_text(), p.display())).collect();
+        let text: String = l.iter().map(|(p, d, c, st)| format!("{d}\t{}\t{st}\t{}\n", c.to_text(), p.display())).collect();
         let _ = std::fs::write(file, text);
     });
 }
@@ -151,8 +164,9 @@ impl App {
         let streams: Vec<subs::StreamFacts> = p.sub_tracks().iter().map(|t| (t.stream, t.lang(), t.is_default != 0, t.flags & crate::imaging::video::TRACK_FORCED != 0)).collect();
         let audio = p.audio_tracks().iter().find(|t| t.playing != 0).map(|t| t.lang()).unwrap_or_default();
         let choice = match remembered(&v.path) {
-            Some((delay, c)) => {
+            Some((delay, c, style)) => {
                 v.subs.delay_us = delay;
+                v.subs.style = style;
                 // A file chosen then gone, or a stream the file no longer has: the default instead.
                 let valid = match &c {
                     Choice::Off => true,
@@ -205,7 +219,7 @@ impl App {
         }
         self.sync_subtitle_track();
         let dest = self.video_dest();
-        let style = self.shown_sub_style().clone();
+        let style = self.video_sub_style().clone();
         let percent = style.size.round() as u32;
         let bar = self.video.as_ref().and_then(|v| v.bar_top);
         let Some(v) = self.video.as_mut() else { return };
@@ -359,32 +373,70 @@ impl App {
             }
         }
         e.push(ui::Entry::Separator);
-        e.push(ui::Entry::Item(ui::MenuItem { icon: None, tint: None, action: Action::SubAdd, glyph: Some(0xE8E5), label: "Add subtitle file\u{2026}".into(), accel: None, check: None, enabled: true, current: false }));
+        e.push(ui::Entry::Item(ui::MenuItem { locked: false, icon: None, tint: None, action: Action::SubAdd, glyph: Some(0xE8E5), label: "Add subtitle file\u{2026}".into(), accel: None, check: None, enabled: true, current: false }));
         e.push(ui::Entry::Separator);
         e.push(ui::Entry::Heading(subs::delay_text(v.subs.delay_us).replace("Subtitle delay", "Delay")));
-        let item = |a: Action, label: &str, accel: Option<&'static str>, enabled: bool| ui::Entry::Item(ui::MenuItem { icon: None, tint: None, action: a, glyph: None, label: label.into(), accel, check: None, enabled, current: false });
+        let item = |a: Action, label: &str, accel: Option<&'static str>, enabled: bool| ui::Entry::Item(ui::MenuItem { locked: false, icon: None, tint: None, action: a, glyph: None, label: label.into(), accel, check: None, enabled, current: false });
         e.push(item(Action::SubDelay(-1), "Earlier", Some("G"), true));
         e.push(item(Action::SubDelay(1), "Later", Some("H"), true));
         e.push(item(Action::SubDelay(0), "Reset delay", None, v.subs.delay_us != 0));
         e.push(ui::Entry::Separator);
         e.push(ui::Entry::Heading("Style".into()));
+        let picked = self.video_style_index();
         for (i, st) in self.settings.subtitle_styles.iter().enumerate() {
-            e.push(check(Action::SubStyle(i), &st.name, i == self.settings.subtitle_style));
+            e.push(check(Action::SubStyle(i), &st.name, i == picked));
         }
-        e.push(ui::Entry::Item(ui::MenuItem { icon: None, tint: None, action: Action::SubStyles, glyph: Some(0xE790), label: "Customise styles\u{2026}".into(), accel: None, check: None, enabled: true, current: false }));
+        e.push(ui::Entry::Item(ui::MenuItem { locked: false, icon: None, tint: None, action: Action::SubStyles, glyph: Some(0xE790), label: "Customise styles\u{2026}".into(), accel: None, check: None, enabled: true, current: false }));
         e
     }
 
-    /// The Subtitles menu's style `i` picked: in use at once, said in a toast.
+    /// The Subtitles menu's style `i` picked: this video's from now on (remembered for the file; the default
+    /// stays), said in a toast.
     pub(super) fn pick_subtitle_style(&mut self, i: usize) {
-        if i >= self.settings.subtitle_styles.len() {
+        if !self.set_video_style(i) {
             return;
         }
-        self.settings.subtitle_style = i;
-        settings::save(&self.settings);
-        let name = self.settings.sub_style().name.clone();
+        let name = self.settings.subtitle_styles[i].name.clone();
         self.show_video_toast(format!("Subtitle style: {name}"));
         self.invalidate();
+    }
+
+    /// Style `i` for the video showing (none: false), remembered for its file. The default style is kept as
+    /// "the default", so the video follows it if the default changes.
+    pub(super) fn set_video_style(&mut self, i: usize) -> bool {
+        let Some(st) = self.settings.subtitle_styles.get(i) else { return false };
+        let style = (i != self.settings.subtitle_style_default).then(|| st.name.clone());
+        let Some(v) = self.video.as_mut() else { return false };
+        v.subs.style = style;
+        if let Some(c) = &v.subs.choice {
+            remember(&v.path, v.subs.delay_us, c, v.subs.style.as_deref());
+        }
+        true
+    }
+
+    /// The style the video's subtitles are in: its own (picked by name), else the default.
+    pub(super) fn video_style_index(&self) -> usize {
+        let s = &self.settings;
+        let own = self.video.as_ref().and_then(|v| v.subs.style.as_deref()).and_then(|n| s.subtitle_styles.iter().position(|st| st.name == n));
+        own.unwrap_or(s.subtitle_style_default).min(s.subtitle_styles.len() - 1)
+    }
+
+    /// What the subtitles are drawn in: the styles card's style (its draft too) while the card is up, else the
+    /// video's.
+    pub(super) fn video_sub_style(&self) -> &SubStyle {
+        if self.styles_shown() {
+            return self.shown_sub_style();
+        }
+        &self.settings.subtitle_styles[self.video_style_index()]
+    }
+
+    /// A style renamed: the video showing keeps it.
+    pub(super) fn video_style_renamed(&mut self, old: &str, new: &str) {
+        let Some(v) = self.video.as_mut().filter(|v| v.subs.style.as_deref() == Some(old)) else { return };
+        v.subs.style = Some(new.to_string());
+        if let Some(c) = &v.subs.choice {
+            remember(&v.path, v.subs.delay_us, c, v.subs.style.as_deref());
+        }
     }
 
     /// Shows `choice` (the menu, V, a file added): remembered for this file.
@@ -396,7 +448,7 @@ impl App {
                 v.subs.sidecars.push(sidecar_for(f));
             }
         }
-        remember(&v.path, v.subs.delay_us, &choice);
+        remember(&v.path, v.subs.delay_us, &choice, v.subs.style.as_deref());
         v.subs.choice = Some(choice);
         self.show_video_toast(label);
         self.invalidate();
@@ -434,7 +486,7 @@ impl App {
         let Some(v) = self.video.as_mut() else { return };
         v.subs.delay_us = if step == 0 { 0 } else { v.subs.delay_us + step as i64 * DELAY_STEP_US };
         let choice = v.subs.choice.clone().unwrap_or(Choice::Off);
-        remember(&v.path, v.subs.delay_us, &choice);
+        remember(&v.path, v.subs.delay_us, &choice, v.subs.style.as_deref());
         let text = subs::delay_text(v.subs.delay_us);
         self.show_video_toast(text);
         self.invalidate();

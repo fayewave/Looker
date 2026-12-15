@@ -2,8 +2,8 @@
 //! does (the titles from VIDEO_TS.IFO's title table, each title's program chains, cells, chapters, audio and
 //! subpicture streams from its VTS_nn_0.IFO) and plays a title's cells off its VOB files as one MPEG program
 //! stream for `imaging::video::rip`. Angle blocks take angle 1, and interleaved cells are walked unit by unit
-//! through the DSI packets, as libdvdnav does. Only unencrypted discs: a title whose packs are CSS-scrambled is
-//! refused (`Title::scrambled`), Looker carries no libdvdcss.
+//! through the DSI packets, as libdvdnav does. A title whose packs are CSS-scrambled (`scrambled`) is read through
+//! a libdvdcss the user added (`Disc::css`, `dvdcss.rs`; Looker carries none), from a disc in a drive only.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -19,6 +19,28 @@ pub struct Disc {
     /// The volume label of a disc, else the name of the folder above VIDEO_TS: the default file name.
     pub name: String,
     pub titles: Vec<Title>,
+    /// Set for a copy-protected disc: its VOBs are read through libdvdcss, decrypted.
+    pub css: Option<Decrypt>,
+}
+
+/// How a protected disc is read: the user's libdvdcss, and what it opens (a drive, "D:"; a disc image in tests).
+pub struct Decrypt {
+    pub lib: std::sync::Arc<crate::dvdcss::Library>,
+    pub target: String,
+}
+
+impl Disc {
+    /// "D:" when the disc is a drive's (VIDEO_TS at a drive's root), the only kind libdvdcss can decrypt: a folder
+    /// copied off a disc has lost the keys.
+    pub fn drive(&self) -> Option<String> {
+        let above = self.root.parent()?;
+        if above.parent().is_some() {
+            return None;
+        }
+        let s = above.to_string_lossy();
+        let b = s.as_bytes();
+        (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':').then(|| s[..2].to_ascii_uppercase())
+    }
 }
 
 pub struct Title {
@@ -280,7 +302,7 @@ pub fn open(path: &Path) -> io::Result<Disc> {
     if titles.is_empty() {
         return Err(bad("This DVD has no titles Looker can read"));
     }
-    Ok(Disc { name: disc_name(&root), root, titles })
+    Ok(Disc { name: disc_name(&root), root, titles, css: None })
 }
 
 fn read_title(ifo: &Ifo, number: usize, e: &TitleEntry) -> io::Result<Title> {
@@ -500,25 +522,54 @@ fn lang_name(three: &str) -> &'static str {
 
 // --- Reading a title ---
 
-/// A title set's VOBs (VTS_nn_1.VOB ...) as one run of sectors.
+/// A title set's VOBs (VTS_nn_1.VOB ...) as one run of sectors: read as files, or off the disc through libdvdcss.
 struct Vobs {
-    files: Vec<(File, u64)>, // each and its size in sectors
+    files: Vec<(Part, u64)>, // each and its size in sectors
+    css: Option<crate::dvdcss::Handle>,
+}
+
+enum Part {
+    File(File),
+    /// Its first sector on the disc.
+    Disc(u32),
 }
 
 impl Vobs {
-    fn open(root: &Path, vts: u8) -> io::Result<Vobs> {
+    fn open(disc: &Disc, vts: u8) -> io::Result<Vobs> {
+        if let Some(d) = &disc.css {
+            return Vobs::open_css(d, vts);
+        }
         let mut files = Vec::new();
         for i in 1..=9 {
-            let p = root.join(format!("VTS_{vts:02}_{i}.VOB"));
+            let p = disc.root.join(format!("VTS_{vts:02}_{i}.VOB"));
             // Shared for delete, as Looker's other readers: the user can still move things around.
             let Ok(f) = std::fs::OpenOptions::new().read(true).share_mode(7).open(&p) else { break };
             let n = f.metadata()?.len() / SECTOR as u64;
-            files.push((f, n));
+            files.push((Part::File(f), n));
         }
         if files.is_empty() {
             return Err(bad(&format!("VTS_{vts:02}_1.VOB is missing")));
         }
-        Ok(Vobs { files })
+        Ok(Vobs { files, css: None })
+    }
+
+    /// The VOBs found in the disc's UDF file system, the title set's key found at the first (as libdvdread does).
+    fn open_css(d: &Decrypt, vts: u8) -> io::Result<Vobs> {
+        let mut h = crate::dvdcss::Handle::open(d.lib.clone(), &d.target)?;
+        let mut files = Vec::new();
+        {
+            let mut read = |n: u32, b: &mut [u8]| h.read(n, b, false);
+            let vol = crate::udf::Volume::open(&mut read)?;
+            for i in 1..=9 {
+                let Some(e) = vol.find(&mut read, &format!("VIDEO_TS/VTS_{vts:02}_{i}.VOB"))? else { break };
+                files.push((Part::Disc(e.sector), e.len / SECTOR as u64));
+            }
+        }
+        let Some(&(Part::Disc(first), _)) = files.first() else {
+            return Err(bad(&format!("VTS_{vts:02}_1.VOB is missing")));
+        };
+        h.key_at(first)?;
+        Ok(Vobs { files, css: Some(h) })
     }
 
     fn read(&mut self, mut lsn: u64, buf: &mut [u8]) -> io::Result<()> {
@@ -535,11 +586,19 @@ impl Vobs {
             }) else {
                 return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "past the end of the title's VOBs"));
             };
-            let (f, n) = &mut self.files[i];
+            let (part, n) = &mut self.files[i];
             let within = lsn - base;
             let take = ((*n - within) as usize * SECTOR).min(buf.len() - done);
-            f.seek(SeekFrom::Start(within * SECTOR as u64))?;
-            f.read_exact(&mut buf[done..done + take])?;
+            match part {
+                Part::File(f) => {
+                    f.seek(SeekFrom::Start(within * SECTOR as u64))?;
+                    f.read_exact(&mut buf[done..done + take])?;
+                }
+                Part::Disc(first) => {
+                    let h = self.css.as_mut().expect("a disc's VOBs come with its handle");
+                    h.read(*first + within as u32, &mut buf[done..done + take], true)?;
+                }
+            }
             done += take;
             lsn += (take / SECTOR) as u64;
         }
@@ -566,7 +625,7 @@ pub struct TitleReader {
 impl TitleReader {
     pub fn new(disc: &Disc, t: &Title) -> io::Result<TitleReader> {
         Ok(TitleReader {
-            vobs: Vobs::open(&disc.root, t.vts)?,
+            vobs: Vobs::open(disc, t.vts)?,
             cells: t.cells.clone(),
             cell: 0,
             pos: 0,
@@ -696,6 +755,8 @@ pub fn scrambled(disc: &Disc, t: &Title) -> io::Result<bool> {
     let data = match r.sample(1024) {
         Ok(d) => d,
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Err(e),
+        // Read through libdvdcss: its own error says more.
+        Err(e) if disc.css.is_some() => return Err(e),
         Err(_) => return Ok(true),
     };
     Ok(data.chunks_exact(SECTOR).any(|s| {
@@ -703,15 +764,38 @@ pub fn scrambled(disc: &Disc, t: &Title) -> io::Result<bool> {
     }))
 }
 
-/// The message for a copy-protected disc.
-pub const PROTECTED: &str = "This DVD is copy-protected (CSS): Looker can only rip unprotected discs.";
+/// A copy-protected disc in a drive, with no libdvdcss added: app/rip.rs offers to add one.
+pub const PROTECTED: &str = "This DVD is copy-protected.";
+/// A copy-protected disc copied to a folder: its keys stayed on the disc.
+pub const PROTECTED_COPY: &str = "This copy of a DVD is still copy-protected, and it can only be decrypted from the disc itself. Put the disc in a drive and rip it from there.";
+/// libdvdcss opened the disc but the sectors still came out scrambled.
+pub const NOT_DECRYPTED: &str = "libdvdcss couldn't decrypt this DVD.";
+
+/// Gets a disc ready to rip: an unprotected one as it is, a protected one in a drive through `lib` (libdvdcss),
+/// checked by its longest title. Err(PROTECTED) means it needs libdvdcss.
+pub fn prepare(disc: &mut Disc, lib: Option<std::sync::Arc<crate::dvdcss::Library>>) -> Result<(), String> {
+    let main = disc.titles.iter().position(|t| t.duration_ms == disc.titles.iter().map(|t| t.duration_ms).max().unwrap_or(0)).unwrap_or(0);
+    match scrambled(disc, &disc.titles[main]) {
+        Ok(false) => return Ok(()),
+        Ok(true) => {}
+        Err(e) => return Err(format!("Couldn't read the DVD: {e}")),
+    }
+    let Some(target) = disc.drive() else { return Err(PROTECTED_COPY.into()) };
+    let Some(lib) = lib else { return Err(PROTECTED.into()) };
+    disc.css = Some(Decrypt { lib, target });
+    match scrambled(disc, &disc.titles[main]) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(NOT_DECRYPTED.into()),
+        Err(e) => Err(format!("Couldn't decrypt the DVD: {e}")),
+    }
+}
 
 /// Rips title `t` to `out` (MP4: H.264 + AAC; else Matroska with every stream copied). Blocks. `done` counts the
 /// title's bytes read, against `t.bytes()`; `cancel` set non-zero stops it. A failed or cancelled rip leaves no
 /// file behind.
 pub fn rip(disc: &Disc, t: &Title, out: &Path, mp4: bool, cancel: &std::sync::atomic::AtomicI32, done: &std::sync::atomic::AtomicU64) -> Result<(), String> {
     if scrambled(disc, t).map_err(|e| e.to_string())? {
-        return Err(PROTECTED.into());
+        return Err(if disc.css.is_some() { NOT_DECRYPTED } else { PROTECTED }.into());
     }
     let spec = crate::imaging::video::RipSpec {
         out,
@@ -795,6 +879,34 @@ mod tests {
             }
             println!("  cells {:?}", t.cells);
         }
+    }
+
+    /// `LOOKER_DVD=<VIDEO_TS folder> LOOKER_DVD_ISO=<the same disc as a UDF image> LOOKER_DVDCSS=<a libdvdcss>
+    /// cargo test -- --ignored --nocapture reads_through_libdvdcss`: every title read through libdvdcss off the image
+    /// gives the folder's bytes, and the longest rips to MKV in %TEMP%.
+    #[test]
+    #[ignore]
+    fn reads_through_libdvdcss() {
+        let p = std::env::var("LOOKER_DVD").expect("LOOKER_DVD");
+        let lib = crate::dvdcss::load_for_test(Path::new(&std::env::var("LOOKER_DVDCSS").expect("LOOKER_DVDCSS"))).unwrap();
+        println!("libdvdcss {:?}", lib.version);
+        let plain = open(Path::new(&p)).unwrap();
+        let mut css = open(Path::new(&p)).unwrap();
+        css.css = Some(Decrypt { lib, target: std::env::var("LOOKER_DVD_ISO").expect("LOOKER_DVD_ISO") });
+        for (a, b) in plain.titles.iter().zip(&css.titles) {
+            let (mut x, mut y) = (Vec::new(), Vec::new());
+            TitleReader::new(&plain, a).unwrap().read_to_end(&mut x).unwrap();
+            TitleReader::new(&css, b).unwrap().read_to_end(&mut y).unwrap();
+            println!("Title {}: {} bytes", a.number, x.len());
+            assert!(!x.is_empty() && x == y, "title {}", a.number);
+            assert!(!scrambled(&css, b).unwrap());
+        }
+        let t = css.titles.iter().max_by_key(|t| t.duration_ms).unwrap();
+        let out = unique_path(&std::env::temp_dir(), "looker-css-test", "mkv");
+        let r = rip(&css, t, &out, false, &std::sync::atomic::AtomicI32::new(0), &std::sync::atomic::AtomicU64::new(0));
+        println!("{} -> {r:?}", out.display());
+        assert!(r.is_ok());
+        let _ = std::fs::remove_file(&out);
     }
 
     /// `LOOKER_DVD=<VIDEO_TS folder> cargo test --release -- --ignored --nocapture rips_titles`: the longest title

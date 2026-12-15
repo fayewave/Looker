@@ -77,7 +77,13 @@ unsafe fn color_profile(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode) -
         let mut contexts: Vec<Option<IWICColorContext>> = (0..count).map(|_| f.CreateColorContext().ok()).collect();
         frame.GetColorContexts(&mut contexts, &mut count).ok()?;
         let ctx = contexts.into_iter().flatten().next()?;
-        if ctx.GetType().ok()? == WICColorContextExifColorSpace && ctx.GetExifColorSpace().ok()? == 1 {
+        if ctx.GetType().ok()? == WICColorContextExifColorSpace {
+            return (ctx.GetExifColorSpace().ok()? != 1).then_some(ctx);
+        }
+        // An embedded sRGB profile (cameras, exports): nothing to convert either.
+        let mut bytes = vec![0u8; 16 << 10];
+        let mut n = 0u32;
+        if ctx.GetProfileBytes(&mut bytes, &mut n).is_ok() && super::hdr::icc_is_srgb(&bytes[..(n as usize).min(bytes.len())]) {
             return None;
         }
         Some(ctx)
@@ -121,7 +127,7 @@ unsafe fn copy_all(src: &IWICBitmapSource) -> Result<(u32, u32, Vec<u8>)> {
 /// and images with transparency get their alpha copied back from the untransformed pixels.
 ///
 /// Decoding for another space than sRGB (`super::target`), the pixels stay in the file's space and the
-/// returned [`Colour`] says which: the monitor-profile tail or the GPU converts them.
+/// returned [`Colour`] says which: the GPU converts them at upload (`Gfx::photo_finish`).
 unsafe fn finish(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, straight: IWICBitmapSource) -> Result<(u32, u32, Vec<u8>, Colour)> {
     unsafe {
         let Some(profile) = color_profile(f, frame) else {
@@ -171,35 +177,6 @@ unsafe fn describe(ctx: &IWICColorContext) -> Colour {
             }
             Err(_) => Colour::Srgb,
         }
-    }
-}
-
-/// Premultiplied BGRA in `from` to `monitor` (an ICC profile), in place. Transparent pixels are converted as
-/// if opaque (the colour transform only takes straight colour); a profiled monitor and a translucent photo
-/// together are rare, and the error is in their edges' tint only.
-pub fn to_profile(f: &IWICImagingFactory, px: &mut [u8], w: u32, h: u32, from: &Colour, monitor: &[u8]) -> Result<()> {
-    unsafe {
-        let src = f.CreateColorContext()?;
-        match from {
-            Colour::Icc(p) => src.InitializeFromMemory(p)?,
-            Colour::AdobeRgb => src.InitializeFromExifColorSpace(2)?,
-            _ => src.InitializeFromExifColorSpace(1)?,
-        }
-        let dst = f.CreateColorContext()?;
-        dst.InitializeFromMemory(monitor)?;
-        let bmp = f.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat32bppBGRA, w * 4, px)?;
-        let t = f.CreateColorTransformer()?;
-        t.Initialize(&bmp, &src, &dst, &GUID_WICPixelFormat32bppBGR)?;
-        let mut out = vec![0u8; px.len()];
-        t.CopyPixels(std::ptr::null(), w * 4, &mut out)?;
-        for (o, p) in out.chunks_exact(4).zip(px.chunks_exact_mut(4)) {
-            // Premultiplied colour never exceeds its alpha.
-            let a = p[3];
-            p[0] = o[0].min(a);
-            p[1] = o[1].min(a);
-            p[2] = o[2].min(a);
-        }
-        Ok(())
     }
 }
 
@@ -331,11 +308,37 @@ fn mean_luma(px: &[u8]) -> u64 {
     px.chunks_exact(4).map(|c| (c[0] as u64 + c[1] as u64 + c[2] as u64) / 3).sum::<u64>() / n
 }
 
+/// The frame a file is shown as: the first, but an icon's biggest (WIC lists an ICO's sizes smallest first
+/// whatever the file's order, so icons showed at 16 x 16).
+unsafe fn main_frame(dec: &IWICBitmapDecoder) -> Result<IWICBitmapFrameDecode> {
+    unsafe {
+        let first = dec.GetFrame(0)?;
+        if dec.GetContainerFormat().ok() != Some(GUID_ContainerFormatIco) {
+            return Ok(first);
+        }
+        let area = |fr: &IWICBitmapFrameDecode| {
+            let (mut w, mut h) = (0u32, 0u32);
+            let _ = fr.GetSize(&mut w, &mut h);
+            w as u64 * h as u64
+        };
+        let mut best = (area(&first), first);
+        for i in 1..dec.GetFrameCount().unwrap_or(1) {
+            if let Ok(fr) = dec.GetFrame(i) {
+                let a = area(&fr);
+                if a > best.0 {
+                    best = (a, fr);
+                }
+            }
+        }
+        Ok(best.1)
+    }
+}
+
 fn decode_with(f: &IWICImagingFactory, source: &Source, box_w: u32, box_h: u32, allow_preview: bool) -> Result<(Decoded, bool)> {
     unsafe {
         let mut from_preview = false;
         let dec = open(f, source)?;
-        let frame = dec.GetFrame(0)?;
+        let frame = main_frame(&dec)?;
         let (mut w, mut h) = (0u32, 0u32);
         frame.GetSize(&mut w, &mut h)?;
 
@@ -350,8 +353,9 @@ fn decode_with(f: &IWICImagingFactory, source: &Source, box_w: u32, box_h: u32, 
         let sw = ((w as f64 * scale).round() as u32).max(1);
         let sh = ((h as f64 * scale).round() as u32).max(1);
 
-        // Float pixels (JPEG XR's scRGB, the format of Windows HDR screenshots) stay HDR on an scRGB display.
-        if super::target().is_scrgb() && is_float(f, &frame) {
+        // Float pixels (JPEG XR's scRGB, the format of Windows HDR screenshots) stay HDR on an HDR display and are
+        // tone-mapped for any other (WIC's own conversion to 8 bits clips everything over 80 nits).
+        if is_float(f, &frame) {
             let absolute = dec.GetContainerFormat().is_ok_and(|c| c == GUID_ContainerFormatWmp);
             return decode_float(f, &frame, w, h, box_w, box_h, absolute).map(|mut d| {
                 d.taken = taken;
@@ -362,19 +366,30 @@ fn decode_with(f: &IWICImagingFactory, source: &Source, box_w: u32, box_h: u32, 
         // Camera RAW: a full sensor decode can take seconds (8.7 s for a 16 MP Hasselblad 3FR through the Raw
         // Image Extension). Cameras embed a full-size JPEG preview; when it is big enough for the box, it is
         // what a fit view shows. Zooming past it asks for full resolution (box 0), which skips this.
-        if matches!(source, Source::FileWith(_, id) if *id == RAW_IMAGE_DECODER) {
-            match usable_preview(&dec, w, h, sw, sh).filter(|_| box_w > 0 && allow_preview) {
-                Some(p) => {
-                    src = p;
-                    from_preview = true;
-                }
+        let raw = matches!(source, Source::FileWith(_, id) if *id == RAW_IMAGE_DECODER);
+        if raw {
+            if let Some(p) = usable_preview(&dec, w, h, sw, sh).filter(|_| box_w > 0 && allow_preview) {
+                src = p;
+                from_preview = true;
+            } else if let Some(pre) = (sw != w || sh != h).then(|| prescale(f, &frame, w, h, sw, sh)).flatten() {
+                // The codec's own reduced decode (a half-size demosaic), when it has one for this box.
+                src = pre;
+            } else {
                 // The RAW codec re-runs its decode for every CopyPixels strip the scaler asks for (8 s for a
                 // 16 MP Hasselblad file); pull the frame once into memory and scale from that.
-                None => src = f.CreateBitmapFromSource(&src, WICBitmapCacheOnLoad)?.into(),
+                src = f.CreateBitmapFromSource(&src, WICBitmapCacheOnLoad)?.into();
             }
         }
+        // (A RAW's source is settled above: `prescale` here would decode the sensor data again, over the
+        // preview or the frame already in memory.)
         if sw != w || sh != h {
-            if let Some(pre) = prescale(f, &frame, w, h, sw, sh) {
+            // HEIF's own scaled decode (the HEVC/AV1 extensions' source transform) is quick to half size and below
+            // but slow above it: an iPhone photo to 1536 x 2048 took 425 ms, whole took 175. Above half, decode it
+            // whole once, as BGRA (cached in its own pixel format it took 423 ms), and scale that: 206 ms.
+            let heif = !from_preview && dec.GetContainerFormat().is_ok_and(|c| c == GUID_ContainerFormatHeif);
+            if heif && sw * 2 > w {
+                src = f.CreateBitmapFromSource(&convert(f, &src, &GUID_WICPixelFormat32bppBGRA)?, WICBitmapCacheOnLoad)?.into();
+            } else if let Some(pre) = (!raw).then(|| prescale(f, &frame, w, h, sw, sh)).flatten() {
                 src = pre;
             }
             let (mut pw, mut ph) = (0u32, 0u32);
@@ -421,13 +436,7 @@ unsafe fn decode_float(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, w:
         let rgb: Vec<[f32; 3]> = buf.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect();
         let alpha: Vec<f32> = buf.chunks_exact(4).map(|p| p[3].clamp(0.0, 1.0)).collect();
         let opaque = alpha.iter().all(|&a| a >= 1.0);
-        let (dw, dh, rgb, alpha) = super::hdr::fit(rgb, (!opaque).then_some(alpha), w, h, box_w, box_h);
-        let peak = super::hdr::peak(&rgb);
-        crate::trace::mark(format!("float pixels: peak {peak:.2}x {}", if absolute { "80 nits" } else { "SDR white" }));
-        let mut d = Decoded::still(dw, dh, super::hdr::to_half(&rgb, alpha.as_deref()), w, h, None);
-        d.histogram = Some(Box::new(crate::metadata::Histogram::of(&super::hdr::sdr_bgra(&rgb))));
-        d.colour = Colour::Linear { absolute, peak };
-        Ok(d)
+        Ok(super::hdr::decoded(rgb, (!opaque).then_some(alpha), w, h, box_w, box_h, absolute, "float pixels"))
     }
 }
 

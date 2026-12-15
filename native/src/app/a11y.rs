@@ -132,8 +132,22 @@ impl App {
     }
 
     /// Whether this frame should note what it draws for a reader.
-    pub(super) fn a11y_recording(&self) -> bool {
-        self.uia.is_some() && Uia::listening()
+    /// At most one frame in `A11Y_EVERY` (an animation recorded and converted every text of every frame while any
+    /// UIA client listened, Narrator or not); a frame that skips arms `TIMER_A11Y` for one that doesn't, so what
+    /// settles on screen is always published.
+    pub(super) fn a11y_recording(&mut self) -> bool {
+        if !(self.uia.is_some() && Uia::listening()) {
+            return false;
+        }
+        let since = self.a11y_at.map_or(super::A11Y_EVERY, |t| t.elapsed());
+        if since >= super::A11Y_EVERY {
+            self.a11y_at = Some(std::time::Instant::now());
+            return true;
+        }
+        unsafe {
+            SetTimer(Some(self.hwnd), super::TIMER_A11Y, (super::A11Y_EVERY - since).as_millis() as u32 + 1, None);
+        }
+        false
     }
 
     /// Notes state only the drawing knows, while a reader listens.
@@ -164,7 +178,7 @@ impl App {
         } else if self.page_open() {
             texts.drain(..at_page.min(texts.len()));
         }
-        // Icons are glyphs of Segoe Fluent's private use area: not words.
+        // Icons are glyphs of the private use area: not words.
         let texts: Vec<(D2D_RECT_F, String)> = texts
             .into_iter()
             .map(|(r, t)| (r, t.chars().filter(|c| !('\u{E000}'..='\u{F8FF}').contains(c)).collect::<String>().trim().trim_end_matches(',').trim().to_string()))
@@ -178,10 +192,10 @@ impl App {
         let marks: HashMap<Hit, Mark> = self.a11y_marks.drain(..).collect();
         let mut items: Vec<(Hit, D2D_RECT_F)> = self.hits.items().to_vec();
         // Under a modal surface (Settings, a dialog, the colour picker) nothing is there for a reader.
-        if let Some(i) = items.iter().rposition(|(h, _)| matches!(h, Hit::PageSurface | Hit::DialogSurface | Hit::PickerOutside)) {
+        if let Some(i) = items.iter().rposition(|(h, _)| matches!(h, Hit::PageSurface | Hit::DialogSurface | Hit::BatchSurface | Hit::PaletteSurface | Hit::PickerOutside | Hit::WelcomeSurface)) {
             items.drain(..i);
         }
-        let sidebar: Vec<String> = if items.iter().any(|(h, _)| matches!(h, Hit::SideRow(_))) { self.sidebar_items().into_iter().map(|i| i.label).collect() } else { Vec::new() };
+        let sidebar: Vec<String> = if items.iter().any(|(h, _)| matches!(h, Hit::SideRow(_))) { self.sidebar_items().iter().cloned().map(|i| i.label).collect() } else { Vec::new() };
         let mut nodes: Vec<Node> = Vec::new();
         let mut hits: Vec<(i32, Hit)> = Vec::new();
         let px = |r: &D2D_RECT_F| [origin.x as f64 + r.left as f64 * s, origin.y as f64 + r.top as f64 * s, (r.right - r.left) as f64 * s, (r.bottom - r.top) as f64 * s];
@@ -368,12 +382,15 @@ impl App {
         Some(match h {
             // Surfaces, grips, edges, scrollbars, fades: nothing to say.
             Hit::PageSurface
+            | Hit::WelcomeSurface
             | Hit::PageCard
             | Hit::PageNavOn(_)
-            | Hit::StyleRowOn(_)
-            | Hit::StyleFooter
+            | Hit::PresetRowOn(..)
+            | Hit::PresetFooter(_)
             | Hit::PageThumb
+            | Hit::SettingCard(_)
             | Hit::ToggleAnim(_)
+            | Hit::TogglePress(_)
             | Hit::PickerOutside
             | Hit::PickerCard
             | Hit::MenuSurface
@@ -384,6 +401,8 @@ impl App {
             | Hit::ExplorerCard
             | Hit::ExplorerList
             | Hit::ExplorerGrip
+            | Hit::OtherPane(_)
+            | Hit::PaneSplitter(_)
             | Hit::CrumbArea
             | Hit::CrumbPopup
             | Hit::ColEdge(_)
@@ -393,24 +412,59 @@ impl App {
             | Hit::ExplorerThumb
             | Hit::Sidebar
             | Hit::SidebarGrip
+            | Hit::PreviewGrip
+            | Hit::OtherPreviewGrip(_)
             | Hit::SidebarColumn
             | Hit::RailFlyout
+            | Hit::FlyoutGrip
             | Hit::StickyGuide
-            | Hit::RowSolid(_)
+            | Hit::FilterOpen
+            | Hit::FilterFocus
+            | Hit::FilterActive
             | Hit::InfoCard
             | Hit::InfoGrip
             | Hit::VideoBar
             | Hit::ArchiveCard
             | Hit::ArchiveList
-            | Hit::ArchiveSolid(_)
             | Hit::AudioScroll
             | Hit::TextScroll
             | Hit::TextHScroll
             | Hit::TextBar
-            | Hit::PageBar
+            | Hit::SheetCard
+            | Hit::SheetGrid
+            | Hit::SheetColHeader
+            | Hit::SheetRowHeader
+            | Hit::SheetCorner
+            | Hit::SheetVScroll
+            | Hit::SheetHScroll
+            | Hit::SheetTabs
             | Hit::Caption(_)
             | Hit::DialogSurface
+            | Hit::DialogOutside
+            | Hit::BatchSurface
+            | Hit::PaletteSurface
+            | Hit::DocFind
+            | Hit::PaletteCard
             | Hit::TextView => return None,
+
+            Hit::PaletteField => Info::edit("Command palette", self.palette_a11y(h).unwrap_or_default()),
+            Hit::MenuField => Info::edit("Search types, sizes and dates", self.filter_menu_text()),
+            Hit::DocFindField => Info::edit("Find in document", self.doc_find.as_ref().map(|f| f.field.edit.text()).unwrap_or_default()),
+            Hit::DocFindButton(_) => named(self, "Button"),
+            Hit::SheetTab(_) => named(self, "Button"),
+            Hit::PaletteRow(_) => Info { focusable: true, ..Info::button(self.palette_a11y(h)?) },
+            Hit::PaletteEdge(_) | Hit::PaletteThumb => return None,
+
+            Hit::ExplorerFilterMenu => Info { focusable: true, ..Info::button("Filter by type, size or date modified") },
+            Hit::BatchField(_) | Hit::BatchToggle(_) | Hit::BatchButton(_) | Hit::BatchList => {
+                let (name, value, on, enabled) = self.batch_a11y(h)?;
+                match h {
+                    Hit::BatchField(_) => Info::edit(name, value.unwrap_or_default()),
+                    Hit::BatchToggle(_) => Info { toggle: on, focusable: true, ..Info::new(if on.is_some() { UIA_CheckBoxControlTypeId } else { UIA_ButtonControlTypeId }, name) },
+                    Hit::BatchList => Info::text(name),
+                    _ => Info { enabled, focusable: true, ..Info::button(name) },
+                }
+            }
 
             Hit::Viewport => {
                 let parts = self.status_parts();
@@ -424,13 +478,13 @@ impl App {
                 if let (Some(i), Some(l)) = (self.viewer.index, self.viewer.listing.as_ref()) {
                     words.push(format!("{} of {}", i + 1, l.images.len()));
                 }
-                words.extend(parts.into_iter().map(|p| p.1));
+                words.extend(parts.into_iter().map(|p| p.text));
                 let name = words.join(", ");
                 let role = if self.video_shown() { UIA_PaneControlTypeId } else { UIA_ImageControlTypeId };
                 Info { focusable: true, invoke: false, ..Info::new(role, name) }
             }
-            Hit::Open => Info::button(format!("Zoom {}", inside())).help("Fit or 100 %"),
             Hit::Tool(Tool::Zoom) => Info { value: Some(inside()), ..Info::button("Zoom") }.help("Fit or 100 %; drag left or right to zoom"),
+            Hit::Tool(Tool::Page) => Info { value: Some(inside()), ..Info::new(UIA_TextControlTypeId, "Page") },
             Hit::TabNew | Hit::TabClose(_) => match self.explorer_tooltip(h) {
                 Some(t) => {
                     let (name, accel) = split_accel(&t);
@@ -438,8 +492,8 @@ impl App {
                 }
                 None => Info::button(if h == Hit::TabNew { "New tab" } else { "Close tab" }),
             },
-            Hit::Tool(_) | Hit::Reveal | Hit::InfoPath | Hit::InfoEdit(_) | Hit::InfoSave | Hit::InfoDiscard | Hit::InfoAdd => named(self, "Button"),
-            Hit::PagePrevious | Hit::PageNext | Hit::DefaultHintClose | Hit::VideoPlay | Hit::VideoStop | Hit::VideoMute | Hit::VideoSettings | Hit::VideoTime | Hit::VideoFullscreen | Hit::MotionBadge => {
+            Hit::Tool(_) | Hit::Reveal | Hit::StatusMore | Hit::InfoPath | Hit::InfoEdit(_) | Hit::InfoSave | Hit::InfoDiscard | Hit::InfoAdd | Hit::InfoHistogram => named(self, "Button"),
+            Hit::DefaultHintClose | Hit::VideoPlay | Hit::VideoStop | Hit::VideoMute | Hit::VideoSettings | Hit::VideoTime | Hit::VideoFullscreen | Hit::MotionBadge => {
                 let mut i = named(self, "Button");
                 if h == Hit::VideoPlay {
                     let playing = self.player_ref().is_some_and(|p| p.playing());
@@ -451,11 +505,23 @@ impl App {
                 }
                 i
             }
-            Hit::AudioPrev | Hit::AudioNext | Hit::AudioLoop | Hit::TextButton(_) | Hit::TextFoot(_) | Hit::TextTabNew | Hit::TextTabClose(_) => named(self, "Button"),
-            Hit::ExplorerBack | Hit::ExplorerForward | Hit::ExplorerUp | Hit::ExplorerHistory | Hit::ExplorerBookmarks | Hit::ExplorerCollections | Hit::ExplorerGroup | Hit::ExplorerLayout | Hit::ExplorerBrowse | Hit::CrumbMore => named(self, "Button"),
+            Hit::TextButton(_) | Hit::TextFoot(_) | Hit::TextTabNew | Hit::TextTabClose(_) => named(self, "Button"),
+            Hit::ExplorerBack | Hit::ExplorerForward | Hit::ExplorerUp | Hit::ExplorerRefresh | Hit::ExplorerHistory | Hit::ExplorerBookmarks | Hit::ExplorerCollections | Hit::ExplorerGroup | Hit::ExplorerLayout | Hit::ExplorerPreview | Hit::ExplorerCommand(_) | Hit::TitleLogo | Hit::CrumbMore => named(self, "Button"),
+            Hit::ExplorerSignIn => Info::button("Sign in"),
+            Hit::SideSettings => Info::button("Settings").help("Ctrl+,"),
             Hit::RailIcon(_) => named(self, "Section"),
             Hit::PageClose => Info::button("Close Settings").help("Esc"),
-            Hit::PageLink(_) | Hit::PickerDone | Hit::PickerCancel | Hit::LandingFolder | Hit::RecentClear | Hit::GetExtension | Hit::DefaultHint | Hit::ArchiveBack | Hit::ArchiveForward | Hit::ArchiveUp | Hit::ArchiveExtractAll | Hit::ArchiveExtractTo | Hit::ArchiveCancel | Hit::AudioClear | Hit::RipCancel | Hit::ExtractCancel | Hit::PasteCancel | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::PathClear | Hit::ExplorerFilterClear | Hit::DialogFieldClear => {
+            // The welcome's buttons say what they draw; its dots and switch have no words of their own.
+            Hit::Welcome(c) => match c {
+                welcome::code::TOGGLE => Info::button("Open folders in Looker".to_string()),
+                c if c >= welcome::code::DOT => Info::button(format!("Page {}", c - welcome::code::DOT + 1)),
+                _ => named(self, "Next"),
+            },
+            Hit::PageLink(super::page::link::BACK) => Info::button("Back to About"),
+            Hit::FindBox => Info::edit("Search settings", self.page.as_ref().map(|p| p.find.edit.text()).unwrap_or_default()),
+            Hit::FindClear => Info::button("Clear the search"),
+            Hit::FindOpen(_) => Info::button(inside()),
+            Hit::PageLink(_) | Hit::PickerDone | Hit::PickerCancel | Hit::HomeFile | Hit::HomeFolder | Hit::RecentClear | Hit::DefaultHint | Hit::GetExtension | Hit::ArchiveBack | Hit::ArchiveForward | Hit::ArchiveUp | Hit::ArchiveExtractAll | Hit::ArchiveExtractTo | Hit::ArchiveCancel | Hit::AudioClear | Hit::RipCancel | Hit::ExtractCancel | Hit::PasteCancel | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::PathClear | Hit::ExplorerFilterClear | Hit::DialogFieldClear => {
                 let fallback = match h {
                     Hit::ArchiveBack => "Back",
                     Hit::ArchiveForward => "Forward",
@@ -472,9 +538,15 @@ impl App {
             Hit::TextSizeStep(k) => Info::button(if k == 0 { "Smaller text" } else { "Larger text" }),
             Hit::UiScaleStep(2) => Info { value: Some(inside()), ..Info::new(UIA_TextControlTypeId, "Interface size".to_string()) },
             Hit::UiScaleStep(k) => Info::button(if k == 0 { "Smaller interface" } else { "Larger interface" }),
-            Hit::StyleRow(i) => Info::item(UIA_ListItemControlTypeId, self.settings.subtitle_styles.get(i as usize).map_or_else(inside, |s| s.name.clone()), matches!(marks.get(&h), Some(Mark::Selected(true)))),
+            Hit::SlideStep(2) => Info { value: Some(inside()), ..Info::new(UIA_TextControlTypeId, "Slideshow speed".to_string()) },
+            Hit::SlideStep(k) => Info::button(if k == 0 { "Shorter slideshow time" } else { "Longer slideshow time" }),
+            Hit::PresetRow(list, i) => Info::item(UIA_ListItemControlTypeId, self.preset_name(list, i as usize).unwrap_or_else(inside), matches!(marks.get(&h), Some(Mark::Selected(true)))),
+            Hit::PresetAct(list, a) => match Self::preset_tooltip(list, a) {
+                Some(name) => Info::button(name),
+                None => named(self, "Button"),
+            },
             Hit::StyleScene(_) => Info::item(UIA_RadioButtonControlTypeId, inside(), matches!(marks.get(&h), Some(Mark::Selected(true)))),
-            Hit::StyleAct(_) | Hit::StyleColour(_) => named(self, "Button"),
+            Hit::StyleColour(_) => named(self, "Button"),
             Hit::StyleStep(_, k) => {
                 // Named after its row's label (the text left of it on the same line).
                 let row = texts.iter().filter(|(t, s)| !s.trim().is_empty() && t.right <= r.left && t.top < r.bottom && t.bottom > r.top).map(|(_, s)| s.trim().to_string()).next().unwrap_or_default();
@@ -509,6 +581,7 @@ impl App {
             Hit::PickerSv => Info { invoke: false, ..Info::new(UIA_SliderControlTypeId, "Saturation and brightness") },
             Hit::PickerHue => Info { invoke: false, ..Info::new(UIA_SliderControlTypeId, "Hue") },
             Hit::PickerHex => Info::edit("Hex colour", inside()),
+            Hit::ProStar(_) => return None,
             Hit::RecentRow(i) => {
                 let name = self.recent_path(i).map(|p| file_name(&p)).unwrap_or_else(|| inside());
                 Info::item(UIA_ListItemControlTypeId, name, false).help(inside())
@@ -570,7 +643,8 @@ impl App {
             Hit::CrumbChevron(_) => Info::button("Folders in here"),
             Hit::ColHeader(_) => Info::new(UIA_HeaderItemControlTypeId, inside()),
             Hit::Tab(i) => {
-                let name = tip(self).map(|t| t.0).filter(|t| !t.is_empty()).unwrap_or_else(|| inside());
+                // Its title as drawn (the tooltip is the folder's whole path now), else the tooltip.
+                let name = Some(inside()).filter(|t| !t.is_empty()).or_else(|| tip(self).map(|t| t.0)).unwrap_or_default();
                 Info::item(UIA_TabItemControlTypeId, name, self.explorer.active_tab == i as usize)
             }
             Hit::TextTab(i) => Info::item(UIA_TabItemControlTypeId, inside(), self.text.active == i as usize),
@@ -591,7 +665,6 @@ impl App {
             }
             Hit::VideoVolume => Info { value: Some(format!("{:.0} %", self.settings.video_volume * 100.0)), invoke: false, ..Info::new(UIA_SliderControlTypeId, "Volume") },
             Hit::AudioWave => Info { invoke: false, ..Info::new(UIA_ImageControlTypeId, "Waveform") },
-            Hit::AudioMode(k) => Info::item(UIA_RadioButtonControlTypeId, if k == 0 { "Waveform" } else { "Spectrogram" }, (k == 1) == self.settings.audio_spectrum),
             Hit::EditPanel => return None,
             Hit::EditCrop(part) => {
                 let e = self.edit.as_ref()?;

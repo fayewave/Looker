@@ -1,16 +1,23 @@
 [package]
 name = "looker"
-version = "2.0.0"
+version = "3.1.197"
 edition = "2024"
 description = "Looker, a fast photo viewer for Windows (native rebuild)"
 
+[features]
+# package (Store, GitHub, sideloads) builds without it (`--no-default-features`, scripts/NativeLayout.ps1) unless
+
 [dependencies]
+aes-gcm = "0.10"
+base64 = "0.22"
 flate2 = "1"
+sha2 = "0.10"
 hayro-jpeg2000 = "0.4.0"
 image = { version = "0.25.10", default-features = false, features = ["gif", "png", "webp", "tga", "pnm", "qoi", "ico", "dds", "exr", "hdr"] }
 jxl-oxide = { version = "0.12.6", features = ["moxcms"] }
 kamadak-exif = "0.6.1"
 roxmltree = "0.21.2"
+regex = "1"
 serde = "1.0.229"
 serde_json = "1"
 toml = { version = "1.2.1", default-features = false, features = ["parse", "serde"] }
@@ -60,6 +67,7 @@ features = [
     "Win32_Media_KernelStreaming",
     "Win32_NetworkManagement_WNet",
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Packaging_Appx",
     "Win32_Storage_Xps",
@@ -67,10 +75,14 @@ features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Recovery",
     "Win32_System_Registry",
+    "Win32_System_SystemServices",
     "Win32_System_Ole",
     "Win32_System_Performance",
     "Win32_System_SystemInformation",
@@ -92,13 +104,33 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
+[build-dependencies]
+# The Pro vault is sealed at build time (build.rs `seal_vault`).
+aes-gcm = "0.10"
+sha2 = "0.10"
+
 [profile.release]
 codegen-units = 1
 lto = true
 opt-level = 3
 panic = "abort"
-strip = true
+# A PDB with function names and lines (the exe itself is unchanged: MSVC keeps debug info in the PDB, and the
+# exe names it by file name only). Store packages carry it as an .appxsym (Build-NativePackage.ps1 -Store), so
+# Partner Center's crash reports name Looker's functions; `strip = true` left the PDB without them.
+debug = "line-tables-only"
+strip = "none"
 
 # Decoding and drawing run on every keypress; keep dependencies optimised even in dev builds.
 [profile.dev.package."*"]
 opt-level = 3
+
+# Day-to-day builds (the author's installs between Store releases): no whole-program LTO, parallel codegen and
+# incremental, so a small change rebuilds in seconds instead of ~2 minutes. Store packages keep `release`.
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+# As release was before it kept symbols: fast rebuilds matter more than names here.
+debug = false
+strip = true

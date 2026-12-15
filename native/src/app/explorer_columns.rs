@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use super::explorer::Listed;
-use super::explorer_view::{FILTER_H, ICON_H, ICON_W, row_h};
+use super::explorer_view::{ICON_H, ICON_W, row_h};
 use super::*;
 use crate::explorer::{self, Kind, Layout, Place, Row, Watcher};
 
@@ -31,6 +31,8 @@ pub(super) struct Pane {
     pub scroll: f32,
     pub max_scroll: f32,
     pub width: Option<f32>,
+    /// Its width easing to a new one (fitted, reset, all set to one): from the width as it showed.
+    pub settle: Option<crate::motion::Settle>,
     /// The wheel's easing (from, to, start), as the list's.
     pub anim: Option<(f32, f32, Instant)>,
 }
@@ -45,12 +47,12 @@ impl Pane {
             self.scroll = to;
             return (to, false);
         }
-        (from + (to - from) * crate::motion::ease_out(t), true)
+        (from + (to - from) * crate::motion::scroll_ease(t), true)
     }
 }
 
 /// The wheel's easing in a column, the list's (explorer.rs SCROLL_MS).
-const PANE_SCROLL_MS: f32 = 150.0;
+const PANE_SCROLL_MS: f32 = crate::motion::SCROLL_MS;
 
 #[derive(Default)]
 pub(super) struct Columns {
@@ -78,7 +80,7 @@ pub(super) struct Columns {
 impl Columns {
     fn pane(&mut self, place: Place) -> Pane {
         self.next_id += 1;
-        Pane { id: self.next_id, place, rows: Vec::new(), listed: false, scroll: 0.0, max_scroll: 0.0, width: None, anim: None }
+        Pane { id: self.next_id, place, rows: Vec::new(), listed: false, scroll: 0.0, max_scroll: 0.0, width: None, settle: None, anim: None }
     }
 
     pub fn clear(&mut self) {
@@ -121,7 +123,21 @@ impl App {
 
     /// Column `i`'s width: its own while it's been dragged, else the view's.
     pub(super) fn column_w(&self, i: usize) -> f32 {
-        self.explorer.cols.panes.get(i).and_then(|p| p.width).unwrap_or(self.explorer.look.column_w)
+        let p = self.explorer.cols.panes.get(i);
+        let w = p.and_then(|p| p.width).unwrap_or(self.explorer.look.column_w);
+        match p.and_then(|p| p.settle) {
+            Some(s) if s.moving() => s.value(w).round(),
+            _ => w,
+        }
+    }
+
+    /// Column `i` eases from the width it shows to whatever it's set to next (a double-clicked
+    /// edge jumped).
+    fn settle_column(&mut self, i: usize) {
+        let from = self.column_w(i);
+        if let Some(p) = self.explorer.cols.panes.get_mut(i) {
+            p.settle = Some(crate::motion::Settle::from(from));
+        }
     }
 
     /// The place whose saved view shows: column view's place gone to, else the place listed.
@@ -187,7 +203,7 @@ impl App {
         let holds = |p: &Pane| match &p.place {
             Place::Computer => true,
             Place::Folder(f) => explorer::within(to, f),
-            Place::Collection(_) => false,
+            Place::Collection(_) | Place::RecycleBin | Place::Shell(_) | Place::Search(..) => false,
         };
         let Some(i) = panes.iter().rposition(holds) else { return false };
         self.explorer.cols.base = self.explorer.cols.base.min(i);
@@ -260,7 +276,7 @@ impl App {
         e.cols.reveal = true;
         if listed {
             if let Place::Folder(f) = &place {
-                e.watcher = Watcher::start(f, hwnd, explorer::WM_EXPLORER_CHANGED, false);
+                e.watcher = Watcher::start_tagged(std::slice::from_ref(f), hwnd, explorer::WM_EXPLORER_CHANGED, false, e.pane_key() as usize);
             }
         } else {
             // Kept as picked when the column after it is showing; else as a new listing (the open photo).
@@ -312,11 +328,13 @@ impl App {
             _ => Vec::new(),
         };
         let hwnd = self.hwnd.0 as isize;
+        // The pane's serial says whose column this is (app/panes.rs).
+        let serial = self.explorer.serial;
         std::thread::Builder::new()
             .name("explorer-column".into())
             .spawn(move || {
                 let rows = explorer::list(&place, sort, group, &tagged, false);
-                let ptr = Box::into_raw(Box::new(Listed { serial: 0, place, rows, refresh: false, pane: Some(id) }));
+                let ptr = Box::into_raw(Box::new(Listed { serial, place, rows, refresh: false, pane: Some(id), error: None }));
                 unsafe {
                     if PostMessageW(Some(HWND(hwnd as _)), explorer::WM_EXPLORER_LISTED, WPARAM(0), LPARAM(ptr as isize)).is_err() {
                         drop(Box::from_raw(ptr));
@@ -327,6 +345,7 @@ impl App {
     }
 
     pub(super) fn on_column_listed(&mut self, id: u64, mut rows: Vec<Row>) {
+        crate::mediahost::want_for(rows.iter().filter(|r| r.kind == Kind::Image).map(|r| r.path.as_path()));
         if !self.explorer.look.other_files {
             rows.retain(|r| r.kind != Kind::Other);
         }
@@ -396,7 +415,8 @@ impl App {
         if let Some(pane) = self.explorer.cols.panes.get_mut(p) {
             let (now, _) = pane.scroll_now();
             let target = pane.anim.map_or(pane.scroll, |(_, to, _)| to);
-            let to = (target - delta / 120.0 * super::explorer::SCROLL_STEP).clamp(0.0, pane.max_scroll.max(0.0));
+            let step = super::explorer_view::row_h() * self.explorer.look.height as f32 * super::explorer::WHEEL_ITEMS;
+            let to = (target - delta / 120.0 * step).clamp(0.0, pane.max_scroll.max(0.0));
             pane.scroll = now;
             pane.anim = Some((now, to, Instant::now()));
             self.invalidate();
@@ -415,6 +435,9 @@ impl App {
 
     pub(super) fn column_edge_press(&mut self, i: usize, x: f32) {
         let w = self.column_w(i);
+        if let Some(p) = self.explorer.cols.panes.get_mut(i) {
+            p.settle = None;
+        }
         self.explorer.cols.resize = Some((i, x, w));
     }
 
@@ -446,6 +469,7 @@ impl App {
     /// Double-click an edge (or its menu's Size to fit): the column just wide enough for its names.
     pub(super) fn column_fit(&mut self, i: usize) {
         if let Some(w) = self.column_fit_width(i) {
+            self.settle_column(i);
             if let Some(p) = self.explorer.cols.panes.get_mut(i) {
                 p.width = Some(w);
             }
@@ -468,6 +492,7 @@ impl App {
 
     /// Column `i` back to the view's width.
     pub(super) fn column_reset(&mut self, i: usize) {
+        self.settle_column(i);
         if let Some(p) = self.explorer.cols.panes.get_mut(i) {
             p.width = None;
         }
@@ -481,6 +506,9 @@ impl App {
     }
 
     fn set_column_widths(&mut self, w: f32) {
+        for i in 0..self.explorer.cols.panes.len() {
+            self.settle_column(i);
+        }
         for p in &mut self.explorer.cols.panes {
             p.width = None;
         }
@@ -496,10 +524,10 @@ impl App {
         let any = self.explorer.cols.panes.iter().any(|p| p.width.is_some());
         let default = (self.explorer.look.column_w - explorer::COLUMN_W).abs() < 0.5;
         let e = vec![
-            super::explorer_ops::item(Action::ColumnFit, 0xE9A6, "Size column to fit", Some("Double-click edge"), true),
-            super::explorer_ops::item(Action::ColumnFitAll, 0xE9A6, "Size all columns to fit", None, true),
+            super::explorer_ops::item(Action::ColumnFit, 0xF808, "Size column to fit", Some("Double-click edge"), true),
+            super::explorer_ops::item(Action::ColumnFitAll, 0xF808, "Size all columns to fit", None, true),
             crate::ui::Entry::Separator,
-            super::explorer_ops::item(Action::ColumnAllThis, 0xE8A9, "Make all columns this width", None, true),
+            super::explorer_ops::item(Action::ColumnAllThis, 0xE89A, "Make all columns this width", None, true),
             super::explorer_ops::item(Action::ColumnReset, 0xE7A7, "Reset this column", None, own),
             super::explorer_ops::item(Action::ColumnResetAll, 0xE7A7, "Reset all columns to default width", None, any || !default),
         ];
@@ -508,9 +536,15 @@ impl App {
 
     // --- Layout ----------------------------------------------------------------------------------------
 
-    /// The Layout menu's List / Columns: this tab's, and what new tabs open in (no longer kept
-    /// per folder).
+    /// The Layout menu's views and Columns, and Ctrl+wheel's steps. A view (Details, List, Tiles, the icons) is the
+    /// folder's, kept in its view like the rest of it (so Saved view and Save as default carry it); Columns is this
+    /// tab's alone. Either is what new tabs open in (a view then gives way to the folder's).
     pub(super) fn set_layout(&mut self, layout: Layout) {
+        // File Explorer's views (List, the icon sizes, Tiles) are Looker Pro's; Details and Columns are free.
+        if layout.is_grid() && !crate::licence::pro() {
+            self.offer_pro("File Explorer's views");
+            return;
+        }
         if self.settings.explorer_layout != layout {
             self.settings.explorer_layout = layout;
             settings::save(&self.settings);
@@ -537,9 +571,10 @@ impl App {
                     self.columns_reset(true);
                 }
             }
-            Layout::List => {
+            _ => {
                 self.explorer.cols.clear();
-                self.sync_viewer_sort();
+                // (`store_view` re-sorts the viewer too.)
+                self.store_view();
             }
         }
         self.save_tabs();
@@ -560,7 +595,7 @@ impl App {
     pub(super) fn draw_columns(&mut self, g: &Gfx, body: D2D_RECT_F) -> bool {
         let t = theme::t();
         self.columns_sync();
-        let footer_h = FILTER_H + 16.0;
+        let footer_h = self.footer_room();
         let area = D2D_RECT_F { left: body.left, top: body.top, right: body.right, bottom: body.bottom - footer_h };
         let n = self.explorer.cols.panes.len();
         let widths: Vec<f32> = (0..n).map(|i| self.column_w(i)).collect();
@@ -592,6 +627,7 @@ impl App {
             }
         }
         let (hs, mut moving) = c.hscroll_now();
+        moving |= c.panes.iter().any(|p| p.settle.is_some_and(|s| s.moving()));
         let rows_bottom = area.bottom - if c.max_h > 0.0 { HBAR } else { 0.0 };
         let active = c.active;
 
@@ -616,7 +652,7 @@ impl App {
             self.hits.add(id, rect(ex - ui::GRIP / 2.0, area.top, ui::GRIP, rows_bottom - area.top));
             let hot = self.hover == Some(id) || resizing == Some(i);
             let k = self.fades.hover(id, hot);
-            g.fill(rect(g.snap(ex) - g.px(), area.top, g.px(), rows_bottom - area.top), rgb(t.divider));
+            crate::ui::hairline(g, rect(g.snap(ex) - g.px(), area.top, g.px(), rows_bottom - area.top), t.divider);
             if k > 0.0 {
                 ui::grip_line(g, rect(ex - 1.0, area.top + 10.0, 2.0, (rows_bottom - area.top - 20.0).max(0.0)), k, resizing == Some(i));
             }
@@ -682,6 +718,7 @@ impl App {
         let next = self.explorer.cols.panes.get(i + 1).and_then(|p| p.place.folder()).map(Path::to_path_buf);
         let (n, scroll, moving) = if active {
             self.hits.add(Hit::ExplorerList, clip);
+            self.explorer.drop_area = Some(D2D_RECT_F { left: clip.left + 4.0, right: clip.right - 6.0, top: list.top, bottom: list.bottom });
             self.explorer.list_geom = Some((list, rh, (list.left, list.right)));
             let n = self.explorer.view.len();
             self.explorer.max_scroll = (n as f32 * rh - view_h).max(0.0);
@@ -720,13 +757,16 @@ impl App {
         // As the list: the accent and the cursor only while the explorer has the keyboard.
         let keys = self.fades.get(Hit::Tab(u8::MAX), self.explorer.focused);
         let target = self.explorer.row_drag.as_ref().filter(|d| d.active).and_then(|d| d.target.clone());
-        let hover_tint = theme::mix(t.sidebar, t.accent, 0.2);
-        let many = self.explorer.selected.len() > 1 && keys > 0.5;
+        let hover_tint = ui::hover_tint();
         let mut wanted_meta = Vec::new();
+        let mut burst = None;
         for k in first..last {
             let r = if active { self.explorer.row(k).cloned() } else { self.explorer.cols.panes[i].rows.get(k).cloned() };
             let Some(r) = r else { break };
             let row = rect(list.left, g.snap(list.top + k as f32 * rh - scroll), list.right - list.left, rh);
+            if active && self.launching(&r.path) {
+                burst = Some(row);
+            }
             let visible = D2D_RECT_F { top: row.top.max(list.top), bottom: row.bottom.min(list.bottom), left: row.left.max(clip.left), right: row.right.min(clip.right) };
             let id = if active { Hit::ExplorerRow(k) } else { Hit::ColumnRow(i as u16, k) };
             if visible.bottom > visible.top && visible.right > visible.left {
@@ -741,28 +781,22 @@ impl App {
             };
             let is_target = target.as_deref().is_some_and(|tp| explorer::same_path(tp, &r.path));
             let lit = active && hovered && self.pressed == Some(id) && !self.explorer.row_drag.as_ref().is_some_and(|d| d.active);
-            // Several picked: solid accent, as the list's.
-            let solid = active && selected && many;
-            const SOLID: f32 = 0.6;
-            if lit || solid {
-                g.fill_round(row, 4.0, gfx::rgba(t.accent, SOLID));
-            } else if selected || is_target {
-                g.fill_round(row, 4.0, if is_target { rgb(t.selected) } else { ui::selected_fill(keys) });
+            if selected || is_target {
+                ui::surface(g, row, 4.0, if is_target { rgb(theme::dim(t.selected, theme::glass_dim())) } else { ui::selected_fill(keys, hover) }, theme::glass_card());
             } else if hover > 0.0 {
-                g.fill_round(row, 4.0, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint });
+                ui::surface_over(g, row, 4.0, t.sidebar, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_card());
             }
-            let lit = lit || solid;
-            if !lit {
-                if is_target {
-                    ui::stroke(g, row, 4.0, rgb(t.accent));
-                } else if cursor && keys > hover {
-                    ui::stroke(g, row, 4.0, gfx::rgba(t.accent, keys));
-                } else if hover > 0.0 {
-                    ui::stroke(g, row, 4.0, gfx::rgba(t.accent, hover));
-                }
+            if lit {
+                g.fill_round(row, 4.0, ui::pressed_fill());
             }
-            let faded = if r.kind == Kind::Other || self.explorer.is_cut(&r.path) { 0.45 } else { 1.0 };
-            let ink = |c: u32| if lit { rgb(t.on_accent) } else { gfx::rgba(c, faded) };
+            let at_cursor = if cursor { keys } else { 0.0 };
+            if is_target {
+                ui::stroke(g, row, 4.0, rgb(t.accent));
+            } else {
+                ui::row_line(g, row, 4.0, at_cursor);
+            }
+            let faded = if r.hidden || self.explorer.is_cut(&r.path) { ui::FADED } else { 1.0 };
+            let ink = |c: u32| gfx::rgba(c, faded);
             let look = super::explorer_view::row_look(&r, icon_h);
             if r.kind == Kind::Image && !look.is_audio {
                 if !look.is_text {
@@ -772,9 +806,9 @@ impl App {
                     wanted_meta.push((r.path.clone(), r.stamp, r.cloud));
                 }
             }
-            let meta = self.explorer.meta.get(&explorer::norm(&r.path)).cloned();
+            let meta = explorer::with_norm(&r.path, |k| self.explorer.meta.get(k).cloned());
             let ib = rect(row.left + 6.0, row.top + (rh - icon_h) / 2.0, icon_w, icon_h);
-            self.draw_row_icon(g, &r, ib, lit, faded, meta.as_ref());
+            self.draw_row_icon(g, &r, ib, false, faded, meta.as_deref());
             // A folder's chevron at the end.
             let mut name_right = row.right - 6.0;
             if r.is_folder() {
@@ -794,7 +828,9 @@ impl App {
             let tx = row.left + icon_w + 14.0;
             let renaming = active && self.explorer.rename.as_ref().is_some_and(|(p, _)| explorer::same_path(p, &r.path));
             if renaming {
-                let fr = rect(tx - 4.0, row.top + (rh - 22.0) / 2.0, (row.right - 4.0 - (tx - 4.0)).max(40.0), 22.0);
+                // As tall as the row, its text exactly where the name was (it jumped right).
+                let left = tx - crate::ui::FIELD_PAD;
+                let fr = rect(left, row.top, (row.right - 4.0 - left).max(40.0), rh);
                 self.hits.add(Hit::ExplorerRename, fr);
                 let focused_field = self.explorer.field == Some(super::explorer::EField::Rename);
                 if let Some((_, f)) = self.explorer.rename.as_mut() {
@@ -812,16 +848,14 @@ impl App {
         }
         // The selection rectangle, in the active column.
         if active {
-            if let Some(m) = self.explorer.marquee.as_ref().filter(|m| m.active) {
+            let live = self.explorer.marquee.as_ref().filter(|m| m.active).map(|m| {
                 let (x0, y0) = (m.start.0, m.start.1 - scroll + list.top);
                 let (x1, y1) = m.pointer;
-                let r = D2D_RECT_F { left: x0.min(x1).max(list.left), top: y0.min(y1).max(list.top), right: x0.max(x1).min(list.right), bottom: y0.max(y1).min(list.bottom) };
-                if r.right > r.left && r.bottom > r.top {
-                    g.fill(r, gfx::rgba(t.accent, 0.14));
-                    g.outline_round(r, 0.0, rgb(t.accent), g.px());
-                }
-            }
+                D2D_RECT_F { left: x0.min(x1).max(list.left), top: y0.min(y1).max(list.top), right: x0.max(x1).min(list.right), bottom: y0.max(y1).min(list.bottom) }
+            });
+            self.draw_marquee(g, live);
         }
+        let bursting = self.draw_burst(g, burst, 4.0);
         g.pop_clip();
         if !wanted_meta.is_empty() {
             self.want_meta(&wanted_meta);
@@ -843,6 +877,6 @@ impl App {
             };
             ui::scroll_thumb(g, rect(pr.right - 5.0 - ui::SCROLL_W, ty, ui::SCROLL_W, thumb_h), lit);
         }
-        moving
+        moving || bursting
     }
 }

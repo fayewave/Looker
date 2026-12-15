@@ -741,7 +741,7 @@ pub fn language_name(tag: &str) -> String {
 }
 
 /// A decoded picture, freed (its decoder surface given back) on drop.
-pub struct Picture(LvFrame);
+pub struct Picture(LvFrame, #[allow(dead_code)] Option<Box<dyn std::any::Any + Send>>);
 // SAFETY: an AVFrame is reference counted and freeing it is thread-safe; the planes are read-only.
 unsafe impl Send for Picture {}
 
@@ -757,7 +757,14 @@ impl Picture {
     /// and whatever `f` points at must outlive it.
     pub fn detached(mut f: LvFrame) -> Picture {
         f.opaque = std::ptr::null_mut();
-        Picture(f)
+        Picture(f, None)
+    }
+
+    /// A picture whose pixels `keep` holds (a remote decoder's: its texture copy, or the mapped view its planes
+    /// are in: mediahost.rs), let go with it.
+    pub fn kept(mut f: LvFrame, keep: Box<dyn std::any::Any + Send>) -> Picture {
+        f.opaque = std::ptr::null_mut();
+        Picture(f, Some(keep))
     }
 
     /// Lets the CPU planes go (they're on the GPU now): only the picture's facts stay.
@@ -811,7 +818,14 @@ const LV_NO_AUDIO: c_int = 1;
 const LV_KEYFRAMES: c_int = 2;
 
 /// Stops a decoder's `next` from another thread (it hands back `Item::Interrupted` until its next `seek`).
-pub struct Interrupter(*mut c_void);
+pub struct Interrupter(Intr);
+
+enum Intr {
+    Local(*mut c_void),
+    /// A decoder in a decode host (mediahost.rs).
+    Remote(crate::mediahost::RemoteInterrupt),
+    None,
+}
 // SAFETY: lv_interrupt only sets a flag atomically; the owner keeps the decoder alive while this exists (player.rs
 // drops it first).
 unsafe impl Send for Interrupter {}
@@ -819,14 +833,26 @@ unsafe impl Sync for Interrupter {}
 
 impl Interrupter {
     pub fn interrupt(&self) {
-        if let Ok(l) = lib() {
-            unsafe { (l.interrupt)(self.0) };
+        match &self.0 {
+            Intr::Local(p) => {
+                if let Ok(l) = lib() {
+                    unsafe { (l.interrupt)(*p) };
+                }
+            }
+            Intr::Remote(r) => r.interrupt(),
+            Intr::None => {}
         }
     }
 }
 
-/// An open video, decoding in file order (looker_video.c's LvPlayer). One thread at a time.
-pub struct Decoder(*mut c_void);
+/// An open video, decoding in file order (looker_video.c's LvPlayer). One thread at a time. With decode hosts in use
+/// it's a session in one (mediahost.rs): a crash in FFmpeg ends the session, not Looker.
+pub struct Decoder(Dec);
+
+enum Dec {
+    Local(*mut c_void),
+    Remote(Box<crate::mediahost::RemoteDecoder>),
+}
 // SAFETY: used by one thread at a time (moved to the decode thread once).
 unsafe impl Send for Decoder {}
 
@@ -862,19 +888,40 @@ impl Decoder {
         let (mut d, info) = Decoder::open_with(path, std::ptr::null_mut(), LV_NO_AUDIO, video, None)?;
         let (w, h) = (info.width.max(1) as u32, info.height.max(1) as u32);
         for at in [us.max(0), us - 500_000, 0] {
-            d.seek(at.max(0), true)?;
-            loop {
-                match d.next()? {
-                    Item::Picture(p) => return p.rgba(info.rotation, w, h),
-                    Item::Audio(..) => {}
-                    Item::End | Item::Interrupted => break,
-                }
+            if let Some(px) = d.still_at(at.max(0), true, info.rotation, w, h, u32::MAX)? {
+                return Ok(px);
             }
         }
         Err("no picture".into())
     }
 
+    /// Seeks to `us` (`exact` or to the keyframe) and fits the first picture there (within `tries` items) into
+    /// `box_w × box_h`, turned `rotation`, as straight RGBA. None when none came (the end, an interrupt).
+    pub fn still_at(&mut self, us: i64, exact: bool, rotation: i32, box_w: u32, box_h: u32, tries: u32) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+        if let Dec::Remote(r) = &mut self.0 {
+            return r.still_at(us, exact, rotation, box_w, box_h, tries);
+        }
+        self.seek(us, exact)?;
+        for _ in 0..tries {
+            match self.next()? {
+                Item::Picture(p) => return p.rgba(rotation, box_w, box_h).map(Some),
+                Item::Audio(..) => {}
+                Item::End | Item::Interrupted => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+
     fn open_with(path: &Path, d3d11: *mut c_void, flags: c_int, video: Option<i32>, audio: Option<i32>) -> Result<(Decoder, Info), String> {
+        // In a decode host's session when hosts are in use (mediahost.rs).
+        if let Some(r) = crate::mediahost::RemoteDecoder::open(path, d3d11, flags, video, audio) {
+            return r.map(|(d, info)| (Decoder(Dec::Remote(Box::new(d))), info));
+        }
+        Decoder::open_here(path, d3d11, flags, video, audio)
+    }
+
+    /// `open_with` in this process (a decode host's session, or no hosts).
+    pub(crate) fn open_here(path: &Path, d3d11: *mut c_void, flags: c_int, video: Option<i32>, audio: Option<i32>) -> Result<(Decoder, Info), String> {
         let l = lib()?;
         let mut info = Info::zeroed();
         let mut p = std::ptr::null_mut();
@@ -882,32 +929,55 @@ impl Decoder {
         if r < 0 || p.is_null() {
             return Err(error(l, r));
         }
-        Ok((Decoder(p), info))
+        Ok((Decoder(Dec::Local(p)), info))
+    }
+
+    /// The local decoder's handle (None for a remote one).
+    fn raw(&self) -> Option<*mut c_void> {
+        match &self.0 {
+            Dec::Local(p) => Some(*p),
+            Dec::Remote(_) => None,
+        }
     }
 
     /// Clears an interrupt that came too late to matter (no newer seek is waiting): `next` decodes on.
     pub fn resume(&mut self) {
-        if let Ok(l) = lib() {
-            unsafe { (l.resume)(self.0) };
+        match &mut self.0 {
+            Dec::Local(p) => {
+                if let Ok(l) = lib() {
+                    unsafe { (l.resume)(*p) };
+                }
+            }
+            Dec::Remote(r) => r.resume(),
         }
     }
 
     /// A handle that stops `next` from another thread.
     pub fn interrupter(&self) -> Interrupter {
-        Interrupter(self.0)
+        match &self.0 {
+            Dec::Local(p) => Interrupter(Intr::Local(*p)),
+            Dec::Remote(r) => Interrupter(r.interrupter().map_or(Intr::None, Intr::Remote)),
+        }
     }
 
     /// Whether pictures come from the GPU's decoder.
     pub fn hardware(&self) -> bool {
-        lib().is_ok_and(|l| unsafe { (l.hw)(self.0) } != 0)
+        match &self.0 {
+            Dec::Local(p) => lib().is_ok_and(|l| unsafe { (l.hw)(*p) } != 0),
+            Dec::Remote(r) => r.hardware,
+        }
     }
 
     /// Every picture's time from the container's index, sorted, 0 = the first (MP4/MOV, AVI); empty when the
     /// container doesn't list every picture. A picture's number is its place in this list.
     pub fn frame_times(&self) -> Vec<i64> {
+        if let Dec::Remote(r) = &self.0 {
+            return r.frame_times.clone();
+        }
+        let Some(raw) = self.raw() else { return Vec::new() };
         let Ok(l) = lib() else { return Vec::new() };
         let mut t: *const i64 = std::ptr::null();
-        let n = unsafe { (l.frame_times)(self.0, &mut t) };
+        let n = unsafe { (l.frame_times)(raw, &mut t) };
         if n <= 0 || t.is_null() {
             return Vec::new();
         }
@@ -916,9 +986,13 @@ impl Decoder {
 
     /// The file's video streams (cover art left out), the one showing marked.
     pub fn video_tracks(&self) -> Vec<Track> {
+        if let Dec::Remote(r) = &self.0 {
+            return r.video_tracks.clone();
+        }
+        let Some(raw) = self.raw() else { return Vec::new() };
         let Ok(l) = lib() else { return Vec::new() };
         let mut t: *const Track = std::ptr::null();
-        let n = unsafe { (l.video_tracks)(self.0, &mut t) };
+        let n = unsafe { (l.video_tracks)(raw, &mut t) };
         if n <= 0 || t.is_null() {
             return Vec::new();
         }
@@ -928,9 +1002,13 @@ impl Decoder {
     /// The file's audio streams, the one playing marked.
     /// The file's subtitle streams.
     pub fn sub_tracks(&self) -> Vec<Track> {
+        if let Dec::Remote(r) = &self.0 {
+            return r.sub_tracks.clone();
+        }
+        let Some(raw) = self.raw() else { return Vec::new() };
         let Ok(l) = lib() else { return Vec::new() };
         let mut t: *const Track = std::ptr::null();
-        let n = unsafe { (l.sub_tracks)(self.0, &mut t) };
+        let n = unsafe { (l.sub_tracks)(raw, &mut t) };
         if n <= 0 || t.is_null() {
             return Vec::new();
         }
@@ -939,14 +1017,21 @@ impl Decoder {
 
     /// The zero of this decoder's clock in the file (the video stream's start), µs.
     pub fn start_us(&self) -> i64 {
-        lib().map_or(0, |l| unsafe { (l.start_us)(self.0) })
+        match &self.0 {
+            Dec::Local(p) => lib().map_or(0, |l| unsafe { (l.start_us)(*p) }),
+            Dec::Remote(r) => r.start_us,
+        }
     }
 
     /// The file's chapters, by start time (none when it has none, or one covering it all).
     pub fn chapters(&self) -> Vec<Chapter> {
+        if let Dec::Remote(r) = &self.0 {
+            return r.chapters.clone();
+        }
+        let Some(raw) = self.raw() else { return Vec::new() };
         let Ok(l) = lib() else { return Vec::new() };
         let mut c: *const LvChapter = std::ptr::null();
-        let n = unsafe { (l.chapters)(self.0, &mut c) };
+        let n = unsafe { (l.chapters)(raw, &mut c) };
         if n <= 0 || c.is_null() {
             return Vec::new();
         }
@@ -958,16 +1043,24 @@ impl Decoder {
 
     /// Passthrough in use (the sound comes as IEC 61937 for a receiver), else None.
     pub fn passthrough(&self) -> Option<Pass> {
+        if let Dec::Remote(r) = &self.0 {
+            return r.passthrough;
+        }
+        let raw = self.raw()?;
         let l = lib().ok()?;
         let (mut rate, mut channels) = (0, 0);
-        let codec = unsafe { (l.passthrough)(self.0, &mut rate, &mut channels) };
+        let codec = unsafe { (l.passthrough)(raw, &mut rate, &mut channels) };
         (codec != 0 && rate > 0 && channels > 0).then_some(Pass { codec, rate: rate as u32, channels: channels as u16 })
     }
 
     pub fn audio_tracks(&self) -> Vec<Track> {
+        if let Dec::Remote(r) = &self.0 {
+            return r.audio_tracks.clone();
+        }
+        let Some(raw) = self.raw() else { return Vec::new() };
         let Ok(l) = lib() else { return Vec::new() };
         let mut t: *const Track = std::ptr::null();
-        let n = unsafe { (l.audio_tracks)(self.0, &mut t) };
+        let n = unsafe { (l.audio_tracks)(raw, &mut t) };
         if n <= 0 || t.is_null() {
             return Vec::new();
         }
@@ -975,9 +1068,13 @@ impl Decoder {
     }
 
     pub fn next(&mut self) -> Result<Item, String> {
+        let raw = match &mut self.0 {
+            Dec::Local(p) => *p,
+            Dec::Remote(r) => return r.next(),
+        };
         let l = lib()?;
         let mut f: LvFrame = unsafe { std::mem::zeroed() };
-        let r = unsafe { (l.next)(self.0, &mut f) };
+        let r = unsafe { (l.next)(raw, &mut f) };
         const EOF: c_int = -541478725; // AVERROR_EOF, FFERRTAG('E','O','F',' ')
         if r == EOF {
             return Ok(Item::End);
@@ -990,7 +1087,7 @@ impl Decoder {
         }
         Ok(match f.kind {
             AUDIO => Item::Audio(f.pts_us, audio_samples(&f)),
-            VIDEO => Item::Picture(Picture(f)),
+            VIDEO => Item::Picture(Picture(f, None)),
             k => return Err(format!("unknown item kind {k}")),
         })
     }
@@ -998,9 +1095,13 @@ impl Decoder {
     /// The next block of sound alone, reading past pictures (kept, undecoded, for `next`) to reach it; None when
     /// it may not read further ahead, or the sound is over.
     pub fn next_audio(&mut self) -> Result<Option<Item>, String> {
+        let raw = match &mut self.0 {
+            Dec::Local(p) => *p,
+            Dec::Remote(r) => return r.next_audio(),
+        };
         let l = lib()?;
         let mut f: LvFrame = unsafe { std::mem::zeroed() };
-        let r = unsafe { (l.next_audio)(self.0, &mut f) };
+        let r = unsafe { (l.next_audio)(raw, &mut f) };
         const EOF: c_int = -541478725;
         const EAGAIN: c_int = -11;
         if r == EOF || r == EAGAIN {
@@ -1017,8 +1118,12 @@ impl Decoder {
 
     /// Jumps to `us`: the keyframe at or before it, or with `exact` the picture showing at `us`.
     pub fn seek(&mut self, us: i64, exact: bool) -> Result<(), String> {
+        let raw = match &mut self.0 {
+            Dec::Local(p) => *p,
+            Dec::Remote(r) => return r.seek(us, exact),
+        };
         let l = lib()?;
-        let r = unsafe { (l.seek)(self.0, us, exact as c_int) };
+        let r = unsafe { (l.seek)(raw, us, exact as c_int) };
         if r < 0 { Err(error(l, r)) } else { Ok(()) }
     }
 }
@@ -1040,8 +1145,10 @@ fn audio_samples(f: &LvFrame) -> Vec<f32> {
 
 impl Drop for Decoder {
     fn drop(&mut self) {
-        if let Ok(l) = lib() {
-            unsafe { (l.close)(self.0) };
+        if let Dec::Local(p) = self.0 {
+            if let Ok(l) = lib() {
+                unsafe { (l.close)(p) };
+            }
         }
     }
 }
@@ -1190,20 +1297,91 @@ pub struct SubImage {
     pub bgra: Vec<u8>,
 }
 
-/// An open subtitle stream (looker_video.c's LvSubs): `next` from one thread (the reader), `render` from another
-/// (the UI); the shim keeps libass's track behind a lock between the two.
-pub struct Subs(*mut c_void);
-// SAFETY: the shim serialises what the two threads share (libass's track); reading is one thread's.
-unsafe impl Send for Subs {}
-unsafe impl Sync for Subs {}
+/// An open subtitle stream: `next` from one thread (the reader), `render` from another (the UI). In a decode
+/// host's session when hosts are in use (subshost.rs: a crash in FFmpeg or libass ends the subtitles, not
+/// Looker), else here.
+pub enum Subs {
+    Local(LocalSubs),
+    Remote(crate::subshost::RemoteSubs),
+}
 
 /// Stops a `Subs::next` in progress from another thread.
-pub struct SubsInterrupter(*mut c_void);
-// SAFETY: lv_subs_interrupt only sets a flag; the owner keeps the stream alive while this exists.
-unsafe impl Send for SubsInterrupter {}
-unsafe impl Sync for SubsInterrupter {}
+pub enum SubsInterrupter {
+    Local(LocalInterrupter),
+    Remote(Option<crate::mediahost::RemoteInterrupt>),
+}
 
 impl SubsInterrupter {
+    pub fn interrupt(&self) {
+        match self {
+            SubsInterrupter::Local(i) => i.interrupt(),
+            SubsInterrupter::Remote(Some(i)) => i.interrupt(),
+            SubsInterrupter::Remote(None) => {}
+        }
+    }
+}
+
+impl Subs {
+    /// See `LocalSubs::open`.
+    pub fn open(path: &Path, stream: Option<i32>, zero_us: i64, fps: f64) -> Result<(Subs, SubInfo), String> {
+        if let Some(r) = crate::subshost::RemoteSubs::open(path, stream, zero_us, fps) {
+            return r.map(|(s, i)| (Subs::Remote(s), i));
+        }
+        LocalSubs::open(path, stream, zero_us, fps).map(|(s, i)| (Subs::Local(s), i))
+    }
+
+    /// See `LocalSubs::open_text`.
+    pub fn open_text(utf8: &[u8], name: &Path, fps: f64) -> Result<(Subs, SubInfo), String> {
+        if let Some(r) = crate::subshost::RemoteSubs::open_text(utf8, name, fps) {
+            return r.map(|(s, i)| (Subs::Remote(s), i));
+        }
+        LocalSubs::open_text(utf8, name, fps).map(|(s, i)| (Subs::Local(s), i))
+    }
+
+    pub fn interrupter(&self) -> SubsInterrupter {
+        match self {
+            Subs::Local(s) => SubsInterrupter::Local(s.interrupter()),
+            Subs::Remote(s) => SubsInterrupter::Remote(s.interrupter()),
+        }
+    }
+
+    pub fn seek(&self, us: i64) -> Result<(), String> {
+        match self {
+            Subs::Local(s) => s.seek(us),
+            Subs::Remote(s) => s.seek(us),
+        }
+    }
+
+    pub fn next(&self) -> Result<SubRead, String> {
+        match self {
+            Subs::Local(s) => s.next(),
+            Subs::Remote(s) => s.next(),
+        }
+    }
+
+    /// See `LocalSubs::render`. A remote one answers None (the last picture stays) while the reader's call is in
+    /// the host, so the UI never waits on it.
+    pub fn render(&self, us: i64, w: u32, h: u32, video_w: u32, video_h: u32, scale: f64) -> Result<Option<Option<SubImage>>, String> {
+        match self {
+            Subs::Local(s) => s.render(us, w, h, video_w, video_h, scale),
+            Subs::Remote(s) => s.render(us, w, h, video_w, video_h, scale),
+        }
+    }
+}
+
+/// The shim's subtitle stream (looker_video.c's LvSubs) in this process; the shim keeps libass's track behind a
+/// lock between the reader and the UI.
+pub struct LocalSubs(*mut c_void);
+// SAFETY: the shim serialises what the two threads share (libass's track); reading is one thread's.
+unsafe impl Send for LocalSubs {}
+unsafe impl Sync for LocalSubs {}
+
+pub struct LocalInterrupter(*mut c_void);
+// SAFETY: lv_subs_interrupt only sets a flag; the owner keeps the stream alive while this exists.
+unsafe impl Send for LocalInterrupter {}
+unsafe impl Sync for LocalInterrupter {}
+
+impl LocalInterrupter {
     pub fn interrupt(&self) {
         if let Ok(l) = lib() {
             unsafe { (l.subs_interrupt)(self.0) };
@@ -1211,10 +1389,10 @@ impl SubsInterrupter {
     }
 }
 
-impl Subs {
+impl LocalSubs {
     /// The video's embedded subtitle stream `stream` (a `Track::stream`), on the clock whose zero is `zero_us`
     /// in the file; or with `stream` None a binary sidecar file (VobSub's .idx). `fps`: for MicroDVD, or 0.
-    pub fn open(path: &Path, stream: Option<i32>, zero_us: i64, fps: f64) -> Result<(Subs, SubInfo), String> {
+    pub fn open(path: &Path, stream: Option<i32>, zero_us: i64, fps: f64) -> Result<(LocalSubs, SubInfo), String> {
         let l = lib()?;
         let mut p = std::ptr::null_mut();
         let mut info: SubInfo = unsafe { std::mem::zeroed() };
@@ -1222,11 +1400,11 @@ impl Subs {
         if r < 0 || p.is_null() {
             return Err(error(l, r));
         }
-        Ok((Subs(p), info))
+        Ok((LocalSubs(p), info))
     }
 
     /// A text subtitle file already turned into UTF-8; `name` (the file's) helps pick the format.
-    pub fn open_text(utf8: &[u8], name: &Path, fps: f64) -> Result<(Subs, SubInfo), String> {
+    pub fn open_text(utf8: &[u8], name: &Path, fps: f64) -> Result<(LocalSubs, SubInfo), String> {
         let l = lib()?;
         let mut p = std::ptr::null_mut();
         let mut info: SubInfo = unsafe { std::mem::zeroed() };
@@ -1234,11 +1412,11 @@ impl Subs {
         if r < 0 || p.is_null() {
             return Err(error(l, r));
         }
-        Ok((Subs(p), info))
+        Ok((LocalSubs(p), info))
     }
 
-    pub fn interrupter(&self) -> SubsInterrupter {
-        SubsInterrupter(self.0)
+    pub fn interrupter(&self) -> LocalInterrupter {
+        LocalInterrupter(self.0)
     }
 
     /// Reading goes on from the keyframe at or before `us`.
@@ -1313,7 +1491,7 @@ impl Subs {
     }
 }
 
-impl Drop for Subs {
+impl Drop for LocalSubs {
     fn drop(&mut self) {
         if let Ok(l) = lib() {
             unsafe { (l.subs_close)(self.0) };

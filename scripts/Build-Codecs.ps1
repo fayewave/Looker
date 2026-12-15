@@ -16,6 +16,7 @@
     (native/codecs/ports/looker-video), sharing dav1d. Subtitles: libass from an overlay port (native/codecs/ports/libass:
     FreeType without its optional zlib/PNG/brotli/bzip2, fonts from DirectWrite), with HarfBuzz and FriBidi, each a
     DLL (libass ISC, FreeType FTL, HarfBuzz MIT, FriBidi LGPL-2.1).
+    Convert to's encoders: libaom (BSD) inside libavif for AVIF, libwebp (BSD, with libsharpyuv) for lossy WebP.
     Only the DLLs Looker loads (and theirs) are collected, whatever else the dependency graph left in bin\.
 
     vcpkg itself lives in %LOCALAPPDATA%\Looker\vcpkg (cloned and bootstrapped on first run). NativeLayout.ps1
@@ -49,8 +50,9 @@ if (-not (Test-Path (Join-Path $Vcpkg 'vcpkg.exe'))) {
     --overlay-ports (Join-Path $codecs 'ports') --overlay-triplets (Join-Path $codecs 'triplets') `
     --x-install-root $installRoot --clean-after-build
 if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed ($LASTEXITCODE)" }
-# libavif shares the dav1d DLL above (its own default build has no decoder at all).
-& (Join-Path $Vcpkg 'vcpkg.exe') install 'libavif[dav1d]' --triplet $triplet `
+# libavif shares the dav1d DLL above (its own default build has no decoder at all); aom is Convert to's AVIF
+# encoder (BSD), and libwebp its lossy WebP one.
+& (Join-Path $Vcpkg 'vcpkg.exe') install 'libavif[dav1d,aom]' 'libwebp' --triplet $triplet `
     --overlay-ports (Join-Path $codecs 'ports') --overlay-triplets (Join-Path $codecs 'triplets') `
     --x-install-root $installRoot --clean-after-build
 if ($LASTEXITCODE -ne 0) { throw "vcpkg install libavif failed ($LASTEXITCODE)" }
@@ -58,6 +60,22 @@ if ($LASTEXITCODE -ne 0) { throw "vcpkg install libavif failed ($LASTEXITCODE)" 
 & (Join-Path $Vcpkg 'vcpkg.exe') remove "looker-video:$triplet" "ffmpeg:$triplet" "libass:$triplet" --x-install-root $installRoot --overlay-ports (Join-Path $codecs 'ports') --overlay-triplets (Join-Path $codecs 'triplets') | Out-Null
 # FreeType and HarfBuzz named with [core]: classic mode would otherwise build their default features (zlib, PNG,
 # brotli, bzip2 beside FreeType) whatever libass asks for.
+# HarfBuzz first, with its build folders where they really are: through a junction (%LOCALAPPDATA%\Looker is one, to
+# F:) meson sees its sources on F: and its build folder on C:, and HarfBuzz's gen-harfbuzzcc.py fails ("path is on
+# mount 'C:', start on mount 'F:"). FFmpeg's configure can't take the real path's space, so only HarfBuzz goes there.
+function Get-RealPath([string]$path) {
+    $full = [IO.Path]::GetFullPath($path)
+    for ($item = Get-Item -LiteralPath $full; $item; $item = $item.Parent) {
+        if ($item.LinkType -in 'Junction', 'SymbolicLink') {
+            return Join-Path ($item.Target | Select-Object -First 1) $full.Substring($item.FullName.TrimEnd('\').Length)
+        }
+    }
+    $full
+}
+& (Join-Path $Vcpkg 'vcpkg.exe') install 'freetype[core]' 'harfbuzz[core,freetype]' --triplet $triplet `
+    --overlay-ports (Join-Path $codecs 'ports') --overlay-triplets (Join-Path $codecs 'triplets') `
+    --x-install-root $installRoot --x-buildtrees-root (Join-Path (Get-RealPath $Vcpkg) 'buildtrees') --clean-after-build
+if ($LASTEXITCODE -ne 0) { throw "vcpkg install harfbuzz failed ($LASTEXITCODE)" }
 & (Join-Path $Vcpkg 'vcpkg.exe') install 'looker-video' 'freetype[core]' 'harfbuzz[core,freetype]' --triplet $triplet `
     --overlay-ports (Join-Path $codecs 'ports') --overlay-triplets (Join-Path $codecs 'triplets') `
     --x-install-root $installRoot --clean-after-build
@@ -81,7 +99,7 @@ $installed = Join-Path $installRoot $triplet
 $rawInstalled = Join-Path $installRoot $rawTriplet
 if (Test-Path $OutDir) { Remove-Item $OutDir -Recurse -Force }
 New-Item -ItemType Directory (Join-Path $OutDir 'licenses') | Out-Null
-foreach ($dll in 'heif.dll', 'libde265.dll', 'dav1d.dll', 'avif.dll') {
+foreach ($dll in 'heif.dll', 'libde265.dll', 'dav1d.dll') {
     Copy-Item (Join-Path $installed "bin\$dll") $OutDir
 }
 Copy-Item (Join-Path $rawInstalled 'bin\raw_r.dll') $OutDir
@@ -119,6 +137,8 @@ function Get-PeImports([string]$Path) {
 $queue = [Collections.Generic.Queue[string]]::new()
 $queue.Enqueue('looker_video.dll')
 $queue.Enqueue('archive.dll')
+$queue.Enqueue('avif.dll')
+$queue.Enqueue('libwebp.dll')
 $shipped = @{}
 while ($queue.Count -gt 0) {
     $name = $queue.Dequeue()
@@ -129,10 +149,10 @@ while ($queue.Count -gt 0) {
     Copy-Item $src $OutDir
     foreach ($dep in Get-PeImports $src) { $queue.Enqueue($dep) }
 }
-Write-Host "looker_video.dll ships with: $(($shipped.Keys | Sort-Object) -join ', ')"
+Write-Host "looker_video.dll, archive.dll, avif.dll and libwebp.dll ship with: $(($shipped.Keys | Sort-Object) -join ', ')"
 foreach ($port in 'libheif', 'libde265', 'dav1d', 'libavif', 'ffmpeg', 'libass', 'freetype', 'harfbuzz', 'fribidi', 'zlib',
     'fluidsynth', 'libopenmpt', 'mpg123', 'libogg', 'libvorbis', 'libzvbi', 'liblc3', 'libaribcaption',
-    'libarchive', 'bzip2', 'lz4', 'liblzma', 'zstd') {
+    'libarchive', 'bzip2', 'lz4', 'liblzma', 'zstd', 'aom', 'libwebp') {
     $c = Join-Path $installed "share\$port\copyright"
     if (Test-Path $c) { Copy-Item $c (Join-Path $OutDir "licenses\$port.txt") }
 }
@@ -157,6 +177,9 @@ Copy-Item (Join-Path $sfDir 'LICENSE.txt') (Join-Path $OutDir 'licenses\GeneralU
 foreach ($port in 'libraw', 'lcms', 'jasper', 'zlib') {
     Copy-Item (Join-Path $rawInstalled "share\$port\copyright") (Join-Path $OutDir "licenses\$port.txt")
 }
+
+# PDFium (PDF text, for selecting and copying), prebuilt and pinned: Get-Pdfium.ps1.
+& (Join-Path $PSScriptRoot 'Get-Pdfium.ps1') -OutDir $OutDir | Out-Null
 
 $dev = Join-Path $env:LOCALAPPDATA 'Looker\native-target\release\codecs'
 if (Test-Path (Split-Path $dev)) {

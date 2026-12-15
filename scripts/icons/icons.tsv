@@ -1,130 +1,157 @@
-# Segoe Fluent Icons code point -> Fluent UI System Icons name (without ic_fluent_ / size / style), style r or f.
-# Build-IconFonts.py puts each at its Segoe code point in Looker's fallback icon fonts (Windows 10).
-# Segoe name in the comment column, from Microsoft's Segoe Fluent Icons table.
-E707	location	r	MapPin
-E70D	chevron_down	r	ChevronDown
-E70E	chevron_up	r	ChevronUp
-E70F	edit	r	Edit
-E710	add	r	Add
-E711	dismiss	r	Cancel
-E712	more_horizontal	r	More
-E713	settings	r	Settings
-E714	video	r	Video
-E718	pin	r	Pin
-E71A	stop	r	Stop
-E71B	link	r	Link
-E71C	filter	r	Filter
-E71D	apps_list	r	AllApps
-E71F	zoom_out	r	ZoomOut
-E721	search	r	Search
-E72A	arrow_right	r	Forward
-E72B	arrow_left	r	Back
-E72C	arrow_clockwise	r	Refresh
-E72D	share	r	Share
-E72E	lock_closed	r	Lock
-E734	star	r	FavoriteStar
-E735	star	f	FavoriteStarFill
-E737	window	r	Favicon
-E738	subtract	r	Remove
-E73E	checkmark	r	CheckMark
-E73F	arrow_minimize	r	BackToWindow
-E740	arrow_maximize	r	FullScreen
-E749	print	r	Print
-E74A	arrow_up	r	Up
-E74B	arrow_down	r	Down
-E74D	delete	r	Delete
-E74E	save	r	Save
-E74F	speaker_mute	r	Mute
-E753	cloud	r	Cloud
-E768	play	r	Play
-E769	pause	r	Pause
-E76B	chevron_left	r	ChevronLeft
-E76C	chevron_right	r	ChevronRight
-E77F	clipboard_paste	r	Paste
-E783	error_circle	r	Error
-E785	lock_open	r	Unlock
-E786	slide_play	r	Slideshow
-E787	calendar	r	Calendar
-E78B	window_new	r	NewWindow
-E790	color	r	Color
-E792	save_edit	r	SaveAs
-E7A6	arrow_redo	r	Redo
-E7A7	arrow_undo	r	Undo
-E7AC	open	r	OpenWith
-E7AD	arrow_rotate_clockwise	r	Rotate
-E7BA	warning	r	Warning
-E7C3	document	r	Page
-E7F0	closed_caption	r	CC
-E7F4	desktop	r	TVMonitor
-E7F8	laptop	r	DeviceLaptopNoPic
-E7FD	text_wrap	r	HorizontalTabKey
-E80A	table_simple	r	TiltDown
-E80F	home	r	Home
-E81C	history	r	History
-E838	folder_open	r	FolderOpen
-E840	pin	f	Pinned
-E890	eye	r	View
-E892	previous	r	Previous
-E893	next	r	Next
-E894	dismiss	r	Clear
-E896	arrow_download	r	Download
-E89A	layout_column_three	r	TwoPage
-E8A0	tab_add	r	OpenPane
-E8A3	zoom_in	r	ZoomIn
-E8A4	bookmark_multiple	r	Bookmarks
-E8A5	document	r	Document
-E8A7	open	r	OpenInNewWindow
-E8A9	grid	r	ViewAll
-E8AB	arrow_swap	r	Switch
-E8AC	rename	r	Rename
-E8B3	select_all_on	r	SelectAll
-E8B7	folder	r	Folder
-E8BB	dismiss	r	ChromeClose
-E8C6	cut	r	Cut
-E8C8	copy	r	Copy
-E8CB	arrow_sort	r	Sort
-E8CE	server	r	MapDrive
-E8D2	text_font	r	Font
-E8D5	folder	f	FolderFill
-E8D6	music_note_2	r	Audio
-E8DA	folder_open	r	OpenLocal
-E8DD	text_bold	r	Bold
-E8DE	folder_arrow_right	r	MoveToFolder
-E8E5	document_arrow_right	r	OpenFile
-E8E8	text_font_size	r	FontIncrease
-E8EA	phone	r	CellPhone
-E8EC	tag	r	Tag
-E8EE	arrow_repeat_all	r	RepeatAll
-E8F4	folder_add	r	NewFolder
-E8FD	text_bullet_list_ltr	r	BulletedList
-E90D	panel_right	r	DockRight
-E90E	panel_bottom	r	DockBottom
-E91B	image	r	Photo
-E922	maximize	r	ChromeMaximize
-E923	square_multiple	r	ChromeRestore
-E930	checkmark_circle	r	Completed
-E945	flash	r	LightningBolt
-E946	info	r	Info
-E958	cd	r	StorageOptical
-E968	globe_desktop	r	Network
-E977	desktop	r	PC1
-E995	speaker_2	r	Volume3
-E9A6	zoom_fit	r	FitPage
-E9D9	pulse_square	r	Diagnostic
-E9E9	options	r	Equalizer
-EA35	save_multiple	r	SaveCopy
-EA3B	circle	f	CircleFill
-EB9F	image	r	Photo2
-EC4A	top_speed	r	SpeedHigh
-EC4E	desktop	r	ThisPC
-EC4F	music_note_1	r	MusicNote
-EC50	folder	r	FileExplorer
-EC92	calendar_clock	r	DateTime
-ECA5	grid	r	Tiles
-ECAA	app_generic	r	AppIconDefault
-ED1A	eye_off	r	Hide
-EDA2	hard_drive	r	HardDrive
-EE71	image_arrow_forward	r	ImageExport
-F012	folder_zip	r	ZipFolder
-F0E2	grid	r	GridView
-F158	cube	r	DialShape3
+# Looker's icons: code point -> Lucide icon (lucide.dev), style l (line) or f (filled in), what it's for.
+# Build-IconFonts.py puts each drawing at its code point in LookerIcons<N>.ttf, the fonts every icon is drawn with.
+# The E7..F1 code points are Segoe Fluent's, from when Looker drew with it; F8xx ones are Looker's own.
+# "svg" rows have no code point: their drawings go to native/src/lucide.rs, for the icons drawn as pictures.
+# Don't draw an icon by hand: pick another Lucide name. Then run the script.
+E707	map-pin	l	Show on a map
+E70D	chevron-down	l
+E70E	chevron-up	l
+E70F	pencil	l	Edit
+E710	plus	l	New, zoom in
+E711	x	l	Close, cancel
+E712	ellipsis	l	More
+E713	settings	l	Settings
+E714	film	l	Videos
+E718	bookmark	l	Add bookmark
+E71A	square	l	Stop
+E71B	link	l	Copy path, shortcuts
+E71C	funnel	l	Filter
+E71D	layout-grid	l	Default app
+E71F	zoom-out	l
+E721	search	l
+E72A	arrow-right	l	Forward
+E72B	arrow-left	l	Back
+E72C	refresh-cw	l	Refresh, reset
+E72D	share	l
+E72E	lock	l	Saved view
+E734	star	l	Favourites, Looker Pro
+E735	star	f	A favourite
+E737	app-window	l	An app without an icon
+E738	minus	l	Zoom out, remove
+E73A	square-check	l	n selected
+E73E	check	l
+E73F	minimize	l	Leave full screen
+E740	maximize	l	Full screen
+E749	printer	l
+E74A	arrow-up	l	Up a folder, sorted ascending
+E74B	arrow-down	l	Sorted descending
+E74D	trash-2	l	Delete, Recycle Bin
+E74E	save	l
+E74F	volume-x	l	Muted
+E753	cloud	l
+E768	play	l
+E769	pause	l
+E76B	chevron-left	l
+E76C	chevron-right	l
+E77F	clipboard-paste	l	Paste
+E783	circle-x	l	Error
+E785	lock-open	l	Use default view
+E786	image-play	l	Slideshow
+E787	calendar	l	Date modified
+E78B	app-window	l	New window
+E790	palette	l	Appearance, styles
+E792	file-pen	l	Save as
+E7A6	redo-2	l
+E7A7	undo-2	l	Undo, restore
+E7AC	layout-grid	l	Open with
+E7AD	rotate-cw	l	Rotate right
+E7B3	eye	l	Before (edit mode)
+E7BA	triangle-alert	l	Warning
+E7C3	file	l
+E7F0	captions	l	Subtitles
+E7F4	monitor	l	This PC
+E7F8	laptop	l	This PC
+E7FD	text-wrap	l	Word wrap
+E80A	grid-3x3	l	Small icons
+E80F	house	l	Home
+E81C	history	l
+E838	folder-open	l	Open a folder
+E840	bookmark	f	A bookmark
+E890	eye	l	Viewer, hidden files
+E894	x	l	Clear
+E896	download	l
+E89A	columns-3	l	Columns
+E8A0	panel-top	l	A tab
+E8A3	zoom-in	l
+E8A4	text-align-justify	l	List
+E8A5	file-text	l	Documents
+E8A7	square-arrow-out-up-right	l	Open
+E8A9	grid-2x2	l	Icons
+E8AB	arrow-left-right	l	Move to next pane
+E8AC	text-cursor-input	l	Rename
+E8B3	list-checks	l	Select all
+E8B7	folder	l
+E8BB	x	l	Close
+E8C6	scissors	l	Cut
+E8C8	copy	l
+E8CB	arrow-up-down	l	Sort
+E8CE	server	l	Network drive
+E8D2	type	l	Font
+E8D5	folder	f
+E8D6	music	l	Audio track
+E8DA	folder-open	l	Go to a folder
+E8DD	bold	l
+E8DE	folder-input	l	Move here, extract to
+E8E5	file-input	l	Open a file
+E8E8	a-large-small	l	Font size
+E8EA	smartphone	l	Phones and cameras
+E8EC	tag	l	Colour labels
+E8EE	repeat	l	Loop, wrap around
+E8F4	folder-plus	l	New folder
+E8FD	list	l	Details
+E90D	panel-bottom	l	Preview (under the list)
+E90E	layout-panel-top	l	Thumbnail strip
+E91B	image	l	Pictures
+E930	circle-check	l
+E945	zap	l	Fast
+E946	info	l
+E958	disc-3	l	Rip DVD
+E968	network	l
+E977	monitor	l	A computer on the network
+E995	volume-2	l
+E9A6	fullscreen	l	Fit
+E9D9	ruler	l	Size
+EA35	save-all	l
+EA3B	circle	f	A colour label
+EB9F	image	l	Pictures
+EC4A	gauge	l	Speed
+EC4E	monitor	l	Search this PC
+EC4F	music	l	No cover
+EC50	folder-search	l	Reveal in Explorer
+EC92	calendar-clock	l	Time/Date
+ECA5	layout-list	l	Tiles
+ECAA	app-window	l	Programs
+ED1A	eye-off	l	Hide
+EDA2	hard-drive	l	Storage
+EE71	file-image	l	Convert to
+F012	file-archive	l
+F0E2	grid-3x3	l	Checkerboard
+F158	box	l	3D models
+F800	rotate-ccw	l	Rotate left, play again
+F801	folder-cog	l	Folders and files
+F802	audio-lines	l	A sound file
+F803	clipboard-list	l	Copy all details
+F804	replace	l	Replace
+F805	square-split-horizontal	l	Split left and right
+F806	square-split-vertical	l	Split up and down
+F807	panel-bottom	l	Status bar
+F808	move-horizontal	l	Size columns
+F809	files	l	Several files
+F80A	case-sensitive	l	Match case
+svg	star	l	Looker Pro's star
+svg	image	l	The welcome's
+svg	film	l
+svg	sun	l
+svg	sliders-horizontal	l
+svg	file-text	l
+svg	box	l
+svg	archive	l
+svg	zap	l
+svg	folder	l
+svg	columns-2	l
+svg	search	l
+svg	layout-grid	l
+svg	panel-top	l
+svg	check	l
+svg	circle-check	l
+svg	circle-alert	l

@@ -229,6 +229,8 @@ pub(super) struct TextView {
     hash: u64,
     meta_dirty: bool,
     scroll: f32,
+    /// The wheel's glide under way (`motion::glide_by`); anything else that scrolls drops it.
+    glide: Option<crate::motion::Glide>,
     scroll_x: f32,
     /// Where on a scrollbar thumb the pointer took it (DIPs from its start), while it's dragged.
     thumb_grab: Option<f32>,
@@ -476,6 +478,7 @@ impl TextView {
             hash: h,
             meta_dirty: false,
             scroll: 0.0,
+            glide: None,
             scroll_x: 0.0,
             thumb_grab: None,
             size: font.px,
@@ -1303,12 +1306,17 @@ impl App {
         let focused_any = self.text_focused();
         let (mouse, pressed) = (self.mouse, self.pressed);
 
+        // The wheel's glide, a step on.
+        if self.text.cur_mut().is_some_and(|tv| crate::motion::glide_step(&mut tv.glide, &mut tv.scroll)) {
+            self.invalidate();
+        }
         // A drag held past the top or bottom keeps scrolling, as it does in Notepad.
         if let Some(tv) = self.text.cur_mut() {
             if matches!(tv.drag, Some(Drag::Select | Drag::Move { to: Some(_), .. })) && pressed == Some(Hit::TextView) {
                 let over = if mouse.1 < r.text.top { mouse.1 - r.text.top } else if mouse.1 > r.text.bottom { mouse.1 - r.text.bottom } else { 0.0 };
                 let side = if !wrap && mouse.0 < r.text.left { mouse.0 - r.text.left } else if !wrap && mouse.0 > r.text.right { mouse.0 - r.text.right } else { 0.0 };
                 if over != 0.0 || side != 0.0 {
+                    tv.glide = None;
                     tv.scroll += over.clamp(-60.0, 60.0) * 0.5;
                     tv.scroll_x = (tv.scroll_x + side.clamp(-60.0, 60.0) * 0.5).max(0.0);
                     self.invalidate();
@@ -1330,6 +1338,7 @@ impl App {
         // The caret into view after a key or an edit.
         if tv.reveal {
             tv.reveal = false;
+            tv.glide = None;
             let (x, top, h) = tv.caret_xy(g, &tops, tv.edit.caret(), width, wrap);
             if top < tv.scroll {
                 tv.scroll = top;
@@ -1349,6 +1358,9 @@ impl App {
         let total_h = *tops.last().unwrap_or(&0.0) + view_h * 0.5;
         let max_scroll = (total_h - view_h).max(0.0);
         tv.scroll = tv.scroll.clamp(0.0, max_scroll);
+        if let Some(gl) = &mut tv.glide {
+            gl.to = gl.to.clamp(0.0, max_scroll);
+        }
         let vw = r.text.right - r.text.left;
         let max_x = if wrap { 0.0 } else { (tv.max_w + 40.0 - vw).max(0.0) };
         tv.scroll_x = tv.scroll_x.clamp(0.0, max_x);
@@ -1387,6 +1399,17 @@ impl App {
         let ch_w = tv.metrics.1;
         let mut caret_rect = None;
         g.push_clip(D2D_RECT_F { left: r.text.left - 2.0, right: r.text.right + 2.0, top: r.text.top, bottom: r.text.bottom });
+        // VEIL's launcher's typing streak, drawn first so the lines go over it, and the caret's fade (`ui::caret_fx`).
+        let caret_alpha = if focused_text && sa == sb {
+            let (x, top, h) = tv.caret_xy(g, &tops, caret, width, wrap);
+            let (tail, a) = crate::ui::caret_fx(&*tv as *const TextView as usize, x, top);
+            if let Some(tl) = tail {
+                crate::ui::draw_caret_trail(g, ox + tl, g.snap(ox + x), oy + top, h);
+            }
+            a
+        } else {
+            1.0
+        };
         let mut i = first;
         let mut visible = Vec::new();
         while i < n && tops[i] < scroll + view_h {
@@ -1521,8 +1544,10 @@ impl App {
             if focused_text {
                 caret_rect = Some(cr);
             }
-            if caret_on || at != caret {
-                g.fill(cr, rgb(if at != caret { t.accent } else { t.text }));
+            if at != caret {
+                g.fill(cr, rgb(t.accent));
+            } else if caret_on {
+                g.fill(cr, gfx::rgba(t.text, caret_alpha));
             }
         }
         g.pop_clip();
@@ -1646,7 +1671,7 @@ impl App {
         let wrap_btn = take(btn);
         button(self, 4, wrap_btn, 0xE8EE, Some(wrap_around), true);
         let case_btn = take(btn);
-        button(self, 3, case_btn, 0xE8D2, Some(case), true);
+        button(self, 3, case_btn, 0xF80A, Some(case), true);
         let next = take(btn);
         button(self, 1, next, 0xE70D, None, has_query);
         let prev = take(btn);
@@ -1948,6 +1973,7 @@ impl App {
             if horizontal {
                 tv.scroll_x = v;
             } else {
+                tv.glide = None;
                 tv.scroll = v;
             }
         });
@@ -1970,7 +1996,8 @@ impl App {
         } else if shift {
             tv.scroll_x = (tv.scroll_x - delta / 120.0 * tv.metrics.1 * 6.0).max(0.0);
         } else {
-            tv.scroll -= delta / 120.0 * tv.row_h() * 3.0;
+            let by = -delta / 120.0 * tv.row_h() * super::explorer::WHEEL_ITEMS;
+            crate::motion::glide_by(&mut tv.glide, &mut tv.scroll, by, f32::MAX);
         }
         self.invalidate();
     }
@@ -2010,15 +2037,7 @@ impl App {
         if !self.text_focused() {
             return false;
         }
-        if let Some(tv) = self.text.cur_mut() {
-            tv.caret_on = !tv.caret_on;
-            let on = tv.caret_on;
-            if let Some(b) = tv.bar.as_mut() {
-                b.find.caret_on = on;
-                b.replace.caret_on = on;
-                b.goto.caret_on = on;
-            }
-        }
+        // The caret fades by the clock (`ui::caret_fx`): the timer only draws the next step.
         self.invalidate();
         true
     }
@@ -2090,8 +2109,7 @@ impl App {
                     Eol::ALL.iter().enumerate().map(|(k, e)| menus::check(menus::Action::Text(TextAct::Eol(k as u8)), e.label(), *e == tv.eol)).collect()
                 };
                 let Some(g) = &self.gfx else { return };
-                let (w, h) = self.size_dip();
-                let menu = ui::Menu::open(g, e, r.left, r.top, rect(0.0, 0.0, w, h));
+                let menu = ui::Menu::open(g, e, r.left, r.top, self.menu_bounds());
                 // Upwards from the button: the foot is at the bottom.
                 let mut menu = menu;
                 let mh = menu.height();
@@ -2123,7 +2141,7 @@ impl App {
         let sel = tv.edit.has_selection();
         let can_paste = unsafe { windows::Win32::System::DataExchange::IsClipboardFormatAvailable(13).is_ok() };
         let item = |a: TextAct, glyph: u16, label: &str, accel: Option<&'static str>, enabled: bool| {
-            Entry::Item(ui::MenuItem { icon: None, tint: None, action: menus::Action::Text(a), glyph: Some(glyph), label: label.into(), accel, check: None, enabled, current: false })
+            Entry::Item(ui::MenuItem { locked: false, icon: None, tint: None, action: menus::Action::Text(a), glyph: Some(glyph), label: label.into(), accel, check: None, enabled, current: false })
         };
         let wrap = self.settings.text_wrap;
         e.extend([
@@ -2139,15 +2157,14 @@ impl App {
             item(TextAct::TimeDate, 0xEC92, "Time/Date", Some("F5"), !ro),
             Entry::Separator,
             item(TextAct::Find, 0xE721, "Find", Some("Ctrl+F"), true),
-            item(TextAct::Replace, 0xE8AC, "Replace", Some("Ctrl+H"), !ro),
+            item(TextAct::Replace, 0xF804, "Replace", Some("Ctrl+H"), !ro),
             item(TextAct::GoTo, 0xE8FD, "Go to line", Some("Ctrl+G"), true),
             Entry::Separator,
-            Entry::Item(ui::MenuItem { icon: None, tint: None, action: menus::Action::Text(TextAct::Wrap), glyph: Some(0xE7FD), label: "Word wrap".into(), accel: None, check: Some(wrap), enabled: true, current: false }),
+            Entry::Item(ui::MenuItem { locked: false, icon: None, tint: None, action: menus::Action::Text(TextAct::Wrap), glyph: Some(0xE7FD), label: "Word wrap".into(), accel: None, check: Some(wrap), enabled: true, current: false }),
             item(TextAct::SaveAs, 0xE792, "Save as", Some("Ctrl+Shift+S"), true),
         ]);
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((menus::MenuKind::Text, ui::Menu::open(g, e, x, y, rect(0.0, 0.0, w, h))));
+        self.menu = Some((menus::MenuKind::Text, ui::Menu::open(g, e, x, y, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -2673,6 +2690,7 @@ impl App {
             VK_UP if !ctrl => vertical = Some((-1.0, false)),
             VK_DOWN if !ctrl => vertical = Some((1.0, false)),
             VK_UP | VK_DOWN => {
+                tv.glide = None;
                 tv.scroll += if vk == VK_UP { -tv.row_h() } else { tv.row_h() };
                 moved = false;
             }
@@ -2747,6 +2765,7 @@ impl App {
                 tv.edit.select(anchor, pos);
                 tv.goal_x = Some(gx);
                 if by_page {
+                    tv.glide = None;
                     tv.scroll += dir * page;
                 }
             }
@@ -2980,13 +2999,13 @@ impl App {
         let mut e: Vec<Entry<menus::Action>> = list
             .iter()
             .enumerate()
-            .map(|(k, w)| Entry::Item(ui::MenuItem { icon: None, tint: None, action: menus::Action::Text(TextAct::Suggest(k as u8)), glyph: None, label: w.clone(), accel: None, check: None, enabled: true, current: false }))
+            .map(|(k, w)| Entry::Item(ui::MenuItem { locked: false, icon: None, tint: None, action: menus::Action::Text(TextAct::Suggest(k as u8)), glyph: None, label: w.clone(), accel: None, check: None, enabled: true, current: false }))
             .collect();
         if e.is_empty() {
-            e.push(Entry::Item(ui::MenuItem { icon: None, tint: None, action: menus::Action::Text(TextAct::Suggest(0)), glyph: None, label: "No suggestions".into(), accel: None, check: None, enabled: false, current: false }));
+            e.push(Entry::Item(ui::MenuItem { locked: false, icon: None, tint: None, action: menus::Action::Text(TextAct::Suggest(0)), glyph: None, label: "No suggestions".into(), accel: None, check: None, enabled: false, current: false }));
         }
-        e.push(Entry::Item(ui::MenuItem { icon: None, tint: None, action: menus::Action::Text(TextAct::AddWord), glyph: Some(0xE8EC), label: "Add to dictionary".into(), accel: None, check: None, enabled: true, current: false }));
-        e.push(Entry::Item(ui::MenuItem { icon: None, tint: None, action: menus::Action::Text(TextAct::IgnoreWord), glyph: Some(0xE894), label: "Ignore".into(), accel: None, check: None, enabled: true, current: false }));
+        e.push(Entry::Item(ui::MenuItem { locked: false, icon: None, tint: None, action: menus::Action::Text(TextAct::AddWord), glyph: Some(0xE8EC), label: "Add to dictionary".into(), accel: None, check: None, enabled: true, current: false }));
+        e.push(Entry::Item(ui::MenuItem { locked: false, icon: None, tint: None, action: menus::Action::Text(TextAct::IgnoreWord), glyph: Some(0xE894), label: "Ignore".into(), accel: None, check: None, enabled: true, current: false }));
         e.push(Entry::Separator);
         if let Some(tv) = self.text.cur_mut() {
             tv.suggest = Some((range, list));

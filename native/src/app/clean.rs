@@ -1,6 +1,6 @@
 //! Clean view: a single click on a photo fades the UI out (title bar, toolbar, status row, the gradients behind
-//! them, the page and Live Photo pills) and slides the cards and the strip away, leaving the photo alone; it still
-//! zooms, pans and steps. Another single click brings it all back. The click waits out the
+//! them, the page and Live Photo pills) and the strip with it, and turns the Info pane and a Looker View window's explorer card off (they slide away), leaving the photo alone; it still
+//! zooms, pans and steps. The bars and the strip fade where they are; the photo refits to the room the panes leave, as their own toggles do. Another single click brings it all back. The click waits out the
 //! double-click time, so a double-click still zooms without the UI blinking.
 
 use std::time::Instant;
@@ -35,13 +35,8 @@ impl App {
         }
         let now = Instant::now();
         self.clean_fade.set([if self.clean() { 0.0 } else { 1.0 }], now);
-        let moving = self.clean_fade.moving(now);
-        let landed = self.clean_fade.settle(now);
+        self.clean_fade.settle(now);
         self.clean_k = self.clean_fade.value(now)[0];
-        // The photo's room follows the bars every frame of the fade, and once more where it lands.
-        if moving || landed {
-            self.layout_changed();
-        }
         self.clean_k
     }
 
@@ -66,7 +61,7 @@ impl App {
 
     /// A single click on the photo (not a pan): toggles once the double-click time has passed without a second.
     pub(super) fn clean_click(&mut self) {
-        // Only with Settings > Photos' switch on (off by default).
+        // Only with Settings > Photos' switch on (on by default since 2026-12-15, the author; off before).
         if !self.settings.click_hides_ui || !self.clean_possible() {
             return;
         }
@@ -90,15 +85,24 @@ impl App {
         self.set_clean(!self.clean_view);
     }
 
-    /// Into or out of clean view: the UI fades, the panels slide as their toggles would.
+    /// Into or out of clean view: the UI fades, the panels with it.
     pub(super) fn set_clean(&mut self, on: bool) {
         if self.clean_view == on {
             return;
         }
-        self.clean_view = on;
         if on {
             self.hide_tooltip();
+            // The Info pane and a Looker View window's explorer card are turned off and slide away;
+            //  the click that brings the UI back leaves them off. Their toggles leave clean view
+            // (`slide_panels`), so it's set after.
+            if self.info_shown() {
+                self.toggle_info();
+            }
+            if self.view_only && self.explorer_shown() {
+                self.toggle_explorer();
+            }
         }
-        self.animate_panels();
+        self.clean_view = on;
+        self.invalidate();
     }
 }

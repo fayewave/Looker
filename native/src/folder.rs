@@ -10,8 +10,6 @@ use windows::core::HSTRING;
 
 use crate::format::is_supported;
 
-const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
-const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
 const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
 const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x40000;
 const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x400000;
@@ -65,6 +63,9 @@ pub struct File {
     name: HSTRING,
     pub stamp: u64,
     pub size: u64,
+    /// Creation and last-access times (FILETIME ticks), from the same directory read.
+    pub created: u64,
+    pub accessed: u64,
     pub supported: bool,
     pub cloud: bool,
 }
@@ -73,6 +74,11 @@ pub struct Entry {
     pub path: PathBuf,
     /// Last-write time, part of the cache key.
     pub stamp: u64,
+    /// Size and times as the listing read them: the status row and info card show these after a step, no stat of
+    /// the file on the UI thread (a network share paid a round trip per photo).
+    pub size: u64,
+    pub created: u64,
+    pub accessed: u64,
     /// Online-only cloud file (Dropbox/OneDrive placeholder): reading even its header downloads it, so it
     /// is never preloaded.
     pub cloud: bool,
@@ -166,7 +172,7 @@ impl Listing {
         self.rank.clear();
         for (i, f) in self.files.iter().enumerate() {
             if f.supported {
-                self.images.push(Entry { path: f.path.clone(), stamp: f.stamp, cloud: f.cloud });
+                self.images.push(Entry { path: f.path.clone(), stamp: f.stamp, size: f.size, created: f.created, accessed: f.accessed, cloud: f.cloud });
                 self.rank.push(i);
             }
         }
@@ -183,7 +189,7 @@ pub fn list(folder: &Path, sort: Sort) -> Listing {
                 continue;
             }
             let attrs = md.file_attributes();
-            if attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0 {
+            if crate::explorer::left_out(attrs) {
                 continue;
             }
             let path = e.path();
@@ -193,6 +199,8 @@ pub fn list(folder: &Path, sort: Sort) -> Listing {
                 cloud: attrs & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) != 0,
                 stamp: md.last_write_time(),
                 size: md.len(),
+                created: md.creation_time(),
+                accessed: md.last_access_time(),
                 path,
             });
         }
@@ -207,7 +215,7 @@ mod tests {
     use super::*;
 
     fn file(name: &str, stamp: u64, size: u64) -> File {
-        File { path: PathBuf::from(name), name: HSTRING::from(name), stamp, size, supported: !name.ends_with(".txt"), cloud: false }
+        File { path: PathBuf::from(name), name: HSTRING::from(name), stamp, size, created: 0, accessed: 0, supported: !name.ends_with(".txt"), cloud: false }
     }
 
     fn listing(sort: Sort) -> Listing {

@@ -27,7 +27,7 @@
 param(
     [ValidateSet('x64')]
     [string]$Platform = 'x64',
-    [string]$OutDir
+    [string]$OutDir,
 )
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
@@ -50,7 +50,6 @@ elseif ($installed -and [IO.Path]::GetFullPath($installed).TrimEnd('\') -eq [IO.
 
 # Unique revision per publish (16-bit field): minutes since midnight, so consecutive runs differ.
 $revision = [int]((Get-Date) - (Get-Date).Date).TotalMinutes
-$version = New-NativeLayout -Root $root -OutDir $OutDir -Revision $revision
 $manifestPath = Join-Path $OutDir 'AppxManifest.xml'
 
 Write-Host "Registering $OutDir ($version) ..."

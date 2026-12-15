@@ -12,6 +12,8 @@ use windows::core::BOOL;
 /// Seconds.
 pub const EASE: f32 = 0.19;
 const FRAME: f32 = 1.0 / 60.0;
+/// A frame this long after the last one was held up (`Ease::frame`). A steady 25 frames a second isn't.
+const LATE: f32 = 0.04;
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
 
@@ -19,7 +21,62 @@ pub fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(4)
 }
 
-/// Reads Windows' "Animation effects" (once per frame is plenty: the window calls this before drawing).
+/// A gentler curve than `ease_out` (cubic): less of a jump at the start, a longer glide in.
+pub fn ease_out_soft(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
+/// A wheel scroll's glide, everywhere one eases (the explorer's list, sidebar and columns, menus, the palette,
+/// documents, workbooks, the cards): `SCROLL_MS` on `scroll_ease`. A notch mid-glide starts a new curve from where
+/// the list is, so the curve's start speed is felt on every notch: 150 ms of quart (four times the average speed at
+/// the start) felt snappy and harsh; cubic over 190 ms starts at about half that.
+pub const SCROLL_MS: f32 = 190.0;
+
+pub fn scroll_ease(t: f32) -> f32 {
+    ease_out_soft(t)
+}
+
+/// A wheel scroll under way (the text editor's, the archive card's): from where it was drawn to `to`.
+#[derive(Clone, Copy, Debug)]
+pub struct Glide {
+    from: f32,
+    pub to: f32,
+    at: Instant,
+}
+
+/// The wheel moves a scroll by `by`: from where a glide under way is going (or `value`), kept in 0..=`max`. It
+/// glides there from `value`, the scroll as drawn; with animation effects off it's there at once.
+pub fn glide_by(glide: &mut Option<Glide>, value: &mut f32, by: f32, max: f32) {
+    let to = (glide.map_or(*value, |g| g.to) + by).clamp(0.0, max.max(0.0));
+    if enabled() {
+        *glide = Some(Glide { from: *value, to, at: Instant::now() });
+    } else {
+        *value = to;
+        *glide = None;
+    }
+}
+
+/// The scroll this frame: `value` set from the glide. True while it's still moving (draw again).
+pub fn glide_step(glide: &mut Option<Glide>, value: &mut f32) -> bool {
+    let Some(g) = *glide else { return false };
+    let t = g.at.elapsed().as_secs_f32() * 1000.0 / SCROLL_MS;
+    if t >= 1.0 || !enabled() {
+        *value = g.to;
+        *glide = None;
+        return false;
+    }
+    *value = g.from + (g.to - g.from) * scroll_ease(t);
+    true
+}
+
+/// Reads Windows' "Animation effects" once, before the first frame (`refresh` keeps it current after).
+pub fn ensure_read() {
+    static READ: std::sync::Once = std::sync::Once::new();
+    READ.call_once(refresh);
+}
+
+/// Reads Windows' "Animation effects": at the start and on WM_SETTINGCHANGE (it was every frame,
+/// a SystemParametersInfo call per frame per window).
 pub fn refresh() {
     let mut on = BOOL(1);
     unsafe {
@@ -71,6 +128,26 @@ pub fn progress(since: Instant) -> f32 {
     ease_out((since.elapsed().as_secs_f32() + FRAME) / EASE)
 }
 
+/// A page switching to another (Settings' sections, the subtitle styles and batch rename presets): the old page's
+/// last frame fades out over `SWITCH_OUT` (`switch_out`, laid over by `Gfx::set_crossfade`), then the new page fades
+/// in over `SWITCH_IN` (`switch_in`), neither moving (the new page used to rise 10 DIPs as it came).
+pub const SWITCH_OUT: f32 = 0.08;
+pub const SWITCH_IN: f32 = 0.14;
+
+/// How much of the old page still shows, for a switch made at `since` (1 down to 0).
+pub fn switch_out(since: Instant) -> f32 {
+    let t = since.elapsed().as_secs_f32() / SWITCH_OUT;
+    if !enabled() || t >= 1.0 { 0.0 } else { 1.0 - ease_out_soft(t) }
+}
+
+/// How far the new page has faded in, for a switch made at `since` (0 while the old one fades out, then up to 1).
+pub fn switch_in(since: Instant) -> f32 {
+    if !enabled() {
+        return 1.0;
+    }
+    ease_out_soft((since.elapsed().as_secs_f32() - SWITCH_OUT) / SWITCH_IN)
+}
+
 /// An eased group of N values (a rect is 4).
 #[derive(Clone, Copy, Debug)]
 pub struct Ease<const N: usize> {
@@ -78,11 +155,19 @@ pub struct Ease<const N: usize> {
     to: [f32; N],
     start: Option<Instant>,
     secs: f32,
+    /// On `ease_out_soft` (`soft`).
+    soft: bool,
 }
 
 impl<const N: usize> Ease<N> {
     pub fn at(v: [f32; N]) -> Self {
-        Ease { from: v, to: v, start: None, secs: EASE }
+        Ease { from: v, to: v, start: None, secs: EASE, soft: false }
+    }
+
+    /// Runs on the gentler curve (`ease_out_soft`).
+    pub fn soft(mut self) -> Self {
+        self.soft = true;
+        self
     }
 
     /// Runs its curve over `secs` instead of the app's 190 ms.
@@ -93,12 +178,13 @@ impl<const N: usize> Ease<N> {
 
     /// Jumps to `v` (no easing), keeping its duration.
     pub fn jump(&mut self, v: [f32; N]) {
-        *self = Ease::at(v).over(self.secs);
+        *self = Ease { soft: self.soft, ..Ease::at(v).over(self.secs) };
     }
 
     pub fn value(&self, now: Instant) -> [f32; N] {
         let Some(start) = self.start else { return self.to };
-        let k = ease_out(now.saturating_duration_since(start).as_secs_f32() / self.secs);
+        let t = now.saturating_duration_since(start).as_secs_f32() / self.secs;
+        let k = if self.soft { ease_out_soft(t) } else { ease_out(t) };
         std::array::from_fn(|i| self.from[i] + (self.to[i] - self.from[i]) * k)
     }
 
@@ -118,6 +204,18 @@ impl<const N: usize> Ease<N> {
         self.from = self.value(now);
         self.to = v;
         self.start = Some(now - Duration::from_secs_f32(FRAME));
+    }
+
+    /// A frame is being drawn at `now`, the one before it at `last` (None: the first since `set`). One that comes late
+    /// moves the curve on by a single frame instead of by all the time lost: a slow first draw of what's sliding in
+    /// used up most of the curve, and it seemed to just appear.
+    pub fn frame(&mut self, last: Option<Instant>, now: Instant) {
+        let Some(start) = self.start else { return };
+        let frame = Duration::from_secs_f32(FRAME);
+        let gap = now.saturating_duration_since(last.unwrap_or(start + frame));
+        if gap.as_secs_f32() > LATE {
+            self.start = Some(start + (gap - frame));
+        }
     }
 
     pub fn moving(&self, now: Instant) -> bool {
@@ -147,5 +245,31 @@ mod tests {
         assert!(mid > 0.3 && mid < 1.0, "{mid}");
         assert_eq!(e.value(t0 + Duration::from_millis(400))[0], 1.0);
         assert!(!e.moving(t0 + Duration::from_millis(400)));
+    }
+
+    #[test]
+    fn a_late_frame_holds_the_curve() {
+        let ms = Duration::from_millis;
+        let t0 = Instant::now();
+        let mut e = Ease::at([0.0]).over(0.32).soft();
+        e.set([1.0], t0);
+        // Frames on time leave it alone.
+        e.frame(None, t0 + ms(3));
+        e.frame(Some(t0 + ms(3)), t0 + ms(33));
+        let before = e.value(t0 + ms(33))[0];
+        // Half a second late: on by one frame, not to its end.
+        e.frame(Some(t0 + ms(33)), t0 + ms(533));
+        let after = e.value(t0 + ms(533))[0];
+        assert!(after > before && after < before + 0.15, "{before} {after}");
+        assert!(e.moving(t0 + ms(533)));
+        // The first frame itself late: it starts where it would have.
+        let mut e = Ease::at([0.0]).over(0.32).soft();
+        e.set([1.0], t0);
+        e.frame(None, t0 + ms(300));
+        assert!(e.value(t0 + ms(300))[0] < 0.3);
+        // Done: nothing to hold.
+        let mut e = Ease::at([1.0]);
+        e.frame(None, t0);
+        assert_eq!(e.value(t0), [1.0]);
     }
 }

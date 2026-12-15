@@ -37,6 +37,12 @@ pub enum Format {
     /// Radiance RGBE (.hdr): linear, HDR.
     Radiance,
     Pdf,
+    /// A Word document (.docx and its macro/template forms), laid out into pages (`imaging/docx`).
+    Docx,
+    /// A PowerPoint presentation (.pptx and its macro/show/template forms), a page per slide (`imaging/pptx`).
+    Slides,
+    /// An Excel workbook (.xlsx and its macro/template forms): the spreadsheet view (`app/sheetview.rs`).
+    Sheet,
     /// Wavefront material library (text; drawn as a sheet of material cards).
     Mtl,
     /// Plain text (and Source materials): the editor on screen (`app/textview.rs`).
@@ -80,6 +86,9 @@ pub const ALL: &[Format] = &[
     Format::Exr,
     Format::Radiance,
     Format::Pdf,
+    Format::Docx,
+    Format::Slides,
+    Format::Sheet,
     Format::Mtl,
     Format::Text,
     Format::Vtf,
@@ -98,6 +107,12 @@ pub const EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "jpe", "jfif", "png", "apng", "bmp", "dib", "gif", "tif", "tiff", "webp", "ico", "cur", "jxr", "wdp",
     "hdp", "heic", "heif", "hif", "heics", "avif", "avifs", "jxl", "jp2", "j2k", "jpf", "jpx", "j2c", "svg", "pdf", "psd",
     "psb", "tga", "icb", "vda", "vst", "dds", "pcx", "pnm", "ppm", "pgm", "pbm", "xcf", "qoi", "svgz", "exr", "hdr",
+    // Word documents (2026-11-30), shown as pages like a PDF.
+    "docx", "docm", "dotx", "dotm",
+    // PowerPoint presentations (2026-11-30), a page per slide.
+    "pptx", "pptm", "ppsx", "ppsm", "potx", "potm",
+    // Excel workbooks (2026-11-30): the spreadsheet view.
+    "xlsx", "xlsm", "xltx", "xltm",
     // Camera RAW. No Sigma .x3f: libraw dropped Foveon and no WIC codec reads it.
     "cr2", "cr3", "crw", "nef", "nrw", "arw", "sr2", "srf", "dng", "orf", "raf", "rw2", "pef", "srw", "3fr", "fff", "rwl",
     "iiq", "mrw", "dcr", "kdc", "erf", "mef",
@@ -191,7 +206,7 @@ fn ts_is_text(path: &Path) -> bool {
 /// A picture, still or animated (what Print and Set as wallpaper are for): not a video, audio, document, text,
 /// 3D model, archive or unknown file.
 pub fn is_photo(f: Format) -> bool {
-    !matches!(f, Format::Unknown | Format::Video | Format::Audio | Format::Pdf | Format::Text | Format::Model | Format::Mtl | Format::Archive)
+    !matches!(f, Format::Unknown | Format::Video | Format::Audio | Format::Pdf | Format::Docx | Format::Slides | Format::Sheet | Format::Text | Format::Model | Format::Mtl | Format::Archive)
 }
 
 pub fn is_supported(path: &Path) -> bool {
@@ -217,6 +232,9 @@ pub fn from_extension(ext: Option<&str>) -> Format {
         "exr" => Format::Exr,
         "hdr" => Format::Radiance,
         "pdf" => Format::Pdf,
+        "docx" | "docm" | "dotx" | "dotm" => Format::Docx,
+        "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "potm" => Format::Slides,
+        "xlsx" | "xlsm" | "xltx" | "xltm" => Format::Sheet,
         "psd" | "psb" => Format::Psd,
         "jxl" => Format::JpegXl,
         "dds" => Format::Dds,
@@ -469,6 +487,9 @@ pub fn display_name(format: Format, path: Option<&Path>) -> Option<String> {
         Format::Radiance => "Radiance HDR",
         Format::Raw => return Some(if ext.is_empty() { "RAW".into() } else { format!("RAW ({ext})") }),
         Format::Pdf => "PDF",
+        Format::Docx => "Word",
+        Format::Slides => "PowerPoint",
+        Format::Sheet => "Excel",
         Format::Text => match ext.as_str() {
             "TXT" | "" => "Text",
             "MD" | "MARKDOWN" => "Markdown",

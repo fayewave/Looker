@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// How far a wheel notch scrolls a document's pages, in DIPs (120 too strong, 60 too weak).
+const DOC_WHEEL_STEP: f64 = 80.0;
+
 impl App {
     // --- Window messages ----------------------------------------------------------------------------
 
@@ -56,7 +59,9 @@ impl App {
 
     /// Keys while a menu is open: it has them all (arrows, Enter, Escape), like a WinUI flyout.
     fn menu_key(&mut self, vk: VIRTUAL_KEY) {
-        let (w, h) = self.size_dip();
+        if self.filter_menu_key(vk) {
+            return;
+        }
         let in_sub = self.menu.as_ref().is_some_and(|(_, m)| m.sub.as_ref().is_some_and(|(_, s)| s.cursor.is_some()));
         match vk {
             // Escape or Left closes an open submenu first.
@@ -78,9 +83,10 @@ impl App {
             }
             // Right (or Enter) on a submenu row opens it with its first row picked.
             VK_RIGHT | VK_RETURN | VK_SPACE if !in_sub && self.menu.as_ref().is_some_and(|(_, m)| m.cursor.is_some_and(|c| m.is_sub(c))) => {
+                let bounds = self.menu_bounds();
                 if let (Some((_, m)), Some(g)) = (&mut self.menu, &self.gfx) {
                     if let Some(c) = m.cursor {
-                        m.open_sub(g, c, rect(0.0, 0.0, w, h));
+                        m.open_sub(g, c, bounds);
                         if let Some((_, s)) = &mut m.sub {
                             s.move_cursor(true);
                         }
@@ -107,6 +113,12 @@ impl App {
 
     pub(super) unsafe fn handle(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         unsafe {
+            // The welcome takes the pointer and keys first (welcome.rs).
+            if self.welcome.is_some() {
+                if let Some(r) = self.welcome_message(msg, wp, lp) {
+                    return Some(r);
+                }
+            }
             // Edit mode takes the pointer and keys first (edit.rs).
             if self.edit.is_some() {
                 if let Some(r) = self.edit_message(msg, wp, lp) {
@@ -151,13 +163,30 @@ impl App {
                             return Some(LRESULT(ht as isize));
                         }
                     }
-                    if y < TITLE_H {
+                    // The title bar's row, but for what the explorer has there (its tabs, the sidebar's edge).
+                    // Over the other explorer pane (two showing), what it has there: its strip's empty space drags the
+                    // window as the front pane's does (it took a press to focus it first).
+                    let h = match self.hit(x, y) {
+                        Some(Hit::OtherPane(_)) => self.other_pane_hit(x, y).or(Some(Hit::ExplorerCard)),
+                        h => h,
+                    };
+                    if y < TITLE_H && matches!(h, None | Some(Hit::Viewport | Hit::ExplorerCard)) {
                         return Some(LRESULT(HTCAPTION as isize));
                     }
-                    // The toolbar's empty space between its buttons drags the window too,
-                    // unless something over it takes the click (a menu or dialog closing, Settings).
+                    // Settings up: the title row still drags the window (a press there put Settings
+                    // away). Its surface covers the window; the title bar's own controls are hit over it.
+                    if y < TITLE_H && matches!(h, Some(Hit::PageSurface | Hit::BatchSurface)) && self.menu.is_none() {
+                        return Some(LRESULT(HTCAPTION as isize));
+                    }
+                    // The sidebar folded to its icon strip: its empty space drags the window, as the title bar does.
+                    if self.explorer.rail_folded && self.explorer_shown() && x < self.side_edge() && matches!(h, None | Some(Hit::Viewport | Hit::ExplorerCard)) {
+                        return Some(LRESULT(HTCAPTION as isize));
+                    }
+                    // The toolbar's empty space between its buttons drags the window too, and
+                    // the gap above the cards, unless something over it takes the click (a menu or dialog closing,
+                    // Settings).
                     if y < TITLE_H + TOOLBAR_H
-                        && self.hit(x, y).is_none()
+                        && matches!(self.hit(x, y), None | Some(Hit::Viewport))
                         && self.menu.is_none()
                         && self.dialog.is_none()
                         && !self.page_open()
@@ -232,9 +261,23 @@ impl App {
                         self.tracking = true;
                     }
                     self.set_cap_hover(None);
+                    // The title bar's icon: a click opens Looker's menu, a drag moves the window.
+                    if self.pressed == Some(Hit::TitleLogo) && (x - self.press_at.0).abs() + (y - self.press_at.1).abs() > 4.0 {
+                        self.pressed = None;
+                        let _ = ReleaseCapture();
+                        let mut pt = POINT::default();
+                        let _ = GetCursorPos(&mut pt);
+                        let lp = LPARAM(((pt.y as u16 as isize) << 16) | (pt.x as u16 as isize));
+                        SendMessageW(self.hwnd, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(lp));
+                        return Some(LRESULT(0));
+                    }
                     if self.text_drag.is_some() {
                         self.field_drag(x);
                     }
+                    if self.palette_resizing() {
+                        self.palette_edge_move(x, y);
+                    }
+                    self.palette_thumb_move(y);
                     if self.info_card.drag.is_some() {
                         self.info_grip_drag(x);
                     }
@@ -263,7 +306,10 @@ impl App {
                         self.section_drag_move(y);
                     }
                     if self.explorer.strip.drag.is_some() {
-                        self.tab_drag_move(x);
+                        self.tab_drag_move(x, y);
+                    }
+                    if self.splitter_held() {
+                        self.splitter_drag(x, y);
                     }
                     if self.text.strip.drag.is_some() {
                         self.strip_drag_move(tabstrip::StripKind::Text, x);
@@ -283,6 +329,12 @@ impl App {
                     if self.explorer.side_drag.is_some() {
                         self.sidebar_grip_drag(x);
                     }
+                    if self.explorer.fly_drag.is_some() {
+                        self.fly_grip_drag(x);
+                    }
+                    if self.explorer.preview_drag.is_some() {
+                        self.preview_grip_move(y);
+                    }
                     if self.pressed == Some(Hit::PageThumb) {
                         self.page_thumb_drag(y);
                     }
@@ -295,6 +347,9 @@ impl App {
                     if self.pressed == Some(Hit::Viewport) {
                         self.motion_moved(x, y);
                     }
+                    if self.doc_select_dragging() {
+                        self.doc_select_move(x, y, wp.0 & 0x1 != 0);
+                    }
                     if matches!(self.pressed, Some(Hit::AudioWave | Hit::AudioScroll)) {
                         self.audio_pointer(x);
                     }
@@ -304,14 +359,21 @@ impl App {
                     if self.pressed == Some(Hit::TextSizeStep(2)) {
                         self.text_size_drag_to(x);
                     }
+                    if self.pressed == Some(Hit::SlideStep(2)) {
+                        self.slideshow_drag_to(x);
+                    }
                     if self.pressed == Some(Hit::UiScaleStep(2)) {
                         self.ui_scale_drag_to(x);
                     }
                     if matches!(self.pressed, Some(Hit::StyleStep(_, 2))) {
                         self.style_drag_to(x);
                     }
+                    if matches!(self.pressed, Some(Hit::PresetRow(..))) {
+                        self.preset_row_drag_to(y);
+                    }
                     match self.pressed {
                         Some(Hit::TextView) => self.text_drag(x, y),
+                        _ if self.sheet_dragging() => self.sheet_drag(x, y),
                         Some(Hit::TextScroll | Hit::TextHScroll) => self.text_scroll_drag(x, y),
                         _ => {}
                     }
@@ -352,8 +414,12 @@ impl App {
                         self.invalidate();
                     }
                     self.mouse = (x, y);
-                    let h = self.hit(x, y);
+                    // A tab being dragged (to the other pane, a new one): nothing under it lights up
+                    // (rows hovered under the drop targets).
+                    let tab_dragging = self.explorer.strip.drag.as_ref().is_some_and(|d| d.active);
+                    let h = if tab_dragging { None } else { self.hit(x, y) };
                     self.set_hover(h);
+                    self.other_pane_hover(x, y);
                     self.menu_bar_hover();
                     // The waveform's pointer line follows the pointer: playing, the vsync redraws it anyway;
                     // stopped, only this does (it froze and jumped otherwise).
@@ -365,10 +431,20 @@ impl App {
                 }
                 WM_MOUSELEAVE => {
                     self.tracking = false;
+                    // Onto the menus' popup: still "over" the window (the popup hands its moves on, app/menupopup.rs).
+                    if self.pointer_over_menu_popup() {
+                        return Some(LRESULT(0));
+                    }
+                    // Test hook: a posted move's hover stays (the real pointer elsewhere ends it at once otherwise),
+                    // so a capture can show it.
+                    if super::multi::test_run() && std::env::var_os("LOOKER_TEST_KEEP_HOVER").is_some() {
+                        return Some(LRESULT(0));
+                    }
                     if self.video.is_some() {
                         self.invalidate(); // a playing video's bar goes
                     }
                     self.set_hover(None);
+                    self.other_pane_hover(0.0, 0.0); // hover is None now: clears the other pane's
                     self.hide_tooltip();
                     Some(LRESULT(0))
                 }
@@ -384,12 +460,34 @@ impl App {
                             return Some(LRESULT(1));
                         }
                     }
+                    // Over the pane without the keys, the cursor is what it would be there: its own hits (they all
+                    // fold into `Hit::OtherPane` for the press that focuses it first).
+                    let hover = match self.hover {
+                        Some(Hit::OtherPane(_)) => {
+                            let mut pt = POINT::default();
+                            let _ = GetCursorPos(&mut pt);
+                            let _ = ScreenToClient(self.hwnd, &mut pt);
+                            self.other_pane_hit(pt.x as f32 / self.scale(), pt.y as f32 / self.scale()).or(self.hover)
+                        }
+                        h => h,
+                    };
                     // As VEIL's screenshot app: a hand over anything that clicks.
-                    let cursor = match self.hover {
+                    let cursor = match hover {
                         // The zoom level drags left and right (all the way through a drag, wherever the pointer goes).
                         _ if self.zoom_scrub.is_some_and(|(_, moved)| moved) => IDC_SIZEWE,
+                        _ if self.palette_resizing_height() => IDC_SIZENS,
+                        _ if self.palette_resizing() => IDC_SIZEWE,
+                        Some(Hit::PaletteEdge(2)) => IDC_SIZENS,
+                        Some(Hit::PaletteEdge(_)) => IDC_SIZEWE,
+                        Some(Hit::Viewport) if self.doc_ibeam() => IDC_IBEAM,
+                        Some(Hit::Tool(Tool::Page)) if self.page_entry.is_some() => IDC_IBEAM,
+                        Some(Hit::DocFindField) => IDC_IBEAM,
+                        Some(Hit::DocFindButton(_)) => IDC_HAND,
+                        Some(Hit::SheetTab(_)) => IDC_HAND,
                         Some(Hit::Tool(Tool::Zoom)) if self.tool_enabled(Tool::Zoom) => IDC_SIZEWE,
-                        Some(Hit::InfoGrip | Hit::ExplorerGrip | Hit::ColEdge(_) | Hit::ColumnEdge(_) | Hit::SidebarGrip) => IDC_SIZEWE,
+                        Some(Hit::InfoGrip | Hit::ExplorerGrip | Hit::ColEdge(_) | Hit::ColumnEdge(_) | Hit::SidebarGrip | Hit::FlyoutGrip) => IDC_SIZEWE,
+                        Some(Hit::PaneSplitter(i)) => if self.splitter_across(i) { IDC_SIZEWE } else { IDC_SIZENS },
+                        Some(Hit::PreviewGrip | Hit::OtherPreviewGrip(_)) => IDC_SIZENS,
                         Some(Hit::StripGrip) => IDC_SIZENS,
                         Some(Hit::EditCrop(0)) => IDC_SIZEALL,
                         Some(Hit::EditCrop(1 | 5)) => IDC_SIZENWSE,
@@ -398,77 +496,86 @@ impl App {
                         Some(Hit::EditCrop(4 | 8)) => IDC_SIZEWE,
                         Some(Hit::EditStraighten | Hit::EditExposure | Hit::EditAdjust(_) | Hit::EditCurve) => IDC_HAND,
                         Some(Hit::SideHeader(_)) => IDC_SIZEALL,
-                        Some(Hit::DialogField | Hit::ExplorerFilter | Hit::ExplorerRename | Hit::ExplorerPath | Hit::TextView | Hit::TextField(_) | Hit::InfoField) => IDC_IBEAM,
+                        Some(Hit::DialogField | Hit::BatchField(_) | Hit::PaletteField | Hit::MenuField | Hit::ExplorerFilter | Hit::ExplorerRename | Hit::ExplorerPath | Hit::TextView | Hit::TextField(_) | Hit::InfoField) => IDC_IBEAM,
                         Some(Hit::Tool(t)) if self.tool_enabled(t) => IDC_HAND,
-                        _ if self.text_size_drag.is_some() || self.ui_scale_drag.is_some() => IDC_SIZEWE,
-                        Some(Hit::TextSizeStep(2) | Hit::UiScaleStep(2) | Hit::StyleStep(_, 2)) => IDC_SIZEWE,
-                        Some(Hit::TextSizeStep(_) | Hit::UiScaleStep(_)) => IDC_HAND,
+                        _ if self.text_size_drag.is_some() || self.ui_scale_drag.is_some() || self.slide_drag.is_some() => IDC_SIZEWE,
+                        Some(Hit::TextSizeStep(2) | Hit::UiScaleStep(2) | Hit::SlideStep(2) | Hit::StyleStep(_, 2)) => IDC_SIZEWE,
+                        Some(Hit::TextSizeStep(_) | Hit::UiScaleStep(_) | Hit::SlideStep(_)) => IDC_HAND,
+                        // The explorer's tabs keep the arrow; their close and + buttons take the hand.
                         Some(
                             Hit::Reveal
+                            | Hit::StatusMore
                             | Hit::InfoPath
                             | Hit::InfoRow(_)
                             | Hit::InfoEdit(_)
                             | Hit::InfoStar(_)
                             | Hit::InfoAdd
+                            | Hit::InfoHistogram
                             | Hit::InfoSave
                             | Hit::InfoDiscard
-                            | Hit::Open
-                            | Hit::LandingFolder
-                            | Hit::RecentRow(_)
-                            | Hit::RecentClear
                             | Hit::DialogButton(_)
+                            | Hit::BatchToggle(_)
+                            | Hit::BatchButton(_)
                             | Hit::DialogFieldClear
                             | Hit::PageNav(_)
+                            | Hit::FindClear
+                            | Hit::FindOpen(_)
                             | Hit::PageClose
                             | Hit::Combo(_)
                             | Hit::Toggle(_)
                             | Hit::ThemeChip(_)
                             | Hit::PageLink(_)
-                            | Hit::StyleRow(_)
-                            | Hit::StyleAct(_)
+                            | Hit::PresetRow(..)
+                            | Hit::PresetAct(..)
                             | Hit::StyleStep(_, 0 | 1)
                             | Hit::StyleColour(_)
                             | Hit::StyleScene(_)
                             | Hit::GetExtension
+                            | Hit::HomeFile
+                            | Hit::HomeFolder
+                            | Hit::RecentRow(_)
+                            | Hit::RecentClear
                             | Hit::DefaultHint
                             | Hit::DefaultHintClose
-                            | Hit::PagePrevious
-                            | Hit::PageNext
                             | Hit::TextButton(_)
                             | Hit::TextFoot(_)
                             | Hit::TextTab(_)
                             | Hit::TextTabClose(_)
                             | Hit::TextTabNew
+                            | Hit::TabClose(_)
+                            | Hit::TabNew
                             | Hit::TextMenuBar(_)
                             | Hit::VideoPlay
                             | Hit::VideoStop
-                            | Hit::AudioPrev
-                            | Hit::AudioNext
-                            | Hit::AudioLoop
                             | Hit::VideoSeek
                             | Hit::VideoMute
                             | Hit::VideoVolume
                             | Hit::VideoSettings
                             | Hit::VideoTime
                             | Hit::VideoFullscreen
-                            | Hit::AudioMode(_)
                             | Hit::AudioClear
                             | Hit::ModelCube
                             | Hit::ExplorerBack
+                            | Hit::ExplorerSignIn
                             | Hit::ExplorerForward
                             | Hit::Crumb(_)
                             | Hit::CrumbMore
                             | Hit::StripCell(_)
                             | Hit::ExplorerUp
+                            | Hit::ExplorerRefresh
                             | Hit::ExplorerHistory
                             | Hit::ExplorerBookmarks
                             | Hit::ExplorerCollections
                             | Hit::ExplorerGroup
                             | Hit::ExplorerLayout
-                            | Hit::ExplorerBrowse
+                            | Hit::ExplorerPreview
+                            | Hit::ExplorerCommand(_)
+                            | Hit::TitleLogo
+                            | Hit::SideSettings
                             | Hit::CrumbChevron(_)
                             | Hit::ColHeader(_)
                             | Hit::ExplorerFilterClear
+                            | Hit::ExplorerFilterMenu
                             | Hit::SideRow(_)
                             | Hit::SideChevron(_)
                             | Hit::RailIcon(_)
@@ -485,6 +592,7 @@ impl App {
                 WM_LBUTTONDOWN => {
                     let (x, y) = self.dip_from_lparam(lp);
                     self.hide_tooltip();
+                    self.pane_press_focus(x, y);
                     if self.menu.is_none() && self.dialog.is_none() && !self.page_open() {
                         self.column_press_focus(x, y);
                     }
@@ -495,19 +603,27 @@ impl App {
                         return Some(LRESULT(0));
                     }
                     // Light dismiss: a press outside an open menu only closes it.
-                    if self.menu.is_some() && !matches!(h, Some(Hit::MenuItem(_) | Hit::MenuSurface | Hit::MenuSwatch(..))) {
+                    if self.menu.is_some() && !matches!(h, Some(Hit::MenuItem(_) | Hit::MenuSurface | Hit::MenuField | Hit::MenuSwatch(..))) {
                         // On the card, a press elsewhere on it closes the menu and carries on (another drop-down).
                         let on_card = self.page_open() && h.is_some_and(|h| h != Hit::PageSurface);
                         // A toolbar drop-down pressed: its own menu just closes; another menu closes and it opens.
                         let own = matches!(
                             (h, &self.menu),
-                            (Some(Hit::Tool(Tool::Sort)), Some((menus::MenuKind::Sort, _))) | (Some(Hit::Tool(Tool::More)), Some((menus::MenuKind::More, _)))
+                            (Some(Hit::Tool(Tool::Sort)), Some((menus::MenuKind::Sort, _))) | (Some(Hit::Tool(Tool::More)), Some((menus::MenuKind::More, _))) | (Some(Hit::Tool(Tool::Filter)), Some((menus::MenuKind::FilterMenu, _)))
                         );
-                        let reopening = matches!(h, Some(Hit::Tool(Tool::Sort | Tool::More))) && !own;
+                        let reopening = matches!(h, Some(Hit::Tool(Tool::Sort | Tool::More | Tool::Filter))) && !own;
+                        // A Settings drop-down pressed again: its menu just closes (it closed and
+                        // opened again, the press carrying on to the drop-down).
+                        let own_combo = matches!((h, &self.menu), (Some(Hit::Combo(c)), Some((menus::MenuKind::Combo(m), _))) if c == *m);
                         self.close_menu();
-                        if !reopening && !on_card {
+                        if own_combo || (!reopening && !on_card) {
                             return Some(LRESULT(0));
                         }
+                    }
+                    // A press outside a dialog that allows it (the Looker Pro offer, a delete's) closes it, as its Cancel.
+                    if h == Some(Hit::DialogOutside) {
+                        self.dialog_choose(super::actions::Choice::Cancel);
+                        return Some(LRESULT(0));
                     }
                     // A press outside the Settings card puts it away.
                     if h == Some(Hit::PageSurface) {
@@ -516,6 +632,43 @@ impl App {
                     }
                     SetCapture(self.hwnd);
                     self.pressed = h;
+                    // The filter menu's search box: the caret goes where it's pressed, a drag selects.
+                    if h == Some(Hit::MenuField) {
+                        self.field_press(x, false);
+                        return Some(LRESULT(0));
+                    }
+                    // Settings' search box takes the keys and the caret where it's pressed; a press anywhere else on the card
+                    // takes the keys away (its clear button keeps them).
+                    if self.page_open() {
+                        match h {
+                            Some(Hit::FindBox) => {
+                                self.set_find_focus(true);
+                                self.field_press(x, false);
+                                return Some(LRESULT(0));
+                            }
+                            Some(Hit::FindClear) => {}
+                            _ => self.set_find_focus(false),
+                        }
+                    }
+                    // The command palette has every press while it's open: its box takes the caret.
+                    if self.palette.is_some() {
+                        match h {
+                            Some(Hit::PaletteField) => self.field_press(x, false),
+                            Some(Hit::PaletteEdge(side)) => self.palette_edge_down(side, x, y),
+                            Some(Hit::PaletteThumb) => self.palette_thumb_press(y),
+                            _ => {}
+                        }
+                        return Some(LRESULT(0));
+                    }
+                    // The batch rename page has every press while it's open (a dialog over it has its own).
+                    if self.batch.is_some() && self.dialog.is_none() {
+                        match h {
+                            Some(Hit::BatchField(i)) => self.batch_field_press(i, x, false),
+                            Some(Hit::PresetRow(list, i)) => self.preset_row_press(list, i as usize, y),
+                            _ => {}
+                        }
+                        return Some(LRESULT(0));
+                    }
                     self.explorer_press_focus(h);
                     if h == Some(Hit::DialogField) {
                         self.field_press(x, false);
@@ -528,7 +681,7 @@ impl App {
                         }
                     }
                     // A press anywhere but the icon strip's flyout (or the strip) closes the flyout.
-                    if self.explorer.rail_fly.is_some() && !matches!(h, Some(Hit::RailIcon(_) | Hit::Sidebar | Hit::SideRow(_) | Hit::SideChevron(_) | Hit::SideHeader(_))) {
+                    if self.explorer.rail_fly.is_some() && !matches!(h, Some(Hit::RailIcon(_) | Hit::Sidebar | Hit::SideRow(_) | Hit::SideChevron(_) | Hit::SideHeader(_) | Hit::FlyoutGrip)) {
                         self.explorer.rail_fly = None;
                         self.invalidate();
                     }
@@ -542,10 +695,14 @@ impl App {
                         Some(Hit::ColumnHScroll) => self.hthumb_press(x),
                         Some(Hit::ExplorerThumb) => self.thumb_press(y),
                         Some(Hit::SidebarGrip) => self.sidebar_grip_press(x),
+                        Some(Hit::FlyoutGrip) => self.fly_grip_press(x),
+                        Some(Hit::PreviewGrip) => self.preview_grip_down(y),
+                        Some(Hit::OtherPreviewGrip(i)) => self.other_preview_grip_down(i, y),
                         Some(Hit::SideHeader(s)) => self.section_press(s, y),
                         Some(Hit::RailIcon(s)) => self.rail_press(s, y),
                         Some(Hit::SideRow(i)) => self.side_row_press(i, y),
-                        Some(Hit::Tab(i)) => self.tab_press(i as usize, x),
+                        Some(Hit::Tab(i)) => self.tab_press(i as usize, x, y),
+                        Some(Hit::PaneSplitter(i)) => self.splitter_press(i, x, y),
                         Some(Hit::ArchiveRow(_) | Hit::ArchiveList) => self.archive_press(x, y),
                         _ => {}
                     }
@@ -574,7 +731,9 @@ impl App {
                         Some(Hit::VideoVolume) => self.volume_at(x),
                         Some(Hit::TextSizeStep(2)) => self.text_size_drag = Some((x, self.settings.text_scale)),
                         Some(Hit::UiScaleStep(2)) => self.ui_scale_drag = Some((x * self.scale(), self.settings.ui_scale)),
+                        Some(Hit::SlideStep(2)) => self.slide_drag = Some((x, self.settings.slideshow_seconds.clamp(1, 120))),
                         Some(Hit::StyleStep(n, 2)) => self.style_drag_start(n, x),
+                        Some(Hit::PresetRow(list, i)) => self.preset_row_press(list, i as usize, y),
                         Some(Hit::AudioWave) => self.audio_press(x),
                         Some(Hit::AudioScroll) => self.audio_scroll_press(x),
                         Some(Hit::TextView) => self.text_press(x, y, false),
@@ -582,14 +741,29 @@ impl App {
                         Some(Hit::TextHScroll) => self.text_scroll_press(x, y, true),
                         Some(Hit::TextField(i)) => self.text_field_press(i, x),
                         Some(Hit::TextTab(i)) => self.text_tab_press(i as usize, x),
+                        Some(h @ (Hit::SheetGrid | Hit::SheetColHeader | Hit::SheetRowHeader | Hit::SheetCorner | Hit::SheetVScroll | Hit::SheetHScroll)) => self.sheet_press(h, x, y),
                         _ => {}
                     }
                     if !matches!(h, Some(Hit::TextView | Hit::TextScroll | Hit::TextHScroll | Hit::TextBar | Hit::TextField(_) | Hit::TextButton(_) | Hit::TextFoot(_) | Hit::TextTab(_) | Hit::TextTabClose(_) | Hit::TextTabNew | Hit::TextMenuBar(_) | Hit::MenuItem(_) | Hit::MenuSurface)) {
                         self.text_blur();
                     }
+                    if !matches!(h, Some(Hit::SheetCard | Hit::SheetGrid | Hit::SheetColHeader | Hit::SheetRowHeader | Hit::SheetCorner | Hit::SheetVScroll | Hit::SheetHScroll | Hit::SheetTab(_) | Hit::SheetTabs | Hit::MenuItem(_) | Hit::MenuSurface)) {
+                        self.sheet_blur();
+                    }
+                    self.doc_find_press(h, x);
+                    // The page number box: a press in it places the caret, anywhere else leaves it.
+                    if self.page_entry.is_some() {
+                        if h == Some(Hit::Tool(Tool::Page)) {
+                            self.field_press(x, false);
+                        } else {
+                            self.cancel_page_entry();
+                        }
+                    }
                     self.press_at = (x, y);
                     // Dragging the view cube orbits as the model itself does (a click without moving snaps).
-                    if h == Some(Hit::Viewport) && (self.photo_up() || self.model_active()) || h == Some(Hit::ModelCube) && self.model_active() {
+                    // On a document a drag selects text (Ctrl+drag pans, app/doctext.rs).
+                    let selecting = h == Some(Hit::Viewport) && self.doc_select_press(x, y);
+                    if !selecting && (h == Some(Hit::Viewport) && (self.photo_up() || self.model_active()) || h == Some(Hit::ModelCube) && self.model_active()) {
                         self.drag = Some((x, y));
                     }
                     if h == Some(Hit::Viewport) {
@@ -604,9 +778,14 @@ impl App {
                     self.archive_release(dropped);
                     self.col_edge_release();
                     self.sidebar_grip_release();
+                    self.fly_grip_release();
+                    self.preview_grip_up();
+                    self.splitter_release();
                     self.explorer.thumb_drag = None;
                     let _ = ReleaseCapture();
                     let (x, y) = self.dip_from_lparam(lp);
+                    // A preset's row dragged to another place: moved there, and no click.
+                    let reordered = self.preset_row_release();
                     let pressed = self.pressed.take();
                     let was_drag = self.drag.take().is_some();
                     let held = self.motion_held;
@@ -614,6 +793,8 @@ impl App {
                     let scrubbed = self.zoom_scrub.take().is_some_and(|(_, moved)| moved);
                     self.motion_release();
                     self.text_drag = None;
+                    self.palette_edge_up();
+                    self.palette_thumb_up();
                     self.info_grip_release();
                     self.strip_grip_release();
                     self.explorer_grip_release();
@@ -628,6 +809,7 @@ impl App {
                     if pressed == Some(Hit::TextView) {
                         self.text_release();
                     }
+                    self.sheet_release();
                     if matches!(pressed, Some(Hit::TextScroll | Hit::TextHScroll)) {
                         self.text_scroll_release();
                     }
@@ -640,11 +822,15 @@ impl App {
                     if self.text_size_drag.take().is_some() {
                         settings::save(&self.settings);
                     }
+                    if self.slide_drag.take().is_some() {
+                        settings::save(&self.settings);
+                    }
                     let h = self.hit(x, y);
+                    let doc_press = self.doc_select_release();
                     // A click on the video (not a pan) plays or pauses it.
                     if pressed == Some(Hit::Viewport) && h == pressed && self.video_shown() && (x - self.press_at.0).abs() + (y - self.press_at.1).abs() <= self.click_slop() {
                         self.video_click();
-                    } else if pressed == Some(Hit::Viewport) && h == pressed && !held && (x - self.press_at.0).abs() + (y - self.press_at.1).abs() <= self.click_slop() {
+                    } else if pressed == Some(Hit::Viewport) && h == pressed && !held && !doc_press && (x - self.press_at.0).abs() + (y - self.press_at.1).abs() <= self.click_slop() {
                         // A click on the photo (not a pan, nor a Live Photo held): clean view on or off.
                         self.clean_click();
                     }
@@ -652,7 +838,8 @@ impl App {
                         let r = h.and_then(|h| self.hits.rect_of(h));
                         match h {
                             Some(p @ (Hit::PickerPreset(_) | Hit::PickerDone | Hit::PickerCancel)) => self.picker_click(p),
-                            Some(Hit::AudioMode(i)) => self.set_audio_mode(i),
+                            Some(Hit::DocFindButton(i)) => self.doc_find_click(i),
+                            Some(Hit::SheetTab(i)) => self.sheet_tab_click(i),
                             Some(Hit::MotionBadge) => self.toggle_motion_open(),
                             Some(Hit::ArchiveCrumb(i)) => self.archive_crumb(i as usize),
                             Some(Hit::ArchiveUp) => self.archive_up(),
@@ -669,23 +856,40 @@ impl App {
                                 self.audio_clear_region();
                             }
                             Some(Hit::ExplorerUp) => self.explorer_up(),
+                            Some(Hit::ExplorerRefresh) => self.explorer_refresh_all(),
                             Some(Hit::ExplorerHistory) => self.explorer_history_menu(r.unwrap_or_default()),
                             Some(Hit::ExplorerBookmarks) => self.explorer_jump_menu(false, r.unwrap_or_default()),
                             Some(Hit::ExplorerCollections) => self.explorer_jump_menu(true, r.unwrap_or_default()),
                             Some(Hit::ExplorerGroup) => self.explorer_group_menu(r.unwrap_or_default()),
                             Some(Hit::ExplorerLayout) => self.explorer_layout_menu(r.unwrap_or_default()),
+                            Some(Hit::ExplorerPreview) => self.toggle_preview(),
+                            Some(Hit::ExplorerCommand(i)) => self.explorer_command(i, r.unwrap_or_default()),
+                            Some(Hit::TitleLogo) => self.logo_menu(r.unwrap_or_default()),
+                            Some(Hit::SideSettings) => self.run_action(menus::Action::OpenSettings),
                             Some(Hit::RailIcon(s)) => self.rail_click(s),
-                            Some(Hit::ExplorerBrowse) => self.toggle_browse(),
-                            Some(Hit::CrumbChevron(i)) => self.crumb_popup(i + 1, r.unwrap_or_default()),
+                            Some(h @ Hit::CrumbChevron(i)) => {
+                                if !self.popup_toggled_off(h) {
+                                    self.crumb_popup(i + 1, r.unwrap_or_default());
+                                }
+                            }
                             Some(Hit::CrumbPopupRow(i)) => self.popup_pick(i),
                             Some(Hit::CrumbPopupUp) => self.popup_up(),
                             Some(Hit::CrumbPopupClose) => self.close_popup(),
                             Some(Hit::PathClear) => self.popup_clear(),
-                            Some(Hit::CrumbArea) => self.explorer_edit_path(),
+                            Some(Hit::CrumbArea) => {
+                                if !self.popup_toggled_off(Hit::CrumbArea) {
+                                    self.explorer_edit_path();
+                                }
+                            }
                             Some(Hit::ColHeader(c)) => self.header_click(c as usize),
                             Some(Hit::ExplorerFilterClear) => {
                                 self.explorer.filter.edit.clear();
                                 self.explorer_filter_changed();
+                            }
+                            Some(Hit::ExplorerFilterMenu) => {
+                                if let Some(r) = self.hits.rect_of(Hit::ExplorerFilterMenu) {
+                                    self.filter_menu(r);
+                                }
                             }
                             Some(Hit::ExplorerList) => {
                                 self.explorer.selected.clear();
@@ -704,7 +908,9 @@ impl App {
                             Some(Hit::Tool(t)) => self.act(t),
                             Some(Hit::TextSizeStep(k @ (0 | 1))) => self.text_size_step(k),
                             Some(Hit::UiScaleStep(k @ (0 | 1))) => self.ui_scale_step(k),
+                            Some(Hit::SlideStep(k @ (0 | 1))) => self.slideshow_step(k),
                             Some(Hit::Reveal | Hit::InfoPath) => self.reveal(),
+                            Some(Hit::StatusMore) => self.toggle_status_details(),
                             Some(Hit::InfoRow(i)) => self.info_copy(i),
                             Some(Hit::InfoEdit(i)) => {
                                 if let Some(f) = self.info_row_field(i) {
@@ -713,6 +919,7 @@ impl App {
                             }
                             Some(Hit::InfoStar(k)) => self.info_pick_stars(k as u32 + 1),
                             Some(Hit::InfoAdd) => self.open_info_add_menu(r.unwrap_or_default()),
+                            Some(Hit::InfoHistogram) => self.toggle_histogram(),
                             Some(Hit::InfoSave) => {
                                 self.save_info_edits();
                             }
@@ -720,42 +927,51 @@ impl App {
                             Some(Hit::StripCell(i)) => self.open_strip_item(i),
                             Some(Hit::ExplorerRow(i)) => self.explorer_click(i),
                             Some(Hit::ExplorerBack) => self.explorer_back(),
+                            Some(Hit::ExplorerSignIn) => self.explorer_sign_in(),
                             Some(Hit::ExplorerForward) => self.explorer_forward(),
-                            Some(Hit::Crumb(i)) => self.crumb_click(i),
+                            Some(Hit::Crumb(i)) => {
+                                if !self.popup_toggled_off(Hit::Crumb(i)) {
+                                    self.crumb_click(i);
+                                }
+                            }
                             Some(Hit::CrumbMore) => self.open_crumb_menu(),
-                            Some(Hit::Open) => self.open_dialog(),
                             Some(Hit::PageClose) => self.close_page(),
                             Some(Hit::PageNav(i)) => self.page_section(i as usize),
+                            Some(Hit::FindClear) => self.find_clear(),
+                            Some(Hit::FindOpen(i)) => self.find_open(i as usize),
                             Some(Hit::ThemeChip(i)) => self.pick_theme(i as usize),
                             Some(Hit::Combo(s)) => self.open_combo(s),
-                            Some(Hit::Toggle(s)) => self.toggle_setting(s),
+                            Some(Hit::Toggle(s) | Hit::ProStar(s)) => self.toggle_setting(s),
                             Some(Hit::PageLink(i)) => self.page_link(i),
-                            Some(Hit::StyleRow(i)) => self.style_row(i as usize),
-                            Some(Hit::StyleAct(a)) => self.style_act(a),
+                            Some(Hit::PresetRow(list, i)) if !reordered => self.preset_row(list, i as usize),
+                            Some(Hit::PresetAct(list, a)) => self.preset_act(list, a),
                             Some(Hit::StyleStep(n, k @ (0 | 1))) => self.style_step(n, k),
                             Some(Hit::StyleColour(i)) => self.open_style_picker(i as usize),
                             Some(Hit::StyleScene(i)) => self.style_scene(i),
-                            Some(Hit::LandingFolder) => self.open_folder_dialog(),
+                            Some(Hit::GetExtension) => self.get_extension(),
+                            Some(Hit::HomeFile) => self.open_dialog(),
+                            Some(Hit::HomeFolder) => self.open_folder_dialog(),
                             Some(Hit::RecentRow(i)) => self.open_recent(i),
                             Some(Hit::RecentClear) => self.clear_recents(),
                             Some(Hit::DefaultHint) => self.page_link(page::link::DEFAULT_APP),
-                            Some(Hit::GetExtension) => self.get_extension(),
                             Some(Hit::DefaultHintClose) => self.dismiss_default_hint(),
                             Some(Hit::MenuItem(i)) => self.activate_menu(i),
                             Some(Hit::DialogButton(i)) => self.dialog_click(i),
+                            Some(Hit::PaletteRow(i)) => self.palette_run(i as usize),
+                            Some(Hit::PaletteSurface) => self.close_palette(),
+                            Some(Hit::BatchToggle(i)) => self.batch_toggle(i),
+                            Some(Hit::BatchButton(i)) => self.batch_button(i),
                             Some(Hit::DialogChoice(i, j)) => self.dialog_pick(i, j),
                             Some(Hit::RipCancel) => self.cancel_rip(),
                             Some(Hit::ExtractCancel) => self.cancel_extract(),
                             Some(Hit::PasteCancel) => self.cancel_paste(),
                             Some(Hit::DialogFieldClear) => self.field_clear(),
-                            Some(Hit::PagePrevious) => self.turn_page(-1),
-                            Some(Hit::PageNext) => self.turn_page(1),
                             Some(Hit::TextButton(i)) => self.text_bar_button(i),
                         Some(Hit::TextFoot(i)) => self.text_foot_click(i),
                         Some(Hit::TextTabClose(i)) => self.text_close_tab(i as usize),
                         Some(Hit::TextTabNew) => self.text_new_tab(),
                         Some(Hit::TextMenuBar(k)) => self.text_menubar_click(k),
-                        Some(h @ (Hit::VideoPlay | Hit::VideoStop | Hit::AudioPrev | Hit::AudioNext | Hit::AudioLoop | Hit::VideoMute | Hit::VideoSettings | Hit::VideoTime | Hit::VideoFullscreen)) => self.video_bar_click(h),
+                        Some(h @ (Hit::VideoPlay | Hit::VideoStop | Hit::VideoMute | Hit::VideoSettings | Hit::VideoTime | Hit::VideoFullscreen)) => self.video_bar_click(h),
                             Some(Hit::ModelCube) if (x - self.press_at.0).abs() + (y - self.press_at.1).abs() <= 4.0 => self.view_cube_click(x, y),
                             _ => {}
                         }
@@ -768,6 +984,18 @@ impl App {
                 }
                 WM_RBUTTONDOWN => {
                     let (x, y) = self.dip_from_lparam(lp);
+                    self.pane_press_focus(x, y);
+                    // A right press on a row may become a right-drag (its drop asks what to do).
+                    if self.dialog.is_none() && self.menu.is_none() && !self.page_open() && self.explorer.row_drag.is_none() {
+                        if let Some(Hit::ExplorerRow(vi)) = self.hit(x, y) {
+                            self.explorer_row_press(vi, x, y);
+                            if let Some(d) = self.explorer.row_drag.as_mut() {
+                                d.right = true;
+                                self.pressed = Some(Hit::ExplorerRow(vi));
+                                SetCapture(self.hwnd);
+                            }
+                        }
+                    }
                     if self.dialog.is_none() && self.menu.is_none() && !self.page_open() && self.hit(x, y) == Some(Hit::Viewport) && self.model_active() {
                         SetCapture(self.hwnd);
                         self.pan_drag = Some((x, y, false));
@@ -778,6 +1006,7 @@ impl App {
                 }
                 WM_MBUTTONUP if self.dialog.is_none() && self.menu.is_none() && !self.page_open() => {
                     let (x, y) = self.dip_from_lparam(lp);
+                    self.pane_press_focus(x, y);
                     match self.hit(x, y) {
                         Some(Hit::ColHeader(i)) => self.col_close(i as usize),
                         // Middle-click: a tab closes; a folder opens in a new tab.
@@ -785,7 +1014,8 @@ impl App {
                         Some(Hit::TextTab(i) | Hit::TextTabClose(i)) => self.text_close_tab(i as usize),
                         Some(Hit::ExplorerRow(i)) => {
                             if let Some(r) = self.explorer.row(i).filter(|r| r.is_folder()).cloned() {
-                                self.new_tab(Some(crate::explorer::Place::Folder(r.path)));
+                                let place = self.row_place(&r);
+                                self.new_tab(Some(place));
                             }
                         }
                         Some(Hit::ColumnRow(p, i)) => {
@@ -798,8 +1028,41 @@ impl App {
                     Some(LRESULT(0))
                 }
                 WM_RBUTTONUP => {
-                    if self.dialog.is_some() || self.page_open() {
+                    // A preset page's rows: Rename, Duplicate, Delete (and the subtitle styles' Use as default).
+                    if self.dialog.is_none() && ((self.styles_shown() && self.page_open()) || self.batch.is_some()) {
+                        let (x, y) = self.dip_from_lparam(lp);
+                        if let Some(Hit::PresetRow(list, i)) = self.hit(x, y) {
+                            if self.preset_page_open(list) {
+                                self.close_menu();
+                                self.open_preset_row_menu(list, i as usize, x, y);
+                            }
+                        }
                         return Some(LRESULT(0));
+                    }
+                    if self.dialog.is_some() || self.batch.is_some() || self.palette.is_some() || self.page_open() {
+                        return Some(LRESULT(0));
+                    }
+                    // A right-drag of rows: dropped on a folder, its menu; one that never moved is a right-click.
+                    if let Some(d) = self.explorer.row_drag.take_if(|d| d.right) {
+                        self.pressed = None;
+                        let _ = ReleaseCapture();
+                        if d.active {
+                            self.invalidate();
+                            if let Some(s) = d.side {
+                                self.drop_into_section(s, d.paths);
+                                return Some(LRESULT(0));
+                            }
+                            if let Some(dest) = d.target.filter(|_| d.archive.is_none() && d.into.is_none()) {
+                                if crate::explorer::is_bin_target(&dest) {
+                                    self.recycle_many(d.paths, None);
+                                    return Some(LRESULT(0));
+                                }
+                                let (x, y) = self.dip_from_lparam(lp);
+                                let pending = super::explorer::PendingDrop { paths: d.paths, dest, virtual_files: None, can_move: true };
+                                self.ask_drop(pending, x, y);
+                            }
+                            return Some(LRESULT(0));
+                        }
                     }
                     // A right-drag that panned a model, or a hold to see its orbit centre: no menu.
                     if let Some((_, _, moved)) = self.pan_drag.take() {
@@ -828,6 +1091,11 @@ impl App {
                         Some(Hit::ExplorerRow(i)) => {
                             self.close_menu();
                             self.explorer_menu(i, x, y);
+                        }
+                        // Right-click on a filter button (the toolbar's, the filter box's funnel) clears the filter.
+                        Some(Hit::Tool(Tool::Filter) | Hit::ExplorerFilterMenu) => {
+                            self.close_menu();
+                            self.clear_filter_with_toast();
                         }
                         Some(Hit::TextView) => {
                             self.close_menu();
@@ -862,6 +1130,10 @@ impl App {
                             self.close_menu();
                             self.sidebar_menu(i, x, y);
                         }
+                        Some(Hit::SideHeader(sec)) => {
+                            self.close_menu();
+                            self.section_menu(sec, x, y);
+                        }
                         Some(Hit::ColHeader(i) | Hit::ColEdge(i)) => {
                             self.close_menu();
                             self.column_menu(i as usize, x, y);
@@ -893,6 +1165,18 @@ impl App {
                 WM_LBUTTONDBLCLK => {
                     self.clean_cancel();
                     let (x, y) = self.dip_from_lparam(lp);
+                    // The filter menu's search box: a word picked.
+                    if self.menu.is_some() && self.hit(x, y) == Some(Hit::MenuField) {
+                        self.pressed = Some(Hit::MenuField);
+                        SetCapture(self.hwnd);
+                        self.field_press(x, true);
+                        return Some(LRESULT(0));
+                    }
+                    if let Some(Hit::PaneSplitter(i)) = self.hit(x, y) {
+                        self.splitter_reset(i);
+                        return Some(LRESULT(0));
+                    }
+                    self.pane_press_focus(x, y);
                     if self.hit(x, y) == Some(Hit::InfoGrip) {
                         self.info_grip_reset();
                         return Some(LRESULT(0));
@@ -941,11 +1225,41 @@ impl App {
                         self.sidebar_grip_reset();
                         return Some(LRESULT(0));
                     }
+                    if self.hit(x, y) == Some(Hit::FlyoutGrip) {
+                        self.fly_grip_reset();
+                        return Some(LRESULT(0));
+                    }
+                    if self.hit(x, y) == Some(Hit::PreviewGrip) {
+                        self.preview_grip_reset();
+                        return Some(LRESULT(0));
+                    }
                     if let Some(Hit::ExplorerRow(i)) = self.hit(x, y) {
                         if self.menu.is_none() && self.dialog.is_none() {
                             self.explorer_double_click(i);
                             return Some(LRESULT(0));
                         }
+                    }
+                    if self.palette.is_some() {
+                        if let Some(Hit::PaletteEdge(side)) = self.hit(x, y) {
+                            self.palette_edge_reset(side);
+                            return Some(LRESULT(0));
+                        }
+                        if self.hit(x, y) == Some(Hit::PaletteField) {
+                            self.pressed = Some(Hit::PaletteField);
+                            SetCapture(self.hwnd);
+                            self.field_press(x, true);
+                            return Some(LRESULT(0));
+                        }
+                        return self.handle(WM_LBUTTONDOWN, wp, lp);
+                    }
+                    if let Some(Hit::BatchField(i)) = self.hit(x, y) {
+                        self.pressed = Some(Hit::BatchField(i));
+                        SetCapture(self.hwnd);
+                        self.batch_field_press(i, x, true);
+                        return Some(LRESULT(0));
+                    }
+                    if self.batch.is_some() && self.dialog.is_none() {
+                        return self.handle(WM_LBUTTONDOWN, wp, lp);
                     }
                     if let Some(f @ (Hit::DialogField | Hit::ExplorerFilter | Hit::ExplorerRename | Hit::ExplorerPath)) = self.hit(x, y) {
                         self.pressed = Some(f);
@@ -964,13 +1278,21 @@ impl App {
                     } else if self.hit(x, y) == Some(Hit::AudioScroll) {
                         self.audio_zoom_fit();
                     } else if self.hit(x, y) == Some(Hit::Viewport) && self.video_shown() {
-                        self.video_double_click();
+                        self.video_double_click(x, y);
                     } else if self.hit(x, y) == Some(Hit::Viewport) && self.model_active() {
                         self.model_reset();
+                    } else if self.hit(x, y) == Some(Hit::Viewport) && self.doc_select_word(x, y) {
+                        // A word on a document's page selected.
                     } else if self.hit(x, y) == Some(Hit::Viewport) && self.photo_up() {
-                        let (ax, ay) = self.zoom_anchor(x, y);
-                        self.view.toggle_fit_actual(ax, ay);
-                        self.after_zoom();
+                        // Viewer's "Double-click a photo": between fit and 100 %, or full screen
+                        // (as a video's: back to fit first when zoomed or panned).
+                        if self.settings.dblclick_photo_fullscreen {
+                            self.fit_or_fullscreen();
+                        } else {
+                            let (ax, ay) = self.zoom_anchor(x, y);
+                            self.view.toggle_fit_actual(ax, ay);
+                            self.after_zoom();
+                        }
                     } else {
                         // A double-click on a button is two clicks (on the seek bar, a second press).
                         let h = self.hit(x, y);
@@ -995,6 +1317,8 @@ impl App {
                     self.column_edge_release();
                     self.explorer.cols.hthumb = None;
                     self.sidebar_grip_release();
+                    self.fly_grip_release();
+                    self.preview_grip_up();
                     if self.pan_drag.take().is_some() {
                         self.model_pan_end();
                     }
@@ -1020,6 +1344,39 @@ impl App {
                     if self.dialog.is_some() {
                         return Some(LRESULT(0));
                     }
+                    if self.batch.is_some() {
+                        let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f32;
+                        self.batch_wheel(-delta / 120.0);
+                        return Some(LRESULT(0));
+                    }
+                    if self.palette.is_some() {
+                        let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f32;
+                        self.palette_scroll(-delta / 120.0 * 34.0 * explorer::WHEEL_ITEMS);
+                        return Some(LRESULT(0));
+                    }
+                    // Over an open menu taller than the window: the wheel scrolls it (its submenu if over that).
+                    let (mx, my) = self.screen_to_dip(lp);
+                    if matches!(self.hit(mx, my), Some(Hit::MenuSurface | Hit::MenuItem(_) | Hit::MenuSwatch(..))) {
+                        let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f32;
+                        let dy = -delta / 120.0 * ui::MENU_SCROLL_STEP;
+                        if let Some((_, m)) = self.menu.as_mut() {
+                            let in_sub = m.sub.as_ref().is_some_and(|(_, s)| ui::contains(&s.bounds(), mx, my));
+                            let moved = match (in_sub, m.sub.as_mut()) {
+                                (true, Some((_, s))) => s.scroll_by(dy),
+                                _ => {
+                                    let moved = m.scroll_by(dy);
+                                    if moved {
+                                        m.close_sub();
+                                    }
+                                    moved
+                                }
+                            };
+                            if moved {
+                                self.invalidate();
+                            }
+                        }
+                        return Some(LRESULT(0));
+                    }
                     self.close_menu();
                     self.hide_tooltip();
                     let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f64;
@@ -1029,6 +1386,8 @@ impl App {
                         self.text_size_step(if delta > 0.0 { 1 } else { 0 });
                     } else if self.page_open() && matches!(self.hit(x, y), Some(Hit::UiScaleStep(_))) {
                         self.ui_scale_step(if delta > 0.0 { 1 } else { 0 });
+                    } else if self.page_open() && matches!(self.hit(x, y), Some(Hit::SlideStep(_))) {
+                        self.slideshow_step(if delta > 0.0 { 1 } else { 0 });
                     } else if let (true, Some(Hit::StyleStep(n, _))) = (self.page_open(), self.hit(x, y)) {
                         self.style_step(n, if delta > 0.0 { 1 } else { 0 });
                     } else if self.page_open() {
@@ -1047,6 +1406,17 @@ impl App {
                         self.scroll_sidebar(delta as f32);
                         return Some(LRESULT(0));
                     }
+                    // Ctrl+wheel over the explorer's files: the view smaller or bigger (Explorer's).
+                    // (Ctrl as the wheel message carries it: MK_CONTROL in its low word.)
+                    if (wp.0 & 0x8 != 0 || GetKeyState(VK_CONTROL.0 as i32) < 0)
+                        && matches!(
+                            self.hit(x, y),
+                            Some(Hit::ExplorerList | Hit::ExplorerRow(_) | Hit::ColumnRow(..) | Hit::ColumnPane(_) | Hit::ColHeader(_) | Hit::ExplorerCard)
+                        )
+                    {
+                        self.explorer_zoom_wheel(delta as f32, x, y);
+                        return Some(LRESULT(0));
+                    }
                     // Column view: Shift (or the scrollbar under them) scrolls the columns sideways; a column
                     // without the keys scrolls by itself.
                     if self.columns_on() {
@@ -1060,6 +1430,10 @@ impl App {
                             self.scroll_column(p as usize, delta as f32);
                             return Some(LRESULT(0));
                         }
+                    }
+                    if let Some(Hit::OtherPane(i)) = self.hit(x, y) {
+                        self.with_parked(i as usize, |a| a.scroll_explorer(delta as f32));
+                        return Some(LRESULT(0));
                     }
                     if matches!(
                         self.hit(x, y),
@@ -1076,11 +1450,10 @@ impl App {
                         self.scroll_explorer(delta as f32);
                         return Some(LRESULT(0));
                     }
-                    // The home page scrolls its recent files, but not from over the explorer card beside it (it took
-                    // every wheel).
                     if self.viewer.current.is_none() {
-                        if !self.empty && !(self.explorer_shown() && contains(&self.explorer_rect(), x, y)) {
-                            self.scroll_landing(delta as f32);
+                        // The home page scrolls its recent files, but not from over the file list beside it.
+                        if self.home_shown() && !(self.explorer_shown() && contains(&self.explorer_rect(), x, y)) {
+                            self.scroll_home(delta as f32);
                         }
                         return Some(LRESULT(0));
                     }
@@ -1092,6 +1465,14 @@ impl App {
                         self.archive_wheel(delta as f32);
                         return Some(LRESULT(0));
                     }
+                    if matches!(self.hit(x, y), Some(Hit::SheetCard | Hit::SheetGrid | Hit::SheetColHeader | Hit::SheetRowHeader | Hit::SheetCorner | Hit::SheetVScroll | Hit::SheetHScroll)) {
+                        self.sheet_wheel(delta as f32, GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_SHIFT.0 as i32) < 0);
+                        return Some(LRESULT(0));
+                    }
+                    if matches!(self.hit(x, y), Some(Hit::SheetTab(_) | Hit::SheetTabs)) {
+                        self.sheet_tabs_wheel(delta as f32);
+                        return Some(LRESULT(0));
+                    }
                     if matches!(self.hit(x, y), Some(Hit::TextView | Hit::TextScroll | Hit::TextHScroll)) {
                         self.text_wheel(delta as f32, GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_SHIFT.0 as i32) < 0);
                         return Some(LRESULT(0));
@@ -1100,7 +1481,7 @@ impl App {
                         self.audio_wheel(delta as f32, x, GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_SHIFT.0 as i32) < 0);
                         return Some(LRESULT(0));
                     }
-                    if matches!(self.hit(x, y), Some(Hit::InfoCard | Hit::InfoPath | Hit::InfoRow(_) | Hit::InfoGrip | Hit::InfoEdit(_) | Hit::InfoField | Hit::InfoStar(_) | Hit::InfoAdd)) {
+                    if matches!(self.hit(x, y), Some(Hit::InfoCard | Hit::InfoPath | Hit::InfoRow(_) | Hit::InfoGrip | Hit::InfoEdit(_) | Hit::InfoField | Hit::InfoStar(_) | Hit::InfoAdd | Hit::InfoHistogram)) {
                         self.scroll_info(delta as f32);
                         return Some(LRESULT(0));
                     }
@@ -1109,6 +1490,19 @@ impl App {
                         // Over a video the wheel is its volume; Ctrl+wheel still zooms.
                         if self.video_shown() && !ctrl {
                             self.video_volume_by(delta as f32 / 120.0 * 0.05);
+                            return Some(LRESULT(0));
+                        }
+                        // A document scrolls through its pages (top to bottom since 2026-11-30); Shift scrolls
+                        // across, Ctrl+wheel zooms as on a photo.
+                        if self.current_doc().is_some() && !ctrl && self.placeholder.is_none() {
+                            let step = delta / 120.0 * DOC_WHEEL_STEP;
+                            if GetKeyState(VK_SHIFT.0 as i32) < 0 {
+                                self.view.glide(step, 0.0);
+                            } else {
+                                self.view.glide(0.0, step);
+                            }
+                            self.sync_page_to_view();
+                            self.invalidate();
                             return Some(LRESULT(0));
                         }
                         if self.settings.wheel_navigates && !ctrl {
@@ -1134,8 +1528,33 @@ impl App {
                     }
                     Some(LRESULT(0))
                 }
+                // Alt+Space: the command palette (2026-11-24; Ctrl+Shift+P still works), again to close it. Never
+                // Windows' window menu: the key, its WM_SYSCHAR and the SC_KEYMENU those would make are all kept from
+                // DefWindowProc.
+                WM_SYSKEYDOWN if VIRTUAL_KEY(wp.0 as u16) == VK_SPACE => {
+                    if self.palette.is_some() {
+                        self.close_palette();
+                    } else {
+                        self.open_palette();
+                    }
+                    Some(LRESULT(0))
+                }
+                WM_SYSCHAR if wp.0 == ' ' as usize => Some(LRESULT(0)),
+                WM_SYSCOMMAND if (wp.0 & 0xFFF0) == 0xF100 && lp.0 == ' ' as isize => Some(LRESULT(0)),
+                // Alt mid-drag makes shortcuts: the card says so, and it doesn't open the window menu.
+                WM_SYSKEYDOWN | WM_SYSKEYUP if VIRTUAL_KEY(wp.0 as u16) == VK_MENU && self.explorer.row_drag.as_ref().is_some_and(|d| d.active) => {
+                    self.invalidate();
+                    Some(LRESULT(0))
+                }
                 // Shift or Ctrl going down or up mid-drag changes Copy to Move on the card.
                 WM_KEYUP if self.explorer.row_drag.as_ref().is_some_and(|d| d.active) => {
+                    self.invalidate();
+                    None
+                }
+                WM_KEYUP if matches!(VIRTUAL_KEY(wp.0 as u16), VK_LEFT | VK_RIGHT) && self.key_press.is_some_and(|k| !k.2) => {
+                    if let Some(k) = &mut self.key_press {
+                        k.2 = true;
+                    }
                     self.invalidate();
                     None
                 }
@@ -1155,11 +1574,36 @@ impl App {
                         self.dialog_key(vk, shift, ctrl);
                         return Some(LRESULT(0));
                     }
+                    if self.batch.is_some() && self.menu.is_none() {
+                        self.batch_key(vk, shift, ctrl);
+                        return Some(LRESULT(0));
+                    }
+                    if self.palette.is_some() {
+                        self.palette_key(vk, shift, ctrl);
+                        return Some(LRESULT(0));
+                    }
+                    if self.page_entry.is_some() && self.menu.is_none() {
+                        self.page_entry_key(vk, shift, ctrl);
+                        return Some(LRESULT(0));
+                    }
+                    if self.doc_find_focused() && self.menu.is_none() {
+                        self.doc_find_key(vk, shift, ctrl);
+                        return Some(LRESULT(0));
+                    }
+                    // Ctrl+Shift+P: the command palette, over whatever menu is open (not over Settings).
+                    if vk == VK_P && ctrl && shift && !self.page_open() {
+                        self.open_palette();
+                        return Some(LRESULT(0));
+                    }
                     if self.menu.is_some() {
                         self.menu_key(vk);
                         return Some(LRESULT(0));
                     }
                     self.hide_tooltip();
+                    // Ctrl+F on a document: its find bar; F3 and Escape for the bar while it's open.
+                    if !self.page_open() && self.doc_find_global_key(vk, ctrl, shift) {
+                        return Some(LRESULT(0));
+                    }
                     if self.info_editing() && !self.page_open() {
                         self.info_edit_key(vk, shift, ctrl);
                         return Some(LRESULT(0));
@@ -1169,6 +1613,14 @@ impl App {
                         return Some(LRESULT(0));
                     }
                     if self.text_focused() && !self.page_open() && self.text_key(vk, shift, ctrl) {
+                        return Some(LRESULT(0));
+                    }
+                    if self.sheet_focused() && !self.page_open() && self.sheet_key(vk, shift, ctrl) {
+                        return Some(LRESULT(0));
+                    }
+                    // Ctrl+N: a new window (the text editor's Ctrl+N, a new document, went first).
+                    if vk == VK_N && ctrl && !shift && !self.page_open() {
+                        self.new_window(None);
                         return Some(LRESULT(0));
                     }
                     // Over a text file the zoom keys size its text (the still under it isn't shown).
@@ -1188,6 +1640,14 @@ impl App {
                     }
                     // A page has the keyboard to itself: Escape closes it, nothing else reaches the viewer.
                     if self.page_open() {
+                        // Its search box first, while it has the keys; Ctrl+F gives it them.
+                        if self.find_focused() && self.menu.is_none() && self.find_key(vk, shift, ctrl) {
+                            return Some(LRESULT(0));
+                        }
+                        if vk == VK_F && ctrl && !shift {
+                            self.set_find_focus(true);
+                            return Some(LRESULT(0));
+                        }
                         if vk == VK_ESCAPE || (vk == VK_OEM_COMMA && ctrl) {
                             self.close_page();
                         }
@@ -1197,8 +1657,11 @@ impl App {
                         return Some(LRESULT(0));
                     }
                     match vk {
-                        VK_LEFT => self.step(-1),
-                        VK_RIGHT => self.step(1),
+                        VK_LEFT | VK_RIGHT => {
+                            let (tool, d) = if vk == VK_LEFT { (Tool::Previous, -1) } else { (Tool::Next, 1) };
+                            self.press_tool_by_key(tool);
+                            self.step(d)
+                        }
                         // Page Up / Down: a PDF's pages while there is one that way, else the top / bottom
                         // of the explorer's list, else the folder's first / last photo.
                         VK_PRIOR if self.page_count() > 1 && self.pdf_page > 0 => self.turn_page(-1),
@@ -1214,7 +1677,8 @@ impl App {
                         VK_ESCAPE if self.slideshow.running => self.stop_slideshow(),
                         VK_ESCAPE if self.clean() => self.set_clean(false),
                         VK_ESCAPE if self.fullscreen.is_some() => self.toggle_fullscreen(),
-                        VK_ESCAPE => {
+                        // A Looker View window only: an explorer window isn't closed by Escape (as File Explorer).
+                        VK_ESCAPE if self.view_only => {
                             let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
                         }
                         VK_F5 => self.toggle_slideshow(),
@@ -1243,7 +1707,13 @@ impl App {
                         VK_I if ctrl => self.toggle_info(),
                         VK_T if ctrl && shift => self.toggle_strip(),
                         VK_C if ctrl && shift => self.copy_path(),
-                        VK_C if ctrl => self.copy_image(),
+                        VK_C if ctrl => {
+                            // Text selected on a document is what Ctrl+C copies; else the picture, as before.
+                            if !(self.doc_has_selection() && self.copy_doc_text()) {
+                                self.copy_image();
+                            }
+                        }
+                        VK_A if ctrl && self.doc_select_all() => {}
                         VK_R if ctrl => self.rotate_preview(!shift),
                         VK_P if ctrl && !shift => self.print_current(),
                         VK_S if ctrl => {
@@ -1252,8 +1722,9 @@ impl App {
                         }
                         VK_DELETE => self.confirm_delete(true),
                         VK_F2 => self.begin_rename(true),
-                        VK_UP if self.explorer_shown() => self.explorer_move(-1),
-                        VK_DOWN if self.explorer_shown() => self.explorer_move(1),
+                        VK_UP | VK_DOWN if self.explorer_shown() => {
+                            self.explorer_arrow(vk);
+                        }
                         VK_RETURN if self.explorer_shown() => {
                             if !self.explorer_enter() {
                                 return None;
@@ -1272,9 +1743,35 @@ impl App {
                         TIMER_UPGRADE => self.upgrade(),
                         clean::TIMER_CLEAN => self.on_clean_timer(),
                         TIMER_CARET => self.blink_caret(),
+                        TIMER_POLL => self.invalidate(),
+                        TIMER_A11Y => {
+                            let _ = KillTimer(Some(self.hwnd), TIMER_A11Y);
+                            self.invalidate();
+                        }
+                        explorer::TIMER_RESORT => self.on_resort_timer(),
+                        beam::TIMER_BEAM => self.on_beam_timer(),
+                        foldersizes::TIMER_SIZE_SHINE => self.on_size_shine_timer(),
+                        // No frame came for a while mid-animation: one now (it re-arms itself while it moves).
+                        TIMER_FRAMES => self.render(),
+                        explorer::TIMER_RESEARCH => self.research_due(),
+                        explorer::TIMER_VIEWER_OPEN => self.viewer_open_due(),
+                        explorer::TIMER_DEVICES => self.devices_changed_due(),
+                        explorer::TIMER_SHELL_AGAIN | explorer::TIMER_SHELL_AGAIN_2 => {
+                            let _ = KillTimer(Some(self.hwnd), wp.0);
+                            self.reregister_shell_windows();
+                        }
                         textview::TIMER_TEXT => self.text_poll(),
-                        TIMER_EXPLORER => self.explorer_refresh(),
-                        TIMER_FOLDER => self.refresh_folder(),
+                        TIMER_EXPLORER => self.explorer_changed_due(),
+                        explorer::TIMER_LOADING => {
+                            let _ = KillTimer(Some(self.hwnd), explorer::TIMER_LOADING);
+                            self.invalidate();
+                        }
+                        TIMER_FOLDER => {
+                            self.folder_change_due = None;
+                            self.refresh_folder();
+                            self.for_bands(|a| a.refresh_folder());
+                        }
+                        super::explorer::TIMER_SPRING => self.spring_tick(),
                         slideshow::TIMER_SLIDESHOW => self.on_slideshow_timer(),
                         TIMER_UPDATES => {
                             let _ = KillTimer(Some(self.hwnd), TIMER_UPDATES);
@@ -1296,12 +1793,41 @@ impl App {
                                 self.invalidate();
                             }
                         }
-                        viewer::TIMER_ANIM => {
-                            if self.viewer.next_frame() {
-                                self.invalidate();
+                        viewer::TIMER_ANIM | viewer::TIMER_ANIM2 => {
+                            // Whichever preview's viewer it is (app/previews.rs); a stray one (its preview gone) stops.
+                            let id = wp.0;
+                            let stepped = if self.viewer.anim_timer == id {
+                                Some(self.viewer.next_frame())
+                            } else {
+                                self.find_band(|a| (a.viewer.anim_timer == id).then(|| a.viewer.next_frame()))
+                            };
+                            match stepped {
+                                Some(true) => self.invalidate(),
+                                Some(false) => {}
+                                None => {
+                                    let _ = KillTimer(Some(self.hwnd), id);
+                                }
                             }
                         }
-                        viewer::TIMER_SETTLE => self.viewer.on_settle_timer(),
+                        viewer::TIMER_STALE | viewer::TIMER_STALE2 => {
+                            let id = wp.0;
+                            let changed = if self.viewer.stale_timer == id {
+                                Some(self.viewer.on_stale_timer())
+                            } else {
+                                self.find_band(|a| (a.viewer.stale_timer == id).then(|| a.viewer.on_stale_timer()))
+                            };
+                            match changed {
+                                Some(true) => self.invalidate(),
+                                Some(false) => {}
+                                None => {
+                                    let _ = KillTimer(Some(self.hwnd), id);
+                                }
+                            }
+                        }
+                        viewer::TIMER_SETTLE => {
+                            self.viewer.on_settle_timer();
+                            self.for_bands(|a| a.viewer.on_settle_timer());
+                        }
                         TIMER_TRACE => {
                             let _ = KillTimer(Some(self.hwnd), TIMER_TRACE);
                             crate::trace::flush("1.5 s after the first frame");
@@ -1311,7 +1837,9 @@ impl App {
                     Some(LRESULT(0))
                 }
                 decode::WM_DECODED => {
+                    // Each preview takes what its own pool finished (app/previews.rs).
                     self.on_decoded();
+                    self.for_bands(|a| a.on_decoded());
                     Some(LRESULT(0))
                 }
                 WM_CHAR => {
@@ -1319,6 +1847,18 @@ impl App {
                         self.picker_char(wp.0 as u16);
                     } else if self.dialog.is_some() {
                         self.dialog_char(wp.0 as u16);
+                    } else if self.palette.is_some() {
+                        self.palette_char(wp.0 as u16);
+                    } else if self.batch.is_some() {
+                        self.batch_char(wp.0 as u16);
+                    } else if self.find_char(wp.0 as u16) {
+                        // Settings' search box took it (typing anywhere on Settings searches).
+                    } else if self.filter_menu_char(wp.0 as u16) {
+                        // The filter menu's search box took it.
+                    } else if self.doc_find_focused() && self.menu.is_none() {
+                        self.doc_find_char(wp.0 as u16);
+                    } else if self.page_entry.is_some() && self.menu.is_none() {
+                        self.page_entry_char(wp.0 as u16);
                     } else if self.info_editing() && self.menu.is_none() && !self.page_open() {
                         self.info_edit_char(wp.0 as u16);
                     } else if self.text_focused() && self.menu.is_none() && !self.page_open() {
@@ -1329,9 +1869,9 @@ impl App {
                             self.explorer_char(u);
                         }
                     } else if self.menu.is_none() && self.explorer_shown() && self.explorer.focused {
-                        // Typing jumps to a row whose name starts with it.
-                        if let Some(c) = char::from_u32(wp.0 as u32).filter(|c| c.is_alphanumeric()) {
-                            self.explorer_type_ahead(c);
+                        // A letter or digit starts the filter with it (as its key down was kept from the viewer's keys).
+                        if char::from_u32(wp.0 as u32).is_some_and(|c| c.is_alphanumeric()) {
+                            self.explorer_type_to_filter(wp.0 as u16);
                         }
                     }
                     Some(LRESULT(0))
@@ -1345,9 +1885,20 @@ impl App {
                     self.text_menubar_click(k);
                     Some(LRESULT(0))
                 }
+                // Alt+P, as Explorer's preview pane: closes the preview (the explorer takes the window) or opens it.
+                WM_SYSKEYDOWN if self.dialog.is_none() && self.menu.is_none() && !self.page_open() && VIRTUAL_KEY(wp.0 as u16) == VK_P && (self.explorer_shown() || self.viewer.current.is_some()) => {
+                    self.toggle_preview();
+                    Some(LRESULT(0))
+                }
                 WM_SYSKEYDOWN if self.dialog.is_none() && self.menu.is_none() && self.explorer_shown() && self.explorer.focused => {
                     let vk = VIRTUAL_KEY(wp.0 as u16);
+                    let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
                     match vk {
+                        // Ctrl+Alt+arrow (should it come as a system key): split the front tab off that way.
+                        VK_LEFT if ctrl => self.split_front_tab(super::panes::Side::Left),
+                        VK_RIGHT if ctrl => self.split_front_tab(super::panes::Side::Right),
+                        VK_UP if ctrl => self.split_front_tab(super::panes::Side::Top),
+                        VK_DOWN if ctrl => self.split_front_tab(super::panes::Side::Bottom),
                         VK_LEFT => self.explorer_back(),
                         VK_RIGHT => self.explorer_forward(),
                         VK_UP => self.explorer_up(),
@@ -1363,17 +1914,47 @@ impl App {
                 }
                 crate::explorer::WM_EXPLORER_LISTED => {
                     let l = Box::from_raw(lp.0 as *mut explorer::Listed);
-                    self.on_explorer_listed(*l);
+                    // The other pane's (panes.rs): handed to it.
+                    let key = l.serial as u64 >> 40;
+                    if self.is_other_pane(key) {
+                        self.with_pane(key, |a| a.on_explorer_listed(*l));
+                    } else {
+                        self.on_explorer_listed(*l);
+                        // Restored with another pane's keys (`restore_dual`): now the first pane has its place.
+                        if let Some(k) = self.focus_second.take() {
+                            self.focus_key(k);
+                        }
+                    }
                     Some(LRESULT(0))
                 }
                 crate::explorer::WM_FOLDER_CHANGED => {
-                    if self.folder_watch.is_some() {
-                        SetTimer(Some(self.hwnd), TIMER_FOLDER, explorer::REFRESH_MS, None);
+                    if self.folder_watch.is_some() || self.dual.as_ref().is_some_and(|d| d.bands.iter().any(|b| b.preview.watching())) {
+                        let since = *self.folder_change_due.get_or_insert_with(std::time::Instant::now);
+                        SetTimer(Some(self.hwnd), TIMER_FOLDER, explorer::folder_settle_wait(since), None);
                     }
                     Some(LRESULT(0))
                 }
                 crate::explorer::WM_DRAG_OUT => {
                     self.explorer_drag_out();
+                    Some(LRESULT(0))
+                }
+                super::shellwindow::WM_SHELL_SELECT => {
+                    let p = Box::from_raw(lp.0 as *mut PathBuf);
+                    self.reveal_from_shell(*p);
+                    Some(LRESULT(0))
+                }
+                crate::search::WM_SEARCH => {
+                    let b = Box::from_raw(lp.0 as *mut crate::search::Batch);
+                    if self.is_other_pane(b.serial >> 40) {
+                        self.with_pane(b.serial >> 40, |a| a.on_search_batch(*b));
+                    } else {
+                        self.on_search_batch(*b);
+                    }
+                    Some(LRESULT(0))
+                }
+                crate::explorer::WM_DRIVES => {
+                    let d = Box::from_raw(lp.0 as *mut Vec<crate::explorer::Row>);
+                    self.on_drives(*d, wp.0 == 1);
                     Some(LRESULT(0))
                 }
                 crate::explorer::WM_SUBFOLDERS => {
@@ -1387,7 +1968,11 @@ impl App {
                     Some(LRESULT(0))
                 }
                 crate::explorer::WM_EXPLORER_CHANGED => {
-                    self.on_explorer_changed();
+                    if self.is_other_pane(wp.0 as u64) {
+                        self.with_pane(wp.0 as u64, |a| a.on_explorer_changed());
+                    } else {
+                        self.on_explorer_changed();
+                    }
                     Some(LRESULT(0))
                 }
                 // Mouse buttons 4 and 5: Back / Forward. Over the explorer (or in browse mode, or with no file up)
@@ -1423,6 +2008,15 @@ impl App {
                     self.dropped(paths);
                     Some(LRESULT(0))
                 }
+                folders::WM_FOLDER_HANDLER => {
+                    self.on_open_folders_set(wp.0 == 1, lp.0 == 1);
+                    Some(LRESULT(0))
+                }
+                crate::shellmenu::WM_SHELL_MENU => {
+                    let b = Box::from_raw(lp.0 as *mut crate::shellmenu::Built);
+                    self.on_shell_menu(*b);
+                    Some(LRESULT(0))
+                }
                 crate::store::WM_UPDATE_STATUS => {
                     self.update = crate::store::UpdateStatus::from_u8(wp.0 as u8);
                     self.invalidate();
@@ -1430,17 +2024,67 @@ impl App {
                 }
                 WM_COPYDATA => {
                     let cds = &*(lp.0 as *const windows::Win32::System::DataExchange::COPYDATASTRUCT);
-                    let Some(path) = crate::instance::received(cds) else { return None };
-                    self.activated(path);
-                    Some(LRESULT(1))
+                    let Some(launch) = crate::instance::received(cds) else { return None };
+                    // 2: a new window opens, so the launch shouldn't bring this one forward (instance.rs). A file opens
+                    // in a viewer window of its own; a folder too when this is a viewer window.
+                    let window = matches!(launch, crate::instance::Launch::Explorer | crate::instance::Launch::File(_))
+                        || (self.view_only && matches!(launch, crate::instance::Launch::Folder(_)));
+                    // Opened once the sender has its answer: inside its SendMessage every outgoing COM call fails
+                    // (RPC_E_CANTCALLOUT_ININPUTSYNCCALL), so the folder went unregistered in the shell's window list
+                    // and the next "Show in folder" there relaunched it and hung its caller 20 s (shellwindow.rs).
+                    let boxed = Box::into_raw(Box::new(launch));
+                    if PostMessageW(Some(self.hwnd), WM_ACTIVATED, WPARAM(0), LPARAM(boxed as isize)).is_err() {
+                        self.activated(*Box::from_raw(boxed));
+                    }
+                    Some(LRESULT(if window { 2 } else { 1 }))
+                }
+                WM_ACTIVATED => {
+                    let launch = Box::from_raw(lp.0 as *mut crate::instance::Launch);
+                    let folder = matches!(*launch, crate::instance::Launch::Folder(_));
+                    if folder {
+                        super::shellwindow::log(&format!("hand-over: {:?}", launch));
+                    }
+                    self.activated(*launch);
+                    if folder {
+                        // The shell that opened it may wait for a registration: make them again once it waits.
+                        SetTimer(Some(self.hwnd), explorer::TIMER_SHELL_AGAIN, 400, None);
+                        SetTimer(Some(self.hwnd), explorer::TIMER_SHELL_AGAIN_2, 1500, None);
+                    }
+                    Some(LRESULT(0))
+                }
+                crate::doctext::WM_DOC_TEXT => {
+                    self.on_doc_text();
+                    Some(LRESULT(0))
                 }
                 crate::pages::WM_PAGE_RENDERED => {
                     self.on_pages_rendered();
+                    self.for_bands(|a| a.on_pages_rendered());
+                    Some(LRESULT(0))
+                }
+                crate::quickfind::WM_QUICK_FOUND => {
+                    let a = Box::from_raw(lp.0 as *mut crate::quickfind::Answer);
+                    self.on_quick_found(*a);
+                    Some(LRESULT(0))
+                }
+                sheetview::WM_SHEET_LOADED => {
+                    let l = Box::from_raw(lp.0 as *mut sheetview::Loaded);
+                    let mut l = Some(*l);
+                    self.on_sheet_loaded(&mut l);
+                    if l.is_some() {
+                        self.for_bands(|a| a.on_sheet_loaded(&mut l));
+                    }
                     Some(LRESULT(0))
                 }
                 model::WM_MODEL_LOADED => {
                     let l = Box::from_raw(lp.0 as *mut model::Loaded);
-                    self.on_model_loaded(*l);
+                    let mut l = Some(*l);
+                    if !self.model.as_ref().is_some_and(|m| l.as_ref().is_some_and(|l| m.path == l.path)) {
+                        let path = l.as_ref().map(|l| l.path.clone()).unwrap_or_default();
+                        self.find_band(|a| a.model.as_ref().is_some_and(|m| m.path == path).then(|| a.on_model_loaded(l.take().unwrap())));
+                    }
+                    if let Some(l) = l {
+                        self.on_model_loaded(l);
+                    }
                     Some(LRESULT(0))
                 }
                 crate::spell::WM_SPELLED | crate::syntax::WM_CHECKED => {
@@ -1459,8 +2103,8 @@ impl App {
                     self.invalidate();
                     Some(LRESULT(0))
                 }
-                landing::WM_RECENTS => {
-                    let list = Box::from_raw(lp.0 as *mut Vec<landing::Recent>);
+                home::WM_RECENTS => {
+                    let list = Box::from_raw(lp.0 as *mut Vec<home::Recent>);
                     self.on_recents(*list);
                     Some(LRESULT(0))
                 }
@@ -1485,10 +2129,19 @@ impl App {
                 }
                 WM_LISTED => {
                     let listing = Box::from_raw(lp.0 as *mut Listing);
-                    self.on_listed(*listing);
+                    // The other pane's preview asked for this folder (and this one didn't): it's that one's.
+                    let mut listing = Some(*listing);
+                    if !listing.as_ref().is_some_and(|l| self.wants_listing(&l.folder)) {
+                        let folder = listing.as_ref().map(|l| l.folder.clone()).unwrap_or_default();
+                        self.find_band(|a| a.wants_listing(&folder).then(|| a.on_listed(listing.take().unwrap())));
+                    }
+                    if let Some(l) = listing {
+                        self.on_listed(l);
+                    }
                     Some(LRESULT(0))
                 }
                 WM_SIZE => {
+                    crate::trace::early(|| format!("launch: WM_SIZE {} {}x{}", wp.0, lp.0 & 0xFFFF, (lp.0 >> 16) & 0xFFFF));
                     self.client_w = (lp.0 & 0xFFFF) as u32;
                     self.client_h = ((lp.0 >> 16) & 0xFFFF) as u32;
                     self.maximized = wp.0 as u32 == SIZE_MAXIMIZED;
@@ -1518,14 +2171,22 @@ impl App {
                     mmi.ptMinTrackSize = POINT { x: (520.0 * self.scale()) as i32, y: (380.0 * self.scale()) as i32 };
                     Some(LRESULT(0))
                 }
+                WM_NCACTIVATE => {
+                    crate::trace::early(|| format!("launch: WM_NCACTIVATE {}", wp.0));
+                    None
+                }
                 WM_ACTIVATE => {
+                    crate::trace::early(|| format!("launch: WM_ACTIVATE {} other {}", wp.0 & 0xFFFF, describe_window(HWND(lp.0 as _))));
                     self.active = (wp.0 & 0xFFFF) as u32 != WA_INACTIVE;
+                    crate::trace::perf(format!("WM_ACTIVATE {:?} active={}", self.hwnd.0, self.active));
                     if !self.active {
                         self.close_menu();
                         self.hide_tooltip();
                     } else {
                         // SDR content brightness has no message of its own.
                         self.check_colour();
+                        // The caret fades again (it held still while away, and its timer stopped).
+                        crate::ui::caret_wake();
                     }
                     self.invalidate();
                     None
@@ -1533,6 +2194,12 @@ impl App {
                 WM_PAINT => {
                     let mut ps = PAINTSTRUCT::default();
                     BeginPaint(self.hwnd, &mut ps);
+                    if self.paint_can_wait() {
+                        // A vsync went by without a picture due: no frame, the next asked for.
+                        let _ = EndPaint(self.hwnd, &ps);
+                        self.invalidate_for_video();
+                        return Some(LRESULT(0));
+                    }
                     self.render();
                     let _ = EndPaint(self.hwnd, &ps);
                     Some(LRESULT(0))
@@ -1540,9 +2207,15 @@ impl App {
                 WM_ERASEBKGND => Some(LRESULT(1)),
                 WM_MOVE => {
                     self.track_normal_rect();
+                    self.check_monitor_after_move();
+                    None
+                }
+                WM_ENTERSIZEMOVE => {
+                    self.size_moving = true;
                     None
                 }
                 WM_EXITSIZEMOVE => {
+                    self.size_moving = false;
                     self.track_normal_rect();
                     self.check_colour();
                     None
@@ -1551,12 +2224,60 @@ impl App {
                     self.check_colour();
                     None
                 }
+                // A USB drive, disc, phone or mapped drive came or went: Windows tells every top-level window (volumes
+                // as arrival/removal, phones and other devices as DBT_DEVNODES_CHANGED). The sidebar follows.
+                WM_DEVICECHANGE if matches!(wp.0 as u32, 0x8000 | 0x8004 | 0x0007) => {
+                    self.devices_changed();
+                    None
+                }
                 // Windows went dark or light: a theme that matches Windows follows it.
-                WM_SETTINGCHANGE if lp.0 != 0 => {
+                multi::WM_SETTINGS_SYNC => {
+                    self.on_settings_sync();
+                    Some(LRESULT(0))
+                }
+                // Test hook (test runs only): wparam 1 = a key just turned Pro on (the new process unlocked).
+                super::pro::WM_LICENCE if wp.0 == 1 && multi::test_run() => {
+                    self.test_reopen_as_pro();
+                    Some(LRESULT(0))
+                }
+                super::pro::WM_LICENCE => {
+                    self.on_licence();
+                    Some(LRESULT(0))
+                }
+                super::tabmove::WM_TAB_HOVER => {
+                    self.on_tab_hover(wp.0 == 1);
+                    Some(LRESULT(0))
+                }
+                super::tabmove::WM_TAB_ADOPT => {
+                    let place = Box::from_raw(lp.0 as *mut crate::explorer::Place);
+                    self.on_tab_adopt(*place);
+                    Some(LRESULT(0))
+                }
+                crate::foldersize::WM_FOLDER_SIZES => {
+                    self.on_folder_sizes();
+                    Some(LRESULT(0))
+                }
+                WM_TIMECHANGE => {
+                    super::forget_date_texts();
+                    self.invalidate();
+                    None
+                }
+                WM_SETTINGCHANGE => {
+                    // "Animation effects" may have been switched (SPI_SETCLIENTAREAANIMATION), the date format or time
+                    // zone changed.
+                    crate::motion::refresh();
+                    super::forget_date_texts();
+                    if lp.0 == 0 {
+                        return None;
+                    }
                     let area = windows::core::PCWSTR(lp.0 as *const u16).to_string().unwrap_or_default();
                     if area == "ImmersiveColorSet" && self.settings.follow_windows() {
                         settings::save(&self.settings);
                         self.apply_theme();
+                    }
+                    // Transparency effects switched (it's announced as a colour set change too).
+                    if area == "ImmersiveColorSet" {
+                        self.apply_mica();
                     }
                     None
                 }
@@ -1570,10 +2291,28 @@ impl App {
                     self.text_uia_select();
                     Some(LRESULT(0))
                 }
+                super::batchrename::WM_RENAME_ITEMS => {
+                    self.on_rename_items(lp);
+                    Some(LRESULT(0))
+                }
+                super::batchrename::WM_RENAME_PAIRS => {
+                    self.on_rename_pairs(lp);
+                    Some(LRESULT(0))
+                }
+                super::batchrename::WM_RENAME_DONE => {
+                    self.on_rename_done(wp.0, lp.0 as usize);
+                    Some(LRESULT(0))
+                }
+                // A batch rename window: remembers how it was left, nothing else of a window's.
+                WM_CLOSE if self.rename_owner.is_some() => {
+                    self.rename_window_closing();
+                    None
+                }
                 WM_CLOSE => {
                     if self.ask_info_close() {
                         return Some(LRESULT(0));
                     }
+                    multi::close_renamer_of(self.hwnd);
                     self.close_text(); // unsaved edits are saved, as when moving to another file
                     self.stop_rip_for_close();
                     self.stop_extract_for_close();
@@ -1582,14 +2321,35 @@ impl App {
                     None
                 }
                 WM_DESTROY => {
+                    self.explorer.shell_windows.clear(); // out of the shell's list of folder windows
                     self.leave_video(); // remembers where a long one was; stops the sound now, and traces its counts
-                    crate::trace::flush("window closed");
-                    PostQuitMessage(0);
+                    crate::shell_icons::forget(self.hwnd);
+                    crate::foldersize::forget_window(self.hwnd.0 as isize);
+                    let _ = windows::Win32::System::Ole::RevokeDragDrop(self.hwnd);
+                    // The last window ends the process; another's App is dropped in WM_NCDESTROY (multi.rs).
+                    if multi::remove(self.hwnd) == 0 {
+                        crate::trace::flush("window closed");
+                        PostQuitMessage(0);
+                    }
                     Some(LRESULT(0))
                 }
                 _ => None,
             }
         }
+    }
+}
+
+/// "class (pid n)" of a window, for the launch log (which window took or gave the focus).
+fn describe_window(h: HWND) -> String {
+    if h.0.is_null() {
+        return "none".into();
+    }
+    unsafe {
+        let mut buf = [0u16; 64];
+        let n = windows::Win32::UI::WindowsAndMessaging::GetClassNameW(h, &mut buf);
+        let mut pid = 0u32;
+        windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(h, Some(&mut pid));
+        format!("{} (pid {pid})", String::from_utf16_lossy(&buf[..n.max(0) as usize]))
     }
 }
 

@@ -2,12 +2,12 @@
 //! and Blush): Black (the default: pure black), Dark (on a deep shade of the accent), Paper (VEIL's screenshot app's warm cream)
 //! and Light. Each has a "raised" variant for popups, menus, dialogs and tooltips.
 //!
-//! The tint is the page's only (the page behind the photo and the landing page): the popups (menus, dialogs,
-//! tooltips), the cards, the Settings card, every control (buttons, chips, rows, tiles, fields,
-//! switches, their hairlines) and all text and icons are neutral greys, as the old Looker's were, so nothing but
-//! the accent shows colour. Paper is warm all through, as VEIL's screenshot app's.
+//! The page carries the theme's tint (Dark's and Light's, turned to the accent's hue). Every other grey (the
+//! cards, popups and menus, controls, rows, dividers, text, icons) was neutral until 2026-11-16; since then all of
+//! them lean a hair to the accent (`tint_neutrals`, the author: "theres a lot of grey still around"), each as light as
+//! it was. Only the checkerboard stays neutral. Paper is warm all through, as VEIL's screenshot app's.
 //!
-//! Each theme comes in any of VEIL's screenshot app's accents (Orchid, Lime, Sky, Crimson, White, or Custom: any colour
+//! Each theme comes in any of VEIL's screenshot app's accents (Orchid, Lime, Crimson, or Custom: any colour
 //! picked), Crimson, Looker's red, the default. The tokens below are Crimson's as drawn; `derive` works out the
 //! others the way VEIL's screenshot app does, from a few colours each (`HUES`, or `custom_hue`): the accent itself, the fills
 //! made from it (a text selection, a picked control) in its hue at the same luminance, and the page's tint turned
@@ -28,14 +28,22 @@ pub enum ThemeId {
     Dark,
     Light,
     Paper,
+    /// Looker Pro: a neutral grey page, as a photo editor's, to judge photos against.
+    Darkroom,
+    /// Looker Pro: deep navy, Looker's blue.
+    Midnight,
 }
 
+/// How many themes there are (the tables' width).
+const COUNT: usize = 6;
+
 impl ThemeId {
-    /// Picker order: darkest to lightest.
-    pub const ALL: [ThemeId; 4] = [ThemeId::Black, ThemeId::Dark, ThemeId::Paper, ThemeId::Light];
-    /// The ones Settings offers: no Dark since 2026-11-17 (Black is the dark theme). Dark stays in `ALL` and
-    /// the tables, which its place indexes; a setting of it reads as Black (`parse`).
-    pub const PICKER: [ThemeId; 3] = [ThemeId::Black, ThemeId::Paper, ThemeId::Light];
+    /// Every theme, in `ThemeId` order.
+    pub const ALL: [ThemeId; COUNT] = [ThemeId::Black, ThemeId::Dark, ThemeId::Light, ThemeId::Paper, ThemeId::Darkroom, ThemeId::Midnight];
+    /// The ones Settings offers, darkest to lightest, Looker Pro's beside Dark: no Dark grey since
+    /// 2026-11-17 (Black is the dark theme). Dark stays in `ALL` and the tables, which its place indexes; a
+    /// setting of it reads as Black (`parse`).
+    pub const PICKER: [ThemeId; 5] = [ThemeId::Black, ThemeId::Midnight, ThemeId::Darkroom, ThemeId::Paper, ThemeId::Light];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -43,6 +51,22 @@ impl ThemeId {
             ThemeId::Dark => "Dark",
             ThemeId::Light => "Light",
             ThemeId::Paper => "Paper",
+            ThemeId::Darkroom => "Darkroom",
+            ThemeId::Midnight => "Midnight",
+        }
+    }
+
+    /// A Looker Pro theme: free Looker draws Black in its place (the setting kept for when Pro comes back).
+    pub fn pro(self) -> bool {
+        matches!(self, ThemeId::Darkroom | ThemeId::Midnight)
+    }
+
+    /// Its name in Settings (Black reads as Dark; `name` stays the settings file's word).
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeId::Black => "Dark",
+            ThemeId::Dark => "Dark grey",
+            other => other.name(),
         }
     }
 
@@ -51,14 +75,16 @@ impl ThemeId {
             1 => ThemeId::Dark,
             2 => ThemeId::Light,
             3 => ThemeId::Paper,
+            4 => ThemeId::Darkroom,
+            5 => ThemeId::Midnight,
             _ => ThemeId::Black,
         }
     }
 
-    /// A theme by name, old ones too: Ember, Garnet and Blush (until 2026-11-10), and Dark grey (`dark_grey`)
-    /// from before them.
+    /// A theme by name, old ones too: Ember, Garnet and Blush (until 2026-11-10), Dark grey (`dark_grey`) from before
+    /// them, and Ambient (Looker Pro, 3.1.72.0 only: the author dropped it the same day).
     pub fn parse(s: &str) -> Option<ThemeId> {
-        let old = [("ember", ThemeId::Black), ("garnet", ThemeId::Dark), ("blush", ThemeId::Light), ("dark_grey", ThemeId::Dark)];
+        let old = [("ember", ThemeId::Black), ("garnet", ThemeId::Dark), ("blush", ThemeId::Light), ("dark_grey", ThemeId::Dark), ("ambient", ThemeId::Black)];
         let t = ThemeId::ALL.into_iter().map(|t| (t.name(), t)).chain(old).find(|(n, _)| n.eq_ignore_ascii_case(s)).map(|(_, t)| t);
         t.map(|t| if t == ThemeId::Dark { ThemeId::Black } else { t })
     }
@@ -88,14 +114,21 @@ pub enum Accent {
     Sky,
     Crimson,
     White,
+    /// Looker's blue (`BLUE`, 2026-11-16, from their logo concept): the mark's and wordmark's colour too.
+    Blue,
     /// Any colour, picked in Settings (`set_custom`).
     Custom,
 }
 
+/// Looker's blue as the author picked it (the "vibrant blue & white" logo concept, 2026-11-16, then a step lighter: the
+/// concept's #0006F0 was hard to read on the dark pages): the mark's plate and the wordmark, and Blue's accent in
+/// the light themes; the dark themes lighten it further to read on their pages.
+pub const BLUE: u32 = 0x2B44FF;
+
 impl Accent {
-    pub const ALL: [Accent; 6] = [Accent::Orchid, Accent::Lime, Accent::Sky, Accent::Crimson, Accent::White, Accent::Custom];
-    /// Looker's red.
-    pub const DEFAULT: Accent = Accent::Crimson;
+    pub const ALL: [Accent; 7] = [Accent::Orchid, Accent::Lime, Accent::Sky, Accent::Crimson, Accent::White, Accent::Blue, Accent::Custom];
+    /// Blue (2026-11-16, Looker Explorer 3.x; Sky for a day before, Looker's red, Crimson, before that).
+    pub const DEFAULT: Accent = Accent::Blue;
 
     pub fn name(self) -> &'static str {
         match self {
@@ -104,10 +137,14 @@ impl Accent {
             Accent::Sky => "Sky",
             Accent::Crimson => "Crimson",
             Accent::White => "White",
+            Accent::Blue => "Blue",
             Accent::Custom => "Custom",
         }
     }
 
+    pub fn parse(s: &str) -> Option<Accent> {
+        Accent::ALL.into_iter().filter(|a| !matches!(a, Accent::White | Accent::Sky)).find(|a| a.name().eq_ignore_ascii_case(s))
+    }
 }
 
 /// The accent every theme is drawn in, for the whole app like the theme.
@@ -162,6 +199,7 @@ pub struct Theme {
     pub accent_fill: u32,
     pub hover_fill: u32,
     /// A picked row or toggle, under its accent outline.
+    #[allow(dead_code)] // a pressed row's fill: the home page's recent files were its only use
     pub row_select: u32,
     #[allow(dead_code)]
     pub warn: u32,
@@ -287,7 +325,9 @@ pub const PAPER: Theme = Theme {
     ink: 0x2B2620,
     sidebar: 0xE8E2D5,
     content: 0xF1ECE1,
-    stripe: 0xEAE4D7,
+    // A step under the card's `sidebar`, as Black's and Light's are (0xEAE4D7 sat a hair above it,
+    // and the rows read the same); 0xDFD8CA read too dark.
+    stripe: 0xE3DCCF,
     divider: 0xD3CBBA,
     track: 0xCCC3B1,
     text: 0x2B2620,
@@ -311,6 +351,74 @@ pub const PAPER: Theme = Theme {
     pane: 0xF3EEE4,
 };
 pub const PAPER_RAISED: Theme = Theme { divider: 0xDDD6C7, track: 0xD6CEBD, field: 0xECE6DA, ..PAPER };
+
+// Darkroom (Looker Pro): a photo editor's neutral grey page, lighter than the cards around it, so a
+// photo's colours and exposure are judged against grey, not black. The page is never tinted (neither by the accent nor
+// by Acrylic's darkening: `tint_neutrals`, `glass_variant`); the accent is lightened to read on it (`derive`). As light
+// as the page can be with Blue still at 3:1 on it and white text on the accent.
+pub const DARKROOM: Theme = Theme {
+    dark: true,
+    ink: 0xFFFFFF,
+    sidebar: 0x1E1E1E,
+    content: 0x2B2B2B,
+    stripe: 0x252525,
+    divider: 0x363636,
+    track: 0x404040,
+    text: 0xEDEDED,
+    label: 0xB6B6B6,
+    placeholder: 0x9C9C9C,
+    icon: 0xABABAB,
+    accent: 0xF52524,
+    on_accent: 0xFFFFFF,
+    accent_fill: 0x552424,
+    hover_fill: 0x333333,
+    row_select: 0x3B3B3B,
+    warn: 0xF0A040,
+    signal: 0xFF6B6A,
+    close_hover: 0xC42B1C,
+    popup: 0x272727,
+    field: 0x1A1A1A,
+    button: 0x2A2A2A,
+    selected: 0x4A2020,
+    checker: [0x262626, 0x2B2B2B],
+    bar: 0x1E1E1E,
+    pane: 0x171717,
+};
+pub const DARKROOM_RAISED: Theme = Theme { divider: 0x444444, track: 0x4A4A4A, field: 0x202020, button: 0x333333, hover_fill: 0x3A3A3A, row_select: 0x444444, ..DARKROOM };
+
+// Midnight (Looker Pro, 2026-11-22, a tad darker the same day): deep navy all through, Looker's blue at night. The navy is its own, whatever
+// the accent (as Paper's cream is), and the checkerboard round the photo is navy too (as Paper's is warm): it's what
+// shows of the page in the viewer.
+pub const MIDNIGHT: Theme = Theme {
+    dark: true,
+    ink: 0xFFFFFF,
+    sidebar: 0x0D1320,
+    content: 0x070B17,
+    stripe: 0x131A2B,
+    divider: 0x212A40,
+    track: 0x29324C,
+    text: 0xE9EDF6,
+    label: 0xAFB7C9,
+    placeholder: 0x8F98AD,
+    icon: 0xA3ABBE,
+    accent: 0xF52524,
+    on_accent: 0xFFFFFF,
+    accent_fill: 0x6A3030,
+    hover_fill: 0x1B233A,
+    row_select: 0x222B45,
+    warn: 0xF0A040,
+    signal: 0xFF6B6A,
+    close_hover: 0xC42B1C,
+    popup: 0x161D31,
+    field: 0x0D1324,
+    button: 0x141B32,
+    selected: 0x602C2C,
+    checker: [0x070A14, 0x0A0E1A],
+    bar: 0x0B101C,
+    pane: 0x080C16,
+};
+pub const MIDNIGHT_RAISED: Theme = Theme { divider: 0x2E3A58, track: 0x35405E, field: 0x11172A, button: 0x1F2842, hover_fill: 0x26304C, row_select: 0x2E3A58, ..MIDNIGHT };
+
 
 // --- Accents (VEIL's screenshot app's, worked out Looker's way) -------------------------------------------------------------
 
@@ -357,6 +465,11 @@ fn derive(base: &Theme, id: ThemeId, a: Accent, h: &Hue) -> Theme {
     let solid = |c: u32| if h.exact { c } else { soften(c) };
     if t.dark {
         (t.accent, t.signal, t.on_accent) = (solid(h.dark[0]), solid(h.dark[2]), h.dark[3]);
+        // Darkroom's grey page is lighter than any other dark theme's: the accent comes up until it reads at 3:1 on it.
+        let least = 3.05 * (luminance(base.content) + 0.05) - 0.05;
+        if id == ThemeId::Darkroom && luminance(t.accent) < least {
+            (t.accent, t.on_accent) = readable(relight(t.accent, least), true);
+        }
     } else {
         t.accent = solid(if id == ThemeId::Paper { h.paper } else { h.light[0] });
         t.signal = t.accent;
@@ -425,38 +538,257 @@ fn relight(c: u32, y: f32) -> u32 {
 }
 
 /// Every theme, plain and raised (in `ThemeId` order), in accent `a`: the fixed ones worked out once.
-fn themes(a: Accent) -> &'static [[Theme; 4]; 2] {
+fn themes(a: Accent) -> &'static [[Theme; COUNT]; 4] {
     if a == Accent::Custom {
         return custom_themes(custom());
     }
-    static TABLE: std::sync::OnceLock<[[[Theme; 4]; 2]; 5]> = std::sync::OnceLock::new();
-    &TABLE.get_or_init(|| std::array::from_fn(|i| build(Accent::ALL[i], &HUES[i])))[a as usize]
+    static TABLE: std::sync::OnceLock<[[[Theme; COUNT]; 4]; 6]> = std::sync::OnceLock::new();
+    // Blue's colours are worked out from `BLUE` as a Custom one would be (lightened to read in the dark themes).
+    &TABLE.get_or_init(|| std::array::from_fn(|i| if i < HUES.len() { build(Accent::ALL[i], &HUES[i]) } else { build(Accent::Blue, &custom_hue(BLUE)) }))[a as usize]
 }
 
 /// The themes for a Custom colour, worked out the first time it's asked for and kept (only the colours actually
 /// picked, or dragged through in the picker).
-fn custom_themes(c: u32) -> &'static [[Theme; 4]; 2] {
-    static CACHE: std::sync::Mutex<Vec<(u32, &'static [[Theme; 4]; 2])>> = std::sync::Mutex::new(Vec::new());
+fn custom_themes(c: u32) -> &'static [[Theme; COUNT]; 4] {
+    static CACHE: std::sync::Mutex<Vec<(u32, &'static [[Theme; COUNT]; 4])>> = std::sync::Mutex::new(Vec::new());
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, t)) = cache.iter().find(|(k, _)| *k == c) {
         return t;
     }
-    let t: &'static [[Theme; 4]; 2] = Box::leak(Box::new(build(Accent::Custom, &custom_hue(c))));
+    let t: &'static [[Theme; COUNT]; 4] = Box::leak(Box::new(build(Accent::Custom, &custom_hue(c))));
     cache.push((c, t));
     t
 }
 
-/// The four themes, plain and raised, in `ThemeId` order, in `h`.
-fn build(a: Accent, h: &Hue) -> [[Theme; 4]; 2] {
-    let bases = [[BLACK, DARK, LIGHT, PAPER], [BLACK_RAISED, DARK_RAISED, LIGHT_RAISED, PAPER_RAISED]];
-    bases.map(|row| {
-        let mut i = 0u8;
-        row.map(|base| {
-            let id = ThemeId::from_u8(i);
-            i += 1;
-            derive(&base, id, a, h)
+/// Every theme, plain, raised and over Acrylic (`glass_variant`), in `ThemeId` order, in `h`.
+fn build(a: Accent, h: &Hue) -> [[Theme; COUNT]; 4] {
+    let bases = [
+        [BLACK, DARK, LIGHT, PAPER, DARKROOM, MIDNIGHT],
+        [BLACK_RAISED, DARK_RAISED, LIGHT_RAISED, PAPER_RAISED, DARKROOM_RAISED, MIDNIGHT_RAISED],
+    ];
+    let [plain, raised] = bases.map(|row| {
+        std::array::from_fn(|i| {
+            let id = ThemeId::from_u8(i as u8);
+            let mut t = derive(&row[i], id, a, h);
+            // Darkroom's page stays the neutral grey it's for.
+            let page = t.content;
+            tint_neutrals(&mut t);
+            if id == ThemeId::Darkroom {
+                t.content = page;
+            }
+            t
         })
+    });
+    let ids: [ThemeId; COUNT] = std::array::from_fn(|i| ThemeId::from_u8(i as u8));
+    let glass = std::array::from_fn(|i| glass_variant(&plain[i], ids[i]));
+    let inactive = std::array::from_fn(|i| glass_inactive_variant(&plain[i], ids[i]));
+    [plain, raised, glass, inactive]
+}
+
+/// How light the dark themes' background fills are over Acrylic, as a share of their luminance: the blur showing
+/// through lifts the whole window, so they start darker.
+const GLASS_DARKEN: f32 = 0.4;
+
+/// `t` for drawing over Acrylic: in the dark themes the background fills (the page, cards, sidebar, strip, stripes and bars) darker by
+/// `GLASS_DARKEN`, at their hue; the light themes as they are.
+/// How far the glass variant darkened the dark themes' backgrounds this frame (`GLASS_DARKEN`), else 1: what's
+/// mixed onto them (the rows' hover and selection) is scaled by it too, or it reads light grey against them
+/// ("very glassy but also grey" while the window was active).
+pub fn glass_dim() -> f32 {
+    if (glass() || glass_inactive()) && t().dark { GLASS_DARKEN } else { 1.0 }
+}
+
+/// A selected row's fill in a list without the keyboard (another pane's, an unfocused tab's): `ink` over the card.
+/// Over Acrylic, a share of it over the darkened card, seen through the glass; with Acrylic off, in the dark themes,
+/// the colour that comes to on screen (over `ACRYLIC_DARK` at the card's opacity), so it reads the same either way
+/// (off, it was far brighter: 26 % ink over the plain card). That grey's brightness in the accent's
+/// hue (`accent_tone`, 2026-12-13: no grey fills on rows).
+pub fn unfocused_select() -> u32 {
+    const INK: f32 = 0.26;
+    accent_tone(on_card(|t, dim| mix_u32(t.sidebar, t.ink, INK * dim)))
+}
+
+/// A row's fill made by `mix` (the theme, how far to go), as it's drawn now: over Acrylic, over the darkened card;
+/// with Acrylic off in the dark themes, what that comes to on screen.
+fn on_card(mix: impl Fn(&Theme, f32) -> u32) -> u32 {
+    let t = t();
+    if glass() || glass_inactive() || !t.dark {
+        return mix(&t, glass_dim());
+    }
+    through_glass(mix(&themes(accent())[2][id() as usize], GLASS_DARKEN))
+}
+
+/// What a dark fill on the glass card comes to on screen.
+fn through_glass(c: u32) -> u32 {
+    mix_u32(c, ACRYLIC_DARK, 1.0 - GLASS_CARD)
+}
+
+/// `c` in the theme's colour at the luminance it had: the picked row's hue and colourfulness (`Theme::selected`),
+/// so what reads on `c` still does. With an accent that has no colour (White) it stays as it is.
+pub fn accent_tone(c: u32) -> u32 {
+    let selected = t().selected;
+    accent_kept(c ^ 0xFF00_0000, |_| toned(c, selected))
+}
+
+/// `make(key)`, kept between frames while the theme and accent stay: it's asked for every picked row.
+fn accent_kept(key: u32, make: impl FnOnce(u32) -> u32) -> u32 {
+    thread_local! {
+        static KEPT: std::cell::RefCell<Vec<(u32, u32, u32)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let selected = t().selected;
+    KEPT.with_borrow_mut(|kept| {
+        if let Some(&(_, _, out)) = kept.iter().find(|k| k.0 == key && k.1 == selected) {
+            return out;
+        }
+        if kept.len() >= 16 {
+            kept.clear();
+        }
+        let out = make(key);
+        kept.push((key, selected, out));
+        out
     })
+}
+
+/// How far a hovered row's fill goes toward `ink` before the accent wash: lighter in the dark themes, darker in
+/// the light ones, and the accent wash over it (less of both in the light ones since 3.1.167.0: a hovered row read
+/// darker than the picked one).
+const HOVER_DARK: (f32, f32) = (0.24, 0.2);
+const HOVER_LIGHT: (f32, f32) = (0.03, 0.1);
+
+/// A hovered row's fill (`ui::hover_tint`): a neutral lift of the card toward `ink`, no accent (the controls
+/// audit, 2026-12-14: blue means picked). `hover_mix` (with its wash) still sets how far the picked row goes.
+pub fn hover_tone() -> u32 {
+    on_card(|t, dim| mix_u32(t.sidebar, t.ink, if t.dark { LIFT_DARK } else { LIFT_LIGHT } * dim))
+}
+
+/// How far a hovered row lifts toward `ink`.
+const LIFT_DARK: f32 = 0.3;
+const LIFT_LIGHT: f32 = 0.11;
+
+fn hover_mix(t: &Theme, dim: f32) -> u32 {
+    let (ink, wash) = if t.dark { HOVER_DARK } else { HOVER_LIGHT };
+    mix_u32(mix_u32(t.sidebar, t.ink, ink * dim), t.accent, wash * dim)
+}
+
+/// The fill of the row picked in the list with the keyboard, and of the sidebar's place: more colourful than a
+/// hovered row's and further from the card, so the row under the pointer never outshines it, but
+/// never so far that the dates on it stop reading (`DATES_LEAST`).
+pub fn picked() -> u32 {
+    let t = t();
+    accent_kept(on_card(hover_mix), |hover| picked_of(&t, hover))
+}
+
+/// The least contrast of a row's dimmer text (its date, size and type) on the picked fill.
+const DATES_LEAST: f32 = 3.2;
+
+/// [`picked`] for theme `t`, whose hovered row is `hover` (its brightness).
+fn picked_of(t: &Theme, hover: u32) -> u32 {
+    let dates = luminance(t.placeholder) + 0.05;
+    let y = if t.dark {
+        (luminance(hover) * 1.2).min(dates / DATES_LEAST - 0.05)
+    } else {
+        (luminance(t.selected) * 0.84).max(dates * DATES_LEAST - 0.05)
+    };
+    tone(y, (chroma(t.selected) * 1.8).min(chroma(t.accent)), oklch_hue(t.selected))
+}
+
+/// [`accent_tone`] against a given picked row's colour.
+fn toned(c: u32, selected: u32) -> u32 {
+    let k = chroma(selected);
+    if k < NEUTRAL / 2.0 { c } else { tone(luminance(c), k.max(chroma(c)), oklch_hue(selected)) }
+}
+
+/// `c` at `k` of its luminance, its hue kept.
+pub fn dim(c: u32, k: f32) -> u32 {
+    if k >= 1.0 { c } else { relight(c, luminance(c) * k) }
+}
+
+fn glass_variant(t: &Theme, id: ThemeId) -> Theme {
+    let mut g = *t;
+    if g.dark {
+        // Darkroom's page keeps its grey: darkened, it would be Black's.
+        let page = g.content;
+        for c in [&mut g.content, &mut g.sidebar, &mut g.stripe, &mut g.pane, &mut g.bar] {
+            *c = relight(*c, luminance(*c) * GLASS_DARKEN);
+        }
+        if id == ThemeId::Darkroom {
+            g.content = page;
+        }
+    }
+    g
+}
+
+/// Acrylic's dark backdrop as it shows through the surfaces (sRGB), worked back from captures of the active window
+/// over the author's black wallpaper (2026-11-17: the list's 7 and its stripes' 12 out of the glass colours at 90 %).
+const ACRYLIC_DARK: u32 = 0x262630;
+
+/// `t` for a window with the backdrop on while it's inactive: Windows shows a flat colour then, so Looker draws
+/// solid, but in what the active window's surfaces come to over Acrylic (`glass_variant`, each mixed with
+/// `ACRYLIC_DARK` by what it lets through). The plain theme there made the stripes and the selection pop brighter
+/// whenever the window lost focus. The light themes as they are.
+fn glass_inactive_variant(t: &Theme, id: ThemeId) -> Theme {
+    let mut g = glass_variant(t, id);
+    if g.dark {
+        for (c, a) in [(&mut g.content, GLASS_PAGE), (&mut g.sidebar, GLASS_CARD), (&mut g.stripe, GLASS_CARD), (&mut g.pane, GLASS_PANE), (&mut g.bar, GLASS_CARD)] {
+            *c = mix_u32(*c, ACRYLIC_DARK, 1.0 - a);
+        }
+    }
+    g
+}
+
+/// How far the surfaces and controls lean to the accent ("verryyy slightly", then every grey:
+/// buttons, menus, rows), as a share of the accent mixed in.
+const BACKGROUND_TINT: f32 = 0.04;
+/// Hairlines (dividers): thin, so a stronger lean reads the same.
+const LINE_TINT: f32 = 0.08;
+/// Text, labels and icons: the faintest lean.
+const TEXT_TINT: f32 = 0.03;
+/// Faint overlays (`ink`, hovers and washes are it at a low opacity).
+const INK_TINT: f32 = 0.06;
+/// The dark themes' text, as a share of its luminance: a tad off white, so it isn't glaring.
+const DARK_TEXT: f32 = 0.88;
+/// The dark themes' `label` and `placeholder` greys, moved this share of the way to the text's luminance
+/// (a bit brighter across the UI).
+const SECONDARY_LIFT: f32 = 0.2;
+
+/// `c` mixed `k` of the way to `to`, in sRGB values.
+pub fn mix_u32(c: u32, to: u32, k: f32) -> u32 {
+    let (from, to) = (channels(c), channels(to));
+    (0..3).map(|i| ((from[i] + (to[i] - from[i]) * k) * 255.0).round() as u32).fold(0, |acc, v| (acc << 8) | v)
+}
+
+/// Every neutral grey of the theme a hair toward the accent, each as light as it was so contrast holds (black
+/// can't hold a tint at its lightness: it lifts by the mix): the page, the cards, the explorer's sidebar, strip and
+/// stripes, the bars, popups and menus, fields, buttons, hover and picked rows, tracks, dividers, text, labels,
+/// icons and the overlays' ink. The dark themes' text then a tad off white (`DARK_TEXT`). The checkerboard stays
+/// neutral (it's behind photos' transparency).
+fn tint_neutrals(t: &mut Theme) {
+    let accent = t.accent;
+    let tint = |c: u32, k: f32| {
+        let mixed = mix_u32(c, accent, k);
+        let y = luminance(c);
+        if y < 0.002 { mixed } else { relight(mixed, y) }
+    };
+    for c in [
+        &mut t.content, &mut t.sidebar, &mut t.stripe, &mut t.pane, &mut t.bar, &mut t.popup, &mut t.field,
+        &mut t.button, &mut t.hover_fill, &mut t.row_select, &mut t.track,
+    ] {
+        *c = tint(*c, BACKGROUND_TINT);
+    }
+    t.divider = tint(t.divider, LINE_TINT);
+    for c in [&mut t.text, &mut t.label, &mut t.placeholder, &mut t.icon] {
+        *c = tint(*c, TEXT_TINT);
+    }
+    if t.dark {
+        t.text = relight(t.text, luminance(t.text) * DARK_TEXT);
+        // Secondary text (Details' cells, column names, hints, placeholders) a step brighter, toward the text.
+        let ty = luminance(t.text);
+        for c in [&mut t.label, &mut t.placeholder] {
+            let y = luminance(*c);
+            *c = relight(*c, y + (ty - y) * SECONDARY_LIFT);
+        }
+    }
+    t.ink = mix_u32(t.ink, accent, INK_TINT);
 }
 
 // --- Colour arithmetic (VEIL's screenshot app's) ----------------------------------------------------------------------------
@@ -585,9 +917,76 @@ pub fn windows_light() -> bool {
     ok && v != 0
 }
 
-/// The theme in use.
+/// The theme in use: while Acrylic shows (`glass`), the dark themes' glass row (`glass_variant`).
 pub fn t() -> &'static Theme {
-    id().theme()
+    if glass() {
+        &themes(accent())[2][id() as usize]
+    } else if glass_inactive() {
+        &themes(accent())[3][id() as usize]
+    } else {
+        id().theme()
+    }
+}
+
+/// Acrylic showing this frame (Settings > Appearance, and Windows draws it: not in fullscreen): the page and the
+/// explorer's surfaces are see-through over Windows' backdrop (`page_alpha`, `glass_card`, `glass_pane`), each
+/// drawn replacing what's under it (`Gfx::fill_copy`) so one never piles onto another. Set per window per frame.
+static GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The frame is scRGB (HDR or Auto Color Management): Windows lays it over the backdrop in linear light, where the
+/// same opacity lets far more of the blur through than an sRGB frame's blend does (`see_through`).
+static LINEAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The backdrop is on but the window is inactive (drawn solid in `glass_inactive_variant`'s colours).
+static GLASS_INACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `backdrop`: Acrylic is behind the window this frame (not fullscreen); `active`: the window has focus, so it shows.
+pub fn set_glass(backdrop: bool, active: bool, linear: bool) {
+    GLASS.store(backdrop && active, Ordering::Relaxed);
+    GLASS_INACTIVE.store(backdrop && !active, Ordering::Relaxed);
+    LINEAR.store(linear, Ordering::Relaxed);
+}
+
+fn glass_inactive() -> bool {
+    GLASS_INACTIVE.load(Ordering::Relaxed)
+}
+
+/// How much less of the backdrop an scRGB frame's surfaces let through, as a power of what they leave (`see_through`).
+/// 2.2 (a pure gamma) is right only over black; measured with `wgc-shot --hdr` (2026-11-17: the theme's dark glass
+/// over Acrylic's backdrop, sRGB 4 over ~94 at 90 %), 1.6 lands the HDR window where the SDR one is.
+const SEE_THROUGH_K: f32 = 1.6;
+
+/// `alpha` (the opacity as an sRGB frame blends it) for this frame: under scRGB, the opacity whose linear-light
+/// blend lets through about what the sRGB blend would, `1 - (1 - alpha)^SEE_THROUGH_K` (the
+/// window was far brighter, the blur far stronger, on the HDR monitor than on the SDR one).
+fn see_through(alpha: f32) -> f32 {
+    if LINEAR.load(Ordering::Relaxed) { 1.0 - (1.0 - alpha).powf(SEE_THROUGH_K) } else { alpha }
+}
+
+pub fn glass() -> bool {
+    GLASS.load(Ordering::Relaxed)
+}
+
+/// Over Acrylic: the page's opacity (behind the photo, around the cards). Acrylic's blur is bright: the theme's
+/// surfaces cover most of it (darker, then darker still).
+const GLASS_PAGE: f32 = 0.86;
+/// Over Acrylic: the explorer's card (its list, the tabs, the rows' fills).
+const GLASS_CARD: f32 = 0.9;
+/// Over Acrylic: the explorer's sidebar and tab strip, a step more solid than the list, as `pane` is a step apart.
+const GLASS_PANE: f32 = 0.94;
+
+/// The explorer's card's opacity over the backdrop (its list, the tabs, the rows' fills).
+pub fn glass_card() -> f32 {
+    see_through(GLASS_CARD)
+}
+
+/// The explorer's sidebar and tab strip's opacity over the backdrop.
+pub fn glass_pane() -> f32 {
+    see_through(GLASS_PANE)
+}
+
+/// The page's opacity this frame: see-through over the backdrop, else solid.
+pub fn page_alpha() -> f32 {
+    if glass() { see_through(GLASS_PAGE) } else { 1.0 }
 }
 
 /// The theme in use, raised (popups).
@@ -595,10 +994,19 @@ pub fn raised() -> &'static Theme {
     id().raised()
 }
 
-/// `c` with no tint: the grey of its luminance (the home screen's page: 2026-11-10, untinted by the accent
-/// in Dark, Paper and Light).
-pub fn plain(c: u32) -> u32 {
-    retint(c, 0.0, 0.0)
+/// Looker Pro's star (a brighter purple, not the accent): a light violet on dark surfaces, a deeper one
+/// on light ones, each at 3:1 or more against every surface it's drawn on in every theme (a test checks).
+const PRO_PURPLE_DARK: u32 = 0xB48CFF;
+const PRO_PURPLE_LIGHT: u32 = 0x7A3BE6;
+
+/// The Pro star's colour on a dark (`dark`) or light surface.
+pub fn pro_star(dark: bool) -> u32 {
+    if dark { PRO_PURPLE_DARK } else { PRO_PURPLE_LIGHT }
+}
+
+/// The Pro star under the pointer: a step lighter on dark surfaces, deeper on light ones.
+pub fn pro_star_hover(dark: bool) -> u32 {
+    if dark { mix_u32(PRO_PURPLE_DARK, 0xFFFFFF, 0.35) } else { mix_u32(PRO_PURPLE_LIGHT, 0x000000, 0.25) }
 }
 
 /// `a` to `b` by `k` (0..1), opaque.
@@ -629,16 +1037,16 @@ mod tests {
     /// Some colours that could be picked for Custom, awkward ones included (VEIL's screenshot app's).
     const CUSTOMS: [u32; 8] = [0x000000, 0xFFFFFF, 0x808080, 0xFFFF00, 0x000080, 0x00FF00, 0xFF00FF, 0x7A6040];
 
-    /// Every theme in every accent (Custom in all sorts of colours), plain and raised, keeps its contrast.
+    /// Every theme in every accent (Custom in all sorts of colours), plain, raised and over Acrylic, keeps its contrast.
     #[test]
     fn every_accent_keeps_contrast() {
-        let mut all: Vec<(String, &[[Theme; 4]; 2])> = Accent::ALL[..5].iter().map(|a| (a.name().to_string(), themes(*a))).collect();
+        let mut all: Vec<(String, &[[Theme; COUNT]; 4])> = Accent::ALL[..6].iter().map(|a| (a.name().to_string(), themes(*a))).collect();
         all.extend(CUSTOMS.iter().map(|c| (format!("Custom {c:06X}"), custom_themes(*c))));
         for (name, set) in all {
             for (raised, row) in set.iter().enumerate() {
                 for id in ThemeId::ALL {
                     let t = &row[id as usize];
-                    let at = format!("{} in {name}{}", id.name(), if raised == 1 { ", raised" } else { "" });
+                    let at = format!("{} in {name}{}", id.name(), match raised { 1 => ", raised", 2 => ", over Acrylic", 3 => ", inactive over Acrylic", _ => "" });
                     for bg in [t.content, t.sidebar, t.popup, t.field] {
                         assert!(contrast(t.text, bg) >= 7.0, "{at}: text on {bg:06X}");
                         assert!(contrast(t.label, bg) >= 4.5, "{at}: label on {bg:06X}");
@@ -656,12 +1064,77 @@ mod tests {
         }
     }
 
-    /// Crimson is the themes as drawn: the default looks exactly as Looker did.
+    /// The rows' fills in the accent are as bright as the greys they were made from, in every theme, and coloured.
+    #[test]
+    fn accent_tones_keep_brightness() {
+        for row in themes(Accent::DEFAULT).iter() {
+            for t in ThemeId::PICKER.iter().map(|id| &row[*id as usize]) {
+                for k in [0.1, 0.26] {
+                    let grey = mix_u32(t.sidebar, t.ink, k);
+                    let c = toned(grey, t.selected);
+                    assert!((contrast(c, grey) - 1.0).abs() < 0.03, "{grey:06X} became {c:06X}");
+                    assert!(chroma(c) > 0.02, "{grey:06X} stayed grey: {c:06X}");
+                }
+            }
+        }
+    }
+
+    /// The picked row's fill stands further from the card than any theme's hovered one, and its name still reads.
+    #[test]
+    fn picked_beats_hover() {
+        // Acrylic off (the dark themes drawing what it comes to), over Acrylic, inactive over Acrylic.
+        let all = themes(Accent::DEFAULT);
+        for set in [0, 2, 3] {
+            for id in ThemeId::PICKER {
+                let t = &all[set][id as usize];
+                let mixed = match (t.dark, set) {
+                    (false, _) => hover_mix(t, 1.0),
+                    (true, 0) => through_glass(hover_mix(&all[2][id as usize], GLASS_DARKEN)),
+                    (true, _) => hover_mix(t, GLASS_DARKEN),
+                };
+                let hover = toned(mixed, t.selected);
+                let picked = picked_of(t, mixed);
+                // Further from the card, and (in the dark themes, where dates hold it back) more colourful.
+                assert!(contrast(picked, t.sidebar) > contrast(hover, t.sidebar) * 1.02 && chroma(picked) > chroma(hover), "{} picked {picked:06X} hover {hover:06X}", id.name());
+                assert!(contrast(t.placeholder, picked) >= 3.15, "{} dates on {picked:06X}", id.name());
+                assert!(contrast(t.text, picked) >= 6.0, "{} name on {picked:06X}", id.name());
+            }
+        }
+    }
+
+    /// The Pro star reads at 3:1 on every surface of every theme offered it can sit on (pages, cards, Settings' row cards lit or
+    /// not, popups and menus, fields, buttons, rows), in every accent, plain, raised and over Acrylic.
+    #[test]
+    fn pro_star_contrast() {
+        for a in Accent::ALL[..6].iter() {
+            for row in themes(*a).iter() {
+                // The themes Settings offers (Dark grey, kept only for its index, isn't one).
+                for t in ThemeId::PICKER.iter().map(|id| &row[*id as usize]) {
+                    let star = pro_star(t.dark);
+                    let hover = pro_star_hover(t.dark);
+                    for bg in [t.content, t.sidebar, t.stripe, t.pane, t.bar, t.popup, t.field, t.button, t.hover_fill, t.row_select] {
+                        for card in [bg, mix_u32(bg, t.text, 0.045), mix_u32(bg, t.text, 0.08)] {
+                            assert!(contrast(star, card) >= 3.0, "{} star on {card:06X}: {:.2}", a.name(), contrast(star, card));
+                            assert!(contrast(hover, card) >= 3.0, "{} hovered star on {card:06X}: {:.2}", a.name(), contrast(hover, card));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Crimson is the themes as drawn, but for the greys' hair of tint (`tint_neutrals`).
     #[test]
     fn crimson_is_as_drawn() {
-        assert_eq!(themes(Accent::Crimson)[0][ThemeId::Dark as usize].content, DARK.content);
+        let mut dark = DARK;
+        tint_neutrals(&mut dark);
+        assert_eq!(themes(Accent::Crimson)[0][ThemeId::Dark as usize].content, dark.content);
+        assert_eq!(themes(Accent::Crimson)[0][ThemeId::Dark as usize].text, dark.text);
+        assert_eq!(themes(Accent::Crimson)[0][ThemeId::Dark as usize].accent, DARK.accent);
+        assert_eq!(themes(Accent::Crimson)[0][ThemeId::Dark as usize].checker, DARK.checker);
         assert_eq!(themes(Accent::Crimson)[0][ThemeId::Black as usize].accent, 0xF52524);
-        assert_eq!(Accent::DEFAULT, Accent::Crimson);
+        assert_eq!(Accent::DEFAULT, Accent::Blue);
+        assert_eq!(themes(Accent::Blue)[0][ThemeId::Light as usize].accent, BLUE);
     }
 
     #[test]
@@ -671,6 +1144,8 @@ mod tests {
         assert_eq!(ThemeId::parse("blush"), Some(ThemeId::Light));
         assert_eq!(ThemeId::parse("dark_grey"), Some(ThemeId::Black));
         assert_eq!(ThemeId::parse("dark"), Some(ThemeId::Black));
+        assert_eq!(ThemeId::parse("ambient"), Some(ThemeId::Black));
+        assert_eq!(ThemeId::PICKER.iter().filter(|t| t.pro()).count(), 2);
         for id in ThemeId::PICKER {
             assert_eq!(ThemeId::parse(id.name()), Some(id));
         }
