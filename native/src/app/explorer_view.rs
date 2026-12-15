@@ -1026,7 +1026,7 @@ impl App {
                     g.fill(rect(x, row.top, w, rh), gfx::rgba(raised.popup, 0.92));
                 }
                 if c.kind != ColKind::Name {
-                    let text = cell_text(&r, c.kind, meta.as_ref());
+                    let text = cell_text(&r, c.kind, meta.as_deref());
                     let right = c.kind.right_aligned();
                     let cr = if right { rect(x, row.top, (w - 10.0).max(0.0), rh) } else { rect(x + 8.0, row.top, (w - 12.0).max(0.0), rh) };
                     if text.is_empty() && sizes_wanted && c.kind == ColKind::Size {
@@ -1061,7 +1061,7 @@ impl App {
                 if squeezed {
                     g.push_clip(rect(x, row.top, w.max(0.0), rh));
                 }
-                self.draw_row_icon(g, &r, ib, false, faded, meta.as_ref());
+                self.draw_row_icon(g, &r, ib, false, faded, meta.as_deref());
                 if squeezed {
                     g.pop_clip();
                 }

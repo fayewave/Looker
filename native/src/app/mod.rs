@@ -873,8 +873,37 @@ fn format_column(local: &SYSTEMTIME) -> String {
     }
 }
 
-/// A FILETIME as the explorer's date columns show it (`format_column`).
+thread_local! {
+    /// `format_column_time`'s texts by minute and `DATE_COLUMNS` (each was two locale reads and two format calls,
+    /// for every date cell of every row drawn, every frame). Emptied on a locale, time zone or clock change
+    /// (`forget_date_texts`), and past 8192.
+    static DATE_TEXTS: std::cell::RefCell<std::collections::HashMap<(u64, u8), String>> = Default::default();
+}
+
+/// The date columns' texts are made again (WM_SETTINGCHANGE, WM_TIMECHANGE).
+pub(super) fn forget_date_texts() {
+    DATE_TEXTS.with(|d| d.borrow_mut().clear());
+}
+
+/// A FILETIME as the explorer's date columns show it (`format_column`). They show minutes at most, so one text
+/// stands for each minute.
 fn format_column_time(ft: FILETIME) -> String {
+    let key = (((ft.dwHighDateTime as u64) << 32 | ft.dwLowDateTime as u64) / 600_000_000, DATE_COLUMNS.load(std::sync::atomic::Ordering::Relaxed));
+    if let Some(s) = DATE_TEXTS.with(|d| d.borrow().get(&key).cloned()) {
+        return s;
+    }
+    let s = format_column_time_now(ft);
+    DATE_TEXTS.with(|d| {
+        let mut d = d.borrow_mut();
+        if d.len() >= 8192 {
+            d.clear();
+        }
+        d.insert(key, s.clone());
+    });
+    s
+}
+
+fn format_column_time_now(ft: FILETIME) -> String {
     unsafe {
         let mut utc = SYSTEMTIME::default();
         let mut local = SYSTEMTIME::default();

@@ -527,8 +527,11 @@ pub(super) struct Marquee {
     pub start: (f32, f32),
     pub pointer: (f32, f32),
     pub active: bool,
-    pub add: bool,
-    pub before: Vec<PathBuf>,
+    /// What was selected before (with Ctrl; empty without), by norm key.
+    pub before: HashSet<String>,
+    /// The rows (view indexes) it selected at the last move, so the next one only adds and takes away the
+    /// difference (it normed every path in it and every one in `before` on each mouse move); None: not yet.
+    pub rows: Option<Vec<usize>>,
 }
 
 /// A bookmark or a collection dragged up or down its section, as a section is by its heading:
@@ -643,7 +646,7 @@ pub(super) struct Explorer {
     pub(super) expanded: HashSet<String>,
     tree_pending: HashSet<String>,
     /// What the lazy columns show, read from the files themselves (size, EXIF), by norm key.
-    pub(super) meta: HashMap<String, Meta>,
+    pub(super) meta: HashMap<String, std::rc::Rc<Meta>>,
     meta_pending: HashSet<String>,
     meta_tx: Option<Sender<Vec<(PathBuf, u64)>>>,
     /// The filter names a field (`keyword:beach`): every file's details are read, not just those on screen.
@@ -785,6 +788,11 @@ pub(super) struct Explorer {
     /// The network search's generation (F5 starts another) and how many of its two ways are still looking.
     net_gen: u64,
     pub(super) net_searching: u8,
+    /// Bumped by everything the sidebar shows that isn't a setting (a node opened, its subfolders come, places
+    /// read again, a drive came, computers found): `sidebar_items` keeps its list while this and the settings it
+    /// reads stay the same.
+    pub(super) side_gen: u64,
+    side_cache: Option<(u64, std::rc::Rc<Vec<SideItem>>)>,
     /// Undo and redo for file operations (explorer_ops.rs).
     pub(super) undo: Vec<super::explorer_ops::Step>,
     pub(super) redo: Vec<super::explorer_ops::Step>,
@@ -940,6 +948,8 @@ impl Explorer {
             net_drives: Vec::new(),
             net_gen: 0,
             net_searching: 0,
+            side_gen: 0,
+            side_cache: None,
             undo: Vec::new(),
             redo: Vec::new(),
             cols: Default::default(),
@@ -1074,7 +1084,7 @@ impl Explorer {
                     if r.is_folder() {
                         return false;
                     }
-                    let m = *meta.get_or_insert_with(|| explorer::with_norm(&r.path, |k| self.meta.get(k)).filter(|m| m.stamp == r.stamp));
+                    let m = *meta.get_or_insert_with(|| explorer::with_norm(&r.path, |k| self.meta.get(k).map(|m| &**m)).filter(|m| m.stamp == r.stamp));
                     match search_values(r, m, *f) {
                         Some(values) => explorer::field_matches(*f, &values, want),
                         None => {
@@ -1105,7 +1115,7 @@ impl Explorer {
     fn sort_local(&mut self, group: Group) {
         let Some((c, desc)) = self.look.xsort else { return };
         let meta = &self.meta;
-        sort_by_column(&mut self.rows, c, desc, group, |r| explorer::with_norm(&r.path, |k| meta.get(k)));
+        sort_by_column(&mut self.rows, c, desc, group, |r| explorer::with_norm(&r.path, |k| meta.get(k).map(|m| &**m)));
     }
 
     /// The folder the explorer is listing, if it's a folder (not This PC or a collection).
@@ -1973,6 +1983,7 @@ impl App {
         if let Place::Folder(f) = &p {
             let n = explorer::norm(f);
             self.explorer.children.retain(|k, _| k.split_once(':').is_none_or(|(_, rest)| rest != n));
+            self.explorer.side_gen += 1;
         }
         self.explorer_list(p, true);
     }
@@ -2020,6 +2031,7 @@ impl App {
         // The open trees list their folders again too, and the drives are read again (not taken from another
         // window's last read).
         self.explorer.places = None;
+        self.explorer.side_gen += 1;
         PLACES_READ.with(|p| *p.borrow_mut() = None);
         crate::drivespace::refresh();
         self.explorer.children.remove(NET_KEY);
@@ -2521,6 +2533,7 @@ impl App {
     /// Hidden files were switched (here or in another window): what shows reads again.
     pub(super) fn hidden_changed(&mut self) {
         self.explorer.children.retain(|k, _| k == NET_KEY);
+        self.explorer.side_gen += 1;
         self.relist();
         self.columns_refresh();
         self.invalidate();
@@ -3585,7 +3598,34 @@ impl App {
 
     /// The sidebar's rows this frame: section headings, then their places, open tree nodes' children
     /// indented under them.
-    pub(super) fn sidebar_items(&mut self) -> Vec<SideItem> {
+    pub(super) fn sidebar_items(&mut self) -> std::rc::Rc<Vec<SideItem>> {
+        // Kept while nothing it reads changed (it was built again two or three times a frame: ~27 µs each with a
+        // plain sidebar, more with folders open in it).
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let s = &self.settings;
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (self.explorer.side_gen, self.explorer.net_searching, self.explorer.tags.version, crate::licence::pro()).hash(&mut h);
+            (&s.sidebar_order, &s.collection_order, &s.sidebar_hidden, &s.sidebar_added).hash(&mut h);
+            // Their bytes (a Path hashes component by component, a few times slower).
+            for p in [&s.bookmarks, &s.visited] {
+                p.len().hash(&mut h);
+                p.iter().for_each(|p| p.as_os_str().as_encoded_bytes().hash(&mut h));
+            }
+            (&s.cloud_order, &s.places_order, &s.storage_order, &s.network_order).hash(&mut h);
+            h.finish()
+        };
+        if let Some((k, items)) = &self.explorer.side_cache {
+            if *k == key {
+                return items.clone();
+            }
+        }
+        let items = std::rc::Rc::new(self.build_sidebar_items());
+        self.explorer.side_cache = Some((key, items.clone()));
+        items
+    }
+
+    fn build_sidebar_items(&mut self) -> Vec<SideItem> {
         let mut out = Vec::new();
         let heading = |sec: SideSection, label: &str, glyph: u16| SideItem { depth: 0, glyph, tint: None, label: label.into(), target: SideTarget::Header(sec), node: None, expanded: false };
         for sec in self.settings.sidebar_order.clone() {
@@ -3725,6 +3765,7 @@ impl App {
             self.explorer.places = Some(places);
             self.explorer.cloud = cloud;
             self.explorer.net_drives = net;
+            self.explorer.side_gen += 1;
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -3752,6 +3793,7 @@ impl App {
         self.explorer.net_drives = explorer::network_drives_of(&drives);
         self.explorer.places = Some((explorer::known_places(), drives));
         self.explorer.cloud = explorer::cloud_places();
+        self.explorer.side_gen += 1;
         self.keep_places_read();
     }
 
@@ -3803,6 +3845,7 @@ impl App {
         let same = old.len() == drives.len() && old.iter().zip(&drives).all(|(a, b)| a.name == b.name && a.path == b.path);
         if !same {
             *old = drives.clone();
+            self.explorer.side_gen += 1;
             self.explorer.net_drives = explorer::network_drives_of(&drives);
             self.keep_places_read();
             // A drive came or went (or a disc's name changed): This PC's list shows it too, in every pane on it.
@@ -3835,6 +3878,7 @@ impl App {
         let e = &mut self.explorer;
         e.net_gen += 1;
         e.net_searching = 2;
+        e.side_gen += 1;
         e.children.insert(NET_KEY.into(), Vec::new());
         let (hwnd, net_gen) = (self.hwnd.0 as isize, e.net_gen);
         let post = move |children: Vec<PathBuf>, done: bool| {
@@ -3886,6 +3930,7 @@ impl App {
         if !self.explorer.expanded.remove(&key) {
             self.explorer.expanded.insert(key);
         }
+        self.explorer.side_gen += 1;
         self.invalidate();
     }
 
@@ -3911,6 +3956,7 @@ impl App {
             SubFor::Tree(key) => {
                 self.explorer.tree_pending.remove(&key);
                 self.explorer.children.insert(key, s.children);
+                self.explorer.side_gen += 1;
                 self.invalidate();
             }
             SubFor::Network(net_gen, done) => {
@@ -3922,6 +3968,7 @@ impl App {
                     e.net_searching = e.net_searching.saturating_sub(1);
                 }
                 explorer::merge_computers(e.children.entry(NET_KEY.into()).or_default(), s.children);
+                e.side_gen += 1;
                 self.invalidate();
             }
             SubFor::Popup(serial, dir) => {
@@ -4030,7 +4077,7 @@ impl App {
         for (p, m) in got {
             let k = explorer::norm(&p);
             self.explorer.meta_pending.remove(&k);
-            self.explorer.meta.insert(k, m);
+            self.explorer.meta.insert(k, std::rc::Rc::new(m));
         }
         // Sorted by one of these columns: the rows take their places as the values come in; filtered by a
         // field, the rows that have it show as they're read. Once per wait (`resort_soon`), not per batch of 24:
@@ -4211,7 +4258,7 @@ impl App {
         }
         for &i in &self.explorer.view {
             let r = &self.explorer.rows[i];
-            let t = super::explorer_view::cell_text(r, c, explorer::with_norm(&r.path, |k| self.explorer.meta.get(k)));
+            let t = super::explorer_view::cell_text(r, c, explorer::with_norm(&r.path, |k| self.explorer.meta.get(k).map(|m| &**m)));
             // Measured as the cells draw (tabular figures: proportional ones measured digits too narrow).
             w = w.max(g.measure_tabular(&wide(&t), &g.fonts.body) + 22.0);
         }
@@ -5009,7 +5056,7 @@ impl App {
     pub(super) fn hide_side_row(&mut self, sec: SideSection, p: &Place) {
         let key = sec.hidden_key(p);
         // The name as the row showed it (a drive's label, a cloud service's name).
-        let label = self.sidebar_items().into_iter().find(|it| it.depth == 1 && matches!(&it.target, SideTarget::Place(q) if sec.hidden_key(q) == key)).map_or_else(|| p.name(), |it| it.label);
+        let label = self.sidebar_items().iter().cloned().find(|it| it.depth == 1 && matches!(&it.target, SideTarget::Place(q) if sec.hidden_key(q) == key)).map_or_else(|| p.name(), |it| it.label);
         if !self.settings.sidebar_hidden.iter().any(|h| h.eq_ignore_ascii_case(&key)) {
             self.settings.sidebar_hidden.push(key);
         }
@@ -5452,8 +5499,8 @@ impl App {
         let Some((list, _, _)) = self.explorer.list_geom else { return };
         let (scroll, _) = self.explorer.scroll_now();
         let add = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 };
-        let before = if add { self.explorer.targets() } else { Vec::new() };
-        self.explorer.marquee = Some(Marquee { start: (x, y - list.top + scroll), pointer: (x, y), active: false, add, before });
+        let before = if add { self.explorer.targets().iter().map(|p| explorer::norm(p)).collect() } else { HashSet::new() };
+        self.explorer.marquee = Some(Marquee { start: (x, y - list.top + scroll), pointer: (x, y), active: false, before, rows: None });
     }
 
     /// The pointer moved with the rectangle held: past a few DIPs it selects what it crosses (scrolling the list
@@ -5484,25 +5531,83 @@ impl App {
             e.scroll = (now + out * 0.5).clamp(0.0, e.max_scroll.max(0.0));
         }
         let (scroll, _) = self.explorer.scroll_now();
-        let Some(m) = &self.explorer.marquee else { return };
         let py = y.clamp(list.top, list.bottom) - list.top + scroll;
         let (top, bottom) = (sy.min(py), sy.max(py));
         let n = self.explorer.view.len();
         let first = (top / rh).floor().max(0.0) as usize;
         let last = ((bottom / rh).floor().max(0.0) as usize).min(n.saturating_sub(1));
-        let mut picked: Vec<PathBuf> = if m.add { m.before.clone() } else { Vec::new() };
-        if n > 0 && first < n && bottom >= 0.0 {
-            for vi in first..=last {
-                if let Some(r) = self.explorer.row(vi) {
-                    picked.push(r.path.clone());
+        let rows: Vec<usize> = if n > 0 && first < n && bottom >= 0.0 { (first..=last).collect() } else { Vec::new() };
+        let cursor = (n > 0 && first < n).then_some(if py >= sy { last } else { first });
+        self.marquee_select(rows, cursor);
+    }
+
+    /// The rows under the selection rectangle now (view indexes) and the one the cursor goes to: only the rows
+    /// that came in or went out since the last move change the selection.
+    pub(super) fn marquee_select(&mut self, rows: Vec<usize>, cursor: Option<usize>) {
+        let Some(mut m) = self.explorer.marquee.take() else { return };
+        let old = m.rows.replace(rows.clone());
+        let before = &m.before;
+        let e = &mut self.explorer;
+        match old {
+            Some(old) if old == rows => {}
+            Some(old) => {
+                // Both in order (the list's are a run, the grid's sorted here): one walk finds what left and came.
+                let sorted = |mut v: Vec<usize>| {
+                    if !v.is_sorted() {
+                        v.sort_unstable();
+                    }
+                    v
+                };
+                let (old, now) = (sorted(old), sorted(rows));
+                let (mut gone, mut came) = (Vec::new(), Vec::new());
+                let (mut i, mut j) = (0, 0);
+                while i < old.len() || j < now.len() {
+                    match (old.get(i), now.get(j)) {
+                        (Some(a), Some(b)) if a == b => {
+                            i += 1;
+                            j += 1;
+                        }
+                        (Some(a), Some(b)) if a < b => {
+                            gone.push(*a);
+                            i += 1;
+                        }
+                        (Some(a), None) => {
+                            gone.push(*a);
+                            i += 1;
+                        }
+                        (_, Some(b)) => {
+                            came.push(*b);
+                            j += 1;
+                        }
+                        (None, None) => break,
+                    }
+                }
+                for vi in gone {
+                    if let Some(r) = e.view.get(vi).and_then(|&i| e.rows.get(i)) {
+                        let k = explorer::norm(&r.path);
+                        if !before.contains(&k) {
+                            e.selected.remove(&k);
+                        }
+                    }
+                }
+                for vi in came {
+                    if let Some(r) = e.view.get(vi).and_then(|&i| e.rows.get(i)) {
+                        e.selected.insert(explorer::norm(&r.path));
+                    }
+                }
+            }
+            None => {
+                e.selected = before.clone();
+                for &vi in &rows {
+                    if let Some(r) = e.view.get(vi).and_then(|&i| e.rows.get(i)) {
+                        e.selected.insert(explorer::norm(&r.path));
+                    }
                 }
             }
         }
-        let cursor = (n > 0 && first < n).then(|| self.explorer.row(if py >= sy { last } else { first }).map(|r| r.path.clone())).flatten();
-        let e = &mut self.explorer;
-        e.selected = picked.iter().map(|p| explorer::norm(p)).collect();
-        if let Some(c) = cursor {
-            e.cursor = Some(c);
+        self.explorer.marquee = Some(m);
+        if let Some(c) = cursor.and_then(|vi| self.explorer.row(vi)).map(|r| r.path.clone()) {
+            self.explorer.cursor = Some(c);
         }
         self.invalidate();
     }
@@ -5923,10 +6028,10 @@ impl App {
             Hit::ExplorerPreview => Some(if self.preview_closed() { "Show the preview (Alt+P)" } else { "Close the preview (Alt+P)" }.into()),
             Hit::TabNew => Some("New tab  (Ctrl+T)".into()),
             Hit::TabClose(_) => Some("Close tab  (Ctrl+W)".into()),
-            Hit::RailIcon(sec) => self.sidebar_items().into_iter().find(|it| it.target == SideTarget::Header(sec)).map(|it| it.label),
+            Hit::RailIcon(sec) => self.sidebar_items().iter().cloned().find(|it| it.target == SideTarget::Header(sec)).map(|it| it.label),
             // A sidebar folder's path; anything else there (This PC, a collection) its name.
             Hit::SideRow(i) => {
-                let it = self.sidebar_items().into_iter().nth(i)?;
+                let it = self.sidebar_items().iter().cloned().nth(i)?;
                 match it.target {
                     // A Storage drive: how much is used and free under its path.
                     SideTarget::Place(Place::Folder(p)) if it.depth == 1 && it.node.as_ref().is_some_and(|k| k.starts_with("d:")) && crate::drivespace::has_bar(&p) => {

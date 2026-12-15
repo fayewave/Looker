@@ -829,7 +829,7 @@ impl App {
         let section = if collections { explorer::SideSection::Collections } else { explorer::SideSection::Bookmarks };
         let mut places = Vec::new();
         let mut e = Vec::new();
-        for it in self.sidebar_items() {
+        for it in self.sidebar_items().iter().cloned() {
             match &it.target {
                 SideTarget::Header(s) => {
                     if *s == section {

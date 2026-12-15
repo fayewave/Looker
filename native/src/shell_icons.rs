@@ -9,10 +9,11 @@
 //! looked up by their real path, for their own icons. Each lookup asks for the system image list index, and
 //! an index is extracted once per list: a thousand folders are one icon.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashMap;
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -65,12 +66,22 @@ type Key = (Kind, u32);
 
 #[derive(Default)]
 struct State {
-    /// None: looked up and Windows had nothing (the caller draws its glyph).
-    done: HashMap<Key, Option<Arc<Icon>>>,
-    queue: VecDeque<Key>,
-    queued: HashSet<Key>,
+    /// None: looked up and Windows had nothing (the caller draws its glyph). With the tick it was last asked for:
+    /// past `DONE_KEPT` bytes the longest unasked go (it kept every icon ever shown).
+    done: HashMap<Key, (Option<Arc<Icon>>, u64)>,
+    done_bytes: usize,
+    /// Waiting, with the tick each was last asked for: the newest asked goes first (what's on screen now), and one
+    /// not asked for in `QUEUE_STALE` while others were (scrolled away) is dropped; drawn again, it's asked again.
+    queue: HashMap<Key, (u64, Instant)>,
+    tick: u64,
+    /// The one the worker is fetching (asked again meanwhile, it isn't queued twice).
+    fetching: Option<Key>,
     started: bool,
 }
+
+/// Icon pixels kept for drawing (each window's GPU copy has its own budget, `gfx::ICONS_KEPT`).
+const DONE_KEPT: usize = 96 << 20;
+const QUEUE_STALE: Duration = Duration::from_secs(2);
 
 struct Shared {
     state: Mutex<State>,
@@ -128,14 +139,19 @@ pub fn get(kind: &Kind, px: u32) -> Lookup {
     let Some(sh) = SHARED.get() else { return Lookup::Missing };
     let Ok(mut st) = sh.state.try_lock() else { return Lookup::Pending };
     let key = (kind.clone(), px);
-    if let Some(found) = st.done.get(&key) {
+    st.tick += 1;
+    let tick = st.tick;
+    if let Some((found, used)) = st.done.get_mut(&key) {
+        *used = tick;
         return match found {
             Some(i) => Lookup::Ready(i.clone()),
             None => Lookup::Missing,
         };
     }
-    if st.queued.insert(key.clone()) {
-        st.queue.push_back(key);
+    if st.fetching.as_ref() == Some(&key) {
+        return Lookup::Pending;
+    }
+    if st.queue.insert(key, (tick, Instant::now())).is_none() {
         if !st.started {
             st.started = true;
             if std::thread::Builder::new().name("shell-icons".into()).spawn(worker).is_err() {
@@ -181,12 +197,20 @@ fn worker() {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     }
     // The same pixels (a thousand folders' one icon) are one `Arc`, so the drawing's bitmap cache holds one copy.
-    let mut same: HashMap<u64, Arc<Icon>> = HashMap::new();
+    // Weak: an icon dropped from `done` and from every window's cache goes.
+    let mut same: HashMap<u64, Weak<Icon>> = HashMap::new();
     loop {
         let key = {
             let mut st = sh.state.lock().unwrap();
             loop {
-                if let Some(k) = st.queue.pop_front() {
+                // Dropped: not asked for in a while, though others were since (no longer drawn anywhere).
+                if let Some(newest) = st.queue.values().map(|v| v.1).max() {
+                    st.queue.retain(|_, v| newest.duration_since(v.1) < QUEUE_STALE);
+                }
+                let next = st.queue.iter().max_by_key(|(_, v)| v.0).map(|(k, _)| k.clone());
+                if let Some(k) = next {
+                    st.queue.remove(&k);
+                    st.fetching = Some(k.clone());
                     break k;
                 }
                 st = sh.cv.wait(st).unwrap();
@@ -197,12 +221,38 @@ fn worker() {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             (i.w, i.h, &i.bgra).hash(&mut h);
-            same.entry(h.finish()).or_insert_with(|| Arc::new(i)).clone()
+            let h = h.finish();
+            if let Some(a) = same.get(&h).and_then(Weak::upgrade) {
+                return a;
+            }
+            if same.len() >= 4096 {
+                same.retain(|_, w| w.strong_count() > 0);
+            }
+            let a = Arc::new(i);
+            same.insert(h, Arc::downgrade(&a));
+            a
         });
         {
             let mut st = sh.state.lock().unwrap();
-            st.queued.remove(&key);
-            st.done.insert(key, icon);
+            st.fetching = None;
+            st.tick += 1;
+            let tick = st.tick;
+            st.done_bytes += icon.as_ref().map_or(0, |i| i.bgra.len());
+            st.done.insert(key, (icon, tick));
+            if st.done_bytes > DONE_KEPT {
+                // The longest unasked go, down to three quarters.
+                let mut ages: Vec<(u64, Key, usize)> = st.done.iter().map(|(k, v)| (v.1, k.clone(), v.0.as_ref().map_or(0, |i| i.bgra.len()))).collect();
+                ages.sort_unstable_by_key(|a| a.0);
+                let mut left = st.done_bytes;
+                for (_, k, n) in ages {
+                    if left <= DONE_KEPT * 3 / 4 {
+                        break;
+                    }
+                    st.done.remove(&k);
+                    left -= n;
+                }
+                st.done_bytes = left;
+            }
         }
         for h in sh.hwnds.lock().unwrap().clone() {
             unsafe {
@@ -232,8 +282,12 @@ pub fn fetch_here(kind: &Kind, px: u32) -> Option<Icon> {
         let li = lists.pick(px)?;
         let index = icon_index(kind)?;
         EXTRACTED.with(|c| {
-            c.borrow_mut()
-                .entry((li, index))
+            let mut c = c.borrow_mut();
+            // Started again past 512 (jumbo ones are 256 KB each; it grew with every icon index ever drawn).
+            if c.len() >= 512 && !c.contains_key(&(li, index)) {
+                c.clear();
+            }
+            c.entry((li, index))
                 .or_insert_with(|| unsafe { extract(&lists.0[li].0, index) }.map(Arc::new))
                 .as_ref()
                 .map(|i| Icon { w: i.w, h: i.h, bgra: i.bgra.clone() })

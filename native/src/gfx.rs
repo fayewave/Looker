@@ -328,6 +328,8 @@ struct FrostCopy {
 
 /// How long Settings' blurred backdrop is drawn again as it is (`Gfx::backdrop_kept`).
 const BLUR_KEPT: std::time::Duration = std::time::Duration::from_secs(1);
+/// Shell icons kept on the GPU (`draw_icon`): about 250 jumbo icons, thousands of small ones.
+const ICONS_KEPT: usize = 64 << 20;
 
 pub struct Gfx {
     pub dev: Device,
@@ -391,8 +393,11 @@ pub struct Gfx {
     frost_failed: std::cell::Cell<bool>,
     /// Layers open now (fades, masks): what's drawn inside one isn't on the target yet, so `frost` waits.
     layers: std::cell::Cell<u32>,
-    /// Shell icons on the GPU, by icon (its address; the Arc keeps it alive) and tint.
-    icons: std::cell::RefCell<std::collections::HashMap<(usize, Option<u32>), (std::sync::Arc<crate::shell_icons::Icon>, ID2D1Bitmap1)>>,
+    /// Shell icons on the GPU, by icon (its address; the Arc keeps it alive) and tint, with the frame each was last
+    /// drawn in: past `ICONS_KEPT` bytes the longest undrawn go (`draw_icon`; it grew with every .exe, .lnk and .ico
+    /// ever shown, up to 256 KB each).
+    icons: std::cell::RefCell<std::collections::HashMap<(usize, Option<u32>), (std::sync::Arc<crate::shell_icons::Icon>, ID2D1Bitmap1, u64)>>,
+    icon_bytes: std::cell::Cell<usize>,
     /// The soft shadow's blurred rounded square (`soft_shadow`), by corner radius (quarter DIPs) and DPI.
     shadows: std::cell::RefCell<std::collections::HashMap<(u32, u32), (ID2D1Bitmap1, u32)>>,
     /// Gradient stop collections by their stops (GAMMA_2_2, CLAMP; `gradient`): made again every frame before.
@@ -622,6 +627,7 @@ impl Gfx {
                 frost_failed: Default::default(),
                 layers: Default::default(),
                 icons: Default::default(),
+                icon_bytes: Default::default(),
                 shadows: Default::default(),
                 gradients: Default::default(),
                 tab_paths: Default::default(),
@@ -661,6 +667,7 @@ impl Gfx {
             *self.snapshot.get_mut() = None;
             *self.frost_copy.get_mut() = None;
             self.icons.borrow_mut().clear();
+            self.icon_bytes.set(0);
             self.shadows.borrow_mut().clear();
             self.gradients.borrow_mut().clear();
             self.tab_paths.borrow_mut().clear();
@@ -1696,6 +1703,7 @@ impl Gfx {
     /// recoloured in `tint`. Made a GPU bitmap on first use.
     pub fn draw_icon(&self, icon: &std::sync::Arc<crate::shell_icons::Icon>, r: D2D_RECT_F, dip: f32, opacity: f32, tint: Option<u32>) {
         let key = (std::sync::Arc::as_ptr(icon) as usize, tint);
+        let frame = self.frame.get();
         let mut cache = self.icons.borrow_mut();
         if !cache.contains_key(&key) {
             let px = match tint {
@@ -1703,9 +1711,26 @@ impl Gfx {
                 None => icon.bgra.clone(),
             };
             let Ok(bmp) = self.bitmap(icon.w, icon.h, &px) else { return };
-            cache.insert(key, (icon.clone(), bmp));
+            let bytes = self.icon_bytes.get() + px.len();
+            self.icon_bytes.set(bytes);
+            if bytes > ICONS_KEPT {
+                // The longest undrawn go, down to three quarters (never this frame's).
+                let mut ages: Vec<(u64, (usize, Option<u32>), usize)> = cache.iter().filter(|(_, v)| v.2 < frame).map(|(k, v)| (v.2, *k, v.0.bgra.len())).collect();
+                ages.sort_unstable_by_key(|a| a.0);
+                let mut left = bytes;
+                for (_, k, n) in ages {
+                    if left <= ICONS_KEPT * 3 / 4 {
+                        break;
+                    }
+                    cache.remove(&k);
+                    left -= n;
+                }
+                self.icon_bytes.set(left);
+            }
+            cache.insert(key, (icon.clone(), bmp, frame));
         }
-        let Some((_, bmp)) = cache.get(&key) else { return };
+        let Some((_, bmp, used)) = cache.get_mut(&key) else { return };
+        *used = frame;
         let scale = self.dpi / 96.0;
         let need = dip * scale;
         let (w, h) = if icon.w as f32 <= need + 0.5 { (icon.w as f32, icon.h as f32) } else { (need, need * icon.h as f32 / icon.w as f32) };

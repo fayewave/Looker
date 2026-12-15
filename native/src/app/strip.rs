@@ -477,7 +477,17 @@ impl App {
         let pool = t.pool.get_or_insert_with(|| thumbs::Pool::start(hwnd)).clone();
         let now = Instant::now();
         let mut waiting = false;
-        let visible: HashSet<thumbs::Job> = wanted.iter().map(|(j, _)| j.clone()).collect();
+        // Each wanted job's rank: picked or under the cursor first, then outwards from the middle of what's drawn.
+        let mid = wanted.len() / 2;
+        let mut rank: HashMap<thumbs::Job, usize> = HashMap::with_capacity(wanted.len());
+        for (i, (j, near)) in wanted.iter().enumerate() {
+            let r = if *near { 0 } else { 1 + i.abs_diff(mid) };
+            rank.entry(j.clone()).and_modify(|x| *x = (*x).min(r)).or_insert(r);
+        }
+        // Thumbnails that couldn't be made are asked for again after a while (it only grew before).
+        if t.failed.len() > 4096 {
+            t.failed.clear();
+        }
         for (job, near) in wanted {
             if t.pending.contains(&job) {
                 continue;
@@ -490,10 +500,10 @@ impl App {
                 waiting = true;
             }
         }
-        for j in pool.retain(|j| visible.contains(j)) {
+        for j in pool.retain_ranked(|j| rank.get(j).copied()) {
             t.pending.remove(&j);
         }
-        let on_screen: HashSet<FileKey> = visible.iter().map(|j| (j.path.clone(), j.stamp)).collect();
+        let on_screen: HashSet<FileKey> = rank.keys().map(|j| (j.path.clone(), j.stamp)).collect();
         t.seen.retain(|k, _| on_screen.contains(k));
         if waiting {
             unsafe {

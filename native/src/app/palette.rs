@@ -594,7 +594,7 @@ impl App {
     /// The sidebar's places, every section's (folded or not), as "Go to" commands; not the one showing.
     fn palette_places(&mut self, out: &mut Vec<Command>) {
         let here = self.explorer.place.clone();
-        for it in self.sidebar_items() {
+        for it in self.sidebar_items().iter().cloned() {
             let SideTarget::Place(p) = it.target else { continue };
             if here.as_ref().is_some_and(|h| h.same(&p)) {
                 continue;

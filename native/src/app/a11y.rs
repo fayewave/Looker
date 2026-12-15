@@ -195,7 +195,7 @@ impl App {
         if let Some(i) = items.iter().rposition(|(h, _)| matches!(h, Hit::PageSurface | Hit::DialogSurface | Hit::BatchSurface | Hit::PaletteSurface | Hit::PickerOutside | Hit::WelcomeSurface)) {
             items.drain(..i);
         }
-        let sidebar: Vec<String> = if items.iter().any(|(h, _)| matches!(h, Hit::SideRow(_))) { self.sidebar_items().into_iter().map(|i| i.label).collect() } else { Vec::new() };
+        let sidebar: Vec<String> = if items.iter().any(|(h, _)| matches!(h, Hit::SideRow(_))) { self.sidebar_items().iter().cloned().map(|i| i.label).collect() } else { Vec::new() };
         let mut nodes: Vec<Node> = Vec::new();
         let mut hits: Vec<(i32, Hit)> = Vec::new();
         let px = |r: &D2D_RECT_F| [origin.x as f64 + r.left as f64 * s, origin.y as f64 + r.top as f64 * s, (r.right - r.left) as f64 * s, (r.bottom - r.top) as f64 * s];

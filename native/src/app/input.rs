@@ -2246,9 +2246,16 @@ impl App {
                     self.on_folder_sizes();
                     Some(LRESULT(0))
                 }
+                WM_TIMECHANGE => {
+                    super::forget_date_texts();
+                    self.invalidate();
+                    None
+                }
                 WM_SETTINGCHANGE => {
-                    // "Animation effects" may have been switched (SPI_SETCLIENTAREAANIMATION).
+                    // "Animation effects" may have been switched (SPI_SETCLIENTAREAANIMATION), the date format or time
+                    // zone changed.
                     crate::motion::refresh();
+                    super::forget_date_texts();
                     if lp.0 == 0 {
                         return None;
                     }

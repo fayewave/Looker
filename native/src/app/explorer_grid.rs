@@ -283,8 +283,8 @@ impl App {
     pub(super) fn grid_marquee_press(&mut self, g: Grid, x: f32, y: f32) {
         let (scroll, _) = self.explorer.scroll_now();
         let add = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 };
-        let before = if add { self.explorer.targets() } else { Vec::new() };
-        self.explorer.marquee = Some(super::explorer::Marquee { start: g.content_point(x, y, scroll), pointer: (x, y), active: false, add, before });
+        let before = if add { self.explorer.targets().iter().map(|p| crate::explorer::norm(p)).collect() } else { Default::default() };
+        self.explorer.marquee = Some(super::explorer::Marquee { start: g.content_point(x, y, scroll), pointer: (x, y), active: false, before, rows: None });
     }
 
     /// The grid's selection rectangle moved: the cells it crosses are selected (the grid scrolling when it's dragged
@@ -317,19 +317,11 @@ impl App {
             e.scroll = (now + out * 0.5).clamp(0.0, e.max_scroll.max(0.0));
         }
         let (scroll, _) = self.explorer.scroll_now();
-        let Some(m) = &self.explorer.marquee else { return };
         let (px, py) = g.content_point(x.clamp(g.list.left, g.list.right), y.clamp(g.list.top, g.list.bottom), scroll);
         let n = self.explorer.view.len();
         let hits = g.cells_in(sx.min(px), sy.min(py), sx.max(px), sy.max(py), n);
-        let mut picked: Vec<PathBuf> = if m.add { m.before.clone() } else { Vec::new() };
-        picked.extend(hits.iter().filter_map(|&vi| self.explorer.row(vi).map(|r| r.path.clone())));
-        let cursor = hits.last().and_then(|&vi| self.explorer.row(vi).map(|r| r.path.clone()));
-        let e = &mut self.explorer;
-        e.selected = picked.iter().map(|p| explorer::norm(p)).collect();
-        if let Some(c) = cursor {
-            e.cursor = Some(c);
-        }
-        self.invalidate();
+        let cursor = hits.last().copied();
+        self.marquee_select(hits, cursor);
     }
 
     /// The grid views: cells laid out for the view, the same row states as the list (pressed, selected, several
@@ -472,7 +464,7 @@ impl App {
                 }
             }
             let cap = if matches!(layout, Layout::Icons(_) | Layout::Tiles) { 256.0 } else { 48.0 };
-            self.draw_row_icon_sized(g, &r, ib, false, faded, meta.as_ref(), cap);
+            self.draw_row_icon_sized(g, &r, ib, false, faded, meta.as_deref(), cap);
             if renaming {
                 // Beside an icon (not under one) its text starts where the name was.
                 let pad = if matches!(layout, Layout::Icons(_)) { 2.0 } else { crate::ui::FIELD_PAD };
@@ -495,7 +487,7 @@ impl App {
             // Tiles: the type, then the size (a file) or the date (a folder), dimmer.
             if more {
                 let second = r.type_name();
-                let third = if r.is_folder() { super::explorer_view::cell_text(&r, explorer::ColKind::Modified, meta.as_ref()) } else { format_bytes(r.size) };
+                let third = if r.is_folder() { super::explorer_view::cell_text(&r, explorer::ColKind::Modified, meta.as_deref()) } else { format_bytes(r.size) };
                 g.text(&wide(&second), &g.fonts.body, rect(name_r.left, name_r.bottom + 1.0, name_r.right - name_r.left, 18.0), ink(t.placeholder), Align::Left);
                 g.text_tabular(&wide(&third), &g.fonts.body, rect(name_r.left, name_r.bottom + 19.0, name_r.right - name_r.left, 18.0), ink(t.placeholder), Align::Left);
             }

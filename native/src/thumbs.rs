@@ -80,16 +80,21 @@ impl Pool {
         self.wake.notify_one();
     }
 
-    /// Drops queued jobs the predicate rejects (cells that scrolled away); returns them.
-    pub fn retain(&self, keep: impl Fn(&Job) -> bool) -> Vec<Job> {
+    /// Drops queued jobs `rank` gives no rank (cells that scrolled away) and returns them; the rest are put in
+    /// rank order, lowest first (what the user looks at, then outwards from the middle of the screen: it was the
+    /// order they were first drawn in, top first).
+    pub fn retain_ranked(&self, rank: impl Fn(&Job) -> Option<usize>) -> Vec<Job> {
         let mut dropped = Vec::new();
-        self.queue.lock().unwrap().retain(|j| {
-            let k = keep(j);
-            if !k {
-                dropped.push(j.clone());
+        let mut q = self.queue.lock().unwrap();
+        let mut kept: Vec<(usize, Job)> = Vec::with_capacity(q.len());
+        for j in q.drain(..) {
+            match rank(&j) {
+                Some(r) => kept.push((r, j)),
+                None => dropped.push(j),
             }
-            k
-        });
+        }
+        kept.sort_by_key(|k| k.0);
+        q.extend(kept.into_iter().map(|k| k.1));
         dropped
     }
 

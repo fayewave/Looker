@@ -1,3 +1,9 @@
+3.1.218.0 2026-12-15
+- Dragging a selection rectangle over a long list stays smooth, because each move now only changes the rows that came into it or left it.
+- Folders with many files scroll a little faster, as the date columns' text is kept instead of formatted again every frame.
+- Icons and thumbnails for what's on screen load first, and icons you haven't seen in a while no longer stay in memory.
+- Various bug fixes.
+
 3.1.217.0 2026-12-15
 - Settings uses much less processor time while it's open, because the blurred window behind it is kept instead of redrawn every frame.
 - Playing a sound file draws the window only as its playhead moves, which cuts the processor time it takes by about four fifths.
