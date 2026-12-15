@@ -547,9 +547,6 @@ impl App {
                             | Hit::TextMenuBar(_)
                             | Hit::VideoPlay
                             | Hit::VideoStop
-                            | Hit::AudioPrev
-                            | Hit::AudioNext
-                            | Hit::AudioLoop
                             | Hit::VideoSeek
                             | Hit::VideoMute
                             | Hit::VideoVolume
@@ -976,7 +973,7 @@ impl App {
                         Some(Hit::TextTabClose(i)) => self.text_close_tab(i as usize),
                         Some(Hit::TextTabNew) => self.text_new_tab(),
                         Some(Hit::TextMenuBar(k)) => self.text_menubar_click(k),
-                        Some(h @ (Hit::VideoPlay | Hit::VideoStop | Hit::AudioPrev | Hit::AudioNext | Hit::AudioLoop | Hit::VideoMute | Hit::VideoSettings | Hit::VideoTime | Hit::VideoFullscreen)) => self.video_bar_click(h),
+                        Some(h @ (Hit::VideoPlay | Hit::VideoStop | Hit::VideoMute | Hit::VideoSettings | Hit::VideoTime | Hit::VideoFullscreen)) => self.video_bar_click(h),
                             Some(Hit::ModelCube) if (x - self.press_at.0).abs() + (y - self.press_at.1).abs() <= 4.0 => self.view_cube_click(x, y),
                             _ => {}
                         }

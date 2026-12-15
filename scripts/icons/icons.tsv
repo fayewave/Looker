@@ -68,8 +68,6 @@ E81C	history	l
 E838	folder-open	l	Open a folder
 E840	bookmark	f	A bookmark
 E890	eye	l	Viewer, hidden files
-E892	skip-back	l
-E893	skip-forward	l
 E894	x	l	Clear
 E896	download	l
 E89A	columns-3	l	Columns

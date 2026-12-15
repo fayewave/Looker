@@ -1,6 +1,6 @@
-//! An audio file on screen, after VEIL Transient's waveform tab: the cover large (or a placeholder), the title and who
-//! made it under it, and the waveform below across the photo's area, above the controls bar (app/video.rs, which
-//! plays it through `Engine::Audio`).
+//! An audio file on screen, after VEIL Transient's waveform tab: the cover large (or a placeholder), the title, who made
+//! it and the format under it, and the waveform below across the photo's area, above the video player's own bar at
+//! the bottom (app/video.rs, which plays it through `Engine::Audio`).
 //!
 //! The waveform (waveform.rs fills it in as it reads): one lane per channel, each the min/max envelope mirrored about
 //! its centre with the RMS inside it, what's played in the accent; a ruler of times above, the playhead, a ghost
@@ -17,8 +17,14 @@ use super::video::Engine;
 use super::*;
 use crate::waveform::{BINS, FFT, Scan};
 
-/// Off the photo area's edges.
+/// Off the photo area's top.
 const PAD: f32 = 24.0;
+/// Off its sides: the player bar's margin, so the lanes line up with the bar under them.
+const BAR_MARGIN: f32 = 12.0;
+/// The lines under the cover: the title, who made it, and the format with the loudness.
+const TITLE_H: f32 = 26.0;
+const BYLINE_H: f32 = 20.0;
+const FORMAT_H: f32 = 18.0;
 /// The row above the ruler (the region, the zoom, the mode toggle), the ruler, and the scrollbar under the lanes.
 const ROW_H: f32 = 26.0;
 const RULER_H: f32 = 20.0;
@@ -108,11 +114,6 @@ fn ruler_label(secs: f64, step: f64) -> String {
 }
 
 /// "1:05.42": a position to the hundredth.
-/// The audio bar's clock: "3:19.400".
-pub(super) fn precise_us(us: i64) -> String {
-    precise(us.max(0) as f64 / 1e6)
-}
-
 fn precise(secs: f64) -> String {
     let secs = secs.max(0.0);
     let h = (secs / 3600.0).floor() as i64;
@@ -325,8 +326,10 @@ impl App {
         let a = self.audio_view.as_ref()?;
         let mut area = self.image_area();
         let w = area.right - area.left;
-        // Under the bar across the top (VEIL Transient's).
-        area.top += video::AUDIO_BAR_H + 12.0;
+        // Above the player's bar at the bottom, kept clear as a video keeps it (the band ends the bar's margin
+        // above it).
+        area.bottom += self.preview_pad() - video::bar_band(w);
+        area.top += PAD - 12.0;
         let h = area.bottom - area.top;
         if w < 120.0 || h < 120.0 {
             return None;
@@ -334,16 +337,17 @@ impl App {
         let has_art = a.art_px.is_some() || a.art_job.is_some();
         let lanes_share = if has_art { 0.34 } else { 0.5 };
         let wave_h = (h * lanes_share).clamp(110.0, if has_art { 300.0 } else { 380.0 }).min(h - 40.0);
-        let left = area.left + PAD;
-        let right = area.right - PAD;
-        let bottom = area.bottom - 4.0;
+        // Lined up with the bar's edges under it.
+        let left = area.left + (BAR_MARGIN - self.left_inset()).max(0.0);
+        let right = area.right - (BAR_MARGIN - self.right_inset()).max(0.0);
+        let bottom = area.bottom;
         let scroll = rect(left, bottom - SCROLL_H, right - left, SCROLL_H);
         let top = bottom - wave_h;
         let row = rect(left, top, right - left, ROW_H);
         let ruler = rect(left, row.bottom + 2.0, right - left, RULER_H);
         let lanes = D2D_RECT_F { left, top: ruler.bottom, right, bottom: scroll.top - SCROLL_GAP };
         // The cover and the text under it, centred in what's left.
-        let text_h = 32.0;
+        let text_h = 12.0 + TITLE_H + BYLINE_H + FORMAT_H;
         let room = top - 16.0 - (area.top + 12.0);
         let side = if has_art { (room - text_h).min(right - left).min(560.0).max(0.0) } else { (room - text_h).clamp(0.0, 132.0) };
         let block = side + text_h;
@@ -393,19 +397,19 @@ impl App {
         true
     }
 
-    /// The audio bar's two lines: the title (the tag, else the file's name), and who made it with the format
-    /// and the loudness.
-    pub(super) fn audio_title_lines(&self) -> (String, String) {
+    /// The lines under the cover: the title (the tag, else the file's name), who made it, and the format with the
+    /// loudness.
+    fn audio_title_lines(&self) -> (String, String, String) {
         let stem = self.current_path().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let mut parts = Vec::new();
-        let title = match self.player_ref().and_then(Engine::audio_ref) {
+        let (title, byline) = match self.player_ref().and_then(Engine::audio_ref) {
             Some(p) => {
                 if let Some(f) = p.facts.as_ref() {
                     parts.push(crate::imaging::audio::format_line(f));
                 }
-                if p.tags.title.is_empty() { stem } else { p.tags.title.clone() }
+                (if p.tags.title.is_empty() { stem } else { p.tags.title.clone() }, p.tags.byline())
             }
-            None => stem,
+            None => (stem, String::new()),
         };
         if let Some(loud) = self.audio_view.as_ref().and_then(|a| a.scan.data().loudness) {
             if let Some(i) = loud.integrated {
@@ -413,7 +417,7 @@ impl App {
             }
             parts.push(format!("Peak {:.1} dB", loud.peak).replace('-', "\u{2212}"));
         }
-        (title, parts.join("  \u{b7}  "))
+        (title, byline, parts.join("  \u{b7}  "))
     }
 
     /// Everything else, in the UI layer.
@@ -447,17 +451,18 @@ impl App {
                 g.text(&[0xEC4F], &g.fonts.hero_icons, l.art, rgb(t.placeholder), Align::Center);
             }
         }
-        let (_title, byline, mut _line) = match self.player_ref().and_then(Engine::audio_ref) {
-            Some(p) => {
-                let stem = self.current_path().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                let title = if p.tags.title.is_empty() { stem } else { p.tags.title.clone() };
-                (title, p.tags.byline(), p.facts.as_ref().map(crate::imaging::audio::format_line).unwrap_or_default())
-            }
-            None => (self.current_path().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), String::new(), String::new()),
-        };
+        let (title, byline, format) = self.audio_title_lines();
         let tr = l.title;
+        let tw = tr.right - tr.left;
+        let mut y = tr.top;
+        g.text(&wide(&title), &g.fonts.title, rect(tr.left, y, tw, TITLE_H), rgb(t.text), Align::Center);
+        y += TITLE_H;
         if !byline.is_empty() {
-            g.text(&wide(&byline), &g.fonts.body, rect(tr.left, tr.top, tr.right - tr.left, 18.0), rgb(t.label), Align::Center);
+            g.text(&wide(&byline), &g.fonts.body, rect(tr.left, y, tw, BYLINE_H), rgb(t.label), Align::Center);
+            y += BYLINE_H;
+        }
+        if !format.is_empty() {
+            g.text_tabular(&wide(&format), &g.fonts.caption, rect(tr.left, y, tw, FORMAT_H), rgb(t.label), Align::Center);
         }
 
         // The row: the region (with a clear button) or the zoom on the left, the mode on the right.

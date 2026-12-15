@@ -499,10 +499,6 @@ enum Hit {
     TextTabClose(u16),
     TextTabNew,
     TextMenuBar(u8),
-    /// The audio bar's previous and next file, and Loop.
-    AudioPrev,
-    AudioNext,
-    AudioLoop,
     /// The 3D view's cube (which face: worked out from the point).
     ModelCube,
     /// A document's find bar (app/docfind.rs): the bar, its box, its buttons (0 previous, 1 next, 2 close).

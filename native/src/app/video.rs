@@ -316,17 +316,7 @@ struct BarLayout {
     stop: Option<D2D_RECT_F>,
     /// A motion photo's Motion toggle, at the far left (back to photo mode).
     motion: Option<D2D_RECT_F>,
-    /// An audio file's bar only (VEIL Transient's, at the top): previous and next file, Loop, the title and format
-    /// lines on the left, and the time on the right.
-    prev: Option<D2D_RECT_F>,
-    next: Option<D2D_RECT_F>,
-    looping: Option<D2D_RECT_F>,
-    title: Option<D2D_RECT_F>,
-    clock: Option<D2D_RECT_F>,
 }
-
-/// The audio bar's height: the title and format lines, the seek bar, the buttons.
-pub(super) const AUDIO_BAR_H: f32 = 12.0 + 40.0 + 6.0 + 18.0 + 4.0 + BAR_BTN + 10.0;
 
 /// The bar's timecode: minutes, seconds and the picture within the second, "01:05:12", or "1:02:03:12" for a video
 /// an hour or longer (to see each picture while stepping through). `fps` 0: no pictures part.
@@ -1143,10 +1133,9 @@ impl App {
         self.bar_layout(g).map(|l| (l.bar, l.radius))
     }
 
+    /// A video's bar, and an audio file's too (the same bar at the bottom; it was across the top,
+    /// after VEIL Transient's, with previous, next and Loop buttons and a big clock).
     fn bar_layout(&self, g: &Gfx) -> Option<BarLayout> {
-        if self.audio_shown() {
-            return self.audio_bar_layout(g);
-        }
         // Its own margin off the status row, not the photo's pad as well (its band spaces the video off it).
         let mut a = self.image_area();
         a.bottom += self.preview_pad();
@@ -1224,65 +1213,7 @@ impl App {
         let cy = y + btn / 2.0;
         let track = rect(tl, cy - SLIDER_H / 2.0, (tr - tl).max(1.0), SLIDER_H);
         let seek = rect(tl - 6.0, bar.top, (tr - tl).max(1.0) + 12.0, h);
-        Some(BarLayout { bar, radius: (h / 2.0).min(10.0), play, times, track, seek, mute, volume, settings, full, stop, motion, prev: None, next: None, looping: None, title: None, clock: None })
-    }
-
-    /// An audio file's bar, as VEIL Transient's: across the top of the photo area, the title and format top left and
-    /// the time top right, the seek bar the whole width under them, then previous, play, stop, next and Loop on
-    /// the left and the speaker with the volume on the right.
-    fn audio_bar_layout(&self, g: &Gfx) -> Option<BarLayout> {
-        let a = self.image_area();
-        let margin = 12.0;
-        let (ml, mr) = ((margin - self.left_inset()).max(0.0), (margin - self.right_inset()).max(0.0));
-        let x = g.snap(a.left + ml);
-        let w = g.snap(a.right - mr) - x;
-        if w < 200.0 || a.bottom - a.top < AUDIO_BAR_H + 40.0 {
-            return None;
-        }
-        let bar = rect(x, g.snap(a.top), w, AUDIO_BAR_H);
-        let pad = 14.0;
-        let btn = BAR_BTN;
-        let (l, r) = (bar.left + pad, bar.right - pad);
-        let clock_w = 150.0;
-        let clock = rect(r - clock_w, bar.top + 12.0, clock_w, 40.0);
-        let title = rect(l, bar.top + 12.0, (clock.left - 16.0 - l).max(0.0), 40.0);
-        let cy = clock.bottom + 6.0 + 9.0;
-        let track = rect(l, cy - SLIDER_H / 2.0, r - l, SLIDER_H);
-        let seek = rect(l - 6.0, cy - 9.0, r - l + 12.0, 18.0);
-        let y = cy + 9.0 + 4.0;
-        let mut at = l;
-        let mut next_btn = |gap: f32| {
-            let b = rect(at, y, btn, btn);
-            at += btn + gap;
-            b
-        };
-        let prev = next_btn(4.0);
-        let play = next_btn(4.0);
-        let stop = next_btn(4.0);
-        let next = next_btn(12.0);
-        let looping = next_btn(0.0);
-        let volume = rect(r - VOLUME_W - 40.0, y, VOLUME_W + 40.0, btn);
-        let mute = rect(volume.left - 4.0 - btn, y, btn, btn);
-        let fits = mute.left > looping.right + 8.0;
-        Some(BarLayout {
-            bar,
-            radius: 10.0,
-            play: Some(play),
-            times: None,
-            track,
-            seek,
-            mute: fits.then_some(mute),
-            volume: fits.then_some(volume),
-            settings: None,
-            full: None,
-            stop: Some(stop),
-            prev: Some(prev),
-            next: Some(next),
-            looping: Some(looping),
-            title: Some(title),
-            clock: Some(clock),
-            motion: None,
-        })
+        Some(BarLayout { bar, radius: (h / 2.0).min(10.0), play, times, track, seek, mute, volume, settings, full, stop, motion })
     }
 
     /// Stop: paused, back at the start.
@@ -1377,29 +1308,6 @@ impl App {
         if let Some(r) = l.stop {
             let fg = button(self, Hit::VideoStop, r, ui::Kind::Standard);
             g.text(&[0xE71A], &g.fonts.icons, r, fg, Align::Center);
-        }
-        if let Some(r) = l.prev {
-            let fg = button(self, Hit::AudioPrev, r, ui::Kind::Standard);
-            g.text(&[0xE892], &g.fonts.icons, r, fg, Align::Center);
-        }
-        if let Some(r) = l.next {
-            let fg = button(self, Hit::AudioNext, r, ui::Kind::Standard);
-            g.text(&[0xE893], &g.fonts.icons, r, fg, Align::Center);
-        }
-        if let Some(r) = l.looping {
-            let on = self.player_ref().is_some_and(|p| p.looping());
-            let fg = button(self, Hit::AudioLoop, r, ui::Kind::Toggle(on));
-            g.text(&[0xE8EE], &g.fonts.icons, r, fg, Align::Center);
-        }
-        if let Some(r) = l.title {
-            let (title, line) = self.audio_title_lines();
-            g.text(&wide(&title), &g.fonts.title, rect(r.left, r.top, r.right - r.left, 22.0), rgb(raised.text), Align::Left);
-            g.text_tabular(&wide(&line), &g.fonts.caption, rect(r.left, r.top + 22.0, r.right - r.left, 16.0), rgb(raised.label), Align::Left);
-        }
-        if let Some(r) = l.clock {
-            let now = if ended { dur } else { pos };
-            g.text_tabular(&wide(&super::audio::precise_us(now)), &g.fonts.title, rect(r.left, r.top, r.right - r.left, 22.0), rgb(raised.text), Align::Right);
-            g.text_tabular(&wide(&format!("of {}", super::audio::precise_us(dur))), &g.fonts.caption, rect(r.left, r.top + 22.0, r.right - r.left, 16.0), rgb(raised.label), Align::Right);
         }
 
         let long = dur >= 3_600_000_000;
@@ -1510,7 +1418,7 @@ impl App {
         }
 
         // Over the seek bar: the time there, and a picture of it once the preview decoder has one.
-        if live && over && dur > 0 && !audio {
+        if live && over && dur > 0 {
             let mx = if scrubbing { px } else { self.mouse.0.clamp(l.track.left, l.track.right) };
             let at = if scrubbing { pos } else { (((mx - l.track.left) / (l.track.right - l.track.left).max(1.0)) as f64 * dur as f64) as i64 };
             self.draw_seek_preview(g, &l, mx, at, long);
@@ -1719,9 +1627,6 @@ impl App {
         match h {
             Hit::VideoPlay => self.video_toggle_play(),
             Hit::VideoStop => self.video_stop(),
-            Hit::AudioPrev => self.step(-1),
-            Hit::AudioNext => self.step(1),
-            Hit::AudioLoop => self.toggle_video_loop(),
             Hit::VideoMute => self.toggle_mute(),
             Hit::VideoFullscreen => self.toggle_fullscreen(),
             Hit::VideoSettings => self.toggle_settings_menu(),
@@ -2063,7 +1968,7 @@ fn chapter_label(c: &Chapter, i: usize, at: &str) -> String {
 
 /// The bar's own hits: the pointer over them keeps it up, and the photo's clicks and drags don't apply.
 pub(super) fn is_bar_hit(h: Hit) -> bool {
-    matches!(h, Hit::VideoBar | Hit::VideoPlay | Hit::VideoStop | Hit::AudioPrev | Hit::AudioNext | Hit::AudioLoop | Hit::VideoSeek | Hit::VideoMute | Hit::VideoVolume | Hit::VideoSettings | Hit::VideoTime | Hit::VideoFullscreen)
+    matches!(h, Hit::VideoBar | Hit::VideoPlay | Hit::VideoStop | Hit::VideoSeek | Hit::VideoMute | Hit::VideoVolume | Hit::VideoSettings | Hit::VideoTime | Hit::VideoFullscreen)
 }
 
 #[cfg(test)]
