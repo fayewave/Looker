@@ -1,3 +1,6 @@
+3.1.205.0 2026-12-15
+- Various bug fixes.
+
 3.1.204.0 2026-12-15
 - Clicking a photo now hides the toolbar, panels and status bar by default, and another click brings them back. You can turn this off in Settings > Viewer.
 
