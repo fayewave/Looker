@@ -1430,7 +1430,7 @@ impl App {
         // Part of the window's side (Looker is a file explorer first): no margin on the left or at
         // the bottom, only under the title bar and beside the photo. (Its left side used to move a third of a pull at
         // the sticky line; attached to the window's edge it stays.)
-        // Up to the window's top too (2026-11-16): its tabs are the title bar's row.
+        // Up to the window's top too: its tabs are the title bar's row.
         // The preview under the list: the explorer is the whole window (the preview is cut out of its list side).
         if self.preview_below() {
             let (ww, _) = self.size_dip();
