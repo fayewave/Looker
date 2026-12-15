@@ -986,6 +986,7 @@ impl App {
             item(Action::NewTab, 0xE710, "New tab", Some("Ctrl+T"), true),
             item(Action::CloseTab, 0xE711, "Close tab", Some("Ctrl+W"), n > 1 || self.dual_on()),
             item(Action::CloseOtherTabs, 0xE711, "Close other tabs", None, n > 1),
+            item(Action::ReopenClosedTab, 0xE7A7, "Reopen closed tab", Some("Ctrl+Shift+T"), !self.explorer.closed_tabs.is_empty()),
             item(Action::MoveTabToWindow, 0xE78B, "Move to new window", None, n > 1),
             Entry::Separator,
         ];
@@ -1273,6 +1274,7 @@ impl App {
             }
             (Action::CloseTab, MenuKind::Tab(i)) => self.close_tab(i),
             (Action::CloseOtherTabs, MenuKind::Tab(i)) => self.close_other_tabs(i),
+            (Action::ReopenClosedTab, _) => self.reopen_closed_tabs(),
             (Action::OpenInNewTab, _) => {
                 if let Some(f) = first.filter(|f| f.is_dir()) {
                     self.new_tab(Some(Place::Folder(f)));

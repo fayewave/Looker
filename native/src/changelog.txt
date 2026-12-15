@@ -1,3 +1,8 @@
+3.1.214.0 2026-12-15
+- Ctrl+Shift+T reopens the tab you closed last, back where it was, as in a web browser. After Close other tabs it brings them all back, and the tab menu has a Reopen closed tab item too.
+- When you let go of a selection rectangle, it now fades away from the corner under the pointer to the corner across from it.
+- Various bug fixes.
+
 3.1.213.0 2026-12-15
 - Very large folders scroll and filter much faster: in a folder of 100,000 files, scrolling now keeps up with a 360 Hz screen, and each letter typed into the filter takes a few milliseconds.
 - When search results stream in, or a column read from the files (such as Date taken) sorts or filters a big folder, the list updates a few times a second instead of after every small batch, so the window stays responsive.

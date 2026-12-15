@@ -684,7 +684,8 @@ pub(super) struct Explorer {
     pub(super) marquee: Option<Marquee>,
     /// The selection rectangle as last drawn, and, let go, it fading out from when (`App::draw_marquee`).
     pub(super) marquee_shown: Option<D2D_RECT_F>,
-    pub(super) marquee_fade: Option<(D2D_RECT_F, std::time::Instant)>,
+    /// Let go: the rectangle, when, and its corner nearest the pointer, where the fade starts.
+    pub(super) marquee_fade: Option<(D2D_RECT_F, std::time::Instant, (f32, f32))>,
     pub(super) list_geom: Option<(D2D_RECT_F, f32, (f32, f32))>,
     /// The list's visible area as last drawn (above the floating bar): a drag over it drops into the folder showing,
     /// and it's what lights up then, as VEIL Transient's list does.
@@ -742,6 +743,9 @@ pub(super) struct Explorer {
     pub(super) tabs: Vec<TabState>,
     pub(super) active_tab: usize,
     next_tab_id: u64,
+    /// Tabs closed, newest last, for Ctrl+Shift+T (2026-12-15, as Chrome's): each entry is one closing, the
+    /// tabs it took with where each stood, so "Close other tabs" comes back all at once.
+    pub(super) closed_tabs: Vec<Vec<(usize, TabState)>>,
     tabs_loaded: bool,
     /// The tab strip's motion, drag and tooltips (tabstrip.rs).
     pub(super) strip: super::tabstrip::TabStrip,
@@ -792,6 +796,17 @@ pub(super) struct Explorer {
 }
 
 impl Explorer {
+    /// Keeps tabs just closed for Ctrl+Shift+T, the last 25 closings.
+    fn remember_closed(&mut self, gone: Vec<(usize, TabState)>) {
+        if gone.is_empty() {
+            return;
+        }
+        self.closed_tabs.push(gone);
+        if self.closed_tabs.len() > 25 {
+            self.closed_tabs.remove(0);
+        }
+    }
+
     /// Closes the crumb popup (whichever way: a press elsewhere, Escape, going somewhere), fading out as the menus
     /// do (`App::draw_crumb_popup`). Whether it was open.
     pub(super) fn fade_path_edit(&mut self) -> bool {
@@ -903,6 +918,7 @@ impl Explorer {
             tabs: vec![TabState::default()],
             active_tab: 0,
             next_tab_id: 1,
+            closed_tabs: Vec::new(),
             tabs_loaded: false,
             strip: Default::default(),
             side_drag: None,
@@ -4617,17 +4633,21 @@ impl App {
         if n <= 1 || i >= n {
             return;
         }
+        if i == self.explorer.active_tab {
+            // Its live state goes with it, for Ctrl+Shift+T.
+            self.park_tab();
+        }
         let e = &mut self.explorer;
         e.strip.animate();
         let id = e.tabs[i].id;
         e.strip.pos.remove(&id);
+        let gone = e.tabs.remove(i);
+        e.remember_closed(vec![(i, gone)]);
         if i == e.active_tab {
             // Its right neighbour comes to the front, else its left.
-            e.tabs.remove(i);
             let heir = i.min(e.tabs.len() - 1);
             self.unpark_tab(heir);
         } else {
-            e.tabs.remove(i);
             if i < e.active_tab {
                 e.active_tab -= 1;
             }
@@ -4643,11 +4663,47 @@ impl App {
         self.switch_tab(keep);
         let e = &mut self.explorer;
         let id = e.tabs[e.active_tab].id;
-        e.tabs.retain(|t| t.id == id);
+        let gone: Vec<(usize, TabState)> = std::mem::take(&mut e.tabs).into_iter().enumerate().filter_map(|(i, t)| {
+            if t.id == id {
+                e.tabs.push(t);
+                None
+            } else {
+                Some((i, t))
+            }
+        }).collect();
+        e.remember_closed(gone);
         e.active_tab = 0;
         e.strip.pos.retain(|k, _| *k == id);
         self.save_tabs();
         self.invalidate();
+    }
+
+    /// Ctrl+Shift+T: the tabs closed last come back where they stood (2026-12-15, as Chrome's). One tab comes
+    /// to the front; several (Close other tabs) come back behind the one in front.
+    pub(super) fn reopen_closed_tabs(&mut self) {
+        let Some(group) = self.explorer.closed_tabs.pop() else { return };
+        let single = group.len() == 1;
+        if single {
+            self.park_tab();
+        }
+        let e = &mut self.explorer;
+        e.strip.animate();
+        let mut last = e.active_tab;
+        // Ascending, each at its old index, so they slot back between the tabs as they were.
+        for (i, t) in group {
+            let at = i.min(e.tabs.len());
+            e.tabs.insert(at, t);
+            if at <= e.active_tab && !single {
+                e.active_tab += 1;
+            }
+            last = at;
+        }
+        if single {
+            self.unpark_tab(last);
+        } else {
+            self.save_tabs();
+            self.invalidate();
+        }
     }
 
     /// Ctrl+Tab and Ctrl+Shift+Tab: the next tab, or the one before, round the strip.
@@ -5453,10 +5509,17 @@ impl App {
 
     /// Let go of the rectangle: true when it selected (not a click, which picks or clears as before).
     pub(super) fn marquee_release(&mut self) -> bool {
-        let active = self.explorer.marquee.take().is_some_and(|m| m.active);
+        let m = self.explorer.marquee.take();
+        let active = m.as_ref().is_some_and(|m| m.active);
         if active {
-            // It fades out where it was last drawn (`draw_marquee`).
-            self.explorer.marquee_fade = self.explorer.marquee_shown.take().map(|r| (r, std::time::Instant::now()));
+            // It fades out where it was last drawn (`draw_marquee`), from the corner the pointer let go of to the
+            // one across from it.
+            let (px, py) = m.map_or((0.0, 0.0), |m| m.pointer);
+            self.explorer.marquee_fade = self.explorer.marquee_shown.take().map(|r| {
+                let x = if (px - r.left).abs() < (px - r.right).abs() { r.left } else { r.right };
+                let y = if (py - r.top).abs() < (py - r.bottom).abs() { r.top } else { r.bottom };
+                (r, std::time::Instant::now(), (x, y))
+            });
             self.invalidate();
         }
         active
@@ -6040,6 +6103,10 @@ impl App {
             }
             VK_T if ctrl && !shift && self.explorer_shown() => {
                 self.new_tab(None);
+                return Some(LRESULT(0));
+            }
+            VK_T if ctrl && shift && self.explorer_shown() => {
+                self.reopen_closed_tabs();
                 return Some(LRESULT(0));
             }
             VK_W if ctrl && self.explorer_shown() && (self.explorer.tabs.len() > 1 || self.dual_on()) => {

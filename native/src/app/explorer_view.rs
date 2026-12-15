@@ -18,7 +18,8 @@ use crate::shell_icons;
 pub(super) fn row_h() -> f32 { crate::gfx::tsr(26.0) }
 const NAV: f32 = 28.0;
 /// How long a let-go selection rectangle takes to fade out.
-const MARQUEE_FADE: f32 = 0.18;
+/// takes to sweep away (a touch longer than the plain fade it was, 0.18 s, so the sweep reads).
+const MARQUEE_FADE: f32 = 0.28;
 /// The nav rows' height under a pane's tab strip: the crumbs' row and the floating command bar (`draw_nav`).
 pub(super) const NAV_ROWS: f32 = 6.0 + NAV + 4.0 + BAR_H;
 /// The tab strip's height (VEIL Transient's).
@@ -44,6 +45,12 @@ pub(super) const FILTER_TEXT_X: f32 = 25.0;
 const FILTER_W: f32 = 260.0;
 const FILTER_MIN: f32 = 140.0;
 const FILTER_GAP: f32 = 8.0;
+
+/// How dark the command row's shadow is (the command bar and the filter box): fainter on the light themes, Paper and
+/// Light (too strong there).
+fn cmd_row_shadow() -> f32 {
+    if theme::t().dark { 1.0 } else { 0.5 }
+}
 
 /// Where the filter's text goes in its box `fr` (the whole box is the text box: `draw_filter_box`).
 pub(super) fn filter_text_rect(fr: D2D_RECT_F) -> D2D_RECT_F {
@@ -475,12 +482,20 @@ impl App {
             self.explorer.marquee_shown = Some(r);
             self.explorer.marquee_fade = None;
             paint(r, 1.0);
-        } else if let Some((r, at)) = self.explorer.marquee_fade {
+        } else if let Some((r, at, from)) = self.explorer.marquee_fade {
             let p = at.elapsed().as_secs_f32() / MARQUEE_FADE;
             if p >= 1.0 {
                 self.explorer.marquee_fade = None;
             } else {
-                paint(r, 1.0 - crate::motion::ease_out(p));
+                // A soft edge sweeps from the corner let go of to the one across, wiping the rectangle away behind it
+                // (as though it's let go of).
+                const SOFT: f32 = 0.5;
+                let to = (r.left + r.right - from.0, r.top + r.bottom - from.1);
+                let front = -SOFT + (1.0 + SOFT) * crate::motion::ease_out(p);
+                let bounds = D2D_RECT_F { left: r.left - 2.0, top: r.top - 2.0, right: r.right + 2.0, bottom: r.bottom + 2.0 };
+                g.push_sweep_layer(bounds, from, to, front, SOFT);
+                paint(r, 1.0);
+                g.pop_layer();
             }
         }
     }
@@ -680,7 +695,7 @@ impl App {
         let t = theme::t();
         {
             self.hits.add(Hit::ExplorerCard, cmd_bar);
-            ui::shadow(g, cmd_bar, 9.0);
+            ui::shadow_faded(g, cmd_bar, 9.0, cmd_row_shadow());
             ui::surface(g, cmd_bar, 9.0, rgb(t.pane), theme::glass_pane());
             g.copy_blend(|| ui::stroke(g, cmd_bar, 9.0, ui::glass_line(t.divider)));
         }
@@ -1371,7 +1386,7 @@ impl App {
         let active = self.fades.get(Hit::FilterActive, has_text && !focused);
         // The command bar's own surface, shadow and edge beside it; the accent ring with the keys,
         // fainter while it filters without them, and a ghost wash under the pointer.
-        ui::shadow(g, fr, 9.0);
+        ui::shadow_faded(g, fr, 9.0, cmd_row_shadow());
         ui::surface(g, fr, 9.0, rgb(t.pane), theme::glass_pane());
         g.copy_blend(|| ui::stroke(g, fr, 9.0, ui::glass_line(t.divider)));
         let wash = hover * (1.0 - lit) * 0.5;
