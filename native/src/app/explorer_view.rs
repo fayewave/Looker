@@ -62,6 +62,11 @@ const SIDE_SETTINGS_MIN: f32 = 140.0;
 /// The Settings button at the foot of the sidebar `side`: a square at its left (no label),
 /// `open` from 0 (folded to its strip: 32 DIPs, as the strip's icons) to 1 (open: the counts bar's height,
 /// `BAR_MARGIN` in, level with it).
+/// Folders, files and their bytes among `rows` (the status bar's counts), in one pass.
+fn tally<'a>(rows: impl Iterator<Item = &'a explorer::Row>) -> (usize, usize, u64) {
+    rows.fold((0, 0, 0), |(d, f, b), r| if r.is_folder() { (d + 1, f, b + r.size) } else { (d, f + 1, b + r.size) })
+}
+
 fn side_settings_rect(side: D2D_RECT_F, open: f32) -> D2D_RECT_F {
     let folded = 32.0;
     let h = folded + (BAR_H - folded) * open;
@@ -998,7 +1003,7 @@ impl App {
                 }
             }
             let tag = self.explorer.tags.get(&r.path);
-            let meta = self.explorer.meta.get(&explorer::norm(&r.path)).cloned();
+            let meta = explorer::with_norm(&r.path, |k| self.explorer.meta.get(k).cloned());
             for c in &cols {
                 let (x, w) = (c.x, c.w);
                 if c.dragged {
@@ -1433,15 +1438,19 @@ impl App {
     /// then their size; with several selected, those; with a filter on, how many of the folder's show.
     pub(super) fn explorer_status(&self) -> Vec<(Option<u16>, String)> {
         let e = &self.explorer;
-        let rows: Vec<&explorer::Row> = e.view.iter().map(|&i| &e.rows[i]).collect();
-        let sel: Vec<&&explorer::Row> = rows.iter().filter(|r| e.is_selected(&r.path)).collect();
+        // Drawn every frame: no lists of rows, and the selection looked at only when there's more than one (it ran
+        // every row through `is_selected` each frame, 7 ms in a 100,000-file folder).
+        let rows = || e.view.iter().map(|&i| &e.rows[i]);
+        let picked = || rows().filter(|r| e.is_selected(&r.path));
+        let several = e.selected.len() > 1 && picked().nth(1).is_some();
         let mut out = Vec::new();
-        let counted: Vec<&explorer::Row> = if sel.len() > 1 {
-            out.push((Some(0xE73Au16), format!("{} selected", sel.len())));
-            sel.into_iter().copied().collect()
+        let (folders, files, bytes) = if several {
+            let tally = tally(picked());
+            out.push((Some(0xE73Au16), format!("{} selected", tally.0 + tally.1)));
+            tally
         } else {
-            if rows.len() < e.rows.len() {
-                out.push((Some(0xE71Cu16), format!("{} of {}", rows.len(), e.rows.len())));
+            if e.view.len() < e.rows.len() {
+                out.push((Some(0xE71Cu16), format!("{} of {}", e.view.len(), e.rows.len())));
             }
             // A search still walking (`search.rs`), or stopped at its cap.
             if let Some(s) = e.search.as_ref().filter(|_| matches!(e.place, Some(Place::Search(..)))) {
@@ -1463,11 +1472,8 @@ impl App {
             if e.search_fields && e.search_unread > 0 {
                 out.push((Some(0xE72Cu16), format!("Reading {}", e.search_unread)));
             }
-            rows
+            tally(rows())
         };
-        let folders = counted.iter().filter(|r| r.is_folder()).count();
-        let files = counted.len() - folders;
-        let bytes: u64 = counted.iter().map(|r| r.size).sum();
         if files > 0 || folders == 0 {
             out.push((Some(0xE7C3), files.to_string()));
         }

@@ -806,7 +806,7 @@ impl App {
                     wanted_meta.push((r.path.clone(), r.stamp, r.cloud));
                 }
             }
-            let meta = self.explorer.meta.get(&explorer::norm(&r.path)).cloned();
+            let meta = explorer::with_norm(&r.path, |k| self.explorer.meta.get(k).cloned());
             let ib = rect(row.left + 6.0, row.top + (rh - icon_h) / 2.0, icon_w, icon_h);
             self.draw_row_icon(g, &r, ib, false, faded, meta.as_ref());
             // A folder's chevron at the end.

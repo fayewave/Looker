@@ -1022,6 +1022,9 @@ pub struct App {
     /// The window's icon, the place's (taskicon.rs).
     task_icon: taskicon::TaskIcon,
     beam_ticking: bool,
+    /// `TIMER_RESORT` is set (`resort_soon`), and how long the last sort-and-filter pass of streamed rows took.
+    resort_timer: bool,
+    resort_cost: std::time::Duration,
     /// Something asked for a frame (`invalidate`) since the last one was drawn.
     frame_asked: std::cell::Cell<bool>,
     /// Only a playing video asked for the next frame (`invalidate_for_video`): WM_PAINT may wait out a vsync
@@ -2216,6 +2219,8 @@ fn open_window(o: Opening) -> Option<*mut App> {
             star_beam: beam::Beam::for_icons(),
             task_icon: taskicon::TaskIcon::default(),
             beam_ticking: false,
+            resort_timer: false,
+            resort_cost: std::time::Duration::ZERO,
             frame_asked: Default::default(),
             video_frame: Default::default(),
             size_fx: Default::default(),

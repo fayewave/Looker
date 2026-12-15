@@ -894,13 +894,15 @@ impl App {
             }
             None => self.step_switch_fade(&g),
         };
+        // The frame's CPU time, before Present waits for the vsync (`LOOKER_PERF_FRAMES`).
+        let draw_ms = rt0.elapsed().as_secs_f64() * 1e3;
         if let Err(e) = g.end() {
             crate::trace::mark(format!("present failed: {e}"));
         }
         self.present_menu_popup(&g);
         lap("ended");
         if crate::trace::watching() || (crate::trace::perf_on() && std::env::var_os("LOOKER_PERF_FRAMES").is_some()) {
-            crate::trace::perf(format!("frame {:?} {} active={}", self.hwnd.0, if self.view_only { "viewer" } else { "explorer" }, self.active));
+            crate::trace::perf(format!("frame {:?} {} active={} {:.2} ms", self.hwnd.0, if self.view_only { "viewer" } else { "explorer" }, self.active, draw_ms));
         }
         let watched = crate::trace::watching();
         if let Some(&(_, total)) = laps.last().filter(|l| l.1 > 30.0 || (watched && l.1 > 6.0)) {

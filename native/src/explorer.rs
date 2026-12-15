@@ -249,6 +249,45 @@ pub fn norm(p: &Path) -> String {
     p.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase()
 }
 
+/// `hay` lowercased contains `lower` (already lowercase), without lowercasing a copy of an ASCII `hay`: the filter runs
+/// it on every row per keystroke.
+pub fn contains_folded(hay: &str, lower: &str) -> bool {
+    if !hay.is_ascii() {
+        return hay.to_lowercase().contains(lower);
+    }
+    // An ASCII name lowercases to ASCII: a word with anything else in it can't be in it.
+    if !lower.is_ascii() {
+        return false;
+    }
+    let (h, n) = (hay.as_bytes(), lower.as_bytes());
+    n.is_empty() || h.windows(n.len()).any(|w| w.iter().zip(n).all(|(a, b)| a.to_ascii_lowercase() == *b))
+}
+
+/// `f` of [`norm`]`(p)` without allocating for an ASCII path (a reused buffer, lowercased byte for byte, which is
+/// what `norm` gives ASCII): for lookups done per row, per frame (the status bar's selection check normed every row
+/// of a 100,000-file folder each frame, ~7 ms).
+pub fn with_norm<R>(p: &Path, f: impl FnOnce(&str) -> R) -> R {
+    thread_local! {
+        static BUF: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    }
+    let mut bytes = p.as_os_str().as_encoded_bytes();
+    while let [rest @ .., b'\\' | b'/'] = bytes {
+        bytes = rest;
+    }
+    if !bytes.is_ascii() {
+        return f(&norm(p));
+    }
+    BUF.with(|b| match b.try_borrow_mut() {
+        Ok(mut buf) => {
+            buf.clear();
+            buf.extend(bytes.iter().map(|&c| c.to_ascii_lowercase() as char));
+            f(&buf)
+        }
+        // Called again inside `f` (nested lookups): the plain way.
+        Err(_) => f(&norm(p)),
+    })
+}
+
 /// `inner` is `outer` or inside it.
 pub fn within(inner: &Path, outer: &Path) -> bool {
     let (i, o) = (norm(inner), norm(outer));
@@ -2095,6 +2134,23 @@ impl Drop for Watcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn with_norm_is_norm() {
+        for p in [r"C:\Photos\IMG_01.JPG", r"C:\Photos\", "D:/a/B/", r"C:\Ünïcode\ΣΑΣ", r"\\server\Share\x", ""] {
+            let p = Path::new(p);
+            assert_eq!(with_norm(p, str::to_string), norm(p), "{p:?}");
+            // Nested (the buffer's in use): still the same.
+            assert_eq!(with_norm(p, |a| with_norm(p, |b| format!("{a}|{b}"))), format!("{0}|{0}", norm(p)));
+        }
+    }
+
+    #[test]
+    fn contains_folded_is_lowercase_contains() {
+        for (hay, w) in [("IMG_0042.JPG", "img"), ("IMG_0042.JPG", "042.j"), ("IMG_0042.JPG", "x"), ("abc", ""), ("Ünïcode Day", "ünï"), ("Ünïcode", "code"), ("plain", "é"), ("ab", "abc")] {
+            assert_eq!(contains_folded(hay, w), hay.to_lowercase().contains(w), "{hay} {w}");
+        }
+    }
 
     #[test]
     fn type_words_match_rows() {

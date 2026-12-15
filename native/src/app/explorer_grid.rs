@@ -441,7 +441,7 @@ impl App {
             }
             let faded = if r.hidden || self.explorer.is_cut(&r.path) { ui::FADED } else { 1.0 };
             let ink = |c: u32| gfx::rgba(c, faded);
-            let meta = self.explorer.meta.get(&explorer::norm(&r.path)).cloned();
+            let meta = explorer::with_norm(&r.path, |k| self.explorer.meta.get(k).cloned());
             let renaming = self.explorer.rename.as_ref().is_some_and(|(p, _)| explorer::same_path(p, &r.path));
             // Where the picture and the name go in this view.
             let (ib, name_r, more) = match layout {

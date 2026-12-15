@@ -54,6 +54,9 @@ pub(super) const TIMER_SHELL_AGAIN_2: usize = 44;
 /// A drive, disc, phone or mapped drive came or went (WM_DEVICECHANGE): the drives are read again once Windows has
 /// been quiet this long (`devices_changed_due`), since one plug-in sends a burst of messages.
 pub(super) const TIMER_DEVICES: usize = 46;
+/// Rows streaming in (search results, details for a lazy column's sort or a field filter): the list sorts and
+/// filters again once per wait (`App::resort_soon`), not per batch.
+pub(super) const TIMER_RESORT: usize = 48;
 const DEVICES_SETTLE_MS: u32 = 400;
 pub(super) const TIMER_VIEWER_OPEN: usize = 31;
 
@@ -649,6 +652,9 @@ pub(super) struct Explorer {
     pub(super) search_meta: bool,
     /// Files whose details the field filter is still waiting for.
     pub(super) search_unread: usize,
+    /// Batches came in since the list was last sorted / filtered: done on `TIMER_RESORT`.
+    resort_due: bool,
+    filter_due: bool,
     /// A column header being dragged to a new place.
     pub(super) header_drag: Option<HeaderDrag>,
     pub(super) col_resize: Option<ColResize>,
@@ -850,6 +856,8 @@ impl Explorer {
             meta_tx: None,
             search_fields: false,
             search_meta: false,
+            resort_due: false,
+            filter_due: false,
             search_unread: 0,
             header_drag: None,
             col_resize: None,
@@ -991,11 +999,11 @@ impl Explorer {
     }
 
     pub(super) fn is_selected(&self, path: &Path) -> bool {
-        self.selected.contains(&explorer::norm(path))
+        explorer::with_norm(path, |k| self.selected.contains(k))
     }
 
     pub(super) fn is_cut(&self, path: &Path) -> bool {
-        self.cut.as_ref().is_some_and(|(set, seq)| !crate::clipboard::changed_since(*seq) && set.contains(&explorer::norm(path)))
+        self.cut.as_ref().is_some_and(|(set, seq)| !crate::clipboard::changed_since(*seq) && explorer::with_norm(path, |k| set.contains(k)))
     }
 
     /// What the file actions act on: the selection, else the cursor's row.
@@ -1043,14 +1051,14 @@ impl Explorer {
             }
             let mut meta: Option<Option<&Meta>> = None;
             let ok = terms.iter().all(|t| match t {
-                Term::Name(w) => r.name.to_lowercase().contains(w.as_str()),
+                Term::Name(w) => explorer::contains_folded(&r.name, w),
                 Term::Field(SearchField::Kind | SearchField::Ext, _) => true,
                 Term::Field(f, want) if f.of_row() => explorer::row_matches(r, *f, want),
                 Term::Field(f, want) => {
                     if r.is_folder() {
                         return false;
                     }
-                    let m = *meta.get_or_insert_with(|| self.meta.get(&explorer::norm(&r.path)).filter(|m| m.stamp == r.stamp));
+                    let m = *meta.get_or_insert_with(|| explorer::with_norm(&r.path, |k| self.meta.get(k)).filter(|m| m.stamp == r.stamp));
                     match search_values(r, m, *f) {
                         Some(values) => explorer::field_matches(*f, &values, want),
                         None => {
@@ -1081,7 +1089,7 @@ impl Explorer {
     fn sort_local(&mut self, group: Group) {
         let Some((c, desc)) = self.look.xsort else { return };
         let meta = &self.meta;
-        sort_by_column(&mut self.rows, c, desc, group, |r| meta.get(&explorer::norm(&r.path)));
+        sort_by_column(&mut self.rows, c, desc, group, |r| explorer::with_norm(&r.path, |k| meta.get(k)));
     }
 
     /// The folder the explorer is listing, if it's a folder (not This PC or a collection).
@@ -2434,10 +2442,55 @@ impl App {
             s.source = b.source;
         }
         if !b.rows.is_empty() {
+            // Shown at once when they're the first; after that sorted in with the next batches (`resort_soon`): a
+            // full sort and filter per 120 ms batch, up to 50,000 rows, held the UI more and more as they came.
+            let first = e.rows.is_empty();
             e.rows.extend(b.rows);
-            let (sort, group) = (e.look.sort, e.look.group);
-            e.resort(sort, group);
+            if first {
+                let (sort, group) = (e.look.sort, e.look.group);
+                e.resort(sort, group);
+            } else {
+                e.resort_due = true;
+                self.resort_soon();
+            }
         }
+        self.invalidate();
+    }
+
+    /// Sorts and filters again what streamed in (`resort_due`, `filter_due`), on `TIMER_RESORT`: after 100 ms, or
+    /// four times as long as the last pass took, so a big list spends at most a fifth of the time sorting.
+    pub(super) fn resort_soon(&mut self) {
+        if self.resort_timer {
+            return;
+        }
+        self.resort_timer = true;
+        let wait = (self.resort_cost * 4).max(std::time::Duration::from_millis(100));
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_RESORT, wait.as_millis().min(2000) as u32, None);
+        }
+    }
+
+    /// `TIMER_RESORT`: every pane's list that has batches waiting.
+    pub(super) fn on_resort_timer(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_RESORT);
+        }
+        self.resort_timer = false;
+        let t = std::time::Instant::now();
+        let pass = |e: &mut Explorer| {
+            if std::mem::take(&mut e.resort_due) {
+                e.filter_due = false;
+                let (sort, group) = (e.look.sort, e.look.group);
+                e.resort(sort, group);
+            } else if std::mem::take(&mut e.filter_due) {
+                e.filter_view();
+            }
+        };
+        pass(&mut self.explorer);
+        for o in self.dual.as_mut().map_or(&mut [][..], |d| &mut d.parked[..]).iter_mut().map(|p| &mut p.ex) {
+            pass(o);
+        }
+        self.resort_cost = t.elapsed();
         self.invalidate();
     }
 
@@ -3964,18 +4017,20 @@ impl App {
             self.explorer.meta.insert(k, m);
         }
         // Sorted by one of these columns: the rows take their places as the values come in; filtered by a
-        // field, the rows that have it show as they're read.
-        if self.explorer.look.xsort.is_some_and(|(c, _)| c.lazy()) {
-            self.explorer.resort(self.explorer.look.sort, self.explorer.look.group);
-        } else if self.explorer.search_fields {
-            self.explorer.filter_view();
-        }
-        for o in self.dual.as_mut().map_or(&mut [][..], |d| &mut d.parked[..]).iter_mut().map(|p| &mut p.ex) {
-            if o.look.xsort.is_some_and(|(c, _)| c.lazy()) {
-                o.resort(o.look.sort, o.look.group);
-            } else if o.search_fields {
-                o.filter_view();
+        // field, the rows that have it show as they're read. Once per wait (`resort_soon`), not per batch of 24:
+        // a field filter over 100,000 files filtered them all ~4,000 times.
+        let mut due = false;
+        for e in std::iter::once(&mut self.explorer).chain(self.dual.as_mut().map_or(&mut [][..], |d| &mut d.parked[..]).iter_mut().map(|p| &mut *p.ex)) {
+            if e.look.xsort.is_some_and(|(c, _)| c.lazy()) {
+                e.resort_due = true;
+                due = true;
+            } else if e.search_fields {
+                e.filter_due = true;
+                due = true;
             }
+        }
+        if due {
+            self.resort_soon();
         }
         self.invalidate();
     }
@@ -4140,7 +4195,7 @@ impl App {
         }
         for &i in &self.explorer.view {
             let r = &self.explorer.rows[i];
-            let t = super::explorer_view::cell_text(r, c, self.explorer.meta.get(&explorer::norm(&r.path)));
+            let t = super::explorer_view::cell_text(r, c, explorer::with_norm(&r.path, |k| self.explorer.meta.get(k)));
             // Measured as the cells draw (tabular figures: proportional ones measured digits too narrow).
             w = w.max(g.measure_tabular(&wide(&t), &g.fonts.body) + 22.0);
         }
