@@ -1648,6 +1648,12 @@ impl App {
             entries.push(ui::Entry::Sub(Some(0xEC4A), format!("Speed: {}", name(speed)), rows));
         }
         entries.push(menus::check(menus::Action::ToggleVideoLoop, "Loop", looping));
+        // An audio file's waveform or spectrogram, off until picked.
+        let graph = self.audio_graph_entries();
+        if !graph.is_empty() {
+            entries.push(ui::Entry::Separator);
+            entries.extend(graph);
+        }
         // The tracks and subtitles, as the right-click menu has them.
         let tracks = self.track_entries();
         if !tracks.is_empty() {

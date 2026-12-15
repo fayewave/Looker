@@ -1,3 +1,6 @@
+3.1.230.0 2026-12-15
+- Audio files show just the cover now. To see the waveform or spectrogram, pick it in the player's settings menu, or turn on "Show the waveform for audio files" in Settings > Video and audio.
+
 3.1.229.0 2026-12-15
 - Audio files now play with the same controls bar as videos, along the bottom. The title, artist and format sit under the cover, and Loop is in the bar's settings menu.
 

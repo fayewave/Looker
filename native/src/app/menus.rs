@@ -57,6 +57,8 @@ pub(super) enum Action {
     RemoveRecent,
     /// The video bar's Settings menu: loop on/off.
     ToggleVideoLoop,
+    /// An audio file's Waveform (0) or Spectrogram (1) under the cover: shown, or hidden when it's the one up.
+    AudioGraph(u8),
     /// The context menu: play this audio stream of the video.
     AudioTrack(i32),
     /// The context menu's Video track: show this stream.
@@ -281,6 +283,7 @@ impl App {
             // Loop, ticked as the player is now, as in the bar's Settings.
             let looping = self.player_ref().is_some_and(|p| p.looping());
             e.push(Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::ToggleVideoLoop, glyph: Some(0xE8EE), label: "Loop".into(), accel: None, check: Some(looping), enabled: true, current: false }));
+            e.extend(self.audio_graph_entries());
             // Which picture and sound streams play, and the subtitles: off, the video's own, the files beside it,
             // one picked by hand; delay, size.
             e.extend(self.track_entries());
@@ -562,6 +565,7 @@ impl App {
             match action {
                 Action::Choose(i) => self.set_video_speed(video::SPEEDS[i.min(video::SPEEDS.len() - 1)]),
                 Action::ToggleVideoLoop => self.toggle_video_loop(),
+                Action::AudioGraph(i) => self.toggle_audio_graph(i),
                 Action::VideoFrames(on) => self.set_video_frames(on),
                 Action::Chapter(i) => self.go_to_chapter(i),
                 Action::TogglePassthrough => self.toggle_passthrough(),
@@ -605,6 +609,7 @@ impl App {
             Action::AudioTrack(_)
                 | Action::VideoTrack(_)
                 | Action::ToggleVideoLoop
+                | Action::AudioGraph(_)
                 | Action::SubOff
                 | Action::SubStream(_)
                 | Action::SubFile(_)
@@ -788,6 +793,7 @@ impl App {
             Action::AudioTrack(s) => self.set_audio_track(s),
             Action::VideoTrack(s) => self.set_video_track(s),
             Action::ToggleVideoLoop => self.toggle_video_loop(),
+            Action::AudioGraph(i) => self.toggle_audio_graph(i),
             Action::Chapter(i) => self.go_to_chapter(i),
             Action::TogglePassthrough => self.toggle_passthrough(),
             Action::SubOff => self.set_subtitles(crate::subs::Choice::Off),

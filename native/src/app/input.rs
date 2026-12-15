@@ -553,7 +553,6 @@ impl App {
                             | Hit::VideoSettings
                             | Hit::VideoTime
                             | Hit::VideoFullscreen
-                            | Hit::AudioMode(_)
                             | Hit::AudioClear
                             | Hit::ModelCube
                             | Hit::ExplorerBack
@@ -841,7 +840,6 @@ impl App {
                             Some(p @ (Hit::PickerPreset(_) | Hit::PickerDone | Hit::PickerCancel)) => self.picker_click(p),
                             Some(Hit::DocFindButton(i)) => self.doc_find_click(i),
                             Some(Hit::SheetTab(i)) => self.sheet_tab_click(i),
-                            Some(Hit::AudioMode(i)) => self.set_audio_mode(i),
                             Some(Hit::MotionBadge) => self.toggle_motion_open(),
                             Some(Hit::ArchiveCrumb(i)) => self.archive_crumb(i as usize),
                             Some(Hit::ArchiveUp) => self.archive_up(),

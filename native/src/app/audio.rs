@@ -6,7 +6,8 @@
 //! its centre with the RMS inside it, what's played in the accent; a ruler of times above, the playhead, a ghost
 //! line where the pointer is. A click seeks; a drag marks a region, which then loops; Ctrl+wheel zooms about the
 //! pointer, Shift+wheel pans, a scrollbar shows where the view is while zoomed in, and the view follows the playhead.
-//! The Spectrogram toggle swaps the lanes for the spectrogram (log frequency, the channels mixed).
+//! It's off until turned on (`Settings::audio_graph`: the bar's Settings menu or Settings > Video and audio), the
+//! cover alone then; the menu's Spectrogram swaps the lanes for the spectrogram (log frequency, the channels mixed).
 
 use std::sync::Mutex;
 
@@ -95,6 +96,8 @@ struct Layout {
     /// The cover's square, and the text block under it (title, byline, format line).
     art: D2D_RECT_F,
     title: D2D_RECT_F,
+    /// The waveform or spectrogram is up (`Settings::audio_graph`); the rects below are only used then.
+    graph: bool,
     row: D2D_RECT_F,
     ruler: D2D_RECT_F,
     lanes: D2D_RECT_F,
@@ -195,6 +198,7 @@ impl App {
         };
         let max = g.max_bitmap_size();
         let accent = theme::t().accent;
+        let graph = self.settings.audio_graph;
         let Some(a) = self.audio_view.as_mut() else { return };
         if let Some(bytes) = cover {
             a.art_asked = true;
@@ -240,7 +244,7 @@ impl App {
         {
             let d = a.scan.data();
             let cols = d.columns();
-            if a.mode == Mode::Spectrum && cols > 0 {
+            if a.mode == Mode::Spectrum && graph && cols > 0 {
                 let want_w = {
                     let est = if d.hop > 0 { ((d.total().max(0) as usize).saturating_sub(FFT) / d.hop + 2).max(cols) } else { cols };
                     est.min(max as usize).max(1)
@@ -335,6 +339,7 @@ impl App {
             return None;
         }
         let has_art = a.art_px.is_some() || a.art_job.is_some();
+        let graph = self.settings.audio_graph;
         let lanes_share = if has_art { 0.34 } else { 0.5 };
         let wave_h = (h * lanes_share).clamp(110.0, if has_art { 300.0 } else { 380.0 }).min(h - 40.0);
         // Lined up with the bar's edges under it.
@@ -346,16 +351,16 @@ impl App {
         let row = rect(left, top, right - left, ROW_H);
         let ruler = rect(left, row.bottom + 2.0, right - left, RULER_H);
         let lanes = D2D_RECT_F { left, top: ruler.bottom, right, bottom: scroll.top - SCROLL_GAP };
-        // The cover and the text under it, centred in what's left.
+        // The cover and the text under it, centred in what's left: all of it with the waveform off.
         let text_h = 12.0 + TITLE_H + BYLINE_H + FORMAT_H;
-        let room = top - 16.0 - (area.top + 12.0);
+        let room = if graph { top - 16.0 } else { bottom } - (area.top + 12.0);
         let side = if has_art { (room - text_h).min(right - left).min(560.0).max(0.0) } else { (room - text_h).clamp(0.0, 132.0) };
         let block = side + text_h;
         let y0 = area.top + 12.0 + ((room - block) / 2.0).max(0.0);
         let cx = (area.left + area.right) / 2.0;
         let art = rect(cx - side / 2.0, y0, side, side);
         let title = rect(left, art.bottom + 12.0, right - left, text_h - 12.0);
-        Some(Layout { art, title, row, ruler, lanes, scroll })
+        Some(Layout { art, title, graph, row, ruler, lanes, scroll })
     }
 
     /// The view's first frame and frames across, clamped to the file.
@@ -465,7 +470,13 @@ impl App {
             g.text_tabular(&wide(&format), &g.fonts.caption, rect(tr.left, y, tw, FORMAT_H), rgb(t.label), Align::Center);
         }
 
-        // The row: the region (with a clear button) or the zoom on the left, the mode on the right.
+        // The cover alone until the waveform is turned on (the bar's Settings menu, or Settings).
+        if !l.graph {
+            return;
+        }
+
+        // The row: the region (with a clear button) or the zoom. Waveform or Spectrogram is picked in the bar's
+        // Settings menu (2026-12-15; it was a pair of buttons at this row's right).
         let (mode, region_drag) = match self.audio_view.as_ref() {
             Some(a) => (a.mode, match a.drag {
                 Some(Drag::Select { from, to }) => Some((from.min(to), from.max(to))),
@@ -474,20 +485,7 @@ impl App {
             None => return,
         };
         let region = region_drag.or_else(|| self.player_ref().and_then(Engine::audio_ref).and_then(|p| p.region()).map(|(a, b)| (a as f64, b as f64)));
-        let labels = ["Waveform", "Spectrogram"];
-        let mut right = l.row.right;
-        for (i, label) in labels.iter().enumerate().rev() {
-            let bw = (g.measure(&wide(label), &g.fonts.caption) + 20.0).ceil();
-            right -= bw;
-            let r = rect(right, l.row.top + 1.0, bw, ROW_H - 2.0);
-            right -= 4.0;
-            let id = Hit::AudioMode(i as u8);
-            self.hits.add(id, r);
-            let on = (i == 0) == (mode == Mode::Wave);
-            let st = self.state(id, true);
-            let fg = ui::button_frame(g, r, ui::Kind::Toggle(on), &st);
-            g.text(&wide(label), &g.fonts.caption, r, fg, Align::Center);
-        }
+        let right = l.row.right;
         let left_text = if let Some((a, b)) = region {
             let text = format!("Loop  {} \u{2013} {}  ({:.2} s)", precise(a / rate), precise(b / rate), (b - a) / rate);
             let tw = g.measure_tabular(&wide(&text), &g.fonts.caption).ceil();
@@ -880,21 +878,33 @@ impl App {
         self.invalidate();
     }
 
-    pub(super) fn set_audio_mode(&mut self, i: u8) {
+    /// Waveform (0) or Spectrogram (1) from the bar's Settings menu: that one under the cover, or none when it's
+    /// the one already up.
+    pub(super) fn toggle_audio_graph(&mut self, i: u8) {
         let spectrum = i == 1;
+        let off = self.settings.audio_graph && self.settings.audio_spectrum == spectrum;
         if let Some(a) = self.audio_view.as_mut() {
             a.mode = if spectrum { Mode::Spectrum } else { Mode::Wave };
+            a.drag = None;
         }
-        if self.settings.audio_spectrum != spectrum {
-            self.settings.audio_spectrum = spectrum;
-            settings::save(&self.settings);
-        }
+        self.settings.audio_graph = !off;
+        self.settings.audio_spectrum = spectrum;
+        settings::save(&self.settings);
         self.invalidate();
+    }
+
+    /// The bar's Settings menu's (and the right-click menu's) Waveform and Spectrogram, for an audio file.
+    pub(super) fn audio_graph_entries(&self) -> Vec<ui::Entry<menus::Action>> {
+        if !self.audio_shown() {
+            return Vec::new();
+        }
+        let (on, spectrum) = (self.settings.audio_graph, self.settings.audio_spectrum);
+        vec![menus::check(menus::Action::AudioGraph(0), "Waveform", on && !spectrum), menus::check(menus::Action::AudioGraph(1), "Spectrogram", on && spectrum)]
     }
 
     /// The waveform's keys: Escape drops the region; Ctrl+plus/minus zoom about the playhead, Ctrl+0 shows it all.
     pub(super) fn audio_key(&mut self, vk: VIRTUAL_KEY, ctrl: bool) -> bool {
-        if !self.audio_shown() {
+        if !self.audio_shown() || !self.settings.audio_graph {
             return false;
         }
         match vk {

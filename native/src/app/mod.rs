@@ -478,11 +478,9 @@ enum Hit {
     ArchiveExtractAll,
     ArchiveExtractTo,
     ArchiveCancel,
-    /// An audio file's waveform (and ruler), its scrollbar while zoomed in, the Waveform / Spectrogram toggle, and
-    /// the loop region's clear button.
+    /// An audio file's waveform (and ruler), its scrollbar while zoomed in, and the loop region's clear button.
     AudioWave,
     AudioScroll,
-    AudioMode(u8),
     AudioClear,
     /// A text file's editor (textview.rs), and its scrollbar.
     TextView,

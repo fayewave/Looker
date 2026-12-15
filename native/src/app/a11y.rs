@@ -665,7 +665,6 @@ impl App {
             }
             Hit::VideoVolume => Info { value: Some(format!("{:.0} %", self.settings.video_volume * 100.0)), invoke: false, ..Info::new(UIA_SliderControlTypeId, "Volume") },
             Hit::AudioWave => Info { invoke: false, ..Info::new(UIA_ImageControlTypeId, "Waveform") },
-            Hit::AudioMode(k) => Info::item(UIA_RadioButtonControlTypeId, if k == 0 { "Waveform" } else { "Spectrogram" }, (k == 1) == self.settings.audio_spectrum),
             Hit::EditPanel => return None,
             Hit::EditCrop(part) => {
                 let e = self.edit.as_ref()?;

@@ -116,6 +116,7 @@ pub(super) enum Setting {
     VideoLoop,
     VideoMuted,
     VideoResume,
+    AudioGraph,
     /// Viewer's double-click on a photo (or any file but a video) and on a video: zoom or full screen.
     DblPhoto,
     DblVideo,
@@ -1226,6 +1227,7 @@ impl App {
             Setting::Showcase(_) => return,
             Setting::VideoMuted => s.video_start_muted = !s.video_start_muted,
             Setting::VideoResume => s.video_resume = !s.video_resume,
+            Setting::AudioGraph => s.audio_graph = !s.audio_graph,
             _ => {}
         }
         settings::save(&self.settings);
@@ -1895,6 +1897,9 @@ impl App {
         self.switch(g, r, Setting::VideoMuted, self.settings.video_start_muted, open);
         let r = rows.switch_row(g, "Resume long videos", "Videos over 5 minutes open where you stopped watching");
         self.switch(g, r, Setting::VideoResume, self.settings.video_resume, open);
+        rows.keys("waveform spectrogram audio music sound graph");
+        let r = rows.switch_row(g, "Show the waveform for audio files", "The player's settings button switches it to the spectrogram");
+        self.switch(g, r, Setting::AudioGraph, self.settings.audio_graph, open);
         rows.heading(g, "Subtitles");
         let r = rows.row(g, "Default subtitle style", "What subtitles show in when they come on. The Subtitles menu changes it for one video");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::SubDefault, open);
