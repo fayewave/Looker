@@ -1852,9 +1852,11 @@ impl App {
     /// checkerboards with it (they were Appearance's since 2026-11-13).
     fn page_viewer(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
         rows.heading(g, "Mouse and zoom");
-        let r = rows.row(g, "Mouse wheel", "Hold Ctrl and the wheel always zooms");
+        rows.keys("scroll ctrl");
+        let r = rows.row(g, "Mouse wheel", "");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Wheel, open);
-        let r = rows.row(g, "Zoom towards", "Where the wheel and a double-click zoom in. Ctrl + and Ctrl − always zoom into the middle");
+        rows.keys("zoom anchor pointer middle centre center double click wheel");
+        let r = rows.row(g, "Zoom towards", "");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Zoom, open);
         // What a double-click does, photos and videos apart.
         rows.keys("double click fullscreen full screen fit actual size photo document");
