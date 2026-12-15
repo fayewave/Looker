@@ -59,8 +59,9 @@ const ABOUT_RELEASES: usize = 3;
 const SEARCHED: [Section; 6] = [Section::General, Section::Explorer, Section::Viewer, Section::Appearance, Section::Video, Section::About];
 /// A row's label and hint stop this far short of the right edge: the room for its control (a drop-down is 200).
 const CONTROL_ROOM: f32 = 224.0;
-/// The slideshow's choices, in seconds (a value set otherwise shows among them too).
-const SLIDESHOW_CHOICES: [u32; 7] = [2, 3, 5, 10, 15, 30, 60];
+/// The slideshow stepper's values, in seconds (a stepper, a drop-down before). A value set
+/// otherwise steps to its neighbours here.
+const SLIDESHOW_STEPS: [u32; 19] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30, 45, 60, 90, 120];
 /// The backdrop's blur, fully in (DIPs).
 pub(super) const BACKDROP_BLUR: f32 = 6.0;
 const WHEEL_STEP: f32 = 160.0;
@@ -115,7 +116,9 @@ pub(super) enum Setting {
     VideoLoop,
     VideoMuted,
     VideoResume,
-    Slideshow,
+    /// Viewer's double-click on a photo (or any file but a video) and on a video: zoom or full screen.
+    DblPhoto,
+    DblVideo,
     CleanClick,
     Passthrough,
     /// Video and audio's Default subtitle style (`Settings::subtitle_style_default`).
@@ -379,16 +382,23 @@ impl Page {
     }
 }
 
-/// The slideshow's choices: `SLIDESHOW_CHOICES`, and the value in use if it's another.
-fn slideshow_choices(s: &Settings) -> Vec<u32> {
-    let mut v = SLIDESHOW_CHOICES.to_vec();
-    let now = s.slideshow_seconds.clamp(1, 120);
-    if !v.contains(&now) {
-        v.push(now);
-        v.sort_unstable();
-    }
-    v
+/// The slideshow's seconds `n` steps along `SLIDESHOW_STEPS` from `v` (− back, + on), held at the ends. From a
+/// value between two steps, the first step goes to the neighbour on that side.
+fn slideshow_stepped(v: u32, n: i32) -> u32 {
+    let last = SLIDESHOW_STEPS.len() as i32 - 1;
+    let i = match SLIDESHOW_STEPS.binary_search(&v) {
+        Ok(i) => i as i32 + n,
+        // Between steps `i - 1` and `i`.
+        Err(i) if n < 0 => i as i32 + n,
+        Err(i) if n > 0 => i as i32 + n - 1,
+        Err(_) => return v,
+    };
+    SLIDESHOW_STEPS[i.clamp(0, last) as usize]
 }
+
+/// The double-click drop-downs' choices.
+const DBL_ZOOM: &str = "Zoom to 100% and back";
+const DBL_FULL: &str = "Full screen";
 
 /// The choices of a drop-down setting, and which is picked.
 fn choices(s: &Settings, which: Setting) -> (Vec<String>, usize) {
@@ -414,11 +424,8 @@ fn choices(s: &Settings, which: Setting) -> (Vec<String>, usize) {
             settings::LOOP_CHOICES.iter().position(|&c| c == s.video_loop_secs).unwrap_or(2),
         ),
         Setting::SubDefault => (s.subtitle_styles.iter().map(|st| st.name.clone()).collect(), s.subtitle_style_default.min(s.subtitle_styles.len() - 1)),
-        Setting::Slideshow => {
-            let v = slideshow_choices(s);
-            let now = s.slideshow_seconds.clamp(1, 120);
-            (v.iter().map(|&n| if n == 1 { "1 second".into() } else { format!("{n} seconds") }).collect(), v.iter().position(|&n| n == now).unwrap_or(0))
-        }
+        Setting::DblPhoto => (owned(&[DBL_ZOOM, DBL_FULL]), s.dblclick_photo_fullscreen as usize),
+        Setting::DblVideo => (owned(&[DBL_FULL, DBL_ZOOM]), s.dblclick_video_zoom as usize),
         _ => (Vec::new(), 0),
     }
 }
@@ -1071,7 +1078,6 @@ impl App {
             self.style_choose(which, i);
             return;
         }
-        let slideshow = slideshow_choices(&self.settings);
         let s = &mut self.settings;
         if which == Setting::StartAt {
             self.choose_start(i);
@@ -1091,7 +1097,8 @@ impl App {
                 self.apply_mica();
                 return;
             }
-            Setting::Slideshow => s.slideshow_seconds = slideshow[i.min(slideshow.len() - 1)],
+            Setting::DblPhoto => s.dblclick_photo_fullscreen = i == 1,
+            Setting::DblVideo => s.dblclick_video_zoom = i == 1,
             Setting::SubDefault => s.subtitle_style_default = i.min(s.subtitle_styles.len() - 1),
             _ => {}
         }
@@ -1849,13 +1856,21 @@ impl App {
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Wheel, open);
         let r = rows.row(g, "Zoom towards", "Where the wheel and a double-click zoom in. Ctrl + and Ctrl − always zoom into the middle");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Zoom, open);
+        // What a double-click does, photos and videos apart.
+        rows.keys("double click fullscreen full screen fit actual size");
+        let r = rows.row(g, "Double-click a photo", "Also documents and any other file that isn't a video");
+        self.combo(g, right_part(r, 200.0, 30.0), Setting::DblPhoto, open);
+        rows.keys("double click fullscreen full screen fit actual size");
+        let r = rows.row(g, "Double-click a video", "A single click still plays and pauses it");
+        self.combo(g, right_part(r, 200.0, 30.0), Setting::DblVideo, open);
         rows.heading(g, "Viewing");
         let r = rows.switch_row(g, "Hide the interface when you click a photo", "Click the photo again to bring it back");
         self.switch(g, r, Setting::CleanClick, self.settings.click_hides_ui, open);
         let on = crate::licence::pro() && self.settings.space_previews;
         self.pro_switch(g, rows, "Space opens the Preview Pane", "Press Space to preview the file you're pointing at. Press it again to close", Setting::SpacePreview, on, open);
-        let r = rows.row(g, "Slideshow speed", "How long each photo stays on screen");
-        self.combo(g, right_part(r, 200.0, 30.0), Setting::Slideshow, open);
+        rows.keys("slideshow seconds interval delay");
+        let r = rows.row_room(g, "Slideshow speed", "How many seconds each photo stays on screen", 144.0, 0.0);
+        self.slideshow_stepper(g, right_part(r, 120.0, 30.0), open);
         rows.heading(g, "Transparency");
         let r = rows.switch_row(g, "Checkerboard behind images", "");
         self.switch(g, r, Setting::Checkerboard, self.settings.checkerboard, open);
@@ -2176,6 +2191,42 @@ impl App {
         ui::stepper(g, b, &format!("{:.0}%", v * 100.0), can, hot);
     }
 
+    /// The slideshow's seconds: − 5 s +, along `SLIDESHOW_STEPS`, as the text size's stepper.
+    fn slideshow_stepper(&mut self, g: &Gfx, b: D2D_RECT_F, open: bool) {
+        let v = self.settings.slideshow_seconds.clamp(1, 120);
+        let can = [v > SLIDESHOW_STEPS[0], v < SLIDESHOW_STEPS[SLIDESHOW_STEPS.len() - 1]];
+        let (minus, plus) = ui::stepper_buttons(b);
+        if open {
+            self.hits.add(Hit::SlideStep(2), D2D_RECT_F { left: minus.right, right: plus.left, ..b });
+        }
+        let mut hot = [0.0; 2];
+        for (k, r) in [(0usize, minus), (1, plus)] {
+            let id = Hit::SlideStep(k as u8);
+            if open && can[k] {
+                self.hits.add(id, r);
+            }
+            hot[k] = self.state(id, open && can[k]).hover;
+        }
+        ui::stepper(g, b, &format!("{v} s"), can, hot);
+    }
+
+    /// The slideshow stepper's − (0) or +.
+    pub(super) fn slideshow_step(&mut self, k: u8) {
+        self.settings.slideshow_seconds = slideshow_stepped(self.settings.slideshow_seconds.clamp(1, 120), if k == 0 { -1 } else { 1 });
+        settings::save(&self.settings);
+        self.invalidate();
+    }
+
+    /// The slideshow stepper's number dragged to `x`: a step for every 6 DIPs from where the press began.
+    pub(super) fn slideshow_drag_to(&mut self, x: f32) {
+        let Some((x0, v0)) = self.slide_drag else { return };
+        let v = slideshow_stepped(v0, ((x - x0) / 6.0).round() as i32);
+        if v != self.settings.slideshow_seconds {
+            self.settings.slideshow_seconds = v;
+            self.invalidate();
+        }
+    }
+
     /// The interface size: − 100% +, in 5 % steps, as the text size's stepper.
     fn ui_scale_stepper(&mut self, g: &Gfx, b: D2D_RECT_F, open: bool) {
         let (lo, hi, _) = settings::UI_SCALES;
@@ -2468,3 +2519,21 @@ pub(super) fn shell_open(url: &str) -> bool {
     unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(url), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL).0 as isize > 32 }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::slideshow_stepped;
+
+    #[test]
+    fn slideshow_steps() {
+        assert_eq!(slideshow_stepped(5, 1), 6);
+        assert_eq!(slideshow_stepped(10, 1), 12);
+        assert_eq!(slideshow_stepped(1, -1), 1);
+        assert_eq!(slideshow_stepped(120, 1), 120);
+        // Off the steps (11, from an older drop-down or the file): the first step goes to a neighbour.
+        assert_eq!(slideshow_stepped(11, 1), 12);
+        assert_eq!(slideshow_stepped(11, -1), 10);
+        assert_eq!(slideshow_stepped(11, 0), 11);
+        assert_eq!(slideshow_stepped(11, 3), 20);
+    }
+}

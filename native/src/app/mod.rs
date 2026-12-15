@@ -292,6 +292,8 @@ enum Hit {
     TextSizeStep(u8),
     /// Its interface size stepper: − (0), + (1), the number (2).
     UiScaleStep(u8),
+    /// Viewer's slideshow speed stepper: − (0), + (1), the number (2).
+    SlideStep(u8),
     ToggleAnim(page::Setting),
     /// A switch's press, eased (its knob stretching): a fade's key, never a hit.
     TogglePress(page::Setting),
@@ -1186,6 +1188,8 @@ pub struct App {
     text_size_drag: Option<(f32, f32)>,
     /// The interface size stepper's number held: where (device pixels) and the size then.
     ui_scale_drag: Option<(f32, f32)>,
+    /// The slideshow stepper's number held: where, and the seconds then.
+    slide_drag: Option<(f32, u32)>,
     cap_hover: Option<Caption>,
     cap_pressed: Option<Caption>,
 }
@@ -2345,6 +2349,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             zoom_scrub: None,
             text_size_drag: None,
             ui_scale_drag: None,
+            slide_drag: None,
             cap_hover: None,
             cap_pressed: None,
         });

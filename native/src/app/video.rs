@@ -897,13 +897,26 @@ impl App {
         }
     }
 
-    /// A double-click on the video: its first click's play/pause undone (and its flash dropped), then back to fit
-    /// when zoomed or panned, else into or out of fullscreen.
-    pub(super) fn video_double_click(&mut self) {
+    /// A double-click on the video at (`x`, `y`): its first click's play/pause undone (and its flash dropped), then
+    /// Viewer's "Double-click a video": full screen (back to fit first when zoomed or panned), or
+    /// between fit and 100 % as a photo's.
+    pub(super) fn video_double_click(&mut self, x: f32, y: f32) {
         self.video_toggle_play();
         if let Some(v) = self.video.as_mut() {
             v.flash = None;
         }
+        if self.settings.dblclick_video_zoom {
+            let (ax, ay) = self.zoom_anchor(x, y);
+            self.view.toggle_fit_actual(ax, ay);
+            self.after_zoom();
+        } else {
+            self.fit_or_fullscreen();
+        }
+        self.invalidate();
+    }
+
+    /// A double-click's full screen: back to fit when zoomed or panned, else into or out of full screen.
+    pub(super) fn fit_or_fullscreen(&mut self) {
         if self.view.has_content() && !self.view.at_fit_position() {
             self.view.fit();
             self.after_zoom();

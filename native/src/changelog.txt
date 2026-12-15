@@ -1,3 +1,7 @@
+3.1.222.0 2026-12-15
+- You can now choose what a double-click does in Settings > Viewer. Photos zoom to 100% and back unless you switch them to full screen, and videos go full screen unless you switch them to zoom.
+- Slideshow speed in Settings > Viewer is now a stepper: press − or + to change it, or drag the number sideways.
+
 3.1.221.0 2026-12-15
 - Photos wider or taller than 16,384 pixels, such as big panoramas, now zoom all the way to 100 % with every pixel sharp. Before, Looker shrank them to that size.
 

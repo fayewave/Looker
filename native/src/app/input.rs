@@ -359,6 +359,9 @@ impl App {
                     if self.pressed == Some(Hit::TextSizeStep(2)) {
                         self.text_size_drag_to(x);
                     }
+                    if self.pressed == Some(Hit::SlideStep(2)) {
+                        self.slideshow_drag_to(x);
+                    }
                     if self.pressed == Some(Hit::UiScaleStep(2)) {
                         self.ui_scale_drag_to(x);
                     }
@@ -495,9 +498,9 @@ impl App {
                         Some(Hit::SideHeader(_)) => IDC_SIZEALL,
                         Some(Hit::DialogField | Hit::BatchField(_) | Hit::PaletteField | Hit::MenuField | Hit::ExplorerFilter | Hit::ExplorerRename | Hit::ExplorerPath | Hit::TextView | Hit::TextField(_) | Hit::InfoField) => IDC_IBEAM,
                         Some(Hit::Tool(t)) if self.tool_enabled(t) => IDC_HAND,
-                        _ if self.text_size_drag.is_some() || self.ui_scale_drag.is_some() => IDC_SIZEWE,
-                        Some(Hit::TextSizeStep(2) | Hit::UiScaleStep(2) | Hit::StyleStep(_, 2)) => IDC_SIZEWE,
-                        Some(Hit::TextSizeStep(_) | Hit::UiScaleStep(_)) => IDC_HAND,
+                        _ if self.text_size_drag.is_some() || self.ui_scale_drag.is_some() || self.slide_drag.is_some() => IDC_SIZEWE,
+                        Some(Hit::TextSizeStep(2) | Hit::UiScaleStep(2) | Hit::SlideStep(2) | Hit::StyleStep(_, 2)) => IDC_SIZEWE,
+                        Some(Hit::TextSizeStep(_) | Hit::UiScaleStep(_) | Hit::SlideStep(_)) => IDC_HAND,
                         // The explorer's tabs keep the arrow; their close and + buttons take the hand.
                         Some(
                             Hit::Reveal
@@ -732,6 +735,7 @@ impl App {
                         Some(Hit::VideoVolume) => self.volume_at(x),
                         Some(Hit::TextSizeStep(2)) => self.text_size_drag = Some((x, self.settings.text_scale)),
                         Some(Hit::UiScaleStep(2)) => self.ui_scale_drag = Some((x * self.scale(), self.settings.ui_scale)),
+                        Some(Hit::SlideStep(2)) => self.slide_drag = Some((x, self.settings.slideshow_seconds.clamp(1, 120))),
                         Some(Hit::StyleStep(n, 2)) => self.style_drag_start(n, x),
                         Some(Hit::PresetRow(list, i)) => self.preset_row_press(list, i as usize, y),
                         Some(Hit::AudioWave) => self.audio_press(x),
@@ -822,6 +826,9 @@ impl App {
                     if self.text_size_drag.take().is_some() {
                         settings::save(&self.settings);
                     }
+                    if self.slide_drag.take().is_some() {
+                        settings::save(&self.settings);
+                    }
                     let h = self.hit(x, y);
                     let doc_press = self.doc_select_release();
                     // A click on the video (not a pan) plays or pauses it.
@@ -906,6 +913,7 @@ impl App {
                             Some(Hit::Tool(t)) => self.act(t),
                             Some(Hit::TextSizeStep(k @ (0 | 1))) => self.text_size_step(k),
                             Some(Hit::UiScaleStep(k @ (0 | 1))) => self.ui_scale_step(k),
+                            Some(Hit::SlideStep(k @ (0 | 1))) => self.slideshow_step(k),
                             Some(Hit::Reveal | Hit::InfoPath) => self.reveal(),
                             Some(Hit::StatusMore) => self.toggle_status_details(),
                             Some(Hit::InfoRow(i)) => self.info_copy(i),
@@ -1275,15 +1283,21 @@ impl App {
                     } else if self.hit(x, y) == Some(Hit::AudioScroll) {
                         self.audio_zoom_fit();
                     } else if self.hit(x, y) == Some(Hit::Viewport) && self.video_shown() {
-                        self.video_double_click();
+                        self.video_double_click(x, y);
                     } else if self.hit(x, y) == Some(Hit::Viewport) && self.model_active() {
                         self.model_reset();
                     } else if self.hit(x, y) == Some(Hit::Viewport) && self.doc_select_word(x, y) {
                         // A word on a document's page selected.
                     } else if self.hit(x, y) == Some(Hit::Viewport) && self.photo_up() {
-                        let (ax, ay) = self.zoom_anchor(x, y);
-                        self.view.toggle_fit_actual(ax, ay);
-                        self.after_zoom();
+                        // Viewer's "Double-click a photo": between fit and 100 %, or full screen
+                        // (as a video's: back to fit first when zoomed or panned).
+                        if self.settings.dblclick_photo_fullscreen {
+                            self.fit_or_fullscreen();
+                        } else {
+                            let (ax, ay) = self.zoom_anchor(x, y);
+                            self.view.toggle_fit_actual(ax, ay);
+                            self.after_zoom();
+                        }
                     } else {
                         // A double-click on a button is two clicks (on the seek bar, a second press).
                         let h = self.hit(x, y);
@@ -1377,6 +1391,8 @@ impl App {
                         self.text_size_step(if delta > 0.0 { 1 } else { 0 });
                     } else if self.page_open() && matches!(self.hit(x, y), Some(Hit::UiScaleStep(_))) {
                         self.ui_scale_step(if delta > 0.0 { 1 } else { 0 });
+                    } else if self.page_open() && matches!(self.hit(x, y), Some(Hit::SlideStep(_))) {
+                        self.slideshow_step(if delta > 0.0 { 1 } else { 0 });
                     } else if let (true, Some(Hit::StyleStep(n, _))) = (self.page_open(), self.hit(x, y)) {
                         self.style_step(n, if delta > 0.0 { 1 } else { 0 });
                     } else if self.page_open() {
