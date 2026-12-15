@@ -1,3 +1,6 @@
+3.1.227.0 2026-12-15
+- The mouse wheel zooms PDFs and other documents, as it does photos. Hold Ctrl and turn the wheel to scroll through the pages.
+
 3.1.226.0 2026-12-15
 - Right-click the thumbnail strip and pick Fill thumbnails to have each thumbnail fill its box, cropped, instead of showing the whole picture.
 
