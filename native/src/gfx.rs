@@ -1622,11 +1622,88 @@ impl Gfx {
         }
     }
 
-    /// Copies rows `top..bottom` of `pixels` (the whole decode) into a `photo_source` bitmap.
-    pub fn photo_band(&self, bmp: &ID2D1Bitmap1, width: u32, pixels: &[u8], top: u32, bottom: u32, colour: &crate::imaging::Colour) -> Result<()> {
-        let stride = width * Self::photo_bpp(colour);
-        let r = D2D_RECT_U { left: 0, top, right: width, bottom };
-        unsafe { bmp.CopyFromMemory(Some(&r), pixels[(top * stride) as usize..].as_ptr() as _, stride) }
+    /// Copies what rows `top..bottom` of `pixels` (the whole decode, `width` wide) have of `t` into its
+    /// `photo_source` bitmap.
+    pub fn photo_band(&self, t: &Tile, width: u32, pixels: &[u8], top: u32, bottom: u32, colour: &crate::imaging::Colour) -> Result<()> {
+        let (r0, r1) = (top.max(t.y), bottom.min(t.y + t.h));
+        if r0 >= r1 {
+            return Ok(());
+        }
+        let bpp = Self::photo_bpp(colour) as usize;
+        let stride = width as usize * bpp;
+        let r = D2D_RECT_U { left: 0, top: r0 - t.y, right: t.w, bottom: r1 - t.y };
+        unsafe { t.bmp.CopyFromMemory(Some(&r), pixels[r0 as usize * stride + t.x as usize * bpp..].as_ptr() as _, stride as u32) }
+    }
+
+    /// A small copy of a tiled photo (`TILES_OVERVIEW` long at most) for everything that draws it but the viewer's
+    /// own photo: previews, transitions, edit mode. Made on the GPU from the finished tiles, in their format.
+    pub fn photo_overview(&self, t: &Tiles) -> Result<ID2D1Bitmap1> {
+        let k = (TILES_OVERVIEW as f32 / t.width.max(t.height) as f32).min(1.0);
+        let (ow, oh) = (((t.width as f32 * k).round() as u32).max(1), ((t.height as f32 * k).round() as u32).max(1));
+        unsafe {
+            let dc = &self.dev.dc;
+            let format = t.tiles[0].bmp.GetPixelFormat().format;
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT { format, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+                colorContext: std::mem::ManuallyDrop::new(None),
+            };
+            let out = dc.CreateBitmap(D2D_SIZE_U { width: ow, height: oh }, None, 0, &props)?;
+            let prev = dc.GetTarget().ok();
+            dc.SetTarget(&out);
+            dc.SetDpi(96.0, 96.0);
+            dc.BeginDraw();
+            dc.SetTransform(&windows_numerics::Matrix3x2::identity());
+            dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+            let aa = dc.GetAntialiasMode();
+            dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+            let (sx, sy) = (ow as f32 / t.width as f32, oh as f32 / t.height as f32);
+            for tile in &t.tiles {
+                let c = tile.cell;
+                let dest = D2D_RECT_F { left: c.left as f32 * sx, top: c.top as f32 * sy, right: c.right as f32 * sx, bottom: c.bottom as f32 * sy };
+                dc.DrawBitmap(&tile.bmp, Some(&dest), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, Some(&tile.source()), None);
+            }
+            dc.SetAntialiasMode(aa);
+            let r = dc.EndDraw(None, None);
+            dc.SetTarget(prev.as_ref());
+            dc.SetDpi(self.dpi, self.dpi);
+            r.map(|_| out)
+        }
+    }
+
+    /// A tiled photo (one too big for a single bitmap) at `dest`, as [`draw_photo_px`](Self::draw_photo_px) with
+    /// `pixels` draws a full-size one: only the tiles that land inside `visible` (DIPs, no transform), each its own
+    /// cell (the apron only feeds the filter at the seams), edges aliased so neighbours meet without a hairline.
+    /// Under scRGB an SDR photo isn't clamped at SDR white below 100 % (`draw_clamped`): the cubic filter's
+    /// ringing over a huge photo zoomed out is far below what PDF text showed.
+    pub fn draw_photo_tiles(&self, t: &Tiles, dest: D2D_RECT_F, visible: D2D_RECT_F, opacity: f32) {
+        unsafe {
+            let dc = &self.dev.dc;
+            let mut world = windows_numerics::Matrix3x2::identity();
+            dc.GetTransform(&mut world);
+            let (sx, sy) = ((dest.right - dest.left) / t.width as f32, (dest.bottom - dest.top) / t.height as f32);
+            let world_scale = (world.M11 * world.M11 + world.M12 * world.M12).sqrt();
+            let mode = if sx * world_scale * self.dpi / 96.0 >= PIXELS_FROM { D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR } else { D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
+            let aa = dc.GetAntialiasMode();
+            dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+            for tile in &t.tiles {
+                let c = tile.cell;
+                let r = D2D_RECT_F { left: dest.left + c.left as f32 * sx, top: dest.top + c.top as f32 * sy, right: dest.left + c.right as f32 * sx, bottom: dest.top + c.bottom as f32 * sy };
+                // Its bounds on screen (the transform turns quarter turns at most), skipped when off it.
+                let (mut l, mut tp, mut rt, mut b) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+                for (x, y) in [(r.left, r.top), (r.right, r.top), (r.left, r.bottom), (r.right, r.bottom)] {
+                    let (px, py) = (x * world.M11 + y * world.M21 + world.M31, x * world.M12 + y * world.M22 + world.M32);
+                    (l, tp, rt, b) = (l.min(px), tp.min(py), rt.max(px), b.max(py));
+                }
+                if rt < visible.left || l > visible.right || b < visible.top || tp > visible.bottom {
+                    continue;
+                }
+                dc.DrawBitmap(&tile.bmp, Some(&r), opacity, mode, Some(&tile.source()), None);
+            }
+            dc.SetAntialiasMode(aa);
+        }
     }
 
     /// A `photo_source` bitmap made ready for the photo layer (`photo_bitmap`).
@@ -3324,6 +3401,58 @@ fn color_matrix(dc: &ID2D1DeviceContext, src: &ID2D1Image, k: f32, a: f32, clamp
 /// a scale this close to 1 exactly 1).
 const PIXELS_FROM: f32 = 0.99;
 
+/// A tile's cell edge: a photo with an edge past the GPU's biggest bitmap goes up as a grid of these (4096 fits
+/// every device, WARP included).
+pub const TILE: u32 = 4096;
+/// Pixels of the neighbouring cells each tile also holds, so the cubic filter at a seam reads the real ones.
+const TILE_APRON: u32 = 2;
+/// A tiled photo's overview (`Gfx::photo_overview`) is at most this long.
+const TILES_OVERVIEW: u32 = 4096;
+
+/// A piece of a tiled photo on the GPU: its bitmap holds image pixels `x..x + w`, `y..y + h` (its cell and the
+/// apron around it), and draws `cell`.
+pub struct Tile {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    pub cell: D2D_RECT_U,
+    pub bmp: ID2D1Bitmap1,
+}
+
+impl Tile {
+    /// Its cell in its bitmap's own pixels.
+    fn source(&self) -> D2D_RECT_F {
+        let c = self.cell;
+        D2D_RECT_F { left: (c.left - self.x) as f32, top: (c.top - self.y) as f32, right: (c.right - self.x) as f32, bottom: (c.bottom - self.y) as f32 }
+    }
+}
+
+/// A photo too big for one bitmap, as tiles (viewer.rs uploads them; the viewer's own photo draws them).
+pub struct Tiles {
+    pub width: u32,
+    pub height: u32,
+    pub tiles: Vec<Tile>,
+}
+
+/// The tiles of a `width` x `height` photo: (bitmap x, y, w, h, cell). One, the whole photo with no apron, when it
+/// fits in `max` (a bitmap's biggest edge).
+pub fn tile_grid(width: u32, height: u32, max: u32) -> Vec<(u32, u32, u32, u32, D2D_RECT_U)> {
+    if width <= max && height <= max {
+        return vec![(0, 0, width, height, D2D_RECT_U { left: 0, top: 0, right: width, bottom: height })];
+    }
+    let mut out = Vec::new();
+    for top in (0..height).step_by(TILE as usize) {
+        for left in (0..width).step_by(TILE as usize) {
+            let cell = D2D_RECT_U { left, top, right: (left + TILE).min(width), bottom: (top + TILE).min(height) };
+            let (x, y) = (left.saturating_sub(TILE_APRON), top.saturating_sub(TILE_APRON));
+            let (r, b) = ((cell.right + TILE_APRON).min(width), (cell.bottom + TILE_APRON).min(height));
+            out.push((x, y, r - x, b - y, cell));
+        }
+    }
+    out
+}
+
 /// The soft shadow's source: a rounded square (corner `radius` px) `pad` px in from each side of an `n`-pixel
 /// image, Gaussian-blurred (`sigma` px) to at most `dark` alpha, premultiplied black. A corner piece is `2 pad +
 /// radius` across, so the two middle pixels are a straight edge's profile. Returns (pixels, n, pad).
@@ -3484,6 +3613,23 @@ fn prep(f: &IDWriteTextFormat) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// The tiles' cells cover a photo once each, every bitmap stays inside it and under the GPU's limit, and a
+    /// photo that fits is one tile with no apron.
+    #[test]
+    fn tile_grid_covers_the_photo_once() {
+        assert_eq!(super::tile_grid(16384, 900, 16384).len(), 1);
+        for (w, h) in [(24000, 6000), (16385, 3), (40000, 40000), (4097, 20000)] {
+            let grid = super::tile_grid(w, h, 16384);
+            let mut area = 0u64;
+            for (x, y, tw, th, c) in &grid {
+                assert!(c.left >= *x && c.top >= *y && c.right <= x + tw && c.bottom <= y + th, "{w}x{h}");
+                assert!(x + tw <= w && y + th <= h && *tw <= super::TILE + 4 && *th <= super::TILE + 4);
+                area += (c.right - c.left) as u64 * (c.bottom - c.top) as u64;
+            }
+            assert_eq!(area, w as u64 * h as u64, "{w}x{h}");
+        }
+    }
+
     /// Every icon the code draws is in icons.tsv and in each of the fonts, and icons.tsv has none nobody draws: one
     /// that's missing shows as a box (three did on Windows 10 until 2026-12-13).
     #[test]

@@ -1534,9 +1534,17 @@ impl App {
                 let frame = &frames[self.viewer.anim_frame.min(frames.len() - 1)].0;
                 // A full-size photo at 100 % and up is drawn as hard pixels: lined up with the screen's own, or it
                 // shows lines at some window sizes (`Gfx::pixel_rect`). `dest` is its turned bounds.
+                // Too big for one bitmap: its tiles (`frame` is then a small overview, for everything else).
+                let tiles = c.tiles.clone().filter(|_| doc.is_none());
                 let dest = if doc.is_none() && c.full_size() {
-                    let px = unsafe { frame.GetPixelSize() };
-                    let (tw, th) = if self.turns & 1 == 1 { (px.height, px.width) } else { (px.width, px.height) };
+                    let (pw, ph) = match &tiles {
+                        Some(t) => (t.width, t.height),
+                        None => {
+                            let px = unsafe { frame.GetPixelSize() };
+                            (px.width, px.height)
+                        }
+                    };
+                    let (tw, th) = if self.turns & 1 == 1 { (ph, pw) } else { (pw, ph) };
                     g.pixel_rect(dest, tw, th).unwrap_or(dest)
                 } else {
                     dest
@@ -1549,6 +1557,17 @@ impl App {
                     // A video's picture: upright and at the still's size, so the same box.
                     g.draw_photo(&v, dest, 1.0, sdr);
                     self.last_drawn = Some((v, dest, sdr));
+                } else if let Some(t) = &tiles {
+                    if self.turns == 0 {
+                        g.draw_photo_tiles(t, dest, bg, 1.0);
+                    } else {
+                        let (cx, cy) = ((dest.left + dest.right) / 2.0, (dest.top + dest.bottom) / 2.0);
+                        let (w, h) = (dest.right - dest.left, dest.bottom - dest.top);
+                        let (dw, dh) = if self.turns & 1 == 1 { (h, w) } else { (w, h) };
+                        let unturned = rect(cx - dw / 2.0, cy - dh / 2.0, dw, dh);
+                        g.with_transform(&quarter_turns(self.turns, cx, cy), || g.draw_photo_tiles(t, unturned, bg, 1.0));
+                    }
+                    self.last_drawn = Some((frame.clone(), dest, c.sdr()));
                 } else if self.turns == 0 {
                     g.draw_photo_px(frame, dest, 1.0, c.sdr(), c.full_size());
                     self.last_drawn = Some((frame.clone(), dest, c.sdr()));

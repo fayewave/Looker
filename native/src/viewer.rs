@@ -73,6 +73,9 @@ pub struct Entry {
     bpp: usize,
     /// The colour generation (colour.rs) the bitmaps were made for.
     generation: u32,
+    /// A full-size decode past the GPU's biggest bitmap: its tiles, which the viewer draws (`frames` holds a small
+    /// overview for everything else, `Gfx::photo_overview`).
+    pub tiles: Option<Rc<crate::gfx::Tiles>>,
 }
 
 impl Entry {
@@ -176,6 +179,7 @@ impl Entry {
             colour: self.colour.clone(),
             bpp: self.bpp,
             generation: self.generation,
+            tiles: self.tiles.clone(),
         }
     }
 }
@@ -220,6 +224,8 @@ pub struct Viewer {
     /// The preload window last scheduled, for deciding whether a finished preload is still wanted.
     window: HashSet<Key>,
     failed: HashMap<(PathBuf, u64), String>,
+    /// Photos whose tiled full-size upload failed (out of GPU memory): zoom stops at the biggest single bitmap.
+    untiled: HashSet<(PathBuf, u64)>,
     pub listing: Option<Listing>,
     pub index: Option<usize>,
     /// The image the user is on (path, last-write stamp).
@@ -250,6 +256,7 @@ impl Viewer {
             cache: Lru::new(DEFAULT_BUDGET),
             pending: HashSet::new(),
             staging: Vec::new(),
+            untiled: HashSet::new(),
             deferred: Vec::new(),
             window: HashSet::new(),
             failed: HashMap::new(),
@@ -653,16 +660,22 @@ impl Viewer {
     }
 
     /// Zoomed or resized past what is on screen: decode sharper. `needed` is the drawn long edge in device px
-    /// (of the image, or of a document's longest page).
-    pub fn upgrade(&mut self, needed: u32, max_bitmap: u32) -> Outcome {
+    /// (of the image, or of a document's longest page). A photo with an edge past `max_bitmap` and at most
+    /// `tile_cap` pixels goes up in tiles at full size (`Gfx::tile_grid`); bigger, it stops at `max_bitmap`.
+    pub fn upgrade(&mut self, needed: u32, max_bitmap: u32, tile_cap: u64) -> Outcome {
         let Some(e) = self.current_entry().cloned() else { return Outcome::default() };
         if e.animated() {
             return Outcome::default(); // full resolution x N frames explodes memory
         }
         let max = max_bitmap.min(MAX_EDGE);
         let (have, native) = e.unit();
+        let tiled = !e.vector
+            && e.layout.is_none()
+            && native > max
+            && e.native_w as u64 * e.native_h as u64 <= tile_cap
+            && !self.untiled.contains(&(e.key.path.clone(), e.key.stamp));
         let cap = if e.vector { VECTOR_MAX_EDGE } else { native };
-        let needed = needed.min(cap).min(max);
+        let needed = needed.min(cap).min(if tiled { native } else { max });
         if have + 1 >= needed {
             // Zoomed back out from a much bigger decode (full size after a look at actual pixels): the smallest
             // cached one that still covers the view draws instead, a quarter of the pixels or less to scale down
@@ -682,7 +695,8 @@ impl Viewer {
             }
             return Outcome::default();
         }
-        let bucket = if !e.vector && needed * 10 >= native * 7 && native <= max { FULL } else { engine::bucket_for(needed) };
+        // Past the biggest bitmap a tiled photo goes straight to full size (a box between can't be one bitmap).
+        let bucket = if !e.vector && ((needed * 10 >= native * 7 && (native <= max || tiled)) || (tiled && needed > max)) { FULL } else { engine::bucket_for(needed) };
         if engine::holds(e.key.bucket, bucket) {
             return Outcome::default();
         }
@@ -725,9 +739,9 @@ impl Viewer {
                         continue; // left the window while decoding: not worth a GPU upload
                     }
                     let Some(g) = gfx else { continue };
-                    if img.frames.len() == 1 && img.frames[0].pixels.len() > STAGE_ABOVE && img.page_sizes.is_empty() {
+                    if img.frames.len() == 1 && (img.frames[0].pixels.len() > STAGE_ABOVE || img.width.max(img.height) > g.max_bitmap_size()) && img.page_sizes.is_empty() {
                         self.pending.insert(done.key.clone());
-                        self.staging.push(Staging { key: done.key, img, bmp: None, row: 0, bands: 0, slowest: 0.0 });
+                        self.staging.push(Staging { key: done.key, img, tiles: None, row: 0, bands: 0, slowest: 0.0 });
                         continue;
                     }
                     let t = crate::trace::perf_on().then(Instant::now);
@@ -787,12 +801,16 @@ impl Viewer {
         let Some(s) = self.staging.first_mut() else { return Outcome::default() };
         let (w, h) = (s.img.width, s.img.height);
         let t = Instant::now();
-        if s.bmp.is_none() {
-            s.bmp = g.photo_source(w, h, None, &s.img.colour).ok();
+        if s.tiles.is_none() {
+            let colour = &s.img.colour;
+            s.tiles = crate::gfx::tile_grid(w, h, g.max_bitmap_size())
+                .into_iter()
+                .map(|(x, y, tw, th, cell)| g.photo_source(tw, th, None, colour).ok().map(|bmp| crate::gfx::Tile { x, y, w: tw, h: th, cell, bmp }))
+                .collect();
         }
         let rows = (STAGE_BAND / (w as usize * Gfx::photo_bpp(&s.img.colour) as usize)).max(1) as u32;
         let bottom = (s.row + rows).min(h);
-        let ok = s.bmp.as_ref().is_some_and(|b| g.photo_band(b, w, &s.img.frames[0].pixels, s.row, bottom, &s.img.colour).is_ok());
+        let ok = s.tiles.as_ref().is_some_and(|ts| ts.iter().all(|tile| g.photo_band(tile, w, &s.img.frames[0].pixels, s.row, bottom, &s.img.colour).is_ok()));
         s.row = bottom;
         s.bands += 1;
         s.slowest = s.slowest.max(t.elapsed().as_secs_f64() * 1e3);
@@ -801,16 +819,44 @@ impl Viewer {
         }
         let s = self.staging.remove(0);
         self.pending.remove(&s.key);
-        let frame = s.bmp.filter(|_| ok).and_then(|b| g.photo_finish(b, w, h, &s.img.colour).ok());
+        let colour = s.img.colour.clone();
+        let finished: Option<Vec<crate::gfx::Tile>> = s
+            .tiles
+            .filter(|_| ok)
+            .and_then(|ts| ts.into_iter().map(|tile| g.photo_finish(tile.bmp.clone(), tile.w, tile.h, &colour).ok().map(|bmp| crate::gfx::Tile { bmp, ..tile })).collect());
+        let (frame, tiles) = match finished {
+            Some(mut ts) if ts.len() == 1 => (Some(ts.remove(0).bmp), None),
+            Some(ts) => {
+                let tiles = crate::gfx::Tiles { width: w, height: h, tiles: ts };
+                match g.photo_overview(&tiles) {
+                    Ok(o) => (Some(o), Some(Rc::new(tiles))),
+                    Err(_) => (None, None),
+                }
+            }
+            None => (None, None),
+        };
         let Some(frame) = frame else {
-            self.failed.insert((s.key.path.clone(), s.key.stamp), "Couldn't upload the picture".into());
+            if w.max(h) > g.max_bitmap_size() {
+                // Too big for the GPU's memory in tiles: the biggest single bitmap stays the sharpest it gets.
+                crate::trace::perf(format!("tiled upload {w}x{h} failed"));
+                self.untiled.insert((s.key.path.clone(), s.key.stamp));
+            } else {
+                self.failed.insert((s.key.path.clone(), s.key.stamp), "Couldn't upload the picture".into());
+            }
             return Outcome::default();
         };
         if crate::trace::perf_on() {
-            crate::trace::perf(format!("upload {w}x{h}x1 {} in {} bands, slowest {:.1} ms", if is_current(&s.key) { "current" } else { "preload" }, s.bands, s.slowest));
+            let n = tiles.as_ref().map_or(1, |t| t.tiles.len());
+            crate::trace::perf(format!("upload {w}x{h}x1 {} in {} bands ({n} tiles), slowest {:.1} ms", if is_current(&s.key) { "current" } else { "preload" }, s.bands, s.slowest));
         }
         let delay = s.img.frames[0].delay_ms;
-        let entry = Rc::new(entry_of(g, s.key.clone(), s.img, vec![(frame, delay)]));
+        let mut entry = entry_of(g, s.key.clone(), s.img, vec![(frame, delay)]);
+        if tiles.is_some() {
+            // Its pixels aren't kept on WARP: a device switch decodes it again.
+            *entry.pixels.borrow_mut() = None;
+            entry.tiles = tiles;
+        }
+        let entry = Rc::new(entry);
         self.cache.insert(s.key.clone(), entry.clone(), entry.bytes());
         if is_current(&s.key) { self.consider(entry) } else { Outcome::default() }
     }
@@ -904,7 +950,7 @@ impl Viewer {
     /// current image is requested again.
     pub fn reupload(&mut self, gfx: &Gfx) {
         for s in &mut self.staging {
-            s.bmp = None;
+            s.tiles = None;
             s.row = 0;
         }
         let mut lost = Vec::new();
@@ -916,6 +962,10 @@ impl Viewer {
             // Rendered pages belong to the old device; the next draw asks for them again.
             for slot in e.pages_resident.borrow_mut().iter_mut() {
                 *slot = None;
+            }
+            if e.tiles.is_some() {
+                lost.push(e.key.clone());
+                continue;
             }
             let Some(all) = e.pixels.borrow_mut().take() else { continue };
             let remade: Option<Vec<ID2D1Bitmap1>> = all.iter().map(|px| gfx.photo_bitmap(e.width, e.height, px, &e.colour).ok()).collect();
@@ -947,8 +997,9 @@ impl Viewer {
 struct Staging {
     key: Key,
     img: Decoded,
-    /// Made at the first band; None again after a device loss (and `row` back to 0).
-    bmp: Option<ID2D1Bitmap1>,
+    /// Made at the first band (one, or a grid past the biggest bitmap: `Gfx::tile_grid`); None again after a
+    /// device loss (and `row` back to 0).
+    tiles: Option<Vec<crate::gfx::Tile>>,
     row: u32,
     bands: u32,
     slowest: f64,
@@ -991,5 +1042,6 @@ fn entry_of(g: &Gfx, key: Key, img: Decoded, frames: Vec<(ID2D1Bitmap1, u32)>) -
         colour: img.colour,
         bpp: if g.space().is_scrgb() { 8 } else { 4 },
         generation: img.generation,
+        tiles: None,
     }
 }

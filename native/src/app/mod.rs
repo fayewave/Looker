@@ -1405,7 +1405,9 @@ impl App {
         };
         let needed = (drawn * self.scale() as f64).ceil() as u32;
         let max = self.gfx.as_ref().map_or(16384, |g| g.max_bitmap_size());
-        let out = self.viewer.upgrade(needed, max);
+        // Tiles past the biggest bitmap, up to ~1.5 GB of GPU memory: 400 MP, 200 under scRGB (half floats).
+        let tile_cap = if self.gfx.as_ref().is_some_and(|g| g.space().is_scrgb()) { 200_000_000 } else { 400_000_000 };
+        let out = self.viewer.upgrade(needed, max, tile_cap);
         self.apply(out);
     }
 
