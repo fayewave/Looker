@@ -873,7 +873,8 @@ impl App {
             if self.chrome() && ui_on && !editing && !hidden {
                 self.draw_toolbar(&g);
                 self.draw_status(&g);
-            } else if !self.chrome() && ui_on && !editing && !hidden {
+            } else if !self.chrome() && ui_on && !editing && !hidden && !self.video_shown() {
+                // Not over a video: its bar has its own button.
                 self.draw_fullscreen_exit(&g);
             }
             if !editing && gone > 0.0 {

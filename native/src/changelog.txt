@@ -1,3 +1,6 @@
+3.1.220.0 2026-12-15
+- Various bug fixes.
+
 3.1.219.0 2026-12-15
 - Clicking a photo to hide the interface now also closes the Info and Explorer panes, and they slide away. Turn them back on from the toolbar when you want them.
 
