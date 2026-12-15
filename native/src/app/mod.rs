@@ -160,6 +160,10 @@ const TIMER_UPDATES: usize = 12;
 /// A short animation's frames when WM_PAINT stops coming (`render`'s watchdog).
 const TIMER_FRAMES: usize = 42;
 const FRAMES_WATCHDOG_MS: u32 = 16;
+/// Work on another thread with nothing moving on screen meanwhile (an archive's thumbnails, a waveform's scan,
+/// subtitles): a frame this often shows what has come in, instead of one every vsync for as long as it takes.
+const TIMER_POLL: usize = 47;
+const POLL_MS: u32 = 30;
 
 static APP_ICON: &[u8] = include_bytes!("../../assets/AppIcon.ico");
 
@@ -1018,6 +1022,11 @@ pub struct App {
     /// The window's icon, the place's (taskicon.rs).
     task_icon: taskicon::TaskIcon,
     beam_ticking: bool,
+    /// Something asked for a frame (`invalidate`) since the last one was drawn.
+    frame_asked: std::cell::Cell<bool>,
+    /// Only a playing video asked for the next frame (`invalidate_for_video`): WM_PAINT may wait out a vsync
+    /// instead while its next picture isn't due.
+    video_frame: std::cell::Cell<bool>,
     /// The Size column's shine and pops (foldersizes.rs).
     size_fx: foldersizes::SizeFx,
     /// The Settings card, while open or fading away.
@@ -2207,6 +2216,8 @@ fn open_window(o: Opening) -> Option<*mut App> {
             star_beam: beam::Beam::for_icons(),
             task_icon: taskicon::TaskIcon::default(),
             beam_ticking: false,
+            frame_asked: Default::default(),
+            video_frame: Default::default(),
             size_fx: Default::default(),
             page: None,
             welcome: None,

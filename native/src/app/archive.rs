@@ -363,8 +363,9 @@ impl App {
         }
     }
 
-    /// Still reading the listing or thumbnails, or working: draw again next vsync.
-    pub(super) fn archive_animating(&self) -> bool {
+    /// Still reading the listing or thumbnails, or working: looked at again on the poll timer (`TIMER_POLL`), not
+    /// every vsync (a big solid 7z's thumbnails drew whole frames flat out for as long as they took).
+    pub(super) fn archive_waiting(&self) -> bool {
         self.archive.as_ref().is_some_and(|a| a.entries.is_none() || a.work.is_some() || a.thumb_px.lock().is_ok_and(|v| !v.is_empty()) || Arc::strong_count(&a.thumb_px) > 1)
     }
 

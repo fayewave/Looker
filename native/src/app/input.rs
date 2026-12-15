@@ -1732,6 +1732,7 @@ impl App {
                         TIMER_UPGRADE => self.upgrade(),
                         clean::TIMER_CLEAN => self.on_clean_timer(),
                         TIMER_CARET => self.blink_caret(),
+                        TIMER_POLL => self.invalidate(),
                         beam::TIMER_BEAM => self.on_beam_timer(),
                         foldersizes::TIMER_SIZE_SHINE => self.on_size_shine_timer(),
                         // No frame came for a while mid-animation: one now (it re-arms itself while it moves).
@@ -2168,6 +2169,8 @@ impl App {
                     } else {
                         // SDR content brightness has no message of its own.
                         self.check_colour();
+                        // The caret fades again (it held still while away, and its timer stopped).
+                        crate::ui::caret_wake();
                     }
                     self.invalidate();
                     None
@@ -2175,6 +2178,12 @@ impl App {
                 WM_PAINT => {
                     let mut ps = PAINTSTRUCT::default();
                     BeginPaint(self.hwnd, &mut ps);
+                    if self.paint_can_wait() {
+                        // A vsync went by without a picture due: no frame, the next asked for.
+                        let _ = EndPaint(self.hwnd, &ps);
+                        self.invalidate_for_video();
+                        return Some(LRESULT(0));
+                    }
                     self.render();
                     let _ = EndPaint(self.hwnd, &ps);
                     Some(LRESULT(0))

@@ -112,10 +112,14 @@ impl App {
     /// (a held one's end, which the player itself no longer animates, brings the still back; a shrunk bar lets its
     /// video go): draw again next vsync.
     pub(super) fn motion_animating(&self) -> bool {
-        self.motion.as_ref().is_some_and(|m| !m.looked)
-            || self.motion_hold.is_some()
+        self.motion_hold.is_some()
             || self.motion_morph.2.is_some_and(|at| at.elapsed() < MORPH)
             || (self.motion_playing() && (self.motion_held || !self.motion_open))
+    }
+
+    /// Still looking for a photo's motion part (on its thread): looked at again on the poll timer (`TIMER_POLL`).
+    pub(super) fn motion_waiting(&self) -> bool {
+        self.motion.as_ref().is_some_and(|m| !m.looked)
     }
 
     /// How far through its change of shape the box is, in time (0 to 1; 1 when it isn't changing).

@@ -1587,7 +1587,8 @@ impl App {
             }
             y += item_h();
         }
-        self.beam_timer(beam_animates && open);
+        // Not behind other apps: the beam holds still until the window's active again (each tick was a frame).
+        self.beam_timer(beam_animates && open && self.active);
     }
 
     /// The picked section's rows. True while they move.

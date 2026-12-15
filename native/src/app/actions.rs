@@ -437,6 +437,16 @@ impl App {
     }
 
     pub(super) fn blink_caret(&mut self) {
+        // Holding still (the window's in the background, or nothing typed for Windows' caret timeout): one last
+        // frame draws it solid, and the ticks stop until it moves again (`render` starts them). It ticked every
+        // 33 ms forever, each a whole frame, also behind other apps.
+        if !self.active || crate::ui::caret_idle() {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_CARET);
+            }
+            self.invalidate();
+            return;
+        }
         // The filter menu's search box has the keys while it's open (its caret is drawn by the clock).
         if self.filter_menu_open() && self.dialog.is_none() {
             self.invalidate();

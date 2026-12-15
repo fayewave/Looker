@@ -146,9 +146,6 @@ impl VideoView {
 #[derive(Default)]
 struct Stats {
     pictures: u32,
-    /// Vsyncs that passed without a frame drawn, while playing.
-    missed: u32,
-    last: Option<Instant>,
     convert_ms: f64,
     convert_max_ms: f64,
 }
@@ -184,6 +181,39 @@ fn monitor_hz(hwnd: HWND) -> Option<f64> {
     }
     HZ.set(Some((mon.0 as isize, hz, Instant::now())));
     Some(hz)
+}
+
+/// Waits for the next vblank of the monitor the window is on, as a presented frame would (`Present(1)`), without
+/// drawing one: the pause between a video's pictures. False when it couldn't (no output found, or the wait returned
+/// at once): the caller draws a frame instead, so a failing wait can never spin the UI thread.
+pub(super) fn wait_vblank(hwnd: HWND) -> bool {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput};
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+    thread_local! {
+        static OUTPUT: RefCell<Option<(isize, IDXGIOutput)>> = const { RefCell::new(None) };
+    }
+    let mon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }.0 as isize;
+    let output = OUTPUT.with(|o| {
+        if let Some(out) = o.borrow().as_ref().filter(|(m, _)| *m == mon).map(|(_, out)| out.clone()) {
+            return Some(out);
+        }
+        // Every adapter's outputs: the monitor may hang off another GPU than the one drawing.
+        let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
+        let found = (0..).map_while(|a| unsafe { factory.EnumAdapters1(a) }.ok()).find_map(|adapter| {
+            (0..).map_while(|i| unsafe { adapter.EnumOutputs(i) }.ok()).find(|out| unsafe { out.GetDesc() }.is_ok_and(|d| d.Monitor.0 as isize == mon))
+        })?;
+        *o.borrow_mut() = Some((mon, found.clone()));
+        Some(found)
+    });
+    let Some(output) = output else { return false };
+    let t = Instant::now();
+    let ok = unsafe { output.WaitForVBlank() }.is_ok();
+    if !ok {
+        OUTPUT.with(|o| *o.borrow_mut() = None);
+    }
+    // A vblank can fall a moment after the call, but a return under a quarter of a millisecond may be a wait that
+    // doesn't wait: that time a frame is drawn (its Present waits), so this never spins.
+    ok && t.elapsed() >= Duration::from_micros(250)
 }
 
 /// When the frame being drawn now reaches the screen (the next vblank of the monitor the window is on), the
@@ -485,9 +515,8 @@ impl App {
         let s = &v.stats;
         if s.pictures > 0 {
             crate::trace::mark(format!(
-                "video: UI drew {} pictures, {} vsyncs missed while playing; picture to texture {:.2} ms average, {:.2} max",
+                "video: UI drew {} pictures; picture to texture {:.2} ms average, {:.2} max",
                 s.pictures,
-                s.missed,
                 s.convert_ms / s.pictures as f64,
                 s.convert_max_ms
             ));
@@ -537,8 +566,28 @@ impl App {
     /// Frames are moving, the player is still coming up, or a preview is on its way: draw again next vsync.
     pub(super) fn video_animating(&self) -> bool {
         self.video.as_ref().is_some_and(|v| {
-            !v.failed && (v.flash.is_some() || v.subs.busy || v.player.as_ref().is_none_or(|p| p.animating()) || v.scrub.as_ref().is_some_and(|s| s.sent != Some(s.at) || !s.exact) || v.preview.as_ref().is_some_and(|p| p.busy()))
+            !v.failed && (v.flash.is_some() || v.player.is_none() || v.scrub.as_ref().is_some_and(|s| s.sent != Some(s.at) || !s.exact))
         })
+    }
+
+    /// Playing, or the first picture still to come: a frame only when the next picture is due
+    /// (`video_frame_can_wait`), the vsyncs between waited out without drawing.
+    pub(super) fn video_playing_frames(&self) -> bool {
+        self.video.as_ref().is_some_and(|v| !v.failed && v.player.as_ref().is_some_and(|p| p.animating()))
+    }
+
+    /// Subtitles or the hover preview still on their threads: looked at again on the poll timer (`TIMER_POLL`).
+    pub(super) fn video_waiting(&self) -> bool {
+        self.video.as_ref().is_some_and(|v| !v.failed && (v.subs.busy || v.preview.as_ref().is_some_and(|p| p.busy())))
+    }
+
+    /// A frame for the video alone may wait: its next picture isn't due by the coming vsync (nothing else asked for
+    /// a frame: see `App::paint`).
+    pub(super) fn video_frame_can_wait(&self) -> bool {
+        let Some(p) = self.video.as_ref().filter(|v| !v.failed).and_then(|v| v.player.as_ref()) else { return false };
+        let Some(g) = self.gfx.as_ref() else { return false };
+        let (at, _, source) = next_vblank(g, self.hwnd);
+        source != "none" && !p.picture_due(at)
     }
 
     /// Before the frame begins (Direct2D isn't mid-draw): opens the player once the device is right, and turns
@@ -653,19 +702,8 @@ impl App {
         }
         // The picture for the vsync this frame will be shown at: picked by the clock at that moment, not at
         // whenever this frame happened to start (which wanders, and at 165 Hz flipped pictures a vsync early or late).
+        // (Frames come only when a picture is due, not every vsync: pictures shown late are the player's "skipped".)
         let (shown_at, period, timing) = next_vblank(g, self.hwnd);
-        if p.playing() {
-            let now = Instant::now();
-            if let Some(last) = v.stats.last {
-                let gap = now.duration_since(last).as_secs_f64() / period.as_secs_f64();
-                if gap > 1.5 {
-                    v.stats.missed += (gap - 1.0).round() as u32;
-                }
-            }
-            v.stats.last = Some(now);
-        } else {
-            v.stats.last = None;
-        }
         let Some(due) = p.due(shown_at) else { return };
         let Some(info) = p.info() else { return };
         // The display size, scaled by how the picture compares with the size the headers gave (a 1080p stream can
@@ -1885,6 +1923,10 @@ impl Engine {
     }
     pub(super) fn animating(&self) -> bool {
         both!(self, p => p.animating())
+    }
+    /// A video's next picture is due by `at` (`Player::picture_due`); sound alone draws every vsync (its playhead).
+    fn picture_due(&self, at: Instant) -> bool {
+        if let Engine::Video(p) = self { p.picture_due(at) } else { true }
     }
     pub(super) fn playing(&self) -> bool {
         both!(self, p => p.playing())

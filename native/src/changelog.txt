@@ -1,3 +1,8 @@
+3.1.212.0 2026-12-15
+- Looker uses far less power while a video plays: it now draws a new frame only when the next picture is due, not at every refresh of the screen.
+- The cursor in a text box stops blinking after a few seconds without typing, as in other Windows apps, and holds still while Looker is in the background.
+- Archive thumbnails, sound waveforms and subtitles that are still loading no longer keep Looker redrawing at full speed until they finish.
+
 3.1.211.0 2026-12-15
 - Various bug fixes.
 

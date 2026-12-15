@@ -656,15 +656,34 @@ impl App {
     // --- Drawing ------------------------------------------------------------------------------------
 
     pub(super) fn invalidate(&self) {
+        self.frame_asked.set(true);
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
+    }
+
+    /// The next frame, for a playing video only: WM_PAINT draws it once the video's next picture is due and waits
+    /// out the vsyncs before (`paint_can_wait`), unless anything else asks for a frame meanwhile.
+    pub(super) fn invalidate_for_video(&self) {
+        self.video_frame.set(true);
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    /// WM_PAINT: whether this frame can be skipped, a vsync waited out instead (then asked for again). Only while
+    /// nothing but a playing video wants frames and its next picture isn't due by the coming vsync.
+    pub(super) fn paint_can_wait(&self) -> bool {
+        self.video_frame.get() && !self.frame_asked.get() && self.video_frame_can_wait() && super::video::wait_vblank(self.hwnd)
     }
 
     pub(super) fn render(&mut self) {
         if !self.ready {
             return;
         }
+        self.frame_asked.set(false);
+        self.video_frame.set(false);
+        crate::ui::set_caret_still(!self.active);
         let Some(mut g) = self.gfx.take() else { return };
         // The welcome covers the window: nothing under it is drawn.
         if self.welcome_covers() {
@@ -801,7 +820,7 @@ impl App {
                 }
                 g.pop_fade();
                 // Its hover washes fading too (its own fades, swapped in).
-                panels || a.view.animating() || a.video_animating() || a.audio_animating() || a.archive_animating() || a.model_animating() || a.fade.is_some() || a.fades.moving || a.doc_find_animating() || a.sheet_animating()
+                panels || a.view.animating() || a.video_animating() || a.video_playing_frames() || a.video_waiting() || a.audio_animating() || a.audio_waiting() || a.archive_waiting() || a.model_animating() || a.fade.is_some() || a.fades.moving || a.doc_find_animating() || a.sheet_animating()
             });
         // The other preview's top edge resizes it too, lit and with its cursor (over the band, whose hits fold into
         // `Hit::OtherPane`): a press there gives that pane the keys and goes on as a drag of its own grip.
@@ -898,8 +917,27 @@ impl App {
         // The batch rename window follows what's picked here (app/batchrename.rs).
         self.sync_rename_window();
         self.pump_thumbs();
-        if theme_moving || other_moving || text_moving || crate::ui::caret_trail_moving() || self.view.animating() || self.fades.moving || overlays_moving || card_moving || strip_moving || sliding || self.clean_moving() || page_moving || self.fade.is_some() || self.video_animating() || self.motion_animating() || self.audio_animating() || self.archive_animating() || self.model_animating() || self.doc_find_animating() || self.sheet_animating() {
+        let moving = theme_moving || other_moving || text_moving || crate::ui::caret_trail_moving() || self.view.animating() || self.fades.moving || overlays_moving || card_moving || strip_moving || sliding || self.clean_moving() || page_moving || self.fade.is_some() || self.video_animating() || self.motion_animating() || self.audio_animating() || self.model_animating() || self.doc_find_animating() || self.sheet_animating();
+        let playing = self.video_playing_frames();
+        if moving {
             self.invalidate();
+        } else if playing {
+            self.invalidate_for_video();
+        }
+        // Waiting on a thread with nothing moving: a frame every `POLL_MS` shows what came in (a playing video's
+        // frames look anyway).
+        let waiting = !moving && !playing && (self.video_waiting() || self.motion_waiting() || self.audio_waiting() || self.archive_waiting());
+        // A caret fading in a box with the keys: its tick (stopped once it holds still, `blink_caret`).
+        let caret = self.active && crate::ui::caret_needs_ticks();
+        unsafe {
+            if waiting {
+                SetTimer(Some(self.hwnd), TIMER_POLL, POLL_MS, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), TIMER_POLL);
+            }
+            if caret {
+                SetTimer(Some(self.hwnd), TIMER_CARET, CARET_TICK_MS, None);
+            }
         }
         // Short animations (a row's burst, fades, slides) also keep going when Windows stops sending WM_PAINT, as
         // when another app opens over the window (the burst froze mid-way): a watchdog re-armed by

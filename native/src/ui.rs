@@ -1061,7 +1061,69 @@ struct CaretFx {
     moved: std::time::Instant,
 }
 
+/// Windows' "caret timeout" (`SPI_GETCARETTIMEOUT`, 5 s by default) in ms, read on first use and at each activation
+/// (`caret_wake`); 0 until read.
+static CARET_TIMEOUT_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Seconds after a keystroke or move at which the caret stops fading and holds solid: the first full fade cycle's
+/// end (opaque, so it doesn't jump) at or after Windows' caret timeout, as Windows' own carets stop blinking.
+fn caret_hold_after() -> f32 {
+    use std::sync::atomic::Ordering;
+    let mut ms = CARET_TIMEOUT_MS.load(Ordering::Relaxed);
+    if ms == 0 {
+        ms = read_caret_timeout();
+    }
+    let timeout = ms as f32 / 1000.0;
+    CARET_SOLID + ((timeout - CARET_SOLID).max(0.0) / CARET_FADE).ceil() * CARET_FADE
+}
+
+fn read_caret_timeout() -> u32 {
+    use windows::Win32::UI::WindowsAndMessaging::{SPI_GETCARETTIMEOUT, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
+    let mut ms = 0u32;
+    let ok = unsafe { SystemParametersInfoW(SPI_GETCARETTIMEOUT, 0, Some(&mut ms as *mut u32 as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.is_ok();
+    let ms = if ok && ms > 0 { ms } else { 5000 };
+    CARET_TIMEOUT_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
+    ms
+}
+
+/// The frame being drawn is for a window in the background: its caret holds solid (no fade, so no ticks).
+/// Also starts the frame's count of drawn carets (`caret_needs_ticks`).
+pub fn set_caret_still(still: bool) {
+    CARET_STILL.with(|s| s.set(still));
+    CARET_DRAWN.with(|d| d.set(false));
+}
+
+/// The window came forward: its caret fades again from solid, and Windows' caret timeout is read again.
+pub fn caret_wake() {
+    read_caret_timeout();
+    caret_restart();
+}
+
+/// Its caret shows solid and starts fading again.
+fn caret_restart() {
+    CARET_FX.with(|c| {
+        if let Some(f) = c.borrow_mut().as_mut() {
+            f.moved = std::time::Instant::now();
+        }
+    });
+}
+
+/// The caret has held still past the timeout (or none was drawn): its ticks can stop.
+pub fn caret_idle() -> bool {
+    CARET_FX.with(|c| c.borrow().as_ref().is_none_or(|f| f.moved.elapsed().as_secs_f32() >= caret_hold_after()))
+}
+
+/// The frame just drawn showed a fading caret: the window ticks (`TIMER_CARET`) to draw its next step.
+pub fn caret_needs_ticks() -> bool {
+    let blinks = !matches!(unsafe { windows::Win32::UI::WindowsAndMessaging::GetCaretBlinkTime() }, 0 | u32::MAX);
+    blinks && CARET_DRAWN.with(|d| d.get()) && !CARET_STILL.with(|s| s.get()) && !caret_idle()
+}
+
 thread_local! {
+    /// Set per frame (`set_caret_still`): the window drawing is in the background.
+    static CARET_STILL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A caret was drawn in the frame being drawn.
+    static CARET_DRAWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static CARET_FX: std::cell::RefCell<Option<CaretFx>> = const { std::cell::RefCell::new(None) };
     /// Text was just inserted (a keystroke, a paste): the next caret move streaks.
     static TYPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -1082,7 +1144,10 @@ pub fn caret_fx(key: usize, x: f32, y: f32) -> (Option<f32>, f32) {
         let mut c = c.borrow_mut();
         let fresh = || CaretFx { key, y, head: x, tail: x, last: now, moved: now };
         let f = c.get_or_insert_with(fresh);
-        if f.key != key || (f.y - y).abs() > 0.5 || (now - f.last).as_secs_f32() > CARET_AWAY {
+        // Held solid past the timeout, so not drawn for a while (no ticks): still the same caret, not one come back.
+        let same = f.key == key && (f.y - y).abs() <= 0.5;
+        let held = same && (f.last - f.moved).as_secs_f32() >= caret_hold_after();
+        if !same || ((now - f.last).as_secs_f32() > CARET_AWAY && !held) {
             *f = fresh();
         } else if (x - f.head).abs() > 0.01 {
             if typed && x > f.head {
@@ -1104,7 +1169,9 @@ pub fn caret_fx(key: usize, x: f32, y: f32) -> (Option<f32>, f32) {
         let tail = (f.head - f.tail >= 0.5).then_some(f.tail);
         let blinks = !matches!(unsafe { windows::Win32::UI::WindowsAndMessaging::GetCaretBlinkTime() }, 0 | u32::MAX);
         let t = (now - f.moved).as_secs_f32();
-        let a = if !blinks || t < CARET_SOLID { 1.0 } else { 0.5 + 0.5 * (std::f32::consts::TAU * ((t - CARET_SOLID) / CARET_FADE).fract()).cos() };
+        CARET_DRAWN.with(|d| d.set(true));
+        let still = CARET_STILL.with(|s| s.get()) || t >= caret_hold_after();
+        let a = if !blinks || t < CARET_SOLID || still { 1.0 } else { 0.5 + 0.5 * (std::f32::consts::TAU * ((t - CARET_SOLID) / CARET_FADE).fract()).cos() };
         (tail, a)
     })
 }

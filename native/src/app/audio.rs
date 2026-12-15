@@ -306,9 +306,14 @@ impl App {
         }
     }
 
-    /// The scan is still reading, or the cover is on its way: draw again next vsync.
+    /// A drag on the waveform: draw again next vsync.
     pub(super) fn audio_animating(&self) -> bool {
-        self.audio_view.as_ref().is_some_and(|a| a.art_job.is_some() || !a.scan.data().done || a.drag.is_some())
+        self.audio_view.as_ref().is_some_and(|a| a.drag.is_some())
+    }
+
+    /// The scan is still reading, or the cover is on its way: looked at again on the poll timer (`TIMER_POLL`).
+    pub(super) fn audio_waiting(&self) -> bool {
+        self.audio_view.as_ref().is_some_and(|a| a.art_job.is_some() || !a.scan.data().done)
     }
 
     /// An audio file is up (its view draws instead of the still).
