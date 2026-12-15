@@ -1,3 +1,6 @@
+3.1.208.0 2026-12-15
+- Start typing in the file list and it filters the folder, with no need to press Ctrl+F first.
+
 3.1.207.0 2026-12-15
 - The thumbnail strip always lists every file in the folder, like the file list beside it. Type in the filter to narrow it down.
 - Various bug fixes.

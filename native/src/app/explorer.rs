@@ -762,8 +762,6 @@ pub(super) struct Explorer {
     /// The card's width and the sidebar's easing back to their defaults (an edge double-clicked).
     pub(super) width_settle: Option<crate::motion::Settle>,
     pub(super) side_settle: Option<crate::motion::Settle>,
-    /// What's been typed to jump to a row, and when the last character came (`explorer_type_ahead`).
-    pub(super) ahead: (String, Option<Instant>),
     pub(super) tags: crate::tags::Tags,
     /// The tags' version the listed collection was listed at.
     tags_listed: u64,
@@ -911,7 +909,6 @@ impl Explorer {
             last_side: 0.0,
             width_settle: None,
             side_settle: None,
-            ahead: (String::new(), None),
             tags: crate::tags::Tags::load(),
             tags_listed: 0,
             places: None,
@@ -2808,28 +2805,13 @@ impl App {
         }
     }
 
-    /// A character typed while the explorer has the keys, as Windows' File Explorer takes them:
-    /// the first row whose name starts with what's been typed in the last second; the same letter again steps to
-    /// the next one starting with it. (The app's own keys all take Ctrl, so every letter is free for this.)
-    pub(super) fn explorer_type_ahead(&mut self, c: char) {
-        let now = Instant::now();
-        let fresh = self.explorer.ahead.1.is_none_or(|t| now.duration_since(t) > std::time::Duration::from_millis(1000));
-        let c = c.to_lowercase().collect::<String>();
-        let prefix = if fresh { c.clone() } else { format!("{}{c}", self.explorer.ahead.0) };
-        self.explorer.ahead = (prefix.clone(), Some(now));
-        let n = self.explorer.view.len();
-        if n == 0 {
-            return;
-        }
-        // One letter over and over cycles through that letter; a longer prefix narrows from where the cursor is.
-        let repeat = prefix.chars().count() > 1 && prefix.chars().all(|x| prefix.starts_with(x));
-        let (find, step) = if repeat || fresh { (c, 1) } else { (prefix, 0) };
-        let at = self.explorer.cursor.as_deref().and_then(|p| self.explorer.index_of(p));
-        let start = at.map_or(0, |i| (i + step) % n);
-        let hit = (0..n).map(|k| (start + k) % n).find(|&i| self.explorer.rows[self.explorer.view[i]].name.to_lowercase().starts_with(&find));
-        if let Some(i) = hit {
-            self.explorer_pick(i);
-        }
+    /// A letter or digit typed while the list has the keys starts the filter with it, in place of any filter text
+    /// (no Ctrl+F needed). It jumped to the first row starting with it before, as File Explorer's
+    /// type-ahead (2026-11-10). Once the filter has the keys, every character goes to it.
+    pub(super) fn explorer_type_to_filter(&mut self, unit: u16) {
+        self.explorer.filter.edit.select_all();
+        self.explorer_focus_field(EField::Filter);
+        self.explorer_char(unit);
     }
 
     /// Enter: list the folder under the cursor, or open its file. False when there's nothing to do.
@@ -6052,7 +6034,7 @@ impl App {
                     return None;
                 }
             }
-            // Letters and digits jump to a row (their character comes as WM_CHAR: `explorer_type_ahead`), not
+            // Letters and digits start the filter (their character comes as WM_CHAR: `explorer_type_to_filter`), not
             // the viewer's single-key commands.
             _ if !ctrl && unsafe { GetKeyState(VK_MENU.0 as i32) } >= 0 && ((0x30..=0x39).contains(&vk.0) || (0x41..=0x5A).contains(&vk.0)) => {}
             _ => return None,
@@ -6263,7 +6245,6 @@ pub(super) fn swap_pane(a: &mut Explorer, b: &mut Explorer) {
     std::mem::swap(&mut a.next_tab_id, &mut b.next_tab_id);
     std::mem::swap(&mut a.tabs_loaded, &mut b.tabs_loaded);
     std::mem::swap(&mut a.strip, &mut b.strip);
-    std::mem::swap(&mut a.ahead, &mut b.ahead);
     std::mem::swap(&mut a.cols, &mut b.cols);
     std::mem::swap(&mut a.change_due, &mut b.change_due);
 }

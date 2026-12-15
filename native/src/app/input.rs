@@ -1852,9 +1852,9 @@ impl App {
                             self.explorer_char(u);
                         }
                     } else if self.menu.is_none() && self.explorer_shown() && self.explorer.focused {
-                        // Typing jumps to a row whose name starts with it.
-                        if let Some(c) = char::from_u32(wp.0 as u32).filter(|c| c.is_alphanumeric()) {
-                            self.explorer_type_ahead(c);
+                        // A letter or digit starts the filter with it (as its key down was kept from the viewer's keys).
+                        if char::from_u32(wp.0 as u32).is_some_and(|c| c.is_alphanumeric()) {
+                            self.explorer_type_to_filter(wp.0 as u16);
                         }
                     }
                     Some(LRESULT(0))
