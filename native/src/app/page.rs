@@ -1785,7 +1785,7 @@ impl App {
         let r = rows.row(g, "Zoom towards", "Where the wheel and a double-click zoom in. Ctrl + and Ctrl − always zoom into the middle");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Zoom, open);
         rows.heading(g, "Viewing");
-        let r = rows.switch_row(g, "Click a photo to hide everything else", "The toolbar, panels and status bar fade away; click again to bring them back. A double-click still zooms");
+        let r = rows.switch_row(g, "Hide the interface when you click a photo", "Click once to fade out the toolbar, panels and status bar, and click again to bring them back");
         self.switch(g, r, Setting::CleanClick, self.settings.click_hides_ui, open);
         let on = crate::licence::pro() && self.settings.space_previews;
         self.pro_switch(g, rows, "Space opens the Preview Pane", "Press Space to preview the file you're pointing at. Press it again to close", Setting::SpacePreview, on, open);

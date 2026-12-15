@@ -1,3 +1,6 @@
+3.1.204.0 2026-12-15
+- Clicking a photo now hides the toolbar, panels and status bar by default, and another click brings them back. You can turn this off in Settings > Viewer.
+
 3.1.203.0 2026-12-15
 - With "Click a photo to hide everything else" on, the panels and bars fade out where they are, so the photo no longer moves.
 - Explorer is now second in the Settings sidebar, after General.

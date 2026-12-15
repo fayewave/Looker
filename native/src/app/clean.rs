@@ -61,7 +61,7 @@ impl App {
 
     /// A single click on the photo (not a pan): toggles once the double-click time has passed without a second.
     pub(super) fn clean_click(&mut self) {
-        // Only with Settings > Photos' switch on (off by default).
+        // Only with Settings > Photos' switch on (on by default since 2026-12-15, the author; off before).
         if !self.settings.click_hides_ui || !self.clean_possible() {
             return;
         }
