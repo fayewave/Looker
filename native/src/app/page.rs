@@ -189,7 +189,7 @@ impl Section {
             Section::Explorer => "How Looker's own explorer windows open, list and search your files.",
             Section::Viewer => "How photos and other files behave once they're open.",
             Section::Video => "Playback, subtitles and sound for videos and music.",
-            Section::Appearance => "Pick a theme and set how large text and controls are.",
+            Section::Appearance => "Pick a theme and set how large text and controls are. Point at a theme to preview it.",
             Section::About => "",
             Section::WhatsNew => "Every release's changes, newest first.",
             Section::Pro => "",
@@ -1871,6 +1871,9 @@ impl App {
     }
 
     fn page_appearance(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
+        if !rows.searching() {
+            self.appearance_preview(g, rows);
+        }
         rows.heading(g, "Theme");
         // VEIL's screenshot app's: one theme, or (matching Windows) one for when Windows is dark and one for when it's light.
         rows.keys("dark mode light mode");
@@ -1885,10 +1888,10 @@ impl App {
         // No accent choice in Looker Explorer: Blue always (settings.rs).
         rows.heading(g, "Size and backdrop");
         rows.keys("font bigger smaller larger zoom scale");
-        let r = rows.row_room(g, "Text size", "", 144.0, 0.0);
+        let r = rows.row_room(g, "Text size", "Changes the size of text only. Rows grow to fit it", 144.0, 0.0);
         self.text_size_stepper(g, right_part(r, 120.0, 30.0), open);
         rows.keys("bigger smaller larger zoom scale dpi");
-        let r = rows.row_room(g, "Interface size", "", 144.0, 0.0);
+        let r = rows.row_room(g, "Interface size", "Scales the whole window: text, icons, rows and buttons", 144.0, 0.0);
         self.ui_scale_stepper(g, right_part(r, 120.0, 30.0), open);
         // A switch since 3.1.41.0: Acrylic was the drop-down's only choice besides Off.
         rows.keys("transparency transparent blur backdrop mica");
@@ -1896,12 +1899,79 @@ impl App {
         self.switch(g, r, Setting::Backdrop, self.settings.backdrop == settings::Backdrop::Acrylic, open);
     }
 
+    /// Appearance's preview (the settings redesign, stage 4): a corner of an explorer window at its
+    /// real size, in the theme in use or the one under the pointer among the tiles, so a theme can be seen before it's
+    /// picked. Its text is Looker's own, so Text size and Interface size show in it as they change.
+    fn appearance_preview(&mut self, g: &Gfx, rows: &mut Rows) {
+        const NAV_W: f32 = 150.0;
+        const PAD: f32 = 8.0;
+        // Lake-trip photos, as swatches of their colours.
+        const FILES: [(&str, &str, u32); 4] = [
+            ("Morning on the lake.jpg", "12 Aug 2026", 0x6B8FB5),
+            ("Pier at sunset.jpg", "12 Aug 2026", 0xC98B5A),
+            ("Pine trees.heic", "13 Aug 2026", 0x6F9468),
+            ("Boathouse.dng", "13 Aug 2026", 0xA8977E),
+        ];
+        rows.end_group();
+        let hovered = match self.hover {
+            Some(Hit::ThemeChip(c)) => ThemeId::PICKER.get((c & 0x0F) as usize).copied(),
+            _ => None,
+        };
+        let th = hovered.map_or_else(theme::t, |id| id.theme());
+        let line = crate::gfx::tsr(26.0);
+        let crumb_h = crate::gfx::tsr(30.0);
+        let h = g.snap(PAD * 2.0 + crumb_h + line * FILES.len() as f32 + 10.0);
+        let p = rect(rows.x, g.snap(rows.y), rows.w, h);
+        // A pixel of the card's line round it, under the page's colour (no stroke: its corners came out jagged).
+        g.fill_round(p, ROW_CARD_R, rgb(theme::raised().divider));
+        let inner = rect(p.left + g.px(), p.top + g.px(), p.right - p.left - 2.0 * g.px(), h - 2.0 * g.px());
+        g.fill_round(inner, ROW_CARD_R - g.px(), rgb(th.content));
+        g.push_clip(inner);
+        // The browse sidebar: its places, Pictures the one showing.
+        let nav = rect(inner.left + PAD, inner.top + PAD, NAV_W, inner.bottom - inner.top - 2.0 * PAD);
+        g.fill_round(nav, 8.0, rgb(th.pane));
+        let head = rect(nav.left + 12.0, nav.top + 6.0, NAV_W - 20.0, crate::gfx::tsr(22.0));
+        g.text(&wide("Places"), &g.fonts.overline, head, rgb(th.label), Align::Left);
+        let mut y = head.bottom + 2.0;
+        for (i, name) in ["Desktop", "Downloads", "Pictures", "Videos"].into_iter().enumerate() {
+            let r = rect(nav.left + 6.0, y, NAV_W - 12.0, line);
+            if i == 2 {
+                g.fill_round(r, ui::CONTROL_R, theme::mix(th.pane, th.accent, 0.28));
+            }
+            g.text(&[0xE8B7], &g.fonts.body_icons, rect(r.left + 4.0, r.top, 20.0, line), rgb(th.icon), Align::Center);
+            g.text(&wide(name), &g.fonts.body, rect(r.left + 30.0, r.top, r.right - r.left - 34.0, line), rgb(th.text), Align::Left);
+            y += line;
+        }
+        // The list: where it is, then the photos, every other row striped and the second picked.
+        let list = rect(nav.right + PAD, nav.top, inner.right - PAD - nav.right - PAD, nav.bottom - nav.top);
+        g.fill_round(list, 8.0, rgb(th.sidebar));
+        let crumb = rect(list.left + 12.0, list.top, list.right - list.left - 24.0, crumb_h);
+        g.text(&wide("This PC \u{203A} Pictures \u{203A} Lake trip"), &g.fonts.body, crumb, rgb(th.label), Align::Left);
+        let mut y = crumb.bottom;
+        for (i, (name, date, swatch)) in FILES.into_iter().enumerate() {
+            let r = rect(list.left + 6.0, y, list.right - list.left - 12.0, line);
+            if i == 1 {
+                g.fill_round(r, ui::CONTROL_R, theme::mix(th.sidebar, th.accent, 0.28));
+            } else if i % 2 == 1 {
+                g.fill_round(r, ui::CONTROL_R, rgb(th.stripe));
+            }
+            let s = 16.0;
+            g.fill_round(rect(r.left + 8.0, g.snap(r.top + (line - s) / 2.0), s, s), 3.0, rgb(swatch));
+            let dw = g.measure(&wide(date), &g.fonts.body).ceil();
+            g.text(&wide(name), &g.fonts.body, rect(r.left + 34.0, r.top, r.right - r.left - 50.0 - dw, line), rgb(th.text), Align::Left);
+            g.text(&wide(date), &g.fonts.body, rect(r.right - 10.0 - dw, r.top, dw, line), rgb(th.label), Align::Left);
+            y += line;
+        }
+        g.pop_clip();
+        rows.y = p.bottom;
+    }
+
     /// A row of theme chips under `label`: the dark themes (`CHIPS_DARK`), the light ones, or all (`CHIPS_ANY`),
     /// each ticked as the theme for that side.
     fn theme_chips(&mut self, g: &Gfx, rows: &mut Rows, label: &str, side: u8, open: bool) {
-        // Square tiles in the theme's own colour with its name at the bottom left in its own text colour
-        // (2026-11-22; chips with a swatch before).
-        // Up to 88 DIPs square, smaller (to 72) so a side's tiles fit one line, wrapping past that. Looker Pro's
+        // A small picture of the window in the theme (the settings redesign, stage 4, 2026-12-15; square tiles
+        // of its colour before): its browse sidebar down the left, two lines of the list, its name at the bottom in its
+        // own text colour. Up to 124 DIPs wide, smaller (to 96) so a side's tiles fit one line, wrapping past that. Looker Pro's
         // (Midnight, Darkroom) carry Pro's star; in free Looker they're dimmed and offer Pro.
         const GAP: f32 = 10.0;
         let tiles: Vec<(usize, ThemeId)> = ThemeId::PICKER
@@ -1911,13 +1981,14 @@ impl App {
             .collect();
         let inner_w = rows.w - ROW_CARD_PAD * 2.0;
         let n = tiles.len().max(1) as f32;
-        let w = ((inner_w - GAP * (n - 1.0)) / n).floor().clamp(72.0, 88.0);
+        let w = ((inner_w - GAP * (n - 1.0)) / n).floor().clamp(96.0, 124.0);
+        let th = (w * 0.68).round();
         let per = (((inner_w + GAP) / (w + GAP)).floor() as usize).max(1);
         let lines = tiles.len().div_ceil(per).max(1);
         // In a search the tiles are found by the themes' names, under a label saying what they are.
         let label = if label.is_empty() && rows.searching() { "Theme" } else { label };
         rows.keys("dark light midnight darkroom paper colours");
-        let r = rows.row_with(g, label, "", lines as f32 * (w + GAP) - GAP);
+        let r = rows.row_with(g, label, "", lines as f32 * (th + GAP) - GAP);
         let chosen = shown_theme(match side {
             CHIPS_DARK => self.settings.theme_dark,
             CHIPS_LIGHT => self.settings.theme_light,
@@ -1925,7 +1996,7 @@ impl App {
         });
         let pro = crate::licence::pro();
         for (k, &(i, id)) in tiles.iter().enumerate() {
-            let c = rect(r.left + (k % per) as f32 * (w + GAP), r.bottom + (k / per) as f32 * (w + GAP), w, w);
+            let c = rect(r.left + (k % per) as f32 * (w + GAP), r.bottom + (k / per) as f32 * (th + GAP), w, th);
             let hit = Hit::ThemeChip(side | i as u8);
             if open {
                 self.hits.add(hit, c);
@@ -1937,7 +2008,7 @@ impl App {
             let (own, card) = (id.theme(), theme::raised());
             // The edge is a fill under the tile's (a stroke over it came out jagged on the corners): the accent, 2
             // DIPs, for the one in use; else a pixel of the controls' line, firmer under the pointer.
-            let c = rect(g.snap(c.left), g.snap(c.top), w, w);
+            let c = rect(g.snap(c.left), g.snap(c.top), w, th);
             let picked = chosen == id;
             let bw = if picked { 2.0 } else { g.px() };
             let edge = if picked { rgb(card.accent) } else { theme::mix(card.divider, card.label, 0.6 * st.hover) };
@@ -1945,9 +2016,18 @@ impl App {
                 g.push_fade(dim, 1.0, 0.0, 0.0);
             }
             g.fill_round(c, 8.0, edge);
-            let inner = rect(c.left + bw, c.top + bw, w - 2.0 * bw, w - 2.0 * bw);
+            let inner = rect(c.left + bw, c.top + bw, w - 2.0 * bw, th - 2.0 * bw);
             let radius = 8.0 - bw;
             g.fill_round(inner, radius, rgb(own.content));
+            // The browse sidebar (square on its right) and two lines of the list.
+            let strip = (w * 0.22).round();
+            let ih = inner.bottom - inner.top;
+            g.fill_round(rect(inner.left, inner.top, strip, ih), radius, rgb(own.pane));
+            g.fill(rect(inner.left + radius, inner.top, strip - radius, ih), rgb(own.pane));
+            let bar = theme::mix(own.content, own.text, if own.dark { 0.2 } else { 0.14 });
+            let bx = inner.left + strip + 10.0;
+            g.fill_round(rect(bx, inner.top + 12.0, (w * 0.48).round(), 6.0), 3.0, bar);
+            g.fill_round(rect(bx, inner.top + 24.0, (w * 0.34).round(), 6.0), 3.0, bar);
             // Hovered: a wash of the theme's own text colour over the tile, so it shows on dark and light tiles alike.
             if st.hover > 0.0 {
                 g.fill_round(inner, radius, gfx::rgba(own.text, 0.1 * st.hover));
@@ -1955,7 +2035,7 @@ impl App {
             // The name on the tile's bottom, as far from it as from the left edge.
             let name = wide(id.label());
             let nh = g.measure_height(&name, &g.fonts.body, w).ceil();
-            g.text(&name, &g.fonts.body, rect(c.left + 10.0, c.bottom - 7.0 - nh, w - 14.0, nh), rgb(own.text), Align::Left);
+            g.text(&name, &g.fonts.body, rect(bx, c.bottom - 7.0 - nh, c.right - bx - 4.0, nh), rgb(own.text), Align::Left);
             if locked {
                 g.pop_fade();
             }

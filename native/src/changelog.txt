@@ -1,3 +1,7 @@
+3.1.202.0 2026-12-15
+- Settings > Appearance shows a preview of an explorer window at the top. Point at a theme to see it there before you pick it, and the preview's text grows or shrinks with Text size and Interface size.
+- The theme tiles are small pictures of the window in each theme.
+
 3.1.201.0 2026-12-15
 - Settings has a search box at the top of its sidebar. Type what you're looking for and every matching setting shows with its control, so you can change it right there. Typing anywhere in Settings starts a search too.
 - Switching between sections in Settings is instant, without a fade.
