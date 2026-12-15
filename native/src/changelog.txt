@@ -1,5 +1,8 @@
+3.1.207.0 2026-12-15
+- The thumbnail strip always lists every file in the folder, like the file list beside it. Type in the filter to narrow it down.
+- Various bug fixes.
+
 3.1.206.0 2026-12-15
-- Right-click the thumbnail strip to turn Show other files on or off.
 - Various bug fixes.
 
 3.1.205.0 2026-12-15

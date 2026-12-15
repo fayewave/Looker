@@ -131,7 +131,7 @@ pub(super) struct Strip {
     /// The explorer's filter on over the strip's folder: the folder's cells it lets through (indices into the
     /// unfiltered cells, in order), and what they were worked out from (`sync_strip_filter`).
     map: Option<Vec<usize>>,
-    map_key: Option<(String, usize, usize, usize, usize, bool)>,
+    map_key: Option<(String, usize, usize, usize, usize)>,
 }
 
 impl Strip {
@@ -247,9 +247,10 @@ impl App {
         ((px / 64.0).ceil() as u32 * 64).clamp(96, 1024)
     }
 
-    /// Whether the strip lists every file of the folder rather than only the images.
+    /// Whether the strip lists every file of the folder (always, with a listing: 2026-12-15 took away the switch
+    /// for only the images).
     pub(super) fn strip_lists_all(&self) -> bool {
-        self.settings.strip_other_files && self.viewer.listing.is_some()
+        self.viewer.listing.is_some()
     }
 
     /// The explorer's filter, while it has text and the explorer lists the strip's folder, narrows the strip to
@@ -266,7 +267,7 @@ impl App {
         let on = !text.trim().is_empty() && same_folder;
         let key = on.then(|| {
             let l = self.viewer.listing.as_ref().map_or((0, 0), |l| (l.files().as_ptr() as usize, l.files().len()));
-            (text.clone(), self.explorer.serial, self.explorer.view.len(), l.0, l.1, self.settings.strip_other_files)
+            (text.clone(), self.explorer.serial, self.explorer.view.len(), l.0, l.1)
         });
         if key == self.strip.map_key {
             return;
@@ -274,11 +275,7 @@ impl App {
         self.strip.map = key.as_ref().and_then(|_| {
             let l = self.viewer.listing.as_ref()?;
             let keep: HashSet<String> = self.explorer.view.iter().filter_map(|&i| self.explorer.rows.get(i)).map(|r| crate::explorer::norm(&r.path)).collect();
-            Some(if self.settings.strip_other_files {
-                l.files().iter().enumerate().filter(|(_, f)| keep.contains(&crate::explorer::norm(&f.path))).map(|(i, _)| i).collect()
-            } else {
-                l.images.iter().enumerate().filter(|(_, e)| keep.contains(&crate::explorer::norm(&e.path))).map(|(i, _)| i).collect()
-            })
+            Some(l.files().iter().enumerate().filter(|(_, f)| keep.contains(&crate::explorer::norm(&f.path))).map(|(i, _)| i).collect())
         });
         self.strip.map_key = key;
         self.strip.centered = None;
@@ -304,16 +301,9 @@ impl App {
     pub(super) fn strip_filtered_rank(&self) -> Option<(usize, usize)> {
         let m = self.strip.map.as_ref()?;
         let l = self.viewer.listing.as_ref()?;
-        let raw = if self.settings.strip_other_files {
-            match &self.placeholder {
-                Some(p) => l.rank_of(&p.path)?,
-                None => *l.rank.get(self.viewer.index?)?,
-            }
-        } else {
-            if self.placeholder.is_some() {
-                return None;
-            }
-            self.viewer.index?
+        let raw = match &self.placeholder {
+            Some(p) => l.rank_of(&p.path)?,
+            None => *l.rank.get(self.viewer.index?)?,
         };
         Some((m.binary_search(&raw).ok()?, m.len()))
     }
@@ -324,7 +314,7 @@ impl App {
             return m.len();
         }
         match &self.viewer.listing {
-            Some(l) if self.settings.strip_other_files => l.files().len(),
+            Some(l) => l.files().len(),
             _ => self.viewer.image_count(),
         }
     }
@@ -336,13 +326,8 @@ impl App {
             None => i,
         };
         let l = self.viewer.listing.as_ref()?;
-        if self.settings.strip_other_files {
-            let f = l.files().get(i)?;
-            Some((f.path.clone(), f.stamp, f.cloud, l.image_at_rank(i)))
-        } else {
-            let e = l.images.get(i)?;
-            Some((e.path.clone(), e.stamp, e.cloud, Some(i)))
-        }
+        let f = l.files().get(i)?;
+        Some((f.path.clone(), f.stamp, f.cloud, l.image_at_rank(i)))
     }
 
     /// The cell that is current: the photo's, or the other file covering it.

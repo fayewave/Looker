@@ -112,7 +112,6 @@ pub(super) enum Setting {
     VideoMuted,
     VideoResume,
     Slideshow,
-    StripOther,
     CleanClick,
     Passthrough,
     /// Video and audio's Default subtitle style (`Settings::subtitle_style_default`).
@@ -1139,7 +1138,6 @@ impl App {
                 self.apply_theme();
                 return;
             }
-            Setting::StripOther => s.strip_other_files = !s.strip_other_files,
             Setting::CleanClick => {
                 s.click_hides_ui = !s.click_hides_ui;
                 // Off brings the UI back if it's away.
@@ -1791,8 +1789,6 @@ impl App {
         self.pro_switch(g, rows, "Space opens the Preview Pane", "Press Space to preview the file you're pointing at. Press it again to close", Setting::SpacePreview, on, open);
         let r = rows.row(g, "Slideshow speed", "How long each photo stays on screen");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Slideshow, open);
-        let r = rows.switch_row(g, "Show other files in the thumbnail strip", "");
-        self.switch(g, r, Setting::StripOther, self.settings.strip_other_files, open);
         rows.heading(g, "Transparency");
         let r = rows.switch_row(g, "Checkerboard behind images", "");
         self.switch(g, r, Setting::Checkerboard, self.settings.checkerboard, open);

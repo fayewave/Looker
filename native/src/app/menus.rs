@@ -43,8 +43,6 @@ pub(super) enum Action {
     ToggleStrip,
     ToggleInfo,
     ToggleCheckerboard,
-    /// The thumbnail strip's menu: Settings > Viewer's "Show other files in the thumbnail strip".
-    ToggleStripOther,
     SortField(SortField),
     SortDescending(bool),
     /// The explorer card: open the item the menu is for (a file in the viewer, a folder as the viewer's folder).
@@ -397,9 +395,6 @@ impl App {
     pub(super) fn open_strip_menu(&mut self, x: f32, y: f32) {
         let entries = vec![
             toggle(Action::ToggleStrip, 0xE90E, "Thumbnail strip", "Ctrl+Shift+T", true, self.strip_shown()),
-            // Settings > Viewer's switch, here too.
-            Entry::Separator,
-            check(Action::ToggleStripOther, "Show other files", self.settings.strip_other_files),
         ];
         let Some(g) = &self.gfx else { return };
         self.menu = Some((MenuKind::Context, Menu::open(g, entries, x, y, self.menu_bounds())));
@@ -771,7 +766,6 @@ impl App {
             Action::Rename => self.begin_rename(false),
             Action::ToggleInfo => self.toggle_info(),
             Action::ToggleExplorer => self.toggle_explorer(),
-            Action::ToggleStripOther => self.toggle_setting(page::Setting::StripOther),
             Action::ToggleCheckerboard => {
                 let video = self.video_shown();
                 let s = &mut self.settings;
