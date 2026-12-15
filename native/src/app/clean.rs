@@ -1,6 +1,6 @@
 //! Clean view: a single click on a photo fades the UI out (title bar, toolbar, status row, the gradients behind
-//! them, the page and Live Photo pills) and the cards and the strip with it, leaving the photo alone; it still
-//! zooms, pans and steps. Nothing moves: the photo keeps its place (it slid as the panels left). Another single click brings it all back. The click waits out the
+//! them, the page and Live Photo pills) and the strip with it, and turns the Info pane and a Looker View window's explorer card off (they slide away), leaving the photo alone; it still
+//! zooms, pans and steps. The bars and the strip fade where they are; the photo refits to the room the panes leave, as their own toggles do. Another single click brings it all back. The click waits out the
 //! double-click time, so a double-click still zooms without the UI blinking.
 
 use std::time::Instant;
@@ -90,10 +90,19 @@ impl App {
         if self.clean_view == on {
             return;
         }
-        self.clean_view = on;
         if on {
             self.hide_tooltip();
+            // The Info pane and a Looker View window's explorer card are turned off and slide away;
+            //  the click that brings the UI back leaves them off. Their toggles leave clean view
+            // (`slide_panels`), so it's set after.
+            if self.info_shown() {
+                self.toggle_info();
+            }
+            if self.view_only && self.explorer_shown() {
+                self.toggle_explorer();
+            }
         }
+        self.clean_view = on;
         self.invalidate();
     }
 }

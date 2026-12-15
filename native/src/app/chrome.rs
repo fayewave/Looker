@@ -808,15 +808,19 @@ impl App {
             if !hidden {
                 self.draw_viewport_ui(&mut g, ui_k);
             }
-            // The panels fade with the bars in clean view, staying where they are; gone, they can't be pressed.
+            // Clean view turns the Info pane and a Looker View window's explorer card off (app/clean.rs): they slide
+            // away unfaded. An explorer window's explorer and the strip stay on and fade with the bars, where they
+            // are; gone, they can't be pressed.
             let panel_hits = self.hits.len();
-            g.push_fade(ui_k, 1.0, 0.0, 0.0);
             let info_moving = !editing && !hidden && self.draw_info(&g);
             lap("viewport ui + info");
             // The explorer's hover highlights end at once, no fade out.
             self.fades.instant_out = true;
+            g.push_fade(if self.view_only { 1.0 } else { ui_k }, 1.0, 0.0, 0.0);
             card_moving = info_moving | (!editing && gone <= 0.0 && self.draw_explorer(&g));
+            g.pop_fade();
             self.fades.instant_out = false;
+            g.push_fade(ui_k, 1.0, 0.0, 0.0);
             strip_moving = !editing && !hidden && self.draw_strip(&g);
             if !ui_on {
                 self.hits.truncate(panel_hits);

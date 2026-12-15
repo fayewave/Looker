@@ -1,3 +1,6 @@
+3.1.219.0 2026-12-15
+- Clicking a photo to hide the interface now also closes the Info and Explorer panes, and they slide away. Turn them back on from the toolbar when you want them.
+
 3.1.218.0 2026-12-15
 - Dragging a selection rectangle over a long list stays smooth, because each move now only changes the rows that came into it or left it.
 - Folders with many files scroll a little faster, as the date columns' text is kept instead of formatted again every frame.
