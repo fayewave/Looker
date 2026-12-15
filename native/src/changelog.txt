@@ -1,3 +1,7 @@
+3.1.206.0 2026-12-15
+- Right-click the thumbnail strip to turn Show other files on or off.
+- Various bug fixes.
+
 3.1.205.0 2026-12-15
 - Various bug fixes.
 
