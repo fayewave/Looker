@@ -1,3 +1,10 @@
+3.1.203.0 2026-12-15
+- With "Click a photo to hide everything else" on, the panels and bars fade out where they are, so the photo no longer moves.
+- Explorer is now second in the Settings sidebar, after General.
+- Memory for photos, Logs and Reset Looker moved from General to the bottom of About in Settings.
+- Appearance no longer has a preview at the top, and the theme tiles are simpler.
+- Various bug fixes.
+
 3.1.202.0 2026-12-15
 - Settings > Appearance shows a preview of an explorer window at the top. Point at a theme to see it there before you pick it, and the preview's text grows or shrinks with Text size and Interface size.
 - The theme tiles are small pictures of the window in each theme.

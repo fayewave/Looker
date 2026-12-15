@@ -1,6 +1,6 @@
 //! Clean view: a single click on a photo fades the UI out (title bar, toolbar, status row, the gradients behind
-//! them, the page and Live Photo pills) and slides the cards and the strip away, leaving the photo alone; it still
-//! zooms, pans and steps. Another single click brings it all back. The click waits out the
+//! them, the page and Live Photo pills) and the cards and the strip with it, leaving the photo alone; it still
+//! zooms, pans and steps. Nothing moves: the photo keeps its place (it slid as the panels left). Another single click brings it all back. The click waits out the
 //! double-click time, so a double-click still zooms without the UI blinking.
 
 use std::time::Instant;
@@ -35,13 +35,8 @@ impl App {
         }
         let now = Instant::now();
         self.clean_fade.set([if self.clean() { 0.0 } else { 1.0 }], now);
-        let moving = self.clean_fade.moving(now);
-        let landed = self.clean_fade.settle(now);
+        self.clean_fade.settle(now);
         self.clean_k = self.clean_fade.value(now)[0];
-        // The photo's room follows the bars every frame of the fade, and once more where it lands.
-        if moving || landed {
-            self.layout_changed();
-        }
         self.clean_k
     }
 
@@ -90,7 +85,7 @@ impl App {
         self.set_clean(!self.clean_view);
     }
 
-    /// Into or out of clean view: the UI fades, the panels slide as their toggles would.
+    /// Into or out of clean view: the UI fades, the panels with it.
     pub(super) fn set_clean(&mut self, on: bool) {
         if self.clean_view == on {
             return;
@@ -99,6 +94,6 @@ impl App {
         if on {
             self.hide_tooltip();
         }
-        self.animate_panels();
+        self.invalidate();
     }
 }

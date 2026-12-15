@@ -12,9 +12,9 @@ impl App {
     pub(super) fn viewport(&self) -> D2D_RECT_F {
         let (w, h) = self.size_dip();
         if self.chrome() {
-            // Clean view gives the bars' room to the photo as they fade (`clean_k`).
+            // Clean view only fades the bars: their room stays, so the photo doesn't move.
             // The status row sits under the photo's column only: the cards run to the bottom.
-            let top = TITLE_H * self.clean_k;
+            let top = TITLE_H;
             // Browse mode: the preview is the band under the explorer's list.
             // (Its pane's bottom: each pane's preview is cut out of its own.)
             let (top, h) = if self.preview_below() { (self.preview_band_top().max(top), self.band_room().1) } else { (top, h) };
@@ -28,14 +28,14 @@ impl App {
     pub(super) fn content_bottom(&self) -> f32 {
         let (_, h) = self.size_dip();
         let h = if self.preview_below() { self.band_room().1 } else { h };
-        if self.chrome() { h - status_h() * self.clean_k } else { h }
+        if self.chrome() { h - status_h() } else { h }
     }
 
     /// The cards and the strip follow their toggles while a photo is up, in fullscreen too, but not behind
     /// a page, during a slideshow (that is the photos alone), or for a video in fullscreen (the video alone, like a
     /// cinema).
     pub(super) fn panels_allowed(&self) -> bool {
-        self.viewer.current.is_some() && !self.slideshow.running && !(self.fullscreen.is_some() && self.video_shown()) && !self.clean()
+        self.viewer.current.is_some() && !self.slideshow.running && !(self.fullscreen.is_some() && self.video_shown())
     }
 
     /// The panels slide to where their toggles say (a toggle, a slideshow starting or ending). A panel toggled
@@ -106,7 +106,7 @@ impl App {
 
     /// The photo's room off the toolbar and the status row: `PREVIEW_PAD`, none in fullscreen.
     pub(super) fn preview_pad(&self) -> f32 {
-        if self.chrome() { PREVIEW_PAD * self.clean_k } else { 0.0 }
+        if self.chrome() { PREVIEW_PAD } else { 0.0 }
     }
 
     pub(super) fn image_area(&self) -> D2D_RECT_F {
@@ -115,10 +115,10 @@ impl App {
         // Off the toolbar, and off the status row or the strip, by the cards' margin: the same 12 all round as
         // between the photo and a card (it touched the toolbar's buttons). Fullscreen has neither.
         let pad = self.preview_pad();
-        let bar = if self.chrome() { TOOLBAR_H * self.clean_k } else { 0.0 };
+        let bar = if self.chrome() { TOOLBAR_H } else { 0.0 };
         let top = (v.top + bar + pad).min(v.bottom - 1.0);
         // The strip sits under the photo's column only: the cards run down past it.
-        let status = if self.chrome() { status_h() * self.clean_k } else { 0.0 };
+        let status = if self.chrome() { status_h() } else { 0.0 };
         let bottom = (v.bottom - status - pad - self.bottom_inset()).max(top + 1.0);
         D2D_RECT_F { left, top, right: (v.right - self.right_inset()).max(left + 1.0), bottom }
     }
@@ -167,7 +167,7 @@ impl App {
     /// in a Looker View window the status row's top, the row running under them.
     pub(super) fn cards_bottom(&self) -> f32 {
         let v = self.viewport();
-        let gap = if self.view_only && self.chrome() { (status_h() * self.clean_k).max(explorer::MARGIN) } else { explorer::MARGIN };
+        let gap = if self.view_only && self.chrome() { status_h().max(explorer::MARGIN) } else { explorer::MARGIN };
         v.bottom - gap
     }
 
@@ -192,7 +192,7 @@ impl App {
     /// running across a Looker View window or the explorer's preview band.
     pub(super) fn cards_top(&self) -> f32 {
         let top = self.viewport().top;
-        if (self.view_only || self.preview_below()) && self.chrome() { top + TOOLBAR_H * self.clean_k } else { top }
+        if (self.view_only || self.preview_below()) && self.chrome() { top + TOOLBAR_H } else { top }
     }
 
     /// The toolbar's groups; buttons of one group sit `BAR_GAP` apart, or touch when the group is joined into
@@ -715,7 +715,8 @@ impl App {
             format!("launch: frame active={} glass={} chain_alpha={} warp={} scrgb={} {}x{}", self.active, theme::glass(), g.glass(), g.is_warp(), g.space().is_scrgb(), self.client_w, self.client_h)
         });
         // (Rounded as the card is: `ui::glass_card`'s 10. Past the window's edges, an explorer window's corners don't show.)
-        let hole = (theme::glass() && self.edit.is_none()).then(|| self.explorer_glass_rect()).flatten().map(|r| (r, 10.0));
+        // (None while clean view fades the card: the page goes under it, so it fades to the page, not to a hole.)
+        let hole = (theme::glass() && self.edit.is_none() && ui_k >= 1.0).then(|| self.explorer_glass_rect()).flatten().map(|r| (r, 10.0));
         let mut keep = Vec::new();
         if hole.is_some() && self.preview_below() {
             let (l, r) = self.band_span();
@@ -763,6 +764,8 @@ impl App {
         if !hidden {
             self.draw_viewport_ui(&mut g, ui_k);
         }
+        // The panels fade with the bars in clean view, staying where they are; gone, they can't be pressed.
+        let panel_hits = self.hits.len();
         g.push_fade(ui_k, 1.0, 0.0, 0.0);
         let editing = self.edit.is_some();
         let info_moving = !editing && !hidden && self.draw_info(&g);
@@ -772,6 +775,9 @@ impl App {
         let mut card_moving = info_moving | (!editing && gone <= 0.0 && self.draw_explorer(&g));
         self.fades.instant_out = false;
         let strip_moving = !editing && !hidden && self.draw_strip(&g);
+        if !ui_on {
+            self.hits.truncate(panel_hits);
+        }
         lap("explorer + strip");
         let other_moving = self.draw_other_bands(|a| {
                 a.draw_viewport_ui(&mut g, ui_k);

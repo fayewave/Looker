@@ -286,6 +286,8 @@ enum Hit {
     /// Its interface size stepper: − (0), + (1), the number (2).
     UiScaleStep(u8),
     ToggleAnim(page::Setting),
+    /// A switch's press, eased (its knob stretching): a fade's key, never a hit.
+    TogglePress(page::Setting),
     ThemeChip(u8),
     /// The Custom accent's colour picker (accent.rs): everything outside it, the card, the saturation and
     /// brightness square, the hue strip, the hex box, a ready-made colour, Done and Cancel.

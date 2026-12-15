@@ -2126,9 +2126,10 @@ pub fn pointer_glow(g: &Gfx, r: D2D_RECT_F, radius: f32, mouse: (f32, f32), colo
 }
 
 /// A switch's knob: 14 DIPs, 3 in from the track's ends, `on` 0..1 along it; pressed, it stretches 4 DIPs toward
-/// where it will go.
-fn switch_knob(g: &Gfx, r: D2D_RECT_F, on: f32, pressed: bool, c: D2D1_COLOR_F) {
-    let w = if pressed { 18.0 } else { 14.0 };
+/// where it will go, `press` 0..1 easing it there (it was all at once, so the press looked like a
+/// slide caught a few frames in).
+fn switch_knob(g: &Gfx, r: D2D_RECT_F, on: f32, press: f32, c: D2D1_COLOR_F) {
+    let w = 14.0 + 4.0 * press;
     let x = r.left + 3.0 + (SWITCH_W - 6.0 - w) * on;
     g.fill_round(rect(x, r.top + 3.0, w, 14.0), 7.0, c);
 }
@@ -2143,29 +2144,31 @@ pub fn locked_switch(g: &Gfx, r: D2D_RECT_F, hover: f32) {
     let t = theme::t();
     let r = snapped(g, r);
     g.fill_round(r, 10.0, track_fill(t, 0.5 * hover));
-    switch_knob(g, r, 0.0, false, mix(knob_off(t), t.label, 0.5 - 0.3 * hover));
+    switch_knob(g, r, 0.0, 0.0, mix(knob_off(t), t.label, 0.5 - 0.3 * hover));
 }
 
 /// The track of a switch: off, `track_fill`; on, the accent (a touch lighter hovered, deeper pressed), `on` 0..1.
-fn switch_track(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State, t: &Theme) {
-    let off = track_fill(t, if s.pressed { 2.0 } else { s.hover });
+fn switch_track(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State, press: f32, t: &Theme) {
+    let off = track_fill(t, s.hover + (2.0 - s.hover) * press);
     if on < 1.0 {
         g.fill_round(r, 10.0, off);
     }
     if on > 0.0 {
-        let acc = if s.pressed { mix(t.accent, 0x000000, 0.16) } else { mix(t.accent, 0xFFFFFF, 0.14 * s.hover) };
-        g.fill_round(r, 10.0, D2D1_COLOR_F { a: on, ..acc });
+        let up = mix(t.accent, 0xFFFFFF, 0.14 * s.hover);
+        let down = mix(t.accent, 0x000000, 0.16);
+        let acc = D2D1_COLOR_F { r: up.r + (down.r - up.r) * press, g: up.g + (down.g - up.g) * press, b: up.b + (down.b - up.b) * press, a: on };
+        g.fill_round(r, 10.0, acc);
     }
 }
 
 /// A Looker Pro setting's switch with Pro on: on, its track is the Looker Pro button's beam
 /// colours across it (`stops`, left to right, from `beam::Beam::switch_stops`) rather than the accent; off, as
 /// any switch.
-pub fn pro_toggle_switch(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State, stops: &[u32]) {
+pub fn pro_toggle_switch(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State, press: f32, stops: &[u32]) {
     let t = theme::t();
     let r = snapped(g, r);
     if on < 1.0 {
-        g.fill_round(r, 10.0, track_fill(t, if s.pressed { 2.0 } else { s.hover }));
+        g.fill_round(r, 10.0, track_fill(t, s.hover + (2.0 - s.hover) * press));
     }
     if on > 0.0 && stops.len() > 1 {
         let last = (stops.len() - 1) as f32;
@@ -2173,19 +2176,20 @@ pub fn pro_toggle_switch(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State, stops: &[u3
         g.fill_gradient_round(r, 10.0, true, &st);
     }
     let knob = mix(knob_off(t), 0xFFFFFF, on);
-    switch_knob(g, r, on, s.pressed, knob);
+    switch_knob(g, r, on, press, knob);
 }
 
 /// A switch's track and knob in `r` (36 x 20), `on` eased 0..1 so the knob slides and the track fills: off, the
-/// track ink; on, the accent. No outline either way (the controls audit).
-pub fn toggle_switch(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State) {
+/// track ink; on, the accent. No outline either way (the controls audit). `press` 0..1: the press
+/// eased in (`switch_knob`).
+pub fn toggle_switch(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State, press: f32) {
     let t = theme::t();
     let r = snapped(g, r);
-    switch_track(g, r, on, s, t);
+    switch_track(g, r, on, s, press, t);
     let off = rgb(knob_off(t));
     let onc = rgb(t.on_accent);
     let c = D2D1_COLOR_F { r: off.r + (onc.r - off.r) * on, g: off.g + (onc.g - off.g) * on, b: off.b + (onc.b - off.b) * on, a: 1.0 };
-    switch_knob(g, r, on, s.pressed, c);
+    switch_knob(g, r, on, press, c);
 }
 
 /// A boxed button with a glyph before its label, both centred (an empty label: just the glyph).

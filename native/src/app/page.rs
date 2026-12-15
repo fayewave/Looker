@@ -56,7 +56,7 @@ const PRO_CARD_H: f32 = 52.0;
 /// How many releases About shows (its "See every release" opens them all).
 const ABOUT_RELEASES: usize = 3;
 /// The sections a search looks through, in the sidebar's order (not Looker Pro's page: its cards are what it offers).
-const SEARCHED: [Section; 6] = [Section::General, Section::Appearance, Section::Viewer, Section::Video, Section::Explorer, Section::About];
+const SEARCHED: [Section; 6] = [Section::General, Section::Explorer, Section::Appearance, Section::Viewer, Section::Video, Section::About];
 /// A row's label and hint stop this far short of the right edge: the room for its control (a drop-down is 200).
 const CONTROL_ROOM: f32 = 224.0;
 /// The slideshow's choices, in seconds (a value set otherwise shows among them too).
@@ -167,7 +167,8 @@ pub(super) enum Section {
 impl Section {
     /// The sidebar's sections (the settings redesign, 2026-12-15: Advanced went into General, What's New into
     /// About). Looker Pro last, a card at the sidebar's foot.
-    pub const ALL: [Section; 7] = [Section::General, Section::Appearance, Section::Viewer, Section::Video, Section::Explorer, Section::About, Section::Pro];
+    /// Explorer second.
+    pub const ALL: [Section; 7] = [Section::General, Section::Explorer, Section::Appearance, Section::Viewer, Section::Video, Section::About, Section::Pro];
 
     fn label(self) -> &'static str {
         match self {
@@ -189,7 +190,7 @@ impl Section {
             Section::Explorer => "How Looker's own explorer windows open, list and search your files.",
             Section::Viewer => "How photos and other files behave once they're open.",
             Section::Video => "Playback, subtitles and sound for videos and music.",
-            Section::Appearance => "Pick a theme and set how large text and controls are. Point at a theme to preview it.",
+            Section::Appearance => "Pick a theme and set how large text and controls are.",
             Section::About => "",
             Section::WhatsNew => "Every release's changes, newest first.",
             Section::Pro => "",
@@ -245,8 +246,6 @@ pub(super) mod link {
     /// About: every release (What's New), and from there back to About.
     pub const WHATS_NEW: u8 = 22;
     pub const BACK: u8 = 23;
-    /// Explorer's Looker Pro badge, by its title: opens the Looker Pro section.
-    pub const PRO_BADGE: u8 = 24;
 }
 
 pub(super) struct Page {
@@ -1329,7 +1328,6 @@ impl App {
             }
             link::WHATS_NEW => self.show_section(Section::WhatsNew),
             link::BACK => self.show_section(Section::About),
-            link::PRO_BADGE => self.show_section(Section::Pro),
             link::WELCOME_NEXT => {
                 // Not seen: the next launch shows it as a first one does (Looker Pro's pages with Pro).
                 self.settings.welcome_seen = 0;
@@ -1479,7 +1477,8 @@ impl App {
             ui::field_ring(g, bx, ui::CONTROL_R, if focused { 1.0 } else { 0.0 });
             g.text(&[0xE721], &g.fonts.body_icons, rect(bx.left + 4.0, bx.top, 24.0, 32.0), rgb(t.icon), Align::Center);
             let empty = self.page.as_ref().is_none_or(|p| p.find.edit.units().is_empty());
-            let tr = rect(bx.left + 24.0, bx.top, bx.right - bx.left - if empty { 28.0 } else { 52.0 }, 32.0);
+            // 28 tall, as the explorer's filter text, so the caret is its height (16), not the box's.
+            let tr = rect(bx.left + 24.0, bx.top + 2.0, bx.right - bx.left - if empty { 28.0 } else { 52.0 }, 28.0);
             if !empty {
                 let c = rect(bx.right - 28.0, bx.top + 4.0, 24.0, 24.0);
                 if open {
@@ -1548,9 +1547,9 @@ impl App {
                     g.draw_bitmap(&bmp, rect(g.snap(r.left + 14.0), g.snap(mid - s / 2.0), s, s), 1.0);
                 }
                 let status = if crate::licence::paused() {
-                    "Turned off for now"
+                    "Disabled"
                 } else if crate::licence::pro() {
-                    "On for this PC"
+                    "Enabled"
                 } else {
                     "See what it adds"
                 };
@@ -1633,27 +1632,6 @@ impl App {
                 title.left += 28.0;
             }
             g.text(&wide(section.label()), &g.fonts.page_title, title, rgb(t.text), Align::Left);
-            // Explorer's rows are all Looker Pro's: a badge by its title says so once (the settings redesign,
-            // 2026-12-15: a star on every row before), and opens the Looker Pro section.
-            if section == Section::Explorer {
-                let tw = g.measure(&wide(section.label()), &g.fonts.page_title);
-                let pro = theme::pro_star(t.dark);
-                let s = super::landing::PRO_STAR_H;
-                let bw = (8.0 + s + 5.0 + g.measure(&wide("Looker Pro"), &g.fonts.overline) + 10.0).ceil();
-                let badge = rect(g.snap(title.left + tw + 12.0), g.snap((head.top + head.bottom) / 2.0 - 12.0), bw, 24.0);
-                let id = Hit::PageLink(link::PRO_BADGE);
-                if open {
-                    self.hits.add(id, badge);
-                }
-                let hov = self.state(id, open).hover;
-                let k = if t.dark { 0.16 } else { 0.12 } + 0.08 * hov;
-                g.fill_round(badge, 12.0, theme::mix(t.sidebar, pro, k));
-                if let Some(bmp) = self.pro_star(g, pro) {
-                    g.draw_bitmap(&bmp, rect(badge.left + 8.0, g.snap(badge.top + (24.0 - s) / 2.0), s, s), 1.0);
-                }
-                let label = rect(badge.left + 8.0 + s + 5.0, badge.top, bw, 24.0);
-                g.text(&wide("Looker Pro"), &g.fonts.overline, label, rgb(pro), Align::Left);
-            }
             g.pop_fade();
         }
         let blurb = if query.is_some() { "" } else { section.blurb() };
@@ -1758,31 +1736,11 @@ impl App {
         self.switch(g, r, Setting::Window, self.settings.remember_window, open);
         let r = rows.switch_row(g, "Show recent files on Home", "Turning this off also clears the list");
         self.switch(g, r, Setting::Recents, self.settings.recents_enabled, open);
-        // Advanced's rows: it was a section of its own until the redesign.
-        rows.heading(g, "Memory and troubleshooting");
-        rows.keys("cache ram");
-        let r = rows.row(g, "Memory for photos", "Keeps photos you've opened ready, so going back is instant");
-        self.combo(g, right_part(r, 200.0, 30.0), Setting::Cache, open);
-        let r = rows.button_row(g, "Logs", "Helpful when reporting a problem. For support, email hello@veil.page");
-        self.text_button(g, r, "Open folder", Hit::PageLink(link::LOGS), ui::Kind::Standard, open);
-        // On the next launch (to test a first launch), as on a first one: Looker Pro's pages with
-        // Pro, Looker's without; once set, the button restarts Looker to show it now
-        // (`link::WELCOME_RESTART`).
-        let pending = self.settings.welcome_seen & super::welcome::SEEN_FREE == 0;
-        let note = if pending { "It shows the next time Looker opens" } else { "Show the welcome the next time Looker opens, as on a first launch" };
-        let r = rows.button_row(g, "Welcome on next launch", note);
-        if pending {
-            self.text_button(g, r, "Restart now", Hit::PageLink(link::WELCOME_RESTART), ui::Kind::Standard, open);
-        } else {
-            self.text_button(g, r, "Show next time", Hit::PageLink(link::WELCOME_NEXT), ui::Kind::Standard, open);
-        }
-        let r = rows.button_row(g, "Reset Looker", "Every setting back to its default. Your files aren't touched");
-        self.text_button(g, r, "Reset\u{2026}", Hit::PageLink(link::RESET), ui::Kind::Standard, open);
     }
 
     /// The explorer's settings (a section of their own, under General), each Looker Pro's. In groups
-    /// by what they change since the redesign, the badge by the title saying once that they're
-    /// Pro's (no star on each row), and Pro's features with nothing to switch as tiles at the foot.
+    /// by what they change since the redesign, no star on each row (nor a badge by the title since
+    /// 2026-12-15), and Pro's features with nothing to switch as tiles at the foot.
     fn page_explorer(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
         rows.heading(g, "Opening folders and files");
         let folders = "Folders, drives and Win+E open in Looker's explorer instead of File Explorer.";
@@ -1836,7 +1794,7 @@ impl App {
         let r = rows.switch_row(g, "Show other files in the thumbnail strip", "Files Looker can't open appear greyed out, and the arrow keys stop on them too");
         self.switch(g, r, Setting::StripOther, self.settings.strip_other_files, open);
         rows.heading(g, "Transparency");
-        let r = rows.switch_row(g, "Checkerboard behind transparency", "Shows which parts of a picture are see-through");
+        let r = rows.switch_row(g, "Checkerboard behind transparent images", "");
         self.switch(g, r, Setting::Checkerboard, self.settings.checkerboard, open);
         let r = rows.switch_row(g, "Checkerboard behind videos", "");
         self.switch(g, r, Setting::CheckerboardVideo, self.settings.checkerboard_video, open);
@@ -1871,13 +1829,10 @@ impl App {
     }
 
     fn page_appearance(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
-        if !rows.searching() {
-            self.appearance_preview(g, rows);
-        }
         rows.heading(g, "Theme");
         // VEIL's screenshot app's: one theme, or (matching Windows) one for when Windows is dark and one for when it's light.
         rows.keys("dark mode light mode");
-        let r = rows.switch_row(g, "Match Windows Theme","Switch between a dark and a light theme when Windows does");
+        let r = rows.switch_row(g, "Match Windows Theme", "");
         self.switch(g, r, Setting::ThemeFollow, self.settings.theme_follow, open);
         if self.settings.theme_follow {
             self.theme_chips(g, rows, "When Windows is dark", CHIPS_DARK, open);
@@ -1899,79 +1854,12 @@ impl App {
         self.switch(g, r, Setting::Backdrop, self.settings.backdrop == settings::Backdrop::Acrylic, open);
     }
 
-    /// Appearance's preview (the settings redesign, stage 4): a corner of an explorer window at its
-    /// real size, in the theme in use or the one under the pointer among the tiles, so a theme can be seen before it's
-    /// picked. Its text is Looker's own, so Text size and Interface size show in it as they change.
-    fn appearance_preview(&mut self, g: &Gfx, rows: &mut Rows) {
-        const NAV_W: f32 = 150.0;
-        const PAD: f32 = 8.0;
-        // Lake-trip photos, as swatches of their colours.
-        const FILES: [(&str, &str, u32); 4] = [
-            ("Morning on the lake.jpg", "12 Aug 2026", 0x6B8FB5),
-            ("Pier at sunset.jpg", "12 Aug 2026", 0xC98B5A),
-            ("Pine trees.heic", "13 Aug 2026", 0x6F9468),
-            ("Boathouse.dng", "13 Aug 2026", 0xA8977E),
-        ];
-        rows.end_group();
-        let hovered = match self.hover {
-            Some(Hit::ThemeChip(c)) => ThemeId::PICKER.get((c & 0x0F) as usize).copied(),
-            _ => None,
-        };
-        let th = hovered.map_or_else(theme::t, |id| id.theme());
-        let line = crate::gfx::tsr(26.0);
-        let crumb_h = crate::gfx::tsr(30.0);
-        let h = g.snap(PAD * 2.0 + crumb_h + line * FILES.len() as f32 + 10.0);
-        let p = rect(rows.x, g.snap(rows.y), rows.w, h);
-        // A pixel of the card's line round it, under the page's colour (no stroke: its corners came out jagged).
-        g.fill_round(p, ROW_CARD_R, rgb(theme::raised().divider));
-        let inner = rect(p.left + g.px(), p.top + g.px(), p.right - p.left - 2.0 * g.px(), h - 2.0 * g.px());
-        g.fill_round(inner, ROW_CARD_R - g.px(), rgb(th.content));
-        g.push_clip(inner);
-        // The browse sidebar: its places, Pictures the one showing.
-        let nav = rect(inner.left + PAD, inner.top + PAD, NAV_W, inner.bottom - inner.top - 2.0 * PAD);
-        g.fill_round(nav, 8.0, rgb(th.pane));
-        let head = rect(nav.left + 12.0, nav.top + 6.0, NAV_W - 20.0, crate::gfx::tsr(22.0));
-        g.text(&wide("Places"), &g.fonts.overline, head, rgb(th.label), Align::Left);
-        let mut y = head.bottom + 2.0;
-        for (i, name) in ["Desktop", "Downloads", "Pictures", "Videos"].into_iter().enumerate() {
-            let r = rect(nav.left + 6.0, y, NAV_W - 12.0, line);
-            if i == 2 {
-                g.fill_round(r, ui::CONTROL_R, theme::mix(th.pane, th.accent, 0.28));
-            }
-            g.text(&[0xE8B7], &g.fonts.body_icons, rect(r.left + 4.0, r.top, 20.0, line), rgb(th.icon), Align::Center);
-            g.text(&wide(name), &g.fonts.body, rect(r.left + 30.0, r.top, r.right - r.left - 34.0, line), rgb(th.text), Align::Left);
-            y += line;
-        }
-        // The list: where it is, then the photos, every other row striped and the second picked.
-        let list = rect(nav.right + PAD, nav.top, inner.right - PAD - nav.right - PAD, nav.bottom - nav.top);
-        g.fill_round(list, 8.0, rgb(th.sidebar));
-        let crumb = rect(list.left + 12.0, list.top, list.right - list.left - 24.0, crumb_h);
-        g.text(&wide("This PC \u{203A} Pictures \u{203A} Lake trip"), &g.fonts.body, crumb, rgb(th.label), Align::Left);
-        let mut y = crumb.bottom;
-        for (i, (name, date, swatch)) in FILES.into_iter().enumerate() {
-            let r = rect(list.left + 6.0, y, list.right - list.left - 12.0, line);
-            if i == 1 {
-                g.fill_round(r, ui::CONTROL_R, theme::mix(th.sidebar, th.accent, 0.28));
-            } else if i % 2 == 1 {
-                g.fill_round(r, ui::CONTROL_R, rgb(th.stripe));
-            }
-            let s = 16.0;
-            g.fill_round(rect(r.left + 8.0, g.snap(r.top + (line - s) / 2.0), s, s), 3.0, rgb(swatch));
-            let dw = g.measure(&wide(date), &g.fonts.body).ceil();
-            g.text(&wide(name), &g.fonts.body, rect(r.left + 34.0, r.top, r.right - r.left - 50.0 - dw, line), rgb(th.text), Align::Left);
-            g.text(&wide(date), &g.fonts.body, rect(r.right - 10.0 - dw, r.top, dw, line), rgb(th.label), Align::Left);
-            y += line;
-        }
-        g.pop_clip();
-        rows.y = p.bottom;
-    }
-
     /// A row of theme chips under `label`: the dark themes (`CHIPS_DARK`), the light ones, or all (`CHIPS_ANY`),
     /// each ticked as the theme for that side.
     fn theme_chips(&mut self, g: &Gfx, rows: &mut Rows, label: &str, side: u8, open: bool) {
         // A small picture of the window in the theme (the settings redesign, stage 4, 2026-12-15; square tiles
-        // of its colour before): its browse sidebar down the left, two lines of the list, its name at the bottom in its
-        // own text colour. Up to 124 DIPs wide, smaller (to 96) so a side's tiles fit one line, wrapping past that. Looker Pro's
+        // of its colour before): two lines of text at the top left, its name at the bottom left in its own text colour
+        // (no sidebar strip). Up to 124 DIPs wide, smaller (to 96) so a side's tiles fit one line, wrapping past that. Looker Pro's
         // (Midnight, Darkroom) carry Pro's star; in free Looker they're dimmed and offer Pro.
         const GAP: f32 = 10.0;
         let tiles: Vec<(usize, ThemeId)> = ThemeId::PICKER
@@ -2019,13 +1907,9 @@ impl App {
             let inner = rect(c.left + bw, c.top + bw, w - 2.0 * bw, th - 2.0 * bw);
             let radius = 8.0 - bw;
             g.fill_round(inner, radius, rgb(own.content));
-            // The browse sidebar (square on its right) and two lines of the list.
-            let strip = (w * 0.22).round();
-            let ih = inner.bottom - inner.top;
-            g.fill_round(rect(inner.left, inner.top, strip, ih), radius, rgb(own.pane));
-            g.fill(rect(inner.left + radius, inner.top, strip - radius, ih), rgb(own.pane));
+            // Two lines of text at the top left.
             let bar = theme::mix(own.content, own.text, if own.dark { 0.2 } else { 0.14 });
-            let bx = inner.left + strip + 10.0;
+            let bx = c.left + 10.0;
             g.fill_round(rect(bx, inner.top + 12.0, (w * 0.48).round(), 6.0), 3.0, bar);
             g.fill_round(rect(bx, inner.top + 24.0, (w * 0.34).round(), 6.0), 3.0, bar);
             // Hovered: a wash of the theme's own text colour over the tile, so it shows on dark and light tiles alike.
@@ -2102,6 +1986,26 @@ impl App {
         self.text_button(g, r, "View licences", Hit::PageLink(link::LICENCES), ui::Kind::Standard, open);
         // Every component Build-Codecs ships (its codecs\licenses folder), with the font (2026-11-13).
         rows.note(g, "Inter (SIL Open Font License); Lucide (ISC) for the icons; libheif, libde265, dav1d and libavif for HEIC and AVIF; LibRaw, Little CMS and JasPer for camera RAW; FFmpeg, mpg123, libogg, libvorbis and liblc3 for video and sound; libass, FreeType, HarfBuzz, FriBidi, libaribcaption and libzvbi for subtitles; libopenmpt, FluidSynth and the GeneralUser GS sound bank for music files; libarchive, zlib, bzip2, liblzma, LZ4 and Zstandard for archives; libraries.dev's border-beam and distortion-waves (MIT, Jakub Antalik) for the beam and the wave. Portions of this software are copyright \u{00A9} The FreeType Project (www.freetype.org).");
+        // Advanced's rows (a section of its own until the redesign; General's, then About's).
+        rows.heading(g, "Memory and troubleshooting");
+        rows.keys("cache ram");
+        let r = rows.row(g, "Memory for photos", "Keeps photos you've opened ready, so going back is instant");
+        self.combo(g, right_part(r, 200.0, 30.0), Setting::Cache, open);
+        let r = rows.button_row(g, "Logs", "Helpful when reporting a problem. For support, email hello@veil.page");
+        self.text_button(g, r, "Open folder", Hit::PageLink(link::LOGS), ui::Kind::Standard, open);
+        // On the next launch (to test a first launch), as on a first one: Looker Pro's pages with
+        // Pro, Looker's without; once set, the button restarts Looker to show it now
+        // (`link::WELCOME_RESTART`).
+        let pending = self.settings.welcome_seen & super::welcome::SEEN_FREE == 0;
+        let note = if pending { "It shows the next time Looker opens" } else { "Show the welcome the next time Looker opens, as on a first launch" };
+        let r = rows.button_row(g, "Welcome on next launch", note);
+        if pending {
+            self.text_button(g, r, "Restart now", Hit::PageLink(link::WELCOME_RESTART), ui::Kind::Standard, open);
+        } else {
+            self.text_button(g, r, "Show next time", Hit::PageLink(link::WELCOME_NEXT), ui::Kind::Standard, open);
+        }
+        let r = rows.button_row(g, "Reset Looker", "Every setting back to its default. Your files aren't touched");
+        self.text_button(g, r, "Reset\u{2026}", Hit::PageLink(link::RESET), ui::Kind::Standard, open);
         // VEIL's lockup at the foot, a link to veil.page: dimmed, full on hover. Not in a search.
         if rows.searching() {
             return;
@@ -2303,7 +2207,8 @@ impl App {
         self.a11y_mark(id, super::a11y::Mark::Toggle(on));
         let st = self.state(id, open);
         let k = self.fades.get(Hit::ToggleAnim(which), on);
-        ui::toggle_switch(g, right_part(r, ui::SWITCH_W, ui::SWITCH_H), k, &st);
+        let press = self.fades.get(Hit::TogglePress(which), st.pressed);
+        ui::toggle_switch(g, right_part(r, ui::SWITCH_W, ui::SWITCH_H), k, &st, press);
     }
 
     /// `switch` for Looker Pro's own switches (its settings with Pro on, Use Looker Pro): in the Looker Pro button's
@@ -2317,12 +2222,13 @@ impl App {
         let st = self.state(id, open);
         let k = self.fades.get(Hit::ToggleAnim(which), on);
         let stops = super::beam::Beam::switch_stops(theme::t().dark);
-        ui::pro_toggle_switch(g, right_part(r, ui::SWITCH_W, ui::SWITCH_H), k, &st, &stops);
+        let press = self.fades.get(Hit::TogglePress(which), st.pressed);
+        ui::pro_toggle_switch(g, right_part(r, ui::SWITCH_W, ui::SWITCH_H), k, &st, press, &stops);
     }
 
     /// A Looker Pro setting's row: Pro's star before its switch (the Looker Pro section's
-    /// outline, in the accent), with Pro or without. On Explorer there's no star: the badge by its title says once
-    /// that every row there is Pro's (the settings redesign). In free Looker it's locked: the switch
+    /// outline, in the accent), with Pro or without. On Explorer there's no star (the settings redesign,
+    /// 2026-12-15: every row there is Pro's). In free Looker it's locked: the switch
     /// off and faded, the text dimmed, and the row offers Pro (`toggle_setting`).
     pub(super) fn pro_switch(&mut self, g: &Gfx, rows: &mut Rows, label: &str, hint: &str, which: Setting, on: bool, open: bool) {
         let locked = !crate::licence::pro();
