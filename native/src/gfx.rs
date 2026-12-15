@@ -1876,6 +1876,13 @@ impl Gfx {
         }
     }
 
+    /// `src` (in the bitmap's pixels) of a bitmap, scaled into `dest`.
+    pub fn draw_bitmap_part(&self, bmp: &ID2D1Bitmap1, dest: D2D_RECT_F, src: D2D_RECT_F, opacity: f32) {
+        unsafe {
+            self.dev.dc.DrawBitmap(bmp, Some(&dest), opacity, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, Some(&src), None);
+        }
+    }
+
     /// A photo-layer bitmap at `dest`. `sdr`: its colours lie between black and SDR white (an sRGB or
     /// monitor-profile decode, a PDF page). Under scRGB those are clamped there after scaling, as an 8-bit target
     /// does: the cubic filter rings at hard edges, and unclamped every letter of a PDF had a halo brighter than

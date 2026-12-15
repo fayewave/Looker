@@ -43,6 +43,8 @@ pub(super) enum Action {
     ToggleStrip,
     ToggleInfo,
     ToggleCheckerboard,
+    /// The thumbnail strip's menu: thumbnails fill their cells (cropped) or show whole.
+    ToggleStripFill,
     SortField(SortField),
     SortDescending(bool),
     /// The explorer card: open the item the menu is for (a file in the viewer, a folder as the viewer's folder).
@@ -396,6 +398,9 @@ impl App {
     pub(super) fn open_strip_menu(&mut self, x: f32, y: f32) {
         let entries = vec![
             toggle(Action::ToggleStrip, 0xE90E, "Thumbnail strip", "Ctrl+Shift+T", true, self.strip_shown()),
+            // Off by default: the whole picture, letterboxed.
+            Entry::Separator,
+            check(Action::ToggleStripFill, "Fill thumbnails", self.settings.strip_fill),
         ];
         let Some(g) = &self.gfx else { return };
         self.menu = Some((MenuKind::Context, Menu::open(g, entries, x, y, self.menu_bounds())));
@@ -775,6 +780,11 @@ impl App {
                 self.invalidate();
             }
             Action::ToggleStrip => self.toggle_strip(),
+            Action::ToggleStripFill => {
+                self.settings.strip_fill = !self.settings.strip_fill;
+                settings::save(&self.settings);
+                self.invalidate();
+            }
             Action::AudioTrack(s) => self.set_audio_track(s),
             Action::VideoTrack(s) => self.set_video_track(s),
             Action::ToggleVideoLoop => self.toggle_video_loop(),

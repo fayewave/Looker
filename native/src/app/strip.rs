@@ -1,5 +1,6 @@
 //! The thumbnail strip (Controls/ThumbnailStrip): a horizontal filmstrip under the viewport, full window
-//! width, above the status row. 4:3 cells letterboxed on a faint fill, sitting flush on the bottom edge with
+//! width, above the status row. 4:3 cells letterboxed on a faint fill (or filled, cropped: its right-click menu's
+//! Fill thumbnails, `strip_fill`), sitting flush on the bottom edge with
 //! an 8 px band above them that is also the resize grip (56–480 DIPs, double-click resets to 96). The
 //! current image's cell has the accent border and is glided to the centre on every navigation (jumped to
 //! when it is more than a screen away). Clicking a cell opens it; the wheel scrolls the strip. Its right-click
@@ -186,6 +187,25 @@ impl Thumb {
         let s = (iw / self.width as f32).min(ih / self.height as f32);
         let (dw, dh) = (self.width as f32 * s, self.height as f32 * s);
         g.draw_bitmap(&self.bmp, rect(r.left + (iw - dw) / 2.0, r.top + (ih - dh) / 2.0, dw, dh), 1.0);
+    }
+
+    /// Draws it filling `r`, its middle cropped to `r`'s shape (the strip's Fill thumbnails).
+    pub fn draw_fill(&self, g: &Gfx, r: D2D_RECT_F) {
+        let (iw, ih) = (r.right - r.left, r.bottom - r.top);
+        let (w, h) = (self.width.max(1) as f32, self.height.max(1) as f32);
+        let s = (iw / w).max(ih / h);
+        let (sw, sh) = (iw / s, ih / s);
+        let src = D2D_RECT_F { left: (w - sw) / 2.0, top: (h - sh) / 2.0, right: (w + sw) / 2.0, bottom: (h + sh) / 2.0 };
+        g.draw_bitmap_part(&self.bmp, r, src, 1.0);
+    }
+
+    /// How much longer than `r`'s width its long edge must be to fill `r` as sharply as a fitted one of `r`'s width
+    /// (1 for a picture as wide as `r`'s shape, more for a tall or panoramic one; at most 3).
+    pub fn fill_factor(&self, r: D2D_RECT_F) -> f32 {
+        let (iw, ih) = ((r.right - r.left).max(1.0), (r.bottom - r.top).max(1.0));
+        let (w, h) = (self.width.max(1) as f32, self.height.max(1) as f32);
+        let s = (iw / w).max(ih / h);
+        (w.max(h) * s / iw).clamp(1.0, 3.0)
     }
 }
 
@@ -558,6 +578,7 @@ impl App {
         scroll = scroll.clamp(self.strip.min_scroll, self.strip.max_scroll);
 
         let want = self.thumb_px();
+        let fill = self.settings.strip_fill;
         let top = r.bottom - BOTTOM_PAD - ch;
         let first = (((scroll - SIDE) / pitch).floor().max(0.0)) as usize;
         let last = (((scroll + view_w - SIDE) / pitch).ceil().max(0.0) as usize).min(n);
@@ -578,7 +599,8 @@ impl App {
             let th = theme::t();
             g.fill_round(cell, 5.0, rgb(th.field));
 
-            // Thumbnail, letterboxed in the cell inside its 2 px border.
+            // Thumbnail, letterboxed in the cell inside its 2 px border (or filling it, cropped).
+            let mut cell_want = want;
             let inner = D2D_RECT_F { left: cell.left + 2.0, top: cell.top + 2.0, right: cell.right - 2.0, bottom: cell.bottom - 2.0 };
             // An archive shows as an EXE does, its icon and extension, not the first picture inside.
             let archive = img.is_some() && format::of_path(&path) == format::Format::Archive;
@@ -603,7 +625,13 @@ impl App {
                     g.text(&wide(&ext), &g.fonts.caption, rect(inner.left + 4.0, label_top, (inner.right - inner.left - 8.0).max(0.0), 16.0), gfx::rgba(th.label, 0.7), Align::Center);
                 }
             } else if let Some(t) = self.thumbs.get(&path, stamp) {
-                t.draw_fit(g, inner);
+                if fill {
+                    t.draw_fill(g, inner);
+                    // Cropped, it shows bigger: ask for one sharp enough for that.
+                    cell_want = ((want as f32 * t.fill_factor(inner) / 64.0).ceil() as u32 * 64).clamp(want, 2048);
+                } else {
+                    t.draw_fit(g, inner);
+                }
                 // A video: its length in the corner (asked of the explorer's meta thread).
                 if matches!(format::of_path(&path), format::Format::Video | format::Format::Audio) && inner.bottom - inner.top >= video::BADGE_MIN_H {
                     match self.explorer.meta.get(&crate::explorer::norm(&path)).filter(|m| m.stamp == stamp) {
@@ -646,7 +674,7 @@ impl App {
 
             // Load it (again, sharper) unless one of the right size is here or on its way.
             if img.is_some() && !archive {
-                self.thumbs.want(&path, stamp, want, cloud, sel.is_some_and(|s| s.abs_diff(i) <= NEAR));
+                self.thumbs.want(&path, stamp, cell_want, cloud, sel.is_some_and(|s| s.abs_diff(i) <= NEAR));
             }
         }
         g.pop_layer();

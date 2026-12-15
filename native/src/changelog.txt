@@ -1,3 +1,6 @@
+3.1.226.0 2026-12-15
+- Right-click the thumbnail strip and pick Fill thumbnails to have each thumbnail fill its box, cropped, instead of showing the whole picture.
+
 3.1.225.0 2026-12-15
 - Various bug fixes.
 
