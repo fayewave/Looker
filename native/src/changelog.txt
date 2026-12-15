@@ -1,3 +1,10 @@
+3.1.209.0 2026-12-15
+- Settings > General lets you choose where new windows and tabs open: the last folder you were in, This PC, or a folder you pick.
+- You can turn off Reopen your tabs from last time to start each launch with a single tab.
+- Clear history in Settings > General forgets your recent files, the folders in the sidebar's History and the command palette's recent picks.
+- You can turn off the question before files go to the Recycle Bin. Deleting files for good still asks.
+- Viewer now comes after Explorer in the Settings sidebar.
+
 3.1.208.0 2026-12-15
 - Start typing in the file list and it filters the folder, with no need to press Ctrl+F first.
 

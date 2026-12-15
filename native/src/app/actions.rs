@@ -256,6 +256,11 @@ impl App {
     pub(super) fn confirm_delete_path(&mut self, path: PathBuf, from_keyboard: bool) {
         self.close_menu();
         self.hide_tooltip();
+        // Settings > General's "Ask before moving files to the Recycle Bin" off: at once.
+        if !self.settings.confirm_recycle {
+            self.recycle_now(path);
+            return;
+        }
         let body = format!("Move \u{201C}{}\u{201D} to the Recycle Bin?", file_name(&path));
         let buttons = vec![DialogButton::new("Delete", Choice::Confirm), DialogButton::new("Cancel", Choice::Cancel)];
         let title = if photo_format(crate::format::of_path(&path)) { "Delete photo" } else { "Delete file" };
@@ -661,14 +666,17 @@ impl App {
             DialogKind::DeleteMany(paths) => self.recycle_many(paths, None),
             DialogKind::DeleteForever(paths) => self.bin_op("delete", move |owner| crate::shellplace::delete_forever(&paths, owner)),
             DialogKind::EmptyBin => self.bin_op("empty", crate::shellplace::empty),
-            DialogKind::Delete(path) => {
-                let owner = self.hwnd.0 as isize;
-                fileops::spawn(self.hwnd, true, move || {
-                    let ok = fileops::recycle(&path, owner);
-                    Done::Recycled { path, ok }
-                });
-            }
+            DialogKind::Delete(path) => self.recycle_now(path),
         }
+    }
+
+    /// One file to the Recycle Bin (asked, or not with the setting off).
+    pub(super) fn recycle_now(&mut self, path: PathBuf) {
+        let owner = self.hwnd.0 as isize;
+        fileops::spawn(self.hwnd, true, move || {
+            let ok = fileops::recycle(&path, owner);
+            Done::Recycled { path, ok }
+        });
     }
 
     /// Keys while a dialog is up: it has them all.

@@ -1624,19 +1624,24 @@ impl App {
 
     /// Ctrl+Shift+O / "Open a folder": pick a folder and show its first image.
     fn open_folder_dialog(&mut self) {
+        if let Some(path) = self.choose_folder() {
+            self.open_folder(path);
+        }
+    }
+
+    /// Windows' folder picker over this window: the folder picked (None: cancelled, or not on a drive).
+    pub(super) fn choose_folder(&self) -> Option<PathBuf> {
         unsafe {
-            let Ok(dlg) = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) else { return };
+            let dlg = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
             if let Ok(o) = dlg.GetOptions() {
                 let _ = dlg.SetOptions(o | FOS_PICKFOLDERS);
             }
-            if dlg.Show(Some(self.hwnd)).is_err() {
-                return;
-            }
-            let Ok(item) = dlg.GetResult() else { return };
-            let Ok(name) = item.GetDisplayName(SIGDN_FILESYSPATH) else { return };
+            dlg.Show(Some(self.hwnd)).ok()?;
+            let item = dlg.GetResult().ok()?;
+            let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
             let path = PathBuf::from(name.to_string().unwrap_or_default());
             CoTaskMemFree(Some(name.0 as _));
-            self.open_folder(path);
+            Some(path).filter(|p| !p.as_os_str().is_empty())
         }
     }
 

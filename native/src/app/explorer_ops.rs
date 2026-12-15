@@ -204,6 +204,7 @@ impl App {
         match paths.len() {
             0 => {}
             1 => self.confirm_delete_path(paths[0].clone(), true),
+            _ if !self.settings.confirm_recycle => self.recycle_many(paths, None),
             n => {
                 let body = format!("Move these {n} items to the Recycle Bin?");
                 let buttons = vec![ui::DialogButton::new("Delete", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];

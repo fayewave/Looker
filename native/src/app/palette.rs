@@ -210,6 +210,15 @@ fn recent() -> Vec<String> {
     r.clone()
 }
 
+/// Settings > General's Clear history: no picks remembered, here or on disk.
+pub(super) fn clear_recent() {
+    RECENT_READ.store(true, Ordering::Relaxed);
+    RECENT.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    if let Some(f) = recent_file() {
+        let _ = std::fs::remove_file(f);
+    }
+}
+
 /// A pick goes to the front, and the list to disk (every window shares it).
 fn remember(key: String) {
     let mut list = recent();

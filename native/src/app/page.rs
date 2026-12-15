@@ -56,7 +56,7 @@ const PRO_CARD_H: f32 = 52.0;
 /// How many releases About shows (its "See every release" opens them all).
 const ABOUT_RELEASES: usize = 3;
 /// The sections a search looks through, in the sidebar's order (not Looker Pro's page: its cards are what it offers).
-const SEARCHED: [Section; 6] = [Section::General, Section::Explorer, Section::Appearance, Section::Viewer, Section::Video, Section::About];
+const SEARCHED: [Section; 6] = [Section::General, Section::Explorer, Section::Viewer, Section::Appearance, Section::Video, Section::About];
 /// A row's label and hint stop this far short of the right edge: the room for its control (a drop-down is 200).
 const CONTROL_ROOM: f32 = 224.0;
 /// The slideshow's choices, in seconds (a value set otherwise shows among them too).
@@ -98,6 +98,10 @@ pub(super) enum Setting {
     Wheel,
     Zoom,
     Cache,
+    /// General: where new windows and tabs open, tabs coming back, asking before recycling.
+    StartAt,
+    RestoreTabs,
+    ConfirmRecycle,
     Window,
     /// Looker View's home page lists recent files (off clears the list).
     Recents,
@@ -166,8 +170,8 @@ pub(super) enum Section {
 impl Section {
     /// The sidebar's sections (the settings redesign, 2026-12-15: Advanced went into General, What's New into
     /// About). Looker Pro last, a card at the sidebar's foot.
-    /// Explorer second.
-    pub const ALL: [Section; 7] = [Section::General, Section::Explorer, Section::Appearance, Section::Viewer, Section::Video, Section::About, Section::Pro];
+    /// Explorer second, Viewer under it.
+    pub const ALL: [Section; 7] = [Section::General, Section::Explorer, Section::Viewer, Section::Appearance, Section::Video, Section::About, Section::Pro];
 
     fn label(self) -> &'static str {
         match self {
@@ -245,6 +249,8 @@ pub(super) mod link {
     /// About: every release (What's New), and from there back to About.
     pub const WHATS_NEW: u8 = 22;
     pub const BACK: u8 = 23;
+    /// General: forget recent files, the folders visited (the sidebar's History) and the palette's picks.
+    pub const CLEAR_HISTORY: u8 = 24;
 }
 
 pub(super) struct Page {
@@ -394,6 +400,11 @@ fn choices(s: &Settings, which: Setting) -> (Vec<String>, usize) {
             settings::Backdrop::ALL.iter().position(|b| *b == s.backdrop).unwrap_or(0),
         ),
         Setting::Zoom => (owned(&["The mouse pointer", "The middle of the view"]), s.zoom_center as usize),
+        // The folder by its name once one is chosen; picking it again chooses another.
+        Setting::StartAt => {
+            let folder = s.start_folder.as_deref().map_or_else(|| "A folder you choose\u{2026}".to_string(), crate::explorer::folder_name);
+            (vec!["The last folder you were in".into(), "This PC".into(), folder], settings::StartAt::ALL.iter().position(|a| *a == s.start_at).unwrap_or(0))
+        }
         Setting::Cache => (
             owned(&["128 MB", "256 MB", "512 MB", "1 GB", "2 GB"]),
             CACHE_CHOICES.iter().position(|&m| m >= s.cache_mb).unwrap_or(2),
@@ -1062,6 +1073,10 @@ impl App {
         }
         let slideshow = slideshow_choices(&self.settings);
         let s = &mut self.settings;
+        if which == Setting::StartAt {
+            self.choose_start(i);
+            return;
+        }
         match which {
             Setting::Wheel => s.wheel_navigates = i == 1,
             Setting::Zoom => s.zoom_center = i == 1,
@@ -1121,6 +1136,8 @@ impl App {
                     s.window = None; // the next launch opens the default window
                 }
             }
+            Setting::RestoreTabs => s.restore_tabs = !s.restore_tabs,
+            Setting::ConfirmRecycle => s.confirm_recycle = !s.confirm_recycle,
             Setting::Checkerboard => s.checkerboard = !s.checkerboard,
             Setting::CheckerboardVideo => s.checkerboard_video = !s.checkerboard_video,
             Setting::ThemeFollow => {
@@ -1324,6 +1341,7 @@ impl App {
             link::LOGS => {
                 shell_open(&std::env::temp_dir().to_string_lossy());
             }
+            link::CLEAR_HISTORY => self.clear_history(),
             link::WHATS_NEW => self.show_section(Section::WhatsNew),
             link::BACK => self.show_section(Section::About),
             link::WELCOME_NEXT => {
@@ -1729,11 +1747,48 @@ impl App {
         let r = rows.feature(g, 0xE91B, "Default file viewer", "Open files in Looker when you double-click them in File Explorer");
         // The page's main button.
         self.text_button(g, r, "Set as default", Hit::PageLink(link::DEFAULT_APP), ui::Kind::Accent, open);
-        rows.heading(g, "Windows and Home");
+        // Where windows and tabs open, and what comes back.
+        rows.heading(g, "Windows and tabs");
+        let folder = self.settings.start_folder.as_ref().filter(|_| self.settings.start_at == settings::StartAt::Folder).map(|f| f.display().to_string());
+        rows.keys("start startup launch home this pc win+e new tab folder");
+        let r = rows.row(g, "New windows and tabs open to", folder.as_deref().unwrap_or(""));
+        self.combo(g, right_part(r, 220.0, 30.0), Setting::StartAt, open);
+        rows.keys("restore session tabs panes");
+        let r = rows.switch_row(g, "Reopen your tabs from last time", "");
+        self.switch(g, r, Setting::RestoreTabs, self.settings.restore_tabs, open);
         let r = rows.switch_row(g, "Remember window size and position", "");
         self.switch(g, r, Setting::Window, self.settings.remember_window, open);
+        rows.heading(g, "Home and history");
         let r = rows.switch_row(g, "Show recent files on Home", "Turning this off also clears the list");
         self.switch(g, r, Setting::Recents, self.settings.recents_enabled, open);
+        rows.keys("clear history recent visited forget privacy");
+        let r = rows.button_row(g, "Clear history", "Forgets your recent files, the folders in the sidebar's History and the command palette's recent picks");
+        self.text_button(g, r, "Clear", Hit::PageLink(link::CLEAR_HISTORY), ui::Kind::Standard, open);
+        rows.heading(g, "Deleting");
+        rows.keys("delete confirm recycle bin ask");
+        let r = rows.switch_row(g, "Ask before moving files to the Recycle Bin", "Deleting files for good always asks");
+        self.switch(g, r, Setting::ConfirmRecycle, self.settings.confirm_recycle, open);
+    }
+
+    /// General's "New windows and tabs open to": the last folder, This PC, or a folder (picked here; picked again
+    /// to change it, and left as it was when the picker is cancelled).
+    fn choose_start(&mut self, i: usize) {
+        let at = settings::StartAt::ALL[i.min(2)];
+        if at == settings::StartAt::Folder {
+            let Some(f) = self.choose_folder() else { return };
+            self.settings.start_folder = Some(f);
+        }
+        self.settings.start_at = at;
+        settings::save(&self.settings);
+        self.invalidate();
+    }
+
+    /// General's Clear history: the recent files, the folders visited and the command palette's picks.
+    fn clear_history(&mut self) {
+        self.settings.visited.clear();
+        super::palette::clear_recent();
+        self.clear_recents();
+        self.show_toast("History cleared", false);
     }
 
     /// The explorer's settings (a section of their own, under General), each Looker Pro's. In groups

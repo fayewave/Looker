@@ -1649,7 +1649,7 @@ impl App {
                     self.new_tab(Some(Place::Folder(f)));
                 }
             }
-            None if running => self.new_tab(Some(Place::Computer)),
+            None if running => self.new_tab(Some(self.opening_place())),
             None => {}
         }
         if self.explorer.place.is_none() {
@@ -1662,14 +1662,24 @@ impl App {
     }
 
     /// Where the explorer opens with nothing to follow (Looker opens to the folder last viewed):
-    /// the front tab as saved, else the folder last listed, else This PC.
+    /// the front tab as saved (with Reopen your tabs on), else `opening_place`.
     pub(super) fn start_place(&self) -> Place {
         self.settings
             .tabs
             .get(self.settings.tab_active)
+            .filter(|_| self.settings.restore_tabs)
             .and_then(|k| explorer::place_from_key(k))
-            .or_else(|| self.settings.visited.first().cloned().map(Place::Folder))
-            .unwrap_or(Place::Computer)
+            .unwrap_or_else(|| self.opening_place())
+    }
+
+    /// Settings > General's "New windows and tabs open to": the folder last listed, This PC, or the
+    /// folder chosen (This PC when it's gone).
+    pub(super) fn opening_place(&self) -> Place {
+        match self.settings.start_at {
+            settings::StartAt::ThisPc => Place::Computer,
+            settings::StartAt::Folder => self.settings.start_folder.clone().filter(|f| f.is_dir()).map(Place::Folder).unwrap_or(Place::Computer),
+            settings::StartAt::Last => self.settings.visited.first().cloned().map(Place::Folder).unwrap_or(Place::Computer),
+        }
     }
 
 
@@ -4229,10 +4239,12 @@ impl App {
             return;
         }
         self.explorer.tabs_loaded = true;
-        let places: Vec<Option<Place>> = self.settings.tabs.iter().map(|k| explorer::place_from_key(k)).collect();
+        // Reopen your tabs from last time off (Settings > General): none come back, nor the other pane.
+        let restore = self.settings.restore_tabs;
+        let places: Vec<Option<Place>> = if restore { self.settings.tabs.iter().map(|k| explorer::place_from_key(k)).collect() } else { Vec::new() };
         // Two panes saved: the first one's tabs come back even when it had one (app/panes.rs).
         // (Panes are Looker Pro's: free Looker brings back the first pane's tabs only.)
-        let dual = (self.settings.split != 0 || !self.settings.pane_tree.is_empty()) && !self.settings.tabs2.is_empty() && crate::licence::pro();
+        let dual = restore && (self.settings.split != 0 || !self.settings.pane_tree.is_empty()) && !self.settings.tabs2.is_empty() && crate::licence::pro();
         if places.len() > 1 || (dual && !places.is_empty()) {
             let e = &mut self.explorer;
             e.tabs = places
@@ -4519,7 +4531,10 @@ impl App {
     /// A new tab right of the one in front, at `place` (the one in front's when None), brought to the front.
     pub(super) fn new_tab(&mut self, place: Option<Place>) {
         self.load_tabs();
-        let place = place.or_else(|| self.explorer.place.clone()).unwrap_or(Place::Computer);
+        // Where Settings > General says (the last folder: the one showing).
+        let place = place
+            .or_else(|| if self.settings.start_at == settings::StartAt::Last { self.explorer.place.clone() } else { Some(self.opening_place()) })
+            .unwrap_or(Place::Computer);
         self.park_tab();
         let e = &mut self.explorer;
         let id = e.next_tab_id;
