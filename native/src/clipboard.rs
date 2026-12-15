@@ -146,22 +146,76 @@ pub fn set_files(hwnd: HWND, paths: &[std::path::PathBuf], cut: bool) -> Option<
     ok.then(|| unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() })
 }
 
+/// Items that aren't files (a phone's) onto the clipboard as shell items, which Explorer pastes and Looker's paste
+/// reads back (`get_files`, Shell IDList Array). The data object stays the clipboard's (not flushed: that would
+/// pull every file off the phone now). The clipboard's sequence number, as `set_files`.
+pub fn set_shell_items(paths: &[std::path::PathBuf]) -> Option<u32> {
+    ole_init();
+    let data = shell_data(paths)?;
+    unsafe {
+        windows::Win32::System::Ole::OleSetClipboard(&data).ok()?;
+        Some(windows::Win32::System::DataExchange::GetClipboardSequenceNumber())
+    }
+}
+
+/// The items in a Shell IDList Array (`CIDA`: a folder's ID list, then each item's relative to it), each as the
+/// shell's name for it: a file's path, or a phone's item's parsing name.
+unsafe fn idlist_paths(mem: HGLOBAL) -> Vec<std::path::PathBuf> {
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows::Win32::UI::Shell::{ILCombine, ILFree, SHGetNameFromIDList, SIGDN_DESKTOPABSOLUTEPARSING};
+    let mut out = Vec::new();
+    unsafe {
+        let p = GlobalLock(mem) as *const u8;
+        if p.is_null() {
+            return out;
+        }
+        let n = (p as *const u32).read_unaligned() as usize;
+        let offset = |i: usize| (p.add(4 + 4 * i) as *const u32).read_unaligned() as usize;
+        let folder = p.add(offset(0)) as *const ITEMIDLIST;
+        for i in 1..=n.min(100_000) {
+            let item = p.add(offset(i)) as *const ITEMIDLIST;
+            let full = ILCombine(Some(folder), Some(item));
+            if full.is_null() {
+                continue;
+            }
+            if let Ok(name) = SHGetNameFromIDList(full, SIGDN_DESKTOPABSOLUTEPARSING) {
+                if let Ok(s) = name.to_string() {
+                    out.push(std::path::PathBuf::from(s));
+                }
+                windows::Win32::System::Com::CoTaskMemFree(Some(name.0 as *const _));
+            }
+            ILFree(Some(full));
+        }
+        let _ = GlobalUnlock(mem);
+    }
+    out
+}
+
 /// Files dragged out of the window into another app (Explorer, the desktop, an editor, a browser): Windows' own
 /// drag, with Explorer's drag image, from a shell data object. Copy or link only, never move (as VEIL Transient's).
 /// Blocks in the system's drag loop until the drop or a cancel; it pumps messages, so the window keeps painting.
 /// The UI thread is a single-threaded apartment already; OLE is set up on first use.
 pub fn drag_files(hwnd: HWND, paths: &[std::path::PathBuf]) {
-    use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_LINK, IDropSource, OleInitialize};
+    use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_LINK, IDropSource};
+    use windows::Win32::UI::Shell::SHDoDragDrop;
+    ole_init();
+    if let Some(data) = shell_data(paths) {
+        DRAGGING_OUT.store(true, std::sync::atomic::Ordering::Relaxed);
+        unsafe {
+            let _ = SHDoDragDrop(Some(hwnd), &data, None::<&IDropSource>, DROPEFFECT_COPY | DROPEFFECT_LINK);
+        }
+        DRAGGING_OUT.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// A shell data object for files, as Explorer makes for a drag (ID lists, CF_HDROP and the rest on demand).
+pub fn shell_data(paths: &[std::path::PathBuf]) -> Option<windows::Win32::System::Com::IDataObject> {
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
-    use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHCreateDataObject, SHDoDragDrop};
-    static OLE: std::sync::Once = std::sync::Once::new();
-    OLE.call_once(|| unsafe {
-        let _ = OleInitialize(None);
-    });
+    use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHCreateDataObject};
     unsafe {
         let pidls: Vec<*mut ITEMIDLIST> = paths.iter().map(|p| ILCreateFromPathW(&windows::core::HSTRING::from(p.as_os_str()))).filter(|p| !p.is_null()).collect();
         if pidls.is_empty() {
-            return;
+            return None;
         }
         let consts: Vec<*const ITEMIDLIST> = pidls.iter().map(|&p| p as *const _).collect();
         // Absolute ID lists, under the desktop's (the empty one: a lone zero terminator).
@@ -170,11 +224,19 @@ pub fn drag_files(hwnd: HWND, paths: &[std::path::PathBuf]) {
         for p in pidls {
             ILFree(Some(p));
         }
-        if let Ok(data) = data {
-            let data: windows::Win32::System::Com::IDataObject = data;
-            let _ = SHDoDragDrop(Some(hwnd), &data, None::<&IDropSource>, DROPEFFECT_COPY | DROPEFFECT_LINK);
-        }
+        data.ok()
     }
+}
+
+/// Looker's own drag out is under way: coming back into the window (`app/dropin.rs`) it may move.
+pub static DRAGGING_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// OLE on the UI thread (drag and drop), once. The thread is a single-threaded apartment already.
+pub fn ole_init() {
+    static OLE: std::sync::Once = std::sync::Once::new();
+    OLE.call_once(|| unsafe {
+        let _ = windows::Win32::System::Ole::OleInitialize(None);
+    });
 }
 
 /// The clipboard's file list, from Looker, Explorer or any app, and whether it was cut (a paste moves).
@@ -183,16 +245,25 @@ pub fn get_files(hwnd: HWND) -> Option<(Vec<std::path::PathBuf>, bool)> {
     unsafe {
         OpenClipboard(Some(hwnd)).ok()?;
         let r = (|| {
-            let h = GetClipboardData(CF_HDROP.0 as u32).ok()?;
-            let drop = HDROP(h.0);
-            let n = DragQueryFileW(drop, u32::MAX, None);
             let mut paths = Vec::new();
-            for i in 0..n {
-                let len = DragQueryFileW(drop, i, None) as usize;
-                let mut buf = vec![0u16; len + 1];
-                DragQueryFileW(drop, i, Some(&mut buf));
-                buf.truncate(len);
-                paths.push(std::path::PathBuf::from(String::from_utf16_lossy(&buf)));
+            match GetClipboardData(CF_HDROP.0 as u32) {
+                Ok(h) => {
+                    let drop = HDROP(h.0);
+                    let n = DragQueryFileW(drop, u32::MAX, None);
+                    for i in 0..n {
+                        let len = DragQueryFileW(drop, i, None) as usize;
+                        let mut buf = vec![0u16; len + 1];
+                        DragQueryFileW(drop, i, Some(&mut buf));
+                        buf.truncate(len);
+                        paths.push(std::path::PathBuf::from(String::from_utf16_lossy(&buf)));
+                    }
+                }
+                // No files: shell items (a phone's), which the copy engine takes by the shell's names.
+                Err(_) => {
+                    let cf = RegisterClipboardFormatW(w!("Shell IDList Array"));
+                    let h = GetClipboardData(cf).ok()?;
+                    paths = idlist_paths(HGLOBAL(h.0));
+                }
             }
             let effect = RegisterClipboardFormatW(w!("Preferred DropEffect"));
             let cut = effect != 0

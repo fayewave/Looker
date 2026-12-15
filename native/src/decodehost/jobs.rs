@@ -1,0 +1,424 @@
+//! The last of the user actions' decodes in a host (2026-11-24): the full-size pictures that copy image,
+//! wallpaper, print and saving an edit work from (`fileops::full_image`, `full_image_own_space`), and the 3D
+//! viewer's mesh (`model::load`), which used to load in Looker once the host had read the model's still.
+//!
+//! Each is one job in an MTA host, pixels and geometry back through a shared section. A crash or hang sets the file
+//! aside like any other (`crashed`); the action then fails as a file that can't be read does.
+
+use std::path::Path;
+use std::process::Child;
+use std::sync::Arc;
+
+use windows::Win32::Foundation::HANDLE;
+
+use super::*;
+use crate::fileops::Image;
+use crate::model::{Material, Mesh, Part, Vertex};
+
+pub const FULL: u8 = 17;
+pub const FULL_OWN: u8 = 18;
+pub const MESH: u8 = 19;
+/// A document page's text and where each character is (`crate::doctext`): PDFium parses the PDF here, not in
+/// Looker.
+pub const PAGE_TEXT: u8 = 21;
+
+/// `imaging::page_text` in a host: None when no host can be had (read it in Looker), Some(None) when it couldn't.
+pub fn page_text(path: &Path, page: usize) -> Option<Option<crate::doctext::PageText>> {
+    one(path, PAGE_TEXT, &|w| w.u32(page as u32), |b, _| {
+        let mut r = wire::R(b);
+        match r.status()? {
+            Ok(()) => Some(crate::doctext::PageText::read(&mut r)),
+            Err(e) => {
+                crate::trace::mark(format!("page text: {e}"));
+                Some(None)
+            }
+        }
+    })
+}
+
+/// `fileops::full_image` in a host. None: no host can be had (do it in Looker); Some(None): it couldn't be read.
+pub fn full_image(path: &Path, page: usize) -> Option<Option<Image>> {
+    one(path, FULL, &|w| w.u32(page as u32), |b, child| {
+        let mut r = wire::R(b);
+        r.status()?.ok()?;
+        Some(read_image(&mut r, child))
+    })
+}
+
+/// `fileops::full_image_own_space` in a host, as `full_image`.
+pub fn full_image_own_space(path: &Path) -> Option<Option<(Image, Option<Vec<u8>>)>> {
+    one(path, FULL_OWN, &|_| {}, |b, child| {
+        let mut r = wire::R(b);
+        r.status()?.ok()?;
+        let icc = match r.u8()? {
+            0 => None,
+            _ => Some(r.bytes()?),
+        };
+        Some(read_image(&mut r, child).map(|i| (i, icc)))
+    })
+}
+
+/// `model::load` in a host: None when no host can be had (load it in Looker).
+pub fn load_mesh(path: &Path) -> Option<Result<Arc<Mesh>, String>> {
+    if !active() {
+        return None;
+    }
+    let stamp = crate::engine::stamp(path);
+    if let Some(why) = crashed(path, stamp) {
+        return Some(Err(why.to_string()));
+    }
+    match ask(Kind::Mta, MESH, &|w| w.path(path), read_mesh) {
+        Ok(r) => Some(r.map(Arc::new)),
+        Err(Fail::NoHost) => None,
+        Err(f) => Some(Err(failed(path, stamp, &f))),
+    }
+}
+
+/// A job whose answer is "read or not": None when no host can be had, Some(None) when it couldn't be read (a crash
+/// or hang remembered).
+fn one<T>(path: &Path, req: u8, fields: &dyn Fn(&mut wire::W), read: impl FnOnce(&[u8], &Child) -> Option<Option<T>>) -> Option<Option<T>> {
+    if !active() {
+        return None;
+    }
+    let stamp = crate::engine::stamp(path);
+    if crashed(path, stamp).is_some() {
+        return Some(None);
+    }
+    let all = |w: &mut wire::W| {
+        w.path(path);
+        fields(w);
+    };
+    match ask(Kind::Mta, req, &all, read) {
+        Ok(r) => Some(r),
+        Err(Fail::NoHost) => None,
+        Err(f) => {
+            failed(path, stamp, &f);
+            Some(None)
+        }
+    }
+}
+
+fn read_image(r: &mut wire::R, child: &Child) -> Option<Image> {
+    if r.u8()? != 0 {
+        return None;
+    }
+    let (width, height, len, handle) = (r.u32()?, r.u32()?, r.u64()? as usize, r.u64()?);
+    let pixels = unshare(child, handle, &[len])?.pop()?;
+    Some(Image { width, height, pixels })
+}
+
+fn write_image(w: &mut wire::W, img: Option<&Image>) -> Option<HANDLE> {
+    let Some(img) = img else {
+        w.u8(1);
+        return None;
+    };
+    w.u8(0);
+    w.u32(img.width);
+    w.u32(img.height);
+    w.u64(img.pixels.len() as u64);
+    let s = share(&[&img.pixels]);
+    w.u64(s.map_or(0, |h| h.0 as u64));
+    s
+}
+
+/// The host's side of these jobs (from `run_job`); false when the request is garbled.
+pub fn serve(kind: u8, path: &Path, r: &mut wire::R, w: &mut wire::W, shared: &mut Option<HANDLE>) -> bool {
+    match kind {
+        FULL => {
+            let Some(page) = r.u32() else { return false };
+            let img = crate::fileops::full_image(path, page as usize);
+            w.trace_pub();
+            w.u8(0);
+            *shared = write_image(w, img.as_ref());
+        }
+        FULL_OWN => {
+            let got = crate::fileops::full_image_own_space(path);
+            w.trace_pub();
+            w.u8(0);
+            match got.as_ref().and_then(|(_, icc)| icc.as_ref()) {
+                Some(p) => {
+                    w.u8(1);
+                    w.bytes(p);
+                }
+                None => w.u8(0),
+            }
+            *shared = write_image(w, got.as_ref().map(|(i, _)| i));
+        }
+        PAGE_TEXT => {
+            let Some(page) = r.u32() else { return false };
+            let got = crate::imaging::page_text(path, page as usize);
+            w.trace_pub();
+            match got {
+                Ok(t) => {
+                    w.u8(0);
+                    t.write(w);
+                }
+                Err(e) => {
+                    w.u8(1);
+                    w.str(&e);
+                }
+            }
+        }
+        MESH => {
+            let mesh = unsafe {
+                windows::Win32::System::Com::CoCreateInstance(
+                    &windows::Win32::Graphics::Imaging::CLSID_WICImagingFactory2,
+                    None,
+                    windows::Win32::System::Com::CLSCTX_INPROC_SERVER,
+                )
+            }
+            .map_err(|e| e.message().to_string())
+            .and_then(|f| crate::model::load(&f, path));
+            *shared = write_mesh(w, &mesh);
+        }
+        _ => return false,
+    }
+    true
+}
+
+// --- Meshes on the wire -------------------------------------------------------------------------------------------
+
+fn as_bytes<T: Copy>(v: &[T]) -> &[u8] {
+    unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) }
+}
+
+fn from_bytes<T: Copy + Default>(b: &[u8]) -> Option<Vec<T>> {
+    let size = std::mem::size_of::<T>();
+    if size == 0 || b.len() % size != 0 {
+        return None;
+    }
+    let mut v = vec![T::default(); b.len() / size];
+    unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), v.as_mut_ptr() as *mut u8, b.len()) };
+    Some(v)
+}
+
+/// A mesh: its numbers in the frame; vertices, indices and each texture once (materials can share one) in a shared
+/// section.
+fn write_mesh(w: &mut wire::W, mesh: &Result<Arc<Mesh>, String>) -> Option<HANDLE> {
+    w.trace_pub();
+    let m = match mesh {
+        Ok(m) => m,
+        Err(e) => {
+            w.err_pub(e);
+            return None;
+        }
+    };
+    w.u8(0);
+    for v in m.min.iter().chain(m.max.iter()) {
+        w.f32(*v);
+    }
+    w.u32(m.parts.len() as u32);
+    for p in &m.parts {
+        w.u32(p.start);
+        w.u32(p.count);
+        w.u32(p.material as u32);
+    }
+    let mut textures: Vec<&Arc<crate::model::Image>> = Vec::new();
+    w.u32(m.materials.len() as u32);
+    for mat in &m.materials {
+        for v in mat.kd.iter().chain([mat.d].iter()).chain(mat.ks.iter()).chain([mat.ns].iter()).chain(mat.ke.iter()).chain([mat.cutoff].iter()) {
+            w.f32(*v);
+        }
+        w.u8(mat.cutout as u8 | (mat.blend as u8) << 1);
+        let (kd, ke) = (texture(&mut textures, &mat.map_kd), texture(&mut textures, &mat.map_ke));
+        w.u32(kd);
+        w.u32(ke);
+    }
+    let (vb, ib) = (as_bytes(&m.vertices), as_bytes(&m.indices));
+    w.u64(vb.len() as u64);
+    w.u64(ib.len() as u64);
+    w.u32(textures.len() as u32);
+    for t in &textures {
+        w.u32(t.width);
+        w.u32(t.height);
+        w.u64(t.pixels.len() as u64);
+    }
+    let mut chunks: Vec<&[u8]> = vec![vb, ib];
+    chunks.extend(textures.iter().map(|t| t.pixels.as_slice()));
+    let s = share(&chunks);
+    w.u64(s.map_or(0, |h| h.0 as u64));
+    s
+}
+
+/// A texture's place in the section (each once), u32::MAX for none.
+fn texture<'a>(textures: &mut Vec<&'a Arc<crate::model::Image>>, t: &'a Option<Arc<crate::model::Image>>) -> u32 {
+    let Some(t) = t else { return u32::MAX };
+    match textures.iter().position(|o| Arc::ptr_eq(o, t)) {
+        Some(i) => i as u32,
+        None => {
+            textures.push(t);
+            (textures.len() - 1) as u32
+        }
+    }
+}
+
+fn read_mesh(b: &[u8], child: &Child) -> Option<Result<Mesh, String>> {
+    let mut r = wire::R(b);
+    if let Err(e) = r.status()? {
+        return Some(Err(e));
+    }
+    let f3 = |r: &mut wire::R| -> Option<[f32; 3]> { Some([r.f32()?, r.f32()?, r.f32()?]) };
+    let (min, max) = (f3(&mut r)?, f3(&mut r)?);
+    let n = r.u32()? as usize;
+    let mut parts = Vec::with_capacity(n.min(1 << 20));
+    for _ in 0..n {
+        parts.push(Part { start: r.u32()?, count: r.u32()?, material: r.u32()? as usize });
+    }
+    let n = r.u32()? as usize;
+    let mut mats = Vec::with_capacity(n.min(1 << 16));
+    for _ in 0..n {
+        let kd = f3(&mut r)?;
+        let d = r.f32()?;
+        let ks = f3(&mut r)?;
+        let ns = r.f32()?;
+        let ke = f3(&mut r)?;
+        let cutoff = r.f32()?;
+        let flags = r.u8()?;
+        let (tkd, tke) = (r.u32()?, r.u32()?);
+        mats.push((kd, d, ks, ns, ke, cutoff, flags, tkd, tke));
+    }
+    let (vlen, ilen) = (r.u64()? as usize, r.u64()? as usize);
+    let n = r.u32()? as usize;
+    let mut sizes = Vec::with_capacity(n.min(1 << 16));
+    for _ in 0..n {
+        sizes.push((r.u32()?, r.u32()?, r.u64()? as usize));
+    }
+    let handle = r.u64()?;
+    let mut lens = vec![vlen, ilen];
+    lens.extend(sizes.iter().map(|s| s.2));
+    let mut chunks = unshare(child, handle, &lens)?.into_iter();
+    let vertices: Vec<Vertex> = from_bytes(&chunks.next()?)?;
+    let indices: Vec<u32> = from_bytes(&chunks.next()?)?;
+    let textures: Vec<Arc<crate::model::Image>> =
+        sizes.iter().zip(chunks).map(|(&(width, height, _), pixels)| Arc::new(crate::model::Image { width, height, pixels })).collect();
+    let tex = |i: u32| textures.get(i as usize).cloned();
+    let materials: Vec<Material> = mats
+        .into_iter()
+        .map(|(kd, d, ks, ns, ke, cutoff, flags, tkd, tke)| Material {
+            kd,
+            d,
+            ks,
+            ns,
+            ke,
+            map_kd: tex(tkd),
+            map_ke: tex(tke),
+            cutout: flags & 1 != 0,
+            cutoff,
+            blend: flags & 2 != 0,
+        })
+        .collect();
+    // Indices that run past the vertices or parts past the indices would read out of bounds on the GPU.
+    if indices.iter().any(|&i| i as usize >= vertices.len()) || parts.iter().any(|p| (p.start as usize + p.count as usize) > indices.len() || p.material >= materials.len()) {
+        return None;
+    }
+    Some(Ok(Mesh { vertices, indices, parts, materials, min, max }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// End to end through real hosts: `LOOKER_DECODE_HOST_EXE` (a built looker.exe), `LOOKER_DECODE` (a photo),
+    /// `LOOKER_SCRATCH` (an empty folder), `LOOKER_CODECS` (for the subtitles). The full-size pictures and a mesh
+    /// come back as Looker would read them, the subtitle session reads and renders as the shim does here, and a
+    /// crash in each sets the file aside (the picture) or not (the subtitles, whose video plays on).
+    #[test]
+    #[ignore]
+    fn runs_user_actions_and_subtitles_in_hosts() {
+        // Before the first host starts: hosts read the test hooks from their environment.
+        unsafe {
+            std::env::set_var("LOOKER_TEST_CRASH", "crashme");
+            std::env::set_var("LOOKER_TEST_CRASH_SUBS", "subcrash");
+        }
+        assert!(active(), "set LOOKER_DECODE_HOST_EXE");
+        let photo = PathBuf::from(std::env::var("LOOKER_DECODE").expect("LOOKER_DECODE"));
+        let scratch = PathBuf::from(std::env::var("LOOKER_SCRATCH").expect("LOOKER_SCRATCH"));
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        let f: windows::Win32::Graphics::Imaging::IWICImagingFactory = unsafe {
+            windows::Win32::System::Com::CoCreateInstance(&windows::Win32::Graphics::Imaging::CLSID_WICImagingFactory2, None, windows::Win32::System::Com::CLSCTX_INPROC_SERVER)
+        }
+        .unwrap();
+
+        // The full-size picture: the same pixels as decoding it here.
+        let t = std::time::Instant::now();
+        let remote = full_image(&photo, 0).expect("a host").expect("read");
+        let ms = t.elapsed().as_millis();
+        let here = crate::imaging::decode(&f, &photo, crate::imaging::MAX_EDGE, crate::imaging::MAX_EDGE, true).unwrap();
+        assert_eq!((remote.width, remote.height), (here.width, here.height));
+        assert!(remote.pixels == here.frames[0].pixels, "pixels differ");
+        let (own, _icc) = full_image_own_space(&photo).expect("a host").expect("read");
+        assert_eq!((own.width, own.height), (here.width, here.height));
+        println!("full image {}x{} in {ms} ms through a host", remote.width, remote.height);
+
+        // A mesh, with its material.
+        std::fs::write(scratch.join("cube.mtl"), "newmtl red\nKd 0.8 0.1 0.1\n").unwrap();
+        let mut obj = String::from("mtllib cube.mtl\nusemtl red\n");
+        for v in [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]] {
+            obj += &format!("v {} {} {}\n", v[0], v[1], v[2]);
+        }
+        for q in [[1, 2, 3, 4], [5, 8, 7, 6], [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 8, 4], [5, 1, 4, 8]] {
+            obj += &format!("f {} {} {} {}\n", q[0], q[1], q[2], q[3]);
+        }
+        let cube = scratch.join("cube.obj");
+        std::fs::write(&cube, obj).unwrap();
+        let m = load_mesh(&cube).expect("a host").unwrap();
+        let local = crate::model::load(&f, &cube).unwrap();
+        assert_eq!(m.vertices, local.vertices);
+        assert_eq!(m.indices, local.indices);
+        assert_eq!((m.parts.len(), m.materials.len()), (local.parts.len(), local.materials.len()));
+        assert_eq!(m.materials[m.parts[0].material].kd, local.materials[local.parts[0].material].kd);
+        assert_eq!((m.min, m.max), (local.min, local.max));
+        println!("mesh: {} triangles, {} materials", m.triangles(), m.materials.len());
+
+        // A crash reading the picture: set aside, and Looker carries on.
+        let bad = scratch.join("photo-crashme.jpg");
+        std::fs::copy(&photo, &bad).unwrap();
+        assert!(full_image(&bad, 0).expect("a host").is_none());
+        assert!(crashed(&bad, crate::engine::stamp(&bad)).is_some());
+        assert!(full_image(&photo, 0).expect("a host").is_some(), "hosts still work after a crash");
+
+        // Subtitles: a text file read and an ASS moment rendered, as here.
+        let srt = "1\n00:00:01,000 --> 00:00:02,500\nHello\n\n2\n00:00:03,000 --> 00:00:04,000\nWorld\n";
+        let name = scratch.join("film.srt");
+        let events = |s: &crate::imaging::video::Subs| {
+            let mut out = Vec::new();
+            while let Ok(crate::imaging::video::SubRead::Event(e)) = s.next() {
+                out.push((e.start_us, e.end_us, e.text));
+            }
+            out
+        };
+        let (rs, ri) = crate::imaging::video::Subs::open_text(srt.as_bytes(), &name, 0.0).unwrap();
+        assert!(matches!(rs, crate::imaging::video::Subs::Remote(_)));
+        let (ls, li) = crate::imaging::video::LocalSubs::open_text(srt.as_bytes(), &name, 0.0).unwrap();
+        assert_eq!(ri.codec(), li.codec());
+        let local_events = {
+            let mut out = Vec::new();
+            while let Ok(crate::imaging::video::SubRead::Event(e)) = ls.next() {
+                out.push((e.start_us, e.end_us, e.text));
+            }
+            out
+        };
+        let remote_events = events(&rs);
+        assert_eq!(remote_events, local_events);
+        assert_eq!(remote_events.len(), 2);
+        println!("subtitles ({}): {:?}", ri.codec(), remote_events);
+        let ass = "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV\nStyle: Default,Arial,28,&H00FFFFFF,&H00000000,0,0,1,2,0,2,10,10,20\n\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:01.00,0:00:05.00,Default,Rendered in a host\n";
+        let (ra, _) = crate::imaging::video::Subs::open_text(ass.as_bytes(), &scratch.join("film.ass"), 0.0).unwrap();
+        let (la, _) = crate::imaging::video::LocalSubs::open_text(ass.as_bytes(), &scratch.join("film.ass"), 0.0).unwrap();
+        while let Ok(crate::imaging::video::SubRead::Event(_)) = ra.next() {}
+        while let Ok(crate::imaging::video::SubRead::Event(_)) = la.next() {}
+        let pic = |r: Result<Option<Option<crate::imaging::video::SubImage>>, String>| r.unwrap().flatten().map(|i| (i.x, i.y, i.w, i.h, i.bgra.len()));
+        let rp = pic(ra.render(2_000_000, 1280, 720, 1280, 720, 1.0));
+        let lp = pic(la.render(2_000_000, 1280, 720, 1280, 720, 1.0));
+        assert!(rp.is_some() && rp == lp, "{rp:?} vs {lp:?}");
+        println!("ASS picture {:?}", rp);
+
+        // A crash opening subtitles: they fail, the file isn't set aside.
+        let crashing = scratch.join("film-subcrash.srt");
+        match crate::imaging::video::Subs::open_text(srt.as_bytes(), &crashing, 0.0) {
+            Err(e) => assert!(is_crash(&e), "{e}"),
+            Ok(_) => panic!("the crash hook didn't fire"),
+        }
+        assert!(crashed(&crashing, crate::engine::stamp(&crashing)).is_none());
+    }
+}

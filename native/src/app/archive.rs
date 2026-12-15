@@ -70,6 +70,8 @@ pub(super) struct ArchiveView {
     /// The cursor (the last row clicked or stepped to) and where a Shift-click reaches from.
     anchor: Option<usize>,
     scroll: f32,
+    /// The wheel's glide under way (`motion::glide_by`); anything else that scrolls drops it.
+    glide: Option<crate::motion::Glide>,
     /// Folders visited, for Back and Forward.
     back: Vec<String>,
     forward: Vec<String>,
@@ -111,6 +113,7 @@ impl ArchiveView {
         self.pending = None;
         self.rubber = None;
         self.scroll = 0.0;
+        self.glide = None;
         let Some(list) = self.list() else { return };
         let prefix = if self.dir.is_empty() { String::new() } else { format!("{}/", self.dir) };
         let mut rows: Vec<usize> = list
@@ -149,33 +152,19 @@ impl ArchiveView {
         }
         let (path, out, generation) = (self.path.clone(), self.thumb_px.clone(), self.thumb_gen.clone());
         let mine = generation.load(Ordering::Relaxed);
+        let want: Vec<String> = want.into_iter().collect();
         std::thread::Builder::new()
             .name("archive-thumbs".into())
             .spawn(move || {
-                unsafe {
-                    let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
-                }
-                let Ok(f) = (unsafe {
-                    windows::Win32::System::Com::CoCreateInstance::<_, windows::Win32::Graphics::Imaging::IWICImagingFactory>(
-                        &windows::Win32::Graphics::Imaging::CLSID_WICImagingFactory2,
-                        None,
-                        windows::Win32::System::Com::CLSCTX_INPROC_SERVER,
-                    )
-                }) else {
-                    return;
-                };
-                let _ = arc::read_files(&path, 40 << 20, &|e| want.contains(&e.path), &mut |e, bytes| {
+                // Read and decoded in a decode host (decodehost.rs); a folder left stops it.
+                crate::decodehost::archive_thumbs(&path, &want, 40 << 20, 256, &mut |name, w, h, px| {
                     if generation.load(Ordering::Relaxed) != mine {
                         return false;
                     }
-                    if let Ok(d) = crate::imaging::wic::decode(&f, crate::imaging::wic::Source::Memory(&bytes), 256, 256) {
-                        if let Some(fr) = d.frames.into_iter().next() {
-                            if let Ok(mut o) = out.lock() {
-                                o.push((e.path.clone(), d.width, d.height, fr.pixels));
-                            }
-                        }
+                    if let Ok(mut o) = out.lock() {
+                        o.push((name, w, h, px));
                     }
-                    true
+                    generation.load(Ordering::Relaxed) == mine
                 });
             })
             .ok();
@@ -188,7 +177,7 @@ impl ArchiveView {
         std::thread::Builder::new()
             .name("archive-list".into())
             .spawn(move || {
-                let r = arc::list(&p);
+                let r = crate::decodehost::list_archive(&p);
                 if let Ok(mut l) = l.lock() {
                     *l = Some(r);
                 }
@@ -312,6 +301,7 @@ impl App {
                     selected: BTreeSet::new(),
                     anchor: None,
                     scroll: 0.0,
+                    glide: None,
                     back: Vec::new(),
                     forward: Vec::new(),
                     rubber: None,
@@ -373,8 +363,9 @@ impl App {
         }
     }
 
-    /// Still reading the listing or thumbnails, or working: draw again next vsync.
-    pub(super) fn archive_animating(&self) -> bool {
+    /// Still reading the listing or thumbnails, or working: looked at again on the poll timer (`TIMER_POLL`), not
+    /// every vsync (a big solid 7z's thumbnails drew whole frames flat out for as long as they took).
+    pub(super) fn archive_waiting(&self) -> bool {
         self.archive.as_ref().is_some_and(|a| a.entries.is_none() || a.work.is_some() || a.thumb_px.lock().is_ok_and(|v| !v.is_empty()) || Arc::strong_count(&a.thumb_px) > 1)
     }
 
@@ -384,7 +375,8 @@ impl App {
         let v = self.viewport();
         let m = super::explorer::MARGIN;
         let (ml, mr) = ((m - self.left_inset()).max(0.0), (m - self.right_inset()).max(0.0));
-        let card = D2D_RECT_F { left: a.left + ml, top: v.top + m, right: a.right - mr, bottom: v.bottom - m };
+        // Under the toolbar, which sits over the photo's column.
+        let card = D2D_RECT_F { left: a.left + ml, top: a.top, right: a.right - mr, bottom: a.bottom.min(v.bottom - m) };
         let list = D2D_RECT_F { left: card.left + 6.0, top: card.top + HEADER_H + COLS_H + 2.0, right: card.right - 16.0, bottom: card.bottom - FOOT_H };
         let height = self.explorer.look.height.max(1) as f32;
         let rh = crate::gfx::tsr(ROW_BASE) * height;
@@ -500,7 +492,10 @@ impl App {
             g.text(&wide("Date modified"), &g.fonts.body, D2D_RECT_F { left: size_r + 8.0, right: list.right, ..col_y }, rgb(t.placeholder), Align::Left);
         }
 
-        // The rows, as the explorer draws them.
+        // The rows, as the explorer draws them, the wheel's glide a step on.
+        if self.archive.as_mut().is_some_and(|a| crate::motion::glide_step(&mut a.glide, &mut a.scroll)) {
+            self.invalidate();
+        }
         let Some(a) = self.archive.as_ref() else { return };
         let total = a.rows.len();
         let view_h = (list.bottom - list.top).max(1.0);
@@ -510,10 +505,9 @@ impl App {
         g.push_clip(D2D_RECT_F { left: card.left, right: card.right, ..list });
         let first = (scroll / rh).floor() as usize;
         let last = (((scroll + view_h) / rh).ceil() as usize + 1).min(total);
-        let hover_tint = theme::mix(t.sidebar, t.accent, 0.2);
+        let hover_tint = ui::hover_tint();
         let dragging = self.explorer.row_drag.as_ref().is_some_and(|d| d.active);
         let drop_dir = self.explorer.row_drag.as_ref().filter(|d| d.active).and_then(|d| d.into.clone());
-        let many = a.selected.len() > 1;
         for vi in first..last {
             let row_r = rect(list.left, g.snap(list.top + vi as f32 * rh - scroll), list.right - list.left, rh);
             let visible = D2D_RECT_F { top: row_r.top.max(list.top), bottom: row_r.bottom.min(list.bottom), ..row_r };
@@ -528,37 +522,26 @@ impl App {
             let hovered = self.hover == Some(Hit::ArchiveRow(vi as u32)) && !dragging;
             let hover = self.fades.hover(Hit::ArchiveRow(vi as u32), hovered);
             let lit = hovered && self.pressed == Some(Hit::ArchiveRow(vi as u32)) && self.archive.as_ref().is_some_and(|a| a.rubber.is_none());
-            let solid = self.fades.get(Hit::ArchiveSolid(vi as u32), selected && many) * keys;
-            let fr = D2D_RECT_F { bottom: row_r.bottom - g.px(), ..row_r };
             if vi % 2 == 1 {
                 g.fill_round(row_r, 4.0, rgb(t.stripe));
             }
-            const SOLID: f32 = 0.6;
-            if lit {
-                g.fill_round(row_r, 4.0, gfx::rgba(t.accent, SOLID));
-            } else if solid > 0.01 {
-                if solid < 0.99 && selected {
-                    g.fill_round(fr, 4.0, ui::selected_fill(keys));
-                }
-                g.fill_round(fr, 4.0, gfx::rgba(t.accent, solid * SOLID));
-            } else if selected || is_target {
-                g.fill_round(row_r, 4.0, if is_target { rgb(t.selected) } else { ui::selected_fill(keys) });
+            if selected || is_target {
+                g.fill_round(row_r, 4.0, if is_target { rgb(t.selected) } else { ui::selected_fill(keys, hover) });
             } else if hover > 0.0 {
                 g.fill_round(row_r, 4.0, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint });
             }
-            let lit = lit || solid > 0.5;
-            if !lit {
-                if is_target {
-                    ui::stroke(g, row_r, 4.0, rgb(t.accent));
-                } else if cursor && selected && keys > hover {
-                    ui::stroke(g, row_r, 4.0, gfx::rgba(t.accent, keys));
-                } else if hover > 0.0 {
-                    ui::stroke(g, row_r, 4.0, gfx::rgba(t.accent, hover));
-                }
+            if lit {
+                g.fill_round(row_r, 4.0, ui::pressed_fill());
             }
-            let ink = |c: u32| if lit { rgb(t.on_accent) } else { rgb(c) };
+            let at_cursor = if cursor && selected { keys } else { 0.0 };
+            if is_target {
+                ui::stroke(g, row_r, 4.0, rgb(t.accent));
+            } else {
+                ui::row_line(g, row_r, 4.0, at_cursor);
+            }
+            let ink = |c: u32| rgb(c);
             let fade: f32 = if e.encrypted { 0.45 } else { 1.0 };
-            // The picture: its thumbnail, else Looker's (or Windows') icon for the type, a folder's.
+            // The picture: its thumbnail, else Windows' icon for the type, a folder's.
             let ib = rect(list.left + 6.0, row_r.top + (rh - geo.icon.1) / 2.0, geo.icon.0, geo.icon.1);
             let thumb = self.archive.as_ref().unwrap().thumbs.get(&e.path).cloned();
             let dip = if geo.icon.1 >= 32.0 { geo.icon.1.min(48.0).floor() } else { 16.0 };
@@ -572,10 +555,7 @@ impl App {
                 super::explorer_view::shell_icon(g, &crate::shell_icons::Kind::Folder, ib, 1.0, lit.then_some(t.on_accent));
             } else {
                 let ext = Path::new(e.name()).extension().and_then(|x| x.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
-                let mine = crate::file_icons::icon(&ext, (dip * g.dpi / 96.0).round() as u32);
-                if let Some(icon) = mine {
-                    g.draw_icon(&icon, ib, dip, fade.max(0.8), lit.then_some(t.on_accent));
-                } else if !super::explorer_view::shell_icon_at(g, &crate::shell_icons::Kind::Extension(ext), ib, dip, fade.max(0.8), lit.then_some(t.on_accent)) {
+                if !super::explorer_view::shell_icon_at(g, &crate::shell_icons::Kind::Extension(ext), ib, dip, fade.max(0.8), lit.then_some(t.on_accent)) {
                     g.text(&[0xE7C3], &g.fonts.body_icons, ib, ink(t.icon), Align::Center);
                 }
             }
@@ -721,6 +701,7 @@ impl App {
         let out = if y < geo.list.top { y - geo.list.top } else if y > geo.list.bottom { y - geo.list.bottom } else { 0.0 };
         let max = (a.rows.len() as f32 * geo.rh - (geo.list.bottom - geo.list.top)).max(0.0);
         if out != 0.0 {
+            a.glide = None;
             a.scroll = (a.scroll + out * 0.5).clamp(0.0, max);
         }
         let m = a.rubber.as_ref().unwrap();
@@ -817,6 +798,9 @@ impl App {
         let paths = entries.iter().map(|p| a.path.join(p.replace('/', "\\"))).collect();
         let src = super::explorer::ArchiveSource { archive: a.path.clone(), entries, strip: a.dir.clone() };
         self.explorer.row_drag = Some(super::explorer::RowDrag {
+            right: false,
+            side: None,
+            folders: None,
             start: (x, y),
             paths,
             active: false,
@@ -825,6 +809,7 @@ impl App {
             opened: std::time::Instant::now(),
             archive: Some(src),
             into: None,
+            external: None,
         });
     }
 
@@ -845,7 +830,7 @@ impl App {
         let a = self.archive.as_mut()?;
         a.list()?;
         if a.writable.is_none() {
-            a.writable = Some(arc::can_add(&a.path));
+            a.writable = Some(crate::decodehost::archive_can_add(&a.path));
         }
         if a.writable.as_ref().is_some_and(|w| w.is_err()) {
             return None;
@@ -867,9 +852,8 @@ impl App {
     /// Archive rows dropped onto a folder: extracted there.
     pub(super) fn archive_drop_out(&mut self, src: super::explorer::ArchiveSource, dest: PathBuf) {
         let chosen = src.entries.clone();
-        let pick = move |en: &Entry| chosen.iter().any(|c| en.path == *c || en.path.starts_with(&format!("{c}/")));
-        let total = self.archive.as_ref().and_then(|a| a.list()).map_or(0, |l| l.iter().filter(|e| !e.dir && pick(e)).map(|e| e.size.max(0) as u64).sum());
-        self.archive_run(Box::new(pick), src.strip, dest, total);
+        let total = self.archive.as_ref().and_then(|a| a.list()).map_or(0, |l| l.iter().filter(|e| !e.dir && crate::decodehost::picked(&chosen, e)).map(|e| e.size.max(0) as u64).sum());
+        self.archive_run(Some(chosen), src.strip, dest, total);
     }
 
     /// Files dropped onto the card: added to the archive, in folder `dir`.
@@ -887,7 +871,7 @@ impl App {
         std::thread::Builder::new()
             .name("archive-add".into())
             .spawn(move || {
-                let r = arc::add(&path, &paths, &d, &mut |written, name| {
+                let r = crate::decodehost::archive_add(&path, &paths, &d, &mut |written, name| {
                     if let Ok(mut st) = s.lock() {
                         st.written = written;
                         st.name = name.to_string();
@@ -912,27 +896,25 @@ impl App {
         src.entries.hash(&mut h);
         let dest = std::env::temp_dir().join("looker-archive-drag").join(format!("{:016x}", h.finish()));
         let _ = std::fs::remove_dir_all(&dest);
-        let chosen = src.entries.clone();
-        let pick = |en: &Entry| chosen.iter().any(|c| en.path == *c || en.path.starts_with(&format!("{c}/")));
-        if arc::extract(&src.archive, &dest, &src.strip, &pick, &mut |_, _| true).is_err() {
+        if crate::decodehost::archive_extract(&src.archive, &dest, &src.strip, Some(&src.entries), &mut |_, _| true).is_err() {
             return Vec::new();
         }
         src.entries.iter().filter_map(|e| arc::safe_target(&dest, e, &src.strip)).filter(|p| p.exists()).collect()
     }
 
     /// What Extract takes: the rows selected (folders with all inside), from the folder showing; else all of it.
-    fn archive_pick(&self) -> Option<(Box<dyn Fn(&Entry) -> bool + Send>, String, u64)> {
+    /// (None: all of it; else the entries chosen, as `decodehost::picked` reads them.)
+    fn archive_pick(&self) -> Option<(Option<Vec<String>>, String, u64)> {
         let a = self.archive.as_ref()?;
         let list = a.list()?;
         if a.selected.is_empty() {
             let total = list.iter().filter(|e| !e.dir).map(|e| e.size.max(0) as u64).sum();
-            return Some((Box::new(|_: &Entry| true), String::new(), total));
+            return Some((None, String::new(), total));
         }
         let chosen: Vec<String> = a.selected.iter().filter_map(|&r| a.entry(r)).map(|e| e.path.clone()).collect();
-        let picks = |en: &Entry, chosen: &[String]| chosen.iter().any(|c| en.path == *c || en.path.starts_with(&format!("{c}/")));
-        let total = list.iter().filter(|e| !e.dir && picks(e, &chosen)).map(|e| e.size.max(0) as u64).sum();
+        let total = list.iter().filter(|e| !e.dir && crate::decodehost::picked(&chosen, e)).map(|e| e.size.max(0) as u64).sum();
         let strip = a.dir.clone();
-        Some((Box::new(move |en: &Entry| picks(en, &chosen)), strip, total))
+        Some((Some(chosen), strip, total))
     }
 
     /// Extract all (or the selection): beside the archive, into a new folder named after it.
@@ -972,7 +954,7 @@ impl App {
     }
 
     /// Runs an extraction on a thread of its own: the footer shows it, Cancel stops it.
-    fn archive_run(&mut self, pick: Box<dyn Fn(&Entry) -> bool + Send>, strip: String, dest: PathBuf, total: u64) {
+    fn archive_run(&mut self, pick: Option<Vec<String>>, strip: String, dest: PathBuf, total: u64) {
         let Some(a) = self.archive.as_mut() else { return };
         if a.work.is_some() {
             return;
@@ -983,7 +965,7 @@ impl App {
         std::thread::Builder::new()
             .name("archive-extract".into())
             .spawn(move || {
-                let r = arc::extract(&path, &d, &strip, &*pick, &mut |written, name| {
+                let r = crate::decodehost::archive_extract(&path, &d, &strip, pick.as_deref(), &mut |written, name| {
                     if let Ok(mut st) = s.lock() {
                         st.written = written;
                         if st.name != name {
@@ -1045,8 +1027,7 @@ impl App {
         e.push(menus::item(menus::Action::ArchiveCopy, 0xE8C8, &copy, Some("Ctrl+C"), !all));
         e.push(menus::item(menus::Action::ArchiveSelectAll, 0xE8B3, "Select all", Some("Ctrl+A"), true));
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((menus::MenuKind::Archive, ui::Menu::open(g, e, x, y, rect(0.0, 0.0, w, h))));
+        self.menu = Some((menus::MenuKind::Archive, ui::Menu::open(g, e, x, y, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -1099,12 +1080,12 @@ impl App {
         }
     }
 
-    /// The wheel over the card: the explorer's step (52 DIPs a notch).
+    /// The wheel over the card: four rows a notch, as the explorer.
     pub(super) fn archive_wheel(&mut self, delta: f32) {
         let geo = self.archive_geom();
         let Some(a) = self.archive.as_mut() else { return };
         let max = (a.rows.len() as f32 * geo.rh - (geo.list.bottom - geo.list.top)).max(0.0);
-        a.scroll = (a.scroll - delta / 120.0 * 52.0).clamp(0.0, max);
+        crate::motion::glide_by(&mut a.glide, &mut a.scroll, -delta / 120.0 * geo.rh * super::explorer::WHEEL_ITEMS, max);
         self.invalidate();
     }
 
@@ -1131,6 +1112,7 @@ impl App {
                 a.anchor = Some(next);
                 let y = next as f32 * geo.rh;
                 let h = geo.list.bottom - geo.list.top;
+                a.glide = None;
                 if y < a.scroll {
                     a.scroll = y;
                 } else if y + geo.rh > a.scroll + h {

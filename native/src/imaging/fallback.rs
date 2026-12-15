@@ -53,9 +53,9 @@ pub fn image(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32) -> Res
     finish(f, img.as_raw(), w, h, box_w, box_h)
 }
 
-/// OpenEXR and Radiance HDR: linear light, 1.0 taken as SDR white. On an scRGB display an HDR decode (highlights
-/// kept, tone-mapped to the panel by gfx.rs); elsewhere clipped to SDR and sRGB-encoded.
-pub fn float_image(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32) -> Result<Decoded, String> {
+/// OpenEXR and Radiance HDR: linear light, 1.0 taken as SDR white. On an HDR display an HDR decode (highlights
+/// kept, tone-mapped to the panel by gfx.rs); elsewhere their highlights rolled off into SDR white (hdr.rs).
+pub fn float_image(_f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32) -> Result<Decoded, String> {
     let img = image::ImageReader::open(path)
         .map_err(|e| e.to_string())?
         .with_guessed_format()
@@ -74,25 +74,7 @@ pub fn float_image(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32) 
     let alpha: Vec<f32> = px.chunks_exact(4).map(|p| if p[3].is_finite() { p[3].clamp(0.0, 1.0) } else { 1.0 }).collect();
     drop(px);
     let opaque = alpha.iter().all(|&a| a >= 1.0);
-    if super::target().is_scrgb() {
-        let (dw, dh, rgb, alpha) = super::hdr::fit(rgb, (!opaque).then_some(alpha), w, h, box_w, box_h);
-        let peak = super::hdr::peak(&rgb);
-        crate::trace::mark(format!("float image: peak {peak:.2}x SDR white"));
-        let mut d = Decoded::still(dw, dh, super::hdr::to_half(&rgb, alpha.as_deref()), w, h, None);
-        d.histogram = Some(Box::new(crate::metadata::Histogram::of(&super::hdr::sdr_bgra(&rgb))));
-        d.colour = super::Colour::Linear { absolute: false, peak };
-        return Ok(d);
-    }
-    let enc = |v: f32| {
-        let v = v.clamp(0.0, 1.0);
-        let e = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
-        (e * 255.0).round() as u8
-    };
-    let mut rgba = Vec::with_capacity(rgb.len() * 4);
-    for (c, a) in rgb.iter().zip(&alpha) {
-        rgba.extend_from_slice(&[enc(c[0]), enc(c[1]), enc(c[2]), (a * 255.0).round() as u8]);
-    }
-    finish(f, &rgba, w, h, box_w, box_h)
+    Ok(super::hdr::decoded(rgb, (!opaque).then_some(alpha), w, h, box_w, box_h, false, "float image"))
 }
 
 /// HEIC/HEIF/AVIF through the bundled libheif (see `heif.rs`).
@@ -230,8 +212,8 @@ mod tests {
         assert_eq!(to_rgba(&[0, 0, 0, 255], 1, 1, 4, true), [0, 0, 0, 255]);
     }
 
-    /// EXR and Radiance HDR written by the image crate come back through the decoder chain: clipped and
-    /// sRGB-encoded for an SDR screen, kept above 1.0 for an scRGB one.
+    /// EXR and Radiance HDR written by the image crate come back through the decoder chain: highlights rolled
+    /// off and sRGB-encoded for an SDR screen, kept above 1.0 for an HDR one.
     #[test]
     fn float_images_round_trip() {
         use crate::imaging::{Colour, decode, decode_for_screen};
@@ -254,7 +236,8 @@ mod tests {
             let b: Vec<u8> = d.frames[0].pixels.chunks_exact(4).map(|p| p[0]).collect();
             assert_eq!(b[0], 0, "{ext}");
             assert!((b[1] as i32 - 118).abs() <= 2, "{ext}: {b:?}");
-            assert_eq!(&b[2..], &[255, 255], "{ext}");
+            // One pixel in four past SDR white is the 99.9th percentile's few: they clip, the rest stay as they are.
+            assert!(b[2] >= 250 && b[3] == 255, "{ext}: {b:?}");
             let out = crate::colour::Output { space: crate::colour::Space::Scrgb { white_nits: 200.0, hdr: true }, generation: 0 };
             let d = decode_for_screen(&f, &path, 0, 0, true, &out).unwrap();
             match d.colour {

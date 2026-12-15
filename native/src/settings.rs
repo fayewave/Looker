@@ -16,6 +16,83 @@ pub struct SavedWindow {
     pub maximized: bool,
 }
 
+/// One preview's height, info card and strip: `Settings` holds the pane with the keys' in its own fields and the
+/// other pane's here (`panels2`; app/previews.rs swaps them with the panes).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Panels {
+    pub preview_h: f32,
+    pub info_visible: bool,
+    pub info_width: f32,
+    pub strip_visible: bool,
+    pub strip_height: f32,
+}
+
+impl Panels {
+    /// The pane with the keys' (`s`'s own fields).
+    pub fn of(s: &Settings) -> Panels {
+        Panels { preview_h: s.preview_h, info_visible: s.info_visible, info_width: s.info_width, strip_visible: s.strip_visible, strip_height: s.strip_height }
+    }
+
+    /// Trades places with `s`'s own fields.
+    pub fn swap_with(&mut self, s: &mut Settings) {
+        use std::mem::swap;
+        swap(&mut self.preview_h, &mut s.preview_h);
+        swap(&mut self.info_visible, &mut s.info_visible);
+        swap(&mut self.info_width, &mut s.info_width);
+        swap(&mut self.strip_visible, &mut s.strip_visible);
+        swap(&mut self.strip_height, &mut s.strip_height);
+    }
+}
+
+/// The panes as `App::save_tabs` writes them (app/panes.rs): each pane's (tabs, front one, layouts) in reading
+/// order, the tree (`pane_tree`), which pane has the keys, each other column's preview (its bottom pane's place in
+/// that order, closed, panels), and for older builds the two-pane `split`/`split_share`.
+pub struct PanesSaved {
+    pub tabs: Vec<(Vec<String>, usize, Vec<crate::explorer::Layout>)>,
+    pub tree: String,
+    pub focus: u8,
+    pub previews: Vec<(u8, bool, Panels)>,
+    pub split: u8,
+    pub share: f32,
+}
+
+/// `tab3=`, `tab_active3=`, `tab_layouts3=` (and on to the last pane): the pane's number and which of the three.
+fn pane_line(k: &str) -> Option<(usize, u8)> {
+    let (what, n) = if let Some(n) = k.strip_prefix("tab_active") {
+        (1, n)
+    } else if let Some(n) = k.strip_prefix("tab_layouts") {
+        (2, n)
+    } else {
+        (0, k.strip_prefix("tab")?)
+    };
+    let n: usize = n.parse().ok()?;
+    (3..=12).contains(&n).then_some((n, what))
+}
+
+/// Looker View windows' own placement and panels (app/multi.rs): a file opened from the explorer
+/// or from Windows opens in a viewer window of its own, which keeps these apart from the explorer windows' (saved as
+/// `viewer_*` lines). The rest of the settings are shared.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ViewerSide {
+    pub window: Option<SavedWindow>,
+    pub info_visible: bool,
+    pub info_width: f32,
+    pub explorer_visible: bool,
+    pub explorer_width: f32,
+    pub strip_visible: bool,
+    pub strip_height: f32,
+    /// The card's sidebar: its width and whether it's folded to its icon strip (folding it in a
+    /// viewer window folded the explorer windows' too).
+    pub sidebar_width: f32,
+    pub sidebar_rail: bool,
+}
+
+impl Default for ViewerSide {
+    fn default() -> Self {
+        ViewerSide { window: None, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, strip_visible: false, strip_height: STRIP_HEIGHT, sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
     pub window: Option<SavedWindow>,
@@ -34,6 +111,10 @@ pub struct Settings {
     pub wheel_navigates: bool,
     /// Pointer zooms (wheel, double-click) aim at the middle of the view rather than the pointer.
     pub zoom_center: bool,
+    /// A double-click on a photo (or any file but a video) goes full screen instead of between fit and 100 %.
+    pub dblclick_photo_fullscreen: bool,
+    /// A double-click on a video zooms between fit and 100 % instead of going full screen.
+    pub dblclick_video_zoom: bool,
     /// The theme in use: Black (default), Dark, Paper or Light (theme.rs). While `theme_follow`, whichever of
     /// `theme_dark` and `theme_light` matches Windows' app mode (`follow_windows`).
     pub theme: crate::theme::ThemeId,
@@ -42,15 +123,18 @@ pub struct Settings {
     pub theme_dark: crate::theme::ThemeId,
     pub theme_light: crate::theme::ThemeId,
     /// The status row filled with the theme's bar colour instead of floating see-through on the photo (the key
-    /// keeps its first name: it covered the title bar too at first).
+    /// keeps its first name: it covered the title bar too at first). Always off since 3.1.36.0: Appearance's switch
+    /// is gone and the line is no longer read.
     pub bars_opaque: bool,
-    /// The accent colour (VEIL's screenshot app's set; Crimson, Looker's red, the default) and Custom's colour.
+    /// The accent colour (VEIL's screenshot app's set and Looker's Blue, the default since 3.0.8.0; Sky in 3.0.6.0-3.0.7.0, Crimson before) and Custom's colour.
     pub accent: crate::theme::Accent,
     pub accent_custom: u32,
     /// The checkerboard behind the image (default on); off, the viewport is the theme's plain background.
     pub checkerboard: bool,
     /// The same behind a video (default off: a video is never transparent).
     pub checkerboard_video: bool,
+    /// Windows' backdrop behind the window (default Acrylic): the page and the explorer see-through over it.
+    pub backdrop: Backdrop,
     /// How much memory decoded photos may take, in MB.
     pub cache_mb: u32,
     /// Remember recently shown photos (the landing page's list). Off records nothing.
@@ -60,9 +144,9 @@ pub struct Settings {
     pub strip_visible: bool,
     /// The thumbnail strip's height in DIPs (the cells are 8 less, 4:3).
     pub strip_height: f32,
-    /// The strip lists the folder's other files too, greyed out (as the explorer card does), and ←/→ step
-    /// through them.
-    pub strip_other_files: bool,
+    /// The strip's thumbnails fill their cells, cropped, instead of showing the whole picture letterboxed (off by
+    /// default; its right-click menu).
+    pub strip_fill: bool,
     /// The explorer card lists files Looker can't open (greyed out).
     pub explorer_other_files: bool,
     /// How long the slideshow dwells on each image (1-120).
@@ -78,21 +162,80 @@ pub struct Settings {
     /// Browse mode's width as a share of the window's, as its edge was last dragged (0: the default, all but
     /// a preview of 360 DIPs or 30 %).
     pub browse_share: f32,
+    /// The preview closed (the toolbar's button, the explorer's preview button, Alt+P): in browse mode the explorer
+    /// is the whole window. Opening a file brings the preview back.
+    pub preview_closed: bool,
+    /// The other of two panes' preview is closed (app/previews.rs: each pane has its own).
+    pub preview_closed2: bool,
+    /// Browse mode's preview, under the list: its share of the window's height (its top edge drags).
+    pub preview_h: f32,
+    /// The other of two panes' preview's height, info card and strip (each pane has its own: app/previews.rs);
+    /// `preview_h`, `info_*` and `strip_*` are the pane with the keys'.
+    pub panels2: Panels,
     /// The explorer's columns, in order, with their widths (Name's is 0: it takes what's left).
     pub explorer_columns: Vec<(crate::explorer::ColKind, f32)>,
     /// The explorer's sidebar column's width, as its edge was last dragged.
     pub sidebar_width: f32,
     /// The sidebar folded to its icon strip (its edge dragged in past its narrowest).
     pub sidebar_rail: bool,
+    /// The icon strip's flyout's width (`sidebar_fly_width=`), shared by every window.
+    pub fly_width: f32,
     /// The default view lists the subfolders' files too.
     pub explorer_subfolders: bool,
+    /// The view menu's Hidden files (every folder).
+    pub explorer_hidden: bool,
+    /// The view menu's Status bar: the floating counts bar at the list's bottom right (every folder).
+    pub explorer_status_bar: bool,
+    /// The view menu's Folder sizes (Looker Pro): the Size column adds up each folder (`foldersize.rs`).
+    pub explorer_folder_sizes: bool,
+    /// The space bars under the sidebar's Storage drives (on, the Storage heading's menu turns it
+    /// off).
+    pub sidebar_drive_space: bool,
+    /// The info card's histogram folded down to a short row (a click on it folds or opens it).
+    pub histogram_folded: bool,
+    /// The status row under the photo opened out to all its details (its chevron). Folded, the
+    /// default, it's the type, resolution and size.
+    pub status_open: bool,
+    /// The command palette's width as its edges were last dragged (0: its own default).
+    pub palette_width: f32,
+    /// The command palette's results area as its bottom edge was dragged to, in DIPs (`palette_height=`, 0 = as
+    /// tall as its results, up to ten rows).
+    pub palette_height: f32,
+    /// Settings > Explorer: an explorer window's taskbar button (and Alt+Tab) shows its folder's icon (app/taskicon.rs);
+    /// off, always Looker's.
+    pub taskbar_folder_icon: bool,
+    /// Settings > Explorer (Looker Pro): Windows' own items at the end of the explorer's right-click
+    /// menus (app/shellitems.rs).
+    pub shell_menu_items: bool,
+    /// Settings > Explorer (Looker Pro): a drag resting on a folder opens it (`spring_follow`).
+    pub spring_folders: bool,
+    /// Settings > Explorer (Looker Pro): Enter in the filter searches every folder inside (`explorer_search`); off,
+    /// it only filters.
+    pub enter_searches: bool,
+    /// Settings > Viewer (Looker Pro): Space shows the file under the pointer in the preview (`preview_space`).
+    pub space_previews: bool,
+    /// Settings > Explorer (Looker Pro): a double-click or Enter on a file Looker shows previews it in the explorer
+    /// window, as before 3.0.48.0, instead of opening a Looker View window.
+    pub open_in_preview: bool,
+    /// Settings > Looker Pro: "Use Looker Pro" off, so a Pro owner sees Looker as it is without Pro
+    /// (`licence::set_paused`).
+    pub pro_paused: bool,
+    /// Which welcomes have shown (app/welcome.rs: 1 Looker's, 2 Looker Pro's). A file without the line (from before
+    /// the welcome) has seen none: everyone sees it once.
+    pub welcome_seen: u8,
+    /// Settings > Explorer > Search index (`index.rs`).
+    pub search_index: bool,
     /// The default view's row height, in rows (1-4).
     pub explorer_height: u8,
     /// The default view's sort by a column the list alone sorts by (`sort` is its name/date/size one).
     pub explorer_xsort: Option<(crate::explorer::ColKind, bool)>,
-    /// The default view's layout (list or columns) and column view's column width.
+    /// The layout last picked, which new tabs open in: Columns is a tab's own, any other layout gives way to the
+    /// folder's view. Its line also holds column view's column width (the default view's).
     pub explorer_layout: crate::explorer::Layout,
     pub explorer_column_w: f32,
+    /// The default view's layout (Details, List, Tiles, the icons; never Columns): a folder without a view of its
+    /// own shows in it (views are kept per folder, Columns per tab).
+    pub explorer_view_layout: crate::explorer::Layout,
     /// Folders (and the places that aren't folders, `explorer::view_key`) with a view of their own.
     pub views: Vec<crate::explorer::SavedView>,
     /// The explorer sidebar's sections, top to bottom.
@@ -101,11 +244,39 @@ pub struct Settings {
     pub sidebar_closed: Vec<crate::explorer::SideSection>,
     /// The Collections section's order as dragged: 0 Favourites, 1 + a colour tag's index (empty: the default).
     pub collection_order: Vec<u8>,
+    /// The order the Cloud, Places and Network rows were dragged into: place keys
+    /// (`explorer::place_key`), any not listed after these in their own order. Empty = the default.
+    pub cloud_order: Vec<String>,
+    pub places_order: Vec<String>,
+    /// Storage's rows (This PC, drives, phones), as `places_order` (3.1.46.0; the Recycle Bin is in Places since 3.1.153.0).
+    pub storage_order: Vec<String>,
+    pub network_order: Vec<String>,
+    /// Default sidebar rows hidden with "Hide from sidebar", each `<section>:<place key>`
+    /// (`explorer::hidden_key`); a heading's Reset to default brings its own back. `sidebar_hidden=`, `|`-separated.
+    pub sidebar_hidden: Vec<String>,
+    /// Folders dropped into Cloud, Places, Storage or Network (2026-12-07, app/sidedrop.rs), keyed as
+    /// `sidebar_hidden`; where each shows is its section's order. `sidebar_added=`, `|`-separated.
+    pub sidebar_added: Vec<String>,
     /// The explorer's tabs, left to right (`explorer::place_key`), and the one in front.
     pub tabs: Vec<String>,
     pub tab_active: usize,
     /// Each tab's layout, in the tabs' order (missing ones take `explorer_layout`, the last one picked).
     pub tab_layouts: Vec<crate::explorer::Layout>,
+    /// Two explorer panes (app/panes.rs): the second's tabs (the first's are `tabs`), the one in front, layouts;
+    /// `split` 0 one pane, 1 side by side, 2 one over the other; the first pane's share.
+    pub tabs2: Vec<String>,
+    pub tab_active2: usize,
+    pub tab_layouts2: Vec<crate::explorer::Layout>,
+    pub split: u8,
+    pub split_share: f32,
+    /// Which pane had the keys (in reading order): `preview_closed` and the panels are its column's.
+    pub pane_focus: u8,
+    /// Panes after the second (up to twelve): each one's tabs, front one, layouts.
+    pub tabs_more: Vec<(Vec<String>, usize, Vec<crate::explorer::Layout>)>,
+    /// Where the panes are (app/panes.rs `Node::spec`); empty: `split` says, for two.
+    pub pane_tree: String,
+    /// The other panes' previews: the pane's place in reading order, closed, panels.
+    pub pane_previews: Vec<(u8, bool, Panels)>,
     /// How the explorer's date columns read (VEIL Transient's Date and Time options): the date, the time, and the
     /// year in two digits.
     pub date_show_date: bool,
@@ -115,6 +286,8 @@ pub struct Settings {
     pub date_pad: bool,
     /// A one-digit hour padded to line up with two (VEIL Transient's Align times; default on, saved as `n` when off).
     pub date_align: bool,
+    /// Times in 24-hour form whatever the locale's (default off: the locale's own; saved as `h`).
+    pub date_24h: bool,
     /// Video sound: 0..1, and muted.
     pub video_volume: f32,
     pub video_muted: bool,
@@ -130,6 +303,8 @@ pub struct Settings {
     pub video_start_muted: bool,
     /// Long videos (over `RESUME_MIN_SECS`) open where they were left.
     pub video_resume: bool,
+    /// Audio files show their waveform (or spectrogram) under the cover; off, the cover alone.
+    pub audio_graph: bool,
     /// Audio files show their spectrogram instead of the waveform.
     pub audio_spectrum: bool,
     /// The text editor wraps long lines to its width (Word wrap).
@@ -146,20 +321,38 @@ pub struct Settings {
     pub text_autocorrect: bool,
     pub text_markdown: bool,
     pub text_margins: [i32; 4],
-    /// The subtitle styles (`substyle.rs`), never empty, and the one in use.
+    /// The subtitle styles (`substyle.rs`), never empty, and the one the styles card has picked.
     pub subtitle_styles: Vec<crate::substyle::SubStyle>,
     pub subtitle_style: usize,
+    /// Settings > Video and audio's Default subtitle style: what every video's subtitles start in;
+    /// the Subtitles menu changes it for one video (remembered for that file, `app/subtitles.rs`).
+    pub subtitle_style_default: usize,
+    /// The batch rename page's presets (`renamer::Preset`, never empty), the one picked, and the options it was
+    /// left with (remembered for next time; None: the picked preset's own).
+    pub rename_presets: Vec<crate::renamer::Preset>,
+    pub rename_preset: usize,
+    pub rename_last: Option<crate::renamer::Options>,
+    /// Where the batch rename window was last left (it's a window of its own beside the explorer, 3.1.145.0).
+    pub rename_window: Option<SavedWindow>,
     /// The UI's text size, a scale of the default (Settings > Appearance, TEXT_SCALES): the fonts grow and so do
     /// the rows that hold them; icons keep their size.
     pub text_scale: f32,
     /// The whole interface's size (Settings > Appearance, UI_SCALES): everything drawn at this times the
     /// monitor's DPI, text, icons and panels alike; a photo at 100 % stays one pixel per pixel.
     pub ui_scale: f32,
-    /// A single click on a photo fades the UI out and another brings it back (clean view). Off by default.
+    /// A single click on a photo fades the UI out and another brings it back (clean view). On by default since
+    /// 2026-12-15 (the author; off before).
     pub click_hides_ui: bool,
-    /// "Allow more than one Looker window" (default off): each launch is a Looker of its own instead of
-    /// handing its file to the window already open (`instance::claim_or_forward`).
-    pub multiple_windows: bool,
+    /// Where Looker opens with no tabs to bring back, and where a new tab or Win+E opens (Settings > General):
+    /// the last folder listed, This PC, or `start_folder`.
+    pub start_at: StartAt,
+    pub start_folder: Option<PathBuf>,
+    /// The tabs (and panes) as they were come back when Looker opens. On by default.
+    pub restore_tabs: bool,
+    /// Recycling asks first (one file or several). On by default; deleting for good always asks.
+    pub confirm_recycle: bool,
+    /// Looker View windows' placement and panels (their own; every other setting is shared).
+    pub viewer: ViewerSide,
 }
 
 /// The text size slider's range and step.
@@ -169,6 +362,108 @@ pub const UI_SCALES: (f32, f32, f32) = (0.75, 1.5, 0.05);
 
 impl Settings {
     /// The subtitle style in use.
+    /// Another window's settings, keeping this window's own: its placement, its tabs, which panels show and their
+    /// sizes, browse mode (app/multi.rs).
+    pub fn adopt_shared(&mut self, from: &Settings) {
+        let mut next = from.clone();
+        next.window_fields_from(self);
+        *self = next;
+    }
+
+    /// Takes `from`'s batch rename settings: presets, the one picked, the options left, the window's place.
+    pub fn rename_from(&mut self, from: &Settings) {
+        self.rename_presets = from.rename_presets.clone();
+        self.rename_preset = from.rename_preset;
+        self.rename_last = from.rename_last.clone();
+        self.rename_window = from.rename_window;
+    }
+
+    /// Takes `from`'s per-window fields: placement, tabs, panes and panels.
+    pub fn window_fields_from(&mut self, from: &Settings) {
+        self.window = from.window;
+        self.tabs = from.tabs.clone();
+        self.tab_active = from.tab_active;
+        self.tab_layouts = from.tab_layouts.clone();
+        self.tabs2 = from.tabs2.clone();
+        self.tab_active2 = from.tab_active2;
+        self.tab_layouts2 = from.tab_layouts2.clone();
+        self.split = from.split;
+        self.split_share = from.split_share;
+        self.pane_focus = from.pane_focus;
+        self.tabs_more = from.tabs_more.clone();
+        self.pane_tree = from.pane_tree.clone();
+        self.pane_previews = from.pane_previews.clone();
+        self.info_visible = from.info_visible;
+        self.info_width = from.info_width;
+        self.explorer_visible = from.explorer_visible;
+        self.explorer_width = from.explorer_width;
+        self.browse_share = from.browse_share;
+        self.preview_closed = from.preview_closed;
+        self.preview_closed2 = from.preview_closed2;
+        self.preview_h = from.preview_h;
+        self.strip_visible = from.strip_visible;
+        self.strip_height = from.strip_height;
+        self.panels2 = from.panels2;
+    }
+
+    /// A viewer window's settings: the shared ones, with the viewer windows' placement and panels as its own, one
+    /// pane, no tabs, no browse mode.
+    pub fn as_viewer(&self) -> Settings {
+        let mut s = self.clone();
+        let v = self.viewer;
+        s.window = v.window;
+        s.info_visible = v.info_visible;
+        s.info_width = v.info_width;
+        s.explorer_visible = v.explorer_visible;
+        s.explorer_width = v.explorer_width;
+        s.strip_visible = v.strip_visible;
+        s.strip_height = v.strip_height;
+        s.sidebar_width = v.sidebar_width;
+        s.sidebar_rail = v.sidebar_rail;
+        s.tabs.clear();
+        s.tab_active = 0;
+        s.tab_layouts.clear();
+        s.tabs2.clear();
+        s.tab_active2 = 0;
+        s.tab_layouts2.clear();
+        s.split = 0;
+        s.pane_focus = 0;
+        s.tabs_more.clear();
+        s.pane_tree.clear();
+        s.pane_previews.clear();
+        s.browse_share = 0.0;
+        s.preview_closed = false;
+        s.panels2 = Panels::of(&s);
+        s
+    }
+
+    /// What a viewer window writes: its own placement and panels as the viewer windows', the explorer windows' as
+    /// they were on disk (`disk`).
+    fn saved_from_viewer(&self, disk: &Settings) -> Settings {
+        let mut out = self.clone();
+        out.viewer = ViewerSide {
+            window: self.window,
+            info_visible: self.info_visible,
+            info_width: self.info_width,
+            explorer_visible: self.explorer_visible,
+            explorer_width: self.explorer_width,
+            strip_visible: self.strip_visible,
+            strip_height: self.strip_height,
+            sidebar_width: self.sidebar_width,
+            sidebar_rail: self.sidebar_rail,
+        };
+        out.window_fields_from(disk);
+        out.sidebar_width = disk.sidebar_width;
+        out.sidebar_rail = disk.sidebar_rail;
+        out
+    }
+
+    /// A viewer window took the settings another window saved: the viewer windows' sidebar is its own.
+    pub fn viewer_sidebar(&mut self) {
+        self.sidebar_width = self.viewer.sidebar_width;
+        self.sidebar_rail = self.viewer.sidebar_rail;
+    }
+
     pub fn sub_style(&self) -> &crate::substyle::SubStyle {
         &self.subtitle_styles[self.subtitle_style.min(self.subtitle_styles.len() - 1)]
     }
@@ -189,6 +484,10 @@ pub const EXPLORER_WIDTH: f32 = 320.0;
 pub const RECENT_CAPACITY: usize = 50;
 pub const VISITED_CAPACITY: usize = 10;
 pub const SIDEBAR_WIDTH: f32 = 210.0;
+/// The icon strip's flyout's default width: wider than the sidebar's, room for the tree's names.
+pub const FLY_WIDTH: f32 = 300.0;
+/// The preview under the list: its default share of the window's height (a tad smaller than 0.45).
+pub const PREVIEW_H: f32 = 0.4;
 pub const CACHE_MB: u32 = 512;
 /// The choices the Settings page offers for the decode cache.
 pub const CACHE_CHOICES: [u32; 5] = [128, 256, 512, 1024, 2048];
@@ -203,9 +502,72 @@ pub const INFO_MIN: f32 = 260.0;
 pub const EXPLORER_MIN: f32 = 450.0;
 pub const INFO_MAX: f32 = 640.0;
 
+/// Where Looker opens with no tabs to bring back, and where a new tab or Win+E opens (Settings > General).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum StartAt {
+    /// The folder last listed (what Looker always did before the setting).
+    #[default]
+    Last,
+    ThisPc,
+    /// `Settings::start_folder`.
+    Folder,
+}
+
+impl StartAt {
+    pub const ALL: [StartAt; 3] = [StartAt::Last, StartAt::ThisPc, StartAt::Folder];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            StartAt::Last => "last",
+            StartAt::ThisPc => "pc",
+            StartAt::Folder => "folder",
+        }
+    }
+
+    pub fn parse(v: &str) -> StartAt {
+        StartAt::ALL.into_iter().find(|s| s.key() == v).unwrap_or_default()
+    }
+}
+
+/// What Windows draws behind the window where Looker's frame is see-through (Settings > Appearance).
+/// Acrylic is glass: a blur of whatever is behind the window (other windows, a live wallpaper). Mica was offered
+/// too until 3.0.27.0 (the author removed it): it only tints from Windows' own desktop wallpaper, never what's behind,
+/// so with a live wallpaper app drawing the desktop it was a flat grey. A saved `mica` reads as Acrylic.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Backdrop {
+    Off,
+    Acrylic,
+}
+
+impl Backdrop {
+    /// As the Settings drop-down lists them.
+    pub const ALL: [Backdrop; 2] = [Backdrop::Off, Backdrop::Acrylic];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Backdrop::Off => "off",
+            Backdrop::Acrylic => "acrylic",
+        }
+    }
+
+    pub fn from_key(k: &str) -> Backdrop {
+        match k {
+            "off" => Backdrop::Off,
+            _ => Backdrop::Acrylic,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Backdrop::Off => "Off",
+            Backdrop::Acrylic => "Acrylic",
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
-        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, bars_opaque: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_other_files: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, explorer_subfolders: false, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: false, date_pad: true, date_align: true, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, text_scale: 1.0, ui_scale: 1.0, click_hides_ui: false, multiple_windows: false }
+        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, dblclick_photo_fullscreen: false, dblclick_video_zoom: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, bars_opaque: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_fill: false, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, panels2: Panels { preview_h: PREVIEW_H, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, fly_width: FLY_WIDTH, explorer_subfolders: false, explorer_hidden: false, explorer_status_bar: true, explorer_folder_sizes: true, sidebar_drive_space: true, histogram_folded: false, status_open: false, palette_width: 0.0, palette_height: 0.0, taskbar_folder_icon: true, shell_menu_items: true, spring_folders: true, enter_searches: true, space_previews: true, open_in_preview: false, pro_paused: false, welcome_seen: 0, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, explorer_view_layout: crate::explorer::Layout::List, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), cloud_order: Vec::new(), places_order: Vec::new(), storage_order: Vec::new(), network_order: Vec::new(), sidebar_hidden: Vec::new(), sidebar_added: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: true, date_pad: true, date_align: true, date_24h: false, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, audio_graph: false, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, subtitle_style_default: 0, rename_presets: crate::renamer::presets(), rename_preset: 0, rename_last: None, rename_window: None, text_scale: 1.0, ui_scale: 1.0, click_hides_ui: true, start_at: StartAt::Last, start_folder: None, restore_tabs: true, confirm_recycle: true, viewer: ViewerSide::default() }
     }
 }
 
@@ -214,8 +576,8 @@ fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
 }
 
 impl Settings {
-    /// A photo was shown: to the front of the recent list (once, case-insensitively), trimmed to capacity.
-    /// False when nothing changed (it was already first, or recents are off), so the caller skips the save.
+    /// A file was shown in a Looker View window: to the front of the recent list (once, case-insensitively),
+    /// trimmed to capacity. False when nothing changed (it was already first, or recents are off).
     pub fn push_recent(&mut self, path: &std::path::Path) -> bool {
         if !self.recents_enabled || self.recents.first().is_some_and(|f| same_file(f, path)) {
             return false;
@@ -256,6 +618,18 @@ impl Settings {
         }
     }
 
+    /// Adds `pins` (File Explorer's Quick access, in its order) to the end of the bookmarks, leaving out any already
+    /// bookmarked and any in `skip` (the sidebar's Places shows those). Returns how many went in.
+    pub fn import_bookmarks(&mut self, pins: &[PathBuf], skip: &[PathBuf]) -> usize {
+        let before = self.bookmarks.len();
+        for p in pins {
+            if !self.is_bookmarked(p) && !skip.iter().any(|s| same_file(s, p)) {
+                self.bookmarks.push(p.clone());
+            }
+        }
+        self.bookmarks.len() - before
+    }
+
     /// While the theme follows Windows, picks the dark or light one to match its app mode. True if that changed
     /// the theme (VEIL's screenshot app's).
     pub fn follow_windows(&mut self) -> bool {
@@ -276,8 +650,9 @@ impl Settings {
             columns: self.explorer_columns.clone(),
             sort: self.sort,
             xsort: self.explorer_xsort,
-            layout: self.explorer_layout,
+            layout: self.explorer_view_layout,
             column_w: self.explorer_column_w,
+            status_bar: self.explorer_status_bar,
         }
     }
 
@@ -289,11 +664,27 @@ impl Settings {
         self.explorer_columns = v.columns.clone();
         self.sort = v.sort;
         self.explorer_xsort = v.xsort;
-        self.explorer_layout = v.layout;
+        if v.layout != crate::explorer::Layout::Columns {
+            self.explorer_view_layout = v.layout;
+        }
         self.explorer_column_w = v.column_w;
+        self.explorer_status_bar = v.status_bar;
     }
 
-    /// A folder was renamed or moved through Looker: bookmarks, History and saved views at or under it follow.
+    /// The order `sec`'s rows were dragged into, for the sections kept by place key.
+    pub fn section_order(&mut self, sec: crate::explorer::SideSection) -> Option<&mut Vec<String>> {
+        use crate::explorer::SideSection;
+        match sec {
+            SideSection::Cloud => Some(&mut self.cloud_order),
+            SideSection::Places => Some(&mut self.places_order),
+            SideSection::Storage => Some(&mut self.storage_order),
+            SideSection::Network => Some(&mut self.network_order),
+            _ => None,
+        }
+    }
+
+    /// A folder was renamed or moved through Looker: bookmarks, folders added to the sidebar, History and saved views
+    /// at or under it follow.
     pub fn folder_moved(&mut self, from: &std::path::Path, to: &std::path::Path) -> bool {
         let mut changed = false;
         for p in self.bookmarks.iter_mut().chain(self.visited.iter_mut()).chain(self.views.iter_mut().map(|v| &mut v.path)) {
@@ -302,7 +693,17 @@ impl Settings {
                 changed = true;
             }
         }
-        for t in &mut self.tabs {
+        // `places:F:\Code`: the path after the section's name; its section's order has it too.
+        for a in &mut self.sidebar_added {
+            if let Some((sec, path)) = a.split_once(':') {
+                if let Some(n) = crate::explorer::rebase(std::path::Path::new(path), from, to) {
+                    *a = format!("{sec}:{}", n.display());
+                    changed = true;
+                }
+            }
+        }
+        let orders = [&mut self.cloud_order, &mut self.places_order, &mut self.storage_order, &mut self.network_order];
+        for t in orders.into_iter().flatten().chain(&mut self.tabs) {
             if let Some(n) = crate::explorer::rebase(std::path::Path::new(t.as_str()), from, to) {
                 *t = n.display().to_string();
                 changed = true;
@@ -335,6 +736,17 @@ pub fn parse(text: &str) -> Settings {
     let mut s = Settings::default();
     // The first style line replaces the presets; before styles, `subtitle_size` was the one setting.
     let (mut styles_read, mut legacy_size, mut styles_v) = (false, None, 1);
+    let mut style_default: Option<usize> = None;
+    // The first preset line replaces Looker's presets.
+    let mut presets_read = false;
+    let (mut view3_at, mut view_layout): (Vec<usize>, Option<crate::explorer::Layout>) = (Vec::new(), None);
+    // The views read from `view5=` lines (the ones that know their status bar).
+    let mut status_at: Vec<usize> = Vec::new();
+    let mut accent_v = 1;
+    // A file from before each pane had its own panels: the second pane's start as the first's.
+    let mut panels2_read = false;
+    // A file from before viewer windows had their own sidebar: theirs starts as the explorer windows'.
+    let mut viewer_sidebar_read = false;
     for line in text.lines() {
         let Some((k, v)) = line.split_once('=') else { continue };
         let v = v.trim();
@@ -353,8 +765,11 @@ pub fn parse(text: &str) -> Settings {
             "explorer_width" => s.explorer_width = v.parse::<f32>().map_or(0.0, |w| if w <= 0.0 || w == EXPLORER_WIDTH { 0.0 } else { w.clamp(EXPLORER_MIN, INFO_MAX) }),
             "wheel" => s.wheel_navigates = v == "navigate",
             "zoom_anchor" => s.zoom_center = v == "center",
+            "double_click_photo" => s.dblclick_photo_fullscreen = v == "fullscreen",
+            "double_click_video" => s.dblclick_video_zoom = v == "zoom",
             "video_volume" => s.video_volume = v.parse::<f32>().map_or(0.8, |x| x.clamp(0.0, 1.0)),
             "video_muted" => s.video_muted = v == "1",
+            "audio_graph" => s.audio_graph = v == "1",
             "audio_spectrum" => s.audio_spectrum = v == "1",
             "text_wrap" => s.text_wrap = v != "0",
             "text_font" if !v.trim().is_empty() => s.text_font = v.trim().to_string(),
@@ -389,30 +804,55 @@ pub fn parse(text: &str) -> Settings {
                 }
             }
             "subtitle_style_active" => s.subtitle_style = v.parse().unwrap_or(0),
+            "subtitle_style_default" => style_default = v.parse().ok(),
             "subtitle_styles_v" => styles_v = v.parse().unwrap_or(1),
+            "rename_preset" => {
+                if !presets_read {
+                    s.rename_presets.clear();
+                    presets_read = true;
+                }
+                if s.rename_presets.len() < crate::renamer::MAX_PRESETS {
+                    s.rename_presets.extend(crate::renamer::Preset::from_line(v));
+                }
+            }
+            "rename_preset_active" => s.rename_preset = v.parse().unwrap_or(0),
+            "rename_last" => s.rename_last = Some(crate::renamer::Options::from_line(v)),
+            "rename_window" => {
+                let n: Vec<i32> = v.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+                if n.len() == 4 && n[2] > n[0] && n[3] > n[1] {
+                    s.rename_window = Some(SavedWindow { left: n[0], top: n[1], right: n[2], bottom: n[3], maximized: false });
+                }
+            }
+            "accent_v" => accent_v = v.parse().unwrap_or(1),
             "click_hides_ui" => s.click_hides_ui = v == "1",
-            "multiple_windows" => s.multiple_windows = v == "1",
+            "start_at" => s.start_at = StartAt::parse(v),
+            "start_folder" if !v.is_empty() => s.start_folder = Some(PathBuf::from(v)),
+            "restore_tabs" => s.restore_tabs = v != "0",
+            "confirm_recycle" => s.confirm_recycle = v != "0",
             "ui_scale" => s.ui_scale = v.parse::<f32>().ok().filter(|x| x.is_finite()).map_or(1.0, |x| x.clamp(UI_SCALES.0, UI_SCALES.1)),
             "text_scale" => s.text_scale = v.parse::<f32>().ok().filter(|x| x.is_finite()).map_or(1.0, |x| x.clamp(TEXT_SCALES.0, TEXT_SCALES.1)),
             "theme" => s.theme = crate::theme::ThemeId::parse(v).unwrap_or(crate::theme::ThemeId::Black),
             "theme_follow" => s.theme_follow = v != "0",
             "theme_dark" => s.theme_dark = crate::theme::ThemeId::parse(v).filter(|t| t.theme().dark).unwrap_or(crate::theme::ThemeId::Black),
             "theme_light" => s.theme_light = crate::theme::ThemeId::parse(v).filter(|t| !t.theme().dark).unwrap_or(crate::theme::ThemeId::Light),
-            "bars_opaque" => s.bars_opaque = v != "0",
-            // No accent choice: whatever a file says, the default.
-            "accent" => s.accent = crate::theme::Accent::DEFAULT,
+            // Its setting is gone: off for everyone, a saved "1" included.
+            "bars_opaque" => {}
+            "accent" => s.accent = crate::theme::Accent::parse(v).unwrap_or(crate::theme::Accent::DEFAULT),
             "accent_custom" => s.accent_custom = u32::from_str_radix(v.trim_start_matches('#'), 16).map_or(crate::theme::DEFAULT_CUSTOM, |c| c & 0xFF_FFFF),
             "checkerboard" => s.checkerboard = v != "0",
             "checkerboard_video" => s.checkerboard_video = v != "0",
+            // 3.0.21.0-3.0.22.0's switch: on meant glass, which only Acrylic gives (see `Backdrop`).
+            "mica" => s.backdrop = if v != "0" { Backdrop::Acrylic } else { Backdrop::Off },
+            "backdrop" => s.backdrop = Backdrop::from_key(v),
             "cache_mb" => s.cache_mb = v.parse::<u32>().map_or(CACHE_MB, |m| m.clamp(128, 2048)),
             "recents_enabled" => s.recents_enabled = v != "0",
             "recent" if !v.is_empty() && s.recents.len() < RECENT_CAPACITY => s.recents.push(PathBuf::from(v)),
             "strip_visible" => s.strip_visible = v == "1",
             "strip_height" => s.strip_height = v.parse::<f32>().map_or(STRIP_HEIGHT, |h| h.clamp(STRIP_MIN, STRIP_MAX)),
-            // The strip's switch came back in Settings (2026-11-21, issue #1: it reset on every launch). The explorer's
-            // has been always on since 2026-11-10: an old "off" reads as on.
-            "strip_other_files" => s.strip_other_files = v != "0",
-            "explorer_other_files" => {}
+            "strip_fill" => s.strip_fill = v == "1",
+            // Both always on: the explorer's since 2026-11-10, the strip's since 2026-12-15 (the filter narrows
+            // it, and Looker opens nearly everything). An old line of either is read and dropped.
+            "strip_other_files" | "explorer_other_files" => {}
             "default_hint_dismissed" => s.default_hint_dismissed = v == "1",
             "slideshow_seconds" => s.slideshow_seconds = v.parse::<u32>().map_or(SLIDESHOW_SECONDS, |n| n.clamp(1, 120)),
             "bookmark" if !v.is_empty() => s.bookmarks.push(PathBuf::from(v)),
@@ -420,20 +860,117 @@ pub fn parse(text: &str) -> Settings {
             "explorer_group" => s.explorer_group = crate::explorer::Group::parse(v).unwrap_or_default(),
             "sidebar_width" => s.sidebar_width = v.parse::<f32>().map_or(SIDEBAR_WIDTH, |w| w.clamp(150.0, 420.0)),
             "sidebar_rail" => s.sidebar_rail = v == "1",
+            "sidebar_fly_width" => s.fly_width = v.parse::<f32>().map_or(FLY_WIDTH, |w| w.clamp(200.0, 640.0)),
+            "preview_closed" => s.preview_closed = v == "1",
+            "preview_closed2" => s.preview_closed2 = v == "1",
+            "preview_h" => s.preview_h = v.parse::<f32>().map_or(PREVIEW_H, |f| f.clamp(0.1, 0.9)),
+            "preview_h2" => {
+                s.panels2.preview_h = v.parse::<f32>().map_or(PREVIEW_H, |f| f.clamp(0.1, 0.9));
+                panels2_read = true;
+            }
+            "info_visible2" => s.panels2.info_visible = v == "1",
+            "info_width2" => s.panels2.info_width = v.parse::<f32>().map_or(INFO_WIDTH, |w| w.clamp(INFO_MIN, INFO_MAX)),
+            "strip_visible2" => s.panels2.strip_visible = v == "1",
+            "strip_height2" => s.panels2.strip_height = v.parse::<f32>().map_or(STRIP_HEIGHT, |h| h.clamp(STRIP_MIN, STRIP_MAX)),
+            "viewer_window" => {
+                let n: Vec<i32> = v.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+                if n.len() == 5 && n[2] > n[0] && n[3] > n[1] {
+                    s.viewer.window = Some(SavedWindow { left: n[0], top: n[1], right: n[2], bottom: n[3], maximized: n[4] != 0 });
+                }
+            }
+            "viewer_info_visible" => s.viewer.info_visible = v == "1",
+            "viewer_info_width" => s.viewer.info_width = v.parse::<f32>().map_or(INFO_WIDTH, |w| w.clamp(INFO_MIN, INFO_MAX)),
+            "viewer_explorer_visible" => s.viewer.explorer_visible = v == "1",
+            "viewer_explorer_width" => s.viewer.explorer_width = v.parse::<f32>().map_or(0.0, |w| if w <= 0.0 { 0.0 } else { w.clamp(EXPLORER_MIN, 8000.0) }),
+            "viewer_strip_visible" => s.viewer.strip_visible = v == "1",
+            "viewer_strip_height" => s.viewer.strip_height = v.parse::<f32>().map_or(STRIP_HEIGHT, |h| h.clamp(STRIP_MIN, STRIP_MAX)),
+            "viewer_sidebar_width" => {
+                s.viewer.sidebar_width = v.parse::<f32>().unwrap_or(SIDEBAR_WIDTH);
+                viewer_sidebar_read = true;
+            }
+            "viewer_sidebar_rail" => s.viewer.sidebar_rail = v == "1",
             "explorer_columns" => s.explorer_columns = crate::explorer::ColKind::parse_list(v),
             "explorer_subfolders" => s.explorer_subfolders = v == "1",
+            "explorer_hidden" => s.explorer_hidden = v == "1",
+            "explorer_status_bar" => s.explorer_status_bar = v != "0",
+            "explorer_folder_sizes" => s.explorer_folder_sizes = v != "0",
+            "sidebar_drive_space" => s.sidebar_drive_space = v != "0",
+            "histogram_folded" => s.histogram_folded = v != "0",
+            "status_open" => s.status_open = v == "1",
+            "palette_height" => s.palette_height = v.parse::<f32>().ok().filter(|h| h.is_finite() && *h >= 0.0).unwrap_or(0.0),
+            "palette_width" => s.palette_width = v.parse::<f32>().ok().filter(|w| w.is_finite() && *w >= 0.0).unwrap_or(0.0),
+            "taskbar_folder_icon" => s.taskbar_folder_icon = v != "0",
+            "explorer_shell_items" => s.shell_menu_items = v != "0",
+            "explorer_spring" => s.spring_folders = v != "0",
+            "explorer_enter_search" => s.enter_searches = v != "0",
+            "space_previews" => s.space_previews = v != "0",
+            "open_in_preview" => s.open_in_preview = v != "0",
+            "pro_paused" => s.pro_paused = v == "1",
+            "welcome" => s.welcome_seen = v.parse().unwrap_or(3),
+            "search_index" => s.search_index = v == "1",
             "explorer_height" => s.explorer_height = v.parse::<u8>().map_or(1, |h| h.clamp(1, crate::explorer::HEIGHT_MAX)),
             "explorer_xsort" => s.explorer_xsort = crate::explorer::parse_xsort(v),
             // Before views kept their sort: the default's at the time (its `sort=` line comes first).
             "view" => s.views.extend(crate::explorer::SavedView::parse_v1(v, s.sort)),
             "view2" => s.views.extend(crate::explorer::SavedView::parse(v)),
-            "view3" => s.views.extend(crate::explorer::SavedView::parse3(v)),
+            // A view3 line's layout was never used (layouts were the tab's): the default's takes its place below.
+            "view3" => {
+                if let Some(sv) = crate::explorer::SavedView::parse3(v) {
+                    view3_at.push(s.views.len());
+                    s.views.push(sv);
+                }
+            }
+            "view4" => s.views.extend(crate::explorer::SavedView::parse3(v)),
+            "view5" => {
+                if let Some(sv) = crate::explorer::SavedView::parse5(v) {
+                    status_at.push(s.views.len());
+                    s.views.push(sv);
+                }
+            }
+            "explorer_view_layout" => view_layout = Some(crate::explorer::Layout::from_key(v)),
             "explorer_layout" => (s.explorer_layout, s.explorer_column_w) = crate::explorer::Layout::parse(v),
             "sidebar_order" => s.sidebar_order = crate::explorer::SideSection::parse_list(v),
             "sidebar_closed" => s.sidebar_closed = crate::explorer::SideSection::parse_set(v),
             "collection_order" => s.collection_order = v.split(',').filter_map(|k| k.trim().parse::<u8>().ok()).collect(),
+            "cloud_order" => s.cloud_order = order_list(v),
+            "places_order" => s.places_order = order_list(v),
+            "storage_order" => s.storage_order = order_list(v),
+            "network_order" => s.network_order = order_list(v),
+            "sidebar_hidden" => s.sidebar_hidden = order_list(v),
+            "sidebar_added" => s.sidebar_added = order_list(v),
             "tab" if !v.is_empty() && s.tabs.len() < 64 => s.tabs.push(v.to_string()),
             "tab_active" => s.tab_active = v.parse().unwrap_or(0),
+            "tab2" if !v.is_empty() && s.tabs2.len() < 64 => s.tabs2.push(v.to_string()),
+            "tab_active2" => s.tab_active2 = v.parse().unwrap_or(0),
+            "tab_layouts2" => s.tab_layouts2 = v.split(',').filter(|k| !k.is_empty()).take(64).map(|k| crate::explorer::Layout::parse(k).0).collect(),
+            "split" => s.split = v.parse::<u8>().unwrap_or(0).min(2),
+            "split_share" => s.split_share = v.parse::<f32>().map_or(0.5, |f| f.clamp(0.1, 0.9)),
+            "pane_focus" => s.pane_focus = v.parse::<u8>().unwrap_or(0).min(11),
+            "pane_tree" => s.pane_tree = v.chars().filter(|c| matches!(c, '*' | 'H' | 'V' | '(' | ')' | ',' | '.' | '0'..='9')).take(200).collect(),
+            "pane_preview" => {
+                let f: Vec<&str> = v.split(' ').collect();
+                if let [i, closed, h, iv, iw, sv, sh] = f[..] {
+                    if let (Ok(i), Ok(h), Ok(iw), Ok(sh)) = (i.parse::<u8>(), h.parse::<f32>(), iw.parse::<f32>(), sh.parse::<f32>()) {
+                        if s.pane_previews.len() < 12 {
+                            let p = Panels { preview_h: h.clamp(0.1, 0.9), info_visible: iv == "1", info_width: iw.clamp(INFO_MIN, INFO_MAX), strip_visible: sv == "1", strip_height: sh.clamp(STRIP_MIN, STRIP_MAX) };
+                            s.pane_previews.push((i, closed == "1", p));
+                        }
+                    }
+                }
+            }
+            k if pane_line(k).is_some() => {
+                let (n, what) = pane_line(k).unwrap();
+                while s.tabs_more.len() < n - 2 {
+                    s.tabs_more.push((Vec::new(), 0, Vec::new()));
+                }
+                let t = &mut s.tabs_more[n - 3];
+                match what {
+                    0 if !v.is_empty() && t.0.len() < 64 => t.0.push(v.to_string()),
+                    1 => t.1 = v.parse().unwrap_or(0),
+                    2 => t.2 = v.split(',').filter(|k| !k.is_empty()).take(64).map(|k| crate::explorer::Layout::parse(k).0).collect(),
+                    _ => {}
+                }
+            }
             "tab_layouts" => s.tab_layouts = v.split(',').filter(|k| !k.is_empty()).take(64).map(|k| crate::explorer::Layout::parse(k).0).collect(),
             "explorer_dates" => {
                 s.date_show_date = v.contains('d');
@@ -441,6 +978,7 @@ pub fn parse(text: &str) -> Settings {
                 s.date_two_digit_year = v.contains('y');
                 s.date_pad = !v.contains('u');
                 s.date_align = !v.contains('n');
+                s.date_24h = v.contains('h');
             }
             "browse_share" => s.browse_share = v.parse::<f32>().map_or(0.0, |f| if (0.2..=0.95).contains(&f) { f } else { 0.0 }),
             _ => {}
@@ -458,6 +996,50 @@ pub fn parse(text: &str) -> Settings {
         crate::substyle::migrate_sizes(&mut s.subtitle_styles);
     }
     s.subtitle_style = s.subtitle_style.min(s.subtitle_styles.len() - 1);
+    if s.rename_presets.is_empty() {
+        s.rename_presets = crate::renamer::presets();
+    }
+    s.rename_preset = s.rename_preset.min(s.rename_presets.len() - 1);
+    // Before the default had a line of its own, the style in use was every video's.
+    s.subtitle_style_default = style_default.unwrap_or(s.subtitle_style).min(s.subtitle_styles.len() - 1);
+    // Looker Explorer has no accent choice: always Blue, whatever a file says (the line is still
+    // read and written, for the viewer's settings).
+    let _ = accent_v;
+    s.accent = crate::theme::Accent::DEFAULT;
+    if !panels2_read {
+        s.panels2 = Panels::of(&s);
+    }
+    if !viewer_sidebar_read {
+        s.viewer.sidebar_width = s.sidebar_width;
+        s.viewer.sidebar_rail = s.sidebar_rail;
+    }
+    // The default view's layout: before its own line, the layout last picked (unless that was Columns). A view
+    // never keeps Columns (a tab's own): one that says so shows in the default's layout.
+    let columns = crate::explorer::Layout::Columns;
+    s.explorer_view_layout = view_layout.unwrap_or(s.explorer_layout);
+    if s.explorer_view_layout == columns {
+        s.explorer_view_layout = crate::explorer::Layout::List;
+    }
+    for i in view3_at {
+        s.views[i].view.layout = s.explorer_view_layout;
+    }
+    for v in &mut s.views {
+        if v.view.layout == columns {
+            v.view.layout = s.explorer_view_layout;
+        }
+    }
+    // Views saved before they kept the status bar (every line but `view5=`) show the default's.
+    for (i, v) in s.views.iter_mut().enumerate() {
+        if !status_at.contains(&i) {
+            v.view.status_bar = s.explorer_status_bar;
+        }
+    }
+    // Rows are one row tall in every folder, old and new: the view menu's Height went in 3.1.74.0,
+    // Ctrl+wheel's taller Details steps in 3.1.75.0, so whatever a file says reads as 1.
+    s.explorer_height = 1;
+    for v in &mut s.views {
+        v.view.height = 1;
+    }
     s
 }
 
@@ -474,8 +1056,11 @@ pub fn format(s: &Settings) -> String {
     out.push_str(&format!("explorer_width={}\n", s.explorer_width.round()));
     out.push_str(&format!("wheel={}\n", if s.wheel_navigates { "navigate" } else { "zoom" }));
     out.push_str(&format!("zoom_anchor={}\n", if s.zoom_center { "center" } else { "pointer" }));
+    out.push_str(&format!("double_click_photo={}\n", if s.dblclick_photo_fullscreen { "fullscreen" } else { "zoom" }));
+    out.push_str(&format!("double_click_video={}\n", if s.dblclick_video_zoom { "zoom" } else { "fullscreen" }));
     out.push_str(&format!("video_volume={:.2}\n", s.video_volume));
     out.push_str(&format!("video_muted={}\n", s.video_muted as i32));
+    out.push_str(&format!("audio_graph={}\n", s.audio_graph as i32));
     out.push_str(&format!("audio_spectrum={}\n", s.audio_spectrum as i32));
     out.push_str(&format!("text_wrap={}\n", s.text_wrap as i32));
     out.push_str(&format!("text_font={}\n", s.text_font));
@@ -501,22 +1086,40 @@ pub fn format(s: &Settings) -> String {
     out.push_str(&format!("video_resume={}\n", s.video_resume as i32));
     out.push_str("subtitle_styles_v=2\n");
     out.push_str(&format!("subtitle_style_active={}\n", s.subtitle_style));
+    out.push_str(&format!("subtitle_style_default={}\n", s.subtitle_style_default));
     for st in &s.subtitle_styles {
         out.push_str(&format!("subtitle_style={}\n", st.to_line()));
+    }
+    out.push_str(&format!("rename_preset_active={}\n", s.rename_preset));
+    for p in &s.rename_presets {
+        out.push_str(&format!("rename_preset={}\n", p.to_line()));
+    }
+    if let Some(o) = &s.rename_last {
+        out.push_str(&format!("rename_last={}\n", o.to_line()));
+    }
+    if let Some(w) = s.rename_window {
+        out.push_str(&format!("rename_window={} {} {} {}\n", w.left, w.top, w.right, w.bottom));
     }
     out.push_str(&format!("text_scale={:.2}\n", s.text_scale));
     out.push_str(&format!("ui_scale={:.2}\n", s.ui_scale));
     out.push_str(&format!("click_hides_ui={}\n", s.click_hides_ui as u8));
-    out.push_str(&format!("multiple_windows={}\n", s.multiple_windows as u8));
+    out.push_str(&format!("start_at={}\n", s.start_at.key()));
+    if let Some(f) = &s.start_folder {
+        out.push_str(&format!("start_folder={}\n", f.display()));
+    }
+    out.push_str(&format!("restore_tabs={}\n", s.restore_tabs as u8));
+    out.push_str(&format!("confirm_recycle={}\n", s.confirm_recycle as u8));
     out.push_str(&format!("theme={}\n", s.theme.name().to_lowercase()));
     out.push_str(&format!("theme_follow={}\n", s.theme_follow as i32));
     out.push_str(&format!("theme_dark={}\n", s.theme_dark.name().to_lowercase()));
     out.push_str(&format!("theme_light={}\n", s.theme_light.name().to_lowercase()));
     out.push_str(&format!("bars_opaque={}\n", s.bars_opaque as i32));
     out.push_str(&format!("accent={}\n", s.accent.name().to_lowercase()));
+    out.push_str("accent_v=3\n");
     out.push_str(&format!("accent_custom={:06X}\n", s.accent_custom));
     out.push_str(&format!("checkerboard={}\n", s.checkerboard as i32));
     out.push_str(&format!("checkerboard_video={}\n", s.checkerboard_video as i32));
+    out.push_str(&format!("backdrop={}\n", s.backdrop.key()));
     out.push_str(&format!("cache_mb={}\n", s.cache_mb));
     out.push_str(&format!("recents_enabled={}\n", s.recents_enabled as i32));
     for r in &s.recents {
@@ -524,7 +1127,7 @@ pub fn format(s: &Settings) -> String {
     }
     out.push_str(&format!("strip_visible={}\n", s.strip_visible as i32));
     out.push_str(&format!("strip_height={}\n", s.strip_height.round()));
-    out.push_str(&format!("strip_other_files={}\n", s.strip_other_files as i32));
+    out.push_str(&format!("strip_fill={}\n", s.strip_fill as i32));
     out.push_str(&format!("explorer_other_files={}\n", s.explorer_other_files as i32));
     out.push_str(&format!("slideshow_seconds={}\n", s.slideshow_seconds));
     out.push_str(&format!("default_hint_dismissed={}\n", s.default_hint_dismissed as i32));
@@ -539,33 +1142,128 @@ pub fn format(s: &Settings) -> String {
     out.push_str(&format!("explorer_columns={}\n", crate::explorer::ColKind::format(&s.explorer_columns)));
     out.push_str(&format!("sidebar_width={}\n", s.sidebar_width.round()));
     out.push_str(&format!("sidebar_rail={}\n", s.sidebar_rail as u8));
+    out.push_str(&format!("sidebar_fly_width={}\n", s.fly_width));
+    out.push_str(&format!("preview_closed={}\n", s.preview_closed as u8));
+    out.push_str(&format!("preview_closed2={}\n", s.preview_closed2 as u8));
+    out.push_str(&format!("preview_h={:.3}\n", s.preview_h));
+    let p = &s.panels2;
+    out.push_str(&format!("preview_h2={:.3}\n", p.preview_h));
+    out.push_str(&format!("info_visible2={}\n", p.info_visible as i32));
+    out.push_str(&format!("info_width2={}\n", p.info_width.round()));
+    out.push_str(&format!("strip_visible2={}\n", p.strip_visible as i32));
+    out.push_str(&format!("strip_height2={}\n", p.strip_height.round()));
+    let v = &s.viewer;
+    if let Some(w) = v.window {
+        out.push_str(&format!("viewer_window={} {} {} {} {}\n", w.left, w.top, w.right, w.bottom, w.maximized as i32));
+    }
+    out.push_str(&format!("viewer_info_visible={}\n", v.info_visible as i32));
+    out.push_str(&format!("viewer_info_width={}\n", v.info_width.round()));
+    out.push_str(&format!("viewer_explorer_visible={}\n", v.explorer_visible as i32));
+    out.push_str(&format!("viewer_explorer_width={}\n", v.explorer_width.round()));
+    out.push_str(&format!("viewer_strip_visible={}\n", v.strip_visible as i32));
+    out.push_str(&format!("viewer_strip_height={}\n", v.strip_height.round()));
+    out.push_str(&format!("viewer_sidebar_width={}\n", v.sidebar_width.round()));
+    out.push_str(&format!("viewer_sidebar_rail={}\n", v.sidebar_rail as u8));
     out.push_str(&format!("explorer_subfolders={}\n", s.explorer_subfolders as i32));
+    out.push_str(&format!("explorer_hidden={}\n", s.explorer_hidden as i32));
+    out.push_str(&format!("explorer_status_bar={}\n", s.explorer_status_bar as i32));
+    out.push_str(&format!("explorer_folder_sizes={}\n", s.explorer_folder_sizes as i32));
+    out.push_str(&format!("sidebar_drive_space={}\n", s.sidebar_drive_space as i32));
+    out.push_str(&format!("histogram_folded={}\n", s.histogram_folded as i32));
+    out.push_str(&format!("status_open={}\n", s.status_open as i32));
+    out.push_str(&format!("palette_width={}\n", s.palette_width.round()));
+    out.push_str(&format!("palette_height={}\n", s.palette_height.round()));
+    out.push_str(&format!("taskbar_folder_icon={}\n", s.taskbar_folder_icon as i32));
+    out.push_str(&format!("explorer_shell_items={}\n", s.shell_menu_items as i32));
+    out.push_str(&format!("explorer_spring={}\n", s.spring_folders as i32));
+    out.push_str(&format!("explorer_enter_search={}\n", s.enter_searches as i32));
+    out.push_str(&format!("space_previews={}\n", s.space_previews as i32));
+    out.push_str(&format!("open_in_preview={}\n", s.open_in_preview as i32));
+    out.push_str(&format!("pro_paused={}\n", s.pro_paused as i32));
+    out.push_str(&format!("welcome={}\n", s.welcome_seen));
+    out.push_str(&format!("search_index={}\n", s.search_index as i32));
     out.push_str(&format!("explorer_height={}\n", s.explorer_height));
     out.push_str(&format!("explorer_xsort={}\n", crate::explorer::format_xsort(s.explorer_xsort)));
     out.push_str(&format!("explorer_layout={}\n", s.explorer_layout.format(s.explorer_column_w)));
+    out.push_str(&format!("explorer_view_layout={}\n", s.explorer_view_layout.key()));
+    // view4: as view3, but its layout counts (since 3.1.32.0).
     for v in &s.views {
-        out.push_str(&format!("view3={}\n", v.format()));
+        out.push_str(&format!("view5={}\n", v.format()));
     }
     out.push_str(&format!("sidebar_order={}\n", crate::explorer::SideSection::format(&s.sidebar_order)));
     out.push_str(&format!("sidebar_closed={}\n", crate::explorer::SideSection::format(&s.sidebar_closed)));
     out.push_str(&format!("collection_order={}\n", s.collection_order.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(",")));
+    out.push_str(&format!("cloud_order={}\n", s.cloud_order.join("|")));
+    out.push_str(&format!("places_order={}\n", s.places_order.join("|")));
+    out.push_str(&format!("storage_order={}\n", s.storage_order.join("|")));
+    out.push_str(&format!("network_order={}\n", s.network_order.join("|")));
+    out.push_str(&format!("sidebar_hidden={}\n", s.sidebar_hidden.join("|")));
+    out.push_str(&format!("sidebar_added={}\n", s.sidebar_added.join("|")));
     for t in &s.tabs {
         out.push_str(&format!("tab={t}\n"));
     }
     out.push_str(&format!("tab_active={}\n", s.tab_active));
-    out.push_str(&format!("tab_layouts={}\n", s.tab_layouts.iter().map(|l| if *l == crate::explorer::Layout::Columns { "columns" } else { "list" }).collect::<Vec<_>>().join(",")));
+    out.push_str(&format!("tab_layouts={}\n", s.tab_layouts.iter().map(|l| l.key()).collect::<Vec<_>>().join(",")));
+    for t in &s.tabs2 {
+        out.push_str(&format!("tab2={t}\n"));
+    }
+    out.push_str(&format!("tab_active2={}\n", s.tab_active2));
+    out.push_str(&format!("tab_layouts2={}\n", s.tab_layouts2.iter().map(|l| l.key()).collect::<Vec<_>>().join(",")));
+    out.push_str(&format!("split={}\n", s.split));
+    out.push_str(&format!("split_share={:.3}\n", s.split_share));
+    out.push_str(&format!("pane_focus={}\n", s.pane_focus));
+    for (i, (tabs, active, layouts)) in s.tabs_more.iter().enumerate() {
+        let n = i + 3;
+        for t in tabs {
+            out.push_str(&format!("tab{n}={t}\n"));
+        }
+        out.push_str(&format!("tab_active{n}={active}\n"));
+        out.push_str(&format!("tab_layouts{n}={}\n", layouts.iter().map(|l| l.key()).collect::<Vec<_>>().join(",")));
+    }
+    if !s.pane_tree.is_empty() {
+        out.push_str(&format!("pane_tree={}\n", s.pane_tree));
+    }
+    for (i, closed, p) in &s.pane_previews {
+        out.push_str(&format!(
+            "pane_preview={i} {} {:.3} {} {} {} {}\n",
+            *closed as u8,
+            p.preview_h,
+            p.info_visible as u8,
+            p.info_width.round(),
+            p.strip_visible as u8,
+            p.strip_height.round()
+        ));
+    }
     out.push_str(&format!(
-        "explorer_dates={}{}{}{}{}\n",
+        "explorer_dates={}{}{}{}{}{}\n",
         if s.date_show_date { "d" } else { "" },
         if s.date_show_time { "t" } else { "" },
         if s.date_two_digit_year { "y" } else { "" },
         if s.date_pad { "" } else { "u" },
-        if s.date_align { "" } else { "n" }
+        if s.date_align { "" } else { "n" },
+        if s.date_24h { "h" } else { "" }
     ));
     out
 }
 
+/// The settings as last read or written: a viewer window's save keeps the explorer windows' placement and panels from
+/// here, and an explorer window's keeps the viewer windows' (each kind changes only its own).
+static LAST: std::sync::Mutex<Option<Settings>> = std::sync::Mutex::new(None);
+
+/// The settings as last read or written.
+pub fn last_saved() -> Option<Settings> {
+    LAST.lock().ok().and_then(|l| l.clone())
+}
+
 pub fn load() -> Settings {
+    let s = load_file();
+    if let Ok(mut l) = LAST.lock() {
+        *l = Some(s.clone());
+    }
+    s
+}
+
+fn load_file() -> Settings {
     let Some(f) = file() else { return Settings::default() };
     match std::fs::read_to_string(&f) {
         Ok(t) => parse(&t),
@@ -669,21 +1367,204 @@ pub fn from_legacy(get: impl Fn(&str) -> Option<Legacy>) -> Settings {
     s
 }
 
+/// Saves so far: Settings' blurred backdrop is drawn again after one (`App::page_covers`), as a setting can change
+/// what's under the card.
+static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn saves() -> u64 {
+    SAVES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn save(s: &Settings) {
+    SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // Each kind of window writes only its own placement and panels (`ViewerSide`).
+    let last = last_saved();
+    // The batch rename window writes only the rename settings, and only it changes them: every other window keeps
+    // them as on disk (its own copy may not have caught up with the rename window's last save yet).
+    let out = if crate::app::multi::saving_from_rename() {
+        let mut out = last.clone().unwrap_or_else(|| s.clone());
+        out.rename_from(s);
+        out
+    } else {
+        let mut out = match (crate::app::multi::saving_from_viewer(), &last) {
+            (true, Some(disk)) => s.saved_from_viewer(disk),
+            (true, None) => s.saved_from_viewer(&Settings::default()),
+            (false, Some(disk)) => Settings { viewer: disk.viewer, ..s.clone() },
+            (false, None) => s.clone(),
+        };
+        if let Some(disk) = &last {
+            out.rename_from(disk);
+        }
+        out
+    };
+    if let Ok(mut l) = LAST.lock() {
+        *l = Some(out.clone());
+    }
     let Some(f) = file() else { return };
     if let Some(dir) = f.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     // Write-then-rename so a crash mid-write never leaves a half file.
     let tmp = f.with_extension("tmp");
-    if std::fs::write(&tmp, format(s)).is_ok() {
+    if std::fs::write(&tmp, format(&out)).is_ok() {
         let _ = std::fs::rename(&tmp, &f);
     }
+    crate::app::multi::saved(&out);
+}
+
+/// A row order line (`cloud_order=` and the like): place keys separated by `|` (no path has one).
+fn order_list(v: &str) -> Vec<String> {
+    v.split('|').map(str::trim).filter(|k| !k.is_empty()).map(String::from).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn added_folders_follow_a_rename() {
+        let mut s = Settings { sidebar_added: vec![r"places:F:\Code".into(), r"cloud:F:\Other".into()], places_order: vec![r"C:\Users\me\Desktop".into(), r"F:\Code".into()], ..Settings::default() };
+        assert!(s.folder_moved(std::path::Path::new(r"F:\Code"), std::path::Path::new(r"F:\Projects")));
+        assert_eq!(s.sidebar_added, [r"places:F:\Projects", r"cloud:F:\Other"]);
+        assert_eq!(s.places_order, [r"C:\Users\me\Desktop", r"F:\Projects"]);
+    }
+
+    /// Quick access's pins go in after the bookmarks already there, in their order, once each, without the Places.
+    #[test]
+    fn imports_quick_access_pins() {
+        let mut s = Settings::default();
+        s.bookmarks = vec![PathBuf::from(r"F:\Code")];
+        let pins: Vec<PathBuf> = [r"C:\Users\me\Downloads", r"f:\code", r"\\nas", "::recyclebin", r"E:\Games"].iter().map(PathBuf::from).collect();
+        assert_eq!(s.import_bookmarks(&pins, &[PathBuf::from(r"C:\Users\me\Downloads")]), 3);
+        let want: Vec<PathBuf> = [r"F:\Code", r"\\nas", "::recyclebin", r"E:\Games"].iter().map(PathBuf::from).collect();
+        assert_eq!(s.bookmarks, want);
+        assert_eq!(s.import_bookmarks(&pins, &[]), 1, "only Downloads is left");
+        assert_eq!(s.import_bookmarks(&pins, &[]), 0);
+    }
+
+    /// The welcome shows once to everyone: no file and a file from before the welcome have seen nothing, and what's
+    /// seen is kept.
+    #[test]
+    fn general_settings_are_kept() {
+        let mut s = Settings::default();
+        assert!(s.restore_tabs && s.confirm_recycle && s.start_at == StartAt::Last);
+        s.start_at = StartAt::Folder;
+        s.start_folder = Some(PathBuf::from(r"D:\Photos"));
+        s.restore_tabs = false;
+        s.confirm_recycle = false;
+        let p = parse(&format(&s));
+        assert_eq!(p.start_at, StartAt::Folder);
+        assert_eq!(p.start_folder, s.start_folder);
+        assert!(!p.restore_tabs && !p.confirm_recycle);
+        assert_eq!(parse("start_at=pc\n").start_at, StartAt::ThisPc);
+    }
+
+    #[test]
+    fn welcome_once_for_everyone() {
+        assert_eq!(Settings::default().welcome_seen, 0);
+        assert_eq!(parse("theme=black\n").welcome_seen, 0);
+        let mut s = Settings::default();
+        s.welcome_seen = 1;
+        assert_eq!(parse(&format(&s)).welcome_seen, 1);
+    }
+
+    /// Looker View windows keep their own placement and panels: a viewer window's save changes only the `viewer_*`
+    /// lines, an explorer window's only its own, and both survive the file.
+    #[test]
+    fn viewer_windows_keep_their_own_placement() {
+        let mut disk = Settings::default();
+        disk.window = Some(SavedWindow { left: 10, top: 20, right: 1210, bottom: 820, maximized: true });
+        disk.tabs = vec!["C:\\Photos".into()];
+        disk.explorer_visible = true;
+        disk.info_visible = false;
+        let mut viewer = disk.as_viewer();
+        assert!(viewer.tabs.is_empty());
+        assert!(!viewer.explorer_visible);
+        assert_eq!(viewer.window, None);
+        viewer.window = Some(SavedWindow { left: 100, top: 100, right: 900, bottom: 700, maximized: false });
+        viewer.info_visible = true;
+        viewer.explorer_visible = true;
+        viewer.explorer_width = 500.0;
+        viewer.theme = crate::theme::ThemeId::Paper; // shared: goes through
+        viewer.sidebar_rail = true; // its own: the explorer windows' stays open
+        let out = viewer.saved_from_viewer(&disk);
+        assert!(!out.sidebar_rail && out.viewer.sidebar_rail);
+        assert_eq!(out.window, disk.window);
+        assert_eq!(out.tabs, disk.tabs);
+        assert!(out.explorer_visible && !out.info_visible);
+        assert_eq!(out.theme, crate::theme::ThemeId::Paper);
+        let back = parse(&format(&out));
+        assert_eq!(back.viewer, out.viewer);
+        assert_eq!(back.viewer.window, Some(SavedWindow { left: 100, top: 100, right: 900, bottom: 700, maximized: false }));
+        assert!(back.viewer.info_visible && back.viewer.explorer_visible);
+        assert_eq!(back.viewer.explorer_width, 500.0);
+        let again = back.as_viewer();
+        assert_eq!(again.window, back.viewer.window);
+        assert!(again.info_visible);
+    }
+
+    /// No accent choice in Looker Explorer: any saved accent reads as Blue.
+    #[test]
+    fn accent_is_always_blue() {
+        use crate::theme::Accent;
+        for f in ["accent=crimson
+", "accent=lime
+accent_v=3
+", "accent=custom
+accent_custom=123456
+", ""] {
+            assert_eq!(parse(f).accent, Accent::Blue);
+        }
+    }
+
+    /// A window taking another's save keeps its own placement, tabs and panels (app/multi.rs).
+    #[test]
+    fn adopting_keeps_the_window_own() {
+        use crate::theme::Accent;
+        let mut mine = Settings { tabs: vec!["C:\\a".into(), "C:\\b".into()], tab_active: 1, explorer_visible: true, explorer_width: 0.0, ..Settings::default() };
+        mine.window = Some(SavedWindow { left: 1, top: 2, right: 3, bottom: 4, maximized: false });
+        let theirs = Settings { accent: Accent::Lime, tabs: vec!["::pc".into()], explorer_visible: false, explorer_width: 400.0, bookmarks: vec!["D:\\x".into()], ..Settings::default() };
+        mine.adopt_shared(&theirs);
+        assert_eq!(mine.accent, Accent::Lime);
+        assert_eq!(mine.bookmarks, theirs.bookmarks);
+        assert_eq!(mine.tabs.len(), 2);
+        assert_eq!(mine.tab_active, 1);
+        assert!(mine.explorer_visible);
+        assert_eq!(mine.explorer_width, 0.0);
+        assert_eq!(mine.window.map(|w| w.left), Some(1));
+    }
+
+    /// Views keep their layout since 3.1.32.0 (view4 lines): a view3 line's layout (never used) and a Columns one
+    /// (a tab's own) read as the default's, which before its own line is the layout last picked, unless Columns.
+    #[test]
+    fn view_layouts_migrate() {
+        use crate::explorer::{IconSize, Layout};
+        let cols = "name:0,modified:156,size:76,type:84";
+        let text = format!(
+            "explorer_layout=tiles 240\nview3=folder;mixed;0;1;1;{cols};name asc;-;icons-l 240;C:\\a\nview4=folder;mixed;0;1;1;{cols};name asc;-;icons-l 240;C:\\b\nview4=folder;mixed;0;1;1;{cols};name asc;-;columns 240;C:\\c\n"
+        );
+        let s = parse(&text);
+        assert_eq!(s.explorer_view_layout, Layout::Tiles);
+        let layouts: Vec<Layout> = s.views.iter().map(|v| v.view.layout).collect();
+        assert_eq!(layouts, [Layout::Tiles, Layout::Icons(IconSize::Large), Layout::Tiles]);
+        assert_eq!(s.default_view().layout, Layout::Tiles);
+        // Columns last picked: the default view is Details; its own line wins over both.
+        assert_eq!(parse("explorer_layout=columns 240\n").explorer_view_layout, Layout::List);
+        assert_eq!(parse("explorer_layout=columns 240\nexplorer_view_layout=small\n").explorer_view_layout, Layout::SmallIcons);
+    }
+
+    /// The status bar is a view's (2026-11-22): views saved before (`view4=`) take the default's, `view5=` its own.
+    #[test]
+    fn status_bar_per_view() {
+        let cols = "name:0,modified:156,size:76,type:84";
+        let text = format!("explorer_status_bar=0\nview4=folder;mixed;0;1;1;{cols};name asc;-;list 240;C:\\a\nview5=folder;mixed;0;1;1;{cols};name asc;-;list 240;1;C:\\b\n");
+        let s = parse(&text);
+        let bars: Vec<bool> = s.views.iter().map(|v| v.view.status_bar).collect();
+        assert_eq!(bars, [false, true]);
+        assert!(!s.default_view().status_bar);
+        let again = parse(&format(&s));
+        assert_eq!(again.views.iter().map(|v| v.view.status_bar).collect::<Vec<_>>(), [false, true]);
+    }
 
     #[test]
     fn round_trips() {
@@ -697,21 +1578,24 @@ mod tests {
             explorer_width: 450.0,
             wheel_navigates: true,
             zoom_center: true,
+            dblclick_photo_fullscreen: true,
+            dblclick_video_zoom: true,
             theme: crate::theme::ThemeId::Paper,
             theme_follow: true,
             theme_dark: crate::theme::ThemeId::Black,
             theme_light: crate::theme::ThemeId::Paper,
-            bars_opaque: true,
-            accent: crate::theme::Accent::DEFAULT,
+            bars_opaque: false,
+            accent: crate::theme::Accent::Blue,
             accent_custom: 0x123456,
             checkerboard: false,
             checkerboard_video: true,
+            backdrop: Backdrop::Off,
             cache_mb: 1024,
             recents_enabled: true,
-            recents: vec![PathBuf::from(r"C:\a b\one.jpg"), PathBuf::from(r"D:\two.png")],
+            recents: Vec::new(),
             strip_visible: true,
             strip_height: 160.0,
-            strip_other_files: true,
+            strip_fill: true,
             explorer_other_files: true,
             slideshow_seconds: 9,
             default_hint_dismissed: true,
@@ -719,33 +1603,72 @@ mod tests {
             visited: vec![PathBuf::from(r"C:\Users\me\Pictures\2026")],
             explorer_group: crate::explorer::Group::Mixed,
             browse_share: 0.625,
+            preview_closed: true,
+            preview_closed2: false,
+            preview_h: 0.3,
+            panels2: Panels { preview_h: 0.6, info_visible: false, info_width: 380.0, strip_visible: false, strip_height: 140.0 },
             explorer_columns: vec![(crate::explorer::ColKind::Name, 0.0), (crate::explorer::ColKind::Taken, 150.0)],
             sidebar_width: 260.0,
             sidebar_rail: true,
+            fly_width: 340.0,
             explorer_subfolders: true,
-            explorer_height: 3,
+            explorer_hidden: true,
+            explorer_status_bar: false,
+            explorer_folder_sizes: false,
+            sidebar_drive_space: false,
+            histogram_folded: true,
+            status_open: true,
+            palette_width: 720.0,
+            palette_height: 420.0,
+            taskbar_folder_icon: false,
+            shell_menu_items: false,
+            spring_folders: false,
+            enter_searches: false,
+            space_previews: false,
+            open_in_preview: true,
+            pro_paused: true,
+            welcome_seen: 3,
+            search_index: false,
+            explorer_height: 1, // one-row rows only (any other reads as 1)
             explorer_xsort: None,
             explorer_layout: crate::explorer::Layout::Columns,
             explorer_column_w: 300.0,
+            explorer_view_layout: crate::explorer::Layout::Icons(crate::explorer::IconSize::Large),
             views: vec![
                 crate::explorer::SavedView {
                     path: PathBuf::from(r"C:\Users\me\Pictures; odd"),
                     scope: crate::explorer::Scope::Tree,
-                    view: crate::explorer::View { group: crate::explorer::Group::FilesFirst, subfolders: true, other_files: true, height: 2, columns: crate::explorer::ColKind::defaults(), sort: Sort { field: crate::folder::SortField::Size, descending: true }, xsort: Some((crate::explorer::ColKind::Camera, false)), layout: crate::explorer::Layout::Columns, column_w: 280.0 },
+                    view: crate::explorer::View { group: crate::explorer::Group::FilesFirst, subfolders: true, other_files: true, height: 1, columns: crate::explorer::ColKind::defaults(), sort: Sort { field: crate::folder::SortField::Size, descending: true }, xsort: Some((crate::explorer::ColKind::Camera, false)), layout: crate::explorer::Layout::Tiles, column_w: 280.0, status_bar: false },
                 },
                 crate::explorer::SavedView { path: PathBuf::from(r"D:\"), scope: crate::explorer::Scope::Off, view: crate::explorer::View::default() },
             ],
-            sidebar_order: vec![crate::explorer::SideSection::History, crate::explorer::SideSection::Places, crate::explorer::SideSection::Bookmarks, crate::explorer::SideSection::Network, crate::explorer::SideSection::Collections],
+            sidebar_order: vec![crate::explorer::SideSection::History, crate::explorer::SideSection::Cloud, crate::explorer::SideSection::Places, crate::explorer::SideSection::Storage, crate::explorer::SideSection::Bookmarks, crate::explorer::SideSection::Network, crate::explorer::SideSection::Collections],
             sidebar_closed: vec![crate::explorer::SideSection::Places],
             collection_order: vec![3, 0, 1],
+            cloud_order: vec![r"C:\Users\x\OneDrive".into()],
+            places_order: vec!["::pc".into(), r"C:\".into()],
+            storage_order: vec![r"D:\".into(), "::pc".into()],
+            network_order: Vec::new(),
+            sidebar_hidden: vec![r"places:C:\Users\me\Desktop".into(), "storage:::pc".into()],
+            sidebar_added: vec![r"places:F:\Code".into()],
             tabs: vec![r"C:\Users\me\Pictures".into(), "::favourites".into()],
             tab_active: 1,
             tab_layouts: vec![crate::explorer::Layout::Columns, crate::explorer::Layout::List],
+            tabs2: vec![r"D:\Other".into(), "::pc".into()],
+            tab_active2: 1,
+            tab_layouts2: vec![crate::explorer::Layout::List, crate::explorer::Layout::Columns],
+            split: 2,
+            split_share: 0.375,
+            pane_focus: 1,
+            tabs_more: vec![(vec![r"E:\Third".into()], 0, vec![crate::explorer::Layout::List])],
+            pane_tree: "H0.500(V0.375(*,*),*)".into(),
+            pane_previews: vec![(2, true, Panels { preview_h: 0.5, info_visible: true, info_width: 330.0, strip_visible: false, strip_height: 120.0 })],
             date_show_date: false,
             date_show_time: true,
             date_two_digit_year: true,
             date_pad: false,
             date_align: false,
+            date_24h: true,
             video_volume: 0.35,
             video_muted: true,
             video_autoplay: false,
@@ -754,6 +1677,7 @@ mod tests {
             video_loop_secs: u32::MAX,
             video_start_muted: true,
             video_resume: false,
+            audio_graph: true,
             audio_spectrum: true,
             text_wrap: false,
             text_font: "Cascadia Mono".into(),
@@ -773,10 +1697,24 @@ mod tests {
                 v
             },
             subtitle_style: 2,
+            subtitle_style_default: 1,
+            rename_presets: {
+                let mut v = crate::renamer::presets();
+                v.swap(0, 2);
+                v.push(crate::renamer::Preset { name: "Mine".into(), opts: crate::renamer::Options { find: "a\\d".into(), regex: true, ..Default::default() } });
+                v
+            },
+            rename_preset: 3,
+            rename_last: Some(crate::renamer::Options { replace: "{nn} {name}".into(), extension: true, ..Default::default() }),
+            rename_window: Some(SavedWindow { left: 100, top: 80, right: 1100, bottom: 800, maximized: false }),
             text_scale: 1.15,
             ui_scale: 1.25,
             click_hides_ui: true,
-            multiple_windows: true,
+            start_at: StartAt::ThisPc,
+            start_folder: Some(PathBuf::from(r"D:\Photos")),
+            restore_tabs: false,
+            confirm_recycle: false,
+            viewer: ViewerSide { window: Some(SavedWindow { left: 5, top: 6, right: 805, bottom: 606, maximized: false }), info_visible: true, info_width: 300.0, explorer_visible: true, explorer_width: 520.0, strip_visible: true, strip_height: 120.0, sidebar_width: 260.0, sidebar_rail: true },
         };
         assert_eq!(parse(&format(&s)), s);
         assert_eq!(parse(&format(&Settings::default())), Settings::default());
@@ -794,6 +1732,8 @@ mod tests {
         assert!(s.push_recent(&PathBuf::from(r"C:\p\10.jpg")));
         assert_eq!(s.recents[0], PathBuf::from(r"C:\p\10.jpg"));
         assert_eq!(s.recents.iter().filter(|r| r.ends_with("10.jpg")).count(), 1);
+        // Written and read back.
+        assert_eq!(parse(&format(&s)).recents, s.recents);
         s.recents_enabled = false;
         assert!(!s.push_recent(&PathBuf::from(r"C:\p\new.jpg")));
     }

@@ -74,6 +74,10 @@ fn segments(jpeg: &[u8]) -> Vec<(u8, &[u8])> {
 
 const XMP: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 
+/// How much of a JPEG `decode` reads to find its XMP: EXIF (with its thumbnail), ICC and XMP segments are 64 KB
+/// at most each and come before the scan.
+const HEAD: usize = 512 << 10;
+
 fn xmp(jpeg: &[u8]) -> Option<String> {
     segments(jpeg).into_iter().find(|(m, p)| *m == 0xE1 && p.starts_with(XMP)).map(|(_, p)| String::from_utf8_lossy(&p[XMP.len()..]).into_owned())
 }
@@ -171,11 +175,19 @@ pub fn decode(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32) -> Re
     if headroom <= 1.0 {
         return Ok(None);
     }
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let primary_xmp = xmp(&bytes).unwrap_or_default();
-    if !primary_xmp.contains("hdrgm") {
+    // Only the head first: every JPEG asks here on an HDR display, and the XMP that says "gain map" sits among the
+    // first segments (a 24 MP JPEG was read whole for nothing).
+    let mut head = Vec::new();
+    {
+        use std::io::Read;
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        file.take(HEAD as u64).read_to_end(&mut head).map_err(|e| e.to_string())?;
+    }
+    if !xmp(&head).unwrap_or_default().contains("hdrgm") {
         return Ok(None);
     }
+    let bytes = if head.len() < HEAD { head } else { std::fs::read(path).map_err(|e| e.to_string())? };
+    let primary_xmp = xmp(&bytes).unwrap_or_default();
     let Some((at, len)) = mpf_second(&bytes) else { return Ok(None) };
     let Some(gain_jpeg) = bytes.get(at..at + len) else { return Ok(None) };
     let Some(p) = xmp(gain_jpeg).and_then(|x| params(&x)).or_else(|| params(&primary_xmp)) else { return Ok(None) };
@@ -284,6 +296,7 @@ mod tests {
     fn gain_map_file() {
         let bytes = std::fs::read(std::env::var("LOOKER_DECODE").unwrap()).unwrap();
         println!("primary XMP has hdrgm: {}", xmp(&bytes).is_some_and(|x| x.contains("hdrgm")));
+        println!("found in the head `decode` reads: {}", xmp(&bytes[..bytes.len().min(HEAD)]).is_some_and(|x| x.contains("hdrgm")));
         let (at, len) = mpf_second(&bytes).expect("MPF second image");
         println!("gain map at {at}, {len} bytes, starts {:02X?}", &bytes[at..at + 4]);
         let gx = xmp(&bytes[at..at + len]).unwrap_or_default();

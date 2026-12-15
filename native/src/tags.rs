@@ -72,7 +72,7 @@ impl Tags {
     }
 
     pub fn get(&self, path: &Path) -> Tag {
-        self.map.get(&explorer::norm(path)).map(|(_, t)| *t).unwrap_or_default()
+        explorer::with_norm(path, |k| self.map.get(k)).map(|(_, t)| *t).unwrap_or_default()
     }
 
     fn set(&mut self, path: &Path, tag: Tag) {

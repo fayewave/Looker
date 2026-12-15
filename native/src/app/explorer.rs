@@ -9,7 +9,7 @@
 //! and the drives, also trees); a narrower card shows it in place of the list behind a toggle.
 //!
 //! Click an image to open it; Ctrl-click and Shift-click select several; double-click (or Enter) a folder to
-//! list it. Up/Down walk the rows, opening files on the way. Dragging rows onto a folder (a row, a crumb, the
+//! list it, a file Looker doesn't show to open it with Windows (`shellverbs::open_default`). Up/Down walk the rows, opening files on the way. Dragging rows onto a folder (a row, a crumb, the
 //! sidebar) moves them (Ctrl copies), and Ctrl+C / Ctrl+X / Ctrl+V work with Explorer's clipboard; Ctrl+Z
 //! undoes (explorer_ops.rs). The listed folder is watched, so it stays live. An 8 px grip on the right border
 //! resizes the card (260–640, double-click resets).
@@ -26,8 +26,48 @@ use crate::textedit::TextEdit;
 use crate::ui::TextField;
 
 pub(super) const MARGIN: f32 = 12.0;
-const SCROLL_MS: f32 = 150.0;
-pub(super) const SCROLL_STEP: f32 = 52.0;
+const SCROLL_MS: f32 = crate::motion::SCROLL_MS;
+/// A wheel notch scrolls this many items, everywhere in Looker (it was 52 DIPs, two rows).
+pub(super) const WHEEL_ITEMS: f32 = 4.0;
+/// The filter menu's Type list: this many types as it opens, this many more for each Show more.
+pub(super) const TYPES_STEP: usize = 10;
+pub(super) const TYPES_MORE: usize = 20;
+
+/// How far a wheel notch scrolls a grid view (Small icons, Tiles, the icons) whose lines are `line` DIPs tall
+/// (four lines of big thumbnails, 1,200 DIPs a notch at Extra large, scrolled far too much). It
+/// starts from Details' notch (four rows) and grows only gently with the cells (`GRID_WHEEL_GROWTH`), so every view
+/// scrolls about as far as Details: Small icons 104 DIPs, Tiles ~149, Medium ~191, Large ~216, Extra large ~247
+/// (about a line of thumbnails).
+const GRID_WHEEL_GROWTH: f32 = 0.35;
+
+pub(super) fn grid_wheel_step(line: f32) -> f32 {
+    let row = super::explorer_view::row_h();
+    row * WHEEL_ITEMS * (line / row).max(1.0).powf(GRID_WHEEL_GROWTH)
+}
+/// The pause after typing in a search's filter before it searches again (`research_due`).
+pub(super) const TIMER_RESEARCH: usize = 30;
+/// A row opened into a Looker View window: the window opens this long after the row's burst starts, so the burst is
+/// seen (opening the window holds the UI thread every window shares, and the new window lands over the row).
+/// `reregister_shell_windows`, twice after a hand-over (`TIMER_SHELL_AGAIN` then `TIMER_SHELL_AGAIN_2`).
+pub(super) const TIMER_SHELL_AGAIN: usize = 43;
+pub(super) const TIMER_SHELL_AGAIN_2: usize = 44;
+/// A drive, disc, phone or mapped drive came or went (WM_DEVICECHANGE): the drives are read again once Windows has
+/// been quiet this long (`devices_changed_due`), since one plug-in sends a burst of messages.
+pub(super) const TIMER_DEVICES: usize = 46;
+/// Rows streaming in (search results, details for a lazy column's sort or a field filter): the list sorts and
+/// filters again once per wait (`App::resort_soon`), not per batch.
+pub(super) const TIMER_RESORT: usize = 48;
+const DEVICES_SETTLE_MS: u32 = 400;
+pub(super) const TIMER_VIEWER_OPEN: usize = 31;
+
+/// What `read_places` read last, for every window (all on the UI thread): Places' folders and the drives, the cloud
+/// folders, the mapped network drives. A window opening takes them at once; F5 reads them again.
+type PlacesRead = ((Vec<(String, PathBuf, u16)>, Vec<Row>), Vec<explorer::CloudPlace>, Vec<Row>);
+
+thread_local! {
+    static PLACES_READ: std::cell::RefCell<Option<PlacesRead>> = const { std::cell::RefCell::new(None) };
+}
+const VIEWER_OPEN_MS: u32 = 140;
 /// The explorer edge's sticky change between the card and browse mode: how far a snap overshoots, and how long a
 /// bounce swings.
 const BOUNCE: f32 = 14.0;
@@ -64,8 +104,26 @@ fn motion_on() -> bool {
 const BROWSE_MAX: f32 = 1600.0;
 /// Dragging browse mode's edge leaves the photo at least this much.
 const PREVIEW_DRAGGED_MIN: f32 = 200.0;
+/// Browse mode's preview under the list: its lowest, and the least it leaves the list above it.
+pub(super) const PREVIEW_BAND_MIN: f32 = 160.0;
+const LIST_ABOVE_MIN: f32 = 180.0;
+/// What a pane lower than the window keeps above its preview: its tab strip, buttons, crumbs and a row.
+const PANE_LIST_MIN: f32 = 140.0;
 /// Changes on disk often come in bursts (a copy writes, renames, sets times): re-list once they settle.
 pub(super) const REFRESH_MS: u32 = 150;
+/// ...but a folder that never settles (a long download, a render writing into it) lists again this often meanwhile.
+const REFRESH_MAX_MS: u32 = 1000;
+
+/// How long the changes timer waits after a change, the first not listed yet having come at `since`: `quiet` ms for
+/// the burst to settle, never past `max` ms from that first one.
+pub(super) fn settle_wait(since: Instant, quiet: u32, max: u32) -> u32 {
+    quiet.min(max.saturating_sub(since.elapsed().as_millis() as u32))
+}
+
+/// The same for the viewer's folder.
+pub(super) fn folder_settle_wait(since: Instant) -> u32 {
+    settle_wait(since, REFRESH_MS, REFRESH_MAX_MS)
+}
 /// Moving this far with a row pressed starts dragging it.
 const DRAG_START: f32 = 5.0;
 
@@ -77,7 +135,13 @@ pub(super) struct Listed {
     pub refresh: bool,
     /// Column view: the column (by `Pane::id`) this is for, when it isn't the one with the keys.
     pub pane: Option<u64>,
+    /// Why the folder couldn't be read (shown in the list's empty space).
+    pub error: Option<String>,
 }
+
+/// After this long still listing, the list says "Loading…" (sooner, quick folders flickered it).
+pub(super) const TIMER_LOADING: usize = 18;
+pub(super) const LOADING_MS: u32 = 300;
 
 /// What a folder's subfolders were listed for.
 pub(super) enum SubFor {
@@ -92,8 +156,8 @@ pub(super) enum SubFor {
 pub(super) struct Subfolders {
     pub of: SubFor,
     pub children: Vec<PathBuf>,
-    /// The files Looker can open (the popup lists those after the folders).
-    pub files: Vec<PathBuf>,
+    /// The crumb popup's folder, in its view's order: each entry, whether it's a folder, its icon.
+    pub popup: Vec<(PathBuf, bool, crate::shell_icons::Kind)>,
 }
 
 /// VEIL Transient's crumb popup: under a crumb, the folder's path in a box (selected, to type over), and its
@@ -106,13 +170,17 @@ pub(super) struct CrumbPopup {
     /// The folder listed in `entries` (None: This PC, the drives), and the listing on its way.
     pub listed: Option<PathBuf>,
     pub serial: usize,
-    /// Each entry and whether it's a folder.
+    /// Each entry and whether it's a folder, in the folder's view's order.
     pub entries: Vec<(PathBuf, bool)>,
+    /// Each entry's icon, as the list shows it (None: the drives', by path).
+    pub icons: Vec<Option<crate::shell_icons::Kind>>,
     /// The entries the typed text lets through.
     pub shown: Vec<usize>,
     pub cursor: Option<usize>,
     pub scroll: f32,
     pub max_scroll: f32,
+    /// A wheel scroll under way (`motion::glide_by`, the one glide every list scrolls on).
+    pub glide: Option<crate::motion::Glide>,
     /// When it opened: it fades in growing from 94 % about its top-left corner, as menus do.
     pub opened: Instant,
     /// The crumb it's for (shown outlined while it's open).
@@ -125,6 +193,15 @@ pub(super) enum EField {
     Filter,
     Rename,
     Path,
+}
+
+/// Logs how long it lived (`trace::perf`), when dropped.
+pub(super) struct PerfSpan(pub std::time::Instant, pub &'static str);
+
+impl Drop for PerfSpan {
+    fn drop(&mut self) {
+        crate::trace::perf(format!("{}: {:.1} ms", self.1, self.0.elapsed().as_secs_f64() * 1e3));
+    }
 }
 
 /// Rows being dragged with the mouse.
@@ -142,6 +219,73 @@ pub(super) struct RowDrag {
     pub archive: Option<ArchiveSource>,
     /// Over an archive's card: the folder of it a drop adds the files to (`target` is the archive).
     pub into: Option<String>,
+    /// Files dragged in from another app (`dropin.rs`), not rows.
+    pub external: Option<External>,
+    /// Rows dragged with the right button: the drop asks (Copy here, Move here, Create shortcuts here).
+    pub right: bool,
+    /// Folders over a section of the sidebar that a release would add them to (app/sidedrop.rs; `target` is None).
+    pub side: Option<super::sidedrop::SideDrop>,
+    /// Whether everything dragged is a folder, once looked up.
+    pub folders: Option<bool>,
+}
+
+/// What a drop does: copy, move, make shortcuts (Alt, or Ctrl+Shift, as Explorer), or ask (a right-drag).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum DropOp {
+    Copy,
+    Move,
+    Link,
+    Ask,
+}
+
+/// A right-drag's drop waiting on its menu: what, where, the virtual files' data if they aren't on disk, and
+/// whether the source lets them move.
+pub(super) struct PendingDrop {
+    pub paths: Vec<PathBuf>,
+    pub dest: PathBuf,
+    pub virtual_files: Option<(crate::virtualdrop::Agile, Vec<crate::virtualdrop::Item>)>,
+    pub can_move: bool,
+}
+
+/// A drag in from another app: its modifier keys (`MK_*`, as OLE reports them), the effects its source allows
+/// (`DROPEFFECT_*`), and whether it's Looker's own drag out come back.
+/// A search's progress (`search.rs`).
+pub(super) struct SearchState {
+    pub scanned: u64,
+    pub done: bool,
+    pub capped: bool,
+    /// Who answered: Looker's index, or the walk.
+    pub source: crate::search::Source,
+}
+
+/// Spring-loaded folders: a drag resting on a folder opens it; when the drag ends (dropped, cancelled,
+/// out of the window) the explorer goes back to where it started.
+pub(super) struct SpringLoad {
+    /// The drop target the drag rests on, and since when.
+    pub target: Option<PathBuf>,
+    pub since: Instant,
+    /// Where the explorer was before the first folder opened: its tab and place.
+    pub home: Option<(usize, Option<Place>)>,
+    /// The same for each other pane a folder opened in (by pane key).
+    pub others: Vec<(u64, usize, Option<Place>)>,
+}
+
+/// How long a drag rests on a folder before it opens, and how often that's checked.
+/// How long a drag rests on a folder before it opens: 750 ms, sealed in Looker Pro's vault (`crate::vault`).
+pub(super) fn spring_ms() -> u128 {
+    crate::vault::table().spring_ms
+}
+const MK_CONTROL_BIT: u32 = 0x8;
+const MK_SHIFT_BIT: u32 = 0x4;
+pub const TIMER_SPRING: usize = 19;
+
+#[derive(Clone, Copy)]
+pub(super) struct External {
+    pub keys: u32,
+    pub allowed: u32,
+    pub mine: bool,
+    /// Files that aren't on disk yet (`virtualdrop.rs`): `paths` are their top-level names; always a copy.
+    pub virtual_files: bool,
 }
 
 /// What an archive row drag carries: the archive, its entries' paths, and the folder of it they're shown in (taken
@@ -237,6 +381,27 @@ fn photo_fields(x: &crate::metadata::Exif) -> Vec<(ColKind, String)> {
     f
 }
 
+/// The filter's words without those naming field `f` (None: any row field: size, date modified, kind), as typed.
+fn without_field(text: &str, f: Option<SearchField>) -> Vec<String> {
+    text.split_whitespace()
+        .filter(|w| {
+            let named = w.split_once(':').and_then(|(k, _)| explorer::search_field(&k.to_lowercase()));
+            match (named, f) {
+                (Some(g), Some(f)) => g != f,
+                (Some(g), None) => !g.of_row(),
+                (None, _) => true,
+            }
+        })
+        .map(String::from)
+        .collect()
+}
+
+/// A date cell's width in the date format as set: a wide sample date, 28 December 2026 22:58, with the cell's padding.
+fn date_sample_w(g: &Gfx) -> f32 {
+    let st = SYSTEMTIME { wYear: 2026, wMonth: 12, wDay: 28, wHour: 22, wMinute: 58, wSecond: 58, ..Default::default() };
+    g.measure_tabular(&wide(&super::format_column(&st)), &g.fonts.body) + 22.0
+}
+
 /// What a row has for a filter's field, lower-cased, from its lazy columns (None until they're read).
 fn search_values(r: &Row, m: Option<&Meta>, f: SearchField) -> Option<Vec<String>> {
     use SearchField::*;
@@ -265,7 +430,7 @@ fn search_values(r: &Row, m: Option<&Meta>, f: SearchField) -> Option<Vec<String
         Artist => [col(ColKind::Artist), words("Author")].concat(),
         Album => col(ColKind::Album),
         Genre => col(ColKind::Genre),
-        Ext => unreachable!(),
+        Ext | Size | Modified | Kind => unreachable!(),
     })
 }
 
@@ -296,7 +461,7 @@ fn video_fields(i: &crate::imaging::video::Info) -> Vec<(ColKind, String)> {
 }
 
 fn audio_fields(path: &std::path::Path) -> (Option<i64>, Vec<(ColKind, String)>) {
-    let Ok((facts, tags)) = crate::imaging::audio::probe(path) else { return (None, Vec::new()) };
+    let Ok((facts, tags)) = crate::decodehost::probe_audio(path) else { return (None, Vec::new()) };
     let duration_us = Some(facts.duration_us).filter(|&d| d > 0);
     let (a, t) = crate::imaging::audio::facts(&facts, &tags);
     let mut f = Vec::new();
@@ -362,8 +527,11 @@ pub(super) struct Marquee {
     pub start: (f32, f32),
     pub pointer: (f32, f32),
     pub active: bool,
-    pub add: bool,
-    pub before: Vec<PathBuf>,
+    /// What was selected before (with Ctrl; empty without), by norm key.
+    pub before: HashSet<String>,
+    /// The rows (view indexes) it selected at the last move, so the next one only adds and takes away the
+    /// difference (it normed every path in it and every one in `before` on each mouse move); None: not yet.
+    pub rows: Option<Vec<usize>>,
 }
 
 /// A bookmark or a collection dragged up or down its section, as a section is by its heading:
@@ -399,10 +567,16 @@ pub(super) struct ColResize {
     pub pos: usize,
     pub x0: f32,
     pub widths: Vec<(usize, ColKind, f32)>,
+    /// The squeeze at the press (`Explorer::col_scale`): `widths` are unsqueezed, the pointer's travel divided by it.
+    pub scale: f32,
 }
 
 pub(super) struct Explorer {
     pub(super) place: Option<Place>,
+    /// Listing a new place (not a re-list) since then: a slow one (a network share, a sleeping drive) says so.
+    pub(super) loading: Option<Instant>,
+    /// Why the place showing couldn't be read.
+    pub(super) error: Option<String>,
     pub(super) rows: Vec<Row>,
     /// The rows the filter lets through, as indices into `rows`. Hits and the cursor work in these.
     pub(super) view: Vec<usize>,
@@ -417,6 +591,17 @@ pub(super) struct Explorer {
     pub(super) selected: HashSet<String>,
     /// After going up, the cursor lands on the folder we came from.
     pub(super) came_from: Option<PathBuf>,
+    /// The search the results showing came from: folders read, finished, stopped at the cap.
+    pub(super) search: Option<SearchState>,
+    /// A phone's picture open in the viewer: its copy in the temporary folder, and the phone's item it came from.
+    pub(super) device_open: Option<(PathBuf, PathBuf)>,
+    /// A file to select once the folder showing is listed ("Show in folder" from another app).
+    pub(super) reveal_next: Option<PathBuf>,
+    /// Looker's window in the shell's list of folder windows (`shellwindow.rs`), while folders open in Looker: once
+    /// per folder its panes show (every pane, not only the one with the keys: a "Show in folder" for the other
+    /// pane's folder went unfound, relaunched it and hung its caller 20 s). Stays with the window's `Explorer`
+    /// (not swapped with panes).
+    pub(super) shell_windows: Vec<super::shellwindow::Registered>,
     /// Bring this view row into view on the next frame.
     pub(super) reveal: Option<usize>,
     pub(super) scroll: f32,
@@ -431,8 +616,13 @@ pub(super) struct Explorer {
     pub focused: bool,
     pub(super) field: Option<EField>,
     pub(super) filter: TextField,
+    /// The filter box's width while it was last open (`draw_nav`): shrinking into its magnifier eases from there,
+    /// whatever made it shrink.
+    pub(super) filter_open_w: f32,
     pub(super) rename: Option<(PathBuf, TextField)>,
     pub(super) path_edit: Option<CrumbPopup>,
+    /// The crumb popup just closed, fading out as menus do (`draw_crumb_popup`), and when it closed.
+    pub(super) popup_closing: Option<(CrumbPopup, std::time::Instant)>,
     /// A folder just made: its rename opens once it's listed.
     pub(super) pending_rename: Option<PathBuf>,
     pub row_drag: Option<RowDrag>,
@@ -444,6 +634,8 @@ pub(super) struct Explorer {
     pub(super) fly_shown: Option<SideSection>,
     /// The sidebar's edge pulled past its narrowest or widest (live, + wider) and the bounce it springs back with.
     pub(super) side_stretch: f32,
+    pub(super) springload: Option<SpringLoad>,
+    pub(super) pending_drop: Option<PendingDrop>,
     pub(super) side_spring: Option<(f32, Instant)>,
     pub(super) side_scroll: f32,
     /// The sidebar's scroll easing (from, to, since), as the list's `anim`.
@@ -454,7 +646,7 @@ pub(super) struct Explorer {
     pub(super) expanded: HashSet<String>,
     tree_pending: HashSet<String>,
     /// What the lazy columns show, read from the files themselves (size, EXIF), by norm key.
-    pub(super) meta: HashMap<String, Meta>,
+    pub(super) meta: HashMap<String, std::rc::Rc<Meta>>,
     meta_pending: HashSet<String>,
     meta_tx: Option<Sender<Vec<(PathBuf, u64)>>>,
     /// The filter names a field (`keyword:beach`): every file's details are read, not just those on screen.
@@ -463,6 +655,9 @@ pub(super) struct Explorer {
     pub(super) search_meta: bool,
     /// Files whose details the field filter is still waiting for.
     pub(super) search_unread: usize,
+    /// Batches came in since the list was last sorted / filtered: done on `TIMER_RESORT`.
+    resort_due: bool,
+    filter_due: bool,
     /// A column header being dragged to a new place.
     pub(super) header_drag: Option<HeaderDrag>,
     pub(super) col_resize: Option<ColResize>,
@@ -471,6 +666,8 @@ pub(super) struct Explorer {
     pub(super) col_anim_until: Instant,
     /// The shown columns as last laid out, in order: index, kind, width.
     pub(super) col_shown: Vec<(usize, ColKind, f32)>,
+    /// How far the columns are squeezed below their own widths to fit (1 = not at all), as last laid out.
+    pub(super) col_scale: f32,
     /// The scrollbar being dragged: the pointer's offset from the thumb's top.
     pub(super) thumb_drag: Option<f32>,
     /// How the place showing is shown: its saved view, else the default (`Settings::default_view`).
@@ -488,7 +685,47 @@ pub(super) struct Explorer {
     /// The selection rectangle being dragged, and where the list was drawn last (its rect, row height and Name
     /// column's span), for it.
     pub(super) marquee: Option<Marquee>,
+    /// The selection rectangle as last drawn, and, let go, it fading out from when (`App::draw_marquee`).
+    pub(super) marquee_shown: Option<D2D_RECT_F>,
+    /// Let go: the rectangle, when, and its corner nearest the pointer, where the fade starts.
+    pub(super) marquee_fade: Option<(D2D_RECT_F, std::time::Instant, (f32, f32))>,
     pub(super) list_geom: Option<(D2D_RECT_F, f32, (f32, f32))>,
+    /// The list's visible area as last drawn (above the floating bar): a drag over it drops into the folder showing,
+    /// and it's what lights up then, as VEIL Transient's list does.
+    pub(super) drop_area: Option<D2D_RECT_F>,
+    /// The press under way closed the popup of what it's on (a crumb, its chevron): its click doesn't reopen it.
+    pub(super) popup_toggled: Option<Hit>,
+    /// A grid view's shape this frame (`explorer_grid.rs`); None in Details and the columns.
+    pub(super) grid: Option<super::explorer_grid::Grid>,
+    /// Where the sidebar ends this frame, while the explorer shows: the title bar's "Looker" sits in the sidebar's
+    /// top corner and stops short of it.
+    pub(super) title_right: Option<f32>,
+    /// Where the list side starts (the sidebar's edge), as last drawn: browse mode's preview sits under the list,
+    /// from here to the window's right.
+    pub(super) side_edge: Option<f32>,
+    /// The sidebar was last drawn folded to its icon strip: its empty space drags the window (WM_NCHITTEST).
+    pub(super) rail_folded: bool,
+    /// A file just opened with Windows from its row, and when: its outline bursts out and fades
+    /// (`App::draw_burst`).
+    pub(super) launch: Option<(PathBuf, std::time::Instant)>,
+    /// Where that row was drawn this frame (shape, corner radius), for `App::draw_burst_over`.
+    pub(super) launch_shape: Option<(D2D_RECT_F, f32)>,
+    /// The preview's band under the list, left and right, as last drawn: under the pane with the keys only when
+    /// two sit side by side, else the whole list side.
+    pub(super) band_span: Option<(f32, f32)>,
+    /// The pane the band is cut out of, top and bottom, as last laid out (app/panes.rs; None: the window's height).
+    pub(super) band_room: Option<(f32, f32)>,
+    /// The preview's top edge held (browse mode): the pointer's y then and its share of the height then.
+    pub(super) preview_drag: Option<(f32, f32)>,
+    /// The preview's height easing back to its default (its edge double-clicked).
+    pub(super) preview_settle: Option<crate::motion::Settle>,
+    /// Ctrl+wheel's change of view easing in (`explorer_grid.rs`): the view left drawn fading out under the new one.
+    pub(super) zoom_fade: Option<super::explorer_grid::ZoomFade>,
+    /// The row under the pointer when the view changed and where the pointer was: the new view scrolls to keep it
+    /// there (taken by the next draw, as `reveal`).
+    pub(super) zoom_anchor: Option<(usize, f32, f32)>,
+    /// Wheel travel not yet a step (a touchpad's small deltas add up to a notch).
+    pub(super) zoom_wheel: f32,
     /// The hovered row's cells whose text is cut off (their rect and full text), the cell the pointer was last over,
     /// and the tabs whose titles are cut off: for full-text tooltips.
     pub(super) cell_tips: Vec<(D2D_RECT_F, String)>,
@@ -497,6 +734,9 @@ pub(super) struct Explorer {
     pub(super) row_anim_until: Instant,
     /// How open each section is (1 open, 0 folded to its heading), eased.
     pub(super) section_open: HashMap<SideSection, Ease<1>>,
+    /// How far the Storage drives' space bars are out (1 shown, 0 folded away with their rows' room), eased to
+    /// `Settings::sidebar_drive_space`; None until the sidebar first draws (starts where the setting is).
+    pub(super) drive_space: Option<Ease<1>>,
     /// The box over the folder a drag would drop into: eased from one target to the next, its opacity, and the
     /// card's height (taller once it says what a drop does).
     pub(super) drop_box: Option<Ease<4>>,
@@ -506,13 +746,22 @@ pub(super) struct Explorer {
     pub(super) tabs: Vec<TabState>,
     pub(super) active_tab: usize,
     next_tab_id: u64,
+    /// Tabs closed, newest last, for Ctrl+Shift+T (2026-12-15, as Chrome's): each entry is one closing, the
+    /// tabs it took with where each stood, so "Close other tabs" comes back all at once.
+    pub(super) closed_tabs: Vec<Vec<(usize, TabState)>>,
     tabs_loaded: bool,
     /// The tab strip's motion, drag and tooltips (tabstrip.rs).
     pub(super) strip: super::tabstrip::TabStrip,
     /// The sidebar's edge being dragged: where the press was, and its width then.
     pub(super) side_drag: Option<(f32, f32)>,
+    /// The icon strip's flyout's edge held: where the press was and the width then; and its ease back to the
+    /// default after a double-click.
+    pub(super) fly_drag: Option<(f32, f32)>,
+    pub(super) fly_settle: Option<crate::motion::Settle>,
     /// 0 the card, 1 browse mode, eased between.
     pub(super) browse: Ease<1>,
+    /// 0 the preview beside the explorer, 1 the preview closed and the explorer across the whole window, eased.
+    pub(super) full: Ease<1>,
     /// Browse mode was on when the explorer was closed: it opens in it again.
     pub(super) reopen_browse: bool,
     /// The edge pulled into its sticky zone (DIPs, + wider, - narrower), live while it's dragged; and the bounce
@@ -526,8 +775,6 @@ pub(super) struct Explorer {
     /// The card's width and the sidebar's easing back to their defaults (an edge double-clicked).
     pub(super) width_settle: Option<crate::motion::Settle>,
     pub(super) side_settle: Option<crate::motion::Settle>,
-    /// What's been typed to jump to a row, and when the last character came (`explorer_type_ahead`).
-    pub(super) ahead: (String, Option<Instant>),
     pub(super) tags: crate::tags::Tags,
     /// The tags' version the listed collection was listed at.
     tags_listed: u64,
@@ -541,17 +788,50 @@ pub(super) struct Explorer {
     /// The network search's generation (F5 starts another) and how many of its two ways are still looking.
     net_gen: u64,
     pub(super) net_searching: u8,
+    /// Bumped by everything the sidebar shows that isn't a setting (a node opened, its subfolders come, places
+    /// read again, a drive came, computers found): `sidebar_items` keeps its list while this and the settings it
+    /// reads stay the same.
+    pub(super) side_gen: u64,
+    side_cache: Option<(u64, std::rc::Rc<Vec<SideItem>>)>,
     /// Undo and redo for file operations (explorer_ops.rs).
     pub(super) undo: Vec<super::explorer_ops::Step>,
     pub(super) redo: Vec<super::explorer_ops::Step>,
     /// Column view's columns (explorer_columns.rs); empty while the list shows.
     pub(super) cols: super::explorer_columns::Columns,
+    /// Its folder changed on disk and is due to list again (`TIMER_EXPLORER`; per pane, app/panes.rs): when the first
+    /// change not listed yet came.
+    pub(super) change_due: Option<Instant>,
 }
 
 impl Explorer {
+    /// Keeps tabs just closed for Ctrl+Shift+T, the last 25 closings.
+    fn remember_closed(&mut self, gone: Vec<(usize, TabState)>) {
+        if gone.is_empty() {
+            return;
+        }
+        self.closed_tabs.push(gone);
+        if self.closed_tabs.len() > 25 {
+            self.closed_tabs.remove(0);
+        }
+    }
+
+    /// Closes the crumb popup (whichever way: a press elsewhere, Escape, going somewhere), fading out as the menus
+    /// do (`App::draw_crumb_popup`). Whether it was open.
+    pub(super) fn fade_path_edit(&mut self) -> bool {
+        match self.path_edit.take() {
+            Some(pp) => {
+                self.popup_closing = Some((pp, std::time::Instant::now()));
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn new() -> Explorer {
         Explorer {
             place: None,
+            loading: None,
+            error: None,
             rows: Vec::new(),
             view: Vec::new(),
             serial: 0,
@@ -561,6 +841,10 @@ impl Explorer {
             anchor: None,
             selected: HashSet::new(),
             came_from: None,
+            search: None,
+            device_open: None,
+            reveal_next: None,
+            shell_windows: Vec::new(),
             reveal: None,
             scroll: 0.0,
             anim: None,
@@ -571,8 +855,10 @@ impl Explorer {
             focused: false,
             field: None,
             filter: TextField::new(TextEdit::new("")),
+            filter_open_w: 0.0,
             rename: None,
             path_edit: None,
+            popup_closing: None,
             pending_rename: None,
             row_drag: None,
             cut: None,
@@ -580,6 +866,8 @@ impl Explorer {
             fly_shown: None,
             side_stretch: 0.0,
             side_spring: None,
+            springload: None,
+            pending_drop: None,
             side_scroll: 0.0,
             side_anim: None,
             side_max: 0.0,
@@ -591,12 +879,15 @@ impl Explorer {
             meta_tx: None,
             search_fields: false,
             search_meta: false,
+            resort_due: false,
+            filter_due: false,
             search_unread: 0,
             header_drag: None,
             col_resize: None,
             col_pos: HashMap::new(),
             col_anim_until: Instant::now(),
             col_shown: Vec::new(),
+            col_scale: 1.0,
             thumb_drag: None,
             look: explorer::View::default(),
             section_drag: None,
@@ -605,22 +896,44 @@ impl Explorer {
             rail_pos: HashMap::new(),
             side_row_drag: None,
             marquee: None,
+            marquee_shown: None,
+            marquee_fade: None,
             list_geom: None,
+            drop_area: None,
+            popup_toggled: None,
+            grid: None,
+            title_right: None,
+            side_edge: None,
+            rail_folded: false,
+            launch: None,
+            launch_shape: None,
+            band_span: None,
+            band_room: None,
+            preview_drag: None,
+            preview_settle: None,
+            zoom_fade: None,
+            zoom_anchor: None,
+            zoom_wheel: 0.0,
             cell_tips: Vec::new(),
             tip_cell: None,
             row_pos: HashMap::new(),
             row_anim_until: Instant::now(),
             section_open: HashMap::new(),
+            drive_space: None,
             drop_box: None,
             drop_shade: Ease::at([0.0]),
             drop_card_h: Ease::at([30.0]),
             tabs: vec![TabState::default()],
             active_tab: 0,
             next_tab_id: 1,
+            closed_tabs: Vec::new(),
             tabs_loaded: false,
             strip: Default::default(),
             side_drag: None,
+            fly_drag: None,
+            fly_settle: None,
             browse: Ease::at([0.0]).over(EDGE_SECS),
+            full: Ease::at([0.0]).over(EDGE_SECS),
             reopen_browse: false,
             stretch: 0.0,
             spring: None,
@@ -628,7 +941,6 @@ impl Explorer {
             last_side: 0.0,
             width_settle: None,
             side_settle: None,
-            ahead: (String::new(), None),
             tags: crate::tags::Tags::load(),
             tags_listed: 0,
             places: None,
@@ -636,10 +948,47 @@ impl Explorer {
             net_drives: Vec::new(),
             net_gen: 0,
             net_searching: 0,
+            side_gen: 0,
+            side_cache: None,
             undo: Vec::new(),
             redo: Vec::new(),
             cols: Default::default(),
+            change_due: None,
         }
+    }
+
+    /// A second pane's own state (app/panes.rs): its serials count up from `key << 40`, so what arrives for it in
+    /// the background is known as its; its tabs are given, not loaded from the settings.
+    pub(super) fn new_pane(key: u64) -> Explorer {
+        let mut e = Explorer::new();
+        e.serial = (key << 40) as usize;
+        e.tabs_loaded = true;
+        e
+    }
+
+    /// Which pane this is (0: the first one made).
+    pub(super) fn pane_key(&self) -> u64 {
+        self.serial as u64 >> 40
+    }
+
+    pub(super) fn set_next_tab_id(&mut self, id: u64) {
+        self.next_tab_id = id;
+    }
+
+    /// An id for a tab arriving from the other pane.
+    pub(super) fn take_tab_id(&mut self) -> u64 {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        id
+    }
+
+    /// Its tabs as the settings keep them: places, the one in front, layouts.
+    pub(super) fn tab_keys(&self) -> (Vec<String>, usize, Vec<explorer::Layout>) {
+        let n = self.tabs.len();
+        let place = |i: usize| if i == self.active_tab { self.place.clone() } else { self.tabs.get(i).and_then(|t| t.place.clone()) };
+        let keys = (0..n).map(|i| place(i).map_or_else(|| "::pc".into(), |p| explorer::place_key(&p))).collect();
+        let layouts = (0..n).map(|i| if i == self.active_tab { self.look.layout } else { self.tabs[i].layout }).collect();
+        (keys, self.active_tab, layouts)
     }
 
     pub(super) fn scroll_now(&mut self) -> (f32, bool) {
@@ -650,7 +999,7 @@ impl Explorer {
             self.scroll = to;
             return (to, false);
         }
-        (from + (to - from) * crate::motion::ease_out(t), true)
+        (from + (to - from) * crate::motion::scroll_ease(t), true)
     }
 
     /// The sidebar's scroll this frame, and whether it's still easing.
@@ -662,7 +1011,7 @@ impl Explorer {
             self.side_scroll = to;
             return (to, false);
         }
-        (from + (to - from) * crate::motion::ease_out(t), true)
+        (from + (to - from) * crate::motion::scroll_ease(t), true)
     }
 
     /// The view row of `path`.
@@ -676,11 +1025,11 @@ impl Explorer {
     }
 
     pub(super) fn is_selected(&self, path: &Path) -> bool {
-        self.selected.contains(&explorer::norm(path))
+        explorer::with_norm(path, |k| self.selected.contains(k))
     }
 
     pub(super) fn is_cut(&self, path: &Path) -> bool {
-        self.cut.as_ref().is_some_and(|(set, seq)| !crate::clipboard::changed_since(*seq) && set.contains(&explorer::norm(path)))
+        self.cut.as_ref().is_some_and(|(set, seq)| !crate::clipboard::changed_since(*seq) && explorer::with_norm(path, |k| set.contains(k)))
     }
 
     /// What the file actions act on: the selection, else the cursor's row.
@@ -705,18 +1054,37 @@ impl Explorer {
     /// with Looker's `field:value`). A file whose details aren't read yet doesn't match a field (yet).
     pub(super) fn filter_view(&mut self) {
         let terms = explorer::filter_terms(&self.filter.edit.text());
-        self.search_fields = terms.iter().any(|t| matches!(t, Term::Field(..)));
+        // Fields read from the files (not size, date modified or kind: the rows have those).
+        self.search_fields = terms.iter().any(|t| matches!(t, Term::Field(f, _) if !f.of_row()));
+        // Kinds are any of them (kind:video kind:picture: either), types too (type:mp4 type:png), every other word
+        // all of them.
+        let kinds: Vec<&str> = terms.iter().filter_map(|t| match t {
+            Term::Field(SearchField::Kind, v) => Some(v.as_str()),
+            _ => None,
+        }).collect();
+        let types: Vec<&str> = terms.iter().filter_map(|t| match t {
+            Term::Field(SearchField::Ext, v) => Some(v.as_str()),
+            _ => None,
+        }).collect();
         let mut unread = 0;
         let mut view = Vec::new();
         for (i, r) in self.rows.iter().enumerate() {
+            if !kinds.is_empty() && !kinds.iter().any(|k| explorer::row_matches(r, SearchField::Kind, k)) {
+                continue;
+            }
+            if !types.is_empty() && !types.iter().any(|k| explorer::row_matches(r, SearchField::Ext, k)) {
+                continue;
+            }
             let mut meta: Option<Option<&Meta>> = None;
             let ok = terms.iter().all(|t| match t {
-                Term::Name(w) => r.name.to_lowercase().contains(w.as_str()),
+                Term::Name(w) => explorer::contains_folded(&r.name, w),
+                Term::Field(SearchField::Kind | SearchField::Ext, _) => true,
+                Term::Field(f, want) if f.of_row() => explorer::row_matches(r, *f, want),
                 Term::Field(f, want) => {
                     if r.is_folder() {
                         return false;
                     }
-                    let m = *meta.get_or_insert_with(|| self.meta.get(&explorer::norm(&r.path)).filter(|m| m.stamp == r.stamp));
+                    let m = *meta.get_or_insert_with(|| explorer::with_norm(&r.path, |k| self.meta.get(k).map(|m| &**m)).filter(|m| m.stamp == r.stamp));
                     match search_values(r, m, *f) {
                         Some(values) => explorer::field_matches(*f, &values, want),
                         None => {
@@ -746,15 +1114,29 @@ impl Explorer {
     /// whose value isn't known (yet) go last either way; folders stay grouped.
     fn sort_local(&mut self, group: Group) {
         let Some((c, desc)) = self.look.xsort else { return };
-        let keys: Vec<SortKey> = self.rows.iter().map(|r| sort_key(r, c, self.meta.get(&explorer::norm(&r.path)))).collect();
-        let mut order: Vec<usize> = (0..self.rows.len()).collect();
+        let meta = &self.meta;
+        sort_by_column(&mut self.rows, c, desc, group, |r| explorer::with_norm(&r.path, |k| meta.get(k).map(|m| &**m)));
+    }
+
+    /// The folder the explorer is listing, if it's a folder (not This PC or a collection).
+    pub(super) fn folder(&self) -> Option<PathBuf> {
+        self.place.as_ref().and_then(|p| p.folder()).map(Path::to_path_buf)
+    }
+}
+
+/// `rows` by column `c` over their present order (which breaks its ties): rows whose value isn't known (yet) go
+/// last either way; folders stay grouped. The list's column sort and the crumb popup's.
+fn sort_by_column<'m>(rows: &mut Vec<Row>, c: ColKind, desc: bool, group: Group, meta: impl Fn(&Row) -> Option<&'m Meta>) {
+    {
+        let keys: Vec<SortKey> = rows.iter().map(|r| sort_key(r, c, meta(r))).collect();
+        let mut order: Vec<usize> = (0..rows.len()).collect();
         let folder_rank = |r: &Row| match (group, r.is_folder()) {
             (Group::FoldersFirst, true) | (Group::FilesFirst, false) => 0,
             (Group::Mixed, _) => 0,
             _ => 1,
         };
         order.sort_by(|&a, &b| {
-            let (ra, rb) = (&self.rows[a], &self.rows[b]);
+            let (ra, rb) = (&rows[a], &rows[b]);
             folder_rank(ra).cmp(&folder_rank(rb)).then_with(|| {
                 let (ka, kb) = (&keys[a], &keys[b]);
                 match (ka, kb) {
@@ -768,14 +1150,9 @@ impl Explorer {
                 }
             })
         });
-        let rows = std::mem::take(&mut self.rows);
-        let mut slots: Vec<Option<Row>> = rows.into_iter().map(Some).collect();
-        self.rows = order.into_iter().filter_map(|i| slots[i].take()).collect();
-    }
-
-    /// The folder the explorer is listing, if it's a folder (not This PC or a collection).
-    pub(super) fn folder(&self) -> Option<PathBuf> {
-        self.place.as_ref().and_then(|p| p.folder()).map(Path::to_path_buf)
+        let taken = std::mem::take(rows);
+        let mut slots: Vec<Option<Row>> = taken.into_iter().map(Some).collect();
+        *rows = order.into_iter().filter_map(|i| slots[i].take()).collect();
     }
 }
 
@@ -791,7 +1168,16 @@ impl App {
 
     /// The card's own width (not browsing): as its edge was dragged, else a quarter of the window.
     pub(super) fn card_width(&self) -> f32 {
-        self.settings.explorer_width.max(self.card_min())
+        let w = self.settings.explorer_width.max(self.card_min());
+        // A viewer window's card goes as wide as its widest (`card_max`), shrinking with the window.
+        if self.view_only { w.min(self.card_max()) } else { w }
+    }
+
+    /// A viewer window's card's widest (much wider than the explorer window's, which stops at
+    /// `INFO_MAX` and becomes browse mode past that): all the window but `PREVIEW_DRAGGED_MIN` for the photo.
+    pub(super) fn card_max(&self) -> f32 {
+        let (w, _) = self.size_dip();
+        (w - PREVIEW_DRAGGED_MIN).max(EXPLORER_MIN)
     }
 
     /// The card's default width is also its narrowest: a fixed `EXPLORER_MIN` (450 since 2026-11-13) whatever the window's
@@ -876,15 +1262,198 @@ impl App {
             self.explorer.spring = None; // settled: one last layout at rest
             return true;
         }
-        let settling = self.explorer.width_settle.is_some_and(|s| s.moving());
-        if !settling && self.explorer.width_settle.take().is_some() {
+        let settling = self.explorer.width_settle.is_some_and(|s| s.moving()) | self.explorer.preview_settle.is_some_and(|s| s.moving());
+        let landed = !self.explorer.width_settle.is_some_and(|s| s.moving()) && self.explorer.width_settle.take().is_some();
+        let landed = landed | (!self.explorer.preview_settle.is_some_and(|s| s.moving()) && self.explorer.preview_settle.take().is_some());
+        if !settling && landed {
             return true; // one last layout at its default
         }
-        self.explorer.browse.moving(now) | self.explorer.browse.settle(now) | springing | settling
+        self.explorer.browse.moving(now) | self.explorer.browse.settle(now) | self.explorer.full.moving(now) | self.explorer.full.settle(now) | springing | settling
     }
 
     pub(super) fn left_inset(&self) -> f32 {
+        // Under the list: the preview starts at the sidebar's edge (or the pane's, two side by side).
+        if self.preview_below() {
+            return self.band_span().0 + MARGIN; // the card's margin off the sidebar, as off the card beside a photo
+        }
         self.explorer_width() * self.slides.explorer.value()
+    }
+
+    /// A window's first frame shows the layout it ends at: browse mode, the preview open or closed, the explorer out,
+    /// none of them sliding there (a new window showed its preview, then closed it at once).
+    pub(super) fn settle_layout(&mut self) {
+        if !self.view_only && self.settings.explorer_visible && !self.browsing() {
+            self.explorer.browse.jump([1.0]);
+            self.explorer.focused = true;
+        }
+        let b = self.explorer.browse.target();
+        self.explorer.browse.jump(b);
+        let f = self.explorer.full.target();
+        self.explorer.full.jump(f);
+        let shown = self.explorer_shown();
+        self.slides.explorer.snap(shown);
+        self.layout_changed();
+    }
+
+    /// Browse mode puts the preview under the list: the explorer is the whole window, and the
+    /// preview slides up from the bottom of its list side (Space, the preview button, Alt+P), its top edge resizing it.
+    /// Not in fullscreen, and not for the card beside a photo.
+    pub(super) fn preview_below(&self) -> bool {
+        self.chrome() && self.explorer_shown() && self.browsing()
+    }
+
+    /// The list side's left edge: as last drawn, else where the sidebar would put it.
+    pub(super) fn side_edge(&self) -> f32 {
+        self.explorer.side_edge.unwrap_or_else(|| {
+            let side = if self.settings.sidebar_rail { super::explorer_view::RAIL_W } else { self.sidebar_w().clamp(super::explorer_view::SIDEBAR_MIN, super::explorer_view::SIDEBAR_MAX) };
+            self.explorer_rect().left + side + 1.0
+        })
+    }
+
+    /// The band under the list, left and right: the pane with the keys' (two side by side), else the sidebar's
+    /// edge to the window's.
+    pub(super) fn band_span(&self) -> (f32, f32) {
+        let (w, _) = self.size_dip();
+        self.explorer.band_span.unwrap_or_else(|| (self.side_edge(), w))
+    }
+
+    /// Off the window's right, what the band leaves to the other pane (with a margin), while it's under the left one.
+    pub(super) fn band_right_gap(&self) -> f32 {
+        if !self.preview_below() {
+            return 0.0;
+        }
+        let (w, _) = self.size_dip();
+        let r = self.band_span().1;
+        if r < w - 0.5 { w - r + MARGIN } else { 0.0 }
+    }
+
+    /// The pane the preview's band is cut out of, top and bottom: each pane has its own; one
+    /// pane, the window's height.
+    pub(super) fn band_room(&self) -> (f32, f32) {
+        let (_, h) = self.size_dip();
+        if self.preview_below() { self.explorer.band_room.unwrap_or((0.0, h)) } else { (0.0, h) }
+    }
+
+    /// The preview's full height under the list (its share of its pane, kept clear of both ends).
+    pub(super) fn preview_band_h(&self) -> f32 {
+        let h = self.band_h_in(self.settings.preview_h, self.band_room());
+        match self.explorer.preview_settle {
+            Some(s) if s.moving() => s.value(h).round(),
+            _ => h,
+        }
+    }
+
+    /// A preview's height under its list for its share of its pane (`room`, top and bottom).
+    pub(super) fn band_h_in(&self, share: f32, room: (f32, f32)) -> f32 {
+        let h = (room.1 - room.0).max(0.0);
+        // A pane lower than the window keeps its strip, buttons and a row or so of list above its band; the whole
+        // window's height, the title bar and `LIST_ABOVE_MIN`.
+        let (_, wh) = self.size_dip();
+        let keep = if h < wh - 1.0 { PANE_LIST_MIN } else { TITLE_H + LIST_ABOVE_MIN };
+        let max = (h - keep).max(PREVIEW_BAND_MIN);
+        // (A pane too low for the least band leaves its strip showing.)
+        (h * share).clamp(PREVIEW_BAND_MIN, max).min((h - super::tabstrip::STRIP_H).max(0.0)).round()
+    }
+
+    /// The top of the preview under the list, as much of it as has slid up (its pane's bottom while closed).
+    pub(super) fn preview_band_top(&self) -> f32 {
+        (self.band_room().1 - self.preview_band_h() * (1.0 - self.preview_gone())).round()
+    }
+
+    /// Its top edge's grip, while it's open under the list.
+    pub(super) fn preview_grip(&self) -> Option<D2D_RECT_F> {
+        if !self.preview_below() || self.preview_closed() {
+            return None;
+        }
+        let top = self.preview_band_top();
+        let (l, r) = self.band_span();
+        Some(rect(l, top - ui::GRIP / 2.0, (r - l).max(0.0), ui::GRIP))
+    }
+
+    /// The other columns' previews' top edges (open, beside this one's): their grips, lit on hover. True while one fades.
+    pub(super) fn draw_other_preview_grip(&mut self, g: &Gfx) -> bool {
+        let n = self.dual.as_ref().map_or(0, |d| d.bands.len());
+        for j in 0..n {
+            let open = self.dual.as_ref().is_some_and(|d| !d.bands[j].closed);
+            let Some(band) = self.band_rect(j).filter(|_| open && self.edit.is_none()) else { continue };
+            let Some(i) = self.dual.as_ref().and_then(|d| d.band_pane(j)) else { continue };
+            let grip = rect(band.left, band.top - ui::GRIP / 2.0, (band.right - band.left).max(0.0), ui::GRIP);
+            let hit = Hit::OtherPreviewGrip(i as u8);
+            self.hits.add(hit, grip);
+            let k = self.fades.hover(hit, self.hover == Some(hit));
+            ui::grip_line(g, rect(grip.left + 10.0, band.top - 1.0, (grip.right - grip.left - 20.0).max(0.0), 2.0), k, false);
+        }
+        self.fades.moving
+    }
+
+    /// Another preview's top edge pressed: its pane takes the keys (its grip is this one's now) and the drag starts.
+    pub(super) fn other_preview_grip_down(&mut self, i: u8, y: f32) {
+        self.focus_pane(i as usize);
+        self.render();
+        self.preview_grip_down(y);
+        self.pressed = Some(Hit::PreviewGrip);
+    }
+
+    /// The preview's top edge pressed: it follows the pointer until let go.
+    pub(super) fn preview_grip_down(&mut self, y: f32) {
+        self.explorer.preview_settle = None;
+        self.explorer.preview_drag = Some((y, self.settings.preview_h));
+    }
+
+    pub(super) fn preview_grip_move(&mut self, y: f32) {
+        let Some((y0, share0)) = self.explorer.preview_drag else { return };
+        let (top, bottom) = self.band_room();
+        let h = bottom - top;
+        if h <= 0.0 {
+            return;
+        }
+        let band = h * share0 - (y - y0);
+        // (Clamped as `band_h_in` clamps it, so the share can't run past where the band stops.)
+        let band = self.band_h_in(band / h, (top, bottom));
+        self.settings.preview_h = (band / h).clamp(0.1, 0.9);
+        self.layout_changed();
+        self.invalidate();
+    }
+
+    pub(super) fn preview_grip_up(&mut self) {
+        if self.explorer.preview_drag.take().is_some() {
+            settings::save(&self.settings);
+            self.invalidate();
+        }
+    }
+
+    /// Double-clicked: back to its default share.
+    pub(super) fn preview_grip_reset(&mut self) {
+        // It eases from where it is to its default, as the cards' edges do.
+        self.explorer.preview_drag = None;
+        self.explorer.preview_settle = Some(crate::motion::Settle::over(self.preview_band_h(), EDGE_SECS));
+        self.settings.preview_h = crate::settings::PREVIEW_H;
+        settings::save(&self.settings);
+        self.layout_changed();
+        self.invalidate();
+    }
+
+    /// Space in the explorer (browse mode): the preview opens on the row under the pointer, else the cursor's;
+    /// open, it closes, unless the pointer is over another file, which it shows instead.
+    pub(super) fn preview_space(&mut self) {
+        let hovered = match self.hover {
+            Some(Hit::ExplorerRow(vi)) => Some(vi),
+            _ => None,
+        };
+        let hovered_path = hovered.and_then(|vi| self.explorer.row(vi)).map(|r| r.path.clone());
+        let showing = self.current_path().map(Path::to_path_buf);
+        if !self.preview_closed() {
+            match (hovered, hovered_path) {
+                (Some(vi), Some(p)) if showing.as_deref().is_none_or(|s| !explorer::same_path(s, &p)) => self.explorer_pick(vi),
+                _ => self.toggle_preview(),
+            }
+            return;
+        }
+        if let Some(vi) = hovered {
+            // Picked while closed only selects: the cursor is then this row, which opening shows.
+            self.explorer_pick(vi);
+        }
+        self.toggle_preview();
     }
 
     /// Slid out to the left by however much of it is hidden.
@@ -892,14 +1461,120 @@ impl App {
         let v = self.viewport();
         let w = self.explorer_width();
         let dx = w * (1.0 - self.slides.explorer.value());
-        // Pulled or pushed at the sticky line (and bouncing off it), the whole card goes with it a little, not just
-        // its edge: its left side moves a third of the stretch.
-        let pull = self.explorer_stretch() * 0.33;
-        D2D_RECT_F { left: v.left + MARGIN - dx + pull, top: v.top + MARGIN, right: v.left + w - MARGIN - dx, bottom: v.bottom - MARGIN }
+        // Part of the window's side (Looker is a file explorer first): no margin on the left or at
+        // the bottom, only under the title bar and beside the photo. (Its left side used to move a third of a pull at
+        // the sticky line; attached to the window's edge it stays.)
+        // Up to the window's top too: its tabs are the title bar's row.
+        // The preview under the list: the explorer is the whole window (the preview is cut out of its list side).
+        if self.preview_below() {
+            let (ww, _) = self.size_dip();
+            return D2D_RECT_F { left: v.left - dx, top: 0.0, right: ww, bottom: self.size_dip().1 };
+        }
+        let mut right = v.left + w - MARGIN - dx;
+        // The preview closing: the explorer slides over it to the window's right edge.
+        let k = self.preview_gone();
+        if k > 0.0 {
+            let (ww, _) = self.size_dip();
+            right += (ww - right) * k;
+        }
+        // A Looker View window has a title bar row of its own across the window, and the toolbar
+        // under it across the window too, as the Store's Looker: the card starts a margin under the toolbar.
+        let top = if self.view_only && self.chrome() { self.cards_top() + MARGIN } else { 0.0 };
+        // And floats there as the info card does (2026-11-17, as the Store's Looker): a margin all round.
+        if self.view_only {
+            return D2D_RECT_F { left: v.left + MARGIN - dx, top, right, bottom: self.cards_bottom() };
+        }
+        D2D_RECT_F { left: v.left - dx, top, right, bottom: v.bottom }
+    }
+
+    /// How far the preview has gone: 0 beside the explorer, 1 closed (the explorer is the whole window).
+    pub(super) fn preview_gone(&self) -> f32 {
+        if !self.explorer_shown() {
+            return 0.0;
+        }
+        self.explorer.full.value(Instant::now())[0]
+    }
+
+    /// The preview is closed or closing.
+    pub(super) fn preview_closed(&self) -> bool {
+        self.explorer.full.target()[0] > 0.5
+    }
+
+    /// Fully closed: nothing of it is drawn (or hit).
+    pub(super) fn preview_hidden(&self) -> bool {
+        self.preview_closed() && self.preview_gone() >= 1.0
+    }
+
+    /// The preview follows the setting while browsing with the explorer out; the card (not browsing) always has it.
+    pub(super) fn sync_preview(&mut self) {
+        let to = (self.settings.preview_closed && self.browsing() && self.settings.explorer_visible) as u8 as f32;
+        if self.explorer.full.target()[0] == to {
+            return;
+        }
+        self.explorer.full.set([to], Instant::now());
+        if to > 0.5 {
+            // Nothing plays unseen; the keys are the explorer's.
+            if let Some(p) = self.player().filter(|p| p.playing()) {
+                p.set_playing(false);
+            }
+            self.explorer.focused = true;
+            self.hide_tooltip();
+        }
+        self.invalidate();
+    }
+
+    /// Closes the preview (the explorer takes the whole window, in browse mode) or opens it again, showing the row
+    /// with the cursor.
+    pub(super) fn toggle_preview(&mut self) {
+        // A Looker View window is all preview: nothing to close it to.
+        if self.view_only {
+            return;
+        }
+        let close = !self.preview_closed();
+        self.settings.preview_closed = close;
+        settings::save(&self.settings);
+        if close {
+            self.enter_browse();
+        }
+        self.sync_preview();
+        if !close {
+            self.preview_cursor();
+        }
+    }
+
+    /// Opening a file brings the preview back.
+    pub(super) fn reopen_preview(&mut self) {
+        if self.settings.preview_closed {
+            self.settings.preview_closed = false;
+            settings::save(&self.settings);
+            self.sync_preview();
+        }
+    }
+
+    /// The preview opened again: the cursor's row in it (rows picked while it was closed only selected).
+    fn preview_cursor(&mut self) {
+        let Some(r) = self.explorer.cursor.clone().and_then(|c| self.explorer.index_of(&c)).and_then(|vi| self.explorer.row(vi).cloned()) else { return };
+        if r.is_device() {
+            return;
+        }
+        match r.kind {
+            Kind::Image => self.open_file(r.path),
+            Kind::Other | Kind::Folder => self.show_placeholder(r.path),
+            Kind::Drive => {}
+        }
+        self.invalidate();
     }
 
     pub(super) fn toggle_explorer(&mut self) {
+        // An explorer window is the explorer: it never hides (only a Looker View window's card does).
+        if !self.view_only && self.settings.explorer_visible {
+            return;
+        }
         if self.viewer.current.is_none() && !self.home_explorer() {
+            return;
+        }
+        // With nothing open the explorer is all there is (no home page since 3.0.18.0): it stays.
+        if self.viewer.current.is_none() && self.settings.explorer_visible && !self.view_only {
             return;
         }
         self.settings.explorer_visible = !self.settings.explorer_visible;
@@ -920,9 +1595,9 @@ impl App {
             // it follows the photo only if the photo has moved to another folder since.
             let before = self.explorer.place.clone();
             self.explorer_follow();
-            // On the home page, with no photo to follow: the folder last listed, else This PC.
+            // With no photo to follow: where it was last.
             if self.explorer.place.is_none() {
-                let start = self.settings.visited.first().cloned().map_or(Place::Computer, Place::Folder);
+                let start = self.start_place();
                 self.explorer_go(start, true);
             }
             let stayed = match (&before, &self.explorer.place) {
@@ -933,41 +1608,114 @@ impl App {
                 self.relist(); // what changed while it was shut, and the watcher again
             }
         }
+        self.sync_preview();
         self.slide_panels();
     }
 
-    /// B: browse mode, the explorer across most of the window with the photo as a preview; B again (or
-    /// opening an image from it) goes back to the card.
-    pub(super) fn toggle_browse(&mut self) {
-        // The home page too (its browse button did nothing).
-        if self.viewer.current.is_none() && !self.home_explorer() {
+    /// Browse mode: the explorer across the window, the file as a preview under its list. An explorer window is
+    /// always in it and a Looker View window never is ("two different things"; Esc, Ctrl+B,
+    /// Ctrl+E, the card's edge, Edit and Open in the viewer used to take an explorer window out of it, into the
+    /// viewer's layout). So this only ever turns it on, in an explorer window.
+    pub(super) fn enter_browse(&mut self) {
+        if self.view_only || self.browsing() {
             return;
         }
-        let on = !self.browsing();
-        if on {
-            // Always the card's width plus the sidebar's, not where its edge was last dragged.
-            self.settings.browse_share = 0.0;
-        } else {
-            // And off, the card at its default width, not where it was last dragged.
-            self.settings.explorer_width = 0.0;
-            settings::save(&self.settings);
-        }
-        if on && !self.settings.explorer_visible {
+        // Always the card's width plus the sidebar's, not where its edge was last dragged.
+        self.settings.browse_share = 0.0;
+        if !self.settings.explorer_visible {
             self.toggle_explorer();
         }
-        self.explorer.browse.set([on as u8 as f32], Instant::now());
-        self.explorer.focused = on;
+        self.explorer.browse.set([1.0], Instant::now());
+        self.explorer.focused = true;
+        self.sync_preview();
         self.layout_changed();
+        self.update_restart();
     }
 
-    pub(super) fn leave_browse(&mut self) {
-        if self.browsing() {
-            self.explorer.browse.set([0.0], Instant::now());
-            self.settings.explorer_width = 0.0;
-            settings::save(&self.settings);
-            self.layout_changed();
+    /// What Windows starts again after a crash or a hang (`RegisterApplicationRestart`, once Looker has run a
+    /// minute): browse mode with the tabs as saved (`--explorer`), else the file showing. Explorer users lose
+    /// little, as tabs are saved on every navigation. Only the installed package: a dev or test run that
+    /// crashed must not come back (in front of a game).
+    pub(super) fn update_restart(&mut self) {
+        use windows::Win32::System::Recovery::{RESTART_NO_PATCH, RESTART_NO_REBOOT, RegisterApplicationRestart};
+        static LAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        if !crate::store::packaged() || std::env::var_os("LOOKER_NEW_INSTANCE").is_some() {
+            return;
+        }
+        let args = if self.browsing() {
+            "--explorer".to_string()
+        } else {
+            self.current_path().map(|p| format!("\"{}\"", p.display())).unwrap_or_default()
+        };
+        let Ok(mut last) = LAST.lock() else { return };
+        if last.as_deref() == Some(args.as_str()) {
+            return;
+        }
+        let wide: Vec<u16> = args.encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            let _ = RegisterApplicationRestart(windows::core::PCWSTR(wide.as_ptr()), RESTART_NO_PATCH | RESTART_NO_REBOOT);
+        }
+        *last = Some(args);
+    }
+
+    /// Opened as the file manager (`folderhandler.rs`: a folder or drive opened in Windows, or Win+E, with "Open
+    /// folders in Looker" on): browse mode, at the folder in a tab of its own (the tab already there brought to the
+    /// front). Win+E is a new tab at This PC while Looker runs; launching Looker, the tabs as they were left.
+    pub(super) fn open_as_explorer(&mut self, folder: Option<PathBuf>, running: bool) {
+        if self.dialog.is_some() {
+            self.dialog_choose(super::actions::Choice::Cancel);
+        }
+        self.make_way();
+        // Read first: restoring a second pane saves the tabs, the first's place still unset.
+        let start = self.start_place();
+        if !self.settings.explorer_visible {
+            self.toggle_explorer();
+        }
+        self.load_tabs();
+        match folder {
+            Some(f) => {
+                // The tab that has it, in whichever pane (the one "Show in folder" would pick), else a new one here.
+                if self.bring_folder_forward(&f) {
+                    if self.explorer.place.is_none() {
+                        self.explorer_go(Place::Folder(f), true);
+                    }
+                } else {
+                    self.new_tab(Some(Place::Folder(f)));
+                }
+            }
+            None if running => self.new_tab(Some(self.opening_place())),
+            None => {}
+        }
+        if self.explorer.place.is_none() {
+            self.explorer_go(start, true);
+        }
+        self.enter_browse();
+        self.explorer.focused = true;
+        self.update_restart();
+        self.invalidate();
+    }
+
+    /// Where the explorer opens with nothing to follow (Looker opens to the folder last viewed):
+    /// the front tab as saved (with Reopen your tabs on), else `opening_place`.
+    pub(super) fn start_place(&self) -> Place {
+        self.settings
+            .tabs
+            .get(self.settings.tab_active)
+            .filter(|_| self.settings.restore_tabs)
+            .and_then(|k| explorer::place_from_key(k))
+            .unwrap_or_else(|| self.opening_place())
+    }
+
+    /// Settings > General's "New windows and tabs open to": the folder last listed, This PC, or the
+    /// folder chosen (This PC when it's gone).
+    pub(super) fn opening_place(&self) -> Place {
+        match self.settings.start_at {
+            settings::StartAt::ThisPc => Place::Computer,
+            settings::StartAt::Folder => self.settings.start_folder.clone().filter(|f| f.is_dir()).map(Place::Folder).unwrap_or(Place::Computer),
+            settings::StartAt::Last => self.settings.visited.first().cloned().map(Place::Folder).unwrap_or(Place::Computer),
         }
     }
+
 
     /// After every navigation: moving into another folder lists it; within one folder the listing stays where
     /// the user took it, and the photo's row is highlighted (and scrolled to) when it is listed.
@@ -1025,7 +1773,7 @@ impl App {
         e.scroll = 0.0;
         e.anim = None;
         e.rename = None;
-        e.path_edit = None;
+        e.fade_path_edit();
         if e.field != Some(EField::Filter) {
             e.field = None;
         }
@@ -1046,11 +1794,20 @@ impl App {
     }
 
     pub(super) fn explorer_list(&mut self, place: Place, refresh: bool) {
+        // This pane's search still walking for the results being left (or refreshed) stops; another pane's goes on.
+        crate::search::stop_pane(self.explorer.pane_key());
+        if !refresh {
+            self.explorer.loading = Some(Instant::now());
+            self.explorer.error = None;
+            unsafe {
+                SetTimer(Some(self.hwnd), TIMER_LOADING, LOADING_MS, None);
+            }
+        }
         self.explorer.serial += 1;
         let serial = self.explorer.serial;
         let sort = self.explorer.look.sort;
         let group = self.explorer.look.group;
-        let deep = self.explorer.look.subfolders && self.explorer.look.layout == explorer::Layout::List && matches!(place, Place::Folder(_));
+        let deep = self.explorer.look.subfolders && self.explorer.look.layout != explorer::Layout::Columns && matches!(place, Place::Folder(_));
         let tagged = match &place {
             Place::Collection(c) => self.explorer.tags.in_collection(*c),
             _ => Vec::new(),
@@ -1060,8 +1817,8 @@ impl App {
         std::thread::Builder::new()
             .name("explorer".into())
             .spawn(move || {
-                let rows = explorer::list(&place, sort, group, &tagged, deep);
-                let ptr = Box::into_raw(Box::new(Listed { serial, place, rows, refresh, pane: None }));
+                let (rows, error) = explorer::list_checked(&place, sort, group, &tagged, deep);
+                let ptr = Box::into_raw(Box::new(Listed { serial, place, rows, refresh, pane: None, error }));
                 unsafe {
                     if PostMessageW(Some(HWND(hwnd as _)), explorer::WM_EXPLORER_LISTED, WPARAM(0), LPARAM(ptr as isize)).is_err() {
                         drop(Box::from_raw(ptr));
@@ -1072,6 +1829,7 @@ impl App {
     }
 
     pub(super) fn on_explorer_listed(&mut self, l: Listed) {
+        let _t = crate::trace::perf_on().then(|| PerfSpan(std::time::Instant::now(), "on_explorer_listed"));
         if let Some(id) = l.pane {
             self.on_column_listed(id, l.rows);
             return;
@@ -1080,27 +1838,70 @@ impl App {
             return; // superseded
         }
         self.explorer.cols.active_listed = true;
+        self.explorer.loading = None;
+        self.explorer.error = l.error.clone();
         // The covering file was renamed or deleted: the photo underneath comes back.
         if self.placeholder.as_ref().is_some_and(|p| !p.path.exists()) {
             self.placeholder = None;
             self.current_changed();
         }
         let mut rows = l.rows;
+        crate::mediahost::want_for(rows.iter().filter(|r| r.kind == Kind::Image).map(|r| r.path.as_path()));
+        let sized = self.fill_folder_sizes(&mut rows);
         if !self.explorer.look.other_files {
             rows.retain(|r| r.kind != Kind::Other);
         }
         let e = &mut self.explorer;
-        e.rows = rows;
-        // Selected rows that went (deleted, moved away) drop out of the selection.
-        let present: HashSet<String> = e.rows.iter().map(|r| explorer::norm(&r.path)).collect();
-        e.selected.retain(|k| present.contains(k));
+        // The old rows are freed on a thread of their own (100,000 of them took milliseconds).
+        let old = std::mem::replace(&mut e.rows, rows);
+        if old.len() > 2000 {
+            let _ = std::thread::Builder::new().name("drop-rows".into()).spawn(move || drop(old));
+        }
+        // Selected rows that went (deleted, moved away) drop out of the selection: a few looked for, a lot by key.
+        if e.selected.len() > 64 {
+            let present: HashSet<String> = e.rows.iter().map(|r| explorer::norm(&r.path)).collect();
+            e.selected.retain(|k| present.contains(k));
+        } else if !e.selected.is_empty() {
+            let rows = &e.rows;
+            e.selected.retain(|k| rows.iter().any(|r| explorer::same_path(&r.path, Path::new(k))));
+        }
+        // Sizes already known for some folders: by size, they take their places now.
+        if sized && (e.look.sort.field == crate::folder::SortField::Size || e.look.xsort.is_some_and(|(c, _)| c == ColKind::Size)) {
+            let (sort, group) = (e.look.sort, e.look.group);
+            e.resort(sort, group);
+        }
         e.refilter();
         if e.watcher.is_none() {
-            if let Place::Folder(f) = &l.place {
-                e.watcher = Watcher::start(f, self.hwnd, explorer::WM_EXPLORER_CHANGED, e.look.subfolders);
+            match &l.place {
+                Place::Folder(f) => e.watcher = Watcher::start_tagged(std::slice::from_ref(f), self.hwnd, explorer::WM_EXPLORER_CHANGED, e.look.subfolders, e.pane_key() as usize),
+                // The Recycle Bin: every drive's bin folder, so anything recycled anywhere (or emptied) shows.
+                Place::RecycleBin => {
+                    let bins: Vec<PathBuf> = explorer::drives_labelled(false).iter().map(|d| d.path.join("$Recycle.Bin")).filter(|b| b.exists()).collect();
+                    e.watcher = Watcher::start_tagged(&bins, self.hwnd, explorer::WM_EXPLORER_CHANGED, true, e.pane_key() as usize);
+                }
+                _ => {}
             }
         }
-        e.place = Some(l.place);
+        let searching = matches!(l.place, Place::Search(..));
+        e.place = Some(l.place.clone());
+        if let Place::Search(root, q) = &l.place {
+            let roots: Vec<PathBuf> = match &**root {
+                Place::Folder(f) => vec![f.clone()],
+                // This PC: every local drive (a mapped network drive is searched from inside it: walking a share is slow).
+                _ => {
+                    let drives = explorer::drives_labelled(false);
+                    let remote = explorer::network_drives_of(&drives);
+                    drives.into_iter().filter(|d| !remote.iter().any(|r| r.path == d.path)).map(|d| d.path).collect()
+                }
+            };
+            e.search = Some(SearchState { scanned: 0, done: false, capped: false, source: crate::search::Source::Walk });
+            // (A search tab kept from Looker Pro finds nothing in free Looker.)
+            if crate::licence::spot() {
+                crate::search::start(self.hwnd, e.serial as u64, roots, crate::search::Query::parse(q));
+            }
+        } else if !searching {
+            e.search = None;
+        }
         if let Some(p) = e.pending_rename.take() {
             if let Some(i) = e.index_of(&p) {
                 e.cursor = Some(p.clone());
@@ -1116,18 +1917,27 @@ impl App {
             // The open photo when it is listed here, else (after going up) the folder we came from.
             let came_from = e.came_from.take();
             let current = self.viewer.current.as_ref().map(|(p, _)| p.clone());
-            let target = [current, came_from].into_iter().flatten().find(|c| e.index_of(c).is_some());
+            let reveal = e.reveal_next.take();
+            let target = [reveal, current, came_from].into_iter().flatten().find(|c| e.index_of(c).is_some());
             e.reveal = target.as_deref().and_then(|t| e.index_of(t));
             if let Some(t) = &target {
                 e.selected = [explorer::norm(t)].into();
             }
             e.anchor = target.clone();
             e.cursor = target;
+        } else if let Some(r) = e.reveal_next.take().filter(|r| e.index_of(r).is_some()) {
+            // A tab brought forward re-lists as a refresh: "Show in folder" into a tab behind still selects its file
+            // (not the tab's old selection).
+            e.reveal = e.index_of(&r);
+            e.selected = [explorer::norm(&r)].into();
+            e.anchor = Some(r.clone());
+            e.cursor = Some(r);
         } else if let Some(c) = e.cursor.clone() {
             if e.index_of(&c).is_none() {
                 e.cursor = None;
             }
         }
+        self.refresh_filter_menu();
         self.invalidate();
     }
 
@@ -1135,22 +1945,95 @@ impl App {
     /// already left only re-lists the current one, which is harmless.)
     pub(super) fn on_explorer_changed(&mut self) {
         if self.explorer.watcher.is_some() {
+            let since = *self.explorer.change_due.get_or_insert_with(Instant::now);
+            // A very big folder waits longer for the burst to settle: each re-list reads it all again.
+            let k = if self.explorer.rows.len() > 20_000 { 4 } else { 1 };
             unsafe {
-                SetTimer(Some(self.hwnd), TIMER_EXPLORER, REFRESH_MS, None);
+                SetTimer(Some(self.hwnd), TIMER_EXPLORER, settle_wait(since, REFRESH_MS * k, REFRESH_MAX_MS * k), None);
             }
         }
     }
 
-    pub(super) fn explorer_refresh(&mut self) {
+    /// The folder showing changed on disk (its watcher, once the burst settles): only it lists again, and the
+    /// sidebar's open trees of it. Not the drives, the other columns or every tree, as F5 does: a folder that
+    /// changes all the time (a download, a log) held the UI thread ~50 ms every 150 ms re-reading the drives
+    /// (measured 2026-11-16).
+    /// The changes timer: each pane whose folder changed lists again.
+    pub(super) fn explorer_changed_due(&mut self) {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_EXPLORER);
         }
+        if self.explorer.change_due.take().is_some() {
+            self.explorer_changed();
+        }
+        let n = self.dual.as_ref().map_or(0, |d| d.parked.len());
+        for i in 0..n {
+            if self.dual.as_ref().is_some_and(|d| d.parked.get(i).is_some_and(|p| p.ex.change_due.is_some())) {
+                self.with_parked(i, |a| {
+                    a.explorer.change_due = None;
+                    a.explorer_changed();
+                });
+            }
+        }
+    }
+
+    pub(super) fn explorer_changed(&mut self) {
+        self.settle_changes();
+        let Some(p) = self.explorer.place.clone() else { return };
+        if let Place::Folder(f) = &p {
+            let n = explorer::norm(f);
+            self.explorer.children.retain(|k, _| k.split_once(':').is_none_or(|(_, rest)| rest != n));
+            self.explorer.side_gen += 1;
+        }
+        self.explorer_list(p, true);
+    }
+
+    /// This pane's folder no longer waits on the changes timer (it's listing again). The timer is every pane's,
+    /// so it stops only when no other pane still waits on it: a file operation's refresh of the pane with the keys
+    /// used to stop it under a change the other pane's watcher had just reported, and that pane never listed again
+    /// (a file dragged into the other pane didn't show there).
+    fn settle_changes(&mut self) {
+        self.explorer.change_due = None;
+        if !self.dual.as_ref().is_some_and(|d| d.parked.iter().any(|p| p.ex.change_due.is_some())) {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_EXPLORER);
+            }
+        }
+    }
+
+    /// Every other pane showing a folder (one its watcher can see change) lists it again, its columns too: a file
+    /// operation's end shows what came and went in each pane at once, not after a watcher's settling time.
+    fn relist_other_panes(&mut self) {
+        // (Not from inside another pane's turn: `with_parked` nests poorly, and that pane's own work asked for it.)
+        if self.other_band {
+            return;
+        }
+        let n = self.dual.as_ref().map_or(0, |d| d.parked.len());
+        for i in 0..n {
+            if self.dual.as_ref().is_some_and(|d| d.parked.get(i).is_some_and(|p| p.ex.watcher.is_some())) {
+                self.with_parked(i, |a| {
+                    a.explorer_changed();
+                    a.columns_refresh();
+                });
+            }
+        }
+    }
+
+    /// F5, and the end of each file operation: this pane, its columns, trees and drives read again, and the other
+    /// panes' folders.
+    pub(super) fn explorer_refresh(&mut self) {
+        self.relist_other_panes();
+        self.settle_changes();
         if let Some(p) = self.explorer.place.clone() {
             self.explorer_list(p, true);
         }
         self.columns_refresh();
-        // The open trees list their folders again too, and the drives are read again.
+        // The open trees list their folders again too, and the drives are read again (not taken from another
+        // window's last read).
         self.explorer.places = None;
+        self.explorer.side_gen += 1;
+        PLACES_READ.with(|p| *p.borrow_mut() = None);
+        crate::drivespace::refresh();
         self.explorer.children.remove(NET_KEY);
         let open: Vec<String> = self.explorer.expanded.iter().cloned().collect();
         for k in open {
@@ -1200,6 +2083,7 @@ impl App {
 
     /// Opens a file from the card: an index jump when it is in the open folder, else a full open.
     pub(super) fn open_file(&mut self, path: PathBuf) {
+        self.reopen_preview();
         let at = self.viewer.listing.as_ref().and_then(|l| l.images.iter().position(|e| explorer::same_path(&e.path, &path)));
         // Back onto the image the placeholder covered: no navigation happens, so announce it again.
         let reshow = self.placeholder.take().is_some();
@@ -1226,9 +2110,7 @@ impl App {
             let t = m.last_write_time();
             FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 }
         });
-        unsafe {
-            let _ = SetWindowTextW(self.hwnd, &HSTRING::from(format!("{} - Looker", file_name(&path))));
-        }
+        self.file_title(&path);
         // The explorer's cursor follows it, as it follows the photo (`explorer_follow`).
         if let Some(i) = self.explorer.index_of(&path) {
             self.explorer.cursor = Some(path.clone());
@@ -1266,7 +2148,19 @@ impl App {
     pub(super) fn view_for(&self, place: &Place) -> explorer::View {
         match explorer::saved_for(&self.settings.views, &explorer::view_key(place)) {
             Some(i) => self.settings.views[i].view.clone(),
-            None => self.settings.default_view(),
+            None => {
+                let mut v = self.settings.default_view();
+                // Search results show the folder each is in.
+                if matches!(place, Place::Search(..)) && !v.columns.iter().any(|(c, _)| *c == ColKind::Parent) {
+                    v.columns.insert(1.min(v.columns.len()), (ColKind::Parent, 160.0));
+                }
+                // The Recycle Bin shows where each item came from (its Original location), as Explorer's does.
+                if *place == Place::RecycleBin && !v.columns.iter().any(|(c, _)| *c == ColKind::Parent) {
+                    let at = v.columns.iter().position(|(c, _)| *c == ColKind::Modified).map_or(v.columns.len(), |i| i + 1);
+                    v.columns.insert(at, (ColKind::Parent, 200.0));
+                }
+                v
+            }
         }
     }
 
@@ -1282,8 +2176,19 @@ impl App {
         if e.look.subfolders != v.subfolders {
             e.watcher = None;
         }
-        // The layout is the tab's, not the place's.
-        v.layout = e.look.layout;
+        // Columns is the tab's own; any other layout is the place's, as the rest of its view (2026-11-21; from
+        // 2026-11-12 every layout was the tab's).
+        if e.look.layout == explorer::Layout::Columns {
+            v.layout = explorer::Layout::Columns;
+        } else if v.layout == explorer::Layout::Columns {
+            v.layout = explorer::Layout::List;
+        }
+        // A date column at the old fixed width was never sized: its date format's width (two-digit year...).
+        for col in v.columns.iter_mut() {
+            if col.0.is_date() && col.1 == explorer::DATE_W_STOCK {
+                col.1 = explorer::date_width();
+            }
+        }
         e.look = v;
     }
 
@@ -1302,10 +2207,20 @@ impl App {
         settings::save(&self.settings);
     }
 
+    /// The view showing, as `place` keeps it: Columns is a tab's own, never a place's layout, so in column view the
+    /// place keeps the layout it has.
+    pub(super) fn look_to_keep(&self, place: &Place) -> explorer::View {
+        let mut v = self.explorer.look.clone();
+        if v.layout == explorer::Layout::Columns {
+            v.layout = self.view_for(place).layout;
+        }
+        v
+    }
+
     /// The view changed: kept for the place showing, and the viewer re-sorts if it's showing that folder.
     pub(super) fn store_view(&mut self) {
         let Some(place) = self.view_place() else { return };
-        let v = self.explorer.look.clone();
+        let v = self.look_to_keep(&place);
         self.save_view_for(&place, v);
         self.sync_viewer_sort();
     }
@@ -1377,6 +2292,253 @@ impl App {
         self.relist();
     }
 
+    /// The empty list's "Sign in…": Windows' credential prompt for the share, then the folder read again.
+    pub(super) fn explorer_sign_in(&mut self) {
+        let Some(share) = self.explorer.folder().as_deref().and_then(explorer::share_root) else { return };
+        let owner = self.hwnd.0 as isize;
+        crate::fileops::spawn(self.hwnd, true, move || crate::fileops::Done::SignedIn(explorer::sign_in(owner, &share)));
+    }
+
+    pub(super) fn on_signed_in(&mut self, r: Result<bool, String>) {
+        match r {
+            Ok(true) => {
+                if let Some(p) = self.explorer.place.clone() {
+                    self.explorer_list(p, false);
+                }
+            }
+            Ok(false) => {}
+            Err(why) => self.show_toast(format!("Couldn't sign in: {why}"), false),
+        }
+    }
+
+    /// Where pasted, dropped and new things go in the place showing: its folder, or a phone's folder (the shell's
+    /// name for it, which the copy engine takes as a path).
+    pub(super) fn write_dest(&self) -> Option<PathBuf> {
+        match &self.explorer.place {
+            Some(Place::Shell(chain)) => chain.last().map(|(p, _)| PathBuf::from(p)),
+            _ => self.explorer.folder(),
+        }
+    }
+
+    /// Where a folder row leads: its folder, or on a phone or camera (and This PC's device rows) the device's folder.
+    pub(super) fn row_place(&self, r: &Row) -> Place {
+        if r.is_device() {
+            let mut chain = match &self.explorer.place {
+                Some(Place::Shell(c)) => c.clone(),
+                _ => Vec::new(),
+            };
+            chain.push((r.path.to_string_lossy().into_owned(), r.name.clone()));
+            return Place::Shell(chain);
+        }
+        Place::Folder(r.path.clone())
+    }
+
+    pub(super) fn on_fetched(&mut self, r: Result<(PathBuf, PathBuf), String>) {
+        match r {
+            Ok((item, file)) => {
+                self.explorer.device_open = Some((file.clone(), item));
+                self.open_file(file);
+                // The next picture comes off the device ahead of ← / → (`device_step`).
+                self.device_prefetch(1);
+            }
+            Err(why) => self.show_toast(format!("Couldn't copy it from the device: {why}"), false),
+        }
+    }
+
+    /// The phone's pictures in the list's order, and where the one open is among them.
+    fn device_pictures(&self, showing: bool) -> Option<(Vec<usize>, usize)> {
+        let (file, item) = self.explorer.device_open.as_ref()?;
+        if showing && !self.current_path().is_some_and(|c| explorer::same_path(c, file)) {
+            return None;
+        }
+        let pics: Vec<usize> = (0..self.explorer.view.len()).filter(|&vi| self.explorer.row(vi).is_some_and(|r| r.is_device() && r.kind == Kind::Image)).collect();
+        let at = pics.iter().position(|&vi| self.explorer.row(vi).is_some_and(|r| explorer::same_path(&r.path, item)))?;
+        Some((pics, at))
+    }
+
+    /// ← / → on a phone's picture: the one before or after it in the phone folder's list (copied off as it's
+    /// reached). False when the photo open isn't a phone's.
+    pub(super) fn device_step(&mut self, delta: isize) -> bool {
+        let Some((pics, at)) = self.device_pictures(true) else { return false };
+        let n = pics.len() as isize;
+        if n >= 2 {
+            let to = ((at as isize + delta) % n + n) % n;
+            self.explorer_pick(pics[to as usize]);
+        }
+        true
+    }
+
+    /// Copies the picture `delta` from the open one off the device in the background (into the same temporary folder,
+    /// where `fetch` finds it ready).
+    fn device_prefetch(&mut self, delta: isize) {
+        // (Right after opening, the viewer may not show it yet.)
+        let Some((pics, at)) = self.device_pictures(false) else { return };
+        let n = pics.len() as isize;
+        if n < 2 {
+            return;
+        }
+        let Some(r) = self.explorer.row(pics[((at as isize + delta) % n + n) as usize % n as usize]).cloned() else { return };
+        let Some(dir) = self.explorer.device_open.as_ref().and_then(|(f, _)| f.parent().map(Path::to_path_buf)) else { return };
+        let parsing = r.path.to_string_lossy().into_owned();
+        let _ = std::thread::Builder::new().name("device-prefetch".into()).spawn(move || {
+            let _ = crate::shellplace::fetch(&parsing, &r.name, &dir);
+        });
+    }
+
+    /// Runs one of the Recycle Bin's operations on an STA thread (the shell may ask about a name clash).
+    pub(super) fn bin_op(&mut self, what: &'static str, op: impl FnOnce(isize) -> Result<(), String> + Send + 'static) {
+        let owner = self.hwnd.0 as isize;
+        crate::fileops::spawn(self.hwnd, true, move || crate::fileops::Done::BinDone { what, result: op(owner) });
+    }
+
+    pub(super) fn bin_restore(&mut self, files: Vec<PathBuf>) {
+        if !files.is_empty() {
+            self.bin_op("restore", move |owner| crate::shellplace::restore(&files, owner));
+        }
+    }
+
+    pub(super) fn ask_delete_forever(&mut self, files: Vec<PathBuf>) {
+        let n = files.len();
+        if n == 0 {
+            return;
+        }
+        let name = self.explorer.rows.iter().find(|r| files.first().is_some_and(|f| explorer::same_path(f, &r.path))).map(|r| r.name.clone()).unwrap_or_default();
+        let body = if n == 1 { format!("Delete \u{201C}{name}\u{201D} for good? This can't be undone.") } else { format!("Delete these {n} items for good? This can't be undone.") };
+        let buttons = vec![ui::DialogButton::new("Delete", super::actions::Choice::Confirm), ui::DialogButton::new("Cancel", super::actions::Choice::Cancel)];
+        self.open_dialog_ui(super::actions::DialogKind::DeleteForever(files), ui::Dialog::new("Delete permanently".into(), body, buttons, 1, true));
+    }
+
+    pub(super) fn ask_empty_bin(&mut self) {
+        let body = "Delete everything in the Recycle Bin for good? This can't be undone.".to_string();
+        let buttons = vec![ui::DialogButton::new("Empty", super::actions::Choice::Confirm), ui::DialogButton::new("Cancel", super::actions::Choice::Cancel)];
+        self.open_dialog_ui(super::actions::DialogKind::EmptyBin, ui::Dialog::new("Empty Recycle Bin".into(), body, buttons, 1, true));
+    }
+
+    pub(super) fn on_bin_done(&mut self, what: &'static str, result: Result<(), String>) {
+        match (what, result) {
+            ("restore", Ok(())) => self.show_toast("Restored", false),
+            ("delete", Ok(())) => self.show_toast("Deleted for good", false),
+            ("empty", Ok(())) => self.show_toast("Emptied the Recycle Bin", false),
+            (_, Ok(())) => {}
+            (_, Err(why)) => self.show_toast(format!("Couldn't {what}: {why}"), false),
+        }
+        self.explorer_refresh();
+    }
+
+    /// Where Enter in the filter searches: the folder showing, This PC (every drive), or a search's own place again.
+    pub(super) fn searchable_root(&self) -> Option<Place> {
+        match self.explorer.place.as_ref()? {
+            Place::Folder(f) if !explorer::is_server(f) => Some(Place::Folder(f.clone())),
+            Place::Computer => Some(Place::Computer),
+            Place::Search(root, _) => Some((**root).clone()),
+            _ => None,
+        }
+    }
+
+    /// Enter in the filter: its words searched for under the place showing, the results a place of their own (Back
+    /// returns), the words kept in the filter (its field words, `camera:` and the like, then narrow the results).
+    pub(super) fn explorer_search(&mut self) {
+        let Some(root) = self.searchable_root() else { return };
+        let q = self.explorer.filter.edit.text().trim().to_string();
+        if q.is_empty() {
+            return;
+        }
+        // Pro's: free Looker never gets here (Enter in the filter doesn't search there, and offers nothing).
+        if !crate::licence::pro() {
+            return;
+        }
+        if crate::search::Query::parse(&q).is_empty() {
+            self.show_toast("Type part of a name, ext:jpg or kind:picture to search for", false);
+            return;
+        }
+        self.explorer_go(Place::Search(Box::new(root), q.clone()), true);
+        self.explorer.filter.edit = crate::textedit::TextEdit::new(&q);
+        self.explorer.refilter();
+        self.invalidate();
+    }
+
+    /// A batch of results for the search showing.
+    pub(super) fn on_search_batch(&mut self, b: crate::search::Batch) {
+        let e = &mut self.explorer;
+        if b.serial != e.serial as u64 || !matches!(e.place, Some(Place::Search(..))) {
+            return;
+        }
+        if let Some(s) = e.search.as_mut() {
+            s.scanned = b.scanned;
+            s.done = b.done;
+            s.capped = b.capped;
+            s.source = b.source;
+        }
+        if !b.rows.is_empty() {
+            // Shown at once when they're the first; after that sorted in with the next batches (`resort_soon`): a
+            // full sort and filter per 120 ms batch, up to 50,000 rows, held the UI more and more as they came.
+            let first = e.rows.is_empty();
+            e.rows.extend(b.rows);
+            if first {
+                let (sort, group) = (e.look.sort, e.look.group);
+                e.resort(sort, group);
+            } else {
+                e.resort_due = true;
+                self.resort_soon();
+            }
+        }
+        self.invalidate();
+    }
+
+    /// Sorts and filters again what streamed in (`resort_due`, `filter_due`), on `TIMER_RESORT`: after 100 ms, or
+    /// four times as long as the last pass took, so a big list spends at most a fifth of the time sorting.
+    pub(super) fn resort_soon(&mut self) {
+        if self.resort_timer {
+            return;
+        }
+        self.resort_timer = true;
+        let wait = (self.resort_cost * 4).max(std::time::Duration::from_millis(100));
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_RESORT, wait.as_millis().min(2000) as u32, None);
+        }
+    }
+
+    /// `TIMER_RESORT`: every pane's list that has batches waiting.
+    pub(super) fn on_resort_timer(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_RESORT);
+        }
+        self.resort_timer = false;
+        let t = std::time::Instant::now();
+        let pass = |e: &mut Explorer| {
+            if std::mem::take(&mut e.resort_due) {
+                e.filter_due = false;
+                let (sort, group) = (e.look.sort, e.look.group);
+                e.resort(sort, group);
+            } else if std::mem::take(&mut e.filter_due) {
+                e.filter_view();
+            }
+        };
+        pass(&mut self.explorer);
+        for o in self.dual.as_mut().map_or(&mut [][..], |d| &mut d.parked[..]).iter_mut().map(|p| &mut p.ex) {
+            pass(o);
+        }
+        self.resort_cost = t.elapsed();
+        self.invalidate();
+    }
+
+    /// Hidden files, for every folder: the list, the trees and the columns read again.
+    pub(super) fn toggle_hidden(&mut self) {
+        self.settings.explorer_hidden = !self.settings.explorer_hidden;
+        settings::save(&self.settings);
+        explorer::set_show_hidden(self.settings.explorer_hidden);
+        self.hidden_changed();
+    }
+
+    /// Hidden files were switched (here or in another window): what shows reads again.
+    pub(super) fn hidden_changed(&mut self) {
+        self.explorer.children.retain(|k, _| k == NET_KEY);
+        self.explorer.side_gen += 1;
+        self.relist();
+        self.columns_refresh();
+        self.invalidate();
+    }
+
     pub(super) fn set_explorer_group(&mut self, g: Group) {
         if self.explorer.look.group != g {
             self.explorer.look.group = g;
@@ -1387,7 +2549,8 @@ impl App {
         }
     }
 
-    /// The rows' height, in rows (taller rows show bigger thumbnails); the cursor's row stays in view.
+    /// The rows' height, in rows (taller rows show bigger thumbnails); the cursor's row stays in view. Ctrl+wheel's
+    /// Details steps (the view menu's Height stepper went in 3.1.74.0).
     pub(super) fn set_row_height(&mut self, h: u8) {
         let h = h.clamp(1, explorer::HEIGHT_MAX);
         if self.explorer.look.height != h {
@@ -1446,15 +2609,15 @@ impl App {
     /// that needs; the viewer follows.
     fn readopt_view(&mut self, place: &Place) {
         let mut nv = self.view_for(place);
-        nv.layout = self.explorer.look.layout;
+        // (Column view stays: it's the tab's. Another layout is the place's, and simply changes.)
+        if self.explorer.look.layout == explorer::Layout::Columns {
+            nv.layout = explorer::Layout::Columns;
+        }
         if nv != self.explorer.look {
             let relist = nv.subfolders != self.explorer.look.subfolders || nv.other_files != self.explorer.look.other_files;
             let resort = nv.group != self.explorer.look.group || nv.sort != self.explorer.look.sort || nv.xsort != self.explorer.look.xsort;
-            let layout = nv.layout != self.explorer.look.layout;
             self.adopt_view(nv);
-            if layout {
-                self.columns_reset(true);
-            } else if resort {
+            if resort {
                 self.columns_refresh();
             }
             self.animate_columns();
@@ -1471,10 +2634,10 @@ impl App {
     pub(super) fn confirm_default_view(&mut self) {
         let n = self.settings.views.iter().filter(|v| v.scope != explorer::Scope::Off).count();
         let body = if n == 0 {
-            "Every folder without a view of its own shows this one: its columns, sort, row height and where the folders go.".to_string()
+            "Every folder without a view of its own shows this one: its layout, columns, sort, row height and where the folders go.".to_string()
         } else {
             format!(
-                "Every folder shows this view: its columns, sort, row height and where the folders go. The {n} saved {} replaced, so every folder uses the new default.",
+                "Every folder shows this view: its layout, columns, sort, row height and where the folders go. The {n} saved {} replaced, so every folder uses the new default.",
                 if n == 1 { "view is" } else { "views are" }
             )
         };
@@ -1484,7 +2647,10 @@ impl App {
 
     /// Save as default, confirmed: the view showing becomes the default and every saved view goes.
     pub(super) fn set_default_view(&mut self) {
-        let v = self.explorer.look.clone();
+        let v = match self.view_place() {
+            Some(p) => self.look_to_keep(&p),
+            None => self.explorer.look.clone(),
+        };
         self.settings.set_default_view(&v);
         self.settings.views.clear();
         settings::save(&self.settings);
@@ -1513,6 +2679,41 @@ impl App {
     /// The cursor onto view row `vi`, selecting it alone; images open, other files cover the photo.
     pub(super) fn explorer_pick(&mut self, vi: usize) {
         let Some(r) = self.explorer.row(vi).cloned() else { return };
+        // With the preview closed a pick only selects (double-click or Enter opens it, and the preview with it).
+        if self.preview_closed() {
+            let e = &mut self.explorer;
+            e.cursor = Some(r.path.clone());
+            e.anchor = Some(r.path.clone());
+            e.selected = [explorer::norm(&r.path)].into();
+            e.reveal = Some(vi);
+            self.invalidate();
+            return;
+        }
+        // A phone's file: copied to a temporary folder first, then opened (`on_fetched`).
+        if r.is_device() && !r.is_folder() {
+            let e = &mut self.explorer;
+            e.cursor = Some(r.path.clone());
+            e.anchor = Some(r.path.clone());
+            e.selected = [explorer::norm(&r.path)].into();
+            e.reveal = Some(vi);
+            let parsing = r.path.to_string_lossy().into_owned();
+            let dir = std::env::temp_dir().join("looker-device").join(format!("{:016x}", {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                r.path.parent().hash(&mut h);
+                h.finish()
+            }));
+            let name = r.name.clone();
+            let cached = dir.join(&name).exists();
+            if !cached {
+                self.show_toast(format!("Copying {name} from the device\u{2026}"), false);
+            }
+            crate::fileops::spawn(self.hwnd, false, move || {
+                crate::fileops::Done::Fetched(crate::shellplace::fetch(&parsing, &name, &dir).map(|p| (PathBuf::from(parsing), p)))
+            });
+            self.invalidate();
+            return;
+        }
         let e = &mut self.explorer;
         e.cursor = Some(r.path.clone());
         e.anchor = Some(r.path.clone());
@@ -1574,17 +2775,99 @@ impl App {
         self.invalidate();
     }
 
-    /// Double-click (or Enter): a folder lists; an image opens and, from browse mode, the viewer comes back.
+    /// Double-click (or Enter): a folder lists; a file Looker shows opens in a Looker View window of its own (in a
+    /// viewer window's card, or with Settings' Open files in the preview, in this window's preview); any other file
+    /// opens with Windows.
     pub(super) fn explorer_double_click(&mut self, vi: usize) {
         let Some(r) = self.explorer.row(vi).cloned() else { return };
         if r.is_folder() && self.columns_on() {
             self.explorer_pick(vi);
             self.column_right();
         } else if r.is_folder() {
-            self.explorer_go(Place::Folder(r.path), true);
+            let place = self.row_place(&r);
+            self.explorer_go(place, true);
+        } else if (r.kind == Kind::Other || (!self.view_only && r.kind == Kind::Image && !crate::shellverbs::opens_in_looker(&r.path))) && !r.is_device() && self.explorer.place != Some(Place::RecycleBin) {
+            // A file Looker doesn't show opens as in File Explorer: a program runs, a document
+            // opens in its app; a shortcut to a folder goes there in Looker. So does one Looker shows whose type
+            // another app is the default for (a .wav set to open in VEIL Transient). The row is picked, the preview left be.
+            let e = &mut self.explorer;
+            e.cursor = Some(r.path.clone());
+            e.anchor = Some(r.path.clone());
+            e.selected = [explorer::norm(&r.path)].into();
+            e.reveal = Some(vi);
+            match crate::shellverbs::link_target(&r.path).filter(|t| t.is_dir()) {
+                Some(dir) => self.explorer_go(Place::Folder(dir), true),
+                None => {
+                    crate::shellverbs::open_default(self.hwnd, &r.path);
+                    self.explorer.launch = Some((r.path.clone(), std::time::Instant::now()));
+                    crate::trace::watch_burst();
+                }
+            }
+            self.invalidate();
+        } else if !self.view_only && !self.settings.open_in_preview && r.kind == Kind::Image && !r.is_device() && self.explorer.place != Some(Place::RecycleBin) {
+            // A new Looker View window each time, the whole window the file's; the explorer and its
+            // preview are left as they are (a click previews). The row bursts as it opens, as a file Windows opens does.
+            let e = &mut self.explorer;
+            e.cursor = Some(r.path.clone());
+            e.anchor = Some(r.path.clone());
+            e.selected = [explorer::norm(&r.path)].into();
+            e.reveal = Some(vi);
+            // The burst first (it never showed), the window a moment later (`viewer_open_due`).
+            self.explorer.launch = Some((r.path.clone(), std::time::Instant::now()));
+            crate::trace::watch_burst();
+            if crate::motion::enabled() {
+                if let Some((earlier, _)) = self.viewer_due.replace((r.path.clone(), std::time::Instant::now())) {
+                    self.open_viewer_window(earlier);
+                }
+                // Its device and decodes start now, on threads (the burst froze while the window was made).
+                self.prepare_viewer_window(&r.path);
+                unsafe {
+                    SetTimer(Some(self.hwnd), TIMER_VIEWER_OPEN, VIEWER_OPEN_MS, None);
+                }
+            } else {
+                self.open_viewer_window(r.path.clone());
+            }
+            self.invalidate();
         } else {
-            // Browse mode stays as it is (it used to drop back to the card).
+            // Browse mode stays as it is (it used to drop back to the card). A closed preview
+            // opens again with it. (A viewer window's card, Open files in the preview, a phone's file, the Recycle
+            // Bin's.)
+            self.reopen_preview();
             self.explorer_pick(vi);
+        }
+    }
+
+    /// The Looker View window a row's double-click asked for, now its burst has had a moment (`TIMER_VIEWER_OPEN`).
+    pub(super) fn viewer_open_due(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_VIEWER_OPEN);
+        }
+        if let Some((file, _)) = self.viewer_due.take() {
+            self.open_viewer_window(file);
+        }
+    }
+
+    /// The row's Looker View window has just been made (hidden, before the burst drew): the burst and the wait to
+    /// show the window start now.
+    pub(super) fn restart_launch_clock(&mut self) {
+        let now = std::time::Instant::now();
+        if let Some(l) = self.explorer.launch.as_mut() {
+            l.1 = now;
+        }
+        if let Some(d) = self.viewer_due.as_mut() {
+            d.1 = now;
+            unsafe {
+                SetTimer(Some(self.hwnd), TIMER_VIEWER_OPEN, VIEWER_OPEN_MS, None);
+            }
+        }
+        self.invalidate();
+    }
+
+    /// After each frame: the Looker View window asked for opens once its row's burst has shown for `VIEWER_OPEN_MS`.
+    /// The burst's frames keep the message queue busy, which holds the timer off (it's only the fallback).
+    pub(super) fn viewer_open_check(&mut self) {
+        if self.viewer_due.as_ref().is_some_and(|(_, at)| at.elapsed().as_millis() as u32 >= VIEWER_OPEN_MS) {
+            self.viewer_open_due();
         }
     }
 
@@ -1614,28 +2897,13 @@ impl App {
         }
     }
 
-    /// A character typed while the explorer has the keys, as Windows' File Explorer takes them:
-    /// the first row whose name starts with what's been typed in the last second; the same letter again steps to
-    /// the next one starting with it. (The app's own keys all take Ctrl, so every letter is free for this.)
-    pub(super) fn explorer_type_ahead(&mut self, c: char) {
-        let now = Instant::now();
-        let fresh = self.explorer.ahead.1.is_none_or(|t| now.duration_since(t) > std::time::Duration::from_millis(1000));
-        let c = c.to_lowercase().collect::<String>();
-        let prefix = if fresh { c.clone() } else { format!("{}{c}", self.explorer.ahead.0) };
-        self.explorer.ahead = (prefix.clone(), Some(now));
-        let n = self.explorer.view.len();
-        if n == 0 {
-            return;
-        }
-        // One letter over and over cycles through that letter; a longer prefix narrows from where the cursor is.
-        let repeat = prefix.chars().count() > 1 && prefix.chars().all(|x| prefix.starts_with(x));
-        let (find, step) = if repeat || fresh { (c, 1) } else { (prefix, 0) };
-        let at = self.explorer.cursor.as_deref().and_then(|p| self.explorer.index_of(p));
-        let start = at.map_or(0, |i| (i + step) % n);
-        let hit = (0..n).map(|k| (start + k) % n).find(|&i| self.explorer.rows[self.explorer.view[i]].name.to_lowercase().starts_with(&find));
-        if let Some(i) = hit {
-            self.explorer_pick(i);
-        }
+    /// A letter or digit typed while the list has the keys starts the filter with it, in place of any filter text
+    /// (no Ctrl+F needed). It jumped to the first row starting with it before, as File Explorer's
+    /// type-ahead (2026-11-10). Once the filter has the keys, every character goes to it.
+    pub(super) fn explorer_type_to_filter(&mut self, unit: u16) {
+        self.explorer.filter.edit.select_all();
+        self.explorer_focus_field(EField::Filter);
+        self.explorer_char(unit);
     }
 
     /// Enter: list the folder under the cursor, or open its file. False when there's nothing to do.
@@ -1658,8 +2926,6 @@ impl App {
         if self.explorer.selected.len() > 1 {
             let keep = self.explorer.cursor.clone();
             self.explorer.selected = keep.iter().map(|p| explorer::norm(p)).collect();
-        } else if self.browsing() {
-            self.leave_browse();
         } else {
             self.explorer.focused = false;
         }
@@ -1669,6 +2935,7 @@ impl App {
 
     /// "Open folder" from a folder's menu: open it in the viewer (its first image), as File > Open folder would.
     pub(super) fn open_folder(&mut self, folder: PathBuf) {
+        self.reopen_preview();
         self.pending_folder = Some(folder.clone());
         self.pending_cover = None;
         self.list_folder_async(folder);
@@ -1678,7 +2945,14 @@ impl App {
         let e = &mut self.explorer;
         let (now, _) = e.scroll_now();
         let target = e.anim.map_or(e.scroll, |(_, to, _)| to);
-        let to = (target - delta / 120.0 * SCROLL_STEP).clamp(0.0, e.max_scroll.max(0.0));
+        // Details: four rows. A grid goes by its view's cells (one column of Explorer's List, which scrolls sideways);
+        // Tiles and icons by `grid_wheel_step`, so bigger cells don't send a notch flying.
+        let step = match e.grid {
+            Some(g) if g.across => g.line_len(),
+            Some(g) => grid_wheel_step(g.line_len()),
+            None => e.list_geom.map_or(super::explorer_view::row_h(), |(_, rh, _)| rh) * WHEEL_ITEMS,
+        };
+        let to = (target - delta / 120.0 * step).clamp(0.0, e.max_scroll.max(0.0));
         e.scroll = now;
         e.anim = Some((now, to, Instant::now()));
         self.invalidate();
@@ -1688,7 +2962,7 @@ impl App {
         let e = &mut self.explorer;
         let (now, _) = e.side_scroll_now();
         let target = e.side_anim.map_or(e.side_scroll, |(_, to, _)| to);
-        let to = (target - delta / 120.0 * SCROLL_STEP).clamp(0.0, e.side_max.max(0.0));
+        let to = (target - delta / 120.0 * super::explorer_view::row_h() * WHEEL_ITEMS).clamp(0.0, e.side_max.max(0.0));
         e.side_scroll = now;
         e.side_anim = Some((now, to, Instant::now()));
         self.invalidate();
@@ -1721,7 +2995,7 @@ impl App {
         if f != EField::Rename && self.explorer.rename.is_some() {
             self.explorer_finish_rename(true);
         }
-        if f != EField::Path && self.explorer.path_edit.take().is_some() {
+        if f != EField::Path && self.explorer.fade_path_edit() {
             self.invalidate();
         }
         self.explorer.field = Some(f);
@@ -1758,7 +3032,7 @@ impl App {
         if self.explorer.rename.is_some() {
             self.explorer_finish_rename(true);
         }
-        if self.explorer.path_edit.take().is_some() {
+        if self.explorer.fade_path_edit() {
             self.invalidate();
         }
         if self.explorer.field.is_some() && self.explorer.field != Some(EField::Filter) {
@@ -1771,7 +3045,227 @@ impl App {
         self.explorer.refilter();
         self.explorer.scroll = 0.0;
         self.explorer.anim = None;
+        // In a search's results, what it looks for changing searches again once typing pauses (no Enter needed).
+        if let Some(Place::Search(_, q)) = &self.explorer.place {
+            let now = crate::search::Query::parse(&self.explorer.filter.edit.text());
+            if !now.is_empty() && now != crate::search::Query::parse(q) {
+                unsafe {
+                    SetTimer(Some(self.hwnd), TIMER_RESEARCH, 450, None);
+                }
+            }
+        }
         self.invalidate();
+    }
+
+    /// The pause after typing in a search's filter: search again for what it says now (in place: Back doesn't step
+    /// through every pause).
+    pub(super) fn research_due(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_RESEARCH);
+        }
+        let Some(Place::Search(root, q)) = self.explorer.place.clone() else { return };
+        let text = self.explorer.filter.edit.text().trim().to_string();
+        let now = crate::search::Query::parse(&text);
+        if now.is_empty() || now == crate::search::Query::parse(&q) {
+            return;
+        }
+        let edit = std::mem::replace(&mut self.explorer.filter.edit, crate::textedit::TextEdit::new(""));
+        self.explorer_go(Place::Search(root, text), false);
+        // The box keeps what's being typed, caret and all.
+        self.explorer.filter.edit = edit;
+        self.explorer.refilter();
+        self.invalidate();
+    }
+
+    /// The filter box's funnel: type, size and date modified to pick from, each writing its word into the filter.
+    pub(super) fn filter_menu(&mut self, anchor: D2D_RECT_F) {
+        if matches!(self.menu, Some((super::menus::MenuKind::FilterMenu, _))) {
+            self.close_menu();
+            return;
+        }
+        self.filter_field = Some(Box::new(TextField::new(TextEdit::new(""))));
+        self.filter_types_shown = TYPES_STEP;
+        crate::shellverbs::warm_type_names(self.folder_types().into_iter().map(|t| t.0).collect());
+        let e = self.filter_menu_entries();
+        let Some(g) = &self.gfx else { return };
+        self.menu = Some((super::menus::MenuKind::FilterMenu, crate::ui::Menu::below(g, e, anchor, self.menu_bounds())));
+        // Its search box has the keys: the caret's ticks (`blink_caret` draws while it's open).
+        self.restart_caret();
+        self.hide_tooltip();
+        self.invalidate();
+    }
+
+    /// A right-click on a filter button: the whole filter emptied, said in a toast. Nothing to
+    /// clear, nothing happens.
+    pub(super) fn clear_filter_with_toast(&mut self) {
+        if self.explorer.filter.edit.text().trim().is_empty() {
+            return;
+        }
+        self.explorer.filter.edit.clear();
+        self.explorer_filter_changed();
+        self.show_toast("Filter cleared", false);
+    }
+
+    /// Looker View's toolbar Filter: the same menu under its button, the file list open or not.
+    /// The filter is the explorer's, so with the list put away it's sent to the photo's folder first (where it would
+    /// open), else the filter wouldn't narrow what the viewer steps through.
+    pub(super) fn toolbar_filter_menu(&mut self) {
+        if matches!(self.menu, Some((super::menus::MenuKind::FilterMenu, _))) {
+            self.close_menu();
+            return;
+        }
+        if let Some(folder) = self.viewer.listing.as_ref().map(|l| l.folder.clone()) {
+            if self.explorer.folder().is_none_or(|f| !explorer::same_path(&f, &folder)) {
+                self.explorer.photo_folder = Some(folder.clone());
+                self.explorer_go(Place::Folder(folder), true);
+            }
+        }
+        if let Some(r) = self.hits.rect_of(Hit::Tool(super::Tool::Filter)) {
+            self.filter_menu(r);
+        }
+    }
+
+    /// The filter menu's Type rows: every type in the folder showing (all its rows, whatever the
+    /// filter lets through) with how many of each, most first; a type the filter names that isn't here any more
+    /// stays (0) so it can be taken out. A pick names its type by its place in this list.
+    pub(super) fn folder_types(&self) -> Vec<(String, usize)> {
+        let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for r in &self.explorer.rows {
+            *counts.entry(explorer::type_key(r)).or_default() += 1;
+        }
+        for t in explorer::filter_terms(&self.explorer.filter.edit.text()) {
+            if let Term::Field(SearchField::Ext, v) = t {
+                counts.entry(v.trim_start_matches('.').to_string()).or_default();
+            }
+        }
+        let mut out: Vec<(String, usize)> = counts.into_iter().collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        out.truncate(250);
+        out
+    }
+
+    /// The funnel's rows, ticked from the filter as it reads now (made again after each pick: the menu stays open).
+    /// A search box on top; typed into, the rows below are what it finds among the types, sizes
+    /// and dates. The Type list shows `filter_types_shown` of the folder's types (the most common; ticked ones
+    /// always), then Show more: Windows' names and icons are looked up only for the rows shown (all 92 of a big
+    /// Downloads folder held the first open 88 ms).
+    pub(super) fn filter_menu_entries(&self) -> Vec<crate::ui::Entry<super::menus::Action>> {
+        use super::menus::Action;
+        use crate::rowfilter::{DATES, SIZES};
+        use crate::ui::{Entry, MenuItem};
+        let terms = explorer::filter_terms(&self.explorer.filter.edit.text());
+        let have = |f: SearchField, w: &str| terms.iter().any(|t| matches!(t, Term::Field(g, v) if *g == f && v == w));
+        let ticked = |key: &str| terms.iter().any(|t| matches!(t, Term::Field(SearchField::Ext, v) if v.trim_start_matches('.') == key));
+        let tick = |action: Action, label: &str, on: bool| Entry::Item(MenuItem { locked: false, icon: None, tint: None, action, glyph: None, label: label.into(), accel: None, check: Some(on), enabled: true, current: false });
+        let note = |label: &str| Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::FilterTerm(0, u8::MAX), glyph: None, label: label.into(), accel: None, check: None, enabled: false, current: false });
+        let type_row = |i: usize, key: &str, n: usize| {
+            let (icon, glyph) = match key {
+                "folder" => (Some(crate::shell_icons::Kind::Folder), None),
+                "drive" => (None, Some(0xEDA2)),
+                _ => (Some(super::explorer_view::file_icon_of(std::path::Path::new(&format!("x.{key}")), true)), None),
+            };
+            Entry::Item(MenuItem { locked: false, icon, tint: None, action: Action::FilterTerm(0, i as u8), glyph, label: crate::shellverbs::type_name(key), accel: Some(count_text(n)), check: Some(ticked(key)), enabled: true, current: false })
+        };
+        // The first `shown` (and any ticked further down), then Show more with how many are left.
+        let limited = |found: Vec<(usize, String, usize)>| -> Vec<Entry<Action>> {
+            let shown = self.filter_types_shown.max(TYPES_STEP);
+            let mut rows = Vec::new();
+            let mut left = 0;
+            for (k, (i, key, n)) in found.iter().enumerate() {
+                if k < shown || ticked(key) {
+                    rows.push(type_row(*i, key, *n));
+                } else {
+                    left += 1;
+                }
+            }
+            if left > 0 {
+                rows.push(Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::FilterTypesMore, glyph: Some(0xE70D), label: "Show more".into(), accel: Some(count_text(left)), check: None, enabled: true, current: false }));
+            }
+            rows
+        };
+        let all: Vec<(usize, String, usize)> = self.folder_types().into_iter().enumerate().map(|(i, (k, n))| (i, k, n)).collect();
+        let any = terms.iter().any(|t| matches!(t, Term::Field(f, _) if f.of_row()));
+        let typed = self.filter_menu_text();
+        let mut e = vec![Entry::Field(typed.clone(), "Search types, sizes and dates".into())];
+        let q = typed.trim().to_lowercase();
+        if q.is_empty() {
+            let mut types = limited(all);
+            if types.is_empty() {
+                types.push(note("Nothing in this folder"));
+            }
+            let sizes = SIZES.iter().enumerate().map(|(i, (w, label, ..))| tick(Action::FilterTerm(1, i as u8), label, have(SearchField::Size, w))).collect();
+            let dates = DATES.iter().enumerate().map(|(i, (w, label))| tick(Action::FilterTerm(2, i as u8), label, have(SearchField::Modified, w))).collect();
+            e.extend([
+                Entry::Sub(Some(0xE7C3), "Type".into(), types),
+                Entry::Sub(Some(0xE9D9), "Size".into(), sizes),
+                Entry::Sub(Some(0xE787), "Date modified".into(), dates),
+            ]);
+        } else {
+            // What the words find: types by Windows' name or extension, sizes and dates by their labels.
+            let hit = |s: &str| s.to_lowercase().contains(&q);
+            let types: Vec<(usize, String, usize)> = all.into_iter().filter(|(_, k, _)| hit(k) || hit(&crate::shellverbs::type_name(k))).collect();
+            let sizes: Vec<Entry<Action>> = SIZES.iter().enumerate().filter(|(_, (_, label, ..))| hit(label)).map(|(i, (w, label, ..))| tick(Action::FilterTerm(1, i as u8), label, have(SearchField::Size, w))).collect();
+            let dates: Vec<Entry<Action>> = DATES.iter().enumerate().filter(|(_, (_, label))| hit(label)).map(|(i, (w, label))| tick(Action::FilterTerm(2, i as u8), label, have(SearchField::Modified, w))).collect();
+            if types.is_empty() && sizes.is_empty() && dates.is_empty() {
+                e.push(note("Nothing matches"));
+            }
+            for (head, rows) in [("Type", limited(types)), ("Size", sizes), ("Date modified", dates)] {
+                if !rows.is_empty() {
+                    e.push(Entry::Heading(head.into()));
+                    e.extend(rows);
+                }
+            }
+        }
+        e.extend([Entry::Separator, super::explorer_ops::item(Action::ClearFilterTerms, 0xE894, "Clear these filters", None, any)]);
+        // Words typed into the box too (from the file list, maybe put away since): a way to clear them all, so the
+        // toolbar's lit Filter can always be turned off from here.
+        let text = self.explorer.filter.edit.text();
+        if !without_field(&text, None).is_empty() {
+            let shown: String = text.trim().chars().take(32).collect();
+            let label = format!("Clear \u{201C}{shown}\u{201D}{}", if text.trim().chars().count() > 32 { "\u{2026}" } else { "" });
+            e.push(super::explorer_ops::item(Action::ClearFilterAll, 0xE894, &label, None, true));
+        }
+        e
+    }
+
+    /// A filter menu pick: its word into the filter (picked again: taken out). Types add up (MP4 and PNG: either;
+    /// 2026-11-23 for the kinds they replaced); a size or date replaces that field's.
+    pub(super) fn filter_term(&mut self, field: u8, i: u8) {
+        use crate::rowfilter::{DATES, SIZES};
+        let (f, w): (SearchField, Option<String>) = match field {
+            0 => (SearchField::Ext, self.folder_types().get(i as usize).map(|k| k.0.clone())),
+            1 => (SearchField::Size, SIZES.get(i as usize).map(|k| k.0.to_string())),
+            _ => (SearchField::Modified, DATES.get(i as usize).map(|k| k.0.to_string())),
+        };
+        let Some(w) = w else { return };
+        let w = w.as_str();
+        let text = self.explorer.filter.edit.text();
+        let same = |g: &SearchField, v: &str| *g == f && (v == w || (f == SearchField::Ext && v.trim_start_matches('.') == w));
+        let had = explorer::filter_terms(&text).iter().any(|t| matches!(t, Term::Field(g, v) if same(g, v)));
+        let mut words: Vec<String> = if f == SearchField::Ext {
+            // Only this kind's word out (any spelling of it), the others kept.
+            text.split_whitespace().filter(|word| !matches!(explorer::filter_terms(word).first(), Some(Term::Field(g, v)) if same(g, v))).map(String::from).collect()
+        } else {
+            without_field(&text, Some(f))
+        };
+        if !had {
+            words.push(format!("{}:{w}", f.word()));
+        }
+        self.set_filter_text(words.join(" "));
+    }
+
+    /// Clear these filters: size, date modified, type and kind words out of the filter.
+    pub(super) fn clear_filter_terms(&mut self) {
+        let words = without_field(&self.explorer.filter.edit.text(), None);
+        self.set_filter_text(words.join(" "));
+    }
+
+    fn set_filter_text(&mut self, text: String) {
+        let mut edit = crate::textedit::TextEdit::new(&text);
+        let n = edit.units().len();
+        edit.select(n, n);
+        self.explorer.filter.edit = edit;
+        self.explorer_filter_changed();
     }
 
     /// Keys while one of the explorer's boxes has them. True when used.
@@ -1786,6 +3280,12 @@ impl App {
                     self.explorer_filter_changed();
                 }
             }
+            // Pro only, with Settings > Explorer's switch on. Free Looker's Enter is the plain one below, no Pro offer
+            // (it popped the offer up).
+            (EField::Filter, VK_RETURN) if !self.explorer.filter.edit.units().is_empty() && self.searchable_root().is_some() && crate::licence::pro() && self.settings.enter_searches => {
+                self.explorer_blur_field();
+                self.explorer_search();
+            }
             (EField::Filter, VK_RETURN) => {
                 self.explorer_blur_field();
                 if !self.explorer_enter() {
@@ -1794,8 +3294,9 @@ impl App {
                     }
                 }
             }
-            (EField::Filter, VK_UP) => self.explorer_move(-1),
-            (EField::Filter, VK_DOWN) => self.explorer_move(1),
+            (EField::Filter, VK_UP | VK_DOWN) => {
+                self.explorer_arrow(vk);
+            }
             (EField::Rename, VK_ESCAPE) => self.explorer_finish_rename(false),
             (EField::Rename, VK_RETURN) => self.explorer_finish_rename(true),
             (EField::Path, VK_ESCAPE) => self.close_popup(),
@@ -1866,13 +3367,13 @@ impl App {
         let mut edit = TextEdit::new(&text);
         edit.select_all();
         self.explorer.path_edit =
-            Some(CrumbPopup { field: TextField::new(edit), anchor, listed: None, serial: 0, entries: Vec::new(), shown: Vec::new(), cursor: None, scroll: 0.0, max_scroll: 0.0, opened: Instant::now(), crumb: None });
+            Some(CrumbPopup { field: TextField::new(edit), anchor, listed: None, serial: 0, entries: Vec::new(), icons: Vec::new(), shown: Vec::new(), cursor: None, scroll: 0.0, max_scroll: 0.0, glide: None, opened: Instant::now(), crumb: None });
         self.popup_list(dir);
         self.explorer_focus_field(EField::Path);
     }
 
     pub(super) fn close_popup(&mut self) {
-        if self.explorer.path_edit.take().is_some() {
+        if self.explorer.fade_path_edit() {
             self.explorer_blur_field();
             self.invalidate();
         }
@@ -1884,25 +3385,47 @@ impl App {
         pp.serial += 1;
         pp.listed = dir.clone();
         pp.entries.clear();
+        pp.icons.clear();
         pp.shown.clear();
         pp.cursor = None;
         pp.scroll = 0.0;
+        pp.glide = None;
         match dir {
             None => {
                 let drives = self.explorer.places.as_ref().map(|(_, d)| d.clone()).unwrap_or_else(explorer::drives);
                 if let Some(pp) = &mut self.explorer.path_edit {
-                    pp.entries = drives.into_iter().map(|d| (d.path, true)).collect();
+                    pp.entries = drives.into_iter().filter(|d| !d.is_device()).map(|d| (d.path, true)).collect();
+                    pp.icons = vec![None; pp.entries.len()];
                 }
                 self.popup_filter();
             }
             Some(d) => {
                 let serial = pp.serial;
                 let hwnd = self.hwnd.0 as isize;
+                // In the order, grouping and files the folder shows in the list (its saved view, else the default).
+                let view = self.view_for(&Place::Folder(d.clone()));
                 std::thread::Builder::new()
                     .name("popup".into())
                     .spawn(move || {
-                        let (children, files) = explorer::entries(&d);
-                        let ptr = Box::into_raw(Box::new(Subfolders { of: SubFor::Popup(serial, d), children, files }));
+                        let popup = if explorer::is_server(&d) {
+                            explorer::entries(&d).0.into_iter().map(|p| (p, true, crate::shell_icons::Kind::Folder)).collect()
+                        } else {
+                            let mut rows = explorer::list(&Place::Folder(d.clone()), view.sort, view.group, &[], false);
+                            if !view.other_files {
+                                rows.retain(|r| r.kind != Kind::Other);
+                            }
+                            if let Some((c, desc)) = view.xsort {
+                                sort_by_column(&mut rows, c, desc, view.group, |_| None);
+                            }
+                            rows.into_iter()
+                                .map(|r| {
+                                    let icon = if r.is_folder() { super::explorer_view::row_icon(&r) } else { super::explorer_view::file_icon(&r) };
+                                    let dir = r.is_folder();
+                                    (r.path, dir, icon)
+                                })
+                                .collect()
+                        };
+                        let ptr = Box::into_raw(Box::new(Subfolders { of: SubFor::Popup(serial, d), children: Vec::new(), popup }));
                         unsafe {
                             if PostMessageW(Some(HWND(hwnd as _)), explorer::WM_SUBFOLDERS, WPARAM(0), LPARAM(ptr as isize)).is_err() {
                                 drop(Box::from_raw(ptr));
@@ -1946,6 +3469,7 @@ impl App {
         }
         pp.cursor = (!rest.is_empty() && !pp.shown.is_empty()).then_some(0);
         pp.scroll = 0.0;
+        pp.glide = None;
         self.invalidate();
     }
 
@@ -1966,8 +3490,10 @@ impl App {
         let (top, bottom) = (i as f32 * row, i as f32 * row + row);
         if top < pp.scroll {
             pp.scroll = top;
+            pp.glide = None;
         } else if bottom > pp.scroll + view {
             pp.scroll = bottom - view;
+            pp.glide = None;
         }
         self.invalidate();
     }
@@ -1999,6 +3525,8 @@ impl App {
             self.explorer.came_from = Some(p.clone());
             if crate::format::is_supported(&p) {
                 self.open_file(p);
+            } else {
+                crate::shellverbs::open_default(self.hwnd, &p);
             }
         }
     }
@@ -2039,7 +3567,8 @@ impl App {
 
     pub(super) fn scroll_popup(&mut self, delta: f32) {
         if let Some(pp) = &mut self.explorer.path_edit {
-            pp.scroll = (pp.scroll - delta / 120.0 * 75.0).clamp(0.0, pp.max_scroll);
+            let by = -delta / 120.0 * super::explorer_view::popup_row() * WHEEL_ITEMS;
+            crate::motion::glide_by(&mut pp.glide, &mut pp.scroll, by, pp.max_scroll);
             self.invalidate();
         }
     }
@@ -2069,25 +3598,56 @@ impl App {
 
     /// The sidebar's rows this frame: section headings, then their places, open tree nodes' children
     /// indented under them.
-    pub(super) fn sidebar_items(&mut self) -> Vec<SideItem> {
+    pub(super) fn sidebar_items(&mut self) -> std::rc::Rc<Vec<SideItem>> {
+        // Kept while nothing it reads changed (it was built again two or three times a frame: ~27 µs each with a
+        // plain sidebar, more with folders open in it).
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let s = &self.settings;
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (self.explorer.side_gen, self.explorer.net_searching, self.explorer.tags.version, crate::licence::pro()).hash(&mut h);
+            (&s.sidebar_order, &s.collection_order, &s.sidebar_hidden, &s.sidebar_added).hash(&mut h);
+            // Their bytes (a Path hashes component by component, a few times slower).
+            for p in [&s.bookmarks, &s.visited] {
+                p.len().hash(&mut h);
+                p.iter().for_each(|p| p.as_os_str().as_encoded_bytes().hash(&mut h));
+            }
+            (&s.cloud_order, &s.places_order, &s.storage_order, &s.network_order).hash(&mut h);
+            h.finish()
+        };
+        if let Some((k, items)) = &self.explorer.side_cache {
+            if *k == key {
+                return items.clone();
+            }
+        }
+        let items = std::rc::Rc::new(self.build_sidebar_items());
+        self.explorer.side_cache = Some((key, items.clone()));
+        items
+    }
+
+    fn build_sidebar_items(&mut self) -> Vec<SideItem> {
         let mut out = Vec::new();
         let heading = |sec: SideSection, label: &str, glyph: u16| SideItem { depth: 0, glyph, tint: None, label: label.into(), target: SideTarget::Header(sec), node: None, expanded: false };
         for sec in self.settings.sidebar_order.clone() {
             match sec {
                 SideSection::Bookmarks => {
-                    out.push(heading(sec, "Bookmarks", 0xE840));
+                    out.push(heading(sec, "Bookmarks", 0xE718));
                     if self.settings.bookmarks.is_empty() {
                         out.push(SideItem { depth: 1, glyph: 0, tint: None, label: "Pin folders with the bookmark button".into(), target: SideTarget::Hint, node: None, expanded: false });
                     }
                     let bookmarks = self.settings.bookmarks.clone();
                     for b in bookmarks {
-                        self.push_tree(&mut out, "b", &b, explorer::folder_name(&b), 0xE8B7, 1);
+                        if explorer::is_bin_target(&b) {
+                            out.push(SideItem { depth: 1, glyph: 0xE74D, tint: None, label: explorer::RECYCLE_BIN_NAME.into(), target: SideTarget::Place(Place::RecycleBin), node: None, expanded: false });
+                        } else {
+                            self.push_tree(&mut out, "b", &b, explorer::folder_name(&b), 0xE8B7, 1);
+                        }
                     }
                 }
                 SideSection::Collections => {
                     out.push(heading(sec, "Collections", 0xE734));
-                    // In the order they were dragged into.
-                    for k in self.collection_order() {
+                    // In the order they were dragged into, less those hidden.
+                    for k in self.collection_order().into_iter().filter(|&k| !self.collection_hidden(k)) {
                         if k == 0 {
                             out.push(SideItem { depth: 1, glyph: 0xE735, tint: Some(0xF2C94C), label: "Favourites".into(), target: SideTarget::Place(Place::Collection(Collection::Favourites)), node: None, expanded: false });
                         } else {
@@ -2105,29 +3665,67 @@ impl App {
                         }
                     }
                 }
-                SideSection::Places => {
-                    out.push(heading(sec, "Places", 0xE7F4));
+                SideSection::Cloud => {
+                    // The cloud services' folders, as Explorer's sidebar has them, in a
+                    // section of their own (2026-11-19); none, no heading (as History).
                     self.read_places();
-                    let (known, drives) = self.explorer.places.clone().unwrap_or_default();
-                    // The cloud folders first, as Explorer's sidebar has them.
-                    for c in self.explorer.cloud.clone() {
-                        self.push_tree(&mut out, "c", &c.path, c.name, 0xE753, 1);
+                    let cloud = self.explorer.cloud.clone();
+                    if !cloud.is_empty() {
+                        out.push(heading(sec, "Cloud", 0xE753));
+                        let from = out.len();
+                        for c in cloud {
+                            self.push_tree(&mut out, "c", &c.path, c.name, 0xE753, 1);
+                        }
+                        self.push_added(&mut out, from, sec, "c");
+                        hide_entries(&mut out, from, sec, &self.settings.sidebar_hidden);
+                        order_entries(&mut out, from, &self.settings.cloud_order);
                     }
+                }
+                SideSection::Places => {
+                    out.push(heading(sec, "Places", 0xE8B7));
+                    let from = out.len();
+                    self.read_places();
+                    let (known, _) = self.explorer.places.clone().unwrap_or_default();
                     for (name, path, glyph) in known {
                         self.push_tree(&mut out, "p", &path, name, glyph, 1);
                     }
+                    // The Recycle Bin is a place, not storage (2026-12-05; it was Storage's last row).
+                    if crate::licence::pro() {
+                        out.push(SideItem { depth: 1, glyph: 0xE74D, tint: None, label: explorer::RECYCLE_BIN_NAME.into(), target: SideTarget::Place(Place::RecycleBin), node: None, expanded: false });
+                    }
+                    self.push_added(&mut out, from, sec, "p");
+                    hide_entries(&mut out, from, sec, &self.settings.sidebar_hidden);
+                    order_entries(&mut out, from, &self.settings.places_order);
+                }
+                SideSection::Storage => {
+                    out.push(heading(sec, "Storage", 0xEDA2));
+                    let from = out.len();
+                    self.read_places();
+                    let (_, drives) = self.explorer.places.clone().unwrap_or_default();
                     out.push(SideItem { depth: 1, glyph: 0xE7F8, tint: None, label: explorer::COMPUTER_NAME.into(), target: SideTarget::Place(Place::Computer), node: None, expanded: false });
+                    let pro = crate::licence::pro();
                     for d in drives {
-                        // Mapped network drives go under Network.
-                        if !self.explorer.net_drives.iter().any(|n| n.path == d.path) {
+                        if d.is_device() && !pro {
+                            continue;
+                        }
+                        if d.is_device() {
+                            // A phone or camera: its folders open in the list (no tree: reading one is slow).
+                            let chain = vec![(d.path.to_string_lossy().into_owned(), d.name.clone())];
+                            out.push(SideItem { depth: 1, glyph: 0xE8EA, tint: None, label: d.name.clone(), target: SideTarget::Place(Place::Shell(chain)), node: None, expanded: false });
+                        } else if !self.explorer.net_drives.iter().any(|n| n.path == d.path) {
+                            // Mapped network drives go under Network.
                             self.push_tree(&mut out, "d", &d.path, d.name.clone(), 0xEDA2, 1);
                         }
                     }
+                    self.push_added(&mut out, from, sec, "d");
+                    hide_entries(&mut out, from, sec, &self.settings.sidebar_hidden);
+                    order_entries(&mut out, from, &self.settings.storage_order);
                 }
                 SideSection::Network => {
                     // As Explorer's Network: the mapped drives, then the computers Windows finds (each opening
                     // into its shares).
                     out.push(heading(sec, "Network", 0xE968));
+                    let from = out.len();
                     self.read_places();
                     for d in self.explorer.net_drives.clone() {
                         self.push_tree(&mut out, "n", &d.path, d.name.clone(), 0xE8CE, 1);
@@ -2140,11 +3738,14 @@ impl App {
                         let name = c.to_string_lossy().trim_start_matches('\\').to_string();
                         self.push_tree(&mut out, "n", c, name, 0xE977, 1);
                     }
+                    self.push_added(&mut out, from, sec, "n");
                     if self.explorer.net_searching > 0 {
                         out.push(SideItem { depth: 1, glyph: 0, tint: None, label: "Looking for computers\u{2026}".into(), target: SideTarget::Hint, node: None, expanded: false });
                     } else if computers.is_empty() && self.explorer.net_drives.is_empty() {
                         out.push(SideItem { depth: 1, glyph: 0, tint: None, label: "No computers found".into(), target: SideTarget::Hint, node: None, expanded: false });
                     }
+                    hide_entries(&mut out, from, sec, &self.settings.sidebar_hidden);
+                    order_entries(&mut out, from, &self.settings.network_order);
                 }
             }
         }
@@ -2152,12 +3753,122 @@ impl App {
     }
 
     /// Places' folders and drives, and the mapped network drives, read once (again after F5).
+    /// The drives' labels are read on a thread (asking a volume can stall for seconds: an optical drive spinning
+    /// up, a sleeping disk): waited for briefly so the sidebar doesn't change under the eye, else shown with
+    /// plain labels and filled in when they come (`on_drives`).
     fn read_places(&mut self) {
+        if self.explorer.places.is_some() {
+            return;
+        }
+        // Another window read them: taken at once (a new window spent ~70 ms of its first frame here).
+        if let Some((places, cloud, net)) = PLACES_READ.with(|p| p.borrow().clone()) {
+            self.explorer.places = Some(places);
+            self.explorer.cloud = cloud;
+            self.explorer.net_drives = net;
+            self.explorer.side_gen += 1;
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let hwnd = self.hwnd.0 as isize;
+        let spawned = std::thread::Builder::new()
+            .name("drives".into())
+            .spawn(move || {
+                let mut drives = explorer::drives();
+                // Phones and cameras come with WM_DRIVES: looking for them took longer than the wait below every time,
+                // so the explorer's first frame always spent all of it.
+                let _ = tx.send(drives.clone());
+                drives.extend(crate::shellplace::devices());
+                let ptr = Box::into_raw(Box::new(drives));
+                unsafe {
+                    if PostMessageW(Some(HWND(hwnd as _)), explorer::WM_DRIVES, WPARAM(0), LPARAM(ptr as isize)).is_err() {
+                        drop(Box::from_raw(ptr));
+                    }
+                }
+            })
+            .is_ok();
+        let drives = spawned
+            .then(|| rx.recv_timeout(std::time::Duration::from_millis(60)).ok())
+            .flatten()
+            .unwrap_or_else(|| explorer::drives_labelled(false));
+        self.explorer.net_drives = explorer::network_drives_of(&drives);
+        self.explorer.places = Some((explorer::known_places(), drives));
+        self.explorer.cloud = explorer::cloud_places();
+        self.explorer.side_gen += 1;
+        self.keep_places_read();
+    }
+
+    /// WM_DEVICECHANGE (USB sticks, discs and phones should come and go in the sidebar by
+    /// themselves): the drives are read again after the burst settles.
+    pub(super) fn devices_changed(&mut self) {
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_DEVICES, DEVICES_SETTLE_MS, None);
+        }
+    }
+
+    /// The burst settled: the drives (with phones and cameras) are read on a thread, and `on_drives` swaps them in
+    /// if anything differs. The labels already shown stay until then, so nothing flickers.
+    pub(super) fn devices_changed_due(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_DEVICES);
+        }
         if self.explorer.places.is_none() {
-            let drives = explorer::drives();
+            return; // never read in this window: the next read is fresh anyway
+        }
+        PLACES_READ.with(|p| *p.borrow_mut() = None);
+        crate::drivespace::refresh();
+        let hwnd = self.hwnd.0 as isize;
+        std::thread::Builder::new()
+            .name("drives".into())
+            .spawn(move || {
+                let mut drives = explorer::drives();
+                drives.extend(crate::shellplace::devices());
+                let ptr = Box::into_raw(Box::new(drives));
+                unsafe {
+                    if PostMessageW(Some(HWND(hwnd as _)), explorer::WM_DRIVES, WPARAM(1), LPARAM(ptr as isize)).is_err() {
+                        drop(Box::from_raw(ptr));
+                    }
+                }
+            })
+            .ok();
+    }
+
+    /// This window's places, as every window's last read (`PLACES_READ`).
+    fn keep_places_read(&self) {
+        if let Some(places) = self.explorer.places.clone() {
+            PLACES_READ.with(|p| *p.borrow_mut() = Some((places, self.explorer.cloud.clone(), self.explorer.net_drives.clone())));
+        }
+    }
+
+    /// The drives with their labels, from `read_places`' thread: swapped in when they differ.
+    pub(super) fn on_drives(&mut self, drives: Vec<Row>, from_device: bool) {
+        let Some((_, old)) = &mut self.explorer.places else { return };
+        let same = old.len() == drives.len() && old.iter().zip(&drives).all(|(a, b)| a.name == b.name && a.path == b.path);
+        if !same {
+            *old = drives.clone();
+            self.explorer.side_gen += 1;
             self.explorer.net_drives = explorer::network_drives_of(&drives);
-            self.explorer.places = Some((explorer::known_places(), drives));
-            self.explorer.cloud = explorer::cloud_places();
+            self.keep_places_read();
+            // A drive came or went (or a disc's name changed): This PC's list shows it too, in every pane on it.
+            if from_device {
+                self.relist_computer_panes();
+            }
+            self.invalidate();
+        }
+    }
+
+    /// Every pane showing This PC lists it again.
+    fn relist_computer_panes(&mut self) {
+        if self.explorer.place == Some(Place::Computer) {
+            self.explorer_list(Place::Computer, true);
+        }
+        if self.other_band {
+            return;
+        }
+        let n = self.dual.as_ref().map_or(0, |d| d.parked.len());
+        for i in 0..n {
+            if self.dual.as_ref().is_some_and(|d| d.parked.get(i).is_some_and(|p| p.ex.place == Some(Place::Computer))) {
+                self.with_parked(i, |a| a.explorer_list(Place::Computer, true));
+            }
         }
     }
 
@@ -2167,10 +3878,11 @@ impl App {
         let e = &mut self.explorer;
         e.net_gen += 1;
         e.net_searching = 2;
+        e.side_gen += 1;
         e.children.insert(NET_KEY.into(), Vec::new());
         let (hwnd, net_gen) = (self.hwnd.0 as isize, e.net_gen);
         let post = move |children: Vec<PathBuf>, done: bool| {
-            let ptr = Box::into_raw(Box::new(Subfolders { of: SubFor::Network(net_gen, done), children, files: Vec::new() }));
+            let ptr = Box::into_raw(Box::new(Subfolders { of: SubFor::Network(net_gen, done), children, popup: Vec::new() }));
             unsafe {
                 if PostMessageW(Some(HWND(hwnd as _)), explorer::WM_SUBFOLDERS, WPARAM(0), LPARAM(ptr as isize)).is_err() {
                     drop(Box::from_raw(ptr));
@@ -2191,7 +3903,7 @@ impl App {
     }
 
     /// A tree node and, while it's open, its listed children under it (listing them if they aren't).
-    fn push_tree(&mut self, out: &mut Vec<SideItem>, section: &str, path: &Path, label: String, glyph: u16, depth: u8) {
+    pub(super) fn push_tree(&mut self, out: &mut Vec<SideItem>, section: &str, path: &Path, label: String, glyph: u16, depth: u8) {
         let key = format!("{section}:{}", explorer::norm(path));
         let expanded = self.explorer.expanded.contains(&key);
         let tint = (glyph == 0xE8B7).then_some(FOLDER_TINT);
@@ -2218,6 +3930,7 @@ impl App {
         if !self.explorer.expanded.remove(&key) {
             self.explorer.expanded.insert(key);
         }
+        self.explorer.side_gen += 1;
         self.invalidate();
     }
 
@@ -2228,7 +3941,7 @@ impl App {
             .name("subfolders".into())
             .spawn(move || {
                 let children = explorer::subfolders(&dir);
-                let ptr = Box::into_raw(Box::new(Subfolders { of, children, files: Vec::new() }));
+                let ptr = Box::into_raw(Box::new(Subfolders { of, children, popup: Vec::new() }));
                 unsafe {
                     if PostMessageW(Some(HWND(hwnd as _)), explorer::WM_SUBFOLDERS, WPARAM(0), LPARAM(ptr as isize)).is_err() {
                         drop(Box::from_raw(ptr));
@@ -2243,6 +3956,7 @@ impl App {
             SubFor::Tree(key) => {
                 self.explorer.tree_pending.remove(&key);
                 self.explorer.children.insert(key, s.children);
+                self.explorer.side_gen += 1;
                 self.invalidate();
             }
             SubFor::Network(net_gen, done) => {
@@ -2254,6 +3968,7 @@ impl App {
                     e.net_searching = e.net_searching.saturating_sub(1);
                 }
                 explorer::merge_computers(e.children.entry(NET_KEY.into()).or_default(), s.children);
+                e.side_gen += 1;
                 self.invalidate();
             }
             SubFor::Popup(serial, dir) => {
@@ -2261,7 +3976,7 @@ impl App {
                 if pp.serial != serial || pp.listed.as_ref().is_none_or(|l| !explorer::same_path(l, &dir)) {
                     return;
                 }
-                pp.entries = s.children.into_iter().map(|p| (p, true)).chain(s.files.into_iter().map(|p| (p, false))).collect();
+                (pp.entries, pp.icons) = s.popup.into_iter().map(|(p, dir, icon)| ((p, dir), Some(icon))).unzip();
                 self.popup_filter();
             }
         }
@@ -2322,15 +4037,15 @@ impl App {
                                 }
                                 // A video: its size, length and recording date from one probe.
                                 if format::of_path(&p) == format::Format::Video {
-                                    let info = crate::imaging::video::probe(&p).ok();
+                                    let info = crate::decodehost::probe_video(&p).ok();
                                     let dims = info.as_ref().filter(|i| i.width > 0 && i.height > 0).map(|i| (i.width as u32, i.height as u32));
                                     let duration_us = info.as_ref().map(|i| i.duration_us).filter(|&d| d > 0);
                                     let taken = info.as_ref().and_then(|i| crate::metadata::local_time(i.created));
                                     let fields = info.as_ref().map(video_fields).unwrap_or_default();
                                     return (p, Meta { stamp, dims, taken, camera: None, lens: None, duration_us, fields, words: Vec::new() });
                                 }
-                                let dims = f.as_ref().and_then(|f| explorer::dimensions(f, &p));
-                                let exif = crate::metadata::read(&p);
+                                let dims = crate::decodehost::dims(&p, || f.as_ref().and_then(|f| explorer::dimensions(f, &p)));
+                                let exif = crate::decodehost::metadata(&p);
                                 let camera = exif.as_ref().and_then(|x| x.model.clone().or_else(|| x.make.clone()));
                                 let lens = exif.as_ref().and_then(|x| x.lens.clone());
                                 let taken = exif.as_ref().and_then(|x| x.taken);
@@ -2362,14 +4077,23 @@ impl App {
         for (p, m) in got {
             let k = explorer::norm(&p);
             self.explorer.meta_pending.remove(&k);
-            self.explorer.meta.insert(k, m);
+            self.explorer.meta.insert(k, std::rc::Rc::new(m));
         }
         // Sorted by one of these columns: the rows take their places as the values come in; filtered by a
-        // field, the rows that have it show as they're read.
-        if self.explorer.look.xsort.is_some_and(|(c, _)| c.lazy()) {
-            self.explorer.resort(self.explorer.look.sort, self.explorer.look.group);
-        } else if self.explorer.search_fields {
-            self.explorer.filter_view();
+        // field, the rows that have it show as they're read. Once per wait (`resort_soon`), not per batch of 24:
+        // a field filter over 100,000 files filtered them all ~4,000 times.
+        let mut due = false;
+        for e in std::iter::once(&mut self.explorer).chain(self.dual.as_mut().map_or(&mut [][..], |d| &mut d.parked[..]).iter_mut().map(|p| &mut *p.ex)) {
+            if e.look.xsort.is_some_and(|(c, _)| c.lazy()) {
+                e.resort_due = true;
+                due = true;
+            } else if e.search_fields {
+                e.filter_due = true;
+                due = true;
+            }
+        }
+        if due {
+            self.resort_soon();
         }
         self.invalidate();
     }
@@ -2459,9 +4183,10 @@ impl App {
 
     /// A press on the edge between two columns.
     pub(super) fn col_edge_press(&mut self, idx: usize, x: f32) {
-        let widths = self.explorer.col_shown.clone();
+        let scale = self.explorer.col_scale.max(0.01);
+        let widths: Vec<(usize, ColKind, f32)> = self.explorer.col_shown.iter().map(|&(i, k, w)| (i, k, w / scale)).collect();
         if let Some(pos) = widths.iter().position(|&(i, _, _)| i == idx) {
-            self.explorer.col_resize = Some(ColResize { pos, x0: x, widths });
+            self.explorer.col_resize = Some(ColResize { pos, x0: x, widths, scale });
         }
     }
 
@@ -2479,7 +4204,7 @@ impl App {
         if p + 1 >= w.len() {
             return;
         }
-        let d = x - r.x0;
+        let d = (x - r.x0) / r.scale;
         let right = p + 1..w.len();
         if d > 0.0 {
             let slack: f32 = right.clone().map(|k| (w[k] - min(r.widths[k].1)).max(0.0)).sum();
@@ -2527,16 +4252,45 @@ impl App {
         }
         let Some(g) = self.gfx.as_ref() else { return };
         let mut w = g.measure(&wide(c.label()), &g.fonts.body) + 34.0;
+        // A date column fits its format as set now (two-digit year, time or not...), whatever the folder holds.
+        if c.is_date() {
+            w = w.max(date_sample_w(g));
+        }
         for &i in &self.explorer.view {
             let r = &self.explorer.rows[i];
-            let t = super::explorer_view::cell_text(r, c, self.explorer.meta.get(&explorer::norm(&r.path)));
-            w = w.max(g.measure(&wide(&t), &g.fonts.body) + 22.0);
+            let t = super::explorer_view::cell_text(r, c, explorer::with_norm(&r.path, |k| self.explorer.meta.get(k).map(|m| &**m)));
+            // Measured as the cells draw (tabular figures: proportional ones measured digits too narrow).
+            w = w.max(g.measure_tabular(&wide(&t), &g.fonts.body) + 22.0);
         }
         if let Some(col) = self.explorer.look.columns.get_mut(idx) {
             col.1 = w.ceil().clamp(40.0, 600.0);
         }
         self.animate_columns();
         self.save_columns();
+    }
+
+    /// The date columns showing, fitted again to the date format (a date option changed: 2026-11-23, they kept
+    /// the old format's width), and new ones' width with them.
+    pub(super) fn col_fit_dates(&mut self) {
+        self.measure_date_width();
+        for i in 0..self.explorer.look.columns.len() {
+            if self.explorer.look.columns[i].0.is_date() {
+                self.col_fit(i);
+            }
+        }
+    }
+
+    /// A date column's default width from the date format as set (`explorer::date_width`): the window's first and
+    /// a date option changing. Date columns of the view showing that were never sized by hand take it.
+    pub(super) fn measure_date_width(&mut self) {
+        let Some(g) = self.gfx.as_ref() else { return };
+        let w = date_sample_w(g).max(g.measure(&wide(ColKind::Modified.label()), &g.fonts.body) + 34.0).ceil().clamp(40.0, 600.0);
+        explorer::set_date_width(w);
+        for col in self.explorer.look.columns.iter_mut() {
+            if col.0.is_date() && col.1 == explorer::DATE_W_STOCK {
+                col.1 = w;
+            }
+        }
     }
 
     pub(super) fn col_fit_all(&mut self) {
@@ -2586,6 +4340,10 @@ impl App {
                 self.explorer.look.columns.push((c, c.default_width()));
                 self.animate_columns();
                 self.save_columns();
+                // A date column comes in fitted to its format and the folder.
+                if c.is_date() {
+                    self.col_fit(self.explorer.look.columns.len() - 1);
+                }
             }
         }
     }
@@ -2599,8 +4357,13 @@ impl App {
             return;
         }
         self.explorer.tabs_loaded = true;
-        let places: Vec<Option<Place>> = self.settings.tabs.iter().map(|k| explorer::place_from_key(k)).collect();
-        if places.len() > 1 {
+        // Reopen your tabs from last time off (Settings > General): none come back, nor the other pane.
+        let restore = self.settings.restore_tabs;
+        let places: Vec<Option<Place>> = if restore { self.settings.tabs.iter().map(|k| explorer::place_from_key(k)).collect() } else { Vec::new() };
+        // Two panes saved: the first one's tabs come back even when it had one (app/panes.rs).
+        // (Panes are Looker Pro's: free Looker brings back the first pane's tabs only.)
+        let dual = restore && (self.settings.split != 0 || !self.settings.pane_tree.is_empty()) && !self.settings.tabs2.is_empty() && crate::licence::pro();
+        if places.len() > 1 || (dual && !places.is_empty()) {
             let e = &mut self.explorer;
             e.tabs = places
                 .into_iter()
@@ -2610,32 +4373,211 @@ impl App {
             e.next_tab_id = e.tabs.len() as u64;
             e.active_tab = self.settings.tab_active.min(e.tabs.len() - 1);
             e.look.layout = e.tabs[e.active_tab].layout;
+        } else if places.len() == 1 {
+            // A lone tab comes back in its layout too (Columns, which is the tab's; another gives way to its folder's).
+            self.explorer.look.layout = self.settings.tab_layouts.first().copied().unwrap_or(self.settings.explorer_layout);
+        }
+        if dual {
+            self.restore_dual();
         }
     }
 
     /// Where tab `i` is (the one in front: where the explorer is).
     pub(super) fn tab_place(&self, i: usize) -> Option<Place> {
-        if i == self.explorer.active_tab { self.explorer.place.clone() } else { self.explorer.tabs.get(i).and_then(|t| t.place.clone()) }
+        let saved = || self.explorer.tabs.get(i).and_then(|t| t.place.clone());
+        if i == self.explorer.active_tab { self.explorer.place.clone().or_else(saved) } else { saved() }
+    }
+
+    /// Keeps Looker's window in the shell's list of folder windows at every folder its tabs show, in every pane, so
+    /// another app's "Show in folder" finds it whichever tab or pane shows the folder and selects the file here
+    /// (`shellwindow.rs`). Only the tabs in front were listed before: a folder in a tab behind (or in the other
+    /// pane) went unfound, the shell opened it again through the folder verb and hung its caller 20 s. The same set
+    /// whichever pane is swapped in (`with_parked`). Only while folders open in Looker (else that belongs to
+    /// Explorer), only the installed package (or `LOOKER_SHELL_WINDOW` set, for tests).
+    pub(super) fn update_shell_window(&mut self) {
+        let test = std::env::var_os("LOOKER_SHELL_WINDOW").is_some();
+        let wanted = self.explorer_shown() && crate::licence::pro() && (test || (crate::store::packaged() && crate::folderhandler::enabled()));
+        let mut folders: Vec<PathBuf> = Vec::new();
+        if wanted {
+            let mut all = tab_folders(&self.explorer);
+            if let Some(d) = &self.dual {
+                for p in &d.parked {
+                    all.extend(tab_folders(&p.ex));
+                }
+            }
+            for f in all {
+                if !folders.iter().any(|g| explorer::same_path(g, &f)) {
+                    folders.push(f);
+                }
+            }
+        }
+        let hwnd = self.hwnd;
+        let regs = &mut self.explorer.shell_windows;
+        let before = regs.len();
+        regs.retain(|r| folders.iter().any(|f| explorer::same_path(&r.folder(), f)));
+        let mut changed = regs.len() != before;
+        for f in &folders {
+            if !regs.iter().any(|r| explorer::same_path(&r.folder(), f)) {
+                changed = true;
+                match super::shellwindow::register(hwnd, f) {
+                    Some(r) => regs.push(r),
+                    None => super::shellwindow::log(&format!("register refused: {}", f.display())),
+                }
+            }
+        }
+        if changed {
+            let list: Vec<String> = regs.iter().map(|r| r.folder().display().to_string()).collect();
+            super::shellwindow::log(&format!("window {:#x} listed at [{}]", hwnd.0 as usize, list.join(" | ")));
+        }
+    }
+
+    /// The shell's entries made again a moment after a hand-over: `SHOpenFolderAndSelectItems`, which opened the
+    /// folder through the verb when it found no window there, waits for a window to be *registered* there (it
+    /// watches for registrations, it doesn't look again), and the hand-over's tab was listed before it began to
+    /// wait: it then waited its full 20 s (found end to end against the installed Looker, 2026-11-22).
+    pub(super) fn reregister_shell_windows(&mut self) {
+        if self.explorer.shell_windows.is_empty() {
+            return;
+        }
+        self.explorer.shell_windows.clear();
+        super::shellwindow::log("registered again after a hand-over");
+        self.update_shell_window();
+    }
+
+    /// The tab showing `dir` comes forward, wherever it is, in this order: the pane with the keys' tab in front,
+    /// another pane's tab in front (that pane takes the keys), a tab behind in the pane with the keys, a tab behind
+    /// in another pane (that pane and tab come forward). False when no tab has it. A front tab restored at launch
+    /// may not have gone to its place yet (`Explorer::place` None): its saved place counts, and the caller goes there.
+    pub(super) fn bring_folder_forward(&mut self, dir: &Path) -> bool {
+        let shows = |e: &Explorer| {
+            let front = e.place.as_ref().or_else(|| e.tabs.get(e.active_tab).and_then(|t| t.place.as_ref()));
+            front.and_then(|p| p.folder()).is_some_and(|f| explorer::same_path(f, dir))
+        };
+        let tab_behind = |e: &Explorer| {
+            e.tabs.iter().enumerate().position(|(i, t)| i != e.active_tab && t.place.as_ref().and_then(|p| p.folder()).is_some_and(|f| explorer::same_path(f, dir)))
+        };
+        if shows(&self.explorer) {
+            return true;
+        }
+        let parked = |f: &dyn Fn(&Explorer) -> bool| self.dual.as_ref().and_then(|d| d.parked.iter().position(|p| f(&p.ex)));
+        if let Some(i) = parked(&|e| shows(e)) {
+            self.focus_pane(i);
+        } else if let Some(t) = tab_behind(&self.explorer) {
+            self.switch_tab(t);
+        } else if let Some(i) = parked(&|e| tab_behind(e).is_some()) {
+            self.focus_pane(i);
+            if let Some(t) = tab_behind(&self.explorer) {
+                self.switch_tab(t);
+            }
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// "Show in folder" from another app: the file selected where its folder shows, looked for in this order: the
+    /// pane with the keys' tab in front, another pane's tab in front (that pane takes the keys), a tab behind in the
+    /// pane with the keys, a tab behind in another pane (that pane and tab come forward). Nowhere: the folder opens
+    /// in the pane with the keys.
+    pub(super) fn reveal_from_shell(&mut self, file: PathBuf) {
+        let Some(dir) = file.parent().map(Path::to_path_buf) else { return };
+        self.bring_folder_forward(&dir);
+        let here = self.explorer.folder().is_some_and(|f| explorer::same_path(&f, &dir));
+        if here {
+            if let Some(i) = self.explorer.index_of(&file) {
+                let e = &mut self.explorer;
+                e.cursor = Some(file.clone());
+                e.anchor = Some(file.clone());
+                e.selected = [explorer::norm(&file)].into();
+                e.reveal = Some(i);
+                e.focused = true;
+                self.invalidate();
+                return;
+            }
+        }
+        self.explorer.reveal_next = Some(file);
+        if !here {
+            self.explorer_go(Place::Folder(dir), true);
+        }
     }
 
     pub(super) fn save_tabs(&mut self) {
-        let keys: Vec<String> = (0..self.explorer.tabs.len()).map(|i| self.tab_place(i).map_or_else(|| "::pc".into(), |p| explorer::place_key(&p))).collect();
-        let e = &self.explorer;
-        let layouts: Vec<explorer::Layout> = (0..e.tabs.len()).map(|i| if i == e.active_tab { e.look.layout } else { e.tabs[i].layout }).collect();
-        if keys != self.settings.tabs || self.settings.tab_active != self.explorer.active_tab || layouts != self.settings.tab_layouts {
-            self.settings.tabs = keys;
-            self.settings.tab_active = self.explorer.active_tab;
-            self.settings.tab_layouts = layouts;
+        self.update_shell_window();
+        if self.explorer_shown() && crate::licence::pro() {
+            crate::shellmenu::warm();
+            // Looker's own search index, built in the background.
+            crate::index::ensure_started();
+        }
+        // Several panes: the first one's tabs are `tabs`, the second's `tabs2`, the rest `tabs_more`, where they are
+        // `pane_tree`, which one has the keys `pane_focus`, and each other column's preview `pane_previews`
+        // (app/panes.rs). `preview_closed` and the panels are the column with the keys' (they swap with the panes).
+        let mut next = self.settings.clone();
+        match self.panes_for_save() {
+            Some(p) => {
+                let mut tabs = p.tabs.into_iter();
+                (next.tabs, next.tab_active, next.tab_layouts) = tabs.next().unwrap_or_default();
+                (next.tabs2, next.tab_active2, next.tab_layouts2) = tabs.next().unwrap_or_default();
+                next.tabs_more = tabs.collect();
+                next.pane_tree = p.tree;
+                next.split = p.split;
+                next.split_share = p.share;
+                next.pane_focus = p.focus;
+                // (The first other column's also as before, for older builds.)
+                if let Some(&(_, closed, panels)) = p.previews.first() {
+                    next.preview_closed2 = closed;
+                    next.panels2 = panels;
+                }
+                next.pane_previews = p.previews;
+            }
+            None => {
+                (next.tabs, next.tab_active, next.tab_layouts) = self.explorer.tab_keys();
+                (next.tabs2, next.tab_active2, next.tab_layouts2) = (Vec::new(), 0, Vec::new());
+                next.tabs_more.clear();
+                next.pane_tree.clear();
+                next.split = 0;
+                next.pane_focus = 0;
+                next.pane_previews.clear();
+            }
+        }
+        let s = &self.settings;
+        let same = (&next.tabs, next.tab_active, &next.tab_layouts, &next.tabs2, next.tab_active2, &next.tab_layouts2, &next.tabs_more) == (&s.tabs, s.tab_active, &s.tab_layouts, &s.tabs2, s.tab_active2, &s.tab_layouts2, &s.tabs_more)
+            && (&next.pane_tree, next.split, next.split_share, next.preview_closed2, next.pane_focus, next.panels2, &next.pane_previews) == (&s.pane_tree, s.split, s.split_share, s.preview_closed2, s.pane_focus, s.panels2, &s.pane_previews);
+        if !same {
+            self.settings = next;
             settings::save(&self.settings);
         }
     }
 
+    /// Tab `i` leaves the pane with the keys (its state parked first by the caller): the one beside it comes to the
+    /// front when it was there. Its tabs mustn't run out (a pane's last tab goes with `close_live_pane`).
+    pub(super) fn take_tab(&mut self, i: usize) -> TabState {
+        let e = &mut self.explorer;
+        e.strip.animate();
+        let t = e.tabs.remove(i);
+        e.strip.pos.remove(&t.id);
+        if i == e.active_tab {
+            let heir = i.min(e.tabs.len() - 1);
+            self.unpark_tab(heir);
+        } else {
+            if i < e.active_tab {
+                e.active_tab -= 1;
+            }
+            self.save_tabs();
+        }
+        self.invalidate();
+        t
+    }
+
     /// Puts the tab in front aside: its place, history, cursor, selection, scroll, filter and column sort.
-    fn park_tab(&mut self) {
+    pub(super) fn park_tab(&mut self) {
         let e = &mut self.explorer;
         let i = e.active_tab;
         let Some(t) = e.tabs.get_mut(i) else { return };
-        t.place = e.place.clone();
+        // A tab restored at launch has no live place until it's gone to: it keeps its own (Looker started by a folder
+        // put aside its first tab for the folder's new one, and the first tab came back as This PC).
+        if e.place.is_some() {
+            t.place = e.place.clone();
+        }
         t.history = std::mem::take(&mut e.history);
         t.cursor = e.cursor.take();
         t.anchor = e.anchor.take();
@@ -2647,7 +4589,7 @@ impl App {
     }
 
     /// Brings tab `i` to the front as it was left, listing its place again.
-    fn unpark_tab(&mut self, i: usize) {
+    pub(super) fn unpark_tab(&mut self, i: usize) {
         let e = &mut self.explorer;
         e.active_tab = i;
         let Some(t) = e.tabs.get_mut(i) else { return };
@@ -2665,7 +4607,7 @@ impl App {
         e.rows.clear();
         e.view.clear();
         e.rename = None;
-        e.path_edit = None;
+        e.fade_path_edit();
         e.anim = None;
         e.came_from = None;
         if e.field.is_some() {
@@ -2707,7 +4649,10 @@ impl App {
     /// A new tab right of the one in front, at `place` (the one in front's when None), brought to the front.
     pub(super) fn new_tab(&mut self, place: Option<Place>) {
         self.load_tabs();
-        let place = place.or_else(|| self.explorer.place.clone()).unwrap_or(Place::Computer);
+        // Where Settings > General says (the last folder: the one showing).
+        let place = place
+            .or_else(|| if self.settings.start_at == settings::StartAt::Last { self.explorer.place.clone() } else { Some(self.opening_place()) })
+            .unwrap_or(Place::Computer);
         self.park_tab();
         let e = &mut self.explorer;
         let id = e.next_tab_id;
@@ -2727,20 +4672,29 @@ impl App {
 
     pub(super) fn close_tab(&mut self, i: usize) {
         let n = self.explorer.tabs.len();
+        // A pane's last tab closes the pane (two showing).
+        if n == 1 && i == 0 && self.dual_on() {
+            self.close_live_pane();
+            return;
+        }
         if n <= 1 || i >= n {
             return;
+        }
+        if i == self.explorer.active_tab {
+            // Its live state goes with it, for Ctrl+Shift+T.
+            self.park_tab();
         }
         let e = &mut self.explorer;
         e.strip.animate();
         let id = e.tabs[i].id;
         e.strip.pos.remove(&id);
+        let gone = e.tabs.remove(i);
+        e.remember_closed(vec![(i, gone)]);
         if i == e.active_tab {
             // Its right neighbour comes to the front, else its left.
-            e.tabs.remove(i);
             let heir = i.min(e.tabs.len() - 1);
             self.unpark_tab(heir);
         } else {
-            e.tabs.remove(i);
             if i < e.active_tab {
                 e.active_tab -= 1;
             }
@@ -2756,11 +4710,47 @@ impl App {
         self.switch_tab(keep);
         let e = &mut self.explorer;
         let id = e.tabs[e.active_tab].id;
-        e.tabs.retain(|t| t.id == id);
+        let gone: Vec<(usize, TabState)> = std::mem::take(&mut e.tabs).into_iter().enumerate().filter_map(|(i, t)| {
+            if t.id == id {
+                e.tabs.push(t);
+                None
+            } else {
+                Some((i, t))
+            }
+        }).collect();
+        e.remember_closed(gone);
         e.active_tab = 0;
         e.strip.pos.retain(|k, _| *k == id);
         self.save_tabs();
         self.invalidate();
+    }
+
+    /// Ctrl+Shift+T: the tabs closed last come back where they stood (2026-12-15, as Chrome's). One tab comes
+    /// to the front; several (Close other tabs) come back behind the one in front.
+    pub(super) fn reopen_closed_tabs(&mut self) {
+        let Some(group) = self.explorer.closed_tabs.pop() else { return };
+        let single = group.len() == 1;
+        if single {
+            self.park_tab();
+        }
+        let e = &mut self.explorer;
+        e.strip.animate();
+        let mut last = e.active_tab;
+        // Ascending, each at its old index, so they slot back between the tabs as they were.
+        for (i, t) in group {
+            let at = i.min(e.tabs.len());
+            e.tabs.insert(at, t);
+            if at <= e.active_tab && !single {
+                e.active_tab += 1;
+            }
+            last = at;
+        }
+        if single {
+            self.unpark_tab(last);
+        } else {
+            self.save_tabs();
+            self.invalidate();
+        }
     }
 
     /// Ctrl+Tab and Ctrl+Shift+Tab: the next tab, or the one before, round the strip.
@@ -2805,18 +4795,34 @@ impl App {
     }
 
     /// A press on a tab brings it to the front (VEIL Transient's); moving on drags it.
-    pub(super) fn tab_press(&mut self, i: usize, x: f32) {
+    pub(super) fn tab_press(&mut self, i: usize, x: f32, y: f32) {
         self.switch_tab(i);
-        self.strip_press(super::tabstrip::StripKind::Explorer, i, x);
+        self.strip_press(super::tabstrip::StripKind::Explorer, i, x, Some(y));
     }
 
-    pub(super) fn tab_drag_move(&mut self, x: f32) {
-        self.strip_drag_move(super::tabstrip::StripKind::Explorer, x);
+    pub(super) fn tab_drag_move(&mut self, x: f32, y: f32) {
+        self.strip_drag_move_xy(super::tabstrip::StripKind::Explorer, x, y);
+        self.tab_out_move(x, y);
     }
 
-    /// Let go: a dragged tab drops into its slot (the one in front stays in front). True when it was a drag.
+    /// Let go: a dragged tab drops into its slot (the one in front stays in front), into the other pane, or into a
+    /// pane of its own (app/panes.rs); let go anywhere else, it stays. True when it was a drag.
     pub(super) fn tab_release(&mut self) -> bool {
+        // Let go outside the window: another window takes it, or a new one (app/tabmove.rs).
+        let (x, y) = self.explorer.strip.drag.as_ref().map_or((0.0, 0.0), |d| (d.x, d.y));
+        if self.tab_out_release(x, y) {
+            return true;
+        }
+        let target = self.tab_drop.target.take();
+        let in_own = self.explorer.strip.drag.as_ref().is_some_and(|d| d.in_band);
         let Some((from, to)) = self.strip_release(super::tabstrip::StripKind::Explorer) else { return false };
+        if !in_own {
+            if let Some(drop) = target {
+                self.drop_tab(from, drop);
+            }
+            self.invalidate();
+            return true;
+        }
         let e = &mut self.explorer;
         if from < e.tabs.len() {
             let front = e.tabs[e.active_tab].id;
@@ -2886,7 +4892,7 @@ impl App {
 
     /// The sidebar row `i`'s section and its place among the section's entries, when it's a bookmark or a collection
     /// (what can be dragged into another order).
-    fn side_entry(&mut self, i: usize) -> Option<(SideSection, usize)> {
+    pub(super) fn side_entry(&mut self, i: usize) -> Option<(SideSection, usize)> {
         let items = self.sidebar_items();
         let it = items.get(i)?;
         if it.depth != 1 || !matches!(it.target, SideTarget::Place(_)) {
@@ -2894,7 +4900,7 @@ impl App {
         }
         let head = items[..i].iter().rposition(|x| matches!(x.target, SideTarget::Header(_)))?;
         let SideTarget::Header(sec) = items[head].target else { return None };
-        if !matches!(sec, SideSection::Bookmarks | SideSection::Collections) {
+        if !matches!(sec, SideSection::Bookmarks | SideSection::Collections | SideSection::Cloud | SideSection::Places | SideSection::Storage | SideSection::Network) {
             return None;
         }
         let n = items[head + 1..i].iter().filter(|x| x.depth == 1 && matches!(x.target, SideTarget::Place(_))).count();
@@ -2939,13 +4945,26 @@ impl App {
                         b.insert(d.insert.min(b.len()), it);
                     }
                 }
-                _ => {
-                    let mut order = self.collection_order();
+                SideSection::Collections => {
+                    // The rows showing move; hidden ones keep their places after them.
+                    let (mut order, hidden): (Vec<u8>, Vec<u8>) = self.collection_order().into_iter().partition(|&k| !self.collection_hidden(k));
                     if d.from < order.len() {
                         let it = order.remove(d.from);
                         order.insert(d.insert.min(order.len()), it);
                     }
+                    order.extend(hidden);
                     self.settings.collection_order = order;
+                }
+                sec => {
+                    // The section's rows as they show now, by key, with the one dragged moved.
+                    let mut order = self.section_keys(sec);
+                    if d.from < order.len() {
+                        let it = order.remove(d.from);
+                        order.insert(d.insert.min(order.len()), it);
+                    }
+                    if let Some(o) = self.settings.section_order(sec) {
+                        *o = order;
+                    }
                 }
             }
             settings::save(&self.settings);
@@ -2953,6 +4972,152 @@ impl App {
         self.explorer.row_anim_until = Instant::now() + std::time::Duration::from_millis(400);
         self.invalidate();
         true
+    }
+
+    /// The place keys of a section's top-level rows, in the order they show.
+    pub(super) fn section_keys(&mut self, sec: SideSection) -> Vec<String> {
+        let items = self.sidebar_items();
+        let Some(head) = items.iter().position(|it| matches!(it.target, SideTarget::Header(s) if s == sec)) else { return Vec::new() };
+        items[head + 1..]
+            .iter()
+            .take_while(|it| !matches!(it.target, SideTarget::Header(_)))
+            .filter(|it| it.depth == 1)
+            .filter_map(|it| if let SideTarget::Place(p) = &it.target { Some(explorer::place_key(p)) } else { None })
+            .collect()
+    }
+
+    /// A section heading's menu: Reset to default puts its rows back in their own order (sections whose rows can
+    /// be dragged).
+    pub(super) fn section_menu(&mut self, sec: SideSection, x: f32, y: f32) {
+        let custom = match sec {
+            SideSection::Cloud => !self.settings.cloud_order.is_empty(),
+            SideSection::Places => !self.settings.places_order.is_empty(),
+            SideSection::Storage => !self.settings.storage_order.is_empty(),
+            SideSection::Network => !self.settings.network_order.is_empty(),
+            SideSection::Collections => !self.settings.collection_order.is_empty(),
+            SideSection::Bookmarks => false,
+            _ => return,
+        };
+        let hidden = self.hidden_rows(sec);
+        let custom = custom || !hidden.is_empty() || self.settings.sidebar_added.iter().any(|a| a.starts_with(&sec.hidden_prefix()));
+        let closed = self.settings.sidebar_closed.contains(&sec);
+        let mut e = vec![super::explorer_ops::item(super::menus::Action::ToggleSection(sec), if closed { 0xE70D } else { 0xE70E }, if closed { "Expand" } else { "Collapse" }, None, true)];
+        if sec == SideSection::Storage {
+            // The drives' space bars, a tick as the view menu's toggles.
+            e.push(crate::ui::Entry::Item(crate::ui::MenuItem { locked: false, icon: None, tint: None, action: super::menus::Action::ToggleDriveSpace, glyph: Some(0xEDA2), label: "Drive space".into(), accel: None, check: Some(self.settings.sidebar_drive_space), enabled: true, current: false }));
+        }
+        e.push(crate::ui::Entry::Separator);
+        if sec == SideSection::Bookmarks {
+            // File Explorer's Quick access pins, once: its order is kept; rows drag as any bookmark.
+            e.push(super::explorer_ops::item(super::menus::Action::ImportQuickAccess, 0xE896, "Add File Explorer's pinned folders", None, true));
+        } else {
+            // Rows hidden with "Hide from sidebar", brought back one at a time.
+            if !hidden.is_empty() {
+                let rows = hidden.into_iter().map(|(i, label)| super::explorer_ops::item(super::menus::Action::ShowSideRow(i), 0xE890, &label, None, true)).collect();
+                e.push(crate::ui::Entry::Sub(Some(0xE890), "Show hidden items".into(), rows));
+            }
+            // Puts the rows back in their own order, shows every hidden one again and takes out folders added.
+            e.push(super::explorer_ops::item(super::menus::Action::ResetSectionOrder(sec), 0xE72C, "Reset to default", None, custom));
+        }
+        self.show_menu(super::menus::MenuKind::SideHeader(sec), e, x, y);
+    }
+
+    /// Whether a collection (0 Favourites, else a colour + 1) is hidden from the sidebar.
+    fn collection_hidden(&self, k: u8) -> bool {
+        let c = if k == 0 { Collection::Favourites } else { Collection::Colour(k - 1) };
+        let key = SideSection::Collections.hidden_key(&Place::Collection(c));
+        self.settings.sidebar_hidden.iter().any(|h| h.eq_ignore_ascii_case(&key))
+    }
+
+    /// A section's hidden rows that would show if they weren't hidden: (index in `sidebar_hidden`, name), in the
+    /// order the section lists them.
+    fn hidden_rows(&mut self, sec: SideSection) -> Vec<(usize, String)> {
+        if !sec.hides() || self.settings.sidebar_hidden.is_empty() {
+            return Vec::new();
+        }
+        let hidden = std::mem::take(&mut self.settings.sidebar_hidden);
+        let items = self.sidebar_items();
+        self.settings.sidebar_hidden = hidden;
+        let Some(head) = items.iter().position(|it| matches!(it.target, SideTarget::Header(s) if s == sec)) else { return Vec::new() };
+        items[head + 1..]
+            .iter()
+            .take_while(|it| !matches!(it.target, SideTarget::Header(_)))
+            .filter(|it| it.depth == 1)
+            .filter_map(|it| {
+                let SideTarget::Place(p) = &it.target else { return None };
+                let key = sec.hidden_key(p);
+                let i = self.settings.sidebar_hidden.iter().position(|h| h.eq_ignore_ascii_case(&key))?;
+                Some((i, it.label.clone()))
+            })
+            .collect()
+    }
+
+    /// "Hide from sidebar" on one of a section's own rows.
+    pub(super) fn hide_side_row(&mut self, sec: SideSection, p: &Place) {
+        let key = sec.hidden_key(p);
+        // The name as the row showed it (a drive's label, a cloud service's name).
+        let label = self.sidebar_items().iter().cloned().find(|it| it.depth == 1 && matches!(&it.target, SideTarget::Place(q) if sec.hidden_key(q) == key)).map_or_else(|| p.name(), |it| it.label);
+        if !self.settings.sidebar_hidden.iter().any(|h| h.eq_ignore_ascii_case(&key)) {
+            self.settings.sidebar_hidden.push(key);
+        }
+        settings::save(&self.settings);
+        self.show_toast(format!("{label} is hidden. Right-click the {} heading to show it again", sec_name(sec)), false);
+        self.explorer.row_anim_until = Instant::now() + std::time::Duration::from_millis(400);
+        self.invalidate();
+    }
+
+    /// A heading's "Show hidden items" pick: that row back where it was.
+    pub(super) fn show_side_row(&mut self, i: usize) {
+        if i < self.settings.sidebar_hidden.len() {
+            self.settings.sidebar_hidden.remove(i);
+            settings::save(&self.settings);
+        }
+        self.explorer.row_anim_until = Instant::now() + std::time::Duration::from_millis(400);
+        self.invalidate();
+    }
+
+    /// The Bookmarks heading's import: Quick access is read on a thread of its own (the shell), then
+    /// `on_quick_access` adds what's new.
+    pub(super) fn import_quick_access(&mut self) {
+        crate::fileops::spawn(self.hwnd, true, || crate::fileops::Done::QuickAccess(crate::shellplace::quick_access_pins()));
+    }
+
+    /// Quick access's pins added at the end of the bookmarks, once each; the sidebar's Places (Desktop, Downloads...)
+    /// are left out, as they're there already.
+    pub(super) fn on_quick_access(&mut self, pins: Vec<PathBuf>) {
+        let places: Vec<PathBuf> = explorer::known_places().into_iter().map(|(_, p, _)| p).collect();
+        let added = self.settings.import_bookmarks(&pins, &places);
+        if added > 0 {
+            self.settings.sidebar_closed.retain(|s| *s != SideSection::Bookmarks);
+            settings::save(&self.settings);
+            self.explorer.row_anim_until = Instant::now() + std::time::Duration::from_millis(400);
+        }
+        let msg = match (added, pins.is_empty()) {
+            (0, true) => "File Explorer has no folders pinned to Quick access".to_string(),
+            (0, false) => "Every folder pinned in File Explorer is already in your sidebar".to_string(),
+            (1, _) => "Added 1 folder from File Explorer".to_string(),
+            (n, _) => format!("Added {n} folders from File Explorer"),
+        };
+        self.show_toast(&msg, false);
+        self.invalidate();
+    }
+
+    /// Reset to default: the section's rows in their own order again, none hidden, none added.
+    pub(super) fn reset_section_order(&mut self, sec: SideSection) {
+        match sec {
+            SideSection::Cloud => self.settings.cloud_order.clear(),
+            SideSection::Places => self.settings.places_order.clear(),
+            SideSection::Storage => self.settings.storage_order.clear(),
+            SideSection::Network => self.settings.network_order.clear(),
+            SideSection::Collections => self.settings.collection_order.clear(),
+            _ => return,
+        }
+        let prefix = sec.hidden_prefix();
+        self.settings.sidebar_hidden.retain(|h| !h.starts_with(&prefix));
+        self.settings.sidebar_added.retain(|a| !a.starts_with(&prefix));
+        settings::save(&self.settings);
+        self.explorer.row_anim_until = Instant::now() + std::time::Duration::from_millis(400);
+        self.invalidate();
     }
 
     /// The Collections section's entries in order, as `settings::collection_order` keys (0 Favourites, 1 + a colour):
@@ -3012,6 +5177,42 @@ impl App {
         if self.explorer.side_drag.take().is_some() {
             settings::save(&self.settings);
         }
+    }
+
+    /// The icon strip's flyout's width, easing back to its default after a double-click on its edge.
+    pub(super) fn fly_w(&self) -> f32 {
+        let w = self.settings.fly_width;
+        match self.explorer.fly_settle {
+            Some(s) if s.moving() => s.value(w),
+            _ => w,
+        }
+    }
+
+    pub(super) fn fly_grip_press(&mut self, x: f32) {
+        self.explorer.fly_settle = None;
+        self.explorer.fly_drag = Some((x, self.settings.fly_width));
+    }
+
+    /// The flyout's edge dragged: wider or narrower, between `FLY_MIN` and `FLY_MAX`.
+    pub(super) fn fly_grip_drag(&mut self, x: f32) {
+        use super::explorer_view::{FLY_MAX, FLY_MIN};
+        let Some((x0, w0)) = self.explorer.fly_drag else { return };
+        self.settings.fly_width = (w0 + x - x0).round().clamp(FLY_MIN, FLY_MAX);
+        self.invalidate();
+    }
+
+    pub(super) fn fly_grip_release(&mut self) {
+        if self.explorer.fly_drag.take().is_some() {
+            settings::save(&self.settings);
+        }
+    }
+
+    /// Double-click on the flyout's edge: it eases back to its default width.
+    pub(super) fn fly_grip_reset(&mut self) {
+        self.explorer.fly_settle = Some(crate::motion::Settle::from(self.fly_w()));
+        self.settings.fly_width = crate::settings::FLY_WIDTH;
+        settings::save(&self.settings);
+        self.invalidate();
     }
 
     /// Double-click on its edge: open at its default width.
@@ -3119,6 +5320,9 @@ impl App {
     pub(super) fn draw_sticky_guide(&mut self, g: &Gfx) -> bool {
         /// How near (DIPs) the dragged edge brings it in.
         const NEAR: f32 = 240.0;
+        if self.view_only {
+            return false; // no browse mode to hold at
+        }
         let (line, _) = self.sticky_target();
         let near = self.explorer.drag.is_some() && (self.explorer.last_side - line).abs() < NEAR;
         // A slow fade in, three times the usual ease.
@@ -3140,6 +5344,20 @@ impl App {
         let Some((x0, w0)) = self.explorer.drag else { return };
         let (ww, _) = self.size_dip();
         let raw = (w0 + (x - x0)).round();
+        // An explorer window has no card edge (always browse mode).
+        if !self.view_only {
+            return;
+        }
+        // A Looker View window's card: up to its widest and no further (no browse mode), giving a little past either
+        // end and bouncing back when let go, as the explorer window's card does.
+        if self.view_only {
+            let (min, max) = (self.card_min(), self.card_max());
+            let w = raw.clamp(min, max);
+            self.settings.explorer_width = if w <= min { 0.0 } else { w };
+            self.explorer.stretch = if raw > max { rubber(raw - max) } else if raw < min { -rubber(min - raw) } else { 0.0 };
+            self.layout_changed();
+            return;
+        }
         let w = raw.clamp(EXPLORER_MIN, self.explorer_max());
         // One sticky line, in the middle (browse mode's default width; 2026-11-12, there used to be a second at
         // the card's widest). Reaching it, or coming within its radius while moving towards it (a magnet), latches
@@ -3253,29 +5471,45 @@ impl App {
 
     /// A press on a row may become a drag of it (and the rest of the selection, if it's selected).
     pub(super) fn explorer_row_press(&mut self, vi: usize, x: f32, y: f32) {
+        // Nothing drags out of the Recycle Bin (its files carry the bin's names: Restore puts them back).
+        if self.explorer.place == Some(Place::RecycleBin) {
+            return;
+        }
         let Some(r) = self.explorer.row(vi).cloned() else { return };
         let paths = if self.explorer.is_selected(&r.path) { self.explorer.targets() } else { vec![r.path] };
-        self.explorer.row_drag = Some(RowDrag { start: (x, y), paths, active: false, target: None, target_rect: None, opened: Instant::now(), archive: None, into: None });
+        self.explorer.row_drag = Some(RowDrag { start: (x, y), paths, active: false, target: None, target_rect: None, opened: Instant::now(), archive: None, into: None, external: None, right: false, side: None, folders: None });
     }
 
     /// Whether a press at (x, y) on the list starts a selection rectangle rather than a drag of rows: on empty
     /// space, or on a row away from its Name column (Windows' details view, VEIL Transient's).
     pub(super) fn marquee_starts_at(&self, x: f32, row: bool) -> bool {
+        // A grid: from empty space only (a cell is all name).
+        if self.explorer.grid.is_some() {
+            return !row;
+        }
         let Some((_, _, (n0, n1))) = self.explorer.list_geom else { return false };
         !row || x < n0 || x > n1
     }
 
     pub(super) fn marquee_press(&mut self, x: f32, y: f32) {
+        if let Some(g) = self.explorer.grid {
+            self.grid_marquee_press(g, x, y);
+            return;
+        }
         let Some((list, _, _)) = self.explorer.list_geom else { return };
         let (scroll, _) = self.explorer.scroll_now();
         let add = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 };
-        let before = if add { self.explorer.targets() } else { Vec::new() };
-        self.explorer.marquee = Some(Marquee { start: (x, y - list.top + scroll), pointer: (x, y), active: false, add, before });
+        let before = if add { self.explorer.targets().iter().map(|p| explorer::norm(p)).collect() } else { HashSet::new() };
+        self.explorer.marquee = Some(Marquee { start: (x, y - list.top + scroll), pointer: (x, y), active: false, before, rows: None });
     }
 
     /// The pointer moved with the rectangle held: past a few DIPs it selects what it crosses (scrolling the list
     /// when it's dragged past its top or bottom).
     pub(super) fn marquee_move(&mut self, x: f32, y: f32) {
+        if let Some(g) = self.explorer.grid {
+            self.grid_marquee_move(g, x, y);
+            return;
+        }
         let Some((list, rh, _)) = self.explorer.list_geom else { return };
         let (scroll, _) = self.explorer.scroll_now();
         let Some(m) = &mut self.explorer.marquee else { return };
@@ -3297,33 +5531,100 @@ impl App {
             e.scroll = (now + out * 0.5).clamp(0.0, e.max_scroll.max(0.0));
         }
         let (scroll, _) = self.explorer.scroll_now();
-        let Some(m) = &self.explorer.marquee else { return };
         let py = y.clamp(list.top, list.bottom) - list.top + scroll;
         let (top, bottom) = (sy.min(py), sy.max(py));
         let n = self.explorer.view.len();
         let first = (top / rh).floor().max(0.0) as usize;
         let last = ((bottom / rh).floor().max(0.0) as usize).min(n.saturating_sub(1));
-        let mut picked: Vec<PathBuf> = if m.add { m.before.clone() } else { Vec::new() };
-        if n > 0 && first < n && bottom >= 0.0 {
-            for vi in first..=last {
-                if let Some(r) = self.explorer.row(vi) {
-                    picked.push(r.path.clone());
+        let rows: Vec<usize> = if n > 0 && first < n && bottom >= 0.0 { (first..=last).collect() } else { Vec::new() };
+        let cursor = (n > 0 && first < n).then_some(if py >= sy { last } else { first });
+        self.marquee_select(rows, cursor);
+    }
+
+    /// The rows under the selection rectangle now (view indexes) and the one the cursor goes to: only the rows
+    /// that came in or went out since the last move change the selection.
+    pub(super) fn marquee_select(&mut self, rows: Vec<usize>, cursor: Option<usize>) {
+        let Some(mut m) = self.explorer.marquee.take() else { return };
+        let old = m.rows.replace(rows.clone());
+        let before = &m.before;
+        let e = &mut self.explorer;
+        match old {
+            Some(old) if old == rows => {}
+            Some(old) => {
+                // Both in order (the list's are a run, the grid's sorted here): one walk finds what left and came.
+                let sorted = |mut v: Vec<usize>| {
+                    if !v.is_sorted() {
+                        v.sort_unstable();
+                    }
+                    v
+                };
+                let (old, now) = (sorted(old), sorted(rows));
+                let (mut gone, mut came) = (Vec::new(), Vec::new());
+                let (mut i, mut j) = (0, 0);
+                while i < old.len() || j < now.len() {
+                    match (old.get(i), now.get(j)) {
+                        (Some(a), Some(b)) if a == b => {
+                            i += 1;
+                            j += 1;
+                        }
+                        (Some(a), Some(b)) if a < b => {
+                            gone.push(*a);
+                            i += 1;
+                        }
+                        (Some(a), None) => {
+                            gone.push(*a);
+                            i += 1;
+                        }
+                        (_, Some(b)) => {
+                            came.push(*b);
+                            j += 1;
+                        }
+                        (None, None) => break,
+                    }
+                }
+                for vi in gone {
+                    if let Some(r) = e.view.get(vi).and_then(|&i| e.rows.get(i)) {
+                        let k = explorer::norm(&r.path);
+                        if !before.contains(&k) {
+                            e.selected.remove(&k);
+                        }
+                    }
+                }
+                for vi in came {
+                    if let Some(r) = e.view.get(vi).and_then(|&i| e.rows.get(i)) {
+                        e.selected.insert(explorer::norm(&r.path));
+                    }
+                }
+            }
+            None => {
+                e.selected = before.clone();
+                for &vi in &rows {
+                    if let Some(r) = e.view.get(vi).and_then(|&i| e.rows.get(i)) {
+                        e.selected.insert(explorer::norm(&r.path));
+                    }
                 }
             }
         }
-        let cursor = (n > 0 && first < n).then(|| self.explorer.row(if py >= sy { last } else { first }).map(|r| r.path.clone())).flatten();
-        let e = &mut self.explorer;
-        e.selected = picked.iter().map(|p| explorer::norm(p)).collect();
-        if let Some(c) = cursor {
-            e.cursor = Some(c);
+        self.explorer.marquee = Some(m);
+        if let Some(c) = cursor.and_then(|vi| self.explorer.row(vi)).map(|r| r.path.clone()) {
+            self.explorer.cursor = Some(c);
         }
         self.invalidate();
     }
 
     /// Let go of the rectangle: true when it selected (not a click, which picks or clears as before).
     pub(super) fn marquee_release(&mut self) -> bool {
-        let active = self.explorer.marquee.take().is_some_and(|m| m.active);
+        let m = self.explorer.marquee.take();
+        let active = m.as_ref().is_some_and(|m| m.active);
         if active {
+            // It fades out where it was last drawn (`draw_marquee`), from the corner the pointer let go of to the
+            // one across from it.
+            let (px, py) = m.map_or((0.0, 0.0), |m| m.pointer);
+            self.explorer.marquee_fade = self.explorer.marquee_shown.take().map(|r| {
+                let x = if (px - r.left).abs() < (px - r.right).abs() { r.left } else { r.right };
+                let y = if (py - r.top).abs() < (py - r.bottom).abs() { r.top } else { r.bottom };
+                (r, std::time::Instant::now(), (x, y))
+            });
             self.invalidate();
         }
         active
@@ -3338,13 +5639,16 @@ impl App {
         }
         // Out of the window: Windows' own drag takes the rows to another app (VEIL Transient's).
         let (w, h) = (self.client_w as f32 / self.scale(), self.client_h as f32 / self.scale());
-        if x < 0.0 || y < 0.0 || x >= w || y >= h {
+        let external = self.explorer.row_drag.as_ref().is_some_and(|d| d.external.is_some());
+        if !external && (x < 0.0 || y < 0.0 || x >= w || y >= h) {
             unsafe {
                 let _ = PostMessageW(Some(self.hwnd), explorer::WM_DRAG_OUT, WPARAM(0), LPARAM(0));
             }
             return;
         }
-        let target = self.drop_target_at(x, y);
+        // Folders on a section's heading or between its rows: into the section. Else the folder under the pointer.
+        let side = self.side_drop_at(x, y);
+        let target = if side.is_some() { None } else { self.drop_target_at(x, y) };
         // Over an archive's card: into the archive (files only; its own rows aren't dropped back in).
         let into = if target.is_none() { self.archive_drop_at(x, y) } else { None };
         let archive = self.archive.as_ref().map(|a| a.path.clone());
@@ -3354,20 +5658,151 @@ impl App {
                 d.opened = Instant::now();
             }
             d.active = true;
+            d.side = side.map(|s| s.0);
             if let (Some((dir, r)), Some(ar)) = (into, archive) {
                 d.target_rect = r;
                 d.target = Some(ar);
                 d.into = Some(dir);
             } else {
-                d.target_rect = target.as_ref().map(|t| t.1);
+                d.target_rect = side.filter(|s| s.0.acts()).map(|s| s.1).or(target.as_ref().map(|t| t.1));
                 d.target = target.map(|t| t.0);
                 d.into = None;
+            }
+        }
+        // Over the list away from a folder row (a file's row, the empty space): the folder showing (a drag in from
+        // another app, or rows dragged into a folder that sprang open).
+        if self.explorer.row_drag.as_ref().is_some_and(|d| d.target.is_none() && d.archive.is_none()) {
+            let over_list = matches!(self.hit(x, y), Some(Hit::ExplorerList | Hit::ExplorerCard | Hit::ExplorerRow(_)));
+            if let (true, Some(folder)) = (over_list, self.write_dest()) {
+                // The list lights up whole, as VEIL Transient's does (nothing lit here).
+                let area = self.explorer.drop_area;
+                if let Some(d) = self.explorer.row_drag.as_mut() {
+                    let all_here = d.paths.iter().all(|p| p.parent().is_some_and(|q| explorer::same_path(q, &folder)));
+                    let inside = d.paths.iter().any(|p| explorer::within(&folder, p));
+                    if !all_here && !inside {
+                        d.target = Some(folder);
+                        d.target_rect = area;
+                    }
+                }
             }
         }
         if started {
             self.hide_tooltip();
         }
+        self.spring_follow();
         self.invalidate();
+    }
+
+    /// A drag moved: the folder it rests on starts its spring-loading time again when it changes.
+    fn spring_follow(&mut self) {
+        // Spring-loaded folders are Looker Pro's (and its switch in Settings > Explorer).
+        if !crate::licence::pro() || !self.settings.spring_folders {
+            return;
+        }
+        // Not the folder showing (the list's own drop target), in the pane the pointer is over.
+        let showing = match self.hit(self.mouse.0, self.mouse.1) {
+            Some(Hit::OtherPane(i)) => self.dual.as_ref().and_then(|d| d.parked.get(i as usize)).and_then(|p| p.ex.folder()),
+            _ => self.explorer.folder(),
+        };
+        let target = self
+            .explorer
+            .row_drag
+            .as_ref()
+            .filter(|d| d.archive.is_none() && d.into.is_none())
+            .and_then(|d| d.target.clone())
+            .filter(|t| !explorer::is_bin_target(t))
+            .filter(|t| showing.as_ref().is_none_or(|f| !explorer::same_path(f, t)));
+        let same = self.explorer.springload.as_ref().is_some_and(|s| s.target == target);
+        if same {
+            return;
+        }
+        match &mut self.explorer.springload {
+            Some(s) => {
+                s.target = target;
+                s.since = Instant::now();
+            }
+            None if target.is_some() => self.explorer.springload = Some(SpringLoad { target, since: Instant::now(), home: None, others: Vec::new() }),
+            None => return,
+        }
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_SPRING, 120, None);
+        }
+    }
+
+    /// `TIMER_SPRING`: a drag rested long enough on a folder opens it (a tab comes to the front); once the drag is
+    /// over, back to where it started.
+    pub(super) fn spring_tick(&mut self) {
+        let dragging = self.explorer.row_drag.as_ref().is_some_and(|d| d.active);
+        let Some(s) = &mut self.explorer.springload else {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_SPRING);
+            }
+            return;
+        };
+        if !dragging {
+            let home = s.home.take();
+            let others = std::mem::take(&mut s.others);
+            self.explorer.springload = None;
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_SPRING);
+            }
+            if let Some((tab, place)) = home {
+                self.spring_home(tab, place);
+            }
+            for (key, tab, place) in others {
+                self.with_pane(key, |a| a.spring_home(tab, place));
+            }
+            return;
+        }
+        let Some(target) = s.target.clone().filter(|_| s.since.elapsed().as_millis() >= spring_ms()) else { return };
+        s.target = None;
+        match self.hit(self.mouse.0, self.mouse.1) {
+            // Over another pane: its folder or tab opens there, not in the pane the drag came from.
+            Some(Hit::OtherPane(i)) => {
+                let inner = self.other_pane_hit(self.mouse.0, self.mouse.1);
+                let at = self.dual.as_ref().and_then(|d| d.parked.get(i as usize)).map(|p| (p.ex.pane_key(), p.ex.active_tab, p.ex.place.clone()));
+                if let (Some((key, tab, place)), Some(s)) = (at, self.explorer.springload.as_mut()) {
+                    if !s.others.iter().any(|(k, ..)| *k == key) {
+                        s.others.push((key, tab, place));
+                    }
+                }
+                self.with_parked(i as usize, |a| match inner {
+                    Some(Hit::Tab(j) | Hit::TabClose(j)) => a.switch_tab(j as usize),
+                    _ => a.explorer_go(Place::Folder(target.clone()), false),
+                });
+            }
+            hit => {
+                if let Some(s) = self.explorer.springload.as_mut().filter(|s| s.home.is_none()) {
+                    s.home = Some((self.explorer.active_tab, self.explorer.place.clone()));
+                }
+                match hit {
+                    Some(Hit::Tab(i) | Hit::TabClose(i)) => self.switch_tab(i as usize),
+                    _ => self.explorer_go(Place::Folder(target.clone()), false),
+                }
+            }
+        }
+        // Under the pointer now is the opened folder: a drop goes into it (until the pointer moves on), its list lit
+        // (the pane's area as last drawn: a pane keeps its shape when its folder changes).
+        let area = match self.hit(self.mouse.0, self.mouse.1) {
+            Some(Hit::OtherPane(i)) => self.dual.as_ref().and_then(|d| d.parked.get(i as usize)).and_then(|p| p.ex.drop_area),
+            _ => self.explorer.drop_area,
+        };
+        if let Some(d) = self.explorer.row_drag.as_mut() {
+            let ok = !d.paths.iter().all(|p| p.parent().is_some_and(|q| explorer::same_path(q, &target))) && !d.paths.iter().any(|p| explorer::within(&target, p));
+            d.target_rect = if ok { area } else { None };
+            d.target = ok.then_some(target);
+        }
+        self.invalidate();
+    }
+
+    /// After a spring-loaded drag: back to the tab and place the pane was at.
+    fn spring_home(&mut self, tab: usize, place: Option<Place>) {
+        if tab != self.explorer.active_tab && tab < self.explorer.tabs.len() {
+            self.switch_tab(tab);
+        }
+        if let Some(p) = place.filter(|p| self.explorer.place.as_ref().is_none_or(|q| !q.same(p))) {
+            self.explorer_go(p, false);
+        }
     }
 
     /// The folder a drop at (x, y) would go into: a folder row (not one being dragged), a crumb, a sidebar
@@ -3377,12 +5812,22 @@ impl App {
         let hit = self.hit(x, y)?;
         // A tab's close button is the tab.
         let hit = if let Hit::TabClose(i) = hit { Hit::Tab(i) } else { hit };
+        // Another pane: what's under the pointer there (app/panes.rs).
+        if let Hit::OtherPane(i) = hit {
+            let (folder, r) = self.other_pane_target(i as usize, x, y)?;
+            if dragged.iter().any(|d| explorer::within(&folder, d)) || dragged.iter().all(|d| d.parent().is_some_and(|p| explorer::same_path(p, &folder))) {
+                return None;
+            }
+            return Some((folder, r));
+        }
         let folder = match hit {
             Hit::ExplorerRow(vi) => self.explorer.row(vi).filter(|r| r.is_folder()).map(|r| r.path.clone())?,
             Hit::ColumnRow(p, i) => self.explorer.cols.panes.get(p as usize)?.rows.get(i).filter(|r| r.is_folder()).map(|r| r.path.clone())?,
             Hit::Crumb(i) => explorer::crumbs(self.explorer.place.as_ref()?).get(i)?.folder()?.to_path_buf(),
             Hit::SideRow(i) => match &self.sidebar_items().get(i)?.target {
                 SideTarget::Place(Place::Folder(p)) => p.clone(),
+                // The Recycle Bin: a drop recycles (not what's already in it, which can't be dragged).
+                SideTarget::Place(Place::RecycleBin) if crate::licence::pro() => PathBuf::from(explorer::BIN_TARGET),
                 _ => return None,
             },
             // Another tab's folder (VEIL Transient's: drop onto a tab).
@@ -3409,6 +5854,10 @@ impl App {
         if !d.active {
             return false;
         }
+        if let Some(s) = d.side {
+            self.drop_into_section(s, d.paths);
+            return true;
+        }
         if let Some(dest) = d.target {
             if let Some(src) = d.archive {
                 // Archive rows onto a folder: extracted there.
@@ -3416,19 +5865,110 @@ impl App {
             } else if let Some(dir) = d.into {
                 // Files onto an archive: added to it.
                 self.archive_drop_in(d.paths, dir);
+            } else if explorer::is_bin_target(&dest) {
+                self.recycle_many(d.paths, None);
             } else {
-                let copy = self.drop_copies(&d.paths, &dest);
-                self.explorer_transfer(d.paths, dest, copy);
+                match self.drop_op(&d.paths, &dest) {
+                    DropOp::Link => self.make_shortcuts(d.paths, dest, crate::fileops::Origin::User),
+                    op => self.explorer_transfer(d.paths, dest, op == DropOp::Copy),
+                }
             }
         }
         self.invalidate();
         true
     }
 
+    /// What a drop of `paths` into `dest` does now: a right-drag asks; Alt, or Ctrl+Shift, makes shortcuts (not of
+    /// files that aren't on disk); else `drop_copies`.
+    pub(super) fn drop_op(&self, paths: &[PathBuf], dest: &Path) -> DropOp {
+        let d = self.explorer.row_drag.as_ref();
+        let ext = d.and_then(|d| d.external);
+        let (right, alt, ctrl, shift) = match ext {
+            Some(e) => (e.keys & 0x2 != 0, e.keys & 0x20 != 0, e.keys & MK_CONTROL_BIT != 0, e.keys & MK_SHIFT_BIT != 0),
+            None => unsafe {
+                (d.is_some_and(|d| d.right), GetKeyState(VK_MENU.0 as i32) < 0, GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_SHIFT.0 as i32) < 0)
+            },
+        };
+        if right {
+            return DropOp::Ask;
+        }
+        if (alt || (ctrl && shift)) && !ext.is_some_and(|e| e.virtual_files) {
+            return DropOp::Link;
+        }
+        if self.drop_copies(paths, dest) { DropOp::Copy } else { DropOp::Move }
+    }
+
+    /// Shortcuts to `paths` in `dest`, on a thread.
+    pub(super) fn make_shortcuts(&mut self, paths: Vec<PathBuf>, dest: PathBuf, origin: crate::fileops::Origin) {
+        crate::fileops::spawn(self.hwnd, true, move || {
+            let (made, failed) = crate::fileops::make_shortcuts(&paths, &dest);
+            crate::fileops::Done::Shortcuts { dest, made, failed, origin }
+        });
+    }
+
+    /// Shortcuts made: on the undo list (or the redo list, undoing), and said.
+    pub(super) fn on_shortcuts(&mut self, dest: PathBuf, made: Vec<(PathBuf, PathBuf)>, failed: Vec<(PathBuf, String)>, origin: crate::fileops::Origin) {
+        use crate::fileops::Origin;
+        let n = made.len();
+        let what = if n == 1 { "a shortcut".to_string() } else { format!("{n} shortcuts") };
+        if n > 0 {
+            self.record_step(super::explorer_ops::Step::Shortcuts(made), origin);
+        }
+        if origin == Origin::Redo && failed.is_empty() {
+            self.show_toast("Redid the shortcuts", false);
+            self.explorer_refresh();
+            return;
+        }
+        match failed.first() {
+            Some((p, why)) if n == 0 => self.show_toast(format!("Couldn't make a shortcut to {}: {why}", explorer::folder_name(p)), false),
+            Some(_) => self.show_toast(format!("Made {what} in {} ({} couldn't)", explorer::folder_name(&dest), failed.len()), false),
+            None if n > 0 => self.show_toast(format!("Made {what} in {}", explorer::folder_name(&dest)), false),
+            None => {}
+        }
+        self.explorer_refresh();
+    }
+
+    /// A right-drag dropped: Explorer's menu of what to do, in Looker's style.
+    pub(super) fn ask_drop(&mut self, pending: PendingDrop, x: f32, y: f32) {
+        use super::explorer_ops::item;
+        use super::menus::Action;
+        use crate::ui::Entry;
+        let virt = pending.virtual_files.is_some();
+        let e = vec![
+            Entry::Heading(format!("Into {}", explorer::folder_name(&pending.dest))),
+            item(Action::DropHere(0), 0xE8C8, "Copy here", None, true),
+            item(Action::DropHere(1), 0xE8DE, "Move here", None, pending.can_move && !virt),
+            item(Action::DropHere(2), 0xE71B, "Create shortcuts here", None, !virt),
+            Entry::Separator,
+            item(Action::DropHere(3), 0xE711, "Cancel", None, true),
+        ];
+        self.explorer.pending_drop = Some(pending);
+        self.show_menu(super::menus::MenuKind::DropHere, e, x, y);
+    }
+
+    /// The right-drag menu's pick.
+    pub(super) fn drop_here(&mut self, action: super::menus::Action) {
+        use super::menus::Action;
+        let Some(p) = self.explorer.pending_drop.take() else { return };
+        match (action, p.virtual_files) {
+            (Action::DropHere(0), Some((agile, items))) => {
+                let dest = p.dest;
+                crate::fileops::spawn(self.hwnd, false, move || {
+                    let written = crate::virtualdrop::write_from(&agile, &items, &dest);
+                    crate::fileops::Done::VirtualDropped { written, open: false }
+                });
+            }
+            (Action::DropHere(0), None) => self.explorer_transfer(p.paths, p.dest, true),
+            (Action::DropHere(1), None) => self.explorer_transfer(p.paths, p.dest, false),
+            (Action::DropHere(2), None) => self.make_shortcuts(p.paths, p.dest, crate::fileops::Origin::User),
+            _ => {}
+        }
+    }
+
     /// Explorer's rules: Ctrl copies, Shift moves, and across drives it copies.
     pub(super) fn drop_copies(&self, paths: &[PathBuf], dest: &Path) -> bool {
-        let (ctrl, shift) = unsafe { (GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_SHIFT.0 as i32) < 0) };
-        if ctrl {
+        let (ctrl, shift) = self.drag_in_keys().unwrap_or_else(|| unsafe { (GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_SHIFT.0 as i32) < 0) });
+        if ctrl || self.explorer.row_drag.as_ref().and_then(|d| d.external).is_some_and(|e| e.virtual_files) {
             return true;
         }
         if shift {
@@ -3448,7 +5988,13 @@ impl App {
                 let (mx, my) = self.mouse;
                 self.explorer.cell_tips.iter().find(|(r, _)| ui::contains(r, mx, my)).map(|(_, text)| text.clone())
             }
-            Hit::Tab(i) => self.strip_tip(super::tabstrip::StripKind::Explorer, i as usize),
+            // Any tab, in front or not, cut off or not: its folder's path (else its place's name), as the text
+            // editor's tabs (only a cut-off title had one).
+            Hit::Tab(i) => match self.tab_place(i as usize) {
+                Some(Place::Folder(f)) => Some(f.to_string_lossy().into_owned()),
+                Some(p) => Some(p.name()),
+                None => self.strip_tip(super::tabstrip::StripKind::Explorer, i as usize),
+            },
             // A crumb: that folder's own path (a drive's, This PC's name), cut off or not.
             Hit::Crumb(i) => {
                 let place = self.explorer.place.clone()?;
@@ -3461,19 +6007,40 @@ impl App {
             Hit::ExplorerBack => Some("Back (Alt+Left)".into()),
             Hit::ExplorerForward => Some("Forward (Alt+Right)".into()),
             Hit::ExplorerUp => Some("Up (Backspace)".into()),
+            Hit::ExplorerRefresh => Some("Refresh (F5)".into()),
             Hit::ExplorerHistory => Some("Recent folders".into()),
             Hit::ExplorerBookmarks => Some("Bookmarks".into()),
             Hit::ExplorerCollections => Some("Collections".into()),
             Hit::ExplorerGroup => Some("Folders and files".into()),
             Hit::ExplorerLayout => Some("Layout".into()),
+            Hit::ExplorerCommand(i) => Some(
+                match i {
+                    0 => "New",
+                    1 => "Cut  (Ctrl+X)",
+                    2 => "Copy  (Ctrl+C)",
+                    3 => "Paste  (Ctrl+V)",
+                    4 => "Rename  (F2)",
+                    5 => "Share",
+                    _ => "Delete  (Del)",
+                }
+                .into(),
+            ),
+            Hit::ExplorerPreview => Some(if self.preview_closed() { "Show the preview (Alt+P)" } else { "Close the preview (Alt+P)" }.into()),
             Hit::TabNew => Some("New tab  (Ctrl+T)".into()),
             Hit::TabClose(_) => Some("Close tab  (Ctrl+W)".into()),
-            Hit::RailIcon(sec) => self.sidebar_items().into_iter().find(|it| it.target == SideTarget::Header(sec)).map(|it| it.label),
-            Hit::ExplorerBrowse => Some(if self.browsing() { "Back to the photo (Ctrl+B)".into() } else { "Browse mode (Ctrl+B)".into() }),
+            Hit::RailIcon(sec) => self.sidebar_items().iter().cloned().find(|it| it.target == SideTarget::Header(sec)).map(|it| it.label),
             // A sidebar folder's path; anything else there (This PC, a collection) its name.
             Hit::SideRow(i) => {
-                let it = self.sidebar_items().into_iter().nth(i)?;
+                let it = self.sidebar_items().iter().cloned().nth(i)?;
                 match it.target {
+                    // A Storage drive: how much is used and free under its path.
+                    SideTarget::Place(Place::Folder(p)) if it.depth == 1 && it.node.as_ref().is_some_and(|k| k.starts_with("d:")) && crate::drivespace::has_bar(&p) => {
+                        let path = p.to_string_lossy().into_owned();
+                        Some(match crate::drivespace::get(&p, self.hwnd) {
+                            Some((free, total)) => format!("{path}\n{} used, {} free of {}", space_text(total.saturating_sub(free)), space_text(free), space_text(total)),
+                            None => path,
+                        })
+                    }
                     SideTarget::Place(Place::Folder(p)) => Some(p.to_string_lossy().into_owned()),
                     _ => Some(it.label),
                 }
@@ -3516,6 +6083,15 @@ impl App {
         self.explorer.hidden_crumbs.clone()
     }
 
+    /// The click on `h` ends a press that closed its own popup (`explorer_press_focus`): nothing more to do.
+    pub(super) fn popup_toggled_off(&mut self, h: Hit) -> bool {
+        if self.explorer.popup_toggled == Some(h) {
+            self.explorer.popup_toggled = None;
+            return true;
+        }
+        false
+    }
+
     /// A crumb was clicked: an ancestor lists; the last one (where you are) turns into the path, to type over.
     pub(super) fn crumb_click(&mut self, i: usize) {
         let Some(place) = self.explorer.place.clone() else { return };
@@ -3538,15 +6114,18 @@ impl App {
                 Hit::ExplorerCard
                     | Hit::ExplorerList
                     | Hit::ExplorerRow(_)
+                    | Hit::ExplorerSignIn
                     | Hit::ExplorerBack
                     | Hit::ExplorerForward
                     | Hit::ExplorerUp
+                    | Hit::ExplorerRefresh
                     | Hit::ExplorerHistory
                     | Hit::ExplorerBookmarks
                     | Hit::ExplorerCollections
                     | Hit::ExplorerGroup
                     | Hit::ExplorerLayout
-                    | Hit::ExplorerBrowse
+                    | Hit::ExplorerPreview
+                    | Hit::ExplorerCommand(_)
                     | Hit::Tab(_)
                     | Hit::TabClose(_)
                     | Hit::TabNew
@@ -3572,17 +6151,27 @@ impl App {
                     | Hit::ExplorerGrip
                     | Hit::ExplorerFilter
                     | Hit::ExplorerFilterClear
+                    | Hit::ExplorerFilterMenu
                     | Hit::ExplorerRename
                     | Hit::Sidebar
                     | Hit::SideRow(_)
                     | Hit::SideChevron(_)
             )
         );
-        if matches!(h, Some(Hit::MenuItem(_) | Hit::MenuSurface | Hit::MenuSwatch(..) | Hit::DialogSurface | Hit::DialogButton(_) | Hit::DialogField | Hit::DialogFieldClear)) {
+        if matches!(h, Some(Hit::MenuItem(_) | Hit::MenuSurface | Hit::MenuSwatch(..) | Hit::DialogSurface | Hit::DialogOutside | Hit::DialogButton(_) | Hit::DialogField | Hit::DialogFieldClear)) {
             return;
         }
+        // A press on the crumb (its chevron, the crumbs' empty end) whose popup is open closes it below, and the click
+        // it ends in mustn't open it again (it reopened at once).
+        let last = self.explorer.place.as_ref().map(|p| explorer::crumbs(p).len().saturating_sub(1));
+        self.explorer.popup_toggled = match (h, self.explorer.path_edit.as_ref().and_then(|p| p.crumb)) {
+            (Some(Hit::Crumb(i)), Some(c)) if c == i && Some(i) == last => h,
+            (Some(Hit::CrumbChevron(i)), Some(c)) if c == i + 1 => h,
+            (Some(Hit::CrumbArea), Some(c)) if Some(c) == last => h,
+            _ => None,
+        };
         let keep = match self.explorer.field {
-            Some(EField::Filter) => matches!(h, Some(Hit::ExplorerFilter | Hit::ExplorerFilterClear)),
+            Some(EField::Filter) => matches!(h, Some(Hit::ExplorerFilter | Hit::ExplorerFilterClear | Hit::ExplorerFilterMenu)),
             Some(EField::Rename) => h == Some(Hit::ExplorerRename),
             Some(EField::Path) => matches!(h, Some(Hit::ExplorerPath | Hit::CrumbPopup | Hit::CrumbPopupRow(_) | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::PathClear)),
             None => true,
@@ -3617,21 +6206,44 @@ impl App {
                 self.explorer_redo();
                 return Some(LRESULT(0));
             }
-            VK_B if ctrl && has => {
-                self.toggle_browse();
-                return Some(LRESULT(0));
-            }
             VK_T if ctrl && !shift && self.explorer_shown() => {
                 self.new_tab(None);
                 return Some(LRESULT(0));
             }
-            VK_W if ctrl && self.explorer_shown() && self.explorer.tabs.len() > 1 => {
+            VK_T if ctrl && shift && self.explorer_shown() => {
+                self.reopen_closed_tabs();
+                return Some(LRESULT(0));
+            }
+            VK_W if ctrl && self.explorer_shown() && (self.explorer.tabs.len() > 1 || self.dual_on()) => {
                 let i = self.explorer.active_tab;
                 self.close_tab(i);
                 return Some(LRESULT(0));
             }
             VK_TAB if ctrl && self.explorer_shown() => {
                 self.cycle_tab(shift);
+                return Some(LRESULT(0));
+            }
+            // Ctrl+Alt+arrow: the tab in front split off to that side (2026-11-22; the tab menu's Split items).
+            VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN if ctrl && !shift && self.explorer_shown() && unsafe { GetKeyState(VK_MENU.0 as i32) } < 0 => {
+                use super::panes::Side;
+                let side = match vk {
+                    VK_LEFT => Side::Left,
+                    VK_RIGHT => Side::Right,
+                    VK_UP => Side::Top,
+                    _ => Side::Bottom,
+                };
+                self.split_front_tab(side);
+                return Some(LRESULT(0));
+            }
+            // Space: browse mode's preview under the list slides up on the file under the pointer or the cursor's,
+            // or back down; with the keys in the explorer, or the pointer over one of its files.
+            VK_SPACE if !ctrl && self.settings.space_previews && self.preview_below() && (self.explorer.focused || matches!(self.hover, Some(Hit::ExplorerRow(_)))) => {
+                self.preview_space();
+                return Some(LRESULT(0));
+            }
+            // Tab: the next pane takes the keys (several showing).
+            VK_TAB if !ctrl && !shift && self.explorer_shown() && self.explorer.focused && self.dual_on() => {
+                self.focus_other();
                 return Some(LRESULT(0));
             }
             _ => {}
@@ -3648,11 +6260,15 @@ impl App {
             VK_D if ctrl => self.explorer_favourite(),
             VK_DELETE => self.explorer_delete(),
             VK_F2 => self.explorer_rename_cursor(),
-            VK_F5 => self.explorer_refresh(),
+            VK_F5 => self.explorer_refresh_all(),
             VK_BACK => self.explorer_up(),
             // Column view: Left and Right go between the columns.
             VK_LEFT if self.columns_on() => self.column_left(),
             VK_RIGHT if self.columns_on() => self.column_right(),
+            // A grid view: Left and Right along its lines.
+            VK_LEFT | VK_RIGHT if self.explorer.grid.is_some() => {
+                self.explorer_arrow(vk);
+            }
             VK_HOME => self.explorer_jump(false),
             VK_END => self.explorer_jump(true),
             VK_ESCAPE => {
@@ -3660,12 +6276,102 @@ impl App {
                     return None;
                 }
             }
-            // Letters and digits jump to a row (their character comes as WM_CHAR: `explorer_type_ahead`), not
+            // Letters and digits start the filter (their character comes as WM_CHAR: `explorer_type_to_filter`), not
             // the viewer's single-key commands.
             _ if !ctrl && unsafe { GetKeyState(VK_MENU.0 as i32) } >= 0 && ((0x30..=0x39).contains(&vk.0) || (0x41..=0x5A).contains(&vk.0)) => {}
             _ => return None,
         }
         Some(LRESULT(0))
+    }
+}
+
+/// A section's rows from `from` on put in `order` (place keys): each top-level row moves with the open tree
+/// under it; rows not in `order` follow in their own order; hints (not places) stay last.
+/// A section's heading as the toast names it.
+/// A drive's size for its tooltip, as Explorer words it: "412 GB", "8.5 GB", "1.82 TB" (three figures at most).
+fn space_text(b: u64) -> String {
+    const UNITS: [&str; 5] = ["bytes", "KB", "MB", "GB", "TB"];
+    let mut v = b as f64;
+    let mut u = 0;
+    while v >= 1000.0 && u < UNITS.len() - 1 {
+        v /= 1024.0;
+        u += 1;
+    }
+    if u == 0 {
+        format!("{b} bytes")
+    } else if v >= 100.0 {
+        format!("{v:.0} {}", UNITS[u])
+    } else if v >= 10.0 {
+        format!("{v:.1} {}", UNITS[u])
+    } else {
+        format!("{v:.2} {}", UNITS[u])
+    }
+}
+
+pub(super) fn sec_name(sec: SideSection) -> &'static str {
+    match sec {
+        SideSection::Bookmarks => "Bookmarks",
+        SideSection::Collections => "Collections",
+        SideSection::Cloud => "Cloud",
+        SideSection::Places => "Places",
+        SideSection::Storage => "Storage",
+        SideSection::Network => "Network",
+        SideSection::History => "History",
+    }
+}
+
+/// Takes out a section's rows hidden with "Hide from sidebar" (`items[from..]`), each with the tree rows open
+/// under it.
+fn hide_entries(items: &mut Vec<SideItem>, from: usize, sec: SideSection, hidden: &[String]) {
+    if hidden.is_empty() || from >= items.len() {
+        return;
+    }
+    let mut dropping = false;
+    let mut i = from;
+    while i < items.len() {
+        let it = &items[i];
+        if it.depth <= 1 {
+            dropping = match &it.target {
+                SideTarget::Place(p) => {
+                    let key = sec.hidden_key(p);
+                    hidden.iter().any(|h| h.eq_ignore_ascii_case(&key))
+                }
+                _ => false,
+            };
+        }
+        if dropping {
+            items.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+}
+
+fn order_entries(items: &mut Vec<SideItem>, from: usize, order: &[String]) {
+    if order.is_empty() || from >= items.len() {
+        return;
+    }
+    let tail: Vec<SideItem> = items.drain(from..).collect();
+    let mut blocks: Vec<(Option<String>, Vec<SideItem>)> = Vec::new();
+    for it in tail {
+        let top = it.depth <= 1;
+        if top || blocks.is_empty() {
+            let key = match (&it.target, top) {
+                (SideTarget::Place(p), true) => Some(explorer::place_key(p)),
+                _ => None,
+            };
+            blocks.push((key, vec![it]));
+        } else if let Some(b) = blocks.last_mut() {
+            b.1.push(it);
+        }
+    }
+    let rank = |k: &Option<String>| match k {
+        Some(k) => order.iter().position(|o| o.eq_ignore_ascii_case(k)).unwrap_or(order.len()),
+        None => usize::MAX,
+    };
+    blocks.sort_by_key(|(k, _)| rank(k)); // stable: the unlisted keep their own order
+    for (_, b) in blocks {
+        items.extend(b);
     }
 }
 
@@ -3695,9 +6401,9 @@ fn sort_key(r: &Row, c: ColKind, m: Option<&Meta>) -> SortKey {
         ColKind::Name => SortKey::Text(r.name.clone()),
         ColKind::Extension => text(r.path.extension().map(|e| e.to_string_lossy().to_lowercase()).filter(|_| !r.is_folder())),
         ColKind::Type => SortKey::Text(r.type_name()),
-        ColKind::Size => if r.is_folder() { SortKey::None } else { SortKey::Num(r.size as f64) },
-        ColKind::Parent => text(r.path.parent().map(explorer::folder_name)),
-        ColKind::Path => text(r.path.parent().map(|p| p.to_string_lossy().into_owned())),
+        ColKind::Size => if r.is_folder() { r.dir_size.map_or(SortKey::None, |n| SortKey::Num(n as f64)) } else { SortKey::Num(r.size as f64) },
+        ColKind::Parent => text(r.shown_parent().map(|p| explorer::folder_name(&p))),
+        ColKind::Path => text(r.shown_parent().map(|p| p.to_string_lossy().into_owned())),
         ColKind::Modified => SortKey::Num(r.stamp as f64),
         ColKind::Created => SortKey::Num(r.created as f64),
         ColKind::Taken => m.and_then(|m| m.taken).map_or(SortKey::None, |t| {
@@ -3720,3 +6426,212 @@ fn sort_key(r: &Row, c: ColKind, m: Option<&Meta>) -> SortKey {
 
 /// Folders in VEIL Transient's yellow.
 pub(super) const FOLDER_TINT: u32 = 0xE8B64C;
+
+/// Swaps what's a pane's own between two explorers (app/panes.rs): its place, listing, selection, scroll, watcher,
+/// fields, view, tabs and strip, columns. What's shared stays: the sidebar, tags, places, undo, the clipboard's cut,
+/// drags, browse mode.
+
+pub(super) fn swap_pane(a: &mut Explorer, b: &mut Explorer) {
+    std::mem::swap(&mut a.place, &mut b.place);
+    std::mem::swap(&mut a.loading, &mut b.loading);
+    std::mem::swap(&mut a.error, &mut b.error);
+    std::mem::swap(&mut a.rows, &mut b.rows);
+    std::mem::swap(&mut a.view, &mut b.view);
+    std::mem::swap(&mut a.serial, &mut b.serial);
+    std::mem::swap(&mut a.history, &mut b.history);
+    std::mem::swap(&mut a.cursor, &mut b.cursor);
+    std::mem::swap(&mut a.anchor, &mut b.anchor);
+    std::mem::swap(&mut a.selected, &mut b.selected);
+    std::mem::swap(&mut a.came_from, &mut b.came_from);
+    std::mem::swap(&mut a.search, &mut b.search);
+    std::mem::swap(&mut a.device_open, &mut b.device_open);
+    std::mem::swap(&mut a.reveal_next, &mut b.reveal_next);
+    std::mem::swap(&mut a.reveal, &mut b.reveal);
+    std::mem::swap(&mut a.scroll, &mut b.scroll);
+    std::mem::swap(&mut a.anim, &mut b.anim);
+    std::mem::swap(&mut a.max_scroll, &mut b.max_scroll);
+    std::mem::swap(&mut a.watcher, &mut b.watcher);
+    std::mem::swap(&mut a.hidden_crumbs, &mut b.hidden_crumbs);
+    std::mem::swap(&mut a.field, &mut b.field);
+    std::mem::swap(&mut a.filter, &mut b.filter);
+    std::mem::swap(&mut a.filter_open_w, &mut b.filter_open_w);
+    std::mem::swap(&mut a.rename, &mut b.rename);
+    std::mem::swap(&mut a.path_edit, &mut b.path_edit);
+    std::mem::swap(&mut a.pending_rename, &mut b.pending_rename);
+    std::mem::swap(&mut a.search_fields, &mut b.search_fields);
+    std::mem::swap(&mut a.search_meta, &mut b.search_meta);
+    std::mem::swap(&mut a.search_unread, &mut b.search_unread);
+    std::mem::swap(&mut a.header_drag, &mut b.header_drag);
+    std::mem::swap(&mut a.col_resize, &mut b.col_resize);
+    std::mem::swap(&mut a.col_pos, &mut b.col_pos);
+    std::mem::swap(&mut a.col_anim_until, &mut b.col_anim_until);
+    std::mem::swap(&mut a.col_shown, &mut b.col_shown);
+    std::mem::swap(&mut a.col_scale, &mut b.col_scale);
+    std::mem::swap(&mut a.thumb_drag, &mut b.thumb_drag);
+    std::mem::swap(&mut a.look, &mut b.look);
+    std::mem::swap(&mut a.marquee, &mut b.marquee);
+    std::mem::swap(&mut a.marquee_shown, &mut b.marquee_shown);
+    std::mem::swap(&mut a.marquee_fade, &mut b.marquee_fade);
+    std::mem::swap(&mut a.list_geom, &mut b.list_geom);
+    std::mem::swap(&mut a.drop_area, &mut b.drop_area);
+    std::mem::swap(&mut a.grid, &mut b.grid);
+    std::mem::swap(&mut a.zoom_fade, &mut b.zoom_fade);
+    std::mem::swap(&mut a.zoom_anchor, &mut b.zoom_anchor);
+    std::mem::swap(&mut a.zoom_wheel, &mut b.zoom_wheel);
+    std::mem::swap(&mut a.cell_tips, &mut b.cell_tips);
+    std::mem::swap(&mut a.tip_cell, &mut b.tip_cell);
+    std::mem::swap(&mut a.row_pos, &mut b.row_pos);
+    std::mem::swap(&mut a.row_anim_until, &mut b.row_anim_until);
+    std::mem::swap(&mut a.tabs, &mut b.tabs);
+    std::mem::swap(&mut a.active_tab, &mut b.active_tab);
+    std::mem::swap(&mut a.next_tab_id, &mut b.next_tab_id);
+    std::mem::swap(&mut a.tabs_loaded, &mut b.tabs_loaded);
+    std::mem::swap(&mut a.strip, &mut b.strip);
+    std::mem::swap(&mut a.cols, &mut b.cols);
+    std::mem::swap(&mut a.change_due, &mut b.change_due);
+}
+
+/// Every folder pane `e`'s tabs show: the tab in front's live place, then every tab's as saved (the front one's
+/// too: a pane restored at launch has no live place until it's drawn, and its front tab went unlisted).
+fn tab_folders(e: &Explorer) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = e.folder().into_iter().collect();
+    for t in &e.tabs {
+        if let Some(f) = t.place.as_ref().and_then(|p| p.folder()) {
+            v.push(f.to_path_buf());
+        }
+    }
+    v
+}
+
+/// A count as the menu's right-hand note (`MenuItem::accel` is a `&'static str`): each number made once and kept.
+fn count_text(n: usize) -> &'static str {
+    use std::sync::{Mutex, OnceLock};
+    static TEXTS: OnceLock<Mutex<HashMap<usize, &'static str>>> = OnceLock::new();
+    let mut m = TEXTS.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner());
+    m.entry(n).or_insert_with(|| Box::leak(n.to_string().into_boxed_str()))
+}
+
+impl App {
+    /// The filter menu, if open, made again from the filter and the folder's rows as they are now: after a pick
+    /// (the menu stays open), and when the folder's listing lands (the viewer's Filter sends the list to the photo's
+    /// folder as it opens, so its types come in after). An open submenu whose row count changed opens again in place.
+    pub(super) fn refresh_filter_menu(&mut self) {
+        self.remake_filter_menu(false);
+    }
+
+    /// `refresh_filter_menu`; `searched`: the search box's text changed, so the keys' cursor goes to the first thing
+    /// found (Enter picks it), or off with the box emptied. Rows of another shape (the search's results, or the
+    /// menu back) regrow it where it is; a submenu that got longer (Show more) opens again with its cursor kept.
+    fn remake_filter_menu(&mut self, searched: bool) {
+        if !self.filter_menu_open() {
+            return;
+        }
+        let entries = self.filter_menu_entries();
+        let bounds = self.menu_bounds();
+        let query = !self.filter_menu_text().trim().is_empty();
+        let Some(g) = self.gfx.as_ref() else { return };
+        if let Some((_, m)) = self.menu.as_mut() {
+            let same = m.entries.len() == entries.len() && m.entries.iter().zip(&entries).all(|(a, b)| std::mem::discriminant(a) == std::mem::discriminant(b));
+            if !same {
+                m.regrow(g, entries, bounds);
+            } else {
+                let mut reopen = None;
+                if let Some((i, sub)) = m.sub.as_mut() {
+                    if let Some(crate::ui::Entry::Sub(_, _, rows)) = entries.get(*i) {
+                        if rows.len() == sub.entries.len() {
+                            sub.entries = rows.clone();
+                        } else {
+                            reopen = Some((*i, sub.cursor));
+                        }
+                    }
+                }
+                m.entries = entries;
+                if let Some((i, cursor)) = reopen {
+                    m.open_sub(g, i, bounds);
+                    if let (Some((_, s)), Some(c)) = (m.sub.as_mut(), cursor) {
+                        s.cursor = Some(c);
+                        s.reveal(c);
+                    }
+                }
+            }
+            if searched {
+                m.cursor = if query { m.entries.iter().position(|e| matches!(e, crate::ui::Entry::Item(it) if it.enabled)) } else { None };
+                if let Some(c) = m.cursor {
+                    m.reveal(c);
+                }
+            }
+        }
+        self.invalidate();
+    }
+
+    pub(super) fn filter_menu_open(&self) -> bool {
+        matches!(self.menu, Some((super::menus::MenuKind::FilterMenu, _)))
+    }
+
+    /// What's typed in the filter menu's search box.
+    pub(super) fn filter_menu_text(&self) -> String {
+        self.filter_field.as_ref().map(|f| f.edit.text()).unwrap_or_default()
+    }
+
+    /// The filter menu's search box while the menu is open (`active_field`: presses, drags, keys).
+    pub(super) fn filter_menu_field(&mut self) -> Option<&mut TextField> {
+        if self.filter_menu_open() { self.filter_field.as_deref_mut() } else { None }
+    }
+
+    /// Where its text box is drawn (`active_field_rect`).
+    pub(super) fn filter_menu_field_rect(&self) -> Option<D2D_RECT_F> {
+        self.menu.as_ref().filter(|(k, _)| matches!(k, super::menus::MenuKind::FilterMenu)).and_then(|(_, m)| m.field_rects()).map(|(_, r)| r)
+    }
+
+    /// A character typed while the filter menu is open: into its search box. True when the menu took it.
+    pub(super) fn filter_menu_char(&mut self, u: u16) -> bool {
+        if !self.filter_menu_open() {
+            return false;
+        }
+        // Enter, Escape, Tab and the other control characters are the keys'.
+        if u >= 32 && u != 127 {
+            if let Some(f) = self.filter_field.as_deref_mut() {
+                f.edit.type_unit(u);
+            }
+            self.remake_filter_menu(true);
+            self.restart_caret();
+        }
+        true
+    }
+
+    /// The filter menu's keys: Up, Down, Enter, Tab and a submenu's Left/Right are the menu's; Escape empties a box
+    /// with text before it closes the menu; the rest are its search box's, as any text box's (Left/Right, Home/End,
+    /// Shift to select, Ctrl+A/C/V/X/Z, Backspace, Delete). True when the box used it.
+    pub(super) fn filter_menu_key(&mut self, vk: VIRTUAL_KEY) -> bool {
+        if !self.filter_menu_open() {
+            return false;
+        }
+        let (in_sub, on_sub) = self.menu.as_ref().map_or((false, false), |(_, m)| (m.sub.as_ref().is_some_and(|(_, s)| s.cursor.is_some()), m.cursor.is_some_and(|c| m.is_sub(c))));
+        let typed = self.filter_menu_text();
+        match vk {
+            VK_ESCAPE if !in_sub && !typed.is_empty() => {
+                if let Some(f) = self.filter_field.as_deref_mut() {
+                    f.edit = TextEdit::new("");
+                }
+                self.remake_filter_menu(true);
+                self.restart_caret();
+                true
+            }
+            VK_UP | VK_DOWN | VK_RETURN | VK_ESCAPE | VK_TAB => false,
+            VK_LEFT if in_sub => false,
+            VK_RIGHT if in_sub || on_sub => false,
+            // Typed as a character (WM_CHAR), never a pick.
+            VK_SPACE => true,
+            _ => {
+                let (shift, ctrl) = unsafe { (GetKeyState(VK_SHIFT.0 as i32) < 0, GetKeyState(VK_CONTROL.0 as i32) < 0) };
+                self.field_key(vk, shift, ctrl);
+                if self.filter_menu_text() != typed {
+                    self.remake_filter_menu(true);
+                }
+                self.restart_caret();
+                self.invalidate();
+                true
+            }
+        }
+    }
+}

@@ -1,298 +1,335 @@
-//! The landing page (Controls/EmptyState), shown when nothing is open: the wordmark, "Open a file" and
-//! "Open a folder", and the recently shown photos with thumbnails (click to open, right-click to remove,
-//! Clear for all). The block sits a little above centre (2 : 3) and scrolls when the window is too short.
-//! Recent entries whose files are gone are dropped; checking runs off the UI thread, since a sleeping drive
-//! or a cloud placeholder can stall it.
-
-use std::os::windows::fs::MetadataExt;
-use std::time::Instant;
+//! The wordmark, rasterized in the logo's colour (Settings' About uses it). The landing page that lived here
+//! was removed in 3.0.18.0: Looker opens to the folder last viewed.
 
 use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory2, IWICImagingFactory};
 
 use super::*;
 
-pub(super) const WM_RECENTS: u32 = WM_APP + 10;
 static WORDMARK: &[u8] = include_bytes!("../../assets/Brand/looker_wordmark.svg");
-const WORDMARK_H: f32 = 52.0;
-const COLUMN_W: f32 = 480.0;
-fn row_h() -> f32 { crate::gfx::tsr(42.0) }
-const THUMB_W: f32 = 48.0;
-const THUMB_H: f32 = 36.0;
-const SCROLL_STEP: f32 = 48.0;
-const FILE_ATTRIBUTE_RECALL: u32 = 0x1000 | 0x40000 | 0x400000;
+/// "Looker Pro" in the wordmark's font (Basteleur Bold), scale and sideways stretch: the wordmark's own path, then
+/// "Pro" from the font's outlines with its mean tracking and the font's kerning (2026-11-18). Same colour swap.
+static PRO_WORDMARK: &[u8] = include_bytes!("../../assets/Brand/looker_pro_wordmark.svg");
+/// Settings > About's wordmark height in DIPs, rasterized at it (drawn 1:1). 42 ("a tad
+/// bigger"; it was drawn 36, from a 52 raster).
+pub(super) const WORDMARK_H: f32 = 42.0;
+/// VEIL's lockup (its mark and wordmark, veil-site's `brand/veil-lockup-white.svg`, its white made the swap colour),
+/// at the foot of Settings > About: a link to veil.page.
+static VEIL_LOCKUP: &[u8] = include_bytes!("../../assets/Brand/veil_lockup.svg");
+/// Its height in DIPs, rasterized at it (drawn 1:1).
+pub(super) const VEIL_H: f32 = 24.0;
+/// Looker Pro's star beside its settings: Lucide's star in the swap colour. An SVG rather than the
+/// icon fonts' glyph so free Looker's beam light (beam.rs `text_light`, masked by the same raster in white) lines up.
+fn pro_star_svg() -> String {
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#F52524\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">{}</svg>",
+        crate::lucide::markup("star")
+    )
+}
+/// The star's size in DIPs.
+pub(super) const PRO_STAR_H: f32 = 16.0;
 
-#[derive(Clone)]
-pub(super) struct Recent {
-    path: PathBuf,
-    name: String,
-    folder: String,
-    stamp: u64,
-    cloud: bool,
+/// The v4 wordmark's glyphs (Basteleur Bold, font units): its ink runs from the overshoot under the baseline (-15)
+/// to the k's top (828), and the SVG's viewBox is exactly that ink; the lowercase body (the o's) is -15..565, the
+/// capital L 0..750.
+const INK_BOTTOM: f32 = -15.0;
+const INK_TOP: f32 = 828.0;
+const X_TOP: f32 = 565.0;
+const CAP_TOP: f32 = 750.0;
+
+/// The title bar's wordmark: the lowercase body this tall, in DIPs, beside the icon's 18 x 10.5
+/// mark (its ink 12.4 tall, 72 wide).
+pub(super) const TITLE_WORDMARK_XH: f32 = 8.5;
+
+/// The middle of the title wordmark's cap height (baseline to the L's top), as a share of its ink height from the
+/// top: centred on the mark's middle, that's the optical alignment (centring the lowercase body
+/// left the word riding high, the L and the k's ascender pulling its weight up).
+pub(super) const TITLE_WORDMARK_BODY: f32 = (INK_TOP - CAP_TOP / 2.0) / (INK_TOP - INK_BOTTOM);
+
+/// The title wordmark's ink height for a lowercase body `xh` tall.
+pub(super) fn title_wordmark_h(xh: f32) -> f32 {
+    xh * (INK_TOP - INK_BOTTOM) / (X_TOP - INK_BOTTOM)
 }
 
 pub(super) struct Landing {
-    /// The recent files that still exist (None: not checked yet).
-    entries: Option<Vec<Recent>>,
-    checking: bool,
-    scroll: f32,
-    /// The wheel's eased glide (from, to, since), as the other lists scroll (it jumped).
-    anim: Option<(f32, f32, Instant)>,
-    max_scroll: f32,
-    /// The wordmark rasterized for (dpi, bitmap, width px, height px).
-    wordmark: Option<(f32, ID2D1Bitmap1)>,
+    /// The wordmark rasterized for (dpi, colour, bitmap).
+    wordmark: Option<(f32, u32, ID2D1Bitmap1)>,
+    /// The title bar's, for (dpi, colour, quarter pixels down, bitmap).
+    title: Option<(f32, u32, u32, ID2D1Bitmap1)>,
+    /// Settings > Looker Pro's title in the card's head row, for (dpi, colour, the wordmark and its PRO mask).
+    pro_head: Option<(f32, u32, ProMark)>,
+    /// Settings > About's title in the head row, for (dpi, colour, bitmap).
+    about_head: Option<(f32, u32, ID2D1Bitmap1)>,
+    /// VEIL's lockup, for (dpi, colour, bitmap).
+    veil: Option<(f32, u32, ID2D1Bitmap1)>,
+    /// Looker Pro's star in the accent and in white (the beam's mask), for (dpi, colour, bitmap).
+    stars: Vec<(f32, u32, ID2D1Bitmap1)>,
 }
-
-/// The wheel's glide, as the info card's.
-const SCROLL_MS: f32 = 150.0;
 
 impl Landing {
     pub fn new() -> Landing {
-        Landing { entries: None, checking: false, scroll: 0.0, anim: None, max_scroll: 0.0, wordmark: None }
-    }
-
-    /// The scroll offset to draw this frame, and whether it is still moving.
-    fn scroll_now(&mut self) -> (f32, bool) {
-        let Some((from, to, t0)) = self.anim else { return (self.scroll, false) };
-        let t = (t0.elapsed().as_secs_f32() * 1000.0 / SCROLL_MS).min(1.0);
-        if t >= 1.0 {
-            self.anim = None;
-            self.scroll = to;
-            return (to, false);
-        }
-        (from + (to - from) * (1.0 - (1.0 - t).powi(3)), true)
-    }
-
-    fn target(&self) -> f32 {
-        self.anim.map_or(self.scroll, |(_, to, _)| to)
-    }
-
-    /// Check the list again next time the page draws.
-    pub fn stale(&mut self) {
-        self.entries = None;
+        Landing { wordmark: None, title: None, pro_head: None, about_head: None, veil: None, stars: Vec::new() }
     }
 
     pub fn device_lost(&mut self) {
         self.wordmark = None;
+        self.title = None;
+        self.pro_head = None;
+        self.about_head = None;
+        self.veil = None;
+        self.stars.clear();
     }
 }
 
 impl App {
-    fn check_recents(&mut self) {
-        if self.landing.checking {
-            return;
-        }
-        self.landing.checking = true;
-        let paths = self.settings.recents.clone();
-        let hwnd = self.hwnd.0 as isize;
-        std::thread::Builder::new()
-            .name("recents".into())
-            .spawn(move || {
-                let list: Vec<Recent> = paths
-                    .into_iter()
-                    .filter_map(|p| {
-                        let md = std::fs::metadata(&p).ok().filter(|m| m.is_file())?;
-                        Some(Recent {
-                            name: file_name(&p),
-                            folder: p.parent().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(),
-                            stamp: md.last_write_time(),
-                            cloud: md.file_attributes() & FILE_ATTRIBUTE_RECALL != 0,
-                            path: p,
-                        })
-                    })
-                    .collect();
-                let ptr = Box::into_raw(Box::new(list));
-                unsafe {
-                    if PostMessageW(Some(HWND(hwnd as _)), WM_RECENTS, WPARAM(0), LPARAM(ptr as isize)).is_err() {
-                        drop(Box::from_raw(ptr));
-                    }
-                }
-            })
-            .ok();
-    }
-
-    pub(super) fn on_recents(&mut self, list: Vec<Recent>) {
-        self.landing.checking = false;
-        self.landing.entries = Some(list);
-        self.invalidate();
-    }
-
-    pub(super) fn open_recent(&mut self, i: usize) {
-        if let Some(r) = self.landing.entries.as_ref().and_then(|e| e.get(i)).cloned() {
-            self.open(r.path);
-        }
-    }
-
-    pub(super) fn clear_recents(&mut self) {
-        self.settings.recents.clear();
-        settings::save(&self.settings);
-        self.landing.entries = Some(Vec::new());
-        self.landing.scroll = 0.0;
-        self.landing.anim = None;
-        self.invalidate();
-    }
-
-    pub(super) fn remove_recent(&mut self, path: &Path) {
-        self.settings.remove_recent(path);
-        settings::save(&self.settings);
-        if let Some(e) = &mut self.landing.entries {
-            e.retain(|r| r.path != path);
-        }
-        self.invalidate();
-    }
-
-    pub(super) fn recent_path(&self, i: usize) -> Option<PathBuf> {
-        self.landing.entries.as_ref()?.get(i).map(|r| r.path.clone())
-    }
-
-    pub(super) fn scroll_landing(&mut self, delta: f32) {
-        let l = &mut self.landing;
-        let (now, _) = l.scroll_now();
-        let to = (l.target() - delta / 120.0 * SCROLL_STEP).clamp(0.0, l.max_scroll);
-        l.scroll = now;
-        l.anim = Some((now, to, Instant::now()));
-        self.invalidate();
-    }
-
     pub(super) fn landing_wordmark(&mut self, g: &Gfx) -> Option<ID2D1Bitmap1> {
-        if let Some((dpi, bmp)) = &self.landing.wordmark {
-            if *dpi == g.dpi {
+        // In the text's colour, as the title bar's mark (2026-11-17, v4: white, black on light themes).
+        let colour = theme::t().text;
+        if let Some((dpi, c, bmp)) = &self.landing.wordmark {
+            if *dpi == g.dpi && *c == colour {
                 return Some(bmp.clone());
             }
         }
-        let s = g.dpi / 96.0;
-        let h = (WORDMARK_H * s).round() as u32;
-        let f: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER).ok()? };
-        let d = crate::imaging::svg::render(&f, WORDMARK, h * 8, h).ok()?;
-        let bmp = g.bitmap(d.width, d.height, &d.frames[0].pixels).ok()?;
-        self.landing.wordmark = Some((g.dpi, bmp.clone()));
+        let bmp = wordmark_bitmap(g, (WORDMARK_H * g.dpi / 96.0).round() as u32, colour)?;
+        self.landing.wordmark = Some((g.dpi, colour, bmp.clone()));
         Some(bmp)
     }
 
-    /// "Set Looker as your default photo viewer" and an X that hides it for good.
-    fn draw_default_hint(&mut self, g: &Gfx, cx: f32, y: f32) {
-        let label = "Set Looker as your default photo viewer";
-        let bw = ui::icon_label_width(g, label);
-        let total = bw + 4.0 + 32.0;
-        let b = rect(g.snap(cx - total / 2.0), g.snap(y), bw, 32.0);
-        let x = rect(b.right + 4.0, b.top, 32.0, 32.0);
-        self.hits.add(Hit::DefaultHint, b);
-        let st = self.state(Hit::DefaultHint, true);
-        ui::icon_label_button(g, b, 0xE71D, label, ui::Kind::Standard, &st);
-        self.hits.add(Hit::DefaultHintClose, x);
-        let st = self.state(Hit::DefaultHintClose, true);
-        let fg = ui::button_frame(g, x, ui::Kind::Standard, &st);
-        g.text(&[0xE8BB], &g.fonts.small_icons, x, fg, Align::Center);
+    /// Looker Pro's star, `PRO_STAR_H` square, in `colour`.
+    pub(super) fn pro_star(&mut self, g: &Gfx, colour: u32) -> Option<ID2D1Bitmap1> {
+        if let Some((_, _, bmp)) = self.landing.stars.iter().find(|(d, c, _)| *d == g.dpi && *c == colour) {
+            return Some(bmp.clone());
+        }
+        let bmp = svg_bitmap(g, pro_star_svg().as_bytes(), (PRO_STAR_H * g.dpi / 96.0).round() as u32, 1, colour)?;
+        self.landing.stars.retain(|(d, _, _)| *d == g.dpi);
+        self.landing.stars.push((g.dpi, colour, bmp.clone()));
+        Some(bmp)
     }
 
-    pub(super) fn draw_landing(&mut self, g: &Gfx) {
-        if self.landing.entries.is_none() {
-            self.check_recents();
-        }
-        // Launched onto the home page with the explorer on: it lists the folder last listed, else This PC.
-        if self.explorer_shown() && self.explorer.place.is_none() {
-            let start = self.settings.visited.first().cloned().map_or(crate::explorer::Place::Computer, crate::explorer::Place::Folder);
-            self.explorer_go(start, true);
-        }
-        // Right of the explorer card while it's out, moving with its slide.
-        let mut v = self.viewport();
-        v.left = (v.left + self.left_inset()).min(v.right);
-        let entries = self.landing.entries.clone().unwrap_or_default();
-        let has_recent = !entries.is_empty();
-
-        // Measure the block, then place it 2 : 3 between the spare space above and below.
-        let head = 16.0 + WORDMARK_H + 8.0 + 16.0 + 8.0 + 32.0 + 16.0;
-        let mut content = head;
-        if has_recent {
-            content += 16.0 + 16.0 + 28.0 + 4.0 + entries.len() as f32 * row_h();
-        }
-        // The default-app hint sits on the bottom edge, under the scrolling block.
-        let hint = crate::store::packaged() && !self.settings.default_hint_dismissed;
-        let hint_h = if hint { 8.0 + 32.0 + 28.0 } else { 0.0 };
-        let height = (v.bottom - v.top - hint_h).max(0.0);
-        // A long list doesn't pull the wordmark up to the top: it starts a quarter of the way down, as the page
-        // would with few recents, and goes up as the list scrolls.
-        let lead = ((height - content) * 2.0 / 5.0).max((height - head) / 4.0).max(0.0).round();
-        self.landing.max_scroll = (lead + content - height).max(0.0);
-        if let Some((_, to, _)) = &mut self.landing.anim {
-            *to = to.min(self.landing.max_scroll);
-        }
-        let (scroll, moving) = self.landing.scroll_now();
-        let scroll = scroll.min(self.landing.max_scroll);
-        self.landing.scroll = self.landing.scroll.min(self.landing.max_scroll);
-        if moving {
-            self.invalidate();
-        }
-        let mut y = v.top + lead + 16.0 - scroll;
-        let cx = (v.left + v.right) / 2.0;
-        g.push_clip(D2D_RECT_F { bottom: v.bottom - hint_h, ..v });
-
-        if let Some(bmp) = self.landing_wordmark(g) {
-            let size = unsafe { bmp.GetPixelSize() };
-            let w = WORDMARK_H * size.width as f32 / size.height.max(1) as f32;
-            g.draw_bitmap(&bmp, rect(g.snap(cx - w / 2.0), g.snap(y), w, WORDMARK_H), 1.0);
-        }
-        y += WORDMARK_H + 8.0 + 16.0 + 8.0;
-
-        // Both buttons alike ("Open a file" was the accent).
-        for (id, glyph, label, x, kind) in [
-            (Hit::Open, 0xE8E5u16, "Open a file", cx - 4.0 - 140.0, ui::Kind::Standard),
-            (Hit::LandingFolder, 0xE838, "Open a folder", cx + 4.0, ui::Kind::Standard),
-        ] {
-            let r = rect(g.snap(x), g.snap(y), 140.0, 32.0);
-            self.hits.add(id, r);
-            let st = self.state(id, true);
-            ui::icon_label_button(g, r, glyph, label, kind, &st);
-        }
-        y += 32.0;
-
-        if has_recent {
-            y += 16.0 + 16.0;
-            let col = rect(g.snap(cx - COLUMN_W / 2.0), 0.0, COLUMN_W, 0.0);
-            ui::section(g, "Recent", rect(col.left + 8.0, y, 200.0, 24.0));
-            let cw = g.measure(&wide("Clear"), &g.fonts.body) + 24.0;
-            let clear = rect(col.right - 6.0 - cw, y, cw, 24.0);
-            self.hits.add(Hit::RecentClear, clear);
-            let st = self.state(Hit::RecentClear, true);
-            let fg = ui::button_frame(g, clear, ui::Kind::Subtle, &st);
-            g.text(&wide("Clear"), &g.fonts.body, clear, if st.hover > 0.0 { fg } else { ui::link_color(0.0) }, Align::Center);
-            y += 28.0 + 4.0;
-
-            let want = ((THUMB_W * self.scale()).ceil() as u32).max(96);
-            for (i, e) in entries.iter().enumerate() {
-                let row = rect(col.left, g.snap(y), COLUMN_W, row_h());
-                y += row_h();
-                if row.bottom < v.top || row.top > v.bottom {
-                    continue;
-                }
-                let id = Hit::RecentRow(i);
-                self.hits.add(id, row);
-                // A list row: the grey hover fill, firmer while pressed.
-                let st = self.state(id, true);
-                let th = theme::t();
-                if st.pressed {
-                    g.fill_round(row, 5.0, rgb(th.row_select));
-                } else if st.hover > 0.0 {
-                    g.fill_round(row, 5.0, gfx::rgba(th.hover_fill, st.hover));
-                }
-                let tb = rect(row.left + 6.0, row.top + (row.bottom - row.top - THUMB_H) / 2.0, THUMB_W, THUMB_H);
-                g.fill_round(tb, 4.0, rgb(th.field));
-                if let Some(t) = self.thumbs.get(&e.path, e.stamp) {
-                    t.draw_fit(g, tb);
-                }
-                self.thumbs.want(&e.path, e.stamp, want, e.cloud, true);
-                let tx = tb.right + 12.0;
-                let tw = (row.right - 6.0 - tx).max(0.0);
-                // The two lines grow with the text size, as the row does.
-                let (l1, l2) = (crate::gfx::tsr(18.0), crate::gfx::tsr(16.0));
-                g.text(&wide(&e.name), &g.fonts.body, rect(tx, row.top + 4.0, tw, l1), rgb(th.text), Align::Left);
-                g.text(&wide(&e.folder), &g.fonts.caption, rect(tx, row.top + 4.0 + l1, tw, l2), rgb(th.label), Align::Left);
+    /// VEIL's lockup, `VEIL_H` tall, in the text's colour.
+    pub(super) fn veil_lockup(&mut self, g: &Gfx) -> Option<ID2D1Bitmap1> {
+        let colour = theme::t().text;
+        if let Some((dpi, c, bmp)) = &self.landing.veil {
+            if *dpi == g.dpi && *c == colour {
+                return Some(bmp.clone());
             }
         }
-        g.pop_clip();
-        // Last, so its buttons are on top of the rows scrolled under it (a click went through
-        // to the recent file beneath).
-        if hint {
-            self.draw_default_hint(g, cx, v.bottom - 28.0 - 32.0);
-        }
+        let bmp = svg_bitmap(g, VEIL_LOCKUP, (VEIL_H * g.dpi / 96.0).round() as u32, 5, colour)?;
+        self.landing.veil = Some((g.dpi, colour, bmp.clone()));
+        Some(bmp)
     }
+
+    /// Settings > About's title: Looker's wordmark in the text's colour, `PRO_HEAD_H` tall as
+    /// Looker Pro's.
+    pub(super) fn about_head_mark(&mut self, g: &Gfx) -> Option<ID2D1Bitmap1> {
+        let colour = theme::raised().text;
+        if let Some((dpi, c, b)) = &self.landing.about_head {
+            if *dpi == g.dpi && *c == colour {
+                return Some(b.clone());
+            }
+        }
+        let b = wordmark_bitmap(g, (PRO_HEAD_H * g.dpi / 96.0).round() as u32, colour)?;
+        self.landing.about_head = Some((g.dpi, colour, b.clone()));
+        Some(b)
+    }
+
+    /// Settings > Looker Pro's title (in the head row beside the close button, not scrolling with
+    /// the page): the wordmark in the text's colour, its ink `PRO_HEAD_H` tall, and its PRO letters' mask.
+    pub(super) fn pro_head_mark(&mut self, g: &Gfx) -> Option<ProMark> {
+        let colour = theme::raised().text;
+        if let Some((dpi, c, m)) = &self.landing.pro_head {
+            if *dpi == g.dpi && *c == colour {
+                return Some(m.clone());
+            }
+        }
+        let m = pro_wordmark_sized(g, (PRO_HEAD_H * g.dpi / 96.0).round() as u32, 0.45, colour)?;
+        self.landing.pro_head = Some((g.dpi, colour, m.clone()));
+        Some(m)
+    }
+
+}
+
+/// The Looker Pro wordmark SVG with only its PRO letters left in, their box in its coordinates, and its size.
+fn pro_path() -> Option<(String, [f64; 4], f64, f64)> {
+    {
+        let text = String::from_utf8_lossy(PRO_WORDMARK);
+        let (vw, vh) = crate::imaging::svg::intrinsic_size(&text)?;
+        // Each <path .../> and the box of its coordinates (they come in x, y pairs).
+        let mut paths = Vec::new();
+        let mut at = 0;
+        while let Some(i) = text[at..].find("<path") {
+            let start = at + i;
+            let end = start + text[start..].find("/>")? + 2;
+            let el = &text[start..end];
+            let d = el.find(" d=\"").map(|j| &el[j + 4..])?;
+            let d = &d[..d.find('"')?];
+            // Absolute commands only (the export's M, L, Q, H, V, Z): H takes an x, V a y, the rest x, y pairs.
+            let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+            let (mut cmd, mut want_y) = ('M', false);
+            let mut num = String::new();
+            let mut take = |num: &mut String, cmd: char, want_y: &mut bool| {
+                if let Ok(v) = num.parse::<f64>() {
+                    let is_y = match cmd {
+                        'H' => false,
+                        'V' => true,
+                        _ => std::mem::replace(want_y, !*want_y),
+                    };
+                    if is_y {
+                        y0 = y0.min(v);
+                        y1 = y1.max(v);
+                    } else {
+                        x0 = x0.min(v);
+                        x1 = x1.max(v);
+                    }
+                }
+                num.clear();
+            };
+            for ch in d.chars() {
+                if ch.is_ascii_alphabetic() {
+                    take(&mut num, cmd, &mut want_y);
+                    cmd = ch;
+                    want_y = false;
+                } else if ch == '-' && !num.is_empty() {
+                    take(&mut num, cmd, &mut want_y);
+                    num.push(ch);
+                } else if ch.is_ascii_digit() || ch == '.' || ch == '-' {
+                    num.push(ch);
+                } else {
+                    take(&mut num, cmd, &mut want_y);
+                }
+            }
+            take(&mut num, cmd, &mut want_y);
+            paths.push((start, end, [x0, y0, x1, y1]));
+            at = end;
+        }
+        let pro = paths.iter().max_by(|a, b| a.2[0].total_cmp(&b.2[0]))?;
+        let mut only = String::new();
+        let mut last = 0;
+        for p in &paths {
+            only.push_str(&text[last..p.0]);
+            if p.0 == pro.0 {
+                only.push_str(&text[p.0..p.1]);
+            }
+            last = p.1;
+        }
+        only.push_str(&text[last..]);
+        Some((only, pro.2, vw, vh))
+    }
+}
+
+/// The PRO letters alone, white, their ink `ink_px` device pixels tall in a raster with `pad` of that height round
+/// them (room for their glow), and their box as shares of the raster: the welcome's (welcome.rs), lit by a beam.
+/// The whole Looker Pro wordmark in `colour`, its ink `ink_px` tall with `pad` of its height spare all round, and its
+/// PRO letters alone in white in a raster the same size; then the letters' box and the ink's as shares of the raster.
+/// The welcome's last page (the wordmark, not PRO alone) lights the letters as Settings does.
+/// Settings > Looker Pro's head-row title: the wordmark's ink this tall (DIPs).
+pub(super) const PRO_HEAD_H: f32 = 27.0;
+
+pub(super) type ProMark =(ID2D1Bitmap1, ID2D1Bitmap1, [f32; 4], [f32; 4]);
+pub(super) fn pro_wordmark_sized(g: &Gfx, ink_px: u32, pad: f64, colour: u32) -> Option<ProMark> {
+    let (only, b, vw, vh) = pro_path()?;
+    let p = vh * pad;
+    let (x0, y0, w, h) = (-p, -p, vw + 2.0 * p, vh + 2.0 * p);
+    let head = |svg: &str| -> Option<String> {
+        let start = svg.find("<svg")?;
+        let end = start + svg[start..].find('>')?;
+        Some(format!("<svg width=\"{w}\" height=\"{h}\" viewBox=\"{x0} {y0} {w} {h}\" xmlns=\"http://www.w3.org/2000/svg\"{}", &svg[end..]))
+    };
+    let full = head(&String::from_utf8_lossy(PRO_WORDMARK))?;
+    let letters = head(&only)?;
+    let px_h = (ink_px as f64 * (1.0 + 2.0 * pad)).round() as u32;
+    let aspect = (w / h).ceil() as u32 + 1;
+    let bmp = svg_bitmap(g, full.as_bytes(), px_h, aspect, colour)?;
+    let mask = svg_bitmap(g, letters.as_bytes(), px_h, aspect, 0xFFFFFF)?;
+    let share = [((b[0] + p) / w) as f32, ((b[1] + p) / h) as f32, ((b[2] + p) / w) as f32, ((b[3] + p) / h) as f32];
+    let ink = [(p / w) as f32, (p / h) as f32, ((vw + p) / w) as f32, ((vh + p) / h) as f32];
+    Some((bmp, mask, share, ink))
+}
+
+pub(super) fn pro_letters_sized(g: &Gfx, ink_px: u32, pad: f64) -> Option<(ID2D1Bitmap1, [f32; 4])> {
+    let (only, b, _, _) = pro_path()?;
+    let (iw, ih) = (b[2] - b[0], b[3] - b[1]);
+    let p = ih * pad;
+    let (x0, y0, w, h) = (b[0] - p, b[1] - p, iw + 2.0 * p, ih + 2.0 * p);
+    let start = only.find("<svg")?;
+    let end = start + only[start..].find('>')?;
+    let svg = format!("<svg width=\"{w}\" height=\"{h}\" viewBox=\"{x0} {y0} {w} {h}\" xmlns=\"http://www.w3.org/2000/svg\"{}", &only[end..]);
+    let px_h = (ink_px as f64 * (1.0 + 2.0 * pad)).round() as u32;
+    let bmp = svg_bitmap(g, svg.as_bytes(), px_h, 8, 0xFFFFFF)?;
+    let share = [(p / w) as f32, (p / h) as f32, ((p + iw) / w) as f32, ((p + ih) / h) as f32];
+    Some((bmp, share))
+}
+
+/// The v4 mark `( )` `h` device pixels tall in `colour`: both crescents (`side` 0), the left alone (1) or the right
+/// alone (2), each in the whole mark's raster so they line up.
+pub(super) fn mark_bitmap(g: &Gfx, h: u32, colour: u32, side: u8) -> Option<ID2D1Bitmap1> {
+    static MARK: &[u8] = include_bytes!("../../assets/Brand/looker_mark.svg");
+    let mut svg = String::from_utf8_lossy(MARK).into_owned();
+    // Each crescent is a <g> of its own: the left's matrix starts 6.575342, the right's -6.575342 (mirrored).
+    let cut = |svg: &mut String, mark: &str| {
+        if let Some(i) = svg.find(mark) {
+            if let Some(j) = svg[i..].find("</g>") {
+                svg.replace_range(i..i + j + 4, "");
+            }
+        }
+    };
+    match side {
+        1 => cut(&mut svg, "<g transform=\"matrix(-6.575342"),
+        2 => cut(&mut svg, "<g transform=\"matrix(6.575342"),
+        _ => {}
+    }
+    let svg = svg.replace("#FF002B", "#F52524");
+    svg_bitmap(g, svg.as_bytes(), h, 2, colour)
+}
+
+/// The wordmark `h` device pixels tall in `colour` (the welcome's).
+pub(super) fn wordmark_sized(g: &Gfx, h: u32, colour: u32) -> Option<ID2D1Bitmap1> {
+    wordmark_bitmap(g, h, colour)
+}
+
+impl App {
+    /// The title bar's wordmark in `colour`, rasterized at its own size (whole device pixels tall, so it's drawn
+    /// 1:1 and stays crisp), its ink `quarters` quarter pixels down inside a raster one pixel taller: placed between
+    /// pixels where whole ones put it a touch high or low (2026-11-18, at 100 %).
+    pub(super) fn title_wordmark(&mut self, g: &Gfx, colour: u32, quarters: u32) -> Option<ID2D1Bitmap1> {
+        if let Some((dpi, c, q, bmp)) = &self.landing.title {
+            if *dpi == g.dpi && *c == colour && *q == quarters {
+                return Some(bmp.clone());
+            }
+        }
+        let px = title_wordmark_px(g);
+        let bmp = shifted_wordmark_bitmap(g, px, colour, quarters as f32 / 4.0)?;
+        self.landing.title = Some((g.dpi, colour, quarters, bmp.clone()));
+        Some(bmp)
+    }
+}
+
+/// The title wordmark's ink height `g`'s pixels, as `title_wordmark` rasterizes it.
+pub(super) fn title_wordmark_px(g: &Gfx) -> u32 {
+    (title_wordmark_h(TITLE_WORDMARK_XH) * g.dpi / 96.0).round().max(1.0) as u32
+}
+
+/// The wordmark `h` pixels tall in `colour`, `down` of a pixel lower inside a raster `h + 1` tall: its SVG's canvas
+/// grown by a pixel's worth and its viewBox started that share of a pixel higher.
+fn shifted_wordmark_bitmap(g: &Gfx, h: u32, colour: u32, down: f32) -> Option<ID2D1Bitmap1> {
+    let text = String::from_utf8_lossy(WORDMARK);
+    let (w, vh) = crate::imaging::svg::intrinsic_size(&text)?;
+    let start = text.find("<svg")?;
+    let end = start + text[start..].find('>')?;
+    let unit = vh / h as f64;
+    let (tall, off) = (vh + unit, down as f64 * unit);
+    let svg = format!("<svg width=\"{w}\" height=\"{tall}\" viewBox=\"0 {} {w} {tall}\" xmlns=\"http://www.w3.org/2000/svg\"{}", -off, &text[end..]);
+    svg_bitmap(g, svg.as_bytes(), h + 1, 8, colour)
+}
+
+/// The wordmark `h` pixels tall in `colour` (the text's): the SVG's red swapped before rendering.
+fn wordmark_bitmap(g: &Gfx, h: u32, colour: u32) -> Option<ID2D1Bitmap1> {
+    svg_bitmap(g, WORDMARK, h, 8, colour)
+}
+
+/// A brand SVG `h` pixels tall (at most `aspect` times as wide) in `colour`: its red swapped before rendering.
+fn svg_bitmap(g: &Gfx, svg: &[u8], h: u32, aspect: u32, colour: u32) -> Option<ID2D1Bitmap1> {
+    let svg = String::from_utf8_lossy(svg).replace("#F52524", &format!("#{colour:06X}"));
+    let f: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER).ok()? };
+    let d = crate::imaging::svg::render(&f, svg.as_bytes(), h * aspect, h).ok()?;
+    g.bitmap(d.width, d.height, &d.frames[0].pixels).ok()
 }

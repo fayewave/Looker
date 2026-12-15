@@ -9,3 +9,11 @@ if(PORT STREQUAL "libraw")
 else()
     set(VCPKG_LIBRARY_LINKAGE static)
 endif()
+
+# No build paths in the DLL: as x64-windows-looker.cmake.
+if(DEFINED VCPKG_ROOT_DIR)
+    get_filename_component(z_looker_build_root "${VCPKG_ROOT_DIR}" DIRECTORY)
+    set(VCPKG_C_FLAGS "/d1trimfile:${z_looker_build_root}/")
+    set(VCPKG_CXX_FLAGS "/d1trimfile:${z_looker_build_root}/")
+endif()
+set(VCPKG_LINKER_FLAGS "/PDBALTPATH:%_PDB%")

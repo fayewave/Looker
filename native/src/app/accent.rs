@@ -305,7 +305,7 @@ impl App {
             self.hits.add(Hit::PickerDone, done);
         }
         let st = self.state(Hit::PickerCancel, live);
-        let fg = ui::button_frame(g, cancel, ui::Kind::Standard, &st);
+        let fg = ui::field_button_frame(g, cancel, ui::Kind::Standard, &st);
         g.text(&wide("Cancel"), &g.fonts.body, cancel, fg, Align::Center);
         let st = self.state(Hit::PickerDone, live);
         let fg = ui::button_frame(g, done, ui::Kind::Accent, &st);

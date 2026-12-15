@@ -302,7 +302,7 @@ impl App {
         }
         self.set_ime(true);
         self.restart_caret();
-        self.strip_press(super::tabstrip::StripKind::Text, i, x);
+        self.strip_press(super::tabstrip::StripKind::Text, i, x, None);
     }
 
     /// The document in front changed: the keyboard goes with it (it belongs to the editor, not to a tab).
@@ -549,8 +549,7 @@ impl App {
     fn text_open_bar_menu(&mut self, k: u8, r: D2D_RECT_F) {
         let e = self.text_bar_entries(k);
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((menus::MenuKind::TextBar(k), ui::Menu::below(g, e, r, rect(0.0, 0.0, w, h))));
+        self.menu = Some((menus::MenuKind::TextBar(k), ui::Menu::below(g, e, r, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -561,10 +560,10 @@ impl App {
         let sel = tv.has_selection();
         let s = &self.settings;
         let item = |a: TextAct, glyph: u16, label: &str, accel: Option<&'static str>, enabled: bool| {
-            Entry::Item(MenuItem { icon: None, tint: None, action: menus::Action::Text(a), glyph: Some(glyph), label: label.into(), accel, check: None, enabled, current: false })
+            Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: menus::Action::Text(a), glyph: Some(glyph), label: label.into(), accel, check: None, enabled, current: false })
         };
         let tick = |a: TextAct, label: &str, accel: Option<&'static str>, on: bool, enabled: bool| {
-            Entry::Item(MenuItem { icon: None, tint: None, action: menus::Action::Text(a), glyph: None, label: label.into(), accel, check: Some(on), enabled, current: false })
+            Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: menus::Action::Text(a), glyph: None, label: label.into(), accel, check: Some(on), enabled, current: false })
         };
         match k {
             0 => vec![
@@ -603,7 +602,7 @@ impl App {
                     item(TextAct::Find, 0xE721, "Find", Some("Ctrl+F"), true),
                     item(TextAct::FindNext, 0xE70D, "Find next", Some("F3"), true),
                     item(TextAct::FindPrev, 0xE70E, "Find previous", Some("Shift+F3"), true),
-                    item(TextAct::Replace, 0xE8AC, "Replace", Some("Ctrl+H"), !ro),
+                    item(TextAct::Replace, 0xF804, "Replace", Some("Ctrl+H"), !ro),
                     item(TextAct::GoTo, 0xE8FD, "Go to line", Some("Ctrl+G"), true),
                     Entry::Separator,
                     item(TextAct::SelectAll, 0xE8B3, "Select all", Some("Ctrl+A"), true),

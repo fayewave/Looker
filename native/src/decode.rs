@@ -5,8 +5,8 @@
 
 use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory2, IWICImagingFactory};
@@ -41,6 +41,10 @@ pub struct Pool {
     wake: Condvar,
     results: Mutex<Vec<Done>>,
     hwnd: AtomicIsize,
+    /// The colour space its window's monitor wants (each window has a pool of its own: app/multi.rs).
+    output: RwLock<Arc<crate::colour::Output>>,
+    /// Its window closed: the workers end.
+    stopped: AtomicBool,
 }
 
 impl Pool {
@@ -50,6 +54,8 @@ impl Pool {
             wake: Condvar::new(),
             results: Mutex::new(Vec::new()),
             hwnd: AtomicIsize::new(0),
+            output: RwLock::new(crate::colour::current()),
+            stopped: AtomicBool::new(false),
         });
         for i in 0..workers {
             let p = pool.clone();
@@ -67,6 +73,30 @@ impl Pool {
         if !self.results.lock().unwrap().is_empty() {
             self.notify();
         }
+    }
+
+    /// The space decodes are made for now, with its generation.
+    pub fn output(&self) -> Arc<crate::colour::Output> {
+        self.output.read().unwrap().clone()
+    }
+
+    /// Switches the space decodes are made for; false when it is already this one.
+    pub fn set_space(&self, space: crate::colour::Space) -> bool {
+        let mut o = self.output.write().unwrap();
+        if o.space == space {
+            return false;
+        }
+        crate::trace::mark(format!("colour: {}", crate::colour::describe(&space)));
+        *o = crate::colour::output(space);
+        true
+    }
+
+    /// Its window is gone: queued jobs are dropped and the workers end once their decode (if any) is done.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.hwnd.store(0, Ordering::Release);
+        self.queue.lock().unwrap().clear();
+        self.wake.notify_all();
     }
 
     pub fn submit(&self, job: Job) {
@@ -110,6 +140,16 @@ impl Pool {
         std::mem::take(&mut *self.results.lock().unwrap())
     }
 
+    /// Results taken but not dealt with yet: first in line again, and another WM_DECODED for them.
+    pub fn put_back(&self, mut done: Vec<Done>) {
+        {
+            let mut r = self.results.lock().unwrap();
+            done.append(&mut r);
+            *r = done;
+        }
+        self.notify();
+    }
+
     /// Blocks until any result for `path` is in, or `timeout_ms` passes. Startup only.
     pub fn wait_for(&self, path: &Path, timeout_ms: u64) -> bool {
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
@@ -143,6 +183,9 @@ impl Pool {
             let job = {
                 let mut q = self.queue.lock().unwrap();
                 loop {
+                    if self.stopped.load(Ordering::Acquire) {
+                        return;
+                    }
                     if let Some(j) = q.pop_front() {
                         break j;
                     }
@@ -150,14 +193,17 @@ impl Pool {
                 }
             };
             let name = job.key.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            crate::trace::mark(format!("decode start {name} bucket={} {:?}", job.key.bucket, job.priority));
             let (bw, bh) = engine::box_for(job.key.bucket);
+            crate::trace::mark(format!("decode start {name} box={bw}x{bh}{} {:?}", if engine::is_low(job.key.bucket) { " (low)" } else { "" }, job.priority));
             // The placeholder tier is a still first frame, even for an animation.
-            let still = job.key.bucket == engine::LOW;
-            let result = match &factory {
-                Some(f) => crate::imaging::decode_for_screen(f, &job.key.path, bw, bh, still, &crate::colour::current()),
+            let still = engine::is_low(job.key.bucket);
+            // In a decode host (decodehost.rs: a crash there takes only that file), else here.
+            crate::decodehost::set_urgent(job.priority == Priority::Current);
+            let hosted = crate::decodehost::decode(&job.key.path, job.key.stamp, bw, bh, still, &self.output());
+            let result = hosted.unwrap_or_else(|| match &factory {
+                Some(f) => crate::imaging::decode_for_screen(f, &job.key.path, bw, bh, still, &self.output()),
                 None => Err("WIC is unavailable".into()),
-            }
+            })
             .map(|mut d| {
                 // ~1 ms for a screen-size decode; the info card then has it the moment the image lands.
                 // An HDR decode brings its own (of its SDR rendition).

@@ -604,6 +604,26 @@ impl Player {
         Some(Due { picture: p })
     }
 
+    /// Whether a frame shown at `at` would change anything [`Player::due`] decides: a new picture, the first one, a
+    /// step or seek landing, the end (stop or loop), or the decoder falling behind. While playing, the window draws
+    /// only then; the vsyncs between pictures are waited out without a frame (a 24 fps video on a 360 Hz screen
+    /// drew 360 whole frames a second).
+    pub fn picture_due(&self, at: Instant) -> bool {
+        let st = self.shared.lock();
+        if !st.playing || self.jump || self.step || st.end || self.shown.is_none_or(|(e, _, _)| e != st.epoch) {
+            return true;
+        }
+        let t = st.clock(at);
+        match (st.pictures.front(), self.shown) {
+            (Some(p), _) if st.reverse => t < p.pts_us + p.duration_us.max(1),
+            (Some(p), _) => p.pts_us <= t,
+            // Nothing decoded yet for the next vsync: once the shown picture's time is up, `due` counts the wait.
+            (None, Some((_, pts, _))) if st.reverse => t < pts,
+            (None, Some((_, pts, dur))) => t >= pts + dur.max(1),
+            (None, None) => true,
+        }
+    }
+
     /// Whether frames are moving (the UI keeps drawing every vsync), or the first picture is still to come.
     pub fn animating(&self) -> bool {
         let st = self.shared.lock();
@@ -850,6 +870,11 @@ impl Player {
     }
 
     /// Whether it's at its end and stopped there.
+    /// Its decoder crashed or hung in a decode host (mediahost.rs): playing is over.
+    pub fn crashed(&self) -> bool {
+        self.shared.lock().error.as_deref().is_some_and(crate::decodehost::is_crash)
+    }
+
     pub fn at_end(&self) -> bool {
         let st = self.shared.lock();
         !st.playing && st.end && st.pictures.is_empty() && self.settled_locked(&st)

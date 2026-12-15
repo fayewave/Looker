@@ -51,7 +51,12 @@ pub(super) struct ManyState {
     cache: HashMap<PathBuf, (u64, Option<Exif>)>,
     /// Bumped per selection: a reader for an older one stops.
     generation: Arc<AtomicU64>,
+    /// When the selection was last looked at in full, and the sizes (selected, shown, listed, explorer out) then.
+    checked: Option<((usize, usize, usize, bool), std::time::Instant)>,
 }
+
+/// How often an unchanged-looking selection is looked at again in full (`sync_many`).
+const MANY_RECHECK: std::time::Duration = std::time::Duration::from_millis(250);
 
 impl ManyState {
     pub(super) fn key(&self) -> Option<u64> {
@@ -80,6 +85,31 @@ impl App {
             }
         }
         (files.len() > 1).then_some((files, folders))
+    }
+
+    /// [`App::explorer_picked`]'s selection as a key (its files' paths and write times, and how many folders),
+    /// without copying it: None when it would be None.
+    fn explorer_picked_key(&self) -> Option<u64> {
+        if !self.explorer_shown() || self.explorer.selected.len() < 2 {
+            return None;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let (mut files, mut folders) = (0usize, 0usize);
+        for &i in &self.explorer.view {
+            let r = &self.explorer.rows[i];
+            if !self.explorer.is_selected(&r.path) {
+                continue;
+            }
+            if r.is_folder() {
+                folders += 1;
+            } else {
+                files += 1;
+                r.path.hash(&mut h);
+                r.stamp.hash(&mut h);
+            }
+        }
+        folders.hash(&mut h);
+        (files > 1).then(|| h.finish())
     }
 
     /// Whether the card is showing a selection's summary.
@@ -130,17 +160,18 @@ impl App {
 
     /// Follows the explorer's selection: a new one starts its reader; the summary is (re)built when stale.
     pub(super) fn sync_many(&mut self) {
-        let picked = self.explorer_picked();
-        let key = picked.as_ref().map(|(files, folders)| {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            for f in files {
-                f.path.hash(&mut h);
-                f.stamp.hash(&mut h);
-            }
-            folders.hash(&mut h);
-            h.finish()
-        });
+        // Runs every frame while the card's out. A big selection was walked in full each time (every path cloned and
+        // hashed: Ctrl+A in a 100,000-file folder, several ms a frame): now only its key is worked out, and while
+        // the selection's and the list's sizes stay the same, at most every `MANY_RECHECK`.
+        let e = &self.explorer;
+        let sig = (e.selected.len(), e.view.len(), e.rows.len(), self.explorer_shown());
+        let recent = sig.0 > 1 && self.info_card.many.checked.is_some_and(|(s, at)| s == sig && at.elapsed() < MANY_RECHECK);
+        let key = if recent { self.info_card.many.key() } else { self.explorer_picked_key() };
+        if !recent {
+            self.info_card.many.checked = Some((sig, std::time::Instant::now()));
+        }
         if key != self.info_card.many.key() {
+            let picked = self.explorer_picked();
             let generation = self.info_card.many.generation.fetch_add(1, Ordering::SeqCst) + 1;
             self.info_card.many.current = picked.map(|(files, folders)| Current { key: key.unwrap_or(0), files, folders, blocks: None });
             if let Some(c) = &self.info_card.many.current {
@@ -182,7 +213,7 @@ impl App {
                     if current.load(Ordering::SeqCst) != generation {
                         return;
                     }
-                    let exif = metadata::read(&path);
+                    let exif = crate::decodehost::metadata(&path);
                     batch.push((path, stamp, exif));
                     if batch.len() >= 16 {
                         post(std::mem::take(&mut batch));

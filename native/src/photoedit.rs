@@ -652,7 +652,7 @@ pub fn jpeg_quality(path: &Path) -> Option<f32> {
     None
 }
 
-fn encode(original: &Path, dst_path: &Path, encoder_id: windows::core::GUID, pixels: &[u8], w: u32, h: u32) -> Result<(), String> {
+pub(crate) fn encode(original: &Path, dst_path: &Path, encoder_id: windows::core::GUID, pixels: &[u8], w: u32, h: u32) -> Result<(), String> {
     let dst = crate::fileops::open_stream(dst_path, FileAccessMode::ReadWrite)?;
     let encoder = if encoder_id == BitmapEncoder::JpegEncoderId().map_err(err)? {
         let options = BitmapPropertySet::new().map_err(err)?;

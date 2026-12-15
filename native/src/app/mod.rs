@@ -7,10 +7,18 @@ mod accent;
 mod archive;
 mod actions;
 mod batchedit;
+mod batchrename;
+mod beam;
 mod chrome;
 mod clean;
+mod docfind;
+mod sheetview;
+mod doctext;
 mod document;
+mod dropin;
 mod edit;
+mod folders;
+mod foldersizes;
 mod explorer;
 mod extract;
 pub(crate) use batchedit::PasteResult;
@@ -18,34 +26,51 @@ pub(crate) use extract::ExtractResult;
 mod explorer_columns;
 mod explorer_ops;
 mod explorer_view;
+mod explorer_grid;
 mod info;
 mod info_edit;
 mod info_many;
+mod home;
 mod landing;
 mod strip;
 mod input;
 mod menus;
+mod menupopup;
+pub(crate) mod multi;
 mod model;
 mod motionphoto;
 mod page;
+mod palette;
+mod panes;
+mod previews;
+mod presets;
+mod pro;
+pub(crate) use pro::{release_folders_if_free, wake_all as wake_for_licence, welcome_layout};
 mod rip;
+mod shellitems;
+mod shellwindow;
+mod sidedrop;
 mod slideshow;
 mod audio;
 mod subtitles;
 mod substyle;
 mod tabstrip;
+mod tabmove;
+mod taskicon;
 mod textprint;
 mod texttabs;
 mod textview;
 mod uia;
 mod video;
+mod wave;
+mod welcome;
 
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use windows::Win32::Foundation::*;
-use windows::Win32::Globalization::{DATE_SHORTDATE, GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, LOCALE_SSHORTDATE, TIME_NOSECONDS};
+use windows::Win32::Globalization::{DATE_SHORTDATE, GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, LOCALE_SSHORTDATE, LOCALE_SSHORTTIME, TIME_NOSECONDS};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
@@ -75,24 +100,41 @@ use crate::view::View;
 
 /// The standard Windows 11 caption height (the C# app's compact TitleBar), caption buttons 46 × 32.
 const TITLE_H: f32 = 32.0;
-const TOOLBAR_H: f32 = 40.0;
+/// The toolbar's room above the photo, under the title bar's row: the cards' margin and its buttons. Over the
+/// photo's column, inside the preview (3.0.1.0 had it in the title bar's row; they wanted it back
+/// here). The file's name under the buttons (2.1.180.0-3.0.36.0) is gone: the list shows it.
+const TOOLBAR_H: f32 = TOOLBAR_GAP + BUTTON_H;
+/// From the title bar's row to the toolbar's buttons: the cards' margin.
+const TOOLBAR_GAP: f32 = 12.0;
 /// The photo's room is this far off the toolbar and the status row (or strip): the cards' margin, so it's even all round.
 const PREVIEW_PAD: f32 = 12.0;
 fn status_h() -> f32 { crate::gfx::tsr(28.0) }
+/// The least time an arrow key's toolbar button shows pressed (`App::key_press`), so a quick tap reads as a click.
+const KEY_PRESS_MS: u128 = 110;
 const CAPTION_W: f32 = 46.0;
 /// The toolbar's boxed buttons, as VEIL's screenshot app's: 32 square, 4 apart within a group, 12 between groups, 16 from
 /// the window's edges.
 const BUTTON_W: f32 = 32.0;
 const BUTTON_H: f32 = 32.0;
 const BAR_GAP: f32 = 4.0;
+/// A toolbar capsule's room round its buttons, and between two of them (the controls audit).
+const CAPSULE_PAD: f32 = 3.0;
+const CAPSULE_GAP: f32 = 2.0;
 /// Between the toolbar's groups: the same small gap as inside them (it was 12).
 const BAR_APART: f32 = BAR_GAP;
 const SIDE_PAD: f32 = 16.0;
 /// The status row's link, worded as the right-click menu's (it was "Open in Explorer").
 const STATUS_LINK: &str = "Reveal in Explorer\u{2026}";
-/// The sort button: its icon and a chevron, and between them what it sorts by unless the window is narrow.
-const SORT_W: f32 = 62.0;
-const SORT_LABEL_W: f32 = 100.0;
+/// Between the status row's details, and its chevron's button (square, like the link's hover box in height).
+const STATUS_SEP: &str = "   ·   ";
+const STATUS_MORE_W: f32 = 18.0;
+/// Sort's and Filter's insides (the same room at both ends and round the chevron): the icon, its
+/// label unless the window is narrow, and a chevron, sized to fit. Measured to the ink, not the glyph cells: Lucide's
+/// 24-unit grid leaves each icon inset in its cell. From the button's edge to the ink, and from one ink to the next.
+const DROP_PAD: f32 = 10.0;
+const DROP_GAP: f32 = 7.0;
+/// chevron-down's ink across at 10 px (`caption_icons`), as drawn (measured 2026-12-15).
+const CHEVRON_INK: f32 = 7.5;
 /// The zoom control's middle: the zoom level (a click fits or goes to 100 %).
 const ZOOM_W: f32 = 56.0;
 /// The accent "Save" button that appears while a rotation preview is unsaved.
@@ -103,16 +145,30 @@ const DEFAULT_H: f32 = 800.0;
 
 const WM_LISTED: u32 = WM_APP + 2;
 const WM_GPU_READY: u32 = WM_APP + 3;
+/// A hand-over from another launch (boxed `instance::Launch`), posted to itself out of the sender's WM_COPYDATA.
+const WM_ACTIVATED: u32 = WM_APP + 52;
 const TIMER_UPGRADE: usize = 1;
 const TIMER_TRACE: usize = 2;
 const TIMER_TOOLTIP: usize = 5;
 const TIMER_TOAST: usize = 6;
 const TIMER_CARET: usize = 7;
+/// The caret timer's tick while a box has the keys: the fade's frames (`ui::caret_fx`).
+const CARET_TICK_MS: u32 = 33;
 const TIMER_THUMBS: usize = 8;
 const TIMER_EXPLORER: usize = 9;
 const TIMER_FOLDER: usize = 10;
 /// The Store update check, once startup has settled.
 const TIMER_UPDATES: usize = 12;
+/// A short animation's frames when WM_PAINT stops coming (`render`'s watchdog).
+const TIMER_FRAMES: usize = 42;
+const FRAMES_WATCHDOG_MS: u32 = 16;
+/// Work on another thread with nothing moving on screen meanwhile (an archive's thumbnails, a waveform's scan,
+/// subtitles): a frame this often shows what has come in, instead of one every vsync for as long as it takes.
+const TIMER_POLL: usize = 47;
+const POLL_MS: u32 = 30;
+/// Recording a frame for screen readers at most this often (`a11y_recording`), and the timer for the frame owed.
+const TIMER_A11Y: usize = 49;
+const A11Y_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
 
 static APP_ICON: &[u8] = include_bytes!("../../assets/AppIcon.ico");
 
@@ -129,6 +185,11 @@ enum Tool {
     /// The zoom control's level: fit or 100 %.
     Zoom,
     ZoomIn,
+    /// A document's pages (more than one): up a page, "3 / 12", down a page, one box like the zoom control's
+    /// (2026-11-30; a floating pill at the bottom before).
+    PagePrevious,
+    Page,
+    PageNext,
     Fullscreen,
     Rotate,
     /// Edit mode: crop, straighten, exposure (app/edit.rs).
@@ -137,16 +198,35 @@ enum Tool {
     /// The ⋯ menu: the right-click menu's file actions.
     More,
     Sort,
+    /// Looker View only: the explorer filter box's funnel menu (type, size, date modified) without the file list,
+    /// lit while a filter narrows the folder.
+    Filter,
     SaveRotation,
+    /// Looker View only: back to the home page (app/home.rs).
     Home,
     Explorer,
     Strip,
     Info,
+    /// Close the preview: the explorer takes the window (browse mode only).
+    ClosePreview,
+    /// Settings, at the far right in a Looker View window.
     Settings,
 }
 
-/// The toolbar: getting around and the photo at the left (Home, Previous/Next, the zoom control,
+/// The toolbar: getting around and the photo at the left (Previous/Next, the zoom control,
 /// Rotate, Delete, ⋯), how it's seen at the right (Sort, the panel switches, Fullscreen, Settings).
+/// The title bar's icon, in DIPs (a tad larger than the 16 it was; 2026-11-17: a tad smaller than 20).
+pub const TITLE_ICON: f32 = 18.0;
+/// Its button (hover box), square, in DIPs: kept at the size it had round the 20 DIP icon.
+pub const TITLE_ICON_BUTTON: f32 = 28.0;
+/// Ink between the title bar's mark and the wordmark beside it, in DIPs (6 was a touch close),
+/// clear of the icon button's hover box.
+pub const TITLE_WORDMARK_GAP: f32 = 8.0;
+/// The title wordmark sits this far above its cap height's centring on the mark: none. At 100 % (the author's 1440p) that
+/// centring is 9.55 px down; snapped, it drew at 10 and read low ("sliiightly upwards", 2026-11-17), raised a pixel
+/// it drew at 9 and read high (2026-11-18). Placed to the quarter pixel since (the raster carries the fraction): 9.5.
+pub const TITLE_WORDMARK_RAISE: f32 = 0.0;
+
 const LEFT_TOOLS: &[(Tool, u16)] = &[
     (Tool::Home, 0xE80F),
     (Tool::Previous, 0xE76B),
@@ -154,6 +234,9 @@ const LEFT_TOOLS: &[(Tool, u16)] = &[
     (Tool::ZoomOut, 0xE738),
     (Tool::Zoom, 0),
     (Tool::ZoomIn, 0xE710),
+    (Tool::PagePrevious, 0xE70E),
+    (Tool::Page, 0),
+    (Tool::PageNext, 0xE70D),
     (Tool::Rotate, 0xE7AD),
     (Tool::Edit, 0xE70F),
     (Tool::Delete, 0xE74D),
@@ -161,36 +244,61 @@ const LEFT_TOOLS: &[(Tool, u16)] = &[
 ];
 const RIGHT_TOOLS: &[(Tool, u16)] = &[
     (Tool::Sort, 0xE8CB),
+    (Tool::Filter, 0xE71C),
     (Tool::Explorer, 0xE8B7),
     (Tool::Strip, 0xE90E),
     (Tool::Info, 0xE946),
     (Tool::Fullscreen, 0xE740),
+    (Tool::ClosePreview, 0xE711), // an X (2026-11-17; it was the panel-close glyph)
     (Tool::Settings, 0xE713),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 enum Hit {
     Tool(Tool),
+    /// Looker View's home page (app/home.rs): "Open a file", "Open a folder", a recent file by index, Clear, and
+    /// "Set Looker as your default photo viewer" with its X.
+    HomeFile,
+    HomeFolder,
+    RecentRow(usize),
+    RecentClear,
+    DefaultHint,
+    DefaultHintClose,
     Reveal,
-    /// The status row's zoom percentage: a click toggles fit and 100 %, as a double-click on the photo does.
-    Open,
+    /// The status row's text and chevron: opens the row out to every detail, or folds it.
+    StatusMore,
     Viewport,
     /// The Settings card: the window under it (modal: a press there puts it away), the card, a section in its
     /// sidebar (and the id the picked one's wash eases under), its close button, its scrollbar, a drop-down, a
     /// switch (and the id its slide animates under), a theme chip, a button (`page::link`).
+    /// The welcome (welcome.rs): the window under it, and its buttons, dots and switch (`welcome::code`).
+    WelcomeSurface,
+    Welcome(u8),
     PageSurface,
     PageCard,
     PageNav(u8),
     PageNavOn(u8),
+    /// The Settings sidebar's search box, its clear button, and a result section's "Open" button (by `Section::ALL` place).
+    FindBox,
+    FindClear,
+    FindOpen(u8),
     PageClose,
     PageThumb,
+    /// A settings row's card (the nth drawn): only for its hover highlight, under the row's own controls.
+    SettingCard(u8),
     Combo(page::Setting),
     Toggle(page::Setting),
+    /// A Looker Pro setting's star (page.rs `pro_switch`): "Requires Looker Pro"; a click is the row's.
+    ProStar(page::Setting),
     /// Settings > Appearance's text size stepper: its − (0) and + (1).
     TextSizeStep(u8),
     /// Its interface size stepper: − (0), + (1), the number (2).
     UiScaleStep(u8),
+    /// Viewer's slideshow speed stepper: − (0), + (1), the number (2).
+    SlideStep(u8),
     ToggleAnim(page::Setting),
+    /// A switch's press, eased (its knob stretching): a fade's key, never a hit.
+    TogglePress(page::Setting),
     ThemeChip(u8),
     /// The Custom accent's colour picker (accent.rs): everything outside it, the card, the saturation and
     /// brightness square, the hue strip, the hex box, a ready-made colour, Done and Cancel.
@@ -203,25 +311,24 @@ enum Hit {
     PickerDone,
     PickerCancel,
     PageLink(u8),
-    /// The styles card's footer (only its rise animates under it).
-    StyleFooter,
-    /// The Subtitle styles card (substyle.rs): a style in its list (and the id its wash eases under), a button
-    /// (`substyle::act`), a stepper's − (0), + (1) or number (2) for `substyle::Num::ALL[n]`, a colour button
+    /// A preset page's footer (`presets.rs`; only its rise animates under it).
+    PresetFooter(presets::PresetList),
+    /// A preset page's list (`presets.rs`): a preset's row (and the id its wash eases under), a button
+    /// (`presets::act`; New is the list's last row).
+    PresetRow(presets::PresetList, u8),
+    PresetRowOn(presets::PresetList, u8),
+    PresetAct(presets::PresetList, u8),
+    /// The Subtitle styles page (substyle.rs): a stepper's − (0), + (1) or number (2) for `substyle::Num::ALL[n]`, a colour button
     /// (`substyle::Paint::ALL`), a preview scene.
-    StyleRow(u8),
-    StyleRowOn(u8),
-    StyleAct(u8),
     StyleStep(u8, u8),
     StyleColour(u8),
     StyleScene(u8),
-    /// The landing page: "Open a folder", a recent file by index, and Clear (Open is "Open a file").
-    LandingFolder,
-    RecentRow(usize),
-    RecentClear,
     /// An entry of the open menu, by index.
     MenuItem(usize),
     /// The menu's padding and separators: inside the menu, but nothing to click.
     MenuSurface,
+    /// A menu's search box row (`ui::Entry::Field`: the filter menu's).
+    MenuField,
     /// A dialog's button, by index.
     DialogButton(usize),
     /// The thumbnail strip: its surface (the wheel scrolls it), a cell by image index, the resize grip, and
@@ -238,10 +345,14 @@ enum Hit {
     ExplorerCard,
     ExplorerList,
     ExplorerRow(usize),
+    /// The empty list's "Sign in…" under a share's credential error.
+    ExplorerSignIn,
     ExplorerGrip,
     ExplorerBack,
     ExplorerForward,
     ExplorerUp,
+    /// The nav row's Refresh, beside Up: lists the tab's folder again (F5).
+    ExplorerRefresh,
     ExplorerHistory,
     /// The card's Bookmarks and Collections drop-downs (browse mode has them in its sidebar).
     ExplorerBookmarks,
@@ -249,7 +360,20 @@ enum Hit {
     ExplorerGroup,
     /// The Layout button: List or Columns, for the tab in front.
     ExplorerLayout,
-    ExplorerBrowse,
+    /// The explorer's preview button: close the preview (the explorer takes the window) or open it.
+    ExplorerPreview,
+    /// Another explorer pane (`Dual::parked[i]`, several showing): a press gives it the keys and goes on to what's
+    /// there (panes.rs).
+    OtherPane(u8),
+    /// The line of a split between panes (the `n`th, as laid out): dragged, it resizes them.
+    PaneSplitter(u8),
+    /// The explorer's command row (under the crumbs, as Explorer's): New, Cut, Copy, Paste, Rename, Share, Delete
+    /// (`explorer_view::COMMANDS`, by place).
+    ExplorerCommand(u8),
+    /// The title bar's icon and wordmark: Looker's menu.
+    TitleLogo,
+    /// The Settings bar pinned to the sidebar's foot (a gear alone on the folded strip).
+    SideSettings,
     Crumb(usize),
     CrumbChevron(usize),
     CrumbMore,
@@ -274,19 +398,32 @@ enum Hit {
     ExplorerThumb,
     ExplorerFilter,
     ExplorerFilterClear,
+    /// The filter box's funnel: type, size and date modified filters (app/explorer.rs `filter_menu`).
+    ExplorerFilterMenu,
     ExplorerRename,
     Sidebar,
     SidebarGrip,
+    /// Browse mode's preview under the list: its top edge, which resizes it.
+    PreviewGrip,
+    /// Another column's preview's top edge (its bottom pane `Dual::parked[i]`): a press gives that pane the keys and
+    /// resizes its preview.
+    OtherPreviewGrip(u8),
     /// Not hit: the key the sidebar column's slide in and out is eased under.
     SidebarColumn,
     /// A section's icon on the sidebar's icon strip (a narrow card's sidebar), and the key of its flyout's fade.
     RailIcon(crate::explorer::SideSection),
     RailFlyout,
+    /// The flyout's right edge: drag to resize, double-click for its default width.
+    FlyoutGrip,
     /// Not a hit: the key of the sticky line's guide fading in and out.
     StickyGuide,
+    /// Not hits: the keys the filter box opening out of its magnifier, and its outline lighting with the focus, are
+    /// eased under.
+    FilterOpen,
+    FilterFocus,
+    /// Not a hit: the filter box's outline staying lit while it has text but not the keys.
+    FilterActive,
     SideRow(usize),
-    /// Not a hit: the key a row's multi-selection fill eases under.
-    RowSolid(usize),
     /// The explorer's tabs: one, its close button, and the + after them.
     Tab(u8),
     TabClose(u8),
@@ -308,14 +445,13 @@ enum Hit {
     InfoField,
     InfoStar(u8),
     InfoAdd,
+    /// The info card's histogram: a click folds it to a row, or opens it again.
+    InfoHistogram,
     /// The footer's Save and Discard all (while edits are unsaved).
     InfoSave,
     InfoDiscard,
     /// "Get it from the Microsoft Store" under "Can't display this file", when a Windows extension is missing.
     GetExtension,
-    /// The landing page's "Set Looker as your default photo viewer" and its X.
-    DefaultHint,
-    DefaultHintClose,
     /// A video's controls bar: the pill, play/pause, the seek bar, mute, the volume slider, Settings (speed, loop).
     VideoBar,
     VideoPlay,
@@ -335,8 +471,6 @@ enum Hit {
     ArchiveCard,
     ArchiveList,
     ArchiveRow(u32),
-    /// Not a place: the key of a selected row's solid fill (a fade), as `RowSolid` is the explorer's.
-    ArchiveSolid(u32),
     ArchiveBack,
     ArchiveForward,
     ArchiveUp,
@@ -344,11 +478,9 @@ enum Hit {
     ArchiveExtractAll,
     ArchiveExtractTo,
     ArchiveCancel,
-    /// An audio file's waveform (and ruler), its scrollbar while zoomed in, the Waveform / Spectrogram toggle, and
-    /// the loop region's clear button.
+    /// An audio file's waveform (and ruler), its scrollbar while zoomed in, and the loop region's clear button.
     AudioWave,
     AudioScroll,
-    AudioMode(u8),
     AudioClear,
     /// A text file's editor (textview.rs), and its scrollbar.
     TextView,
@@ -365,20 +497,47 @@ enum Hit {
     TextTabClose(u16),
     TextTabNew,
     TextMenuBar(u8),
-    /// The audio bar's previous and next file, and Loop.
-    AudioPrev,
-    AudioNext,
-    AudioLoop,
     /// The 3D view's cube (which face: worked out from the point).
     ModelCube,
-    /// A document's page bar: the pill, and its two buttons.
-    PageBar,
-    PagePrevious,
-    PageNext,
+    /// A document's find bar (app/docfind.rs): the bar, its box, its buttons (0 previous, 1 next, 2 close).
+    DocFind,
+    DocFindField,
+    DocFindButton(u8),
+    /// The spreadsheet view (app/sheetview.rs): its card, cells, headers, corner, scrollbars and sheet tabs.
+    SheetCard,
+    SheetGrid,
+    SheetColHeader,
+    SheetRowHeader,
+    SheetCorner,
+    SheetVScroll,
+    SheetHScroll,
+    SheetTab(u16),
+    SheetTabs,
     /// A caption button: only ever an id for its hover fade (the buttons are hit-tested as non-client).
     Caption(Caption),
-    /// Everything under a dialog's smoke: modal, nothing to click.
+    /// Everything under a dialog's smoke: modal, nothing to click. Only the card for a dialog a press outside closes
+    /// (`DialogOutside`).
     DialogSurface,
+    /// Under a dialog that a press outside closes (the Looker Pro offer): the whole window, under
+    /// the card's `DialogSurface`.
+    DialogOutside,
+    /// The batch rename card (app/batchrename.rs): behind it (the whole window), its list, Find (0) and Replace
+    /// with (1), its toggles, Rename (0) and Cancel (1).
+    BatchSurface,
+    BatchList,
+    BatchField(u8),
+    BatchToggle(u8),
+    BatchButton(u8),
+    /// The command palette (app/palette.rs): behind it (the whole window: a press there closes it), the card, its
+    /// box, a command's row (its place in the list shown).
+    PaletteSurface,
+    PaletteCard,
+    PaletteField,
+    PaletteRow(u16),
+    /// The card's left (0) or right (1) edge: drags to resize it.
+    PaletteEdge(u8),
+    /// The command palette's scrollbar (its whole track): a press jumps there, then drags.
+    PaletteThumb,
     /// A dialog's text box, and its clear button.
     DialogField,
     DialogFieldClear,
@@ -435,6 +594,8 @@ pub(super) struct Slides {
     info: ui::Slide,
     explorer: ui::Slide,
     strip: ui::Slide,
+    /// How far the status row is opened out (`Settings::status_open`).
+    status: ui::Slide,
 }
 
 /// A file the explorer or the strip landed on that Looker can't show (see `show_placeholder`).
@@ -506,30 +667,6 @@ pub fn dpi_override() -> Option<u32> {
 /// The saved window placement when it is still on a connected monitor, else the default window.
 pub fn initial_placement(settings: &Settings) -> Placement {
     Placement { ui: settings.ui_scale, ..monitor_placement(settings) }
-}
-
-/// Moves a new window down and right of where the one already open sits (one title bar's height), back to
-/// the work area's top left when it would run off it. A maximized window stays as it is.
-pub fn cascade(p: &mut Placement) {
-    if p.maximized {
-        return;
-    }
-    // From the open window as it is now (the saved placement is wherever a window last closed).
-    let base = unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowRect, IsZoomed};
-        let mut r = RECT::default();
-        match FindWindowW(windows::core::w!("LookerWindow"), None) {
-            Ok(h) if !h.is_invalid() && !IsZoomed(h).as_bool() && GetWindowRect(h, &mut r).is_ok() => r,
-            _ => p.rect,
-        }
-    };
-    let step = (32.0 * p.dpi as f32 / 96.0).round() as i32;
-    let (w, h) = (p.rect.right - p.rect.left, p.rect.bottom - p.rect.top);
-    let (mut x, mut y) = (base.left + step, base.top + step);
-    if x + w > p.work.right || y + h > p.work.bottom {
-        (x, y) = (p.work.left, p.work.top);
-    }
-    p.rect = RECT { left: x, top: y, right: x + w, bottom: y + h };
 }
 
 fn monitor_placement(settings: &Settings) -> Placement {
@@ -606,15 +743,44 @@ fn format_time(ft: FILETIME) -> String {
 }
 
 /// How the explorer's date columns read: the date, the time, a two-digit year, leading zeros in the date, times
-/// aligned (bits 1, 2, 4, 8, 16).
+/// aligned, 24-hour times (bits 1, 2, 4, 8, 16, 32).
 static DATE_COLUMNS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(3 | 8 | 16);
 
 /// What pads a one-digit hour when times are aligned: a figure space, as wide as a digit in the list's tabular
 /// figures, so " 4:55 PM" lines up under "11:55 PM" without a zero (VEIL Transient's).
 const HOUR_PAD: char = '\u{2007}';
 
-pub(super) fn set_date_columns(date: bool, time: bool, yy: bool, pad: bool, align: bool) {
-    DATE_COLUMNS.store(date as u8 | (time as u8) << 1 | (yy as u8) << 2 | (pad as u8) << 3 | (align as u8) << 4, std::sync::atomic::Ordering::Relaxed);
+pub(super) fn set_date_columns(s: &settings::Settings) {
+    let bits = s.date_show_date as u8 | (s.date_show_time as u8) << 1 | (s.date_two_digit_year as u8) << 2 | (s.date_pad as u8) << 3 | (s.date_align as u8) << 4 | (s.date_24h as u8) << 5;
+    DATE_COLUMNS.store(bits, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A short-time picture in 24-hour form: its hours as H, its AM/PM marker (t's) and the space before it gone
+/// ("h:mm tt" to "H:mm", "tt hh:mm" to "HH:mm"); quoted text is kept.
+fn time_picture_24h(picture: &str) -> String {
+    let mut out = String::new();
+    let mut quoted = false;
+    for c in picture.chars() {
+        match c {
+            '\'' => {
+                quoted = !quoted;
+                out.push(c);
+            }
+            'h' if !quoted => out.push('H'),
+            't' if !quoted => {}
+            _ => out.push(c),
+        }
+    }
+    out.trim().to_string()
+}
+
+#[cfg(test)]
+#[test]
+fn time_pictures_go_24_hour() {
+    assert_eq!(time_picture_24h("h:mm tt"), "H:mm");
+    assert_eq!(time_picture_24h("tt hh:mm"), "HH:mm");
+    assert_eq!(time_picture_24h("HH:mm"), "HH:mm");
+    assert_eq!(time_picture_24h("H.mm' Uhr'"), "H.mm' Uhr'");
 }
 
 /// A time as the locale writes it, a one-digit hour padded to line up with two (`HOUR_PAD`).
@@ -690,8 +856,14 @@ fn format_column(local: &SYSTEMTIME) -> String {
             out.push(String::from_utf16_lossy(&d[..(dn.max(1) - 1) as usize]));
         }
         if time {
+            // 24-hour times: the locale's short-time picture with its hours as H and no AM/PM.
+            let mut pic = [0u16; 80];
+            let pn = if bits & 32 != 0 { GetLocaleInfoEx(PCWSTR::null(), LOCALE_SSHORTTIME, Some(&mut pic)) } else { 0 };
+            let picture_w = (pn > 1).then(|| HSTRING::from(time_picture_24h(&String::from_utf16_lossy(&pic[..(pn - 1) as usize])).as_str()));
+            let fmt = picture_w.as_ref().map_or(PCWSTR::null(), |p| PCWSTR(p.as_ptr()));
+            let flags = if picture_w.is_some() { Default::default() } else { TIME_NOSECONDS };
             let mut t = [0u16; 64];
-            let tn = GetTimeFormatEx(PCWSTR::null(), TIME_NOSECONDS, Some(local), PCWSTR::null(), Some(&mut t));
+            let tn = GetTimeFormatEx(PCWSTR::null(), flags, Some(local), fmt, Some(&mut t));
             let s = String::from_utf16_lossy(&t[..(tn.max(1) - 1) as usize]);
             out.push(if align { align_time(s) } else { s });
         }
@@ -699,8 +871,37 @@ fn format_column(local: &SYSTEMTIME) -> String {
     }
 }
 
-/// A FILETIME as the explorer's date columns show it (`format_column`).
+thread_local! {
+    /// `format_column_time`'s texts by minute and `DATE_COLUMNS` (each was two locale reads and two format calls,
+    /// for every date cell of every row drawn, every frame). Emptied on a locale, time zone or clock change
+    /// (`forget_date_texts`), and past 8192.
+    static DATE_TEXTS: std::cell::RefCell<std::collections::HashMap<(u64, u8), String>> = Default::default();
+}
+
+/// The date columns' texts are made again (WM_SETTINGCHANGE, WM_TIMECHANGE).
+pub(super) fn forget_date_texts() {
+    DATE_TEXTS.with(|d| d.borrow_mut().clear());
+}
+
+/// A FILETIME as the explorer's date columns show it (`format_column`). They show minutes at most, so one text
+/// stands for each minute.
 fn format_column_time(ft: FILETIME) -> String {
+    let key = (((ft.dwHighDateTime as u64) << 32 | ft.dwLowDateTime as u64) / 600_000_000, DATE_COLUMNS.load(std::sync::atomic::Ordering::Relaxed));
+    if let Some(s) = DATE_TEXTS.with(|d| d.borrow().get(&key).cloned()) {
+        return s;
+    }
+    let s = format_column_time_now(ft);
+    DATE_TEXTS.with(|d| {
+        let mut d = d.borrow_mut();
+        if d.len() >= 8192 {
+            d.clear();
+        }
+        d.insert(key, s.clone());
+    });
+    s
+}
+
+fn format_column_time_now(ft: FILETIME) -> String {
     unsafe {
         let mut utc = SYSTEMTIME::default();
         let mut local = SYSTEMTIME::default();
@@ -727,7 +928,15 @@ fn format_local(local: &SYSTEMTIME) -> String {
 
 pub struct App {
     hwnd: HWND,
+    /// A Looker View window (multi.rs): only the viewer, with the explorer card beside the photo; no browse mode.
+    view_only: bool,
     gfx: Option<Gfx>,
+    /// Inside a drag or resize of the window (WM_ENTERSIZEMOVE until WM_EXITSIZEMOVE): its monitor is checked as
+    /// it ends, not on every move.
+    size_moving: bool,
+    /// The monitor `check_colour` last drew for (its handle as an integer), so a move that lands on another one
+    /// without a drag (Win+Shift+arrow, Snap from the keyboard, another app) checks again.
+    colour_monitor: isize,
     dpi: u32,
     client_w: u32,
     client_h: u32,
@@ -742,12 +951,26 @@ pub struct App {
     info: Option<FileInfo>,
     view: View,
     first_image_traced: bool,
+    /// A Looker View window asked for by a row's double-click, opening once its burst has shown (`viewer_open_due`).
+    viewer_due: Option<(PathBuf, std::time::Instant)>,
+    /// A theme change fading in, since when (app/page.rs `apply_theme`, `chrome.rs` `render`).
+    theme_fade: Option<std::time::Instant>,
+    /// A page switch's fade (Settings' sections, the preset pages): when it was made, the frame before it kept
+    /// (`begin_switch_fade`); its page's column lays that frame over itself fading out (`motion::switch_out`).
+    switch_fade: Option<std::time::Instant>,
 
     hits: ui::Hits<Hit>,
     fades: ui::Fades<Hit>,
     menu: Option<(menus::MenuKind, ui::Menu<menus::Action>)>,
+    /// Windows' own rows in the explorer's menus (`shellitems.rs`).
+    shell: shellitems::ShellRows,
+    /// Whether folders open in Looker (`folderhandler.rs`), as last read or as asked for while it's being changed.
+    open_folders: Option<bool>,
     /// Menus closing (`retire_menu`), drawn until they've shrunk away.
     menus_out: Vec<ui::Menu<menus::Action>>,
+    /// The menus' own window, so they can reach past this one's edges (app/menupopup.rs), and whether it failed.
+    menu_popup: Option<menupopup::MenuPopup>,
+    menu_popup_failed: bool,
     /// The text editor's documents, one a tab (texttabs.rs, textview.rs).
     text: texttabs::TextDocs,
     /// The printer and paper last picked (Print, Page setup): the dialogs' DEVMODE and DEVNAMES.
@@ -756,6 +979,8 @@ pub struct App {
     uia: Option<uia::Uia>,
     /// State the drawing noted for the reader this frame, and which hit each published node is (a11y.rs).
     a11y_marks: Vec<(Hit, a11y::Mark)>,
+    /// When a frame last recorded for a reader (`a11y_recording`).
+    a11y_at: Option<std::time::Instant>,
     /// Edit mode, while it's up.
     edit: Option<edit::Edit>,
     /// The explorer's Edit on a file not yet up: edit mode starts once it's decoded (`edit_when_up`).
@@ -773,6 +998,20 @@ pub struct App {
     ripping: Option<rip::Ripping>,
     /// Archives being extracted from the explorer's menu (app/extract.rs).
     extracting: Option<extract::Extracting>,
+    /// A batch rename window's page (app/batchrename.rs): always there in one, never in any other window.
+    batch: Option<batchrename::BatchRename>,
+    /// This is a batch rename window: the explorer window whose picked items it renames.
+    rename_owner: Option<HWND>,
+    /// An explorer window with a batch rename window: what its picked items were when last sent there.
+    rename_sent: u64,
+    /// A preset's row held in a preset page's sidebar, maybe being dragged to another place (`presets.rs`).
+    preset_drag: Option<presets::PresetDrag>,
+    /// The command palette (app/palette.rs), while open.
+    palette: Option<palette::Palette>,
+    /// The palette just closed, fading out (drawn, never pressed).
+    palette_closing: Option<(palette::Palette, std::time::Instant)>,
+    /// The other window a tab dragged out of this one is over (app/tabmove.rs).
+    tab_out_target: Option<isize>,
     /// Clockwise quarter turns of the unsaved rotation preview.
     turns: u8,
     saving_rotation: bool,
@@ -786,15 +1025,59 @@ pub struct App {
     strip: strip::Strip,
     thumbs: strip::Thumbs,
     explorer: explorer::Explorer,
+    /// The other explorer panes, when there are several (panes.rs).
+    dual: Option<panes::Dual>,
+    /// The pane without the keys is drawing (`draw_other_pane`): its front tab has no accent wash.
+    drawing_other: bool,
+    /// The other pane's preview is swapped in (app/previews.rs): its band has no info card or strip beside it.
+    other_band: bool,
+    /// The panes came back from a save made with the second pane's keys: it gets them once the first pane has
+    /// listed its place (`restore_dual`; sooner, the tabs would be saved with the first pane nowhere).
+    focus_second: Option<u64>,
+    /// A dragged tab's drop targets (panes.rs).
+    tab_drop: panes::TabDropUi,
     /// "Open folder": show this folder's first image once its listing lands.
     pending_folder: Option<PathBuf>,
     /// A dropped file Looker can't open: once `pending_folder` (its folder) lands, it covers the photo there.
     pending_cover: Option<PathBuf>,
     /// Keeps the open folder's listing (navigation, strip, counter) live.
     folder_watch: Option<(PathBuf, crate::explorer::Watcher)>,
+    /// When the first change to it not listed yet came (`TIMER_FOLDER`, every preview's).
+    folder_change_due: Option<std::time::Instant>,
     landing: landing::Landing,
+    /// Looker View's home page: the recent files (app/home.rs).
+    home: home::Home,
+    /// Settings' Looker Pro button's border beam (beam.rs), and whether its timer runs.
+    /// Settings' Looker Pro stars' light in free Looker (`Beam::for_icons`).
+    star_beam: beam::Beam,
+    beam: beam::Beam,
+    /// The window's icon, the place's (taskicon.rs).
+    task_icon: taskicon::TaskIcon,
+    beam_ticking: bool,
+    /// `TIMER_RESORT` is set (`resort_soon`), and how long the last sort-and-filter pass of streamed rows took.
+    resort_timer: bool,
+    resort_cost: std::time::Duration,
+    /// Something asked for a frame (`invalidate`) since the last one was drawn.
+    frame_asked: std::cell::Cell<bool>,
+    /// Only a playing video asked for the next frame (`invalidate_for_video`): WM_PAINT may wait out a vsync
+    /// instead while its next picture isn't due.
+    video_frame: std::cell::Cell<bool>,
+    /// Sound playing alone: where its playhead was drawn (µs) and how many µs move it a device pixel on the
+    /// waveform (`audio_due`), so its frames come as it moves a pixel or its clock a second, not every vsync.
+    audio_pace: std::cell::Cell<Option<(i64, f64)>>,
+    /// The Size column's shine and pops (foldersizes.rs).
+    size_fx: foldersizes::SizeFx,
     /// The Settings card, while open or fading away.
     page: Option<page::Page>,
+    /// The welcome on a first launch or when Looker Pro comes on (welcome.rs), while it shows or fades away.
+    welcome: Option<welcome::Welcome>,
+    /// The distortion wave playing (app/wave.rs), its GPU pass (made on first use), and whether that failed.
+    wave: Option<wave::Wave>,
+    /// A wave still running when one that changes the screen took over (app/wave.rs `start_wave`): drawn once more,
+    /// in the frame the new one copies, so it's carried off with the rest.
+    wave_prev: Option<wave::Wave>,
+    wave_gpu: Option<crate::wave::Gpu>,
+    wave_failed: bool,
     /// After Reset Looker, closing must not save the window placement again.
     skip_placement_save: bool,
     /// Wheel travel not yet turned into a step (wheel navigation on a fine-grained wheel).
@@ -815,9 +1098,6 @@ pub struct App {
     update: crate::store::UpdateStatus,
     /// Covering the photo while the explorer's cursor is on a file Looker can't show.
     placeholder: Option<Placeholder>,
-    /// Nothing open, but not the home page: the editor's last tab was closed. The photo's area is
-    /// the bare page; the explorer stays where it was. Opening anything (or Home) ends it.
-    empty: bool,
     /// The 3D model on screen, while the current file is one.
     model: Option<model::ModelView>,
     video: Option<video::VideoView>,
@@ -847,15 +1127,30 @@ pub struct App {
     last_drawn: Option<(ID2D1Bitmap1, D2D_RECT_F, bool)>,
     /// The files shown, for the mouse's Back and Forward buttons.
     trail: crate::trail::Trail,
+    /// `open_window` has set the window up (its place, layout, welcome): until then `render` draws nothing. A frame
+    /// drawn earlier (the frame change's WM_SIZE) laid out a half-made window, the explorer card 438 wide, and its
+    /// fades started there: the sidebar began folded and slid open over the first frames shown (2026-11-21).
+    ready: bool,
     /// The page of a document the bar points at (zero-based).
     pdf_page: usize,
     renderer: crate::pages::Renderer,
     /// The render thread has a wish list (so an empty one is sent once, to cancel it).
     pages_wanted: bool,
     page_failed: std::collections::HashSet<(Key, usize)>,
+    /// Text selected on a document's pages (app/doctext.rs); each preview has its own.
+    doc_sel: doctext::DocSel,
+    /// The toolbar's page count turned into a box to type a page number in (document.rs).
+    page_entry: Option<document::PageEntry>,
+    /// Ctrl+F's find bar over a document's pages (app/docfind.rs).
+    doc_find: Option<docfind::DocFind>,
+    /// An Excel workbook's view (app/sheetview.rs).
+    sheet: Option<sheetview::SheetView>,
+    /// Pages' text (a PDF's through PDFium, a Word document's from its layout), read off the UI thread.
+    doc_reader: crate::doctext::Reader,
+    doc_texts: crate::doctext::Cache,
     icon: Option<ID2D1Bitmap1>,
     icon_pixels: Option<Decoded>,
-    /// The colour `icon` was tinted in (`draw_title` remakes it when the title's colour changes).
+    /// The accent `icon` was tinted to (`draw_title` tints it again when the accent changes).
     icon_tint: u32,
     mouse: (f32, f32),
     /// Where the left button went down (a click on a video plays it; a drag pans).
@@ -863,6 +1158,21 @@ pub struct App {
     tracking: bool,
     hover: Option<Hit>,
     pressed: Option<Hit>,
+    /// A toolbar button an arrow key stands for, drawn pressed as if clicked (Looker View's Previous/Next):
+    /// since when, and whether the key is up yet. Pressed while held and `KEY_PRESS_MS` at least.
+    key_press: Option<(Tool, std::time::Instant, bool)>,
+    /// The toolbar shapes (every window's and band's) given in-window acrylic this frame (`frost_toolbar`): their
+    /// buttons draw see-through over it.
+    toolbar_frost: Vec<D2D_RECT_F>,
+    /// The title last given the window (`sync_title`), so a frame needn't ask Windows for it.
+    title_shown: String,
+    /// The status row as last fitted, and what it was fitted for (`status_row`).
+    status_fit: std::cell::RefCell<Option<(chrome::StatusKey, chrome::StatusRow)>>,
+    /// The filter menu's search box (`Entry::Field`), and how many of the folder's types its Type list shows
+    /// (`explorer::TYPES_STEP` at a time, Show more for the rest). Both start afresh as it opens.
+    /// Boxed: the caret's effects are keyed by the box's address, which must hold while it's taken out to draw.
+    filter_field: Option<Box<crate::ui::TextField>>,
+    filter_types_shown: usize,
     drag: Option<(f32, f32)>,
     /// A right-button press on a 3D model: where the pointer was, and whether it has moved far enough to be a
     /// pan (no context menu on release).
@@ -874,6 +1184,10 @@ pub struct App {
     text_size_drag: Option<(f32, f32)>,
     /// The interface size stepper's number held: where (device pixels) and the size then.
     ui_scale_drag: Option<(f32, f32)>,
+    /// Sort's and Filter's words' widths, measured at the start of each frame (`drop_w`).
+    drop_text_w: [f32; 2],
+    /// The slideshow stepper's number held: where, and the seconds then.
+    slide_drag: Option<(f32, u32)>,
     cap_hover: Option<Caption>,
     cap_pressed: Option<Caption>,
 }
@@ -893,6 +1207,22 @@ impl App {
     }
     fn current_path(&self) -> Option<&Path> {
         self.viewer.current.as_ref().map(|(p, _)| p.as_path())
+    }
+
+    /// Whether the file showing may be opened in Looker's own process too (its 3D mesh; players read in hosts' sessions
+    /// and only refuse a file that crashed one): Some(true)
+    /// once its still came back from a decode host, whatever it said (or decodes run in Looker anyway), Some(false)
+    /// when it crashed or hung the host, None while the still is on its way. The host's read is the canary
+    /// (decodehost.rs).
+    pub(super) fn host_vouches(&self) -> Option<bool> {
+        let (path, stamp) = self.viewer.current.as_ref()?;
+        if crate::decodehost::crashed(path, *stamp).is_some() {
+            return Some(false);
+        }
+        if !crate::decodehost::active() || self.viewer.current_entry().is_some() || self.viewer.error.is_some() {
+            return Some(true);
+        }
+        None
     }
 
     /// A drag on a video moves the window (videos only) when there's nothing to pan: at fit,
@@ -916,7 +1246,7 @@ impl App {
 
     /// The photo is on screen to zoom and pan: there is one, and no file Looker can't open covers it.
     pub(super) fn photo_up(&self) -> bool {
-        self.view.has_content() && self.placeholder.is_none()
+        self.view.has_content() && self.placeholder.is_none() && !(self.viewer.shown.is_none() && (self.viewer.error.is_some() || self.viewer.loading()))
     }
 
     /// What the file actions (rename, delete, copy path, reveal) act on: the file covering the photo, else the
@@ -960,18 +1290,29 @@ impl App {
         });
     }
 
+    /// The current file's size and times from the folder listing (read with the directory, so no stat here), or
+    /// from the file system when it isn't listed yet.
+    fn listed_file_info(&mut self) {
+        let ft = |t: u64| FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
+        let listed = match (&self.viewer.listing, self.viewer.index, &self.viewer.current) {
+            (Some(l), Some(i), Some((p, stamp))) => l.images.get(i).filter(|e| &e.path == p && e.stamp == *stamp),
+            _ => None,
+        };
+        match listed {
+            Some(e) => self.info = Some(FileInfo { size: e.size, modified: ft(e.stamp), created: ft(e.created), accessed: ft(e.accessed) }),
+            None => self.read_file_info(),
+        }
+    }
+
     /// After every navigation: title, status-row file facts.
     fn current_changed(&mut self) {
         let Some(path) = self.current_path().map(Path::to_path_buf) else { return };
-        self.read_file_info();
-        unsafe {
-            let _ = SetWindowTextW(self.hwnd, &HSTRING::from(format!("{} - Looker", file_name(&path))));
-        }
-        // Browsing counts as recent, not only explicit opens.
-        if self.settings.push_recent(&path) {
-            settings::save(&self.settings);
-        }
+        self.listed_file_info();
+        self.file_title(&path);
+        // Looker View's home page lists it (browsing counts, not only explicit opens).
+        self.note_recent(&path);
         self.trail.record(&path);
+        self.update_restart();
         // Open with's apps for this type, found off the UI thread so the menu opens at once.
         crate::shellverbs::warm(&path);
         self.explorer_follow();
@@ -1002,7 +1343,6 @@ impl App {
     }
 
     fn show_path(&mut self, path: PathBuf) {
-        self.empty = false;
         self.begin_navigation();
         let stamp = crate::engine::stamp(&path);
         let out = self.viewer.show(path, stamp, self.gfx.as_ref());
@@ -1067,18 +1407,27 @@ impl App {
         };
         let needed = (drawn * self.scale() as f64).ceil() as u32;
         let max = self.gfx.as_ref().map_or(16384, |g| g.max_bitmap_size());
-        let out = self.viewer.upgrade(needed, max);
+        // Tiles past the biggest bitmap, up to ~1.5 GB of GPU memory: 400 MP, 200 under scRGB (half floats).
+        let tile_cap = if self.gfx.as_ref().is_some_and(|g| g.space().is_scrgb()) { 200_000_000 } else { 400_000_000 };
+        let out = self.viewer.upgrade(needed, max, tile_cap);
         self.apply(out);
     }
 
     fn on_decoded(&mut self) {
         let out = self.viewer.on_results(self.gfx.as_ref());
         self.apply(out);
+        // A model's mesh waits for its still (`host_vouches`).
+        self.sync_model();
     }
 
     fn step(&mut self, delta: isize) {
+        // A phone's picture: the next one in the phone folder's list.
+        if self.device_step(delta) {
+            return;
+        }
         // The strip listing every file: ←/→ go through the others too (the slideshow stays on photos).
         if !self.slideshow.stepping {
+            self.sync_strip_filter();
             if let Some(cur) = self.strip_selected().filter(|_| self.strip_lists_all()) {
                 let n = self.strip_len() as isize;
                 if n >= 2 {
@@ -1097,6 +1446,7 @@ impl App {
     }
 
     fn jump(&mut self, last: bool) {
+        self.sync_strip_filter();
         if self.strip_lists_all() {
             let n = self.strip_len();
             if n > 0 {
@@ -1121,7 +1471,15 @@ impl App {
         }
     }
 
+    /// A folder's listing is this preview's: it's opening that folder, or showing a file in it.
+    pub(super) fn wants_listing(&self, folder: &Path) -> bool {
+        self.pending_folder.as_deref().is_some_and(|f| crate::explorer::same_path(f, folder))
+            || self.viewer.listing.as_ref().is_some_and(|l| crate::explorer::same_path(&l.folder, folder))
+            || self.viewer.current.as_ref().and_then(|(p, _)| p.parent()).is_some_and(|p| crate::explorer::same_path(p, folder))
+    }
+
     fn on_listed(&mut self, listing: Listing) {
+        crate::mediahost::want_for(listing.files().iter().filter(|f| f.supported).map(|f| f.path.as_path()));
         if self.pending_folder.as_deref().is_some_and(|f| crate::explorer::same_path(f, &listing.folder)) {
             // "Open folder": its first image becomes current, with the listing it came from.
             self.pending_folder = None;
@@ -1155,7 +1513,8 @@ impl App {
             if self.viewer.index.is_none() {
                 let n = self.viewer.image_count();
                 if n == 0 {
-                    self.close();
+                    self.folder_watch = None;
+                    self.close_to_empty();
                     return;
                 }
                 if let Some(i) = before {
@@ -1198,14 +1557,63 @@ impl App {
             .ok();
     }
 
-    /// Another launch handed its file over (single instance): whatever was in the way gives way to it.
-    fn activated(&mut self, path: Option<PathBuf>) {
-        let Some(path) = path.filter(|p| p.is_file()) else { return };
-        if self.dialog.is_some() {
-            self.dialog_choose(actions::Choice::Cancel);
+    /// Another launch handed its file over (single instance). A file opens in a Looker View window of its own, a new
+    /// one each time (as the Store's Looker); a folder in the explorer.
+    fn activated(&mut self, launch: crate::instance::Launch) {
+        // Free Looker (Pro paused, or a renewal pending) still Windows' folder handler: File Explorer takes it.
+        if !crate::licence::pro() {
+            let folder = match &launch {
+                crate::instance::Launch::Folder(f) => Some(Some(f.clone())),
+                crate::instance::Launch::Explorer => Some(None),
+                crate::instance::Launch::File(_) => None,
+            };
+            if let Some(folder) = folder {
+                let _ = std::thread::Builder::new().name("file-explorer".into()).spawn(move || crate::shellverbs::open_in_file_explorer(folder.as_deref()));
+                return;
+            }
         }
-        self.make_way();
-        self.open(path);
+        let path = match launch {
+            crate::instance::Launch::File(p) => p,
+            // A viewer window has no tabs to put it in: an explorer window of its own.
+            crate::instance::Launch::Folder(f) if self.view_only => return self.new_window(Some(crate::explorer::Place::Folder(f))),
+            crate::instance::Launch::Folder(f) => return self.open_as_explorer(Some(f), true),
+            // Win+E, or Looker started again with nothing to open: a new window, as Explorer (multi.rs).
+            crate::instance::Launch::Explorer => return self.new_window(Some(crate::explorer::Place::Computer)),
+        };
+        let Some(path) = path else { return self.new_window(None) };
+        if path.is_file() {
+            self.open_viewer_window(path);
+        }
+    }
+
+    /// The window's title (and so the taskbar's) names the file a Looker View window shows. An explorer window's
+    /// names its folder instead (`sync_title`), not the file its preview shows (both windows read
+    /// "Render v1.mp4 - Looker" on the taskbar).
+    pub(super) fn file_title(&self, path: &Path) {
+        if self.view_only {
+            unsafe {
+                let _ = SetWindowTextW(self.hwnd, &HSTRING::from(format!("{} - Looker", file_name(path))));
+            }
+        }
+    }
+
+    /// An explorer window's title: the place its explorer shows ("Looker" with none), set when it changes.
+    pub(super) fn sync_title(&mut self) {
+        self.sync_task_icon();
+        if self.view_only {
+            return;
+        }
+        let title = match &self.explorer.place {
+            Some(p) => format!("{} - Looker", p.name()),
+            None => "Looker".to_string(),
+        };
+        // Against the title last set, not Windows' (GetWindowTextW every frame).
+        if self.title_shown != title {
+            unsafe {
+                let _ = SetWindowTextW(self.hwnd, &HSTRING::from(title.as_str()));
+            }
+            self.title_shown = title;
+        }
     }
 
     /// A file is about to open from outside the viewer: menus, the Settings page and a slideshow give way.
@@ -1237,6 +1645,7 @@ impl App {
     }
 
     fn open(&mut self, path: PathBuf) {
+        self.reopen_preview();
         self.viewer.close();
         if let Some(folder) = path.parent() {
             self.list_folder_async(folder.to_path_buf());
@@ -1246,34 +1655,23 @@ impl App {
 
     /// The empty state: no file in the viewer, the photo's area bare, the explorer and its folder as they were.
     pub(super) fn close_to_empty(&mut self) {
+        // A viewer window with nothing to show goes home (it closed before the home page came back, 3.1.44.0).
+        if self.view_only {
+            self.go_home();
+            return;
+        }
         self.stop_slideshow();
         self.begin_navigation();
         self.viewer.close();
         self.placeholder = None;
         self.info = None;
         self.view.clear();
-        self.empty = true;
         self.sync_model();
         self.sync_video();
-        unsafe {
-            let _ = SetWindowTextW(self.hwnd, w!("Looker"));
-        }
-        self.invalidate();
-    }
-
-    fn close(&mut self) {
-        self.empty = false;
-        self.stop_slideshow();
-        self.begin_navigation();
-        self.viewer.close();
-        self.model = None;
-        self.explorer = explorer::Explorer::new();
-        self.folder_watch = None;
-        self.landing.stale();
-        self.info = None;
-        self.view.clear();
-        unsafe {
-            let _ = SetWindowTextW(self.hwnd, w!("Looker"));
+        self.sync_title();
+        // Nothing open: the explorer is what shows.
+        if !self.settings.explorer_visible {
+            self.toggle_explorer();
         }
         self.invalidate();
     }
@@ -1297,19 +1695,24 @@ impl App {
 
     /// Ctrl+Shift+O / "Open a folder": pick a folder and show its first image.
     fn open_folder_dialog(&mut self) {
+        if let Some(path) = self.choose_folder() {
+            self.open_folder(path);
+        }
+    }
+
+    /// Windows' folder picker over this window: the folder picked (None: cancelled, or not on a drive).
+    pub(super) fn choose_folder(&self) -> Option<PathBuf> {
         unsafe {
-            let Ok(dlg) = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) else { return };
+            let dlg = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
             if let Ok(o) = dlg.GetOptions() {
                 let _ = dlg.SetOptions(o | FOS_PICKFOLDERS);
             }
-            if dlg.Show(Some(self.hwnd)).is_err() {
-                return;
-            }
-            let Ok(item) = dlg.GetResult() else { return };
-            let Ok(name) = item.GetDisplayName(SIGDN_FILESYSPATH) else { return };
+            dlg.Show(Some(self.hwnd)).ok()?;
+            let item = dlg.GetResult().ok()?;
+            let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
             let path = PathBuf::from(name.to_string().unwrap_or_default());
             CoTaskMemFree(Some(name.0 as _));
-            self.open_folder(path);
+            Some(path).filter(|p| !p.as_os_str().is_empty())
         }
     }
 
@@ -1337,6 +1740,7 @@ impl App {
                 SetWindowLongPtrW(self.hwnd, GWL_STYLE, (WS_OVERLAPPEDWINDOW | WS_VISIBLE).0 as isize);
                 let _ = SetWindowPlacement(self.hwnd, &wp);
                 let _ = SetWindowPos(self.hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+                self.apply_mica();
             } else {
                 let mut wp = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
                 let _ = GetWindowPlacement(self.hwnd, &mut wp);
@@ -1346,7 +1750,10 @@ impl App {
                 self.fullscreen = Some(wp);
                 SetWindowLongPtrW(self.hwnd, GWL_STYLE, (WS_POPUP | WS_VISIBLE).0 as isize);
                 let r = mi.rcMonitor;
-                let _ = SetWindowPos(self.hwnd, Some(HWND_TOP), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED);
+                // A test run's window stays at the bottom, never covering the screen in front of the author.
+                let (z, quiet) = if multi::test_run() { (HWND_BOTTOM, SWP_NOACTIVATE) } else { (HWND_TOP, SET_WINDOW_POS_FLAGS(0)) };
+                let _ = SetWindowPos(self.hwnd, Some(z), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | quiet);
+                self.apply_mica();
             }
         }
     }
@@ -1369,10 +1776,13 @@ impl App {
             }
             Tool::Zoom if self.model_active() => self.model_reset(),
             Tool::Zoom => self.status_zoom_click(),
+            Tool::PagePrevious => self.turn_page(-1),
+            Tool::PageNext => self.turn_page(1),
+            Tool::Page => self.begin_page_entry(),
             Tool::More => self.toggle_more_menu(),
             Tool::Fullscreen => self.toggle_fullscreen(),
-            Tool::Home => self.close(),
             Tool::Sort => self.toggle_sort_menu(),
+            Tool::Filter => self.toolbar_filter_menu(),
             Tool::Rotate => self.rotate_preview(true),
             Tool::Edit => self.begin_edit(),
             Tool::SaveRotation => self.save_rotation(),
@@ -1380,7 +1790,9 @@ impl App {
             Tool::Info => self.toggle_info(),
             Tool::Strip => self.toggle_strip(),
             Tool::Explorer => self.toggle_explorer(),
-            Tool::Settings => self.toggle_page(),
+            Tool::ClosePreview => self.toggle_preview(),
+            Tool::Settings => self.run_action(menus::Action::OpenSettings),
+            Tool::Home => self.go_home(),
         }
     }
 
@@ -1444,9 +1856,36 @@ impl App {
             crate::trace::mark(format!("device switch failed: {e}"));
             return;
         }
-        self.viewer.reupload(g);
-        self.thumbs.device_lost();
+        if let Some(g) = &self.gfx {
+            self.thumbs.device_lost(g);
+        }
         self.landing.device_lost();
+        self.beam.device_lost();
+        self.star_beam.device_lost();
+        if let Some(w) = &mut self.welcome {
+            w.device_lost();
+        }
+        self.preview_device_lost();
+        self.for_bands(|a| a.preview_device_lost());
+        self.icon = None;
+        self.icon_tint = u32::MAX;
+        self.render();
+        if let Some(g) = &mut self.gfx {
+            let _ = g.commit_swap();
+        }
+        crate::trace::mark("switched to the hardware device");
+        // A playback host made ready on this GPU in the background (once a folder with a video or sound shows), so
+        // the first one played doesn't wait for one.
+        if let Some(g) = &self.gfx {
+            crate::mediahost::warm(g.d3d());
+        }
+    }
+
+    /// The preview's bitmaps were made on the device just replaced: made again on the new one.
+    fn preview_device_lost(&mut self) {
+        if let Some(g) = self.gfx.as_ref() {
+            self.viewer.reupload(g);
+        }
         if let Some(m) = &mut self.model {
             m.device_lost();
         }
@@ -1460,29 +1899,29 @@ impl App {
             a.device_lost();
         }
         self.text.device_lost();
-        self.icon = None;
-        self.icon_tint = u32::MAX; // remade on this device by draw_title
-        self.render();
-        if let Some(g) = &self.gfx {
-            let _ = g.commit_swap();
-        }
-        crate::trace::mark("switched to the hardware device");
     }
 
     /// The window may be on another monitor, or this one's colour mode changed (HDR, Auto Color Management,
     /// SDR content brightness, its profile): draw for the space it is in now (colour.rs).
     pub(super) fn check_colour(&mut self) {
         let monitor = unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) };
+        self.colour_monitor = monitor.0 as isize;
         let space = crate::colour::query(monitor);
         if matches!(space, crate::colour::Space::Scrgb { hdr: true, .. }) {
             let m = monitor.0 as isize;
             std::thread::spawn(move || crate::colour::refresh_peak(HMONITOR(m as _)));
         }
-        crate::colour::set(space.clone());
+        self.viewer.pool.set_space(space.clone());
+        if let Some(d) = &self.dual {
+            for b in &d.bands {
+                b.preview.set_space(space.clone());
+            }
+        }
         let Some(g) = &mut self.gfx else { return };
         if *g.space() == space {
             return;
         }
+        crate::trace::early(|| format!("launch: colour space changes to {}", crate::colour::describe(&space)));
         let new_chain = match g.set_space(space) {
             Ok(n) => n,
             Err(e) => {
@@ -1491,15 +1930,28 @@ impl App {
             }
         };
         self.viewer.colour_changed();
+        self.for_bands(|a| a.viewer.colour_changed());
         self.render();
         if new_chain {
-            if let Some(g) = &self.gfx {
+            if let Some(g) = &mut self.gfx {
                 let _ = g.commit_swap();
             }
         }
     }
 
     // --- Placement ----------------------------------------------------------------------------------
+
+    /// A move outside a drag that put the window on another monitor: draw for that one's colour space (an HDR
+    /// window moved onto an SDR screen by Win+Shift+arrow kept drawing HDR, clipped there).
+    fn check_monitor_after_move(&mut self) {
+        if self.size_moving {
+            return;
+        }
+        let monitor = unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) };
+        if monitor.0 as isize != self.colour_monitor {
+            self.check_colour();
+        }
+    }
 
     fn track_normal_rect(&mut self) {
         unsafe {
@@ -1528,13 +1980,89 @@ impl App {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
+        // A window asked for another: opened with no App borrowed, as creating it sends messages back (multi.rs).
+        if msg == multi::WM_NEW_WINDOW {
+            let t = std::time::Instant::now();
+            let prepared = multi::open(Box::from_raw(lp.0 as *mut multi::NewWindow), hwnd);
+            crate::trace::perf(format!("new window made in {:.1} ms", t.elapsed().as_secs_f64() * 1e3));
+            // A row's window, made before its burst's first frame: the burst (and the wait to show the window)
+            // count from now, so making it took none of them.
+            let asker = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut App;
+            if prepared && !asker.is_null() {
+                (*asker).restart_launch_clock();
+            }
+            return LRESULT(0);
+        }
+        // A Looker View window made hidden for a row: shown with no App borrowed, as showing it activates it.
+        if msg == multi::WM_SHOW_PREPARED {
+            let t = std::time::Instant::now();
+            multi::show_prepared();
+            crate::trace::perf(format!("prepared window shown in {:.1} ms", t.elapsed().as_secs_f64() * 1e3));
+            return LRESULT(0);
+        }
         let app = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut App;
+        // Gone while other windows stay: its App goes, and its decode workers end. (The last one's process ends.)
+        if msg == WM_NCDESTROY && !app.is_null() {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            crate::drivespace::forget(hwnd);
+            if multi::count() > 0 {
+                (*app).viewer.pool.stop();
+                drop(Box::from_raw(app));
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        if !app.is_null() && msg == dropin::WM_TEST_DROP {
+            let scale = (*app).scale();
+            dropin::test_drop(hwnd, wp, lp, scale);
+            return LRESULT(0);
+        }
         if !app.is_null() {
-            if let Some(r) = (*app).handle(msg, wp, lp) {
+            let t = crate::trace::perf_on().then(std::time::Instant::now);
+            let before = multi::enter(hwnd);
+            let r = (*app).handle(msg, wp, lp);
+            multi::leave(before);
+            // The other windows waiting to draw take their turn now (with no App borrowed).
+            if msg == WM_PAINT {
+                multi::paint_others(hwnd);
+            }
+            if let Some(t) = t {
+                let ms = t.elapsed().as_secs_f64() * 1e3;
+                // (While a row's burst is watched, anything over 2 ms, with the window: `trace::watch_burst`.)
+                let watched = crate::trace::watching();
+                if ms > 30.0 || (watched && ms > 2.0 && msg != WM_PAINT) {
+                    crate::trace::perf(format!("message 0x{msg:04X} to {:?} held the UI thread {ms:.1} ms", hwnd.0));
+                }
+            }
+            if let Some(r) = r {
                 return r;
             }
         }
         DefWindowProcW(hwnd, msg, wp, lp)
+    }
+}
+
+/// After `painted` drew: timers that are due run now. Windows only hands out WM_TIMER when no window needs drawing, so
+/// anything that draws every frame (a playing video, an animation) held every timer back for as long as it went on: a
+/// file downloaded into the folder showing never appeared until F5.
+fn timers_turn(painted: HWND) {
+    let mut t = MSG::default();
+    // A few a frame at most, so the input waiting behind them is never far off.
+    for _ in 0..4 {
+        unsafe {
+            if !PeekMessageW(&mut t, None, WM_TIMER, WM_TIMER, PM_REMOVE).as_bool() {
+                return;
+            }
+            // (Peeking takes WM_QUIT whatever it's asked for: back for the message loop.)
+            if t.message == WM_QUIT {
+                PostQuitMessage(t.wParam.0 as i32);
+                return;
+            }
+            // The frames watchdog stands in for WM_PAINT when it stops coming: this window just had one.
+            if t.hwnd == painted && t.wParam.0 == TIMER_FRAMES {
+                continue;
+            }
+            DispatchMessageW(&t);
+        }
     }
 }
 
@@ -1561,61 +2089,127 @@ fn load_icon(bytes: &[u8], size: i32) -> Option<HICON> {
     unsafe { CreateIconFromResourceEx(&bytes[off..off + len], true, 0x0003_0000, size, size, LR_DEFAULTCOLOR).ok() }
 }
 
-pub fn run(path: Option<PathBuf>, launch_keys: Vec<Key>, settings: Settings, placement: Placement, pool: Arc<Pool>, gfx_thread: std::thread::JoinHandle<Option<(gfx::Sendable<(gfx::Device, gfx::Text)>, Option<Decoded>)>>) {
+/// The first frame's device and fonts: made on a thread while the first window is created, or now (later windows).
+pub type GfxReady = Option<(gfx::Sendable<(gfx::Device, gfx::Text)>, Option<Decoded>)>;
+
+enum GfxSource {
+    Thread(std::thread::JoinHandle<GfxReady>),
+    Now,
+    /// Another window's hardware device and fonts (`Gfx::share_device`): already warm, so the first frame is quick.
+    Shared(gfx::Device, gfx::Text),
+}
+
+/// What a window opens with.
+struct Opening {
+    path: Option<PathBuf>,
+    launch: crate::instance::Launch,
+    launch_keys: Vec<Key>,
+    settings: Settings,
+    placement: Placement,
+    pool: Arc<Pool>,
+    gfx: GfxSource,
+    /// A window opened from another: where its explorer opens (multi.rs).
+    place: Option<crate::explorer::Place>,
+    /// The process's first window: it alone checks for updates and writes the startup trace.
+    first: bool,
+    /// A Looker View window (multi.rs).
+    view_only: bool,
+    /// Made but not shown: a row's Looker View window, shown once its burst has played a moment (multi.rs).
+    hidden: bool,
+    /// A batch rename window: the explorer window it belongs to (its owner) and the items picked there.
+    rename: Option<(HWND, Vec<crate::renamer::Item>)>,
+}
+
+/// Starts the decodes a window opening on `p` will ask for first (placeholder, when the window is big enough to
+/// need one, then sharp), at the front of the queue, before the window exists; returns their keys.
+pub fn submit_launch(pool: &Pool, settings: &Settings, placement: &Placement, p: &Path) -> Vec<Key> {
+    let (bw, bh) = placement.viewport_px(
+        (if settings.info_visible { settings.info_width } else { 0.0 }) + if settings.explorer_visible { settings.explorer_width } else { 0.0 },
+        if settings.strip_visible { settings.strip_height } else { 0.0 },
+    );
+    let sharp = Viewer::sharp_bucket_for(bw, bh);
+    let stamp = crate::engine::stamp(p);
+    let mut keys = Vec::new();
+    if Viewer::uses_low_tier(sharp) && crate::engine::low_tier_pays(p) {
+        keys.push(Key::new(p, stamp, crate::engine::low_for(sharp)));
+    }
+    keys.push(Key::new(p, stamp, sharp));
+    for k in &keys {
+        pool.submit(crate::decode::Job { key: k.clone(), priority: crate::decode::Priority::Current });
+    }
+    keys
+}
+
+/// Creates a Looker window, draws its first frame and shows it. Its `App` lives in the window's user data.
+fn open_window(o: Opening) -> Option<*mut App> {
+    let Opening { path, launch, launch_keys, settings, placement, pool, gfx: gfx_source, place, first, view_only, hidden, rename } = o;
+    let rename_owner = rename.as_ref().map(|(o, _)| *o);
+    // `LOOKER_PERF_LOG`: how long each part of making a later window takes (they share the UI thread).
+    let t0 = std::time::Instant::now();
+    let lap = |what: &str| {
+        if !first && crate::trace::perf_on() {
+            crate::trace::perf(format!("  open_window {what} at {:.1} ms", t0.elapsed().as_secs_f64() * 1e3));
+        }
+    };
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        let instance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
-        let dpi = placement.dpi;
-        let class = WNDCLASSEXW {
-            cbSize: size_of::<WNDCLASSEXW>() as u32,
-            style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
-            lpfnWndProc: Some(wndproc),
-            hInstance: instance,
-            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
-            lpszClassName: w!("LookerWindow"),
-            hIcon: load_icon(APP_ICON, GetSystemMetricsForDpi(SM_CXICON, dpi)).unwrap_or_default(),
-            hIconSm: load_icon(APP_ICON, GetSystemMetricsForDpi(SM_CXSMICON, dpi)).unwrap_or_default(),
-            ..Default::default()
-        };
-        RegisterClassExW(&class);
         let r = placement.rect;
-        let title = path.as_ref().map(|p| file_name(p)).unwrap_or_else(|| "Looker".into());
+        let title = match &rename {
+            Some(_) => "Batch rename - Looker".into(),
+            None => path.as_ref().map(|p| file_name(p)).unwrap_or_else(|| "Looker".into()),
+        };
         let hwnd = CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            w!("LookerWindow"),
+            // No GDI surface: everything is drawn through DirectComposition, and Mica shows where it's see-through
+            // (`page::set_backdrop`).
+            WS_EX_NOREDIRECTIONBITMAP,
+            // A batch rename window is a class of its own, so a hand-over from Windows (instance.rs looks for
+            // "LookerWindow") never lands in it; owned by its explorer window, it stays over it and has no taskbar
+            // button.
+            if rename.is_some() { w!("LookerRenameWindow") } else { w!("LookerWindow") },
             &HSTRING::from(title),
             WS_OVERLAPPEDWINDOW,
             r.left,
             r.top,
             r.right - r.left,
             r.bottom - r.top,
+            rename_owner,
             None,
-            None,
-            Some(instance),
+            Some(HINSTANCE(GetModuleHandleW(None).unwrap_or_default().0)),
             None,
         )
-        .expect("CreateWindowExW");
+        .ok()?;
         let mut settings = settings;
         settings.follow_windows(); // Match Windows: the dark or light pick, as Windows is now
         theme::set_accent(settings.accent);
         theme::set_custom(settings.accent_custom);
-        theme::set(settings.theme);
-        set_date_columns(settings.date_show_date, settings.date_show_time, settings.date_two_digit_year, settings.date_pad, settings.date_align);
+        theme::set(page::shown_theme(settings.theme));
+        set_date_columns(&settings);
         page::apply_frame_colours(hwnd);
+        let glass = page::set_backdrop(hwnd, if page::transparency_on() { settings.backdrop } else { settings::Backdrop::Off });
         crate::trace::mark("window created");
+        lap("window created");
         crate::shell_icons::init(hwnd);
-        DragAcceptFiles(hwnd, true); // files and folders dropped from Explorer
-        if crate::store::packaged() {
+        if rename.is_none() {
+            DragAcceptFiles(hwnd, true); // files and folders dropped from Explorer
+        }
+        if first && crate::store::packaged() {
             SetTimer(Some(hwnd), TIMER_UPDATES, 1500, None);
         }
+        multi::add(hwnd, view_only);
+        if let Some(owner) = rename_owner {
+            multi::add_renamer(hwnd, owner);
+        }
+        // Settings saved while it opens are this window's (a viewer window's go to its own lines: multi.rs).
+        let handling = multi::enter(hwnd);
 
         let mut client = RECT::default();
         let _ = GetClientRect(hwnd, &mut client);
         let dpi = dpi_override().unwrap_or_else(|| GetDpiForWindow(hwnd));
         let mut app = Box::new(App {
             hwnd,
+            view_only,
             gfx: None,
+            size_moving: false,
+            colour_monitor: MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST).0 as isize,
             dpi,
             client_w: (client.right - client.left) as u32,
             client_h: (client.bottom - client.top) as u32,
@@ -1628,14 +2222,22 @@ pub fn run(path: Option<PathBuf>, launch_keys: Vec<Key>, settings: Settings, pla
             info: None,
             view: View::new(),
             first_image_traced: false,
+            viewer_due: None,
+            theme_fade: None,
+            switch_fade: None,
             hits: ui::Hits::new(),
             fades: ui::Fades::new(),
             menu: None,
+            shell: Default::default(),
+            open_folders: None,
             menus_out: Vec::new(),
+            menu_popup: None,
+            menu_popup_failed: false,
             text: texttabs::TextDocs::new(),
             print_devmode: (HGLOBAL::default(), HGLOBAL::default()),
             uia: None,
             a11y_marks: Vec::new(),
+            a11y_at: None,
             edit: None,
             edit_pending: None,
             edit_clipboard: None,
@@ -1646,6 +2248,13 @@ pub fn run(path: Option<PathBuf>, launch_keys: Vec<Key>, settings: Settings, pla
             toast: None,
             ripping: None,
             extracting: None,
+            batch: None,
+            rename_owner,
+            rename_sent: 0,
+            preset_drag: None,
+            palette: None,
+            palette_closing: None,
+            tab_out_target: None,
             turns: 0,
             saving_rotation: false,
             rotation_saved: false,
@@ -1655,15 +2264,37 @@ pub fn run(path: Option<PathBuf>, launch_keys: Vec<Key>, settings: Settings, pla
             strip: strip::Strip::new(),
             thumbs: strip::Thumbs::new(),
             explorer: explorer::Explorer::new(),
+            dual: None,
+            drawing_other: false,
+            other_band: false,
+            focus_second: None,
+            tab_drop: Default::default(),
             pending_folder: None,
             pending_cover: None,
             folder_watch: None,
+            folder_change_due: None,
             landing: landing::Landing::new(),
+            home: home::Home::new(),
+            beam: beam::Beam::new(),
+            star_beam: beam::Beam::for_icons(),
+            task_icon: taskicon::TaskIcon::default(),
+            beam_ticking: false,
+            resort_timer: false,
+            resort_cost: std::time::Duration::ZERO,
+            frame_asked: Default::default(),
+            video_frame: Default::default(),
+            audio_pace: Default::default(),
+            size_fx: Default::default(),
             page: None,
+            welcome: None,
+            wave: None,
+            wave_prev: None,
+            wave_gpu: None,
+            wave_failed: false,
             skip_placement_save: false,
             wheel_acc: 0.0,
             slideshow: Default::default(),
-            slides: Slides { info: ui::Slide::new(false), explorer: ui::Slide::new(false), strip: ui::Slide::new(false) },
+            slides: Slides { info: ui::Slide::new(false), explorer: ui::Slide::new(false), strip: ui::Slide::new(false), status: ui::Slide::new(false) },
             clean_view: false,
             clean_fade: crate::motion::Ease::at([1.0]),
             text_ease: crate::motion::Ease::at([crate::gfx::ts()]),
@@ -1671,7 +2302,6 @@ pub fn run(path: Option<PathBuf>, launch_keys: Vec<Key>, settings: Settings, pla
             update: Default::default(),
             missing_extension: None,
             placeholder: None,
-            empty: false,
             model: None,
             video: None,
             motion: None,
@@ -1687,10 +2317,17 @@ pub fn run(path: Option<PathBuf>, launch_keys: Vec<Key>, settings: Settings, pla
             fade: None,
             last_drawn: None,
             trail: Default::default(),
+            ready: false,
             pdf_page: 0,
             renderer: crate::pages::Renderer::start(hwnd),
             pages_wanted: false,
             page_failed: Default::default(),
+            doc_sel: Default::default(),
+            page_entry: None,
+            doc_find: None,
+            sheet: None,
+            doc_reader: crate::doctext::Reader::start(hwnd),
+            doc_texts: Default::default(),
             icon: None,
             icon_pixels: None,
             icon_tint: u32::MAX,
@@ -1699,11 +2336,19 @@ pub fn run(path: Option<PathBuf>, launch_keys: Vec<Key>, settings: Settings, pla
             tracking: false,
             hover: None,
             pressed: None,
+            key_press: None,
+            toolbar_frost: Vec::new(),
+            title_shown: String::new(),
+            status_fit: Default::default(),
+            filter_field: None,
+            filter_types_shown: 0,
             drag: None,
             pan_drag: None,
             zoom_scrub: None,
             text_size_drag: None,
             ui_scale_drag: None,
+            slide_drag: None,
+            drop_text_w: [30.0, 34.0],
             cap_hover: None,
             cap_pressed: None,
         });
@@ -1726,9 +2371,27 @@ pub fn run(path: Option<PathBuf>, launch_keys: Vec<Key>, settings: Settings, pla
         );
         app.viewer.set_fit_box(bw, bh);
 
-        if let Some(Some((ready, icon))) = gfx_thread.join().ok() {
+        lap("app made");
+        let ready = match gfx_source {
+            GfxSource::Thread(t) => t.join().ok().flatten(),
+            GfxSource::Shared(dev, text) => {
+                let icon_px = (TITLE_ICON * dpi as f32 / 96.0).round() as u32;
+                Some((gfx::Sendable((dev, text)), crate::imaging::wic::decode_icon(APP_ICON, icon_px).ok()))
+            }
+            // A later window: the GPU driver is loaded already, so the hardware device costs little (multi.rs).
+            GfxSource::Now => {
+                let icon_px = (TITLE_ICON * dpi as f32 / 96.0).round() as u32;
+                let dev = gfx::create_device(false).or_else(|_| gfx::create_device(true));
+                dev.and_then(|d| gfx::init_text().map(|t| (d, t)))
+                    .ok()
+                    .map(|r| (gfx::Sendable(r), crate::imaging::wic::decode_icon(APP_ICON, icon_px).ok()))
+            }
+        };
+        let mut on_warp = true;
+        if let Some((ready, icon)) = ready {
             let (dev, text) = ready.0;
-            match Gfx::attach(dev, text, hwnd, app.client_w, app.client_h, app.ui_dpi(), crate::colour::current().space.clone()) {
+            on_warp = dev.warp;
+            match Gfx::attach(dev, text, hwnd, app.client_w, app.client_h, app.ui_dpi(), app.viewer.pool.output().space.clone(), glass) {
                 Ok(g) => {
                     app.icon_pixels = icon;
                     app.gfx = Some(g);
@@ -1737,16 +2400,21 @@ pub fn run(path: Option<PathBuf>, launch_keys: Vec<Key>, settings: Settings, pla
             }
         }
 
+        lap("gfx attached");
         app.set_ime(false);
         let app_ptr = Box::into_raw(app);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize);
         let app = &mut *app_ptr;
+        if rename.is_none() {
+            dropin::register(hwnd);
+        }
         // Re-run the frame calculation now that the handler is attached (drops the system caption).
         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE);
 
         if let Some(p) = path {
-            // Give a fast decode the chance to land in the very first frame.
-            if pool.wait_for(&p, 60) {
+            // Give a fast decode the chance to land in the very first frame. (Not one made hidden: it draws again
+            // when it shows, its decode in by then.)
+            if !hidden && pool.wait_for(&p, 60) {
                 crate::trace::mark("launch decode ready before first frame");
             }
             let folder = p.parent().map(Path::to_path_buf);
@@ -1756,19 +2424,106 @@ pub fn run(path: Option<PathBuf>, launch_keys: Vec<Key>, settings: Settings, pla
                 app.list_folder_async(f);
             }
         }
+        lap("file shown");
+        // The date columns' default width, from the date format as set (two-digit year...).
+        app.measure_date_width();
+        // Win+E or a folder opened in Windows ("Open folders in Looker"): the explorer, in browse mode.
+        match launch {
+            crate::instance::Launch::Folder(f) => app.open_as_explorer(Some(f), false),
+            crate::instance::Launch::Explorer => app.open_as_explorer(None, false),
+            // A bare launch: no home page any more, the explorer at the folder last viewed.
+            // A Looker View window's is its home page.
+            crate::instance::Launch::File(None) if place.is_none() && !app.view_only && rename.is_none() => app.open_as_explorer(None, false),
+            crate::instance::Launch::File(_) => {}
+        }
+        // A window opened from another (New window, Open in new window, Win+E while running): its own explorer.
+        if let Some(place) = place {
+            app.open_window_at(place);
+        }
+        // Looker View's file list, info card and strip slide slower and softer.
+        if app.view_only {
+            app.slides.info.gentle();
+            app.slides.explorer.gentle();
+            app.slides.strip.gentle();
+        }
+        // The status row's details slide as softly in every window: they go further than a panel.
+        app.slides.status.gentle();
+        app.slides.status.snap(app.settings.status_open);
+        app.settle_layout();
+        // A batch rename window: its page, for the items picked in its explorer window.
+        if let Some((owner, items)) = rename {
+            app.begin_rename_window(owner, items);
+        }
+        // A new user's first launch, or Looker Pro just on: the welcome, in place before the first frame.
+        if first {
+            if let Some(flow) = welcome::wanted(&app.settings) {
+                app.start_welcome(flow);
+            }
+        }
         pool.set_window(hwnd);
+        lap("laid out");
+        app.ready = true;
         app.render();
         crate::trace::mark("first frame presented");
-        let _ = ShowWindow(hwnd, if placement.maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
+        lap("first frame");
+        if hidden {
+            // Shown later (`multi::show_prepared`).
+        } else if !first && multi::test_run() {
+            // A test's second window opens behind everything, never in front of the user (multi.rs).
+            let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        } else {
+            let _ = ShowWindow(hwnd, if placement.maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
+        }
         crate::trace::mark("window shown");
-        app.start_gpu_device();
-        SetTimer(Some(hwnd), TIMER_TRACE, 1500, None);
+        if on_warp {
+            app.start_gpu_device();
+        }
+        if first {
+            SetTimer(Some(hwnd), TIMER_TRACE, 1500, None);
+        }
+        multi::leave(handling);
+        Some(app_ptr)
+    }
+}
+
+pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: Vec<Key>, settings: Settings, placement: Placement, pool: Arc<Pool>, gfx_thread: std::thread::JoinHandle<GfxReady>) {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let instance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
+        let dpi = placement.dpi;
+        let class = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
+            lpfnWndProc: Some(wndproc),
+            hInstance: instance,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
+            lpszClassName: w!("LookerWindow"),
+            hIcon: load_icon(APP_ICON, GetSystemMetricsForDpi(SM_CXICON, dpi)).unwrap_or_default(),
+            hIconSm: load_icon(APP_ICON, GetSystemMetricsForDpi(SM_CXSMICON, dpi)).unwrap_or_default(),
+            ..Default::default()
+        };
+        RegisterClassExW(&class);
+        // The batch rename windows' (app/batchrename.rs): the same windows, under a name of their own.
+        RegisterClassExW(&WNDCLASSEXW { lpszClassName: w!("LookerRenameWindow"), ..class });
+        // A file opened from Windows opens in a Looker View window (multi.rs); main gave it the viewer's settings.
+        // Free Looker's windows are all Looker View windows (app/pro.rs).
+        let view_only = path.is_some() || !crate::licence::pro();
+        let opened = open_window(Opening { path, launch, launch_keys, settings, placement, pool, gfx: GfxSource::Thread(gfx_thread), place: None, first: true, view_only, hidden: false, rename: None });
+        if opened.is_none() {
+            panic!("CreateWindowExW");
+        }
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
+            if msg.message == WM_PAINT {
+                timers_turn(msg.hwnd);
+            }
         }
+        // A key just turned Looker Pro on: the explorer opens in a new process (pro.rs).
+        pro::reopen_if_asked();
         // Settings were saved on WM_CLOSE and the trace flushed on WM_DESTROY; nothing is left to tear down.
         // ExitProcess would run every DLL's detach first (the GPU driver's among them), keeping the process,
         // and with it the single-instance mutex, alive ~4.5 s after the window is gone: a photo opened in

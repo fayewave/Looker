@@ -9,11 +9,11 @@
 //! looked up by their real path, for their own icons. Each lookup asks for the system image list index, and
 //! an index is extracted once per list: a thousand folders are one icon.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashMap;
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -24,7 +24,7 @@ use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1D
 use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
 use windows::Win32::UI::Shell::{
     FOLDERID_ComputerFolder, KF_FLAG_DEFAULT, SHFILEINFOW, SHGFI_FLAGS, SHGFI_PIDL, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW,
-    SHGetImageList, SHGetKnownFolderIDList, SHParseDisplayName, SHIL_EXTRALARGE, SHIL_LARGE, SHIL_SMALL, Shell_GetCachedImageIndexW,
+    SHGetImageList, SHGetKnownFolderIDList, SHParseDisplayName, SHIL_EXTRALARGE, SHIL_JUMBO, SHIL_LARGE, SHIL_SMALL, Shell_GetCachedImageIndexW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO, PostMessageW, WM_APP};
 use windows::core::PCWSTR;
@@ -50,6 +50,8 @@ pub enum Kind {
     Location(String, i32),
     /// A picture file (a packaged app's PNG logo), read through WIC and scaled to fit.
     Picture(PathBuf),
+    /// An icon handed over ready-made (a shell menu item's bitmap, `give`), by a hash of its pixels.
+    Given(u64),
 }
 
 pub struct Icon {
@@ -64,25 +66,57 @@ type Key = (Kind, u32);
 
 #[derive(Default)]
 struct State {
-    /// None: looked up and Windows had nothing (the caller draws its glyph).
-    done: HashMap<Key, Option<Arc<Icon>>>,
-    queue: VecDeque<Key>,
-    queued: HashSet<Key>,
+    /// None: looked up and Windows had nothing (the caller draws its glyph). With the tick it was last asked for:
+    /// past `DONE_KEPT` bytes the longest unasked go (it kept every icon ever shown).
+    done: HashMap<Key, (Option<Arc<Icon>>, u64)>,
+    done_bytes: usize,
+    /// Waiting, with the tick each was last asked for: the newest asked goes first (what's on screen now), and one
+    /// not asked for in `QUEUE_STALE` while others were (scrolled away) is dropped; drawn again, it's asked again.
+    queue: HashMap<Key, (u64, Instant)>,
+    tick: u64,
+    /// The one the worker is fetching (asked again meanwhile, it isn't queued twice).
+    fetching: Option<Key>,
     started: bool,
 }
+
+/// Icon pixels kept for drawing (each window's GPU copy has its own budget, `gfx::ICONS_KEPT`).
+const DONE_KEPT: usize = 96 << 20;
+const QUEUE_STALE: Duration = Duration::from_secs(2);
 
 struct Shared {
     state: Mutex<State>,
     cv: Condvar,
-    hwnd: AtomicIsize,
+    /// Every Looker window (app/multi.rs): any of them may be drawing the icon.
+    hwnds: Mutex<Vec<isize>>,
 }
 
 static SHARED: OnceLock<Shared> = OnceLock::new();
 
-/// The window to wake when icons arrive.
+/// Icons handed over ready-made, by a hash of their pixels: the same few menu icons come back on every right-click,
+/// so one copy of each is kept (and the drawing's bitmap cache, keyed by the `Arc`, gets no duplicates).
+static GIVEN: Mutex<Option<HashMap<u64, Arc<Icon>>>> = Mutex::new(None);
+
+/// Keeps a ready-made icon and names it, for a `MenuItem`'s `icon` (drawn at whatever size the menu asks).
+pub fn give(icon: Icon) -> Kind {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (icon.w, icon.h, &icon.bgra).hash(&mut h);
+    let key = h.finish();
+    GIVEN.lock().unwrap().get_or_insert_with(HashMap::new).entry(key).or_insert_with(|| Arc::new(icon));
+    Kind::Given(key)
+}
+
+/// A window to wake when icons arrive (each Looker window, as it opens).
 pub fn init(hwnd: HWND) {
-    let sh = SHARED.get_or_init(|| Shared { state: Mutex::new(State::default()), cv: Condvar::new(), hwnd: AtomicIsize::new(0) });
-    sh.hwnd.store(hwnd.0 as isize, Ordering::Release);
+    let sh = SHARED.get_or_init(|| Shared { state: Mutex::new(State::default()), cv: Condvar::new(), hwnds: Mutex::new(Vec::new()) });
+    sh.hwnds.lock().unwrap().push(hwnd.0 as isize);
+}
+
+/// A window closed: not woken any more.
+pub fn forget(hwnd: HWND) {
+    if let Some(sh) = SHARED.get() {
+        sh.hwnds.lock().unwrap().retain(|&h| h != hwnd.0 as isize);
+    }
 }
 
 pub enum Lookup {
@@ -96,17 +130,28 @@ pub enum Lookup {
 /// The icon `px` device pixels across if it's ready; otherwise asks for it. Never waits: drawing calls this
 /// every frame.
 pub fn get(kind: &Kind, px: u32) -> Lookup {
+    if let Kind::Given(key) = kind {
+        return match GIVEN.lock().unwrap().as_ref().and_then(|m| m.get(key)) {
+            Some(i) => Lookup::Ready(i.clone()),
+            None => Lookup::Missing,
+        };
+    }
     let Some(sh) = SHARED.get() else { return Lookup::Missing };
     let Ok(mut st) = sh.state.try_lock() else { return Lookup::Pending };
     let key = (kind.clone(), px);
-    if let Some(found) = st.done.get(&key) {
+    st.tick += 1;
+    let tick = st.tick;
+    if let Some((found, used)) = st.done.get_mut(&key) {
+        *used = tick;
         return match found {
             Some(i) => Lookup::Ready(i.clone()),
             None => Lookup::Missing,
         };
     }
-    if st.queued.insert(key.clone()) {
-        st.queue.push_back(key);
+    if st.fetching.as_ref() == Some(&key) {
+        return Lookup::Pending;
+    }
+    if st.queue.insert(key, (tick, Instant::now())).is_none() {
         if !st.started {
             st.started = true;
             if std::thread::Builder::new().name("shell-icons".into()).spawn(worker).is_err() {
@@ -118,14 +163,15 @@ pub fn get(kind: &Kind, px: u32) -> Lookup {
     Lookup::Pending
 }
 
-/// The system image lists (small, large, extra-large: 16, 32 and 48 px at 100 %, scaled with the system DPI)
+/// The system image lists (small, large, extra-large, jumbo: 16, 32, 48 and 256 px at 100 %, scaled with the system DPI)
 /// and the size each holds.
 struct Lists(Vec<(IImageList, u32)>);
 
 impl Lists {
     fn open() -> Lists {
         let mut out = Vec::new();
-        for id in [SHIL_SMALL, SHIL_LARGE, SHIL_EXTRALARGE] {
+        // Jumbo (256) too, for the explorer's large icon views.
+        for id in [SHIL_SMALL, SHIL_LARGE, SHIL_EXTRALARGE, SHIL_JUMBO] {
             unsafe {
                 if let Ok(l) = SHGetImageList::<IImageList>(id as i32) {
                     let (mut cx, mut cy) = (0, 0);
@@ -150,39 +196,103 @@ fn worker() {
         // The shell's icon lookups want a single-threaded apartment.
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     }
-    let lists = Lists::open();
-    // Each image list index is extracted once per list, whatever asked for it.
-    let mut extracted: HashMap<(usize, i32), Option<Arc<Icon>>> = HashMap::new();
+    // The same pixels (a thousand folders' one icon) are one `Arc`, so the drawing's bitmap cache holds one copy.
+    // Weak: an icon dropped from `done` and from every window's cache goes.
+    let mut same: HashMap<u64, Weak<Icon>> = HashMap::new();
     loop {
         let key = {
             let mut st = sh.state.lock().unwrap();
             loop {
-                if let Some(k) = st.queue.pop_front() {
+                // Dropped: not asked for in a while, though others were since (no longer drawn anywhere).
+                if let Some(newest) = st.queue.values().map(|v| v.1).max() {
+                    st.queue.retain(|_, v| newest.duration_since(v.1) < QUEUE_STALE);
+                }
+                let next = st.queue.iter().max_by_key(|(_, v)| v.0).map(|(k, _)| k.clone());
+                if let Some(k) = next {
+                    st.queue.remove(&k);
+                    st.fetching = Some(k.clone());
                     break k;
                 }
                 st = sh.cv.wait(st).unwrap();
             }
         };
-        let icon = if let Kind::Picture(p) = &key.0 {
-            unsafe { picture(p, key.1) }.map(Arc::new)
-        } else {
-            lists.pick(key.1).and_then(|li| {
-            let index = icon_index(&key.0)?;
-            extracted.entry((li, index)).or_insert_with(|| unsafe { extract(&lists.0[li].0, index) }.map(Arc::new)).clone()
-            })
-        };
+        // In the icon host (other apps' icon handlers load there: decodehost.rs), here when there's none.
+        let icon = crate::decodehost::icon(&key.0, key.1).unwrap_or_else(|| fetch_here(&key.0, key.1)).map(|i| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (i.w, i.h, &i.bgra).hash(&mut h);
+            let h = h.finish();
+            if let Some(a) = same.get(&h).and_then(Weak::upgrade) {
+                return a;
+            }
+            if same.len() >= 4096 {
+                same.retain(|_, w| w.strong_count() > 0);
+            }
+            let a = Arc::new(i);
+            same.insert(h, Arc::downgrade(&a));
+            a
+        });
         {
             let mut st = sh.state.lock().unwrap();
-            st.queued.remove(&key);
-            st.done.insert(key, icon);
+            st.fetching = None;
+            st.tick += 1;
+            let tick = st.tick;
+            st.done_bytes += icon.as_ref().map_or(0, |i| i.bgra.len());
+            st.done.insert(key, (icon, tick));
+            if st.done_bytes > DONE_KEPT {
+                // The longest unasked go, down to three quarters.
+                let mut ages: Vec<(u64, Key, usize)> = st.done.iter().map(|(k, v)| (v.1, k.clone(), v.0.as_ref().map_or(0, |i| i.bgra.len()))).collect();
+                ages.sort_unstable_by_key(|a| a.0);
+                let mut left = st.done_bytes;
+                for (_, k, n) in ages {
+                    if left <= DONE_KEPT * 3 / 4 {
+                        break;
+                    }
+                    st.done.remove(&k);
+                    left -= n;
+                }
+                st.done_bytes = left;
+            }
         }
-        let h = sh.hwnd.load(Ordering::Acquire);
-        if h != 0 {
+        for h in sh.hwnds.lock().unwrap().clone() {
             unsafe {
                 let _ = PostMessageW(Some(HWND(h as _)), WM_SHELL_ICONS, WPARAM(0), LPARAM(0));
             }
         }
     }
+}
+
+thread_local! {
+    static LISTS: std::cell::OnceCell<Lists> = const { std::cell::OnceCell::new() };
+    /// Each image list index extracted once per list, whatever asked for it.
+    static EXTRACTED: std::cell::RefCell<HashMap<(usize, i32), Option<Arc<Icon>>>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// The icon `px` across, looked up and extracted on this thread (a single-threaded apartment): the icon host's
+/// work, or the worker's when there's no host.
+pub fn fetch_here(kind: &Kind, px: u32) -> Option<Icon> {
+    if let Kind::Picture(p) = kind {
+        return unsafe { picture(p, px) };
+    }
+    if matches!(kind, Kind::Given(_)) {
+        return None;
+    }
+    LISTS.with(|lists| {
+        let lists = lists.get_or_init(Lists::open);
+        let li = lists.pick(px)?;
+        let index = icon_index(kind)?;
+        EXTRACTED.with(|c| {
+            let mut c = c.borrow_mut();
+            // Started again past 512 (jumbo ones are 256 KB each; it grew with every icon index ever drawn).
+            if c.len() >= 512 && !c.contains_key(&(li, index)) {
+                c.clear();
+            }
+            c.entry((li, index))
+                .or_insert_with(|| unsafe { extract(&lists.0[li].0, index) }.map(Arc::new))
+                .as_ref()
+                .map(|i| Icon { w: i.w, h: i.h, bgra: i.bgra.clone() })
+        })
+    })
 }
 
 /// The icon's index in the system image lists.
@@ -220,7 +330,7 @@ fn icon_index(kind: &Kind) -> Option<i32> {
                 let i = Shell_GetCachedImageIndexW(&windows::core::HSTRING::from(file.as_str()), *index, 0);
                 return (i >= 0).then_some(i);
             }
-            Kind::Picture(_) => return None,
+            Kind::Picture(_) | Kind::Given(_) => return None,
         };
         (ok != 0).then_some(sfi.iIcon)
     }

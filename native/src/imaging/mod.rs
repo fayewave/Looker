@@ -4,7 +4,7 @@
 //! written to the trace so a fallback is never silent (the C# router's swallowed exceptions cost days).
 
 mod animated;
-mod avif;
+pub mod avif;
 mod fallback;
 mod gainmap;
 pub(crate) mod hdr;
@@ -12,6 +12,10 @@ pub mod heif;
 pub mod mtl;
 pub mod vtf;
 pub mod pdf;
+pub mod docx;
+pub mod pptx;
+pub mod pdftext;
+pub mod sheet;
 mod raster;
 pub mod raw;
 pub mod svg;
@@ -20,6 +24,7 @@ pub use text::{ansi as text_ansi, to_ansi};
 pub mod archive;
 pub mod audio;
 pub mod video;
+pub mod webp;
 pub mod wic;
 
 use std::path::Path;
@@ -133,6 +138,9 @@ enum Step {
     Float,
     Xcf,
     Pdf,
+    Docx,
+    Pptx,
+    Sheet,
     /// A text file's first page (its thumbnail; on screen it's the editor).
     Text,
     /// A Source engine texture (vtf.rs).
@@ -186,6 +194,9 @@ fn plan(f: Format) -> &'static [Step] {
         Format::Xcf => &[Xcf],
         // Magick can't read PDF without Ghostscript; the inbox renderer is the only option.
         Format::Pdf => &[Pdf],
+        Format::Docx => &[Docx],
+        Format::Slides => &[Pptx],
+        Format::Sheet => &[Sheet],
         Format::Text => &[Text],
         Format::Vtf => &[Vtf],
         Format::Mtl => &[Mtl],
@@ -194,6 +205,17 @@ fn plan(f: Format) -> &'static [Step] {
         Format::Audio => &[Audio],
         Format::Archive => &[Archive],
         Format::Unknown => &[],
+    }
+}
+
+/// A document page's text and where it is (selecting and copying): PDFium for a PDF, the layout for Word and
+/// PowerPoint.
+pub fn page_text(path: &Path, page: usize) -> Result<crate::doctext::PageText, String> {
+    match crate::format::sniff_file(path) {
+        Format::Pdf => pdftext::page_text(path, page),
+        Format::Docx => docx::page_text_of(path, page),
+        Format::Slides => pptx::page_text_of(path, page),
+        _ => Err("not a document".into()),
     }
 }
 
@@ -222,6 +244,9 @@ fn run(f: &IWICImagingFactory, step: Step, path: &Path, box_w: u32, box_h: u32, 
         Step::Float => fallback::float_image(f, path, box_w, box_h).map(Some),
         Step::Xcf => fallback::xcf(f, path, box_w, box_h).map(Some),
         Step::Pdf => pdf::decode(f, path, box_w, box_h).map(Some),
+        Step::Docx => docx::decode(f, path, box_w, box_h).map(Some),
+        Step::Pptx => pptx::decode(f, path, box_w, box_h).map(Some),
+        Step::Sheet => sheet::decode(f, path, box_w, box_h).map(Some),
         Step::Text => text::decode(f, path, box_w, box_h).map(Some),
         Step::Vtf => vtf::decode_file(path, box_w, box_h).map(Some),
         Step::Mtl => mtl::decode(f, path, box_w, box_h).map(Some),
@@ -243,17 +268,8 @@ pub fn decode_for_screen(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h:
     let r = decode(f, path, box_w, box_h, still);
     TARGET.with(|t| *t.borrow_mut() = Space::Srgb);
     let mut d = r?;
-    if let Space::Icc(monitor) = &out.space {
-        if d.colour != Colour::Display {
-            for fr in &mut d.frames {
-                if let Err(e) = wic::to_profile(f, &mut fr.pixels, d.width, d.height, &d.colour, monitor) {
-                    crate::trace::mark(format!("monitor profile conversion failed: {}", e.message()));
-                    break;
-                }
-            }
-            d.colour = Colour::Display;
-        }
-    }
+    // For a monitor profile (`Space::Icc`) the pixels stay in the file's space: `Gfx::photo_finish` converts them to
+    // the profile on the GPU at upload.
     d.generation = out.generation;
     Ok(d)
 }
@@ -326,6 +342,54 @@ mod tests {
     fn every_supported_format_has_a_decoder() {
         for f in format::ALL {
             assert!(!plan(*f).is_empty(), "{f:?}");
+        }
+    }
+
+    /// Times screen decodes (plus the histogram the pool adds) of the files in `LOOKER_BENCH` (`;`-separated) for
+    /// each box in `LOOKER_BENCH_BOXES` (`2560x2560;2560x1536`): best of 5. Measures decode-path changes A/B.
+    /// `cargo test --profile fast decode_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn decode_bench() {
+        use windows::Win32::Graphics::Imaging::CLSID_WICImagingFactory2;
+        use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+        let f: IWICImagingFactory = unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            CoCreateInstance(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER).unwrap()
+        };
+        let files = std::env::var("LOOKER_BENCH").unwrap_or_default();
+        let boxes = std::env::var("LOOKER_BENCH_BOXES").unwrap_or_else(|_| "2560x2560".into());
+        // `LOOKER_BENCH_ICC=<profile>`: decode for a monitor with that profile (the CPU conversion per decode).
+        let space = std::env::var("LOOKER_BENCH_ICC").ok().and_then(|p| std::fs::read(p).ok()).map_or(Space::Srgb, |p| Space::Icc(std::sync::Arc::new(p)));
+        let out = crate::colour::output(space);
+        for p in files.split(';').filter(|s| !s.is_empty()) {
+            for b in boxes.split(';') {
+                // A trailing `s` asks for the first frame only, as the placeholder tier does.
+                let (b, still) = b.strip_suffix('s').map_or((b, false), |b| (b, true));
+                let (w, h) = b.split_once('x').map(|(w, h)| (w.parse().unwrap(), h.parse().unwrap())).unwrap();
+                let (mut dec, mut hist, mut dims) = (f64::MAX, f64::MAX, (0, 0));
+                let name = Path::new(p).file_name().unwrap().to_string_lossy().into_owned();
+                for _ in 0..5 {
+                    let t = std::time::Instant::now();
+                    let d = match decode_for_screen(&f, Path::new(p), w, h, still, &out) {
+                        Ok(d) => d,
+                        Err(e) => {
+                            println!("{name:<36} box {w:>5}x{h:<5} FAILED {e}");
+                            break;
+                        }
+                    };
+                    dec = dec.min(t.elapsed().as_secs_f64() * 1e3);
+                    let t = std::time::Instant::now();
+                    std::hint::black_box(crate::metadata::Histogram::of(&d.frames[0].pixels));
+                    hist = hist.min(t.elapsed().as_secs_f64() * 1e3);
+                    dims = (d.width, d.height);
+                }
+                if dims == (0, 0) {
+                    continue;
+                }
+                let s = if still { "s" } else { " " };
+                println!("{name:<36} box {w:>5}x{h:<5}{s} -> {:>5}x{:<5} decode {dec:7.1} ms  histogram {hist:5.2} ms", dims.0, dims.1);
+            }
         }
     }
 
@@ -449,5 +513,53 @@ mod tests {
         for f in [Format::Gif, Format::Png, Format::Webp] {
             assert_eq!(plan(f)[0], Step::Animated);
         }
+    }
+}
+
+/// A Word document or a PowerPoint presentation: pages Looker lays out and draws itself (the page thread,
+/// printing and copy image open either through this).
+pub enum OfficeDoc {
+    Word(docx::WordDoc),
+    Slides(pptx::Presentation),
+}
+
+impl OfficeDoc {
+    /// The file as one of these, by what it is (None: neither).
+    pub fn open(path: &Path) -> Option<Result<OfficeDoc, String>> {
+        match crate::format::sniff_file(path) {
+            Format::Docx => Some(docx::open(path).map(OfficeDoc::Word)),
+            Format::Slides => Some(pptx::open(path).map(OfficeDoc::Slides)),
+            _ => None,
+        }
+    }
+
+    pub fn page_sizes(&self) -> Vec<(f32, f32)> {
+        match self {
+            OfficeDoc::Word(d) => d.page_sizes(),
+            OfficeDoc::Slides(d) => d.page_sizes(),
+        }
+    }
+
+    pub fn render(&self, f: &IWICImagingFactory, index: usize, w: u32, h: u32) -> Result<Vec<u8>, String> {
+        match self {
+            OfficeDoc::Word(d) => docx::render(f, d, index, w, h),
+            OfficeDoc::Slides(d) => pptx::render(f, d, index, w, h),
+        }
+    }
+
+    /// Page `index` drawn into `dc` under `base` (vectors: printing records it into a command list).
+    pub fn draw_page(&self, dc: &windows::Win32::Graphics::Direct2D::ID2D1DeviceContext, f: &IWICImagingFactory, index: usize, base: &windows_numerics::Matrix3x2) -> Result<(), String> {
+        match self {
+            OfficeDoc::Word(d) => docx::draw_page(dc, f, d, index, base),
+            OfficeDoc::Slides(d) => pptx::draw_page(dc, f, d, index, base),
+        }
+    }
+}
+
+/// One page of a Word document or presentation as large as a page renders.
+pub fn render_office_page_of(f: &IWICImagingFactory, path: &Path, index: usize) -> Result<(u32, u32, Vec<u8>), String> {
+    match crate::format::sniff_file(path) {
+        Format::Slides => pptx::render_page_of(f, path, index),
+        _ => docx::render_page_of(f, path, index),
     }
 }

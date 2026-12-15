@@ -15,22 +15,73 @@ function Find-SdkTool([string]$name) {
 # without them can't open HEIC on machines without the paid HEVC Video Extension.
 # -Publisher: replaces the manifest's Publisher, which must equal the signing certificate's subject (the GitHub
 # release, signed with Trusted Signing, is its own package family beside the Store's).
-function New-NativeLayout([string]$Root, [string]$OutDir, [int]$Revision = -1, [switch]$RequireCodecs, [string]$Publisher) {
+# -CargoProfile: `release` (whole-program LTO, ~2 min a build: Store and GitHub packages) or `fast` (Cargo.toml's:
+# no LTO, incremental, ~20 s after a change: the installs between releases).
+#
+# at or before its version, which is the rule the licence server follows. THE SERVER MUST HAVE THE KEY BEFORE THE
+# Throws when any file under $Dir holds the Windows user name (or the user folder's name), as 8-bit or UTF-16 text,
+# any case: build paths such as C:\Users\<name>\.cargo\registry\... written into a binary.
+function Assert-NoUserName([string]$Dir) {
+    $names = @($env:USERNAME, (Split-Path $env:USERPROFILE -Leaf)) | Where-Object { $_ -and $_.Length -ge 3 } | Select-Object -Unique
+    $latin1 = [Text.Encoding]::Latin1
+    $found = foreach ($f in Get-ChildItem $Dir -Recurse -File) {
+        $s = $latin1.GetString([IO.File]::ReadAllBytes($f.FullName))
+        foreach ($n in $names) {
+            $wide = $latin1.GetString([Text.Encoding]::Unicode.GetBytes($n))
+            $at = $s.IndexOf($n, [StringComparison]::OrdinalIgnoreCase)
+            if ($at -lt 0) { $at = $s.IndexOf($wide, [StringComparison]::OrdinalIgnoreCase) }
+            if ($at -ge 0) {
+                $from = [Math]::Max(0, $at - 30)
+                $near = ($s.Substring($from, [Math]::Min(90, $s.Length - $from)) -replace '[^ -~]', '.')
+                "$($f.FullName.Substring($Dir.Length + 1)): ...$near..."
+                break
+            }
+        }
+    }
+    if ($found) {
+        throw "These files hold the Windows user name (a build path); refusing to package them:`n$($found -join "`n")"
+    }
+}
+
     $native = Join-Path $Root 'native'
-    $exe = Join-Path $env:LOCALAPPDATA 'Looker\native-target\release\looker.exe'
+    $exe = Join-Path $env:LOCALAPPDATA "Looker\native-target\$CargoProfile\looker.exe"
+
+        $m = [regex]::Match((Get-Content (Join-Path $native 'Package.appxmanifest') -Raw), '<Identity[^>]*\sVersion="(\d+)\.(\d+)\.(\d+)')
+        $v3 = "$($m.Groups[1].Value).$($m.Groups[2].Value).$($m.Groups[3].Value)"
+            $bytes = [byte[]]::new(32); [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+        }
+    }
+
+    # This machine's build paths rewritten in the exe (the user folder holds the Windows user name).
+    & (Join-Path $PSScriptRoot 'Update-PathRemap.ps1')
 
     Push-Location $native
     try {
-        & cargo build --release 2>&1 | Out-Host   # not into the function's output (the version)
+            & cargo build --profile $CargoProfile 2>&1 | Out-Host   # not into the function's output (the version)
+        }
+        else {
+            & cargo build --profile $CargoProfile --no-default-features 2>&1 | Out-Host
+        }
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
     }
-    finally { Pop-Location }
+    finally {
+        Pop-Location
+    }
+
+    $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
+    }
+    else {
+    }
 
     # A fresh layout every time, so nothing stale (an old exe, a removed asset) lingers in the package.
     if (Test-Path $OutDir) { Remove-Item $OutDir -Recurse -Force }
     New-Item -ItemType Directory $OutDir | Out-Null
     New-Item -ItemType Directory (Join-Path $OutDir 'Assets') | Out-Null
     Copy-Item $exe (Join-Path $OutDir 'Looker.exe')
+    # "Open folders in Looker"'s helper (folderhandler.rs copies it out of the package, so it outlives an uninstall).
+    $helper = Join-Path (Split-Path $exe) 'looker-folder.exe'
+    if (-not (Test-Path $helper)) { throw "looker-folder.exe missing: run cargo build --profile $CargoProfile" }
+    Copy-Item $helper (Join-Path $OutDir 'looker-folder.exe')
     Copy-Item (Join-Path $Root 'native\assets\*.png') (Join-Path $OutDir 'Assets')
     # Per-extension file type icons (scripts/New-FileIcons.ps1).
     Copy-Item (Join-Path $Root 'native\assets\FileIcons') (Join-Path $OutDir 'Assets\FileIcons') -Recurse
@@ -40,8 +91,10 @@ function New-NativeLayout([string]$Root, [string]$OutDir, [int]$Revision = -1, [
     if (Test-Path (Join-Path $codecs 'heif.dll')) {
         Copy-Item $codecs (Join-Path $OutDir 'codecs') -Recurse
         Copy-Item (Join-Path $Root 'native\assets\Fonts\Inter-LICENSE.txt') (Join-Path $OutDir 'codecs\licenses\Inter.txt')
-        # Windows 10's icons (LookerIcons*.ttf, built into the exe) are Fluent UI System Icons (MIT).
-        Copy-Item (Join-Path $Root 'native\assets\Fonts\FluentSystemIcons-LICENSE.txt') (Join-Path $OutDir 'codecs\licenses\Fluent UI System Icons.txt')
+        # The icons (LookerIcons*.ttf, built into the exe) are Lucide's (ISC and MIT).
+        Copy-Item (Join-Path $Root 'native\assets\Fonts\Lucide-LICENSE.txt') (Join-Path $OutDir 'codecs\licenses\Lucide.txt')
+        # The border beam and the distortion wave are ports of libraries.dev's (MIT): its notice ships with them.
+        Copy-Item (Join-Path $Root 'native\assets\Licences\libraries-dev-LICENSE.txt') (Join-Path $OutDir 'codecs\licenses\libraries.dev.txt')
     }
     elseif ($RequireCodecs) { throw "Codec DLLs missing ($codecs): run scripts/Build-Codecs.ps1 first." }
     else { Write-Warning "Codec DLLs missing ($codecs): HEIC/AVIF need the Windows extensions in this build. Run scripts/Build-Codecs.ps1." }
@@ -71,6 +124,10 @@ function New-NativeLayout([string]$Root, [string]$OutDir, [int]$Revision = -1, [
     $cfg.Save($config)
     & $makepri new /pr $OutDir /cf $config /mn $manifestPath /of (Join-Path $OutDir 'resources.pri') /o | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "makepri new failed ($LASTEXITCODE)" }
+
+    # Nothing shipped may name the person who built it: build paths hold the Windows user name.
+    # Update-PathRemap.ps1 keeps it out of the exes, the codec triplets out of the DLLs; this refuses what slips by.
+    Assert-NoUserName $OutDir
 
     return ([xml]$manifest).Package.Identity.Version
 }

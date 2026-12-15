@@ -1,6 +1,6 @@
 //! Single instance: a second launch (a double-clicked photo while Looker is open) hands its file to the
-//! running window, brings that window to the front and exits, so there is only one Looker
-//! (unless "Allow more than one Looker window" is on: then every launch is a Looker of its own). Runs first
+//! running Looker (its window in front), brings that window to the front and exits, so there is only ever one
+//! Looker process; Win+E or a launch with nothing to open asks it for a new window (app/multi.rs). Runs first
 //! in `main`, before any decode starts: a named mutex costs microseconds, and only the losing launch looks
 //! for the window.
 //!
@@ -8,40 +8,71 @@
 //! lands in the user's own).
 
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::path::Path;
+use std::path::PathBuf;
 
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, LPARAM, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, IsIconic, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow, ShowWindow, WM_COPYDATA,
+    AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, IsIconic, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow, ShowWindow, WM_COPYDATA,
 };
 use windows::core::w;
 
 /// `COPYDATASTRUCT::dwData` of an "open this" hand-over ("LOOK"); the payload is the UTF-16 path, empty
 /// for a launch without one (which only activates the window).
 pub const COPYDATA_OPEN: usize = 0x4C4F_4F4B;
+/// A launch as the file manager ("LOKD", `folderhandler.rs`): the folder, empty for Win+E.
+pub const COPYDATA_FOLDER: usize = 0x4C4F_4B44;
 
-/// `Some` when this process should go on and be Looker (`Some(true)`: another Looker is open beside it);
-/// `None` when the running one took the launch. `allow_many` ("Allow more than one Looker window") makes
-/// every launch a Looker of its own; the mutex is still made, so turning it off again hands later launches
-/// to a window already open.
-pub fn claim_or_forward(path: Option<&Path>, allow_many: bool) -> Option<bool> {
+/// What a launch asks for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Launch {
+    /// A file (or nothing: `File(None)`), as always.
+    File(Option<PathBuf>),
+    /// `--folder <path>`: a folder or drive opened in Windows with "Open folders in Looker" on.
+    Folder(PathBuf),
+    /// `--explorer`: Win+E with it on.
+    Explorer,
+}
+
+/// The command line's launch.
+pub fn launch() -> Launch {
+    let mut args = std::env::args_os().skip(1);
+    match args.next() {
+        Some(a) if a == "--explorer" => Launch::Explorer,
+        Some(a) if a == "--folder" => args.next().map_or(Launch::Explorer, |p| Launch::Folder(folder_arg(&p))),
+        a => Launch::File(a.map(PathBuf::from).filter(|p| p.is_file())),
+    }
+}
+
+/// A folder argument as Windows passes it: `"%1"` for a drive is `"C:\"`, whose backslash escapes the closing quote,
+/// so it arrives as `C:"`.
+fn folder_arg(a: &std::ffi::OsStr) -> PathBuf {
+    let s = a.to_string_lossy();
+    let s = s.trim_end_matches('"');
+    let s = if s.len() == 2 && s.ends_with(':') { format!("{s}\\") } else { s.to_string() };
+    PathBuf::from(s)
+}
+
+/// True when this process should go on and be Looker; false when the running one took the launch.
+pub fn claim_or_forward(launch: &Launch) -> bool {
     if std::env::var_os("LOOKER_NEW_INSTANCE").is_some() {
-        return Some(false);
+        return true;
     }
     // The instance owns the mutex (on the main thread, which lives as long as the process), so a later
     // launch can wait on it: it is released, abandoned, the moment that process is gone.
     let mutex = unsafe {
-        let Ok(mutex) = CreateMutexW(None, true, w!("Local\\Looker.Native.Instance")) else { return Some(false) };
+        let Ok(mutex) = CreateMutexW(None, true, w!("Local\\Looker.Native.Instance")) else { return true };
         if GetLastError() != ERROR_ALREADY_EXISTS {
-            return Some(false); // never closed: held for the life of the process
-        }
-        if allow_many {
-            return Some(true); // the handle stays open, keeping the name alive while this one runs
+            return true; // never closed: held for the life of the process
         }
         mutex
+    };
+    let (kind, path) = match launch {
+        Launch::File(p) => (COPYDATA_OPEN, p.as_deref()),
+        Launch::Folder(p) => (COPYDATA_FOLDER, Some(p.as_path())),
+        Launch::Explorer => (COPYDATA_FOLDER, None),
     };
     let mut payload: Vec<u16> = path
         .and_then(|p| std::path::absolute(p).ok())
@@ -56,8 +87,8 @@ pub fn claim_or_forward(path: Option<&Path>, allow_many: bool) -> Option<bool> {
     let (mut no_window, mut refused) = (0, 0);
     // A deadline, not a count: the wait's 50 ms rounds up to the system timer's 15.6 ms ticks.
     while start.elapsed() < std::time::Duration::from_secs(3) {
-        match forward(&payload) {
-            Forward::Taken => return None,
+        match forward(kind, &payload) {
+            Forward::Taken => return false,
             Forward::NoWindow => no_window += 1,
             Forward::Refused => refused += 1,
         }
@@ -67,12 +98,12 @@ pub fn claim_or_forward(path: Option<&Path>, allow_many: bool) -> Option<bool> {
                 "instance: the previous one exited after {} ms (no window {no_window}, refused {refused})",
                 start.elapsed().as_millis()
             ));
-            return Some(false); // the mutex is ours now, never released
+            return true; // the mutex is ours now, never released
         }
     }
     // It never answered and never exited (hung, or very slow): be the app instead of dropping the launch.
     crate::trace::mark(format!("instance: gave up on the running one (no window {no_window}, refused {refused})"));
-    Some(true)
+    true
 }
 
 enum Forward {
@@ -82,18 +113,28 @@ enum Forward {
     Refused,
 }
 
-fn forward(payload: &[u16]) -> Forward {
+fn forward(kind: usize, payload: &[u16]) -> Forward {
     unsafe {
         let Ok(hwnd) = FindWindowW(w!("LookerWindow"), None) else { return Forward::NoWindow };
         if hwnd.is_invalid() {
             return Forward::NoWindow;
         }
-        let cds = COPYDATASTRUCT { dwData: COPYDATA_OPEN, cbData: (payload.len() * 2) as u32, lpData: payload.as_ptr() as _ };
+        // This process is the one the user just launched: Looker may take the foreground (a new window, multi.rs).
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid != 0 {
+            let _ = AllowSetForegroundWindow(pid);
+        }
+        let cds = COPYDATASTRUCT { dwData: kind, cbData: (payload.len() * 2) as u32, lpData: payload.as_ptr() as _ };
         let mut answer = 0usize;
         let sent = SendMessageTimeoutW(hwnd, WM_COPYDATA, WPARAM(0), LPARAM(&cds as *const _ as isize), SMTO_ABORTIFHUNG, 3000, Some(&mut answer));
-        // 1 = taken; 0 = the window exists but its app isn't attached yet.
-        if sent.0 == 0 || answer != 1 {
+        // 1 = taken; 2 = taken, and a new window opens for it (app/multi.rs); 0 = the window exists but its app
+        // isn't attached yet.
+        if sent.0 == 0 || (answer != 1 && answer != 2) {
             return Forward::Refused;
+        }
+        if answer == 2 {
+            return Forward::Taken; // the new window comes forward itself (the foreground was allowed before sending)
         }
         // This process is the one the user just launched, so it may hand the foreground over.
         if IsIconic(hwnd).as_bool() {
@@ -104,15 +145,17 @@ fn forward(payload: &[u16]) -> Forward {
     }
 }
 
-/// The path in a hand-over, if it is one (`None` = not ours).
-pub fn received(cds: &COPYDATASTRUCT) -> Option<Option<std::path::PathBuf>> {
-    if cds.dwData != COPYDATA_OPEN || cds.lpData.is_null() {
+/// The launch in a hand-over, if it is one (`None` = not ours).
+pub fn received(cds: &COPYDATASTRUCT) -> Option<Launch> {
+    if (cds.dwData != COPYDATA_OPEN && cds.dwData != COPYDATA_FOLDER) || cds.lpData.is_null() {
         return None;
     }
     let units = unsafe { std::slice::from_raw_parts(cds.lpData as *const u16, cds.cbData as usize / 2) };
     let units = units.split(|&u| u == 0).next().unwrap_or(&[]);
-    if units.is_empty() {
-        return Some(None);
-    }
-    Some(Some(std::path::PathBuf::from(std::ffi::OsString::from_wide(units))))
+    let path = (!units.is_empty()).then(|| PathBuf::from(std::ffi::OsString::from_wide(units)));
+    Some(match (cds.dwData, path) {
+        (COPYDATA_FOLDER, Some(p)) => Launch::Folder(p),
+        (COPYDATA_FOLDER, None) => Launch::Explorer,
+        (_, p) => Launch::File(p),
+    })
 }

@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::time::Instant;
 
+use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 
@@ -43,18 +44,36 @@ pub fn grow(r: D2D_RECT_F, d: f32) -> D2D_RECT_F {
 // --- Panels ------------------------------------------------------------------------------------------
 
 /// A panel sliding in or out (the cards, the strip): 0 = hidden, 1 = shown, on the one curve.
+/// Looker View's panels' slide (`Slide::gentle`), against the app's 190 ms.
+pub const GENTLE_SECS: f32 = 0.32;
+
 pub struct Slide {
     e: Ease<1>,
+    /// The frame it was last drawn for, while it moves (`step`): everything in a frame sees it in one place, however
+    /// long the frame takes to draw.
+    at: Option<Instant>,
 }
 
 impl Slide {
     pub fn new(shown: bool) -> Slide {
-        Slide { e: Ease::at([shown as u8 as f32]) }
+        Slide { e: Ease::at([shown as u8 as f32]), at: None }
     }
 
-    /// How far in the panel is now.
+    fn now(&self) -> Instant {
+        self.at.unwrap_or_else(Instant::now)
+    }
+
+    /// A frame is about to be drawn: the panel moves on to where it is in it. After a frame that took too long it
+    /// carries on from where it was seen (`Ease::frame`).
+    pub fn step(&mut self) {
+        let now = Instant::now();
+        self.e.frame(self.at, now);
+        self.at = Some(now);
+    }
+
+    /// How far in the panel is, as last drawn.
     pub fn value(&self) -> f32 {
-        self.e.value(Instant::now())[0]
+        self.e.value(self.now())[0]
     }
 
     /// Where it is going.
@@ -63,22 +82,32 @@ impl Slide {
     }
 
     pub fn moving(&self) -> bool {
-        self.e.moving(Instant::now())
+        self.e.moving(self.now())
     }
 
     /// Slides from wherever it is now (a toggle mid-slide turns it round).
     pub fn animate(&mut self, shown: bool) {
-        self.e.set([shown as u8 as f32], Instant::now());
+        self.e.set([shown as u8 as f32], self.now());
     }
 
-    /// Jumps there (the launch, the landing page).
+    /// Jumps there (the launch, the landing page), keeping its pace.
     pub fn snap(&mut self, shown: bool) {
-        self.e = Ease::at([shown as u8 as f32]);
+        self.e.jump([shown as u8 as f32]);
+    }
+
+    /// Slower and softer: Looker View's panels ("a tad slower and less snappy").
+    pub fn gentle(&mut self) {
+        let shown = self.e.target();
+        self.e = Ease::at(shown).over(GENTLE_SECS).soft();
     }
 
     /// True once, on the first call after the slide has run its course.
     pub fn settle(&mut self) -> bool {
-        self.e.settle(Instant::now())
+        let landed = self.e.settle(self.now());
+        if !self.e.moving(self.now()) {
+            self.at = None; // at rest: the next slide starts when it's asked for
+        }
+        landed
     }
 }
 
@@ -108,6 +137,14 @@ impl<T: Copy + PartialEq> Hits<T> {
     }
     pub fn len(&self) -> usize {
         self.items.len()
+    }
+    /// Drops the hits added since there were `n` (something drawn that can't be pressed: a view fading out).
+    /// Adds `id` under everything added since there were `at` (so those win where they overlap).
+    pub fn insert(&mut self, at: usize, id: T, r: D2D_RECT_F) {
+        self.items.insert(at.min(self.items.len()), (id, r));
+    }
+    pub fn truncate(&mut self, n: usize) {
+        self.items.truncate(n);
     }
     /// The hits added since there were `start` cut to `r` (a scrolled region's view): what scrolled out of it
     /// can't be pressed over what's beside it.
@@ -182,13 +219,13 @@ impl<T: Copy + Eq + Hash> Fades<T> {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
-    /// The boxed button.
+    /// Tonal: a light fill of the text's colour, no outline (the controls audit).
     Standard,
-    /// Solid accent, white content: the one thing to press (Save, a dialog's action).
+    /// Primary: solid accent, white content: the one thing to press (Save, a dialog's action).
     Accent,
-    /// A boxed toggle: the selection fill and an accent outline while on.
+    /// A toggle: tonal while off, the accent tint (`on_fill`) while on.
     Toggle(bool),
-    /// No box: an ink wash on hover (icon buttons, a card's close button).
+    /// Ghost: no fill until hovered (icon buttons, a card's close button, the command row).
     Subtle,
 }
 
@@ -203,129 +240,239 @@ impl State {
     pub const IDLE: State = State { hover: 0.0, pressed: false, enabled: true };
 }
 
-/// Draws a button's frame in `r` and returns its content colour.
-pub fn button_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLOR_F {
-    frame(g, r, 5.0, kind, s)
+// Every control's colours (the controls audit): no outlines. A control is the text's colour (the
+// theme's `ink`; Midnight a mid blue, so its fills stay navy) laid over whatever it sits on, a step stronger for
+// hover and again for pressed; "on" is the accent tint; outlines are left for the keyboard's focus and cursor.
+
+/// The ink controls are made of.
+pub fn control_ink(t: &Theme) -> u32 {
+    if t.dark && theme::id() == theme::ThemeId::Midnight { MIDNIGHT_INK } else { t.ink }
+}
+const MIDNIGHT_INK: u32 = 0x96AFFF;
+
+/// A tonal control's ink at rest, hovered and pressed (dark themes, light themes, Midnight's blue).
+const CONTROL_DARK: [f32; 3] = [0.11, 0.17, 0.23];
+const CONTROL_LIGHT: [f32; 3] = [0.09, 0.14, 0.19];
+const CONTROL_MIDNIGHT: [f32; 3] = [0.14, 0.21, 0.28];
+/// A text box's well, at rest (hover adds `FIELD_HOVER`).
+const FIELD_DARK: f32 = 0.10;
+const FIELD_LIGHT: f32 = 0.06;
+const FIELD_HOVER: f32 = 0.03;
+/// A switch's or slider's track while off.
+const TRACK_DARK: f32 = 0.30;
+const TRACK_LIGHT: f32 = 0.32;
+const TRACK_MIDNIGHT: f32 = 0.42;
+/// "On": the accent at this opacity (dark, light).
+const ON_DARK: f32 = 0.40;
+const ON_LIGHT: f32 = 0.20;
+/// A disabled control's content, and its fill as a share of the resting one.
+const DISABLED_TEXT: f32 = 0.4;
+const DISABLED_FILL: f32 = 0.6;
+
+fn control_steps(t: &Theme) -> [f32; 3] {
+    if !t.dark {
+        CONTROL_LIGHT
+    } else if control_ink(t) == MIDNIGHT_INK {
+        CONTROL_MIDNIGHT
+    } else {
+        CONTROL_DARK
+    }
 }
 
-/// A boxed button (or toggle while off) with no box until the pointer is on it: the fill and outline fade in with
-/// the hover, pressed is the accent as ever (the video bar's buttons).
-pub fn quiet_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLOR_F {
-    if !matches!(kind, Kind::Standard | Kind::Toggle(false)) || (s.pressed && s.enabled) {
+/// A tonal control's fill at `step`: 0 at rest, 1 hovered, 2 pressed (eased between).
+pub fn control_fill_at(t: &Theme, step: f32) -> D2D1_COLOR_F {
+    let c = control_steps(t);
+    let a = if step <= 1.0 { c[0] + (c[1] - c[0]) * step.max(0.0) } else { c[1] + (c[2] - c[1]) * (step - 1.0).min(1.0) };
+    rgba(control_ink(t), a)
+}
+
+/// The wash a ghost control or a row gets over what's under it: `step` as `control_fill_at`'s, 0 = nothing.
+pub fn ghost_fill(t: &Theme, step: f32) -> D2D1_COLOR_F {
+    let c = control_steps(t);
+    let a = if step <= 1.0 { c[1] * step.max(0.0) } else { c[1] + (c[2] - c[1]) * (step - 1.0).min(1.0) };
+    rgba(control_ink(t), a)
+}
+
+/// The accent tint of something that's on (a toggle, a group's button, a menu's current item).
+pub fn on_fill(t: &Theme) -> D2D1_COLOR_F {
+    rgba(t.accent, if t.dark { ON_DARK } else { ON_LIGHT })
+}
+
+/// The text and icons on `on_fill`: the accent, lighter on the dark themes, deeper on the light ones.
+pub fn on_ink(t: &Theme) -> D2D1_COLOR_F {
+    if t.dark { mix(t.accent, 0xFFFFFF, 0.6) } else { mix(t.accent, 0x000000, 0.35) }
+}
+
+/// A text box's well, `hover` 0..1.
+pub fn field_fill(t: &Theme, hover: f32) -> D2D1_COLOR_F {
+    rgba(control_ink(t), if t.dark { FIELD_DARK } else { FIELD_LIGHT } + FIELD_HOVER * hover)
+}
+
+/// A switch's or slider's track while off, `hover` 0..1.
+pub fn track_fill(t: &Theme, hover: f32) -> D2D1_COLOR_F {
+    let a = if !t.dark { TRACK_LIGHT } else if control_ink(t) == MIDNIGHT_INK { TRACK_MIDNIGHT } else { TRACK_DARK };
+    rgba(control_ink(t), a + 0.1 * hover)
+}
+
+/// A disabled control's content colour.
+pub fn disabled_text(t: &Theme) -> D2D1_COLOR_F {
+    rgba(t.text, DISABLED_TEXT)
+}
+
+/// The keyboard focus inside a text box (or a box drawn by its owner): the accent, 1.5 DIPs.
+pub fn field_ring(g: &Gfx, r: D2D_RECT_F, radius: f32, k: f32) {
+    if k > 0.0 {
+        let w = 1.5;
+        let inner = rect(r.left + w / 2.0, r.top + w / 2.0, r.right - r.left - w, r.bottom - r.top - w);
+        g.outline_round(inner, radius - w / 2.0, rgba(theme::t().accent, k), w);
+    }
+}
+
+/// Every control's corner radius: buttons, groups, the focus ring round a button, text boxes (the explorer's filter
+/// and path too), drop-downs, steppers and the welcome's buttons. Was 5 (6). The others: `R_SMALL`
+/// for rows and what sits inside a control, `R_SURFACE` for what floats (cards, menus, dialogs, toasts).
+pub const CONTROL_R: f32 = 6.0;
+pub const R_SMALL: f32 = 4.0;
+pub const R_SURFACE: f32 = 10.0;
+
+/// Draws a button's frame in `r` and returns its content colour.
+pub fn button_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLOR_F {
+    frame(g, r, CONTROL_R, kind, s)
+}
+
+/// `r` on whole device pixels, so a control's edge stays crisp (a switch at a half pixel blurred over two).
+fn snapped(g: &Gfx, r: D2D_RECT_F) -> D2D_RECT_F {
+    let (l, t) = (g.snap(r.left), g.snap(r.top));
+    rect(l, t, r.right - r.left, r.bottom - r.top)
+}
+
+/// Settings' buttons: the same tonal button as everywhere (it had a fill of its own until the controls audit).
+pub fn field_button_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLOR_F {
+    button_frame(g, r, kind, s)
+}
+
+/// How opaque a button's fill is over in-window acrylic (the photo toolbar's), and the blur
+/// under it in DIPs (the explorer's floating bars' 6).
+pub const ACRYLIC_FILL: f32 = 0.7;
+
+/// The fill and line colours of a button over in-window acrylic: brighter than a button in
+/// every theme, and more opaque (`ACRYLIC_FILL`), so they stand off the photo; the line a little darker (the
+/// capsules' edge).
+pub fn acrylic_colours(t: &theme::Theme) -> (u32, u32) {
+    if t.dark {
+        let fill = theme::mix_u32(t.button, 0xFFFFFF, 0.16);
+        (fill, theme::mix_u32(fill, 0x000000, 0.4))
+    } else {
+        (theme::mix_u32(t.button, 0xFFFFFF, 0.9), t.divider)
+    }
+}
+pub const ACRYLIC_BLUR: f32 = 6.0;
+
+/// `button_frame` over in-window acrylic (`Gfx::frost` already drawn under it): a tonal button or a toggle that's
+/// off fills see-through (`ACRYLIC_FILL`), so the blur shows, with the ghost wash over it as the pointer comes.
+pub fn acrylic_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLOR_F {
+    if !matches!(kind, Kind::Standard | Kind::Toggle(false)) {
         return button_frame(g, r, kind, s);
     }
     let t = theme::t();
-    let h = if s.enabled { s.hover } else { 0.0 };
-    if h > 0.0 {
-        g.fill_round(r, 5.0, rgba(t.hover_fill, h));
-        stroke(g, r, 5.0, faded(mix(t.divider, t.accent, h), h));
-    }
-    faded(rgb(t.text), if s.enabled { 1.0 } else { 0.45 })
+    let k = if s.enabled { 1.0 } else { 0.45 };
+    acrylic_fill(g, r, faded(rgb(acrylic_colours(t).0), ACRYLIC_FILL * k));
+    button_frame(g, r, Kind::Subtle, s)
+}
+
+/// A box's fill over in-window acrylic.
+pub fn acrylic_fill(g: &Gfx, r: D2D_RECT_F, c: D2D1_COLOR_F) {
+    g.fill_round(r, CONTROL_R, c);
+}
+
+/// A tonal button or toggle that's off with no fill until the pointer is on it: the ghost button (the video bar's).
+pub fn quiet_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLOR_F {
+    let kind = if matches!(kind, Kind::Standard | Kind::Toggle(false)) { Kind::Subtle } else { kind };
+    button_frame(g, r, kind, s)
 }
 
 /// `button_frame` with a radius of its own (the theme chips).
 pub fn frame(g: &Gfx, r: D2D_RECT_F, radius: f32, kind: Kind, s: &State) -> D2D1_COLOR_F {
     let t = theme::t();
-    // Disabled: drawn at 45 %, and nothing reacts.
-    let k = if s.enabled { 1.0 } else { 0.45 };
-    let h = if s.enabled { s.hover } else { 0.0 };
-    let pressed = s.pressed && s.enabled;
+    if !s.enabled {
+        // Disabled: a faint tonal box (a primary one too: a faded accent went muddy) and dim content.
+        if kind != Kind::Subtle {
+            let c = control_fill_at(t, 0.0);
+            g.fill_round(r, radius, D2D1_COLOR_F { a: c.a * DISABLED_FILL, ..c });
+        }
+        return disabled_text(t);
+    }
+    let step = if s.pressed { 2.0 } else { s.hover };
     match kind {
         Kind::Accent => {
-            g.fill_round(r, radius, faded(rgb(t.accent), k));
-            faded(rgb(t.on_accent), k)
+            let c = if s.pressed { mix(t.accent, 0x000000, 0.16) } else { mix(t.accent, 0xFFFFFF, 0.14 * s.hover) };
+            g.fill_round(r, radius, c);
+            rgb(t.on_accent)
         }
         Kind::Subtle => {
-            let a = if pressed { 0.04 } else { 0.06 * h };
-            if a > 0.0 {
-                g.fill_round(r, radius, rgba(t.ink, a));
+            if step > 0.0 {
+                g.fill_round(r, radius, ghost_fill(t, step));
             }
-            faded(rgb(t.text), k)
+            rgb(t.text)
         }
-        Kind::Standard | Kind::Toggle(_) => {
-            if pressed {
-                g.fill_round(r, radius, rgb(t.accent));
-                return rgb(t.on_accent);
+        Kind::Toggle(true) => {
+            g.fill_round(r, radius, on_fill(t));
+            if step > 0.0 {
+                g.fill_round(r, radius, rgba(control_ink(t), 0.07 * step));
             }
-            if kind == Kind::Toggle(true) {
-                g.fill_round(r, radius, faded(rgb(t.selected), k));
-                stroke(g, r, radius, faded(rgb(t.accent), k));
-                return faded(rgb(t.text), k);
-            }
-            g.fill_round(r, radius, faded(mix(t.button, t.hover_fill, h), k));
-            stroke(g, r, radius, faded(mix(t.divider, t.accent, h), k));
-            faded(rgb(t.text), k)
+            on_ink(t)
+        }
+        Kind::Standard | Kind::Toggle(false) => {
+            g.fill_round(r, radius, control_fill_at(t, step));
+            rgb(t.text)
         }
     }
 }
 
-// A row of buttons joined into one box (the toolbar's zoom control and panel switches): `group_frame` fills the
-// box, `segment` draws each button's hover, pressed or on state inside it (clipped to the button, so only the box's
-// ends are round), then `group_edges` the outline, the hairlines between buttons and an on button's accent edge.
+// A row of buttons joined into one box (the toolbar's zoom control, the edit panel's aspects): `group_frame` fills
+// the track, `segment` draws each button's hover, pressed or on state inside it (clipped to the button, so only
+// the box's ends are round). No outlines or hairlines between them (the controls audit).
 
-pub fn group_frame(g: &Gfx, b: D2D_RECT_F, enabled: bool) {
+/// `acrylic`: over in-window acrylic (`Gfx::frost`), the fill see-through (`ACRYLIC_FILL`). `segs` is unused now
+/// (the hairlines between the buttons are gone) but kept for the callers' layout.
+pub fn group_frame(g: &Gfx, b: D2D_RECT_F, _segs: &[(D2D_RECT_F, bool)], enabled: bool, acrylic: bool) {
     let t = theme::t();
-    g.fill_round(b, 5.0, faded(rgb(t.button), if enabled { 1.0 } else { 0.45 }));
-}
-
-/// One button of a joined box `b`; returns its content colour.
-pub fn segment(g: &Gfx, b: D2D_RECT_F, r: D2D_RECT_F, on: bool, s: &State) -> D2D1_COLOR_F {
-    let t = theme::t();
-    let k = if s.enabled { 1.0 } else { 0.45 };
-    let h = if s.enabled { s.hover } else { 0.0 };
-    g.push_clip(r);
-    let fg = if s.pressed && s.enabled {
-        g.fill_round(b, 5.0, rgb(t.accent));
-        rgb(t.on_accent)
+    let k = if enabled { 1.0 } else { DISABLED_FILL };
+    if acrylic {
+        acrylic_fill(g, b, faded(rgb(acrylic_colours(t).0), ACRYLIC_FILL * k));
     } else {
-        if on {
-            g.fill_round(b, 5.0, faded(rgb(t.selected), k));
-        } else if h > 0.0 {
-            g.fill_round(b, 5.0, rgba(t.hover_fill, h));
-        }
-        faded(rgb(t.text), k)
-    };
-    g.pop_clip();
-    fg
+        let c = control_fill_at(t, 0.0);
+        g.fill_round(b, CONTROL_R, D2D1_COLOR_F { a: c.a * k, ..c });
+    }
 }
 
-/// `segs`: the box's buttons left to right, each with whether it's on.
-pub fn group_edges(g: &Gfx, b: D2D_RECT_F, segs: &[(D2D_RECT_F, bool)], enabled: bool) {
+/// How far a joined box's buttons' fills sit in from its top and bottom (its ends leave the same room round them:
+/// the toolbar's `CAPSULE_PAD`).
+const SEGMENT_INSET: f32 = 3.0;
+
+/// One button of a joined box `b`; returns its content colour. Its hover, pressed and on fills are a rounded box of
+/// their own, the button's whole width and `SEGMENT_INSET` in from the box's top and bottom: bare buttons inside one
+/// capsule, each icon centred in its fill.
+pub fn segment(g: &Gfx, b: D2D_RECT_F, r: D2D_RECT_F, on: bool, s: &State, _acrylic: bool) -> D2D1_COLOR_F {
     let t = theme::t();
-    let k = if enabled { 1.0 } else { 0.45 };
-    let px = g.px();
-    stroke(g, b, 5.0, faded(rgb(t.divider), k));
-    for pair in segs.windows(2) {
-        let ((_, a_on), (r, b_on)) = (pair[0], pair[1]);
-        if !a_on && !b_on {
-            let x = g.snap(r.left - px / 2.0);
-            g.fill(D2D_RECT_F { left: x, right: x + px, ..b }, faded(rgb(t.divider), k));
-        }
+    if !s.enabled {
+        return disabled_text(t);
     }
-    for (i, &(r, on)) in segs.iter().enumerate() {
-        if !on {
-            continue;
-        }
-        let accent = faded(rgb(t.accent), k);
-        g.push_clip(r);
-        stroke(g, b, 5.0, accent);
-        g.pop_clip();
-        // Two on side by side share one line between them, drawn by the left one (each drew its own: a double
-        // line).
-        let left_on = i > 0 && segs[i - 1].1;
-        let right_on = segs.get(i + 1).is_some_and(|s| s.1);
-        if r.left > b.left + 0.5 && !left_on {
-            let x = g.snap(r.left);
-            g.fill(D2D_RECT_F { left: x, right: x + px, ..r }, accent);
-        }
-        if r.right < b.right - 0.5 {
-            // On whole device pixels, one wide, as the outline is (straddling two it read thicker).
-            let x = if right_on { g.snap(r.right - px / 2.0) } else { g.snap(r.right - px) };
-            let line = D2D_RECT_F { left: x, right: x + px, ..r };
-            g.fill(line, accent);
-        }
+    let step = if s.pressed { 2.0 } else { s.hover };
+    let i = SEGMENT_INSET;
+    let f = D2D_RECT_F { left: r.left, top: b.top + i, right: r.right, bottom: b.bottom - i };
+    let radius = R_SMALL;
+    if on {
+        g.fill_round(f, radius, on_fill(t));
     }
+    if step > 0.0 {
+        g.fill_round(f, radius, rgba(control_ink(t), if on { 0.07 * step } else { ghost_fill(t, step).a * 0.8 }));
+    }
+    if on { on_ink(t) } else { rgb(t.text) }
 }
+
+/// Was the joined box's outline and hairlines: nothing now (kept so its callers needn't change).
+pub fn group_edges(_g: &Gfx, _b: D2D_RECT_F, _segs: &[(D2D_RECT_F, bool, f32)], _enabled: bool, _acrylic: bool) {}
 
 /// A stepper's − and + buttons in its box `b` (square, 2 in from its ends).
 pub fn stepper_buttons(b: D2D_RECT_F) -> (D2D_RECT_F, D2D_RECT_F) {
@@ -333,18 +480,17 @@ pub fn stepper_buttons(b: D2D_RECT_F) -> (D2D_RECT_F, D2D_RECT_F) {
     (rect(b.left + 2.0, b.top + 2.0, s, s), rect(b.right - 2.0 - s, b.top + 2.0, s, s))
 }
 
-/// A stepper (VEIL Transient's): a field box with − at the left, + at the right and `value` between them. `on` says
+/// A stepper (VEIL Transient's): a tonal box with − at the left, + at the right and `value` between them. `on` says
 /// which buttons can be pressed (the other greyed), `hot` each one's hover wash (0..1).
 pub fn stepper(g: &Gfx, b: D2D_RECT_F, value: &str, on: [bool; 2], hot: [f32; 2]) {
-    let t = theme::raised();
-    g.fill_round(b, 5.0, rgb(t.field));
-    stroke(g, b, 5.0, rgb(t.divider));
+    let t = theme::t();
+    g.fill_round(b, CONTROL_R, control_fill_at(t, 0.0));
     let (minus, plus) = stepper_buttons(b);
     for (k, r, glyph) in [(0, minus, 0xE738u16), (1, plus, 0xE710)] {
         if on[k] && hot[k] > 0.0 {
-            g.fill_round(r, 3.0, rgba(t.hover_fill, hot[k]));
+            g.fill_round(r, R_SMALL, ghost_fill(t, hot[k]));
         }
-        g.text(&[glyph], &g.fonts.caption_icons, r, rgb(if on[k] { t.text } else { t.placeholder }), Align::Center);
+        g.text(&[glyph], &g.fonts.caption_icons, r, if on[k] { rgb(t.text) } else { disabled_text(t) }, Align::Center);
     }
     g.text_tabular(&wide(value), &g.fonts.body, rect(minus.right, b.top, plus.left - minus.right, b.bottom - b.top), rgb(t.text), Align::Center);
 }
@@ -354,33 +500,37 @@ pub fn stroke(g: &Gfx, r: D2D_RECT_F, radius: f32, c: D2D1_COLOR_F) {
     g.outline_round(r, radius, c, g.px());
 }
 
-/// The wash behind a text link (a breadcrumb, a path): fades in with the hover.
+/// The wash behind a text link (a breadcrumb, a path): the ghost button's.
 pub fn link_fill(g: &Gfx, r: D2D_RECT_F, hover: f32, pressed: bool) {
-    let a = if pressed { 0.04 } else { 0.06 * hover };
-    if a > 0.0 {
-        g.fill_round(r, 4.0, rgba(theme::t().ink, a));
+    let step = if pressed { 2.0 } else { hover };
+    if step > 0.0 {
+        g.fill_round(r, R_SMALL, ghost_fill(theme::t(), step));
     }
 }
 
-/// VEIL Transient's states for things like crumbs: pressed, solid accent; hover, the hover fill with an accent
-/// outline (fading out); `on` (its popup is open), the accent tint with the outline. Returns the text colour.
+/// The breadcrumb row's empty space hovered (`h`): a click there edits the path, so the whole row lights, fainter
+/// than a crumb's hover. The last crumb lights with it, drawn over this.
+pub fn crumb_area_frame(g: &Gfx, r: D2D_RECT_F, h: f32) {
+    if h > 0.0 {
+        g.fill_round(r, R_SMALL, ghost_fill(theme::t(), 0.5 * h));
+    }
+}
+
+/// A crumb's states: pressed and hovered, the ghost button's; `on` (its popup is open), the accent tint. Returns
+/// the text colour.
 pub fn crumb_frame(g: &Gfx, r: D2D_RECT_F, s: &State, on: bool, idle_text: D2D1_COLOR_F) -> D2D1_COLOR_F {
     let t = theme::t();
-    if s.pressed {
-        g.fill_round(r, 4.0, rgb(t.accent));
-        return rgb(t.on_accent);
-    }
     if on {
-        g.fill_round(r, 4.0, rgb(t.selected));
-        stroke(g, r, 4.0, rgb(t.accent));
-        return rgb(t.text);
+        g.fill_round(r, R_SMALL, on_fill(t));
+        return on_ink(t);
     }
-    if s.hover > 0.0 {
-        g.fill_round(r, 4.0, rgba(t.hover_fill, s.hover));
-        stroke(g, r, 4.0, faded(rgb(t.accent), s.hover));
+    let step = if s.pressed { 2.0 } else { s.hover };
+    if step > 0.0 {
+        g.fill_round(r, R_SMALL, ghost_fill(t, step));
     }
-    let k = s.hover;
-    D2D1_COLOR_F { r: idle_text.r + (rgb(t.text).r - idle_text.r) * k, g: idle_text.g + (rgb(t.text).g - idle_text.g) * k, b: idle_text.b + (rgb(t.text).b - idle_text.b) * k, a: 1.0 }
+    let k = s.hover.max(if s.pressed { 1.0 } else { 0.0 });
+    let to = rgb(t.text);
+    D2D1_COLOR_F { r: idle_text.r + (to.r - idle_text.r) * k, g: idle_text.g + (to.g - idle_text.g) * k, b: idle_text.b + (to.b - idle_text.b) * k, a: 1.0 }
 }
 
 /// A link's text colour: the label colour, warming to the text colour with the hover.
@@ -417,9 +567,10 @@ pub fn shadow_faded(g: &Gfx, r: D2D_RECT_F, radius: f32, opacity: f32) {
     }
 }
 
-/// The keyboard focus: a 2 px ring in the signal red just outside the control.
+/// The keyboard focus: a 1.5 DIP ring in the signal colour just outside the control.
 pub fn focus_ring(g: &Gfx, r: D2D_RECT_F, radius: f32) {
-    g.outline_round(grow(r, 3.0), radius + 3.0, rgb(theme::t().signal), 2.0);
+    // 1.5 DIPs, 2 out (was 2 and 3: the author found it large and thick).
+    g.outline_round(grow(r, 2.0), radius + 2.0, rgb(theme::t().signal), 1.5);
 }
 
 /// Every scrollbar's width: what the explorer's grew to on hover, now always.
@@ -472,6 +623,63 @@ pub fn card(g: &Gfx, r: D2D_RECT_F) {
     stroke(g, r, 10.0, rgb(t.divider));
 }
 
+/// The explorer's card: `card`, or with Mica see-through (`theme::glass_card()`) over Windows' backdrop.
+pub fn glass_card(g: &Gfx, r: D2D_RECT_F) {
+    if !theme::glass() {
+        return card(g, r);
+    }
+    let t = theme::t();
+    shadow(g, r, 10.0);
+    g.fill_round_copy(r, 10.0, rgba(t.sidebar, theme::glass_card()));
+    g.copy_blend(|| stroke(g, r, 10.0, glass_line(t.divider)));
+}
+
+/// A line's colour on one of the explorer's surfaces: `c`, or over Acrylic at the card's opacity, so the blur
+/// shows through it as it does through the surface (the dividers stayed solid grey). Draw it
+/// replacing what's under it (`hairline`, `Gfx::copy_blend`), or it piles onto the surface into something solid.
+pub fn glass_line(c: u32) -> D2D1_COLOR_F {
+    if theme::glass() { rgba(c, theme::glass_card()) } else { rgb(c) }
+}
+
+/// A hairline (a divider, a splitter: any rectangle) in `c` on one of the explorer's surfaces, see-through over
+/// Acrylic as the surface is (`glass_line`).
+pub fn hairline(g: &Gfx, r: D2D_RECT_F, c: u32) {
+    if theme::glass() {
+        g.fill_copy(r, glass_line(c));
+    } else {
+        g.fill(r, rgb(c));
+    }
+}
+
+/// `hairline` one device pixel tall, across `w` from (x, y): `Gfx::hline`'s.
+pub fn hairline_h(g: &Gfx, x: f32, y: f32, w: f32, c: u32) {
+    hairline(g, D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + g.px() }, c);
+}
+
+/// One of the explorer's surfaces (the sidebar, the tab strip, a stripe, a row's fill) in `c`, opaque: as it is,
+/// or with Mica at `alpha` (`theme::glass_card()` or `glass_pane()`), replacing what's under it, so surfaces never
+/// pile up into something more solid.
+pub fn surface(g: &Gfx, r: D2D_RECT_F, radius: f32, c: D2D1_COLOR_F, alpha: f32) {
+    if theme::glass() {
+        g.fill_round_copy(r, radius, D2D1_COLOR_F { a: alpha, ..c });
+    } else {
+        g.fill_round(r, radius, c);
+    }
+}
+
+/// A fill fading in over one of the explorer's surfaces (`base`, drawn already; a hover coming on): `c` at its
+/// own alpha over it, or with Mica the two mixed by that alpha at `alpha`, in place of the base (laid over a
+/// see-through base, it would read more solid than the rows round it).
+pub fn surface_over(g: &Gfx, r: D2D_RECT_F, radius: f32, base: u32, c: D2D1_COLOR_F, alpha: f32) {
+    if theme::glass() {
+        let (b, k) = (rgb(base), c.a.clamp(0.0, 1.0));
+        let m = D2D1_COLOR_F { r: b.r + (c.r - b.r) * k, g: b.g + (c.g - b.g) * k, b: b.b + (c.b - b.b) * k, a: alpha };
+        g.fill_round_copy(r, radius, m);
+    } else {
+        g.fill_round(r, radius, c);
+    }
+}
+
 /// How strong the accent on the tab in front of a card with the keyboard is (half the full accent).
 pub const FOCUS_STRENGTH: f32 = 0.5;
 
@@ -479,12 +687,40 @@ pub const FOCUS_STRENGTH: f32 = 0.5;
 /// none is dimmed without it (2026-11-13 to -15): the others' selection is grey and their cursor hidden. `k` is the
 /// panel's keyboard fade, 1 with it.
 
-/// A selected row's fill: the accent tint while its panel has the keyboard, a neutral grey without.
-pub fn selected_fill(k: f32) -> D2D1_COLOR_F {
+/// A selected row's fill: the accent tint while its panel has the keyboard; without, the accent at the brightness of
+/// the 26 % ink grey it was until 3.1.167.0 (2026-12-13; 26 % since 3.1.9.0, so another pane's selection still
+/// reads; `theme::unfocused_select`, the same brightness with Acrylic off as on since 3.1.74.0).
+/// `hover` lifts it a little toward the accent.
+pub fn selected_fill(k: f32, hover: f32) -> D2D1_COLOR_F {
+    let c = theme::mix(theme::unfocused_select(), theme::picked(), k);
+    let (h, l) = (rgb(theme::t().accent), SELECTED_LIFT * hover.clamp(0.0, 1.0));
+    D2D1_COLOR_F { r: c.r + (h.r - c.r) * l, g: c.g + (h.g - c.g) * l, b: c.b + (h.b - c.b) * l, a: 1.0 }
+}
+
+/// How far a picked row under the pointer goes toward the accent.
+const SELECTED_LIFT: f32 = 0.12;
+
+/// The wash over a pressed row, picked or not.
+pub fn pressed_fill() -> D2D1_COLOR_F {
     let t = theme::t();
-    let (a, b) = (theme::mix(t.sidebar, t.ink, 0.14), rgb(t.selected));
-    let k = k.clamp(0.0, 1.0);
-    D2D1_COLOR_F { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k, a: 1.0 }
+    rgba(control_ink(t), if t.dark { 0.09 * theme::glass_dim().max(0.6) } else { 0.07 })
+}
+
+/// A row's outline: the keyboard's cursor, `cursor` its fade on the row it's at, else 0. Hovered rows have none
+/// (the controls audit).
+pub fn row_line(g: &Gfx, r: D2D_RECT_F, radius: f32, cursor: f32) {
+    if cursor > 0.0 {
+        stroke(g, r, radius, rgba(theme::t().accent, cursor));
+    }
+}
+
+/// How much of a cut or hidden file shows.
+pub const FADED: f32 = 0.45;
+
+/// The hover of rows and headers (the explorer's list, grids, columns, headers, sidebar, an archive's list): a
+/// neutral lift of the card (the controls audit, 2026-12-14: no accent outline or wash; blue means picked).
+pub fn hover_tint() -> D2D1_COLOR_F {
+    rgb(theme::hover_tone())
 }
 
 // --- Dialogs -----------------------------------------------------------------------------------------
@@ -553,7 +789,7 @@ pub struct Dialog<A> {
     pub buttons: Vec<DialogButton<A>>,
     pub default: usize,
     pub focus: Focus,
-    /// Show the focus ring (the dialog was opened from the keyboard, or Tab was pressed).
+    /// Show the focus ring (Tab or an arrow moved the focus).
     pub focus_visible: bool,
     opened: Instant,
 }
@@ -573,8 +809,10 @@ pub struct DialogLayout {
 }
 
 impl<A: Copy> Dialog<A> {
-    pub fn new(title: String, body: String, buttons: Vec<DialogButton<A>>, default: usize, from_keyboard: bool) -> Dialog<A> {
-        Dialog { title, body, field: None, choices: Vec::new(), field_label: None, buttons, default, focus: Focus::Button(default), focus_visible: from_keyboard, opened: Instant::now() }
+    /// `_from_keyboard`: no longer shows the focus ring at once (Delete's dialog opened with a thick
+    /// ring round Delete); like a browser's focus-visible, it shows once Tab or an arrow moves the focus.
+    pub fn new(title: String, body: String, buttons: Vec<DialogButton<A>>, default: usize, _from_keyboard: bool) -> Dialog<A> {
+        Dialog { title, body, field: None, choices: Vec::new(), field_label: None, buttons, default, focus: Focus::Button(default), focus_visible: false, opened: Instant::now() }
     }
 
     /// Adds lists of options; the first takes the keyboard focus (unless there is a text box).
@@ -765,7 +1003,7 @@ impl<A: Copy> Dialog<A> {
                 label(g, detail, &g.fonts.caption, rect(r.left + 12.0, r.top + 23.0, r.right - r.left - 24.0, 15.0), rgb(raised.label), Align::Left);
             }
             if on && self.focus_visible && self.focus == Focus::Choices(i) {
-                focus_ring(g, r, 5.0);
+                focus_ring(g, r, CONTROL_R);
             }
         }
         let focused = self.focus == Focus::Field;
@@ -779,7 +1017,7 @@ impl<A: Copy> Dialog<A> {
             let fg = button_frame(g, *r, kind, &st);
             label(g, &b.label, &g.fonts.body, *r, fg, Align::Center);
             if self.focus_visible && self.focus == Focus::Button(i) {
-                focus_ring(g, *r, 5.0);
+                focus_ring(g, *r, CONTROL_R);
             }
         }
         g.pop_fade();
@@ -792,8 +1030,163 @@ impl<A: Copy> Dialog<A> {
 pub const FIELD_H: f32 = 30.0;
 /// A dialog's text box is at least this wide (the rename box).
 const FIELD_MIN_W: f32 = 320.0;
-const FIELD_PAD: f32 = 9.0;
+pub const FIELD_PAD: f32 = 9.0;
 const FIELD_CLEAR_W: f32 = 26.0;
+
+// --- The caret: VEIL's launcher's typing streak and fade --------------------------------------
+//
+// Typing leaves a blue streak behind the caret: its tail stays where the caret was and chases it (an exponential
+// with `TRAIL_MS` for its time constant), so each character's streak shrinks into the caret. Any other move
+// (arrows, a click, deleting) drops it. The caret stays solid for `CARET_SOLID` after each keystroke or move, then
+// fades slowly out and in (`CARET_FADE` a cycle) instead of snapping on and off. One caret has the keys at a time,
+// so its state is kept here, keyed by the box it's in.
+
+/// The streak's colour (the launcher's blue), and its opacity at the caret (clear at its tail).
+const TRAIL_RGB: u32 = 0x3884FF;
+const TRAIL_ALPHA: f32 = 0.8;
+/// How quickly the tail catches up: a keystroke's streak is gone in about three of these.
+const TRAIL_MS: f32 = 90.0;
+const CARET_SOLID: f32 = 0.5;
+const CARET_FADE: f32 = 1.1;
+/// A caret not drawn for this long was in a box without the keys: drawn again, it starts solid (a
+/// box clicked back into went on from wherever the fade was, sometimes fading in).
+const CARET_AWAY: f32 = 0.25;
+
+struct CaretFx {
+    key: usize,
+    y: f32,
+    head: f32,
+    tail: f32,
+    last: std::time::Instant,
+    moved: std::time::Instant,
+}
+
+/// Windows' "caret timeout" (`SPI_GETCARETTIMEOUT`, 5 s by default) in ms, read on first use and at each activation
+/// (`caret_wake`); 0 until read.
+static CARET_TIMEOUT_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Seconds after a keystroke or move at which the caret stops fading and holds solid: the first full fade cycle's
+/// end (opaque, so it doesn't jump) at or after Windows' caret timeout, as Windows' own carets stop blinking.
+fn caret_hold_after() -> f32 {
+    use std::sync::atomic::Ordering;
+    let mut ms = CARET_TIMEOUT_MS.load(Ordering::Relaxed);
+    if ms == 0 {
+        ms = read_caret_timeout();
+    }
+    let timeout = ms as f32 / 1000.0;
+    CARET_SOLID + ((timeout - CARET_SOLID).max(0.0) / CARET_FADE).ceil() * CARET_FADE
+}
+
+fn read_caret_timeout() -> u32 {
+    use windows::Win32::UI::WindowsAndMessaging::{SPI_GETCARETTIMEOUT, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
+    let mut ms = 0u32;
+    let ok = unsafe { SystemParametersInfoW(SPI_GETCARETTIMEOUT, 0, Some(&mut ms as *mut u32 as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.is_ok();
+    let ms = if ok && ms > 0 { ms } else { 5000 };
+    CARET_TIMEOUT_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
+    ms
+}
+
+/// The frame being drawn is for a window in the background: its caret holds solid (no fade, so no ticks).
+/// Also starts the frame's count of drawn carets (`caret_needs_ticks`).
+pub fn set_caret_still(still: bool) {
+    CARET_STILL.with(|s| s.set(still));
+    CARET_DRAWN.with(|d| d.set(false));
+}
+
+/// The window came forward: its caret fades again from solid, and Windows' caret timeout is read again.
+pub fn caret_wake() {
+    read_caret_timeout();
+    caret_restart();
+}
+
+/// Its caret shows solid and starts fading again.
+fn caret_restart() {
+    CARET_FX.with(|c| {
+        if let Some(f) = c.borrow_mut().as_mut() {
+            f.moved = std::time::Instant::now();
+        }
+    });
+}
+
+/// The caret has held still past the timeout (or none was drawn): its ticks can stop.
+pub fn caret_idle() -> bool {
+    CARET_FX.with(|c| c.borrow().as_ref().is_none_or(|f| f.moved.elapsed().as_secs_f32() >= caret_hold_after()))
+}
+
+/// The frame just drawn showed a fading caret: the window ticks (`TIMER_CARET`) to draw its next step.
+pub fn caret_needs_ticks() -> bool {
+    let blinks = !matches!(unsafe { windows::Win32::UI::WindowsAndMessaging::GetCaretBlinkTime() }, 0 | u32::MAX);
+    blinks && CARET_DRAWN.with(|d| d.get()) && !CARET_STILL.with(|s| s.get()) && !caret_idle()
+}
+
+thread_local! {
+    /// Set per frame (`set_caret_still`): the window drawing is in the background.
+    static CARET_STILL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A caret was drawn in the frame being drawn.
+    static CARET_DRAWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static CARET_FX: std::cell::RefCell<Option<CaretFx>> = const { std::cell::RefCell::new(None) };
+    /// Text was just inserted (a keystroke, a paste): the next caret move streaks.
+    static TYPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Text was inserted into a box (`TextEdit`): the caret's next move draws a streak.
+pub fn caret_typed() {
+    TYPED.with(|t| t.set(true));
+}
+
+/// A caret with the keys at `x` (in its text's own coordinates, scrolling left out) on the line at `y`, in the box
+/// `key` (anything that stays the same while the box does): where the streak's tail is (None: no streak) and the
+/// caret's opacity now.
+pub fn caret_fx(key: usize, x: f32, y: f32) -> (Option<f32>, f32) {
+    let now = std::time::Instant::now();
+    let typed = TYPED.with(|t| t.replace(false));
+    CARET_FX.with(|c| {
+        let mut c = c.borrow_mut();
+        let fresh = || CaretFx { key, y, head: x, tail: x, last: now, moved: now };
+        let f = c.get_or_insert_with(fresh);
+        // Held solid past the timeout, so not drawn for a while (no ticks): still the same caret, not one come back.
+        let same = f.key == key && (f.y - y).abs() <= 0.5;
+        let held = same && (f.last - f.moved).as_secs_f32() >= caret_hold_after();
+        if !same || ((now - f.last).as_secs_f32() > CARET_AWAY && !held) {
+            *f = fresh();
+        } else if (x - f.head).abs() > 0.01 {
+            if typed && x > f.head {
+                // Start from where the caret was (a streak still shrinking keeps its tail).
+                if f.tail >= f.head {
+                    f.tail = f.head;
+                }
+            } else {
+                f.tail = x;
+            }
+            f.head = x;
+            f.moved = now;
+        } else if typed {
+            f.moved = now;
+        }
+        let dt = (now - f.last).as_secs_f32().min(0.05) * 1000.0;
+        f.last = now;
+        f.tail += (f.head - f.tail) * (1.0 - (-dt / TRAIL_MS).exp());
+        let tail = (f.head - f.tail >= 0.5).then_some(f.tail);
+        let blinks = !matches!(unsafe { windows::Win32::UI::WindowsAndMessaging::GetCaretBlinkTime() }, 0 | u32::MAX);
+        let t = (now - f.moved).as_secs_f32();
+        CARET_DRAWN.with(|d| d.set(true));
+        let still = CARET_STILL.with(|s| s.get()) || t >= caret_hold_after();
+        let a = if !blinks || t < CARET_SOLID || still { 1.0 } else { 0.5 + 0.5 * (std::f32::consts::TAU * ((t - CARET_SOLID) / CARET_FADE).fract()).cos() };
+        (tail, a)
+    })
+}
+
+/// A streak is still shrinking (the window keeps drawing frames until it's gone). Only while its caret is being drawn:
+/// a box closed mid-streak (a name typed, then Enter at once) never shrinks it, and every window drew flat out from
+/// then on, until another box had the keys (found 2026-12-07, hours into the author's session).
+pub fn caret_trail_moving() -> bool {
+    CARET_FX.with(|c| c.borrow().as_ref().is_some_and(|f| f.head - f.tail >= 0.5 && f.last.elapsed().as_secs_f32() < CARET_AWAY))
+}
+
+/// Draws the streak from `tail` to `head` (screen DIPs) at the caret's height: under the text, as the launcher's.
+pub fn draw_caret_trail(g: &Gfx, tail: f32, head: f32, top: f32, h: f32) {
+    g.fill_hgradient(rect(tail, top, (head - tail).max(0.0) + 1.0, h), TRAIL_RGB, 0.0, TRAIL_ALPHA);
+}
 
 /// A single-line text box: the [`TextEdit`] model plus its horizontal scroll and caret blink.
 pub struct TextField {
@@ -801,11 +1194,17 @@ pub struct TextField {
     scroll: f32,
     /// The caret's blink phase (reset to visible on every edit or move).
     pub caret_on: bool,
+    /// In `Fonts::search` rather than `body` (the command palette's).
+    pub large: bool,
 }
 
 impl TextField {
     pub fn new(edit: TextEdit) -> TextField {
-        TextField { edit, scroll: 0.0, caret_on: true }
+        TextField { edit, scroll: 0.0, caret_on: true, large: false }
+    }
+
+    fn font<'a>(&self, g: &'a Gfx) -> &'a IDWriteTextFormat {
+        if self.large { &g.fonts.search } else { &g.fonts.body }
     }
 
     pub fn clear_rect(r: D2D_RECT_F) -> D2D_RECT_F {
@@ -820,7 +1219,7 @@ impl TextField {
     /// The caret position under DIP `x` (mouse press or drag), for a box drawn at `r`.
     pub fn position_at(&self, g: &Gfx, r: D2D_RECT_F, with_clear: bool, x: f32) -> usize {
         let tr = Self::text_rect(r, with_clear);
-        match g.layout(self.edit.units(), &g.fonts.body, r.bottom - r.top) {
+        match g.layout(self.edit.units(), self.font(g), r.bottom - r.top) {
             Some(l) => g.position_at(&l, x - tr.left + self.scroll),
             None => 0,
         }
@@ -829,9 +1228,9 @@ impl TextField {
     /// Draws the box in theme `t`'s colours; `clear` is the clear button's rect and state while it shows.
     /// Returns the caret rect when focused.
     pub fn draw(&mut self, g: &Gfx, r: D2D_RECT_F, t: &Theme, focused: bool, hover: f32, clear: Option<(D2D_RECT_F, State)>) -> Option<D2D_RECT_F> {
-        g.fill_round(r, 5.0, rgb(t.field));
-        let edge = if focused { 1.0 } else { hover * 0.5 };
-        stroke(g, r, 5.0, mix(t.divider, t.accent, edge));
+        // A well with no edge; the accent ring while it has the keys (the controls audit).
+        g.fill_round(r, CONTROL_R, field_fill(t, if focused { 0.0 } else { hover }));
+        field_ring(g, r, CONTROL_R, if focused { 1.0 } else { 0.0 });
         self.draw_text(g, r, t, focused, clear)
     }
 
@@ -839,7 +1238,7 @@ impl TextField {
     /// icon in it, say). Returns the caret rect when focused.
     pub fn draw_text(&mut self, g: &Gfx, r: D2D_RECT_F, t: &Theme, focused: bool, clear: Option<(D2D_RECT_F, State)>) -> Option<D2D_RECT_F> {
         let tr = Self::text_rect(r, clear.is_some());
-        let Some(layout) = g.layout(self.edit.units(), &g.fonts.body, r.bottom - r.top) else { return None };
+        let Some(layout) = g.layout(self.edit.units(), self.font(g), r.bottom - r.top) else { return None };
         let width = tr.right - tr.left;
         let (cx, _, _) = g.caret_at(&layout, self.edit.caret());
         // Keep the caret in view, and never scroll further than the text needs.
@@ -857,12 +1256,19 @@ impl TextField {
         if focused && a != b {
             let (xa, _, _) = g.caret_at(&layout, a);
             let (xb, _, _) = g.caret_at(&layout, b);
-            g.fill(rect(x0 + xa, r.top + 5.0, xb - xa, r.bottom - r.top - 10.0), rgb(t.accent_fill));
+            // The accent itself, see-through enough for the text over it (`accent_fill`, a dim wash,
+            // was hard to see), from just inside the box's edge to just inside the other.
+            g.fill(rect(x0 + xa, r.top + 3.0, xb - xa, r.bottom - r.top - 6.0), rgba(t.accent, if t.dark { 0.75 } else { 0.35 }));
+        }
+        let caret = rect(g.snap(x0 + cx), r.top + 6.0, g.px().max(1.0), r.bottom - r.top - 12.0);
+        // The launcher's streak (under the text) and fading caret; a selection shows no caret.
+        let fx = (focused && a == b).then(|| caret_fx(self as *const TextField as usize, cx, r.top));
+        if let Some((Some(tail), _)) = fx {
+            draw_caret_trail(g, x0 + tail, caret.left, caret.top, caret.bottom - caret.top);
         }
         g.draw_layout(&layout, x0, r.top, rgb(t.text));
-        let caret = rect(g.snap(x0 + cx), r.top + 6.0, g.px().max(1.0), r.bottom - r.top - 12.0);
-        if focused && self.caret_on {
-            g.fill(caret, rgb(t.text));
+        if let Some((_, alpha)) = fx {
+            g.fill(caret, rgba(t.text, alpha));
         }
         g.pop_clip();
 
@@ -893,6 +1299,9 @@ pub struct Toast {
 
 /// How long a video toast takes to fade in.
 const VIDEO_TOAST_IN_MS: f32 = 120.0;
+/// How long a toast (and a video readout) is shown fully, and how long any toast takes to fade out.
+pub const TOAST_HOLD_MS: f32 = 1500.0;
+const TOAST_OUT_MS: f32 = 300.0;
 
 pub enum ToastPhase {
     /// Moving: draw at this opacity and keep redrawing.
@@ -906,13 +1315,14 @@ impl Toast {
     /// `quick`: a continuous readout (zoom %) that is only interesting while it changes.
     pub fn new(text: String, quick: bool, previous: Option<&Toast>) -> Toast {
         let from = previous.map_or(0.0, |p| p.opacity());
-        let (hold_ms, fade_out_ms) = if quick { (350.0, 190.0) } else { (1200.0, 380.0) };
+        // Shown fully this long once faded in, then out over `TOAST_OUT_MS` (1.5 s, quick 0.5 s,
+        // every fade out 0.3 s).
+        let hold_ms = if quick { 500.0 } else { TOAST_HOLD_MS };
         // Every toast at the top middle of the preview, as the video's are.
-        Toast { text, start: Instant::now(), from, hold_ms, fade_out_ms, top: true, seek: false }
+        Toast { text, start: Instant::now(), from, hold_ms, fade_out_ms: TOAST_OUT_MS, top: true, seek: false }
     }
 
-    /// The same, shown fully for `hold_ms` at the top middle (the video's readouts: 2026-11-10, a tad
-    /// longer than quick, and up top).
+    /// The same, shown fully for `hold_ms` at the top middle (the video's readouts: 2026-11-10, and up top).
     pub fn video(mut self, hold_ms: f32) -> Toast {
         self.hold_ms = hold_ms;
         self.top = true;
@@ -924,12 +1334,15 @@ impl Toast {
         let t = self.start.elapsed().as_secs_f32() * 1000.0;
         let fade_in = self.fade_in_ms();
         let animate = motion::enabled();
-        if t < fade_in && animate && self.from < 1.0 {
+        let fading_in = animate && self.from < 1.0;
+        // The hold counts from fully shown.
+        let held_until = if fading_in { fade_in } else { 0.0 } + self.hold_ms;
+        if t < fade_in && fading_in {
             ToastPhase::Fading(self.from + (1.0 - self.from) * motion::ease_out(t / fade_in))
-        } else if t < self.hold_ms {
-            ToastPhase::Holding((self.hold_ms - t).ceil().max(1.0) as u32)
-        } else if t < self.hold_ms + self.fade_out_ms && animate {
-            ToastPhase::Fading(1.0 - motion::ease_out((t - self.hold_ms) / self.fade_out_ms))
+        } else if t < held_until {
+            ToastPhase::Holding((held_until - t).ceil().max(1.0) as u32)
+        } else if t < held_until + self.fade_out_ms && animate {
+            ToastPhase::Fading(1.0 - motion::ease_out((t - held_until) / self.fade_out_ms))
         } else {
             ToastPhase::Done
         }
@@ -963,8 +1376,8 @@ impl Toast {
         let (ox, oy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
         g.push_fade(opacity, scale, ox, oy);
         shadow(g, r, 8.0);
-        g.fill_round(r, 8.0, rgb(raised.popup));
-        stroke(g, r, 8.0, rgb(raised.divider));
+        g.fill_round(r, R_SURFACE, rgb(raised.popup));
+        stroke(g, r, R_SURFACE, rgb(raised.divider));
         label(g, &self.text, font, r, rgb(raised.text), Align::Center);
         g.pop_fade();
     }
@@ -972,7 +1385,7 @@ impl Toast {
 
 // --- Menus -------------------------------------------------------------------------------------------
 
-fn menu_row() -> f32 { crate::gfx::tsr(25.0) }
+pub fn menu_row() -> f32 { crate::gfx::tsr(25.0) }
 const MENU_SEP: f32 = 11.0;
 const MENU_PAD_TOP: f32 = 4.0;
 const MENU_PAD_BOTTOM: f32 = 6.0;
@@ -986,7 +1399,7 @@ const MENU_ICON_X: f32 = 12.0;
 #[derive(Clone)]
 pub struct MenuItem<A> {
     pub action: A,
-    /// A Segoe Fluent glyph in the icon column.
+    /// An icon (icons.tsv) in the icon column.
     pub glyph: Option<u16>,
     pub label: String,
     /// A shortcut, set small at the right.
@@ -1001,7 +1414,18 @@ pub struct MenuItem<A> {
     /// Windows' own icon in place of the glyph (a folder's, a drive's, This PC's), as the sidebar draws them; the
     /// glyph stands in while Windows has none.
     pub icon: Option<crate::shell_icons::Kind>,
+    /// A Looker Pro item in free Looker: dimmed as Settings' locked rows, lighter under the
+    /// pointer, with Pro's star at the right; still picked (it offers Pro).
+    pub locked: bool,
 }
+
+/// What a locked menu item's text and icon are dimmed to, and come up to under the pointer (Settings' locked rows').
+pub const LOCKED_DIM: f32 = 0.6;
+pub const LOCKED_HOVER: f32 = 0.8;
+/// The Pro star's room at a locked item's right.
+const MENU_STAR_W: f32 = 26.0;
+/// The star's size (`landing::PRO_STAR_H`, Settings' stars).
+pub const MENU_STAR_H: f32 = 16.0;
 
 /// A value with a minus and a plus (VEIL Transient's "Height  [-  1 row  +]"): each button an action, None when
 /// it's at its limit. Pressing one leaves the menu open.
@@ -1024,11 +1448,22 @@ pub enum Entry<A> {
     Swatches(Vec<(A, u32, bool)>),
     /// A group's heading, not clickable (the column menu's File, Date and time, Image).
     Heading(String),
+    /// A − value + row (the view menu's Height was the last one, until 3.1.74.0; kept for the next).
+    #[allow(dead_code)]
     Stepper(Stepper<A>),
     /// A row with a chevron that opens a menu of its own beside it (the video's Audio track): its glyph, label
     /// and entries.
     Sub(Option<u16>, String, Vec<Entry<A>>),
+    /// A row still on its way (Windows' own items, `shellitems.rs`): a spinner and a faint bar where its icon and
+    /// label will be, holding its room so the menu doesn't grow when it comes.
+    Loading,
+    /// A search box at the menu's top (the filter menu's): the text typed so far and what it says
+    /// while empty. It has the keys while the menu is open (the menu's owner types into it); a caret after the text.
+    Field(String, String),
 }
+
+/// A menu's search box row (`Entry::Field`): taller than a row, the menu's own top padding with it.
+const MENU_FIELD_H: f32 = 36.0;
 
 /// A submenu's rows are hit as `Hit::MenuItem(MENU_SUB + i)`, its menu's entry `i`.
 pub const MENU_SUB: usize = 1000;
@@ -1041,7 +1476,8 @@ fn entry_h<A>(e: &Entry<A>) -> f32 {
         Entry::Item(_) | Entry::Sub(..) => menu_row(),
         Entry::Separator => MENU_SEP,
         Entry::Swatches(_) => MENU_SWATCHES,
-        Entry::Heading(_) | Entry::Stepper(_) => menu_row(),
+        Entry::Heading(_) | Entry::Stepper(_) | Entry::Loading => menu_row(),
+        Entry::Field(..) => MENU_FIELD_H,
     }
 }
 
@@ -1066,11 +1502,37 @@ pub struct Menu<A> {
     closing: Option<(Instant, f32)>,
     /// The submenu that closed last, drawn while it fades out.
     sub_out: Option<Box<Menu<A>>>,
+    /// Taller than the window: how tall it's drawn, and how far its rows are scrolled (the wheel, the keyboard's
+    /// cursor). Windows' own rows (`shellmenu`) made the explorer's menus that long.
+    max_h: Option<f32>,
+    /// Where its rows are scrolled to; drawn easing there from `scroll_from` since `scroll_at` (the one curve).
+    pub scroll: f32,
+    scroll_from: f32,
+    scroll_at: Option<Instant>,
+}
+
+/// A scrolled menu moves as the explorer's lists do (3 rows a notch over the one curve with a
+/// frame's head start felt jumpy): this far a wheel notch, easing over this long, from the frame the wheel turned.
+pub const MENU_SCROLL_STEP: f32 = 100.0; // four rows
+const MENU_SCROLL_MS: f32 = motion::SCROLL_MS;
+
+/// The strip at a scrolled menu's top or bottom with a chevron saying there's more that way.
+const MENU_MORE: f32 = 14.0;
+
+/// The most a menu may be tall inside `bounds` before it scrolls.
+fn menu_room(bounds: D2D_RECT_F) -> f32 {
+    (bounds.bottom - bounds.top - 8.0).max(menu_row() * 4.0)
+}
+
+/// Whether a menu's labels start after an icon column: any row with a glyph or Windows' own icon (a submenu of
+/// Windows' rows alone, Send to's, has only icons: without them counted the labels ran over them, 3.1.7.0).
+fn icon_column<A>(entries: &[Entry<A>]) -> bool {
+    entries.iter().any(|e| matches!(e, Entry::Item(i) if i.glyph.is_some() || i.icon.is_some()) || matches!(e, Entry::Sub(Some(_), ..)))
 }
 
 impl<A: Copy> Menu<A> {
-    fn natural_width(g: &Gfx, entries: &[Entry<A>]) -> f32 {
-        let icons = entries.iter().any(|e| matches!(e, Entry::Item(i) if i.glyph.is_some()) || matches!(e, Entry::Sub(Some(_), ..)));
+    pub fn natural_width(g: &Gfx, entries: &[Entry<A>]) -> f32 {
+        let icons = icon_column(entries);
         let checks = entries.iter().any(|e| matches!(e, Entry::Item(i) if i.check.is_some()));
         let label_x = if icons { MENU_LABEL_X_ICONS } else { MENU_LABEL_X };
         let mut w = MENU_MIN_W;
@@ -1078,7 +1540,8 @@ impl<A: Copy> Menu<A> {
             if let Entry::Item(i) = e {
                 let hint = i.accel.map_or(0.0, |a| g.measure(&wide(a), &g.fonts.caption) + 24.0);
                 let check = if checks { 32.0 } else { 0.0 };
-                w = w.max(label_x + g.measure(&wide(&i.label), &g.fonts.body) + hint + check + 18.0);
+                let star = if i.locked { MENU_STAR_W } else { 0.0 };
+                w = w.max(label_x + g.measure(&wide(&i.label), &g.fonts.body) + hint + check + star + 18.0);
             }
             if let Entry::Stepper(s) = e {
                 w = w.max(label_x + g.measure(&wide(&s.label), &g.fonts.body) + 16.0 + STEPPER_W + 11.0);
@@ -1086,12 +1549,114 @@ impl<A: Copy> Menu<A> {
             if let Entry::Sub(_, l, _) = e {
                 w = w.max(label_x + g.measure(&wide(l), &g.fonts.body) + 40.0);
             }
+            if let Entry::Field(..) = e {
+                w = w.max(260.0);
+            }
         }
         w.ceil()
     }
 
     fn make(entries: Vec<Entry<A>>, x: f32, y: f32, width: f32, origin: (f32, f32)) -> Menu<A> {
-        Menu { entries, x, y, width, cursor: None, origin, opened: Instant::now(), sub: None, closing: None, sub_out: None }
+        Menu { entries, x, y, width, cursor: None, origin, opened: Instant::now(), sub: None, closing: None, sub_out: None, max_h: None, scroll: 0.0, scroll_from: 0.0, scroll_at: None }
+    }
+
+    /// Caps it at `room` tall (scrolling the rest).
+    fn capped(mut self, room: f32) -> Self {
+        self.max_h = (Self::height_of(&self.entries) > room).then_some(room);
+        self.scroll = self.scroll.clamp(0.0, self.max_scroll());
+        self
+    }
+
+    fn max_scroll(&self) -> f32 {
+        (Self::height_of(&self.entries) - self.height()).max(0.0)
+    }
+
+    /// Scrolls its rows by `dy` DIPs (down for positive), easing there from where they're drawn (wheel notches in a
+    /// row add up to one glide); false when it can't go that way (or doesn't scroll).
+    pub fn scroll_by(&mut self, dy: f32) -> bool {
+        let s = (self.scroll + dy).clamp(0.0, self.max_scroll());
+        let moved = (s - self.scroll).abs() > 0.01;
+        if moved {
+            self.ease_scroll(s);
+        }
+        moved
+    }
+
+    /// Glides its rows to `to` from where they're drawn now.
+    fn ease_scroll(&mut self, to: f32) {
+        if motion::enabled() {
+            self.scroll_from = self.scroll_now();
+            self.scroll_at = Some(Instant::now());
+        }
+        self.scroll = to;
+    }
+
+    /// How far its rows are scrolled as drawn this frame.
+    fn scroll_now(&self) -> f32 {
+        match self.scroll_at {
+            Some(at) if motion::enabled() => {
+                let t = at.elapsed().as_secs_f32() * 1000.0 / MENU_SCROLL_MS;
+                if t >= 1.0 { self.scroll } else { self.scroll_from + (self.scroll - self.scroll_from) * motion::scroll_ease(t) }
+            }
+            _ => self.scroll,
+        }
+    }
+
+    fn scroll_moving(&self) -> bool {
+        self.scroll_at.is_some_and(|at| motion::enabled() && at.elapsed().as_secs_f32() * 1000.0 < MENU_SCROLL_MS)
+    }
+
+    /// Where rows show, top and bottom: the panel less the chevron strips of a scrolled menu.
+    fn view(&self) -> (f32, f32) {
+        let b = self.bounds();
+        let scroll = self.scroll_now();
+        let top = if scroll > 0.5 { b.top + MENU_MORE } else { b.top };
+        let bottom = if scroll < self.max_scroll() - 0.5 { b.bottom - MENU_MORE } else { b.bottom };
+        (top, bottom)
+    }
+
+    /// A row's rect cut to the part that shows; None when hardly any of it does.
+    fn shown(&self, r: D2D_RECT_F) -> Option<D2D_RECT_F> {
+        let (top, bottom) = self.view();
+        let r = D2D_RECT_F { top: r.top.max(top), bottom: r.bottom.min(bottom), ..r };
+        (r.bottom - r.top > 4.0).then_some(r)
+    }
+
+    /// Scrolls so entry `i` shows whole.
+    pub fn reveal(&mut self, i: usize) {
+        if self.max_h.is_none() {
+            return;
+        }
+        let y: f32 = MENU_PAD_TOP + self.entries.iter().take(i).map(entry_h).sum::<f32>();
+        let h = self.entries.get(i).map_or(0.0, entry_h);
+        let mut to = self.scroll;
+        if y - MENU_MORE < to {
+            to = y - MENU_MORE;
+        } else if y + h + MENU_MORE > to + self.height() {
+            to = y + h + MENU_MORE - self.height();
+        }
+        let to = to.clamp(0.0, self.max_scroll());
+        if (to - self.scroll).abs() > 0.01 {
+            self.ease_scroll(to);
+        }
+    }
+
+    /// At least `width` wide (room kept for rows still coming), growing away from the corner it opened at and
+    /// kept inside `bounds`.
+    pub fn widen(&mut self, width: f32, bounds: D2D_RECT_F) {
+        let width = width.ceil();
+        if width <= self.width {
+            return;
+        }
+        // Opened leftwards of the pointer (its corner on its right): it grows to the left, the corner staying put.
+        if self.origin.0 >= self.x + self.width - 1.0 {
+            self.x -= width - self.width;
+        }
+        self.width = width;
+        if self.x + width > bounds.right - 4.0 {
+            self.x = bounds.right - 4.0 - width;
+        }
+        self.x = self.x.max(bounds.left + 4.0);
     }
 
     /// Entry `i` opens a submenu.
@@ -1105,7 +1670,8 @@ impl<A: Copy> Menu<A> {
         let Some((_, row)) = self.item_rects().into_iter().find(|(k, _)| *k == i) else { return };
         let entries = entries.clone();
         let width = Self::natural_width(g, &entries);
-        let h = Self::height_of(&entries);
+        let room = menu_room(bounds);
+        let h = Self::height_of(&entries).min(room);
         let panel = self.bounds();
         let (mut x, mut ox) = (panel.right - 2.0, panel.right - 2.0);
         if x + width > bounds.right - 4.0 {
@@ -1113,8 +1679,9 @@ impl<A: Copy> Menu<A> {
             ox = x + width;
         }
         let y = (row.top - MENU_PAD_TOP).min(bounds.bottom - 4.0 - h).max(bounds.top + 4.0);
+        let oy = (row.top - MENU_PAD_TOP).clamp(y, y + h);
         self.close_sub();
-        self.sub = Some((i, Box::new(Self::make(entries, x, y, width, (ox, y)))));
+        self.sub = Some((i, Box::new(Self::make(entries, x, y, width, (ox, oy)).capped(room))));
     }
 
     /// Closes the submenu, which then plays its opening backwards.
@@ -1133,6 +1700,37 @@ impl<A: Copy> Menu<A> {
         self.close_sub();
     }
 
+    /// New entries for the open menu (rows that arrived late: Windows' own items, `shellmenu`), the menu kept
+    /// where it is, as wide as the widest of old and new, and nudged up if it now runs off the bottom. An open
+    /// submenu closes (its entry may have moved).
+    pub fn regrow(&mut self, g: &Gfx, entries: Vec<Entry<A>>, bounds: D2D_RECT_F) {
+        if self.closing.is_some() {
+            return;
+        }
+        self.close_sub();
+        let width = Self::natural_width(g, &entries).max(self.width);
+        if self.x + width > bounds.right - 4.0 {
+            self.x = (bounds.right - 4.0 - width).max(bounds.left + 4.0);
+        }
+        self.width = width;
+        self.entries = entries;
+        // Where it is, if there's room below for ten rows or all of it: the new rows run on down and scroll, and
+        // nothing already there moves from under the pointer. Else nudged up, as tall as the window allows.
+        let content = Self::height_of(&self.entries);
+        let below = bounds.bottom - 4.0 - self.y;
+        if content <= below {
+            self.max_h = None;
+        } else if below >= content.min(menu_row() * 10.0) {
+            self.max_h = Some(below);
+        } else {
+            let room = menu_room(bounds);
+            self.max_h = (content > room).then_some(room);
+            self.y = (bounds.bottom - 4.0 - self.height()).max(bounds.top + 4.0);
+        }
+        self.scroll = self.scroll.clamp(0.0, self.max_scroll());
+        self.cursor = self.cursor.filter(|&c| c < self.entries.len());
+    }
+
     /// Done closing: nothing left to draw.
     pub fn gone(&self) -> bool {
         self.closing.is_some_and(|(at, _)| motion::progress(at) >= 1.0) && self.sub_out.as_ref().is_none_or(|s| s.gone())
@@ -1149,24 +1747,27 @@ impl<A: Copy> Menu<A> {
     /// A menu with its top-left at (x, y) (the pointer), flipped to stay inside `bounds`.
     pub fn open(g: &Gfx, entries: Vec<Entry<A>>, x: f32, y: f32, bounds: D2D_RECT_F) -> Menu<A> {
         let width = Self::natural_width(g, &entries);
-        let h = Self::height_of(&entries);
-        let (mut mx, mut my, mut ox, mut oy) = (x, y, x, y);
+        let room = menu_room(bounds);
+        let h = Self::height_of(&entries).min(room);
+        let (mut mx, mut my) = (x, y);
         if mx + width > bounds.right - 4.0 {
             mx = (x - width).max(bounds.left + 4.0);
-            ox = mx + width;
         }
         if my + h > bounds.bottom - 4.0 {
             my = (y - h).max(bounds.top + 4.0);
-            oy = my + h;
         }
-        Self::make(entries, mx, my, width, (ox, oy))
+        // It grows from the pointer, wherever that is on it: a long menu pushed against the screen's
+        // top, fitting neither below nor above the pointer, grew from its far corner before, nowhere near the click.
+        let origin = (x.clamp(mx, mx + width), y.clamp(my, my + h));
+        Self::make(entries, mx, my, width, origin).capped(room)
     }
 
     /// A menu hanging 4 DIPs below `anchor` (a drop-down, the sort button), at least as wide as it; above it
     /// when there's no room below.
     pub fn below(g: &Gfx, entries: Vec<Entry<A>>, anchor: D2D_RECT_F, bounds: D2D_RECT_F) -> Menu<A> {
         let width = Self::natural_width(g, &entries).max((anchor.right - anchor.left).ceil());
-        let h = Self::height_of(&entries);
+        let room = menu_room(bounds);
+        let h = Self::height_of(&entries).min(room);
         let (mut x, mut ox) = (anchor.left, anchor.left);
         if x + width > bounds.right - 4.0 {
             x = (anchor.right - width).max(bounds.left + 4.0);
@@ -1177,7 +1778,8 @@ impl<A: Copy> Menu<A> {
         } else {
             (anchor.bottom + 4.0, anchor.bottom + 4.0)
         };
-        Self::make(entries, x, y, width, (ox, oy))
+        let y = y.min(bounds.bottom - 4.0 - h).max(bounds.top + 4.0);
+        Self::make(entries, x, y, width, (ox, oy.clamp(y, y + h))).capped(room)
     }
 
     fn height_of(entries: &[Entry<A>]) -> f32 {
@@ -1185,7 +1787,8 @@ impl<A: Copy> Menu<A> {
     }
 
     pub fn height(&self) -> f32 {
-        Self::height_of(&self.entries)
+        let h = Self::height_of(&self.entries);
+        self.max_h.map_or(h, |m| m.min(h))
     }
 
     pub fn bounds(&self) -> D2D_RECT_F {
@@ -1198,17 +1801,19 @@ impl<A: Copy> Menu<A> {
             Some((at, _)) => motion::progress(at) < 1.0,
             None => motion::progress(self.opened) < 1.0,
         };
-        own || self.sub_out.as_ref().is_some_and(|s| s.moving())
+        own || self.scroll_moving() || self.entries.iter().any(|e| matches!(e, Entry::Loading)) || self.sub.as_ref().is_some_and(|(_, s)| s.moving()) || self.sub_out.as_ref().is_some_and(|s| s.moving())
     }
 
     /// Item rects, by entry index.
     pub fn item_rects(&self) -> Vec<(usize, D2D_RECT_F)> {
-        let mut y = self.y + MENU_PAD_TOP;
+        let mut y = self.y + MENU_PAD_TOP - self.scroll_now();
         let mut out = Vec::new();
         for (i, e) in self.entries.iter().enumerate() {
             match e {
                 Entry::Item(_) | Entry::Sub(..) => {
-                    out.push((i, rect(self.x + MENU_INSET, y, self.width - MENU_INSET * 2.0, menu_row())));
+                    if let Some(r) = self.shown(rect(self.x + MENU_INSET, y, self.width - MENU_INSET * 2.0, menu_row())) {
+                        out.push((i, r));
+                    }
                     y += menu_row();
                 }
                 e => y += entry_h(e),
@@ -1219,7 +1824,7 @@ impl<A: Copy> Menu<A> {
 
     /// Each swatch's rect: (entry, swatch, rect). A stepper's minus and plus count as its swatches 0 and 1.
     pub fn swatch_rects(&self) -> Vec<(usize, usize, D2D_RECT_F)> {
-        let mut y = self.y + MENU_PAD_TOP;
+        let mut y = self.y + MENU_PAD_TOP - self.scroll_now();
         let mut out = Vec::new();
         for (i, e) in self.entries.iter().enumerate() {
             if let Entry::Swatches(s) = e {
@@ -1293,12 +1898,49 @@ impl<A: Copy> Menu<A> {
             (Some(p), false) => (p + items.len() - 1) % items.len(),
         };
         self.cursor = Some(items[next]);
+        self.reveal(items[next]);
     }
 
     /// Draws the menu. `hover` is the entry under the pointer, `swatch` the swatch.
-    pub fn draw(&self, g: &Gfx, hover: Option<usize>, swatch: Option<(usize, usize)>) {
+    /// `star`: Looker Pro's star (`PRO_STAR_H` square, in the accent) for locked items, and a lighter one for their
+    /// hover.
+    pub fn draw(&self, g: &Gfx, hover: Option<usize>, swatch: Option<(usize, usize)>, star: Option<(&ID2D1Bitmap1, &ID2D1Bitmap1)>) {
+        self.draw_with(g, hover, swatch, star, &|_, _| {});
+    }
+
+    /// The search box row's box (`Entry::Field` at entry `i`, its row at `y`): from the menu's top edge when it's the
+    /// first entry, down to the menu's top padding above the next row.
+    fn field_box_at(panel: D2D_RECT_F, i: usize, y: f32, width: f32) -> D2D_RECT_F {
+        let top = if i == 0 { panel.top } else { y };
+        rect(panel.left, top, width, y + MENU_FIELD_H - MENU_PAD_TOP - top)
+    }
+
+    /// Where its `TextField` goes (its text starts `FIELD_PAD` in, where the rows' labels start): 30 tall, centred.
+    fn field_text_at(b: D2D_RECT_F, icons: bool) -> D2D_RECT_F {
+        let tx = b.left + if icons { MENU_LABEL_X_ICONS } else { MENU_LABEL_X } - FIELD_PAD;
+        let cy = (b.top + b.bottom) / 2.0;
+        rect(tx, cy - 15.0, (b.right - 4.0 - tx).max(0.0), 30.0)
+    }
+
+    /// The search box row's box and its text box's rect, where they're drawn now (hits, presses and drags).
+    pub fn field_rects(&self) -> Option<(D2D_RECT_F, D2D_RECT_F)> {
+        let panel = self.bounds();
+        let icons = icon_column(&self.entries);
+        let mut y = panel.top + MENU_PAD_TOP - self.scroll_now();
+        for (i, e) in self.entries.iter().enumerate() {
+            if let Entry::Field(..) = e {
+                let b = Self::field_box_at(panel, i, y, self.width);
+                return Some((b, Self::field_text_at(b, icons)));
+            }
+            y += entry_h(e);
+        }
+        None
+    }
+
+    /// `draw`, with `field` drawing a search box row's text (its rect given), inside the menu's fade.
+    pub fn draw_with(&self, g: &Gfx, hover: Option<usize>, swatch: Option<(usize, usize)>, star: Option<(&ID2D1Bitmap1, &ID2D1Bitmap1)>, field: &dyn Fn(&Gfx, D2D_RECT_F)) {
         if let Some(s) = self.sub_out.as_ref().filter(|s| !s.gone()) {
-            s.draw(g, None, None);
+            s.draw(g, None, None, star);
         }
         let e = self.openness();
         if e <= 0.0 && self.closing.is_some() {
@@ -1307,13 +1949,15 @@ impl<A: Copy> Menu<A> {
         let raised = theme::raised();
         g.push_fade(e, 0.94 + 0.06 * e, self.origin.0, self.origin.1);
         let panel = self.bounds();
-        shadow(g, panel, 8.0);
-        g.fill_round(panel, 8.0, rgb(raised.popup));
-        stroke(g, panel, 8.0, rgb(raised.divider));
-        let icons = self.entries.iter().any(|e| matches!(e, Entry::Item(i) if i.glyph.is_some()) || matches!(e, Entry::Sub(Some(_), ..)));
+        shadow(g, panel, R_SURFACE);
+        g.fill_round(panel, R_SURFACE, rgb(raised.popup));
+        stroke(g, panel, R_SURFACE, rgb(raised.divider));
+        let icons = icon_column(&self.entries);
         let checks = self.entries.iter().any(|e| matches!(e, Entry::Item(i) if i.check.is_some()));
         let label_x = if icons { MENU_LABEL_X_ICONS } else { MENU_LABEL_X };
-        let mut y = panel.top + MENU_PAD_TOP;
+        let mut y = panel.top + MENU_PAD_TOP - self.scroll_now();
+        let (view_top, view_bottom) = self.view();
+        g.push_clip(rect(panel.left, view_top, panel.right - panel.left, view_bottom - view_top));
         for (i, en) in self.entries.iter().enumerate() {
             let it = match en {
                 Entry::Sub(glyph, text, _) => {
@@ -1322,11 +1966,11 @@ impl<A: Copy> Menu<A> {
                     let open = self.sub.as_ref().is_some_and(|(k, _)| *k == i);
                     let hot = hover == Some(i) || open || (hover.is_none() && self.cursor == Some(i));
                     if hot {
-                        g.fill_round(row, 4.0, rgb(raised.accent));
+                        g.fill_round(row, R_SMALL, ghost_fill(raised, 1.0));
                     }
-                    let fg = if hot { rgb(raised.on_accent) } else { rgb(raised.text) };
+                    let fg = rgb(raised.text);
                     if let Some(glyph) = glyph {
-                        g.text(&[*glyph], &g.fonts.body_icons, rect(panel.left + MENU_ICON_X, y, 16.0, menu_row()), if hot { fg } else { rgb(raised.icon) }, Align::Center);
+                        g.text(&[*glyph], &g.fonts.body_icons, rect(panel.left + MENU_ICON_X, y, 16.0, menu_row()), rgb(raised.icon), Align::Center);
                     }
                     label(g, text, &g.fonts.body, rect(panel.left + label_x, y, self.width - label_x - 30.0, menu_row()), fg, Align::Left);
                     g.text(&[0xE76C], &g.fonts.caption_icons, rect(panel.right - 27.0, y, 16.0, menu_row()), fg, Align::Center);
@@ -1340,6 +1984,43 @@ impl<A: Copy> Menu<A> {
                 }
                 Entry::Heading(text) => {
                     label(g, text, &g.fonts.body, rect(panel.left + MENU_LABEL_X, y + 2.0, self.width - MENU_LABEL_X - 14.0, menu_row()), rgb(raised.placeholder), Align::Left);
+                    y += menu_row();
+                    continue;
+                }
+                Entry::Field(text, placeholder) => {
+                    // The menu's whole top is the box (no box inside the menu's box): a magnifier
+                    // where the rows' icons are, the text where their labels start, drawn by the owner's real
+                    // `TextField` (`field`: caret, selection, the streak), the divider under.
+                    // Filled a step darker than the menu (the text boxes' own colour), its top
+                    // corners the menu's, a divider along its foot, then the menu's top padding to the first row.
+                    let b = Self::field_box_at(panel, i, y, self.width);
+                    g.push_clip(b);
+                    g.fill_round(rect(b.left, b.top, b.right - b.left, b.bottom - b.top + 10.0), R_SURFACE, rgb(raised.field));
+                    // The menu's outline again over it (the fill covered its top and sides).
+                    stroke(g, panel, R_SURFACE, rgb(raised.divider));
+                    g.pop_clip();
+                    g.hline(panel.left + 1.0, g.snap(b.bottom) - g.px(), self.width - 2.0, rgb(raised.divider));
+                    g.text(&[0xE721], &g.fonts.body_icons, rect(panel.left + MENU_ICON_X, b.top, 16.0, b.bottom - b.top), rgb(raised.icon), Align::Center);
+                    let tr = Self::field_text_at(b, icons);
+                    if text.is_empty() {
+                        label(g, placeholder, &g.fonts.body, D2D_RECT_F { left: tr.left + FIELD_PAD, ..tr }, rgb(raised.placeholder), Align::Left);
+                    }
+                    field(g, tr);
+                    y += MENU_FIELD_H;
+                    continue;
+                }
+                Entry::Loading => {
+                    // A turning arc in the icon's place, and a faint bar of a label's length (varied by row).
+                    let (cx, cy) = (panel.left + MENU_ICON_X + 8.0, y + menu_row() / 2.0);
+                    let turn = self.opened.elapsed().as_secs_f32() * std::f32::consts::TAU * 1.1;
+                    let pts: Vec<(f32, f32)> = (0..=18).map(|k| {
+                        let a = turn + k as f32 / 18.0 * std::f32::consts::PI * 1.5;
+                        (cx + 5.0 * a.cos(), cy + 5.0 * a.sin())
+                    }).collect();
+                    g.polyline(&pts, rgb(raised.placeholder), 1.6);
+                    let share = [0.55, 0.4, 0.65, 0.45, 0.5, 0.35][i % 6];
+                    let bw = ((self.width - label_x - 20.0) * share).max(24.0);
+                    g.fill_round(rect(panel.left + label_x, cy - 4.0, bw, 8.0), 4.0, faded(rgb(raised.placeholder), 0.28));
                     y += menu_row();
                     continue;
                 }
@@ -1367,15 +2048,26 @@ impl<A: Copy> Menu<A> {
                 Entry::Item(it) => it,
             };
             let row = rect(panel.left + MENU_INSET, y, self.width - MENU_INSET * 2.0, menu_row());
-            let hot = it.enabled && (hover == Some(i) || (hover.is_none() && self.cursor == Some(i)));
-            if hot {
-                g.fill_round(row, 4.0, rgb(raised.accent));
-            } else if it.current {
-                g.fill_round(row, 4.0, rgb(raised.selected));
-                stroke(g, row, 4.0, rgb(raised.accent));
+            let lit = it.enabled && (hover == Some(i) || (hover.is_none() && self.cursor == Some(i)));
+            // Locked: no accent fill; the row comes up from dimmed instead, as Settings' locked rows do.
+            let hot = lit && !it.locked;
+            if it.locked {
+                let dim = if lit { LOCKED_HOVER } else { LOCKED_DIM };
+                if lit {
+                    g.fill_round(row, R_SMALL, ghost_fill(raised, 1.0));
+                }
+                g.push_fade(dim, 1.0, 0.0, 0.0);
             }
-            let fg = if hot {
-                rgb(raised.on_accent)
+            // The row under the pointer or the keys: the ghost wash; the current choice: the accent tint (the
+            // controls audit, 2026-12-14: no solid accent rows).
+            if it.current {
+                g.fill_round(row, R_SMALL, on_fill(raised));
+            }
+            if hot {
+                g.fill_round(row, R_SMALL, ghost_fill(raised, 1.0));
+            }
+            let fg = if it.current && it.enabled {
+                on_ink(raised)
             } else if it.enabled {
                 rgb(raised.text)
             } else {
@@ -1388,7 +2080,7 @@ impl<A: Copy> Menu<A> {
             } else if matches!(shell, Some(crate::shell_icons::Lookup::Pending)) {
                 // Loading: nothing yet (it redraws when it arrives).
             } else if let Some(glyph) = it.glyph {
-                let ic = if hot || !it.enabled { fg } else { it.tint.map_or(rgb(raised.icon), rgb) };
+                let ic = if !it.enabled || it.current { fg } else { it.tint.map_or(rgb(raised.icon), rgb) };
                 if glyph == 0xEA3B && it.tint.is_some() {
                     let c = it.tint.map_or(fg, rgb);
                     g.fill_round(rect(panel.left + MENU_ICON_X + 3.0, y + (menu_row() - 10.0) / 2.0, 10.0, 10.0), 5.0, c);
@@ -1402,23 +2094,44 @@ impl<A: Copy> Menu<A> {
                 let b = rect(panel.right - 11.0 - 16.0, y + (menu_row() - 16.0) / 2.0, 16.0, 16.0);
                 match it.check {
                     Some(true) => {
-                        let on = if hot { rgb(raised.on_accent) } else { faded(rgb(raised.accent), if it.enabled { 1.0 } else { 0.45 }) };
-                        g.fill_round(b, 4.0, on);
-                        let tick = if hot { rgb(raised.accent) } else { rgb(raised.on_accent) };
+                        g.fill_round(b, R_SMALL, faded(rgb(raised.accent), if it.enabled { 1.0 } else { 0.45 }));
+                        let tick = rgb(raised.on_accent);
                         // Drawn, not the font's tick: a heavier stroke.
                         let (x, y) = (b.left, b.top);
                         g.polyline(&[(x + 4.2, y + 8.3), (x + 6.9, y + 11.0), (x + 11.9, y + 5.6)], tick, 1.9);
                     }
-                    Some(false) => stroke(g, b, 4.0, if hot { rgb(raised.on_accent) } else { rgb(raised.divider) }),
+                    Some(false) => g.fill_round(b, R_SMALL, track_fill(raised, if hot { 0.5 } else { 0.0 })),
                     None => {}
                 }
                 right = b.left - 8.0;
             }
+            let star_x = right - MENU_STAR_H;
+            if it.locked {
+                right = star_x - 10.0;
+            }
             if let Some(a) = it.accel {
-                let hc = if hot { faded(rgb(raised.on_accent), 0.8) } else { rgb(raised.label) };
+                let hc = rgb(raised.label);
                 label(g, a, &g.fonts.caption, rect(right - 200.0, y, 200.0, menu_row()), hc, Align::Right);
             }
+            if it.locked {
+                g.pop_fade();
+                if let Some((s, light)) = star {
+                    let h = MENU_STAR_H;
+                    // A DIP above the row's middle: the star's points weigh it down, so box-centred it read low.
+                    //  Dimmed with the row (full, it was too bright beside the dimmed text).
+                    let b = rect(g.snap(star_x), g.snap(y + (menu_row() - h) / 2.0 - 1.0), h, h);
+                    g.draw_bitmap(if lit { light } else { s }, b, if lit { LOCKED_HOVER } else { LOCKED_DIM });
+                }
+            }
             y += menu_row();
+        }
+        g.pop_clip();
+        // Scrolled: a chevron at the end there's more of.
+        if view_top > panel.top {
+            g.text(&[0xE70E], &g.fonts.caption_icons, rect(panel.left, panel.top + 1.0, panel.right - panel.left, MENU_MORE), rgb(raised.icon), Align::Center);
+        }
+        if view_bottom < panel.bottom {
+            g.text(&[0xE70D], &g.fonts.caption_icons, rect(panel.left, view_bottom - 1.0, panel.right - panel.left, MENU_MORE), rgb(raised.icon), Align::Center);
         }
         g.pop_fade();
     }
@@ -1426,12 +2139,11 @@ impl<A: Copy> Menu<A> {
 
 // --- Drop-down, switch, theme chip -------------------------------------------------------------------
 
-/// A closed drop-down: the value and a chevron in a field-styled box, its outline warming to the accent on
-/// hover or while its menu is open.
+/// A closed drop-down: the value and a chevron in a tonal box, a step stronger while hovered or its menu is open.
 pub fn dropdown(g: &Gfx, r: D2D_RECT_F, value: &str, s: &State, open: bool) {
     let t = theme::t();
-    g.fill_round(r, 5.0, rgb(t.field));
-    stroke(g, r, 5.0, mix(t.divider, t.accent, if open { 1.0 } else { s.hover }));
+    let step = if s.pressed { 2.0 } else if open { 1.0 } else { s.hover };
+    g.fill_round(r, CONTROL_R, control_fill_at(t, step));
     label(g, value, &g.fonts.body, rect(r.left + 10.0, r.top, (r.right - r.left - 34.0).max(0.0), r.bottom - r.top), rgb(t.text), Align::Left);
     g.text(&[0xE70D], &g.fonts.caption_icons, rect(r.right - 28.0, r.top, 20.0, r.bottom - r.top), rgb(t.text), Align::Center);
 }
@@ -1441,36 +2153,109 @@ pub const SWITCH_H: f32 = 20.0;
 
 /// A switch's track and knob in `r` (36 x 20), `on` eased 0..1 so the knob slides and the track fills: off,
 /// the track colour with a divider outline (hover tints both); on, solid accent.
-pub fn toggle_switch(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State) {
-    let t = theme::t();
-    let off = mix(t.track, t.hover_fill, s.hover);
-    let acc = rgb(t.accent);
-    let fill = D2D1_COLOR_F { r: off.r + (acc.r - off.r) * on, g: off.g + (acc.g - off.g) * on, b: off.b + (acc.b - off.b) * on, a: 1.0 };
-    g.fill_round(r, 10.0, fill);
-    if on < 1.0 {
-        stroke(g, r, 10.0, faded(mix(t.divider, t.accent, s.hover), 1.0 - on));
+/// The pointer's light on a card (the welcome's and Looker Pro's cards): a soft glow round it inside
+/// the card, and its edge brightened near it. `mouse` in window DIPs; the device context's transform (a rise, a
+/// scale) is undone to find it on the card. The pointer near the card lights its edge too.
+pub fn pointer_glow(g: &Gfx, r: D2D_RECT_F, radius: f32, mouse: (f32, f32), colour: u32, strength: f32) {
+    use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
+    use windows::Win32::Graphics::Direct2D::{D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT};
+    unsafe {
+        let mut m = windows_numerics::Matrix3x2::identity();
+        g.dev.dc.GetTransform(&mut m);
+        let det = m.M11 * m.M22 - m.M12 * m.M21;
+        if det.abs() < 1e-6 {
+            return;
+        }
+        let (dx, dy) = (mouse.0 - m.M31, mouse.1 - m.M32);
+        let (x, y) = ((dx * m.M22 - dy * m.M21) / det, (-dx * m.M12 + dy * m.M11) / det);
+        // Near enough counts, not only over it: the light grows on the card's edge as the pointer
+        // comes up to it, the gradients falling off with distance as they do inside.
+        let (nx, ny) = (x.clamp(r.left, r.right), y.clamp(r.top, r.bottom));
+        if (x - nx).hypot(y - ny) > 230.0 {
+            return;
+        }
+        let shape = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
+        let brush = |reach: f32, stops: &[(f32, f32)]| {
+            let stops: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|&(p, a)| D2D1_GRADIENT_STOP { position: p, color: rgba(colour, a * strength) }).collect();
+            let coll = g.gradient(&stops)?;
+            let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center: windows_numerics::Vector2 { X: x, Y: y }, gradientOriginOffset: windows_numerics::Vector2 { X: 0.0, Y: 0.0 }, radiusX: reach, radiusY: reach };
+            g.dev.dc.CreateRadialGradientBrush(&props, None, &coll).ok()
+        };
+        if let Some(b) = brush(230.0, &[(0.0, 0.16), (0.5, 0.06), (1.0, 0.0)]) {
+            g.dev.dc.FillRoundedRectangle(&shape, &b);
+        }
+        if let Some(b) = brush(180.0, &[(0.0, 1.0), (0.45, 0.35), (1.0, 0.0)]) {
+            let inner = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left + 0.5, top: r.top + 0.5, right: r.right - 0.5, bottom: r.bottom - 0.5 }, radiusX: radius - 0.5, radiusY: radius - 0.5 };
+            g.dev.dc.DrawRoundedRectangle(&inner, &b, 1.0, None);
+        }
     }
-    let knob = rect(r.left + 4.0 + 16.0 * on, r.top + 4.0, 12.0, 12.0);
-    g.fill_round(knob, 6.0, mix(t.label, t.on_accent, on));
 }
 
-/// A theme to pick: a square of its page colour with its accent as a dot in the middle, then its name. Picked
-/// like a toggle when `on`.
-/// A chip with a swatch of `colour` before its name: a theme (its page colour) or an accent (its colour), as
-/// VEIL's screenshot app's; None, an empty outline (Custom).
-pub fn theme_chip(g: &Gfx, r: D2D_RECT_F, name: &str, on: bool, s: &State, colour: Option<u32>) {
+/// A switch's knob: 14 DIPs, 3 in from the track's ends, `on` 0..1 along it; pressed, it stretches 4 DIPs toward
+/// where it will go, `press` 0..1 easing it there (it was all at once, so the press looked like a
+/// slide caught a few frames in).
+fn switch_knob(g: &Gfx, r: D2D_RECT_F, on: f32, press: f32, c: D2D1_COLOR_F) {
+    let w = 14.0 + 4.0 * press;
+    let x = r.left + 3.0 + (SWITCH_W - 6.0 - w) * on;
+    g.fill_round(rect(x, r.top + 3.0, w, 14.0), 7.0, c);
+}
+
+/// The knob's colour on a track that's off: the text's on the dark themes, white on the light ones.
+fn knob_off(t: &Theme) -> u32 {
+    if t.dark { t.text } else { 0xFFFFFF }
+}
+
+/// A locked Looker Pro setting's switch (Settings, free Looker): off, its hover grey rather than the accent.
+pub fn locked_switch(g: &Gfx, r: D2D_RECT_F, hover: f32) {
     let t = theme::t();
-    let fg = frame(g, r, 6.0, Kind::Toggle(on), s);
-    let sw = rect(r.left + 9.0, g.snap(r.top + (r.bottom - r.top - 22.0) / 2.0), 22.0, 22.0);
-    // The colour alone, as VEIL's screenshot app's swatches (no accent dot).
-    match colour {
-        Some(c) => {
-            g.fill_round(sw, 5.0, rgb(c));
-            stroke(g, sw, 5.0, rgba(t.ink, 0.22));
-        }
-        None => g.outline_round(sw, 5.0, rgba(t.ink, 0.55), 1.5),
+    let r = snapped(g, r);
+    g.fill_round(r, 10.0, track_fill(t, 0.5 * hover));
+    switch_knob(g, r, 0.0, 0.0, mix(knob_off(t), t.label, 0.5 - 0.3 * hover));
+}
+
+/// The track of a switch: off, `track_fill`; on, the accent (a touch lighter hovered, deeper pressed), `on` 0..1.
+fn switch_track(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State, press: f32, t: &Theme) {
+    let off = track_fill(t, s.hover + (2.0 - s.hover) * press);
+    if on < 1.0 {
+        g.fill_round(r, 10.0, off);
     }
-    label(g, name, &g.fonts.body, rect(sw.right + 10.0, r.top, (r.right - sw.right - 14.0).max(0.0), r.bottom - r.top), fg, Align::Left);
+    if on > 0.0 {
+        let up = mix(t.accent, 0xFFFFFF, 0.14 * s.hover);
+        let down = mix(t.accent, 0x000000, 0.16);
+        let acc = D2D1_COLOR_F { r: up.r + (down.r - up.r) * press, g: up.g + (down.g - up.g) * press, b: up.b + (down.b - up.b) * press, a: on };
+        g.fill_round(r, 10.0, acc);
+    }
+}
+
+/// A Looker Pro setting's switch with Pro on: on, its track is the Looker Pro button's beam
+/// colours across it (`stops`, left to right, from `beam::Beam::switch_stops`) rather than the accent; off, as
+/// any switch.
+pub fn pro_toggle_switch(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State, press: f32, stops: &[u32]) {
+    let t = theme::t();
+    let r = snapped(g, r);
+    if on < 1.0 {
+        g.fill_round(r, 10.0, track_fill(t, s.hover + (2.0 - s.hover) * press));
+    }
+    if on > 0.0 && stops.len() > 1 {
+        let last = (stops.len() - 1) as f32;
+        let st: Vec<(f32, D2D1_COLOR_F)> = stops.iter().enumerate().map(|(i, &c)| (i as f32 / last, faded(mix(c, 0xFFFFFF, 0.16 * s.hover), on))).collect();
+        g.fill_gradient_round(r, 10.0, true, &st);
+    }
+    let knob = mix(knob_off(t), 0xFFFFFF, on);
+    switch_knob(g, r, on, press, knob);
+}
+
+/// A switch's track and knob in `r` (36 x 20), `on` eased 0..1 so the knob slides and the track fills: off, the
+/// track ink; on, the accent. No outline either way (the controls audit). `press` 0..1: the press
+/// eased in (`switch_knob`).
+pub fn toggle_switch(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State, press: f32) {
+    let t = theme::t();
+    let r = snapped(g, r);
+    switch_track(g, r, on, s, press, t);
+    let off = rgb(knob_off(t));
+    let onc = rgb(t.on_accent);
+    let c = D2D1_COLOR_F { r: off.r + (onc.r - off.r) * on, g: off.g + (onc.g - off.g) * on, b: off.b + (onc.b - off.b) * on, a: 1.0 };
+    switch_knob(g, r, on, press, c);
 }
 
 /// A boxed button with a glyph before its label, both centred (an empty label: just the glyph).
@@ -1499,8 +2284,12 @@ pub const TOOLTIP_DELAY_MS: u32 = 550;
 /// A tooltip under (or above, near the bottom edge) an anchor rect, clamped into `bounds`.
 pub fn tooltip(g: &Gfx, text: &str, anchor: D2D_RECT_F, bounds: D2D_RECT_F) {
     let raised = theme::raised();
-    let w = (g.measure(&wide(text), &g.fonts.caption) + 16.0).ceil();
-    let h = 26.0;
+    // One line per `\n` (a drive's path, then its space), each centred, the box as wide as the widest.
+    let lines: Vec<&str> = text.split('\n').collect();
+    let widest = lines.iter().map(|l| g.measure(&wide(l), &g.fonts.caption)).fold(0.0f32, f32::max);
+    let w = (widest + 16.0).ceil();
+    const LINE_H: f32 = 17.0;
+    let h = 26.0 + LINE_H * (lines.len() - 1) as f32;
     let mut x = (anchor.left + anchor.right) / 2.0 - w / 2.0;
     let mut y = anchor.bottom + 6.0;
     if y + h > bounds.bottom - 4.0 {
@@ -1508,14 +2297,47 @@ pub fn tooltip(g: &Gfx, text: &str, anchor: D2D_RECT_F, bounds: D2D_RECT_F) {
     }
     x = x.clamp(bounds.left + 4.0, (bounds.right - w - 4.0).max(bounds.left + 4.0));
     let r = rect(g.snap(x), g.snap(y), w, h);
-    g.fill_round(r, 5.0, rgb(raised.popup));
-    stroke(g, r, 5.0, rgb(raised.divider));
-    label(g, text, &g.fonts.caption, r, rgb(raised.text), Align::Center);
+    g.fill_round(r, CONTROL_R, rgb(raised.popup));
+    stroke(g, r, CONTROL_R, rgb(raised.divider));
+    for (i, l) in lines.iter().enumerate() {
+        let top = r.top + 4.0 + LINE_H * i as f32;
+        let fg = if i == 0 { raised.text } else { raised.label };
+        label(g, l, &g.fonts.caption, rect(r.left, top, w, h - 8.0 - LINE_H * (lines.len() - 1) as f32), rgb(fg), Align::Center);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_caret_back_in_its_box_starts_solid() {
+        let blinks = !matches!(unsafe { windows::Win32::UI::WindowsAndMessaging::GetCaretBlinkTime() }, 0 | u32::MAX);
+        assert_eq!(caret_fx(7, 10.0, 0.0).1, 1.0);
+        // Drawn every frame, it goes on fading: 0.9 s in, it's part-way through.
+        let mut a = 1.0;
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            a = caret_fx(7, 10.0, 0.0).1;
+        }
+        if blinks {
+            assert!(a < 1.0, "fading by now: {a}");
+        }
+        // Not drawn for a while (the box lost the keys), then drawn again: solid.
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert_eq!(caret_fx(7, 10.0, 0.0).1, 1.0);
+    }
+
+    #[test]
+    fn a_streak_ends_with_its_box() {
+        caret_fx(8, 10.0, 0.0);
+        caret_typed();
+        caret_fx(8, 40.0, 0.0);
+        assert!(caret_trail_moving(), "typing leaves a streak");
+        // The box closes: its caret isn't drawn again, and no more frames are asked for.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!caret_trail_moving());
+    }
 
     #[test]
     fn hits_prefer_the_topmost() {

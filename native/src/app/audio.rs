@@ -1,12 +1,13 @@
-//! An audio file on screen, after VEIL Transient's waveform tab: the cover large (or a placeholder), the title and who
-//! made it under it, and the waveform below across the photo's area, above the controls bar (app/video.rs, which
-//! plays it through `Engine::Audio`).
+//! An audio file on screen, after VEIL Transient's waveform tab: the cover large (or a placeholder), the title, who made
+//! it and the format under it, and the waveform below across the photo's area, above the video player's own bar at
+//! the bottom (app/video.rs, which plays it through `Engine::Audio`).
 //!
 //! The waveform (waveform.rs fills it in as it reads): one lane per channel, each the min/max envelope mirrored about
 //! its centre with the RMS inside it, what's played in the accent; a ruler of times above, the playhead, a ghost
 //! line where the pointer is. A click seeks; a drag marks a region, which then loops; Ctrl+wheel zooms about the
 //! pointer, Shift+wheel pans, a scrollbar shows where the view is while zoomed in, and the view follows the playhead.
-//! The Spectrogram toggle swaps the lanes for the spectrogram (log frequency, the channels mixed).
+//! It's off until turned on (`Settings::audio_graph`: the bar's Settings menu or Settings > Video and audio), the
+//! cover alone then; the menu's Spectrogram swaps the lanes for the spectrogram (log frequency, the channels mixed).
 
 use std::sync::Mutex;
 
@@ -17,8 +18,14 @@ use super::video::Engine;
 use super::*;
 use crate::waveform::{BINS, FFT, Scan};
 
-/// Off the photo area's edges.
+/// Off the photo area's top.
 const PAD: f32 = 24.0;
+/// Off its sides: the player bar's margin, so the lanes line up with the bar under them.
+const BAR_MARGIN: f32 = 12.0;
+/// The lines under the cover: the title, who made it, and the format with the loudness.
+const TITLE_H: f32 = 26.0;
+const BYLINE_H: f32 = 20.0;
+const FORMAT_H: f32 = 18.0;
 /// The row above the ruler (the region, the zoom, the mode toggle), the ruler, and the scrollbar under the lanes.
 const ROW_H: f32 = 26.0;
 const RULER_H: f32 = 20.0;
@@ -89,6 +96,8 @@ struct Layout {
     /// The cover's square, and the text block under it (title, byline, format line).
     art: D2D_RECT_F,
     title: D2D_RECT_F,
+    /// The waveform or spectrogram is up (`Settings::audio_graph`); the rects below are only used then.
+    graph: bool,
     row: D2D_RECT_F,
     ruler: D2D_RECT_F,
     lanes: D2D_RECT_F,
@@ -108,11 +117,6 @@ fn ruler_label(secs: f64, step: f64) -> String {
 }
 
 /// "1:05.42": a position to the hundredth.
-/// The audio bar's clock: "3:19.400".
-pub(super) fn precise_us(us: i64) -> String {
-    precise(us.max(0) as f64 / 1e6)
-}
-
 fn precise(secs: f64) -> String {
     let secs = secs.max(0.0);
     let h = (secs / 3600.0).floor() as i64;
@@ -157,7 +161,9 @@ impl AudioView {
 impl App {
     /// After every navigation and before each frame: an audio file on screen gets its view (and scan).
     pub(super) fn prepare_audio(&mut self, g: &Gfx) {
-        let want = self.video.as_ref().filter(|v| v.audio && self.placeholder.is_none()).map(|v| v.path.clone());
+        // The scan reads in a decode host's session (mediahost.rs); a file that already crashed one is refused.
+        let vouched = self.host_vouches() != Some(false);
+        let want = self.video.as_ref().filter(|v| v.audio && self.placeholder.is_none() && vouched).map(|v| v.path.clone());
         if self.audio_view.as_ref().map(|a| &a.path) != want.as_ref() {
             self.audio_view = want.map(|path| AudioView {
                 scan: Scan::start(&path, None),
@@ -192,6 +198,7 @@ impl App {
         };
         let max = g.max_bitmap_size();
         let accent = theme::t().accent;
+        let graph = self.settings.audio_graph;
         let Some(a) = self.audio_view.as_mut() else { return };
         if let Some(bytes) = cover {
             a.art_asked = true;
@@ -201,16 +208,8 @@ impl App {
                 std::thread::Builder::new()
                     .name("audio-cover".into())
                     .spawn(move || {
-                        let r = (|| {
-                            unsafe {
-                                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-                            }
-                            let f: windows::Win32::Graphics::Imaging::IWICImagingFactory =
-                                unsafe { CoCreateInstance(&windows::Win32::Graphics::Imaging::CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER) }.map_err(|e| e.message().to_string())?;
-                            let d = crate::imaging::audio::decode_cover(&f, &bytes, 1600, 1600)?;
-                            let px = d.frames.into_iter().next().ok_or("no picture")?.pixels;
-                            Ok((d.width, d.height, px))
-                        })();
+                        // Decoded in a decode host (decodehost.rs).
+                        let r = crate::decodehost::cover(&bytes);
                         if let Ok(mut s) = j.lock() {
                             *s = Some(r);
                         }
@@ -245,7 +244,7 @@ impl App {
         {
             let d = a.scan.data();
             let cols = d.columns();
-            if a.mode == Mode::Spectrum && cols > 0 {
+            if a.mode == Mode::Spectrum && graph && cols > 0 {
                 let want_w = {
                     let est = if d.hop > 0 { ((d.total().max(0) as usize).saturating_sub(FFT) / d.hop + 2).max(cols) } else { cols };
                     est.min(max as usize).max(1)
@@ -312,9 +311,14 @@ impl App {
         }
     }
 
-    /// The scan is still reading, or the cover is on its way: draw again next vsync.
+    /// A drag on the waveform: draw again next vsync.
     pub(super) fn audio_animating(&self) -> bool {
-        self.audio_view.as_ref().is_some_and(|a| a.art_job.is_some() || !a.scan.data().done || a.drag.is_some())
+        self.audio_view.as_ref().is_some_and(|a| a.drag.is_some())
+    }
+
+    /// The scan is still reading, or the cover is on its way: looked at again on the poll timer (`TIMER_POLL`).
+    pub(super) fn audio_waiting(&self) -> bool {
+        self.audio_view.as_ref().is_some_and(|a| a.art_job.is_some() || !a.scan.data().done)
     }
 
     /// An audio file is up (its view draws instead of the still).
@@ -326,33 +330,37 @@ impl App {
         let a = self.audio_view.as_ref()?;
         let mut area = self.image_area();
         let w = area.right - area.left;
-        // Under the bar across the top (VEIL Transient's).
-        area.top += video::AUDIO_BAR_H + 12.0;
+        // Above the player's bar at the bottom, kept clear as a video keeps it (the band ends the bar's margin
+        // above it).
+        area.bottom += self.preview_pad() - video::bar_band(w);
+        area.top += PAD - 12.0;
         let h = area.bottom - area.top;
         if w < 120.0 || h < 120.0 {
             return None;
         }
         let has_art = a.art_px.is_some() || a.art_job.is_some();
+        let graph = self.settings.audio_graph;
         let lanes_share = if has_art { 0.34 } else { 0.5 };
         let wave_h = (h * lanes_share).clamp(110.0, if has_art { 300.0 } else { 380.0 }).min(h - 40.0);
-        let left = area.left + PAD;
-        let right = area.right - PAD;
-        let bottom = area.bottom - 4.0;
+        // Lined up with the bar's edges under it.
+        let left = area.left + (BAR_MARGIN - self.left_inset()).max(0.0);
+        let right = area.right - (BAR_MARGIN - self.right_inset()).max(0.0);
+        let bottom = area.bottom;
         let scroll = rect(left, bottom - SCROLL_H, right - left, SCROLL_H);
         let top = bottom - wave_h;
         let row = rect(left, top, right - left, ROW_H);
         let ruler = rect(left, row.bottom + 2.0, right - left, RULER_H);
         let lanes = D2D_RECT_F { left, top: ruler.bottom, right, bottom: scroll.top - SCROLL_GAP };
-        // The cover and the text under it, centred in what's left.
-        let text_h = 32.0;
-        let room = top - 16.0 - (area.top + 12.0);
+        // The cover and the text under it, centred in what's left: all of it with the waveform off.
+        let text_h = 12.0 + TITLE_H + BYLINE_H + FORMAT_H;
+        let room = if graph { top - 16.0 } else { bottom } - (area.top + 12.0);
         let side = if has_art { (room - text_h).min(right - left).min(560.0).max(0.0) } else { (room - text_h).clamp(0.0, 132.0) };
         let block = side + text_h;
         let y0 = area.top + 12.0 + ((room - block) / 2.0).max(0.0);
         let cx = (area.left + area.right) / 2.0;
         let art = rect(cx - side / 2.0, y0, side, side);
         let title = rect(left, art.bottom + 12.0, right - left, text_h - 12.0);
-        Some(Layout { art, title, row, ruler, lanes, scroll })
+        Some(Layout { art, title, graph, row, ruler, lanes, scroll })
     }
 
     /// The view's first frame and frames across, clamped to the file.
@@ -394,19 +402,19 @@ impl App {
         true
     }
 
-    /// The audio bar's two lines: the title (the tag, else the file's name), and who made it with the format
-    /// and the loudness.
-    pub(super) fn audio_title_lines(&self) -> (String, String) {
+    /// The lines under the cover: the title (the tag, else the file's name), who made it, and the format with the
+    /// loudness.
+    fn audio_title_lines(&self) -> (String, String, String) {
         let stem = self.current_path().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let mut parts = Vec::new();
-        let title = match self.player_ref().and_then(Engine::audio_ref) {
+        let (title, byline) = match self.player_ref().and_then(Engine::audio_ref) {
             Some(p) => {
                 if let Some(f) = p.facts.as_ref() {
                     parts.push(crate::imaging::audio::format_line(f));
                 }
-                if p.tags.title.is_empty() { stem } else { p.tags.title.clone() }
+                (if p.tags.title.is_empty() { stem } else { p.tags.title.clone() }, p.tags.byline())
             }
-            None => stem,
+            None => (stem, String::new()),
         };
         if let Some(loud) = self.audio_view.as_ref().and_then(|a| a.scan.data().loudness) {
             if let Some(i) = loud.integrated {
@@ -414,7 +422,7 @@ impl App {
             }
             parts.push(format!("Peak {:.1} dB", loud.peak).replace('-', "\u{2212}"));
         }
-        (title, parts.join("  \u{b7}  "))
+        (title, byline, parts.join("  \u{b7}  "))
     }
 
     /// Everything else, in the UI layer.
@@ -448,20 +456,27 @@ impl App {
                 g.text(&[0xEC4F], &g.fonts.hero_icons, l.art, rgb(t.placeholder), Align::Center);
             }
         }
-        let (_title, byline, mut _line) = match self.player_ref().and_then(Engine::audio_ref) {
-            Some(p) => {
-                let stem = self.current_path().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                let title = if p.tags.title.is_empty() { stem } else { p.tags.title.clone() };
-                (title, p.tags.byline(), p.facts.as_ref().map(crate::imaging::audio::format_line).unwrap_or_default())
-            }
-            None => (self.current_path().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), String::new(), String::new()),
-        };
+        let (title, byline, format) = self.audio_title_lines();
         let tr = l.title;
+        let tw = tr.right - tr.left;
+        let mut y = tr.top;
+        g.text(&wide(&title), &g.fonts.title, rect(tr.left, y, tw, TITLE_H), rgb(t.text), Align::Center);
+        y += TITLE_H;
         if !byline.is_empty() {
-            g.text(&wide(&byline), &g.fonts.body, rect(tr.left, tr.top, tr.right - tr.left, 18.0), rgb(t.label), Align::Center);
+            g.text(&wide(&byline), &g.fonts.body, rect(tr.left, y, tw, BYLINE_H), rgb(t.label), Align::Center);
+            y += BYLINE_H;
+        }
+        if !format.is_empty() {
+            g.text_tabular(&wide(&format), &g.fonts.caption, rect(tr.left, y, tw, FORMAT_H), rgb(t.label), Align::Center);
         }
 
-        // The row: the region (with a clear button) or the zoom on the left, the mode on the right.
+        // The cover alone until the waveform is turned on (the bar's Settings menu, or Settings).
+        if !l.graph {
+            return;
+        }
+
+        // The row: the region (with a clear button) or the zoom. Waveform or Spectrogram is picked in the bar's
+        // Settings menu (2026-12-15; it was a pair of buttons at this row's right).
         let (mode, region_drag) = match self.audio_view.as_ref() {
             Some(a) => (a.mode, match a.drag {
                 Some(Drag::Select { from, to }) => Some((from.min(to), from.max(to))),
@@ -470,20 +485,7 @@ impl App {
             None => return,
         };
         let region = region_drag.or_else(|| self.player_ref().and_then(Engine::audio_ref).and_then(|p| p.region()).map(|(a, b)| (a as f64, b as f64)));
-        let labels = ["Waveform", "Spectrogram"];
-        let mut right = l.row.right;
-        for (i, label) in labels.iter().enumerate().rev() {
-            let bw = (g.measure(&wide(label), &g.fonts.caption) + 20.0).ceil();
-            right -= bw;
-            let r = rect(right, l.row.top + 1.0, bw, ROW_H - 2.0);
-            right -= 4.0;
-            let id = Hit::AudioMode(i as u8);
-            self.hits.add(id, r);
-            let on = (i == 0) == (mode == Mode::Wave);
-            let st = self.state(id, true);
-            let fg = ui::button_frame(g, r, ui::Kind::Toggle(on), &st);
-            g.text(&wide(label), &g.fonts.caption, r, fg, Align::Center);
-        }
+        let right = l.row.right;
         let left_text = if let Some((a, b)) = region {
             let text = format!("Loop  {} \u{2013} {}  ({:.2} s)", precise(a / rate), precise(b / rate), (b - a) / rate);
             let tw = g.measure_tabular(&wide(&text), &g.fonts.caption).ceil();
@@ -532,6 +534,9 @@ impl App {
         // Where it's heard (or where the seek bar's held).
         let pos = self.video.as_ref().map(|v| v.position()).zip(self.player_ref()).map(|(us, p)| if p.at_end() { total as f64 } else { us as f64 * rate / 1e6 });
         let played_x = pos.map_or(l.lanes.left, |p| x_of(p).clamp(l.lanes.left, l.lanes.right));
+        // How soon the playhead moves a pixel here (`audio_due`).
+        let us_per_px = span.max(1e-9) / rate.max(1.0) * 1e6 / (lw as f64 * self.scale() as f64);
+        self.audio_pace.set(self.video.as_ref().map(|v| (v.position(), us_per_px)));
 
         let lanes_r = l.lanes;
         g.push_clip(lanes_r);
@@ -873,21 +878,33 @@ impl App {
         self.invalidate();
     }
 
-    pub(super) fn set_audio_mode(&mut self, i: u8) {
+    /// Waveform (0) or Spectrogram (1) from the bar's Settings menu: that one under the cover, or none when it's
+    /// the one already up.
+    pub(super) fn toggle_audio_graph(&mut self, i: u8) {
         let spectrum = i == 1;
+        let off = self.settings.audio_graph && self.settings.audio_spectrum == spectrum;
         if let Some(a) = self.audio_view.as_mut() {
             a.mode = if spectrum { Mode::Spectrum } else { Mode::Wave };
+            a.drag = None;
         }
-        if self.settings.audio_spectrum != spectrum {
-            self.settings.audio_spectrum = spectrum;
-            settings::save(&self.settings);
-        }
+        self.settings.audio_graph = !off;
+        self.settings.audio_spectrum = spectrum;
+        settings::save(&self.settings);
         self.invalidate();
+    }
+
+    /// The bar's Settings menu's (and the right-click menu's) Waveform and Spectrogram, for an audio file.
+    pub(super) fn audio_graph_entries(&self) -> Vec<ui::Entry<menus::Action>> {
+        if !self.audio_shown() {
+            return Vec::new();
+        }
+        let (on, spectrum) = (self.settings.audio_graph, self.settings.audio_spectrum);
+        vec![menus::check(menus::Action::AudioGraph(0), "Waveform", on && !spectrum), menus::check(menus::Action::AudioGraph(1), "Spectrogram", on && spectrum)]
     }
 
     /// The waveform's keys: Escape drops the region; Ctrl+plus/minus zoom about the playhead, Ctrl+0 shows it all.
     pub(super) fn audio_key(&mut self, vk: VIRTUAL_KEY, ctrl: bool) -> bool {
-        if !self.audio_shown() {
+        if !self.audio_shown() || !self.settings.audio_graph {
             return false;
         }
         match vk {

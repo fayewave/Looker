@@ -14,6 +14,8 @@ const MAX_SCALE_FACTOR: f64 = 32.0;
 const MAX_ACTUAL_FACTOR: f64 = 256.0;
 const MIN_VISIBLE_FRACTION: f64 = 0.2;
 const ANIM_MS: f64 = 160.0;
+/// A wheel scroll's glide: the explorer list's (app/explorer.rs SCROLL_MS) and its curve, `motion::ease_out`.
+const GLIDE_MS: f64 = crate::motion::SCROLL_MS as f64;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode {
@@ -39,6 +41,8 @@ pub struct View {
     target: Pose,
     from: Pose,
     anim_start: Option<Instant>,
+    /// The animation running is a wheel scroll's glide (`glide`), not a zoom or fit.
+    gliding: bool,
     /// The part of the content that fit and centre refer to instead of all of it: a PDF is one wide strip of
     /// pages, and fitting means fitting the current page. Pan and clamp still use the whole content, so the
     /// neighbouring pages stay reachable. `None` = the whole content (every image).
@@ -79,6 +83,7 @@ impl View {
             target: Pose { scale: 1.0, x: 0.0, y: 0.0 },
             from: Pose::default(),
             anim_start: None,
+            gliding: false,
             focus: None, upscale: false,
         }
     }
@@ -148,9 +153,32 @@ impl View {
         }
     }
 
-    /// The content x under the middle of the view, once settled (which page the view is on).
-    pub fn center_content_x(&self) -> f64 {
-        (self.vw / 2.0 - self.target.x) / self.target.scale
+    /// Brings content rect `r` into view, gliding: on each axis it's partly outside, centred on it there (a find's
+    /// match). Nothing moves when it's already in view.
+    pub fn show(&mut self, r: Rect) {
+        if !self.has_content() {
+            return;
+        }
+        let s = self.target.scale;
+        let (x0, y0) = (self.target.x + r.x * s, self.target.y + r.y * s);
+        let out_x = x0 < 0.0 || x0 + r.w * s > self.vw;
+        let out_y = y0 < 0.0 || y0 + r.h * s > self.vh;
+        if !out_x && !out_y {
+            return;
+        }
+        self.begin_anim();
+        if out_x {
+            self.target.x = self.vw / 2.0 - (r.x + r.w / 2.0) * s;
+        }
+        if out_y {
+            self.target.y = self.vh / 2.0 - (r.y + r.h / 2.0) * s;
+        }
+        self.clamp_offset_by(true);
+    }
+
+    /// The content y under the middle of the view, once settled (which page of a document the view is on).
+    pub fn center_content_y(&self) -> f64 {
+        (self.vh / 2.0 - self.target.y) / self.target.scale
     }
 
     pub fn clear(&mut self) {
@@ -175,6 +203,32 @@ impl View {
     fn begin_anim(&mut self) {
         self.from = self.current_pose();
         self.anim_start = Some(Instant::now());
+        self.gliding = false;
+    }
+
+    /// A wheel scroll: moves by (dx, dy) gliding there as the app's lists do. A notch mid-glide adds to where the
+    /// glide is going, so a fast spin runs on smoothly.
+    pub fn glide(&mut self, dx: f64, dy: f64) {
+        if !self.has_content() {
+            return;
+        }
+        let now = self.current_pose();
+        let mut to = if self.anim_start.is_some() && self.gliding { self.target } else { now };
+        to.x += dx;
+        to.y += dy;
+        self.from = now;
+        self.target = to;
+        self.clamp_offset_by(true);
+        if crate::motion::enabled() {
+            self.anim_start = Some(Instant::now());
+            self.gliding = true;
+        } else {
+            self.anim_start = None;
+        }
+    }
+
+    fn anim_ms(&self) -> f64 {
+        if self.gliding { GLIDE_MS } else { ANIM_MS }
     }
 
     pub fn fit(&mut self) {
@@ -248,8 +302,9 @@ impl View {
     pub fn frame(&mut self) -> Rect {
         let p = self.current_pose();
         if let Some(t0) = self.anim_start {
-            if t0.elapsed().as_secs_f64() * 1000.0 >= ANIM_MS {
+            if t0.elapsed().as_secs_f64() * 1000.0 >= self.anim_ms() {
                 self.anim_start = None;
+                self.gliding = false;
             }
         }
         Rect { x: p.x, y: p.y, w: self.cw * p.scale, h: self.ch * p.scale }
@@ -263,8 +318,8 @@ impl View {
 
     fn current_pose(&self) -> Pose {
         let Some(t0) = self.anim_start else { return self.target };
-        let t = (t0.elapsed().as_secs_f64() * 1000.0 / ANIM_MS).min(1.0);
-        let k = ease_out_cubic(t);
+        let t = (t0.elapsed().as_secs_f64() * 1000.0 / self.anim_ms()).min(1.0);
+        let k = if self.gliding { crate::motion::scroll_ease(t as f32) as f64 } else { ease_out_cubic(t) };
         // Interpolate the scale geometrically and the offsets so the anchored point stays put mid-flight.
         let (a, b) = (self.from, self.target);
         let scale = a.scale * (b.scale / a.scale).powf(k);
@@ -377,27 +432,45 @@ mod tests {
 
     #[test]
     fn a_page_strip_fits_and_turns_by_its_focus() {
-        // Three Letter pages side by side; the view fits page 1 (at 100%: the viewport is big enough).
+        // Three Letter pages top to bottom; the view fits page 1 (at 100%: the viewport is big enough).
         let l = crate::pages::Layout::compute(&[(816.0, 1056.0); 3]);
         let mut v = View::new();
         v.reset(1600.0, 1200.0, l.width, l.height, 1.0, Some(l.pages[0]));
         let r = v.target_rect();
-        assert!((r.x - (1600.0 - 816.0) / 2.0).abs() < 1e-9, "page 1 centred, not the strip");
+        assert!((r.y - (1200.0 - 1056.0) / 2.0).abs() < 1e-9, "page 1 centred, not the strip");
         assert!(v.at_fit_position());
-        assert_eq!(l.page_at(v.center_content_x()), 0);
+        assert_eq!(l.page_at(v.center_content_y()), 0);
         v.set_focus(Some(l.pages[2]), true);
-        assert_eq!(l.page_at(v.center_content_x()), 2);
+        assert_eq!(l.page_at(v.center_content_y()), 2);
         assert!(v.at_fit_position());
         // Panned onto page 2 by hand: the focus follows without moving the view, and the next double-click
         // fits that page instead of jumping to 100%. (The page turn glides; a pan starts from where the
         // glide is, so let it land first.)
         v.anim_start = None;
-        v.pan(848.0, 0.0);
-        let x = v.target_rect().x;
-        assert_eq!(l.page_at(v.center_content_x()), 1);
+        v.pan(0.0, 1088.0);
+        let y = v.target_rect().y;
+        assert_eq!(l.page_at(v.center_content_y()), 1);
         v.set_focus(Some(l.pages[1]), false);
-        assert_eq!(v.target_rect().x, x);
+        assert_eq!(v.target_rect().y, y);
         assert!(v.at_fit_position());
+    }
+
+    #[test]
+    fn wheel_glides_add_up() {
+        let l = crate::pages::Layout::compute(&[(816.0, 1056.0); 3]);
+        let mut v = View::new();
+        v.reset(1600.0, 1200.0, l.width, l.height, 1.0, Some(l.pages[0]));
+        v.anim_start = None;
+        let y0 = v.target_rect().y;
+        v.glide(0.0, -60.0);
+        v.glide(0.0, -60.0); // a second notch mid-glide goes on from where the first was heading
+        assert_eq!(v.target_rect().y, y0 - 120.0);
+        if crate::motion::enabled() {
+            assert!(v.animating());
+            assert!(v.frame().y > y0 - 120.0, "not there at once");
+        }
+        v.anim_start = None;
+        assert_eq!(v.frame().y, y0 - 120.0);
     }
 
     #[test]

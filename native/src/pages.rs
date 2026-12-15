@@ -1,5 +1,6 @@
-//! Multi-page documents (PDF), the C# `PdfLayout` / `PdfPageSet` pair: the pages laid out as one horizontal
-//! strip, and a thread that renders the pages the viewport draws, one at a time.
+//! Multi-page documents (PDF, Word, PowerPoint), the C# `PdfLayout` / `PdfPageSet` pair: the pages laid out as one column, top
+//! to bottom (side by side until 2026-11-30, the author: scroll down through a document as in a PDF reader), and a thread
+//! that renders the pages the viewport draws, one at a time.
 //!
 //! The strip is the "image" the zoom works on and one page is its focus (see `View::set_focus`). Only pages
 //! that are actually drawn get rasterized (a 300-page file must not cost 300 bitmaps), and a bounded number
@@ -33,33 +34,33 @@ const MAX_RESIDENT: usize = 12;
 pub struct Layout {
     /// One rect per page, in strip coordinates (page pixels).
     pub pages: Vec<Rect>,
-    /// Every page plus the gaps between them.
+    /// The widest page.
     pub width: f64,
-    /// The tallest page.
+    /// Every page plus the gaps between them.
     pub height: f64,
     pub max_w: f64,
     pub max_h: f64,
 }
 
 impl Layout {
-    /// Pages left to right in reading order, each centred vertically on the tallest.
+    /// Pages top to bottom in reading order, each centred across on the widest.
     pub fn compute(sizes: &[(f32, f32)]) -> Layout {
         let sane = |v: f32| if v.is_finite() && v > 0.0 { v as f64 } else { 1.0 };
         let max_w = sizes.iter().map(|s| sane(s.0)).fold(1.0, f64::max);
         let max_h = sizes.iter().map(|s| sane(s.1)).fold(1.0, f64::max);
         let mut pages = Vec::with_capacity(sizes.len());
-        let mut x = 0.0;
+        let mut y = 0.0;
         for (i, &(w, h)) in sizes.iter().enumerate() {
             let (w, h) = (sane(w), sane(h));
-            pages.push(Rect { x, y: (max_h - h) / 2.0, w, h });
-            x += w + if i + 1 < sizes.len() { GAP } else { 0.0 };
+            pages.push(Rect { x: (max_w - w) / 2.0, y, w, h });
+            y += h + if i + 1 < sizes.len() { GAP } else { 0.0 };
         }
-        Layout { pages, width: x.max(1.0), height: max_h, max_w, max_h }
+        Layout { pages, width: max_w, height: y.max(1.0), max_w, max_h }
     }
 
-    /// The page whose centre is nearest `x` (strip coordinates).
-    pub fn page_at(&self, x: f64) -> usize {
-        let d = |r: &Rect| (r.x + r.w / 2.0 - x).abs();
+    /// The page whose centre is nearest `y` (strip coordinates).
+    pub fn page_at(&self, y: f64) -> usize {
+        let d = |r: &Rect| (r.y + r.h / 2.0 - y).abs();
         (0..self.pages.len()).min_by(|&a, &b| d(&self.pages[a]).total_cmp(&d(&self.pages[b]))).unwrap_or(0)
     }
 
@@ -107,6 +108,8 @@ struct Queue {
     wanted: Vec<Request>,
     /// The page being rendered now (a fresh `want` doesn't ask for it twice).
     running: Option<(Key, usize)>,
+    /// Its window closed: the worker ends.
+    quit: bool,
 }
 
 struct Shared {
@@ -126,7 +129,7 @@ const IDLE_CLOSE: Duration = Duration::from_secs(3);
 impl Renderer {
     pub fn start(hwnd: HWND) -> Renderer {
         let shared = Arc::new(Shared {
-            queue: Mutex::new(Queue { wanted: Vec::new(), running: None }),
+            queue: Mutex::new(Queue { wanted: Vec::new(), running: None, quit: false }),
             wake: Condvar::new(),
             results: Mutex::new(Vec::new()),
             hwnd: hwnd.0 as isize,
@@ -153,18 +156,44 @@ impl Renderer {
     }
 }
 
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        self.shared.queue.lock().unwrap().quit = true;
+        self.shared.wake.notify_all();
+    }
+}
+
+/// A document the page thread has open.
+enum Doc {
+    Pdf(windows::Data::Pdf::PdfDocument),
+    /// A Word document or a presentation, laid out by Looker.
+    Office(crate::imaging::OfficeDoc),
+}
+
+impl Doc {
+    fn open(path: &std::path::Path) -> Option<Doc> {
+        match crate::imaging::OfficeDoc::open(path) {
+            Some(d) => d.ok().map(Doc::Office),
+            None => crate::imaging::pdf::open(path).ok().map(Doc::Pdf),
+        }
+    }
+}
+
 fn worker(s: &Shared) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
     let factory: Option<IWICImagingFactory> = unsafe { CoCreateInstance(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER).ok() };
     // The open document: consecutive pages of one file don't re-read it.
-    let mut open: Option<((PathBuf, u64), windows::Data::Pdf::PdfDocument)> = None;
+    let mut open: Option<((PathBuf, u64), Doc)> = None;
     loop {
         let req = {
             let mut q = s.queue.lock().unwrap();
             q.running = None;
             loop {
+                if q.quit {
+                    return;
+                }
                 if !q.wanted.is_empty() {
                     let r = q.wanted.remove(0);
                     q.running = Some((r.key.clone(), r.page));
@@ -179,10 +208,11 @@ fn worker(s: &Shared) {
         };
         let file = (req.key.path.clone(), req.key.stamp);
         if open.as_ref().is_none_or(|(f, _)| *f != file) {
-            open = crate::imaging::pdf::open(&req.key.path).ok().map(|d| (file, d));
+            open = Doc::open(&req.key.path).map(|d| (file, d));
         }
         let result = match (&factory, &open) {
-            (Some(f), Some((_, doc))) => crate::imaging::pdf::render(f, doc, req.page as u32, req.w, req.h),
+            (Some(f), Some((_, Doc::Pdf(doc)))) => crate::imaging::pdf::render(f, doc, req.page as u32, req.w, req.h),
+            (Some(f), Some((_, Doc::Office(doc)))) => doc.render(f, req.page, req.w, req.h),
             (None, _) => Err("WIC is unavailable".into()),
             (_, None) => Err("the document didn't open".into()),
         };
@@ -201,21 +231,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pages_run_left_to_right_centred_on_the_tallest() {
+    fn pages_run_top_to_bottom_centred_on_the_widest() {
         let l = Layout::compute(&[(816.0, 1056.0), (1056.0, 816.0), (400.0, 600.0)]);
-        assert_eq!(l.pages[0], Rect { x: 0.0, y: 0.0, w: 816.0, h: 1056.0 });
-        assert_eq!(l.pages[1], Rect { x: 848.0, y: 120.0, w: 1056.0, h: 816.0 });
-        assert_eq!(l.pages[2].x, 848.0 + 1056.0 + GAP);
-        assert_eq!(l.width, 848.0 + 1056.0 + GAP + 400.0);
-        assert_eq!(l.height, 1056.0);
+        assert_eq!(l.pages[0], Rect { x: 120.0, y: 0.0, w: 816.0, h: 1056.0 });
+        assert_eq!(l.pages[1], Rect { x: 0.0, y: 1056.0 + GAP, w: 1056.0, h: 816.0 });
+        assert_eq!(l.pages[2].y, 1056.0 + GAP + 816.0 + GAP);
+        assert_eq!(l.height, 1056.0 + GAP + 816.0 + GAP + 600.0);
+        assert_eq!(l.width, 1056.0);
         assert_eq!(l.max_edge(), 1056.0);
     }
 
     #[test]
     fn a_broken_page_still_gets_a_slot() {
         let l = Layout::compute(&[(f32::NAN, 0.0), (100.0, 100.0)]);
-        assert_eq!(l.pages[0].w, 1.0);
-        assert_eq!(l.pages[1].x, 1.0 + GAP);
+        assert_eq!(l.pages[0].h, 1.0);
+        assert_eq!(l.pages[1].y, 1.0 + GAP);
     }
 
     #[test]

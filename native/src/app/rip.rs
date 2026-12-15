@@ -1,6 +1,7 @@
 //! Rip DVD , VLC's Convert/Save for a disc: the explorer's menu on a DVD drive or a folder
-//! holding VIDEO_TS offers it. The disc is read on a file-op thread (`dvd::open`, plus the copy-protection check:
-//! Looker rips only unprotected discs), then a dialog picks the title, the format (MKV with every track copied,
+//! holding VIDEO_TS offers it. The disc is read on a file-op thread (`dvd::open`, then `dvd::prepare`: a
+//! copy-protected disc in a drive is decrypted through a libdvdcss the user added, `dvdcss.rs`; with none added a
+//! dialog offers to choose the file, then reads the disc again), then a dialog picks the title, the format (MKV with every track copied,
 //! or MP4 with H.264 + AAC) and the file name; the rip runs on its own thread into the Videos folder while a pill
 //! at the bottom left shows its progress, with Cancel.
 
@@ -45,21 +46,24 @@ impl App {
         }
         self.show_toast("Reading the DVD\u{2026}", false);
         fileops::spawn(self.hwnd, false, move || {
-            let r = dvd::open(&path).map_err(|e| e.to_string()).and_then(|d| {
-                let main = d.titles.iter().max_by_key(|t| t.duration_ms).expect("open returns titles");
-                match dvd::scrambled(&d, main) {
-                    Ok(false) => Ok(Box::new(d)),
-                    Ok(true) => Err(dvd::PROTECTED.to_string()),
-                    Err(e) => Err(format!("Couldn't read the DVD: {e}")),
-                }
+            let result = dvd::open(&path).map_err(|e| e.to_string()).and_then(|mut d| {
+                dvd::prepare(&mut d, crate::dvdcss::library())?;
+                Ok(Box::new(d))
             });
-            Done::DvdOpened(r)
+            Done::DvdOpened { path, result }
         });
     }
 
-    pub(super) fn on_dvd_opened(&mut self, r: Result<Box<Disc>, String>) {
+    pub(super) fn on_dvd_opened(&mut self, path: PathBuf, r: Result<Box<Disc>, String>) {
         let disc = match r {
             Ok(d) => *d,
+            Err(e) if e == dvd::PROTECTED => {
+                let body = "Looker can rip it with libdvdcss, a decryption library you add yourself. Choose your 64-bit libdvdcss-2.dll and Looker keeps a copy for next time.";
+                let buttons = vec![DialogButton::new("Choose file\u{2026}", Choice::Confirm), DialogButton::new("Cancel", Choice::Cancel)];
+                let d = Dialog::new("This DVD is copy-protected".into(), body.into(), buttons, 0, false);
+                self.open_dialog_ui(DialogKind::DvdNeedsCss(path), d);
+                return;
+            }
             Err(e) => {
                 self.notice("Can't rip this DVD", e);
                 return;
@@ -166,6 +170,39 @@ impl App {
         }
     }
 
+    /// Picks the user's libdvdcss and adds it (Settings' Choose file…, or a protected disc's dialog, which then
+    /// reads `then` again).
+    pub(super) fn choose_dvdcss(&mut self, then: Option<PathBuf>) {
+        use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+        let picked = unsafe {
+            let Ok(dlg) = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) else { return };
+            let filters = [COMDLG_FILTERSPEC { pszName: w!("libdvdcss"), pszSpec: w!("*.dll") }];
+            let _ = dlg.SetFileTypes(&filters);
+            let _ = dlg.SetTitle(w!("Choose libdvdcss-2.dll"));
+            if dlg.Show(Some(self.hwnd)).is_err() {
+                return;
+            }
+            let Ok(item) = dlg.GetResult() else { return };
+            let Ok(name) = item.GetDisplayName(SIGDN_FILESYSPATH) else { return };
+            let path = PathBuf::from(name.to_string().unwrap_or_default());
+            CoTaskMemFree(Some(name.0 as _));
+            path
+        };
+        match crate::dvdcss::add(&picked) {
+            Ok(version) => {
+                self.show_toast(match version {
+                    Some(v) => format!("Added libdvdcss {v}"),
+                    None => "Added libdvdcss".into(),
+                }, false);
+                if let Some(p) = then {
+                    self.open_dvd(p);
+                }
+            }
+            Err(e) => self.notice("Couldn't add libdvdcss", e),
+        }
+        self.invalidate();
+    }
+
     /// A message with OK.
     pub(super) fn notice(&mut self, title: &str, body: String) {
         let d = Dialog::new(title.into(), body, vec![DialogButton::new("OK", Choice::Cancel)], 0, false);
@@ -200,7 +237,8 @@ impl App {
         let tw = g.measure(&wide(text), &g.fonts.body).ceil().min(420.0);
         let bw = 72.0;
         let w = 16.0 + tw + 12.0 + bw + 8.0;
-        let pill = rect(16.0, g.snap(bottom - PILL_H), w, PILL_H);
+        // At the photo column's bottom left, where the status row now starts.
+        let pill = rect(self.column_span().0, g.snap(bottom - PILL_H), w, PILL_H);
         self.hits.add(pill_hit, pill);
         ui::shadow(g, pill, 8.0);
         g.fill_round(pill, 8.0, rgb(raised.popup));

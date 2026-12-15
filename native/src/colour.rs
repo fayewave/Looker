@@ -113,6 +113,12 @@ pub fn set(space: Space) -> bool {
     true
 }
 
+/// An output for `space` with a generation of its own: each window's decode pool keeps one (`decode::Pool::set_space`).
+pub fn output(space: Space) -> Arc<Output> {
+    let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
+    Arc::new(Output { space, generation })
+}
+
 pub fn describe(s: &Space) -> String {
     match s {
         Space::Srgb => "sRGB".into(),
@@ -313,7 +319,6 @@ pub fn srgb_to_linear(c: f32) -> f32 {
 }
 
 /// Linear 0..1 to sRGB-encoded.
-#[cfg(test)]
 pub fn srgb_encode(c: f32) -> f32 {
     if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
 }

@@ -22,6 +22,23 @@ use windows::core::{HSTRING, PCWSTR};
 use crate::folder::{Sort, SortField};
 use crate::format::is_supported;
 
+/// The date columns' old fixed width (a four-digit year with the time): a date column still at it was never sized
+/// by hand, and takes `date_width` (app/explorer.rs `adopt_view`).
+pub const DATE_W_STOCK: f32 = 156.0;
+static DATE_W: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// A date column's default width: its date format's, as the app last measured it (`set_date_width`), else the stock.
+pub fn date_width() -> f32 {
+    match DATE_W.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => DATE_W_STOCK,
+        b => f32::from_bits(b),
+    }
+}
+
+pub fn set_date_width(w: f32) {
+    DATE_W.store(w.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
 pub const WM_EXPLORER_LISTED: u32 = WM_APP + 7;
 pub const WM_EXPLORER_CHANGED: u32 = WM_APP + 8;
 /// The open photo's folder changed on disk (the viewer's own watcher).
@@ -32,11 +49,28 @@ pub const WM_SUBFOLDERS: u32 = WM_APP + 20;
 pub const WM_DIMENSIONS: u32 = WM_APP + 21;
 /// Rows dragged out of the window: Windows' own drag takes them (run after the mouse message that saw it).
 pub const WM_DRAG_OUT: u32 = WM_APP + 22;
+/// The drives with their labels, read off the UI thread (boxed `Vec<Row>`).
+pub const WM_DRIVES: u32 = WM_APP + 25;
 
 const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
 const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
 const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
+
+static SHOW_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The view menu's Hidden files (one setting for every folder, as Explorer's): read by every listing thread.
+pub fn set_show_hidden(on: bool) {
+    SHOW_HIDDEN.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Left out of a listing: hidden and system files unless Hidden files is on, and Windows' protected files
+/// (hidden *and* system: desktop.ini, Thumbs.db, $RECYCLE.BIN, System Volume Information) always, as Explorer
+/// does by default.
+pub fn left_out(attrs: u32) -> bool {
+    let hs = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
+    if SHOW_HIDDEN.load(std::sync::atomic::Ordering::Relaxed) { attrs & hs == hs } else { attrs & hs != 0 }
+}
 const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x40000;
 const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x400000;
 const DRIVE_REMOVABLE: u32 = 2;
@@ -76,6 +110,32 @@ pub enum Place {
     Computer,
     Folder(PathBuf),
     Collection(Collection),
+    /// The Recycle Bin (every drive's), read through the shell.
+    RecycleBin,
+    /// A folder on a phone or camera: the chain from the device down, each the shell's name for it and its display
+    /// name (the names aren't in the shell's: those are object ids).
+    Shell(Vec<(String, String)>),
+    /// A search's results (`search.rs`): what for, under which place (a folder, or This PC for every drive).
+    Search(Box<Place>, String),
+}
+
+pub const RECYCLE_BIN_NAME: &str = "Recycle Bin";
+
+/// A drag's target when it's over the Recycle Bin's sidebar row: a drop there recycles what's dragged.
+pub const BIN_TARGET: &str = "::recyclebin";
+
+pub fn is_bin_target(p: &Path) -> bool {
+    p.as_os_str() == BIN_TARGET
+}
+
+/// What a place is bookmarked as (`Settings::bookmarks`): a folder's path, or `BIN_TARGET` for the Recycle Bin.
+///  Nothing else can be bookmarked.
+pub fn bookmark_key(p: &Place) -> Option<PathBuf> {
+    match p {
+        Place::Folder(f) => Some(f.clone()),
+        Place::RecycleBin => Some(PathBuf::from(BIN_TARGET)),
+        _ => None,
+    }
 }
 
 impl Place {
@@ -84,6 +144,9 @@ impl Place {
             Place::Computer => COMPUTER_NAME.into(),
             Place::Folder(p) => folder_name(p),
             Place::Collection(c) => c.name(),
+            Place::RecycleBin => RECYCLE_BIN_NAME.into(),
+            Place::Shell(chain) => chain.last().map(|c| c.1.clone()).unwrap_or_default(),
+            Place::Search(root, q) => format!("\u{201C}{q}\u{201D} in {}", root.name()),
         }
     }
 
@@ -110,6 +173,10 @@ impl Place {
                 Some(q) => Place::Folder(q.to_path_buf()),
                 None => unc_server(p).map_or(Place::Computer, Place::Folder),
             }),
+            Place::RecycleBin => Some(Place::Computer),
+            Place::Shell(chain) if chain.len() > 1 => Some(Place::Shell(chain[..chain.len() - 1].to_vec())),
+            Place::Shell(_) => Some(Place::Computer),
+            Place::Search(root, _) => Some((**root).clone()),
             _ => None,
         }
     }
@@ -122,6 +189,9 @@ pub fn place_key(p: &Place) -> String {
         Place::Computer => "::pc".into(),
         Place::Collection(Collection::Favourites) => "::favourites".into(),
         Place::Collection(Collection::Colour(i)) => format!("::colour:{i}"),
+        Place::RecycleBin => "::recyclebin".into(),
+        Place::Search(root, q) => format!("::search:{}\u{1F}{q}", place_key(root)),
+        Place::Shell(chain) => format!("::shell:{}", chain.iter().map(|(p, n)| format!("{p}\u{1F}{n}")).collect::<Vec<_>>().join("\u{1E}")),
     }
 }
 
@@ -130,6 +200,16 @@ pub fn place_from_key(s: &str) -> Option<Place> {
         "" => None,
         "::pc" => Some(Place::Computer),
         "::favourites" => Some(Place::Collection(Collection::Favourites)),
+        "::recyclebin" => Some(Place::RecycleBin),
+        _ if s.starts_with("::search:") => {
+            let (root, q) = s["::search:".len()..].rsplit_once('\u{1F}')?;
+            Some(Place::Search(Box::new(place_from_key(root)?), q.to_string()))
+        }
+        _ if s.starts_with("::shell:") => {
+            let chain: Vec<(String, String)> =
+                s["::shell:".len()..].split('\u{1E}').filter_map(|pair| pair.split_once('\u{1F}').map(|(p, n)| (p.to_string(), n.to_string()))).collect();
+            (!chain.is_empty()).then_some(Place::Shell(chain))
+        }
         _ => match s.strip_prefix("::colour:") {
             Some(n) => n.parse::<u8>().ok().filter(|&i| (i as usize) < COLOURS.len()).map(|i| Place::Collection(Collection::Colour(i))),
             None if s.starts_with("::") => None,
@@ -145,12 +225,67 @@ pub fn folder_name(p: &Path) -> String {
 
 /// Case-insensitive and blind to a trailing separator, like Windows paths.
 pub fn same_path(a: &Path, b: &Path) -> bool {
+    // Without allocating where it can (a 100,000-row folder looked its cursor up in 30 ms the slow way): ASCII paths
+    // compare byte for byte ignoring case; anything else goes through `norm`'s full case folding.
+    fn trim(s: &[u8]) -> &[u8] {
+        let mut s = s;
+        while let [rest @ .., b'\\' | b'/'] = s {
+            s = rest;
+        }
+        s
+    }
+    let (x, y) = (trim(a.as_os_str().as_encoded_bytes()), trim(b.as_os_str().as_encoded_bytes()));
+    if x.len() == y.len() && x.eq_ignore_ascii_case(y) {
+        return true;
+    }
+    if x.is_ascii() && y.is_ascii() {
+        return false;
+    }
     norm(a) == norm(b)
 }
 
 /// A path as a case-folded key, without a trailing separator.
 pub fn norm(p: &Path) -> String {
     p.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase()
+}
+
+/// `hay` lowercased contains `lower` (already lowercase), without lowercasing a copy of an ASCII `hay`: the filter runs
+/// it on every row per keystroke.
+pub fn contains_folded(hay: &str, lower: &str) -> bool {
+    if !hay.is_ascii() {
+        return hay.to_lowercase().contains(lower);
+    }
+    // An ASCII name lowercases to ASCII: a word with anything else in it can't be in it.
+    if !lower.is_ascii() {
+        return false;
+    }
+    let (h, n) = (hay.as_bytes(), lower.as_bytes());
+    n.is_empty() || h.windows(n.len()).any(|w| w.iter().zip(n).all(|(a, b)| a.to_ascii_lowercase() == *b))
+}
+
+/// `f` of [`norm`]`(p)` without allocating for an ASCII path (a reused buffer, lowercased byte for byte, which is
+/// what `norm` gives ASCII): for lookups done per row, per frame (the status bar's selection check normed every row
+/// of a 100,000-file folder each frame, ~7 ms).
+pub fn with_norm<R>(p: &Path, f: impl FnOnce(&str) -> R) -> R {
+    thread_local! {
+        static BUF: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    }
+    let mut bytes = p.as_os_str().as_encoded_bytes();
+    while let [rest @ .., b'\\' | b'/'] = bytes {
+        bytes = rest;
+    }
+    if !bytes.is_ascii() {
+        return f(&norm(p));
+    }
+    BUF.with(|b| match b.try_borrow_mut() {
+        Ok(mut buf) => {
+            buf.clear();
+            buf.extend(bytes.iter().map(|&c| c.to_ascii_lowercase() as char));
+            f(&buf)
+        }
+        // Called again inside `f` (nested lookups): the plain way.
+        Err(_) => f(&norm(p)),
+    })
 }
 
 /// `inner` is `outer` or inside it.
@@ -184,9 +319,43 @@ pub struct Row {
     /// A folder Windows marks as customised (read-only, as Desktop, Downloads and any folder with a
     /// `desktop.ini` are) and not a cloud placeholder: its icon is looked up by path (`shell_icons`).
     pub custom_icon: bool,
+    /// Hidden (or system), listed only with Hidden files on: drawn faded, as Explorer.
+    pub hidden: bool,
+    /// Read through the shell (`shellplace.rs`): a Recycle Bin item, a phone's file or folder.
+    pub shell: Option<Box<ShellRow>>,
+    /// A folder's size once `foldersize` has added it up (Looker Pro's Size column for folders).
+    pub dir_size: Option<u64>,
+}
+
+/// What the shell says of a row that isn't a plain file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShellRow {
+    /// Its desktop-absolute parsing name: how the shell finds it again.
+    pub parsing: String,
+    /// A recycled item's original folder (the Recycle Bin's "Original location").
+    pub from: Option<PathBuf>,
 }
 
 impl Row {
+    /// A row the shell listed (`shellplace.rs`).
+    pub fn shell(path: PathBuf, name: String, kind: Kind, stamp: u64, created: u64, size: u64, shell: ShellRow) -> Row {
+        Row { name_h: HSTRING::from(name.as_str()), name, path, kind, stamp, created, size, cloud: false, custom_icon: false, hidden: false, shell: Some(Box::new(shell)), dir_size: None }
+    }
+
+    /// A phone's or camera's item: no file, its path is the shell's name for it (opened by copying it first).
+    pub fn is_device(&self) -> bool {
+        self.shell.as_ref().is_some_and(|s| s.parsing.as_str() == self.path.as_os_str())
+    }
+
+    /// The folder it's in as the user knows it: a recycled item's original one.
+    pub fn shown_parent(&self) -> Option<PathBuf> {
+        match self.shell.as_ref().and_then(|s| s.from.clone()) {
+            Some(f) => Some(f),
+            None if self.is_device() => None,
+            None => self.path.parent().map(Path::to_path_buf),
+        }
+    }
+
     pub fn is_folder(&self) -> bool {
         matches!(self.kind, Kind::Drive | Kind::Folder)
     }
@@ -205,7 +374,7 @@ impl Row {
 
     #[cfg(test)]
     fn test(name: &str, kind: Kind, stamp: u64, size: u64) -> Row {
-        Row { path: PathBuf::from(name), name: name.into(), name_h: HSTRING::from(name), kind, stamp, created: 0, size, cloud: false, custom_icon: false }
+        Row { path: PathBuf::from(name), name: name.into(), name_h: HSTRING::from(name), kind, stamp, created: 0, size, cloud: false, custom_icon: false, hidden: false, shell: None, dir_size: None }
     }
 }
 
@@ -447,6 +616,11 @@ impl ColKind {
         }
     }
 
+    /// A date column (Modified, Created, Taken).
+    pub fn is_date(self) -> bool {
+        matches!(self, ColKind::Modified | ColKind::Created | ColKind::Taken)
+    }
+
     pub fn default_width(self) -> f32 {
         match self {
             ColKind::Name => 0.0,
@@ -455,7 +629,7 @@ impl ColKind {
             ColKind::Size => 76.0,
             ColKind::Parent => 140.0,
             ColKind::Path => 220.0,
-            ColKind::Modified | ColKind::Created | ColKind::Taken => 156.0,
+            ColKind::Modified | ColKind::Created | ColKind::Taken => date_width(),
             ColKind::Dimensions => 96.0,
             ColKind::Megapixels => 80.0,
             ColKind::Camera => 140.0,
@@ -590,27 +764,61 @@ impl Group {
 pub enum SideSection {
     Bookmarks,
     Collections,
+    /// The cloud services' folders (OneDrive, Dropbox...: Explorer's pinned namespace entries), out of Places
+    /// since 3.1.7.0.
+    Cloud,
+    /// Desktop, Downloads, Documents, Pictures, Videos (the drives went to Storage).
     Places,
+    /// This PC, the drives, phones and cameras: out of Places since 3.1.46.0 (the Recycle Bin went back to Places
+    /// in 3.1.153.0).
+    Storage,
     Network,
     History,
 }
 
 impl SideSection {
-    /// History last; Network after Places, as Explorer's (2026-11-10).
-    pub const DEFAULT: [SideSection; 5] = [SideSection::Bookmarks, SideSection::Collections, SideSection::Places, SideSection::Network, SideSection::History];
+    /// History last; Network after Places, as Explorer's (2026-11-10); Cloud above Places,
+    /// where Explorer has them (2026-11-19).
+    pub const DEFAULT: [SideSection; 7] =
+        [SideSection::Bookmarks, SideSection::Collections, SideSection::Cloud, SideSection::Places, SideSection::Storage, SideSection::Network, SideSection::History];
+
+    /// Sections of Looker's own rows, any of which can be hidden ("Hide from sidebar").
+    /// Bookmarks are removed rather than hidden, and History is what was visited.
+    pub fn hides(self) -> bool {
+        matches!(self, SideSection::Collections | SideSection::Cloud | SideSection::Places | SideSection::Storage | SideSection::Network)
+    }
+
+    /// Sections folders can be dropped into (app/sidedrop.rs): those made of folders, but History.
+    pub fn takes_folders(self) -> bool {
+        matches!(self, SideSection::Bookmarks | SideSection::Cloud | SideSection::Places | SideSection::Storage | SideSection::Network)
+    }
+
+    /// A hidden row's key in `Settings::sidebar_hidden`: its section and place, so hiding Desktop in Places
+    /// leaves a Desktop bookmark alone.
+    pub fn hidden_key(self, p: &Place) -> String {
+        format!("{}{}", self.hidden_prefix(), place_key(p))
+    }
+
+    /// What every one of this section's `hidden_key`s starts with.
+    pub fn hidden_prefix(self) -> String {
+        format!("{}:", self.key())
+    }
 
     fn key(self) -> &'static str {
         match self {
             SideSection::Bookmarks => "bookmarks",
             SideSection::Collections => "collections",
+            SideSection::Cloud => "cloud",
             SideSection::Places => "places",
+            SideSection::Storage => "storage",
             SideSection::Network => "network",
             SideSection::History => "history",
         }
     }
 
     /// The settings' list: the known sections in its order, once each. Any missing (one added since the list was
-    /// saved) goes in after the section it follows by default, so Network lands under Places, not at the end.
+    /// saved) goes in after the section it follows by default, so Network lands under Places, not at the end;
+    /// Cloud (its folders were Places' first rows) goes in right above Places.
     pub fn parse_list(s: &str) -> Vec<SideSection> {
         let mut out: Vec<SideSection> = Vec::new();
         for k in s.split(',') {
@@ -622,6 +830,12 @@ impl SideSection {
         }
         for (i, x) in SideSection::DEFAULT.into_iter().enumerate() {
             if !out.contains(&x) {
+                if x == SideSection::Cloud {
+                    if let Some(at) = out.iter().position(|&o| o == SideSection::Places) {
+                        out.insert(at, x);
+                        continue;
+                    }
+                }
                 let at = SideSection::DEFAULT[..i].iter().rev().find_map(|p| out.iter().position(|o| o == p)).map_or(0, |j| j + 1);
                 out.insert(at, x);
             }
@@ -668,18 +882,65 @@ pub struct View {
     /// Column view's columns' width (each can be dragged wider or narrower on its own for a while; "Make all
     /// columns this width" sets this).
     pub column_w: f32,
+    /// The floating counts bar at the list's foot (the folder's, as the rest; it was every folder's).
+    pub status_bar: bool,
 }
 
 pub const HEIGHT_MAX: u8 = 4;
 
-/// How the explorer lays a folder out: the list (details, VEIL Transient's), or columns (the column view: every
-/// folder down from where you started in a column of its own).
+/// How the explorer lays a folder out: the list (Details, VEIL Transient's, its rows 1-4 tall: `View::height`), columns
+/// (the column view: every folder down from where you started in a column of its own), or
+/// one of Explorer's other views: List (names flowing down, then across), Small icons (names in rows), Tiles, and
+/// Medium, Large and Extra large icons (thumbnails in a grid). Ctrl+wheel steps through them by size (`ZOOM`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Layout {
     #[default]
     List,
     Columns,
+    Compact,
+    SmallIcons,
+    Tiles,
+    Icons(IconSize),
 }
+
+/// The icon views' picture sizes (DIPs): bigger than Explorer's 48/96/256 at the small end, since they're photos.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IconSize {
+    Medium,
+    Large,
+    ExtraLarge,
+}
+
+impl IconSize {
+    /// The cell's size in DIPs (96, 160, 256), sealed in Looker Pro's vault (`crate::vault`): 0 without it.
+    pub fn px(self) -> f32 {
+        let px = crate::vault::table().icon_px;
+        match self {
+            IconSize::Medium => px[0],
+            IconSize::Large => px[1],
+            IconSize::ExtraLarge => px[2],
+        }
+    }
+}
+
+/// One step of Ctrl+wheel: a view, or Details at a height.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Zoom {
+    View(Layout),
+    Details(u8),
+}
+
+/// Ctrl+wheel's steps, smallest to largest (wheel up: bigger, as Explorer's). Details is one-row rows only since
+/// 3.1.75.0 (no taller rows, from the view menu or here).
+pub const ZOOM: [Zoom; 7] = [
+    Zoom::View(Layout::SmallIcons),
+    Zoom::View(Layout::Compact),
+    Zoom::Details(1),
+    Zoom::View(Layout::Tiles),
+    Zoom::View(Layout::Icons(IconSize::Medium)),
+    Zoom::View(Layout::Icons(IconSize::Large)),
+    Zoom::View(Layout::Icons(IconSize::ExtraLarge)),
+];
 
 /// Column view's default column width, and how narrow and wide a column can be dragged.
 pub const COLUMN_W: f32 = 240.0;
@@ -687,24 +948,66 @@ pub const COLUMN_MIN: f32 = 120.0;
 pub const COLUMN_MAX: f32 = 900.0;
 
 impl Layout {
-    /// "list", or "columns 240" (with the column width).
-    pub fn format(self, column_w: f32) -> String {
+    /// Its word in the settings file: "list", "columns", "compact", "small", "tiles", "icons-m", "icons-l", "icons-xl".
+    pub fn key(self) -> &'static str {
         match self {
-            Layout::List => format!("list {}", column_w.round()),
-            Layout::Columns => format!("columns {}", column_w.round()),
+            Layout::List => "list",
+            Layout::Columns => "columns",
+            Layout::Compact => "compact",
+            Layout::SmallIcons => "small",
+            Layout::Tiles => "tiles",
+            Layout::Icons(IconSize::Medium) => "icons-m",
+            Layout::Icons(IconSize::Large) => "icons-l",
+            Layout::Icons(IconSize::ExtraLarge) => "icons-xl",
         }
+    }
+
+    pub fn from_key(k: &str) -> Layout {
+        match k {
+            "columns" => Layout::Columns,
+            "compact" => Layout::Compact,
+            "small" => Layout::SmallIcons,
+            "tiles" => Layout::Tiles,
+            "icons-m" => Layout::Icons(IconSize::Medium),
+            "icons-l" => Layout::Icons(IconSize::Large),
+            "icons-xl" => Layout::Icons(IconSize::ExtraLarge),
+            _ => Layout::List,
+        }
+    }
+
+    /// "list 240": its word and the column width.
+    pub fn format(self, column_w: f32) -> String {
+        format!("{} {}", self.key(), column_w.round())
     }
 
     pub fn parse(s: &str) -> (Layout, f32) {
         let (k, w) = s.split_once(' ').unwrap_or((s, ""));
-        let layout = if k == "columns" { Layout::Columns } else { Layout::List };
-        (layout, w.parse::<f32>().map_or(COLUMN_W, |w| w.clamp(COLUMN_MIN, COLUMN_MAX)))
+        (Layout::from_key(k), w.parse::<f32>().map_or(COLUMN_W, |w| w.clamp(COLUMN_MIN, COLUMN_MAX)))
+    }
+
+    /// Its name in the Layout menu, and its glyph.
+    pub fn label(self) -> (&'static str, u16) {
+        match self {
+            Layout::List => ("Details", 0xE8FD),
+            Layout::Columns => ("Columns", 0xE89A),
+            Layout::Compact => ("List", 0xE8A4),
+            Layout::SmallIcons => ("Small icons", 0xE80A),
+            Layout::Tiles => ("Tiles", 0xECA5),
+            Layout::Icons(IconSize::Medium) => ("Medium icons", 0xE8A9),
+            Layout::Icons(IconSize::Large) => ("Large icons", 0xE8A9),
+            Layout::Icons(IconSize::ExtraLarge) => ("Extra large icons", 0xE8A9),
+        }
+    }
+
+    /// Laid out as a grid of cells (not Details' rows or the columns).
+    pub fn is_grid(self) -> bool {
+        !matches!(self, Layout::List | Layout::Columns)
     }
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { group: Group::default(), subfolders: false, other_files: true, height: 1, columns: ColKind::defaults(), sort: Sort::default(), xsort: None, layout: Layout::List, column_w: COLUMN_W }
+        View { group: Group::default(), subfolders: false, other_files: true, height: 1, columns: ColKind::defaults(), sort: Sort::default(), xsort: None, layout: Layout::List, column_w: COLUMN_W, status_bar: true }
     }
 }
 
@@ -724,6 +1027,9 @@ pub fn view_key(place: &Place) -> PathBuf {
         Place::Computer => PathBuf::from("::computer"),
         Place::Collection(Collection::Favourites) => PathBuf::from("::favourites"),
         Place::Collection(Collection::Colour(c)) => PathBuf::from(format!("::colour{c}")),
+        Place::RecycleBin => PathBuf::from("::recyclebin"),
+        Place::Shell(_) => PathBuf::from("::device"),
+        Place::Search(..) => PathBuf::from("::search"),
     }
 }
 
@@ -757,13 +1063,14 @@ pub struct SavedView {
 }
 
 impl SavedView {
-    /// `scope;group;subfolders;other;height;columns;sort;xsort;layout;path` (a `view3=` line; the path last: it
-    /// may hold anything). `xsort` is `-` or "column asc|desc"; `layout` is `Layout::format`'s.
+    /// `scope;group;subfolders;other;height;columns;sort;xsort;layout;status;path` (a `view5=` line; the path
+    /// last: it may hold anything). `xsort` is `-` or "column asc|desc"; `layout` is `Layout::format`'s;
+    /// `status` 1 or 0, the status bar.
     pub fn format(&self) -> String {
         let v = &self.view;
         let xsort = format_xsort(v.xsort);
         format!(
-            "{};{};{};{};{};{};{};{};{};{}",
+            "{};{};{};{};{};{};{};{};{};{};{}",
             self.scope.key(),
             v.group.key(),
             v.subfolders as i32,
@@ -773,11 +1080,24 @@ impl SavedView {
             v.sort.to_setting(),
             xsort,
             v.layout.format(v.column_w),
+            v.status_bar as i32,
             self.path.display()
         )
     }
 
-    /// A `view3=` line (`format`).
+    /// A `view5=` line (`format`).
+    pub fn parse5(s: &str) -> Option<SavedView> {
+        let f: Vec<&str> = s.splitn(11, ';').collect();
+        if f.len() != 11 || f[10].is_empty() {
+            return None;
+        }
+        let mut sv = SavedView::parse3(&format!("{};{}", f[..9].join(";"), f[10]))?;
+        sv.view.status_bar = f[9] != "0";
+        Some(sv)
+    }
+
+    /// A `view3=` or `view4=` line (before views kept the status bar: `scope;group;subfolders;other;height;
+    /// columns;sort;xsort;layout;path`).
     pub fn parse3(s: &str) -> Option<SavedView> {
         let f: Vec<&str> = s.splitn(10, ';').collect();
         if f.len() != 10 || f[9].is_empty() {
@@ -819,6 +1139,8 @@ impl SavedView {
             xsort: None,
             layout: Layout::List,
             column_w: COLUMN_W,
+            // Lines without it take the default's (settings.rs).
+            status_bar: true,
         };
         Some(SavedView { path: PathBuf::from(f[6]), scope, view })
     }
@@ -868,7 +1190,7 @@ fn compare(a: &Row, b: &Row, sort: Sort, group: Group) -> Ordering {
     // Every key must order all rows alike, or the sort aborts ("does not implement a total order"): by size a
     // folder counts as 0 against files too (it once compared by name against files and by size between files,
     // which Mixed turned into a cycle and a crash, 2026-11-09). Ties go by name, then by the whole path.
-    let size = |r: &Row| if r.is_folder() { 0 } else { r.size };
+    let size = |r: &Row| if r.is_folder() { r.dir_size.unwrap_or(0) } else { r.size };
     let c = match sort.field {
         SortField::Date => a.stamp.cmp(&b.stamp),
         SortField::Size => size(a).cmp(&size(b)),
@@ -904,6 +1226,55 @@ pub enum SearchField {
     Artist,
     Album,
     Genre,
+    /// Read from the row itself (`rowfilter.rs`): its size, date modified, kind. (`Ext` too: `type_key`.)
+    Size,
+    Modified,
+    Kind,
+}
+
+impl SearchField {
+    /// A field the row itself answers (no file details to read).
+    pub fn of_row(self) -> bool {
+        matches!(self, SearchField::Size | SearchField::Modified | SearchField::Kind | SearchField::Ext)
+    }
+
+    /// The name the filter menu writes it with.
+    pub fn word(self) -> &'static str {
+        match self {
+            SearchField::Size => "size",
+            SearchField::Modified => "modified",
+            SearchField::Kind => "kind",
+            SearchField::Ext => "type",
+            _ => "",
+        }
+    }
+}
+
+/// Whether row `r` satisfies a row field's word (`SearchField::of_row`): a folder's size is its added-up one once
+/// known (`foldersize.rs`), else it has none.
+pub fn row_matches(r: &Row, f: SearchField, want: &str) -> bool {
+    match f {
+        SearchField::Size if want.is_empty() => true,
+        SearchField::Size if r.is_folder() => r.dir_size.is_some_and(|n| crate::rowfilter::size_matches(n, want)),
+        SearchField::Size => crate::rowfilter::size_matches(r.size, want),
+        SearchField::Modified => want.is_empty() || crate::rowfilter::date_matches(r.stamp, want),
+        SearchField::Kind => want.is_empty() || crate::rowfilter::kind_matches(&r.path, r.is_folder(), want),
+        SearchField::Ext => want.is_empty() || type_key(r) == want.trim_start_matches('.'),
+        _ => true,
+    }
+}
+
+/// What `type:` calls a row (the filter menu's Type): its extension in lower case, `folder`,
+/// `drive`, or `none` for a file without one.
+pub fn type_key(r: &Row) -> String {
+    match r.kind {
+        Kind::Folder => "folder".into(),
+        Kind::Drive => "drive".into(),
+        _ => match r.path.extension() {
+            Some(e) => e.to_string_lossy().to_lowercase(),
+            None => "none".into(),
+        },
+    }
 }
 
 /// The field a filter word names before its colon. (No one-letter names: "c:" and "f:" are drives.)
@@ -928,6 +1299,9 @@ pub fn search_field(name: &str) -> Option<SearchField> {
         "artist" => Artist,
         "album" => Album,
         "genre" => Genre,
+        "size" => Size,
+        "modified" | "datemodified" | "changed" | "edited" => Modified,
+        "kind" => Kind,
         _ => return None,
     })
 }
@@ -1000,7 +1374,17 @@ pub fn crumbs(place: &Place) -> Vec<Place> {
     if let Place::Collection(_) = place {
         return vec![place.clone()];
     }
+    if let Place::Search(root, _) = place {
+        let mut out = crumbs(root);
+        out.push(place.clone());
+        return out;
+    }
     let mut out = vec![Place::Computer];
+    match place {
+        Place::RecycleBin => out.push(Place::RecycleBin),
+        Place::Shell(chain) => out.extend((1..=chain.len()).map(|n| Place::Shell(chain[..n].to_vec()))),
+        _ => {}
+    }
     if let Place::Folder(p) = place {
         if is_server(p) {
             out.push(place.clone());
@@ -1099,11 +1483,15 @@ pub fn free_name(folder: &Path, name: &str) -> PathBuf {
 
 // --- Disk ----------------------------------------------------------------------------------------------
 
-fn row_for(path: PathBuf, md: &std::fs::Metadata) -> Row {
-    let attrs = md.file_attributes();
+pub(crate) fn row_for(path: PathBuf, md: &std::fs::Metadata) -> Row {
+    row_from(path, md.is_dir(), md.file_attributes(), if md.is_dir() { 0 } else { md.len() }, md.last_write_time(), md.creation_time())
+}
+
+/// A row from what's known of a file without opening it (a listing's metadata).
+pub(crate) fn row_from(path: PathBuf, dir: bool, attrs: u32, size: u64, stamp: u64, created: u64) -> Row {
     let cloud = attrs & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) != 0;
     let name = folder_name(&path);
-    let kind = if md.is_dir() {
+    let kind = if dir {
         Kind::Folder
     } else if is_supported(&path) {
         Kind::Image
@@ -1114,11 +1502,14 @@ fn row_for(path: PathBuf, md: &std::fs::Metadata) -> Row {
         name_h: HSTRING::from(name.as_str()),
         name,
         kind,
-        stamp: md.last_write_time(),
-        created: md.creation_time(),
-        size: if md.is_dir() { 0 } else { md.len() },
+        stamp,
+        created,
+        size: if dir { 0 } else { size },
         cloud,
-        custom_icon: md.is_dir() && attrs & FILE_ATTRIBUTE_READONLY != 0 && !cloud,
+        custom_icon: dir && attrs & FILE_ATTRIBUTE_READONLY != 0 && !cloud,
+        hidden: attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0,
+        shell: None,
+        dir_size: None,
         path,
     }
 }
@@ -1129,34 +1520,142 @@ fn row_for(path: PathBuf, md: &std::fs::Metadata) -> Row {
 /// own subfolders still listed but theirs not; links (junctions) aren't followed, and it stops at
 /// [`DEEP_CAP`] rows.
 pub fn list(place: &Place, sort: Sort, group: Group, tagged: &[PathBuf], deep: bool) -> Vec<Row> {
+    list_checked(place, sort, group, tagged, deep).0
+}
+
+/// `list`, and why the folder couldn't be read when it couldn't (offline, no permission, gone), as a sentence.
+/// What a place only Looker Pro opens says in free Looker (a tab kept from Pro).
+pub const PRO_ONLY: &str = "The Recycle Bin, phones and cameras open in Looker Pro (Settings > Looker Pro).";
+
+pub fn list_checked(place: &Place, sort: Sort, group: Group, tagged: &[PathBuf], deep: bool) -> (Vec<Row>, Option<String>) {
+    let t = std::time::Instant::now();
+    let mut error = None;
     let mut rows = match place {
-        Place::Computer => drives(),
-        Place::Folder(dir) => list_folder(dir, deep),
+        // Phones, cameras and the Recycle Bin are Looker Pro's (app/pro.rs).
+        Place::Computer => {
+            let mut d = drives();
+            if crate::licence::pro() {
+                d.extend(crate::shellplace::devices());
+            }
+            d
+        }
+        Place::Folder(dir) => list_folder(dir, deep, &mut error),
+        Place::RecycleBin if !crate::licence::spot() => {
+            error = Some(PRO_ONLY.into());
+            Vec::new()
+        }
+        Place::Shell(_) if !crate::licence::spot() => {
+            error = Some(PRO_ONLY.into());
+            Vec::new()
+        }
+        Place::RecycleBin => crate::shellplace::recycle_bin(&mut error),
+        Place::Shell(chain) => chain.last().map_or_else(Vec::new, |(p, _)| crate::shellplace::list(p, &mut error)),
+        // Streamed in by `search.rs` once the (empty) list is up.
+        Place::Search(..) => Vec::new(),
         Place::Collection(_) => tagged.iter().filter_map(|p| std::fs::metadata(p).ok().map(|md| row_for(p.clone(), &md))).collect(),
     };
+    let read = t.elapsed();
     sort_rows(&mut rows, sort, group);
-    rows
+    crate::trace::perf(format!("list {}: {} rows, read {:.1} ms, sort {:.1} ms", place.name(), rows.len(), read.as_secs_f64() * 1e3, (t.elapsed() - read).as_secs_f64() * 1e3));
+    (rows, error)
+}
+
+/// Why a folder couldn't be read, for the list's empty space.
+pub fn read_error(e: &std::io::Error) -> String {
+    match e.raw_os_error() {
+        // Access denied, a wrong or expired password, an unknown user, a locked account: on a share, worth
+        // signing in (the list offers Windows' credential prompt, `sign_in`).
+        Some(5 | 86 | 1244 | 1326 | 1327 | 1330 | 1331 | 1907 | 1909 | 2202) if SIGNING_IN.with(|s| s.get()) => {
+            SIGN_IN_ERROR.into()
+        }
+        Some(2 | 3) => "This folder isn't there any more".into(),
+        Some(5) => "You don't have permission to open this folder".into(),
+        Some(21) => "This drive isn't ready".into(),
+        // Bad net path or name, network unreachable or gone, no such device on the network.
+        Some(51 | 53 | 59 | 64 | 67 | 1203 | 1231 | 1232) => "Can't reach this network location".into(),
+        _ => {
+            let s = e.to_string();
+            s.split(" (os error").next().unwrap_or(&s).trim().trim_end_matches('.').to_string()
+        }
+    }
+}
+
+/// The list's message for a share that wants a user name and password; a "Sign in…" button goes under it.
+pub const SIGN_IN_ERROR: &str = "This network location wants you to sign in";
+
+thread_local! {
+    /// Set while a network place is being read: its credential errors read as `SIGN_IN_ERROR`.
+    static SIGNING_IN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Why the last `wnet_enum` on this thread failed (a Win32 error; 0 when it didn't).
+    static ENUM_ERROR: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The share a network path is on (`\\server\share`, or what a mapped drive letter points at), for signing in.
+pub fn share_root(p: &Path) -> Option<String> {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix("\\\\") {
+        if rest.starts_with(['?', '.']) {
+            return None;
+        }
+        let mut parts = rest.split(['\\', '/']).filter(|x| !x.is_empty());
+        let server = parts.next()?;
+        // A computer itself: signing in to it goes through its IPC$ share, as Explorer does.
+        let share = parts.next().unwrap_or("IPC$");
+        return Some(format!("\\\\{server}\\{share}"));
+    }
+    let letter = s.chars().next().filter(|c| c.is_ascii_alphabetic() && s[1..].starts_with(':'))?;
+    let root = HSTRING::from(format!("{letter}:\\"));
+    (unsafe { GetDriveTypeW(&root) } == DRIVE_REMOTE).then(|| mapped_to(letter)).flatten()
+}
+
+/// Windows' credential prompt for `share` (`WNetAddConnection3`, interactive), owned by `owner`; blocks until
+/// it's answered, so never on the UI thread. Ok(false) when the user cancelled.
+pub fn sign_in(owner: isize, share: &str) -> Result<bool, String> {
+    use windows::Win32::NetworkManagement::WNet::{CONNECT_INTERACTIVE, CONNECT_PROMPT, NETRESOURCEW, RESOURCETYPE_DISK, WNetAddConnection3W};
+    let mut remote: Vec<u16> = share.encode_utf16().chain(Some(0)).collect();
+    let res = NETRESOURCEW { dwType: RESOURCETYPE_DISK, lpRemoteName: windows::core::PWSTR(remote.as_mut_ptr()), ..Default::default() };
+    let r = unsafe { WNetAddConnection3W(Some(windows::Win32::Foundation::HWND(owner as _)), &res, None, None, CONNECT_INTERACTIVE | CONNECT_PROMPT) };
+    match r.0 {
+        0 => Ok(true),
+        1223 => Ok(false), // ERROR_CANCELLED
+        code => Err(read_error(&std::io::Error::from_raw_os_error(code as i32))),
+    }
 }
 
 pub const DEEP_CAP: usize = 100_000;
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
-fn list_folder(dir: &Path, deep: bool) -> Vec<Row> {
+fn list_folder(dir: &Path, deep: bool, error: &mut Option<String>) -> Vec<Row> {
+    SIGNING_IN.with(|s| s.set(share_root(dir).is_some()));
     if is_server(dir) {
-        return server_shares(dir).into_iter().map(share_row).collect();
+        ENUM_ERROR.with(|e| e.set(0));
+        let shares = server_shares(dir);
+        let code = ENUM_ERROR.with(|e| e.get());
+        if shares.is_empty() && code != 0 {
+            *error = Some(read_error(&std::io::Error::from_raw_os_error(code as i32)));
+        }
+        return shares.into_iter().map(share_row).collect();
     }
     let mut rows = Vec::new();
     let mut stack = vec![(dir.to_path_buf(), true)];
     while let Some((d, top)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        let rd = match std::fs::read_dir(&d) {
+            Ok(rd) => rd,
+            Err(e) => {
+                if top {
+                    *error = Some(read_error(&e));
+                }
+                continue;
+            }
+        };
         for e in rd.flatten() {
             let Ok(md) = e.metadata() else { continue };
             let attrs = md.file_attributes();
-            if attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0 {
-                continue; // desktop.ini, Thumbs.db, $RECYCLE.BIN: Explorer hides them too
+            if left_out(attrs) {
+                continue;
             }
             if md.is_dir() {
-                if deep && attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+                // Not through links (they can loop); cloud folders are reparse points too, but not links.
+                if deep && !e.file_type().is_ok_and(|t| t.is_symlink()) {
                     stack.push((e.path(), false));
                 }
                 if !top {
@@ -1175,7 +1674,7 @@ fn list_folder(dir: &Path, deep: bool) -> Vec<Row> {
 /// A computer's share as a folder row (nothing read from it: it may be slow or need signing in to).
 fn share_row(path: PathBuf) -> Row {
     let name = folder_name(&path);
-    Row { name_h: HSTRING::from(name.as_str()), name, path, kind: Kind::Folder, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false }
+    Row { name_h: HSTRING::from(name.as_str()), name, path, kind: Kind::Folder, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false, shell: None, dir_size: None }
 }
 
 /// A folder's visible subfolders, in natural order (a tree's children, a crumb's menu); a computer's shares.
@@ -1186,7 +1685,7 @@ pub fn subfolders(dir: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = match std::fs::read_dir(dir) {
         Ok(rd) => rd
             .flatten()
-            .filter(|e| e.metadata().is_ok_and(|m| m.is_dir() && m.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) == 0))
+            .filter(|e| e.metadata().is_ok_and(|m| m.is_dir() && !left_out(m.file_attributes())))
             .map(|e| e.path())
             .collect(),
         Err(_) => Vec::new(),
@@ -1204,7 +1703,7 @@ pub fn entries(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
             let Ok(md) = e.metadata() else { continue };
-            if md.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0 {
+            if left_out(md.file_attributes()) {
                 continue;
             }
             let p = e.path();
@@ -1231,6 +1730,12 @@ pub fn split_typed(text: &str) -> (String, String) {
 
 /// "Local Disk (C:)" and friends, by letter. Not-ready drives (an empty card reader) keep the generic label.
 pub fn drives() -> Vec<Row> {
+    drives_labelled(true)
+}
+
+/// The drives; `labels` false skips asking each volume (an optical drive spinning up, a sleeping disk) and
+/// names them "Local Disk (C:)" and so on.
+pub fn drives_labelled(labels: bool) -> Vec<Row> {
     let mask = unsafe { GetLogicalDrives() };
     let mut rows = Vec::new();
     for i in 0..26u32 {
@@ -1251,15 +1756,15 @@ pub fn drives() -> Vec<Row> {
                 },
                 None => format!("Network Drive ({letter}:)"),
             };
-            rows.push(Row { name_h: HSTRING::from(name.as_str()), name, path: PathBuf::from(root), kind: Kind::Drive, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false });
+            rows.push(Row { name_h: HSTRING::from(name.as_str()), name, path: PathBuf::from(root), kind: Kind::Drive, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false, shell: None, dir_size: None });
             continue;
         }
         let mut label = [0u16; 261];
-        let ok = unsafe { GetVolumeInformationW(&root_h, Some(&mut label), None, None, None, None).is_ok() };
+        let ok = labels && unsafe { GetVolumeInformationW(&root_h, Some(&mut label), None, None, None, None).is_ok() };
         let label = if ok { String::from_utf16_lossy(&label[..label.iter().position(|&c| c == 0).unwrap_or(0)]) } else { String::new() };
         let label = if label.is_empty() { if kind == DRIVE_REMOVABLE { "Removable Disk".into() } else { "Local Disk".into() } } else { label };
         let name = format!("{label} ({letter}:)");
-        rows.push(Row { name_h: HSTRING::from(name.as_str()), name, path: PathBuf::from(root), kind: Kind::Drive, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false });
+        rows.push(Row { name_h: HSTRING::from(name.as_str()), name, path: PathBuf::from(root), kind: Kind::Drive, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false, shell: None, dir_size: None });
     }
     rows
 }
@@ -1444,7 +1949,9 @@ fn wnet_enum(scope: windows::Win32::NetworkManagement::WNet::NET_RESOURCE_SCOPE,
     let mut out = Vec::new();
     unsafe {
         let mut h = HANDLE::default();
-        if WNetOpenEnumW(scope, RESOURCETYPE_DISK, usage, under.map(|r| r as *const NETRESOURCEW), &mut h) != NO_ERROR {
+        let r = WNetOpenEnumW(scope, RESOURCETYPE_DISK, usage, under.map(|r| r as *const NETRESOURCEW), &mut h);
+        if r != NO_ERROR {
+            ENUM_ERROR.with(|e| e.set(r.0));
             return out;
         }
         // 16 KB, as the docs suggest; u64s keep the NETRESOURCEW array aligned.
@@ -1458,6 +1965,10 @@ fn wnet_enum(scope: windows::Win32::NetworkManagement::WNet::NET_RESOURCE_SCOPE,
                 continue;
             }
             if r != NO_ERROR {
+                if r.0 != 259 {
+                    // Not ERROR_NO_MORE_ITEMS: it stopped for a reason.
+                    ENUM_ERROR.with(|e| e.set(r.0));
+                }
                 break;
             }
             let items = std::slice::from_raw_parts(buf.as_ptr() as *const NETRESOURCEW, count as usize);
@@ -1545,32 +2056,61 @@ unsafe impl Send for Watcher {}
 impl Watcher {
     /// Watches `folder` (and everything under it with `subtree`), posting `msg` on each change.
     pub fn start(folder: &Path, hwnd: HWND, msg: u32, subtree: bool) -> Option<Watcher> {
+        Self::start_many(std::slice::from_ref(&folder.to_path_buf()), hwnd, msg, subtree)
+    }
+
+    /// Watches every one of `folders` that can be watched (the Recycle Bin's: each drive's `$Recycle.Bin`), one
+    /// thread for all. None when none can.
+    pub fn start_many(folders: &[PathBuf], hwnd: HWND, msg: u32, subtree: bool) -> Option<Watcher> {
+        Self::start_tagged(folders, hwnd, msg, subtree, 0)
+    }
+
+    /// The same, `tag` posted as the message's wparam (the explorer pane it's for: app/panes.rs).
+    pub fn start_tagged(folders: &[PathBuf], hwnd: HWND, msg: u32, subtree: bool, tag: usize) -> Option<Watcher> {
         let filter = FILE_NOTIFY_CHANGE(
             FILE_NOTIFY_CHANGE_FILE_NAME.0 | FILE_NOTIFY_CHANGE_DIR_NAME.0 | FILE_NOTIFY_CHANGE_LAST_WRITE.0 | FILE_NOTIFY_CHANGE_SIZE.0,
         );
-        let change = unsafe { FindFirstChangeNotificationW(&HSTRING::from(folder.as_os_str()), subtree, filter).ok()? };
-        let Ok(stop) = (unsafe { CreateEventW(None, true, false, PCWSTR::null()) }) else {
-            unsafe {
-                let _ = FindCloseChangeNotification(change);
+        let changes: Vec<isize> = folders
+            .iter()
+            .filter_map(|f| unsafe { FindFirstChangeNotificationW(&HSTRING::from(f.as_os_str()), subtree, filter).ok() })
+            .map(|h| h.0 as isize)
+            .take(63) // WaitForMultipleObjects' limit, with the stop event
+            .collect();
+        if changes.is_empty() {
+            return None;
+        }
+        let close = |changes: &[isize]| {
+            for c in changes {
+                unsafe {
+                    let _ = FindCloseChangeNotification(HANDLE(*c as _));
+                }
             }
+        };
+        let Ok(stop) = (unsafe { CreateEventW(None, true, false, PCWSTR::null()) }) else {
+            close(&changes);
             return None;
         };
-        let (change_raw, stop_raw, hwnd_raw) = (change.0 as isize, stop.0 as isize, hwnd.0 as isize);
+        let (stop_raw, hwnd_raw) = (stop.0 as isize, hwnd.0 as isize);
         let thread = std::thread::Builder::new()
             .name("watch".into())
             .spawn(move || unsafe {
-                let handles = [HANDLE(change_raw as _), HANDLE(stop_raw as _)];
+                let mut handles: Vec<HANDLE> = changes.iter().map(|c| HANDLE(*c as _)).collect();
+                handles.push(HANDLE(stop_raw as _));
+                let n = changes.len() as u32;
                 loop {
-                    let r = WaitForMultipleObjects(&handles, false, INFINITE);
-                    if r != WAIT_OBJECT_0 {
+                    let r = WaitForMultipleObjects(&handles, false, INFINITE).0;
+                    let i = r.wrapping_sub(WAIT_OBJECT_0.0);
+                    if i >= n {
                         break; // stop, or an error
                     }
-                    let _ = PostMessageW(Some(HWND(hwnd_raw as _)), msg, WPARAM(0), LPARAM(0));
-                    if FindNextChangeNotification(handles[0]).is_err() {
+                    let _ = PostMessageW(Some(HWND(hwnd_raw as _)), msg, WPARAM(tag), LPARAM(0));
+                    if FindNextChangeNotification(handles[i as usize]).is_err() {
                         break;
                     }
                 }
-                let _ = FindCloseChangeNotification(handles[0]);
+                for h in &handles[..n as usize] {
+                    let _ = FindCloseChangeNotification(*h);
+                }
             })
             .ok()?;
         Some(Watcher { stop, thread: Some(thread) })
@@ -1595,6 +2135,85 @@ impl Drop for Watcher {
 mod tests {
     use super::*;
 
+    #[test]
+    fn with_norm_is_norm() {
+        for p in [r"C:\Photos\IMG_01.JPG", r"C:\Photos\", "D:/a/B/", r"C:\Ünïcode\ΣΑΣ", r"\\server\Share\x", ""] {
+            let p = Path::new(p);
+            assert_eq!(with_norm(p, str::to_string), norm(p), "{p:?}");
+            // Nested (the buffer's in use): still the same.
+            assert_eq!(with_norm(p, |a| with_norm(p, |b| format!("{a}|{b}"))), format!("{0}|{0}", norm(p)));
+        }
+    }
+
+    #[test]
+    fn contains_folded_is_lowercase_contains() {
+        for (hay, w) in [("IMG_0042.JPG", "img"), ("IMG_0042.JPG", "042.j"), ("IMG_0042.JPG", "x"), ("abc", ""), ("Ünïcode Day", "ünï"), ("Ünïcode", "code"), ("plain", "é"), ("ab", "abc")] {
+            assert_eq!(contains_folded(hay, w), hay.to_lowercase().contains(w), "{hay} {w}");
+        }
+    }
+
+    #[test]
+    fn type_words_match_rows() {
+        let clip = Row::test("Clip.MP4", Kind::Image, 1, 10);
+        let folder = Row::test("Trip", Kind::Folder, 1, 0);
+        let bare = Row::test("README", Kind::Other, 1, 1);
+        assert_eq!((type_key(&clip).as_str(), type_key(&folder).as_str(), type_key(&bare).as_str()), ("mp4", "folder", "none"));
+        assert!(row_matches(&clip, SearchField::Ext, "mp4") && row_matches(&clip, SearchField::Ext, ".mp4"));
+        assert!(!row_matches(&clip, SearchField::Ext, "png") && !row_matches(&folder, SearchField::Ext, "mp4"));
+        assert!(row_matches(&folder, SearchField::Ext, "folder") && row_matches(&bare, SearchField::Ext, "none"));
+        assert!(SearchField::Ext.of_row());
+        assert_eq!(search_field("type"), Some(SearchField::Ext));
+    }
+
+    #[test]
+    fn share_roots_of_network_paths() {
+        assert_eq!(share_root(Path::new(r"\\nas\photos\2026\june")).as_deref(), Some(r"\\nas\photos"));
+        assert_eq!(share_root(Path::new(r"\\nas\photos\")).as_deref(), Some(r"\\nas\photos"));
+        assert_eq!(share_root(Path::new(r"\\nas")).as_deref(), Some(r"\\nas\IPC$"));
+        assert_eq!(share_root(Path::new(r"\\?\C:\x")), None);
+        assert_eq!(share_root(Path::new(r"C:\Users")), None);
+    }
+
+    /// Hidden files: left out, or listed with the toggle on; Windows' protected files (hidden and system) never.
+    #[test]
+    fn hidden_files_follow_the_toggle() {
+        use windows::Win32::Storage::FileSystem::{FILE_FLAGS_AND_ATTRIBUTES, SetFileAttributesW};
+        let dir = std::env::temp_dir().join(format!("looker-hidden-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        for f in ["a.png", "secret.png", "desktop.ini"] {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        let set = |name: &str, attrs: u32| unsafe {
+            SetFileAttributesW(&HSTRING::from(dir.join(name).as_os_str()), FILE_FLAGS_AND_ATTRIBUTES(attrs)).unwrap();
+        };
+        set(".git", FILE_ATTRIBUTE_HIDDEN);
+        set("secret.png", FILE_ATTRIBUTE_HIDDEN);
+        set("desktop.ini", FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
+        let names = |(folders, files): (Vec<PathBuf>, Vec<PathBuf>)| folders.iter().chain(&files).map(|p| folder_name(p)).collect::<Vec<_>>();
+        set_show_hidden(false);
+        assert_eq!(names(entries(&dir)), vec!["a.png"]);
+        set_show_hidden(true);
+        assert_eq!(names(entries(&dir)), vec![".git", "a.png", "secret.png"]);
+        let mut err = None;
+        let rows = list_folder(&dir, false, &mut err);
+        assert!(rows.iter().any(|r| r.name == "secret.png" && r.hidden) && rows.iter().any(|r| r.name == "a.png" && !r.hidden));
+        set_show_hidden(false);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn same_path_folds_case_and_trailing_separators() {
+        let p = |s: &str| PathBuf::from(s);
+        assert!(same_path(&p(r"C:\Photos\IMG_1.JPG"), &p(r"c:\photos\img_1.jpg")));
+        assert!(same_path(&p(r"C:\Photos\"), &p(r"C:\Photos")));
+        assert!(!same_path(&p(r"C:\Photos\a.jpg"), &p(r"C:\Photos\b.jpg")));
+        assert!(!same_path(&p(r"C:\Photos\a.jpg"), &p(r"C:\Photos\a.jpgx")));
+        // Beyond ASCII: full case folding.
+        assert!(same_path(&p(r"C:\Ärger\Été.jpg"), &p(r"c:\ärger\été.JPG")));
+        assert!(!same_path(&p(r"C:\Ärger\a.jpg"), &p(r"C:\Arger\a.jpg")));
+    }
+
     fn names(rows: &[Row]) -> Vec<&str> {
         rows.iter().map(|r| r.name.as_str()).collect()
     }
@@ -1613,10 +2232,12 @@ mod tests {
     fn new_sections_land_by_their_default_neighbour() {
         use SideSection::*;
         // Saved before Network existed: it goes under Places, wherever Places was dragged.
-        assert_eq!(SideSection::parse_list("bookmarks,collections,places,history"), vec![Bookmarks, Collections, Places, Network, History]);
-        assert_eq!(SideSection::parse_list("places,history,bookmarks,collections"), vec![Places, Network, History, Bookmarks, Collections]);
+        // Saved before Cloud: it goes right above Places. Before Storage: right under Places.
+        assert_eq!(SideSection::parse_list("bookmarks,collections,places,history"), vec![Bookmarks, Collections, Cloud, Places, Storage, Network, History]);
+        assert_eq!(SideSection::parse_list("places,history,bookmarks,collections"), vec![Cloud, Places, Storage, Network, History, Bookmarks, Collections]);
+        assert_eq!(SideSection::parse_list("bookmarks,places,network,collections,history"), vec![Bookmarks, Cloud, Places, Storage, Network, Collections, History]);
         assert_eq!(SideSection::parse_list(""), SideSection::DEFAULT.to_vec());
-        assert_eq!(SideSection::parse_list("history"), vec![Bookmarks, Collections, Places, Network, History]);
+        assert_eq!(SideSection::parse_list("history"), vec![Bookmarks, Collections, Cloud, Places, Storage, Network, History]);
     }
 
     #[test]
@@ -1805,12 +2426,16 @@ mod tests {
         one.view.xsort = Some((ColKind::Camera, true));
         one.view.layout = Layout::Columns;
         one.view.column_w = 310.0;
-        assert_eq!(SavedView::parse3(&one.format()).as_ref(), Some(&one));
+        one.view.status_bar = false;
+        assert_eq!(SavedView::parse5(&one.format()).as_ref(), Some(&one));
         // A path with semicolons in it, and a place that isn't a folder.
         one.path = PathBuf::from(r"C:\a;b\c");
-        assert_eq!(SavedView::parse3(&one.format()).as_ref(), Some(&one));
+        assert_eq!(SavedView::parse5(&one.format()).as_ref(), Some(&one));
         one.path = view_key(&Place::Collection(Collection::Colour(3)));
-        assert_eq!(SavedView::parse3(&one.format()).as_ref(), Some(&one));
+        assert_eq!(SavedView::parse5(&one.format()).as_ref(), Some(&one));
+        // A `view4=` line (no status bar) reads, with the bar on until settings.rs gives it the default's.
+        let v4 = SavedView::parse3(r"folder;mixed;0;1;1;name:0;name asc;-;tiles 240;C:\a;b").unwrap();
+        assert_eq!((v4.view.layout, v4.view.status_bar, v4.path.clone()), (Layout::Tiles, true, PathBuf::from(r"C:\a;b")));
         // A `view2=` line (no layout) reads as the list.
         let v2 = SavedView::parse(r"tree;mixed;0;1;2;name:0;name asc;-;C:\a;b").unwrap();
         assert_eq!((v2.view.layout, v2.path.clone()), (Layout::List, PathBuf::from(r"C:\a;b")));

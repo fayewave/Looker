@@ -8,9 +8,27 @@ use crate::ui::{Entry, Menu, MenuItem};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Action {
+    /// Looker's menu (the title bar's icon): open Settings.
+    OpenSettings,
+    /// Looker's menu and Alt+Space (or Ctrl+Shift+P): the command palette (app/palette.rs).
+    CommandPalette,
+    /// Looker's menu and Ctrl+N: a new window (app/multi.rs).
+    /// Looker's menu: an explorer window (Looker Pro's; free Looker offers Pro), and a Looker View window at its home page.
+    NewExplorerWindow,
+    NewViewerWindow,
+    /// The explorer's: this folder in a new window; a tab's: the tab moved to a new window.
+    OpenInNewWindow,
+    MoveTabToWindow,
+    /// A tab's: a new pane of it on this side (app/panes.rs; Ctrl+Alt+arrows); to the other pane.
+    SplitTab(super::panes::Side),
+    TabToOtherPane,
     RotateRight,
     RotateLeft,
     CopyImage,
+    /// The text selected on a document's pages (app/doctext.rs).
+    CopyText,
+    /// Ctrl+F's find bar on a document (app/docfind.rs).
+    FindInDocument,
     CopyPath,
     Rename,
     Delete,
@@ -25,18 +43,22 @@ pub(super) enum Action {
     ToggleStrip,
     ToggleInfo,
     ToggleCheckerboard,
+    /// The thumbnail strip's menu: thumbnails fill their cells (cropped) or show whole.
+    ToggleStripFill,
     SortField(SortField),
     SortDescending(bool),
     /// The explorer card: open the item the menu is for (a file in the viewer, a folder as the viewer's folder).
     OpenItem,
     /// A crumb folded into "…".
     Crumb(usize),
-    /// The landing page: forget one recent file.
-    RemoveRecent,
     /// A ComboBox's item, by index.
     Choose(usize),
+    /// The home page: forget one recent file.
+    RemoveRecent,
     /// The video bar's Settings menu: loop on/off.
     ToggleVideoLoop,
+    /// An audio file's Waveform (0) or Spectrogram (1) under the cover: shown, or hidden when it's the one up.
+    AudioGraph(u8),
     /// The context menu: play this audio stream of the video.
     AudioTrack(i32),
     /// The context menu's Video track: show this stream.
@@ -57,6 +79,9 @@ pub(super) enum Action {
     /// A subtitle style (its place in the settings' list), and "Customise styles…" (the Subtitle styles card).
     SubStyle(usize),
     SubStyles,
+    /// A preset page's row menu (`MenuKind::PresetRow`): Rename, Duplicate, Delete or (subtitle styles) Use as
+    /// default (`presets::act`'s codes).
+    PresetAct(u8),
     // The explorer's (explorer_ops.rs).
     OpenInViewer,
     /// A DVD drive's or VIDEO_TS folder's: Rip DVD (app/rip.rs).
@@ -69,19 +94,53 @@ pub(super) enum Action {
     Colour(Option<u8>),
     Bookmark,
     NewFolder,
+    /// The command row's New ▸ Text document.
+    NewTextFile,
     Refresh,
     Properties,
     SelectAll,
     HistoryJump(usize),
     Group(crate::explorer::Group),
     ToggleSubfolders,
+    ToggleHidden,
+    ToggleStatusBar,
+    /// A sidebar heading's menu: fold or open the section, and its rows' order back to the default.
+    ToggleSection(crate::explorer::SideSection),
+    /// The Storage heading's Drive space: the space bars under the drives on or off.
+    ToggleDriveSpace,
+    /// The filter box's funnel (app/explorer.rs `filter_menu`): a kind (0), size (1) or date (2) word by its index in
+    /// `rowfilter`'s lists, and taking them all out.
+    FilterTerm(u8, u8),
+    /// The filter menu's Type list: ten more types (`App::filter_types_shown`).
+    FilterTypesMore,
+    ClearFilterTerms,
+    /// The whole filter emptied, typed words too (shown when it has some).
+    ClearFilterAll,
+    ResetSectionOrder(crate::explorer::SideSection),
+    /// A sidebar row's "Hide from sidebar" (the row is the menu's `MenuKind::Side` place; this its section).
+    HideSideRow(crate::explorer::SideSection),
+    /// A heading's "Show hidden items" pick: the index in `Settings::sidebar_hidden`.
+    ShowSideRow(usize),
+    /// The Bookmarks heading's "Add File Explorer's pinned folders": Quick access's pins added as bookmarks.
+    ImportQuickAccess,
+    /// The view menu's Folder sizes (`foldersize.rs`, Looker Pro).
+    ToggleFolderSizes,
+    /// A search result's: its folder opened with it selected.
+    OpenLocation,
+    /// The Recycle Bin's: put the picked items back, delete them for good, put everything back, empty it.
+    Restore,
+    DeleteForever,
+    RestoreAll,
+    EmptyBin,
+    /// A right-drag's drop menu: copy (0), move (1), shortcuts (2), cancel (3).
+    DropHere(u8),
     /// The date columns' options: 0 the date, 1 the time, 2 a two-digit year.
     DateOption(u8),
     NewTab,
     CloseTab,
     CloseOtherTabs,
+    ReopenClosedTab,
     OpenInNewTab,
-    RowHeight(u8),
     SavedView(Option<crate::explorer::Scope>),
     SetDefaultView,
     Undo,
@@ -119,10 +178,16 @@ pub(super) enum Action {
     ArchiveOpen,
     ArchiveExtractHere,
     ArchiveExtractTo,
+    /// The explorer's row menu: Compress to ▸ ZIP file / 7z file (app/extract.rs).
+    Compress(crate::imaging::archive::NewKind),
+    /// Convert to ▸ a format (app/extract.rs, convert.rs): the explorer's rows or the viewer's picture.
+    Convert(crate::convert::Target),
     ArchiveCopy,
     ArchiveSelectAll,
     /// Open with (shellverbs.rs): the app at this place in the list for the file's type, or Windows' picker.
     OpenWith(u8),
+    /// One of Windows' own rows (`shellitems.rs`), by its place in the open menu.
+    Shell(u16),
     ChooseApp,
     /// Windows' share sheet, and its Print Pictures dialog (photos).
     Share,
@@ -130,21 +195,21 @@ pub(super) enum Action {
 }
 
 pub(super) fn item(action: Action, glyph: u16, label: &str, accel: Option<&'static str>, enabled: bool) -> Entry<Action> {
-    Entry::Item(MenuItem { icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel, check: None, enabled, current: false })
+    Entry::Item(MenuItem { locked: false, icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel, check: None, enabled, current: false })
 }
 
 /// An item with a tickbox at the right: ticked when on (a setting, or the one picked of several).
 pub(super) fn check(action: Action, label: &str, on: bool) -> Entry<Action> {
-    Entry::Item(MenuItem { icon: None, tint: None, action, glyph: None, label: label.into(), accel: None, check: Some(on), enabled: true, current: false })
+    Entry::Item(MenuItem { locked: false, icon: None, tint: None, action, glyph: None, label: label.into(), accel: None, check: Some(on), enabled: true, current: false })
 }
 
 /// A panel toggle: its icon and key, and a tickbox showing whether it's out.
 fn toggle(action: Action, glyph: u16, label: &str, accel: &'static str, enabled: bool, on: bool) -> Entry<Action> {
-    Entry::Item(MenuItem { icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel: Some(accel), check: Some(on), enabled, current: false })
+    Entry::Item(MenuItem { locked: false, icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel: Some(accel), check: Some(on), enabled, current: false })
 }
 
 impl App {
-    fn context_entries(&self) -> Vec<Entry<Action>> {
+    pub(super) fn context_entries(&self) -> Vec<Entry<Action>> {
         let has = self.viewer.current.is_some();
         // A file Looker can't open covers the photo: the file actions are for it, the image ones are off.
         let image = has && self.placeholder.is_none();
@@ -153,19 +218,19 @@ impl App {
         // Set as wallpaper for photos only (not videos, documents or 3D models).
         use format::Format as F;
         let kind = self.viewer.current_entry().map(|e| e.format);
-        let photo = image && kind.is_some_and(|f| !matches!(f, F::Video | F::Audio | F::Pdf | F::Text | F::Model | F::Mtl | F::Archive));
+        let photo = image && kind.is_some_and(|f| !matches!(f, F::Video | F::Audio | F::Pdf | F::Docx | F::Slides | F::Sheet | F::Text | F::Model | F::Mtl | F::Archive));
         // Copy (the picture) for what shows one: a photo, a page, a video's first picture, an audio file's cover;
         // not a text file (its own menu copies text), an archive or a file Looker can't open.
-        let copyable = image && !kind.is_some_and(|f| matches!(f, F::Text | F::Archive));
+        let copyable = image && !kind.is_some_and(|f| matches!(f, F::Text | F::Sheet | F::Archive));
         // The checkerboard only where it shows behind something: not an audio file (it sits on the page), text, an
         // archive's card or a file Looker can't open.
-        let checker = image && !kind.is_some_and(|f| matches!(f, F::Audio | F::Text | F::Archive));
+        let checker = image && !kind.is_some_and(|f| matches!(f, F::Audio | F::Text | F::Sheet | F::Archive));
         // Rotate only for what can turn: otherwise not there at all, rather than greyed.
         let mut e = Vec::new();
         if rotate {
             e.extend([
                 item(Action::RotateRight, 0xE7AD, "Rotate right", Some("Ctrl+R"), true),
-                item(Action::RotateLeft, 0xE7AD, "Rotate left", Some("Ctrl+Shift+R"), true),
+                item(Action::RotateLeft, 0xF800, "Rotate left", Some("Ctrl+Shift+R"), true),
             ]);
         }
         // Edit for what edit mode takes, not there otherwise, as Rotate.
@@ -174,12 +239,24 @@ impl App {
             if self.has_edit_clipboard() {
                 e.push(item(Action::PasteEdits(false), 0xE77F, "Paste edits", None, true));
             }
+            if let Some(p) = self.target_path() {
+                e.extend(self.convert_entry(&[p]));
+            }
         }
         if !e.is_empty() {
             e.push(Entry::Separator);
         }
+        if self.text_doc().is_some() {
+            e.push(item(Action::FindInDocument, 0xE721, "Find in document", Some("Ctrl+F"), true));
+        } else if self.sheet_loaded() {
+            e.push(item(Action::FindInDocument, 0xE721, "Find in workbook", Some("Ctrl+F"), true));
+        }
+        let text = self.doc_has_selection();
+        if text {
+            e.push(item(Action::CopyText, 0xE8C8, "Copy text", Some("Ctrl+C"), true));
+        }
         if copyable {
-            e.push(item(Action::CopyImage, 0xE8C8, "Copy", Some("Ctrl+C"), true));
+            e.push(item(Action::CopyImage, 0xE8C8, if text { "Copy page" } else { "Copy" }, if text { None } else { Some("Ctrl+C") }, true));
         }
         e.extend([
             item(Action::CopyPath, 0xE71B, "Copy path", Some("Ctrl+Shift+C"), file),
@@ -192,8 +269,8 @@ impl App {
             e.extend(self.open_with_entry(std::slice::from_ref(&path)));
             e.push(item(Action::Share, 0xE72D, "Share\u{2026}", None, true));
         }
-        // Print for photos and PDFs.
-        if photo || (image && kind == Some(F::Pdf)) {
+        // Print for photos, PDFs and Word documents (2026-11-30).
+        if photo || (image && matches!(kind, Some(F::Pdf | F::Docx | F::Slides))) {
             e.push(item(Action::Print, 0xE749, "Print\u{2026}", Some("Ctrl+P"), true));
         }
         if photo {
@@ -205,7 +282,8 @@ impl App {
             e.push(Entry::Separator);
             // Loop, ticked as the player is now, as in the bar's Settings.
             let looping = self.player_ref().is_some_and(|p| p.looping());
-            e.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::ToggleVideoLoop, glyph: Some(0xE8EE), label: "Loop".into(), accel: None, check: Some(looping), enabled: true, current: false }));
+            e.push(Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::ToggleVideoLoop, glyph: Some(0xE8EE), label: "Loop".into(), accel: None, check: Some(looping), enabled: true, current: false }));
+            e.extend(self.audio_graph_entries());
             // Which picture and sound streams play, and the subtitles: off, the video's own, the files beside it,
             // one picked by hand; delay, size.
             e.extend(self.track_entries());
@@ -214,6 +292,7 @@ impl App {
         if checker {
             // The checkerboard for this kind of file: videos have a setting of their own.
             e.push(Entry::Item(MenuItem {
+                locked: false,
                 icon: None,
                 tint: None,
                 action: Action::ToggleCheckerboard,
@@ -225,8 +304,12 @@ impl App {
                 current: false,
             }));
         }
+        // The File explorer toggle in a Looker View window only, under the checkerboard; an
+        // explorer window's explorer is always there (2026-11-17).
+        if self.view_only {
+            e.push(toggle(Action::ToggleExplorer, 0xE8B7, "File explorer", "Ctrl+E", has || self.home_explorer(), self.explorer_shown()));
+        }
         e.extend([
-            toggle(Action::ToggleExplorer, 0xE8B7, "File explorer", "Ctrl+E", has || self.home_explorer(), self.explorer_shown()),
             toggle(Action::ToggleStrip, 0xE90E, "Thumbnail strip", "Ctrl+Shift+T", has, self.strip_shown()),
             toggle(Action::ToggleInfo, 0xE946, "Info panel", "Ctrl+I", has, self.info_shown()),
         ]);
@@ -238,7 +321,7 @@ impl App {
         if self.video_shown() { self.settings.checkerboard_video } else { self.settings.checkerboard }
     }
 
-    fn sort_entries(&self) -> Vec<Entry<Action>> {
+    pub(super) fn sort_entries(&self) -> Vec<Entry<Action>> {
         let s = self.viewer_sort();
         vec![
             check(Action::SortField(SortField::Name), "Name", s.field == SortField::Name),
@@ -252,8 +335,7 @@ impl App {
 
     pub(super) fn open_context_menu(&mut self, x: f32, y: f32) {
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((MenuKind::Context, Menu::open(g, self.context_entries(), x, y, rect(0.0, 0.0, w, h))));
+        self.menu = Some((MenuKind::Context, Menu::open(g, self.context_entries(), x, y, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -266,8 +348,7 @@ impl App {
         }
         let Some(r) = self.hits.rect_of(Hit::Tool(Tool::Sort)) else { return };
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((MenuKind::Sort, Menu::below(g, self.sort_entries(), r, rect(0.0, 0.0, w, h))));
+        self.menu = Some((MenuKind::Sort, Menu::below(g, self.sort_entries(), r, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -296,8 +377,7 @@ impl App {
         }
         let Some(r) = self.hits.rect_of(Hit::Tool(Tool::More)) else { return };
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((MenuKind::More, Menu::below(g, self.more_entries(), r, rect(0.0, 0.0, w, h))));
+        self.menu = Some((MenuKind::More, Menu::below(g, self.more_entries(), r, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -311,6 +391,7 @@ impl App {
     /// Takes the open menu away, leaving it to play its opening backwards (`menus_out`); its kind.
     pub(super) fn retire_menu(&mut self) -> Option<MenuKind> {
         let (kind, mut m) = self.menu.take()?;
+        self.shell_menu_closed();
         m.close();
         self.menus_out.push(m);
         Some(kind)
@@ -320,26 +401,28 @@ impl App {
     pub(super) fn open_strip_menu(&mut self, x: f32, y: f32) {
         let entries = vec![
             toggle(Action::ToggleStrip, 0xE90E, "Thumbnail strip", "Ctrl+Shift+T", true, self.strip_shown()),
+            // Off by default: the whole picture, letterboxed.
+            Entry::Separator,
+            check(Action::ToggleStripFill, "Fill thumbnails", self.settings.strip_fill),
         ];
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((MenuKind::Context, Menu::open(g, entries, x, y, rect(0.0, 0.0, w, h))));
-        self.hide_tooltip();
-        self.invalidate();
-    }
-
-    /// A recent file's menu on the landing page.
-    pub(super) fn open_recent_menu(&mut self, i: usize, x: f32, y: f32) {
-        let Some(path) = self.recent_path(i) else { return };
-        let entries = vec![item(Action::RemoveRecent, 0xE711, "Remove from recent", None, true)];
-        let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((MenuKind::Recent(path), Menu::open(g, entries, x, y, rect(0.0, 0.0, w, h))));
+        self.menu = Some((MenuKind::Context, Menu::open(g, entries, x, y, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
 
     /// The info card's right-click menu: copy this property (or show the file, on its path), or copy them all.
+    /// A recent file's menu on the home page.
+    pub(super) fn open_recent_menu(&mut self, i: usize, x: f32, y: f32) {
+        let Some(path) = self.recent_path(i) else { return };
+        let entries = vec![item(Action::RemoveRecent, 0xE711, "Remove from recent", None, true)];
+        let Some(g) = &self.gfx else { return };
+        let bounds = self.menu_bounds();
+        self.menu = Some((MenuKind::Recent(path), Menu::open(g, entries, x, y, bounds)));
+        self.hide_tooltip();
+        self.invalidate();
+    }
+
     pub(super) fn open_info_menu(&mut self, i: Option<usize>, x: f32, y: f32) {
         let mut entries = Vec::new();
         if let Some((label, _, path)) = i.and_then(|i| self.info_property(i)) {
@@ -360,10 +443,9 @@ impl App {
             }
             entries.push(Entry::Separator);
         }
-        entries.push(item(Action::InfoCopyAll, 0xE8A4, "Copy all details", None, true));
+        entries.push(item(Action::InfoCopyAll, 0xF803, "Copy all details", None, true));
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((MenuKind::Info(i), Menu::open(g, entries, x, y, rect(0.0, 0.0, w, h))));
+        self.menu = Some((MenuKind::Info(i), Menu::open(g, entries, x, y, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -375,8 +457,7 @@ impl App {
         }
         let entries = fields.iter().map(|&f| item(Action::InfoAddField(f), 0xE710, f.label(), None, true)).collect();
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((MenuKind::InfoAdd, Menu::below(g, entries, r, rect(0.0, 0.0, w, h))));
+        self.menu = Some((MenuKind::InfoAdd, Menu::below(g, entries, r, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -394,8 +475,7 @@ impl App {
             })
             .collect();
         let Some(g) = &self.gfx else { return };
-        let (w, h) = self.size_dip();
-        self.menu = Some((MenuKind::Crumbs(hidden), Menu::below(g, entries, r, rect(0.0, 0.0, w, h))));
+        self.menu = Some((MenuKind::Crumbs(hidden), Menu::below(g, entries, r, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -459,7 +539,7 @@ impl App {
         if !self.player_ref().is_some_and(video::Engine::is_audio) {
             let tracks = self.video_audio_tracks();
             let rows: Vec<Entry<Action>> = if tracks.is_empty() {
-                vec![Entry::Item(MenuItem { icon: None, tint: None, action: Action::AudioTrack(-1), glyph: None, label: "No audio".into(), accel: None, check: None, enabled: false, current: false })]
+                vec![Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::AudioTrack(-1), glyph: None, label: "No audio".into(), accel: None, check: None, enabled: false, current: false })]
             } else {
                 let mixed = self.video_audio_mixed();
                 let several = tracks.len() > 1;
@@ -485,6 +565,7 @@ impl App {
             match action {
                 Action::Choose(i) => self.set_video_speed(video::SPEEDS[i.min(video::SPEEDS.len() - 1)]),
                 Action::ToggleVideoLoop => self.toggle_video_loop(),
+                Action::AudioGraph(i) => self.toggle_audio_graph(i),
                 Action::VideoFrames(on) => self.set_video_frames(on),
                 Action::Chapter(i) => self.go_to_chapter(i),
                 Action::TogglePassthrough => self.toggle_passthrough(),
@@ -528,6 +609,7 @@ impl App {
             Action::AudioTrack(_)
                 | Action::VideoTrack(_)
                 | Action::ToggleVideoLoop
+                | Action::AudioGraph(_)
                 | Action::SubOff
                 | Action::SubStream(_)
                 | Action::SubFile(_)
@@ -563,13 +645,30 @@ impl App {
             self.invalidate();
             return;
         }
+        // The filter box's funnel: its ticks stay open too, so several kinds can be picked in a row.
+        if let (Some((MenuKind::FilterMenu, _)), Action::FilterTerm(..) | Action::FilterTypesMore | Action::ClearFilterTerms | Action::ClearFilterAll) = (&self.menu, action) {
+            self.run_explorer_action(action, MenuKind::FilterMenu);
+            self.refresh_filter_menu();
+            return;
+        }
         let kind = self.retire_menu();
         self.invalidate();
+        self.dispatch_action(kind, action);
+    }
+
+    /// What a menu's pick does, by the kind of menu it was in (a menu's, or the command palette's).
+    pub(super) fn dispatch_action(&mut self, kind: Option<MenuKind>, action: Action) {
         match kind {
-            Some(k @ (MenuKind::Layout | MenuKind::Rows(_) | MenuKind::ExplorerBg | MenuKind::Side(_) | MenuKind::History | MenuKind::Group | MenuKind::Columns(_) | MenuKind::ColumnEdge(_) | MenuKind::Tab(_))) => {
+            Some(k @ (MenuKind::Layout | MenuKind::Rows(_) | MenuKind::ExplorerBg | MenuKind::NewItem | MenuKind::Side(_) | MenuKind::SideHeader(_) | MenuKind::FilterMenu | MenuKind::History | MenuKind::Group | MenuKind::Columns(_) | MenuKind::ColumnEdge(_) | MenuKind::Tab(_))) => {
                 self.run_explorer_action(action, k)
             }
+            Some(MenuKind::DropHere) => self.drop_here(action),
             Some(MenuKind::Recent(path)) => self.remove_recent(&path),
+            Some(MenuKind::PresetRow(list, i)) => {
+                if let Action::PresetAct(a) = action {
+                    self.preset_row_act(list, i, a);
+                }
+            }
             Some(MenuKind::Archive) => self.archive_action(action),
             Some(MenuKind::Info(i)) => self.info_action(action, i),
             Some(MenuKind::InfoAdd) => {
@@ -638,11 +737,20 @@ impl App {
         match a {
             Action::CopyPath => self.copy_path(),
             Action::CopyImage => self.copy_image(),
+            Action::CopyText => {
+                self.copy_doc_text();
+            }
+            Action::FindInDocument => self.open_doc_find(),
             Action::RotateRight => self.rotate_preview(true),
             Action::RotateLeft => self.rotate_preview(false),
             Action::Delete => self.confirm_delete(false),
             Action::Wallpaper => self.set_wallpaper(),
             Action::Edit => self.begin_edit(),
+            Action::Convert(t) => {
+                if let Some(p) = self.target_path() {
+                    self.convert_files(vec![p], t);
+                }
+            }
             Action::PasteEdits(_) => {
                 self.begin_edit();
                 self.edit_paste();
@@ -668,6 +776,7 @@ impl App {
             Action::SortDescending(d) => self.set_sort(Sort { descending: d, ..self.viewer_sort() }),
             Action::Rename => self.begin_rename(false),
             Action::ToggleInfo => self.toggle_info(),
+            Action::ToggleExplorer => self.toggle_explorer(),
             Action::ToggleCheckerboard => {
                 let video = self.video_shown();
                 let s = &mut self.settings;
@@ -676,10 +785,15 @@ impl App {
                 self.invalidate();
             }
             Action::ToggleStrip => self.toggle_strip(),
-            Action::ToggleExplorer => self.toggle_explorer(),
+            Action::ToggleStripFill => {
+                self.settings.strip_fill = !self.settings.strip_fill;
+                settings::save(&self.settings);
+                self.invalidate();
+            }
             Action::AudioTrack(s) => self.set_audio_track(s),
             Action::VideoTrack(s) => self.set_video_track(s),
             Action::ToggleVideoLoop => self.toggle_video_loop(),
+            Action::AudioGraph(i) => self.toggle_audio_graph(i),
             Action::Chapter(i) => self.go_to_chapter(i),
             Action::TogglePassthrough => self.toggle_passthrough(),
             Action::SubOff => self.set_subtitles(crate::subs::Choice::Off),
@@ -693,6 +807,15 @@ impl App {
             Action::SubDelay(d) => self.subtitle_delay(d),
             Action::SubStyle(i) => self.pick_subtitle_style(i),
             Action::SubStyles => self.open_sub_styles(),
+            Action::OpenSettings => {
+                if !self.page_open() {
+                    self.open_page();
+                }
+            }
+            Action::NewExplorerWindow if !crate::licence::pro() => self.offer_pro("Explorer windows"),
+            Action::NewExplorerWindow => self.new_window(None),
+            Action::NewViewerWindow => self.new_viewer_window(),
+            Action::CommandPalette => self.open_palette(),
             _ => {}
         }
     }
@@ -717,7 +840,13 @@ pub(super) enum MenuKind {
     /// and the folders/files grouping.
     Rows(Vec<PathBuf>),
     ExplorerBg,
+    /// The command row's New drop-down.
+    NewItem,
     Side(crate::explorer::Place),
+    /// A sidebar section's heading.
+    SideHeader(crate::explorer::SideSection),
+    /// The filter box's funnel.
+    FilterMenu,
     History,
     Group,
     /// A column header's menu, for the column at this index.
@@ -730,14 +859,18 @@ pub(super) enum MenuKind {
     Crumbs(Vec<crate::explorer::Place>),
     /// The card's Bookmarks (false) or Collections (true) drop-down, holding these places.
     Jump(bool, Vec<crate::explorer::Place>),
-    /// A recent file on the landing page.
-    Recent(PathBuf),
     /// A Settings drop-down.
     Combo(page::Setting),
+    /// A recent file on the home page.
+    Recent(PathBuf),
+    /// A preset's row in a preset page's sidebar, by its place in the list.
+    PresetRow(super::presets::PresetList, usize),
     /// The video bar's Settings menu: speed, loop and Timecode/Frames.
     VideoSettings,
     /// The menu off the video bar's times: Timecode or Frames.
     VideoTime,
+    /// A right-drag's drop: Copy here, Move here, Create shortcuts here (`explorer::PendingDrop`).
+    DropHere,
     /// The text editor's right-click menu.
     Text,
     /// The text editor's menu bar: File, Edit or View.
@@ -750,6 +883,8 @@ pub(super) enum MenuKind {
     Info(Option<usize>),
     /// The info card's "+ Add a field".
     InfoAdd,
+    /// The title bar's icon and wordmark.
+    Logo,
 }
 
 /// Which row of drop-down buttons `h` belongs to, if it opens a drop-down. While one of a row's drop-downs is
@@ -776,6 +911,8 @@ impl App {
                 MenuKind::Jump(true, _) => Some(Hit::ExplorerCollections),
                 MenuKind::Group => Some(Hit::ExplorerGroup),
                 MenuKind::Layout => Some(Hit::ExplorerLayout),
+                MenuKind::NewItem => Some(Hit::ExplorerCommand(0)),
+                MenuKind::Logo => Some(Hit::TitleLogo),
                 MenuKind::Crumbs(_) => Some(Hit::CrumbMore),
                 MenuKind::VideoSettings => Some(Hit::VideoSettings),
                 MenuKind::VideoTime => Some(Hit::VideoTime),
@@ -814,5 +951,33 @@ impl App {
             _ => {}
         }
         self.invalidate();
+    }
+}
+
+impl App {
+    /// The title bar's icon and wordmark: Looker's menu (Settings, for now), under it.
+    pub(super) fn logo_menu(&mut self, anchor: D2D_RECT_F) {
+        if matches!(self.menu, Some((MenuKind::Logo, _))) {
+            self.close_menu();
+            return;
+        }
+        let entries = self.logo_entries();
+        let Some(g) = &self.gfx else { return };
+        self.menu = Some((MenuKind::Logo, Menu::below(g, entries, anchor, self.menu_bounds())));
+        self.hide_tooltip();
+        self.invalidate();
+    }
+
+    /// Looker's menu's entries (the command palette lists them too).
+    pub(super) fn logo_entries(&self) -> Vec<Entry<Action>> {
+        // Ctrl+N is Explorer's with Pro (`new_window`), a Looker View window's without.
+        let pro = crate::licence::pro();
+        vec![
+            super::explorer_ops::locked_if(item(Action::NewExplorerWindow, 0xEC50, "New Explorer window", pro.then_some("Ctrl+N"), true), !pro),
+            item(Action::NewViewerWindow, 0xE78B, "New Viewer window", (!pro).then_some("Ctrl+N"), true),
+            Entry::Separator,
+            item(Action::CommandPalette, 0xE721, "Command palette", Some("Alt+Space"), true),
+            item(Action::OpenSettings, 0xE713, "Settings", Some("Ctrl+,"), true),
+        ]
     }
 }

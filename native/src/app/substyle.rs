@@ -1,51 +1,27 @@
-//! The Subtitle styles card: the Settings card's frame (the same blur, fade, scroll and modality; `page.rs`'s
-//! `Mode::Styles`), its sidebar the styles (the one picked is the one in use, as a theme chip is) with New style
-//! under them, its pane the picked style: a preview of a video frame with two lines of subtitle on it (the video
-//! playing, or a night or a day scene), then the style's settings. Changes go to a draft (`Page::draft`) that the
-//! preview and the subtitles behind the card show at once; a footer offers Discard and Save while it differs from
-//! the saved style, and leaving it (closing the card, another style, New, Duplicate) asks which first.
-//! Opened from the Subtitles menu's "Customise styles…" and Settings > Video and audio.
+//! The Subtitle styles page: the Settings card (`page.rs`'s `Mode::Styles`: its blur, fade, scroll and modality; a
+//! floating panel again since 3.1.149.0, 2026-12-04, after the full-window page of 3.1.76.0), the styles down the left (`presets.rs`, shared with the batch rename page: it opens on the
+//! video's; picking one puts it on the video showing, as the Subtitles menu does; right-click: Rename, Duplicate,
+//! Delete, Use as default) with New style under them, its column the picked style: a preview of a video frame with
+//! two lines of subtitle on it (the video playing, or a valley or a coast), then the style's settings. Changes go to
+//! a draft (`Page::draft`) that the preview and the subtitles behind the page show at once; a footer offers Discard
+//! and Save while it differs from the saved style, and leaving it (closing, another style, New, Duplicate) asks
+//! which first. Opened from the Subtitles menu's "Customise styles…" and Settings > Video and audio.
 
 use std::sync::OnceLock;
 
 use super::page::{Mode, Rows, Setting, right_part};
+use super::presets::{FOOTER_H, PANE_LEFT, PANE_RIGHT, PresetList};
 use super::*;
 use crate::motion;
 use crate::subs::Run;
 use crate::substyle::{self, Backdrop, Num, Paint, SubStyle};
-
-/// The card's buttons (`Hit::StyleAct`).
-pub(super) mod act {
-    pub const NEW: u8 = 0;
-    pub const RENAME: u8 = 1;
-    pub const DUPLICATE: u8 = 2;
-    pub const DELETE: u8 = 3;
-    pub const SAVE: u8 = 4;
-    pub const DISCARD: u8 = 5;
-}
-
-/// What waits on the Save / Discard / Cancel question about unsaved changes.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Pending {
-    Close,
-    Pick(usize),
-    New,
-    Duplicate,
-}
-
-/// The footer's height while it shows.
-const FOOTER_H: f32 = 60.0;
 
 /// The preview's backgrounds (`Hit::StyleScene`).
 const SCENE_VIDEO: u8 = 0;
 const SCENE_NIGHT: u8 = 1;
 const SCENE_DAY: u8 = 2;
 
-const SIDEBAR_W: f32 = 210.0;
-const PANE_LEFT: f32 = 28.0;
-const PANE_RIGHT: f32 = 24.0;
 const STEPPER_W: f32 = 120.0;
-const MAX_STYLES: usize = 100;
 
 static FONTS: OnceLock<Vec<String>> = OnceLock::new();
 
@@ -83,11 +59,18 @@ impl App {
         self.close_menu();
         self.hide_tooltip();
         self.pressed = None;
+        // Settings turning into it: the card's contents fade across (`begin_switch_fade`, the whole card).
+        let swap = self.page.as_ref().is_some_and(|p| p.mode != Mode::Styles) && self.page_settled();
+        if swap {
+            self.begin_switch_fade();
+        }
         match &mut self.page {
             Some(p) => {
                 p.open = true;
                 p.shown.set([1.0], std::time::Instant::now());
                 if p.mode != Mode::Styles {
+                    p.draft = None;
+                    p.switch_card = swap;
                     p.mode = Mode::Styles;
                     p.switched = std::time::Instant::now();
                     p.target = 0.0;
@@ -96,6 +79,10 @@ impl App {
                 }
             }
             None => self.page = Some(page::Page::styles()),
+        }
+        // It opens on the video's style (the default's without a video).
+        if self.page.as_ref().is_some_and(|p| p.draft.is_none()) {
+            self.settings.subtitle_style = self.video_style_index();
         }
         self.invalidate();
     }
@@ -151,7 +138,7 @@ impl App {
     }
 
     /// Save: the draft becomes the style (its name stays the saved one's).
-    fn save_style_draft(&mut self) {
+    pub(super) fn save_style_draft(&mut self) {
         let Some(mut d) = self.page.as_mut().and_then(|p| p.draft.take()) else { return };
         d.name = self.settings.sub_style().name.clone();
         *self.settings.sub_style_mut() = d;
@@ -164,142 +151,6 @@ impl App {
             p.draft = None;
         }
         self.invalidate();
-    }
-
-    /// `then` now, or once the unsaved changes are saved or discarded (asked first). True if it can go now.
-    fn style_leave(&mut self, then: Pending) -> bool {
-        if !self.style_dirty() {
-            self.discard_style_draft();
-            return true;
-        }
-        let name = self.settings.sub_style().name.clone();
-        let buttons = vec![
-            ui::DialogButton::new("Save", actions::Choice::Confirm),
-            ui::DialogButton::new("Discard", actions::Choice::Discard),
-            ui::DialogButton::new("Cancel", actions::Choice::Cancel),
-        ];
-        let body = "Your changes to this style haven't been saved.".to_string();
-        self.open_dialog_ui(actions::DialogKind::StyleUnsaved(then), ui::Dialog::new(format!("Save changes to \u{201C}{name}\u{201D}?"), body, buttons, 0, false));
-        false
-    }
-
-    /// The answer to `style_leave`'s question.
-    pub(super) fn style_leave_answer(&mut self, then: Pending, choice: actions::Choice) {
-        match choice {
-            actions::Choice::Cancel => return,
-            actions::Choice::Confirm => self.save_style_draft(),
-            actions::Choice::Discard => self.discard_style_draft(),
-        }
-        match then {
-            Pending::Close => self.close_page_now(),
-            Pending::Pick(i) => self.style_row(i),
-            Pending::New => self.style_act(act::NEW),
-            Pending::Duplicate => self.style_act(act::DUPLICATE),
-        }
-    }
-
-    /// Closing the card: asked first if the draft isn't saved.
-    pub(super) fn styles_close(&mut self) {
-        if self.style_leave(Pending::Close) {
-            self.close_page_now();
-        }
-    }
-
-    pub(super) fn style_row(&mut self, i: usize) {
-        if i < self.settings.subtitle_styles.len() && i != self.settings.subtitle_style {
-            if !self.style_leave(Pending::Pick(i)) {
-                return;
-            }
-            self.settings.subtitle_style = i;
-            if let Some(p) = &mut self.page {
-                p.switched = std::time::Instant::now();
-            }
-            self.style_changed();
-        }
-    }
-
-    pub(super) fn style_act(&mut self, a: u8) {
-        let leaving = match a {
-            act::NEW => Some(Pending::New),
-            act::DUPLICATE => Some(Pending::Duplicate),
-            _ => None,
-        };
-        if let Some(then) = leaving {
-            if !self.style_leave(then) {
-                return;
-            }
-        }
-        match a {
-            act::SAVE => return self.save_style_draft(),
-            act::DISCARD => return self.discard_style_draft(),
-            _ => {}
-        }
-        let s = &mut self.settings;
-        match a {
-            act::NEW if s.subtitle_styles.len() < MAX_STYLES => {
-                let name = substyle::unique_name(&s.subtitle_styles, "New style");
-                s.subtitle_styles.push(SubStyle::named(&name));
-                s.subtitle_style = s.subtitle_styles.len() - 1;
-                self.style_changed();
-                self.rename_style();
-            }
-            act::DUPLICATE if s.subtitle_styles.len() < MAX_STYLES => {
-                let mut copy = s.sub_style().clone();
-                copy.name = substyle::unique_name(&s.subtitle_styles, &format!("{} copy", copy.name));
-                let at = s.subtitle_style + 1;
-                s.subtitle_styles.insert(at, copy);
-                s.subtitle_style = at;
-                self.style_changed();
-            }
-            act::RENAME => self.rename_style(),
-            act::DELETE if s.subtitle_styles.len() > 1 => {
-                let (name, at) = (s.sub_style().name.clone(), s.subtitle_style);
-                let buttons = vec![ui::DialogButton::new("Delete", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
-                let body = "The subtitles go back to the style above it in the list.".to_string();
-                self.open_dialog_ui(actions::DialogKind::DeleteStyle(at), ui::Dialog::new(format!("Delete \u{201C}{name}\u{201D}?"), body, buttons, 1, false));
-            }
-            _ => {}
-        }
-        if let Some(p) = &mut self.page {
-            p.switched = std::time::Instant::now();
-        }
-    }
-
-    fn rename_style(&mut self) {
-        let i = self.settings.subtitle_style;
-        let mut edit = crate::textedit::TextEdit::new(&self.settings.sub_style().name);
-        edit.select_all();
-        let buttons = vec![ui::DialogButton::new("Rename", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
-        let d = ui::Dialog::new("Rename style".into(), String::new(), buttons, 0, true).with_field(ui::TextField::new(edit));
-        self.open_dialog_ui(actions::DialogKind::RenameStyle(i), d);
-    }
-
-    /// The rename dialog's name, for style `i`.
-    pub(super) fn style_renamed(&mut self, i: usize, name: &str) {
-        let name = name.trim().replace(['\t', '\n', '\r'], " ");
-        if name.is_empty() || i >= self.settings.subtitle_styles.len() {
-            return;
-        }
-        let others: Vec<SubStyle> = self.settings.subtitle_styles.iter().enumerate().filter(|(k, _)| *k != i).map(|(_, s)| s.clone()).collect();
-        let name = substyle::unique_name(&others, &name);
-        self.settings.subtitle_styles[i].name = name.clone();
-        if let Some(d) = self.page.as_mut().and_then(|p| p.draft.as_mut()).filter(|_| i == self.settings.subtitle_style) {
-            d.name = name;
-        }
-        self.style_changed();
-    }
-
-    pub(super) fn style_deleted(&mut self, i: usize) {
-        let s = &mut self.settings;
-        if s.subtitle_styles.len() > 1 && i < s.subtitle_styles.len() {
-            if let Some(p) = &mut self.page {
-                p.draft = None;
-            }
-            let s = &mut self.settings;
-            s.subtitle_styles.remove(i);
-            s.subtitle_style = i.saturating_sub(1).min(s.subtitle_styles.len() - 1);
-            self.style_changed();
-        }
     }
 
     /// A stepper's − (0) or + (1) for `Num::ALL[n]`.
@@ -396,12 +247,6 @@ impl App {
     /// Tooltips for the card's buttons.
     pub(super) fn style_tooltip(h: Hit) -> Option<&'static str> {
         Some(match h {
-            Hit::StyleAct(act::RENAME) => "Rename",
-            Hit::StyleAct(act::DUPLICATE) => "Duplicate",
-            Hit::StyleAct(act::DELETE) => "Delete",
-            Hit::StyleAct(act::NEW) => "A new style, starting from Looker's",
-            Hit::StyleAct(act::SAVE) => "Keep the changes to this style",
-            Hit::StyleAct(act::DISCARD) => "Put the style back as it was saved",
             Hit::StyleColour(i) => Paint::ALL.get(i as usize)?.title(),
             Hit::StyleStep(_, 0) => "Less",
             Hit::StyleStep(_, 1) => "More",
@@ -412,6 +257,11 @@ impl App {
 
     /// Before the frame begins: the preview's subtitle picture, for where the last frame put the preview.
     pub(super) fn prepare_style_preview(&mut self, g: &Gfx) {
+        if !self.styles_shown() {
+            return;
+        }
+        load_scenes();
+        self.upload_scenes(g);
         let Some(p) = self.page.as_ref().filter(|p| p.mode == Mode::Styles) else { return };
         let Some(r) = p.preview_rect else { return };
         let style = self.shown_sub_style().clone();
@@ -430,92 +280,35 @@ impl App {
 
     // --- Drawing ------------------------------------------------------------------------------------
 
-    pub(super) fn draw_styles_sidebar(&mut self, g: &Gfx, side: D2D_RECT_F, open: bool) {
+    /// A style's swatch at the left of its sidebar row `r`: its text colour on its box (or a dark square).
+    pub(super) fn draw_style_swatch(&self, g: &Gfx, r: D2D_RECT_F, i: usize, current: bool) {
         let t = theme::raised();
-        g.fill(rect(side.right, side.top + 1.0, g.px(), side.bottom - side.top - 2.0), rgb(t.divider));
-        g.text(&wide("Subtitle styles"), &g.fonts.page_title, rect(side.left + 22.0, side.top + 18.0, SIDEBAR_W - 34.0, 28.0), rgb(t.text), Align::Left);
-        let item_h = crate::gfx::tsr(34.0);
-        let mut y = side.top + 64.0;
-        let current = self.settings.subtitle_style;
-        let n = self.settings.subtitle_styles.len();
-        let dirty = self.style_dirty();
-        g.push_clip(rect(side.left, y, SIDEBAR_W, side.bottom - y - 8.0));
-        for i in 0..=n {
-            let r = rect(side.left + 12.0, y, SIDEBAR_W - 24.0, item_h);
-            let new = i == n;
-            let id = if new { Hit::StyleAct(act::NEW) } else { Hit::StyleRow(i as u8) };
-            let enabled = open && (!new || n < MAX_STYLES);
-            if enabled {
-                self.hits.add(id, r);
-            }
-            if !new {
-                self.a11y_mark(id, super::a11y::Mark::Selected(i == current));
-            }
-            let on = if new { 0.0 } else { self.fades.get(Hit::StyleRowOn(i as u8), i == current) };
-            let hov = self.state(id, enabled).hover;
-            if hov > 0.0 && on < 1.0 {
-                g.fill_round(r, 5.0, gfx::rgba(t.button, hov * (1.0 - on)));
-            }
-            if on > 0.0 {
-                g.fill_round(r, 5.0, gfx::rgba(t.selected, on));
-            }
-            let fg = theme::mix(t.label, t.text, on.max(hov));
-            if new {
-                g.text(&[0xE710], &g.fonts.small_icons, rect(r.left + 6.0, r.top, 24.0, item_h), fg, Align::Center);
-                g.text(&wide("New style"), &g.fonts.body, rect(r.left + 38.0, r.top, r.right - r.left - 42.0, item_h), fg, Align::Left);
-            } else {
-                // A swatch of the style: its text colour on its box (or a dark square).
-                let st = if i == current { self.shown_sub_style() } else { &self.settings.subtitle_styles[i] };
-                let sw = rect(r.left + 9.0, r.top + (item_h - 18.0) / 2.0, 18.0, 18.0);
-                let bg = if st.backdrop != Backdrop::None { st.backdrop_colour } else { 0x2A2A2A };
-                g.fill_round(sw, 4.0, rgb(bg));
-                ui::stroke(g, sw, 4.0, gfx::rgba(t.ink, 0.2));
-                g.text(&wide("A"), &g.fonts.body, sw, rgb(st.colour), Align::Center);
-                g.text(&wide(&self.settings.subtitle_styles[i].name), &g.fonts.body, rect(r.left + 38.0, r.top, r.right - r.left - 56.0, item_h), fg, Align::Left);
-                // Unsaved changes, marked where they are.
-                if i == current && dirty {
-                    g.fill_round(rect(r.right - 16.0, r.top + (item_h - 7.0) / 2.0, 7.0, 7.0), 3.5, rgb(t.accent));
-                }
-            }
-            y += item_h;
-        }
-        g.pop_clip();
+        let item_h = r.bottom - r.top;
+        // A swatch of the style: its text colour on its box (or a dark square).
+        let st = if current { self.shown_sub_style() } else { &self.settings.subtitle_styles[i] };
+        let sw = rect(r.left + 9.0, r.top + (item_h - 18.0) / 2.0, 18.0, 18.0);
+        let bg = if st.backdrop != Backdrop::None { st.backdrop_colour } else { 0x2A2A2A };
+        g.fill_round(sw, 4.0, rgb(bg));
+        ui::stroke(g, sw, 4.0, gfx::rgba(t.ink, 0.2));
+        g.text(&wide("A"), &g.fonts.body, sw, rgb(st.colour), Align::Center);
     }
 
     /// The picked style: its name and buttons, the preview, its settings. True while something moves.
     pub(super) fn draw_styles_content(&mut self, g: &Gfx, pane: D2D_RECT_F, open: bool) -> bool {
         let Some(p) = &self.page else { return false };
         let t = theme::raised();
-        let e = motion::progress(p.switched);
+        let e = motion::switch_in(p.switched);
         let off = (p.pos / g.px()).round() * g.px();
+        self.switch_fade_column(g, pane);
         let (picked_scene, last_rect) = (p.scene, p.preview_rect);
         let pv = p.preview.as_ref().map(|pv| (pv.bitmap.clone(), pv.w, pv.h, pv.pad));
         let x = pane.left + PANE_LEFT;
         let w = pane.right - pane.left - PANE_LEFT - PANE_RIGHT;
         let style = self.shown_sub_style().clone();
-        let name = self.settings.sub_style().name.clone();
-        let count = self.settings.subtitle_styles.len();
         let dirty = self.style_dirty();
 
         // The head: the name, Rename, Duplicate, Delete, and Close.
-        let head = rect(x, pane.top + 18.0, w, 28.0);
-        let mut bx = head.right;
-        let buttons = [(Hit::PageClose, 0xE8BB, true), (Hit::StyleAct(act::DELETE), 0xE74D, count > 1), (Hit::StyleAct(act::DUPLICATE), 0xE8C8, count < MAX_STYLES), (Hit::StyleAct(act::RENAME), 0xE8AC, true)];
-        for (k, (id, glyph, enabled)) in buttons.into_iter().enumerate() {
-            bx -= 30.0;
-            if k == 1 {
-                bx -= 10.0; // a gap between the style's buttons and Close
-            }
-            let b = rect(bx, head.top, 30.0, 28.0);
-            if open && enabled {
-                self.hits.add(id, b);
-            }
-            let st = self.state(id, open && enabled);
-            let fg = ui::button_frame(g, b, ui::Kind::Subtle, &st);
-            let fg = if enabled { fg } else { rgb(t.placeholder) };
-            g.text(&[glyph], &g.fonts.small_icons, b, fg, Align::Center);
-        }
-        g.text(&wide(&name), &g.fonts.page_title, rect(head.left, head.top, (bx - head.left - 8.0).max(0.0), head.bottom - head.top), rgb(t.text), Align::Left);
+        self.draw_preset_head(g, PresetList::SubStyles, rect(x, pane.top + 18.0, w, 28.0), open);
 
         // The preview: 16:9 across the pane, no taller than 42 % of the card.
         let mut pw = w;
@@ -531,6 +324,9 @@ impl App {
             None => SCENE_NIGHT,
         };
         let had_rect = last_rect == Some(preview);
+        let scene_bitmaps = self.page.as_ref().map(|p| p.scenes.0.clone()).unwrap_or_default();
+        // Still decoding: the frames keep coming until they're in.
+        let scenes_due = scene != SCENE_VIDEO && scene_bitmaps.iter().any(Option::is_none);
         g.with_round_clip(preview, 8.0, || {
             match (scene, &video) {
                 (SCENE_VIDEO, Some((bmp, sdr))) => {
@@ -542,8 +338,11 @@ impl App {
                     let (dw, dh) = (iw * k, ih * k);
                     g.draw_photo_ui(bmp, rect(preview.left + (pw - dw) / 2.0, preview.top + (ph - dh) / 2.0, dw, dh), *sdr);
                 }
-                (SCENE_DAY, _) => draw_day(g, preview),
-                _ => draw_night(g, preview),
+                (s, _) => match scene_bitmaps[if s == SCENE_DAY { 1 } else { 0 }].as_ref() {
+                    Some(b) => g.draw_bitmap(b, preview, 1.0),
+                    None if s == SCENE_DAY => draw_day(g, preview),
+                    None => draw_night(g, preview),
+                },
             }
             if let Some((bmp, sw, sh, pad)) = &pv {
                 let text_h = sh - 2.0 * pad;
@@ -554,7 +353,7 @@ impl App {
         });
         ui::stroke(g, preview, 8.0, rgb(t.divider));
         // The first frame only learns where the preview goes: its picture comes on the next.
-        let mut moving = !had_rect;
+        let mut moving = !had_rect || scenes_due;
         if let Some(p) = &mut self.page {
             p.preview_rect = Some(preview);
         }
@@ -562,7 +361,7 @@ impl App {
         // The scenes under it.
         let mut sx = preview.left;
         let sy = preview.bottom + 10.0;
-        let scenes: Vec<(u8, &str)> = [(SCENE_VIDEO, "This video"), (SCENE_NIGHT, "Night"), (SCENE_DAY, "Day")].into_iter().filter(|(s, _)| *s != SCENE_VIDEO || video.is_some()).collect();
+        let scenes: Vec<(u8, &str)> = [(SCENE_VIDEO, "This video"), (SCENE_NIGHT, "Valley"), (SCENE_DAY, "Coast")].into_iter().filter(|(s, _)| *s != SCENE_VIDEO || video.is_some()).collect();
         for (s, label) in scenes {
             let bw = (g.measure(&wide(label), &g.fonts.body) + 24.0).ceil();
             let b = rect(sx, sy, bw, 26.0);
@@ -578,28 +377,17 @@ impl App {
         }
 
         // The footer, rising in while there are unsaved changes: Discard and Save.
-        let f = self.fades.get(Hit::StyleFooter, dirty);
+        let f = self.fades.get(Hit::PresetFooter(PresetList::SubStyles), dirty);
         let fh = (FOOTER_H * f).round();
         if f > 0.0 {
             let foot = rect(pane.left + 1.0, pane.bottom - fh, pane.right - pane.left - 2.0, fh);
             g.push_clip(foot);
-            g.push_fade(f, 1.0, 0.0, 0.0);
             let top = pane.bottom - fh;
+            g.push_fade(f, 1.0, 0.0, 0.0);
             g.hline(pane.left, g.snap(top), pane.right - pane.left, rgb(t.divider));
-            let row = rect(x, top + (FOOTER_H - 30.0) / 2.0, w, 30.0);
-            g.text(&wide("Unsaved changes"), &g.fonts.body, row, rgb(t.label), Align::Left);
-            let save = rect(g.snap(row.right - 100.0), g.snap(row.top), 100.0, 30.0);
-            let discard = rect(g.snap(save.left - 8.0 - 100.0), g.snap(row.top), 100.0, 30.0);
-            for (b, id, label, kind) in [(discard, Hit::StyleAct(act::DISCARD), "Discard", ui::Kind::Standard), (save, Hit::StyleAct(act::SAVE), "Save", ui::Kind::Accent)] {
-                let live = open && dirty;
-                if live {
-                    self.hits.add(id, b);
-                }
-                let st = self.state(id, live);
-                let fg = ui::button_frame(g, b, kind, &st);
-                g.text(&wide(label), &g.fonts.body, b, fg, Align::Center);
-            }
             g.pop_fade();
+            let row = rect(x, top + (FOOTER_H - 30.0) / 2.0, w, 30.0);
+            self.draw_preset_unsaved(g, PresetList::SubStyles, row, f, false, open);
             g.pop_clip();
         }
         moving |= f > 0.0 && f < 1.0;
@@ -608,16 +396,35 @@ impl App {
         let view = D2D_RECT_F { left: pane.left, top: sy + 26.0 + 10.0, right: pane.right, bottom: pane.bottom - 12.0 - fh };
         g.push_clip(view);
         g.push_fade(e, 1.0, 0.0, 0.0);
-        let mut rows = Rows { x, w, y: view.top - off + (1.0 - e) * 10.0 };
+        let mut rows = self.settings_rows(x, w, view.top - off, view, open);
         let hits_at = self.hits.len();
         self.style_rows(g, &mut rows, &style, open);
+        self.keep_cards(&mut rows, hits_at, open);
         self.hits.clip_since(hits_at, view);
         g.pop_fade();
         g.pop_clip();
-        let used = rows.y + off - view.top + 16.0 - (1.0 - e) * 10.0;
+        let used = rows.y + off - view.top + 16.0;
         let Some(p) = &mut self.page else { return moving };
         p.content_h = used;
         p.view_h = view.bottom - view.top;
+        // Shading where rows run on past the top or the bottom, as the explorer's sidebar: fading
+        // in over the first steps of a scroll, into the page's own fill.
+        {
+            const SHADE_H: f32 = 36.0;
+            let max = (used - p.view_h).max(0.0);
+            let pos = p.pos.clamp(0.0, max);
+            let above = (pos / 24.0).clamp(0.0, 1.0);
+            let below = ((max - pos) / 24.0).clamp(0.0, 1.0);
+            let shade = |a: f32| gfx::rgba(t.sidebar, a * 0.92);
+            g.push_clip(view);
+            if above > 0.0 {
+                g.fill_vgradient(rect(view.left, view.top, view.right - view.left, SHADE_H), &[(0.0, shade(above)), (1.0, shade(0.0))]);
+            }
+            if below > 0.0 {
+                g.fill_vgradient(rect(view.left, view.bottom - SHADE_H, view.right - view.left, SHADE_H), &[(0.0, shade(0.0)), (1.0, shade(below))]);
+            }
+            g.pop_clip();
+        }
         if used > p.view_h + 0.5 {
             let max = used - p.view_h;
             let strip = rect(view.right - 10.0, view.top, 10.0, p.view_h);
@@ -721,7 +528,8 @@ impl App {
             self.hits.add(id, b);
         }
         let state = self.state(id, open);
-        let fg = ui::button_frame(g, b, ui::Kind::Standard, &state);
+        // Settings' controls' fill, as the steppers and drop-downs beside it.
+        let fg = ui::field_button_frame(g, b, ui::Kind::Standard, &state);
         let c = st.paint(paint);
         let sw = rect(b.left + 9.0, b.top + 7.0, 16.0, 16.0);
         g.fill_round(sw, 4.0, rgb(c));
@@ -730,7 +538,60 @@ impl App {
     }
 }
 
-/// A night: a deep blue sky with a moon and stars over dark hills (a dark scene, as most films are).
+/// The preview's two photos (2026-11-22, their own: a valley under a stormy sky, surf on a rocky coast), 16:9,
+/// decoded once on a thread when the page first opens; drawn by the page from bitmaps it keeps (`Scenes`).
+static SCENE_PIXELS: OnceLock<std::sync::Mutex<[Option<crate::imaging::Decoded>; 2]>> = OnceLock::new();
+
+fn load_scenes() {
+    static S1: &[u8] = include_bytes!("../../assets/Subtitles/scene1.jpg");
+    static S2: &[u8] = include_bytes!("../../assets/Subtitles/scene2.jpg");
+    if SCENE_PIXELS.set(std::sync::Mutex::new([None, None])).is_err() {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("style-scenes".into()).spawn(|| {
+        use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory2, IWICImagingFactory};
+        use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let Ok(f) = (unsafe { CoCreateInstance::<_, IWICImagingFactory>(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER) }) else { return };
+        for (i, bytes) in [S1, S2].into_iter().enumerate() {
+            match crate::imaging::decode_memory_srgb(&f, bytes, 1600, 900) {
+                Ok(d) => {
+                    if let Some(Ok(mut o)) = SCENE_PIXELS.get().map(|m| m.lock()) {
+                        o[i] = Some(d);
+                    }
+                }
+                Err(e) => crate::trace::mark(format!("subtitle preview photo {i}: {e}")),
+            }
+        }
+    });
+}
+
+/// The page's bitmaps of the preview's photos (made on its device once decoded).
+#[derive(Default)]
+pub(super) struct Scenes([Option<ID2D1Bitmap1>; 2]);
+
+impl App {
+    /// The preview's photos onto the device, once decoded (`prepare_style_preview`).
+    fn upload_scenes(&mut self, g: &Gfx) {
+        let Some(p) = self.page.as_mut() else { return };
+        if p.scenes.0.iter().all(Option::is_some) {
+            return;
+        }
+        let Some(Ok(d)) = SCENE_PIXELS.get().map(|m| m.lock()) else { return };
+        for i in 0..2 {
+            if p.scenes.0[i].is_none() {
+                if let Some(px) = d[i].as_ref() {
+                    p.scenes.0[i] = g.bitmap(px.width, px.height, &px.frames[0].pixels).ok();
+                }
+            }
+        }
+    }
+}
+
+/// A night: a deep blue sky with a moon and stars over dark hills (a dark scene, as most films are). Drawn until the
+/// photos are in.
 fn draw_night(g: &Gfx, r: D2D_RECT_F) {
     let (w, h) = (r.right - r.left, r.bottom - r.top);
     g.fill_vgradient(r, &[(0.0, rgb(0x0B1230)), (0.65, rgb(0x2B3A6B)), (1.0, rgb(0x5B4E7A))]);

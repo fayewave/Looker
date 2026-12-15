@@ -200,9 +200,11 @@ impl Tags {
     }
 }
 
-/// An open audio stream, read block by block at its own rate and channel count. One thread at a time.
+/// An open audio stream, read block by block at its own rate and channel count. One thread at a time. With decode
+/// hosts in use it's a session in one (mediahost.rs).
 pub struct Reader {
     raw: *mut c_void,
+    remote: Option<Box<crate::mediahost::RemoteReader>>,
     pub facts: Facts,
 }
 
@@ -210,14 +212,21 @@ pub struct Reader {
 unsafe impl Send for Reader {}
 
 /// Stops a reader's current or next read from another thread (`Reader::interrupter`).
-#[derive(Clone, Copy)]
-pub struct Interrupter(*mut c_void);
+#[derive(Clone)]
+pub struct Interrupter(*mut c_void, Option<crate::mediahost::RemoteInterrupt>);
 // SAFETY: la_interrupt only sets an interlocked flag.
 unsafe impl Send for Interrupter {}
 unsafe impl Sync for Interrupter {}
 
 impl Interrupter {
     pub fn interrupt(&self) {
+        if let Some(r) = &self.1 {
+            r.interrupt();
+            return;
+        }
+        if self.0.is_null() {
+            return;
+        }
         if let Ok(l) = lib() {
             unsafe { (l.la_interrupt)(self.0) };
         }
@@ -234,6 +243,14 @@ pub enum Block<'a> {
 impl Reader {
     /// Opens `path`'s audio stream `stream` (None: the best one).
     pub fn open(path: &Path, stream: Option<i32>) -> Result<Reader, String> {
+        if let Some(r) = crate::mediahost::RemoteReader::open(path, stream) {
+            return r.map(|(r, facts)| Reader { raw: std::ptr::null_mut(), remote: Some(Box::new(r)), facts });
+        }
+        Reader::open_here(path, stream)
+    }
+
+    /// `open` in this process (a decode host's session, or no hosts).
+    pub(crate) fn open_here(path: &Path, stream: Option<i32>) -> Result<Reader, String> {
         let l = lib()?;
         let mut facts: Facts = unsafe { std::mem::zeroed() };
         let mut raw = std::ptr::null_mut();
@@ -241,15 +258,22 @@ impl Reader {
         if r < 0 || raw.is_null() {
             return Err(error(l, r));
         }
-        Ok(Reader { raw, facts })
+        Ok(Reader { raw, remote: None, facts })
     }
 
     pub fn interrupter(&self) -> Interrupter {
-        Interrupter(self.raw)
+        Interrupter(self.raw, self.remote.as_ref().and_then(|r| r.interrupter()))
     }
 
     /// The next block (valid until the next call).
     pub fn read(&mut self) -> Result<Block<'_>, String> {
+        if let Some(r) = self.remote.as_mut() {
+            return Ok(match r.read()? {
+                crate::mediahost::Read::Samples(pos) => Block::Samples(pos, &r.block),
+                crate::mediahost::Read::End => Block::End,
+                crate::mediahost::Read::Interrupted => Block::Interrupted,
+            });
+        }
         let l = lib()?;
         let (mut p, mut n, mut pos) = (std::ptr::null(), 0, 0i64);
         let r = unsafe { (l.la_read)(self.raw, &mut p, &mut n, &mut pos) };
@@ -266,20 +290,29 @@ impl Reader {
 
     /// Goes to `frame` exactly (also clears an interrupt).
     pub fn seek(&mut self, frame: i64) -> Result<(), String> {
+        if let Some(r) = self.remote.as_mut() {
+            return r.seek(frame);
+        }
         let l = lib()?;
         let r = unsafe { (l.la_seek)(self.raw, frame) };
         if r < 0 { Err(error(l, r)) } else { Ok(()) }
     }
 
     /// The cover picture's encoded bytes (JPEG or PNG).
-    pub fn cover(&self) -> Option<Vec<u8>> {
+    pub fn cover(&mut self) -> Option<Vec<u8>> {
+        if let Some(r) = self.remote.as_mut() {
+            return r.cover();
+        }
         let l = lib().ok()?;
         let (mut p, mut n) = (std::ptr::null(), 0);
         let r = unsafe { (l.la_cover)(self.raw, &mut p, &mut n) };
         (r >= 0 && !p.is_null() && n > 0).then(|| unsafe { std::slice::from_raw_parts(p, n as usize) }.to_vec())
     }
 
-    pub fn tags(&self) -> Tags {
+    pub fn tags(&mut self) -> Tags {
+        if let Some(r) = self.remote.as_mut() {
+            return r.tags();
+        }
         let Ok(l) = lib() else { return Tags::default() };
         let need = unsafe { (l.la_tags)(self.raw, std::ptr::null_mut(), 0) };
         if need <= 0 {
@@ -294,6 +327,9 @@ impl Reader {
 
 impl Drop for Reader {
     fn drop(&mut self) {
+        if self.raw.is_null() {
+            return;
+        }
         if let Ok(l) = lib() {
             unsafe { (l.la_close)(self.raw) };
         }
@@ -302,7 +338,7 @@ impl Drop for Reader {
 
 /// The facts and tags without decoding (the info card, the explorer's length column).
 pub fn probe(path: &Path) -> Result<(Facts, Tags), String> {
-    let r = Reader::open(path, None)?;
+    let mut r = Reader::open(path, None)?;
     Ok((r.facts.clone(), r.tags()))
 }
 

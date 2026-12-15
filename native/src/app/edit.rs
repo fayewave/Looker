@@ -547,12 +547,19 @@ impl App {
             && self.can_rotate()
             && !self.text_shown()
             && !self.archive_shown()
-            && self.viewer.current_entry().is_some_and(|e| e.frames.borrow().len() == 1 && !matches!(e.format, format::Format::Text | format::Format::Archive | format::Format::Pdf))
+            && self.viewer.current_entry().is_some_and(|e| e.frames.borrow().len() == 1 && !matches!(e.format, format::Format::Text | format::Format::Archive | format::Format::Pdf | format::Format::Docx | format::Format::Slides | format::Format::Sheet))
     }
 
     /// Edit mode: the panel and the crop frame, the cards and bars put aside.
     pub(super) fn begin_edit(&mut self) {
         if !self.can_edit() {
+            return;
+        }
+        // Edit mode is the viewer's: from an explorer window the photo opens in a Looker View window, editing.
+        if !self.view_only {
+            if let Some(p) = self.current_path().map(Path::to_path_buf) {
+                self.edit_in_viewer_window(p);
+            }
             return;
         }
         let Some(path) = self.current_path().map(Path::to_path_buf) else { return };
@@ -606,14 +613,16 @@ impl App {
 
     /// The explorer's Edit: the file opens in the viewer and edit mode follows once it's decoded (`edit_when_up`).
     pub(super) fn edit_file(&mut self, path: PathBuf) {
+        if !self.view_only {
+            self.edit_in_viewer_window(path);
+            return;
+        }
         if self.current_path().is_some_and(|p| crate::explorer::same_path(p, &path)) && self.can_edit() {
-            self.leave_browse();
             self.begin_edit();
             return;
         }
         self.edit_pending = Some((path.clone(), Instant::now()));
         self.open_file(path);
-        self.leave_browse();
         self.invalidate();
     }
 
@@ -1483,7 +1492,7 @@ impl App {
                 if over_panel {
                     // The panel scrolls (kept in range as it's drawn).
                     if let Some(e) = &mut self.edit {
-                        e.scroll = (e.scroll - delta / 120.0 * 48.0).clamp(0.0, e.scroll_max);
+                        e.scroll = (e.scroll - delta / 120.0 * 96.0).clamp(0.0, e.scroll_max);
                     }
                     self.invalidate();
                 } else if self.pressed.is_none() {
@@ -1676,7 +1685,7 @@ pub(super) fn editable_format(path: &std::path::Path) -> bool {
 /// `editable_format` by the format itself: a still picture (the toolbar's Rotate and Edit are for these only).
 pub(super) fn editable_kind(f: format::Format) -> bool {
     use format::Format as F;
-    !matches!(f, F::Unknown | F::Pdf | F::Mtl | F::Text | F::Model | F::Video | F::Audio | F::Archive)
+    !matches!(f, F::Unknown | F::Pdf | F::Docx | F::Slides | F::Sheet | F::Mtl | F::Text | F::Model | F::Video | F::Audio | F::Archive)
 }
 
 pub(super) fn is_edit_hit(h: Hit) -> bool {

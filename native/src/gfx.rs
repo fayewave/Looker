@@ -25,14 +25,16 @@ use crate::colour::{self, Space};
 /// cut set the type looser and heavier at Looker's small sizes.
 static INTER_MEDIUM: &[u8] = include_bytes!("../assets/Fonts/Inter_24pt-Medium.ttf");
 static INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/Fonts/Inter_24pt-SemiBold.ttf");
-/// Looker's icons for Windows 10, which has no Segoe Fluent Icons: Microsoft's Fluent UI System Icons (MIT) at
-/// Segoe's code points, one font per design size (`scripts/icons/Build-IconFonts.py`, map in `icons.tsv`).
-static ICON_FONTS: [(u32, &[u8]); 5] = [
+/// Looker's icons: Lucide's (lucide.dev; 2026-12-13; Windows' Segoe Fluent Icons before),
+/// one font per size they're drawn at, in DIPs, so the line keeps its weight (`scripts/icons/Build-IconFonts.py`,
+/// what each code point is in `icons.tsv`).
+static ICON_FONTS: [(u32, &[u8]); 6] = [
+    (10, include_bytes!("../assets/Fonts/LookerIcons10.ttf")),
     (12, include_bytes!("../assets/Fonts/LookerIcons12.ttf")),
+    (14, include_bytes!("../assets/Fonts/LookerIcons14.ttf")),
     (16, include_bytes!("../assets/Fonts/LookerIcons16.ttf")),
-    (20, include_bytes!("../assets/Fonts/LookerIcons20.ttf")),
-    (24, include_bytes!("../assets/Fonts/LookerIcons24.ttf")),
-    (48, include_bytes!("../assets/Fonts/LookerIcons48.ttf")),
+    (18, include_bytes!("../assets/Fonts/LookerIcons18.ttf")),
+    (96, include_bytes!("../assets/Fonts/LookerIcons96.ttf")),
 ];
 
 pub struct Device {
@@ -97,25 +99,22 @@ pub struct Text {
     /// come out as separate families, as in VEIL Transient).
     inter_family: Vec<u16>,
     inter_strong: Vec<u16>,
-    /// Looker's own icon fonts (`ICON_FONTS`), loaded only where Segoe Fluent Icons isn't installed (Windows 10).
-    icons: Option<IDWriteFontCollection1>,
+    /// Looker's icons (`ICON_FONTS`).
+    icons: IDWriteFontCollection1,
 }
 
-/// Whether Windows has Segoe Fluent Icons (Windows 11). `LOOKER_FALLBACK_ICONS=1` says no, to see Windows 10's
-/// icons on Windows 11.
-fn has_fluent_icons(dw: &IDWriteFactory5) -> bool {
-    if std::env::var_os("LOOKER_FALLBACK_ICONS").is_some() {
-        return false;
-    }
-    unsafe {
-        let mut col: Option<IDWriteFontCollection1> = None;
-        if dw.GetSystemFontCollection(false, &mut col, false).is_err() {
-            return true;
-        }
-        let Some(col) = col else { return true };
-        let (mut idx, mut exists) = (0u32, windows::core::BOOL(0));
-        col.FindFamilyName(w!("Segoe Fluent Icons"), &mut idx, &mut exists).is_err() || exists.as_bool()
-    }
+/// The font Windows draws its own window buttons with: Segoe Fluent Icons on Windows 11, Segoe MDL2 Assets on
+/// Windows 10 (the same code points). `LOOKER_WIN10_CAPTIONS=1` shows Windows 10's on Windows 11.
+fn window_button_font(dw: &IDWriteFactory5) -> windows::core::PCWSTR {
+    let fluent = std::env::var_os("LOOKER_WIN10_CAPTIONS").is_none()
+        && unsafe {
+            let mut col: Option<IDWriteFontCollection1> = None;
+            let (mut i, mut exists) = (0u32, windows::core::BOOL(0));
+            let found = dw.GetSystemFontCollection(false, &mut col, false).is_ok()
+                && col.is_some_and(|c| c.FindFamilyName(w!("Segoe Fluent Icons"), &mut i, &mut exists).is_ok());
+            found && exists.as_bool()
+        };
+    if fluent { w!("Segoe Fluent Icons") } else { w!("Segoe MDL2 Assets") }
 }
 
 pub fn init_text() -> Result<Text> {
@@ -149,22 +148,30 @@ pub fn init_text() -> Result<Text> {
             inter_strong = inter_family.clone();
         }
         crate::trace::mark("gfx: Inter loaded");
-        let icons = if has_fluent_icons(&dwrite) {
-            None
-        } else {
-            let builder = dwrite.CreateFontSetBuilder()?;
-            for (_, bytes) in ICON_FONTS {
-                let file = loader.CreateInMemoryFontFileReference(&dwrite, bytes.as_ptr() as _, bytes.len() as u32, None)?;
-                builder.AddFontFile(&file)?;
-            }
-            crate::trace::mark("gfx: fallback icon fonts loaded");
-            Some(dwrite.CreateFontCollectionFromFontSet(&builder.CreateFontSet()?)?)
-        };
+        let builder = dwrite.CreateFontSetBuilder()?;
+        for (_, bytes) in ICON_FONTS {
+            let file = loader.CreateInMemoryFontFileReference(&dwrite, bytes.as_ptr() as _, bytes.len() as u32, None)?;
+            builder.AddFontFile(&file)?;
+        }
+        let icons = dwrite.CreateFontCollectionFromFontSet(&builder.CreateFontSet()?)?;
+        crate::trace::mark("gfx: icon fonts loaded");
         Ok(Text { dwrite, inter, inter_family, inter_strong, icons })
     }
 }
 
 impl Text {
+    /// The same DirectWrite factory and fonts for another window (device-independent, and every window is on the
+    /// UI thread).
+    pub fn share(&self) -> Text {
+        Text {
+            dwrite: self.dwrite.clone(),
+            inter: self.inter.clone(),
+            inter_family: self.inter_family.clone(),
+            inter_strong: self.inter_strong.clone(),
+            icons: self.icons.clone(),
+        }
+    }
+
     /// The family holding `weight`: SemiBold's from 600 up, else Medium's.
     pub fn family(&self, weight: DWRITE_FONT_WEIGHT) -> PCWSTR {
         PCWSTR(if weight.0 >= DWRITE_FONT_WEIGHT_SEMI_BOLD.0 { self.inter_strong.as_ptr() } else { self.inter_family.as_ptr() })
@@ -245,9 +252,13 @@ pub struct Fonts {
     pub page_title: IDWriteTextFormat,
     /// 14 px medium, one line: the video's toasts.
     pub body_large: IDWriteTextFormat,
-    /// Segoe Fluent Icons, 16 px (toolbar) and 10 px (caption buttons, chevrons).
+    /// 16 px regular, one line: the command palette's search (larger than other boxes).
+    pub search: IDWriteTextFormat,
+    /// Looker's icons (`ICON_FONTS`), 16 px (toolbar) and 10 px (caption buttons, chevrons).
     pub icons: IDWriteTextFormat,
     pub caption_icons: IDWriteTextFormat,
+    /// Windows' own Minimise, Maximise, Restore and Close, 10 px (`window_button_font`): 2026-12-13.
+    pub window_buttons: IDWriteTextFormat,
     /// 12 px icons: a text box's clear button, the Settings card's section icons.
     pub small_icons: IDWriteTextFormat,
     /// 14 px icons: menu rows, glyphs on text buttons.
@@ -271,6 +282,8 @@ pub struct Fonts {
 enum LayoutKind {
     Plain,
     Tabular,
+    /// A text box's line (`layout`): vertically centred, for its caret and hit-testing.
+    Field,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -301,6 +314,23 @@ const LAYOUT_KEEP: u64 = 600;
 const LAYOUT_SWEEP: u64 = 120;
 const LAYOUT_CAP: usize = 20_000;
 
+/// `Gfx::frost`'s copy of what's under a floating bar, with the crop and blur effects that read it and the brush
+/// they paint with: made with the copy and only set again per bar (the explorer's three bars a frame each made two
+/// effects and a brush). Each bar's brush is drawn before the next bar's `frost` (its Flush) changes them.
+struct FrostCopy {
+    tex: ID3D11Texture2D,
+    /// Width and height grown to the largest bar asked for, and the format.
+    size: (u32, u32, i32),
+    crop: ID2D1Effect,
+    blur: ID2D1Effect,
+    brush: ID2D1ImageBrush,
+}
+
+/// How long Settings' blurred backdrop is drawn again as it is (`Gfx::backdrop_kept`).
+const BLUR_KEPT: std::time::Duration = std::time::Duration::from_secs(1);
+/// Shell icons kept on the GPU (`draw_icon`): about 250 jumbo icons, thousands of small ones.
+const ICONS_KEPT: usize = 64 << 20;
+
 pub struct Gfx {
     pub dev: Device,
     pub text: Text,
@@ -320,6 +350,19 @@ pub struct Gfx {
     /// laid over it at the end of the frame.
     space: Space,
     ui: Option<Overlay>,
+    /// Mica (Settings > Appearance): the swap chain carries alpha and Windows' backdrop shows where the frame is
+    /// see-through (`theme::glass`).
+    glass: bool,
+    /// This frame's page is see-through (`begin` with an alpha under 1): under scRGB the photo layer holds the
+    /// page, so the UI layer starts empty whatever `begin_ui` is asked for.
+    glass_frame: std::cell::Cell<bool>,
+    /// Under scRGB with alpha (glass): the UI layer is being drawn, so fills that replace what's under them are
+    /// recorded (`copies`) to be cut out of the photo layer too (`flatten_ui`).
+    marking: std::cell::Cell<bool>,
+    /// Those fills: their shape, the transform and the clip they were drawn under.
+    copies: std::cell::RefCell<Vec<CopyMark>>,
+    /// The axis-aligned clips pushed (`push_clip`), in untransformed DIPs, each the intersection with the one below.
+    clip_stack: std::cell::RefCell<Vec<D2D_RECT_F>>,
     /// One per `push_fade`: the transform to put back, if it pushed a layer.
     fade_stack: std::cell::RefCell<Vec<Option<windows_numerics::Matrix3x2>>>,
     /// Where a format's first baseline sits in a box of a given height (by format and height): text is
@@ -333,11 +376,34 @@ pub struct Gfx {
     frame: std::cell::Cell<u64>,
     /// The copy of the frame `blur_backdrop` blurs, kept while the size, format and DPI stay.
     backdrop: Option<(ID3D11Texture2D, ID2D1Bitmap1, (u32, u32, i32, u32))>,
+    /// The blurred backdrop as last drawn with a `keep` key (`blur_backdrop`), with that key, its radius, the frame
+    /// key and when: drawn again as it is while they match (`backdrop_kept`).
+    blurred: Option<(ID2D1Bitmap1, u64, u32, (u32, u32, bool, u32), std::time::Instant)>,
     blur_failed: bool,
-    /// Shell icons on the GPU, by icon (its address; the Arc keeps it alive) and tint.
-    icons: std::cell::RefCell<std::collections::HashMap<(usize, Option<u32>), (std::sync::Arc<crate::shell_icons::Icon>, ID2D1Bitmap1)>>,
+    /// A theme change's crossfade: the next `end` keeps a copy of the frame as drawn
+    /// (`snapshot_next`), and frames after lay it over themselves at `crossfade` (1 down to 0).
+    snap_request: std::cell::Cell<bool>,
+    snapshot: std::cell::RefCell<Option<(ID3D11Texture2D, ID2D1Bitmap1, (u32, u32, i32, u32))>>,
+    crossfade: std::cell::Cell<f32>,
+    /// Where this frame lays the kept copy over (`set_crossfade_clip`, in untransformed DIPs; taken each frame):
+    /// a page switch fades out only the page's column. None: the whole frame.
+    crossfade_clip: std::cell::Cell<Option<D2D_RECT_F>>,
+    /// `frost`'s copy of what's under a floating bar (grown as larger ones are asked for), and whether it failed.
+    frost_copy: std::cell::RefCell<Option<FrostCopy>>,
+    frost_failed: std::cell::Cell<bool>,
+    /// Layers open now (fades, masks): what's drawn inside one isn't on the target yet, so `frost` waits.
+    layers: std::cell::Cell<u32>,
+    /// Shell icons on the GPU, by icon (its address; the Arc keeps it alive) and tint, with the frame each was last
+    /// drawn in: past `ICONS_KEPT` bytes the longest undrawn go (`draw_icon`; it grew with every .exe, .lnk and .ico
+    /// ever shown, up to 256 KB each).
+    icons: std::cell::RefCell<std::collections::HashMap<(usize, Option<u32>), (std::sync::Arc<crate::shell_icons::Icon>, ID2D1Bitmap1, u64)>>,
+    icon_bytes: std::cell::Cell<usize>,
     /// The soft shadow's blurred rounded square (`soft_shadow`), by corner radius (quarter DIPs) and DPI.
     shadows: std::cell::RefCell<std::collections::HashMap<(u32, u32), (ID2D1Bitmap1, u32)>>,
+    /// Gradient stop collections by their stops (GAMMA_2_2, CLAMP; `gradient`): made again every frame before.
+    gradients: std::cell::RefCell<std::collections::HashMap<Vec<u32>, ID2D1GradientStopCollection>>,
+    /// Tab shapes by their box, corners, flare and outline (`tab_path`): each tab's were made again every frame.
+    tab_paths: std::cell::RefCell<std::collections::HashMap<[u32; 8], ID2D1PathGeometry>>,
     /// While a screen reader listens: every text drawn this frame and its box, which name what the hits are
     /// (app/a11y.rs).
     pub texts: std::cell::RefCell<Option<Vec<(D2D_RECT_F, String)>>>,
@@ -350,6 +416,9 @@ struct Overlay {
     bitmap: ID2D1Bitmap1,
     photo: (ID3D11Texture2D, ID2D1Bitmap1),
     out: ID2D1Effect,
+    /// With Mica: where the UI draws, erased from the photo layer before `out` goes on (`out` is see-through
+    /// there, so laid over it would show the page twice).
+    erase: Option<ID2D1Effect>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -382,10 +451,137 @@ pub fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
     D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h }
 }
 
+/// Another window's drawing surface on this `Gfx`'s device: the menus' popup (app/menupopup.rs), so a menu can reach
+/// past the window's edges. 8-bit sRGB with alpha (DWM puts it at SDR white on an HDR screen, as Looker's UI is).
+pub struct Surface {
+    swap: IDXGISwapChain1,
+    _comp: IDCompositionDevice,
+    _target: IDCompositionTarget,
+    _visual: IDCompositionVisual,
+    size: (u32, u32),
+    bitmap: Option<ID2D1Bitmap1>,
+    /// The device it was made on (a surface outlives a WARP-to-hardware switch only to be made again).
+    device: usize,
+    /// The part `draw_on` drew (pixels), which `present_surface` hands DWM as the only part that changed. None:
+    /// all of it (the first present after the buffers were made).
+    dirty: Option<windows::Win32::Foundation::RECT>,
+    fresh: bool,
+}
+
 impl Gfx {
-    pub fn attach(dev: Device, text: Text, hwnd: HWND, width: u32, height: u32, dpi: f32, space: Space) -> Result<Gfx> {
+    /// A surface for `hwnd` (a popup of this window's), `width` x `height` pixels.
+    pub fn surface(&self, hwnd: HWND, width: u32, height: u32) -> Result<Surface> {
         unsafe {
-            let swap = swap_chain(&dev, width, height, space.is_scrgb())?;
+            let swap = swap_chain(&self.dev, width, height, false, true)?;
+            let dxgi: IDXGIDevice = self.dev.d3d.cast()?;
+            let comp: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
+            let target = comp.CreateTargetForHwnd(hwnd, true)?;
+            let visual = comp.CreateVisual()?;
+            visual.SetContent(&swap)?;
+            target.SetRoot(&visual)?;
+            comp.Commit()?;
+            Ok(Surface { swap, _comp: comp, _target: target, _visual: visual, size: (width.max(1), height.max(1)), bitmap: None, device: self.dev.d3d.as_raw() as usize, dirty: None, fresh: true })
+        }
+    }
+
+    /// The surface was made on this device (not the WARP one the first frames drew on).
+    pub fn owns(&self, s: &Surface) -> bool {
+        s.device == self.dev.d3d.as_raw() as usize
+    }
+
+    /// Resizes `s`'s buffers (call outside `draw_on`).
+    pub fn resize_surface(&self, s: &mut Surface, width: u32, height: u32) -> Result<()> {
+        let (w, h) = (width.max(1), height.max(1));
+        if s.size == (w, h) {
+            return Ok(());
+        }
+        s.bitmap = None;
+        unsafe { s.swap.ResizeBuffers(2, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SWAP_CHAIN_FLAG(0))? };
+        s.size = (w, h);
+        s.fresh = true;
+        Ok(())
+    }
+
+    /// Draws what `draw` paints onto `s` instead, cleared first, the world moved by -`origin` (DIPs: `s`'s top-left
+    /// in this window's coordinates), then back to whatever this frame was drawing on. Within this frame's
+    /// BeginDraw; `present_surface` after `end`. `part` (pixels): only that is cleared, drawn and presented, the
+    /// rest left as it is (the menu popup covers the work area and shows only its menus' region: clearing and
+    /// presenting all of it was a 2560 x 1400 surface a frame for a menu).
+    pub fn draw_on(&self, s: &mut Surface, origin: (f32, f32), part: Option<windows::Win32::Foundation::RECT>, draw: impl FnOnce()) -> Result<()> {
+        let part = part.map(|r| windows::Win32::Foundation::RECT { left: r.left.max(0), top: r.top.max(0), right: r.right.min(s.size.0 as i32), bottom: r.bottom.min(s.size.1 as i32) }).filter(|r| r.right > r.left && r.bottom > r.top);
+        s.dirty = part;
+        let k = 96.0 / self.dpi;
+        let clip = part.map(|r| D2D_RECT_F { left: r.left as f32 * k, top: r.top as f32 * k, right: r.right as f32 * k, bottom: r.bottom as f32 * k });
+        unsafe {
+            let dc = &self.dev.dc;
+            if s.bitmap.is_none() {
+                let surface: IDXGISurface = s.swap.GetBuffer(0)?;
+                let props = D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                    dpiX: self.dpi,
+                    dpiY: self.dpi,
+                    bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                    colorContext: std::mem::ManuallyDrop::new(None),
+                };
+                s.bitmap = Some(dc.CreateBitmapFromDxgiSurface(&surface, Some(&props))?);
+            }
+            let prev_target = dc.GetTarget().ok();
+            let mut prev = windows_numerics::Matrix3x2::identity();
+            dc.GetTransform(&mut prev);
+            if let Some(b) = &s.bitmap {
+                dc.SetTarget(b);
+            }
+            dc.SetTransform(&windows_numerics::Matrix3x2::identity());
+            if let Some(c) = &clip {
+                dc.PushAxisAlignedClip(c, D2D1_ANTIALIAS_MODE_ALIASED);
+            }
+            dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+            dc.SetTransform(&windows_numerics::Matrix3x2::translation(-origin.0, -origin.1));
+            draw();
+            if clip.is_some() {
+                dc.PopAxisAlignedClip();
+            }
+            match &prev_target {
+                Some(t) => dc.SetTarget(t),
+                None => dc.SetTarget(None),
+            }
+            dc.SetTransform(&prev);
+            Ok(())
+        }
+    }
+
+    /// Shows what `draw_on` drew (after this frame's `end`).
+    pub fn present_surface(&self, s: &mut Surface) -> Result<()> {
+        let fresh = std::mem::replace(&mut s.fresh, false);
+        unsafe {
+            match s.dirty.filter(|_| !fresh) {
+                Some(mut r) => {
+                    let p = DXGI_PRESENT_PARAMETERS { DirtyRectsCount: 1, pDirtyRects: &mut r, pScrollRect: std::ptr::null_mut(), pScrollOffset: std::ptr::null_mut() };
+                    s.swap.Present1(0, DXGI_PRESENT(0), &p).ok()
+                }
+                None => s.swap.Present(0, DXGI_PRESENT(0)).ok(),
+            }
+        }
+    }
+
+    /// This window's hardware device, with a device context of its own, and its fonts, for a new window
+    /// (a window made with a device of its own spent ~90 ms on its first frame, compiling effects and
+    /// caching glyphs again, while a row's burst stood still). None on WARP (that one's swapped out soon).
+    pub fn share_device(&self) -> Option<(Device, Text)> {
+        if self.dev.warp {
+            return None;
+        }
+        unsafe {
+            let d2d = self.dev.dc.GetDevice().ok()?;
+            let dc = d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE).ok()?;
+            dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            Some((Device { d3d: self.dev.d3d.clone(), dc, warp: false }, self.text.share()))
+        }
+    }
+
+    pub fn attach(dev: Device, text: Text, hwnd: HWND, width: u32, height: u32, dpi: f32, space: Space, glass: bool) -> Result<Gfx> {
+        unsafe {
+            let swap = swap_chain(&dev, width, height, space.is_scrgb(), glass)?;
             let dxgi: IDXGIDevice = dev.d3d.cast()?;
             let comp: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
             let target = comp.CreateTargetForHwnd(hwnd, true)?;
@@ -411,14 +607,30 @@ impl Gfx {
                 checker: None,
                 space,
                 ui: None,
+                glass,
+                glass_frame: Default::default(),
+                marking: Default::default(),
+                copies: Default::default(),
+                clip_stack: Default::default(),
                 fade_stack: Default::default(),
                 baselines: Default::default(),
                 layouts: Default::default(),
                 frame: Default::default(),
                 backdrop: None,
+                blurred: None,
                 blur_failed: false,
+                snap_request: std::cell::Cell::new(false),
+                snapshot: std::cell::RefCell::new(None),
+                crossfade: std::cell::Cell::new(0.0),
+                crossfade_clip: std::cell::Cell::new(None),
+                frost_copy: Default::default(),
+                frost_failed: Default::default(),
+                layers: Default::default(),
                 icons: Default::default(),
+                icon_bytes: Default::default(),
                 shadows: Default::default(),
+                gradients: Default::default(),
+                tab_paths: Default::default(),
                 texts: Default::default(),
             };
             g.make_target()?;
@@ -445,15 +657,20 @@ impl Gfx {
     /// before the visual shows it.
     pub fn switch_device(&mut self, dev: Device) -> Result<()> {
         unsafe {
-            let swap = swap_chain(&dev, self.size.0, self.size.1, self.space.is_scrgb())?;
+            let swap = swap_chain(&dev, self.size.0, self.size.1, self.space.is_scrgb(), self.glass)?;
             let brush = dev.dc.CreateSolidColorBrush(&rgb(0xFFFFFF), None)?;
             self.dev.dc.SetTarget(None);
             self.target = None;
             self.checker = None;
             self.ui = None;
             self.backdrop = None;
+            *self.snapshot.get_mut() = None;
+            *self.frost_copy.get_mut() = None;
             self.icons.borrow_mut().clear();
+            self.icon_bytes.set(0);
             self.shadows.borrow_mut().clear();
+            self.gradients.borrow_mut().clear();
+            self.tab_paths.borrow_mut().clear();
             self.swap = swap;
             self.brush = brush;
             self.dev = dev;
@@ -470,9 +687,11 @@ impl Gfx {
         self.checker = None;
         self.ui = None;
         self.backdrop = None;
+        *self.snapshot.get_mut() = None;
+        *self.frost_copy.get_mut() = None;
         if new_chain {
             unsafe {
-                let swap = swap_chain(&self.dev, self.size.0, self.size.1, self.space.is_scrgb())?;
+                let swap = swap_chain(&self.dev, self.size.0, self.size.1, self.space.is_scrgb(), self.glass)?;
                 self.dev.dc.SetTarget(None);
                 self.target = None;
                 self.swap = swap;
@@ -482,16 +701,59 @@ impl Gfx {
         Ok(new_chain)
     }
 
+    /// Mica on or off: a swap chain with alpha, or opaque as before (opaque lets Windows skip blending the
+    /// window). True when the chain changed: draw a frame and then `commit_swap`, as after `switch_device`.
+    pub fn set_glass(&mut self, glass: bool) -> Result<bool> {
+        if glass == self.glass {
+            return Ok(false);
+        }
+        self.glass = glass;
+        self.ui = None;
+        self.backdrop = None;
+        *self.snapshot.get_mut() = None;
+        *self.frost_copy.get_mut() = None;
+        unsafe {
+            let swap = swap_chain(&self.dev, self.size.0, self.size.1, self.space.is_scrgb(), glass)?;
+            self.dev.dc.SetTarget(None);
+            self.target = None;
+            self.swap = swap;
+        }
+        self.make_target()?;
+        Ok(true)
+    }
+
+    /// The swap chain carries alpha (Mica).
+    pub fn glass(&self) -> bool {
+        self.glass
+    }
+
     pub fn space(&self) -> &Space {
         &self.space
     }
 
-    /// Points the visual at the current swap chain (after `switch_device` and a first frame on it).
-    pub fn commit_swap(&self) -> Result<()> {
+    /// Shows the current swap chain (after `switch_device`, `set_space` or `set_glass` and a first frame on it)
+    /// without a frame of nothing between: the new chain goes in a visual *under* the old one, Windows composes a
+    /// few frames so it has taken the new chain's frame, and only then does the old one go. Pointing the visual
+    /// straight at the new chain sometimes left one composed frame with no content, the window just its backdrop:
+    /// a bright flash on the HDR monitor as Looker opened (the WARP-to-hardware switch; the author's 120 fps recording,
+    /// 2026-11-21).
+    pub fn commit_swap(&mut self) -> Result<()> {
         unsafe {
-            self.visual.SetContent(&self.swap)?;
-            self.comp.Commit()
+            let old = self.visual.clone();
+            let new = self.comp.CreateVisual()?;
+            new.SetContent(&self.swap)?;
+            self._target.SetRoot(&new)?;
+            new.AddVisual(&old, true, None)?;
+            self.comp.Commit()?;
+            for _ in 0..3 {
+                let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+            }
+            new.RemoveVisual(&old)?;
+            self.comp.Commit()?;
+            self.visual = new;
         }
+        crate::trace::early(|| "launch: the window shows the new swap chain".into());
+        Ok(())
     }
 
     pub fn is_warp(&self) -> bool {
@@ -531,7 +793,7 @@ impl Gfx {
             let surface: IDXGISurface = self.swap.GetBuffer(0)?;
             let format = if self.space.is_scrgb() { DXGI_FORMAT_R16G16B16A16_FLOAT } else { DXGI_FORMAT_B8G8R8A8_UNORM };
             let props = D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: D2D1_PIXEL_FORMAT { format, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+                pixelFormat: D2D1_PIXEL_FORMAT { format, alphaMode: self.alpha_mode() },
                 dpiX: self.dpi,
                 dpiY: self.dpi,
                 bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
@@ -555,6 +817,8 @@ impl Gfx {
             self.target = None;
             self.ui = None;
             self.backdrop = None;
+            *self.snapshot.get_mut() = None;
+            *self.frost_copy.get_mut() = None;
             if dpi != self.dpi {
                 self.checker = None;
             }
@@ -564,9 +828,19 @@ impl Gfx {
         }
     }
 
-    /// Starts a frame with the photo layer: `bg` fills the window. Under scRGB, `begin_ui` must follow once
-    /// the photo layer is drawn.
-    pub fn begin(&self, bg: u32) {
+    /// How the swap chain's pixels (and copies of them) hold alpha.
+    fn alpha_mode(&self) -> D2D1_ALPHA_MODE {
+        if self.glass { D2D1_ALPHA_MODE_PREMULTIPLIED } else { D2D1_ALPHA_MODE_IGNORE }
+    }
+
+    /// Starts a frame with the photo layer: `bg` fills the window, at `alpha` with Mica (Windows' backdrop shows
+    /// through), and `hole` is left clear (the explorer's card, whose own see-through fill goes there, so the
+    /// page doesn't show through it twice), with its corners rounded as the card's (a Looker View window's card
+    /// floats, rounded all round: cleared square, its corners showed sharp while glass was on), but for `keep`
+    /// (the previews' bands cut out of the card). Under scRGB, `begin_ui` must follow once the photo layer is drawn.
+    pub fn begin(&self, bg: u32, alpha: f32, hole: Option<(D2D_RECT_F, f32)>, keep: &[D2D_RECT_F]) {
+        let alpha = if self.glass { alpha.clamp(0.0, 1.0) } else { 1.0 };
+        self.glass_frame.set(alpha < 1.0);
         let frame = self.frame.get() + 1;
         self.frame.set(frame);
         if frame % LAYOUT_SWEEP == 0 {
@@ -579,7 +853,191 @@ impl Gfx {
         }
         unsafe {
             self.dev.dc.BeginDraw();
-            self.dev.dc.Clear(Some(&self.photo_rgb(bg)));
+            let page = D2D1_COLOR_F { a: alpha, ..self.photo_rgb(bg) };
+            self.dev.dc.Clear(Some(&page));
+            if let (true, Some((h, radius))) = (alpha < 1.0, hole) {
+                self.dev.dc.SetTransform(&windows_numerics::Matrix3x2::identity());
+                self.fill_round_copy(h, radius, D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 });
+                for k in keep {
+                    self.fill_copy(*k, page);
+                }
+            }
+        }
+    }
+
+    /// Fills `r` replacing what's there, alpha and all (a see-through surface over Mica doesn't pile onto the
+    /// one under it).
+    pub fn fill_copy(&self, r: D2D_RECT_F, color: D2D1_COLOR_F) {
+        self.mark_copy(CopyShape::Rect(r));
+        unsafe {
+            self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            self.fill(r, color);
+            self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        }
+    }
+
+    /// `fill_round`, replacing what's there (`fill_copy`).
+    pub fn fill_round_copy(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F) {
+        self.mark_copy(CopyShape::Round(r, radius));
+        unsafe {
+            self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            self.fill_round(r, radius, color);
+            self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        }
+    }
+
+    /// Whatever `f` draws replaces what's under it, alpha and all (`fill_copy` for any primitive: a see-through
+    /// line on a see-through surface stays as see-through as the surface).
+    pub fn copy_blend<R>(&self, f: impl FnOnce() -> R) -> R {
+        unsafe { self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY) };
+        let r = f();
+        unsafe { self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER) };
+        r
+    }
+
+    /// In-window acrylic (the explorer's floating bars over the rows scrolled under them): what's
+    /// been drawn under `area` (DIPs) so far is copied off the target, blurred by `sigma` DIPs and handed back as a
+    /// brush to fill shapes inside `area` with (`fill_round_brush_copy`). One small GPU copy and blur. None when it
+    /// can't be: a layer is open (what's drawn in it isn't on the target yet), a rotated transform, or it failed once;
+    /// the caller draws its surface as before.
+    pub fn frost(&self, area: D2D_RECT_F, sigma: f32) -> Option<ID2D1Brush> {
+        if self.layers.get() > 0 || self.frost_failed.get() || sigma <= 0.0 {
+            return None;
+        }
+        match unsafe { self.try_frost(area, sigma) } {
+            Ok(b) => b,
+            Err(e) => {
+                self.frost_failed.set(true);
+                crate::trace::mark(format!("frost failed: {e}"));
+                None
+            }
+        }
+    }
+
+    unsafe fn try_frost(&self, area: D2D_RECT_F, sigma: f32) -> Result<Option<ID2D1Brush>> {
+        unsafe {
+            let dc = &self.dev.dc;
+            let mut m = windows_numerics::Matrix3x2::identity();
+            dc.GetTransform(&mut m);
+            if m.M12 != 0.0 || m.M21 != 0.0 || m.M11 <= 0.0 || m.M22 <= 0.0 {
+                return Ok(None);
+            }
+            let Ok(target) = dc.GetTarget() else { return Ok(None) };
+            let target: ID2D1Bitmap1 = target.cast()?;
+            let size = target.GetPixelSize();
+            let s = self.dpi / 96.0;
+            let pad = sigma * 3.0;
+            let dev = |v: f32, k: f32, t: f32| (v * k + t) * s;
+            let x0 = dev(area.left - pad, m.M11, m.M31).floor().max(0.0) as u32;
+            let y0 = dev(area.top - pad, m.M22, m.M32).floor().max(0.0) as u32;
+            let x1 = (dev(area.right + pad, m.M11, m.M31).ceil() as i64).clamp(0, size.width as i64) as u32;
+            let y1 = (dev(area.bottom + pad, m.M22, m.M32).ceil() as i64).clamp(0, size.height as i64) as u32;
+            if x1 <= x0 + 1 || y1 <= y0 + 1 {
+                return Ok(None);
+            }
+            let (w, h) = (x1 - x0, y1 - y0);
+            let surface = target.GetSurface()?;
+            let src: ID3D11Resource = surface.cast()?;
+            let src_tex: ID3D11Texture2D = surface.cast()?;
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            src_tex.GetDesc(&mut desc);
+            let mut cache = self.frost_copy.borrow_mut();
+            let fits = cache.as_ref().is_some_and(|c| c.size.0 >= w && c.size.1 >= h && c.size.2 == desc.Format.0);
+            if !fits {
+                let (cw, ch) = cache.as_ref().filter(|c| c.size.2 == desc.Format.0).map_or((w, h), |c| (c.size.0.max(w), c.size.1.max(h)));
+                let copy = D3D11_TEXTURE2D_DESC {
+                    Width: cw,
+                    Height: ch,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: desc.Format,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                    CPUAccessFlags: 0,
+                    MiscFlags: 0,
+                };
+                let mut tex = None;
+                self.dev.d3d.CreateTexture2D(&copy, None, Some(&mut tex))?;
+                let tex = tex.ok_or(windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+                let props = D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: target.GetPixelFormat(),
+                    dpiX: self.dpi,
+                    dpiY: self.dpi,
+                    bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                    colorContext: std::mem::ManuallyDrop::new(None),
+                };
+                let bmp = dc.CreateBitmapFromDxgiSurface(&tex.cast::<IDXGISurface>()?, Some(&props))?;
+                let crop = dc.CreateEffect(&CLSID_D2D1Crop)?;
+                crop.SetInput(0, &bmp, true);
+                let blur = dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
+                blur.SetInput(0, &crop.GetOutput()?, true);
+                set_u32(&blur, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_BORDER_MODE_HARD.0 as u32)?;
+                let props = D2D1_IMAGE_BRUSH_PROPERTIES {
+                    sourceRectangle: D2D_RECT_F::default(),
+                    extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                    extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                    interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+                };
+                let brush = dc.CreateImageBrush(&blur.GetOutput()?, &props, None)?;
+                *cache = Some(FrostCopy { tex, size: (cw, ch, desc.Format.0), crop, blur, brush });
+            }
+            let Some(c) = cache.as_ref() else { return Ok(None) };
+            let tex = &c.tex;
+            // What's queued so far onto the target, then the strip under the bars off it.
+            dc.Flush(None, None)?;
+            let bx = D3D11_BOX { left: x0, top: y0, front: 0, right: x1, bottom: y1, back: 1 };
+            self.dev.d3d.GetImmediateContext()?.CopySubresourceRegion(tex, 0, 0, 0, 0, &src, 0, Some(&bx));
+            // The copy's own DIPs: the strip is its top-left (w, h) device pixels; the rest is stale.
+            let (wd, hd) = (w as f32 / s, h as f32 / s);
+            let mut v = Vec::with_capacity(16);
+            for f in [0.0f32, 0.0, wd, hd] {
+                v.extend_from_slice(&f.to_le_bytes());
+            }
+            c.crop.SetValue(D2D1_CROP_PROP_RECT.0 as u32, D2D1_PROPERTY_TYPE_VECTOR4, &v)?;
+            set_f32(&c.blur, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, sigma)?;
+            // Brush space is the copy's DIPs: device pixel (x0 + u s) is world ((x0 / s + u) - M31) / M11.
+            let bt = windows_numerics::Matrix3x2 {
+                M11: 1.0 / m.M11,
+                M12: 0.0,
+                M21: 0.0,
+                M22: 1.0 / m.M22,
+                M31: (x0 as f32 / s - m.M31) / m.M11,
+                M32: (y0 as f32 / s - m.M32) / m.M22,
+            };
+            c.brush.SetSourceRectangle(&D2D_RECT_F { left: 0.0, top: 0.0, right: wd, bottom: hd });
+            c.brush.SetTransform(&bt);
+            c.brush.SetOpacity(1.0);
+            Ok(Some(c.brush.cast()?))
+        }
+    }
+
+    /// `r` rounded, filled with `brush` (a `frost`), replacing what's there.
+    pub fn fill_round_brush_copy(&self, r: D2D_RECT_F, radius: f32, brush: &ID2D1Brush) {
+        self.mark_copy(CopyShape::Round(r, radius));
+        unsafe {
+            self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            self.dev.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, brush);
+            self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        }
+    }
+
+    /// `r` rounded, filled with `brush` (a `frost`) at `opacity`, over what's there (the photo toolbar's acrylic,
+    /// drawn into the photo layer: nothing to replace there, and a fade blends it with the sharp photo).
+    pub fn fill_round_brush(&self, r: D2D_RECT_F, radius: f32, brush: &ID2D1Brush, opacity: f32) {
+        unsafe {
+            brush.SetOpacity(opacity.clamp(0.0, 1.0));
+            self.dev.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, brush);
+        }
+    }
+
+    /// `fill_tab`, replacing what's there (`fill_copy`).
+    pub fn fill_tab_copy(&self, r: D2D_RECT_F, top: f32, flare: f32, color: D2D1_COLOR_F) {
+        self.mark_copy(CopyShape::Tab(r, top, flare));
+        unsafe {
+            self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            self.fill_tab(r, top, flare, color);
+            self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
         }
     }
 
@@ -593,11 +1051,15 @@ impl Gfx {
         if self.ui.is_none() {
             self.ui = self.make_overlay().map_err(|e| crate::trace::mark(format!("UI layer failed: {e}"))).ok();
         }
+        // A see-through page is in the photo layer already (`begin`).
+        let backdrop = backdrop.filter(|_| !self.glass_frame.get());
         if let Some(o) = &self.ui {
             unsafe {
                 self.dev.dc.SetTarget(&o.bitmap);
                 self.dev.dc.Clear(Some(&backdrop.map_or(D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }, rgb)));
             }
+            self.copies.borrow_mut().clear();
+            self.marking.set(self.glass);
         }
     }
 
@@ -628,15 +1090,15 @@ impl Gfx {
             self.dev.d3d.CreateTexture2D(&desc, None, Some(&mut tex))?;
             let tex = tex.ok_or(windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
             let copy_props = D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_R16G16B16A16_FLOAT, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_R16G16B16A16_FLOAT, alphaMode: self.alpha_mode() },
                 dpiX: self.dpi,
                 dpiY: self.dpi,
                 bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
                 colorContext: std::mem::ManuallyDrop::new(None),
             };
             let copy = self.dev.dc.CreateBitmapFromDxgiSurface(&tex.cast::<IDXGISurface>()?, Some(&copy_props))?;
-            let out = ui_over(&self.dev.dc, &copy, &bitmap, self.space.white_scale())?;
-            Ok(Overlay { bitmap, photo: (tex, copy), out })
+            let (out, mask) = ui_over(&self.dev.dc, &copy, &bitmap, self.space.white_scale(), self.glass)?;
+            Ok(Overlay { bitmap, photo: (tex, copy), out, erase: self.glass.then_some(mask) })
         }
     }
 
@@ -645,11 +1107,44 @@ impl Gfx {
         unsafe {
             let dc = &self.dev.dc;
             dc.SetTarget(target);
+            self.marking.set(false);
+            self.dump_ui(&o.bitmap);
+            // The UI's replacing fills replace the photo layer under them too (`mark_copy`).
+            let copies = std::mem::take(&mut *self.copies.borrow_mut());
+            if !copies.is_empty() {
+                let clear = D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
+                dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+                for m in &copies {
+                    dc.SetTransform(&windows_numerics::Matrix3x2::identity());
+                    if let Some(c) = m.clip {
+                        dc.PushAxisAlignedClip(&c, D2D1_ANTIALIAS_MODE_ALIASED);
+                    }
+                    dc.SetTransform(&m.transform);
+                    self.brush.SetColor(&clear);
+                    match m.shape {
+                        CopyShape::Rect(r) => dc.FillRectangle(&r, &self.brush),
+                        CopyShape::Round(r, radius) => dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &self.brush),
+                        CopyShape::Tab(r, top, flare) => {
+                            if let Some(geo) = self.tab_path(self.snap_rect(r), top, flare, true, 0.0) {
+                                dc.FillGeometry(&geo, &self.brush, None);
+                            }
+                        }
+                    }
+                    if m.clip.is_some() {
+                        dc.SetTransform(&windows_numerics::Matrix3x2::identity());
+                        dc.PopAxisAlignedClip();
+                    }
+                }
+                dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+            }
             dc.SetTransform(&windows_numerics::Matrix3x2::identity());
             // `ui_over` reads the photo layer as drawn so far.
             dc.Flush(None, None)?;
             let back: ID3D11Texture2D = self.swap.GetBuffer(0)?;
             self.dev.d3d.GetImmediateContext()?.CopyResource(&o.photo.0, &back);
+            if let Some(erase) = &o.erase {
+                dc.DrawImage(&erase.GetOutput()?, None, None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_DESTINATION_OUT);
+            }
             dc.DrawImage(&o.out.GetOutput()?, None, None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
             Ok(())
         }
@@ -662,8 +1157,284 @@ impl Gfx {
             {
                 crate::trace::mark(format!("UI layer not laid over: {e}"));
             }
+            if let Err(e) = self.crossfade_frame() {
+                crate::trace::mark(format!("theme crossfade failed: {e}"));
+                *self.snapshot.borrow_mut() = None;
+            }
             self.dev.dc.EndDraw(None, None)?;
+            self.dump_frame();
+            self.dump_every_frame();
             self.swap.Present(1, DXGI_PRESENT(0)).ok()
+        }
+    }
+
+    /// The next frame is kept when it ends (the old theme's last frame), for `set_crossfade` to fade out over the
+    /// frames after.
+    pub fn snapshot_next(&self) {
+        self.snap_request.set(true);
+    }
+
+    /// How much of the kept frame lies over this one (0: none, and it's let go).
+    pub fn set_crossfade(&self, k: f32) {
+        self.crossfade.set(k.clamp(0.0, 1.0));
+        if k <= 0.0 {
+            *self.snapshot.borrow_mut() = None;
+        }
+    }
+
+    /// This frame lays the kept copy over `r` only (as drawn under the current transform, which must only scale
+    /// and move), or over the whole frame. Asked for each frame: `end` lets it go.
+    pub fn set_crossfade_clip(&self, r: Option<D2D_RECT_F>) {
+        let r = r.map(|r| unsafe {
+            let mut m = windows_numerics::Matrix3x2::identity();
+            self.dev.dc.GetTransform(&mut m);
+            D2D_RECT_F {
+                left: r.left * m.M11 + m.M31,
+                top: r.top * m.M22 + m.M32,
+                right: r.right * m.M11 + m.M31,
+                bottom: r.bottom * m.M22 + m.M32,
+            }
+        });
+        self.crossfade_clip.set(r);
+    }
+
+    /// A clip was asked for this frame (a page's column drew while switching).
+    pub fn crossfade_clipped(&self) -> bool {
+        self.crossfade_clip.get().is_some()
+    }
+
+    /// At the end of a frame, with the whole frame in the swap chain's buffer (under scRGB the UI is laid over by
+    /// now): keeps a copy if asked, or lays the kept one over at `crossfade`. A copy of another size (the window
+    /// resized meanwhile) is dropped.
+    unsafe fn crossfade_frame(&self) -> Result<()> {
+        let take = self.snap_request.replace(false);
+        let k = self.crossfade.get();
+        let clip = self.crossfade_clip.take();
+        if !take && (k <= 0.0 || self.snapshot.borrow().is_none()) {
+            return Ok(());
+        }
+        unsafe {
+            let dc = &self.dev.dc;
+            let Some(target) = self.target.clone() else { return Ok(()) };
+            dc.SetTarget(&target);
+            let mut prev = windows_numerics::Matrix3x2::identity();
+            dc.GetTransform(&mut prev);
+            dc.SetTransform(&windows_numerics::Matrix3x2::identity());
+            let back: ID3D11Texture2D = self.swap.GetBuffer(0)?;
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            back.GetDesc(&mut desc);
+            let key = (desc.Width, desc.Height, desc.Format.0, self.dpi.to_bits());
+            if take {
+                dc.Flush(None, None)?;
+                let copy = D3D11_TEXTURE2D_DESC {
+                    Width: desc.Width,
+                    Height: desc.Height,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: desc.Format,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                    CPUAccessFlags: 0,
+                    MiscFlags: 0,
+                };
+                let mut tex = None;
+                self.dev.d3d.CreateTexture2D(&copy, None, Some(&mut tex))?;
+                let tex = tex.ok_or(windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+                let props = D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: D2D1_PIXEL_FORMAT { format: desc.Format, alphaMode: self.alpha_mode() },
+                    dpiX: self.dpi,
+                    dpiY: self.dpi,
+                    bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                    colorContext: std::mem::ManuallyDrop::new(None),
+                };
+                let bmp = dc.CreateBitmapFromDxgiSurface(&tex.cast::<IDXGISurface>()?, Some(&props))?;
+                self.dev.d3d.GetImmediateContext()?.CopyResource(&tex, &back);
+                *self.snapshot.borrow_mut() = Some((tex, bmp, key));
+            } else {
+                let fits = self.snapshot.borrow().as_ref().is_some_and(|s| s.2 == key);
+                if !fits {
+                    *self.snapshot.borrow_mut() = None;
+                } else if let Some((_, bmp, _)) = self.snapshot.borrow().as_ref() {
+                    if let Some(c) = clip {
+                        dc.PushAxisAlignedClip(&c, D2D1_ANTIALIAS_MODE_ALIASED);
+                    }
+                    dc.DrawBitmap(bmp, None, k, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+                    if clip.is_some() {
+                        dc.PopAxisAlignedClip();
+                    }
+                }
+            }
+            dc.SetTransform(&prev);
+            Ok(())
+        }
+    }
+
+    /// Test hook: `LOOKER_TEST_FRAMES=<folder>` writes each of the first 150 frames as presented, as an RGBA PNG
+    /// named by frame number and ms since the process started (scRGB divided by SDR white and sRGB-encoded, so the UI
+    /// reads as it does on screen; alpha = how solid over the backdrop), for flicker hunts (2026-11-21).
+    fn dump_every_frame(&self) {
+        use std::sync::OnceLock;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use windows::Win32::Graphics::Direct3D11::{D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING};
+        static DIR: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+        static N: AtomicU32 = AtomicU32::new(0);
+        let Some(dir) = DIR.get_or_init(|| std::env::var_os("LOOKER_TEST_FRAMES").map(std::path::PathBuf::from)) else { return };
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        if n >= 150 {
+            return;
+        }
+        let ms = crate::trace::now_ms();
+        let white = self.space.white_scale();
+        let warp = self.dev.warp;
+        let r = (|| -> Result<()> {
+            unsafe {
+                let back: ID3D11Texture2D = self.swap.GetBuffer(0)?;
+                let mut desc = D3D11_TEXTURE2D_DESC::default();
+                back.GetDesc(&mut desc);
+                let sd = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, ..desc };
+                let mut staging = None;
+                self.dev.d3d.CreateTexture2D(&sd, None, Some(&mut staging))?;
+                let staging = staging.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+                let ctx = self.dev.d3d.GetImmediateContext()?;
+                ctx.CopyResource(&staging, &back);
+                let mut map = Default::default();
+                ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+                let (w, h) = (desc.Width as usize, desc.Height as usize);
+                let fp16 = desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+                let mut rgba = vec![0u8; w * h * 4];
+                let enc = |v: f32| {
+                    let v = v.clamp(0.0, 1.0);
+                    let s = if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+                    (s * 255.0).round() as u8
+                };
+                for y in 0..h {
+                    let row = (map.pData as *const u8).add(y * map.RowPitch as usize);
+                    for x in 0..w {
+                        let o = (y * w + x) * 4;
+                        if fp16 {
+                            let p = row.add(x * 8) as *const u16;
+                            let a = half_to_f32(*p.add(3));
+                            // Premultiplied: un-premultiply to show the colour, alpha kept.
+                            let k = if a > 0.0 { 1.0 / (a * white) } else { 0.0 };
+                            rgba[o] = enc(half_to_f32(*p) * k);
+                            rgba[o + 1] = enc(half_to_f32(*p.add(1)) * k);
+                            rgba[o + 2] = enc(half_to_f32(*p.add(2)) * k);
+                            rgba[o + 3] = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+                        } else {
+                            let p = row.add(x * 4);
+                            let a = *p.add(3) as f32 / 255.0;
+                            let un = |v: u8| if a > 0.0 { ((v as f32 / a).min(255.0)) as u8 } else { 0 };
+                            rgba[o] = un(*p.add(2));
+                            rgba[o + 1] = un(*p.add(1));
+                            rgba[o + 2] = un(*p);
+                            rgba[o + 3] = *p.add(3);
+                        }
+                    }
+                }
+                ctx.Unmap(&staging, 0);
+                let out = dir.join(format!("{n:03}_{ms:06.0}{}.png", if warp { "_warp" } else { "" }));
+                std::thread::spawn(move || {
+                    let _ = image::RgbaImage::from_raw(w as u32, h as u32, rgba).map(|i| i.save(out));
+                });
+                Ok(())
+            }
+        })();
+        if let Err(e) = r {
+            crate::trace::mark(format!("frame dump failed: {e}"));
+        }
+    }
+
+    /// Test hook beside `dump_frame`: the HDR path's 8-bit UI layer's alpha, as `<file>-ui.png`.
+    fn dump_ui(&self, ui: &ID2D1Bitmap1) {
+        static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        let Some(path) = std::env::var_os("LOOKER_TEST_FRAME_DUMP").map(std::path::PathBuf::from) else { return };
+        {
+            let mut last = LAST.lock().unwrap();
+            if last.is_some_and(|t| t.elapsed().as_millis() < 500) {
+                return;
+            }
+            *last = Some(std::time::Instant::now());
+        }
+        unsafe {
+            let size = ui.GetPixelSize();
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: self.dpi,
+                dpiY: self.dpi,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                colorContext: std::mem::ManuallyDrop::new(None),
+            };
+            let Ok(cpu) = self.dev.dc.CreateBitmap(size, None, 0, &props) else { return };
+            if cpu.CopyFromBitmap(None, ui, None).is_err() {
+                return;
+            }
+            let Ok(map) = cpu.Map(D2D1_MAP_OPTIONS_READ) else { return };
+            let (w, h) = (size.width as usize, size.height as usize);
+            let mut grey = vec![0u8; w * h];
+            for y in 0..h {
+                let row = map.bits.add(y * map.pitch as usize);
+                for x in 0..w {
+                    grey[y * w + x] = *row.add(x * 4 + 3);
+                }
+            }
+            let _ = cpu.Unmap();
+            let out = path.with_file_name(format!("{}-ui.png", path.file_stem().unwrap_or_default().to_string_lossy()));
+            let _ = image::GrayImage::from_raw(w as u32, h as u32, grey).map(|i| i.save(out));
+        }
+    }
+
+    /// Test hook: `LOOKER_TEST_FRAME_DUMP=<file.png>` writes the frame as presented, its alpha as grey (how much
+    /// of Windows' backdrop shows through: white solid, black clear), at most twice a second. Captures can't show
+    /// it (the backdrop is DWM's).
+    fn dump_frame(&self) {
+        use std::sync::OnceLock;
+        use windows::Win32::Graphics::Direct3D11::{D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING};
+        static PATH: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+        static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        let Some(path) = PATH.get_or_init(|| std::env::var_os("LOOKER_TEST_FRAME_DUMP").map(std::path::PathBuf::from)) else { return };
+        {
+            let mut last = LAST.lock().unwrap();
+            if last.is_some_and(|t| t.elapsed().as_millis() < 500) {
+                return;
+            }
+            *last = Some(std::time::Instant::now());
+        }
+        let r = (|| -> Result<()> {
+            unsafe {
+                let back: ID3D11Texture2D = self.swap.GetBuffer(0)?;
+                let mut desc = D3D11_TEXTURE2D_DESC::default();
+                back.GetDesc(&mut desc);
+                let sd = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, ..desc };
+                let mut staging = None;
+                self.dev.d3d.CreateTexture2D(&sd, None, Some(&mut staging))?;
+                let staging = staging.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+                let ctx = self.dev.d3d.GetImmediateContext()?;
+                ctx.CopyResource(&staging, &back);
+                let mut map = Default::default();
+                ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+                let (w, h) = (desc.Width as usize, desc.Height as usize);
+                let fp16 = desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+                let mut grey = vec![0u8; w * h];
+                for y in 0..h {
+                    let row = map.pData as *const u8;
+                    let row = row.add(y * map.RowPitch as usize);
+                    for x in 0..w {
+                        grey[y * w + x] = if fp16 {
+                            let a = *(row.add(x * 8 + 6) as *const u16);
+                            (half_to_f32(a).clamp(0.0, 1.0) * 255.0).round() as u8
+                        } else {
+                            *row.add(x * 4 + 3)
+                        };
+                    }
+                }
+                ctx.Unmap(&staging, 0);
+                let _ = image::GrayImage::from_raw(w as u32, h as u32, grey).map(|i| i.save(path));
+                Ok(())
+            }
+        })();
+        if let Err(e) = r {
+            crate::trace::mark(format!("frame dump failed: {e}"));
         }
     }
 
@@ -826,11 +1597,137 @@ impl Gfx {
     /// A bitmap for the photo layer: as `bitmap` when the pixels are already in the display's space (SDR, where
     /// the decoder converted them), else converted from `colour` into scRGB once, here, on the GPU.
     pub fn photo_bitmap(&self, width: u32, height: u32, pixels: &[u8], colour: &crate::imaging::Colour) -> Result<ID2D1Bitmap1> {
-        if let crate::imaging::Colour::Linear { absolute, peak } = *colour {
-            return self.hdr_bitmap(width, height, pixels, absolute, peak);
+        let src = self.photo_source(width, height, Some(pixels), colour)?;
+        self.photo_finish(src, width, height, colour)
+    }
+
+    /// Bytes per pixel of a decode in `colour`: half floats for HDR, else BGRA.
+    pub fn photo_bpp(colour: &crate::imaging::Colour) -> u32 {
+        if matches!(colour, crate::imaging::Colour::Linear { .. }) { 8 } else { 4 }
+    }
+
+    /// The decode's pixels as a bitmap in their own format, or an empty one for `photo_band` to fill.
+    pub fn photo_source(&self, width: u32, height: u32, pixels: Option<&[u8]>, colour: &crate::imaging::Colour) -> Result<ID2D1Bitmap1> {
+        let bpp = Self::photo_bpp(colour);
+        let format = if bpp == 8 { DXGI_FORMAT_R16G16B16A16_FLOAT } else { DXGI_FORMAT_B8G8R8A8_UNORM };
+        unsafe {
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT { format, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                colorContext: std::mem::ManuallyDrop::new(None),
+            };
+            self.dev.dc.CreateBitmap(D2D_SIZE_U { width, height }, pixels.map(|p| p.as_ptr() as _), width * bpp, &props)
         }
-        let src = self.bitmap(width, height, pixels)?;
-        if !self.space.is_scrgb() || matches!(colour, crate::imaging::Colour::Display) {
+    }
+
+    /// Copies what rows `top..bottom` of `pixels` (the whole decode, `width` wide) have of `t` into its
+    /// `photo_source` bitmap.
+    pub fn photo_band(&self, t: &Tile, width: u32, pixels: &[u8], top: u32, bottom: u32, colour: &crate::imaging::Colour) -> Result<()> {
+        let (r0, r1) = (top.max(t.y), bottom.min(t.y + t.h));
+        if r0 >= r1 {
+            return Ok(());
+        }
+        let bpp = Self::photo_bpp(colour) as usize;
+        let stride = width as usize * bpp;
+        let r = D2D_RECT_U { left: 0, top: r0 - t.y, right: t.w, bottom: r1 - t.y };
+        unsafe { t.bmp.CopyFromMemory(Some(&r), pixels[r0 as usize * stride + t.x as usize * bpp..].as_ptr() as _, stride as u32) }
+    }
+
+    /// A small copy of a tiled photo (`TILES_OVERVIEW` long at most) for everything that draws it but the viewer's
+    /// own photo: previews, transitions, edit mode. Made on the GPU from the finished tiles, in their format.
+    pub fn photo_overview(&self, t: &Tiles) -> Result<ID2D1Bitmap1> {
+        let k = (TILES_OVERVIEW as f32 / t.width.max(t.height) as f32).min(1.0);
+        let (ow, oh) = (((t.width as f32 * k).round() as u32).max(1), ((t.height as f32 * k).round() as u32).max(1));
+        unsafe {
+            let dc = &self.dev.dc;
+            let format = t.tiles[0].bmp.GetPixelFormat().format;
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT { format, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+                colorContext: std::mem::ManuallyDrop::new(None),
+            };
+            let out = dc.CreateBitmap(D2D_SIZE_U { width: ow, height: oh }, None, 0, &props)?;
+            let prev = dc.GetTarget().ok();
+            dc.SetTarget(&out);
+            dc.SetDpi(96.0, 96.0);
+            dc.BeginDraw();
+            dc.SetTransform(&windows_numerics::Matrix3x2::identity());
+            dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+            let aa = dc.GetAntialiasMode();
+            dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+            let (sx, sy) = (ow as f32 / t.width as f32, oh as f32 / t.height as f32);
+            for tile in &t.tiles {
+                let c = tile.cell;
+                let dest = D2D_RECT_F { left: c.left as f32 * sx, top: c.top as f32 * sy, right: c.right as f32 * sx, bottom: c.bottom as f32 * sy };
+                dc.DrawBitmap(&tile.bmp, Some(&dest), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, Some(&tile.source()), None);
+            }
+            dc.SetAntialiasMode(aa);
+            let r = dc.EndDraw(None, None);
+            dc.SetTarget(prev.as_ref());
+            dc.SetDpi(self.dpi, self.dpi);
+            r.map(|_| out)
+        }
+    }
+
+    /// A tiled photo (one too big for a single bitmap) at `dest`, as [`draw_photo_px`](Self::draw_photo_px) with
+    /// `pixels` draws a full-size one: only the tiles that land inside `visible` (DIPs, no transform), each its own
+    /// cell (the apron only feeds the filter at the seams), edges aliased so neighbours meet without a hairline.
+    /// Under scRGB an SDR photo isn't clamped at SDR white below 100 % (`draw_clamped`): the cubic filter's
+    /// ringing over a huge photo zoomed out is far below what PDF text showed.
+    pub fn draw_photo_tiles(&self, t: &Tiles, dest: D2D_RECT_F, visible: D2D_RECT_F, opacity: f32) {
+        unsafe {
+            let dc = &self.dev.dc;
+            let mut world = windows_numerics::Matrix3x2::identity();
+            dc.GetTransform(&mut world);
+            let (sx, sy) = ((dest.right - dest.left) / t.width as f32, (dest.bottom - dest.top) / t.height as f32);
+            let world_scale = (world.M11 * world.M11 + world.M12 * world.M12).sqrt();
+            let mode = if sx * world_scale * self.dpi / 96.0 >= PIXELS_FROM { D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR } else { D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
+            let aa = dc.GetAntialiasMode();
+            dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+            for tile in &t.tiles {
+                let c = tile.cell;
+                let r = D2D_RECT_F { left: dest.left + c.left as f32 * sx, top: dest.top + c.top as f32 * sy, right: dest.left + c.right as f32 * sx, bottom: dest.top + c.bottom as f32 * sy };
+                // Its bounds on screen (the transform turns quarter turns at most), skipped when off it.
+                let (mut l, mut tp, mut rt, mut b) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+                for (x, y) in [(r.left, r.top), (r.right, r.top), (r.left, r.bottom), (r.right, r.bottom)] {
+                    let (px, py) = (x * world.M11 + y * world.M21 + world.M31, x * world.M12 + y * world.M22 + world.M32);
+                    (l, tp, rt, b) = (l.min(px), tp.min(py), rt.max(px), b.max(py));
+                }
+                if rt < visible.left || l > visible.right || b < visible.top || tp > visible.bottom {
+                    continue;
+                }
+                dc.DrawBitmap(&tile.bmp, Some(&r), opacity, mode, Some(&tile.source()), None);
+            }
+            dc.SetAntialiasMode(aa);
+        }
+    }
+
+    /// A `photo_source` bitmap made ready for the photo layer (`photo_bitmap`).
+    pub fn photo_finish(&self, src: ID2D1Bitmap1, width: u32, height: u32, colour: &crate::imaging::Colour) -> Result<ID2D1Bitmap1> {
+        if let crate::imaging::Colour::Linear { absolute, peak } = *colour {
+            return self.hdr_bitmap(src, width, height, absolute, peak);
+        }
+        if matches!(colour, crate::imaging::Colour::Display) {
+            return Ok(src);
+        }
+        if let Space::Icc(monitor) = &self.space {
+            // An SDR monitor with a profile: converted to it here, once, on the GPU (it was WIC's transform on the
+            // CPU in every decode: +16-39 ms for a screen-size one). A profile Direct2D won't take leaves the pixels
+            // as they are, as a failed CPU conversion did.
+            unsafe {
+                let dc = &self.dev.dc;
+                let Ok(to) = dc.CreateColorContext(D2D1_COLOR_SPACE_CUSTOM, Some(monitor)) else { return Ok(src) };
+                let fx = colour_manage(dc, &src.cast()?, &colour_context(dc, colour)?, &to, true)?;
+                let out = bake_as(dc, &fx.GetOutput()?, width, height, DXGI_FORMAT_B8G8R8A8_UNORM);
+                dc.SetDpi(self.dpi, self.dpi);
+                return out;
+            }
+        }
+        if !self.space.is_scrgb() {
             return Ok(src);
         }
         unsafe {
@@ -844,17 +1741,9 @@ impl Gfx {
 
     /// An HDR decode (half floats, see imaging/hdr.rs) on the photo layer: SDR white lifted to the display's
     /// (unless the pixels are `absolute` scRGB), and tone-mapped down to the panel's peak when they go past it.
-    fn hdr_bitmap(&self, width: u32, height: u32, pixels: &[u8], absolute: bool, peak: f32) -> Result<ID2D1Bitmap1> {
+    fn hdr_bitmap(&self, src: ID2D1Bitmap1, width: u32, height: u32, absolute: bool, peak: f32) -> Result<ID2D1Bitmap1> {
         unsafe {
             let dc = &self.dev.dc;
-            let props = D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_R16G16B16A16_FLOAT, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-                dpiX: 96.0,
-                dpiY: 96.0,
-                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
-                colorContext: std::mem::ManuallyDrop::new(None),
-            };
-            let src = dc.CreateBitmap(D2D_SIZE_U { width, height }, Some(pixels.as_ptr() as _), width * 8, &props)?;
             if !self.space.is_scrgb() {
                 return Ok(src);
             }
@@ -891,6 +1780,7 @@ impl Gfx {
     /// recoloured in `tint`. Made a GPU bitmap on first use.
     pub fn draw_icon(&self, icon: &std::sync::Arc<crate::shell_icons::Icon>, r: D2D_RECT_F, dip: f32, opacity: f32, tint: Option<u32>) {
         let key = (std::sync::Arc::as_ptr(icon) as usize, tint);
+        let frame = self.frame.get();
         let mut cache = self.icons.borrow_mut();
         if !cache.contains_key(&key) {
             let px = match tint {
@@ -898,9 +1788,26 @@ impl Gfx {
                 None => icon.bgra.clone(),
             };
             let Ok(bmp) = self.bitmap(icon.w, icon.h, &px) else { return };
-            cache.insert(key, (icon.clone(), bmp));
+            let bytes = self.icon_bytes.get() + px.len();
+            self.icon_bytes.set(bytes);
+            if bytes > ICONS_KEPT {
+                // The longest undrawn go, down to three quarters (never this frame's).
+                let mut ages: Vec<(u64, (usize, Option<u32>), usize)> = cache.iter().filter(|(_, v)| v.2 < frame).map(|(k, v)| (v.2, *k, v.0.bgra.len())).collect();
+                ages.sort_unstable_by_key(|a| a.0);
+                let mut left = bytes;
+                for (_, k, n) in ages {
+                    if left <= ICONS_KEPT * 3 / 4 {
+                        break;
+                    }
+                    cache.remove(&k);
+                    left -= n;
+                }
+                self.icon_bytes.set(left);
+            }
+            cache.insert(key, (icon.clone(), bmp, frame));
         }
-        let Some((_, bmp)) = cache.get(&key) else { return };
+        let Some((_, bmp, used)) = cache.get_mut(&key) else { return };
+        *used = frame;
         let scale = self.dpi / 96.0;
         let need = dip * scale;
         let (w, h) = if icon.w as f32 <= need + 0.5 { (icon.w as f32, icon.h as f32) } else { (need, need * icon.h as f32 / icon.w as f32) };
@@ -966,6 +1873,13 @@ impl Gfx {
     pub fn draw_bitmap(&self, bmp: &ID2D1Bitmap1, dest: D2D_RECT_F, opacity: f32) {
         unsafe {
             self.dev.dc.DrawBitmap(bmp, Some(&dest), opacity, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+        }
+    }
+
+    /// `src` (in the bitmap's pixels) of a bitmap, scaled into `dest`.
+    pub fn draw_bitmap_part(&self, bmp: &ID2D1Bitmap1, dest: D2D_RECT_F, src: D2D_RECT_F, opacity: f32) {
+        unsafe {
+            self.dev.dc.DrawBitmap(bmp, Some(&dest), opacity, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, Some(&src), None);
         }
     }
 
@@ -1287,6 +2201,12 @@ impl Gfx {
         if color.a <= 0.95 {
             return None;
         }
+        // Never while drawing replaces what's under it (`fill_copy`, `copy_blend`): the second pass doesn't pile
+        // on the first, it replaces it at its own, lower opacity. Under HDR the glass surfaces' opacity (0.976)
+        // crossed the threshold and every light one (a selected row) came out half see-through.
+        if unsafe { self.dev.dc.GetPrimitiveBlend() } == D2D1_PRIMITIVE_BLEND_COPY {
+            return None;
+        }
         let t = crate::theme::t();
         let luma = |c: D2D1_COLOR_F| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
         if !t.dark || luma(color) < luma(rgb(t.content)) + 0.04 {
@@ -1302,6 +2222,37 @@ impl Gfx {
         if let Some(c) = self.edge_pass(color) {
             unsafe { self.brush.SetColor(&c) };
             draw(&self.brush);
+        }
+    }
+
+    /// A gradient stop collection for `stops` (gamma 2.2, clamped), kept by its stops: they come from a theme's
+    /// colours and fixed fades, so a handful cover a session (dropped past 256, when an animation fades one).
+    pub fn gradient(&self, stops: &[D2D1_GRADIENT_STOP]) -> Option<ID2D1GradientStopCollection> {
+        let key: Vec<u32> = stops.iter().flat_map(|s| [s.position, s.color.r, s.color.g, s.color.b, s.color.a]).map(f32::to_bits).collect();
+        if let Some(c) = self.gradients.borrow().get(&key) {
+            return Some(c.clone());
+        }
+        let rt: &ID2D1RenderTarget = &self.dev.dc;
+        let coll = unsafe { rt.CreateGradientStopCollection(stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()? };
+        let mut cache = self.gradients.borrow_mut();
+        if cache.len() >= 256 {
+            cache.clear();
+        }
+        cache.insert(key, coll.clone());
+        Some(coll)
+    }
+
+    /// `r` filled left to right from `c` at opacity `a0` to `c` at `a1` (the caret's typing streak, `ui::caret_fx`).
+    pub fn fill_hgradient(&self, r: D2D_RECT_F, c: u32, a0: f32, a1: f32) {
+        unsafe {
+            let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: rgba(c, a0) }, D2D1_GRADIENT_STOP { position: 1.0, color: rgba(c, a1) }];
+            let Some(coll) = self.gradient(&stops) else { return };
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: windows_numerics::Vector2 { X: r.left, Y: r.top },
+                endPoint: windows_numerics::Vector2 { X: r.right, Y: r.top },
+            };
+            let Ok(b) = self.dev.dc.CreateLinearGradientBrush(&props, None, &coll) else { return };
+            self.dev.dc.FillRectangle(&r, &b);
         }
     }
 
@@ -1394,6 +2345,9 @@ impl Gfx {
             if kind == LayoutKind::Tabular {
                 l.SetTypography(&self.fonts.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: s.len() as u32 }).ok()?;
             }
+            if kind == LayoutKind::Field {
+                l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER).ok()?;
+            }
             l
         };
         // Overhangs are how far the ink reaches past each edge of the box (negative inside it); a quarter DIP
@@ -1403,24 +2357,61 @@ impl Gfx {
         Some((layout, spills))
     }
 
-    fn draw_cached(&self, s: &[u16], fmt: &IDWriteTextFormat, r: D2D_RECT_F, color: D2D1_COLOR_F, align: Align, kind: LayoutKind) {
+    /// A cached layout of `s` placed in `r` (snapped to the pixel grid), with the options to draw it with.
+    fn place_cached(&self, s: &[u16], fmt: &IDWriteTextFormat, r: D2D_RECT_F, align: Align, kind: LayoutKind) -> Option<(IDWriteTextLayout, windows_numerics::Vector2, D2D1_DRAW_TEXT_OPTIONS)> {
         if let Some(t) = self.texts.borrow_mut().as_mut() {
             t.push((r, String::from_utf16_lossy(s)));
         }
         let r = self.snap_text(fmt, r);
         if !(r.right > r.left && r.bottom > r.top) {
-            return;
+            return None;
         }
         let align = match align {
             Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
             Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
             Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
         };
-        let Some((l, spills)) = self.cached_layout(s, fmt, r.right - r.left, r.bottom - r.top, align, kind) else { return };
+        let (l, spills) = self.cached_layout(s, fmt, r.right - r.left, r.bottom - r.top, align, kind)?;
         let opt = if spills { D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT } else { D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT };
+        Some((l, windows_numerics::Vector2 { X: r.left, Y: r.top }, opt))
+    }
+
+    fn draw_cached(&self, s: &[u16], fmt: &IDWriteTextFormat, r: D2D_RECT_F, color: D2D1_COLOR_F, align: Align, kind: LayoutKind) {
+        let Some((l, at, opt)) = self.place_cached(s, fmt, r, align, kind) else { return };
         unsafe {
             self.brush.SetColor(&color);
-            self.dev.dc.DrawTextLayout(windows_numerics::Vector2 { X: r.left, Y: r.top }, &l, &self.brush, opt);
+            self.dev.dc.DrawTextLayout(at, &l, &self.brush, opt);
+        }
+    }
+
+    /// `text_tabular` lit by a band of `shine` `half` DIPs either side of x = `centre`, fading to `color` at its
+    /// edges (the Size column's folders being added up again).
+    pub fn text_tabular_shine(&self, s: &[u16], fmt: &IDWriteTextFormat, r: D2D_RECT_F, color: D2D1_COLOR_F, shine: D2D1_COLOR_F, centre: f32, half: f32, align: Align) {
+        let Some((l, at, opt)) = self.place_cached(s, fmt, r, align, LayoutKind::Tabular) else { return };
+        let Some(b) = self.shine_brush(color, shine, centre, half) else { return };
+        unsafe { self.dev.dc.DrawTextLayout(at, &l, &b, opt) };
+    }
+
+    /// `fill_round` lit by the same band (the Size column's folders with no size yet).
+    pub fn fill_round_shine(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F, shine: D2D1_COLOR_F, centre: f32, half: f32) {
+        let Some(b) = self.shine_brush(color, shine, centre, half) else { return };
+        unsafe { self.dev.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &b) };
+    }
+
+    /// `color` with a band of `shine` at x = `centre`, gone `half` DIPs either side of it.
+    fn shine_brush(&self, color: D2D1_COLOR_F, shine: D2D1_COLOR_F, centre: f32, half: f32) -> Option<ID2D1LinearGradientBrush> {
+        unsafe {
+            let stops = [
+                D2D1_GRADIENT_STOP { position: 0.0, color },
+                D2D1_GRADIENT_STOP { position: 0.5, color: shine },
+                D2D1_GRADIENT_STOP { position: 1.0, color },
+            ];
+            let coll = self.gradient(&stops)?;
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: windows_numerics::Vector2 { X: centre - half, Y: 0.0 },
+                endPoint: windows_numerics::Vector2 { X: centre + half, Y: 0.0 },
+            };
+            self.dev.dc.CreateLinearGradientBrush(&props, None, &coll).ok()
         }
     }
 
@@ -1462,15 +2453,24 @@ impl Gfx {
         self.metrics(s, fmt, width, 10_000.0, LayoutKind::Plain).map_or(0.0, |m| m.height)
     }
 
+    /// `measure_height` without keeping the layout: for measuring many texts once (Settings > What's New), which
+    /// would fill the layout cache with ones never drawn.
+    pub fn measure_height_once(&self, s: &[u16], fmt: &IDWriteTextFormat, width: f32) -> f32 {
+        unsafe {
+            let Ok(l) = self.text.dwrite.CreateTextLayout(s, fmt, width.max(1.0), 10_000.0) else { return 0.0 };
+            let mut m = DWRITE_TEXT_METRICS::default();
+            if l.GetMetrics(&mut m).is_err() {
+                return 0.0;
+            }
+            m.height
+        }
+    }
+
     /// A single-line, left-aligned layout of `s`, `height` tall (text vertically centred): for text boxes,
     /// which need caret positions and hit-testing.
+    /// Cached like drawn text (a focused box laid its text out again two or three times a frame).
     pub fn layout(&self, s: &[u16], fmt: &IDWriteTextFormat, height: f32) -> Option<IDWriteTextLayout> {
-        unsafe {
-            let l = self.text.dwrite.CreateTextLayout(s, fmt, 100_000.0, height).ok()?;
-            l.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING).ok()?;
-            l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER).ok()?;
-            Some(l)
-        }
+        self.cached_layout(s, fmt, 100_000.0, height, DWRITE_TEXT_ALIGNMENT_LEADING, LayoutKind::Field).map(|(l, _)| l)
     }
 
     pub fn draw_layout(&self, l: &IDWriteTextLayout, x: f32, y: f32, color: D2D1_COLOR_F) {
@@ -1513,6 +2513,21 @@ impl Gfx {
     /// into the line it sits on (`r`'s bottom), so the tab flows into the panel below.
     /// `inset` is the outline's half width: its top corners are then concentric with the fill's.
     fn tab_path(&self, r: D2D_RECT_F, top: f32, flare: f32, closed: bool, inset: f32) -> Option<ID2D1PathGeometry> {
+        let key = [r.left, r.top, r.right, r.bottom, top, flare, inset, if closed { 1.0 } else { 0.0 }].map(f32::to_bits);
+        if let Some(g) = self.tab_paths.borrow().get(&key) {
+            return Some(g.clone());
+        }
+        let geo = self.make_tab_path(r, top, flare, closed, inset)?;
+        let mut cache = self.tab_paths.borrow_mut();
+        // A tab dragged or resizing makes a new one each frame: start over now and then.
+        if cache.len() >= 128 {
+            cache.clear();
+        }
+        cache.insert(key, geo.clone());
+        Some(geo)
+    }
+
+    fn make_tab_path(&self, r: D2D_RECT_F, top: f32, flare: f32, closed: bool, inset: f32) -> Option<ID2D1PathGeometry> {
         let top = (top - inset).max(0.0);
         unsafe {
             let geo = self.dev.dc.GetFactory().ok()?.CreatePathGeometry().ok()?;
@@ -1550,6 +2565,23 @@ impl Gfx {
     }
 
     /// A tab's shape (see `tab_path`), its edges snapped to device pixels as `stroke_tab`'s are.
+    /// `fill_tab` with a top-to-bottom gradient: `from` at the tab's top to `to` at its bottom.
+    pub fn fill_tab_vgradient(&self, r: D2D_RECT_F, top: f32, flare: f32, from: D2D1_COLOR_F, to: D2D1_COLOR_F) {
+        let r = self.snap_rect(r);
+        let Some(geo) = self.tab_path(r, top, flare, true, 0.0) else { return };
+        unsafe {
+            let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: from }, D2D1_GRADIENT_STOP { position: 1.0, color: to }];
+            let Some(coll) = self.gradient(&stops) else { return };
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: windows_numerics::Vector2 { X: r.left, Y: r.top },
+                endPoint: windows_numerics::Vector2 { X: r.left, Y: r.bottom },
+            };
+            if let Ok(b) = self.dev.dc.CreateLinearGradientBrush(&props, None, &coll) {
+                self.dev.dc.FillGeometry(&geo, &b, None);
+            }
+        }
+    }
+
     pub fn fill_tab(&self, r: D2D_RECT_F, top: f32, flare: f32, color: D2D1_COLOR_F) {
         let Some(geo) = self.tab_path(self.snap_rect(r), top, flare, true, 0.0) else { return };
         self.paint(color, |b| unsafe { self.dev.dc.FillGeometry(&geo, b, None) });
@@ -1568,30 +2600,59 @@ impl Gfx {
         self.paint(color, |b| unsafe { self.dev.dc.DrawGeometry(&geo, b, w, None) });
     }
 
-    /// `stroke_tab` fading down the tab: `color` from the top to `solid` of the way down, gone by `gone` (0..1 of
-    /// the tab's height), so the sides fade out before the flares.
-    pub fn stroke_tab_fade(&self, r: D2D_RECT_F, top: f32, flare: f32, color: D2D1_COLOR_F, solid: f32, gone: f32) {
+    /// The tab in front's accent (it stopped short of the flares; they wanted it round the corner
+    /// into the card): `color` over the top, easing down the sides to `mid` of its strength where the flares start,
+    /// then round each flare and `tail` DIPs out along the bottom, fading to nothing.
+    pub fn stroke_tab_accent(&self, r: D2D_RECT_F, top: f32, flare: f32, color: D2D1_COLOR_F, solid: f32, mid: f32, tail: f32) {
         let h = self.px() / 2.0;
         let r = self.snap_rect(r);
         let r = D2D_RECT_F { left: r.left + h, top: r.top + h, right: r.right - h, bottom: r.bottom - h };
-        let Some(geo) = self.tab_path(r, top, flare, false, h) else { return };
-        // Eased (smoothstep), not straight: a straight ramp on a hairline looked like it stopped suddenly.
-        let stops: Vec<D2D1_GRADIENT_STOP> = (0..=12)
-            .map(|i| {
-                let u = i as f32 / 12.0;
-                let k = 1.0 - u * u * (3.0 - 2.0 * u);
-                D2D1_GRADIENT_STOP { position: solid + (gone - solid) * u, color: D2D1_COLOR_F { a: color.a * k, ..color } }
-            })
-            .collect();
+        let w = self.px();
+        let ease = |u: f32| u * u * (3.0 - 2.0 * u);
+        let p = |x: f32, y: f32| windows_numerics::Vector2 { X: x, Y: y };
         unsafe {
-            let rt: &ID2D1RenderTarget = &self.dev.dc;
-            let Ok(coll) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
-            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                startPoint: windows_numerics::Vector2 { X: r.left, Y: r.top },
-                endPoint: windows_numerics::Vector2 { X: r.left, Y: r.bottom },
+            let Ok(factory) = self.dev.dc.GetFactory() else { return };
+            let stroke = |geo: &ID2D1PathGeometry, from: windows_numerics::Vector2, to: windows_numerics::Vector2, stops: &[D2D1_GRADIENT_STOP]| {
+                let Some(coll) = self.gradient(stops) else { return };
+                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: from, endPoint: to };
+                if let Ok(b) = self.dev.dc.CreateLinearGradientBrush(&props, None, &coll) {
+                    self.dev.dc.DrawGeometry(geo, &b, w, None);
+                }
             };
-            if let Ok(b) = self.dev.dc.CreateLinearGradientBrush(&props, None, &coll) {
-                self.dev.dc.DrawGeometry(&geo, &b, self.px(), None);
+            let fade = |a0: f32, a1: f32, p0: f32, p1: f32| -> Vec<D2D1_GRADIENT_STOP> {
+                (0..=12)
+                    .map(|i| {
+                        let u = i as f32 / 12.0;
+                        D2D1_GRADIENT_STOP { position: p0 + (p1 - p0) * u, color: D2D1_COLOR_F { a: color.a * (a0 + (a1 - a0) * ease(u)), ..color } }
+                    })
+                    .collect()
+            };
+            // The top and the sides, down to where the flares start.
+            let Some(body) = self.tab_path(D2D_RECT_F { bottom: r.bottom - flare, ..r }, top, 0.0, false, h) else { return };
+            let solid = solid.clamp(0.0, 0.99);
+            stroke(&body, p(r.left, r.top), p(r.left, r.bottom - flare), &fade(1.0, mid, solid, 1.0));
+            // Each flare and its tail, fading outwards: the same concave curves as `tab_path`'s, traced from the side
+            // outwards (swept the other way, they bulged across the flare's pocket and drew a little
+            // loop at each bottom corner of the lit tab, plainest in the light theme).
+            for (edge, dir, sweep) in [(r.left, -1.0f32, D2D1_SWEEP_DIRECTION_CLOCKWISE), (r.right, 1.0, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE)] {
+                let Ok(geo) = factory.CreatePathGeometry() else { return };
+                let Ok(sink) = geo.Open() else { return };
+                sink.BeginFigure(p(edge, r.bottom - flare), D2D1_FIGURE_BEGIN_HOLLOW);
+                if flare > 0.0 {
+                    sink.AddArc(&D2D1_ARC_SEGMENT {
+                        point: p(edge + dir * flare, r.bottom),
+                        size: D2D_SIZE_F { width: flare, height: flare },
+                        rotationAngle: 0.0,
+                        sweepDirection: sweep,
+                        arcSize: D2D1_ARC_SIZE_SMALL,
+                    });
+                }
+                sink.AddLine(p(edge + dir * (flare + tail), r.bottom));
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                if sink.Close().is_err() {
+                    return;
+                }
+                stroke(&geo, p(edge, r.bottom), p(edge + dir * (flare + tail), r.bottom), &fade(mid, 0.0, 0.0, 1.0));
             }
         }
     }
@@ -1638,8 +2699,7 @@ impl Gfx {
         let pad = width + radius + tail + 2.0;
         let (lo, hi) = (x.min(x + dir * pad) - width, x.max(x + dir * pad) + width);
         unsafe {
-            let rt: &ID2D1RenderTarget = &self.dev.dc;
-            let Ok(coll) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+            let Some(coll) = self.gradient(&stops) else { return };
             for (end_y, solid_y, clip) in [
                 (r.top, r.top + radius + lead, D2D_RECT_F { left: lo, top: r.top - width - 1.0, right: hi, bottom: mid }),
                 (r.bottom, r.bottom - radius - lead, D2D_RECT_F { left: lo, top: mid, right: hi, bottom: r.bottom + width + 1.0 }),
@@ -1669,20 +2729,6 @@ impl Gfx {
         }
     }
 
-    /// `r` less a disc at (cx, cy) of radius `rad`.
-    fn rect_with_hole(&self, r: D2D_RECT_F, cx: f32, cy: f32, rad: f32) -> Option<ID2D1Geometry> {
-        unsafe {
-            let f = self.dev.dc.GetFactory().ok()?;
-            let outer = f.CreateRectangleGeometry(&r).ok()?;
-            let disc = f.CreateEllipseGeometry(&D2D1_ELLIPSE { point: windows_numerics::Vector2 { X: cx, Y: cy }, radiusX: rad, radiusY: rad }).ok()?;
-            let path = f.CreatePathGeometry().ok()?;
-            let sink = path.Open().ok()?;
-            outer.CombineWithGeometry(&disc, D2D1_COMBINE_MODE_EXCLUDE, None, D2D1_DEFAULT_FLATTENING_TOLERANCE, &sink).ok()?;
-            sink.Close().ok()?;
-            path.cast().ok()
-        }
-    }
-
     /// What `draw` paints, inside `r` with its corners rounded by `radius`.
     pub fn with_round_clip(&self, r: D2D_RECT_F, radius: f32, draw: impl FnOnce()) {
         let mask: Option<ID2D1Geometry> = unsafe {
@@ -1703,38 +2749,16 @@ impl Gfx {
                 layerOptions: D2D1_LAYER_OPTIONS1_NONE,
             };
             self.dev.dc.PushLayer(&params, None);
+            self.layers.set(self.layers.get() + 1);
             draw();
             self.dev.dc.PopLayer();
-            drop(std::mem::ManuallyDrop::into_inner(params.geometricMask));
-        }
-    }
-
-    /// What `draw` paints, everywhere in `r` but a disc at (cx, cy) of radius `rad`: an icon with a notch cut out
-    /// for a badge, whatever is behind it (the explorer's folder and gear).
-    pub fn with_hole(&self, r: D2D_RECT_F, cx: f32, cy: f32, rad: f32, draw: impl FnOnce()) {
-        let Some(mask) = self.rect_with_hole(r, cx, cy, rad) else {
-            draw();
-            return;
-        };
-        unsafe {
-            let params = D2D1_LAYER_PARAMETERS1 {
-                contentBounds: r,
-                geometricMask: std::mem::ManuallyDrop::new(Some(mask)),
-                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                maskTransform: windows_numerics::Matrix3x2::identity(),
-                opacity: 1.0,
-                opacityBrush: std::mem::ManuallyDrop::new(None),
-                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-            };
-            self.dev.dc.PushLayer(&params, None);
-            draw();
-            self.dev.dc.PopLayer();
+            self.layers.set(self.layers.get().saturating_sub(1));
             drop(std::mem::ManuallyDrop::into_inner(params.geometricMask));
         }
     }
 
     /// A filled polygon with its corners rounded: each corner starts and ends `radius` along its edges, curved
-    /// through the corner (a quadratic Bézier): the play triangle as Segoe draws it, filled.
+    /// through the corner (a quadratic Bézier): the play triangle, filled.
     pub fn fill_rounded_polygon(&self, points: &[(f32, f32)], radius: f32, color: D2D1_COLOR_F) {
         let n = points.len();
         if n < 3 {
@@ -1794,8 +2818,7 @@ impl Gfx {
     pub fn fill_vgradient(&self, r: D2D_RECT_F, stops: &[(f32, D2D1_COLOR_F)]) {
         unsafe {
             let stops: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|&(position, color)| D2D1_GRADIENT_STOP { position, color }).collect();
-            let rt: &ID2D1RenderTarget = &self.dev.dc;
-            let Ok(coll) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+            let Some(coll) = self.gradient(&stops) else { return };
             let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                 startPoint: windows_numerics::Vector2 { X: r.left, Y: r.top },
                 endPoint: windows_numerics::Vector2 { X: r.left, Y: r.bottom },
@@ -1811,8 +2834,7 @@ impl Gfx {
     pub fn fill_gradient_round(&self, r: D2D_RECT_F, radius: f32, horizontal: bool, stops: &[(f32, D2D1_COLOR_F)]) {
         unsafe {
             let stops: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|&(position, color)| D2D1_GRADIENT_STOP { position, color }).collect();
-            let rt: &ID2D1RenderTarget = &self.dev.dc;
-            let Ok(coll) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+            let Some(coll) = self.gradient(&stops) else { return };
             let end = if horizontal { windows_numerics::Vector2 { X: r.right, Y: r.top } } else { windows_numerics::Vector2 { X: r.left, Y: r.bottom } };
             let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: windows_numerics::Vector2 { X: r.left, Y: r.top }, endPoint: end };
             if let Ok(b) = self.dev.dc.CreateLinearGradientBrush(&props, None, &coll) {
@@ -1824,16 +2846,25 @@ impl Gfx {
     /// Starts a layer over `r` whose content fades out over `w` at each end, by `left` and `right` (0..1),
     /// so it fades into whatever is beneath (the strip's edge fades). Ends with `pop_layer`.
     pub fn push_hfade_layer(&self, r: D2D_RECT_F, w: f32, left: f32, right: f32) {
+        self.push_fade_layer(r, (w, w), left, right, false);
+    }
+
+    /// A layer over `r` whose content fades out to nothing over `top` DIPs at its top and `bottom` at its bottom.
+    /// Ends with `pop_layer`.
+    pub fn push_vfade_layer(&self, r: D2D_RECT_F, top: f32, bottom: f32) {
+        self.push_fade_layer(r, (top, bottom), 1.0, 1.0, true);
+    }
+
+    fn push_fade_layer(&self, r: D2D_RECT_F, (w0, w1): (f32, f32), start: f32, end: f32, vertical: bool) {
         unsafe {
-            let span = (r.right - r.left).max(1.0);
-            let edge = (w / span).min(0.5);
+            let span = if vertical { r.bottom - r.top } else { r.right - r.left }.max(1.0);
+            let (e0, e1) = ((w0 / span).min(0.5), (w1 / span).min(0.5));
             let stop = |position: f32, a: f32| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a } };
-            let stops = [stop(0.0, 1.0 - left), stop(edge, 1.0), stop(1.0 - edge, 1.0), stop(1.0, 1.0 - right)];
-            let rt: &ID2D1RenderTarget = &self.dev.dc;
-            let brush = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok().and_then(|coll| {
+            let stops = [stop(0.0, 1.0 - start), stop(e0, 1.0), stop(1.0 - e1, 1.0), stop(1.0, 1.0 - end)];
+            let brush = self.gradient(&stops).and_then(|coll| {
                 let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                     startPoint: windows_numerics::Vector2 { X: r.left, Y: r.top },
-                    endPoint: windows_numerics::Vector2 { X: r.right, Y: r.top },
+                    endPoint: if vertical { windows_numerics::Vector2 { X: r.left, Y: r.bottom } } else { windows_numerics::Vector2 { X: r.right, Y: r.top } },
                 };
                 self.dev.dc.CreateLinearGradientBrush(&props, None, &coll).ok()
             });
@@ -1847,20 +2878,78 @@ impl Gfx {
                 layerOptions: D2D1_LAYER_OPTIONS1_NONE,
             };
             self.dev.dc.PushLayer(&params, None);
+            self.layers.set(self.layers.get() + 1);
+            std::mem::ManuallyDrop::drop(&mut params.opacityBrush);
+        }
+    }
+
+    /// A layer over `r` whose content is wiped away along the line from `from` to `to` (each a point): gone up to
+    /// `front` of the way (0..1), coming back in over `soft` beyond it. `front` from `-soft` to 1 sweeps it all
+    /// away, ending at `to`. Ends with `pop_layer`.
+    pub fn push_sweep_layer(&self, r: D2D_RECT_F, from: (f32, f32), to: (f32, f32), front: f32, soft: f32) {
+        unsafe {
+            let soft = soft.max(1e-3);
+            let a = |p: f32| ((p - front) / soft).clamp(0.0, 1.0);
+            let (p1, p2) = (front.clamp(0.0, 1.0), (front + soft).clamp(0.0, 1.0));
+            let stop = |position: f32| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: a(position) } };
+            let stops = [stop(0.0), stop(p1), stop(p2), stop(1.0)];
+            let brush = self.gradient(&stops).and_then(|coll| {
+                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: windows_numerics::Vector2 { X: from.0, Y: from.1 },
+                    endPoint: windows_numerics::Vector2 { X: to.0, Y: to.1 },
+                };
+                self.dev.dc.CreateLinearGradientBrush(&props, None, &coll).ok()
+            });
+            let mut params = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: r,
+                geometricMask: std::mem::ManuallyDrop::new(None),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: windows_numerics::Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: std::mem::ManuallyDrop::new(brush.map(|b| b.cast().unwrap())),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            self.dev.dc.PushLayer(&params, None);
+            self.layers.set(self.layers.get() + 1);
             std::mem::ManuallyDrop::drop(&mut params.opacityBrush);
         }
     }
 
     pub fn pop_layer(&self) {
-        unsafe { self.dev.dc.PopLayer() }
+        unsafe { self.dev.dc.PopLayer() };
+        self.layers.set(self.layers.get().saturating_sub(1));
     }
 
     pub fn push_clip(&self, r: D2D_RECT_F) {
+        let mut stack = self.clip_stack.borrow_mut();
+        let mut c = bounds(&self.transform(), r);
+        if let Some(below) = stack.last() {
+            c = D2D_RECT_F { left: c.left.max(below.left), top: c.top.max(below.top), right: c.right.min(below.right), bottom: c.bottom.min(below.bottom) };
+        }
+        stack.push(c);
         unsafe { self.dev.dc.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_ALIASED) }
     }
 
     pub fn pop_clip(&self) {
+        self.clip_stack.borrow_mut().pop();
         unsafe { self.dev.dc.PopAxisAlignedClip() }
+    }
+
+    fn transform(&self) -> windows_numerics::Matrix3x2 {
+        let mut m = windows_numerics::Matrix3x2::identity();
+        unsafe { self.dev.dc.GetTransform(&mut m) };
+        m
+    }
+
+    /// A fill that replaces what's under it, drawn into the UI layer under scRGB with glass: recorded so the photo
+    /// layer is cleared there too (`flatten_ui`). In one target (SDR) the fill itself replaces the page or photo
+    /// under it; laid over the photo layer in `flatten_ui`, it was laid *over* them, opaque (2026-11-17: under HDR
+    /// the explorer's glass let no backdrop through, found with `wgc-shot --hdr`).
+    fn mark_copy(&self, shape: CopyShape) {
+        if self.marking.get() {
+            let clip = self.clip_stack.borrow().last().copied();
+            self.copies.borrow_mut().push(CopyMark { shape, transform: self.transform(), clip });
+        }
     }
 
     /// Draws what follows at `opacity`, scaled by `scale` about (ox, oy) in DIPs: a menu, dialog or card
@@ -1886,6 +2975,7 @@ impl Gfx {
                 layerOptions: D2D1_LAYER_OPTIONS1_NONE,
             };
             dc.PushLayer(&params, None);
+            self.layers.set(self.layers.get() + 1);
             // Scaled about (ox, oy), then by whatever an outer fade is doing.
             let (tx, ty) = (ox * (1.0 - scale), oy * (1.0 - scale));
             let p = prev;
@@ -1905,6 +2995,7 @@ impl Gfx {
         unsafe {
             self.dev.dc.SetTransform(&prev);
             self.dev.dc.PopLayer();
+            self.layers.set(self.layers.get().saturating_sub(1));
         }
     }
 
@@ -1912,11 +3003,11 @@ impl Gfx {
     /// blurs its captures behind its card. The frame so far is copied off the back buffer on the GPU and drawn
     /// back blurred. Under scRGB the UI drawn so far is laid on the photo layer first and the UI layer starts
     /// again empty, so what follows draws over the blur. False (nothing changed) when it can't be done.
-    pub fn blur_backdrop(&mut self, radius: f32) -> bool {
+    pub fn blur_backdrop(&mut self, radius: f32, keep: Option<u64>) -> bool {
         if radius < 0.05 {
             return true;
         }
-        match unsafe { self.try_blur(radius) } {
+        match unsafe { self.try_blur(radius, keep) } {
             Ok(()) => true,
             Err(e) => {
                 if !self.blur_failed {
@@ -1928,7 +3019,18 @@ impl Gfx {
         }
     }
 
-    unsafe fn try_blur(&mut self, radius: f32) -> Result<()> {
+    /// The frame's shape, for `blurred`: a kept backdrop is only good for frames of the same size, space and DPI.
+    fn backdrop_key(&self) -> (u32, u32, bool, u32) {
+        (self.size.0, self.size.1, self.space.is_scrgb(), self.dpi.to_bits())
+    }
+
+    /// Whether `blur_backdrop(radius, Some(keep))` would draw the kept blur as it is: the caller then needn't draw
+    /// what's under it. Kept a second at most, so something live under it (a video) still moves now and then.
+    pub fn backdrop_kept(&self, radius: f32, keep: u64) -> bool {
+        self.blurred.as_ref().is_some_and(|b| b.1 == keep && b.2 == radius.to_bits() && b.3 == self.backdrop_key() && b.4.elapsed() < BLUR_KEPT)
+    }
+
+    unsafe fn try_blur(&mut self, radius: f32, keep: Option<u64>) -> Result<()> {
         unsafe {
             let dc = self.dev.dc.clone();
             let Some(target) = self.target.clone() else { return Err(windows::Win32::Foundation::E_FAIL.into()) };
@@ -1940,6 +3042,18 @@ impl Gfx {
                 self.flatten_ui(o, &target)?;
             }
             let overlay = overlay.map(|o| o.bitmap);
+            // In place of the frame (with Mica it's see-through: laid over, it would show twice).
+            let mode = if self.glass { D2D1_COMPOSITE_MODE_SOURCE_COPY } else { D2D1_COMPOSITE_MODE_SOURCE_OVER };
+            let kept = keep.filter(|&k| self.backdrop_kept(radius, k)).and(self.blurred.as_ref()).map(|b| b.0.clone());
+            if let Some(b) = kept {
+                dc.DrawImage(&b, None, None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, mode);
+                if let Some(bitmap) = &overlay {
+                    dc.SetTarget(bitmap);
+                    dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+                }
+                dc.SetTransform(&prev);
+                return Ok(());
+            }
             dc.Flush(None, None)?;
             let back: ID3D11Texture2D = self.swap.GetBuffer(0)?;
             let mut desc = D3D11_TEXTURE2D_DESC::default();
@@ -1963,7 +3077,7 @@ impl Gfx {
                 let tex = tex.ok_or(windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
                 let surface: IDXGISurface = tex.cast()?;
                 let props = D2D1_BITMAP_PROPERTIES1 {
-                    pixelFormat: D2D1_PIXEL_FORMAT { format: desc.Format, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+                    pixelFormat: D2D1_PIXEL_FORMAT { format: desc.Format, alphaMode: self.alpha_mode() },
                     dpiX: self.dpi,
                     dpiY: self.dpi,
                     bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
@@ -1979,7 +3093,27 @@ impl Gfx {
             set_f32(&blur, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, radius)?;
             // Edges keep their colour rather than fading to nothing.
             set_u32(&blur, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_BORDER_MODE_HARD.0 as u32)?;
-            dc.DrawImage(&blur.GetOutput()?, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+            let mut out: ID2D1Image = blur.GetOutput()?;
+            // Kept for the frames after: drawn once into a bitmap of the frame's own format.
+            self.blurred = None;
+            if let Some(k) = keep {
+                let props = D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: D2D1_PIXEL_FORMAT { format: desc.Format, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                    dpiX: self.dpi,
+                    dpiY: self.dpi,
+                    bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+                    colorContext: std::mem::ManuallyDrop::new(None),
+                };
+                if let Ok(b) = dc.CreateBitmap(D2D_SIZE_U { width: desc.Width, height: desc.Height }, None, 0, &props) {
+                    dc.SetTarget(&b);
+                    dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+                    dc.DrawImage(&out, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_COPY);
+                    dc.SetTarget(&target);
+                    out = b.cast()?;
+                    self.blurred = Some((b, k, radius.to_bits(), self.backdrop_key(), std::time::Instant::now()));
+                }
+            }
+            dc.DrawImage(&out, None, None, D2D1_INTERPOLATION_MODE_LINEAR, mode);
             if let Some(bitmap) = &overlay {
                 dc.SetTarget(bitmap);
                 dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
@@ -2046,6 +3180,7 @@ fn make_fonts(core: &Text, scale: f32) -> Result<Fonts> {
         let overline = inter(12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
         let page_title = inter(14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
         let body_large = inter(14.0, DWRITE_FONT_WEIGHT_MEDIUM)?;
+        let search = inter(16.0, DWRITE_FONT_WEIGHT_NORMAL)?;
         let subtitle_wrap = inter(14.0, DWRITE_FONT_WEIGHT_MEDIUM)?;
         subtitle_wrap.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK)?;
         subtitle_wrap.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
@@ -2053,22 +3188,23 @@ fn make_fonts(core: &Text, scale: f32) -> Result<Fonts> {
         heading_wrap.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK)?;
         heading_wrap.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
         heading_wrap.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 19.0 * scale, 14.0 * scale)?;
-        // Segoe Fluent Icons, or on Windows 10 Looker's own (`ICON_FONTS`): Segoe's glyphs fill more of the em than
-        // Fluent's, so each size takes Fluent's design a size up (the font is scaled to Segoe's size).
+        // Looker's icons: the font made for each size (`ICON_FONTS`).
+        let window_buttons = dw.CreateTextFormat(
+            window_button_font(dw),
+            None,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            10.0,
+            w!("en-us"),
+        )?;
+        prep(&window_buttons)?;
+        window_buttons.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
         let icon = |size: f32| -> Result<IDWriteTextFormat> {
-            let own = core.icons.as_ref().map(|c| {
-                let design = match size as u32 {
-                    0..=10 => 12,
-                    11..=14 => 16,
-                    15..=16 => 20,
-                    17..=32 => 24,
-                    _ => 48,
-                };
-                (windows::core::HSTRING::from(format!("Looker Icons {design}")), c)
-            });
+            debug_assert!(ICON_FONTS.iter().any(|(n, _)| *n == size as u32));
             let f = dw.CreateTextFormat(
-                own.as_ref().map_or(w!("Segoe Fluent Icons"), |(n, _)| PCWSTR(n.as_ptr())),
-                own.as_ref().and_then(|(_, c)| c.cast::<IDWriteFontCollection>().ok()).as_ref(),
+                &windows::core::HSTRING::from(format!("Looker Icons {size}")),
+                &core.icons,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
@@ -2081,7 +3217,7 @@ fn make_fonts(core: &Text, scale: f32) -> Result<Fonts> {
         };
         let tabular = dw.CreateTypography()?;
         tabular.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 })?;
-        Ok(Fonts { caption, body, body_wrap, title, caption_wrap, overline, page_title, body_large, icons: icon(16.0)?, caption_icons: icon(10.0)?, small_icons: icon(12.0)?, body_icons: icon(14.0)?, large_icons: icon(18.0)?, hero_icons: icon(96.0)?, subtitle_wrap, heading_wrap, tabular, _ellipsis: ellipsis })
+        Ok(Fonts { caption, body, body_wrap, title, caption_wrap, overline, page_title, body_large, search, icons: icon(16.0)?, caption_icons: icon(10.0)?, window_buttons, small_icons: icon(12.0)?, body_icons: icon(14.0)?, large_icons: icon(18.0)?, hero_icons: icon(96.0)?, subtitle_wrap, heading_wrap, tabular, _ellipsis: ellipsis })
     }
 }
 
@@ -2106,19 +3242,28 @@ fn colour_context(dc: &ID2D1DeviceContext, colour: &crate::imaging::Colour) -> R
     }
 }
 
-/// `src` (premultiplied, in `ctx`) into scRGB, SDR white at `white_scale` x scRGB 1.0. `premultiplied`: convert the
-/// colour under the alpha (photos); otherwise the values as they are (opaque images).
-fn to_scrgb(dc: &ID2D1DeviceContext, src: &ID2D1Image, ctx: &ID2D1ColorContext, white_scale: f32, premultiplied: bool) -> Result<ID2D1Effect> {
+/// `src` (premultiplied, in `from`) converted to `to`, at the best precision the GPU has. `premultiplied`: convert
+/// the colour under the alpha (photos); otherwise the values as they are (opaque images).
+fn colour_manage(dc: &ID2D1DeviceContext, src: &ID2D1Image, from: &ID2D1ColorContext, to: &ID2D1ColorContext, premultiplied: bool) -> Result<ID2D1Effect> {
     unsafe {
         let cm = dc.CreateEffect(&CLSID_D2D1ColorManagement)?;
         cm.SetInput(0, src, true);
-        set_interface(&cm, D2D1_COLORMANAGEMENT_PROP_SOURCE_COLOR_CONTEXT.0 as u32, ctx)?;
-        set_interface(&cm, D2D1_COLORMANAGEMENT_PROP_DESTINATION_COLOR_CONTEXT.0 as u32, &dc.CreateColorContext(D2D1_COLOR_SPACE_SCRGB, None)?)?;
+        set_interface(&cm, D2D1_COLORMANAGEMENT_PROP_SOURCE_COLOR_CONTEXT.0 as u32, from)?;
+        set_interface(&cm, D2D1_COLORMANAGEMENT_PROP_DESTINATION_COLOR_CONTEXT.0 as u32, to)?;
         let alpha = if premultiplied { D2D1_COLORMANAGEMENT_ALPHA_MODE_PREMULTIPLIED } else { D2D1_COLORMANAGEMENT_ALPHA_MODE_STRAIGHT };
         set_u32(&cm, D2D1_COLORMANAGEMENT_PROP_ALPHA_MODE.0 as u32, alpha.0 as u32)?;
         let best = dc.IsBufferPrecisionSupported(D2D1_BUFFER_PRECISION_32BPC_FLOAT).as_bool();
         let quality = if best { D2D1_COLORMANAGEMENT_QUALITY_BEST } else { D2D1_COLORMANAGEMENT_QUALITY_NORMAL };
         set_u32(&cm, D2D1_COLORMANAGEMENT_PROP_QUALITY.0 as u32, quality.0 as u32)?;
+        Ok(cm)
+    }
+}
+
+/// `src` (premultiplied, in `ctx`) into scRGB, SDR white at `white_scale` x scRGB 1.0. `premultiplied`: as
+/// `colour_manage`'s.
+fn to_scrgb(dc: &ID2D1DeviceContext, src: &ID2D1Image, ctx: &ID2D1ColorContext, white_scale: f32, premultiplied: bool) -> Result<ID2D1Effect> {
+    unsafe {
+        let cm = colour_manage(dc, src, ctx, &dc.CreateColorContext(D2D1_COLOR_SPACE_SCRGB, None)?, premultiplied)?;
         // SDR white up to the display's level. (The White Level Adjustment effect came out dividing where it
         // should multiply: everything sat at a quarter of its brightness at 160 nits.)
         scale_rgb(dc, &cm.GetOutput()?, white_scale)
@@ -2131,7 +3276,10 @@ fn to_scrgb(dc: &ID2D1DeviceContext, src: &ID2D1Image, ctx: &ID2D1ColorContext, 
 /// the light themes' page every partly covered pixel came out darker than a whole one (a card's hairline darker
 /// at its rounded corners than along its sides). The result covers only what the UI draws on; elsewhere the
 /// photo layer stays as it is (the round trip through sRGB would clip wide-gamut and HDR colours).
-fn ui_over(dc: &ID2D1DeviceContext, photo: &ID2D1Bitmap1, ui: &ID2D1Bitmap1, white_scale: f32) -> Result<ID2D1Effect> {
+///
+/// With Mica (`glass`) the photo layer is see-through where the page is, so the result is too: it's kept
+/// premultiplied, and returned with the mask of where the UI draws, which `flatten_ui` erases first.
+fn ui_over(dc: &ID2D1DeviceContext, photo: &ID2D1Bitmap1, ui: &ID2D1Bitmap1, white_scale: f32, glass: bool) -> Result<(ID2D1Effect, ID2D1Effect)> {
     unsafe {
         let srgb = dc.CreateColorContext(D2D1_COLOR_SPACE_SRGB, None)?;
         let best = dc.IsBufferPrecisionSupported(D2D1_BUFFER_PRECISION_32BPC_FLOAT).as_bool();
@@ -2145,15 +3293,15 @@ fn ui_over(dc: &ID2D1DeviceContext, photo: &ID2D1Bitmap1, ui: &ID2D1Bitmap1, whi
         let over = dc.CreateEffect(&CLSID_D2D1Composite)?;
         over.SetInput(0, &enc.GetOutput()?, true);
         over.SetInput(1, ui, true);
-        // Opaque now: straight and premultiplied are the same.
-        let lin = to_scrgb(dc, &over.GetOutput()?, &srgb, white_scale, false)?;
+        // Opaque now (without Mica): straight and premultiplied are the same.
+        let lin = to_scrgb(dc, &over.GetOutput()?, &srgb, white_scale, glass)?;
         // Where the UI draws anything at all.
         let mask = color_matrix(dc, &ui.cast()?, 0.0, 255.0, true)?;
         let cut = dc.CreateEffect(&CLSID_D2D1Composite)?;
         cut.SetInput(0, &lin.GetOutput()?, true);
         cut.SetInput(1, &mask.GetOutput()?, true);
         set_u32(&cut, D2D1_COMPOSITE_PROP_MODE.0 as u32, D2D1_COMPOSITE_MODE_DESTINATION_IN.0 as u32)?;
-        Ok(cut)
+        Ok((cut, mask))
     }
 }
 
@@ -2260,6 +3408,58 @@ fn color_matrix(dc: &ID2D1DeviceContext, src: &ID2D1Image, k: f32, a: f32, clamp
 /// a scale this close to 1 exactly 1).
 const PIXELS_FROM: f32 = 0.99;
 
+/// A tile's cell edge: a photo with an edge past the GPU's biggest bitmap goes up as a grid of these (4096 fits
+/// every device, WARP included).
+pub const TILE: u32 = 4096;
+/// Pixels of the neighbouring cells each tile also holds, so the cubic filter at a seam reads the real ones.
+const TILE_APRON: u32 = 2;
+/// A tiled photo's overview (`Gfx::photo_overview`) is at most this long.
+const TILES_OVERVIEW: u32 = 4096;
+
+/// A piece of a tiled photo on the GPU: its bitmap holds image pixels `x..x + w`, `y..y + h` (its cell and the
+/// apron around it), and draws `cell`.
+pub struct Tile {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    pub cell: D2D_RECT_U,
+    pub bmp: ID2D1Bitmap1,
+}
+
+impl Tile {
+    /// Its cell in its bitmap's own pixels.
+    fn source(&self) -> D2D_RECT_F {
+        let c = self.cell;
+        D2D_RECT_F { left: (c.left - self.x) as f32, top: (c.top - self.y) as f32, right: (c.right - self.x) as f32, bottom: (c.bottom - self.y) as f32 }
+    }
+}
+
+/// A photo too big for one bitmap, as tiles (viewer.rs uploads them; the viewer's own photo draws them).
+pub struct Tiles {
+    pub width: u32,
+    pub height: u32,
+    pub tiles: Vec<Tile>,
+}
+
+/// The tiles of a `width` x `height` photo: (bitmap x, y, w, h, cell). One, the whole photo with no apron, when it
+/// fits in `max` (a bitmap's biggest edge).
+pub fn tile_grid(width: u32, height: u32, max: u32) -> Vec<(u32, u32, u32, u32, D2D_RECT_U)> {
+    if width <= max && height <= max {
+        return vec![(0, 0, width, height, D2D_RECT_U { left: 0, top: 0, right: width, bottom: height })];
+    }
+    let mut out = Vec::new();
+    for top in (0..height).step_by(TILE as usize) {
+        for left in (0..width).step_by(TILE as usize) {
+            let cell = D2D_RECT_U { left, top, right: (left + TILE).min(width), bottom: (top + TILE).min(height) };
+            let (x, y) = (left.saturating_sub(TILE_APRON), top.saturating_sub(TILE_APRON));
+            let (r, b) = ((cell.right + TILE_APRON).min(width), (cell.bottom + TILE_APRON).min(height));
+            out.push((x, y, r - x, b - y, cell));
+        }
+    }
+    out
+}
+
 /// The soft shadow's source: a rounded square (corner `radius` px) `pad` px in from each side of an `n`-pixel
 /// image, Gaussian-blurred (`sigma` px) to at most `dark` alpha, premultiplied black. A corner piece is `2 pad +
 /// radius` across, so the two middle pixels are a straight edge's profile. Returns (pixels, n, pad).
@@ -2323,9 +3523,14 @@ fn shadow_square(radius: f32, sigma: f32, dark: f32) -> Option<(Vec<u8>, u32, u3
 }
 
 fn bake(dc: &ID2D1DeviceContext, image: &ID2D1Image, width: u32, height: u32) -> Result<ID2D1Bitmap1> {
+    bake_as(dc, image, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT)
+}
+
+/// `bake` into a bitmap of `format`.
+fn bake_as(dc: &ID2D1DeviceContext, image: &ID2D1Image, width: u32, height: u32, format: DXGI_FORMAT) -> Result<ID2D1Bitmap1> {
     unsafe {
         let props = D2D1_BITMAP_PROPERTIES1 {
-            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_R16G16B16A16_FLOAT, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            pixelFormat: D2D1_PIXEL_FORMAT { format, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
             dpiX: 96.0,
             dpiY: 96.0,
             bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
@@ -2365,11 +3570,11 @@ fn e_u32(e: &ID2D1Effect, index: u32, v: u32) -> Result<()> {
     unsafe { e.SetValue(index, D2D1_PROPERTY_TYPE_UINT32, &v.to_le_bytes()) }
 }
 
-fn set_u32(e: &ID2D1Effect, index: u32, v: u32) -> Result<()> {
+pub(crate) fn set_u32(e: &ID2D1Effect, index: u32, v: u32) -> Result<()> {
     unsafe { e.SetValue(index, D2D1_PROPERTY_TYPE_ENUM, &v.to_le_bytes()) }
 }
 
-fn set_f32(e: &ID2D1Effect, index: u32, v: f32) -> Result<()> {
+pub(crate) fn set_f32(e: &ID2D1Effect, index: u32, v: f32) -> Result<()> {
     unsafe { e.SetValue(index, D2D1_PROPERTY_TYPE_FLOAT, &v.to_le_bytes()) }
 }
 
@@ -2379,7 +3584,8 @@ fn set_interface<T: Interface>(e: &ID2D1Effect, index: u32, v: &T) -> Result<()>
 }
 
 /// An 8-bit swap chain for SDR, or a 16-bit float one in scRGB (linear, 1.0 = 80 nits).
-fn swap_chain(dev: &Device, width: u32, height: u32, scrgb: bool) -> Result<IDXGISwapChain1> {
+/// With `glass` it carries premultiplied alpha, for Mica behind it.
+fn swap_chain(dev: &Device, width: u32, height: u32, scrgb: bool, glass: bool) -> Result<IDXGISwapChain1> {
     unsafe {
         let dxgi: IDXGIDevice = dev.d3d.cast()?;
         let adapter = dxgi.GetAdapter()?;
@@ -2393,7 +3599,7 @@ fn swap_chain(dev: &Device, width: u32, height: u32, scrgb: bool) -> Result<IDXG
             BufferCount: 2,
             Scaling: DXGI_SCALING_STRETCH,
             SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-            AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+            AlphaMode: if glass { DXGI_ALPHA_MODE_PREMULTIPLIED } else { DXGI_ALPHA_MODE_IGNORE },
             ..Default::default()
         };
         let swap = factory.CreateSwapChainForComposition(&dev.d3d, &desc, None)?;
@@ -2414,6 +3620,65 @@ fn prep(f: &IDWriteTextFormat) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// The tiles' cells cover a photo once each, every bitmap stays inside it and under the GPU's limit, and a
+    /// photo that fits is one tile with no apron.
+    #[test]
+    fn tile_grid_covers_the_photo_once() {
+        assert_eq!(super::tile_grid(16384, 900, 16384).len(), 1);
+        for (w, h) in [(24000, 6000), (16385, 3), (40000, 40000), (4097, 20000)] {
+            let grid = super::tile_grid(w, h, 16384);
+            let mut area = 0u64;
+            for (x, y, tw, th, c) in &grid {
+                assert!(c.left >= *x && c.top >= *y && c.right <= x + tw && c.bottom <= y + th, "{w}x{h}");
+                assert!(x + tw <= w && y + th <= h && *tw <= super::TILE + 4 && *th <= super::TILE + 4);
+                area += (c.right - c.left) as u64 * (c.bottom - c.top) as u64;
+            }
+            assert_eq!(area, w as u64 * h as u64, "{w}x{h}");
+        }
+    }
+
+    /// Every icon the code draws is in icons.tsv and in each of the fonts, and icons.tsv has none nobody draws: one
+    /// that's missing shows as a box (three did on Windows 10 until 2026-12-13).
+    #[test]
+    fn every_icon_is_in_the_fonts() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let table: std::collections::BTreeSet<u32> = std::fs::read_to_string(root.join("../scripts/icons/icons.tsv"))
+            .unwrap()
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.starts_with("svg"))
+            .filter_map(|l| u32::from_str_radix(l.split('\t').next()?, 16).ok())
+            .collect();
+        let mut files: Vec<_> = std::fs::read_dir(root.join("src/app")).unwrap().map(|f| f.unwrap().path()).collect();
+        files.extend(["ui.rs", "explorer.rs", "rowfilter.rs"].map(|f| root.join("src").join(f)));
+        let mut drawn = std::collections::BTreeSet::new();
+        for f in files.iter().filter(|f| f.extension().is_some_and(|e| e == "rs")) {
+            let text = std::fs::read_to_string(f).unwrap();
+            for part in text.split("0x").skip(1) {
+                let hex: String = part.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+                let code = if hex.len() == 4 { u32::from_str_radix(&hex, 16).unwrap() } else { 0 };
+                // 0xF100: a system command's, not an icon. Windows' own font draws the window buttons.
+                if (0xE700..=0xF8FF).contains(&code) && code != 0xF100 && !(0xE921..=0xE923).contains(&code) {
+                    assert!(table.contains(&code), "{code:04X} in {} isn't in icons.tsv", f.display());
+                    drawn.insert(code);
+                }
+            }
+        }
+        let idle: Vec<String> = table.difference(&drawn).map(|c| format!("{c:04X}")).collect();
+        assert!(idle.is_empty(), "icons.tsv has icons nothing draws: {idle:?}");
+        let text = super::init_text().unwrap();
+        for (size, _) in super::ICON_FONTS {
+            unsafe {
+                let (mut i, mut exists) = (0, windows::core::BOOL(0));
+                text.icons.FindFamilyName(&windows::core::HSTRING::from(format!("Looker Icons {size}")), &mut i, &mut exists).unwrap();
+                assert!(exists.as_bool(), "no font for {size}");
+                let font: super::IDWriteFont = windows::core::Interface::cast(&text.icons.GetFontFamily(i).unwrap().GetFont(0).unwrap()).unwrap();
+                for c in &table {
+                    assert!(font.HasCharacter(*c).unwrap().as_bool(), "{c:04X} isn't in the {size} font");
+                }
+            }
+        }
+    }
+
     use super::*;
 
     fn half(h: u16) -> f32 {
@@ -2491,7 +3756,7 @@ mod tests {
             // BGRA premultiplied: 0.8 grey at half coverage, the same grey whole, nothing.
             let ui_px = [102u8, 102, 102, 128, 204, 204, 204, 255, 0, 0, 0, 0];
             let ui = dc.CreateBitmap(D2D_SIZE_U { width: 3, height: 1 }, Some(ui_px.as_ptr() as _), 12, &props).unwrap();
-            let fx = ui_over(dc, &photo, &ui, white).unwrap();
+            let (fx, _) = ui_over(dc, &photo, &ui, white, false).unwrap();
             let out = read_f16(dc, &bake(dc, &fx.GetOutput().unwrap(), 3, 1).unwrap(), 3, 1);
             println!("{out:?}");
             let half = lin(102.0 / 255.0 + (1.0 - 128.0 / 255.0) * 0.9) * white;
@@ -2660,4 +3925,38 @@ mod tests {
         assert!(p[0][0] > 2.0 && p[0][1] < 0.0 && p[0][2] < 0.0);
         assert!(p[0][0] - p[1][0] > 0.1);
     }
+}
+
+/// A fill that replaced what was under it in the UI layer (`Gfx::mark_copy`).
+#[derive(Clone, Copy)]
+enum CopyShape {
+    Rect(D2D_RECT_F),
+    Round(D2D_RECT_F, f32),
+    Tab(D2D_RECT_F, f32, f32),
+}
+
+#[derive(Clone, Copy)]
+struct CopyMark {
+    shape: CopyShape,
+    transform: windows_numerics::Matrix3x2,
+    /// The clip it was drawn under, in untransformed DIPs.
+    clip: Option<D2D_RECT_F>,
+}
+
+/// `r` through `m` (no rotation in Looker's transforms): its bounding box.
+fn bounds(m: &windows_numerics::Matrix3x2, r: D2D_RECT_F) -> D2D_RECT_F {
+    let p = |x: f32, y: f32| (x * m.M11 + y * m.M21 + m.M31, x * m.M12 + y * m.M22 + m.M32);
+    let (a, b) = (p(r.left, r.top), p(r.right, r.bottom));
+    D2D_RECT_F { left: a.0.min(b.0), top: a.1.min(b.1), right: a.0.max(b.0), bottom: a.1.max(b.1) }
+}
+
+/// An IEEE half float's value (the scRGB swap chain's channels).
+fn half_to_f32(h: u16) -> f32 {
+    let (sign, exp, frac) = ((h >> 15) as u32, ((h >> 10) & 0x1F) as i32, (h & 0x3FF) as f32);
+    let v = match exp {
+        0 => frac / 1024.0 * 2f32.powi(-14),
+        31 => f32::INFINITY,
+        e => (1.0 + frac / 1024.0) * 2f32.powi(e - 15),
+    };
+    if sign == 1 { -v } else { v }
 }

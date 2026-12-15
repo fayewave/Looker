@@ -305,6 +305,9 @@ pub fn groups(e: &Exif, date: impl Fn(ExifTime) -> String) -> Vec<Group> {
 
 // --- Histogram ---------------------------------------------------------------------------------------
 
+/// Pixels a histogram looks at, about: bigger decodes are sampled.
+const SAMPLES: usize = 1 << 20;
+
 /// 256 bins per channel plus luma, and the tallest interior bin (0 and 255 are left out, so a big clipped or
 /// flat area doesn't flatten the rest of the curve).
 pub struct Histogram {
@@ -316,10 +319,12 @@ pub struct Histogram {
 }
 
 impl Histogram {
-    /// From BGRA pixels (the display decode).
+    /// From BGRA pixels (the display decode): every pixel up to ~1 MP, else every nth (the curves are drawn
+    /// relative to their peak, so the shape is all that counts; a 24 MP full decode took 20 ms).
     pub fn of(bgra: &[u8]) -> Histogram {
         let mut h = Histogram { red: [0; 256], green: [0; 256], blue: [0; 256], luma: [0; 256], max: 1 };
-        for p in bgra.chunks_exact(4) {
+        let step = (bgra.len() / 4 / SAMPLES).max(1);
+        for p in bgra.chunks_exact(4).step_by(step) {
             let (b, g, r) = (p[0] as usize, p[1] as usize, p[2] as usize);
             h.red[r] += 1;
             h.green[g] += 1;

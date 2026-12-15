@@ -1,5 +1,6 @@
 # Build output
 bin/
+!native/src/bin/
 obj/
 *.binlog
 TestResults/
@@ -29,9 +30,11 @@ Desktop.ini
 # Logs
 *.log
 
-# Local-only: project notes and the Affinity brand source
+# Local-only: project notes and the brand folder (Affinity sources, slices, mockups, screenshots)
 CLAUDE.md
 CLAUDE.csharp.md
 plan.md
-brand/*.af
-brand/screenshots/AE/
+brand/
+
+# Local-only: this machine's rustc path remaps (scripts/Update-PathRemap.ps1)
+/.cargo/

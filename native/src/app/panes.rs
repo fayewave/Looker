@@ -1,0 +1,1457 @@
+//! Split panes (2026-11-16; up to twelve, any pane split again, since 2026-11-17: the author wanted four quadrants): the
+//! explorer's list side holds a tree of panes, each a whole explorer of its own (its tabs, path, list in any
+//! layout), split side by side or one over the other. As VEIL Transient's docking, a tab is dragged to put
+//! it there: along its strip it slides as before; over another pane's strip the tabs there open a gap with an
+//! outlined ghost that glides to where it will land; over any pane, drop tiles pop in (left, right, top, bottom to
+//! split that pane; the centre to join it), the place it would take is tinted, the tint gliding from one target to
+//! the next, and the tab floats under the pointer.
+//!
+//! The pane with the keys *is* `App::explorer` (every explorer function works on it unchanged); the others wait in
+//! `Dual::parked` and are swapped in field by field (`App::swap_in_pane`) to draw them, to give one the keys (a press in
+//! it, Tab), or to hand one what arrives for it in the background (`with_pane`: its listing, its search, its folder
+//! changing, recognised by `Explorer::pane_key`, the top bits of its serials). Each draws with fades of its own; its
+//! hits fold into one `Hit::OtherPane(i)` (its hover is `Dual::hover`, looked up in its own hits as last drawn).
+//!
+//! Each pane has a preview of its own (app/previews.rs), its band cut out of the pane's own bottom.
+//!  `App`'s own fields are the pane with the keys'; the others' wait in `Dual::bands`, keyed by their
+//! pane's key, and swap in with it. (The code still says "column" for whose preview a pane shows: `col_of` is the
+//! pane itself, but for a Looker View window's panes, which all show the window's one photo.)
+//!
+//! A new pane slides in from its side while the one it split narrows (`Split::open`); a pane whose last tab leaves
+//! folds away the same way. Each split's line resizes it (double-click: halves). Saved with the tabs (`tab2=`,
+//! `tab3=`... lines, `pane_tree`).
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use super::explorer::{EDGE_SECS, Explorer, TabState};
+use super::tabstrip::{STRIP_H, TabIcon};
+use super::*;
+use std::time::Instant;
+use crate::motion::Ease;
+
+/// The narrowest a pane is let go (across), and the lowest (stacked), while the room allows.
+const PANE_MIN_W: f32 = 260.0;
+const PANE_MIN_H: f32 = 170.0;
+/// The most panes the list side splits into (twelve).
+/// Most panes side by side: Looker Pro's (the number is sealed in its vault, `crate::vault`); free Looker has one.
+pub(super) fn max_panes() -> usize {
+    if crate::licence::pro() { crate::vault::table().max_panes } else { 1 }
+}
+/// The drop tiles: the long side, the short side, and how far in from the pane's edges they sit.
+/// (A tad larger since 3.1.77.0, 2026-11-22: 76 x 58.)
+const TILE: f32 = 88.0;
+const TILE_S: f32 = 68.0;
+const EDGE_T: f32 = 14.0;
+/// A Looker View window's panes all show its one photo: one column.
+const ONE_COLUMN: u64 = u64::MAX;
+
+/// Each pane made gets a key of its own: its serials (listings, searches, columns) count up from `key << 40`.
+static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub(super) enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl Side {
+    fn across(self) -> bool {
+        matches!(self, Side::Left | Side::Right)
+    }
+    fn first(self) -> bool {
+        matches!(self, Side::Left | Side::Top)
+    }
+}
+
+/// Where a dragged tab lands if let go now.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Drop {
+    /// Into a pane's strip at this slot.
+    Strip { pane: u64, slot: usize },
+    /// A new pane on this side of that one.
+    Split { pane: u64, side: Side },
+    /// Onto that pane (its strip's end).
+    Join { pane: u64 },
+}
+
+/// What a drop tile is.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Tile {
+    Side(Side),
+    Centre,
+}
+
+/// Where the panes are: a pane, or a split of two parts.
+enum Node {
+    Leaf(u64),
+    Split(Box<Split>),
+}
+
+struct Split {
+    /// Side by side; else one over the other.
+    across: bool,
+    /// The first part's share of the room.
+    share: f32,
+    /// The share easing back to half (its line double-clicked): from the share as it showed.
+    settle: Option<crate::motion::Settle>,
+    /// 0..1: a new pane sliding in, or (`closing`) an emptied one folding away. Either is always a pane.
+    open: Ease<1>,
+    /// Which part slides: the first.
+    slide_first: bool,
+    closing: bool,
+    a: Node,
+    b: Node,
+    /// Last laid out: the line between the parts, and the room they share.
+    line: D2D_RECT_F,
+    room: D2D_RECT_F,
+}
+
+impl Split {
+    /// The part that stays while the other folds away.
+    fn kept(&self) -> &Node {
+        if self.slide_first { &self.b } else { &self.a }
+    }
+}
+
+impl Node {
+    /// The panes still there (none folding away), in reading order.
+    fn live_leaves(&self, out: &mut Vec<u64>) {
+        match self {
+            Node::Leaf(k) => out.push(*k),
+            Node::Split(s) if s.closing => s.kept().live_leaves(out),
+            Node::Split(s) => {
+                s.a.live_leaves(out);
+                s.b.live_leaves(out);
+            }
+        }
+    }
+
+    /// Pane `target` splits: `new` on `side` of it, sliding in.
+    fn split_leaf(&mut self, target: u64, new: u64, side: Side) -> bool {
+        match self {
+            Node::Leaf(k) if *k == target => {
+                let mut open = Ease::at([0.0]).over(EDGE_SECS);
+                open.set([1.0], Instant::now());
+                let (a, b) = if side.first() { (Node::Leaf(new), Node::Leaf(target)) } else { (Node::Leaf(target), Node::Leaf(new)) };
+                *self = Node::Split(Box::new(Split {
+                    across: side.across(),
+                    share: 0.5,
+                    settle: None,
+                    open,
+                    slide_first: side.first(),
+                    closing: false,
+                    a,
+                    b,
+                    line: D2D_RECT_F::default(),
+                    room: D2D_RECT_F::default(),
+                }));
+                true
+            }
+            Node::Leaf(_) => false,
+            Node::Split(s) => s.a.split_leaf(target, new, side) || s.b.split_leaf(target, new, side),
+        }
+    }
+
+    /// The split pane `k` is a part of, and whether it's the first part.
+    fn parent_mut(&mut self, k: u64) -> Option<(&mut Split, bool)> {
+        let Node::Split(s) = self else { return None };
+        let which = if matches!(s.a, Node::Leaf(x) if x == k) {
+            Some(true)
+        } else if matches!(s.b, Node::Leaf(x) if x == k) {
+            Some(false)
+        } else {
+            None
+        };
+        if let Some(first) = which {
+            return Some((s.as_mut(), first));
+        }
+        if let Some(p) = s.a.parent_mut(k) {
+            return Some(p);
+        }
+        s.b.parent_mut(k)
+    }
+
+    fn parent(&self, k: u64) -> Option<(&Split, bool)> {
+        let Node::Split(s) = self else { return None };
+        if matches!(s.a, Node::Leaf(x) if x == k) {
+            return Some((s, true));
+        }
+        if matches!(s.b, Node::Leaf(x) if x == k) {
+            return Some((s, false));
+        }
+        s.a.parent(k).or_else(|| s.b.parent(k))
+    }
+
+    /// Pane `k` taken out: its split gives way to its other part.
+    fn remove_leaf(&mut self, k: u64) -> bool {
+        let Node::Split(s) = self else { return false };
+        let which = if matches!(s.a, Node::Leaf(x) if x == k) {
+            Some(true)
+        } else if matches!(s.b, Node::Leaf(x) if x == k) {
+            Some(false)
+        } else {
+            None
+        };
+        if let Some(first) = which {
+            let Node::Split(s) = std::mem::replace(self, Node::Leaf(0)) else { return false };
+            let s = *s;
+            *self = if first { s.b } else { s.a };
+            return true;
+        }
+        s.a.remove_leaf(k) || s.b.remove_leaf(k)
+    }
+
+    /// The `n`th split, counted as `lay_out` counts them (each before its parts).
+    fn nth_split(&mut self, n: &mut usize) -> Option<&mut Split> {
+        let Node::Split(s) = self else { return None };
+        if *n == 0 {
+            return Some(s.as_mut());
+        }
+        *n -= 1;
+        if let Some(x) = s.a.nth_split(n) {
+            return Some(x);
+        }
+        s.b.nth_split(n)
+    }
+
+    /// Panes whose folding away has run its course.
+    fn folded(&self, now: Instant, out: &mut Vec<u64>) {
+        if let Node::Split(s) = self {
+            if s.closing && s.open.value(now)[0] <= 0.0 && !s.open.moving(now) {
+                if let Node::Leaf(k) = if s.slide_first { &s.a } else { &s.b } {
+                    out.push(*k);
+                }
+            }
+            s.a.folded(now, out);
+            s.b.folded(now, out);
+        }
+    }
+
+    /// Anything sliding or settling (a settled share's ease is dropped).
+    fn animating(&mut self, now: Instant) -> bool {
+        let Node::Split(s) = self else { return false };
+        let m = s.open.moving(now) | s.open.settle(now) | s.settle.take_if(|x| !x.moving()).is_some() | s.settle.is_some();
+        m | s.a.animating(now) | s.b.animating(now)
+    }
+
+    /// Saved as `pane_tree`: `*` a pane (in reading order), `H<share>(a,b)` side by side, `V<share>(a,b)` stacked.
+    fn spec(&self, out: &mut String) {
+        match self {
+            Node::Leaf(_) => out.push('*'),
+            Node::Split(s) if s.closing => s.kept().spec(out),
+            Node::Split(s) => {
+                out.push_str(&format!("{}{:.3}(", if s.across { 'H' } else { 'V' }, s.share));
+                s.a.spec(out);
+                out.push(',');
+                s.b.spec(out);
+                out.push(')');
+            }
+        }
+    }
+
+    /// A saved `pane_tree`, its panes given keys in reading order.
+    fn parse(spec: &str, keys: &mut impl Iterator<Item = u64>) -> Option<Node> {
+        fn go(s: &[u8], i: &mut usize, keys: &mut dyn Iterator<Item = u64>) -> Option<Node> {
+            match *s.get(*i)? {
+                b'*' => {
+                    *i += 1;
+                    Some(Node::Leaf(keys.next()?))
+                }
+                c @ (b'H' | b'V') => {
+                    *i += 1;
+                    let start = *i;
+                    while s.get(*i).is_some_and(|c| *c != b'(') {
+                        *i += 1;
+                    }
+                    let share: f32 = std::str::from_utf8(&s[start..*i]).ok()?.parse().ok()?;
+                    *i += 1;
+                    let a = go(s, i, keys)?;
+                    (*s.get(*i)? == b',').then_some(())?;
+                    *i += 1;
+                    let b = go(s, i, keys)?;
+                    (*s.get(*i)? == b')').then_some(())?;
+                    *i += 1;
+                    Some(Node::Split(Box::new(Split {
+                        across: c == b'H',
+                        share: share.clamp(0.1, 0.9),
+                        settle: None,
+                        open: Ease::at([1.0]).over(EDGE_SECS),
+                        slide_first: false,
+                        closing: false,
+                        a,
+                        b,
+                        line: D2D_RECT_F::default(),
+                        room: D2D_RECT_F::default(),
+                    })))
+                }
+                _ => None,
+            }
+        }
+        let mut i = 0;
+        let n = go(spec.as_bytes(), &mut i, keys)?;
+        (i == spec.len()).then_some(n)
+    }
+}
+
+/// Where a pane is drawn this frame: laid out at (a sliding one at its full size), shown in, its opacity.
+struct Lay {
+    key: u64,
+    lay: D2D_RECT_F,
+    shown: D2D_RECT_F,
+    fade: f32,
+}
+
+/// A split's line this frame.
+struct Line {
+    idx: usize,
+    r: D2D_RECT_F,
+    across: bool,
+    closing: bool,
+}
+
+/// Lays `node` out in `r`. `cut(pane)`: how far down that pane's list may go (its preview's band under it).
+fn lay_out(node: &mut Node, r: D2D_RECT_F, cut: &dyn Fn(u64) -> f32, now: Instant, idx: &mut usize, lays: &mut Vec<Lay>, lines: &mut Vec<Line>) {
+    let cut_r = |k: u64, r: D2D_RECT_F| D2D_RECT_F { bottom: cut(k).min(r.bottom).max(r.top), ..r };
+    match node {
+        Node::Leaf(k) => {
+            let s = cut_r(*k, r);
+            lays.push(Lay { key: *k, lay: s, shown: s, fade: 1.0 });
+        }
+        Node::Split(s) => {
+            let me = *idx;
+            *idx += 1;
+            let across = s.across;
+            let total = if across { r_w(&r) } else { r_h(&r) } - 1.0;
+            let min = if across { PANE_MIN_W } else { PANE_MIN_H };
+            let target = match s.settle {
+                Some(st) if st.moving() => st.value(s.share),
+                _ => s.share,
+            };
+            let share = if total > 2.0 * min { target.clamp(min / total, 1.0 - min / total) } else { 0.5 };
+            let k = s.open.value(now)[0];
+            let full_first = (total * share).round();
+            let full_second = total - full_first;
+            let first = if s.slide_first { (full_first * k).round() } else { total - (full_second * k).round() };
+            let start = if across { r.left } else { r.top };
+            let mk = |a: f32, b: f32| if across { D2D_RECT_F { left: a, right: b, ..r } } else { D2D_RECT_F { top: a, bottom: b, ..r } };
+            let shown = [mk(start, start + first), mk(start + first + 1.0, start + total + 1.0)];
+            // The sliding pane at its full size, its inner edge on the line.
+            let full = [mk(start + first - full_first, start + first), mk(start + first + 1.0, start + first + 1.0 + full_second)];
+            let line = mk(start + first, start + first + 1.0);
+            s.line = line;
+            s.room = r;
+            lines.push(Line { idx: me, r: line, across, closing: s.closing });
+            let sliding = k < 1.0 || s.closing;
+            let (slide_first, closing) = (s.slide_first, s.closing);
+            for (i, child) in [&mut s.a, &mut s.b].into_iter().enumerate() {
+                if sliding && (i == 0) == slide_first {
+                    if closing {
+                        continue; // emptied, folding away: nothing to draw
+                    }
+                    if let Node::Leaf(key) = child {
+                        lays.push(Lay { key: *key, lay: cut_r(*key, full[i]), shown: cut_r(*key, shown[i]), fade: k });
+                        continue;
+                    }
+                }
+                lay_out(child, shown[i], cut, now, idx, lays, lines);
+            }
+        }
+    }
+}
+
+pub(super) struct Dual {
+    /// The panes without the keys (`Explorer::pane_key` says which is which).
+    pub parked: Vec<Parked>,
+    /// The previews of the columns the pane with the keys isn't in (app/previews.rs).
+    pub bands: Vec<super::previews::Band>,
+    tree: Node,
+    /// The column of the pane with the keys (its bottom pane's key): whose preview `App`'s own fields hold.
+    pub live_col: u64,
+    /// A Looker View window: every pane shows the window's one photo.
+    one_column: bool,
+    /// Last laid out: each pane's shown rect.
+    pub rects: Vec<(u64, D2D_RECT_F)>,
+    /// A split's line held: which, the pointer along it then, and the share then.
+    splitter: Option<(usize, f32, f32)>,
+    /// What the pointer is over in a parked pane (its index): lit while it draws.
+    pub hover: Option<(usize, Hit)>,
+    /// The parked pane drawing now has a band of its own under it (its preview button lights).
+    drawn_lit: bool,
+}
+
+/// A pane without the keys: its explorer, its fades, its hits as last drawn (its list's, and its band's when it's
+/// a column's bottom pane).
+pub(super) struct Parked {
+    pub ex: Box<Explorer>,
+    fades: ui::Fades<Hit>,
+    hits: Vec<(Hit, D2D_RECT_F)>,
+    band_hits: Vec<(Hit, D2D_RECT_F)>,
+}
+
+impl Parked {
+    fn new(ex: Box<Explorer>) -> Parked {
+        Parked { ex, fades: ui::Fades::new(), hits: Vec::new(), band_hits: Vec::new() }
+    }
+
+    pub fn fades_mut(&mut self) -> &mut ui::Fades<Hit> {
+        &mut self.fades
+    }
+
+    pub fn set_band_hits(&mut self, hits: Vec<(Hit, D2D_RECT_F)>) {
+        self.band_hits = hits;
+    }
+}
+
+/// A dragged tab's targets, tint and floating card, kept between frames.
+pub(super) struct TabDropUi {
+    pub target: Option<Drop>,
+    /// The list side, last drawn (one pane: the pane).
+    main: D2D_RECT_F,
+    /// The pane the tiles are for and their popping in.
+    tiles_for: Option<u64>,
+    tiles_in: Ease<1>,
+    hot: HashMap<Tile, Ease<1>>,
+    /// The tinted place: its rect gliding, its strength.
+    tint: Option<Ease<4>>,
+    shade: Ease<1>,
+    /// When the floating card appeared (it fades and grows in).
+    card_since: Option<Instant>,
+    /// The pane a dropped tab just landed in, and when: it pops (VEIL Transient's: fades up from half and grows from 97 %
+    /// about its middle).
+    landed: Option<(u64, Instant)>,
+}
+
+impl Default for TabDropUi {
+    fn default() -> Self {
+        TabDropUi {
+            target: None,
+            main: D2D_RECT_F::default(),
+            tiles_for: None,
+            tiles_in: Ease::at([0.0]),
+            hot: HashMap::new(),
+            tint: None,
+            shade: Ease::at([0.0]),
+            card_since: None,
+            landed: None,
+        }
+    }
+}
+
+fn r_w(r: &D2D_RECT_F) -> f32 {
+    r.right - r.left
+}
+fn r_h(r: &D2D_RECT_F) -> f32 {
+    r.bottom - r.top
+}
+
+impl Dual {
+    pub fn index_of(&self, key: u64) -> Option<usize> {
+        self.parked.iter().position(|p| p.ex.pane_key() == key)
+    }
+
+    /// The panes still there, in reading order.
+    pub fn order(&self) -> Vec<u64> {
+        let mut v = Vec::new();
+        self.tree.live_leaves(&mut v);
+        v
+    }
+
+    /// Pane `key` is there (not folding away).
+    pub fn has(&self, key: u64) -> bool {
+        self.order().contains(&key)
+    }
+
+    /// Whose preview pane `key` shows: its own (any pane opens one of its own); a pane folding
+    /// away, the live one's; a Looker View window's panes, the window's one.
+    pub fn col_of(&self, key: u64) -> u64 {
+        if self.one_column {
+            return ONE_COLUMN;
+        }
+        if self.has(key) { key } else { self.live_col }
+    }
+
+    /// Each preview there is (its pane's key).
+    pub fn columns(&self) -> Vec<u64> {
+        if self.one_column {
+            return vec![ONE_COLUMN];
+        }
+        self.order()
+    }
+
+    /// The band (index in `bands`) of column `col`.
+    pub fn band_of(&self, col: u64) -> Option<usize> {
+        self.bands.iter().position(|b| b.col == col)
+    }
+
+    /// The parked pane that carries band `j` (its column's bottom pane).
+    pub fn band_pane(&self, j: usize) -> Option<usize> {
+        self.index_of(self.bands.get(j)?.col)
+    }
+
+    pub fn drawn_lit(&self) -> bool {
+        self.drawn_lit
+    }
+}
+
+impl App {
+    // --- Panes: focus, the others' work ---------------------------------------------------------------------
+
+    /// More than one pane showing (not counting one folding away).
+    pub(super) fn dual_on(&self) -> bool {
+        self.dual.as_ref().is_some_and(|d| d.order().len() > 1)
+    }
+
+    fn pane_count(&self) -> usize {
+        self.dual.as_ref().map_or(1, |d| d.order().len())
+    }
+
+    /// Parked pane `i` trades places with the pane with the keys (`App::explorer`), and its column's preview with
+    /// `App`'s when it's in another column. Doing it again undoes it.
+    pub(super) fn swap_in_pane(&mut self, d: &mut Dual, i: usize) {
+        let col = d.col_of(d.parked[i].ex.pane_key());
+        super::explorer::swap_pane(&mut self.explorer, &mut d.parked[i].ex);
+        if col != d.live_col {
+            if let Some(j) = d.band_of(col) {
+                d.bands[j].swap(self);
+                d.bands[j].col = d.live_col;
+                d.live_col = col;
+            }
+        }
+    }
+
+    /// The pane being drawn (the one with the keys, or a parked one while `drawing_other`) shows its preview's
+    /// band: a column's bottom pane does, unless the pane with the keys is in its column (the band is that one's).
+    pub(super) fn band_under_drawing_pane(&self) -> bool {
+        !self.drawing_other || self.dual.as_ref().is_some_and(|d| d.drawn_lit())
+    }
+
+    /// Parked pane `i` gets the keys (a press in it, Tab).
+    pub(super) fn focus_pane(&mut self, i: usize) {
+        // A pane given the keys on purpose (a press, Tab, "Show in folder") outranks the one restored at launch,
+        // which waited for the first listing and took the keys back after a "Show in folder" had moved them.
+        self.focus_second = None;
+        let Some(d) = self.dual.as_ref() else { return };
+        let Some(key) = d.parked.get(i).map(|p| p.ex.pane_key()) else { return };
+        if !d.has(key) {
+            return;
+        }
+        // Media plays in one preview at a time: the one losing the keys pauses (unless both panes share it).
+        let same = d.col_of(key) == d.live_col;
+        if let Some(p) = self.player().filter(|p| p.playing() && !same) {
+            p.set_playing(false);
+        }
+        // The pane losing the keys lets its search box go: it stayed lit (and kept the caret) while another pane
+        // had the keys. Its text, and so the filter, stays.
+        if self.explorer.field == Some(super::explorer::EField::Filter) {
+            self.explorer.field = None;
+        }
+        let Some(mut d) = self.dual.take() else { return };
+        self.swap_in_pane(&mut d, i);
+        std::mem::swap(&mut self.fades, &mut d.parked[i].fades);
+        d.hover = None;
+        self.dual = Some(d);
+        self.explorer.focused = true;
+        // Saved at once: `preview_closed` now speaks for this pane's column (`save_tabs` notes which).
+        self.save_tabs();
+        self.invalidate();
+    }
+
+    /// Pane `key` gets the keys.
+    pub(super) fn focus_key(&mut self, key: u64) {
+        if let Some(i) = self.dual.as_ref().and_then(|d| d.index_of(key)) {
+            self.focus_pane(i);
+        }
+    }
+
+    /// The next pane in reading order (Tab, the tab menu's Move to other pane).
+    fn next_pane(&self) -> Option<u64> {
+        let order = self.dual.as_ref()?.order();
+        let me = self.explorer.pane_key();
+        let at = order.iter().position(|k| *k == me)?;
+        (order.len() > 1).then(|| order[(at + 1) % order.len()])
+    }
+
+    /// The next pane takes the keys (Tab).
+    pub(super) fn focus_other(&mut self) {
+        if let Some(k) = self.next_pane() {
+            self.focus_key(k);
+        }
+    }
+
+    /// Runs `f` with parked pane `i` (and its column's preview) as the pane with the keys, then puts it back.
+    pub(super) fn with_parked<R>(&mut self, i: usize, f: impl FnOnce(&mut App) -> R) -> Option<R> {
+        let mut d = self.dual.take()?;
+        if i >= d.parked.len() {
+            self.dual = Some(d);
+            return None;
+        }
+        self.swap_in_pane(&mut d, i);
+        self.dual = Some(d);
+        let was = std::mem::replace(&mut self.other_band, true);
+        let out = f(self);
+        self.other_band = was;
+        if let Some(mut d) = self.dual.take() {
+            if i < d.parked.len() {
+                self.swap_in_pane(&mut d, i);
+            }
+            self.dual = Some(d);
+        }
+        self.invalidate();
+        Some(out)
+    }
+
+    /// `with_parked` for the pane whose key is `key` (what arrives for it in the background).
+    pub(super) fn with_pane<R>(&mut self, key: u64, f: impl FnOnce(&mut App) -> R) -> Option<R> {
+        let i = self.dual.as_ref()?.index_of(key)?;
+        self.with_parked(i, f)
+    }
+
+    /// A serial (a listing's, a search's) or a watcher's pane key belongs to a parked pane.
+    pub(super) fn is_other_pane(&self, key: u64) -> bool {
+        self.explorer.pane_key() != key && self.dual.as_ref().is_some_and(|d| d.index_of(key).is_some())
+    }
+
+    /// Runs `f` for each other column's preview (swapped in with its bottom pane).
+    pub(super) fn for_bands(&mut self, mut f: impl FnMut(&mut App)) {
+        let n = self.dual.as_ref().map_or(0, |d| d.bands.len());
+        for j in 0..n {
+            if let Some(i) = self.dual.as_ref().and_then(|d| d.band_pane(j)) {
+                self.with_parked(i, &mut f);
+            }
+        }
+    }
+
+    /// The first other column's preview for which `f` says something.
+    pub(super) fn find_band<R>(&mut self, mut f: impl FnMut(&mut App) -> Option<R>) -> Option<R> {
+        let n = self.dual.as_ref().map_or(0, |d| d.bands.len());
+        for j in 0..n {
+            if let Some(i) = self.dual.as_ref().and_then(|d| d.band_pane(j)) {
+                if let Some(r) = self.with_parked(i, &mut f).flatten() {
+                    return Some(r);
+                }
+            }
+        }
+        None
+    }
+
+    /// What a parked pane has at (x, y), as it was drawn (None: nothing of its own there).
+    pub(super) fn other_pane_hit(&self, x: f32, y: f32) -> Option<Hit> {
+        let Some(Hit::OtherPane(i)) = self.hit(x, y) else { return None };
+        let p = self.dual.as_ref()?.parked.get(i as usize)?;
+        // Its preview is drawn over its list, so its hits come first.
+        let find = |hits: &[(Hit, D2D_RECT_F)]| hits.iter().rev().find(|(_, r)| contains(r, x, y)).map(|&(h, _)| h);
+        find(&p.band_hits).or_else(|| find(&p.hits))
+    }
+
+    /// Where a drag over parked pane `i` at (x, y) would drop, and the shape to outline: a folder row, a column's
+    /// folder, a crumb or a tab of that pane as it was drawn; else the pane's own folder (a drop
+    /// over another pane's folder went into the folder that pane showed, a drop on its other tab into its front one).
+    pub(super) fn other_pane_target(&self, i: usize, x: f32, y: f32) -> Option<(PathBuf, D2D_RECT_F)> {
+        let p = self.dual.as_ref()?.parked.get(i)?;
+        let ex = &p.ex;
+        let rect = |h: Hit| p.hits.iter().rev().find(|(id, r)| *id == h && contains(r, x, y)).map(|&(_, r)| r);
+        let folder = |r: &crate::explorer::Row| r.is_folder().then(|| r.path.clone());
+        let inner = self.other_pane_hit(x, y);
+        let found = match inner {
+            Some(h @ Hit::ExplorerRow(vi)) => ex.row(vi).and_then(folder).map(|f| (f, h)),
+            Some(h @ Hit::ColumnRow(c, j)) => ex.cols.panes.get(c as usize).and_then(|c| c.rows.get(j)).and_then(folder).map(|f| (f, h)),
+            Some(h @ Hit::Crumb(j)) => {
+                ex.place.as_ref().and_then(|pl| crate::explorer::crumbs(pl).get(j).and_then(|c| c.folder()).map(|f| (f.to_path_buf(), h)))
+            }
+            Some(Hit::Tab(j) | Hit::TabClose(j)) => {
+                let place = if j as usize == ex.active_tab { ex.place.clone() } else { ex.tabs.get(j as usize).and_then(|t| t.place.clone()) };
+                match place {
+                    Some(crate::explorer::Place::Folder(f)) => Some((f, Hit::Tab(j))),
+                    _ => return None,
+                }
+            }
+            _ => None,
+        };
+        if let Some((f, h)) = found {
+            return Some((f, rect(h)?));
+        }
+        // Over its list (a file's row, the empty space, the card round it): its folder, the list lit whole, as in
+        // the pane with the keys (it outlined the whole pane, tabs and buttons too).
+        if !matches!(inner, Some(Hit::ExplorerList | Hit::ExplorerCard | Hit::ExplorerRow(_))) {
+            return None;
+        }
+        match ex.place.clone()? {
+            crate::explorer::Place::Folder(f) => Some((f, ex.drop_area?)),
+            _ => None,
+        }
+    }
+
+    /// The pointer moved: what it's over in a parked pane, redrawn when that changes.
+    pub(super) fn other_pane_hover(&mut self, x: f32, y: f32) {
+        let h = match self.hover {
+            Some(Hit::OtherPane(i)) if self.menu.is_none() => self.other_pane_hit(x, y).map(|h| (i as usize, h)),
+            _ => None,
+        };
+        let Some(d) = self.dual.as_mut() else { return };
+        if d.hover != h {
+            d.hover = h;
+            self.invalidate();
+        }
+    }
+
+    /// A press over a parked pane: it takes the keys, and the press goes on to what's under it there.
+    pub(super) fn pane_press_focus(&mut self, x: f32, y: f32) {
+        if self.menu.is_some() || self.dialog.is_some() || self.page_open() {
+            return;
+        }
+        let Some(Hit::OtherPane(i)) = self.hit(x, y) else { return };
+        // What the press is on there, in that pane's own terms (the same once it's swapped in).
+        let inner = self.other_pane_hit(x, y);
+        self.focus_pane(i as usize);
+        // On a row that isn't selected (no Ctrl or Shift): it's picked now, not when the button comes up, so the
+        // pane's old selection doesn't light up with the keys for as long as the button is held.
+        if let Some(Hit::ExplorerRow(vi)) = inner {
+            let (ctrl, shift) = unsafe { (GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_SHIFT.0 as i32) < 0) };
+            let unselected = self.explorer.row(vi).is_some_and(|r| !self.explorer.is_selected(&r.path));
+            if !ctrl && !shift && unselected && !self.marquee_starts_at(x, true) {
+                self.explorer_pick(vi);
+            }
+        }
+        self.render(); // its hits, now the live ones
+    }
+
+    // --- Layout ---------------------------------------------------------------------------------------------
+
+    /// Each pane's rect in `main` (before its band is cut out of it); one pane: the whole of it.
+    pub(super) fn pane_rooms(&mut self, main: D2D_RECT_F) -> Vec<(u64, D2D_RECT_F)> {
+        let live = self.explorer.pane_key();
+        let Some(d) = self.dual.as_mut() else { return vec![(live, main)] };
+        let (mut lays, mut lines) = (Vec::new(), Vec::new());
+        lay_out(&mut d.tree, main, &|_| f32::INFINITY, Instant::now(), &mut 0, &mut lays, &mut lines);
+        lays.into_iter().map(|l| (l.key, l.shown)).collect()
+    }
+
+    /// The list side of the explorer card: one pane, or several, each stopping above its own band (`cuts`: the
+    /// band's top, by pane).
+    pub(super) fn draw_panes(&mut self, g: &Gfx, main: D2D_RECT_F, frame_inner: D2D_RECT_F, cuts: &[(u64, f32)]) -> bool {
+        // The pane with the keys has no tab coming in (it may have been a parked pane last frame).
+        self.explorer.strip.incoming = None;
+        let cut = |k: u64| cuts.iter().find(|(p, _)| *p == k).map_or(f32::INFINITY, |(_, t)| t - 1.0);
+        let now = Instant::now();
+        let Some(mut d) = self.dual.take() else {
+            let r = D2D_RECT_F { bottom: cuts.first().map_or(f32::INFINITY, |(_, t)| t - 1.0).min(main.bottom).max(main.top), ..main };
+            self.tab_drop.main = r;
+            let pop = self.landed_pop(self.explorer.pane_key());
+            if let Some((o, sc)) = pop {
+                g.push_fade(o, sc, (r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+            }
+            let moving = self.draw_pane(g, r, frame_inner);
+            if pop.is_some() {
+                g.pop_fade();
+            }
+            return moving || pop.is_some();
+        };
+        self.tab_drop.main = main;
+        let (mut lays, mut lines) = (Vec::new(), Vec::new());
+        lay_out(&mut d.tree, main, &cut, now, &mut 0, &mut lays, &mut lines);
+        d.rects = lays.iter().map(|l| (l.key, l.shown)).collect();
+        let mut moving = d.tree.animating(now);
+        self.dual = Some(d);
+        let live_key = self.explorer.pane_key();
+        // A tab dragged in the pane with the keys: the others' strips open a slot for it while it's over them.
+        let incoming = self.tab_drag_pointer();
+        for l in lays.iter().filter(|l| l.key != live_key) {
+            if let Some(i) = self.dual.as_ref().and_then(|d| d.index_of(l.key)) {
+                moving |= self.draw_parked(g, i, l, frame_inner, incoming);
+            }
+        }
+        if let Some(l) = lays.iter().find(|l| l.key == live_key) {
+            g.push_clip(l.shown);
+            let (o, sc) = self.landed_pop(live_key).unwrap_or((1.0, 1.0));
+            moving |= sc < 1.0;
+            let (cx, cy) = ((l.shown.left + l.shown.right) / 2.0, (l.shown.top + l.shown.bottom) / 2.0);
+            g.push_fade(l.fade * o, sc, cx, cy);
+            moving |= self.draw_pane(g, l.lay, frame_inner);
+            g.pop_fade();
+            g.pop_clip();
+        }
+        // Each split's line, a grip either side of it.
+        let t = theme::t();
+        let held = self.dual.as_ref().and_then(|d| d.splitter.map(|s| s.0));
+        for ln in &lines {
+            crate::ui::hairline(g, ln.r, t.divider);
+            if ln.closing {
+                continue;
+            }
+            let grip = if ln.across {
+                D2D_RECT_F { left: ln.r.left - 3.0, right: ln.r.right + 3.0, top: ln.r.top + STRIP_H, ..ln.r }
+            } else {
+                D2D_RECT_F { top: ln.r.top - 3.0, bottom: ln.r.bottom + 3.0, ..ln.r }
+            };
+            let hit = Hit::PaneSplitter(ln.idx as u8);
+            self.hits.add(hit, grip);
+            let is_held = held == Some(ln.idx);
+            let h = self.fades.hover(hit, self.hover == Some(hit) || is_held);
+            if h > 0.0 {
+                let line = if ln.across { D2D_RECT_F { left: ln.r.left - 0.5, right: ln.r.right + 0.5, ..grip } } else { D2D_RECT_F { top: ln.r.top - 0.5, bottom: ln.r.bottom + 0.5, ..grip } };
+                g.fill(line, gfx::rgba(if is_held { t.accent } else { t.ink }, h * if is_held { 1.0 } else { 0.35 }));
+            }
+        }
+        // Folded away: they go.
+        let mut done = Vec::new();
+        if let Some(d) = self.dual.as_ref() {
+            d.tree.folded(now, &mut done);
+        }
+        if !done.is_empty() {
+            self.change_tree(|d| {
+                for k in &done {
+                    d.tree.remove_leaf(*k);
+                }
+                d.parked.retain(|p| !done.contains(&p.ex.pane_key()));
+            });
+            if self.dual.as_ref().is_some_and(|d| d.parked.is_empty()) {
+                self.dual = None;
+            }
+            self.save_tabs();
+            moving = true;
+        }
+        moving
+    }
+
+    /// Parked pane `i`, swapped in to draw (its own hover and fades, not lit), its hits folded into one.
+    fn draw_parked(&mut self, g: &Gfx, i: usize, l: &Lay, frame_inner: D2D_RECT_F, incoming: Option<(f32, f32, f32)>) -> bool {
+        let Some(mut d) = self.dual.take() else { return false };
+        let key = d.parked[i].ex.pane_key();
+        let col = d.col_of(key);
+        d.drawn_lit = col == key && col != d.live_col;
+        let hover_i = d.hover.filter(|(j, _)| *j == i).map(|(_, h)| h);
+        self.swap_in_pane(&mut d, i);
+        self.explorer.strip.incoming = incoming;
+        std::mem::swap(&mut self.fades, &mut d.parked[i].fades);
+        self.fades.begin();
+        self.fades.instant_out = true;
+        self.dual = Some(d);
+        let (hover, pressed, focused, menu) = (self.hover.take(), self.pressed.take(), self.explorer.focused, self.menu.take());
+        self.hover = if hover == Some(Hit::OtherPane(i as u8)) { hover_i } else { None };
+        self.explorer.focused = false;
+        let n = self.hits.len();
+        g.push_clip(l.shown);
+        g.push_fade(l.fade, 1.0, 0.0, 0.0);
+        self.drawing_other = true;
+        let mut moving = self.draw_pane(g, l.lay, frame_inner);
+        self.drawing_other = false;
+        g.pop_fade();
+        g.pop_clip();
+        let own = self.hits.items()[n..].to_vec();
+        self.hits.truncate(n);
+        self.hits.add(Hit::OtherPane(i as u8), l.shown);
+        self.hover = hover;
+        self.pressed = pressed;
+        self.explorer.focused = focused;
+        self.menu = menu;
+        let Some(mut d) = self.dual.take() else { return moving };
+        d.parked[i].hits = own;
+        moving |= self.fades.moving;
+        std::mem::swap(&mut self.fades, &mut d.parked[i].fades);
+        self.swap_in_pane(&mut d, i);
+        d.drawn_lit = false;
+        self.dual = Some(d);
+        moving
+    }
+
+    // --- Making and closing panes ---------------------------------------------------------------------------
+
+    /// Changes the tree (`f`), then gives each column a preview: one keeps following a pane of its column that's
+    /// still there, a column that lost all its panes loses its preview, a new column gets a new (closed) one.
+    fn change_tree(&mut self, f: impl FnOnce(&mut Dual)) {
+        let Some(mut d) = self.dual.take() else { return };
+        let live = self.explorer.pane_key();
+        let mut keys = vec![live];
+        keys.extend(d.parked.iter().map(|p| p.ex.pane_key()));
+        let old: Vec<(u64, u64)> = keys.iter().map(|&k| (k, d.col_of(k))).collect();
+        f(&mut d);
+        let leaves = d.order();
+        let now_col = |d: &Dual, c: u64| old.iter().filter(|(k, oc)| *oc == c && leaves.contains(k)).map(|(k, _)| d.col_of(*k)).next();
+        d.live_col = d.col_of(live);
+        let mut taken = vec![d.live_col];
+        let bands = std::mem::take(&mut d.bands);
+        for mut b in bands {
+            match now_col(&d, b.col) {
+                Some(c) if !taken.contains(&c) => {
+                    b.col = c;
+                    taken.push(c);
+                    d.bands.push(b);
+                }
+                _ => {}
+            }
+        }
+        for c in d.columns() {
+            if !taken.contains(&c) {
+                d.bands.push(super::previews::Band::new(self, c));
+                taken.push(c);
+            }
+        }
+        self.dual = Some(d);
+    }
+
+    /// One pane so far: the tree starts as it.
+    fn ensure_dual(&mut self) {
+        if self.dual.is_some() {
+            return;
+        }
+        let key = self.explorer.pane_key();
+        let one_column = self.view_only;
+        self.dual = Some(Dual {
+            parked: Vec::new(),
+            bands: Vec::new(),
+            tree: Node::Leaf(key),
+            live_col: if one_column { ONE_COLUMN } else { key },
+            one_column,
+            rects: Vec::new(),
+            splitter: None,
+            hover: None,
+            drawn_lit: false,
+        });
+    }
+
+    /// Tab `from` of the pane with the keys becomes a pane of its own on `side` of pane `target`, sliding in; a
+    /// pane's only tab split from itself is copied instead (the menu's Split with one tab). The new pane gets the
+    /// keys; a pane its only tab left folds away.
+    pub(super) fn split_with(&mut self, target: u64, from: usize, side: Side) {
+        let live = self.explorer.pane_key();
+        let lone = self.explorer.tabs.len() == 1;
+        // (A pane's only tab leaving it doesn't add a pane: that one folds away.)
+        if (self.pane_count() >= max_panes() && !(lone && target != live)) || from >= self.explorer.tabs.len() {
+            return;
+        }
+        // A new pane is Looker Pro's: the full licence check, not just the gate.
+        if self.pane_count() >= 1 && !(lone && target != live) && !crate::licence::verified() {
+            return;
+        }
+        if target != live && !self.dual.as_ref().is_some_and(|d| d.has(target)) {
+            return;
+        }
+        let emptied = lone && target != live;
+        let t = if !lone {
+            if from == self.explorer.active_tab {
+                self.park_tab();
+            }
+            self.take_tab(from)
+        } else if target == live {
+            TabState { place: self.tab_place(from), layout: self.explorer.look.layout, ..TabState::default() }
+        } else {
+            // The tab in front takes its state (place, history, selection) with it.
+            self.park_tab();
+            self.explorer.watcher = None;
+            self.explorer.active_tab = 0;
+            self.explorer.tabs.remove(0)
+        };
+        let key = NEXT_KEY.fetch_add(1, Ordering::Relaxed);
+        let mut other = Box::new(Explorer::new_pane(key));
+        other.tabs = vec![TabState { id: 0, ..t }];
+        other.set_next_tab_id(1);
+        self.ensure_dual();
+        self.change_tree(|d| {
+            d.tree.split_leaf(target, key, side);
+            d.parked.push(Parked::new(other));
+        });
+        self.focus_key(key);
+        if emptied {
+            self.fold_pane(live);
+        }
+        self.unpark_tab(0);
+        self.explorer.strip.animate();
+        self.save_tabs();
+    }
+
+    /// Tab `from` of the pane with the keys goes to pane `key`, at `slot` (its end: None), and that pane takes the
+    /// keys with it in front. A pane left with no tabs folds away.
+    pub(super) fn move_to_pane(&mut self, key: u64, from: usize, slot: Option<usize>) {
+        if !self.dual.as_ref().is_some_and(|d| d.has(key)) || key == self.explorer.pane_key() || from >= self.explorer.tabs.len() {
+            return;
+        }
+        // The tab in front takes its state (place, history, selection) with it.
+        if from == self.explorer.active_tab {
+            self.park_tab();
+        }
+        let alone = self.explorer.tabs.len() == 1;
+        let old = self.explorer.pane_key();
+        let t = if alone {
+            self.explorer.watcher = None;
+            self.explorer.active_tab = 0;
+            self.explorer.tabs.remove(0)
+        } else {
+            self.take_tab(from)
+        };
+        self.focus_key(key);
+        if alone {
+            self.fold_pane(old);
+        }
+        self.park_tab();
+        let id = self.explorer.take_tab_id();
+        let at = slot.unwrap_or(self.explorer.tabs.len()).min(self.explorer.tabs.len());
+        self.explorer.tabs.insert(at, TabState { id, ..t });
+        self.explorer.strip.animate();
+        self.unpark_tab(at);
+    }
+
+    /// The tab menu's Move to other pane: the next one.
+    pub(super) fn move_to_other(&mut self, from: usize) {
+        if let Some(k) = self.next_pane() {
+            self.move_to_pane(k, from, None);
+        }
+    }
+
+    /// The pane with the keys closes (its last tab closed): the pane beside it takes the keys and its room.
+    pub(super) fn close_live_pane(&mut self) {
+        if !self.dual_on() {
+            return;
+        }
+        let me = self.explorer.pane_key();
+        let heir = self.dual.as_ref().and_then(|d| {
+            let (s, first) = d.tree.parent(me)?;
+            let mut v = Vec::new();
+            (if first { &s.b } else { &s.a }).live_leaves(&mut v);
+            v.first().copied()
+        });
+        let Some(heir) = heir.or_else(|| self.next_pane()) else { return };
+        self.explorer.watcher = None;
+        crate::foldersize::request(crate::foldersize::Owner { hwnd: self.hwnd.0 as isize, pane: me }, Vec::new());
+        self.size_fx.forget_pane(me);
+        self.explorer.tabs.clear();
+        self.focus_key(heir);
+        self.fold_pane(me);
+        self.save_tabs();
+    }
+
+    /// Pane `key` (parked, empty now) folds away, the pane beside it sliding over its room.
+    fn fold_pane(&mut self, key: u64) {
+        // (Through `change_tree`: a pane folding away is out of the columns at once, so a column it was the bottom
+        // of is the pane above it's now.)
+        self.change_tree(|d| {
+            let now = Instant::now();
+            let Some((s, first)) = d.tree.parent_mut(key) else { return };
+            // It folds from however far it had slid in (all the way, unless it was still sliding in).
+            let from = if s.slide_first == first && !s.closing { s.open.value(now)[0] } else { 1.0 };
+            s.slide_first = first;
+            s.open = Ease::at([from]).over(EDGE_SECS);
+            s.open.set([0.0], now);
+            s.closing = true;
+        });
+        self.invalidate();
+    }
+
+    /// The panes as saved: the first pane's tabs are the settings' `tabs` (loaded as ever), the others' `tabs2`,
+    /// `tabs_more`; where they are, `pane_tree` (or before it, `split`).
+    pub(super) fn restore_dual(&mut self) {
+        if self.dual.is_some() {
+            return;
+        }
+        let s = &self.settings;
+        let lists: Vec<(Vec<String>, usize, Vec<crate::explorer::Layout>)> =
+            std::iter::once((s.tabs2.clone(), s.tab_active2, s.tab_layouts2.clone())).chain(s.tabs_more.iter().cloned()).collect();
+        let live = self.explorer.pane_key();
+        let mut keys = vec![live];
+        let spec = if s.pane_tree.is_empty() {
+            match s.split {
+                1 => format!("H{:.3}(*,*)", s.split_share),
+                2 => format!("V{:.3}(*,*)", s.split_share),
+                _ => return,
+            }
+        } else {
+            s.pane_tree.clone()
+        };
+        let n = spec.bytes().filter(|c| *c == b'*').count();
+        if n < 2 || n > max_panes() || lists.len() < n - 1 || lists[..n - 1].iter().any(|l| l.0.is_empty()) {
+            return;
+        }
+        for _ in 1..n {
+            keys.push(NEXT_KEY.fetch_add(1, Ordering::Relaxed));
+        }
+        let Some(tree) = Node::parse(&spec, &mut keys.clone().into_iter()) else { return };
+        let mut parked = Vec::new();
+        for (i, &key) in keys.iter().enumerate().skip(1) {
+            let (tabs, active, layouts) = &lists[i - 1];
+            let mut other = Box::new(Explorer::new_pane(key));
+            other.tabs = tabs
+                .iter()
+                .enumerate()
+                .map(|(j, k)| TabState { id: j as u64, place: crate::explorer::place_from_key(k), layout: layouts.get(j).copied().unwrap_or(self.settings.explorer_layout), ..TabState::default() })
+                .collect();
+            other.set_next_tab_id(other.tabs.len() as u64);
+            let a = (*active).min(other.tabs.len() - 1);
+            parked.push((Parked::new(other), a));
+        }
+        let one_column = self.view_only;
+        let actives: Vec<usize> = parked.iter().map(|(_, a)| *a).collect();
+        self.dual = Some(Dual {
+            parked: parked.into_iter().map(|(p, _)| p).collect(),
+            bands: Vec::new(),
+            tree,
+            live_col: if one_column { ONE_COLUMN } else { live },
+            one_column,
+            rects: Vec::new(),
+            splitter: None,
+            hover: None,
+            drawn_lit: false,
+        });
+        // Each column's preview: the settings' own fields are the column of the pane that had the keys; the others'
+        // are `pane_preview` lines by their bottom pane (`preview_closed2`/`panels2` before them).
+        let focus = (self.settings.pane_focus as usize).min(n - 1);
+        let d = self.dual.as_mut().unwrap();
+        d.live_col = d.col_of(live);
+        let focus_col = d.col_of(keys[focus]);
+        let saved = |s: &crate::settings::Settings, col: u64| -> (bool, crate::settings::Panels) {
+            if col == focus_col {
+                return (s.preview_closed, crate::settings::Panels::of(s));
+            }
+            let idx = keys.iter().position(|k| *k == col).unwrap_or(0) as u8;
+            s.pane_previews.iter().find(|p| p.0 == idx).map_or((s.preview_closed2, s.panels2), |p| (p.1, p.2))
+        };
+        let live_col = d.live_col;
+        let cols = d.columns();
+        let mine = saved(&self.settings, live_col);
+        let others: Vec<(u64, bool, crate::settings::Panels)> = cols.iter().filter(|c| **c != live_col).map(|&c| {
+            let (closed, p) = saved(&self.settings, c);
+            (c, closed, p)
+        }).collect();
+        // The live column's into the settings' own fields.
+        if live_col != focus_col {
+            let s = &mut self.settings;
+            s.preview_closed = mine.0;
+            let mut p = mine.1;
+            p.swap_with(s);
+        }
+        self.explorer.full = Ease::at([if self.settings.preview_closed { 1.0 } else { 0.0 }]).over(EDGE_SECS);
+        for (c, closed, panels) in others {
+            let mut b = super::previews::Band::new(self, c);
+            b.set_saved(closed, panels);
+            if let Some(d) = self.dual.as_mut() {
+                d.bands.push(b);
+            }
+        }
+        for (i, a) in actives.into_iter().enumerate() {
+            self.with_parked(i, |app| app.unpark_tab(a));
+        }
+        self.focus_second = (focus != 0).then(|| keys[focus]);
+        // Every pane's tabs in the shell's list of folder windows, now that they're all here.
+        self.update_shell_window();
+    }
+
+    /// The settings' view of the panes, for `save_tabs`: each pane's (tabs, active, layouts) in reading order, the
+    /// tree, which one has the keys, and each other column's preview (by its bottom pane's place in that order).
+    pub(super) fn panes_for_save(&self) -> Option<crate::settings::PanesSaved> {
+        let d = self.dual.as_ref()?;
+        let order = d.order();
+        if order.len() < 2 {
+            return None;
+        }
+        let me = self.explorer.pane_key();
+        let tabs = order
+            .iter()
+            .map(|&k| if k == me { self.explorer.tab_keys() } else { d.index_of(k).map(|i| d.parked[i].ex.tab_keys()).unwrap_or_default() })
+            .collect();
+        let mut tree = String::new();
+        d.tree.spec(&mut tree);
+        let focus = order.iter().position(|k| *k == me).unwrap_or(0) as u8;
+        let previews = d.bands.iter().filter_map(|b| order.iter().position(|k| *k == b.col).map(|i| (i as u8, b.closed, b.panels))).collect();
+        let (split, share) = match &d.tree {
+            Node::Split(s) if order.len() == 2 => (if s.across { 1 } else { 2 }, s.share),
+            _ => (0, self.settings.split_share),
+        };
+        Some(crate::settings::PanesSaved { tabs, tree, focus, previews, split, share })
+    }
+
+    // --- The splitters --------------------------------------------------------------------------------------
+
+    pub(super) fn splitter_press(&mut self, idx: u8, x: f32, y: f32) {
+        let Some(d) = self.dual.as_mut() else { return };
+        let Some(s) = d.tree.nth_split(&mut (idx as usize)) else { return };
+        s.settle = None;
+        let at = if s.across { x } else { y };
+        let share = s.share;
+        d.splitter = Some((idx as usize, at, share));
+    }
+
+    pub(super) fn splitter_drag(&mut self, x: f32, y: f32) {
+        let Some(d) = self.dual.as_mut() else { return };
+        let Some((idx, p0, s0)) = d.splitter else { return };
+        let Some(s) = d.tree.nth_split(&mut { idx }) else { return };
+        let total = if s.across { r_w(&s.room) } else { r_h(&s.room) }.max(1.0);
+        let p = if s.across { x } else { y };
+        s.share = (s0 + (p - p0) / total).clamp(0.05, 0.95);
+        self.invalidate();
+    }
+
+    pub(super) fn splitter_release(&mut self) {
+        if self.dual.as_mut().and_then(|d| d.splitter.take()).is_some() {
+            self.save_tabs();
+            self.invalidate();
+        }
+    }
+
+    pub(super) fn splitter_held(&self) -> bool {
+        self.dual.as_ref().is_some_and(|d| d.splitter.is_some())
+    }
+
+    /// Double-click on a split's line: its parts back to halves.
+    pub(super) fn splitter_reset(&mut self, idx: u8) {
+        let Some(d) = self.dual.as_mut() else { return };
+        let Some(s) = d.tree.nth_split(&mut (idx as usize)) else { return };
+        // It eases from the split as it shows to the middle.
+        let total = if s.across { r_w(&s.room) } else { r_h(&s.room) } - 1.0;
+        let first = if s.across { s.line.left - s.room.left } else { s.line.top - s.room.top };
+        let shown = if total > 0.0 { (first / total).clamp(0.0, 1.0) } else { s.share };
+        s.settle = Some(crate::motion::Settle::over(shown, EDGE_SECS));
+        s.share = 0.5;
+        self.save_tabs();
+        self.invalidate();
+    }
+
+    /// The split's line runs down (its parts side by side): its cursor.
+    pub(super) fn splitter_across(&mut self, idx: u8) -> bool {
+        self.dual.as_mut().and_then(|d| d.tree.nth_split(&mut (idx as usize)).map(|s| s.across)).unwrap_or(true)
+    }
+
+    // --- A tab dragged --------------------------------------------------------------------------------------
+
+    /// Each frame the panes draw: the other panes' strips are told where the dragged tab is (so their tabs can open
+    /// a gap for it).
+    pub(super) fn tab_drag_pointer(&self) -> Option<(f32, f32, f32)> {
+        self.explorer.strip.drag.as_ref().filter(|d| d.active).map(|d| (d.x, d.y, d.grab))
+    }
+
+    /// Each pane's rect as last drawn (one pane: the list side).
+    fn pane_rects(&self) -> Vec<(u64, D2D_RECT_F)> {
+        match self.dual.as_ref() {
+            Some(d) => d.rects.clone(),
+            None => vec![(self.explorer.pane_key(), self.tab_drop.main)],
+        }
+    }
+
+    /// The drop tiles of the pane under the pointer, if any: (that pane and its body, its tiles).
+    fn drop_tiles(&self, m: (f32, f32)) -> (Option<(u64, D2D_RECT_F)>, Vec<(Tile, D2D_RECT_F, Drop)>) {
+        let mut tiles = Vec::new();
+        // The pane under the pointer, below its strip (over its list only: the preview's band under it isn't the
+        // pane's to split, and the rects stop above it).
+        let under = self.pane_rects().into_iter().map(|(k, r)| (k, D2D_RECT_F { top: r.top + STRIP_H, ..r })).find(|(_, b)| contains(b, m.0, m.1));
+        let Some((pane, body)) = under else { return (None, tiles) };
+        let b = body;
+        let live = pane == self.explorer.pane_key();
+        // More panes while there are fewer than four: any pane splits (four quadrants). From its
+        // own pane a tab splits it if it isn't the only tab there, or if this is the only pane (a copy: with one
+        // tab no targets showed, so a pane couldn't be split at all).
+        // At four, a pane's only tab still goes anywhere: its pane folds away, so there are still four
+        // (with four showing, only the centre tile came up).
+        let lone = self.explorer.tabs.len() == 1;
+        let room = self.pane_count() < max_panes() || (lone && !live && self.dual_on());
+        let sides = room && (!live || !lone || !self.dual_on());
+        // Each side's tile at that edge of the pane's list (under its crumbs and command bar), the centre's in the
+        // middle (the top and bottom ones sat by the middle); smaller when the pane is too small for
+        // them to stay clear of each other.
+        let nav = super::explorer_view::NAV_ROWS;
+        let b = if r_h(&b) > nav + TILE + TILE_S * 2.0 { D2D_RECT_F { top: b.top + nav, ..b } } else { b };
+        let s = ((r_h(&b) - EDGE_T * 2.0) / (TILE + TILE_S * 2.0 + 24.0)).min((r_w(&b) - EDGE_T * 2.0) / (TILE + TILE_S * 2.0 + 24.0)).clamp(0.45, 1.0);
+        let (t, ts, edge) = (TILE * s, TILE_S * s, EDGE_T * s.max(0.6));
+        let (cx, cy) = ((b.left + b.right) / 2.0, (b.top + b.bottom) / 2.0);
+        if sides {
+            tiles.push((Tile::Side(Side::Top), rect(cx - t / 2.0, b.top + edge, t, ts), Drop::Split { pane, side: Side::Top }));
+            tiles.push((Tile::Side(Side::Bottom), rect(cx - t / 2.0, b.bottom - edge - ts, t, ts), Drop::Split { pane, side: Side::Bottom }));
+            tiles.push((Tile::Side(Side::Left), rect(b.left + edge, cy - t / 2.0, ts, t), Drop::Split { pane, side: Side::Left }));
+            tiles.push((Tile::Side(Side::Right), rect(b.right - edge - ts, cy - t / 2.0, ts, t), Drop::Split { pane, side: Side::Right }));
+        }
+        if !live {
+            // Another pane: into it.
+            tiles.push((Tile::Centre, rect(cx - t / 2.0, cy - t / 2.0, t, t), Drop::Join { pane }));
+        }
+        (Some((pane, body)), tiles)
+    }
+
+    /// The dragged tab's targets, the tinted place, and the tab itself under the pointer (over everything in the
+    /// card). Works out `tab_drop.target`, where a release puts it.
+    pub(super) fn draw_tab_drop(&mut self, g: &Gfx) -> bool {
+        let now = Instant::now();
+        let Some(dr) = self.explorer.strip.drag.as_ref().filter(|d| d.active) else {
+            if self.tab_drop.target.is_some() || self.tab_drop.tint.is_some() || self.tab_drop.card_since.is_some() {
+                self.tab_drop = TabDropUi::default();
+            }
+            return false;
+        };
+        let (m, in_own, own_slot, idx) = ((dr.x, dr.y), dr.in_band, dr.insert, dr.idx);
+        let live = self.explorer.pane_key();
+        let other_slot = self.dual.as_ref().and_then(|d| d.parked.iter().filter(|p| d.has(p.ex.pane_key())).find_map(|p| p.ex.strip.incoming_slot.map(|s| (p.ex.pane_key(), s))));
+        let (under, tiles) = if in_own || other_slot.is_some() { (None, Vec::new()) } else { self.drop_tiles(m) };
+        let over_tile = tiles.iter().find(|(_, r, _)| contains(r, m.0, m.1)).map(|&(k, _, d)| (k, d));
+        let target = if in_own {
+            Some(Drop::Strip { pane: live, slot: own_slot })
+        } else if let Some((pane, slot)) = other_slot {
+            Some(Drop::Strip { pane, slot })
+        } else {
+            over_tile.map(|(_, d)| d)
+        };
+        self.tab_drop.target = target;
+        let t = theme::t();
+        let mut moving = true;
+
+        // The place it would take, tinted (24 % accent); over a pane with targets but none of them, that
+        // pane faintly, so it's clear whose targets they are.
+        let rects = self.pane_rects();
+        let pane_rect = |k: u64| rects.iter().find(|(p, _)| *p == k).map(|(_, r)| *r);
+        let half = |r: D2D_RECT_F, side: Side| {
+            let (w, h) = (r_w(&r), r_h(&r));
+            match side {
+                Side::Left => D2D_RECT_F { right: r.left + w / 2.0, ..r },
+                Side::Right => D2D_RECT_F { left: r.left + w / 2.0, ..r },
+                Side::Top => D2D_RECT_F { bottom: r.top + h / 2.0, ..r },
+                Side::Bottom => D2D_RECT_F { top: r.top + h / 2.0, ..r },
+            }
+        };
+        let tint = match target {
+            Some(Drop::Split { pane, side }) => pane_rect(pane).map(|r| (half(r, side), 1.0)),
+            Some(Drop::Join { pane }) => pane_rect(pane).map(|r| (r, 1.0)),
+            Some(Drop::Strip { .. }) => None,
+            None => under.filter(|_| !tiles.is_empty()).and_then(|(k, b)| pane_rect(k).or(Some(D2D_RECT_F { top: b.top - STRIP_H, ..b }))).map(|r| (r, 0.35)),
+        };
+        let ui = &mut self.tab_drop;
+        ui.shade.set([tint.map_or(0.0, |(_, s)| s)], now);
+        let shade = ui.shade.value(now)[0];
+        if let Some((r, _)) = tint {
+            // It pops in from a little smaller, and glides from one target's place to the next.
+            if ui.tint.is_none() || shade < 0.05 {
+                let (dw, dh) = (r_w(&r) * 0.04, r_h(&r) * 0.04);
+                ui.tint = Some(Ease::at([r.left + dw, r.top + dh, r.right - dw, r.bottom - dh]).over(crate::motion::EASE));
+            }
+            if let Some(e) = ui.tint.as_mut() {
+                e.set([r.left, r.top, r.right, r.bottom], now);
+            }
+        }
+        if let Some(e) = ui.tint.as_ref() {
+            let v = e.value(now);
+            let r = D2D_RECT_F { left: v[0] + 4.0, top: v[1] + 4.0, right: v[2] - 4.0, bottom: v[3] - 4.0 };
+            g.fill_round(r, 8.0, gfx::rgba(t.accent, 0.16 * shade));
+            g.outline_round(r, 8.0, gfx::rgba(t.accent, 0.9 * shade), 1.5);
+            if shade <= 0.0 && tint.is_none() {
+                ui.tint = None;
+            }
+        }
+
+        // The targets pop in (fading up from a little smaller) as the pointer comes into their pane.
+        let for_pane = under.map(|(k, _)| k);
+        if for_pane != ui.tiles_for {
+            ui.tiles_for = for_pane;
+            ui.tiles_in = Ease::at([0.0]).over(crate::motion::EASE);
+            ui.tiles_in.set([1.0], now);
+        }
+        let appear = ui.tiles_in.value(now)[0];
+        for &(kind, r, _) in &tiles {
+            let hot_on = over_tile.is_some_and(|(k, _)| k == kind);
+            let h = ui.hot.entry(kind).or_insert_with(|| Ease::at([0.0]).over(crate::motion::EASE));
+            h.set([hot_on as u8 as f32], now);
+            let hot = h.value(now)[0];
+            g.push_fade(appear, (0.85 + 0.15 * appear) * (1.0 + 0.06 * hot), (r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+            drop_tile(g, r, kind, hot);
+            g.pop_fade();
+        }
+
+        // The tab itself just below and right of the pointer, fading and growing in, unless it's
+        // sliding along its own strip.
+        if in_own {
+            ui.card_since = None;
+        } else {
+            let since = *ui.card_since.get_or_insert(now);
+            let e = crate::motion::ease_out(((since.elapsed().as_secs_f32() + 1.0 / 60.0) / crate::motion::EASE).min(1.0));
+            g.push_fade(e, 0.94 + 0.06 * e, m.0, m.1);
+            let fr = rect((m.0 + 4.0).round(), (m.1 + 9.0).round(), 148.0, 28.0);
+            ui::shadow(g, fr, 6.0);
+            let rt = theme::raised();
+            g.fill_round(fr, 6.0, rgb(rt.popup));
+            g.outline_round(fr, 6.0, rgb(t.divider), 1.0);
+            let spec = self.tab_spec(idx);
+            let ir = rect(fr.left + 12.0, fr.top, 16.0, 28.0);
+            match &spec.icon {
+                TabIcon::Shell(k, glyph, tint) => {
+                    if !super::explorer_view::shell_icon(g, k, ir, 1.0, None) {
+                        g.text(&[*glyph], &g.fonts.body_icons, ir, rgb(*tint), Align::Center);
+                    }
+                }
+                TabIcon::Glyph(glyph, tint) => g.text(&[*glyph], &g.fonts.small_icons, ir, rgb(*tint), Align::Center),
+                TabIcon::Dot(c) => g.fill_round(rect(ir.left + 4.0, ir.top + 10.0, 8.0, 8.0), 4.0, rgb(*c)),
+            }
+            g.text(&wide(&spec.title), &g.fonts.body, rect(fr.left + 34.0, fr.top, 148.0 - 44.0, 28.0), rgb(t.text), Align::Left);
+            g.pop_fade();
+        }
+        moving |= appear < 1.0;
+        moving
+    }
+
+    /// Let go of a dragged tab somewhere other than its own strip.
+    pub(super) fn drop_tab(&mut self, from: usize, drop: Drop) {
+        match drop {
+            Drop::Split { pane, side } => self.split_with(pane, from, side),
+            Drop::Join { pane } => self.move_to_pane(pane, from, None),
+            Drop::Strip { pane, slot } => self.move_to_pane(pane, from, Some(slot)),
+        }
+        // Wherever it went, that pane has the keys now: it pops.
+        self.tab_drop.landed = Some((self.explorer.pane_key(), Instant::now()));
+        self.invalidate();
+    }
+
+    /// The landing pop for pane `key` (opacity, scale), while it lasts.
+    fn landed_pop(&mut self, key: u64) -> Option<(f32, f32)> {
+        let (k, at) = self.tab_drop.landed?;
+        if at.elapsed().as_secs_f32() >= crate::motion::EASE + 0.05 {
+            self.tab_drop.landed = None;
+            return None;
+        }
+        (k == key).then(|| {
+            let e = crate::motion::progress(at);
+            (0.5 + 0.5 * e, 0.97 + 0.03 * e)
+        })
+    }
+}
+
+/// A drop tile: a raised card holding a small picture of the pane after the drop: the part the tab would take in the
+/// accent, with a chevron pointing its way (the centre's: the whole pane, a tab on its strip), the part that stays a
+/// faint outline. On it, the card's edge takes the accent and the part fills in.
+fn drop_tile(g: &Gfx, r: D2D_RECT_F, kind: Tile, hot: f32) {
+    let t = theme::raised();
+    let a = theme::t();
+    let s = (r_w(&r).min(r_h(&r)) / TILE_S).min(1.0);
+    let radius = 10.0 * s.max(0.7);
+    // Brighter than the popup grey, with a clear edge, so the tiles stand off the list behind them
+    // (they were too faint).
+    ui::shadow(g, r, radius);
+    ui::shadow(g, r, radius);
+    g.fill_round(r, radius, theme::mix(t.popup, t.ink, if t.dark { 0.10 } else { 0.0 }));
+    g.fill_round(r, radius, gfx::rgba(a.accent, 0.16 * hot));
+    g.outline_round(r, radius, theme::mix(theme::mix_u32(t.divider, t.ink, 0.35), a.accent, hot), 1.5 + 0.5 * hot);
+    let p = 8.0 * s;
+    let inner = D2D_RECT_F { left: r.left + p, top: r.top + p, right: r.right - p, bottom: r.bottom - p };
+    let gap = 4.0 * s;
+    let (mine, other) = match kind {
+        Tile::Centre => (inner, None),
+        Tile::Side(side) if side.across() => {
+            let w = (r_w(&inner) - gap) / 2.0;
+            let (x, y) = (D2D_RECT_F { right: inner.left + w, ..inner }, D2D_RECT_F { left: inner.left + w + gap, ..inner });
+            if side == Side::Left { (x, Some(y)) } else { (y, Some(x)) }
+        }
+        Tile::Side(side) => {
+            let h = (r_h(&inner) - gap) / 2.0;
+            let (x, y) = (D2D_RECT_F { bottom: inner.top + h, ..inner }, D2D_RECT_F { top: inner.top + h + gap, ..inner });
+            if side == Side::Top { (x, Some(y)) } else { (y, Some(x)) }
+        }
+    };
+    let small = 4.0 * s.max(0.7);
+    if let Some(o) = other {
+        g.fill_round(o, small, gfx::rgba(t.ink, 0.12));
+        g.outline_round(o, small, gfx::rgba(t.ink, 0.45), 1.0);
+    }
+    g.fill_round(mine, small, gfx::rgba(a.accent, 0.8 + 0.2 * hot));
+    g.outline_round(mine, small, rgb(a.accent), 1.0);
+    let glyph = match kind {
+        Tile::Centre => 0xE8A0, // a tab
+        Tile::Side(Side::Left) => 0xE76B,
+        Tile::Side(Side::Right) => 0xE76C,
+        Tile::Side(Side::Top) => 0xE70E,
+        Tile::Side(Side::Bottom) => 0xE70D,
+    };
+    g.text(&[glyph], &g.fonts.small_icons, mine, rgb(a.on_accent), Align::Center);
+}

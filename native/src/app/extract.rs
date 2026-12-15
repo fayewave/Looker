@@ -3,6 +3,11 @@
 //! (several archives: each into its own folder there). It runs on a file-op thread while a pill at the bottom
 //! left (rip.rs's, stacked above a rip's) shows how far, with Cancel. An archive holding just one folder of its
 //! own name is unpacked without it, so "photos.zip" doesn't become "photos\photos".
+//!
+//! Compress to ▸ ZIP file / 7z file (Looker Pro, 3.1.14.0) is the other way: the rows picked into a new archive
+//! beside them (one item: named after it; several: after their folder), written on a file-op thread in Looker
+//! itself (it only reads the user's own files, nothing to parse: no decode host) under the same pill, then picked
+//! with its name ready to type, as Explorer's "Compress to" does.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -11,11 +16,15 @@ use std::sync::{Arc, Mutex};
 use super::*;
 use crate::fileops::{self, Done};
 use crate::imaging::archive as arc;
+use crate::ui::{Entry, MenuItem};
+use super::menus::Action;
 
 pub(super) const TIMER_EXTRACT: usize = 15;
 
 pub(super) struct Extracting {
-    /// The archive being read ("photos.zip", "photos.zip (2 of 3)").
+    /// "Extracting" or "Compressing", for the pill.
+    verb: &'static str,
+    /// The archive being read ("photos.zip", "photos.zip (2 of 3)"), or written.
     label: Arc<Mutex<String>>,
     cancel: Arc<AtomicBool>,
     done: Arc<AtomicU64>,
@@ -40,6 +49,15 @@ fn own_folder(list: &[arc::Entry], name: &str) -> String {
     let Some(first) = list.first().map(|e| top(&e.path)) else { return String::new() };
     let one = list.iter().all(|e| top(&e.path) == first) && list.iter().any(|e| e.path.trim_start_matches('/').contains('/'));
     if one && first.eq_ignore_ascii_case(name) { first } else { String::new() }
+}
+
+/// "name.zip" in `dir`, or "name (2).zip", "name (3).zip"... when it's taken.
+fn compress_target(dir: &Path, base: &str, ext: &str) -> PathBuf {
+    let first = dir.join(format!("{base}.{ext}"));
+    if !first.exists() {
+        return first;
+    }
+    (2..).map(|n| dir.join(format!("{base} ({n}).{ext}"))).find(|p| !p.exists()).unwrap()
 }
 
 impl App {
@@ -84,6 +102,7 @@ impl App {
             out
         };
         let ex = Extracting {
+            verb: "Extracting",
             label: Arc::new(Mutex::new(String::new())),
             cancel: Arc::new(AtomicBool::new(false)),
             done: Arc::new(AtomicU64::new(0)),
@@ -99,7 +118,7 @@ impl App {
                 if let Ok(mut l) = label.lock() {
                     *l = file_name(a);
                 }
-                match arc::list(a) {
+                match crate::decodehost::list_archive(a) {
                     Ok(list) => {
                         total.fetch_add(list.iter().filter(|e| !e.dir).map(|e| e.size.max(0) as u64).sum(), Ordering::Relaxed);
                         lists.push(list);
@@ -114,7 +133,7 @@ impl App {
                     *l = if n > 1 { format!("{} ({} of {n})", file_name(a), i + 1) } else { file_name(a) };
                 }
                 let strip = own_folder(list, &archive::base_name(a));
-                let r = arc::extract(a, d, &strip, &|_| true, &mut |written, _| {
+                let r = crate::decodehost::archive_extract(a, d, &strip, None, &mut |written, _| {
                     done.store(base + written, Ordering::Relaxed);
                     !cancel.load(Ordering::Relaxed)
                 });
@@ -166,6 +185,163 @@ impl App {
         self.invalidate();
     }
 
+    /// The row menu's Compress to: `paths` into a new archive of `kind` in their folder.
+    pub(super) fn compress(&mut self, paths: Vec<PathBuf>, kind: arc::NewKind) {
+        if !crate::licence::pro() {
+            self.offer_pro("Compressing files into a zip or 7z");
+            return;
+        }
+        let paths: Vec<PathBuf> = paths.into_iter().filter(|p| !fileops::is_shell_name(p)).collect();
+        if self.extracting.is_some() || paths.is_empty() {
+            return;
+        }
+        let Some(dir) = paths[0].parent().map(Path::to_path_buf) else { return };
+        let base = match paths.as_slice() {
+            [one] if one.is_dir() => file_name(one),
+            [one] => one.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| file_name(one)),
+            _ => crate::explorer::folder_name(&dir),
+        };
+        let base = if base.trim().is_empty() { "Archive".to_string() } else { base };
+        let dest = compress_target(&dir, &base, kind.ext());
+        let ex = Extracting {
+            verb: "Compressing",
+            label: Arc::new(Mutex::new(file_name(&dest))),
+            cancel: Arc::new(AtomicBool::new(false)),
+            done: Arc::new(AtomicU64::new(0)),
+            total: Arc::new(AtomicU64::new(0)),
+        };
+        let (cancel, done, total) = (ex.cancel.clone(), ex.done.clone(), ex.total.clone());
+        fileops::spawn(self.hwnd, false, move || {
+            let r = arc::create(&dest, &paths, kind, &mut |t| total.store(t, Ordering::Relaxed), &mut |n, _| {
+                done.store(n, Ordering::Relaxed);
+                !cancel.load(Ordering::Relaxed)
+            });
+            Done::Compressed { dest, result: r }
+        });
+        self.extracting = Some(ex);
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_EXTRACT, 250, None);
+        }
+        self.invalidate();
+    }
+
+    pub(super) fn on_compressed(&mut self, dest: PathBuf, result: Result<usize, String>) {
+        self.extracting = None;
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_EXTRACT);
+        }
+        match result {
+            Ok(n) => {
+                self.show_toast(format!("Compressed {n} file{} into \u{201c}{}\u{201d}", if n == 1 { "" } else { "s" }, file_name(&dest)), false);
+                // Picked with its name ready to type once it's listed, as a new folder is.
+                if self.explorer.folder().is_some_and(|f| dest.parent().is_some_and(|p| crate::explorer::same_path(p, &f))) {
+                    self.explorer.pending_rename = Some(dest);
+                }
+                self.explorer_refresh();
+            }
+            Err(e) if e == "cancelled" => self.show_toast("Compressing cancelled", false),
+            Err(e) => self.show_toast(format!("Couldn't compress: {e}"), false),
+        }
+        self.invalidate();
+    }
+
+    /// The row and viewer menus' Convert to ▸ for `paths`: None unless every one is a still picture on a disk.
+    /// A format every one of them already is isn't offered.
+    pub(super) fn convert_entry(&self, paths: &[PathBuf]) -> Option<Entry<Action>> {
+        use crate::convert::Target;
+        if paths.is_empty() || !paths.iter().all(|p| !fileops::is_shell_name(p) && p.is_file() && super::edit::editable_format(p)) {
+            return None;
+        }
+        let free = self.extracting.is_none();
+        let row = |t: Target| {
+            Entry::Item(MenuItem {
+                locked: false,
+                icon: None,
+                tint: None,
+                action: Action::Convert(t),
+                glyph: None,
+                label: t.label().into(),
+                accel: None,
+                check: None,
+                enabled: free,
+                current: false,
+            })
+        };
+        let offered = |t: &Target| !paths.iter().all(|p| Target::of_path(p) == Some(*t));
+        let mut rows: Vec<Entry<Action>> = Target::MAIN.iter().filter(|t| offered(t)).map(|&t| row(t)).collect();
+        rows.push(Entry::Separator);
+        rows.extend(Target::MORE.iter().filter(|t| offered(t)).map(|&t| row(t)));
+        Some(Entry::Sub(Some(0xEE71), "Convert to".into(), rows))
+    }
+
+    /// Convert to: each picture written again as `t` beside itself, on a file-op thread under the pill.
+    pub(super) fn convert_files(&mut self, paths: Vec<PathBuf>, t: crate::convert::Target) {
+        let paths: Vec<PathBuf> = paths.into_iter().filter(|p| crate::convert::Target::of_path(p) != Some(t)).collect();
+        if self.extracting.is_some() || paths.is_empty() {
+            return;
+        }
+        let ex = Extracting {
+            verb: "Converting",
+            label: Arc::new(Mutex::new(format!("to {}", t.label()))),
+            cancel: Arc::new(AtomicBool::new(false)),
+            done: Arc::new(AtomicU64::new(0)),
+            total: Arc::new(AtomicU64::new(paths.len() as u64)),
+        };
+        let (cancel, done) = (ex.cancel.clone(), ex.done.clone());
+        fileops::spawn(self.hwnd, false, move || {
+            let mut written = Vec::new();
+            let mut failed = Vec::new();
+            let mut cancelled = false;
+            for (i, p) in paths.iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    cancelled = true;
+                    break;
+                }
+                match crate::convert::convert(p, t) {
+                    Ok(out) => written.push(out),
+                    Err(e) => {
+                        crate::trace::mark(format!("convert {}: {e}", p.display()));
+                        failed.push((p.clone(), e));
+                    }
+                }
+                done.store(i as u64 + 1, Ordering::Relaxed);
+            }
+            Done::Converted { target: t, written, failed, cancelled }
+        });
+        self.extracting = Some(ex);
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_EXTRACT, 250, None);
+        }
+        self.invalidate();
+    }
+
+    pub(super) fn on_converted(&mut self, target: crate::convert::Target, written: Vec<PathBuf>, failed: Vec<(PathBuf, String)>, cancelled: bool) {
+        self.extracting = None;
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_EXTRACT);
+        }
+        let n = written.len();
+        let msg = match (n, failed.len()) {
+            (1, 0) => format!("Saved \u{201c}{}\u{201d}", file_name(&written[0])),
+            (n, 0) => format!("Converted {n} pictures to {}", target.label()),
+            (0, 1) => format!("Couldn't convert \u{201c}{}\u{201d}: {}", file_name(&failed[0].0), failed[0].1),
+            (0, f) => format!("Couldn't convert {f} pictures"),
+            (n, f) => format!("Converted {n} pictures to {}, {f} couldn't be read", target.label()),
+        };
+        let msg = if cancelled { format!("Converting stopped. {msg}") } else { msg };
+        self.show_toast(msg, false);
+        // One picture written into the folder showing: picked once it's listed.
+        if let [one] = written.as_slice() {
+            if self.explorer.folder().is_some_and(|f| one.parent().is_some_and(|p| crate::explorer::same_path(p, &f))) {
+                self.explorer.reveal_next = Some(one.clone());
+            }
+        }
+        if n > 0 {
+            self.explorer_refresh();
+        }
+        self.invalidate();
+    }
+
     pub(super) fn cancel_extract(&mut self) {
         if let Some(x) = &self.extracting {
             x.cancel.store(true, Ordering::Relaxed);
@@ -186,7 +362,7 @@ impl App {
         let frac = if total == 0 { 0.0 } else { (x.done.load(Ordering::Relaxed) as f64 / total as f64).clamp(0.0, 1.0) };
         let stopping = x.cancel.load(Ordering::Relaxed);
         let label = x.label.lock().map(|l| l.clone()).unwrap_or_default();
-        let text = if stopping { "Stopping\u{2026}".to_string() } else { format!("Extracting {label} \u{00B7} {}%", (frac * 100.0).floor() as u32) };
+        let text = if stopping { "Stopping\u{2026}".to_string() } else { format!("{} {label} \u{00B7} {}%", x.verb, (frac * 100.0).floor() as u32) };
         let bottom = self.pill_stack_bottom();
         self.draw_progress_pill(g, bottom, &text, frac, Hit::ExtractPill, Hit::ExtractCancel, stopping);
     }

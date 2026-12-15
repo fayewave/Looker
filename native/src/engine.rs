@@ -6,25 +6,87 @@ use std::hash::Hash;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-/// The low-res placeholder tier: decoded into a `LOW_DIM` box, first frame only. Its own bucket value so it can
-/// never collide with a sharp one.
-pub const LOW: i32 = -1;
+/// The low-res placeholder tier's mark: a placeholder bucket is a box (`low_for`) with this bit set, so it can
+/// never collide with a sharp one. First frame only.
+const LOW_FLAG: i32 = 1 << 30;
 /// Full resolution (zoomed past 70% of native).
 pub const FULL: i32 = i32::MAX;
-/// Placeholder box edge, device pixels.
+/// The placeholder box's longest edge, device pixels.
 pub const LOW_DIM: u32 = 1280;
 
-/// Quantizes a target edge to 256 px steps, so small window resizes reuse the same decode.
+/// Whether a bucket is a placeholder's.
+pub fn is_low(bucket: i32) -> bool {
+    bucket != FULL && bucket & LOW_FLAG != 0
+}
+
+/// The placeholder bucket that goes with a sharp one: half its box each way (a quarter of the pixels), at most
+/// `LOW_DIM` long. Was a fixed 1280 square, which could come out bigger than the sharp decode (a square photo in a
+/// 1792 x 1024 viewport: 1280 x 1280 against 1024 x 1024).
+pub fn low_for(sharp: i32) -> i32 {
+    let (w, h) = box_for(sharp);
+    let (w, h) = if (w, h) == (0, 0) { (LOW_DIM, LOW_DIM) } else { (w, h) };
+    let k = (0.5f64).min(LOW_DIM as f64 / w.max(h).max(1) as f64);
+    bucket_box((w as f64 * k).round() as u32, (h as f64 * k).round() as u32) | LOW_FLAG
+}
+
+/// A sharp bucket is a decode box with each edge quantized up to 256 px steps (so small window resizes reuse
+/// the same decode), packed as `(w / 256) << 12 | h / 256`. The box has the viewport's shape: a portrait photo
+/// on a landscape screen decodes to the screen's height, not to a square of its width (2.8x the pixels).
+const STEP: u32 = 256;
+const SHIFT: u32 = 12;
+
+fn steps(edge: u32) -> u32 {
+    edge.div_ceil(STEP).clamp(1, (1 << SHIFT) - 1)
+}
+
+/// The bucket for a `w x h` fit box.
+pub fn bucket_box(w: u32, h: u32) -> i32 {
+    (steps(w) << SHIFT | steps(h)) as i32
+}
+
+/// A square bucket: a zoom asks for a long edge whatever the image's shape.
 pub fn bucket_for(max_dim: u32) -> i32 {
-    (max_dim.div_ceil(256).max(1) * 256) as i32
+    bucket_box(max_dim, max_dim)
 }
 
 /// The decode box for a bucket: `(0, 0)` means full resolution.
 pub fn box_for(bucket: i32) -> (u32, u32) {
-    match bucket {
-        LOW => (LOW_DIM, LOW_DIM),
-        FULL => (0, 0),
-        b => (b as u32, b as u32),
+    if bucket == FULL {
+        return (0, 0);
+    }
+    let b = (bucket & !LOW_FLAG) as u32;
+    (((b >> SHIFT) & ((1 << SHIFT) - 1)) * STEP, (b & ((1 << SHIFT) - 1)) * STEP)
+}
+
+/// Whether the placeholder tier is worth decoding for this file: only where a small still decodes faster than the
+/// sharp one (JPEG's DCT scaling, a RAW's embedded preview, HEIF's tiles, the first frame of a GIF, WebP, APNG or
+/// AVIF sequence). PNG, TIFF, JPEG XL, AVIF, PSD, JPEG 2000 and the rest decode whole either way (a 1280
+/// placeholder took as long as the 2560 x 1536 decode, 2026-12-15), so they get the sharp decode only, and the
+/// preload ring decodes them sharp too.
+pub fn low_tier_pays(path: &Path) -> bool {
+    use crate::format::Format::*;
+    let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase());
+    if matches!(ext.as_deref(), Some("apng" | "avifs")) {
+        return true;
+    }
+    !matches!(
+        crate::format::from_extension(ext.as_deref()),
+        Png | Bmp | Tiff | Avif | Psd | JpegXl | Tga | Dds | JpegXr | Jpeg2000 | Pcx | Pnm | Xcf | Qoi | Exr | Radiance | Ico | Cur
+    )
+}
+
+/// Whether a decode for bucket `a` is at least as big as one for `b` whatever the image's shape: its box holds
+/// `b`'s. Full resolution holds everything; anything holds the placeholder.
+pub fn holds(a: i32, b: i32) -> bool {
+    match (a, b) {
+        (FULL, _) => true,
+        _ if is_low(b) => true,
+        (_, FULL) => false,
+        _ if is_low(a) => false,
+        _ => {
+            let ((aw, ah), (bw, bh)) = (box_for(a), box_for(b));
+            aw >= bw && ah >= bh
+        }
     }
 }
 
@@ -159,12 +221,37 @@ mod tests {
 
     #[test]
     fn buckets_quantize_up_to_256() {
-        assert_eq!(bucket_for(1), 256);
-        assert_eq!(bucket_for(256), 256);
-        assert_eq!(bucket_for(257), 512);
-        assert_eq!(bucket_for(1200), 1280);
-        assert_eq!(box_for(LOW), (1280, 1280));
+        assert_eq!(box_for(bucket_for(1)), (256, 256));
+        assert_eq!(box_for(bucket_for(256)), (256, 256));
+        assert_eq!(box_for(bucket_for(257)), (512, 512));
+        assert_eq!(box_for(bucket_for(1200)), (1280, 1280));
+        assert_eq!(box_for(bucket_box(2560, 1355)), (2560, 1536));
+        assert_eq!(box_for(bucket_box(7680, 4320)), (7680, 4352));
         assert_eq!(box_for(FULL), (0, 0));
+        assert!(bucket_box(65536, 65536) > 0 && bucket_box(65536, 65536) != FULL && !is_low(bucket_box(65536, 65536)));
+    }
+
+    #[test]
+    fn placeholder_is_half_the_sharp_box() {
+        let low = low_for(bucket_box(2560, 1355));
+        assert!(is_low(low) && !is_low(FULL) && !is_low(bucket_box(2560, 1536)));
+        assert_eq!(box_for(low), (1280, 768));
+        assert_eq!(box_for(low_for(bucket_box(1792, 1024))), (1024, 512));
+        assert_eq!(box_for(low_for(bucket_box(3840, 2160))), (1280, 768)); // at most LOW_DIM long
+        assert_eq!(box_for(low_for(FULL)), (768, 768));
+        assert_ne!(low_for(bucket_box(2560, 1536)), bucket_box(1280, 768));
+    }
+
+    #[test]
+    fn holds_compares_both_edges() {
+        let wide = bucket_box(2560, 1536);
+        let low = low_for(wide);
+        assert!(holds(wide, bucket_box(2304, 1536)));
+        assert!(!holds(wide, bucket_for(2048))); // taller than it
+        assert!(!holds(bucket_for(2048), wide)); // narrower
+        assert!(holds(FULL, wide) && !holds(wide, FULL));
+        assert!(holds(wide, low) && holds(bucket_for(256), low) && !holds(low, wide));
+        assert!(holds(low, low) && holds(FULL, FULL) && holds(FULL, low));
     }
 
     #[test]
