@@ -1474,7 +1474,18 @@ impl App {
         // A file Looker can't open covers the photo: the photo isn't drawn at all (it would show around the
         // cover, behind the floating bars).
         let model = self.draw_model(g) || self.draw_audio_photo(g) || self.text_shown() || self.sheet_shown() || self.archive_shown();
-        if let Some(c) = self.viewer.shown.clone().filter(|_| self.placeholder.is_none() && !model) {
+        // Still decoding: the photo's thumbnail, when there is one, instead of the last photo.
+        let stand_in = if model { None } else { self.decoding_stand_in() };
+        if let Some(t) = &stand_in {
+            unsafe {
+                g.dev.dc.PushAxisAlignedClip(&bg, windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED);
+            }
+            self.draw_stand_in(g, t);
+            unsafe {
+                g.dev.dc.PopAxisAlignedClip();
+            }
+        }
+        if let Some(c) = self.viewer.shown.clone().filter(|_| stand_in.is_none() && self.placeholder.is_none() && !model) {
             {
                 let r = self.view.frame();
                 let a = self.image_area();
@@ -1561,7 +1572,7 @@ impl App {
         }
         // Still decoding past the moment the last file's picture stays up (`Viewer::on_stale_timer`). Not for what
         // draws its own view over the photo (a video's player, a document, an archive, text, a model).
-        if self.viewer.loading() && self.placeholder.is_none() && !self.archive_shown() && !self.video_shown() && !self.text_shown() && !self.sheet_shown() && self.model.is_none() {
+        if self.viewer.loading() && self.placeholder.is_none() && self.decoding_stand_in().is_none() && !self.archive_shown() && !self.video_shown() && !self.text_shown() && !self.sheet_shown() && self.model.is_none() {
             g.text(&wide("Loading\u{2026}"), &g.fonts.body, self.image_area(), rgb(theme::t().label), Align::Center);
         }
         self.draw_placeholder(g);

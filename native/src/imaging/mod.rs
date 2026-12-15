@@ -268,17 +268,8 @@ pub fn decode_for_screen(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h:
     let r = decode(f, path, box_w, box_h, still);
     TARGET.with(|t| *t.borrow_mut() = Space::Srgb);
     let mut d = r?;
-    if let Space::Icc(monitor) = &out.space {
-        if d.colour != Colour::Display {
-            for fr in &mut d.frames {
-                if let Err(e) = wic::to_profile(f, &mut fr.pixels, d.width, d.height, &d.colour, monitor) {
-                    crate::trace::mark(format!("monitor profile conversion failed: {}", e.message()));
-                    break;
-                }
-            }
-            d.colour = Colour::Display;
-        }
-    }
+    // For a monitor profile (`Space::Icc`) the pixels stay in the file's space: `Gfx::photo_finish` converts them to
+    // the profile on the GPU at upload.
     d.generation = out.generation;
     Ok(d)
 }
@@ -368,23 +359,34 @@ mod tests {
         };
         let files = std::env::var("LOOKER_BENCH").unwrap_or_default();
         let boxes = std::env::var("LOOKER_BENCH_BOXES").unwrap_or_else(|_| "2560x2560".into());
-        let out = crate::colour::output(Space::Srgb);
+        // `LOOKER_BENCH_ICC=<profile>`: decode for a monitor with that profile (the CPU conversion per decode).
+        let space = std::env::var("LOOKER_BENCH_ICC").ok().and_then(|p| std::fs::read(p).ok()).map_or(Space::Srgb, |p| Space::Icc(std::sync::Arc::new(p)));
+        let out = crate::colour::output(space);
         for p in files.split(';').filter(|s| !s.is_empty()) {
             for b in boxes.split(';') {
                 // A trailing `s` asks for the first frame only, as the placeholder tier does.
                 let (b, still) = b.strip_suffix('s').map_or((b, false), |b| (b, true));
                 let (w, h) = b.split_once('x').map(|(w, h)| (w.parse().unwrap(), h.parse().unwrap())).unwrap();
                 let (mut dec, mut hist, mut dims) = (f64::MAX, f64::MAX, (0, 0));
+                let name = Path::new(p).file_name().unwrap().to_string_lossy().into_owned();
                 for _ in 0..5 {
                     let t = std::time::Instant::now();
-                    let d = decode_for_screen(&f, Path::new(p), w, h, still, &out).unwrap();
+                    let d = match decode_for_screen(&f, Path::new(p), w, h, still, &out) {
+                        Ok(d) => d,
+                        Err(e) => {
+                            println!("{name:<36} box {w:>5}x{h:<5} FAILED {e}");
+                            break;
+                        }
+                    };
                     dec = dec.min(t.elapsed().as_secs_f64() * 1e3);
                     let t = std::time::Instant::now();
                     std::hint::black_box(crate::metadata::Histogram::of(&d.frames[0].pixels));
                     hist = hist.min(t.elapsed().as_secs_f64() * 1e3);
                     dims = (d.width, d.height);
                 }
-                let name = Path::new(p).file_name().unwrap().to_string_lossy().into_owned();
+                if dims == (0, 0) {
+                    continue;
+                }
                 let s = if still { "s" } else { " " };
                 println!("{name:<36} box {w:>5}x{h:<5}{s} -> {:>5}x{:<5} decode {dec:7.1} ms  histogram {hist:5.2} ms", dims.0, dims.1);
             }

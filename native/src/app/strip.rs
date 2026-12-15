@@ -189,7 +189,46 @@ impl Thumb {
     }
 }
 
+/// The thumbnail asked for to stand in for a photo still decoding: big enough to look like the photo, small
+/// enough to come from Windows' thumbnail cache.
+const STAND_IN_PX: u32 = 320;
+
 impl App {
+    /// The current photo's thumbnail (from the strip, the explorer, or asked for now) while the photo itself is
+    /// still decoding: it stands in for the last photo or "Loading…" until the decode lands.
+    pub(super) fn decoding_stand_in(&mut self) -> Option<Rc<Thumb>> {
+        if self.viewer.current_entry().is_some() || self.viewer.error.is_some() || self.placeholder.is_some() || self.edit.is_some() {
+            return None;
+        }
+        let (path, stamp) = self.viewer.current.clone()?;
+        if !crate::format::is_photo(format::of_path(&path)) {
+            return None;
+        }
+        if let Some(t) = self.thumbs.get(&path, stamp) {
+            return Some(t);
+        }
+        // An online-only file isn't read for a thumbnail (that downloads it); one not listed yet may be one.
+        let listed = self.viewer.listing.as_ref().and_then(|l| self.viewer.index.and_then(|i| l.images.get(i))).filter(|e| e.path == path);
+        if listed.is_some_and(|e| !e.cloud) {
+            self.thumbs.want(&path, stamp, STAND_IN_PX, false, true);
+        }
+        None
+    }
+
+    /// Draws a stand-in thumbnail where its photo will be: fitted to the view, or at 100 % when the photo is
+    /// smaller than the thumbnail asked for (as the photo itself will show).
+    pub(super) fn draw_stand_in(&self, g: &Gfx, t: &Thumb) {
+        let a = self.image_area();
+        let (vw, vh) = self.view_size();
+        let (tw, th) = (t.width.max(1) as f32, t.height.max(1) as f32);
+        let mut s = (vw as f32 / tw).min(vh as f32 / th);
+        if t.width.max(t.height) < t.size {
+            s = s.min(96.0 / g.dpi);
+        }
+        let (dw, dh) = (tw * s, th * s);
+        g.draw_bitmap(&t.bmp, rect(a.left + (vw as f32 - dw) / 2.0, a.top + (vh as f32 - dh) / 2.0, dw, dh), 1.0);
+    }
+
     pub(super) fn strip_shown(&self) -> bool {
         self.settings.strip_visible && self.panels_allowed()
     }

@@ -140,6 +140,16 @@ impl Pool {
         std::mem::take(&mut *self.results.lock().unwrap())
     }
 
+    /// Results taken but not dealt with yet: first in line again, and another WM_DECODED for them.
+    pub fn put_back(&self, mut done: Vec<Done>) {
+        {
+            let mut r = self.results.lock().unwrap();
+            done.append(&mut r);
+            *r = done;
+        }
+        self.notify();
+    }
+
     /// Blocks until any result for `path` is in, or `timeout_ms` passes. Startup only.
     pub fn wait_for(&self, path: &Path, timeout_ms: u64) -> bool {
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
@@ -184,9 +194,9 @@ impl Pool {
             };
             let name = job.key.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let (bw, bh) = engine::box_for(job.key.bucket);
-            crate::trace::mark(format!("decode start {name} box={bw}x{bh}{} {:?}", if job.key.bucket == engine::LOW { " (low)" } else { "" }, job.priority));
+            crate::trace::mark(format!("decode start {name} box={bw}x{bh}{} {:?}", if engine::is_low(job.key.bucket) { " (low)" } else { "" }, job.priority));
             // The placeholder tier is a still first frame, even for an animation.
-            let still = job.key.bucket == engine::LOW;
+            let still = engine::is_low(job.key.bucket);
             // In a decode host (decodehost.rs: a crash there takes only that file), else here.
             crate::decodehost::set_urgent(job.priority == Priority::Current);
             let hosted = crate::decodehost::decode(&job.key.path, job.key.stamp, bw, bh, still, &self.output());

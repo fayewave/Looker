@@ -1532,11 +1532,60 @@ impl Gfx {
     /// A bitmap for the photo layer: as `bitmap` when the pixels are already in the display's space (SDR, where
     /// the decoder converted them), else converted from `colour` into scRGB once, here, on the GPU.
     pub fn photo_bitmap(&self, width: u32, height: u32, pixels: &[u8], colour: &crate::imaging::Colour) -> Result<ID2D1Bitmap1> {
-        if let crate::imaging::Colour::Linear { absolute, peak } = *colour {
-            return self.hdr_bitmap(width, height, pixels, absolute, peak);
+        let src = self.photo_source(width, height, Some(pixels), colour)?;
+        self.photo_finish(src, width, height, colour)
+    }
+
+    /// Bytes per pixel of a decode in `colour`: half floats for HDR, else BGRA.
+    pub fn photo_bpp(colour: &crate::imaging::Colour) -> u32 {
+        if matches!(colour, crate::imaging::Colour::Linear { .. }) { 8 } else { 4 }
+    }
+
+    /// The decode's pixels as a bitmap in their own format, or an empty one for `photo_band` to fill.
+    pub fn photo_source(&self, width: u32, height: u32, pixels: Option<&[u8]>, colour: &crate::imaging::Colour) -> Result<ID2D1Bitmap1> {
+        let bpp = Self::photo_bpp(colour);
+        let format = if bpp == 8 { DXGI_FORMAT_R16G16B16A16_FLOAT } else { DXGI_FORMAT_B8G8R8A8_UNORM };
+        unsafe {
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT { format, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                colorContext: std::mem::ManuallyDrop::new(None),
+            };
+            self.dev.dc.CreateBitmap(D2D_SIZE_U { width, height }, pixels.map(|p| p.as_ptr() as _), width * bpp, &props)
         }
-        let src = self.bitmap(width, height, pixels)?;
-        if !self.space.is_scrgb() || matches!(colour, crate::imaging::Colour::Display) {
+    }
+
+    /// Copies rows `top..bottom` of `pixels` (the whole decode) into a `photo_source` bitmap.
+    pub fn photo_band(&self, bmp: &ID2D1Bitmap1, width: u32, pixels: &[u8], top: u32, bottom: u32, colour: &crate::imaging::Colour) -> Result<()> {
+        let stride = width * Self::photo_bpp(colour);
+        let r = D2D_RECT_U { left: 0, top, right: width, bottom };
+        unsafe { bmp.CopyFromMemory(Some(&r), pixels[(top * stride) as usize..].as_ptr() as _, stride) }
+    }
+
+    /// A `photo_source` bitmap made ready for the photo layer (`photo_bitmap`).
+    pub fn photo_finish(&self, src: ID2D1Bitmap1, width: u32, height: u32, colour: &crate::imaging::Colour) -> Result<ID2D1Bitmap1> {
+        if let crate::imaging::Colour::Linear { absolute, peak } = *colour {
+            return self.hdr_bitmap(src, width, height, absolute, peak);
+        }
+        if matches!(colour, crate::imaging::Colour::Display) {
+            return Ok(src);
+        }
+        if let Space::Icc(monitor) = &self.space {
+            // An SDR monitor with a profile: converted to it here, once, on the GPU (it was WIC's transform on the
+            // CPU in every decode: +16-39 ms for a screen-size one). A profile Direct2D won't take leaves the pixels
+            // as they are, as a failed CPU conversion did.
+            unsafe {
+                let dc = &self.dev.dc;
+                let Ok(to) = dc.CreateColorContext(D2D1_COLOR_SPACE_CUSTOM, Some(monitor)) else { return Ok(src) };
+                let fx = colour_manage(dc, &src.cast()?, &colour_context(dc, colour)?, &to, true)?;
+                let out = bake_as(dc, &fx.GetOutput()?, width, height, DXGI_FORMAT_B8G8R8A8_UNORM);
+                dc.SetDpi(self.dpi, self.dpi);
+                return out;
+            }
+        }
+        if !self.space.is_scrgb() {
             return Ok(src);
         }
         unsafe {
@@ -1550,17 +1599,9 @@ impl Gfx {
 
     /// An HDR decode (half floats, see imaging/hdr.rs) on the photo layer: SDR white lifted to the display's
     /// (unless the pixels are `absolute` scRGB), and tone-mapped down to the panel's peak when they go past it.
-    fn hdr_bitmap(&self, width: u32, height: u32, pixels: &[u8], absolute: bool, peak: f32) -> Result<ID2D1Bitmap1> {
+    fn hdr_bitmap(&self, src: ID2D1Bitmap1, width: u32, height: u32, absolute: bool, peak: f32) -> Result<ID2D1Bitmap1> {
         unsafe {
             let dc = &self.dev.dc;
-            let props = D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_R16G16B16A16_FLOAT, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-                dpiX: 96.0,
-                dpiY: 96.0,
-                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
-                colorContext: std::mem::ManuallyDrop::new(None),
-            };
-            let src = dc.CreateBitmap(D2D_SIZE_U { width, height }, Some(pixels.as_ptr() as _), width * 8, &props)?;
             if !self.space.is_scrgb() {
                 return Ok(src);
             }
@@ -2971,19 +3012,28 @@ fn colour_context(dc: &ID2D1DeviceContext, colour: &crate::imaging::Colour) -> R
     }
 }
 
-/// `src` (premultiplied, in `ctx`) into scRGB, SDR white at `white_scale` x scRGB 1.0. `premultiplied`: convert the
-/// colour under the alpha (photos); otherwise the values as they are (opaque images).
-fn to_scrgb(dc: &ID2D1DeviceContext, src: &ID2D1Image, ctx: &ID2D1ColorContext, white_scale: f32, premultiplied: bool) -> Result<ID2D1Effect> {
+/// `src` (premultiplied, in `from`) converted to `to`, at the best precision the GPU has. `premultiplied`: convert
+/// the colour under the alpha (photos); otherwise the values as they are (opaque images).
+fn colour_manage(dc: &ID2D1DeviceContext, src: &ID2D1Image, from: &ID2D1ColorContext, to: &ID2D1ColorContext, premultiplied: bool) -> Result<ID2D1Effect> {
     unsafe {
         let cm = dc.CreateEffect(&CLSID_D2D1ColorManagement)?;
         cm.SetInput(0, src, true);
-        set_interface(&cm, D2D1_COLORMANAGEMENT_PROP_SOURCE_COLOR_CONTEXT.0 as u32, ctx)?;
-        set_interface(&cm, D2D1_COLORMANAGEMENT_PROP_DESTINATION_COLOR_CONTEXT.0 as u32, &dc.CreateColorContext(D2D1_COLOR_SPACE_SCRGB, None)?)?;
+        set_interface(&cm, D2D1_COLORMANAGEMENT_PROP_SOURCE_COLOR_CONTEXT.0 as u32, from)?;
+        set_interface(&cm, D2D1_COLORMANAGEMENT_PROP_DESTINATION_COLOR_CONTEXT.0 as u32, to)?;
         let alpha = if premultiplied { D2D1_COLORMANAGEMENT_ALPHA_MODE_PREMULTIPLIED } else { D2D1_COLORMANAGEMENT_ALPHA_MODE_STRAIGHT };
         set_u32(&cm, D2D1_COLORMANAGEMENT_PROP_ALPHA_MODE.0 as u32, alpha.0 as u32)?;
         let best = dc.IsBufferPrecisionSupported(D2D1_BUFFER_PRECISION_32BPC_FLOAT).as_bool();
         let quality = if best { D2D1_COLORMANAGEMENT_QUALITY_BEST } else { D2D1_COLORMANAGEMENT_QUALITY_NORMAL };
         set_u32(&cm, D2D1_COLORMANAGEMENT_PROP_QUALITY.0 as u32, quality.0 as u32)?;
+        Ok(cm)
+    }
+}
+
+/// `src` (premultiplied, in `ctx`) into scRGB, SDR white at `white_scale` x scRGB 1.0. `premultiplied`: as
+/// `colour_manage`'s.
+fn to_scrgb(dc: &ID2D1DeviceContext, src: &ID2D1Image, ctx: &ID2D1ColorContext, white_scale: f32, premultiplied: bool) -> Result<ID2D1Effect> {
+    unsafe {
+        let cm = colour_manage(dc, src, ctx, &dc.CreateColorContext(D2D1_COLOR_SPACE_SCRGB, None)?, premultiplied)?;
         // SDR white up to the display's level. (The White Level Adjustment effect came out dividing where it
         // should multiply: everything sat at a quarter of its brightness at 160 nits.)
         scale_rgb(dc, &cm.GetOutput()?, white_scale)
@@ -3191,9 +3241,14 @@ fn shadow_square(radius: f32, sigma: f32, dark: f32) -> Option<(Vec<u8>, u32, u3
 }
 
 fn bake(dc: &ID2D1DeviceContext, image: &ID2D1Image, width: u32, height: u32) -> Result<ID2D1Bitmap1> {
+    bake_as(dc, image, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT)
+}
+
+/// `bake` into a bitmap of `format`.
+fn bake_as(dc: &ID2D1DeviceContext, image: &ID2D1Image, width: u32, height: u32, format: DXGI_FORMAT) -> Result<ID2D1Bitmap1> {
     unsafe {
         let props = D2D1_BITMAP_PROPERTIES1 {
-            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_R16G16B16A16_FLOAT, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            pixelFormat: D2D1_PIXEL_FORMAT { format, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
             dpiX: 96.0,
             dpiY: 96.0,
             bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,

@@ -1247,10 +1247,24 @@ impl App {
         });
     }
 
+    /// The current file's size and times from the folder listing (read with the directory, so no stat here), or
+    /// from the file system when it isn't listed yet.
+    fn listed_file_info(&mut self) {
+        let ft = |t: u64| FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
+        let listed = match (&self.viewer.listing, self.viewer.index, &self.viewer.current) {
+            (Some(l), Some(i), Some((p, stamp))) => l.images.get(i).filter(|e| &e.path == p && e.stamp == *stamp),
+            _ => None,
+        };
+        match listed {
+            Some(e) => self.info = Some(FileInfo { size: e.size, modified: ft(e.stamp), created: ft(e.created), accessed: ft(e.accessed) }),
+            None => self.read_file_info(),
+        }
+    }
+
     /// After every navigation: title, status-row file facts.
     fn current_changed(&mut self) {
         let Some(path) = self.current_path().map(Path::to_path_buf) else { return };
-        self.read_file_info();
+        self.listed_file_info();
         self.file_title(&path);
         // Looker View's home page lists it (browsing counts, not only explicit opens).
         self.note_recent(&path);
@@ -2072,7 +2086,7 @@ pub fn submit_launch(pool: &Pool, settings: &Settings, placement: &Placement, p:
     let stamp = crate::engine::stamp(p);
     let mut keys = Vec::new();
     if Viewer::uses_low_tier(sharp) && crate::engine::low_tier_pays(p) {
-        keys.push(Key::new(p, stamp, crate::engine::LOW));
+        keys.push(Key::new(p, stamp, crate::engine::low_for(sharp)));
     }
     keys.push(Key::new(p, stamp, sharp));
     for k in &keys {

@@ -1,3 +1,10 @@
+3.1.216.0 2026-12-15
+- While a photo is still loading, its thumbnail fills the window in its place, so you see the right picture straight away instead of the last one or a "Loading…" message.
+- Zooming a large photo to full size no longer makes the window stutter: the full-size picture is handed to the graphics card in small pieces while the screen-size one stays up.
+- On a monitor with a colour profile, photos are converted to it by the graphics card. Each photo used to spend up to 40 ms more on the processor before it could be shown.
+- When several photos finish loading at once, the one you're looking at appears first.
+- Various bug fixes.
+
 3.1.215.0 2026-12-15
 - A photo whose shape doesn't match the window is now decoded to fit the window rather than a square as wide as it. On a landscape screen a portrait photo has about a third of the pixels to decode and keep, so more photos fit in memory ahead of you.
 - iPhone HEIC photos shown at more than half their size decode about twice as fast.

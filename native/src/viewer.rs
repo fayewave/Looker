@@ -1,10 +1,11 @@
 //! What image is current, what is on screen, and which decodes run: the progressive loading of
 //! `ImageViewport.ShowAsync` / `DecodeStagesAsync` and the preload scheduler, minus the async.
 //!
-//! - Navigation never waits for a decode. The previous image stays up until the new one's first frame lands.
-//! - Two tiers: a `LOW_DIM` placeholder, then the viewport's sharp bucket swapped in over it (same native
-//!   size, so no zoom jump). When the sharp bucket is no bigger than the placeholder, or the format decodes whole
-//!   for a small box too (`engine::low_tier_pays`), there is one tier only.
+//! - Navigation never waits for a decode. The previous image stays up until the new one's first frame lands, or
+//!   its thumbnail (`App::decoding_stand_in`) as soon as there is one.
+//! - Two tiers: a placeholder (`engine::low_for`: half the sharp box, at most `LOW_DIM` long), then the viewport's
+//!   sharp bucket swapped in over it (same native size, so no zoom jump). When the sharp bucket is no bigger than
+//!   the placeholder, or the format decodes whole for a small box too (`engine::low_tier_pays`), there is one tier.
 //! - Burst coalescing: a navigation within 200 ms of the previous one (held key, wheel run) waits 50 ms before
 //!   its placeholder decode and 120 ms before its sharp one, so a run only pays for the images it stops on.
 //!   Cached frames still show at every step, and preloads are scheduled at once.
@@ -22,7 +23,7 @@ use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
 use crate::decode::{Decoded, Job, Pool, Priority};
-use crate::engine::{self, FULL, Key, LOW, LOW_DIM, Lru, Tier};
+use crate::engine::{self, FULL, Key, LOW_DIM, Lru, Tier};
 use crate::folder::Listing;
 use crate::format::Format;
 use crate::gfx::Gfx;
@@ -40,6 +41,8 @@ const STALE_MS: u32 = 400;
 const BURST_WINDOW: Duration = Duration::from_millis(200);
 const LOW_SETTLE: Duration = Duration::from_millis(50);
 const SHARP_SETTLE: Duration = Duration::from_millis(120);
+/// GPU upload time one WM_DECODED spends on preloads before handing the rest to the next message.
+const UPLOAD_BUDGET: Duration = Duration::from_millis(4);
 pub const DEFAULT_BUDGET: usize = 512 << 20;
 
 /// One decoded image on the GPU.
@@ -210,6 +213,8 @@ pub struct Viewer {
     cache: Lru<Key, Rc<Entry>>,
     /// Submitted and not yet back (queued or running).
     pending: HashSet<Key>,
+    /// Big decodes uploading a band per WM_DECODED (their keys stay in `pending` meanwhile).
+    staging: Vec<Staging>,
     /// Current-image requests waiting out a burst.
     deferred: Vec<(Key, Instant)>,
     /// The preload window last scheduled, for deciding whether a finished preload is still wanted.
@@ -244,6 +249,7 @@ impl Viewer {
             pool,
             cache: Lru::new(DEFAULT_BUDGET),
             pending: HashSet::new(),
+            staging: Vec::new(),
             deferred: Vec::new(),
             window: HashSet::new(),
             failed: HashMap::new(),
@@ -355,12 +361,12 @@ impl Viewer {
                 self.shown = Some(best.clone());
                 self.restart_animation();
             }
-            if !self.covers(&best) && !(best.animated() && best.key.bucket != LOW) {
+            if !self.covers(&best) && !(best.animated() && !engine::is_low(best.key.bucket)) {
                 self.request(Key::new(&path, stamp, self.sharp), if burst { SHARP_SETTLE } else { Duration::ZERO });
             }
         } else if self.error.is_none() {
             if Self::uses_low_tier(self.sharp) && engine::low_tier_pays(&path) {
-                self.request(Key::new(&path, stamp, LOW), if burst { LOW_SETTLE } else { Duration::ZERO });
+                self.request(Key::new(&path, stamp, engine::low_for(self.sharp)), if burst { LOW_SETTLE } else { Duration::ZERO });
             }
             self.request(Key::new(&path, stamp, self.sharp), if burst { SHARP_SETTLE } else { Duration::ZERO });
         }
@@ -530,7 +536,7 @@ impl Viewer {
     /// 256 px steps (or a square, after a zoom), so once the native size is known the real fit size decides: a
     /// 3:2 photo in a 2560 x 1355 viewport fits at 2033 px wide, so a 2048 x 2048 decode already covers it.
     fn covers(&self, e: &Entry) -> bool {
-        if e.key.bucket == LOW && Self::uses_low_tier(self.sharp) {
+        if engine::is_low(e.key.bucket) && Self::uses_low_tier(self.sharp) {
             return false;
         }
         if engine::holds(e.key.bucket, self.sharp) {
@@ -617,7 +623,7 @@ impl Viewer {
                 if e.cloud || self.failed.contains_key(&(e.path.clone(), e.stamp)) {
                     continue; // reading even the header of an online-only file downloads it
                 }
-                let bucket = if tier == Tier::Low && low_tier && engine::low_tier_pays(&e.path) { LOW } else { self.sharp };
+                let bucket = if tier == Tier::Low && low_tier && engine::low_tier_pays(&e.path) { engine::low_for(self.sharp) } else { self.sharp };
                 let k = Key::new(&e.path, e.stamp, bucket);
                 if !desired.contains(&k) {
                     desired.push(k);
@@ -637,7 +643,7 @@ impl Viewer {
             let covered = self
                 .cache
                 .values()
-                .any(|c| c.key.path == k.path && c.key.stamp == k.stamp && (engine::holds(c.key.bucket, k.bucket) || (k.bucket != LOW && self.covers(c))));
+                .any(|c| c.key.path == k.path && c.key.stamp == k.stamp && (engine::holds(c.key.bucket, k.bucket) || (!engine::is_low(k.bucket) && self.covers(c))));
             if !covered && !self.pending.contains(k) {
                 self.pending.insert(k.clone());
                 self.pool.submit(Job { key: k.clone(), priority: Priority::Preload });
@@ -665,7 +671,7 @@ impl Viewer {
                 let smaller = self
                     .cache
                     .values()
-                    .filter(|c| c.key.path == e.key.path && c.key.stamp == e.key.stamp && c.key.bucket != LOW && !c.animated())
+                    .filter(|c| c.key.path == e.key.path && c.key.stamp == e.key.stamp && !engine::is_low(c.key.bucket) && !c.animated())
                     .filter(|c| c.unit().0 + 1 >= needed && c.unit().0 < have)
                     .min_by_key(|c| c.unit().0)
                     .cloned();
@@ -693,9 +699,20 @@ impl Viewer {
 
     pub fn on_results(&mut self, gfx: Option<&Gfx>) -> Outcome {
         let mut out = Outcome::default();
-        for done in self.pool.take_results() {
-            self.pending.remove(&done.key);
+        // The current photo's results first; preloads only within `UPLOAD_BUDGET` per message, the rest go back for
+        // the next one (eight preloads landing together were one 20 ms frame).
+        let current = |d: &crate::decode::Done| self.current.as_ref().is_some_and(|(p, s)| *p == d.key.path && *s == d.key.stamp);
+        let mut results = self.pool.take_results();
+        results.sort_by_key(|d| !current(d));
+        let started = Instant::now();
+        let mut results = results.into_iter();
+        while let Some(done) = results.next() {
             let is_current = self.current.as_ref().is_some_and(|(p, s)| *p == done.key.path && *s == done.key.stamp);
+            if !is_current && started.elapsed() >= UPLOAD_BUDGET {
+                self.pool.put_back(std::iter::once(done).chain(results).collect());
+                break;
+            }
+            self.pending.remove(&done.key);
             match done.result {
                 // Decoded for the colour space before the last change: again, if it's still wanted.
                 Ok(img) if img.generation != self.pool.output().generation => {
@@ -708,6 +725,11 @@ impl Viewer {
                         continue; // left the window while decoding: not worth a GPU upload
                     }
                     let Some(g) = gfx else { continue };
+                    if img.frames.len() == 1 && img.frames[0].pixels.len() > STAGE_ABOVE && img.page_sizes.is_empty() {
+                        self.pending.insert(done.key.clone());
+                        self.staging.push(Staging { key: done.key, img, bmp: None, row: 0, bands: 0, slowest: 0.0 });
+                        continue;
+                    }
                     let t = crate::trace::perf_on().then(Instant::now);
                     let (w, h, n) = (img.width, img.height, img.frames.len());
                     let Some(entry) = upload(g, done.key.clone(), img) else { continue };
@@ -731,7 +753,66 @@ impl Viewer {
                 }
             }
         }
+        if let Some(g) = gfx {
+            out.merge(self.step_staging(g));
+        }
+        if !self.staging.is_empty() {
+            self.pool.put_back(Vec::new()); // another WM_DECODED for the next band
+        }
         out
+    }
+
+    /// Uploads the next band of the first big decode waiting (`Staging`); once it's all up, it goes in the cache
+    /// and, when it's the current photo's, on screen.
+    fn step_staging(&mut self, g: &Gfx) -> Outcome {
+        let generation = self.pool.output().generation;
+        let current = self.current.clone();
+        let is_current = |k: &Key| current.as_ref().is_some_and(|(p, s)| *p == k.path && *s == k.stamp);
+        // What's no longer wanted (moved away from, or for the colour space before the last change) stops here.
+        let (window, pending) = (&self.window, &mut self.pending);
+        let mut again = Vec::new();
+        self.staging.retain(|s| {
+            let keep = s.img.generation == generation && (is_current(&s.key) || window.contains(&s.key));
+            if !keep {
+                pending.remove(&s.key);
+                if is_current(&s.key) {
+                    again.push(s.key.clone());
+                }
+            }
+            keep
+        });
+        for k in again {
+            self.request(k, Duration::ZERO);
+        }
+        let Some(s) = self.staging.first_mut() else { return Outcome::default() };
+        let (w, h) = (s.img.width, s.img.height);
+        let t = Instant::now();
+        if s.bmp.is_none() {
+            s.bmp = g.photo_source(w, h, None, &s.img.colour).ok();
+        }
+        let rows = (STAGE_BAND / (w as usize * Gfx::photo_bpp(&s.img.colour) as usize)).max(1) as u32;
+        let bottom = (s.row + rows).min(h);
+        let ok = s.bmp.as_ref().is_some_and(|b| g.photo_band(b, w, &s.img.frames[0].pixels, s.row, bottom, &s.img.colour).is_ok());
+        s.row = bottom;
+        s.bands += 1;
+        s.slowest = s.slowest.max(t.elapsed().as_secs_f64() * 1e3);
+        if ok && bottom < h {
+            return Outcome::default();
+        }
+        let s = self.staging.remove(0);
+        self.pending.remove(&s.key);
+        let frame = s.bmp.filter(|_| ok).and_then(|b| g.photo_finish(b, w, h, &s.img.colour).ok());
+        let Some(frame) = frame else {
+            self.failed.insert((s.key.path.clone(), s.key.stamp), "Couldn't upload the picture".into());
+            return Outcome::default();
+        };
+        if crate::trace::perf_on() {
+            crate::trace::perf(format!("upload {w}x{h}x1 {} in {} bands, slowest {:.1} ms", if is_current(&s.key) { "current" } else { "preload" }, s.bands, s.slowest));
+        }
+        let delay = s.img.frames[0].delay_ms;
+        let entry = Rc::new(entry_of(g, s.key.clone(), s.img, vec![(frame, delay)]));
+        self.cache.insert(s.key.clone(), entry.clone(), entry.bytes());
+        if is_current(&s.key) { self.consider(entry) } else { Outcome::default() }
     }
 
     fn has_pending_for_current(&self) -> bool {
@@ -822,6 +903,10 @@ impl Viewer {
     /// Re-makes every bitmap on the new device (WARP to hardware). Entries that can't be are dropped and the
     /// current image is requested again.
     pub fn reupload(&mut self, gfx: &Gfx) {
+        for s in &mut self.staging {
+            s.bmp = None;
+            s.row = 0;
+        }
         let mut lost = Vec::new();
         let mut entries: Vec<Rc<Entry>> = self.cache.values().cloned().collect();
         if let Some(s) = &self.shown {
@@ -857,15 +942,37 @@ impl Viewer {
     }
 }
 
+/// A big still decode on its way to the GPU a band at a time (`Viewer::step_staging`): one `CreateBitmap` of a
+/// 24 MP photo at full size held the UI thread 25-35 ms, a 45 MP one twice that.
+struct Staging {
+    key: Key,
+    img: Decoded,
+    /// Made at the first band; None again after a device loss (and `row` back to 0).
+    bmp: Option<ID2D1Bitmap1>,
+    row: u32,
+    bands: u32,
+    slowest: f64,
+}
+
+/// Decodes bigger than this upload in bands.
+const STAGE_ABOVE: usize = 32 << 20;
+/// One band: ~2-3 ms of upload.
+const STAGE_BAND: usize = 8 << 20;
+
 fn upload(g: &Gfx, key: Key, img: Decoded) -> Option<Entry> {
     let mut frames = Vec::with_capacity(img.frames.len());
     for f in &img.frames {
         frames.push((g.photo_bitmap(img.width, img.height, &f.pixels, &img.colour).ok()?, f.delay_ms));
     }
+    Some(entry_of(g, key, img, frames))
+}
+
+/// The cache entry for a decode whose frames are on the GPU.
+fn entry_of(g: &Gfx, key: Key, img: Decoded, frames: Vec<(ID2D1Bitmap1, u32)>) -> Entry {
     let pixels = g.is_warp().then(|| img.frames.into_iter().map(|f| f.pixels).collect());
     let layout = (!img.page_sizes.is_empty()).then(|| Rc::new(Layout::compute(&img.page_sizes)));
     let slots = img.page_sizes.len();
-    Some(Entry {
+    Entry {
         key,
         frames: RefCell::new(frames),
         width: img.width,
@@ -884,5 +991,5 @@ fn upload(g: &Gfx, key: Key, img: Decoded) -> Option<Entry> {
         colour: img.colour,
         bpp: if g.space().is_scrgb() { 8 } else { 4 },
         generation: img.generation,
-    })
+    }
 }
