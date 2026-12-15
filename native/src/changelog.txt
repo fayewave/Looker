@@ -1,3 +1,10 @@
+3.1.215.0 2026-12-15
+- A photo whose shape doesn't match the window is now decoded to fit the window rather than a square as wide as it. On a landscape screen a portrait photo has about a third of the pixels to decode and keep, so more photos fit in memory ahead of you.
+- iPhone HEIC photos shown at more than half their size decode about twice as fast.
+- JPEGs that carry an sRGB colour profile, as most cameras and photo editors add, now open as fast as ones without. At full size that is up to five times faster.
+- PNG, TIFF, AVIF, JPEG XL and similar files are decoded once on the way in instead of twice, which leaves more of the processor for the photos after them.
+- After you zoom in to full size and back out, the photo is drawn from its screen-size copy again, and the memory used while decoding a photo is freed as soon as it's shown.
+
 3.1.214.0 2026-12-15
 - Ctrl+Shift+T reopens the tab you closed last, back where it was, as in a web browser. After Close other tabs it brings them all back, and the tab menu has a Reopen closed tab item too.
 - When you let go of a selection rectangle, it now fades away from the corner under the pointer to the corner across from it.

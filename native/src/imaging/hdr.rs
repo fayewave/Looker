@@ -258,6 +258,87 @@ pub fn icc_to_709(icc: &[u8]) -> Option<Matrix> {
     Some(mul(&invert(&SRGB_D50)?, &base))
 }
 
+/// Whether an ICC profile is sRGB in all but name: an RGB matrix/TRC profile with sRGB's colorants and its tone
+/// curve on all three channels (a table or a parametric curve), and no lookup tables. Converting from it to sRGB
+/// changes nothing, but cost WIC's colour transform 40 ms on a 24 MP JPEG fitted to the screen and 220 ms whole.
+pub fn icc_is_srgb(icc: &[u8]) -> bool {
+    let be32 = |i: usize| icc.get(i..i + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+    if icc.get(16..20) != Some(b"RGB ") {
+        return false;
+    }
+    let Some(m) = icc_to_709(icc) else { return false };
+    if m.iter().flatten().zip(IDENTITY.iter().flatten()).any(|(a, b)| (a - b).abs() > 0.003) {
+        return false;
+    }
+    let Some(count) = be32(128) else { return false };
+    let mut curves = 0;
+    for t in 0..count.min(64) as usize {
+        let at = 132 + t * 12;
+        let Some(sig) = icc.get(at..at + 4) else { return false };
+        match sig {
+            b"A2B0" | b"A2B1" | b"A2B2" | b"B2A0" | b"B2A1" | b"B2A2" => return false,
+            b"rTRC" | b"gTRC" | b"bTRC" => {
+                let (Some(off), Some(size)) = (be32(at + 4), be32(at + 8)) else { return false };
+                let Some(tag) = icc.get(off as usize..(off as usize).saturating_add(size as usize)) else { return false };
+                if !curve_is_srgb(tag) {
+                    return false;
+                }
+                curves += 1;
+            }
+            _ => {}
+        }
+    }
+    curves == 3
+}
+
+/// An ICC `curv` or `para` tag that follows the sRGB curve to within ~half an 8-bit step.
+fn curve_is_srgb(tag: &[u8]) -> bool {
+    let be16 = |i: usize| tag.get(i..i + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
+    let s15 = |i: usize| tag.get(i..i + 4).map(|b| i32::from_be_bytes([b[0], b[1], b[2], b[3]]) as f32 / 65536.0);
+    let eval: Box<dyn Fn(f32) -> f32> = match tag.get(..4) {
+        Some(b"curv") => {
+            let Some(n) = tag.get(8..12).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize) else { return false };
+            if n < 2 {
+                return false; // linear, or a plain gamma: not sRGB's curve
+            }
+            let Some(table) = (0..n).map(|i| be16(12 + i * 2).map(|v| v as f32 / 65535.0)).collect::<Option<Vec<f32>>>() else { return false };
+            Box::new(move |x| {
+                let p = x * (table.len() - 1) as f32;
+                let i = (p as usize).min(table.len() - 2);
+                table[i] + (table[i + 1] - table[i]) * (p - i as f32)
+            })
+        }
+        Some(b"para") => {
+            let Some(kind) = be16(8) else { return false };
+            let n = match kind {
+                0 => 1,
+                1 => 3,
+                2 => 4,
+                3 => 5,
+                4 => 7,
+                _ => return false,
+            };
+            let Some(p) = (0..n).map(|i| s15(12 + i * 4)).collect::<Option<Vec<f32>>>() else { return false };
+            Box::new(move |x| {
+                let pow = |v: f32| v.max(0.0).powf(p[0]);
+                match kind {
+                    0 => pow(x),
+                    1 => if x >= -p[2] / p[1] { pow(p[1] * x + p[2]) } else { 0.0 },
+                    2 => if x >= -p[2] / p[1] { pow(p[1] * x + p[2]) + p[3] } else { p[3] },
+                    3 => if x >= p[4] { pow(p[1] * x + p[2]) } else { p[3] * x },
+                    _ => if x >= p[4] { pow(p[1] * x + p[2]) + p[5] } else { p[3] * x + p[6] },
+                }
+            })
+        }
+        _ => return false,
+    };
+    (0..=32).all(|i| {
+        let x = i as f32 / 32.0;
+        let want = srgb_to_linear(x);
+        (eval(x) - want).abs() <= 0.001 + 0.01 * want
+    })
+}
+
 /// The sRGB transfer curve as a table over 8-bit values.
 pub fn srgb_table() -> [f32; 256] {
     std::array::from_fn(|i| srgb_to_linear(i as f32 / 255.0))
@@ -307,6 +388,35 @@ pub fn fit(rgb: Vec<[f32; 3]>, alpha: Option<Vec<f32>>, w: u32, h: u32, box_w: u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_srgb_profile_is_srgb_and_a_changed_one_is_not() {
+        let path = std::path::Path::new(&std::env::var("WINDIR").unwrap()).join(r"System32\spool\drivers\color\sRGB Color Space Profile.icm");
+        let Ok(icc) = std::fs::read(path) else { return };
+        assert!(icc_is_srgb(&icc));
+        // Its tone curves made a plain 2.2 gamma: not sRGB.
+        let mut gamma = icc.clone();
+        let be32 = |p: &[u8], i: usize| u32::from_be_bytes(p[i..i + 4].try_into().unwrap()) as usize;
+        for t in 0..be32(&icc, 128) {
+            let at = 132 + t * 12;
+            if matches!(&icc[at..at + 4], b"rTRC" | b"gTRC" | b"bTRC") {
+                let off = be32(&icc, at + 4);
+                gamma[off + 8..off + 12].copy_from_slice(&1u32.to_be_bytes());
+                gamma[off + 12..off + 14].copy_from_slice(&0x0233u16.to_be_bytes());
+            }
+        }
+        assert!(!icc_is_srgb(&gamma));
+        // Its red colorant moved: not sRGB.
+        let mut moved = icc.clone();
+        for t in 0..be32(&icc, 128) {
+            let at = 132 + t * 12;
+            if &icc[at..at + 4] == b"rXYZ" {
+                let off = be32(&icc, at + 4);
+                moved[off + 8..off + 12].copy_from_slice(&((0.46 * 65536.0) as i32).to_be_bytes());
+            }
+        }
+        assert!(!icc_is_srgb(&moved));
+    }
 
     #[test]
     fn pq_reference_points() {

@@ -77,7 +77,13 @@ unsafe fn color_profile(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode) -
         let mut contexts: Vec<Option<IWICColorContext>> = (0..count).map(|_| f.CreateColorContext().ok()).collect();
         frame.GetColorContexts(&mut contexts, &mut count).ok()?;
         let ctx = contexts.into_iter().flatten().next()?;
-        if ctx.GetType().ok()? == WICColorContextExifColorSpace && ctx.GetExifColorSpace().ok()? == 1 {
+        if ctx.GetType().ok()? == WICColorContextExifColorSpace {
+            return (ctx.GetExifColorSpace().ok()? != 1).then_some(ctx);
+        }
+        // An embedded sRGB profile (cameras, exports): nothing to convert either.
+        let mut bytes = vec![0u8; 16 << 10];
+        let mut n = 0u32;
+        if ctx.GetProfileBytes(&mut bytes, &mut n).is_ok() && super::hdr::icc_is_srgb(&bytes[..(n as usize).min(bytes.len())]) {
             return None;
         }
         Some(ctx)
@@ -401,7 +407,13 @@ fn decode_with(f: &IWICImagingFactory, source: &Source, box_w: u32, box_h: u32, 
             }
         }
         if sw != w || sh != h {
-            if let Some(pre) = prescale(f, &frame, w, h, sw, sh) {
+            // HEIF's own scaled decode (the HEVC/AV1 extensions' source transform) is quick to half size and below
+            // but slow above it: an iPhone photo to 1536 x 2048 took 425 ms, whole took 175. Above half, decode it
+            // whole once, as BGRA (cached in its own pixel format it took 423 ms), and scale that: 206 ms.
+            let heif = !from_preview && dec.GetContainerFormat().is_ok_and(|c| c == GUID_ContainerFormatHeif);
+            if heif && sw * 2 > w {
+                src = f.CreateBitmapFromSource(&convert(f, &src, &GUID_WICPixelFormat32bppBGRA)?, WICBitmapCacheOnLoad)?.into();
+            } else if let Some(pre) = prescale(f, &frame, w, h, sw, sh) {
                 src = pre;
             }
             let (mut pw, mut ph) = (0u32, 0u32);

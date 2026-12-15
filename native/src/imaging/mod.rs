@@ -354,6 +354,43 @@ mod tests {
         }
     }
 
+    /// Times screen decodes (plus the histogram the pool adds) of the files in `LOOKER_BENCH` (`;`-separated) for
+    /// each box in `LOOKER_BENCH_BOXES` (`2560x2560;2560x1536`): best of 5. Measures decode-path changes A/B.
+    /// `cargo test --profile fast decode_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn decode_bench() {
+        use windows::Win32::Graphics::Imaging::CLSID_WICImagingFactory2;
+        use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+        let f: IWICImagingFactory = unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            CoCreateInstance(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER).unwrap()
+        };
+        let files = std::env::var("LOOKER_BENCH").unwrap_or_default();
+        let boxes = std::env::var("LOOKER_BENCH_BOXES").unwrap_or_else(|_| "2560x2560".into());
+        let out = crate::colour::output(Space::Srgb);
+        for p in files.split(';').filter(|s| !s.is_empty()) {
+            for b in boxes.split(';') {
+                // A trailing `s` asks for the first frame only, as the placeholder tier does.
+                let (b, still) = b.strip_suffix('s').map_or((b, false), |b| (b, true));
+                let (w, h) = b.split_once('x').map(|(w, h)| (w.parse().unwrap(), h.parse().unwrap())).unwrap();
+                let (mut dec, mut hist, mut dims) = (f64::MAX, f64::MAX, (0, 0));
+                for _ in 0..5 {
+                    let t = std::time::Instant::now();
+                    let d = decode_for_screen(&f, Path::new(p), w, h, still, &out).unwrap();
+                    dec = dec.min(t.elapsed().as_secs_f64() * 1e3);
+                    let t = std::time::Instant::now();
+                    std::hint::black_box(crate::metadata::Histogram::of(&d.frames[0].pixels));
+                    hist = hist.min(t.elapsed().as_secs_f64() * 1e3);
+                    dims = (d.width, d.height);
+                }
+                let name = Path::new(p).file_name().unwrap().to_string_lossy().into_owned();
+                let s = if still { "s" } else { " " };
+                println!("{name:<36} box {w:>5}x{h:<5}{s} -> {:>5}x{:<5} decode {dec:7.1} ms  histogram {hist:5.2} ms", dims.0, dims.1);
+            }
+        }
+    }
+
     /// Decodes every file in `Pictures\Looker Test Photos` (written by scripts/New-TestImages.ps1 plus the
     /// real RAW/HEIC samples) and prints what each became. `cargo test --release -- --ignored --nocapture`
     #[test]

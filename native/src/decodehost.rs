@@ -93,6 +93,8 @@ struct Hosts {
     idle: Vec<Host>,
     /// Idle plus busy plus starting.
     alive: usize,
+    /// Urgent checkouts waiting for a host (`URGENT`).
+    urgent_waiting: usize,
 }
 
 struct Set {
@@ -116,7 +118,7 @@ fn set(kind: Kind) -> &'static Set {
         // waveform.
         Kind::Media => (&MEDIA, 8),
     };
-    cell.get_or_init(|| Set { kind, max, hosts: Mutex::new(Hosts { idle: Vec::new(), alive: 0 }), freed: Condvar::new() })
+    cell.get_or_init(|| Set { kind, max, hosts: Mutex::new(Hosts { idle: Vec::new(), alive: 0, urgent_waiting: 0 }), freed: Condvar::new() })
 }
 
 /// Jobs go through hosts (they started, or haven't been tried).
@@ -390,7 +392,12 @@ fn run<T>(
                     busy_end(id);
                     return match read(&answer[1..], &host.child) {
                         Some(t) => {
-                            checkin(set, host);
+                            // Its pixels are copied out: the host lets their section go now, not at its next job.
+                            if wire::write_frame(&mut host.stdin, &request(wire::RELEASE, 0, &|_| {})).is_ok() {
+                                checkin(set, host);
+                            } else {
+                                discard(set, host);
+                            }
                             Ok(t)
                         }
                         // Garbled: something's wrong with that host.
@@ -760,9 +767,25 @@ fn cover_here(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     Ok((d.width, d.height, px))
 }
 
+thread_local! {
+    /// This thread is decoding the image on screen (`decode` with `urgent`): it gets the next free host first.
+    static URGENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The calling thread's host jobs are for the image on screen from now on (or not): decode.rs, per job.
+pub fn set_urgent(on: bool) {
+    URGENT.with(|u| u.set(on));
+}
+
 fn checkout(set: &'static Set) -> Option<Host> {
+    let urgent = URGENT.with(|u| u.get());
     let mut h = set.hosts.lock().unwrap();
     loop {
+        // While the image on screen waits for a host, preloads, metadata and thumbnails wait behind it.
+        if !urgent && h.urgent_waiting > 0 {
+            h = set.freed.wait(h).unwrap();
+            continue;
+        }
         while let Some(mut host) = h.idle.pop() {
             if host.child.try_wait().is_ok_and(|s| s.is_none()) {
                 return Some(host);
@@ -779,25 +802,34 @@ fn checkout(set: &'static Set) -> Option<Host> {
             if host.is_none() {
                 let mut h = set.hosts.lock().unwrap();
                 h.alive -= 1;
-                set.freed.notify_one();
+                set.freed.notify_all();
             }
             return host;
         }
-        h = set.freed.wait(h).unwrap();
+        if urgent {
+            h.urgent_waiting += 1;
+            h = set.freed.wait(h).unwrap();
+            h.urgent_waiting -= 1;
+            if h.urgent_waiting == 0 {
+                set.freed.notify_all(); // the others may go again
+            }
+        } else {
+            h = set.freed.wait(h).unwrap();
+        }
     }
 }
 
 fn checkin(set: &Set, mut host: Host) {
     host.idle_since = Instant::now();
     set.hosts.lock().unwrap().idle.push(host);
-    set.freed.notify_one();
+    set.freed.notify_all();
 }
 
 fn discard(set: &Set, mut host: Host) {
     let _ = host.child.kill();
     let _ = host.child.wait();
     set.hosts.lock().unwrap().alive -= 1;
-    set.freed.notify_one();
+    set.freed.notify_all();
 }
 
 fn spawn(kind: Kind) -> Option<Host> {
@@ -983,6 +1015,9 @@ pub fn host_main(sta: bool) {
         }
         let mut r = wire::R(&frame);
         let (Some(kind), Some(cancel)) = (r.u8(), r.u64()) else { break };
+        if kind == wire::RELEASE {
+            continue; // (the section went above)
+        }
         // Playback's sessions (mediahost.rs) answer call by call until closed.
         if kind == crate::mediahost::SESSION_VIDEO || kind == crate::mediahost::SESSION_AUDIO || kind == crate::mediahost::SESSION_WARM || kind == crate::subshost::SESSION_SUBS {
             if kind == crate::subshost::SESSION_SUBS {
@@ -1263,6 +1298,9 @@ pub(crate) mod wire {
     pub const DIMS: u8 = 11;
     pub const ICON: u8 = 12;
     pub const COVER: u8 = 13;
+    /// No answer: Looker has copied the last answer's pixels, so the host closes their section now rather than at
+    /// its next job (an idle host held its last decode, up to ~1 GB after a full-size one).
+    pub const RELEASE: u8 = 22;
 
     const MAX: usize = 256 << 20;
 

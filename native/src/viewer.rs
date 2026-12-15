@@ -3,7 +3,8 @@
 //!
 //! - Navigation never waits for a decode. The previous image stays up until the new one's first frame lands.
 //! - Two tiers: a `LOW_DIM` placeholder, then the viewport's sharp bucket swapped in over it (same native
-//!   size, so no zoom jump). When the sharp bucket is no bigger than the placeholder, there is one tier only.
+//!   size, so no zoom jump). When the sharp bucket is no bigger than the placeholder, or the format decodes whole
+//!   for a small box too (`engine::low_tier_pays`), there is one tier only.
 //! - Burst coalescing: a navigation within 200 ms of the previous one (held key, wheel run) waits 50 ms before
 //!   its placeholder decode and 120 ms before its sharp one, so a run only pays for the images it stops on.
 //!   Cached frames still show at every step, and preloads are scheduled at once.
@@ -74,6 +75,11 @@ pub struct Entry {
 impl Entry {
     pub fn animated(&self) -> bool {
         self.frames.borrow().len() > 1
+    }
+
+    /// How sharp a decode is, for picking the best of a file's: its pixel count (a document's first page).
+    fn pixels(&self) -> u64 {
+        self.width as u64 * self.height as u64
     }
 
     /// Its colours lie between black and SDR white (see `Gfx::draw_photo`): sRGB, or already in the monitor's
@@ -265,17 +271,18 @@ impl Viewer {
     /// The viewport changed size or DPI: the sharp tier follows it.
     pub fn set_fit_box(&mut self, w: u32, h: u32) {
         self.fit_box = (w, h);
-        self.sharp = engine::bucket_for(w.max(h));
+        self.sharp = engine::bucket_box(w, h);
     }
 
     /// The sharp bucket for a fit box, as `main` predicts it before the window exists.
     pub fn sharp_bucket_for(w: u32, h: u32) -> i32 {
-        engine::bucket_for(w.max(h))
+        engine::bucket_box(w, h)
     }
 
     /// Whether a placeholder tier is worth decoding: only when the sharp one is bigger than it.
     pub fn uses_low_tier(sharp: i32) -> bool {
-        sharp > engine::bucket_for(LOW_DIM)
+        let (w, h) = engine::box_for(sharp);
+        w.max(h) > LOW_DIM
     }
 
     /// The shown entry when it is the current image (not the previous one still on screen).
@@ -296,7 +303,7 @@ impl Viewer {
     /// render is on its way (a zoom upgrade doesn't flash white pages).
     pub fn page_stand_in(&self, path: &Path, stamp: u64, i: usize) -> Option<ID2D1Bitmap1> {
         let mut tiers: Vec<&Rc<Entry>> = self.cache.values().filter(|e| e.key.path == path && e.key.stamp == stamp).collect();
-        tiers.sort_by_key(|e| std::cmp::Reverse(e.key.bucket));
+        tiers.sort_by(|a, b| b.page_scale.total_cmp(&a.page_scale));
         tiers.into_iter().find_map(|e| e.page_bitmap(i))
     }
 
@@ -352,7 +359,7 @@ impl Viewer {
                 self.request(Key::new(&path, stamp, self.sharp), if burst { SHARP_SETTLE } else { Duration::ZERO });
             }
         } else if self.error.is_none() {
-            if Self::uses_low_tier(self.sharp) {
+            if Self::uses_low_tier(self.sharp) && engine::low_tier_pays(&path) {
                 self.request(Key::new(&path, stamp, LOW), if burst { LOW_SETTLE } else { Duration::ZERO });
             }
             self.request(Key::new(&path, stamp, self.sharp), if burst { SHARP_SETTLE } else { Duration::ZERO });
@@ -519,14 +526,14 @@ impl Viewer {
         Removed::Current(self.show_index(j, gfx))
     }
 
-    /// Whether a sharp decode is already enough for this viewport. The bucket is sized for the viewport's long
-    /// edge whatever the image's shape, so once the native size is known the real fit size decides: a 3:2
-    /// photo in a 2560 x 1355 viewport fits at 2033 px wide, so a 2048 decode already covers it.
+    /// Whether a sharp decode is already enough for this viewport. A bucket's box is the viewport's rounded up to
+    /// 256 px steps (or a square, after a zoom), so once the native size is known the real fit size decides: a
+    /// 3:2 photo in a 2560 x 1355 viewport fits at 2033 px wide, so a 2048 x 2048 decode already covers it.
     fn covers(&self, e: &Entry) -> bool {
         if e.key.bucket == LOW && Self::uses_low_tier(self.sharp) {
             return false;
         }
-        if e.key.bucket == FULL || e.key.bucket >= self.sharp {
+        if engine::holds(e.key.bucket, self.sharp) {
             return true;
         }
         let (bw, bh) = self.fit_box;
@@ -549,10 +556,10 @@ impl Viewer {
     fn best_cached(&mut self, path: &Path, stamp: u64) -> Option<Rc<Entry>> {
         let best = self
             .cache
-            .keys()
-            .filter(|k| k.path == path && k.stamp == stamp)
-            .max_by_key(|k| k.bucket)
-            .cloned()?;
+            .values()
+            .filter(|e| e.key.path == path && e.key.stamp == stamp)
+            .max_by_key(|e| e.pixels())
+            .map(|e| e.key.clone())?;
         self.cache.get(&best).cloned()
     }
 
@@ -610,7 +617,7 @@ impl Viewer {
                 if e.cloud || self.failed.contains_key(&(e.path.clone(), e.stamp)) {
                     continue; // reading even the header of an online-only file downloads it
                 }
-                let bucket = if tier == Tier::Low && low_tier { LOW } else { self.sharp };
+                let bucket = if tier == Tier::Low && low_tier && engine::low_tier_pays(&e.path) { LOW } else { self.sharp };
                 let k = Key::new(&e.path, e.stamp, bucket);
                 if !desired.contains(&k) {
                     desired.push(k);
@@ -630,7 +637,7 @@ impl Viewer {
             let covered = self
                 .cache
                 .values()
-                .any(|c| c.key.path == k.path && c.key.stamp == k.stamp && (c.key.bucket >= k.bucket || (k.bucket != LOW && self.covers(c))));
+                .any(|c| c.key.path == k.path && c.key.stamp == k.stamp && (engine::holds(c.key.bucket, k.bucket) || (k.bucket != LOW && self.covers(c))));
             if !covered && !self.pending.contains(k) {
                 self.pending.insert(k.clone());
                 self.pool.submit(Job { key: k.clone(), priority: Priority::Preload });
@@ -651,10 +658,26 @@ impl Viewer {
         let cap = if e.vector { VECTOR_MAX_EDGE } else { native };
         let needed = needed.min(cap).min(max);
         if have + 1 >= needed {
+            // Zoomed back out from a much bigger decode (full size after a look at actual pixels): the smallest
+            // cached one that still covers the view draws instead, a quarter of the pixels or less to scale down
+            // every frame. The big one stays cached for the next zoom in.
+            if have >= needed.max(1) * 2 {
+                let smaller = self
+                    .cache
+                    .values()
+                    .filter(|c| c.key.path == e.key.path && c.key.stamp == e.key.stamp && c.key.bucket != LOW && !c.animated())
+                    .filter(|c| c.unit().0 + 1 >= needed && c.unit().0 < have)
+                    .min_by_key(|c| c.unit().0)
+                    .cloned();
+                if let Some(s) = smaller {
+                    self.shown = Some(s);
+                    return Outcome { redraw: true, ..Default::default() };
+                }
+            }
             return Outcome::default();
         }
         let bucket = if !e.vector && needed * 10 >= native * 7 && native <= max { FULL } else { engine::bucket_for(needed) };
-        if bucket <= e.key.bucket {
+        if engine::holds(e.key.bucket, bucket) {
             return Outcome::default();
         }
         let key = Key::new(&e.key.path, e.key.stamp, bucket);
@@ -685,7 +708,13 @@ impl Viewer {
                         continue; // left the window while decoding: not worth a GPU upload
                     }
                     let Some(g) = gfx else { continue };
+                    let t = crate::trace::perf_on().then(Instant::now);
+                    let (w, h, n) = (img.width, img.height, img.frames.len());
                     let Some(entry) = upload(g, done.key.clone(), img) else { continue };
+                    if let Some(t) = t {
+                        let ms = t.elapsed().as_secs_f64() * 1e3;
+                        crate::trace::perf(format!("upload {w}x{h}x{n} {} in {ms:.1} ms", if is_current { "current" } else { "preload" }));
+                    }
                     let entry = Rc::new(entry);
                     self.cache.insert(done.key.clone(), entry.clone(), entry.bytes());
                     if is_current {
@@ -722,7 +751,7 @@ impl Viewer {
             }
             // A decode for the colour space the window moved to replaces the one up at any size: the old one's
             // bitmaps are in the previous space (scRGB values on an 8-bit target clip the light tones).
-            Some(s) if entry.key.bucket > s.key.bucket || entry.generation != s.generation || (entry.animated() && !s.animated()) => {
+            Some(s) if entry.pixels() > s.pixels() || entry.generation != s.generation || (entry.animated() && !s.animated()) => {
                 let became_animated = entry.animated() && !s.animated();
                 self.shown = Some(entry);
                 if became_animated {

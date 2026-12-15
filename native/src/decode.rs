@@ -183,11 +183,12 @@ impl Pool {
                 }
             };
             let name = job.key.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            crate::trace::mark(format!("decode start {name} bucket={} {:?}", job.key.bucket, job.priority));
             let (bw, bh) = engine::box_for(job.key.bucket);
+            crate::trace::mark(format!("decode start {name} box={bw}x{bh}{} {:?}", if job.key.bucket == engine::LOW { " (low)" } else { "" }, job.priority));
             // The placeholder tier is a still first frame, even for an animation.
             let still = job.key.bucket == engine::LOW;
             // In a decode host (decodehost.rs: a crash there takes only that file), else here.
+            crate::decodehost::set_urgent(job.priority == Priority::Current);
             let hosted = crate::decodehost::decode(&job.key.path, job.key.stamp, bw, bh, still, &self.output());
             let result = hosted.unwrap_or_else(|| match &factory {
                 Some(f) => crate::imaging::decode_for_screen(f, &job.key.path, bw, bh, still, &self.output()),

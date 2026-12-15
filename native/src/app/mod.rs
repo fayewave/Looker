@@ -2071,7 +2071,7 @@ pub fn submit_launch(pool: &Pool, settings: &Settings, placement: &Placement, p:
     let sharp = Viewer::sharp_bucket_for(bw, bh);
     let stamp = crate::engine::stamp(p);
     let mut keys = Vec::new();
-    if Viewer::uses_low_tier(sharp) {
+    if Viewer::uses_low_tier(sharp) && crate::engine::low_tier_pays(p) {
         keys.push(Key::new(p, stamp, crate::engine::LOW));
     }
     keys.push(Key::new(p, stamp, sharp));
