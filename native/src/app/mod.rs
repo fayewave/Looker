@@ -269,6 +269,10 @@ enum Hit {
     PageCard,
     PageNav(u8),
     PageNavOn(u8),
+    /// The Settings sidebar's search box, its clear button, and a result section's "Open" button (by `Section::ALL` place).
+    FindBox,
+    FindClear,
+    FindOpen(u8),
     PageClose,
     PageThumb,
     /// A settings row's card (the nth drawn): only for its hover highlight, under the row's own controls.

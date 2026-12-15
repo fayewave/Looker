@@ -515,6 +515,8 @@ impl App {
                             | Hit::BatchButton(_)
                             | Hit::DialogFieldClear
                             | Hit::PageNav(_)
+                            | Hit::FindClear
+                            | Hit::FindOpen(_)
                             | Hit::PageClose
                             | Hit::Combo(_)
                             | Hit::Toggle(_)
@@ -635,6 +637,19 @@ impl App {
                     if h == Some(Hit::MenuField) {
                         self.field_press(x, false);
                         return Some(LRESULT(0));
+                    }
+                    // Settings' search box takes the keys and the caret where it's pressed; a press anywhere else on the card
+                    // takes the keys away (its clear button keeps them).
+                    if self.page_open() {
+                        match h {
+                            Some(Hit::FindBox) => {
+                                self.set_find_focus(true);
+                                self.field_press(x, false);
+                                return Some(LRESULT(0));
+                            }
+                            Some(Hit::FindClear) => {}
+                            _ => self.set_find_focus(false),
+                        }
                     }
                     // The command palette has every press while it's open: its box takes the caret.
                     if self.palette.is_some() {
@@ -919,6 +934,8 @@ impl App {
                             Some(Hit::CrumbMore) => self.open_crumb_menu(),
                             Some(Hit::PageClose) => self.close_page(),
                             Some(Hit::PageNav(i)) => self.page_section(i as usize),
+                            Some(Hit::FindClear) => self.find_clear(),
+                            Some(Hit::FindOpen(i)) => self.find_open(i as usize),
                             Some(Hit::ThemeChip(i)) => self.pick_theme(i as usize),
                             Some(Hit::Combo(s)) => self.open_combo(s),
                             Some(Hit::Toggle(s) | Hit::ProStar(s)) => self.toggle_setting(s),
@@ -1612,6 +1629,14 @@ impl App {
                     }
                     // A page has the keyboard to itself: Escape closes it, nothing else reaches the viewer.
                     if self.page_open() {
+                        // Its search box first, while it has the keys; Ctrl+F gives it them.
+                        if self.find_focused() && self.menu.is_none() && self.find_key(vk, shift, ctrl) {
+                            return Some(LRESULT(0));
+                        }
+                        if vk == VK_F && ctrl && !shift {
+                            self.set_find_focus(true);
+                            return Some(LRESULT(0));
+                        }
                         if vk == VK_ESCAPE || (vk == VK_OEM_COMMA && ctrl) {
                             self.close_page();
                         }
@@ -1809,6 +1834,8 @@ impl App {
                         self.palette_char(wp.0 as u16);
                     } else if self.batch.is_some() {
                         self.batch_char(wp.0 as u16);
+                    } else if self.find_char(wp.0 as u16) {
+                        // Settings' search box took it (typing anywhere on Settings searches).
                     } else if self.filter_menu_char(wp.0 as u16) {
                         // The filter menu's search box took it.
                     } else if self.doc_find_focused() && self.menu.is_none() {

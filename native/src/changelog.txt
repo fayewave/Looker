@@ -1,3 +1,7 @@
+3.1.201.0 2026-12-15
+- Settings has a search box at the top of its sidebar. Type what you're looking for and every matching setting shows with its control, so you can change it right there. Typing anywhere in Settings starts a search too.
+- Switching between sections in Settings is instant, without a fade.
+
 3.1.200.0 2026-12-15
 - Settings > Explorer has one Looker Pro badge beside its title instead of a star on every row. Click it to see what Looker Pro adds.
 - The Looker Pro features you don't switch on or off, such as split panes and batch rename, are now tiles at the bottom of Explorer.

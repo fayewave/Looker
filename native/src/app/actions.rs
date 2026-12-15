@@ -363,6 +363,9 @@ impl App {
         if self.dialog.is_some() {
             return self.dialog.as_mut().and_then(|(_, d)| d.field.as_mut());
         }
+        if self.find_focused() {
+            return self.page.as_mut().map(|p| &mut p.find);
+        }
         if self.info_editing() {
             return self.info_field_mut();
         }
@@ -391,6 +394,9 @@ impl App {
         }
         if self.dialog.is_some() {
             return self.hits.rect_of(Hit::DialogField);
+        }
+        if self.find_focused() {
+            return self.page.as_ref().map(|p| p.find_rect);
         }
         if self.info_editing() {
             return self.hits.rect_of(Hit::InfoField);
@@ -443,6 +449,8 @@ impl App {
             self.batch_field()
         } else if self.dialog.is_some() {
             self.dialog.as_mut().filter(|(_, d)| d.field_focused()).and_then(|(_, d)| d.field.as_mut())
+        } else if self.find_focused() {
+            self.page.as_mut().map(|p| &mut p.find)
         } else if self.info_editing() {
             self.info_field_mut()
         } else if self.doc_find_focused() {
@@ -474,6 +482,9 @@ impl App {
             self.palette_changed();
             if self.doc_find_focused() {
                 self.doc_find_changed();
+            }
+            if self.find_focused() {
+                self.find_changed();
             }
         }
         self.restart_caret();
@@ -542,7 +553,9 @@ impl App {
         let Some(r) = self.active_field_rect() else { return };
         let Some(g) = self.gfx.take() else { return };
         let filter_menu = self.filter_menu_open();
+        let find = self.find_focused();
         let with_clear = match &mut self.dialog {
+            None if find => false,
             None if self.batch.is_some() || self.palette.is_some() || filter_menu => false,
             Some((_, d)) => {
                 let wc = d.field_focused() && d.field.as_ref().is_some_and(|f| !f.edit.units().is_empty());

@@ -503,6 +503,9 @@ impl App {
                 _ => named(self, "Next"),
             },
             Hit::PageLink(super::page::link::BACK) => Info::button("Back to About"),
+            Hit::FindBox => Info::edit("Search settings", self.page.as_ref().map(|p| p.find.edit.text()).unwrap_or_default()),
+            Hit::FindClear => Info::button("Clear the search"),
+            Hit::FindOpen(_) => Info::button(inside()),
             Hit::PageLink(super::page::link::PRO_BADGE) => Info::button("Looker Pro").help("See what Looker Pro adds"),
             Hit::PageLink(_) | Hit::PickerDone | Hit::PickerCancel | Hit::HomeFile | Hit::HomeFolder | Hit::RecentClear | Hit::DefaultHint | Hit::GetExtension | Hit::ArchiveBack | Hit::ArchiveForward | Hit::ArchiveUp | Hit::ArchiveExtractAll | Hit::ArchiveExtractTo | Hit::ArchiveCancel | Hit::AudioClear | Hit::RipCancel | Hit::ExtractCancel | Hit::PasteCancel | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::PathClear | Hit::ExplorerFilterClear | Hit::DialogFieldClear => {
                 let fallback = match h {

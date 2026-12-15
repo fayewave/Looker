@@ -3,7 +3,7 @@
 //! Viewer, Video and audio, Explorer, About, and Looker Pro as a card at its foot: the settings redesign);
 //! the picked section's title and a line about it, then its rows in groups under headings, each row a
 //! label with a hint under it (wrapped, never cut short) and its control at the right, a hairline between the rows
-//! of a group (`Rows::band`). A new section fades in with its rows rising 10 px;
+//! of a group (`Rows::band`). A new section shows at once (no fade since 2026-12-15);
 //! the rows scroll on a spring when they don't fit. Every control applies the moment it changes; there is no
 //! Save. Escape, the close button, Ctrl+, or a press outside the card puts it away.
 //!
@@ -50,11 +50,13 @@ const PANE_HEAD: f32 = 84.0;
 /// The head of a section with no line under its title: Looker Pro and About, whose titles are their wordmarks.
 const PANE_HEAD_BARE: f32 = 64.0;
 /// Where the sidebar's sections start, under its title.
-const NAV_TOP: f32 = 64.0;
+const NAV_TOP: f32 = 100.0;
 /// The Looker Pro card at the sidebar's foot.
 const PRO_CARD_H: f32 = 52.0;
 /// How many releases About shows (its "See every release" opens them all).
 const ABOUT_RELEASES: usize = 3;
+/// The sections a search looks through, in the sidebar's order (not Looker Pro's page: its cards are what it offers).
+const SEARCHED: [Section; 6] = [Section::General, Section::Appearance, Section::Viewer, Section::Video, Section::Explorer, Section::About];
 /// A row's label and hint stop this far short of the right edge: the room for its control (a drop-down is 200).
 const CONTROL_ROOM: f32 = 224.0;
 /// The slideshow's choices, in seconds (a value set otherwise shows among them too).
@@ -250,6 +252,11 @@ pub(super) mod link {
 pub(super) struct Page {
     /// False while it fades away (it takes no input then).
     pub open: bool,
+    /// The sidebar's search box (the settings redesign, stage 3): its text, whether it has the keys,
+    /// and where its text was drawn (for the caret under a press).
+    pub(super) find: crate::ui::TextField,
+    pub(super) find_focus: bool,
+    pub(super) find_rect: D2D_RECT_F,
     /// Opened from a dialog (the Looker Pro offer's Get Looker Pro): its blur and dim start full, taking over from
     /// the dialog's dim, instead of easing in from nothing (the backdrop cleared for a few frames
     /// and blurred again). Until it closes.
@@ -320,7 +327,15 @@ impl Page {
             draft: None,
             cards: Vec::new(),
             notes: None,
+            find: crate::ui::TextField::new(crate::textedit::TextEdit::new("")),
+            find_focus: false,
+            find_rect: D2D_RECT_F::default(),
         }
+    }
+
+    /// Settings shows a search's results (the sidebar's box has words in it).
+    pub fn searching(&self) -> bool {
+        self.mode == Mode::Settings && !self.find.edit.text().trim().is_empty()
     }
 
     /// The Subtitle styles card.
@@ -411,9 +426,91 @@ pub(super) struct Rows {
     pub(super) prev: Option<(f32, D2D1_COLOR_F)>,
     /// Where the rows began (a heading there has no room above it).
     pub(super) top: f32,
+    /// The section whose rows these are (a search's results run through several).
+    pub(super) section: Section,
+    /// Searching (the sidebar's box): only the rows that match are laid out, under their section's name.
+    pub(super) find: Option<Find>,
+}
+
+/// A search through the settings (the settings redesign, stage 3). Every section's page draws its
+/// rows as always; a row that doesn't match goes to `LIMBO`, outside the view, so its control draws there unseen and
+/// its hits are clipped away. A section's name heads its first match (`heads`, drawn by `App::find_heads`).
+pub(super) struct Find {
+    /// The words typed, lower-cased: a row matches when each is in its label, hint or `keys`.
+    pub(super) words: Vec<String>,
+    /// More words for the next row only (`Rows::keys`): what people might call it.
+    pub(super) keys: &'static str,
+    /// The section's name is still to be drawn above its first match.
+    pub(super) head_due: bool,
+    pub(super) heads: Vec<(Section, D2D_RECT_F)>,
+    pub(super) found: usize,
+}
+
+/// Where a row that doesn't match a search is put: far above anything shown.
+const LIMBO: f32 = -1.0e6;
+
+impl Find {
+    pub(super) fn new(query: &str) -> Find {
+        Find { words: query.to_lowercase().split_whitespace().map(str::to_string).collect(), keys: "", head_due: false, heads: Vec::new(), found: 0 }
+    }
+
+    /// Every word typed is somewhere in `label`, `hint` or the row's keys.
+    fn matches(&self, label: &str, hint: &str) -> bool {
+        let hay = format!("{label} {hint} {}", self.keys).to_lowercase();
+        self.words.iter().all(|w| hay.contains(w.as_str()))
+    }
 }
 
 impl Rows {
+    /// Searching: only matches are laid out.
+    pub(super) fn searching(&self) -> bool {
+        self.find.is_some()
+    }
+
+    /// More words the next row is found by in a search (Interface size by "zoom", say).
+    pub(super) fn keys(&mut self, keys: &'static str) {
+        if let Some(f) = &mut self.find {
+            f.keys = keys;
+        }
+    }
+
+    /// A search's results move on to `sec`'s rows: its name heads its first match.
+    pub(super) fn begin_section(&mut self, sec: Section) {
+        self.end_group();
+        self.section = sec;
+        if let Some(f) = &mut self.find {
+            f.head_due = true;
+        }
+    }
+
+    /// Whether a row with `label` and `hint` is laid out: always, unless a search leaves it out. The first match of a
+    /// section gets the room for its name above it.
+    pub(super) fn admit(&mut self, g: &Gfx, label: &str, hint: &str) -> bool {
+        let Some(f) = &mut self.find else { return true };
+        let hit = f.matches(label, hint);
+        f.keys = "";
+        if !hit {
+            return false;
+        }
+        f.found += 1;
+        if std::mem::take(&mut f.head_due) {
+            let sec = self.section;
+            self.end_group();
+            self.y += if self.y - self.top < 0.5 { 0.0 } else { 18.0 };
+            let r = rect(self.x, g.snap(self.y), self.w, crate::gfx::tsr(20.0));
+            if let Some(f) = &mut self.find {
+                f.heads.push((sec, r));
+            }
+            self.y += crate::gfx::tsr(24.0);
+        }
+        true
+    }
+
+    /// Where a row a search leaves out is put (its control draws there, out of sight).
+    fn limbo(&self, h: f32) -> D2D_RECT_F {
+        rect(self.x + ROW_CARD_PAD, LIMBO, self.w - ROW_CARD_PAD * 2.0, h.max(40.0))
+    }
+
     /// A row's band in a group (2026-12-15, the settings redesign: rows in a group share one card, a hairline
     /// between them, where each was a card of its own). Rows one under the other join: the band above had its
     /// bottom corners rounded (it might have been the last), so they're filled square now, and this one's top is
@@ -446,6 +543,9 @@ impl Rows {
     /// A row on an accent-tinted card of its own, an icon on a tile before its label and hint (General's Default
     /// file viewer: the settings redesign). Returns the row as `row` does, for its button.
     pub(super) fn feature(&mut self, g: &Gfx, icon: u16, label: &str, hint: &str) -> D2D_RECT_F {
+        if !self.admit(g, label, hint) {
+            return self.limbo(56.0);
+        }
         const TILE: f32 = 36.0;
         const TILE_GAP: f32 = 14.0;
         self.end_group();
@@ -505,6 +605,9 @@ impl Rows {
     /// `row_room` with its label and hint at `alpha` (a locked Looker Pro setting's are dimmed). Each row is a card
     /// of its own (they were split by dividers); the rect returned is inside its padding.
     fn row_text(&mut self, g: &Gfx, label: &str, hint: &str, room: f32, extra: f32, alpha: f32) -> D2D_RECT_F {
+        if !self.admit(g, label, hint) {
+            return self.limbo(crate::gfx::tsr(ROW_H));
+        }
         let t = theme::raised();
         let inner_w = self.w - ROW_CARD_PAD * 2.0;
         // The label and hint run up to the control's room; a long hint wraps and the row grows (they were cut
@@ -545,11 +648,18 @@ impl Rows {
     /// Room between groups of rows; the next row starts a new group.
     pub(super) fn gap(&mut self) {
         self.end_group();
+        if self.searching() {
+            return;
+        }
         self.y += GROUP_GAP;
     }
 
     /// A group's heading over its rows. Returns its line (for a link at its right).
     pub(super) fn heading(&mut self, g: &Gfx, text: &str) -> D2D_RECT_F {
+        // A search's results are headed by their sections' names instead (`admit`).
+        if self.searching() {
+            return self.limbo(20.0);
+        }
         self.end_group();
         // Room above it, but not at the top of the page (the section's line is above it there).
         self.y += if self.y - self.top < 0.5 { 0.0 } else { 18.0 };
@@ -562,6 +672,9 @@ impl Rows {
     /// Wrapped small text in the label colour, under the rows.
     pub(super) fn note(&mut self, g: &Gfx, text: &str) {
         self.end_group();
+        if self.searching() {
+            return;
+        }
         let h = g.measure_height(&wide(text), &g.fonts.caption_wrap, self.w - 4.0).ceil();
         g.text(&wide(text), &g.fonts.caption_wrap, rect(self.x + 2.0, self.y + 10.0, self.w - 4.0, h), rgb(theme::raised().label), Align::Left);
         self.y += h + 14.0;
@@ -595,7 +708,7 @@ impl App {
         let cards = self.page.as_ref().map(|p| p.cards.clone()).unwrap_or_default();
         let over = if open && self.menu.is_none() && inside(&view) { cards.iter().position(inside) } else { None };
         let lit = (0..cards.len().min(256)).map(|i| self.fades.hover(Hit::SettingCard(i as u8), over == Some(i))).collect();
-        Rows { x, w, y, cards: Vec::new(), lit, prev: None, top: y }
+        Rows { x, w, y, cards: Vec::new(), lit, prev: None, top: y, section: Section::General, find: None }
     }
 
     /// After the rows drew: their cards kept for the next frame, and each a hit under the rows' own (added since
@@ -737,17 +850,127 @@ impl App {
         self.show_section(sec);
     }
 
-    /// Settings switches to `sec`, its rows fading in.
-    fn show_section(&mut self, sec: Section) {
-        // (No wave when Looker Pro's row is clicked: 2026-11-20. It plays when something else opens the page.)
-        if self.page.as_ref().is_some_and(|p| p.mode == Mode::Settings && p.section != sec) && self.page_settled() {
-            self.begin_switch_fade();
+    /// `sec`'s rows (`rows` laid out by its page).
+    fn section_rows(&mut self, g: &Gfx, rows: &mut Rows, sec: Section, shown: D2D_RECT_F, open: bool) {
+        match sec {
+            Section::General => self.page_general(g, rows, open),
+            Section::Explorer => self.page_explorer(g, rows, open),
+            Section::Viewer => self.page_viewer(g, rows, open),
+            Section::Video => self.page_video(g, rows, open),
+            Section::Appearance => self.page_appearance(g, rows, open),
+            Section::Pro => self.page_pro(g, rows, open),
+            Section::About => self.page_about(g, rows, open),
+            Section::WhatsNew => self.page_whats_new(g, rows, shown, usize::MAX),
         }
+    }
+
+    /// A search's section names over their matches, each with a button that opens the section (and ends the search).
+    fn find_heads(&mut self, g: &Gfx, rows: &Rows, open: bool) {
+        let Some(f) = &rows.find else { return };
+        for &(sec, r) in &f.heads {
+            ui::section(g, sec.label(), rect(r.left + 2.0, r.top, r.right - r.left - 2.0, r.bottom - r.top));
+            let i = Section::ALL.iter().position(|s| *s == sec).unwrap_or(0);
+            self.heading_link(g, r, &format!("Open {}", sec.label()), Hit::FindOpen(i as u8), open);
+        }
+    }
+
+    /// The search box has the keys (Settings is up, nothing over it).
+    pub(super) fn find_focused(&self) -> bool {
+        self.dialog.is_none() && self.page.as_ref().is_some_and(|p| p.open && p.mode == Mode::Settings && p.find_focus)
+    }
+
+    /// Gives the search box the keys, or takes them away (a press anywhere else on the card).
+    pub(super) fn set_find_focus(&mut self, on: bool) {
+        let Some(p) = &mut self.page else { return };
+        if p.find_focus != on {
+            p.find_focus = on;
+            self.invalidate();
+        }
+        if on {
+            self.restart_caret();
+        }
+    }
+
+    /// A typed character while Settings is up: it goes into the search box, which takes the keys if it hadn't them
+    /// (typing anywhere on Settings searches). False when Settings isn't up to take it.
+    pub(super) fn find_char(&mut self, unit: u16) -> bool {
+        if !self.page.as_ref().is_some_and(|p| p.open && p.mode == Mode::Settings) || self.dialog.is_some() || self.menu.is_some() {
+            return false;
+        }
+        // Enter, Escape, Backspace and the other control characters are the keys' (`find_key`).
+        if unit < 32 || unit == 127 {
+            return true;
+        }
+        self.set_find_focus(true);
         if let Some(p) = &mut self.page {
+            p.find.edit.type_unit(unit);
+        }
+        self.find_changed();
+        self.restart_caret();
+        true
+    }
+
+    /// A key while the search box has the keys: Escape clears it, and when it's empty lets it go (the next Escape
+    /// closes Settings); the rest edit the text. True when it used the key.
+    pub(super) fn find_key(&mut self, vk: VIRTUAL_KEY, shift: bool, ctrl: bool) -> bool {
+        if vk == VK_ESCAPE {
+            if self.page.as_ref().is_some_and(|p| !p.find.edit.text().is_empty()) {
+                self.find_clear();
+            } else {
+                self.set_find_focus(false);
+            }
+            return true;
+        }
+        if matches!(vk, VK_RETURN | VK_TAB) {
+            return true;
+        }
+        self.field_key(vk, shift, ctrl)
+    }
+
+    /// The search's words changed: its results start from the top.
+    pub(super) fn find_changed(&mut self) {
+        if let Some(p) = &mut self.page {
+            p.target = 0.0;
+            p.pos = 0.0;
+            p.vel = 0.0;
+        }
+        self.close_menu();
+        self.invalidate();
+    }
+
+    /// The search box's clear button: back to the section that was showing, the box keeping the keys.
+    pub(super) fn find_clear(&mut self) {
+        if let Some(p) = &mut self.page {
+            p.find.edit.clear();
+        }
+        self.set_find_focus(true);
+        self.find_changed();
+    }
+
+    /// A result's "Open" button: its section, the search over.
+    pub(super) fn find_open(&mut self, i: usize) {
+        if let Some(&sec) = Section::ALL.get(i) {
+            self.show_section(sec);
+        }
+    }
+
+    /// Settings switches to `sec` (at once, ending any search).
+    fn show_section(&mut self, sec: Section) {
+        // Picking a section ends a search (its results showed every section's).
+        let searched = self.page.as_ref().is_some_and(|p| p.searching());
+        if let Some(p) = &mut self.page {
+            p.find.edit.clear();
+            p.find_focus = false;
+        }
+        // (No wave when Looker Pro's row is clicked: 2026-11-20. It plays when something else opens the page.)
+        // One section gives way to another at once, with no fade (they faded out and in); coming
+        // back from the Subtitle styles card still fades in.
+        if let Some(p) = &mut self.page {
+            let swapped = p.mode != Mode::Settings;
             p.mode = Mode::Settings;
-            if p.section != sec {
+            if p.section != sec || searched {
                 p.section = sec;
-                p.switched = Instant::now();
+                p.switched = if swapped { Instant::now() } else { Instant::now() - std::time::Duration::from_secs(1) };
                 p.target = 0.0;
                 p.pos = 0.0;
                 p.vel = 0.0;
@@ -1243,7 +1466,44 @@ impl App {
         let t = theme::raised();
         g.fill(rect(side.right, side.top + 1.0, g.px(), side.bottom - side.top - 2.0), rgb(t.divider));
         g.text(&wide("Settings"), &g.fonts.page_title, rect(side.left + 22.0, side.top + 18.0, SIDEBAR_W - 34.0, 28.0), rgb(t.text), Align::Left);
-        let current = self.page.as_ref().map(|p| p.section.nav());
+        // The search box under the title (the settings redesign, stage 3): a well with the magnifier
+        // in it, the accent ring while it has the keys, a clear button once it has words.
+        {
+            let bx = rect(side.left + 12.0, side.top + 56.0, SIDEBAR_W - 24.0, 32.0);
+            let focused = self.find_focused();
+            if open {
+                self.hits.add(Hit::FindBox, bx);
+            }
+            let hov = self.state(Hit::FindBox, open).hover;
+            g.fill_round(bx, ui::CONTROL_R, ui::field_fill(t, if focused { 0.0 } else { hov }));
+            ui::field_ring(g, bx, ui::CONTROL_R, if focused { 1.0 } else { 0.0 });
+            g.text(&[0xE721], &g.fonts.body_icons, rect(bx.left + 4.0, bx.top, 24.0, 32.0), rgb(t.icon), Align::Center);
+            let empty = self.page.as_ref().is_none_or(|p| p.find.edit.units().is_empty());
+            let tr = rect(bx.left + 24.0, bx.top, bx.right - bx.left - if empty { 28.0 } else { 52.0 }, 32.0);
+            if !empty {
+                let c = rect(bx.right - 28.0, bx.top + 4.0, 24.0, 24.0);
+                if open {
+                    self.hits.add(Hit::FindClear, c);
+                }
+                let st = self.state(Hit::FindClear, open);
+                let fg = ui::button_frame(g, c, ui::Kind::Subtle, &st);
+                g.text(&[0xE894], &g.fonts.small_icons, c, fg, Align::Center);
+            }
+            if let Some(p) = &mut self.page {
+                p.find_rect = tr;
+                let caret = p.find.draw_text(g, tr, t, focused, None);
+                if focused {
+                    self.caret_rect = caret;
+                }
+            }
+            if empty {
+                // A little right of the caret, as the command palette's hint.
+                let ph = rect(tr.left + ui::FIELD_PAD + 2.0, bx.top, tr.right - tr.left - ui::FIELD_PAD - 2.0, 32.0);
+                ui::label(g, "Search settings", &g.fonts.body, ph, theme::mix(t.placeholder, t.field, 0.35), Align::Left);
+            }
+        }
+        // No section is lit while a search shows results from all of them.
+        let current = self.page.as_ref().filter(|p| !p.searching()).map(|p| p.section.nav());
         let mut y = side.top + NAV_TOP;
         let mut beam_animates = false;
         for (i, sec) in Section::ALL.into_iter().enumerate() {
@@ -1320,6 +1580,8 @@ impl App {
         let Some(p) = &self.page else { return false };
         let t = theme::raised();
         let section = p.section;
+        // Words in the sidebar's search box: their matches from every section, in place of a section's rows.
+        let query = p.searching().then(|| p.find.edit.text().trim().to_string());
         let e = motion::switch_in(p.switched);
         let off = (p.pos / g.px()).round() * g.px();
         self.switch_fade_column(g, pane);
@@ -1328,7 +1590,11 @@ impl App {
         let head = rect(x, pane.top + 18.0, w, 28.0);
         // Looker Pro's title is its wordmark, PRO lit by the beam (here in the head row beside the
         // close button, as every section's title, not at the top of the scrolling page). It fades with the page.
-        if section == Section::Pro {
+        if let Some(q) = &query {
+            g.push_fade(e, 1.0, 0.0, 0.0);
+            g.text(&wide(&format!("Results for \u{201C}{q}\u{201D}")), &g.fonts.page_title, rect(head.left, head.top, head.right - head.left - 40.0, head.bottom - head.top), rgb(t.text), Align::Left);
+            g.pop_fade();
+        } else if section == Section::Pro {
             if let Some((bmp, mask, share, ink)) = self.pro_head_mark(g) {
                 let size = unsafe { bmp.GetPixelSize() };
                 let k = 96.0 / g.dpi;
@@ -1390,7 +1656,7 @@ impl App {
             }
             g.pop_fade();
         }
-        let blurb = section.blurb();
+        let blurb = if query.is_some() { "" } else { section.blurb() };
         if !blurb.is_empty() {
             g.push_fade(e, 1.0, 0.0, 0.0);
             g.text(&wide(blurb), &g.fonts.caption, rect(x, head.bottom + 2.0, w - 40.0, crate::gfx::tsr(18.0)), rgb(t.label), Align::Left);
@@ -1404,7 +1670,7 @@ impl App {
         let fg = ui::button_frame(g, close, ui::Kind::Subtle, &st);
         g.text(&[0xE8BB], &g.fonts.small_icons, close, fg, Align::Center);
 
-        let view = D2D_RECT_F { left: pane.left, top: pane.top + if section.blurb().is_empty() { PANE_HEAD_BARE } else { PANE_HEAD }, right: pane.right, bottom: pane.bottom - 12.0 };
+        let view = D2D_RECT_F { left: pane.left, top: pane.top + if query.is_none() && section.blurb().is_empty() { PANE_HEAD_BARE } else { PANE_HEAD }, right: pane.right, bottom: pane.bottom - 12.0 };
         let room = 0.0;
         // The rows run on to the card's bottom edge as they scroll (cut off 12 above it, they ended
         // in a hard line); the scroll range and scrollbar keep `view`, so the last row still ends clear of the edge.
@@ -1412,21 +1678,39 @@ impl App {
         g.push_clip(shown);
         g.push_fade(e, 1.0, 0.0, 0.0);
         let mut rows = self.settings_rows(x, w, view.top - off, D2D_RECT_F { top: view.top, ..shown }, open);
+        rows.section = section;
         let hits_at = self.hits.len();
-        match section {
-            Section::General => self.page_general(g, &mut rows, open),
-            Section::Explorer => self.page_explorer(g, &mut rows, open),
-            Section::Viewer => self.page_viewer(g, &mut rows, open),
-            Section::Video => self.page_video(g, &mut rows, open),
-            Section::Appearance => self.page_appearance(g, &mut rows, open),
-            Section::Pro => self.page_pro(g, &mut rows, open),
-            Section::About => self.page_about(g, &mut rows, open),
-            Section::WhatsNew => self.page_whats_new(g, &mut rows, shown, usize::MAX),
+        if let Some(q) = &query {
+            rows.find = Some(Find::new(q));
+            for sec in SEARCHED {
+                rows.begin_section(sec);
+                self.section_rows(g, &mut rows, sec, shown, open);
+            }
+            rows.end_group();
+            self.find_heads(g, &rows, open);
+            if rows.find.as_ref().is_some_and(|f| f.found == 0) {
+                let none = "No settings match. Try fewer letters, or another word for it.";
+                g.text(&wide(none), &g.fonts.caption, rect(x + 2.0, rows.y, w - 4.0, crate::gfx::tsr(18.0)), rgb(t.label), Align::Left);
+                rows.y += crate::gfx::tsr(18.0);
+            }
+        } else {
+            self.section_rows(g, &mut rows, section, shown, open);
         }
         self.keep_cards(&mut rows, hits_at, open);
         self.hits.clip_since(hits_at, D2D_RECT_F { top: view.top, ..shown });
         g.pop_fade();
         g.pop_clip();
+        // A search's line under its title: how much it found, known once the rows are laid out.
+        if let Some((n, k)) = rows.find.as_ref().filter(|f| f.found > 0).map(|f| (f.found, f.heads.len())) {
+            let line = format!(
+                "{n} setting{} in {k} section{}. Change {} here, or open a section to see the settings around {}.",
+                if n == 1 { "" } else { "s" },
+                if k == 1 { "" } else { "s" },
+                if n == 1 { "it" } else { "them" },
+                if n == 1 { "it" } else { "them" }
+            );
+            g.text(&wide(&line), &g.fonts.caption, rect(x, head.bottom + 2.0, w - 40.0, crate::gfx::tsr(18.0)), rgb(t.label), Align::Left);
+        }
         let used = rows.y + off - view.top + 16.0;
         let Some(p) = &mut self.page else { return false };
         p.content_h = used;
@@ -1465,6 +1749,7 @@ impl App {
 
     fn page_general(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
         // What most people open Settings for, on a card of its own at the top (the settings redesign).
+        rows.keys("default app open with photos viewer");
         let r = rows.feature(g, 0xE91B, "Default file viewer", "Open files in Looker when you double-click them in File Explorer");
         // The page's main button.
         self.text_button(g, r, "Set as default", Hit::PageLink(link::DEFAULT_APP), ui::Kind::Accent, open);
@@ -1475,6 +1760,7 @@ impl App {
         self.switch(g, r, Setting::Recents, self.settings.recents_enabled, open);
         // Advanced's rows: it was a section of its own until the redesign.
         rows.heading(g, "Memory and troubleshooting");
+        rows.keys("cache ram");
         let r = rows.row(g, "Memory for photos", "Keeps photos you've opened ready, so going back is instant");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Cache, open);
         let r = rows.button_row(g, "Logs", "Helpful when reporting a problem. For support, email hello@veil.page");
@@ -1587,6 +1873,7 @@ impl App {
     fn page_appearance(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
         rows.heading(g, "Theme");
         // VEIL's screenshot app's: one theme, or (matching Windows) one for when Windows is dark and one for when it's light.
+        rows.keys("dark mode light mode");
         let r = rows.switch_row(g, "Match Windows Theme","Switch between a dark and a light theme when Windows does");
         self.switch(g, r, Setting::ThemeFollow, self.settings.theme_follow, open);
         if self.settings.theme_follow {
@@ -1597,11 +1884,14 @@ impl App {
         }
         // No accent choice in Looker Explorer: Blue always (settings.rs).
         rows.heading(g, "Size and backdrop");
+        rows.keys("font bigger smaller larger zoom scale");
         let r = rows.row_room(g, "Text size", "", 144.0, 0.0);
         self.text_size_stepper(g, right_part(r, 120.0, 30.0), open);
+        rows.keys("bigger smaller larger zoom scale dpi");
         let r = rows.row_room(g, "Interface size", "", 144.0, 0.0);
         self.ui_scale_stepper(g, right_part(r, 120.0, 30.0), open);
         // A switch since 3.1.41.0: Acrylic was the drop-down's only choice besides Off.
+        rows.keys("transparency transparent blur backdrop mica");
         let r = rows.switch_row(g, "Acrylic background", "Blurs whatever is behind the window");
         self.switch(g, r, Setting::Backdrop, self.settings.backdrop == settings::Backdrop::Acrylic, open);
     }
@@ -1624,6 +1914,9 @@ impl App {
         let w = ((inner_w - GAP * (n - 1.0)) / n).floor().clamp(72.0, 88.0);
         let per = (((inner_w + GAP) / (w + GAP)).floor() as usize).max(1);
         let lines = tiles.len().div_ceil(per).max(1);
+        // In a search the tiles are found by the themes' names, under a label saying what they are.
+        let label = if label.is_empty() && rows.searching() { "Theme" } else { label };
+        rows.keys("dark light midnight darkroom paper colours");
         let r = rows.row_with(g, label, "", lines as f32 * (w + GAP) - GAP);
         let chosen = shown_theme(match side {
             CHIPS_DARK => self.settings.theme_dark,
@@ -1687,6 +1980,7 @@ impl App {
             UpdateStatus::Failed => "Couldn't install the update",
             UpdateStatus::Unknown => "Couldn't check for updates",
         };
+        rows.keys("updates");
         let r = rows.row(g, &format!("Version {} \u{00B7} {}", env!("LOOKER_VERSION"), std::env::consts::ARCH), status);
         let idle = !matches!(self.update, UpdateStatus::Checking | UpdateStatus::Installing);
         // The page's main button.
@@ -1712,10 +2006,13 @@ impl App {
         self.page_updates(g, rows, open);
         // What's New's latest releases, every one a click away (it was a section of its own until the settings
         // redesign).
-        let head = rows.heading(g, "What's New");
-        self.heading_link(g, head, "See every release", Hit::PageLink(link::WHATS_NEW), open);
-        let all = D2D_RECT_F { left: f32::MIN, top: f32::MIN, right: f32::MAX, bottom: f32::MAX };
-        self.page_whats_new(g, rows, all, ABOUT_RELEASES);
+        // Not in a search (its rows are settings, not news).
+        if !rows.searching() {
+            let head = rows.heading(g, "What's New");
+            self.heading_link(g, head, "See every release", Hit::PageLink(link::WHATS_NEW), open);
+            let all = D2D_RECT_F { left: f32::MIN, top: f32::MIN, right: f32::MAX, bottom: f32::MAX };
+            self.page_whats_new(g, rows, all, ABOUT_RELEASES);
+        }
         rows.heading(g, "Help and links");
         let r = rows.button_row(g, "Support", "Questions, problems or ideas: email hello@veil.page");
         self.text_button(g, r, "Email", Hit::PageLink(link::SUPPORT), ui::Kind::Standard, open);
@@ -1725,7 +2022,10 @@ impl App {
         self.text_button(g, r, "View licences", Hit::PageLink(link::LICENCES), ui::Kind::Standard, open);
         // Every component Build-Codecs ships (its codecs\licenses folder), with the font (2026-11-13).
         rows.note(g, "Inter (SIL Open Font License); Lucide (ISC) for the icons; libheif, libde265, dav1d and libavif for HEIC and AVIF; LibRaw, Little CMS and JasPer for camera RAW; FFmpeg, mpg123, libogg, libvorbis and liblc3 for video and sound; libass, FreeType, HarfBuzz, FriBidi, libaribcaption and libzvbi for subtitles; libopenmpt, FluidSynth and the GeneralUser GS sound bank for music files; libarchive, zlib, bzip2, liblzma, LZ4 and Zstandard for archives; libraries.dev's border-beam and distortion-waves (MIT, Jakub Antalik) for the beam and the wave. Portions of this software are copyright \u{00A9} The FreeType Project (www.freetype.org).");
-        // VEIL's lockup at the foot, a link to veil.page: dimmed, full on hover.
+        // VEIL's lockup at the foot, a link to veil.page: dimmed, full on hover. Not in a search.
+        if rows.searching() {
+            return;
+        }
         rows.y += 28.0;
         if let Some(bmp) = self.veil_lockup(g) {
             let size = unsafe { bmp.GetPixelSize() };
@@ -1946,7 +2246,7 @@ impl App {
     /// off and faded, the text dimmed, and the row offers Pro (`toggle_setting`).
     pub(super) fn pro_switch(&mut self, g: &Gfx, rows: &mut Rows, label: &str, hint: &str, which: Setting, on: bool, open: bool) {
         let locked = !crate::licence::pro();
-        let star = self.page.as_ref().is_none_or(|p| p.section != Section::Explorer);
+        let star = rows.section != Section::Explorer;
         // Locked, the whole row lights up under the pointer: its text, switch and star come up from
         // dimmed. Read before the row draws (the hover is last frame's, as every control's).
         let hov = if locked { self.state(Hit::Toggle(which), open).hover.max(self.state(Hit::ProStar(which), open).hover) } else { 0.0 };
@@ -2005,12 +2305,23 @@ impl App {
         let inner = tw - PAD * 2.0;
         let line = crate::gfx::tsr(19.0);
         let hint_h: Vec<f32> = SHOWCASE.iter().map(|f| g.measure_height(&wide(f.hint), &g.fonts.caption_wrap, inner).ceil()).collect();
-        for (line_at, chunk) in SHOWCASE.chunks(cols).enumerate() {
-            let first = line_at * cols;
-            let h = g.snap(PAD + ICON + 10.0 + line + chunk.iter().enumerate().map(|(j, _)| hint_h[first + j]).fold(0.0, f32::max) + PAD - 2.0);
+        // A search shows the tiles it finds (the first making room for Explorer's name above them).
+        let tiles: Vec<usize> = (0..SHOWCASE.len()).filter(|&i| rows.find.as_ref().is_none_or(|f| f.matches(SHOWCASE[i].label, SHOWCASE[i].hint))).collect();
+        if tiles.is_empty() {
+            return;
+        }
+        if rows.searching() {
+            let first = &SHOWCASE[tiles[0]];
+            rows.admit(g, first.label, first.hint);
+            if let Some(f) = &mut rows.find {
+                f.found += tiles.len() - 1;
+            }
+        }
+        for chunk in tiles.chunks(cols) {
+            let h = g.snap(PAD + ICON + 10.0 + line + chunk.iter().map(|&i| hint_h[i]).fold(0.0, f32::max) + PAD - 2.0);
             let top = g.snap(rows.y);
-            for (j, f) in chunk.iter().enumerate() {
-                let i = first + j;
+            for (j, &i) in chunk.iter().enumerate() {
+                let f = &SHOWCASE[i];
                 let which = Setting::Showcase(i as u8);
                 let card = rect(g.snap(rows.x + (tw + GAP) * j as f32), top, tw, h);
                 let lit = rows.lit.get(rows.cards.len()).copied().unwrap_or(0.0);
