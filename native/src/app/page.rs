@@ -396,6 +396,13 @@ fn slideshow_stepped(v: u32, n: i32) -> u32 {
     SLIDESHOW_STEPS[i.clamp(0, last) as usize]
 }
 
+/// What Settings' kept blur was drawn under (`Gfx::backdrop_kept`): the settings as saved, and the theme in use.
+/// A theme pick is saved before `apply_theme` draws one last frame in the old theme for its fade: keyed by the
+/// saves alone, that frame's blur was kept, the old colours behind the card for a second.
+fn backdrop_keep_key() -> u64 {
+    (settings::saves() << 8) | theme::id() as u64
+}
+
 /// The double-click drop-downs' choices.
 const DBL_ZOOM: &str = "Zoom to 100% and back";
 const DBL_FULL: &str = "Full screen";
@@ -1429,7 +1436,7 @@ impl App {
     pub(super) fn page_covers(&self, g: &Gfx) -> bool {
         let Some(p) = &self.page else { return false };
         let back = if p.held && p.open { 1.0 } else { p.shown.value(Instant::now())[0] };
-        p.open && back >= 1.0 && g.backdrop_kept(BACKDROP_BLUR, settings::saves())
+        p.open && back >= 1.0 && g.backdrop_kept(BACKDROP_BLUR, backdrop_keep_key())
     }
 
     /// Draws the card (and the blur and dim behind it) over everything drawn so far. True while something on
@@ -1451,7 +1458,7 @@ impl App {
         let (w, h) = self.size_dip();
         let window = rect(0.0, 0.0, w, h);
         // Open and still, the blur is kept for the frames after (`page_covers`).
-        let keep = (open && back >= 1.0).then(settings::saves);
+        let keep = (open && back >= 1.0).then(backdrop_keep_key);
         g.blur_backdrop(BACKDROP_BLUR * back, keep);
         g.fill(window, gfx::rgba(0x000000, 0.5 * back));
         let body = rect(0.0, TITLE_H, w, h - TITLE_H);
