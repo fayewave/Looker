@@ -403,7 +403,7 @@ fn choices(s: &Settings, which: Setting) -> (Vec<String>, usize) {
         // The folder by its name once one is chosen; picking it again chooses another.
         Setting::StartAt => {
             let folder = s.start_folder.as_deref().map_or_else(|| "A folder you choose\u{2026}".to_string(), crate::explorer::folder_name);
-            (vec!["The last folder you were in".into(), "This PC".into(), folder], settings::StartAt::ALL.iter().position(|a| *a == s.start_at).unwrap_or(0))
+            (vec!["Last used folder".into(), "This PC".into(), folder], settings::StartAt::ALL.iter().position(|a| *a == s.start_at).unwrap_or(0))
         }
         Setting::Cache => (
             owned(&["128 MB", "256 MB", "512 MB", "1 GB", "2 GB"]),
@@ -1754,7 +1754,7 @@ impl App {
         let r = rows.row(g, "New windows and tabs open to", folder.as_deref().unwrap_or(""));
         self.combo(g, right_part(r, 220.0, 30.0), Setting::StartAt, open);
         rows.keys("restore session tabs panes");
-        let r = rows.switch_row(g, "Reopen your tabs from last time", "");
+        let r = rows.switch_row(g, "Reopen last used tabs", "");
         self.switch(g, r, Setting::RestoreTabs, self.settings.restore_tabs, open);
         let r = rows.switch_row(g, "Remember window size and position", "");
         self.switch(g, r, Setting::Window, self.settings.remember_window, open);
@@ -1766,7 +1766,7 @@ impl App {
         self.text_button(g, r, "Clear", Hit::PageLink(link::CLEAR_HISTORY), ui::Kind::Standard, open);
         rows.heading(g, "Deleting");
         rows.keys("delete confirm recycle bin ask");
-        let r = rows.switch_row(g, "Ask before moving files to the Recycle Bin", "Deleting files for good always asks");
+        let r = rows.switch_row(g, "Ask before moving files to the Recycle Bin", "");
         self.switch(g, r, Setting::ConfirmRecycle, self.settings.confirm_recycle, open);
     }
 
