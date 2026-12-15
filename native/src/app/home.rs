@@ -92,6 +92,7 @@ impl App {
         unsafe {
             let _ = SetWindowTextW(self.hwnd, w!("Looker"));
         }
+        self.title_shown = "Looker".to_string();
         self.invalidate();
     }
 

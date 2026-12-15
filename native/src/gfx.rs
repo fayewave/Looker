@@ -282,6 +282,8 @@ pub struct Fonts {
 enum LayoutKind {
     Plain,
     Tabular,
+    /// A text box's line (`layout`): vertically centred, for its caret and hit-testing.
+    Field,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -311,6 +313,21 @@ struct LayoutEntry {
 const LAYOUT_KEEP: u64 = 600;
 const LAYOUT_SWEEP: u64 = 120;
 const LAYOUT_CAP: usize = 20_000;
+
+/// `Gfx::frost`'s copy of what's under a floating bar, with the crop and blur effects that read it and the brush
+/// they paint with: made with the copy and only set again per bar (the explorer's three bars a frame each made two
+/// effects and a brush). Each bar's brush is drawn before the next bar's `frost` (its Flush) changes them.
+struct FrostCopy {
+    tex: ID3D11Texture2D,
+    /// Width and height grown to the largest bar asked for, and the format.
+    size: (u32, u32, i32),
+    crop: ID2D1Effect,
+    blur: ID2D1Effect,
+    brush: ID2D1ImageBrush,
+}
+
+/// How long Settings' blurred backdrop is drawn again as it is (`Gfx::backdrop_kept`).
+const BLUR_KEPT: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub struct Gfx {
     pub dev: Device,
@@ -357,6 +374,9 @@ pub struct Gfx {
     frame: std::cell::Cell<u64>,
     /// The copy of the frame `blur_backdrop` blurs, kept while the size, format and DPI stay.
     backdrop: Option<(ID3D11Texture2D, ID2D1Bitmap1, (u32, u32, i32, u32))>,
+    /// The blurred backdrop as last drawn with a `keep` key (`blur_backdrop`), with that key, its radius, the frame
+    /// key and when: drawn again as it is while they match (`backdrop_kept`).
+    blurred: Option<(ID2D1Bitmap1, u64, u32, (u32, u32, bool, u32), std::time::Instant)>,
     blur_failed: bool,
     /// A theme change's crossfade: the next `end` keeps a copy of the frame as drawn
     /// (`snapshot_next`), and frames after lay it over themselves at `crossfade` (1 down to 0).
@@ -367,7 +387,7 @@ pub struct Gfx {
     /// a page switch fades out only the page's column. None: the whole frame.
     crossfade_clip: std::cell::Cell<Option<D2D_RECT_F>>,
     /// `frost`'s copy of what's under a floating bar (grown as larger ones are asked for), and whether it failed.
-    frost_copy: std::cell::RefCell<Option<(ID3D11Texture2D, ID2D1Bitmap1, (u32, u32, i32))>>,
+    frost_copy: std::cell::RefCell<Option<FrostCopy>>,
     frost_failed: std::cell::Cell<bool>,
     /// Layers open now (fades, masks): what's drawn inside one isn't on the target yet, so `frost` waits.
     layers: std::cell::Cell<u32>,
@@ -375,6 +395,10 @@ pub struct Gfx {
     icons: std::cell::RefCell<std::collections::HashMap<(usize, Option<u32>), (std::sync::Arc<crate::shell_icons::Icon>, ID2D1Bitmap1)>>,
     /// The soft shadow's blurred rounded square (`soft_shadow`), by corner radius (quarter DIPs) and DPI.
     shadows: std::cell::RefCell<std::collections::HashMap<(u32, u32), (ID2D1Bitmap1, u32)>>,
+    /// Gradient stop collections by their stops (GAMMA_2_2, CLAMP; `gradient`): made again every frame before.
+    gradients: std::cell::RefCell<std::collections::HashMap<Vec<u32>, ID2D1GradientStopCollection>>,
+    /// Tab shapes by their box, corners, flare and outline (`tab_path`): each tab's were made again every frame.
+    tab_paths: std::cell::RefCell<std::collections::HashMap<[u32; 8], ID2D1PathGeometry>>,
     /// While a screen reader listens: every text drawn this frame and its box, which name what the hits are
     /// (app/a11y.rs).
     pub texts: std::cell::RefCell<Option<Vec<(D2D_RECT_F, String)>>>,
@@ -433,6 +457,10 @@ pub struct Surface {
     bitmap: Option<ID2D1Bitmap1>,
     /// The device it was made on (a surface outlives a WARP-to-hardware switch only to be made again).
     device: usize,
+    /// The part `draw_on` drew (pixels), which `present_surface` hands DWM as the only part that changed. None:
+    /// all of it (the first present after the buffers were made).
+    dirty: Option<windows::Win32::Foundation::RECT>,
+    fresh: bool,
 }
 
 impl Gfx {
@@ -447,7 +475,7 @@ impl Gfx {
             visual.SetContent(&swap)?;
             target.SetRoot(&visual)?;
             comp.Commit()?;
-            Ok(Surface { swap, _comp: comp, _target: target, _visual: visual, size: (width.max(1), height.max(1)), bitmap: None, device: self.dev.d3d.as_raw() as usize })
+            Ok(Surface { swap, _comp: comp, _target: target, _visual: visual, size: (width.max(1), height.max(1)), bitmap: None, device: self.dev.d3d.as_raw() as usize, dirty: None, fresh: true })
         }
     }
 
@@ -465,13 +493,20 @@ impl Gfx {
         s.bitmap = None;
         unsafe { s.swap.ResizeBuffers(2, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SWAP_CHAIN_FLAG(0))? };
         s.size = (w, h);
+        s.fresh = true;
         Ok(())
     }
 
     /// Draws what `draw` paints onto `s` instead, cleared first, the world moved by -`origin` (DIPs: `s`'s top-left
     /// in this window's coordinates), then back to whatever this frame was drawing on. Within this frame's
-    /// BeginDraw; `present_surface` after `end`.
-    pub fn draw_on(&self, s: &mut Surface, origin: (f32, f32), draw: impl FnOnce()) -> Result<()> {
+    /// BeginDraw; `present_surface` after `end`. `part` (pixels): only that is cleared, drawn and presented, the
+    /// rest left as it is (the menu popup covers the work area and shows only its menus' region: clearing and
+    /// presenting all of it was a 2560 x 1400 surface a frame for a menu).
+    pub fn draw_on(&self, s: &mut Surface, origin: (f32, f32), part: Option<windows::Win32::Foundation::RECT>, draw: impl FnOnce()) -> Result<()> {
+        let part = part.map(|r| windows::Win32::Foundation::RECT { left: r.left.max(0), top: r.top.max(0), right: r.right.min(s.size.0 as i32), bottom: r.bottom.min(s.size.1 as i32) }).filter(|r| r.right > r.left && r.bottom > r.top);
+        s.dirty = part;
+        let k = 96.0 / self.dpi;
+        let clip = part.map(|r| D2D_RECT_F { left: r.left as f32 * k, top: r.top as f32 * k, right: r.right as f32 * k, bottom: r.bottom as f32 * k });
         unsafe {
             let dc = &self.dev.dc;
             if s.bitmap.is_none() {
@@ -492,9 +527,15 @@ impl Gfx {
                 dc.SetTarget(b);
             }
             dc.SetTransform(&windows_numerics::Matrix3x2::identity());
+            if let Some(c) = &clip {
+                dc.PushAxisAlignedClip(c, D2D1_ANTIALIAS_MODE_ALIASED);
+            }
             dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             dc.SetTransform(&windows_numerics::Matrix3x2::translation(-origin.0, -origin.1));
             draw();
+            if clip.is_some() {
+                dc.PopAxisAlignedClip();
+            }
             match &prev_target {
                 Some(t) => dc.SetTarget(t),
                 None => dc.SetTarget(None),
@@ -505,8 +546,17 @@ impl Gfx {
     }
 
     /// Shows what `draw_on` drew (after this frame's `end`).
-    pub fn present_surface(&self, s: &Surface) -> Result<()> {
-        unsafe { s.swap.Present(0, DXGI_PRESENT(0)).ok() }
+    pub fn present_surface(&self, s: &mut Surface) -> Result<()> {
+        let fresh = std::mem::replace(&mut s.fresh, false);
+        unsafe {
+            match s.dirty.filter(|_| !fresh) {
+                Some(mut r) => {
+                    let p = DXGI_PRESENT_PARAMETERS { DirtyRectsCount: 1, pDirtyRects: &mut r, pScrollRect: std::ptr::null_mut(), pScrollOffset: std::ptr::null_mut() };
+                    s.swap.Present1(0, DXGI_PRESENT(0), &p).ok()
+                }
+                None => s.swap.Present(0, DXGI_PRESENT(0)).ok(),
+            }
+        }
     }
 
     /// This window's hardware device, with a device context of its own, and its fonts, for a new window
@@ -562,6 +612,7 @@ impl Gfx {
                 layouts: Default::default(),
                 frame: Default::default(),
                 backdrop: None,
+                blurred: None,
                 blur_failed: false,
                 snap_request: std::cell::Cell::new(false),
                 snapshot: std::cell::RefCell::new(None),
@@ -572,6 +623,8 @@ impl Gfx {
                 layers: Default::default(),
                 icons: Default::default(),
                 shadows: Default::default(),
+                gradients: Default::default(),
+                tab_paths: Default::default(),
                 texts: Default::default(),
             };
             g.make_target()?;
@@ -609,6 +662,8 @@ impl Gfx {
             *self.frost_copy.get_mut() = None;
             self.icons.borrow_mut().clear();
             self.shadows.borrow_mut().clear();
+            self.gradients.borrow_mut().clear();
+            self.tab_paths.borrow_mut().clear();
             self.swap = swap;
             self.brush = brush;
             self.dev = dev;
@@ -880,9 +935,9 @@ impl Gfx {
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             src_tex.GetDesc(&mut desc);
             let mut cache = self.frost_copy.borrow_mut();
-            let fits = cache.as_ref().is_some_and(|c| c.2.0 >= w && c.2.1 >= h && c.2.2 == desc.Format.0);
+            let fits = cache.as_ref().is_some_and(|c| c.size.0 >= w && c.size.1 >= h && c.size.2 == desc.Format.0);
             if !fits {
-                let (cw, ch) = cache.as_ref().filter(|c| c.2.2 == desc.Format.0).map_or((w, h), |c| (c.2.0.max(w), c.2.1.max(h)));
+                let (cw, ch) = cache.as_ref().filter(|c| c.size.2 == desc.Format.0).map_or((w, h), |c| (c.size.0.max(w), c.size.1.max(h)));
                 let copy = D3D11_TEXTURE2D_DESC {
                     Width: cw,
                     Height: ch,
@@ -906,27 +961,34 @@ impl Gfx {
                     colorContext: std::mem::ManuallyDrop::new(None),
                 };
                 let bmp = dc.CreateBitmapFromDxgiSurface(&tex.cast::<IDXGISurface>()?, Some(&props))?;
-                *cache = Some((tex, bmp, (cw, ch, desc.Format.0)));
+                let crop = dc.CreateEffect(&CLSID_D2D1Crop)?;
+                crop.SetInput(0, &bmp, true);
+                let blur = dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
+                blur.SetInput(0, &crop.GetOutput()?, true);
+                set_u32(&blur, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_BORDER_MODE_HARD.0 as u32)?;
+                let props = D2D1_IMAGE_BRUSH_PROPERTIES {
+                    sourceRectangle: D2D_RECT_F::default(),
+                    extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                    extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                    interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+                };
+                let brush = dc.CreateImageBrush(&blur.GetOutput()?, &props, None)?;
+                *cache = Some(FrostCopy { tex, size: (cw, ch, desc.Format.0), crop, blur, brush });
             }
-            let Some((tex, bmp, _)) = cache.as_ref() else { return Ok(None) };
+            let Some(c) = cache.as_ref() else { return Ok(None) };
+            let tex = &c.tex;
             // What's queued so far onto the target, then the strip under the bars off it.
             dc.Flush(None, None)?;
             let bx = D3D11_BOX { left: x0, top: y0, front: 0, right: x1, bottom: y1, back: 1 };
             self.dev.d3d.GetImmediateContext()?.CopySubresourceRegion(tex, 0, 0, 0, 0, &src, 0, Some(&bx));
             // The copy's own DIPs: the strip is its top-left (w, h) device pixels; the rest is stale.
             let (wd, hd) = (w as f32 / s, h as f32 / s);
-            let crop = dc.CreateEffect(&CLSID_D2D1Crop)?;
-            crop.SetInput(0, bmp, true);
             let mut v = Vec::with_capacity(16);
             for f in [0.0f32, 0.0, wd, hd] {
                 v.extend_from_slice(&f.to_le_bytes());
             }
-            crop.SetValue(D2D1_CROP_PROP_RECT.0 as u32, D2D1_PROPERTY_TYPE_VECTOR4, &v)?;
-            let blur = dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
-            blur.SetInput(0, &crop.GetOutput()?, true);
-            set_f32(&blur, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, sigma)?;
-            set_u32(&blur, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_BORDER_MODE_HARD.0 as u32)?;
-            let image = blur.GetOutput()?;
+            c.crop.SetValue(D2D1_CROP_PROP_RECT.0 as u32, D2D1_PROPERTY_TYPE_VECTOR4, &v)?;
+            set_f32(&c.blur, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, sigma)?;
             // Brush space is the copy's DIPs: device pixel (x0 + u s) is world ((x0 / s + u) - M31) / M11.
             let bt = windows_numerics::Matrix3x2 {
                 M11: 1.0 / m.M11,
@@ -936,14 +998,10 @@ impl Gfx {
                 M31: (x0 as f32 / s - m.M31) / m.M11,
                 M32: (y0 as f32 / s - m.M32) / m.M22,
             };
-            let props = D2D1_IMAGE_BRUSH_PROPERTIES {
-                sourceRectangle: D2D_RECT_F { left: 0.0, top: 0.0, right: wd, bottom: hd },
-                extendModeX: D2D1_EXTEND_MODE_CLAMP,
-                extendModeY: D2D1_EXTEND_MODE_CLAMP,
-                interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
-            };
-            let brush = dc.CreateImageBrush(&image, &props, Some(&D2D1_BRUSH_PROPERTIES { opacity: 1.0, transform: bt }))?;
-            Ok(Some(brush.cast()?))
+            c.brush.SetSourceRectangle(&D2D_RECT_F { left: 0.0, top: 0.0, right: wd, bottom: hd });
+            c.brush.SetTransform(&bt);
+            c.brush.SetOpacity(1.0);
+            Ok(Some(c.brush.cast()?))
         }
     }
 
@@ -2058,12 +2116,28 @@ impl Gfx {
         }
     }
 
+    /// A gradient stop collection for `stops` (gamma 2.2, clamped), kept by its stops: they come from a theme's
+    /// colours and fixed fades, so a handful cover a session (dropped past 256, when an animation fades one).
+    pub fn gradient(&self, stops: &[D2D1_GRADIENT_STOP]) -> Option<ID2D1GradientStopCollection> {
+        let key: Vec<u32> = stops.iter().flat_map(|s| [s.position, s.color.r, s.color.g, s.color.b, s.color.a]).map(f32::to_bits).collect();
+        if let Some(c) = self.gradients.borrow().get(&key) {
+            return Some(c.clone());
+        }
+        let rt: &ID2D1RenderTarget = &self.dev.dc;
+        let coll = unsafe { rt.CreateGradientStopCollection(stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()? };
+        let mut cache = self.gradients.borrow_mut();
+        if cache.len() >= 256 {
+            cache.clear();
+        }
+        cache.insert(key, coll.clone());
+        Some(coll)
+    }
+
     /// `r` filled left to right from `c` at opacity `a0` to `c` at `a1` (the caret's typing streak, `ui::caret_fx`).
     pub fn fill_hgradient(&self, r: D2D_RECT_F, c: u32, a0: f32, a1: f32) {
         unsafe {
-            let rt: &ID2D1RenderTarget = &self.dev.dc;
             let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: rgba(c, a0) }, D2D1_GRADIENT_STOP { position: 1.0, color: rgba(c, a1) }];
-            let Ok(coll) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+            let Some(coll) = self.gradient(&stops) else { return };
             let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                 startPoint: windows_numerics::Vector2 { X: r.left, Y: r.top },
                 endPoint: windows_numerics::Vector2 { X: r.right, Y: r.top },
@@ -2162,6 +2236,9 @@ impl Gfx {
             if kind == LayoutKind::Tabular {
                 l.SetTypography(&self.fonts.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: s.len() as u32 }).ok()?;
             }
+            if kind == LayoutKind::Field {
+                l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER).ok()?;
+            }
             l
         };
         // Overhangs are how far the ink reaches past each edge of the box (negative inside it); a quarter DIP
@@ -2215,13 +2292,12 @@ impl Gfx {
     /// `color` with a band of `shine` at x = `centre`, gone `half` DIPs either side of it.
     fn shine_brush(&self, color: D2D1_COLOR_F, shine: D2D1_COLOR_F, centre: f32, half: f32) -> Option<ID2D1LinearGradientBrush> {
         unsafe {
-            let rt: &ID2D1RenderTarget = &self.dev.dc;
             let stops = [
                 D2D1_GRADIENT_STOP { position: 0.0, color },
                 D2D1_GRADIENT_STOP { position: 0.5, color: shine },
                 D2D1_GRADIENT_STOP { position: 1.0, color },
             ];
-            let coll = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;
+            let coll = self.gradient(&stops)?;
             let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                 startPoint: windows_numerics::Vector2 { X: centre - half, Y: 0.0 },
                 endPoint: windows_numerics::Vector2 { X: centre + half, Y: 0.0 },
@@ -2283,13 +2359,9 @@ impl Gfx {
 
     /// A single-line, left-aligned layout of `s`, `height` tall (text vertically centred): for text boxes,
     /// which need caret positions and hit-testing.
+    /// Cached like drawn text (a focused box laid its text out again two or three times a frame).
     pub fn layout(&self, s: &[u16], fmt: &IDWriteTextFormat, height: f32) -> Option<IDWriteTextLayout> {
-        unsafe {
-            let l = self.text.dwrite.CreateTextLayout(s, fmt, 100_000.0, height).ok()?;
-            l.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING).ok()?;
-            l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER).ok()?;
-            Some(l)
-        }
+        self.cached_layout(s, fmt, 100_000.0, height, DWRITE_TEXT_ALIGNMENT_LEADING, LayoutKind::Field).map(|(l, _)| l)
     }
 
     pub fn draw_layout(&self, l: &IDWriteTextLayout, x: f32, y: f32, color: D2D1_COLOR_F) {
@@ -2332,6 +2404,21 @@ impl Gfx {
     /// into the line it sits on (`r`'s bottom), so the tab flows into the panel below.
     /// `inset` is the outline's half width: its top corners are then concentric with the fill's.
     fn tab_path(&self, r: D2D_RECT_F, top: f32, flare: f32, closed: bool, inset: f32) -> Option<ID2D1PathGeometry> {
+        let key = [r.left, r.top, r.right, r.bottom, top, flare, inset, if closed { 1.0 } else { 0.0 }].map(f32::to_bits);
+        if let Some(g) = self.tab_paths.borrow().get(&key) {
+            return Some(g.clone());
+        }
+        let geo = self.make_tab_path(r, top, flare, closed, inset)?;
+        let mut cache = self.tab_paths.borrow_mut();
+        // A tab dragged or resizing makes a new one each frame: start over now and then.
+        if cache.len() >= 128 {
+            cache.clear();
+        }
+        cache.insert(key, geo.clone());
+        Some(geo)
+    }
+
+    fn make_tab_path(&self, r: D2D_RECT_F, top: f32, flare: f32, closed: bool, inset: f32) -> Option<ID2D1PathGeometry> {
         let top = (top - inset).max(0.0);
         unsafe {
             let geo = self.dev.dc.GetFactory().ok()?.CreatePathGeometry().ok()?;
@@ -2374,9 +2461,8 @@ impl Gfx {
         let r = self.snap_rect(r);
         let Some(geo) = self.tab_path(r, top, flare, true, 0.0) else { return };
         unsafe {
-            let rt: &ID2D1RenderTarget = &self.dev.dc;
             let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: from }, D2D1_GRADIENT_STOP { position: 1.0, color: to }];
-            let Ok(coll) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+            let Some(coll) = self.gradient(&stops) else { return };
             let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                 startPoint: windows_numerics::Vector2 { X: r.left, Y: r.top },
                 endPoint: windows_numerics::Vector2 { X: r.left, Y: r.bottom },
@@ -2416,10 +2502,9 @@ impl Gfx {
         let ease = |u: f32| u * u * (3.0 - 2.0 * u);
         let p = |x: f32, y: f32| windows_numerics::Vector2 { X: x, Y: y };
         unsafe {
-            let rt: &ID2D1RenderTarget = &self.dev.dc;
             let Ok(factory) = self.dev.dc.GetFactory() else { return };
             let stroke = |geo: &ID2D1PathGeometry, from: windows_numerics::Vector2, to: windows_numerics::Vector2, stops: &[D2D1_GRADIENT_STOP]| {
-                let Ok(coll) = rt.CreateGradientStopCollection(stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+                let Some(coll) = self.gradient(stops) else { return };
                 let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: from, endPoint: to };
                 if let Ok(b) = self.dev.dc.CreateLinearGradientBrush(&props, None, &coll) {
                     self.dev.dc.DrawGeometry(geo, &b, w, None);
@@ -2505,8 +2590,7 @@ impl Gfx {
         let pad = width + radius + tail + 2.0;
         let (lo, hi) = (x.min(x + dir * pad) - width, x.max(x + dir * pad) + width);
         unsafe {
-            let rt: &ID2D1RenderTarget = &self.dev.dc;
-            let Ok(coll) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+            let Some(coll) = self.gradient(&stops) else { return };
             for (end_y, solid_y, clip) in [
                 (r.top, r.top + radius + lead, D2D_RECT_F { left: lo, top: r.top - width - 1.0, right: hi, bottom: mid }),
                 (r.bottom, r.bottom - radius - lead, D2D_RECT_F { left: lo, top: mid, right: hi, bottom: r.bottom + width + 1.0 }),
@@ -2625,8 +2709,7 @@ impl Gfx {
     pub fn fill_vgradient(&self, r: D2D_RECT_F, stops: &[(f32, D2D1_COLOR_F)]) {
         unsafe {
             let stops: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|&(position, color)| D2D1_GRADIENT_STOP { position, color }).collect();
-            let rt: &ID2D1RenderTarget = &self.dev.dc;
-            let Ok(coll) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+            let Some(coll) = self.gradient(&stops) else { return };
             let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                 startPoint: windows_numerics::Vector2 { X: r.left, Y: r.top },
                 endPoint: windows_numerics::Vector2 { X: r.left, Y: r.bottom },
@@ -2642,8 +2725,7 @@ impl Gfx {
     pub fn fill_gradient_round(&self, r: D2D_RECT_F, radius: f32, horizontal: bool, stops: &[(f32, D2D1_COLOR_F)]) {
         unsafe {
             let stops: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|&(position, color)| D2D1_GRADIENT_STOP { position, color }).collect();
-            let rt: &ID2D1RenderTarget = &self.dev.dc;
-            let Ok(coll) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+            let Some(coll) = self.gradient(&stops) else { return };
             let end = if horizontal { windows_numerics::Vector2 { X: r.right, Y: r.top } } else { windows_numerics::Vector2 { X: r.left, Y: r.bottom } };
             let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: windows_numerics::Vector2 { X: r.left, Y: r.top }, endPoint: end };
             if let Ok(b) = self.dev.dc.CreateLinearGradientBrush(&props, None, &coll) {
@@ -2670,8 +2752,7 @@ impl Gfx {
             let (e0, e1) = ((w0 / span).min(0.5), (w1 / span).min(0.5));
             let stop = |position: f32, a: f32| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a } };
             let stops = [stop(0.0, 1.0 - start), stop(e0, 1.0), stop(1.0 - e1, 1.0), stop(1.0, 1.0 - end)];
-            let rt: &ID2D1RenderTarget = &self.dev.dc;
-            let brush = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok().and_then(|coll| {
+            let brush = self.gradient(&stops).and_then(|coll| {
                 let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                     startPoint: windows_numerics::Vector2 { X: r.left, Y: r.top },
                     endPoint: if vertical { windows_numerics::Vector2 { X: r.left, Y: r.bottom } } else { windows_numerics::Vector2 { X: r.right, Y: r.top } },
@@ -2703,8 +2784,7 @@ impl Gfx {
             let (p1, p2) = (front.clamp(0.0, 1.0), (front + soft).clamp(0.0, 1.0));
             let stop = |position: f32| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: a(position) } };
             let stops = [stop(0.0), stop(p1), stop(p2), stop(1.0)];
-            let rt: &ID2D1RenderTarget = &self.dev.dc;
-            let brush = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok().and_then(|coll| {
+            let brush = self.gradient(&stops).and_then(|coll| {
                 let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                     startPoint: windows_numerics::Vector2 { X: from.0, Y: from.1 },
                     endPoint: windows_numerics::Vector2 { X: to.0, Y: to.1 },
@@ -2814,11 +2894,11 @@ impl Gfx {
     /// blurs its captures behind its card. The frame so far is copied off the back buffer on the GPU and drawn
     /// back blurred. Under scRGB the UI drawn so far is laid on the photo layer first and the UI layer starts
     /// again empty, so what follows draws over the blur. False (nothing changed) when it can't be done.
-    pub fn blur_backdrop(&mut self, radius: f32) -> bool {
+    pub fn blur_backdrop(&mut self, radius: f32, keep: Option<u64>) -> bool {
         if radius < 0.05 {
             return true;
         }
-        match unsafe { self.try_blur(radius) } {
+        match unsafe { self.try_blur(radius, keep) } {
             Ok(()) => true,
             Err(e) => {
                 if !self.blur_failed {
@@ -2830,7 +2910,18 @@ impl Gfx {
         }
     }
 
-    unsafe fn try_blur(&mut self, radius: f32) -> Result<()> {
+    /// The frame's shape, for `blurred`: a kept backdrop is only good for frames of the same size, space and DPI.
+    fn backdrop_key(&self) -> (u32, u32, bool, u32) {
+        (self.size.0, self.size.1, self.space.is_scrgb(), self.dpi.to_bits())
+    }
+
+    /// Whether `blur_backdrop(radius, Some(keep))` would draw the kept blur as it is: the caller then needn't draw
+    /// what's under it. Kept a second at most, so something live under it (a video) still moves now and then.
+    pub fn backdrop_kept(&self, radius: f32, keep: u64) -> bool {
+        self.blurred.as_ref().is_some_and(|b| b.1 == keep && b.2 == radius.to_bits() && b.3 == self.backdrop_key() && b.4.elapsed() < BLUR_KEPT)
+    }
+
+    unsafe fn try_blur(&mut self, radius: f32, keep: Option<u64>) -> Result<()> {
         unsafe {
             let dc = self.dev.dc.clone();
             let Some(target) = self.target.clone() else { return Err(windows::Win32::Foundation::E_FAIL.into()) };
@@ -2842,6 +2933,18 @@ impl Gfx {
                 self.flatten_ui(o, &target)?;
             }
             let overlay = overlay.map(|o| o.bitmap);
+            // In place of the frame (with Mica it's see-through: laid over, it would show twice).
+            let mode = if self.glass { D2D1_COMPOSITE_MODE_SOURCE_COPY } else { D2D1_COMPOSITE_MODE_SOURCE_OVER };
+            let kept = keep.filter(|&k| self.backdrop_kept(radius, k)).and(self.blurred.as_ref()).map(|b| b.0.clone());
+            if let Some(b) = kept {
+                dc.DrawImage(&b, None, None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, mode);
+                if let Some(bitmap) = &overlay {
+                    dc.SetTarget(bitmap);
+                    dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+                }
+                dc.SetTransform(&prev);
+                return Ok(());
+            }
             dc.Flush(None, None)?;
             let back: ID3D11Texture2D = self.swap.GetBuffer(0)?;
             let mut desc = D3D11_TEXTURE2D_DESC::default();
@@ -2881,9 +2984,27 @@ impl Gfx {
             set_f32(&blur, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, radius)?;
             // Edges keep their colour rather than fading to nothing.
             set_u32(&blur, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_BORDER_MODE_HARD.0 as u32)?;
-            // In place of the frame (with Mica it's see-through: laid over, it would show twice).
-            let mode = if self.glass { D2D1_COMPOSITE_MODE_SOURCE_COPY } else { D2D1_COMPOSITE_MODE_SOURCE_OVER };
-            dc.DrawImage(&blur.GetOutput()?, None, None, D2D1_INTERPOLATION_MODE_LINEAR, mode);
+            let mut out: ID2D1Image = blur.GetOutput()?;
+            // Kept for the frames after: drawn once into a bitmap of the frame's own format.
+            self.blurred = None;
+            if let Some(k) = keep {
+                let props = D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: D2D1_PIXEL_FORMAT { format: desc.Format, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                    dpiX: self.dpi,
+                    dpiY: self.dpi,
+                    bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+                    colorContext: std::mem::ManuallyDrop::new(None),
+                };
+                if let Ok(b) = dc.CreateBitmap(D2D_SIZE_U { width: desc.Width, height: desc.Height }, None, 0, &props) {
+                    dc.SetTarget(&b);
+                    dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+                    dc.DrawImage(&out, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_COPY);
+                    dc.SetTarget(&target);
+                    out = b.cast()?;
+                    self.blurred = Some((b, k, radius.to_bits(), self.backdrop_key(), std::time::Instant::now()));
+                }
+            }
+            dc.DrawImage(&out, None, None, D2D1_INTERPOLATION_MODE_LINEAR, mode);
             if let Some(bitmap) = &overlay {
                 dc.SetTarget(bitmap);
                 dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));

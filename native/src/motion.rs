@@ -69,7 +69,14 @@ pub fn glide_step(glide: &mut Option<Glide>, value: &mut f32) -> bool {
     true
 }
 
-/// Reads Windows' "Animation effects" (once per frame is plenty: the window calls this before drawing).
+/// Reads Windows' "Animation effects" once, before the first frame (`refresh` keeps it current after).
+pub fn ensure_read() {
+    static READ: std::sync::Once = std::sync::Once::new();
+    READ.call_once(refresh);
+}
+
+/// Reads Windows' "Animation effects": at the start and on WM_SETTINGCHANGE (it was every frame,
+/// a SystemParametersInfo call per frame per window).
 pub fn refresh() {
     let mut on = BOOL(1);
     unsafe {

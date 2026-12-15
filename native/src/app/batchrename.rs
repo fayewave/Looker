@@ -540,7 +540,7 @@ impl App {
 
     /// A batch rename window's frame: its page over the whole window, then its menus, dialogs, tooltips and toasts.
     pub(super) fn render_rename(&mut self, mut g: Gfx) {
-        crate::motion::refresh();
+        crate::motion::ensure_read();
         self.hits.clear();
         self.a11y_marks.clear();
         *g.texts.borrow_mut() = self.a11y_recording().then(Vec::new);

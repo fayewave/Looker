@@ -208,9 +208,7 @@ impl App {
                 }
                 p.origin = ((placed.0 - o.x) as f32 / s, (placed.1 - o.y) as f32 / s);
                 let origin = p.origin;
-                g.draw_on(p.surface.as_mut()?, origin, || draw(g)).ok()?;
-                p.drawn = true;
-                // The region: the menus and their shadows, in the popup's pixels.
+                // The region: the menus and their shadows, in the popup's pixels. Only it shows, so only it is drawn.
                 let a = D2D_RECT_F { left: area.left - SHADOW_ROOM, top: area.top - SHADOW_ROOM, right: area.right + SHADOW_ROOM, bottom: area.bottom + SHADOW_ROOM };
                 let region = (
                     (o.x as f32 + a.left * s).floor() as i32 - placed.0,
@@ -218,6 +216,9 @@ impl App {
                     (o.x as f32 + a.right * s).ceil() as i32 - placed.0,
                     (o.y as f32 + a.bottom * s).ceil() as i32 - placed.1,
                 );
+                let part = RECT { left: region.0, top: region.1, right: region.2, bottom: region.3 };
+                g.draw_on(p.surface.as_mut()?, origin, Some(part), || draw(g)).ok()?;
+                p.drawn = true;
                 unsafe {
                     if p.region != region {
                         let rgn = CreateRectRgn(region.0, region.1, region.2, region.3);
@@ -254,7 +255,7 @@ impl App {
     pub(super) fn present_menu_popup(&mut self, g: &Gfx) {
         if let Some(p) = self.menu_popup.as_mut().filter(|p| p.drawn) {
             p.drawn = false;
-            if let Some(s) = &p.surface {
+            if let Some(s) = &mut p.surface {
                 let _ = g.present_surface(s);
             }
         }

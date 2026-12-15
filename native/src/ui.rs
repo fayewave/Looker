@@ -2158,7 +2158,7 @@ pub const SWITCH_H: f32 = 20.0;
 /// scale) is undone to find it on the card. The pointer near the card lights its edge too.
 pub fn pointer_glow(g: &Gfx, r: D2D_RECT_F, radius: f32, mouse: (f32, f32), colour: u32, strength: f32) {
     use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
-    use windows::Win32::Graphics::Direct2D::{D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, ID2D1RenderTarget};
+    use windows::Win32::Graphics::Direct2D::{D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT};
     unsafe {
         let mut m = windows_numerics::Matrix3x2::identity();
         g.dev.dc.GetTransform(&mut m);
@@ -2174,11 +2174,10 @@ pub fn pointer_glow(g: &Gfx, r: D2D_RECT_F, radius: f32, mouse: (f32, f32), colo
         if (x - nx).hypot(y - ny) > 230.0 {
             return;
         }
-        let rt: &ID2D1RenderTarget = &g.dev.dc;
         let shape = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
         let brush = |reach: f32, stops: &[(f32, f32)]| {
             let stops: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|&(p, a)| D2D1_GRADIENT_STOP { position: p, color: rgba(colour, a * strength) }).collect();
-            let coll = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;
+            let coll = g.gradient(&stops)?;
             let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center: windows_numerics::Vector2 { X: x, Y: y }, gradientOriginOffset: windows_numerics::Vector2 { X: 0.0, Y: 0.0 }, radiusX: reach, radiusY: reach };
             g.dev.dc.CreateRadialGradientBrush(&props, None, &coll).ok()
         };

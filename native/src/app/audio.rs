@@ -531,6 +531,9 @@ impl App {
         // Where it's heard (or where the seek bar's held).
         let pos = self.video.as_ref().map(|v| v.position()).zip(self.player_ref()).map(|(us, p)| if p.at_end() { total as f64 } else { us as f64 * rate / 1e6 });
         let played_x = pos.map_or(l.lanes.left, |p| x_of(p).clamp(l.lanes.left, l.lanes.right));
+        // How soon the playhead moves a pixel here (`audio_due`).
+        let us_per_px = span.max(1e-9) / rate.max(1.0) * 1e6 / (lw as f64 * self.scale() as f64);
+        self.audio_pace.set(self.video.as_ref().map(|v| (v.position(), us_per_px)));
 
         let lanes_r = l.lanes;
         g.push_clip(lanes_r);

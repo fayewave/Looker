@@ -1416,6 +1416,15 @@ impl App {
 
     // --- Drawing ------------------------------------------------------------------------------------
 
+    /// Whether Settings sits open over a blur kept from an earlier frame (`Gfx::backdrop_kept`): nothing under the
+    /// card needs drawing this frame. With the beam going, Settings drew ~40 frames a second, each the whole window
+    /// under the card and its blur again.
+    pub(super) fn page_covers(&self, g: &Gfx) -> bool {
+        let Some(p) = &self.page else { return false };
+        let back = if p.held && p.open { 1.0 } else { p.shown.value(Instant::now())[0] };
+        p.open && back >= 1.0 && g.backdrop_kept(BACKDROP_BLUR, settings::saves())
+    }
+
     /// Draws the card (and the blur and dim behind it) over everything drawn so far. True while something on
     /// it moves.
     pub(super) fn draw_page(&mut self, g: &mut Gfx) -> bool {
@@ -1434,7 +1443,9 @@ impl App {
         let back = if p.held && p.open { 1.0 } else { shown };
         let (w, h) = self.size_dip();
         let window = rect(0.0, 0.0, w, h);
-        g.blur_backdrop(BACKDROP_BLUR * back);
+        // Open and still, the blur is kept for the frames after (`page_covers`).
+        let keep = (open && back >= 1.0).then(settings::saves);
+        g.blur_backdrop(BACKDROP_BLUR * back, keep);
         g.fill(window, gfx::rgba(0x000000, 0.5 * back));
         let body = rect(0.0, TITLE_H, w, h - TITLE_H);
         let cw =((body.right - body.left) * CARD_SHARE_W).clamp(CARD_W, CARD_MAX_W).min(body.right - body.left - 32.0).max(480.0);

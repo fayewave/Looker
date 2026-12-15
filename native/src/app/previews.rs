@@ -55,6 +55,11 @@ pub(super) struct Preview {
 }
 
 impl Preview {
+    /// Its video can skip the coming vsync (`VideoView::can_wait`).
+    pub(super) fn video_can_wait(&self, at: Instant) -> bool {
+        self.video.as_ref().is_none_or(|v| v.can_wait(at))
+    }
+
     /// An empty preview for a new pane: its own decode pool (two workers, in the window's colour space) and page
     /// renderer, half the window's cache.
     pub(super) fn new(app: &App) -> Box<Preview> {

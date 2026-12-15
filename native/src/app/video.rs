@@ -252,6 +252,15 @@ fn next_vblank(g: &Gfx, hwnd: HWND) -> (Instant, Duration, &'static str) {
 }
 
 impl VideoView {
+    /// A parked preview band's video (`App::video_frame_can_wait`): not playing, or its next picture isn't due by
+    /// `at`. Sound in a band is due every vsync (its playhead's pace is only known while it's the one drawn).
+    pub(super) fn can_wait(&self, at: Instant) -> bool {
+        match self.player.as_ref().filter(|_| !self.failed) {
+            Some(p) if p.animating() => !p.is_audio() && !p.picture_due(at),
+            _ => true,
+        }
+    }
+
     /// Textures die with their device: so does the player's decoder (its surfaces are on it), reopened where it was.
     pub(super) fn device_lost(&mut self) {
         self.conv = None;
@@ -584,10 +593,33 @@ impl App {
     /// A frame for the video alone may wait: its next picture isn't due by the coming vsync (nothing else asked for
     /// a frame: see `App::paint`).
     pub(super) fn video_frame_can_wait(&self) -> bool {
-        let Some(p) = self.video.as_ref().filter(|v| !v.failed).and_then(|v| v.player.as_ref()) else { return false };
         let Some(g) = self.gfx.as_ref() else { return false };
         let (at, _, source) = next_vblank(g, self.hwnd);
-        source != "none" && !p.picture_due(at)
+        if source == "none" {
+            return false;
+        }
+        let own = match self.video.as_ref().filter(|v| !v.failed).and_then(|v| v.player.as_ref()) {
+            Some(p) if p.animating() && p.is_audio() => !self.audio_due(p, at),
+            Some(p) if p.animating() => !p.picture_due(at),
+            _ => true,
+        };
+        // Another preview band's video too (it drew every vsync before).
+        own && self.dual.as_ref().is_none_or(|d| d.bands.iter().enumerate().all(|(j, b)| !self.band_shown(j) || b.preview.video_can_wait(at)))
+    }
+
+    /// Sound playing alone: by `at` its playhead will have moved a device pixel on the waveform or the seek bar, or
+    /// 1/30 s gone by (its clock shows hundredths), since the last frame (which drew every vsync before:
+    /// 2026-12-15, performance audit).
+    fn audio_due(&self, p: &Engine, at: Instant) -> bool {
+        const CLOCK_STEP_US: f64 = 1e6 / 30.0;
+        let Some((drawn, mut us_per_px)) = self.audio_pace.get() else { return true };
+        if let Some(r) = self.hits.rect_of(Hit::VideoSeek) {
+            let w = ((r.right - r.left) * self.scale()).max(1.0) as f64;
+            us_per_px = us_per_px.min(p.duration().max(0) as f64 / w);
+        }
+        let ahead = at.saturating_duration_since(Instant::now()).as_micros() as i64;
+        let pos = p.position() + ahead;
+        (pos - drawn).abs() as f64 >= us_per_px.clamp(1.0, CLOCK_STEP_US)
     }
 
     /// Before the frame begins (Direct2D isn't mid-draw): opens the player once the device is right, and turns

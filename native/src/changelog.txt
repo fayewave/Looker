@@ -1,3 +1,9 @@
+3.1.217.0 2026-12-15
+- Settings uses much less processor time while it's open, because the blurred window behind it is kept instead of redrawn every frame.
+- Playing a sound file draws the window only as its playhead moves, which cuts the processor time it takes by about four fifths.
+- A video playing in a second preview draws only when its next picture is due, as one in the main preview already does.
+- Various bug fixes.
+
 3.1.216.0 2026-12-15
 - While a photo is still loading, its thumbnail fills the window in its place, so you see the right picture straight away instead of the last one or a "Loading…" message.
 - Zooming a large photo to full size no longer makes the window stutter: the full-size picture is handed to the graphics card in small pieces while the screen-size one stays up.

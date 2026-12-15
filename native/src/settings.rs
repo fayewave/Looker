@@ -1350,7 +1350,16 @@ pub fn from_legacy(get: impl Fn(&str) -> Option<Legacy>) -> Settings {
     s
 }
 
+/// Saves so far: Settings' blurred backdrop is drawn again after one (`App::page_covers`), as a setting can change
+/// what's under the card.
+static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn saves() -> u64 {
+    SAVES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn save(s: &Settings) {
+    SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // Each kind of window writes only its own placement and panels (`ViewerSide`).
     let last = last_saved();
     // The batch rename window writes only the rename settings, and only it changes them: every other window keeps

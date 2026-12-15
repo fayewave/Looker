@@ -1042,7 +1042,7 @@ impl App {
 
     /// A frame of the welcome alone (it covers the window).
     pub(super) fn render_welcome(&mut self, mut g: Gfx) {
-        crate::motion::refresh();
+        crate::motion::ensure_read();
         self.hits.clear();
         self.a11y_marks.clear();
         *g.texts.borrow_mut() = self.a11y_recording().then(Vec::new);
@@ -1857,11 +1857,10 @@ fn draw_background(g: &Gfx, wl: &Welcome, w: f32, h: f32) {
 
 fn radial_scrim(g: &Gfx, w: f32, h: f32) {
     use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
-    use windows::Win32::Graphics::Direct2D::{D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, ID2D1RenderTarget};
+    use windows::Win32::Graphics::Direct2D::{D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES};
     unsafe {
         let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: rgba(BG, 0.42) }, D2D1_GRADIENT_STOP { position: 0.7, color: rgba(BG, 0.22) }, D2D1_GRADIENT_STOP { position: 1.0, color: rgba(BG, 0.22) }];
-        let rt: &ID2D1RenderTarget = &g.dev.dc;
-        let Ok(coll) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+        let Some(coll) = g.gradient(&stops) else { return };
         let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
             center: Vector2 { X: w / 2.0, Y: h * 0.48 },
             gradientOriginOffset: Vector2 { X: 0.0, Y: 0.0 },

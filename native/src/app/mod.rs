@@ -164,6 +164,9 @@ const FRAMES_WATCHDOG_MS: u32 = 16;
 /// subtitles): a frame this often shows what has come in, instead of one every vsync for as long as it takes.
 const TIMER_POLL: usize = 47;
 const POLL_MS: u32 = 30;
+/// Recording a frame for screen readers at most this often (`a11y_recording`), and the timer for the frame owed.
+const TIMER_A11Y: usize = 49;
+const A11Y_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
 
 static APP_ICON: &[u8] = include_bytes!("../../assets/AppIcon.ico");
 
@@ -949,6 +952,8 @@ pub struct App {
     uia: Option<uia::Uia>,
     /// State the drawing noted for the reader this frame, and which hit each published node is (a11y.rs).
     a11y_marks: Vec<(Hit, a11y::Mark)>,
+    /// When a frame last recorded for a reader (`a11y_recording`).
+    a11y_at: Option<std::time::Instant>,
     /// Edit mode, while it's up.
     edit: Option<edit::Edit>,
     /// The explorer's Edit on a file not yet up: edit mode starts once it's decoded (`edit_when_up`).
@@ -1030,6 +1035,9 @@ pub struct App {
     /// Only a playing video asked for the next frame (`invalidate_for_video`): WM_PAINT may wait out a vsync
     /// instead while its next picture isn't due.
     video_frame: std::cell::Cell<bool>,
+    /// Sound playing alone: where its playhead was drawn (µs) and how many µs move it a device pixel on the
+    /// waveform (`audio_due`), so its frames come as it moves a pixel or its clock a second, not every vsync.
+    audio_pace: std::cell::Cell<Option<(i64, f64)>>,
     /// The Size column's shine and pops (foldersizes.rs).
     size_fx: foldersizes::SizeFx,
     /// The Settings card, while open or fading away.
@@ -1129,6 +1137,10 @@ pub struct App {
     /// The toolbar shapes (every window's and band's) given in-window acrylic this frame (`frost_toolbar`): their
     /// buttons draw see-through over it.
     toolbar_frost: Vec<D2D_RECT_F>,
+    /// The title last given the window (`sync_title`), so a frame needn't ask Windows for it.
+    title_shown: String,
+    /// The status row as last fitted, and what it was fitted for (`status_row`).
+    status_fit: std::cell::RefCell<Option<(chrome::StatusKey, chrome::StatusRow)>>,
     /// The filter menu's search box (`Entry::Field`), and how many of the folder's types its Type list shows
     /// (`explorer::TYPES_STEP` at a time, Show more for the rest). Both start afresh as it opens.
     /// Boxed: the caret's effects are keyed by the box's address, which must hold while it's taken out to draw.
@@ -1562,12 +1574,12 @@ impl App {
             Some(p) => format!("{} - Looker", p.name()),
             None => "Looker".to_string(),
         };
-        let mut buf = [0u16; 512];
-        let n = unsafe { GetWindowTextW(self.hwnd, &mut buf) }.max(0) as usize;
-        if String::from_utf16_lossy(&buf[..n]) != title {
+        // Against the title last set, not Windows' (GetWindowTextW every frame).
+        if self.title_shown != title {
             unsafe {
-                let _ = SetWindowTextW(self.hwnd, &HSTRING::from(title));
+                let _ = SetWindowTextW(self.hwnd, &HSTRING::from(title.as_str()));
             }
+            self.title_shown = title;
         }
     }
 
@@ -2192,6 +2204,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             print_devmode: (HGLOBAL::default(), HGLOBAL::default()),
             uia: None,
             a11y_marks: Vec::new(),
+            a11y_at: None,
             edit: None,
             edit_pending: None,
             edit_clipboard: None,
@@ -2237,6 +2250,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             resort_cost: std::time::Duration::ZERO,
             frame_asked: Default::default(),
             video_frame: Default::default(),
+            audio_pace: Default::default(),
             size_fx: Default::default(),
             page: None,
             welcome: None,
@@ -2291,6 +2305,8 @@ fn open_window(o: Opening) -> Option<*mut App> {
             pressed: None,
             key_press: None,
             toolbar_frost: Vec::new(),
+            title_shown: String::new(),
+            status_fit: Default::default(),
             filter_field: None,
             filter_types_shown: 0,
             drag: None,

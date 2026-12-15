@@ -1733,6 +1733,10 @@ impl App {
                         clean::TIMER_CLEAN => self.on_clean_timer(),
                         TIMER_CARET => self.blink_caret(),
                         TIMER_POLL => self.invalidate(),
+                        TIMER_A11Y => {
+                            let _ = KillTimer(Some(self.hwnd), TIMER_A11Y);
+                            self.invalidate();
+                        }
                         explorer::TIMER_RESORT => self.on_resort_timer(),
                         beam::TIMER_BEAM => self.on_beam_timer(),
                         foldersizes::TIMER_SIZE_SHINE => self.on_size_shine_timer(),
@@ -2242,7 +2246,12 @@ impl App {
                     self.on_folder_sizes();
                     Some(LRESULT(0))
                 }
-                WM_SETTINGCHANGE if lp.0 != 0 => {
+                WM_SETTINGCHANGE => {
+                    // "Animation effects" may have been switched (SPI_SETCLIENTAREAANIMATION).
+                    crate::motion::refresh();
+                    if lp.0 == 0 {
+                        return None;
+                    }
                     let area = windows::core::PCWSTR(lp.0 as *const u16).to_string().unwrap_or_default();
                     if area == "ImmersiveColorSet" && self.settings.follow_windows() {
                         settings::save(&self.settings);

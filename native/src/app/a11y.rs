@@ -132,8 +132,22 @@ impl App {
     }
 
     /// Whether this frame should note what it draws for a reader.
-    pub(super) fn a11y_recording(&self) -> bool {
-        self.uia.is_some() && Uia::listening()
+    /// At most one frame in `A11Y_EVERY` (an animation recorded and converted every text of every frame while any
+    /// UIA client listened, Narrator or not); a frame that skips arms `TIMER_A11Y` for one that doesn't, so what
+    /// settles on screen is always published.
+    pub(super) fn a11y_recording(&mut self) -> bool {
+        if !(self.uia.is_some() && Uia::listening()) {
+            return false;
+        }
+        let since = self.a11y_at.map_or(super::A11Y_EVERY, |t| t.elapsed());
+        if since >= super::A11Y_EVERY {
+            self.a11y_at = Some(std::time::Instant::now());
+            return true;
+        }
+        unsafe {
+            SetTimer(Some(self.hwnd), super::TIMER_A11Y, (super::A11Y_EVERY - since).as_millis() as u32 + 1, None);
+        }
+        false
     }
 
     /// Notes state only the drawing knows, while a reader listens.
