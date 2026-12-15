@@ -40,8 +40,8 @@ const MIN_W: f32 = 360.0;
 /// Room round the box and the rows inside the card (the box is a row's width and height).
 const INSET: f32 = 6.0;
 const ROW_H: f32 = 34.0;
-/// The search row across the card's top (as the filter menu's): taller than a row.
-const FIELD_H: f32 = 44.0;
+/// The search row across the card's top: taller than a row (44 as the filter menu's, 2026-12-14; 50).
+const FIELD_H: f32 = 50.0;
 /// The text box inside it: the other boxes' height (`FILTER_H`), so its caret is theirs.
 const FIELD_TEXT_H: f32 = 34.0;
 /// The room right of the rows for the scrollbar when the list scrolls.
