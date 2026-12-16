@@ -1440,9 +1440,15 @@ impl App {
             let (ring, radius) = at(p);
             let (tail, tail_radius) = at(tail_p);
             let (start, _) = at(0.0);
-            // Lit almost at once (3.1.231.0's fade over the first 30 % hid it while it was still big).
-            self.filter_ring = Some(super::FilterRing { ring, lit: (p / 0.08).min(1.0), radius, start, tail, tail_radius });
-            ui::field_ring(g, fr, 9.0, active * 0.6);
+            // Lit almost at once (3.1.231.0's fade over the first 30 % hid it while it was still big). As it closes on
+            // the box it and its trail fade into the box's own outline, drawn as at rest all along under it, so
+            // nothing is left to vanish when the popup goes (3.1.243.0 dropped from the popup's full accent to the
+            // resting 0.6 in one frame).
+            let from = FILTER_FLY * 0.6;
+            let q = ((s - from) / (FILTER_FLY + FILTER_TRAIL_LAG - from)).clamp(0.0, 1.0);
+            let settle = 1.0 - q * q * (3.0 - 2.0 * q);
+            self.filter_ring = Some(super::FilterRing { ring, lit: (p / 0.08).min(1.0) * settle, radius, start, tail, tail_radius });
+            ui::field_ring(g, fr, 9.0, lit.max(active * 0.6));
         } else {
             ui::field_ring(g, fr, 9.0, lit.max(active * 0.6));
         }
