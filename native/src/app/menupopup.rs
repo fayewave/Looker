@@ -151,37 +151,66 @@ impl App {
         }
     }
 
-    /// The pointer is over the menus' popup (the window's own mouse-leave means nothing then).
+    /// The pointer is over the menus' popup, or the filter ring's (the window's own mouse-leave means nothing then).
     pub(super) fn pointer_over_menu_popup(&self) -> bool {
-        let Some(p) = self.menu_popup.as_ref().filter(|p| p.shown) else { return false };
         let mut c = POINT::default();
         unsafe {
             let _ = GetCursorPos(&mut c);
-            WindowFromPoint(c) == p.hwnd
         }
+        let under = unsafe { WindowFromPoint(c) };
+        [&self.menu_popup, &self.ring_popup].into_iter().any(|p| p.as_ref().is_some_and(|p| p.shown && p.hwnd == under))
     }
 
     /// Draws the menus (`draw`, in client coordinates) into the popup placed over `area` (client DIPs, the menus'
     /// bounds); hides it when `area` is None. False when they couldn't go there: draw them in the window.
     pub(super) fn menus_in_popup(&mut self, g: &Gfx, area: Option<D2D_RECT_F>, draw: &dyn Fn(&Gfx)) -> bool {
+        self.in_popup(Which::Menus, g, area, SHADOW_ROOM, draw)
+    }
+
+    /// The filter box's outline flying in (`App::filter_ring`), in a popup of its own so it reaches past the window's
+    /// edges, as the menus do. Drawn in the window when that can't be.
+    pub(super) fn draw_filter_ring(&mut self, g: &Gfx) {
+        let ring = self.filter_ring.take();
+        let draw = |g: &Gfx| {
+            if let Some((r, k, radius)) = ring {
+                crate::ui::field_ring(g, r, radius, k);
+            }
+        };
+        if !self.in_popup(Which::Ring, g, ring.map(|r| r.0), 3.0, &draw) {
+            draw(g);
+        }
+    }
+
+    fn slot(&mut self, which: Which) -> (&mut Option<MenuPopup>, &mut bool) {
+        match which {
+            Which::Menus => (&mut self.menu_popup, &mut self.menu_popup_failed),
+            Which::Ring => (&mut self.ring_popup, &mut self.ring_popup_failed),
+        }
+    }
+
+    /// Draws `draw` into `which` popup placed over `area` (client DIPs) with `room` round it; hides it when `area` is
+    /// None. False when it couldn't go there.
+    fn in_popup(&mut self, which: Which, g: &Gfx, area: Option<D2D_RECT_F>, room: f32, draw: &dyn Fn(&Gfx)) -> bool {
         let Some(area) = area else {
-            self.hide_menu_popup();
+            self.hide_popup(which);
             return true;
         };
-        if self.menu_popup_failed {
+        let hwnd = self.hwnd;
+        let (slot, failed) = self.slot(which);
+        if *failed {
             return false;
         }
-        if self.menu_popup.is_none() {
-            match create(self.hwnd) {
-                Some(hwnd) => self.menu_popup = Some(MenuPopup { hwnd, surface: None, origin: (0.0, 0.0), placed: (0, 0, 0, 0), region: (0, 0, 0, 0), shown: false, drawn: false }),
+        if slot.is_none() {
+            match create(hwnd) {
+                Some(hwnd) => *slot = Some(MenuPopup { hwnd, surface: None, origin: (0.0, 0.0), placed: (0, 0, 0, 0), region: (0, 0, 0, 0), shown: false, drawn: false }),
                 None => {
-                    self.menu_popup_failed = true;
-                    crate::trace::mark("menu popup: couldn't make its window");
+                    *failed = true;
+                    crate::trace::mark("popup: couldn't make its window");
                     return false;
                 }
             }
         }
-        let Some(mut p) = self.menu_popup.take() else { return false };
+        let Some(mut p) = slot.take() else { return false };
         let s = self.scale();
         let mut o = POINT::default();
         unsafe {
@@ -209,7 +238,7 @@ impl App {
                 p.origin = ((placed.0 - o.x) as f32 / s, (placed.1 - o.y) as f32 / s);
                 let origin = p.origin;
                 // The region: the menus and their shadows, in the popup's pixels. Only it shows, so only it is drawn.
-                let a = D2D_RECT_F { left: area.left - SHADOW_ROOM, top: area.top - SHADOW_ROOM, right: area.right + SHADOW_ROOM, bottom: area.bottom + SHADOW_ROOM };
+                let a = D2D_RECT_F { left: area.left - room, top: area.top - room, right: area.right + room, bottom: area.bottom + room };
                 let region = (
                     (o.x as f32 + a.left * s).floor() as i32 - placed.0,
                     (o.y as f32 + a.top * s).floor() as i32 - placed.1,
@@ -239,34 +268,43 @@ impl App {
                 Some(())
             })()
             .is_some();
+        let (slot, failed) = self.slot(which);
         if !ok {
-            self.menu_popup_failed = true;
-            crate::trace::mark("menu popup: couldn't draw on it; menus stay in the window");
+            *failed = true;
+            crate::trace::mark("popup: couldn't draw on it; it draws in the window");
             unsafe {
                 let _ = ShowWindow(p.hwnd, SW_HIDE);
             }
             p.shown = false;
         }
-        self.menu_popup = Some(p);
+        *slot = Some(p);
         ok
     }
 
-    /// After the frame: shows what was drawn on the popup.
+    /// After the frame: shows what was drawn on the popups.
     pub(super) fn present_menu_popup(&mut self, g: &Gfx) {
-        if let Some(p) = self.menu_popup.as_mut().filter(|p| p.drawn) {
-            p.drawn = false;
-            if let Some(s) = &mut p.surface {
-                let _ = g.present_surface(s);
+        for p in [&mut self.menu_popup, &mut self.ring_popup] {
+            if let Some(p) = p.as_mut().filter(|p| p.drawn) {
+                p.drawn = false;
+                if let Some(s) = &mut p.surface {
+                    let _ = g.present_surface(s);
+                }
             }
         }
     }
 
-    pub(super) fn hide_menu_popup(&mut self) {
-        if let Some(p) = self.menu_popup.as_mut().filter(|p| p.shown) {
+    fn hide_popup(&mut self, which: Which) {
+        if let Some(p) = self.slot(which).0.as_mut().filter(|p| p.shown) {
             unsafe {
                 let _ = ShowWindow(p.hwnd, SW_HIDE);
             }
             p.shown = false;
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum Which {
+    Menus,
+    Ring,
 }

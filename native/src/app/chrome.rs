@@ -1814,6 +1814,8 @@ impl App {
             }
             moving |= m.moving() || m.sub.as_ref().is_some_and(|(_, s)| s.moving());
         }
+        // The filter's outline flying in (explorer_view.rs `draw_filter_box`), in a window of its own too.
+        self.draw_filter_ring(g);
         // Everything open or closing, drawn in the menus' own window so it can reach past this one's edges
         // (app/menupopup.rs), else here.
         let union = |a: Option<D2D_RECT_F>, b: D2D_RECT_F| {

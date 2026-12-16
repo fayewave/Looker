@@ -23,7 +23,7 @@ const MARQUEE_FADE: f32 = 0.28;
 /// The filter box's outline flying in when typing starts the filter: how long (seconds), and how much bigger it
 /// starts on each side (DIPs across, down).
 const FILTER_FLY: f32 = 0.4;
-const FILTER_FLY_GROW: (f32, f32) = (90.0, 36.0);
+const FILTER_FLY_GROW: (f32, f32) = (40.0, 22.0);
 /// The nav rows' height under a pane's tab strip: the crumbs' row and the floating command bar (`draw_nav`).
 pub(super) const NAV_ROWS: f32 = 6.0 + NAV + 4.0 + BAR_H;
 /// The tab strip's height (VEIL Transient's).
@@ -446,12 +446,8 @@ impl App {
         if let Some(grip) = side_grip {
             self.hits.add(Hit::SidebarGrip, grip);
         }
-        // The filter's outline flying in (`draw_filter_box`), over the list under it.
-        if let Some((r, k)) = self.filter_ring.take() {
-            let grown = (r.bottom - r.top) - BAR_H;
-            ui::field_ring(g, r, 9.0 + grown * 0.25, k);
-            moving = true;
-        }
+        // The filter's outline flying in (`draw_filter_box`): drawn with the overlays, past the window's edges.
+        moving |= self.filter_ring.is_some();
         g.pop_fade();
         g.pop_clip();
 
@@ -694,7 +690,7 @@ impl App {
                 self.hits.truncate(bar_hits);
             }
         }
-        self.draw_filter_box(g, search, open, main);
+        self.draw_filter_box(g, search, open);
         let _ = t;
         cmd_bar.bottom + 4.0
     }
@@ -1383,7 +1379,7 @@ impl App {
     /// edge is the text box's, lit with the hover and the focus (no box inside a bar). The search
     /// glyph at its left, the text or a placeholder, a clear button, the funnel at its right. `k`: how far it's open
     /// (0: shrunk to the magnifier's square), its contents fading and its outline taking the bar's grey with it.
-    fn draw_filter_box(&mut self, g: &Gfx, fr: D2D_RECT_F, k: f32, pane: D2D_RECT_F) {
+    fn draw_filter_box(&mut self, g: &Gfx, fr: D2D_RECT_F, k: f32) {
         let t = theme::t();
         self.hits.add(Hit::ExplorerFilter, fr);
         // Not while the filter menu's own search box has the keys (two boxes looked active).
@@ -1404,7 +1400,8 @@ impl App {
             g.fill_round(fr, 9.0, ui::ghost_fill(t, wash));
         }
         // Typing in the list started it: the ring flies in from bigger instead of fading in where it is, leading the
-        // eye to the box. Drawn over the list (`draw_explorer`), kept inside its pane `pane`.
+        // eye to the box. Always centred on the box: it's drawn with the overlays in a window of its
+        // own (app/menupopup.rs), so it runs over the other pane, the tabs and past the window's edges.
         // Its clock starts with the first frame drawn, not the key: filtering a big folder can hold that frame up.
         if self.explorer.filter_fly == Some(None) && focused {
             self.explorer.filter_fly = Some(Some(std::time::Instant::now()));
@@ -1417,13 +1414,10 @@ impl App {
             // The softer curve: quart had it nearly home in the first 80 ms, before the eye found it.
             let e = crate::motion::ease_out_soft(p);
             let (gx, gy) = (FILTER_FLY_GROW.0 * (1.0 - e), FILTER_FLY_GROW.1 * (1.0 - e));
-            let (w, h) = (fr.right - fr.left + 2.0 * gx, fr.bottom - fr.top + 2.0 * gy);
-            // Centred on the box, then moved back inside the pane where it would run past an edge (with two panes
-            // it ran on into the other one).
-            let left = (fr.left - gx).min(pane.right - 4.0 - w).max(pane.left + 4.0);
-            let top = (fr.top - gy).min(pane.bottom - 4.0 - h).max(pane.top + 4.0);
-            // Lit almost at once (3.1.231.0's fade over the first 30 % hid it while it was still big).
-            self.filter_ring = Some((rect(left, top, w, h), (p / 0.08).min(1.0)));
+            let ring = D2D_RECT_F { left: fr.left - gx, top: fr.top - gy, right: fr.right + gx, bottom: fr.bottom + gy };
+            // Lit almost at once (3.1.231.0's fade over the first 30 % hid it while it was still big); its corners
+            // rounder as it grows.
+            self.filter_ring = Some((ring, (p / 0.08).min(1.0), 9.0 + gy * 0.5));
             ui::field_ring(g, fr, 9.0, active * 0.6);
         } else {
             ui::field_ring(g, fr, 9.0, lit.max(active * 0.6));

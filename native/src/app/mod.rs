@@ -961,9 +961,9 @@ pub struct App {
 
     hits: ui::Hits<Hit>,
     fades: ui::Fades<Hit>,
-    /// The filter box's outline flying in from bigger, for this frame (`draw_filter_box`): where it is and how lit.
-    /// Drawn over the list by `draw_explorer`, so it isn't cut off at the command row.
-    filter_ring: Option<(D2D_RECT_F, f32)>,
+    /// The filter box's outline flying in from bigger, for this frame (`draw_filter_box`): where it is, how lit and
+    /// its corners' radius. Drawn with the overlays in a window of its own (`ring_popup`), past the window's edges.
+    filter_ring: Option<(D2D_RECT_F, f32, f32)>,
     menu: Option<(menus::MenuKind, ui::Menu<menus::Action>)>,
     /// Windows' own rows in the explorer's menus (`shellitems.rs`).
     shell: shellitems::ShellRows,
@@ -974,6 +974,9 @@ pub struct App {
     /// The menus' own window, so they can reach past this one's edges (app/menupopup.rs), and whether it failed.
     menu_popup: Option<menupopup::MenuPopup>,
     menu_popup_failed: bool,
+    /// The same for the filter's outline flying in (`filter_ring`), and whether it failed.
+    ring_popup: Option<menupopup::MenuPopup>,
+    ring_popup_failed: bool,
     /// The text editor's documents, one a tab (texttabs.rs, textview.rs).
     text: texttabs::TextDocs,
     /// The printer and paper last picked (Print, Page setup): the dialogs' DEVMODE and DEVNAMES.
@@ -2237,6 +2240,8 @@ fn open_window(o: Opening) -> Option<*mut App> {
             menus_out: Vec::new(),
             menu_popup: None,
             menu_popup_failed: false,
+            ring_popup: None,
+            ring_popup_failed: false,
             text: texttabs::TextDocs::new(),
             print_devmode: (HGLOBAL::default(), HGLOBAL::default()),
             uia: None,
