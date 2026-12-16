@@ -1430,7 +1430,9 @@ impl App {
             let ring = D2D_RECT_F { left: fr.left - gx, top: fr.top - gy, right: fr.right + gx, bottom: fr.bottom + gy };
             // Lit almost at once (3.1.231.0's fade over the first 30 % hid it while it was still big); its corners
             // rounder as it grows.
-            self.filter_ring = Some((ring, (p / 0.08).min(1.0), 9.0 + gy * 0.5));
+            let (sx, sy) = FILTER_FLY_GROW;
+            let start = D2D_RECT_F { left: fr.left - sx, top: fr.top - sy, right: fr.right + sx, bottom: fr.bottom + sy };
+            self.filter_ring = Some(super::FilterRing { ring, lit: (p / 0.08).min(1.0), radius: 9.0 + gy * 0.5, start, start_radius: 9.0 + sy * 0.5, p });
             ui::field_ring(g, fr, 9.0, active * 0.6);
         } else {
             ui::field_ring(g, fr, 9.0, lit.max(active * 0.6));

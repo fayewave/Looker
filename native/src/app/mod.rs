@@ -926,6 +926,20 @@ fn format_local(local: &SYSTEMTIME) -> String {
     }
 }
 
+/// The filter's outline flying in, for one frame (`App::filter_ring`).
+#[derive(Clone, Copy)]
+pub(super) struct FilterRing {
+    /// Where the ring is, how lit and its corners' radius.
+    ring: D2D_RECT_F,
+    lit: f32,
+    radius: f32,
+    /// Where it set off from and with what radius: its trail runs back out to there.
+    start: D2D_RECT_F,
+    start_radius: f32,
+    /// How far through the flight (0..1): the trail fades out over it.
+    p: f32,
+}
+
 pub struct App {
     hwnd: HWND,
     /// A Looker View window (multi.rs): only the viewer, with the explorer card beside the photo; no browse mode.
@@ -963,7 +977,7 @@ pub struct App {
     fades: ui::Fades<Hit>,
     /// The filter box's outline flying in from bigger, for this frame (`draw_filter_box`): where it is, how lit and
     /// its corners' radius. Drawn with the overlays in a window of its own (`ring_popup`), past the window's edges.
-    filter_ring: Option<(D2D_RECT_F, f32, f32)>,
+    filter_ring: Option<FilterRing>,
     menu: Option<(menus::MenuKind, ui::Menu<menus::Action>)>,
     /// Windows' own rows in the explorer's menus (`shellitems.rs`).
     shell: shellitems::ShellRows,

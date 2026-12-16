@@ -172,11 +172,12 @@ impl App {
     pub(super) fn draw_filter_ring(&mut self, g: &Gfx) {
         let ring = self.filter_ring.take();
         let draw = |g: &Gfx| {
-            if let Some((r, k, radius)) = ring {
-                crate::ui::field_ring(g, r, radius, k);
+            if let Some(f) = ring {
+                draw_ring_trail(g, f);
+                crate::ui::field_ring(g, f.ring, f.radius, f.lit);
             }
         };
-        if !self.in_popup(Which::Ring, g, ring.map(|r| r.0), 3.0, &draw) {
+        if !self.in_popup(Which::Ring, g, ring.map(|f| f.start), 3.0, &draw) {
             draw(g);
         }
     }
@@ -307,4 +308,34 @@ impl App {
 enum Which {
     Menus,
     Ring,
+}
+
+/// The filter ring's trail (2026-12-16, as the open burst's fill): a gradient from where the ring set off in to
+/// where it is now, strongest at the ring and fading out to nothing at the start, the whole of it fading as the ring
+/// lands. Drawn in a layer from the outside in, each smaller shape COPY-replacing the band inside the last; the box
+/// itself is punched out last, so the trail never covers what's typed.
+fn draw_ring_trail(g: &Gfx, f: super::FilterRing) {
+    const STEPS: usize = 16;
+    const EDGE: f32 = 0.85;
+    let fade = (1.0 - f.p).powf(1.2) * f.lit;
+    if fade <= 0.005 {
+        return;
+    }
+    let lerp = |a: f32, b: f32, k: f32| a + (b - a) * k;
+    let accent = crate::theme::t().accent;
+    g.push_fade(fade.min(0.999), 1.0, 0.0, 0.0);
+    g.copy_blend(|| {
+        for i in 0..=STEPS {
+            let k = i as f32 / STEPS as f32;
+            let r = D2D_RECT_F {
+                left: lerp(f.start.left, f.ring.left, k),
+                top: lerp(f.start.top, f.ring.top, k),
+                right: lerp(f.start.right, f.ring.right, k),
+                bottom: lerp(f.start.bottom, f.ring.bottom, k),
+            };
+            g.fill_round(r, lerp(f.start_radius, f.radius, k), gfx::rgba(accent, EDGE * k.powf(1.25)));
+        }
+        g.fill_round(f.ring, f.radius, gfx::rgba(accent, 0.0));
+    });
+    g.pop_fade();
 }
