@@ -1790,10 +1790,10 @@ impl App {
         let r = rows.switch_row(g, "Remember window size and position", "");
         self.switch(g, r, Setting::Window, self.settings.remember_window, open);
         rows.heading(g, "Home and history");
-        let r = rows.switch_row(g, "Show recent files on Home", "Turning this off also clears the list");
+        let r = rows.switch_row(g, "Show recent files on Home", "");
         self.switch(g, r, Setting::Recents, self.settings.recents_enabled, open);
         rows.keys("clear history recent visited forget privacy");
-        let r = rows.button_row(g, "Clear history", "Forgets your recent files, the folders in the sidebar's History and the command palette's recent picks");
+        let r = rows.button_row(g, "Clear all search history", "");
         self.text_button(g, r, "Clear", Hit::PageLink(link::CLEAR_HISTORY), ui::Kind::Standard, open);
         rows.heading(g, "Deleting");
         rows.keys("delete confirm recycle bin ask");
@@ -1814,7 +1814,7 @@ impl App {
         self.invalidate();
     }
 
-    /// General's Clear history: the recent files, the folders visited and the command palette's picks.
+    /// General's Clear all search history: the recent files, the folders visited and the command palette's picks.
     fn clear_history(&mut self) {
         self.settings.visited.clear();
         super::palette::clear_recent();
@@ -1841,7 +1841,7 @@ impl App {
         self.pro_switch(g, rows, "Folder icon on the taskbar", "", Setting::TaskbarIcon, on, open);
         rows.heading(g, "File list");
         let on = crate::licence::pro() && self.settings.explorer_folder_sizes;
-        self.pro_switch(g, rows, "Folder sizes", "The Size column adds up everything inside each folder, and keeps up as files change", Setting::FolderSizes, on, open);
+        self.pro_switch(g, rows, "Folder sizes", "", Setting::FolderSizes, on, open);
         let on = crate::licence::pro() && self.settings.spring_folders;
         self.pro_switch(g, rows, "Spring-loaded folders", "Hold a drag over a folder and it opens, so you can drop deeper inside", Setting::Spring, on, open);
         rows.heading(g, "Search");
@@ -1878,10 +1878,10 @@ impl App {
         let r = rows.row(g, "Double-click videos", "");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::DblVideo, open);
         rows.heading(g, "Viewing");
-        let r = rows.switch_row(g, "Hide the interface when you click a photo", "Click the photo again to bring it back");
+        let r = rows.switch_row(g, "Hide the interface when you click a photo", "");
         self.switch(g, r, Setting::CleanClick, self.settings.click_hides_ui, open);
         let on = crate::licence::pro() && self.settings.space_previews;
-        self.pro_switch(g, rows, "Space opens the Preview Pane", "Press Space to preview the file you're pointing at. Press it again to close", Setting::SpacePreview, on, open);
+        self.pro_switch(g, rows, "Space opens the Preview Pane", "", Setting::SpacePreview, on, open);
         rows.keys("slideshow seconds interval delay");
         let r = rows.row_room(g, "Slideshow speed", "", 144.0, 0.0);
         self.slideshow_stepper(g, right_part(r, 120.0, 30.0), open);
@@ -1894,19 +1894,19 @@ impl App {
 
     fn page_video(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
         rows.heading(g, "Playback");
-        let r = rows.row(g, "Loop videos shorter than", "The loop button changes it for one video");
+        let r = rows.row(g, "Loop videos shorter than", "");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::VideoLoop, open);
-        let r = rows.switch_row(g, "Start videos muted", "Press M or the speaker button to turn the sound on");
+        let r = rows.switch_row(g, "Start videos muted", "");
         self.switch(g, r, Setting::VideoMuted, self.settings.video_start_muted, open);
         let r = rows.switch_row(g, "Resume long videos", "Videos over 5 minutes open where you stopped watching");
         self.switch(g, r, Setting::VideoResume, self.settings.video_resume, open);
         rows.keys("waveform spectrogram audio music sound graph");
-        let r = rows.switch_row(g, "Show the waveform for audio files", "The player's settings button switches it to the spectrogram");
+        let r = rows.switch_row(g, "Show the waveform for audio files", "");
         self.switch(g, r, Setting::AudioGraph, self.settings.audio_graph, open);
         rows.heading(g, "Subtitles");
-        let r = rows.row(g, "Default subtitle style", "The Subtitles menu changes it for one video");
+        let r = rows.row(g, "Default subtitle style", "");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::SubDefault, open);
-        let r = rows.button_row(g, "Subtitle styles", "Font, colour, outline, shadow, a box behind, size and position");
+        let r = rows.button_row(g, "Subtitle styles", "");
         self.text_button(g, r, "Customise\u{2026}", Hit::PageLink(link::SUB_STYLES), ui::Kind::Standard, open);
         rows.heading(g, "Sound and discs");
         let r = rows.switch_row(g, "Send surround sound to a receiver", "Dolby and DTS sound goes untouched to an AV receiver, when the sound output accepts it");
@@ -1938,14 +1938,14 @@ impl App {
         // No accent choice in Looker Explorer: Blue always (settings.rs).
         rows.heading(g, "Size and backdrop");
         rows.keys("font bigger smaller larger zoom scale");
-        let r = rows.row_room(g, "Text size", "Changes the size of text only. Rows grow to fit it", 144.0, 0.0);
+        let r = rows.row_room(g, "Text size", "", 144.0, 0.0);
         self.text_size_stepper(g, right_part(r, 120.0, 30.0), open);
         rows.keys("bigger smaller larger zoom scale dpi");
-        let r = rows.row_room(g, "Interface size", "Scales the whole window: text, icons, rows and buttons", 144.0, 0.0);
+        let r = rows.row_room(g, "Interface size", "", 144.0, 0.0);
         self.ui_scale_stepper(g, right_part(r, 120.0, 30.0), open);
         // A switch since 3.1.41.0: Acrylic was the drop-down's only choice besides Off.
         rows.keys("transparency transparent blur backdrop mica");
-        let r = rows.switch_row(g, "Acrylic background", "Blurs whatever is behind the window");
+        let r = rows.switch_row(g, "Acrylic background", "");
         self.switch(g, r, Setting::Backdrop, self.settings.backdrop == settings::Backdrop::Acrylic, open);
         // Off by default: the icon alone at an explorer window's top left.
         rows.keys("wordmark logo name title bar");

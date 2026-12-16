@@ -210,7 +210,7 @@ fn recent() -> Vec<String> {
     r.clone()
 }
 
-/// Settings > General's Clear history: no picks remembered, here or on disk.
+/// Settings > General's Clear all search history: no picks remembered, here or on disk.
 pub(super) fn clear_recent() {
     RECENT_READ.store(true, Ordering::Relaxed);
     RECENT.lock().unwrap_or_else(|e| e.into_inner()).clear();
