@@ -1255,7 +1255,7 @@ impl App {
     /// where the strip cut off a top row's), under menus. Not with Windows' animation effects off. True while it runs.
     pub(super) fn draw_burst_over(&mut self, g: &Gfx) -> bool {
         const SECS: f32 = 0.55;
-        const REACH: f32 = 36.0;
+        const REACH: f32 = 18.0;
         let Some((_, at)) = self.explorer.launch else { return false };
         let t = at.elapsed().as_secs_f32() / SECS;
         if crate::trace::perf_on() {
@@ -1276,17 +1276,17 @@ impl App {
         // A fill, not an outline: strongest at its growing edge, fading in towards the row and
         // faint over it. Drawn in a layer from the outside in, each smaller shape COPY-replacing the band inside the
         // last, so the steps don't add up; the layer fades out as the outline did.
-        const STEPS: usize = 28;
-        const EDGE: f32 = 0.9;
-        const ROW: f32 = 0.06;
+        const STEPS: usize = 16;
+        const EDGE: f32 = 1.0;
+        const ROW: f32 = 0.3;
         let accent = theme::t().accent;
-        g.push_fade(((1.0 - t).powf(1.6)).min(0.999), 1.0, 0.0, 0.0);
+        g.push_fade(((1.0 - t).powf(1.2)).min(0.999), 1.0, 0.0, 0.0);
         g.copy_blend(|| {
             for i in 0..=STEPS {
                 let k = 1.0 - i as f32 / STEPS as f32;
                 let o = grow * k;
                 let r = D2D_RECT_F { left: shape.left - o * side, top: shape.top - o, right: shape.right + o * side, bottom: shape.bottom + o };
-                g.fill_round(r, radius + o * round, gfx::rgba(accent, ROW + (EDGE - ROW) * k.powf(1.3)));
+                g.fill_round(r, radius + o * round, gfx::rgba(accent, ROW + (EDGE - ROW) * k.powf(0.8)));
             }
         });
         g.pop_fade();
