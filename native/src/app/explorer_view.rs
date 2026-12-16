@@ -1255,7 +1255,7 @@ impl App {
     /// where the strip cut off a top row's), under menus. Not with Windows' animation effects off. True while it runs.
     pub(super) fn draw_burst_over(&mut self, g: &Gfx) -> bool {
         const SECS: f32 = 0.55;
-        const REACH: f32 = 18.0;
+        const REACH: f32 = 36.0;
         let Some((_, at)) = self.explorer.launch else { return false };
         let t = at.elapsed().as_secs_f32() / SECS;
         if crate::trace::perf_on() {
@@ -1276,7 +1276,7 @@ impl App {
         // A fill, not an outline: strongest at its growing edge, fading in towards the row and
         // faint over it. Drawn in a layer from the outside in, each smaller shape COPY-replacing the band inside the
         // last, so the steps don't add up; the layer fades out as the outline did.
-        const STEPS: usize = 16;
+        const STEPS: usize = 28;
         const EDGE: f32 = 0.9;
         const ROW: f32 = 0.06;
         let accent = theme::t().accent;

@@ -1,3 +1,6 @@
+3.1.240.0 2026-12-16
+- Various bug fixes.
+
 3.1.239.0 2026-12-16
 - Opening a file from the list now shows a soft glow spreading out from its row.
 
