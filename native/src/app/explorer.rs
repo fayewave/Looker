@@ -621,7 +621,8 @@ pub(super) struct Explorer {
     pub(super) filter_open_w: f32,
     /// When typing in the list started the filter: its outline flies in from bigger to lead the eye to it
     /// (`draw_filter_box`).
-    pub(super) filter_fly: Option<Instant>,
+    /// `Some(None)`: wanted, its clock starting with the first frame drawn.
+    pub(super) filter_fly: Option<Option<Instant>>,
     pub(super) rename: Option<(PathBuf, TextField)>,
     pub(super) path_edit: Option<CrumbPopup>,
     /// The crumb popup just closed, fading out as menus do (`draw_crumb_popup`), and when it closed.
@@ -2907,7 +2908,7 @@ impl App {
     pub(super) fn explorer_type_to_filter(&mut self, unit: u16) {
         self.explorer.filter.edit.select_all();
         self.explorer_focus_field(EField::Filter);
-        self.explorer.filter_fly = crate::motion::enabled().then(Instant::now);
+        self.explorer.filter_fly = crate::motion::enabled().then_some(None);
         self.explorer_char(unit);
     }
 

@@ -22,8 +22,8 @@ const NAV: f32 = 28.0;
 const MARQUEE_FADE: f32 = 0.28;
 /// The filter box's outline flying in when typing starts the filter: how long (seconds), and how much bigger it
 /// starts on each side (DIPs across, down).
-const FILTER_FLY: f32 = 0.3;
-const FILTER_FLY_GROW: (f32, f32) = (40.0, 22.0);
+const FILTER_FLY: f32 = 0.4;
+const FILTER_FLY_GROW: (f32, f32) = (90.0, 36.0);
 /// The nav rows' height under a pane's tab strip: the crumbs' row and the floating command bar (`draw_nav`).
 pub(super) const NAV_ROWS: f32 = 6.0 + NAV + 4.0 + BAR_H;
 /// The tab strip's height (VEIL Transient's).
@@ -1405,7 +1405,11 @@ impl App {
         }
         // Typing in the list started it: the ring flies in from bigger instead of fading in where it is, leading the
         // eye to the box. Drawn over the list (`draw_explorer`), kept inside the card.
-        let fly = self.explorer.filter_fly.map(|at| at.elapsed().as_secs_f32() / FILTER_FLY).filter(|p| *p < 1.0 && focused);
+        // Its clock starts with the first frame drawn, not the key: filtering a big folder can hold that frame up.
+        if self.explorer.filter_fly == Some(None) && focused {
+            self.explorer.filter_fly = Some(Some(std::time::Instant::now()));
+        }
+        let fly = self.explorer.filter_fly.flatten().map(|at| at.elapsed().as_secs_f32() / FILTER_FLY).filter(|p| *p < 1.0 && focused);
         if fly.is_none() {
             self.explorer.filter_fly = None;
         }
@@ -1418,7 +1422,8 @@ impl App {
             // Centred on the box, then moved back inside the card where it would run past an edge.
             let left = (fr.left - gx).min(card.right - 4.0 - w).max(card.left + 4.0);
             let top = (fr.top - gy).min(card.bottom - 4.0 - h).max(card.top + 4.0);
-            self.filter_ring = Some((rect(left, top, w, h), (p / 0.3).min(1.0)));
+            // Lit almost at once (3.1.231.0's fade over the first 30 % hid it while it was still big).
+            self.filter_ring = Some((rect(left, top, w, h), (p / 0.08).min(1.0)));
             ui::field_ring(g, fr, 9.0, active * 0.6);
         } else {
             ui::field_ring(g, fr, 9.0, lit.max(active * 0.6));
