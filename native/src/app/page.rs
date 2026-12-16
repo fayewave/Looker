@@ -1838,7 +1838,7 @@ impl App {
         }
         // Explorer windows only (taskicon.rs), so Looker Pro's.
         let on = self.settings.taskbar_folder_icon;
-        self.pro_switch(g, rows, "Folder icon on the taskbar", "Each window's taskbar button shows the icon of the folder it has open, as File Explorer's does", Setting::TaskbarIcon, on, open);
+        self.pro_switch(g, rows, "Folder icon on the taskbar", "", Setting::TaskbarIcon, on, open);
         rows.heading(g, "File list");
         let on = crate::licence::pro() && self.settings.explorer_folder_sizes;
         self.pro_switch(g, rows, "Folder sizes", "The Size column adds up everything inside each folder, and keeps up as files change", Setting::FolderSizes, on, open);
@@ -1852,7 +1852,7 @@ impl App {
         let on = self.settings.search_index;
         self.pro_switch(g, rows, "Search index", &desc, Setting::SearchIndex, on, open);
         let on = crate::licence::pro() && self.settings.enter_searches;
-        self.pro_switch(g, rows, "Enter searches every folder inside", "Type in the filter and press Enter to find files anywhere under the folder you're in. Off, the filter only filters", Setting::EnterSearch, on, open);
+        self.pro_switch(g, rows, "Enter searches every folder inside", "Type in the filter and press Enter to find files anywhere under the folder you're in", Setting::EnterSearch, on, open);
         rows.heading(g, "Right-click menus");
         let on = crate::licence::pro() && self.settings.shell_menu_items;
         self.pro_switch(g, rows, "Windows' items in right-click menus", "Other apps' menu items (7-Zip, your editors, cloud apps) at the end of Looker's own menus", Setting::ShellItems, on, open);
@@ -1883,7 +1883,7 @@ impl App {
         let on = crate::licence::pro() && self.settings.space_previews;
         self.pro_switch(g, rows, "Space opens the Preview Pane", "Press Space to preview the file you're pointing at. Press it again to close", Setting::SpacePreview, on, open);
         rows.keys("slideshow seconds interval delay");
-        let r = rows.row_room(g, "Slideshow speed", "How many seconds each photo stays on screen", 144.0, 0.0);
+        let r = rows.row_room(g, "Slideshow speed", "", 144.0, 0.0);
         self.slideshow_stepper(g, right_part(r, 120.0, 30.0), open);
         rows.heading(g, "Transparency");
         let r = rows.switch_row(g, "Checkerboard behind images", "");
@@ -1894,7 +1894,7 @@ impl App {
 
     fn page_video(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
         rows.heading(g, "Playback");
-        let r = rows.row(g, "Loop videos shorter than", "Short clips repeat like an animated GIF. The loop button changes it for one video");
+        let r = rows.row(g, "Loop videos shorter than", "The loop button changes it for one video");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::VideoLoop, open);
         let r = rows.switch_row(g, "Start videos muted", "Press M or the speaker button to turn the sound on");
         self.switch(g, r, Setting::VideoMuted, self.settings.video_start_muted, open);
@@ -1904,7 +1904,7 @@ impl App {
         let r = rows.switch_row(g, "Show the waveform for audio files", "The player's settings button switches it to the spectrogram");
         self.switch(g, r, Setting::AudioGraph, self.settings.audio_graph, open);
         rows.heading(g, "Subtitles");
-        let r = rows.row(g, "Default subtitle style", "What subtitles show in when they come on. The Subtitles menu changes it for one video");
+        let r = rows.row(g, "Default subtitle style", "The Subtitles menu changes it for one video");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::SubDefault, open);
         let r = rows.button_row(g, "Subtitle styles", "Font, colour, outline, shadow, a box behind, size and position");
         self.text_button(g, r, "Customise\u{2026}", Hit::PageLink(link::SUB_STYLES), ui::Kind::Standard, open);
@@ -1949,7 +1949,7 @@ impl App {
         self.switch(g, r, Setting::Backdrop, self.settings.backdrop == settings::Backdrop::Acrylic, open);
         // Off by default: the icon alone at an explorer window's top left.
         rows.keys("wordmark logo name title bar");
-        let r = rows.switch_row(g, "Show the Looker name in the title bar", "Puts the word Looker beside the icon at the top left of explorer windows");
+        let r = rows.switch_row(g, "Show the Looker name in the title bar", "");
         self.switch(g, r, Setting::TitleWordmark, self.settings.title_wordmark, open);
     }
 
@@ -2081,7 +2081,7 @@ impl App {
         self.text_button(g, r, "Email", Hit::PageLink(link::SUPPORT), ui::Kind::Standard, open);
         let r = rows.button_row(g, "Microsoft Store", "Rate Looker, or install it on another PC");
         self.text_button(g, r, "Open Store", Hit::PageLink(link::STORE), ui::Kind::Standard, open);
-        let r = rows.button_row(g, "Open-source licences", "The components Looker is built with, and their licences");
+        let r = rows.button_row(g, "Open-source licences", "");
         self.text_button(g, r, "View licences", Hit::PageLink(link::LICENCES), ui::Kind::Standard, open);
         // Every component Build-Codecs ships (its codecs\licenses folder), with the font (2026-11-13).
         rows.note(g, "Inter (SIL Open Font License); Lucide (ISC) for the icons; libheif, libde265, dav1d and libavif for HEIC and AVIF; LibRaw, Little CMS and JasPer for camera RAW; FFmpeg, mpg123, libogg, libvorbis and liblc3 for video and sound; libass, FreeType, HarfBuzz, FriBidi, libaribcaption and libzvbi for subtitles; libopenmpt, FluidSynth and the GeneralUser GS sound bank for music files; libarchive, zlib, bzip2, liblzma, LZ4 and Zstandard for archives; libraries.dev's border-beam and distortion-waves (MIT, Jakub Antalik) for the beam and the wave. Portions of this software are copyright \u{00A9} The FreeType Project (www.freetype.org).");

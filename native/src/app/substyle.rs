@@ -453,7 +453,7 @@ impl App {
         self.style_stepper(g, r, Num::Size, st, open);
         let r = rows.row_room(g, "Colour", "", 144.0, 0.0);
         self.style_swatch(g, r, Paint::Text, st, open);
-        let r = rows.switch_row(g, "Keep the subtitle file's colours", "Words a subtitle file colours itself keep their colour");
+        let r = rows.switch_row(g, "Keep the subtitle file's colours", "");
         self.switch(g, r, Setting::SubFileColours, st.file_colours, open);
 
         rows.heading(g, "Outline");
