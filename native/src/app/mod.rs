@@ -933,11 +933,11 @@ pub(super) struct FilterRing {
     ring: D2D_RECT_F,
     lit: f32,
     radius: f32,
-    /// Where it set off from and with what radius: its trail runs back out to there.
+    /// Where it set off from: the popup covers it all the way in.
     start: D2D_RECT_F,
-    start_radius: f32,
-    /// How far through the flight (0..1): the trail fades out over it.
-    p: f32,
+    /// The trail's tail, following the ring's path a little behind it, and its radius.
+    tail: D2D_RECT_F,
+    tail_radius: f32,
 }
 
 pub struct App {

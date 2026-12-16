@@ -24,6 +24,8 @@ const MARQUEE_FADE: f32 = 0.28;
 /// starts on each side (DIPs across, down).
 const FILTER_FLY: f32 = 0.4;
 const FILTER_FLY_GROW: (f32, f32) = (40.0, 22.0);
+/// How far (s) the fly-in's trail runs behind its ring.
+const FILTER_TRAIL_LAG: f32 = 0.16;
 /// The nav rows' height under a pane's tab strip: the crumbs' row and the floating command bar (`draw_nav`).
 pub(super) const NAV_ROWS: f32 = 6.0 + NAV + 4.0 + BAR_H;
 /// The tab strip's height (VEIL Transient's).
@@ -1419,20 +1421,27 @@ impl App {
         if self.explorer.filter_fly == Some(None) && focused {
             self.explorer.filter_fly = Some(Some(std::time::Instant::now()));
         }
-        let fly = self.explorer.filter_fly.flatten().map(|at| at.elapsed().as_secs_f32() / FILTER_FLY).filter(|p| *p < 1.0 && focused);
+        // The trail's tail flies the same path `FILTER_TRAIL_LAG` behind the ring, so it lands too instead of vanishing;
+        //  the ring sits on the box until it has.
+        let fly = self.explorer.filter_fly.flatten().map(|at| at.elapsed().as_secs_f32()).filter(|s| *s < FILTER_FLY + FILTER_TRAIL_LAG && focused);
         if fly.is_none() {
             self.explorer.filter_fly = None;
         }
-        if let Some(p) = fly {
+        if let Some(s) = fly {
+            let p = (s / FILTER_FLY).min(1.0);
+            let tail_p = ((s - FILTER_TRAIL_LAG) / FILTER_FLY).clamp(0.0, 1.0);
             // The softer curve: quart had it nearly home in the first 80 ms, before the eye found it.
-            let e = crate::motion::ease_out_soft(p);
-            let (gx, gy) = (FILTER_FLY_GROW.0 * (1.0 - e), FILTER_FLY_GROW.1 * (1.0 - e));
-            let ring = D2D_RECT_F { left: fr.left - gx, top: fr.top - gy, right: fr.right + gx, bottom: fr.bottom + gy };
-            // Lit almost at once (3.1.231.0's fade over the first 30 % hid it while it was still big); its corners
-            // rounder as it grows.
-            let (sx, sy) = FILTER_FLY_GROW;
-            let start = D2D_RECT_F { left: fr.left - sx, top: fr.top - sy, right: fr.right + sx, bottom: fr.bottom + sy };
-            self.filter_ring = Some(super::FilterRing { ring, lit: (p / 0.08).min(1.0), radius: 9.0 + gy * 0.5, start, start_radius: 9.0 + sy * 0.5, p });
+            let at = |p: f32| {
+                let k = 1.0 - crate::motion::ease_out_soft(p);
+                let (gx, gy) = (FILTER_FLY_GROW.0 * k, FILTER_FLY_GROW.1 * k);
+                // Its corners rounder as it grows.
+                (D2D_RECT_F { left: fr.left - gx, top: fr.top - gy, right: fr.right + gx, bottom: fr.bottom + gy }, 9.0 + gy * 0.5)
+            };
+            let (ring, radius) = at(p);
+            let (tail, tail_radius) = at(tail_p);
+            let (start, _) = at(0.0);
+            // Lit almost at once (3.1.231.0's fade over the first 30 % hid it while it was still big).
+            self.filter_ring = Some(super::FilterRing { ring, lit: (p / 0.08).min(1.0), radius, start, tail, tail_radius });
             ui::field_ring(g, fr, 9.0, active * 0.6);
         } else {
             ui::field_ring(g, fr, 9.0, lit.max(active * 0.6));

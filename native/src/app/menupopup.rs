@@ -310,30 +310,30 @@ enum Which {
     Ring,
 }
 
-/// The filter ring's trail (2026-12-16, as the open burst's fill): a gradient from where the ring set off in to
-/// where it is now, strongest at the ring and fading out to nothing at the start, the whole of it fading as the ring
-/// lands. Drawn in a layer from the outside in, each smaller shape COPY-replacing the band inside the last; the box
-/// itself is punched out last, so the trail never covers what's typed.
+/// The filter ring's trail (2026-12-16, as the open burst's fill): a gradient from its tail in to the ring,
+/// strongest at the ring and fading out to nothing at the tail. The tail flies the ring's path a little behind it, so
+/// the trail shortens and lands in the box after the ring (3.1.243.0: it ran back to the start and vanished at once).
+/// Drawn in a layer from the outside in, each smaller shape COPY-replacing the band inside the last; the box itself
+/// is punched out last, so the trail never covers what's typed.
 fn draw_ring_trail(g: &Gfx, f: super::FilterRing) {
     const STEPS: usize = 16;
-    const EDGE: f32 = 0.85;
-    let fade = (1.0 - f.p).powf(1.2) * f.lit;
-    if fade <= 0.005 {
+    const EDGE: f32 = 0.5;
+    if f.lit <= 0.005 || f.tail.left - f.ring.left > -0.25 {
         return;
     }
     let lerp = |a: f32, b: f32, k: f32| a + (b - a) * k;
     let accent = crate::theme::t().accent;
-    g.push_fade(fade.min(0.999), 1.0, 0.0, 0.0);
+    g.push_fade(f.lit.min(0.999), 1.0, 0.0, 0.0);
     g.copy_blend(|| {
         for i in 0..=STEPS {
             let k = i as f32 / STEPS as f32;
             let r = D2D_RECT_F {
-                left: lerp(f.start.left, f.ring.left, k),
-                top: lerp(f.start.top, f.ring.top, k),
-                right: lerp(f.start.right, f.ring.right, k),
-                bottom: lerp(f.start.bottom, f.ring.bottom, k),
+                left: lerp(f.tail.left, f.ring.left, k),
+                top: lerp(f.tail.top, f.ring.top, k),
+                right: lerp(f.tail.right, f.ring.right, k),
+                bottom: lerp(f.tail.bottom, f.ring.bottom, k),
             };
-            g.fill_round(r, lerp(f.start_radius, f.radius, k), gfx::rgba(accent, EDGE * k.powf(1.25)));
+            g.fill_round(r, lerp(f.tail_radius, f.radius, k), gfx::rgba(accent, EDGE * k.powf(1.25)));
         }
         g.fill_round(f.ring, f.radius, gfx::rgba(accent, 0.0));
     });
