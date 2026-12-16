@@ -619,6 +619,9 @@ pub(super) struct Explorer {
     /// The filter box's width while it was last open (`draw_nav`): shrinking into its magnifier eases from there,
     /// whatever made it shrink.
     pub(super) filter_open_w: f32,
+    /// When typing in the list started the filter: its outline flies in from bigger to lead the eye to it
+    /// (`draw_filter_box`).
+    pub(super) filter_fly: Option<Instant>,
     pub(super) rename: Option<(PathBuf, TextField)>,
     pub(super) path_edit: Option<CrumbPopup>,
     /// The crumb popup just closed, fading out as menus do (`draw_crumb_popup`), and when it closed.
@@ -856,6 +859,7 @@ impl Explorer {
             field: None,
             filter: TextField::new(TextEdit::new("")),
             filter_open_w: 0.0,
+            filter_fly: None,
             rename: None,
             path_edit: None,
             popup_closing: None,
@@ -2903,6 +2907,7 @@ impl App {
     pub(super) fn explorer_type_to_filter(&mut self, unit: u16) {
         self.explorer.filter.edit.select_all();
         self.explorer_focus_field(EField::Filter);
+        self.explorer.filter_fly = crate::motion::enabled().then(Instant::now);
         self.explorer_char(unit);
     }
 

@@ -20,6 +20,10 @@ const NAV: f32 = 28.0;
 /// How long a let-go selection rectangle takes to fade out.
 /// takes to sweep away (a touch longer than the plain fade it was, 0.18 s, so the sweep reads).
 const MARQUEE_FADE: f32 = 0.28;
+/// The filter box's outline flying in when typing starts the filter: how long (seconds), and how much bigger it
+/// starts on each side (DIPs across, down).
+const FILTER_FLY: f32 = 0.3;
+const FILTER_FLY_GROW: (f32, f32) = (40.0, 22.0);
 /// The nav rows' height under a pane's tab strip: the crumbs' row and the floating command bar (`draw_nav`).
 pub(super) const NAV_ROWS: f32 = 6.0 + NAV + 4.0 + BAR_H;
 /// The tab strip's height (VEIL Transient's).
@@ -441,6 +445,12 @@ impl App {
         }
         if let Some(grip) = side_grip {
             self.hits.add(Hit::SidebarGrip, grip);
+        }
+        // The filter's outline flying in (`draw_filter_box`), over the list under it.
+        if let Some((r, k)) = self.filter_ring.take() {
+            let grown = (r.bottom - r.top) - BAR_H;
+            ui::field_ring(g, r, 9.0 + grown * 0.25, k);
+            moving = true;
         }
         g.pop_fade();
         g.pop_clip();
@@ -1393,7 +1403,26 @@ impl App {
         if wash > 0.0 {
             g.fill_round(fr, 9.0, ui::ghost_fill(t, wash));
         }
-        ui::field_ring(g, fr, 9.0, lit.max(active * 0.6));
+        // Typing in the list started it: the ring flies in from bigger instead of fading in where it is, leading the
+        // eye to the box. Drawn over the list (`draw_explorer`), kept inside the card.
+        let fly = self.explorer.filter_fly.map(|at| at.elapsed().as_secs_f32() / FILTER_FLY).filter(|p| *p < 1.0 && focused);
+        if fly.is_none() {
+            self.explorer.filter_fly = None;
+        }
+        if let Some(p) = fly {
+            // The softer curve: quart had it nearly home in the first 80 ms, before the eye found it.
+            let e = crate::motion::ease_out_soft(p);
+            let card = self.explorer_rect();
+            let (gx, gy) = (FILTER_FLY_GROW.0 * (1.0 - e), FILTER_FLY_GROW.1 * (1.0 - e));
+            let (w, h) = (fr.right - fr.left + 2.0 * gx, fr.bottom - fr.top + 2.0 * gy);
+            // Centred on the box, then moved back inside the card where it would run past an edge.
+            let left = (fr.left - gx).min(card.right - 4.0 - w).max(card.left + 4.0);
+            let top = (fr.top - gy).min(card.bottom - 4.0 - h).max(card.top + 4.0);
+            self.filter_ring = Some((rect(left, top, w, h), (p / 0.3).min(1.0)));
+            ui::field_ring(g, fr, 9.0, active * 0.6);
+        } else {
+            ui::field_ring(g, fr, 9.0, lit.max(active * 0.6));
+        }
         let h = fr.bottom - fr.top;
         if k > 0.005 {
             g.push_fade(k, 1.0, 0.0, 0.0);

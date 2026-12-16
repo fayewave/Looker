@@ -961,6 +961,9 @@ pub struct App {
 
     hits: ui::Hits<Hit>,
     fades: ui::Fades<Hit>,
+    /// The filter box's outline flying in from bigger, for this frame (`draw_filter_box`): where it is and how lit.
+    /// Drawn over the list by `draw_explorer`, so it isn't cut off at the command row.
+    filter_ring: Option<(D2D_RECT_F, f32)>,
     menu: Option<(menus::MenuKind, ui::Menu<menus::Action>)>,
     /// Windows' own rows in the explorer's menus (`shellitems.rs`).
     shell: shellitems::ShellRows,
@@ -2227,6 +2230,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             switch_fade: None,
             hits: ui::Hits::new(),
             fades: ui::Fades::new(),
+            filter_ring: None,
             menu: None,
             shell: Default::default(),
             open_folders: None,
