@@ -1273,10 +1273,23 @@ impl App {
         // so the ring keeps the cell's outline (it went out uneven, taller than wide).
         let long = shape.right - shape.left > 6.0 * (shape.bottom - shape.top);
         let (side, round) = if long { (0.33, 0.5) } else { (1.0, 1.0) };
-        let r = D2D_RECT_F { left: shape.left - grow * side, top: shape.top - grow, right: shape.right + grow * side, bottom: shape.bottom + grow };
-        // Bold as it leaves the row, thinning to a hairline as it spreads.
-        let width = (2.5 - 1.5 * e).max(g.px());
-        g.outline_round(r, radius + grow * round, gfx::rgba(theme::t().accent, (1.0 - t).powf(1.6)), width);
+        // A fill, not an outline: strongest at its growing edge, fading in towards the row and
+        // faint over it. Drawn in a layer from the outside in, each smaller shape COPY-replacing the band inside the
+        // last, so the steps don't add up; the layer fades out as the outline did.
+        const STEPS: usize = 16;
+        const EDGE: f32 = 0.9;
+        const ROW: f32 = 0.06;
+        let accent = theme::t().accent;
+        g.push_fade(((1.0 - t).powf(1.6)).min(0.999), 1.0, 0.0, 0.0);
+        g.copy_blend(|| {
+            for i in 0..=STEPS {
+                let k = 1.0 - i as f32 / STEPS as f32;
+                let o = grow * k;
+                let r = D2D_RECT_F { left: shape.left - o * side, top: shape.top - o, right: shape.right + o * side, bottom: shape.bottom + o };
+                g.fill_round(r, radius + o * round, gfx::rgba(accent, ROW + (EDGE - ROW) * k.powf(1.3)));
+            }
+        });
+        g.pop_fade();
         true
     }
 
