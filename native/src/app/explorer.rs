@@ -6461,6 +6461,7 @@ pub(super) fn swap_pane(a: &mut Explorer, b: &mut Explorer) {
     std::mem::swap(&mut a.field, &mut b.field);
     std::mem::swap(&mut a.filter, &mut b.filter);
     std::mem::swap(&mut a.filter_open_w, &mut b.filter_open_w);
+    std::mem::swap(&mut a.filter_fly, &mut b.filter_fly);
     std::mem::swap(&mut a.rename, &mut b.rename);
     std::mem::swap(&mut a.path_edit, &mut b.path_edit);
     std::mem::swap(&mut a.pending_rename, &mut b.pending_rename);

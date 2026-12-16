@@ -694,7 +694,7 @@ impl App {
                 self.hits.truncate(bar_hits);
             }
         }
-        self.draw_filter_box(g, search, open);
+        self.draw_filter_box(g, search, open, main);
         let _ = t;
         cmd_bar.bottom + 4.0
     }
@@ -1383,7 +1383,7 @@ impl App {
     /// edge is the text box's, lit with the hover and the focus (no box inside a bar). The search
     /// glyph at its left, the text or a placeholder, a clear button, the funnel at its right. `k`: how far it's open
     /// (0: shrunk to the magnifier's square), its contents fading and its outline taking the bar's grey with it.
-    fn draw_filter_box(&mut self, g: &Gfx, fr: D2D_RECT_F, k: f32) {
+    fn draw_filter_box(&mut self, g: &Gfx, fr: D2D_RECT_F, k: f32, pane: D2D_RECT_F) {
         let t = theme::t();
         self.hits.add(Hit::ExplorerFilter, fr);
         // Not while the filter menu's own search box has the keys (two boxes looked active).
@@ -1404,7 +1404,7 @@ impl App {
             g.fill_round(fr, 9.0, ui::ghost_fill(t, wash));
         }
         // Typing in the list started it: the ring flies in from bigger instead of fading in where it is, leading the
-        // eye to the box. Drawn over the list (`draw_explorer`), kept inside the card.
+        // eye to the box. Drawn over the list (`draw_explorer`), kept inside its pane `pane`.
         // Its clock starts with the first frame drawn, not the key: filtering a big folder can hold that frame up.
         if self.explorer.filter_fly == Some(None) && focused {
             self.explorer.filter_fly = Some(Some(std::time::Instant::now()));
@@ -1416,12 +1416,12 @@ impl App {
         if let Some(p) = fly {
             // The softer curve: quart had it nearly home in the first 80 ms, before the eye found it.
             let e = crate::motion::ease_out_soft(p);
-            let card = self.explorer_rect();
             let (gx, gy) = (FILTER_FLY_GROW.0 * (1.0 - e), FILTER_FLY_GROW.1 * (1.0 - e));
             let (w, h) = (fr.right - fr.left + 2.0 * gx, fr.bottom - fr.top + 2.0 * gy);
-            // Centred on the box, then moved back inside the card where it would run past an edge.
-            let left = (fr.left - gx).min(card.right - 4.0 - w).max(card.left + 4.0);
-            let top = (fr.top - gy).min(card.bottom - 4.0 - h).max(card.top + 4.0);
+            // Centred on the box, then moved back inside the pane where it would run past an edge (with two panes
+            // it ran on into the other one).
+            let left = (fr.left - gx).min(pane.right - 4.0 - w).max(pane.left + 4.0);
+            let top = (fr.top - gy).min(pane.bottom - 4.0 - h).max(pane.top + 4.0);
             // Lit almost at once (3.1.231.0's fade over the first 30 % hid it while it was still big).
             self.filter_ring = Some((rect(left, top, w, h), (p / 0.08).min(1.0)));
             ui::field_ring(g, fr, 9.0, active * 0.6);
