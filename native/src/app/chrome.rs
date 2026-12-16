@@ -1016,7 +1016,13 @@ impl App {
             (row, quarters) = (row + 1.0, 0);
         }
         // A Looker View window shows it on its home page, with no file's name to take the room.
-        let side = if self.view_only { self.home_shown().then(|| self.size_dip().0) } else { self.explorer.title_right };
+        // An explorer window's only with Appearance's "Show the Looker name in the title bar" (off by default since
+        // 3.1.235.0).
+        let side = if self.view_only {
+            self.home_shown().then(|| self.size_dip().0)
+        } else {
+            self.explorer.title_right.filter(|_| self.settings.title_wordmark)
+        };
         if let Some(side) = side
             && let Some(wm) = self.title_wordmark(g, logo, quarters)
         {

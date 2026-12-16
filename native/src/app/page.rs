@@ -117,6 +117,8 @@ pub(super) enum Setting {
     VideoMuted,
     VideoResume,
     AudioGraph,
+    /// Appearance's Looker name beside the icon in an explorer window (`Settings::title_wordmark`).
+    TitleWordmark,
     /// Viewer's double-click on a photo (or any file but a video) and on a video: zoom or full screen.
     DblPhoto,
     DblVideo,
@@ -1228,6 +1230,7 @@ impl App {
             Setting::VideoMuted => s.video_start_muted = !s.video_start_muted,
             Setting::VideoResume => s.video_resume = !s.video_resume,
             Setting::AudioGraph => s.audio_graph = !s.audio_graph,
+            Setting::TitleWordmark => s.title_wordmark = !s.title_wordmark,
             _ => {}
         }
         settings::save(&self.settings);
@@ -1944,6 +1947,10 @@ impl App {
         rows.keys("transparency transparent blur backdrop mica");
         let r = rows.switch_row(g, "Acrylic background", "Blurs whatever is behind the window");
         self.switch(g, r, Setting::Backdrop, self.settings.backdrop == settings::Backdrop::Acrylic, open);
+        // Off by default: the icon alone at an explorer window's top left.
+        rows.keys("wordmark logo name title bar");
+        let r = rows.switch_row(g, "Show the Looker name in the title bar", "Puts the word Looker beside the icon at the top left of explorer windows");
+        self.switch(g, r, Setting::TitleWordmark, self.settings.title_wordmark, open);
     }
 
     /// A row of theme chips under `label`: the dark themes (`CHIPS_DARK`), the light ones, or all (`CHIPS_ANY`),

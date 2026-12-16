@@ -1,3 +1,6 @@
+3.1.235.0 2026-12-16
+- Explorer windows now show just the icon at the top left. To get the Looker name back beside it, turn on "Show the Looker name in the title bar" in Settings > Appearance.
+
 3.1.234.0 2026-12-16
 - Various bug fixes.
 
