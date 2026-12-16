@@ -568,27 +568,24 @@ impl Rows {
 
     /// A row on an accent-tinted card of its own, an icon on a tile before its label and hint (General's Default
     /// file viewer: the settings redesign). Returns the row as `row` does, for its button.
-    pub(super) fn feature(&mut self, g: &Gfx, icon: u16, label: &str, hint: &str) -> D2D_RECT_F {
+    pub(super) fn feature(&mut self, g: &Gfx, label: &str, hint: &str) -> D2D_RECT_F {
         if !self.admit(g, label, hint) {
             return self.limbo(56.0);
         }
-        const TILE: f32 = 36.0;
-        const TILE_GAP: f32 = 14.0;
+        // Its height with the icon tile it had (36 DIPs) until 3.1.238.0 (no icon).
+        const MIN_H: f32 = 64.0;
         self.end_group();
         let t = theme::raised();
         let inner_w = self.w - ROW_CARD_PAD * 2.0;
-        let tw = (inner_w - TILE - TILE_GAP - 150.0).max(160.0);
+        let tw = (inner_w - 150.0).max(160.0);
         let hint_h = g.measure_height(&wide(hint), &g.fonts.caption_wrap, tw).ceil();
         let line = crate::gfx::tsr(19.0);
         let block = line + hint_h;
-        let h = g.snap((block + 30.0).max(TILE + 28.0));
+        let h = g.snap((block + 30.0).max(MIN_H));
         let lit = self.lit.get(self.cards.len()).copied().unwrap_or(0.0);
         let card = rect(self.x, g.snap(self.y), self.w, h);
         g.fill_round(card, ROW_CARD_R, theme::mix(t.sidebar, t.accent, 0.10 + 0.05 * lit));
-        let tile = rect(card.left + ROW_CARD_PAD, g.snap(card.top + (h - TILE) / 2.0), TILE, TILE);
-        g.fill_round(tile, ui::CONTROL_R + 2.0, theme::mix(t.sidebar, t.accent, 0.32));
-        g.text(&[icon], &g.fonts.large_icons, tile, rgb(t.text), Align::Center);
-        let tx = tile.right + TILE_GAP;
+        let tx = card.left + ROW_CARD_PAD;
         let top = card.top + ((h - block) / 2.0 - 1.0).round();
         g.text(&wide(label), &g.fonts.body, rect(tx, top, tw, line + 1.0), rgb(t.text), Align::Left);
         g.text(&wide(hint), &g.fonts.caption_wrap, rect(tx, top + line, tw, hint_h), rgb(t.label), Align::Left);
@@ -1775,7 +1772,7 @@ impl App {
     fn page_general(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
         // What most people open Settings for, on a card of its own at the top (the settings redesign).
         rows.keys("default app open with photos viewer");
-        let r = rows.feature(g, 0xE91B, "Default file viewer", "Open files in Looker when you double-click them in File Explorer");
+        let r = rows.feature(g, "Default file viewer", "Open files in Looker when you double-click them in File Explorer");
         // The page's main button.
         self.text_button(g, r, "Set as default", Hit::PageLink(link::DEFAULT_APP), ui::Kind::Accent, open);
         // Where windows and tabs open, and what comes back.
@@ -1844,6 +1841,9 @@ impl App {
         self.pro_switch(g, rows, "Folder sizes", "", Setting::FolderSizes, on, open);
         let on = crate::licence::pro() && self.settings.spring_folders;
         self.pro_switch(g, rows, "Spring-loaded folders", "Hold a drag over a folder and it opens, so you can drop deeper inside", Setting::Spring, on, open);
+        // Explorer's since 3.1.238.0 (2026-12-16; it was Viewer's).
+        let on = crate::licence::pro() && self.settings.space_previews;
+        self.pro_switch(g, rows, "Space opens the Preview Pane", "", Setting::SpacePreview, on, open);
         rows.heading(g, "Search");
         // What it holds now, once it holds anything.
         let mb = crate::index::bytes() >> 20;
@@ -1880,8 +1880,6 @@ impl App {
         rows.heading(g, "Viewing");
         let r = rows.switch_row(g, "Hide the interface when you click a photo", "");
         self.switch(g, r, Setting::CleanClick, self.settings.click_hides_ui, open);
-        let on = crate::licence::pro() && self.settings.space_previews;
-        self.pro_switch(g, rows, "Space opens the Preview Pane", "", Setting::SpacePreview, on, open);
         rows.keys("slideshow seconds interval delay");
         let r = rows.row_room(g, "Slideshow speed", "", 144.0, 0.0);
         self.slideshow_stepper(g, right_part(r, 120.0, 30.0), open);
