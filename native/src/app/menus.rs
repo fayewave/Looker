@@ -303,8 +303,10 @@ impl App {
                 enabled: true,
                 current: false,
             }));
+            // Apart from the panel switches under it.
+            e.push(Entry::Separator);
         }
-        // The File explorer toggle in a Looker View window only, under the checkerboard; an
+        // The File explorer toggle in a Looker View window only, under the checkerboard's group; an
         // explorer window's explorer is always there (2026-11-17).
         if self.view_only {
             e.push(toggle(Action::ToggleExplorer, 0xE8B7, "File explorer", "Ctrl+E", has || self.home_explorer(), self.explorer_shown()));
