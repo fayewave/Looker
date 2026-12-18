@@ -1,3 +1,6 @@
+3.1.248.0 2026-12-18
+- Various bug fixes.
+
 3.1.247.0 2026-12-18
 - The short messages Looker shows, such as a new sort order or a finished copy, now use your accent colour.
 

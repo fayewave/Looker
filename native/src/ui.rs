@@ -1377,7 +1377,8 @@ impl Toast {
         let (ox, oy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
         g.push_fade(opacity, scale, ox, oy);
         shadow(g, r, 8.0);
-        g.fill_round(r, R_SURFACE, rgb(t.accent));
+        // Continuous corners, as Apple's.
+        g.fill_squircle(r, R_SURFACE, rgb(t.accent));
         label(g, &self.text, font, r, rgb(t.on_accent), Align::Center);
         g.pop_fade();
     }

@@ -2796,6 +2796,52 @@ impl Gfx {
         }
     }
 
+    /// `r` with continuous corners, as Apple draws them (2026-12-18, the toast): each corner eases out of
+    /// the straight edge over 1.53 × `radius` in three cubic Béziers (the published iOS 7 `UIBezierPath`
+    /// constants) instead of a circle's quarter turn that starts abruptly. `radius` shrinks to fit a short side.
+    pub fn fill_squircle(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F) {
+        const K: f32 = 1.528_664_8;
+        let rad = radius.min((r.right - r.left).min(r.bottom - r.top) / 2.0 / K).max(0.0);
+        // One corner in its own frame: `a` back along the edge coming in, `b` along the edge going out.
+        const CORNER: [(f32, f32); 10] = [
+            (1.528_664_8, 0.0),
+            (1.088_493, 0.0), (0.868_406_9, 0.0), (0.669_934_3, 0.065_496),
+            (0.372_828_3, 0.187_617), (0.187_617, 0.372_828_3), (0.065_496, 0.669_934_3),
+            (0.0, 0.868_406_9), (0.0, 1.088_493), (0.0, 1.528_664_8),
+        ];
+        let corners: [&dyn Fn(f32, f32) -> (f32, f32); 4] = [
+            &|a, b| (r.right - a, r.top + b),
+            &|a, b| (r.right - b, r.bottom - a),
+            &|a, b| (r.left + a, r.bottom - b),
+            &|a, b| (r.left + b, r.top + a),
+        ];
+        let pt = |(x, y): (f32, f32)| windows_numerics::Vector2 { X: x, Y: y };
+        let geo = unsafe {
+            (|| -> Option<ID2D1PathGeometry> {
+                let geo = self.dev.dc.GetFactory().ok()?.CreatePathGeometry().ok()?;
+                let sink = geo.Open().ok()?;
+                for (i, at) in corners.iter().enumerate() {
+                    let p = |k: usize| pt(at(CORNER[k].0 * rad, CORNER[k].1 * rad));
+                    if i == 0 {
+                        sink.BeginFigure(p(0), D2D1_FIGURE_BEGIN_FILLED);
+                    } else {
+                        sink.AddLine(p(0));
+                    }
+                    for s in 0..3 {
+                        sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(1 + s * 3), point2: p(2 + s * 3), point3: p(3 + s * 3) });
+                    }
+                }
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink.Close().ok()?;
+                Some(geo)
+            })()
+        };
+        match geo {
+            Some(geo) => self.paint(color, |b| unsafe { self.dev.dc.FillGeometry(&geo, b, None) }),
+            None => self.fill_round(r, radius, color),
+        }
+    }
+
     /// One pass only (no [`Gfx::edge_pass`]): the waveform's envelopes are thousands of points, tessellated per
     /// draw, and their look was tuned as they are.
     pub fn fill_polygon(&self, points: &[(f32, f32)], color: D2D1_COLOR_F) {
