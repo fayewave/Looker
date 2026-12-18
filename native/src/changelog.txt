@@ -1,3 +1,6 @@
+3.1.252.0 2026-12-18
+- The page thumbnails beside a document fade out at the top and bottom when there are more pages to scroll to.
+
 3.1.251.0 2026-12-18
 - Various bug fixes.
 

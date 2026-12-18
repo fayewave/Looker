@@ -25,6 +25,8 @@ const RING: f32 = 4.0;
 /// The map's width, and what it takes off the photo's area with the gap after it.
 pub(super) const MAP_W: f32 = NUM_W + NUM_GAP + THUMB_W + RING;
 const MAP_GAP: f32 = 12.0;
+/// How far the map fades out at an end it's scrolled past.
+const FADE: f32 = 48.0;
 /// Small renders kept at most (the ones furthest from the page on show go first).
 const KEEP: usize = 300;
 
@@ -133,7 +135,11 @@ impl App {
 
         let t = theme::t();
         self.hits.add(Hit::PageMap, r);
-        g.push_clip(D2D_RECT_F { left: r.left - RING, right: r.right + RING, ..r });
+        let clip = D2D_RECT_F { left: r.left - RING, right: r.right + RING, ..r };
+        g.push_clip(clip);
+        // Pages scrolled past an end fade out there, the fade growing in over the first `FADE`
+        // of scroll so it doesn't pop on.
+        g.push_vfade_layer(clip, scroll.min(FADE), (max - scroll).clamp(0.0, FADE));
         let mut wanted = Vec::new();
         for (i, &(top, h)) in rows.iter().enumerate() {
             let y = r.top + top - scroll;
@@ -164,6 +170,7 @@ impl App {
                 g.outline_round(ui::grow(tr, 3.0), 4.0, rgba(t.ink, 0.35 * lit), 2.0);
             }
         }
+        g.pop_layer();
         g.pop_clip();
         // The nearest to the page on show first.
         wanted.sort_by_key(|q| q.page.abs_diff(cur));
