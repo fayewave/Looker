@@ -1,3 +1,6 @@
+3.1.255.0 2026-12-18
+- Page thumbnails now show in fullscreen and for documents with only one page.
+
 3.1.254.0 2026-12-18
 - The page thumbnails beside a document have their own scrollbar.
 

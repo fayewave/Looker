@@ -252,8 +252,8 @@ impl App {
         } else if self.sheet_loaded() {
             e.push(item(Action::FindInDocument, 0xE721, "Find in workbook", Some("Ctrl+F"), true));
         }
-        // The small pages down a document's left (app/pagemap.rs), for one of 2+ pages.
-        if image && self.page_count() >= 2 {
+        // The small pages down a document's left (app/pagemap.rs).
+        if image && self.page_count() >= 1 {
             e.push(Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::TogglePageMap, glyph: Some(0xF809), label: "Page thumbnails".into(), accel: None, check: Some(self.settings.page_map), enabled: true, current: false }));
         }
         let text = self.doc_has_selection();

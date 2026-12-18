@@ -69,15 +69,15 @@ fn total(rows: &[(f32, f32)]) -> f32 {
 }
 
 impl App {
-    /// The map is up: a document of 2+ pages showing, not edited or turned, outside fullscreen, with it switched on.
+    /// The map is up: a document showing (one page or more, fullscreen too), not edited or turned, with it switched on.
     pub(super) fn page_map_wanted(&self) -> bool {
+        // Fullscreen and one-page documents keep it too.
         self.settings.page_map
-            && self.chrome()
             && self.edit.is_none()
             && self.placeholder.is_none()
             && self.turns == 0
             && self.viewer.current.is_some()
-            && self.viewer.shown.as_ref().is_some_and(|e| e.page_count() >= 2)
+            && self.viewer.shown.as_ref().is_some_and(|e| e.page_count() >= 1)
     }
 
     /// What the map takes off the photo's area `w` wide (none when that would leave the pages too little).
@@ -88,7 +88,10 @@ impl App {
     /// Where the map sits: left of the photo's area, the full height of it.
     fn page_map_rect(&self) -> Option<D2D_RECT_F> {
         let a = self.image_area_full();
-        (self.page_map_room(a.right - a.left) > 0.0).then(|| D2D_RECT_F { left: a.left + RING, right: a.left + RING + MAP_W - RING, ..a })
+        // Fullscreen's area runs to the screen's edges: the map keeps the cards' gap off them.
+        let v = if self.chrome() { 0.0 } else { MAP_GAP };
+        (self.page_map_room(a.right - a.left) > 0.0)
+            .then(|| D2D_RECT_F { left: a.left + RING, right: a.left + RING + MAP_W - RING, top: a.top + v, bottom: a.bottom - v })
     }
 
     pub(super) fn draw_page_map(&mut self, g: &Gfx) {
