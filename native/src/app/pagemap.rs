@@ -149,7 +149,14 @@ impl App {
             let tr = D2D_RECT_F { left: r.left + NUM_W + NUM_GAP, top: y, right: r.left + NUM_W + NUM_GAP + THUMB_W, bottom: y + h };
             let current = i == cur;
             let num = rect(r.left, y, NUM_W, 16.0);
-            g.text_tabular(&wide(&(i + 1).to_string()), &g.fonts.caption, num, rgb(if current { t.ink } else { t.label }), Align::Right);
+            // Subtle drop shadows under the numbers and pages, so they lift off the checkerboard:
+            // the number's a dark copy 1 DIP down (fainter on the light themes, under dark text); the page's the
+            // panels' soft shadow, lighter.
+            let label = wide(&(i + 1).to_string());
+            let under = D2D_RECT_F { top: num.top + 1.0, bottom: num.bottom + 1.0, ..num };
+            g.text_tabular(&label, &g.fonts.caption, under, rgba(0x000000, if t.dark { 0.6 } else { 0.12 }), Align::Right);
+            g.text_tabular(&label, &g.fonts.caption, num, rgb(if current { t.ink } else { t.label }), Align::Right);
+            ui::shadow_faded(g, tr, 0.0, 0.7);
             let own = self.page_map.bmps.get(&i).cloned();
             match own.clone().or_else(|| e.page_bitmap(i)).or_else(|| self.viewer.page_stand_in(&e.key.path, e.key.stamp, i)) {
                 // Photo-layer bitmaps (linear FP16 under scRGB) on the UI layer: brought down to SDR white first,

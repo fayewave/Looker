@@ -1,3 +1,6 @@
+3.1.253.0 2026-12-18
+- The page thumbnails and their numbers have a soft shadow under them.
+
 3.1.252.0 2026-12-18
 - The page thumbnails beside a document fade out at the top and bottom when there are more pages to scroll to.
 
