@@ -486,6 +486,8 @@ enum Hit {
     TextView,
     TextScroll,
     TextHScroll,
+    /// A PDF's or other document's scrollbar, down the right of its pages.
+    DocScroll,
     /// The text editor's find bar, its boxes (Find, Replace, Go to line) and buttons, and the foot's buttons
     /// (encoding, line endings, Word wrap).
     TextBar,
@@ -1164,6 +1166,8 @@ pub struct App {
     doc_sel: doctext::DocSel,
     /// The toolbar's page count turned into a box to type a page number in (document.rs).
     page_entry: Option<document::PageEntry>,
+    /// A document's scrollbar thumb held: where on the thumb it was taken (DIPs from its top).
+    doc_thumb: Option<f32>,
     /// Ctrl+F's find bar over a document's pages (app/docfind.rs).
     doc_find: Option<docfind::DocFind>,
     /// An Excel workbook's view (app/sheetview.rs).
@@ -2356,6 +2360,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             page_failed: Default::default(),
             doc_sel: Default::default(),
             page_entry: None,
+            doc_thumb: None,
             doc_find: None,
             sheet: None,
             doc_reader: crate::doctext::Reader::start(hwnd),

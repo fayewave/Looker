@@ -835,6 +835,7 @@ impl App {
                     let panels = a.edit.is_none() && (a.draw_info(&g) | a.draw_strip(&g));
                     if a.viewer.current.is_some() && a.placeholder.is_none() {
                         if ui_on {
+                            a.draw_doc_scroll(&g);
                             a.draw_doc_find(&g);
                         }
                         a.draw_view_cube(&g);
@@ -861,6 +862,7 @@ impl App {
                 self.draw_edit_panel(&g);
             } else if !hidden && self.viewer.current.is_some() && self.placeholder.is_none() {
                 if ui_on {
+                    self.draw_doc_scroll(&g);
                     self.draw_doc_find(&g);
                 }
                 self.draw_view_cube(&g);

@@ -181,6 +181,29 @@ impl View {
         (self.vh / 2.0 - self.target.y) / self.target.scale
     }
 
+    /// What a document's scrollbar shows, once the content is taller than the view: where the content's top is
+    /// on screen now (mid-glide too), its height, and the view's height.
+    pub fn v_scroll(&self) -> Option<(f64, f64, f64)> {
+        if !self.has_content() {
+            return None;
+        }
+        let p = self.current_pose();
+        let h = self.ch * p.scale;
+        (h > self.vh + 0.5).then_some((p.y, h, self.vh))
+    }
+
+    /// The scrollbar dragged: the content's top goes to `y` at once, keeping the zoom and the sideways place.
+    pub fn set_y(&mut self, y: f64) {
+        if !self.has_content() {
+            return;
+        }
+        self.target = self.current_pose();
+        self.anim_start = None;
+        self.gliding = false;
+        self.target.y = y;
+        self.clamp_offset_by(true);
+    }
+
     pub fn clear(&mut self) {
         self.cw = 0.0;
         self.ch = 0.0;
@@ -471,6 +494,21 @@ mod tests {
         }
         v.anim_start = None;
         assert_eq!(v.frame().y, y0 - 120.0);
+    }
+
+    #[test]
+    fn a_document_scrolls_by_its_bar() {
+        let l = crate::pages::Layout::compute(&[(816.0, 1056.0); 3]);
+        let mut v = View::new();
+        v.reset(1600.0, 1200.0, l.width, l.height, 1.0, Some(l.pages[0]));
+        let (_, h, vh) = v.v_scroll().expect("three pages overflow the view");
+        v.set_y(vh - h); // the thumb at the bottom: the last page's foot at the view's
+        assert_eq!(v.v_scroll().unwrap().0, vh - h);
+        assert_eq!(l.page_at(v.center_content_y()), 2);
+        // One page at fit doesn't overflow: no bar.
+        let one = crate::pages::Layout::compute(&[(816.0, 1056.0)]);
+        v.reset(1600.0, 1200.0, one.width, one.height, 1.0, Some(one.pages[0]));
+        assert!(v.v_scroll().is_none());
     }
 
     #[test]

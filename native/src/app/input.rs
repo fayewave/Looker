@@ -375,6 +375,7 @@ impl App {
                         Some(Hit::TextView) => self.text_drag(x, y),
                         _ if self.sheet_dragging() => self.sheet_drag(x, y),
                         Some(Hit::TextScroll | Hit::TextHScroll) => self.text_scroll_drag(x, y),
+                        Some(Hit::DocScroll) => self.doc_scroll_drag(y),
                         _ => {}
                     }
                     if let Some((px, py, moved)) = self.pan_drag {
@@ -738,6 +739,7 @@ impl App {
                         Some(Hit::AudioScroll) => self.audio_scroll_press(x),
                         Some(Hit::TextView) => self.text_press(x, y, false),
                         Some(Hit::TextScroll) => self.text_scroll_press(x, y, false),
+                        Some(Hit::DocScroll) => self.doc_scroll_press(y),
                         Some(Hit::TextHScroll) => self.text_scroll_press(x, y, true),
                         Some(Hit::TextField(i)) => self.text_field_press(i, x),
                         Some(Hit::TextTab(i)) => self.text_tab_press(i as usize, x),
@@ -799,6 +801,7 @@ impl App {
                     self.strip_grip_release();
                     self.explorer_grip_release();
                     self.page_thumb_release();
+                    self.doc_scroll_release();
                     self.style_drag_end();
                     if pressed == Some(Hit::VideoSeek) {
                         self.scrub_end();
@@ -1485,7 +1488,7 @@ impl App {
                         self.scroll_info(delta as f32);
                         return Some(LRESULT(0));
                     }
-                    if self.hit(x, y) == Some(Hit::Viewport) && self.view.has_content() {
+                    if matches!(self.hit(x, y), Some(Hit::Viewport | Hit::DocScroll)) && self.view.has_content() {
                         let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
                         // Over a video the wheel is its volume; Ctrl+wheel still zooms.
                         if self.video_shown() && !ctrl {

@@ -429,6 +429,7 @@ impl App {
             | Hit::AudioScroll
             | Hit::TextScroll
             | Hit::TextHScroll
+            | Hit::DocScroll
             | Hit::TextBar
             | Hit::SheetCard
             | Hit::SheetGrid

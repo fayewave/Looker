@@ -149,6 +149,62 @@ impl App {
         self.want_pages(wanted);
     }
 
+    /// The scrollbar down the right of a document taller than the view: its track, the thumb's top and height,
+    /// and the scroll range in DIPs (content height less the view's). `None` for a photo or a document that fits.
+    fn doc_scroll_geometry(&self) -> Option<(D2D_RECT_F, f32, f32, f64, f64)> {
+        let shown = self.viewer.shown.as_ref()?;
+        if shown.layout.is_none() || self.turns != 0 || self.edit.is_some() || self.placeholder.is_some() {
+            return None;
+        }
+        let (y, h, vh) = self.view.v_scroll()?;
+        let a = self.image_area();
+        let track = D2D_RECT_F { left: a.right - 4.0 - crate::ui::SCROLL_W, top: a.top + 4.0, right: a.right - 4.0, bottom: a.bottom - 4.0 };
+        let len = track.bottom - track.top;
+        if len < 40.0 {
+            return None;
+        }
+        let range = h - vh;
+        let thumb = (len * (vh / h) as f32).max(28.0);
+        let at = (-y / range).clamp(0.0, 1.0) as f32;
+        Some((track, track.top + (len - thumb) * at, thumb, range, h))
+    }
+
+    /// Draws a document's scrollbar (over the pages, under the find bar).
+    pub(super) fn draw_doc_scroll(&mut self, g: &Gfx) {
+        let Some((track, top, thumb, _, _)) = self.doc_scroll_geometry() else {
+            self.doc_thumb = None;
+            return;
+        };
+        self.hits.add(Hit::DocScroll, D2D_RECT_F { left: track.left - 4.0, right: track.right + 2.0, ..track });
+        let held = self.doc_thumb.is_some();
+        let lit = self.fades.hover(Hit::DocScroll, held || self.hover == Some(Hit::DocScroll));
+        crate::ui::scroll_thumb(g, rect(track.left, top, crate::ui::SCROLL_W, thumb), lit);
+    }
+
+    /// A press on the scrollbar: on the thumb it's held where it was taken; elsewhere its middle jumps there.
+    pub(super) fn doc_scroll_press(&mut self, y: f32) {
+        let Some((_, top, thumb, _, _)) = self.doc_scroll_geometry() else { return };
+        self.doc_thumb = Some(if y >= top && y <= top + thumb { y - top } else { thumb / 2.0 });
+        self.doc_scroll_drag(y);
+    }
+
+    /// The thumb follows the pointer: the track less the thumb maps onto the scroll range.
+    pub(super) fn doc_scroll_drag(&mut self, y: f32) {
+        let Some(grab) = self.doc_thumb else { return };
+        let Some((track, _, thumb, range, _)) = self.doc_scroll_geometry() else { return };
+        let room = (track.bottom - track.top - thumb).max(1.0);
+        let k = ((y - grab - track.top) / room).clamp(0.0, 1.0) as f64;
+        self.view.set_y(-k * range);
+        self.sync_page_to_view();
+        self.invalidate();
+    }
+
+    pub(super) fn doc_scroll_release(&mut self) {
+        if self.doc_thumb.take().is_some() {
+            self.invalidate();
+        }
+    }
+
     /// A click on the toolbar's page count: it becomes a box to type a page number in, the current one selected.
     ///  Enter goes there, Escape or a press anywhere else leaves it.
     pub(super) fn begin_page_entry(&mut self) {
