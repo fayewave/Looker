@@ -41,9 +41,10 @@ pub(super) fn shown_theme(id: ThemeId) -> ThemeId {
     if id.pro() && !crate::licence::pro() { ThemeId::Black } else { id }
 }
 
-/// A Looker Pro theme's chip (by its `Hit::ThemeChip` code) in free Looker: locked (its tooltip says so).
+/// A Looker Pro theme's chip (by its `Hit::ThemeChip` code), or any explorer windows' chip, in free Looker: locked
+/// (its tooltip says so).
 pub(super) fn locked_chip(code: u8) -> bool {
-    ThemeId::PICKER.get((code & 0x0F) as usize).is_some_and(|t| t.pro()) && !crate::licence::pro()
+    !crate::licence::pro() && (code & CHIPS_VIEWER == 0 || ThemeId::PICKER.get((code & 0x0F) as usize).is_some_and(|t| t.pro()))
 }
 const PANE_LEFT: f32 = 28.0;
 const PANE_RIGHT: f32 = 24.0;
@@ -115,9 +116,7 @@ pub(super) enum Setting {
     CheckerboardVideo,
     Backdrop,
     ThemeFollow,
-    /// Appearance's "Use a different theme in viewer windows" and that theme's own Match Windows
-    /// (`Settings::viewer_theme`).
-    ViewerThemeOwn,
+    /// Appearance's Viewer windows' Match Windows (`Settings::viewer_theme`).
     ViewerThemeFollow,
     VideoLoop,
     VideoMuted,
@@ -1160,6 +1159,11 @@ impl App {
             Setting::ConfirmRecycle => s.confirm_recycle = !s.confirm_recycle,
             Setting::Checkerboard => s.checkerboard = !s.checkerboard,
             Setting::CheckerboardVideo => s.checkerboard_video = !s.checkerboard_video,
+            // Explorer windows' theme is Looker Pro's.
+            Setting::ThemeFollow if !crate::licence::pro() => {
+                self.offer_pro("A theme of their own for explorer windows");
+                return;
+            }
             Setting::ThemeFollow => {
                 s.theme_follow = !s.theme_follow;
                 // The theme in use becomes the pick for its side, so nothing changes until Windows does (VEIL's screenshot app's).
@@ -1171,19 +1175,6 @@ impl App {
                     }
                     s.follow_windows();
                 }
-                settings::save(&self.settings);
-                self.apply_theme();
-                return;
-            }
-            Setting::ViewerThemeOwn => {
-                let vt = &mut s.viewer_theme;
-                vt.own = !vt.own;
-                // Switched on for the first time, viewer windows start in the explorer windows' theme, so nothing
-                // changes until a theme is picked for them.
-                if vt.own && *vt == (settings::ViewerTheme { own: true, ..Default::default() }) {
-                    *vt = settings::ViewerTheme { own: true, theme: s.theme, follow: s.theme_follow, dark: s.theme_dark, light: s.theme_light };
-                }
-                s.follow_windows();
                 settings::save(&self.settings);
                 self.apply_theme();
                 return;
@@ -1275,6 +1266,10 @@ impl App {
         let Some(id) = ThemeId::PICKER.get(i).copied() else { return };
         if id.pro() && !crate::licence::pro() {
             self.offer_pro(&format!("The {} theme", id.label()));
+            return;
+        }
+        if side & CHIPS_VIEWER == 0 && !crate::licence::pro() {
+            self.offer_pro("A theme of their own for explorer windows");
             return;
         }
         let s = &mut self.settings;
@@ -1968,13 +1963,12 @@ impl App {
     }
 
     fn page_appearance(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
-        // With viewer windows' own theme on, the first theme is the explorer windows'.
-        let own = self.settings.viewer_theme.own;
-        rows.heading(g, if own { "Explorer windows" } else { "Theme" });
-        // VEIL's screenshot app's: one theme, or (matching Windows) one for when Windows is dark and one for when it's light.
-        rows.keys("dark mode light mode");
-        let r = rows.switch_row(g, "Match Windows Theme", "");
-        self.switch(g, r, Setting::ThemeFollow, self.settings.theme_follow, open);
+        // Two themes for everyone: explorer windows' (Looker Pro's: locked in free Looker, whose
+        // windows are all viewer windows) and viewer windows'. VEIL's screenshot app's each: one theme, or (matching Windows) one for
+        // when Windows is dark and one for when it's light.
+        rows.heading(g, "Explorer windows");
+        rows.keys("theme dark mode light mode folders");
+        self.pro_switch(g, rows, "Match Windows Theme", "", Setting::ThemeFollow, self.settings.theme_follow, open);
         if self.settings.theme_follow {
             self.theme_chips(g, rows, "When Windows is dark", CHIPS_DARK, open);
             self.theme_chips(g, rows, "When Windows is light", CHIPS_LIGHT, open);
@@ -1982,19 +1976,15 @@ impl App {
             self.theme_chips(g, rows, "", CHIPS_ANY, open);
         }
         rows.heading(g, "Viewer windows");
-        rows.keys("theme dark mode light mode separate own photo");
-        let r = rows.switch_row(g, "Use a different theme in viewer windows", "Viewer windows are the ones a photo or other file opens in");
-        self.switch(g, r, Setting::ViewerThemeOwn, own, open);
-        if own {
-            rows.keys("dark mode light mode");
-            let r = rows.switch_row(g, "Match Windows Theme", "");
-            self.switch(g, r, Setting::ViewerThemeFollow, self.settings.viewer_theme.follow, open);
-            if self.settings.viewer_theme.follow {
-                self.theme_chips(g, rows, "When Windows is dark", CHIPS_VIEWER | CHIPS_DARK, open);
-                self.theme_chips(g, rows, "When Windows is light", CHIPS_VIEWER | CHIPS_LIGHT, open);
-            } else {
-                self.theme_chips(g, rows, "", CHIPS_VIEWER | CHIPS_ANY, open);
-            }
+        rows.note(g, "Viewer windows are the ones a photo or other file opens in.");
+        rows.keys("theme dark mode light mode photo");
+        let r = rows.switch_row(g, "Match Windows Theme", "");
+        self.switch(g, r, Setting::ViewerThemeFollow, self.settings.viewer_theme.follow, open);
+        if self.settings.viewer_theme.follow {
+            self.theme_chips(g, rows, "When Windows is dark", CHIPS_VIEWER | CHIPS_DARK, open);
+            self.theme_chips(g, rows, "When Windows is light", CHIPS_VIEWER | CHIPS_LIGHT, open);
+        } else {
+            self.theme_chips(g, rows, "", CHIPS_VIEWER | CHIPS_ANY, open);
         }
         // No accent choice in Looker Explorer: Blue always (settings.rs).
         rows.heading(g, "Size and backdrop");
@@ -2056,7 +2046,7 @@ impl App {
             }
             self.a11y_mark(hit, super::a11y::Mark::Selected(chosen == id));
             let st = self.state(hit, open);
-            let locked = id.pro() && !pro;
+            let locked = (id.pro() || !viewer) && !pro;
             let dim = if locked { LOCKED_DIM + (LOCKED_HOVER - LOCKED_DIM) * st.hover } else { 1.0 };
             let (own, card) = (id.theme(), theme::raised());
             // The edge is a fill under the tile's (a stroke over it came out jagged on the corners): the accent, 2

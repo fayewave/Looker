@@ -93,12 +93,11 @@ impl Default for ViewerSide {
     }
 }
 
-/// Looker View windows' own theme (Settings > Appearance): while `own`, viewer windows draw in it
-/// and explorer windows in `Settings::theme`. Shared by every window (saved as `viewer_theme*` lines), the same three
+/// Looker View windows' own theme (Settings > Appearance, 2026-12-18; always theirs since 2026-12-19, Pro or not):
+/// viewer windows draw in it and explorer windows in `Settings::theme`. Shared by every window (saved as `viewer_theme*` lines), the same three
 /// as the main theme: one theme, or with `follow` the dark or light one as Windows is.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ViewerTheme {
-    pub own: bool,
     pub theme: crate::theme::ThemeId,
     pub follow: bool,
     pub dark: crate::theme::ThemeId,
@@ -108,7 +107,7 @@ pub struct ViewerTheme {
 impl Default for ViewerTheme {
     fn default() -> Self {
         use crate::theme::ThemeId;
-        ViewerTheme { own: false, theme: ThemeId::Black, follow: false, dark: ThemeId::Black, light: ThemeId::Light }
+        ViewerTheme { theme: ThemeId::Black, follow: false, dark: ThemeId::Black, light: ThemeId::Light }
     }
 }
 
@@ -678,7 +677,7 @@ impl Settings {
     /// The theme a window draws in: a Looker View window (`viewer`) its own while viewer windows have one, every
     /// other window the main theme.
     pub fn window_theme(&self, viewer: bool) -> crate::theme::ThemeId {
-        if viewer && self.viewer_theme.own { self.viewer_theme.theme } else { self.theme }
+        if viewer { self.viewer_theme.theme } else { self.theme }
     }
 
     /// The explorer's default view (a folder without a saved view of its own shows it).
@@ -784,6 +783,8 @@ pub fn parse(text: &str) -> Settings {
     // The views read from `view5=` lines (the ones that know their status bar).
     let mut status_at: Vec<usize> = Vec::new();
     let mut accent_v = 1;
+    // A file from before viewer windows always had their own theme: they keep the one they drew in (the main one).
+    let mut viewer_own = false;
     // A file from before each pane had its own panels: the second pane's start as the first's.
     let mut panels2_read = false;
     // A file from before viewer windows had their own sidebar: theirs starts as the explorer windows'.
@@ -876,7 +877,7 @@ pub fn parse(text: &str) -> Settings {
             "theme_follow" => s.theme_follow = v != "0",
             "theme_dark" => s.theme_dark = crate::theme::ThemeId::parse(v).filter(|t| t.theme().dark).unwrap_or(crate::theme::ThemeId::Black),
             "theme_light" => s.theme_light = crate::theme::ThemeId::parse(v).filter(|t| !t.theme().dark).unwrap_or(crate::theme::ThemeId::Light),
-            "viewer_theme_own" => s.viewer_theme.own = v == "1",
+            "viewer_theme_own" => viewer_own = v == "1",
             "viewer_theme" => s.viewer_theme.theme = crate::theme::ThemeId::parse(v).unwrap_or(crate::theme::ThemeId::Black),
             "viewer_theme_follow" => s.viewer_theme.follow = v == "1",
             "viewer_theme_dark" => s.viewer_theme.dark = crate::theme::ThemeId::parse(v).filter(|t| t.theme().dark).unwrap_or(crate::theme::ThemeId::Black),
@@ -1088,6 +1089,9 @@ pub fn parse(text: &str) -> Settings {
     for v in &mut s.views {
         v.view.height = 1;
     }
+    if !viewer_own {
+        s.viewer_theme = ViewerTheme { theme: s.theme, follow: s.theme_follow, dark: s.theme_dark, light: s.theme_light };
+    }
     s
 }
 
@@ -1162,7 +1166,8 @@ pub fn format(s: &Settings) -> String {
     out.push_str(&format!("theme_dark={}\n", s.theme_dark.name().to_lowercase()));
     out.push_str(&format!("theme_light={}\n", s.theme_light.name().to_lowercase()));
     let vt = &s.viewer_theme;
-    out.push_str(&format!("viewer_theme_own={}\n", vt.own as i32));
+    // Always 1: without it, a file reads as one from before viewer windows had their own theme (`parse`).
+    out.push_str("viewer_theme_own=1\n");
     out.push_str(&format!("viewer_theme={}\n", vt.theme.name().to_lowercase()));
     out.push_str(&format!("viewer_theme_follow={}\n", vt.follow as i32));
     out.push_str(&format!("viewer_theme_dark={}\n", vt.dark.name().to_lowercase()));
@@ -1524,16 +1529,19 @@ mod tests {
         assert_eq!(parse(&format(&s)).welcome_seen, 1);
     }
 
-    /// Viewer windows draw in their own theme only while it's switched on, and it's shared like any other setting.
+    /// Viewer windows always draw in their own theme, shared like any other setting; a file from before they did
+    /// gives them the main theme they drew in.
     #[test]
-    fn viewer_windows_have_their_own_theme_when_asked() {
+    fn viewer_windows_have_their_own_theme() {
         use crate::theme::ThemeId;
-        let mut s = Settings { theme: ThemeId::Paper, ..Settings::default() };
-        assert_eq!(s.window_theme(true), ThemeId::Paper);
-        s.viewer_theme.own = true;
+        let s = Settings { theme: ThemeId::Paper, ..Settings::default() };
         assert_eq!(s.window_theme(true), ThemeId::Black);
         assert_eq!(s.window_theme(false), ThemeId::Paper);
         assert_eq!(parse(&format(&s)).viewer_theme, s.viewer_theme);
+        let old = parse("theme=paper\ntheme_follow=1\ntheme_dark=midnight\ntheme_light=paper\nviewer_theme=light\n");
+        assert_eq!(old.viewer_theme, ViewerTheme { theme: ThemeId::Paper, follow: true, dark: ThemeId::Midnight, light: ThemeId::Paper });
+        let on = parse("theme=paper\nviewer_theme_own=1\nviewer_theme=light\n");
+        assert_eq!(on.window_theme(true), ThemeId::Light);
         // Shared: a viewer window's save carries it to the explorer windows.
         let mut viewer = s.as_viewer();
         viewer.viewer_theme.theme = ThemeId::Light;
@@ -1656,7 +1664,7 @@ accent_custom=123456
             theme_follow: true,
             theme_dark: crate::theme::ThemeId::Black,
             theme_light: crate::theme::ThemeId::Paper,
-            viewer_theme: ViewerTheme { own: true, theme: crate::theme::ThemeId::Paper, follow: true, dark: crate::theme::ThemeId::Midnight, light: crate::theme::ThemeId::Paper },
+            viewer_theme: ViewerTheme { theme: crate::theme::ThemeId::Paper, follow: true, dark: crate::theme::ThemeId::Midnight, light: crate::theme::ThemeId::Paper },
             bars_opaque: false,
             title_wordmark: true,
             accent: crate::theme::Accent::Blue,
