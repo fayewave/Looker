@@ -146,7 +146,9 @@ impl App {
             g.text_tabular(&wide(&(i + 1).to_string()), &g.fonts.caption, num, rgb(if current { t.ink } else { t.label }), Align::Right);
             let own = self.page_map.bmps.get(&i).cloned();
             match own.clone().or_else(|| e.page_bitmap(i)).or_else(|| self.viewer.page_stand_in(&e.key.path, e.key.stamp, i)) {
-                Some(b) => g.draw_photo(&b, tr, 1.0, true),
+                // Photo-layer bitmaps (linear FP16 under scRGB) on the UI layer: brought down to SDR white first,
+                // or the pages glare (2026-12-18, on their HDR monitor).
+                Some(b) => g.draw_photo_ui(&b, tr, true),
                 None => g.fill(tr, rgb(0xFFFFFF)),
             }
             if own.is_none() && !self.page_failed.contains(&(e.key.clone(), i)) {
