@@ -621,9 +621,10 @@ impl App {
         }
         let new = &self.settings;
         let mica = old.backdrop != new.backdrop;
+        let v = self.view_only;
         let (theme, colours, hidden, cache) = (
-            old.theme != new.theme,
-            (old.theme, old.accent, old.accent_custom) != (new.theme, new.accent, new.accent_custom),
+            old.window_theme(v) != new.window_theme(v),
+            (old.window_theme(v), old.accent, old.accent_custom) != (new.window_theme(v), new.accent, new.accent_custom),
             old.explorer_hidden != new.explorer_hidden,
             old.cache_mb != new.cache_mb,
         );

@@ -699,6 +699,8 @@ impl App {
         self.video_frame.set(false);
         crate::ui::set_caret_still(!self.active);
         let Some(mut g) = self.gfx.take() else { return };
+        // (Also drawn outside its own messages: `multi::show_one`.)
+        theme::set(self.theme_now);
         // Sort's and Filter's words measured for the toolbar's layout, which runs while `g` is out of `self`.
         self.drop_text_w = [g.measure(&wide(self.drop_label(Tool::Sort)), &g.fonts.body), g.measure(&wide("Filter"), &g.fonts.body)];
         // The welcome covers the window: nothing under it is drawn.

@@ -944,6 +944,9 @@ pub struct App {
     hwnd: HWND,
     /// A Looker View window (multi.rs): only the viewer, with the explorer card beside the photo; no browse mode.
     view_only: bool,
+    /// The theme this window draws in (`window_theme` as `apply_theme` last put it in use): set as the process's
+    /// whenever this window handles a message or draws, since windows can differ (a viewer window's own theme).
+    theme_now: crate::theme::ThemeId,
     gfx: Option<Gfx>,
     /// Inside a drag or resize of the window (WM_ENTERSIZEMOVE until WM_EXITSIZEMOVE): its monitor is checked as
     /// it ends, not on every move.
@@ -2039,6 +2042,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         if !app.is_null() {
             let t = crate::trace::perf_on().then(std::time::Instant::now);
             let before = multi::enter(hwnd);
+            // Windows can draw in different themes (a viewer window's own): this one's, for all it does now.
+            theme::set((*app).theme_now);
             let r = (*app).handle(msg, wp, lp);
             multi::leave(before);
             // The other windows waiting to draw take their turn now (with no App borrowed).
@@ -2201,7 +2206,10 @@ fn open_window(o: Opening) -> Option<*mut App> {
         settings.follow_windows(); // Match Windows: the dark or light pick, as Windows is now
         theme::set_accent(settings.accent);
         theme::set_custom(settings.accent_custom);
-        theme::set(page::shown_theme(settings.theme));
+        // A batch rename window is its explorer window's: the main theme.
+        let own_theme = page::shown_theme(settings.window_theme(view_only && rename.is_none()));
+        theme::set(own_theme);
+        pool.set_theme(own_theme);
         set_date_columns(&settings);
         page::apply_frame_colours(hwnd);
         let glass = page::set_backdrop(hwnd, if page::transparency_on() { settings.backdrop } else { settings::Backdrop::Off });
@@ -2227,6 +2235,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
         let mut app = Box::new(App {
             hwnd,
             view_only,
+            theme_now: own_theme,
             gfx: None,
             size_moving: false,
             colour_monitor: MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST).0 as isize,

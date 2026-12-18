@@ -93,6 +93,25 @@ impl Default for ViewerSide {
     }
 }
 
+/// Looker View windows' own theme (Settings > Appearance): while `own`, viewer windows draw in it
+/// and explorer windows in `Settings::theme`. Shared by every window (saved as `viewer_theme*` lines), the same three
+/// as the main theme: one theme, or with `follow` the dark or light one as Windows is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ViewerTheme {
+    pub own: bool,
+    pub theme: crate::theme::ThemeId,
+    pub follow: bool,
+    pub dark: crate::theme::ThemeId,
+    pub light: crate::theme::ThemeId,
+}
+
+impl Default for ViewerTheme {
+    fn default() -> Self {
+        use crate::theme::ThemeId;
+        ViewerTheme { own: false, theme: ThemeId::Black, follow: false, dark: ThemeId::Black, light: ThemeId::Light }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
     pub window: Option<SavedWindow>,
@@ -122,6 +141,8 @@ pub struct Settings {
     pub theme_follow: bool,
     pub theme_dark: crate::theme::ThemeId,
     pub theme_light: crate::theme::ThemeId,
+    /// Looker View windows' own theme, when they have one (`window_theme`).
+    pub viewer_theme: ViewerTheme,
     /// The status row filled with the theme's bar colour instead of floating see-through on the photo (the key
     /// keeps its first name: it covered the title bar too at first). Always off since 3.1.36.0: Appearance's switch
     /// is gone and the line is no longer read.
@@ -570,7 +591,7 @@ impl Backdrop {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, dblclick_photo_fullscreen: false, dblclick_video_zoom: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, bars_opaque: false, title_wordmark: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_fill: false, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, panels2: Panels { preview_h: PREVIEW_H, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, fly_width: FLY_WIDTH, explorer_subfolders: false, explorer_hidden: false, explorer_status_bar: true, explorer_folder_sizes: true, sidebar_drive_space: true, histogram_folded: false, status_open: false, palette_width: 0.0, palette_height: 0.0, taskbar_folder_icon: true, shell_menu_items: true, spring_folders: true, enter_searches: true, space_previews: true, open_in_preview: false, pro_paused: false, welcome_seen: 0, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, explorer_view_layout: crate::explorer::Layout::List, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), cloud_order: Vec::new(), places_order: Vec::new(), storage_order: Vec::new(), network_order: Vec::new(), sidebar_hidden: Vec::new(), sidebar_added: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: true, date_pad: true, date_align: true, date_24h: false, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, audio_graph: false, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, subtitle_style_default: 0, rename_presets: crate::renamer::presets(), rename_preset: 0, rename_last: None, rename_window: None, text_scale: 1.0, ui_scale: 1.0, click_hides_ui: true, start_at: StartAt::Last, start_folder: None, restore_tabs: true, confirm_recycle: true, viewer: ViewerSide::default() }
+        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, dblclick_photo_fullscreen: false, dblclick_video_zoom: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, viewer_theme: ViewerTheme::default(), bars_opaque: false, title_wordmark: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_fill: false, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, panels2: Panels { preview_h: PREVIEW_H, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, fly_width: FLY_WIDTH, explorer_subfolders: false, explorer_hidden: false, explorer_status_bar: true, explorer_folder_sizes: true, sidebar_drive_space: true, histogram_folded: false, status_open: false, palette_width: 0.0, palette_height: 0.0, taskbar_folder_icon: true, shell_menu_items: true, spring_folders: true, enter_searches: true, space_previews: true, open_in_preview: false, pro_paused: false, welcome_seen: 0, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, explorer_view_layout: crate::explorer::Layout::List, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), cloud_order: Vec::new(), places_order: Vec::new(), storage_order: Vec::new(), network_order: Vec::new(), sidebar_hidden: Vec::new(), sidebar_added: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: true, date_pad: true, date_align: true, date_24h: false, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, audio_graph: false, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, subtitle_style_default: 0, rename_presets: crate::renamer::presets(), rename_preset: 0, rename_last: None, rename_window: None, text_scale: 1.0, ui_scale: 1.0, click_hides_ui: true, start_at: StartAt::Last, start_folder: None, restore_tabs: true, confirm_recycle: true, viewer: ViewerSide::default() }
     }
 }
 
@@ -633,14 +654,28 @@ impl Settings {
         self.bookmarks.len() - before
     }
 
-    /// While the theme follows Windows, picks the dark or light one to match its app mode. True if that changed
-    /// the theme (VEIL's screenshot app's).
+    /// While a theme follows Windows (the main one, the viewer windows' own), picks its dark or light one to match
+    /// Windows' app mode. True if that changed either (VEIL's screenshot app's).
     pub fn follow_windows(&mut self) -> bool {
-        if !self.theme_follow {
+        if !self.theme_follow && !self.viewer_theme.follow {
             return false;
         }
-        let t = if crate::theme::windows_light() { self.theme_light } else { self.theme_dark };
-        std::mem::replace(&mut self.theme, t) != t
+        let light = crate::theme::windows_light();
+        let before = (self.theme, self.viewer_theme.theme);
+        if self.theme_follow {
+            self.theme = if light { self.theme_light } else { self.theme_dark };
+        }
+        let vt = &mut self.viewer_theme;
+        if vt.follow {
+            vt.theme = if light { vt.light } else { vt.dark };
+        }
+        before != (self.theme, self.viewer_theme.theme)
+    }
+
+    /// The theme a window draws in: a Looker View window (`viewer`) its own while viewer windows have one, every
+    /// other window the main theme.
+    pub fn window_theme(&self, viewer: bool) -> crate::theme::ThemeId {
+        if viewer && self.viewer_theme.own { self.viewer_theme.theme } else { self.theme }
     }
 
     /// The explorer's default view (a folder without a saved view of its own shows it).
@@ -838,6 +873,11 @@ pub fn parse(text: &str) -> Settings {
             "theme_follow" => s.theme_follow = v != "0",
             "theme_dark" => s.theme_dark = crate::theme::ThemeId::parse(v).filter(|t| t.theme().dark).unwrap_or(crate::theme::ThemeId::Black),
             "theme_light" => s.theme_light = crate::theme::ThemeId::parse(v).filter(|t| !t.theme().dark).unwrap_or(crate::theme::ThemeId::Light),
+            "viewer_theme_own" => s.viewer_theme.own = v == "1",
+            "viewer_theme" => s.viewer_theme.theme = crate::theme::ThemeId::parse(v).unwrap_or(crate::theme::ThemeId::Black),
+            "viewer_theme_follow" => s.viewer_theme.follow = v == "1",
+            "viewer_theme_dark" => s.viewer_theme.dark = crate::theme::ThemeId::parse(v).filter(|t| t.theme().dark).unwrap_or(crate::theme::ThemeId::Black),
+            "viewer_theme_light" => s.viewer_theme.light = crate::theme::ThemeId::parse(v).filter(|t| !t.theme().dark).unwrap_or(crate::theme::ThemeId::Light),
             // Its setting is gone: off for everyone, a saved "1" included.
             "bars_opaque" => {}
             "title_wordmark" => s.title_wordmark = v == "1",
@@ -1117,6 +1157,12 @@ pub fn format(s: &Settings) -> String {
     out.push_str(&format!("theme_follow={}\n", s.theme_follow as i32));
     out.push_str(&format!("theme_dark={}\n", s.theme_dark.name().to_lowercase()));
     out.push_str(&format!("theme_light={}\n", s.theme_light.name().to_lowercase()));
+    let vt = &s.viewer_theme;
+    out.push_str(&format!("viewer_theme_own={}\n", vt.own as i32));
+    out.push_str(&format!("viewer_theme={}\n", vt.theme.name().to_lowercase()));
+    out.push_str(&format!("viewer_theme_follow={}\n", vt.follow as i32));
+    out.push_str(&format!("viewer_theme_dark={}\n", vt.dark.name().to_lowercase()));
+    out.push_str(&format!("viewer_theme_light={}\n", vt.light.name().to_lowercase()));
     out.push_str(&format!("bars_opaque={}\n", s.bars_opaque as i32));
     out.push_str(&format!("title_wordmark={}\n", s.title_wordmark as i32));
     out.push_str(&format!("accent={}\n", s.accent.name().to_lowercase()));
@@ -1473,6 +1519,22 @@ mod tests {
         assert_eq!(parse(&format(&s)).welcome_seen, 1);
     }
 
+    /// Viewer windows draw in their own theme only while it's switched on, and it's shared like any other setting.
+    #[test]
+    fn viewer_windows_have_their_own_theme_when_asked() {
+        use crate::theme::ThemeId;
+        let mut s = Settings { theme: ThemeId::Paper, ..Settings::default() };
+        assert_eq!(s.window_theme(true), ThemeId::Paper);
+        s.viewer_theme.own = true;
+        assert_eq!(s.window_theme(true), ThemeId::Black);
+        assert_eq!(s.window_theme(false), ThemeId::Paper);
+        assert_eq!(parse(&format(&s)).viewer_theme, s.viewer_theme);
+        // Shared: a viewer window's save carries it to the explorer windows.
+        let mut viewer = s.as_viewer();
+        viewer.viewer_theme.theme = ThemeId::Light;
+        assert_eq!(viewer.saved_from_viewer(&s).viewer_theme.theme, ThemeId::Light);
+    }
+
     /// Looker View windows keep their own placement and panels: a viewer window's save changes only the `viewer_*`
     /// lines, an explorer window's only its own, and both survive the file.
     #[test]
@@ -1589,6 +1651,7 @@ accent_custom=123456
             theme_follow: true,
             theme_dark: crate::theme::ThemeId::Black,
             theme_light: crate::theme::ThemeId::Paper,
+            viewer_theme: ViewerTheme { own: true, theme: crate::theme::ThemeId::Paper, follow: true, dark: crate::theme::ThemeId::Midnight, light: crate::theme::ThemeId::Paper },
             bars_opaque: false,
             title_wordmark: true,
             accent: crate::theme::Accent::Blue,

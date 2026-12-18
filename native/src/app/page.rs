@@ -32,6 +32,8 @@ const CARD_SHARE_H: f32 = 0.85;
 const CHIPS_ANY: u8 = 0x00;
 const CHIPS_DARK: u8 = 0x10;
 const CHIPS_LIGHT: u8 = 0x20;
+/// With one of the above: the chip picks the Looker View windows' own theme (`Settings::viewer_theme`).
+const CHIPS_VIEWER: u8 = 0x40;
 
 /// The theme drawn for the one picked: a Looker Pro theme (`ThemeId::pro`) only with Pro, else Black (the setting
 /// is kept, so it comes back with Pro).
@@ -113,6 +115,10 @@ pub(super) enum Setting {
     CheckerboardVideo,
     Backdrop,
     ThemeFollow,
+    /// Appearance's "Use a different theme in viewer windows" and that theme's own Match Windows
+    /// (`Settings::viewer_theme`).
+    ViewerThemeOwn,
+    ViewerThemeFollow,
     VideoLoop,
     VideoMuted,
     VideoResume,
@@ -1169,6 +1175,35 @@ impl App {
                 self.apply_theme();
                 return;
             }
+            Setting::ViewerThemeOwn => {
+                let vt = &mut s.viewer_theme;
+                vt.own = !vt.own;
+                // Switched on for the first time, viewer windows start in the explorer windows' theme, so nothing
+                // changes until a theme is picked for them.
+                if vt.own && *vt == (settings::ViewerTheme { own: true, ..Default::default() }) {
+                    *vt = settings::ViewerTheme { own: true, theme: s.theme, follow: s.theme_follow, dark: s.theme_dark, light: s.theme_light };
+                }
+                s.follow_windows();
+                settings::save(&self.settings);
+                self.apply_theme();
+                return;
+            }
+            Setting::ViewerThemeFollow => {
+                let vt = &mut s.viewer_theme;
+                vt.follow = !vt.follow;
+                // As Match Windows does: the theme in use becomes the pick for its side.
+                if vt.follow {
+                    if vt.theme.theme().dark {
+                        vt.dark = vt.theme;
+                    } else {
+                        vt.light = vt.theme;
+                    }
+                    s.follow_windows();
+                }
+                settings::save(&self.settings);
+                self.apply_theme();
+                return;
+            }
             Setting::CleanClick => {
                 s.click_hides_ui = !s.click_hides_ui;
                 // Off brings the UI back if it's away.
@@ -1243,10 +1278,14 @@ impl App {
             return;
         }
         let s = &mut self.settings;
+        let vt = &mut s.viewer_theme;
         match side {
             CHIPS_DARK => s.theme_dark = id,
             CHIPS_LIGHT => s.theme_light = id,
-            _ => s.theme = id,
+            CHIPS_ANY => s.theme = id,
+            x if x == CHIPS_VIEWER | CHIPS_DARK => vt.dark = id,
+            x if x == CHIPS_VIEWER | CHIPS_LIGHT => vt.light = id,
+            _ => vt.theme = id,
         }
         s.follow_windows();
         settings::save(&self.settings);
@@ -1306,11 +1345,17 @@ impl App {
         true
     }
 
+    /// The theme this window draws in: a Looker View window's own while viewer windows have one, else the main one.
+    pub(super) fn window_theme(&self) -> ThemeId {
+        shown_theme(self.settings.window_theme(self.view_only))
+    }
+
     /// Puts the settings' theme in use, the window frame included.
     pub(super) fn apply_theme(&mut self) {
         self.set_accent_globals();
-        let shown = shown_theme(self.settings.theme);
-        let changed = theme::id() != shown;
+        let shown = self.window_theme();
+        self.viewer.pool.set_theme(shown);
+        let changed = self.theme_now != shown;
         // The old theme fades into the new: one more frame in the old one, kept, then laid over the
         // new frames fading out (`render`, `Gfx::set_crossfade`).
         if changed && crate::motion::enabled() && self.ready && self.gfx.is_some() {
@@ -1321,6 +1366,7 @@ impl App {
             self.render();
             self.theme_fade = Some(Instant::now());
         }
+        self.theme_now = shown;
         theme::set(shown);
         if changed {
             self.viewer.theme_changed();
@@ -1922,7 +1968,9 @@ impl App {
     }
 
     fn page_appearance(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
-        rows.heading(g, "Theme");
+        // With viewer windows' own theme on, the first theme is the explorer windows'.
+        let own = self.settings.viewer_theme.own;
+        rows.heading(g, if own { "Explorer windows" } else { "Theme" });
         // VEIL's screenshot app's: one theme, or (matching Windows) one for when Windows is dark and one for when it's light.
         rows.keys("dark mode light mode");
         let r = rows.switch_row(g, "Match Windows Theme", "");
@@ -1932,6 +1980,21 @@ impl App {
             self.theme_chips(g, rows, "When Windows is light", CHIPS_LIGHT, open);
         } else {
             self.theme_chips(g, rows, "", CHIPS_ANY, open);
+        }
+        rows.heading(g, "Viewer windows");
+        rows.keys("theme dark mode light mode separate own photo");
+        let r = rows.switch_row(g, "Use a different theme in viewer windows", "Viewer windows are the ones a photo or other file opens in");
+        self.switch(g, r, Setting::ViewerThemeOwn, own, open);
+        if own {
+            rows.keys("dark mode light mode");
+            let r = rows.switch_row(g, "Match Windows Theme", "");
+            self.switch(g, r, Setting::ViewerThemeFollow, self.settings.viewer_theme.follow, open);
+            if self.settings.viewer_theme.follow {
+                self.theme_chips(g, rows, "When Windows is dark", CHIPS_VIEWER | CHIPS_DARK, open);
+                self.theme_chips(g, rows, "When Windows is light", CHIPS_VIEWER | CHIPS_LIGHT, open);
+            } else {
+                self.theme_chips(g, rows, "", CHIPS_VIEWER | CHIPS_ANY, open);
+            }
         }
         // No accent choice in Looker Explorer: Blue always (settings.rs).
         rows.heading(g, "Size and backdrop");
@@ -1952,8 +2015,9 @@ impl App {
     }
 
     /// A row of theme chips under `label`: the dark themes (`CHIPS_DARK`), the light ones, or all (`CHIPS_ANY`),
-    /// each ticked as the theme for that side.
-    fn theme_chips(&mut self, g: &Gfx, rows: &mut Rows, label: &str, side: u8, open: bool) {
+    /// each ticked as the theme for that side; with `CHIPS_VIEWER`, the viewer windows' own theme's.
+    fn theme_chips(&mut self, g: &Gfx, rows: &mut Rows, label: &str, code: u8, open: bool) {
+        let (side, viewer) = (code & !CHIPS_VIEWER, code & CHIPS_VIEWER != 0);
         // A small picture of the window in the theme (the settings redesign, stage 4, 2026-12-15; square tiles
         // of its colour before): two lines of text at the top left, its name at the bottom left in its own text colour
         // (no sidebar strip). Up to 124 DIPs wide, smaller (to 96) so a side's tiles fit one line, wrapping past that. Looker Pro's
@@ -1974,15 +2038,19 @@ impl App {
         let label = if label.is_empty() && rows.searching() { "Theme" } else { label };
         rows.keys("dark light midnight darkroom paper colours");
         let r = rows.row_with(g, label, "", lines as f32 * (th + GAP) - GAP);
-        let chosen = shown_theme(match side {
-            CHIPS_DARK => self.settings.theme_dark,
-            CHIPS_LIGHT => self.settings.theme_light,
-            _ => self.settings.theme,
+        let (s, vt) = (&self.settings, &self.settings.viewer_theme);
+        let chosen = shown_theme(match (viewer, side) {
+            (false, CHIPS_DARK) => s.theme_dark,
+            (false, CHIPS_LIGHT) => s.theme_light,
+            (false, _) => s.theme,
+            (true, CHIPS_DARK) => vt.dark,
+            (true, CHIPS_LIGHT) => vt.light,
+            (true, _) => vt.theme,
         });
         let pro = crate::licence::pro();
         for (k, &(i, id)) in tiles.iter().enumerate() {
             let c = rect(r.left + (k % per) as f32 * (w + GAP), r.bottom + (k / per) as f32 * (th + GAP), w, th);
-            let hit = Hit::ThemeChip(side | i as u8);
+            let hit = Hit::ThemeChip(code | i as u8);
             if open {
                 self.hits.add(hit, c);
             }

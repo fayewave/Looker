@@ -45,6 +45,9 @@ pub struct Pool {
     output: RwLock<Arc<crate::colour::Output>>,
     /// Its window closed: the workers end.
     stopped: AtomicBool,
+    /// Its window's theme (`ThemeId as u8`), for what's drawn in theme colours (a text file's page); `u8::MAX`
+    /// (the launch decodes, before the window has one) for the process's.
+    theme: std::sync::atomic::AtomicU8,
 }
 
 impl Pool {
@@ -56,6 +59,7 @@ impl Pool {
             hwnd: AtomicIsize::new(0),
             output: RwLock::new(crate::colour::current()),
             stopped: AtomicBool::new(false),
+            theme: std::sync::atomic::AtomicU8::new(u8::MAX),
         });
         for i in 0..workers {
             let p = pool.clone();
@@ -89,6 +93,11 @@ impl Pool {
         crate::trace::mark(format!("colour: {}", crate::colour::describe(&space)));
         *o = crate::colour::output(space);
         true
+    }
+
+    /// Its window's theme changed (or was first set): later decodes draw in `id`.
+    pub fn set_theme(&self, id: crate::theme::ThemeId) {
+        self.theme.store(id as u8, Ordering::Relaxed);
     }
 
     /// Its window is gone: queued jobs are dropped and the workers end once their decode (if any) is done.
@@ -192,6 +201,8 @@ impl Pool {
                     q = self.wake.wait(q).unwrap();
                 }
             };
+            let theme = self.theme.load(Ordering::Relaxed);
+            crate::theme::set_thread((theme != u8::MAX).then(|| crate::theme::ThemeId::from_u8(theme)));
             let name = job.key.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let (bw, bh) = engine::box_for(job.key.bucket);
             crate::trace::mark(format!("decode start {name} box={bw}x{bh}{} {:?}", if engine::is_low(job.key.bucket) { " (low)" } else { "" }, job.priority));

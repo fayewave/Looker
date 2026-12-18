@@ -70,7 +70,7 @@ impl ThemeId {
         }
     }
 
-    fn from_u8(v: u8) -> ThemeId {
+    pub fn from_u8(v: u8) -> ThemeId {
         match v {
             1 => ThemeId::Dark,
             2 => ThemeId::Light,
@@ -898,13 +898,25 @@ fn tone(y: f32, c: f32, hue: f32) -> u32 {
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);
 
-/// Makes `id` the theme every widget draws in.
+thread_local! {
+    /// A decode worker's own theme (its window's, `decode::Pool::set_theme`): windows can differ (viewer windows'
+    /// own theme), and the UI thread's `CURRENT` follows whichever window is handling a message.
+    static THREAD: std::cell::Cell<Option<ThemeId>> = const { std::cell::Cell::new(None) };
+}
+
+/// Makes `id` the theme every widget draws in. Each window sets its own as it handles a message (app/mod.rs).
 pub fn set(id: ThemeId) {
     CURRENT.store(id as u8, Ordering::Relaxed);
 }
 
+/// This thread draws in `id` whatever the windows do (a decode worker rendering a text file's page); None goes
+/// back to the process's.
+pub fn set_thread(id: Option<ThemeId>) {
+    THREAD.with(|t| t.set(id));
+}
+
 pub fn id() -> ThemeId {
-    ThemeId::from_u8(CURRENT.load(Ordering::Relaxed))
+    THREAD.with(|t| t.get()).unwrap_or_else(|| ThemeId::from_u8(CURRENT.load(Ordering::Relaxed)))
 }
 
 /// Whether Windows' app mode (Settings > Personalization > Colors) is light. Dark if it can't be read.
