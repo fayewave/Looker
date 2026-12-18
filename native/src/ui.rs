@@ -1366,7 +1366,8 @@ impl Toast {
 
     /// Centred on `cx` with its top at `top`, in larger text, fading in as it settles from a touch larger: no slide.
     pub fn draw(&self, g: &Gfx, cx: f32, top: f32, opacity: f32) {
-        let raised = theme::raised();
+        // Filled with the accent and set in its on-accent text, as an accent button.
+        let t = theme::t();
         let font = &g.fonts.body_large;
         let (w, h) = ((g.measure(&wide(&self.text), font) + 36.0).ceil(), Self::H);
         // Moving into place as it comes in, not as it goes.
@@ -1376,9 +1377,8 @@ impl Toast {
         let (ox, oy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
         g.push_fade(opacity, scale, ox, oy);
         shadow(g, r, 8.0);
-        g.fill_round(r, R_SURFACE, rgb(raised.popup));
-        stroke(g, r, R_SURFACE, rgb(raised.divider));
-        label(g, &self.text, font, r, rgb(raised.text), Align::Center);
+        g.fill_round(r, R_SURFACE, rgb(t.accent));
+        label(g, &self.text, font, r, rgb(t.on_accent), Align::Center);
         g.pop_fade();
     }
 }
