@@ -376,6 +376,7 @@ impl App {
                         _ if self.sheet_dragging() => self.sheet_drag(x, y),
                         Some(Hit::TextScroll | Hit::TextHScroll) => self.text_scroll_drag(x, y),
                         Some(Hit::DocScroll) => self.doc_scroll_drag(y),
+                        Some(Hit::PageMapScroll) => self.page_map_scroll_drag(y),
                         _ => {}
                     }
                     if let Some((px, py, moved)) = self.pan_drag {
@@ -740,6 +741,7 @@ impl App {
                         Some(Hit::TextView) => self.text_press(x, y, false),
                         Some(Hit::TextScroll) => self.text_scroll_press(x, y, false),
                         Some(Hit::DocScroll) => self.doc_scroll_press(y),
+                        Some(Hit::PageMapScroll) => self.page_map_scroll_press(y),
                         Some(Hit::TextHScroll) => self.text_scroll_press(x, y, true),
                         Some(Hit::TextField(i)) => self.text_field_press(i, x),
                         Some(Hit::TextTab(i)) => self.text_tab_press(i as usize, x),
@@ -802,6 +804,7 @@ impl App {
                     self.explorer_grip_release();
                     self.page_thumb_release();
                     self.doc_scroll_release();
+                    self.page_map_scroll_release();
                     self.style_drag_end();
                     if pressed == Some(Hit::VideoSeek) {
                         self.scrub_end();
@@ -1489,7 +1492,7 @@ impl App {
                         self.scroll_info(delta as f32);
                         return Some(LRESULT(0));
                     }
-                    if matches!(self.hit(x, y), Some(Hit::PageMap | Hit::PageMapPage(_))) {
+                    if matches!(self.hit(x, y), Some(Hit::PageMap | Hit::PageMapPage(_) | Hit::PageMapScroll)) {
                         self.page_map_wheel(delta as f32);
                         return Some(LRESULT(0));
                     }

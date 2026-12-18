@@ -431,6 +431,7 @@ impl App {
             | Hit::TextHScroll
             | Hit::DocScroll
             | Hit::PageMap
+            | Hit::PageMapScroll
             | Hit::TextBar
             | Hit::SheetCard
             | Hit::SheetGrid

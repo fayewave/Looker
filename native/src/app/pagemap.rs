@@ -23,7 +23,9 @@ const ROW_GAP: f32 = 14.0;
 /// Room round each picture for its ring.
 const RING: f32 = 4.0;
 /// The map's width, and what it takes off the photo's area with the gap after it.
-pub(super) const MAP_W: f32 = NUM_W + NUM_GAP + THUMB_W + RING;
+pub(super) const MAP_W: f32 = NUM_W + NUM_GAP + THUMB_W + RING + BAR_GAP + ui::SCROLL_W;
+/// Between the pictures and the map's own scrollbar at its right.
+const BAR_GAP: f32 = 8.0;
 const MAP_GAP: f32 = 12.0;
 /// How far the map fades out at an end it's scrolled past.
 const FADE: f32 = 48.0;
@@ -42,6 +44,10 @@ pub(super) struct PageMap {
     followed: Option<usize>,
     /// Small renders still wanted (the page thread gets them after the view's own pages).
     pub(super) wanted: Vec<Request>,
+    /// Its scrollbar as last drawn: the track, the thumb's height and the scroll range (`None`: it all fits).
+    bar: Option<(D2D_RECT_F, f32, f32)>,
+    /// The scrollbar's thumb held: where on it it was taken.
+    grab: Option<f32>,
 }
 
 /// Each page's picture: its top in the map and its height.
@@ -179,6 +185,18 @@ impl App {
         }
         g.pop_layer();
         g.pop_clip();
+        // Its own scrollbar down its right, while the pages don't all fit (the document's style and behaviour).
+        self.page_map.bar = None;
+        if max > 0.0 && view_h > 40.0 {
+            let track = D2D_RECT_F { left: r.right - ui::SCROLL_W, right: r.right, ..r };
+            let thumb = (view_h * view_h / (view_h + max)).max(28.0);
+            self.page_map.bar = Some((track, thumb, max));
+            let ty = track.top + (view_h - thumb) * scroll / max;
+            self.hits.add(Hit::PageMapScroll, D2D_RECT_F { left: track.left - 4.0, right: track.right + 2.0, ..track });
+            let held = self.page_map.grab.is_some();
+            let lit = self.fades.hover(Hit::PageMapScroll, held || self.hover == Some(Hit::PageMapScroll));
+            ui::scroll_thumb(g, rect(track.left, ty, ui::SCROLL_W, thumb), lit);
+        }
         // The nearest to the page on show first.
         wanted.sort_by_key(|q| q.page.abs_diff(cur));
         if wanted != self.page_map.wanted {
@@ -195,6 +213,31 @@ impl App {
         let m = &mut self.page_map;
         crate::motion::glide_by(&mut m.glide, &mut m.scroll, -delta / 120.0 * (THUMB_W * 1.3 + ROW_GAP), max);
         self.invalidate();
+    }
+
+    /// A press on the map's scrollbar: on the thumb it's held where it was taken; elsewhere its middle jumps there.
+    pub(super) fn page_map_scroll_press(&mut self, y: f32) {
+        let Some((track, thumb, max)) = self.page_map.bar else { return };
+        let m = &mut self.page_map;
+        let top = track.top + (track.bottom - track.top - thumb) * m.scroll / max;
+        m.grab = Some(if y >= top && y <= top + thumb { y - top } else { thumb / 2.0 });
+        self.page_map_scroll_drag(y);
+    }
+
+    /// The thumb follows the pointer: the track less the thumb maps onto the scroll range.
+    pub(super) fn page_map_scroll_drag(&mut self, y: f32) {
+        let m = &mut self.page_map;
+        let (Some(grab), Some((track, thumb, max))) = (m.grab, m.bar) else { return };
+        let room = (track.bottom - track.top - thumb).max(1.0);
+        m.glide = None;
+        m.scroll = ((y - grab - track.top) / room).clamp(0.0, 1.0) * max;
+        self.invalidate();
+    }
+
+    pub(super) fn page_map_scroll_release(&mut self) {
+        if self.page_map.grab.take().is_some() {
+            self.invalidate();
+        }
     }
 
     /// The menu's "Page thumbnails": on or off, the pages refitting to the room.

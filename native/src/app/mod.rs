@@ -492,6 +492,7 @@ enum Hit {
     /// The page map down a document's left (app/pagemap.rs), and one of its pages (a click goes there).
     PageMap,
     PageMapPage(u32),
+    PageMapScroll,
     /// The text editor's find bar, its boxes (Find, Replace, Go to line) and buttons, and the foot's buttons
     /// (encoding, line endings, Word wrap).
     TextBar,
