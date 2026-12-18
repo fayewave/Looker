@@ -1,0 +1,207 @@
+//! The page map down a document's left: every page of a PDF, Word document or presentation as a
+//! small picture with its number beside it, the one on the toolbar's page box ringed in the accent. A click goes to
+//! that page; the wheel scrolls the map; it follows the page the view is on. Its room comes off `image_area`'s left,
+//! so the pages centre in what's left. Small renders come from the page thread (`pages::Request::thumb`), kept here
+//! apart from the view's own pages; until one is in, the view's render of that page (or a blank sheet) stands in.
+//! Off with the right-click menu's "Page thumbnails" (`Settings::page_map`).
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use super::*;
+use crate::gfx::rgba;
+use crate::motion::Glide;
+use crate::pages::{Layout, Request};
+
+/// The pictures' width, DIPs.
+const THUMB_W: f32 = 88.0;
+/// The page numbers' column, left of the pictures.
+const NUM_W: f32 = 24.0;
+const NUM_GAP: f32 = 8.0;
+/// Between one picture and the next.
+const ROW_GAP: f32 = 14.0;
+/// Room round each picture for its ring.
+const RING: f32 = 4.0;
+/// The map's width, and what it takes off the photo's area with the gap after it.
+pub(super) const MAP_W: f32 = NUM_W + NUM_GAP + THUMB_W + RING;
+const MAP_GAP: f32 = 12.0;
+/// Small renders kept at most (the ones furthest from the page on show go first).
+const KEEP: usize = 300;
+
+#[derive(Default)]
+pub(super) struct PageMap {
+    /// The document the renders are of, and the pixel width they were made at.
+    file: Option<(PathBuf, u64)>,
+    px_w: u32,
+    bmps: HashMap<usize, ID2D1Bitmap1>,
+    scroll: f32,
+    glide: Option<Glide>,
+    /// The page last scrolled into view (a new page on the box scrolls the map to it).
+    followed: Option<usize>,
+    /// Small renders still wanted (the page thread gets them after the view's own pages).
+    pub(super) wanted: Vec<Request>,
+}
+
+/// Each page's picture: its top in the map and its height.
+fn rows(l: &Layout) -> Vec<(f32, f32)> {
+    let mut y = RING;
+    l.pages
+        .iter()
+        .map(|p| {
+            let h = (THUMB_W as f64 * p.h / p.w.max(1.0)).clamp(THUMB_W as f64 * 0.3, THUMB_W as f64 * 1.6) as f32;
+            let r = (y, h);
+            y += h + ROW_GAP;
+            r
+        })
+        .collect()
+}
+
+fn total(rows: &[(f32, f32)]) -> f32 {
+    rows.last().map_or(0.0, |&(t, h)| t + h + RING)
+}
+
+impl App {
+    /// The map is up: a document of 2+ pages showing, not edited or turned, outside fullscreen, with it switched on.
+    pub(super) fn page_map_wanted(&self) -> bool {
+        self.settings.page_map
+            && self.chrome()
+            && self.edit.is_none()
+            && self.placeholder.is_none()
+            && self.turns == 0
+            && self.viewer.current.is_some()
+            && self.viewer.shown.as_ref().is_some_and(|e| e.page_count() >= 2)
+    }
+
+    /// What the map takes off the photo's area `w` wide (none when that would leave the pages too little).
+    pub(super) fn page_map_room(&self, w: f32) -> f32 {
+        if self.page_map_wanted() && w - MAP_W - MAP_GAP >= 360.0 { MAP_W + MAP_GAP } else { 0.0 }
+    }
+
+    /// Where the map sits: left of the photo's area, the full height of it.
+    fn page_map_rect(&self) -> Option<D2D_RECT_F> {
+        let a = self.image_area_full();
+        (self.page_map_room(a.right - a.left) > 0.0).then(|| D2D_RECT_F { left: a.left + RING, right: a.left + RING + MAP_W - RING, ..a })
+    }
+
+    pub(super) fn draw_page_map(&mut self, g: &Gfx) {
+        let shown = self.viewer.shown.clone().filter(|e| e.layout.is_some());
+        let (Some(r), Some(e)) = (self.page_map_rect(), shown) else {
+            self.page_map.wanted.clear();
+            return;
+        };
+        let l = e.layout.as_ref().unwrap();
+        let file = (e.key.path.clone(), e.key.stamp);
+        let px_w = (THUMB_W * self.scale()).round().max(1.0) as u32;
+        let m = &mut self.page_map;
+        if m.file.as_ref() != Some(&file) || m.px_w != px_w {
+            let same_file = m.file.as_ref() == Some(&file);
+            m.file = Some(file);
+            m.px_w = px_w;
+            m.bmps.clear();
+            if !same_file {
+                m.scroll = 0.0;
+                m.glide = None;
+                m.followed = None;
+            }
+        }
+        let rows = rows(l);
+        let view_h = r.bottom - r.top;
+        let max = (total(&rows) - view_h).max(0.0);
+        let cur = self.pdf_page.min(rows.len() - 1);
+        // A new page on the box: the map brings it into view when it's off it.
+        if m.followed != Some(cur) {
+            let first = m.followed.is_none();
+            m.followed = Some(cur);
+            let (t, h) = rows[cur];
+            let at = m.glide.map_or(m.scroll, |gl| gl.to);
+            if t - RING < at || t + h + RING > at + view_h {
+                let to = (t + h / 2.0 - view_h / 2.0).clamp(0.0, max);
+                if first {
+                    m.scroll = to;
+                    m.glide = None;
+                } else {
+                    crate::motion::glide_by(&mut m.glide, &mut m.scroll, to - at, max);
+                }
+            }
+        }
+        let moving = crate::motion::glide_step(&mut m.glide, &mut m.scroll);
+        m.scroll = m.scroll.clamp(0.0, max);
+        let scroll = m.scroll;
+        if moving {
+            self.invalidate();
+        }
+
+        let t = theme::t();
+        self.hits.add(Hit::PageMap, r);
+        g.push_clip(D2D_RECT_F { left: r.left - RING, right: r.right + RING, ..r });
+        let mut wanted = Vec::new();
+        for (i, &(top, h)) in rows.iter().enumerate() {
+            let y = r.top + top - scroll;
+            if y + h < r.top - RING || y > r.bottom + RING {
+                continue;
+            }
+            let tr = D2D_RECT_F { left: r.left + NUM_W + NUM_GAP, top: y, right: r.left + NUM_W + NUM_GAP + THUMB_W, bottom: y + h };
+            let current = i == cur;
+            let num = rect(r.left, y, NUM_W, 16.0);
+            g.text_tabular(&wide(&(i + 1).to_string()), &g.fonts.caption, num, rgb(if current { t.ink } else { t.label }), Align::Right);
+            let own = self.page_map.bmps.get(&i).cloned();
+            match own.clone().or_else(|| e.page_bitmap(i)).or_else(|| self.viewer.page_stand_in(&e.key.path, e.key.stamp, i)) {
+                Some(b) => g.draw_photo(&b, tr, 1.0, true),
+                None => g.fill(tr, rgb(0xFFFFFF)),
+            }
+            if own.is_none() && !self.page_failed.contains(&(e.key.clone(), i)) {
+                let ph = (px_w as f64 * l.pages[i].h / l.pages[i].w.max(1.0)).round().max(1.0) as u32;
+                wanted.push(Request { key: e.key.clone(), page: i, w: px_w, h: ph, thumb: true });
+            }
+            let id = Hit::PageMapPage(i as u32);
+            self.hits.add(id, ui::grow(tr, RING));
+            let lit = self.fades.hover(id, self.hover == Some(id));
+            if current {
+                g.outline_round(ui::grow(tr, 3.0), 4.0, rgb(t.accent), 2.0);
+            } else if lit > 0.0 {
+                g.outline_round(ui::grow(tr, 3.0), 4.0, rgba(t.ink, 0.35 * lit), 2.0);
+            }
+        }
+        g.pop_clip();
+        // The nearest to the page on show first.
+        wanted.sort_by_key(|q| q.page.abs_diff(cur));
+        if wanted != self.page_map.wanted {
+            self.page_map.wanted = wanted;
+            self.invalidate();
+        }
+    }
+
+    /// The wheel over the map scrolls it.
+    pub(super) fn page_map_wheel(&mut self, delta: f32) {
+        let Some(r) = self.page_map_rect() else { return };
+        let Some(e) = self.viewer.shown.clone().filter(|e| e.layout.is_some()) else { return };
+        let max = (total(&rows(e.layout.as_ref().unwrap())) - (r.bottom - r.top)).max(0.0);
+        let m = &mut self.page_map;
+        crate::motion::glide_by(&mut m.glide, &mut m.scroll, -delta / 120.0 * (THUMB_W * 1.3 + ROW_GAP), max);
+        self.invalidate();
+    }
+
+    /// The menu's "Page thumbnails": on or off, the pages refitting to the room.
+    pub(super) fn toggle_page_map(&mut self) {
+        self.settings.page_map = !self.settings.page_map;
+        settings::save(&self.settings);
+        self.layout_changed();
+    }
+}
+
+impl PageMap {
+    /// A small render came back: kept when it's of the document the map shows, at the size it draws at.
+    pub(super) fn rendered(&mut self, key: &crate::engine::Key, page: usize, w: u32, bmp: ID2D1Bitmap1) {
+        let m = self;
+        if m.file.as_ref().is_none_or(|(p, s)| *p != key.path || *s != key.stamp) || w != m.px_w {
+            return;
+        }
+        m.bmps.insert(page, bmp);
+        if m.bmps.len() > KEEP {
+            let near = m.followed.unwrap_or(0);
+            if let Some(&far) = m.bmps.keys().max_by_key(|&&p| p.abs_diff(near)) {
+                m.bmps.remove(&far);
+            }
+        }
+    }
+}

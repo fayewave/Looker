@@ -109,7 +109,13 @@ impl App {
         if self.chrome() { PREVIEW_PAD } else { 0.0 }
     }
 
+    /// The photo's area: `image_area_full` less a document's page map down its left (app/pagemap.rs).
     pub(super) fn image_area(&self) -> D2D_RECT_F {
+        let a = self.image_area_full();
+        D2D_RECT_F { left: a.left + self.page_map_room(a.right - a.left), ..a }
+    }
+
+    pub(super) fn image_area_full(&self) -> D2D_RECT_F {
         let v = self.viewport();
         let left = v.left + self.left_inset();
         // Off the toolbar, and off the status row or the strip, by the cards' margin: the same 12 all round as
@@ -836,6 +842,7 @@ impl App {
                     if a.viewer.current.is_some() && a.placeholder.is_none() {
                         if ui_on {
                             a.draw_doc_scroll(&g);
+                            a.draw_page_map(&g);
                             a.draw_doc_find(&g);
                         }
                         a.draw_view_cube(&g);
@@ -863,6 +870,7 @@ impl App {
             } else if !hidden && self.viewer.current.is_some() && self.placeholder.is_none() {
                 if ui_on {
                     self.draw_doc_scroll(&g);
+                    self.draw_page_map(&g);
                     self.draw_doc_find(&g);
                 }
                 self.draw_view_cube(&g);

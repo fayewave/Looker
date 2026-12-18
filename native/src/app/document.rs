@@ -87,6 +87,20 @@ impl App {
         let Some(g) = self.gfx.as_ref() else { return };
         let mut redraw = false;
         for r in self.renderer.take() {
+            if r.thumb {
+                match &r.result {
+                    Ok(px) => {
+                        if let Ok(bmp) = g.photo_bitmap(r.w, r.h, px, &crate::imaging::Colour::Srgb) {
+                            self.page_map.rendered(&r.key, r.page, r.w, bmp);
+                            redraw = true;
+                        }
+                    }
+                    Err(_) => {
+                        self.page_failed.insert((r.key, r.page));
+                    }
+                }
+                continue;
+            }
             let Some(e) = self.viewer.entry_for(&r.key) else { continue };
             match r.result {
                 Ok(px) => {
@@ -136,7 +150,7 @@ impl App {
                     }
                     if !self.page_failed.contains(&(e.key.clone(), i)) {
                         let (w, h) = e.page_pixels(i);
-                        wanted.push(Request { key: e.key.clone(), page: i, w, h });
+                        wanted.push(Request { key: e.key.clone(), page: i, w, h, thumb: false });
                     }
                 }
             }
@@ -146,6 +160,8 @@ impl App {
             self.draw_find_matches(g, e, i, r, s as f32);
         }
         wanted.sort_by_key(|r| r.page.abs_diff(self.pdf_page));
+        // Then the page map's small renders.
+        wanted.extend(self.page_map.wanted.iter().filter(|r| r.key == e.key).cloned());
         self.want_pages(wanted);
     }
 

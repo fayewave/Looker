@@ -15,6 +15,7 @@ mod docfind;
 mod sheetview;
 mod doctext;
 mod document;
+mod pagemap;
 mod dropin;
 mod edit;
 mod folders;
@@ -488,6 +489,9 @@ enum Hit {
     TextHScroll,
     /// A PDF's or other document's scrollbar, down the right of its pages.
     DocScroll,
+    /// The page map down a document's left (app/pagemap.rs), and one of its pages (a click goes there).
+    PageMap,
+    PageMapPage(u32),
     /// The text editor's find bar, its boxes (Find, Replace, Go to line) and buttons, and the foot's buttons
     /// (encoding, line endings, Word wrap).
     TextBar,
@@ -1168,6 +1172,8 @@ pub struct App {
     page_entry: Option<document::PageEntry>,
     /// A document's scrollbar thumb held: where on the thumb it was taken (DIPs from its top).
     doc_thumb: Option<f32>,
+    /// The small pages down a document's left (app/pagemap.rs).
+    page_map: pagemap::PageMap,
     /// Ctrl+F's find bar over a document's pages (app/docfind.rs).
     doc_find: Option<docfind::DocFind>,
     /// An Excel workbook's view (app/sheetview.rs).
@@ -2361,6 +2367,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             doc_sel: Default::default(),
             page_entry: None,
             doc_thumb: None,
+            page_map: Default::default(),
             doc_find: None,
             sheet: None,
             doc_reader: crate::doctext::Reader::start(hwnd),

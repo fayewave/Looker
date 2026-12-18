@@ -430,6 +430,7 @@ impl App {
             | Hit::TextScroll
             | Hit::TextHScroll
             | Hit::DocScroll
+            | Hit::PageMap
             | Hit::TextBar
             | Hit::SheetCard
             | Hit::SheetGrid
@@ -522,6 +523,7 @@ impl App {
             Hit::FindBox => Info::edit("Search settings", self.page.as_ref().map(|p| p.find.edit.text()).unwrap_or_default()),
             Hit::FindClear => Info::button("Clear the search"),
             Hit::FindOpen(_) => Info::button(inside()),
+            Hit::PageMapPage(i) => Info::button(format!("Page {}", i + 1)),
             Hit::PageLink(_) | Hit::PickerDone | Hit::PickerCancel | Hit::HomeFile | Hit::HomeFolder | Hit::RecentClear | Hit::DefaultHint | Hit::GetExtension | Hit::ArchiveBack | Hit::ArchiveForward | Hit::ArchiveUp | Hit::ArchiveExtractAll | Hit::ArchiveExtractTo | Hit::ArchiveCancel | Hit::AudioClear | Hit::RipCancel | Hit::ExtractCancel | Hit::PasteCancel | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::PathClear | Hit::ExplorerFilterClear | Hit::DialogFieldClear => {
                 let fallback = match h {
                     Hit::ArchiveBack => "Back",

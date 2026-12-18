@@ -842,6 +842,7 @@ impl App {
                         match h {
                             Some(p @ (Hit::PickerPreset(_) | Hit::PickerDone | Hit::PickerCancel)) => self.picker_click(p),
                             Some(Hit::DocFindButton(i)) => self.doc_find_click(i),
+                            Some(Hit::PageMapPage(i)) => self.go_to_page(i as usize),
                             Some(Hit::SheetTab(i)) => self.sheet_tab_click(i),
                             Some(Hit::MotionBadge) => self.toggle_motion_open(),
                             Some(Hit::ArchiveCrumb(i)) => self.archive_crumb(i as usize),
@@ -1486,6 +1487,10 @@ impl App {
                     }
                     if matches!(self.hit(x, y), Some(Hit::InfoCard | Hit::InfoPath | Hit::InfoRow(_) | Hit::InfoGrip | Hit::InfoEdit(_) | Hit::InfoField | Hit::InfoStar(_) | Hit::InfoAdd | Hit::InfoHistogram)) {
                         self.scroll_info(delta as f32);
+                        return Some(LRESULT(0));
+                    }
+                    if matches!(self.hit(x, y), Some(Hit::PageMap | Hit::PageMapPage(_))) {
+                        self.page_map_wheel(delta as f32);
                         return Some(LRESULT(0));
                     }
                     if matches!(self.hit(x, y), Some(Hit::Viewport | Hit::DocScroll)) && self.view.has_content() {

@@ -1,3 +1,6 @@
+3.1.250.0 2026-12-18
+- PDFs, Word documents and presentations show their pages as small pictures down the left side. Click one to go to that page, or turn them off with "Page thumbnails" in the right-click menu.
+
 3.1.249.0 2026-12-18
 - PDFs and other documents have a scrollbar down the right side. Drag it to move through the pages quickly, or click the track to jump there.
 

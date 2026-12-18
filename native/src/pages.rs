@@ -88,12 +88,15 @@ pub fn victim(resident: &[usize], near: usize, limit: usize) -> Option<usize> {
 
 // --- The render thread ------------------------------------------------------------------------------
 
+#[derive(Clone, PartialEq)]
 pub struct Request {
     /// The decode the page belongs to (its bucket decides the render scale).
     pub key: Key,
     pub page: usize,
     pub w: u32,
     pub h: u32,
+    /// A small render for the page map (app/pagemap.rs), kept apart from the pages drawn in the view.
+    pub thumb: bool,
 }
 
 pub struct Rendered {
@@ -101,13 +104,14 @@ pub struct Rendered {
     pub page: usize,
     pub w: u32,
     pub h: u32,
+    pub thumb: bool,
     pub result: Result<Vec<u8>, String>,
 }
 
 struct Queue {
     wanted: Vec<Request>,
     /// The page being rendered now (a fresh `want` doesn't ask for it twice).
-    running: Option<(Key, usize)>,
+    running: Option<(Key, usize, bool)>,
     /// Its window closed: the worker ends.
     quit: bool,
 }
@@ -143,8 +147,8 @@ impl Renderer {
     /// out of view before its turn is never rendered.
     pub fn want(&self, mut wanted: Vec<Request>) {
         let mut q = self.shared.queue.lock().unwrap();
-        if let Some((k, p)) = &q.running {
-            wanted.retain(|r| !(r.key == *k && r.page == *p));
+        if let Some((k, p, t)) = &q.running {
+            wanted.retain(|r| !(r.key == *k && r.page == *p && r.thumb == *t));
         }
         q.wanted = wanted;
         drop(q);
@@ -196,7 +200,7 @@ fn worker(s: &Shared) {
                 }
                 if !q.wanted.is_empty() {
                     let r = q.wanted.remove(0);
-                    q.running = Some((r.key.clone(), r.page));
+                    q.running = Some((r.key.clone(), r.page, r.thumb));
                     break r;
                 }
                 let (g, t) = s.wake.wait_timeout(q, IDLE_CLOSE).unwrap();
@@ -219,7 +223,7 @@ fn worker(s: &Shared) {
         if let Err(e) = &result {
             crate::trace::mark(format!("page {} FAIL: {e}", req.page + 1));
         }
-        s.results.lock().unwrap().push(Rendered { key: req.key, page: req.page, w: req.w, h: req.h, result });
+        s.results.lock().unwrap().push(Rendered { key: req.key, page: req.page, w: req.w, h: req.h, thumb: req.thumb, result });
         unsafe {
             let _ = PostMessageW(Some(HWND(s.hwnd as _)), WM_PAGE_RENDERED, WPARAM(0), LPARAM(0));
         }
