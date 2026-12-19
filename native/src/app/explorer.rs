@@ -1046,6 +1046,18 @@ impl Explorer {
         self.cursor.iter().filter(|c| self.index_of(c).is_some()).cloned().collect()
     }
 
+    /// Whether every one of `paths` is a file, from the listed rows (a path not listed is asked of the disk):
+    /// the right-click menu and Share asked the disk for each, which could hang on a network drive.
+    pub(super) fn all_files(&self, paths: &[PathBuf]) -> bool {
+        !paths.is_empty() && self.files_among(paths).len() == paths.len()
+    }
+
+    /// The files among `paths` (folders left out), from the listed rows as `all_files`.
+    pub(super) fn files_among(&self, paths: &[PathBuf]) -> Vec<PathBuf> {
+        let listed: std::collections::HashMap<&Path, bool> = self.view.iter().map(|&i| (self.rows[i].path.as_path(), self.rows[i].is_folder())).collect();
+        paths.iter().filter(|p| !listed.get(p.as_path()).copied().unwrap_or_else(|| p.is_dir())).cloned().collect()
+    }
+
     /// The filter's words changed (or the rows did): which rows show.
     pub(super) fn refilter(&mut self) {
         self.filter_view();
@@ -1881,7 +1893,7 @@ impl App {
                 Place::Folder(f) => e.watcher = Watcher::start_tagged(std::slice::from_ref(f), self.hwnd, explorer::WM_EXPLORER_CHANGED, e.look.subfolders, e.pane_key() as usize),
                 // The Recycle Bin: every drive's bin folder, so anything recycled anywhere (or emptied) shows.
                 Place::RecycleBin => {
-                    let bins: Vec<PathBuf> = explorer::drives_labelled(false).iter().map(|d| d.path.join("$Recycle.Bin")).filter(|b| b.exists()).collect();
+                    let bins: Vec<PathBuf> = explorer::recycle_roots().iter().map(|d| d.join("$Recycle.Bin")).filter(|b| b.exists()).collect();
                     e.watcher = Watcher::start_tagged(&bins, self.hwnd, explorer::WM_EXPLORER_CHANGED, true, e.pane_key() as usize);
                 }
                 _ => {}
@@ -3454,7 +3466,9 @@ impl App {
             (None, None) => true,
             _ => false,
         };
-        if !same && want.as_ref().is_none_or(|d| d.is_dir()) {
+        // A network folder is listed without asking first (its listing thread finds out); a local one only if it's
+        // there, else the last folder's entries are filtered.
+        if !same && want.as_ref().is_none_or(|d| explorer::on_network(d) || d.is_dir()) {
             self.popup_list(want);
         } else {
             self.popup_filter();

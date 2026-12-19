@@ -74,6 +74,7 @@ pub fn left_out(attrs: u32) -> bool {
 const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x40000;
 const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x400000;
 const DRIVE_REMOVABLE: u32 = 2;
+const DRIVE_FIXED: u32 = 3;
 const DRIVE_REMOTE: u32 = 4;
 
 pub const COMPUTER_NAME: &str = "This PC";
@@ -1769,6 +1770,18 @@ pub fn drives_labelled(labels: bool) -> Vec<Row> {
     rows
 }
 
+/// The roots of the drives that keep a Recycle Bin of their own: fixed and removable disks, never a network
+/// drive (asking whether its `$Recycle.Bin` exists could hang the UI thread on a host that's gone) or an optical one.
+pub fn recycle_roots() -> Vec<PathBuf> {
+    let mask = unsafe { GetLogicalDrives() };
+    (0..26u32)
+        .filter(|i| mask & (1 << i) != 0)
+        .map(|i| format!("{}:\\", (b'A' + i as u8) as char))
+        .filter(|root| matches!(unsafe { GetDriveTypeW(&HSTRING::from(root.as_str())) }, DRIVE_FIXED | DRIVE_REMOVABLE))
+        .map(PathBuf::from)
+        .collect()
+}
+
 /// The share a drive letter is mapped to (`\\server\share`).
 fn mapped_to(letter: char) -> Option<String> {
     use windows::Win32::NetworkManagement::WNet::WNetGetConnectionW;
@@ -1912,6 +1925,17 @@ pub fn is_server(p: &Path) -> bool {
     let s = p.to_string_lossy();
     let s = s.trim_end_matches(['\\', '/']);
     s.strip_prefix("\\\\").is_some_and(|rest| !rest.is_empty() && !rest.contains(['\\', '/']) && !rest.starts_with(['?', '.']))
+}
+
+/// A path on another computer: a UNC path (`\\server\share`, `\\?\UNC\…`) or a mapped network drive. Asking such a
+/// path anything on the UI thread can hang for as long as the host takes to time out.
+pub fn on_network(p: &Path) -> bool {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix("\\\\") {
+        return !rest.starts_with(['?', '.']) || rest.get(2..6).is_some_and(|u| u.eq_ignore_ascii_case("UNC\\"));
+    }
+    let b = s.as_bytes();
+    b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() && unsafe { GetDriveTypeW(&HSTRING::from(format!("{}:\\", b[0] as char))) } == DRIVE_REMOTE
 }
 
 /// The computer a UNC path is on (`\\server` of `\\server\share\…`), when it's below that computer.
@@ -2247,6 +2271,11 @@ mod tests {
         assert!(!is_server(Path::new(r"\\nas\photos")));
         assert!(!is_server(Path::new(r"\\?\C:")));
         assert!(!is_server(Path::new(r"C:\")));
+        assert!(on_network(Path::new(r"\\nas\photos")) && on_network(Path::new(r"\\nas")));
+        assert!(on_network(Path::new(r"\\?\UNC\nas\photos")));
+        assert!(!on_network(Path::new(r"\\?\C:\Users")) && !on_network(Path::new(r"\\.\pipe\x")));
+        assert!(!on_network(Path::new(&std::env::temp_dir())));
+        assert!(recycle_roots().iter().all(|r| !on_network(r)));
         assert_eq!(unc_server(Path::new(r"\\nas\photos\2024")), Some(PathBuf::from(r"\\nas")));
         assert_eq!(unc_server(Path::new(r"\\nas")), None);
         let up = Place::Folder(PathBuf::from(r"\\nas\photos\")).parent();

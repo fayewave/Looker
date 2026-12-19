@@ -286,7 +286,7 @@ impl App {
             3 => self.explorer_paste(None),
             4 => self.explorer_rename_cursor(),
             5 => {
-                let files: Vec<PathBuf> = self.explorer.targets().into_iter().filter(|p| !p.is_dir()).collect();
+                let files = self.explorer.files_among(&self.explorer.targets());
                 if files.is_empty() {
                     self.show_toast("Pick files to share", false);
                 } else {
@@ -633,7 +633,7 @@ impl App {
         }
         // Open with, Share and Print (shellverbs.rs), as Explorer's menu has them: files only, Open with for one
         // type at a time (one app gets them all), Print for photos.
-        let files = !paths.is_empty() && paths.iter().all(|p| !p.is_dir());
+        let files = self.explorer.all_files(&paths);
         if files {
             let ext = |p: &PathBuf| p.extension().map(|x| x.to_ascii_lowercase());
             if paths.iter().all(|p| ext(p) == ext(&paths[0])) {

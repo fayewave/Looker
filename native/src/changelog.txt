@@ -1,3 +1,6 @@
+3.1.259.0 2026-12-19
+- A slow or disconnected network drive no longer makes Looker stop responding when you open the Recycle Bin, drag files, right-click them or type a path.
+
 3.1.258.0 2026-12-19
 - Word documents and presentations no longer load again when you scroll after a pause of a few seconds.
 - Spreadsheets with many merged cells scroll more smoothly.

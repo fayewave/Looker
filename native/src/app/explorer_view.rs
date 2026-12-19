@@ -2201,6 +2201,8 @@ impl App {
             return false;
         };
         let (paths, target, trect, opened) = (d.paths.clone(), d.target.clone(), d.target_rect, d.opened);
+        // Looked up once a drag (a folder on a network drive answered every frame held the UI thread).
+        let one_dir = paths.len() == 1 && self.dragging_folders();
         let raised = theme::raised();
         let e = &mut self.explorer;
         e.drop_shade.set([if trect.is_some() { 1.0 } else { 0.0 }], now);
@@ -2236,7 +2238,6 @@ impl App {
         }
         // The card.
         let n = paths.len();
-        let one_dir = n == 1 && paths[0].is_dir();
         let what = if n == 1 { explorer::folder_name(&paths[0]) } else { format!("{n} items") };
         let (from_archive, into) = self.explorer.row_drag.as_ref().map_or((false, None), |d| (d.archive.is_some(), d.into.clone()));
         let action = target.as_ref().map(|dest| match (&into, from_archive) {

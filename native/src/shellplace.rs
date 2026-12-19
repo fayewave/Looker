@@ -368,7 +368,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // The bin's folders can be watched (the list's live updates).
-        let bins: Vec<PathBuf> = crate::explorer::drives_labelled(false).iter().map(|d| d.path.join("$Recycle.Bin")).filter(|b| b.exists()).collect();
+        let bins: Vec<PathBuf> = crate::explorer::recycle_roots().iter().map(|d| d.join("$Recycle.Bin")).filter(|b| b.exists()).collect();
         assert!(!bins.is_empty());
         assert!(crate::explorer::Watcher::start_many(&bins, HWND::default(), 0, true).is_some(), "{bins:?}");
         let (a, b) = (dir.join("looker-restore-me.txt"), dir.join("looker-delete-me.txt"));

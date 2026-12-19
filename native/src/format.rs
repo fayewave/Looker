@@ -175,10 +175,11 @@ fn ts_is_text(path: &Path) -> bool {
     thread_local! {
         static SEEN: std::cell::RefCell<Seen> = std::cell::RefCell::new(HashMap::new());
     }
-    // Asked every frame for each row on screen: answer from memory, looking at the file again after a second.
+    // Asked every frame for each row on screen: answer from memory, looking at the file again after a while (a
+    // stat a second per row held the UI thread on a slow network folder of videos).
     let now = Instant::now();
     let cached = SEEN.with(|m| m.borrow().get(path).copied());
-    if let Some((_, _, t)) = cached.filter(|(at, _, _)| now - *at < Duration::from_secs(1)) {
+    if let Some((_, _, t)) = cached.filter(|(at, _, _)| now - *at < Duration::from_secs(10)) {
         return t;
     }
     let Ok(meta) = std::fs::metadata(path) else { return false };

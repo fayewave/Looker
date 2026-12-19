@@ -88,7 +88,7 @@ impl App {
     }
 
     /// Whether everything dragged is a folder on disk (looked up once a drag).
-    fn dragging_folders(&mut self) -> bool {
+    pub(super) fn dragging_folders(&mut self) -> bool {
         let Some(d) = self.explorer.row_drag.as_mut() else { return false };
         if d.archive.is_some() || d.external.is_some_and(|e| e.virtual_files) {
             return false;
