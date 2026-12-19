@@ -1,3 +1,6 @@
+3.1.261.0 2026-12-19
+- Folder windows appear a little sooner when Looker starts.
+
 3.1.260.0 2026-12-19
 - Moving between folders is a little quicker, because settings are now saved in the background.
 - Various bug fixes.

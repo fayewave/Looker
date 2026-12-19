@@ -1815,6 +1815,45 @@ pub fn known_places() -> Vec<(String, PathBuf, u16)> {
     out
 }
 
+/// The sidebar's places as the first window needs them: the drives, the known folders and the cloud folders.
+pub struct PlacesFound {
+    pub drives: Vec<Row>,
+    pub known: Vec<(String, PathBuf, u16)>,
+    pub cloud: Vec<CloudPlace>,
+}
+
+static PREFETCH: std::sync::Mutex<(bool, Option<PlacesFound>)> = std::sync::Mutex::new((false, None));
+static PREFETCHED: std::sync::Condvar = std::sync::Condvar::new();
+
+/// Reads the sidebar's places on a thread from the start of `main`, while the window and its device are made (the
+/// first explorer frame spent ~7 ms on the cloud folders' names and waited on the drives).
+pub fn prefetch_places() {
+    PREFETCH.lock().unwrap_or_else(|e| e.into_inner()).0 = true;
+    let spawned = std::thread::Builder::new().name("places".into()).spawn(|| {
+        let found = PlacesFound { drives: drives(), known: known_places(), cloud: cloud_places() };
+        PREFETCH.lock().unwrap_or_else(|e| e.into_inner()).1 = Some(found);
+        PREFETCHED.notify_all();
+    });
+    if spawned.is_err() {
+        PREFETCH.lock().unwrap_or_else(|e| e.into_inner()).0 = false;
+    }
+}
+
+/// What `prefetch_places` found, once (waiting up to `wait` for it); None when it wasn't started or ran late.
+pub fn take_prefetched(wait: std::time::Duration) -> Option<PlacesFound> {
+    let until = std::time::Instant::now() + wait;
+    let mut p = PREFETCH.lock().unwrap_or_else(|e| e.into_inner());
+    while p.0 && p.1.is_none() {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        p = PREFETCHED.wait_timeout(p, left).unwrap_or_else(|e| e.into_inner()).0;
+    }
+    p.0 = false;
+    p.1.take()
+}
+
 /// A cloud folder Explorer pins at the top of its sidebar (Dropbox, iCloud Drive, OneDrive, Google Drive, …).
 #[derive(Clone, Debug)]
 pub struct CloudPlace {

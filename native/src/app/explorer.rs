@@ -3788,6 +3788,8 @@ impl App {
             self.explorer.side_gen += 1;
             return;
         }
+        // Read since `main` began (the first window).
+        let found = explorer::take_prefetched(std::time::Duration::from_millis(60));
         let (tx, rx) = std::sync::mpsc::channel();
         let hwnd = self.hwnd.0 as isize;
         let spawned = std::thread::Builder::new()
@@ -3806,13 +3808,19 @@ impl App {
                 }
             })
             .is_ok();
-        let drives = spawned
-            .then(|| rx.recv_timeout(std::time::Duration::from_millis(60)).ok())
-            .flatten()
-            .unwrap_or_else(|| explorer::drives_labelled(false));
+        let (drives, known, cloud) = match found {
+            Some(f) => (f.drives, f.known, f.cloud),
+            None => {
+                let drives = spawned
+                    .then(|| rx.recv_timeout(std::time::Duration::from_millis(60)).ok())
+                    .flatten()
+                    .unwrap_or_else(|| explorer::drives_labelled(false));
+                (drives, explorer::known_places(), explorer::cloud_places())
+            }
+        };
         self.explorer.net_drives = explorer::network_drives_of(&drives);
-        self.explorer.places = Some((explorer::known_places(), drives));
-        self.explorer.cloud = explorer::cloud_places();
+        self.explorer.places = Some((known, drives));
+        self.explorer.cloud = cloud;
         self.explorer.side_gen += 1;
         self.keep_places_read();
     }
@@ -6656,3 +6664,4 @@ impl App {
         }
     }
 }
+

@@ -120,6 +120,27 @@ fn main() {
         trace::mark("handed to the running instance");
         return;
     }
+    // The device and fonts, made while the licence, settings and colour space are read (~6 ms sooner than after
+    // them; the device is what the window waits on). The title icon's size comes once the placement is known.
+    let (icon_size, icon_size_rx) = std::sync::mpsc::channel::<u32>();
+    let gfx_thread = std::thread::Builder::new()
+        .name("gfx-init".into())
+        .spawn(move || {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            }
+            let ready = gfx::create_device(true).and_then(|d| gfx::init_text().map(|t| (d, t)));
+            let (dev, text) = match ready {
+                Ok(r) => r,
+                Err(e) => {
+                    trace::mark(format!("gfx init failed: {e}"));
+                    return None;
+                }
+            };
+            let icon = icon_size_rx.recv().ok().and_then(|px| imaging::wic::decode_icon(include_bytes!("../assets/AppIcon.ico"), px).ok());
+            Some((gfx::Sendable((dev, text)), icon))
+        })
+        .expect("spawn gfx init");
     // Looker Pro's licence, read and checked before anything Pro starts (no network unless a key is stored).
     licence::init(app::wake_for_licence);
     let loaded = settings::load();
@@ -137,6 +158,8 @@ fn main() {
             instance::Launch::File(_) => {}
         }
     }
+    // The sidebar's drives, known folders and cloud folders, read while the window is made (explorer.rs).
+    explorer::prefetch_places();
     // A file opened from Windows opens in a Looker View window: the viewer windows' placement and panels. So does
     // every window of free Looker, as Looker 2 opened: explorer windows are Looker Pro's.
     let mut settings = if path.is_some() || !licence::pro() { loaded.as_viewer() } else { loaded };
@@ -161,25 +184,7 @@ fn main() {
     let launch_keys = path.as_deref().map(|p| app::submit_launch(&pool, &settings, &placement, p)).unwrap_or_default();
     trace::mark("launch decode submitted");
 
-    let icon_px = (app::TITLE_ICON * placement.dpi as f32 / 96.0).round() as u32;
-    let gfx_thread = std::thread::Builder::new()
-        .name("gfx-init".into())
-        .spawn(move || {
-            unsafe {
-                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            }
-            let ready = gfx::create_device(true).and_then(|d| gfx::init_text().map(|t| (d, t)));
-            let (dev, text) = match ready {
-                Ok(r) => r,
-                Err(e) => {
-                    trace::mark(format!("gfx init failed: {e}"));
-                    return None;
-                }
-            };
-            let icon = imaging::wic::decode_icon(include_bytes!("../assets/AppIcon.ico"), icon_px).ok();
-            Some((gfx::Sendable((dev, text)), icon))
-        })
-        .expect("spawn gfx init");
+    let _ = icon_size.send((app::TITLE_ICON * placement.dpi as f32 / 96.0).round() as u32);
 
     app::run(path, launch, launch_keys, settings, placement, pool, gfx_thread);
 }

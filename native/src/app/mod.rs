@@ -2187,7 +2187,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
     // `LOOKER_PERF_LOG`: how long each part of making a later window takes (they share the UI thread).
     let t0 = std::time::Instant::now();
     let lap = |what: &str| {
-        if !first && crate::trace::perf_on() {
+        if crate::trace::perf_on() {
             crate::trace::perf(format!("  open_window {what} at {:.1} ms", t0.elapsed().as_secs_f64() * 1e3));
         }
     };
