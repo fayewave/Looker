@@ -127,8 +127,11 @@ pub struct Renderer {
     shared: Arc<Shared>,
 }
 
-/// An idle document is closed after this long, so a PDF left behind doesn't keep its bytes in memory.
+/// An idle document is closed after this long, so a PDF left behind doesn't keep its bytes in memory. A Word
+/// document or presentation is kept longer: reading and laying one out again took ~120 ms (63 pages), and a pause
+/// in scrolling of more than 3 s was enough to need it.
 const IDLE_CLOSE: Duration = Duration::from_secs(3);
+const IDLE_CLOSE_OFFICE: Duration = Duration::from_secs(60);
 
 impl Renderer {
     pub fn start(hwnd: HWND) -> Renderer {
@@ -203,7 +206,8 @@ fn worker(s: &Shared) {
                     q.running = Some((r.key.clone(), r.page, r.thumb));
                     break r;
                 }
-                let (g, t) = s.wake.wait_timeout(q, IDLE_CLOSE).unwrap();
+                let office = matches!(open, Some((_, Doc::Office(_))));
+                let (g, t) = s.wake.wait_timeout(q, if office { IDLE_CLOSE_OFFICE } else { IDLE_CLOSE }).unwrap();
                 q = g;
                 if t.timed_out() && q.wanted.is_empty() {
                     open = None;

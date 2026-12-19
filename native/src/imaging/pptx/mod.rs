@@ -468,7 +468,7 @@ pub struct Presentation {
     /// Per slide, per shape.
     laid: Vec<Vec<Laid>>,
     /// Pictures decoded the first time a slide draws them (None: not a picture WIC reads).
-    pictures: RefCell<HashMap<String, Option<(u32, u32, Vec<u8>)>>>,
+    pictures: RefCell<HashMap<String, Option<std::rc::Rc<(u32, u32, Vec<u8>)>>>>,
 }
 
 /// Reads and lays out a presentation (from a copy in memory: the file isn't held open).
@@ -503,11 +503,11 @@ impl Presentation {
         if self.deck.slides.is_empty() { vec![s] } else { vec![s; self.deck.slides.len()] }
     }
 
-    fn picture(&self, f: &IWICImagingFactory, part: &str) -> Option<(u32, u32, Vec<u8>)> {
+    fn picture(&self, f: &IWICImagingFactory, part: &str) -> Option<std::rc::Rc<(u32, u32, Vec<u8>)>> {
         if let Some(p) = self.pictures.borrow().get(part) {
             return p.clone();
         }
-        let decoded = self.deck.media.get(part).and_then(|b| decode_picture(f, b).ok());
+        let decoded = self.deck.media.get(part).and_then(|b| decode_picture(f, b).ok()).map(std::rc::Rc::new);
         self.pictures.borrow_mut().insert(part.to_string(), decoded.clone());
         decoded
     }
@@ -640,7 +640,8 @@ impl Painter<'_> {
     }
 
     fn bitmap(&self, part: &str) -> Result<Option<(ID2D1Bitmap1, u32, u32)>, String> {
-        let Some((pw, ph, px)) = self.doc.picture(self.wic, part) else { return Ok(None) };
+        let Some(p) = self.doc.picture(self.wic, part) else { return Ok(None) };
+        let (pw, ph, px) = (p.0, p.1, &p.2);
         let bp = D2D1_BITMAP_PROPERTIES1 {
             pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
             dpiX: 96.0,

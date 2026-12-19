@@ -126,6 +126,8 @@ struct Rects {
 pub(super) struct SheetView {
     path: PathBuf,
     stamp: u64,
+    /// When the file's stamp was last read (`prepare_sheet` reads it at most every `RECHECK`, not every frame).
+    checked: std::time::Instant,
     book: Option<Arc<Workbook>>,
     error: Option<String>,
     active: usize,
@@ -256,6 +258,9 @@ impl SheetView {
     }
 }
 
+/// How often a workbook on screen checks its file for changes.
+const RECHECK: std::time::Duration = std::time::Duration::from_secs(1);
+
 impl App {
     /// Each frame: the workbook showing gets its view (read on a thread the first time).
     pub(super) fn prepare_sheet(&mut self) {
@@ -266,14 +271,23 @@ impl App {
             }
             return;
         };
-        let stamp = crate::engine::stamp(&path);
-        if self.sheet.as_ref().is_some_and(|s| s.path == path && s.stamp == stamp) {
-            return;
+        // The same workbook: is the file still as it was read? Asked at most once a second (a stat each frame was
+        // a disk or network round trip per frame).
+        if let Some(s) = self.sheet.as_mut().filter(|s| s.path == path) {
+            if s.checked.elapsed() < RECHECK {
+                return;
+            }
+            s.checked = std::time::Instant::now();
+            if crate::engine::stamp(&path) == s.stamp {
+                return;
+            }
         }
+        let stamp = crate::engine::stamp(&path);
         let focused = self.sheet.as_ref().is_some_and(|s| s.focused);
         self.sheet = Some(SheetView {
             path: path.clone(),
             stamp,
+            checked: std::time::Instant::now(),
             book: None,
             error: None,
             active: 0,

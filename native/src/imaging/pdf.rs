@@ -107,6 +107,31 @@ pub fn decode(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32) -> Re
     Ok(d)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `LOOKER_PDF=<file> cargo test -- --ignored --nocapture pdf_bench`: open, every page's size, a page render.
+    #[test]
+    #[ignore]
+    fn pdf_bench() {
+        let path = std::path::PathBuf::from(std::env::var("LOOKER_PDF").expect("LOOKER_PDF"));
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let f: IWICImagingFactory = unsafe { windows::Win32::System::Com::CoCreateInstance(&windows::Win32::Graphics::Imaging::CLSID_WICImagingFactory2, None, windows::Win32::System::Com::CLSCTX_INPROC_SERVER).unwrap() };
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            let doc = open(&path).unwrap();
+            let opened = t.elapsed();
+            let sizes = page_sizes(&doc).unwrap();
+            let sized = t.elapsed();
+            let px = render(&f, &doc, 0, 1275, 1650).unwrap();
+            println!("{} pages: open {opened:?}, sizes {:?}, render 1275x1650 {:?} ({} bytes)", sizes.len(), sized - opened, t.elapsed() - sized, px.len());
+        }
+    }
+}
+
 /// One page as large as a page renders (the clipboard and the wallpaper take the page on the bar).
 pub fn render_page_of(f: &IWICImagingFactory, path: &Path, index: usize) -> Result<(u32, u32, Vec<u8>), String> {
     let doc = open(path)?;

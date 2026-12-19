@@ -140,7 +140,10 @@ pub struct Sheet {
     pub cols: Vec<ColWidth>,
     pub default_w: f32,
     pub default_h: f32,
+    /// Merged ranges, by first row once read (`index_merges`).
     pub merges: Vec<Range>,
+    /// For each merge, the furthest row it or any before it reaches (`merge_at` stops looking back there).
+    pub merge_reach: Vec<u32>,
     pub freeze_rows: u32,
     pub freeze_cols: u32,
     pub gridlines: bool,
@@ -162,6 +165,7 @@ impl Default for Sheet {
             default_w: 64.0,
             default_h: 20.0,
             merges: Vec::new(),
+            merge_reach: Vec::new(),
             freeze_rows: 0,
             freeze_cols: 0,
             gridlines: true,
@@ -195,9 +199,25 @@ impl Sheet {
             _ => self.default_h,
         }
     }
-    /// The merged range starting at (r, c), or the one covering it.
+    /// The merged range starting at (r, c), or the one covering it. Asked several times per cell drawn: it looks
+    /// back only through the merges that start at or above the row and could reach it.
     pub fn merge_at(&self, r: u32, c: u32) -> Option<Range> {
-        self.merges.iter().copied().find(|m| m.r0 <= r && r <= m.r1 && m.c0 <= c && c <= m.c1)
+        let covers = |m: &Range| m.r0 <= r && r <= m.r1 && m.c0 <= c && c <= m.c1;
+        if self.merge_reach.len() != self.merges.len() {
+            return self.merges.iter().copied().find(covers);
+        }
+        let end = self.merges.partition_point(|m| m.r0 <= r);
+        (0..end).rev().take_while(|&i| self.merge_reach[i] >= r).map(|i| self.merges[i]).find(covers)
+    }
+
+    /// Sorts the merges by first row and works out `merge_reach`.
+    pub fn index_merges(&mut self) {
+        self.merges.sort_by_key(|m| (m.r0, m.c0));
+        let mut reach = 0;
+        self.merge_reach = self.merges.iter().map(|m| {
+            reach = reach.max(m.r1);
+            reach
+        }).collect();
     }
 }
 
@@ -673,6 +693,7 @@ fn read_sheet(s: &str, ctx: &SheetCtx, cells_left: &mut usize, sheet: &mut Sheet
     }
     sheet.last_col = last_col.max(sheet.merges.iter().map(|m| m.c1).max().unwrap_or(0));
     sheet.last_row = sheet.last_row.max(sheet.merges.iter().map(|m| m.r1).max().unwrap_or(0));
+    sheet.index_merges();
     truncated
 }
 
@@ -909,5 +930,20 @@ pub(crate) mod tests {
     #[test]
     fn refuses_what_isnt_a_workbook() {
         assert!(read(b"nope".to_vec(), "d/mm/yyyy").is_err());
+    }
+
+    /// The indexed lookup finds what a plain search through every merge finds, everywhere.
+    #[test]
+    fn merge_lookup_matches_a_plain_search() {
+        let mut s = Sheet::default();
+        let rg = |r0, c0, r1, c1| Range { r0, c0, r1, c1 };
+        s.merges = vec![rg(10, 0, 40, 1), rg(2, 3, 2, 6), rg(12, 2, 13, 2), rg(0, 0, 0, 8), rg(41, 0, 41, 0), rg(5, 5, 60, 5)];
+        let plain = s.clone();
+        s.index_merges();
+        for r in 0..70 {
+            for c in 0..10 {
+                assert_eq!(s.merge_at(r, c), plain.merge_at(r, c), "({r}, {c})");
+            }
+        }
     }
 }

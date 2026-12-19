@@ -31,7 +31,7 @@ pub struct WordDoc {
     laid: layout::Laid,
     media: HashMap<String, Vec<u8>>,
     /// Pictures decoded the first time a page draws them (None: not a picture WIC reads).
-    pictures: RefCell<HashMap<String, Option<(u32, u32, Vec<u8>)>>>,
+    pictures: RefCell<HashMap<String, Option<std::rc::Rc<(u32, u32, Vec<u8>)>>>>,
 }
 
 fn err(e: windows::core::Error) -> String {
@@ -56,11 +56,11 @@ impl WordDoc {
         self.laid.pages.iter().map(|p| (p.w.round().max(1.0), p.h.round().max(1.0))).collect()
     }
 
-    fn picture(&self, f: &IWICImagingFactory, part: &str) -> Option<(u32, u32, Vec<u8>)> {
+    fn picture(&self, f: &IWICImagingFactory, part: &str) -> Option<std::rc::Rc<(u32, u32, Vec<u8>)>> {
         if let Some(p) = self.pictures.borrow().get(part) {
             return p.clone();
         }
-        let decoded = self.media.get(part).and_then(|b| decode_picture(f, b).ok());
+        let decoded = self.media.get(part).and_then(|b| decode_picture(f, b).ok()).map(std::rc::Rc::new);
         self.pictures.borrow_mut().insert(part.to_string(), decoded.clone());
         decoded
     }
@@ -179,7 +179,8 @@ pub fn draw_page(dc: &ID2D1DeviceContext, f: &IWICImagingFactory, doc: &WordDoc,
                 Item::Image { part, x, y, w, h, .. } => {
                     let r = rect(*x, *y, *w, *h);
                     match doc.picture(f, part) {
-                        Some((pw, ph, px)) => {
+                        Some(p) => {
+                            let (pw, ph, px) = (p.0, p.1, &p.2);
                             let bp = D2D1_BITMAP_PROPERTIES1 {
                                 pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
                                 dpiX: 96.0,
@@ -360,6 +361,19 @@ mod tests {
         assert!(s.t > h.t, "the second paragraph is lower");
         assert!((h.l - 96.0).abs() < 1.0, "text starts at the 1-inch margin: {}", h.l);
         assert_eq!(t.caret_at(h.l + 1.0, h.t + 2.0), 0);
+    }
+
+    /// How long reading and laying out a long document takes: `cargo test -- --ignored --nocapture open_bench`.
+    #[test]
+    #[ignore]
+    fn open_bench() {
+        let body: String = (0..3000).map(|i| format!(r#"<w:p><w:r><w:t>Paragraph {i} with enough words in it to take a line or two of the page when it wraps round.</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t> Bold bit.</w:t></w:r></w:p>"#)).collect();
+        let bytes = model::tests::package(&model::tests::doc(&body), None, None);
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            let doc = open_bytes(bytes.clone()).unwrap();
+            println!("{} pages in {:?}", doc.page_sizes().len(), t.elapsed());
+        }
     }
 
     #[test]
