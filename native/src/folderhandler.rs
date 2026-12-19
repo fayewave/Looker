@@ -52,7 +52,11 @@ fn helper() -> Option<PathBuf> {
     }
     let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"Programs\Looker");
     let to = dir.join("looker-folder.exe");
-    if beside.exists() {
+    // Copied already: `copy` keeps the write time, so the same size and time is the same file (a cmd.exe each
+    // launch otherwise).
+    let stamp = |p: &std::path::Path| std::fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()));
+    let current = stamp(&beside).is_some_and(|b| stamp(&to) == Some(b));
+    if beside.exists() && !current {
         use std::os::windows::process::CommandExt;
         let system = std::env::var_os("SystemRoot").map_or(PathBuf::from(r"C:\Windows"), PathBuf::from);
         // cmd's own quoting (raw), outside the package so the copy is the real file.

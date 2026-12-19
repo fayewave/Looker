@@ -1437,6 +1437,7 @@ pub fn saves() -> u64 {
 }
 
 pub fn save(s: &Settings) {
+    let t0 = std::time::Instant::now();
     SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // Each kind of window writes only its own placement and panels (`ViewerSide`).
     let last = last_saved();
@@ -1461,16 +1462,80 @@ pub fn save(s: &Settings) {
     if let Ok(mut l) = LAST.lock() {
         *l = Some(out.clone());
     }
-    let Some(f) = file() else { return };
+    if let Some(f) = file() {
+        write_soon(f, out.clone());
+    }
+    let handed = t0.elapsed();
+    crate::app::multi::saved(&out);
+    if crate::trace::perf_on() {
+        crate::trace::perf(format!("settings saved: handed to the writer {:.2} ms, windows told {:.2} ms", handed.as_secs_f64() * 1e3, t0.elapsed().as_secs_f64() * 1e3));
+    }
+}
+
+/// The settings file's writer: `save` hands it the settings to write and returns, and it writes the latest of
+/// them on a thread of its own (a folder change saves twice, ~2 ms each on the UI thread when written there).
+/// Saves made while it writes leave only the last to write next. `flush` waits until everything handed is on disk.
+struct Pending {
+    next: Option<(PathBuf, Settings)>,
+    writing: bool,
+}
+static PENDING: std::sync::Mutex<Pending> = std::sync::Mutex::new(Pending { next: None, writing: false });
+static PENDING_CHANGED: std::sync::Condvar = std::sync::Condvar::new();
+static WRITER: std::sync::Once = std::sync::Once::new();
+static NO_WRITER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn write_soon(f: PathBuf, s: Settings) {
+    WRITER.call_once(|| {
+        let spawned = std::thread::Builder::new().name("settings-writer".into()).spawn(|| loop {
+            let (f, s) = {
+                let mut p = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+                while p.next.is_none() {
+                    p = PENDING_CHANGED.wait(p).unwrap_or_else(|e| e.into_inner());
+                }
+                p.writing = true;
+                p.next.take().unwrap()
+            };
+            write_file(&f, &s);
+            PENDING.lock().unwrap_or_else(|e| e.into_inner()).writing = false;
+            PENDING_CHANGED.notify_all();
+        });
+        if spawned.is_err() {
+            NO_WRITER.store(true, std::sync::atomic::Ordering::Relaxed);
+            crate::trace::mark("settings writer didn't start: saves are written at once");
+        }
+    });
+    if NO_WRITER.load(std::sync::atomic::Ordering::Relaxed) {
+        write_file(&f, &s);
+        return;
+    }
+    let mut p = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    p.next = Some((f, s));
+    PENDING_CHANGED.notify_all();
+}
+
+/// Waits until every save handed to the writer is on disk: before the process ends, and when Windows shuts down.
+/// At most 2 s (a writer stuck on a full or vanished disk mustn't keep Looker from closing).
+pub fn flush() {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut p = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    while p.next.is_some() || p.writing {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        p = PENDING_CHANGED.wait_timeout(p, left).unwrap_or_else(|e| e.into_inner()).0;
+    }
+}
+
+fn write_file(f: &std::path::Path, s: &Settings) {
     if let Some(dir) = f.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     // Write-then-rename so a crash mid-write never leaves a half file.
     let tmp = f.with_extension("tmp");
-    if std::fs::write(&tmp, format(&out)).is_ok() {
-        let _ = std::fs::rename(&tmp, &f);
+    if std::fs::write(&tmp, format(s)).is_ok() {
+        let _ = std::fs::rename(&tmp, f);
     }
-    crate::app::multi::saved(&out);
 }
 
 /// A row order line (`cloud_order=` and the like): place keys separated by `|` (no path has one).

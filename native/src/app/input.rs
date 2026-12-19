@@ -2331,6 +2331,14 @@ impl App {
                     self.save_placement();
                     None
                 }
+                // Windows is shutting down or signing out: the process may end without another message, so the
+                // settings writer finishes now.
+                WM_ENDSESSION => {
+                    if wp.0 != 0 {
+                        crate::settings::flush();
+                    }
+                    None
+                }
                 WM_DESTROY => {
                     self.explorer.shell_windows.clear(); // out of the shell's list of folder windows
                     self.leave_video(); // remembers where a long one was; stops the sound now, and traces its counts

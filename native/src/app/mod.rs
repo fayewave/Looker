@@ -1940,7 +1940,11 @@ impl App {
     pub(super) fn check_colour(&mut self) {
         let monitor = unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) };
         self.colour_monitor = monitor.0 as isize;
+        let t0 = std::time::Instant::now();
         let space = crate::colour::query(monitor);
+        if crate::trace::perf_on() {
+            crate::trace::perf(format!("colour checked in {:.2} ms", t0.elapsed().as_secs_f64() * 1e3));
+        }
         if matches!(space, crate::colour::Space::Scrgb { hdr: true, .. }) {
             let m = monitor.0 as isize;
             std::thread::spawn(move || crate::colour::refresh_peak(HMONITOR(m as _)));
@@ -2567,6 +2571,8 @@ pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: 
                 timers_turn(msg.hwnd);
             }
         }
+        // Saves still with the settings writer reach the disk before anything ends (or a new process reads them).
+        crate::settings::flush();
         // A key just turned Looker Pro on: the explorer opens in a new process (pro.rs).
         pro::reopen_if_asked();
         // Settings were saved on WM_CLOSE and the trace flushed on WM_DESTROY; nothing is left to tear down.

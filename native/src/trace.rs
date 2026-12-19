@@ -68,6 +68,10 @@ pub fn flush(reason: &str) {
         return;
     }
     let path = std::env::temp_dir().join("looker-native-startup.log");
+    // Past 4 MB it starts again, the old one kept beside it (it grew past 15 MB, appended every launch).
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 4 << 20) {
+        let _ = std::fs::rename(&path, path.with_extension("old.log"));
+    }
     let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) else {
         return;
     };

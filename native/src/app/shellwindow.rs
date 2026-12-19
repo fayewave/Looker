@@ -39,13 +39,37 @@ use windows::core::{BOOL, BSTR, GUID, HRESULT, HSTRING, IUnknown, IUnknownImpl, 
 
 /// One line in `%TEMP%\looker-shell-windows.log` (the last 200 kept, ms since the epoch first): what the shell's
 /// list holds for Looker and why, each hand-over and each select, to read what a real "Show in folder" did.
+/// Written on a thread of its own, in order (read and written again on the UI thread, it was a disk round trip per
+/// folder change).
 pub fn log(line: &str) {
+    static LINES: std::sync::OnceLock<Option<std::sync::Mutex<std::sync::mpsc::Sender<(u128, String)>>>> = std::sync::OnceLock::new();
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let tx = LINES.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<(u128, String)>();
+        std::thread::Builder::new()
+            .name("shell-windows-log".into())
+            .spawn(move || {
+                for (ms, line) in rx {
+                    write_line(ms, &line);
+                }
+            })
+            .ok()
+            .map(|_| std::sync::Mutex::new(tx))
+    });
+    match tx {
+        Some(tx) => {
+            let _ = tx.lock().map(|t| t.send((ms, line.to_string())));
+        }
+        None => write_line(ms, line),
+    }
+}
+
+fn write_line(ms: u128, line: &str) {
     let Some(path) = std::env::var_os("TEMP").map(|t| PathBuf::from(t).join("looker-shell-windows.log")) else { return };
     let old = std::fs::read_to_string(&path).unwrap_or_default();
     let keep: Vec<&str> = old.lines().rev().take(199).collect();
     let mut text: String = keep.into_iter().rev().map(|l| format!("{l}
 ")).collect();
-    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
     text.push_str(&format!("{ms} [{}] {line}
 ", std::process::id()));
     let _ = std::fs::write(&path, text);

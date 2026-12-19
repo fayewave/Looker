@@ -1,3 +1,7 @@
+3.1.260.0 2026-12-19
+- Moving between folders is a little quicker, because settings are now saved in the background.
+- Various bug fixes.
+
 3.1.259.0 2026-12-19
 - A slow or disconnected network drive no longer makes Looker stop responding when you open the Recycle Bin, drag files, right-click them or type a path.
 
