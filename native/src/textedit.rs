@@ -39,6 +39,27 @@ struct Step {
     after: (usize, usize),
 }
 
+/// One splice of the text, for a view that follows edits instead of reading the whole text again (the editor's
+/// line index): at `at`, `removed` units went and `inserted` came; how many line breaks the removed part held
+/// and where they are in the inserted one, and the surrogate pairs in each.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Splice {
+    pub at: usize,
+    pub removed: usize,
+    pub inserted: usize,
+    pub removed_nl: usize,
+    pub inserted_nl: Vec<usize>,
+    pub removed_pairs: usize,
+    pub inserted_pairs: usize,
+}
+
+/// More splices than this between two `take_splices` and the view reads the text again.
+const SPLICES_KEPT: usize = 256;
+
+fn pairs(u: &[u16]) -> usize {
+    u.windows(2).filter(|w| is_high(w[0]) && is_low(w[1])).count()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Class {
     Space,
@@ -72,13 +93,15 @@ pub struct TextEdit {
     last: Kind,
     /// The lowest position changed since `take_changed_from` last asked (the text's colouring is good before it).
     changed_from: usize,
+    /// The splices since `take_splices` last asked; None once there were too many (or the text is new).
+    splices: Option<Vec<Splice>>,
 }
 
 impl TextEdit {
     pub fn new(s: &str) -> TextEdit {
         let text: Vec<u16> = s.encode_utf16().collect();
         let end = text.len();
-        TextEdit { text, caret: end, anchor: end, undo: Vec::new(), redo: Vec::new(), last: Kind::Other, changed_from: 0 }
+        TextEdit { text, caret: end, anchor: end, undo: Vec::new(), redo: Vec::new(), last: Kind::Other, changed_from: 0, splices: None }
     }
 
     pub fn text(&self) -> String {
@@ -218,9 +241,35 @@ impl TextEdit {
         self.last = kind;
     }
 
+    /// `at..at + removed.len()` became `inserted`: noted for `take_splices`.
+    fn note(&mut self, at: usize, removed: &[u16], inserted: &[u16]) {
+        const NL: u16 = b'\n' as u16;
+        let Some(s) = self.splices.as_mut() else { return };
+        if s.len() >= SPLICES_KEPT {
+            self.splices = None;
+            return;
+        }
+        s.push(Splice {
+            at,
+            removed: removed.len(),
+            inserted: inserted.len(),
+            removed_nl: removed.iter().filter(|&&c| c == NL).count(),
+            inserted_nl: inserted.iter().enumerate().filter(|(_, c)| **c == NL).map(|(i, _)| i).collect(),
+            removed_pairs: pairs(removed),
+            inserted_pairs: pairs(inserted),
+        });
+    }
+
+    /// The splices since the last call, in order (None: too many to follow, or a new text: read it all again).
+    /// Following starts afresh after each call.
+    pub fn take_splices(&mut self) -> Option<Vec<Splice>> {
+        self.splices.replace(Vec::new())
+    }
+
     /// `a..b` becomes `with`, the caret after it; recorded in the open undo step.
     fn replace(&mut self, a: usize, b: usize, with: &[u16]) {
         let removed: Vec<u16> = self.text.splice(a..b, with.iter().copied()).collect();
+        self.note(a, &removed, with);
         self.changed_from = self.changed_from.min(a);
         self.caret = a + with.len();
         self.anchor = self.caret;
@@ -249,11 +298,32 @@ impl TextEdit {
         }
         let units: Vec<u16> = with.encode_utf16().collect();
         self.remember(Kind::Other);
-        let mut shift: isize = 0;
+        // The new text made in one pass (a splice per match moved the rest of the text each time: 100,000 matches
+        // in a big file took minutes); each change is kept where it lands, as the splices one by one had it.
+        let mut out = Vec::with_capacity(self.text.len() + ranges.len() * units.len());
+        let mut changes = Vec::with_capacity(ranges.len());
+        let mut last = 0;
         for &(a, b) in ranges {
-            let (a, b) = ((a as isize + shift) as usize, (b as isize + shift) as usize);
-            self.replace(a, b, &units);
-            shift += units.len() as isize - (b - a) as isize;
+            out.extend_from_slice(&self.text[last..a]);
+            changes.push(Change { at: out.len(), removed: self.text[a..b].to_vec(), inserted: units.clone() });
+            out.extend_from_slice(&units);
+            last = b;
+        }
+        out.extend_from_slice(&self.text[last..]);
+        self.text = out;
+        if ranges.len() > SPLICES_KEPT {
+            self.splices = None;
+        } else {
+            for c in &changes {
+                self.note(c.at, &c.removed, &c.inserted);
+            }
+        }
+        self.changed_from = self.changed_from.min(changes[0].at);
+        self.caret = changes[changes.len() - 1].at + units.len();
+        self.anchor = self.caret;
+        if let Some(step) = self.undo.last_mut() {
+            step.changes.extend(changes);
+            step.after = (self.caret, self.anchor);
         }
         self.last = Kind::Other;
     }
@@ -365,11 +435,52 @@ impl TextEdit {
         std::mem::replace(&mut self.changed_from, usize::MAX)
     }
 
+    /// A step of many changes in order down the text (Replace all) undone (`back`) or redone in one pass over it,
+    /// rather than a splice each that moves the rest of the text every time. False when they aren't in order.
+    fn in_one_pass(&mut self, changes: &[Change], back: bool) -> bool {
+        if changes.len() < 64 || changes.windows(2).any(|w| w[1].at < w[0].at + w[0].inserted.len()) {
+            return false;
+        }
+        // Each change's `at` is where it is with those before it made: in the text after the step, so in the
+        // text before it less what the changes before it added.
+        let mut out = Vec::with_capacity(self.text.len());
+        let (mut last, mut shift) = (0usize, 0isize);
+        for c in changes {
+            let (at, gone, put) = if back {
+                (c.at, c.inserted.len(), &c.removed)
+            } else {
+                ((c.at as isize - shift) as usize, c.removed.len(), &c.inserted)
+            };
+            out.extend_from_slice(&self.text[last..at]);
+            out.extend_from_slice(put);
+            last = at + gone;
+            shift += c.inserted.len() as isize - c.removed.len() as isize;
+        }
+        out.extend_from_slice(&self.text[last..]);
+        self.text = out;
+        if changes.len() > SPLICES_KEPT {
+            self.splices = None;
+        } else if back {
+            for c in changes.iter().rev() {
+                self.note(c.at, &c.inserted, &c.removed);
+            }
+        } else {
+            for c in changes {
+                self.note(c.at, &c.removed, &c.inserted);
+            }
+        }
+        self.changed_from = self.changed_from.min(changes[0].at);
+        true
+    }
+
     pub fn undo(&mut self) -> bool {
         let Some(step) = self.undo.pop() else { return false };
-        for c in step.changes.iter().rev() {
-            self.text.splice(c.at..c.at + c.inserted.len(), c.removed.iter().copied());
-            self.changed_from = self.changed_from.min(c.at);
+        if !self.in_one_pass(&step.changes, true) {
+            for c in step.changes.iter().rev() {
+                self.text.splice(c.at..c.at + c.inserted.len(), c.removed.iter().copied());
+                self.note(c.at, &c.inserted, &c.removed);
+                self.changed_from = self.changed_from.min(c.at);
+            }
         }
         (self.caret, self.anchor) = step.before;
         self.redo.push(step);
@@ -379,9 +490,12 @@ impl TextEdit {
 
     pub fn redo(&mut self) -> bool {
         let Some(step) = self.redo.pop() else { return false };
-        for c in &step.changes {
-            self.text.splice(c.at..c.at + c.removed.len(), c.inserted.iter().copied());
-            self.changed_from = self.changed_from.min(c.at);
+        if !self.in_one_pass(&step.changes, false) {
+            for c in &step.changes {
+                self.text.splice(c.at..c.at + c.removed.len(), c.inserted.iter().copied());
+                self.note(c.at, &c.removed, &c.inserted);
+                self.changed_from = self.changed_from.min(c.at);
+            }
         }
         (self.caret, self.anchor) = step.after;
         self.undo.push(step);
@@ -414,6 +528,25 @@ mod tests {
         assert_eq!(t.text(), "a cat, a cat");
         assert!(t.redo());
         assert_eq!(t.text(), "a dog, a dog");
+    }
+
+    /// 100,000 matches, longer and shorter replacements: one pass, and undo and redo put each back.
+    #[test]
+    fn replace_all_many() {
+        let src = "ab-".repeat(100_000);
+        let ranges: Vec<(usize, usize)> = (0..100_000).map(|i| (i * 3, i * 3 + 2)).collect();
+        for with in ["xyz", "", "q"] {
+            let mut t = TextEdit::new(&src);
+            let at = std::time::Instant::now();
+            t.replace_all(&ranges, with);
+            assert_eq!(t.text(), format!("{with}-").repeat(100_000));
+            assert_eq!(t.caret(), 100_000 * (with.len() + 1) - 1);
+            assert!(t.undo());
+            assert_eq!(t.text(), src);
+            assert!(t.redo());
+            assert_eq!(t.text(), format!("{with}-").repeat(100_000));
+            assert!(at.elapsed().as_millis() < 300, "{with:?}: {:?}", at.elapsed());
+        }
     }
 
     #[test]

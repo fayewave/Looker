@@ -1,3 +1,6 @@
+3.1.257.0 2026-12-19
+- Typing in a very large text file no longer lags, and Replace All with thousands of matches finishes at once.
+
 3.1.256.0 2026-12-19
 - Settings > Appearance has a theme for viewer windows and one for explorer windows, so there's no switch to turn on first. Choosing a separate theme for explorer windows needs Looker Pro.
 

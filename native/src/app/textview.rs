@@ -243,9 +243,11 @@ pub(super) struct TextView {
     /// Where each line starts, for `lines_version`.
     starts: Vec<usize>,
     lines_version: u64,
-    /// Laid-out lines by index, for `cache_key` (version, width, size, wrap).
+    /// The lines and characters for ersion (	ext_facts: the status row asks every frame).
+    facts: std::cell::Cell<Option<(u64, usize, usize)>>,
+    /// Laid-out lines by index, for `cache_key` (width, size, wrap); edits drop them from their line on (`follow`).
     cache: HashMap<usize, Line>,
-    cache_key: (u64, u32, u32, bool),
+    cache_key: (u32, u32, bool),
     /// Every line's height for `cache_key` (laid out, or estimated), and their running tops, kept between frames
     /// (adding up a long file's lines afresh several times a frame made scrolling lag); the tops
     /// are made again only when a height changes.
@@ -447,6 +449,7 @@ impl TextView {
         };
         let mut edit = TextEdit::new(&text);
         edit.select(0, 0);
+        edit.take_splices(); // edits from here on are followed (`TextView::follow`)
         let h = hash(edit.units());
         TextView {
             path,
@@ -488,8 +491,9 @@ impl TextView {
             version: 0,
             starts: Vec::new(),
             lines_version: u64::MAX,
+            facts: std::cell::Cell::new(None),
             cache: HashMap::new(),
-            cache_key: (u64::MAX, 0, 0, false),
+            cache_key: (u32::MAX, 0, false),
             heights: Vec::new(),
             tops_cache: std::rc::Rc::from(Vec::new()),
             tops_stale: true,
@@ -543,9 +547,9 @@ impl TextView {
         self.edit.caret()
     }
 
-    /// The text as UTF-8 with \n line breaks (the session's copy).
-    pub(super) fn text_utf8(&self) -> String {
-        self.edit.text()
+    /// The text as UTF-16 with \n line breaks (the session's copy, made UTF-8 on its writer's thread).
+    pub(super) fn units(&self) -> &[u16] {
+        self.edit.units()
     }
 
     /// What the session compares: the text's version and whether it's edited.
@@ -921,10 +925,20 @@ impl TextView {
         self.hash != self.saved_hash || self.meta_dirty
     }
 
-    /// After an edit: the line index, the hash and the laid-out lines are made again when next needed.
+    /// After an edit: the line index, the counts and the laid-out lines follow its splices (`follow`), or are made
+    /// again when next needed.
     fn changed(&mut self) {
         self.preview = false;
+        let followed = self.edit.take_splices().is_some_and(|s| self.follow(&s));
+        if !followed {
+            self.drop_layouts();
+            self.max_w = 0.0;
+            self.facts.set(None);
+        }
         self.version += 1;
+        if followed {
+            self.lines_version = self.version;
+        }
         self.hash = hash(self.edit.units());
         self.goal_x = None;
         self.reveal = true;
@@ -958,6 +972,50 @@ impl TextView {
             self.lines_version = self.version;
         }
         &self.starts
+    }
+
+    /// An edit's splices applied to the line index, the counts (`facts`) and the heights, and the laid-out lines
+    /// from the first one touched dropped (colouring can change below an edit), instead of reading the whole text
+    /// again: a 30 MB log took ~30 ms a keystroke. False (the caller starts over) when the index isn't current or
+    /// a splice doesn't fit it.
+    fn follow(&mut self, splices: &[crate::textedit::Splice]) -> bool {
+        if self.lines_version != self.version {
+            return false;
+        }
+        let heights = self.heights.len() == self.starts.len();
+        let mut facts = self.facts.get().filter(|f| f.0 == self.version);
+        let mut first = usize::MAX;
+        for s in splices {
+            let k = self.starts.partition_point(|&p| p <= s.at).saturating_sub(1);
+            let end = self.starts.partition_point(|&p| p <= s.at + s.removed);
+            if end != k + 1 + s.removed_nl {
+                return false;
+            }
+            let delta = s.inserted as isize - s.removed as isize;
+            for p in &mut self.starts[end..] {
+                *p = (*p as isize + delta) as usize;
+            }
+            self.starts.splice(k + 1..end, s.inserted_nl.iter().map(|&o| s.at + o + 1));
+            if heights {
+                self.heights.splice(k..end, std::iter::repeat_n(f32::NAN, 1 + s.inserted_nl.len()));
+            }
+            facts = facts.map(|(v, lines, chars)| {
+                (v, lines + s.inserted_nl.len() - s.removed_nl, chars + s.inserted + s.removed_pairs - s.removed - s.inserted_pairs)
+            });
+            first = first.min(k);
+        }
+        self.facts.set(facts.map(|(_, l, c)| (self.version + 1, l, c)));
+        self.cache.retain(|&i, _| i < first);
+        if heights {
+            let (width, wrap) = (self.cache_key.0 as f32, self.cache_key.2);
+            for i in 0..self.heights.len() {
+                if self.heights[i].is_nan() {
+                    self.heights[i] = self.height_of(i, width, wrap);
+                }
+            }
+        }
+        self.tops_stale = true;
+        true
     }
 
     fn line_count(&mut self) -> usize {
@@ -1013,11 +1071,11 @@ impl TextView {
         self.metrics.0.max(1.0)
     }
 
-    /// The laid-out lines belong to this text, width, size and wrap; else they're dropped.
+    /// The laid-out lines belong to this width, size and wrap; else they're dropped (edits: `follow`).
     fn check_cache(&mut self, width: f32, wrap: bool) {
-        let key = (self.version, width.round() as u32, (self.size * 10.0) as u32, wrap);
+        let key = (width.round() as u32, (self.size * 10.0) as u32, wrap);
         if self.cache_key != key {
-            if self.cache_key.0 != key.0 || self.cache_key.3 != key.3 || self.cache_key.2 != key.2 {
+            if self.cache_key.1 != key.1 || self.cache_key.2 != key.2 {
                 self.max_w = 0.0;
             }
             self.drop_layouts();
@@ -1227,8 +1285,16 @@ impl App {
         // The viewer's file, whichever tab is in front.
         let path = self.current_path()?;
         let tv = self.text.docs.iter().find(|d| d.path == path).filter(|_| self.text_shown())?;
+        if let Some((_, lines, chars)) = tv.facts.get().filter(|f| f.0 == tv.version) {
+            return Some((lines, chars));
+        }
         let u = tv.edit.units();
-        Some((u.iter().filter(|&&c| c == NL).count() + 1, String::from_utf16_lossy(u).chars().count()))
+        let lines = u.iter().filter(|&&c| c == NL).count() + 1;
+        // Characters as chars() counts them: a surrogate pair is one, a lone half one too.
+        let pairs = u.windows(2).filter(|w| (0xD800..0xDC00).contains(&w[0]) && (0xDC00..0xE000).contains(&w[1])).count();
+        let chars = u.len() - pairs;
+        tv.facts.set(Some((tv.version, lines, chars)));
+        Some((lines, chars))
     }
 
     pub(super) fn text_shown(&self) -> bool {
@@ -2893,6 +2959,53 @@ mod tests {
             assert!(got == e, "{}", e.label());
             assert_eq!(encode_text(&s, got), bytes, "{}", e.label());
         }
+    }
+
+    /// Edits followed in the line index and counts (`follow`) match the text read again.
+    #[test]
+    fn followed_edits_match_a_fresh_read() {
+        let path = std::env::temp_dir().join(format!("looker-follow-{}.txt", std::process::id()));
+        std::fs::write(&path, "one\ntwo 😀\nthree\n\nfive").unwrap();
+        let font = super::super::texttabs::FontSpec { family: "Consolas".into(), weight: 400, italic: false, px: 14.0 };
+        let mut tv = TextView::open(path.clone(), 1, &font);
+        let _ = std::fs::remove_file(&path);
+        let fresh = |tv: &mut TextView| {
+            let u = tv.edit.units().to_vec();
+            let mut s = vec![0];
+            s.extend(u.iter().enumerate().filter(|(_, c)| **c == NL).map(|(i, _)| i + 1));
+            (s, String::from_utf16_lossy(&u).chars().count())
+        };
+        let check = |tv: &mut TextView, what: &str| {
+            let (starts, chars) = fresh(tv);
+            assert_eq!(tv.lines_version, tv.version, "{what}: not followed");
+            assert_eq!(tv.starts, starts, "{what}");
+            let f = tv.facts.get().expect("facts kept");
+            assert_eq!((f.0, f.1, f.2), (tv.version, starts.len(), chars), "{what}");
+        };
+        tv.lines();
+        let (s, c) = fresh(&mut tv);
+        tv.facts.set(Some((tv.version, s.len(), c)));
+        tv.edit.select(2, 2);
+        tv.edit.insert_multiline("a\nb\n");
+        tv.changed();
+        check(&mut tv, "insert lines");
+        tv.edit.backspace(false);
+        tv.edit.backspace(false);
+        tv.changed();
+        check(&mut tv, "backspace over a line break");
+        tv.edit.select(5, 14);
+        tv.edit.insert_multiline("🎉");
+        tv.changed();
+        check(&mut tv, "replace across lines with a pair");
+        tv.edit.undo();
+        tv.changed();
+        check(&mut tv, "undo");
+        tv.edit.redo();
+        tv.changed();
+        check(&mut tv, "redo");
+        tv.edit.replace_all(&[(0, 1), (3, 4)], "X\nY");
+        tv.changed();
+        check(&mut tv, "replace all");
     }
 
     #[test]

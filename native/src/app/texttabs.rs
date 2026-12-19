@@ -16,6 +16,71 @@ use crate::ui::{Entry, MenuItem};
 
 const MENUBAR_H: f32 = 30.0;
 
+/// The session's writes in order: each takes a number, and one that finds a later one already written skips.
+static SESSION_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SESSION_WRITTEN: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+
+/// A tab as the session keeps it; `buffer` its id and text when it has unsaved edits or no file.
+struct SessionTab {
+    path: PathBuf,
+    untitled: u32,
+    buffer: Option<(u64, Vec<u16>)>,
+    empty: bool,
+    encoding: usize,
+    eol: usize,
+    caret: usize,
+}
+
+/// One save of the session, made on the UI thread and written wherever (`App::save_session`).
+struct SessionWrite {
+    dir: PathBuf,
+    active: usize,
+    tabs: Vec<SessionTab>,
+    seq: u64,
+}
+
+impl SessionWrite {
+    fn write(self) {
+        let mut written = SESSION_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+        if *written > self.seq {
+            return;
+        }
+        *written = self.seq;
+        let dir = &self.dir;
+        let _ = std::fs::create_dir_all(dir);
+        let mut out = format!("active={}\n", self.active);
+        let mut keep = Vec::new();
+        for t in &self.tabs {
+            let buffer = match &t.buffer {
+                Some((id, units)) => {
+                    let name = format!("buffer-{id}.txt");
+                    if std::fs::write(dir.join(&name), String::from_utf16_lossy(units)).is_ok() {
+                        keep.push(name.clone());
+                        name
+                    } else {
+                        String::new()
+                    }
+                }
+                None => String::new(),
+            };
+            if t.untitled > 0 && t.empty {
+                continue;
+            }
+            out.push_str(&format!("tab={}\t{}\t{}\t{}\t{}\t{}\n", t.path.display(), t.untitled, buffer, t.encoding, t.eol, t.caret));
+        }
+        let _ = std::fs::write(dir.join("session.txt"), out);
+        // Buffers no tab names any more.
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if n.starts_with("buffer-") && !keep.contains(&n) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+    }
+}
+
 /// The editor's typeface: family, weight, italic, and size in DIPs.
 #[derive(Clone, PartialEq, Debug)]
 pub(super) struct FontSpec {
@@ -186,43 +251,27 @@ impl App {
             return;
         }
         let Some(dir) = session_dir() else { return };
-        let _ = std::fs::create_dir_all(&dir);
-        let mut out = format!("active={}\n", self.text.active);
-        let mut keep = Vec::new();
-        for d in &self.text.docs {
-            let buffer = if d.untitled > 0 || d.dirty() {
-                let name = format!("buffer-{}.txt", d.id);
-                if std::fs::write(dir.join(&name), d.text_utf8()).is_ok() {
-                    keep.push(name.clone());
-                    name
-                } else {
-                    String::new()
-                }
-            } else {
-                String::new()
-            };
-            if d.untitled > 0 && d.is_empty() {
-                continue;
-            }
-            out.push_str(&format!(
-                "tab={}\t{}\t{}\t{}\t{}\t{}\n",
-                d.path.display(),
-                d.untitled,
-                buffer,
-                Encoding::ALL.iter().position(|e| *e == d.encoding).unwrap_or(0),
-                Eol::ALL.iter().position(|e| *e == d.eol).unwrap_or(0),
-                d.edit_caret()
-            ));
-        }
-        let _ = std::fs::write(dir.join("session.txt"), out);
-        // Buffers no tab names any more.
-        if let Ok(rd) = std::fs::read_dir(&dir) {
-            for e in rd.flatten() {
-                let n = e.file_name().to_string_lossy().into_owned();
-                if n.starts_with("buffer-") && !keep.contains(&n) {
-                    let _ = std::fs::remove_file(e.path());
-                }
-            }
+        let tabs = self
+            .text
+            .docs
+            .iter()
+            .map(|d| SessionTab {
+                path: d.path.clone(),
+                untitled: d.untitled,
+                buffer: (d.untitled > 0 || d.dirty()).then(|| (d.id, d.units().to_vec())),
+                empty: d.is_empty(),
+                encoding: Encoding::ALL.iter().position(|e| *e == d.encoding).unwrap_or(0),
+                eol: Eol::ALL.iter().position(|e| *e == d.eol).unwrap_or(0),
+                caret: d.edit_caret(),
+            })
+            .collect();
+        let job = SessionWrite { dir, active: self.text.active, tabs, seq: SESSION_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1 };
+        // Writing a big buffer (a 30 MB log: ~75 ms) on its own thread, every second while typing; closing the
+        // window writes at once, after any write still going.
+        if force {
+            job.write();
+        } else {
+            std::thread::spawn(move || job.write());
         }
         self.text.session_mark = mark;
     }
