@@ -1479,7 +1479,7 @@ impl App {
     pub(super) fn page_covers(&self, g: &Gfx) -> bool {
         let Some(p) = &self.page else { return false };
         let back = if p.held && p.open { 1.0 } else { p.shown.value(Instant::now())[0] };
-        p.open && back >= 1.0 && g.backdrop_kept(BACKDROP_BLUR, backdrop_keep_key())
+        p.open && back >= 1.0 && g.claim_kept_backdrop(BACKDROP_BLUR, backdrop_keep_key())
     }
 
     /// Draws the card (and the blur and dim behind it) over everything drawn so far. True while something on

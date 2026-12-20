@@ -379,6 +379,10 @@ pub struct Gfx {
     /// The blurred backdrop as last drawn with a `keep` key (`blur_backdrop`), with that key, its radius, the frame
     /// key and when: drawn again as it is while they match (`backdrop_kept`).
     blurred: Option<(ID2D1Bitmap1, u64, u32, (u32, u32, bool, u32), std::time::Instant)>,
+    /// This frame skipped drawing what's under Settings because its blur was kept (`claim_kept_backdrop`): the
+    /// blur is drawn as kept even if its second runs out before `blur_backdrop`, as blurring the frame then would
+    /// blur an empty page (the Acrylic behind the window, bright, kept another second).
+    kept_claimed: std::cell::Cell<bool>,
     blur_failed: bool,
     /// A theme change's crossfade: the next `end` keeps a copy of the frame as drawn
     /// (`snapshot_next`), and frames after lay it over themselves at `crossfade` (1 down to 0).
@@ -618,6 +622,7 @@ impl Gfx {
                 frame: Default::default(),
                 backdrop: None,
                 blurred: None,
+                kept_claimed: std::cell::Cell::new(false),
                 blur_failed: false,
                 snap_request: std::cell::Cell::new(false),
                 snapshot: std::cell::RefCell::new(None),
@@ -841,6 +846,7 @@ impl Gfx {
     pub fn begin(&self, bg: u32, alpha: f32, hole: Option<(D2D_RECT_F, f32)>, keep: &[D2D_RECT_F]) {
         let alpha = if self.glass { alpha.clamp(0.0, 1.0) } else { 1.0 };
         self.glass_frame.set(alpha < 1.0);
+        self.kept_claimed.set(false);
         let frame = self.frame.get() + 1;
         self.frame.set(frame);
         if frame % LAYOUT_SWEEP == 0 {
@@ -3076,6 +3082,14 @@ impl Gfx {
         self.blurred.as_ref().is_some_and(|b| b.1 == keep && b.2 == radius.to_bits() && b.3 == self.backdrop_key() && b.4.elapsed() < BLUR_KEPT)
     }
 
+    /// `backdrop_kept`, for a frame that then leaves out what's under the blur: this frame's `blur_backdrop`
+    /// draws the kept blur whatever the clock says by then (`kept_claimed`).
+    pub fn claim_kept_backdrop(&self, radius: f32, keep: u64) -> bool {
+        let kept = self.backdrop_kept(radius, keep);
+        self.kept_claimed.set(kept);
+        kept
+    }
+
     unsafe fn try_blur(&mut self, radius: f32, keep: Option<u64>) -> Result<()> {
         unsafe {
             let dc = self.dev.dc.clone();
@@ -3090,7 +3104,8 @@ impl Gfx {
             let overlay = overlay.map(|o| o.bitmap);
             // In place of the frame (with Mica it's see-through: laid over, it would show twice).
             let mode = if self.glass { D2D1_COMPOSITE_MODE_SOURCE_COPY } else { D2D1_COMPOSITE_MODE_SOURCE_OVER };
-            let kept = keep.filter(|&k| self.backdrop_kept(radius, k)).and(self.blurred.as_ref()).map(|b| b.0.clone());
+            let claimed = self.kept_claimed.get() && keep.is_some();
+            let kept = keep.filter(|&k| claimed || self.backdrop_kept(radius, k)).and(self.blurred.as_ref()).map(|b| b.0.clone());
             if let Some(b) = kept {
                 dc.DrawImage(&b, None, None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, mode);
                 if let Some(bitmap) = &overlay {
