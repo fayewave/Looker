@@ -1,3 +1,6 @@
+3.1.264.0 2026-12-21
+- Settings > Video and audio lets you choose how much the volume changes when you scroll over a video, from 1% to 25%.
+
 3.1.263.0 2026-12-21
 - A video playing behind Settings now moves smoothly instead of updating once a second.
 

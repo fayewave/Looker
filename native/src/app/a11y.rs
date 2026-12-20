@@ -544,6 +544,8 @@ impl App {
             Hit::UiScaleStep(k) => Info::button(if k == 0 { "Smaller interface" } else { "Larger interface" }),
             Hit::SlideStep(2) => Info { value: Some(inside()), ..Info::new(UIA_TextControlTypeId, "Slideshow speed".to_string()) },
             Hit::SlideStep(k) => Info::button(if k == 0 { "Shorter slideshow time" } else { "Longer slideshow time" }),
+            Hit::VolumeStep(2) => Info { value: Some(inside()), ..Info::new(UIA_TextControlTypeId, "Volume change when scrolling over a video".to_string()) },
+            Hit::VolumeStep(k) => Info::button(if k == 0 { "Smaller volume change" } else { "Larger volume change" }),
             Hit::PresetRow(list, i) => Info::item(UIA_ListItemControlTypeId, self.preset_name(list, i as usize).unwrap_or_else(inside), matches!(marks.get(&h), Some(Mark::Selected(true)))),
             Hit::PresetAct(list, a) => match Self::preset_tooltip(list, a) {
                 Some(name) => Info::button(name),

@@ -297,6 +297,8 @@ enum Hit {
     UiScaleStep(u8),
     /// Viewer's slideshow speed stepper: − (0), + (1), the number (2).
     SlideStep(u8),
+    /// Video and audio's "Scrolling over a video changes the volume by" stepper: − (0), + (1), the number (2).
+    VolumeStep(u8),
     ToggleAnim(page::Setting),
     /// A switch's press, eased (its knob stretching): a fade's key, never a hit.
     TogglePress(page::Setting),
@@ -1115,6 +1117,8 @@ pub struct App {
     skip_placement_save: bool,
     /// Wheel travel not yet turned into a step (wheel navigation on a fine-grained wheel).
     wheel_acc: f64,
+    /// The volume the wheel has turned by short of a whole percent (`App::volume_wheel`).
+    volume_acc: f32,
     slideshow: slideshow::Slideshow,
     /// The info card, the explorer card and the strip sliding in and out.
     slides: Slides,
@@ -1225,6 +1229,8 @@ pub struct App {
     drop_text_w: [f32; 2],
     /// The slideshow stepper's number held: where, and the seconds then.
     slide_drag: Option<(f32, u32)>,
+    /// The same for the wheel's volume step (`Hit::VolumeStep(2)`).
+    volume_step_drag: Option<(f32, u32)>,
     cap_hover: Option<Caption>,
     cap_pressed: Option<Caption>,
 }
@@ -2344,6 +2350,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             wave_failed: false,
             skip_placement_save: false,
             wheel_acc: 0.0,
+            volume_acc: 0.0,
             slideshow: Default::default(),
             slides: Slides { info: ui::Slide::new(false), explorer: ui::Slide::new(false), strip: ui::Slide::new(false), status: ui::Slide::new(false) },
             clean_view: false,
@@ -2401,6 +2408,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             text_size_drag: None,
             ui_scale_drag: None,
             slide_drag: None,
+            volume_step_drag: None,
             drop_text_w: [30.0, 34.0],
             cap_hover: None,
             cap_pressed: None,

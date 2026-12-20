@@ -362,6 +362,9 @@ impl App {
                     if self.pressed == Some(Hit::SlideStep(2)) {
                         self.slideshow_drag_to(x);
                     }
+                    if self.pressed == Some(Hit::VolumeStep(2)) {
+                        self.volume_step_drag_to(x);
+                    }
                     if self.pressed == Some(Hit::UiScaleStep(2)) {
                         self.ui_scale_drag_to(x);
                     }
@@ -500,9 +503,9 @@ impl App {
                         Some(Hit::SideHeader(_)) => IDC_SIZEALL,
                         Some(Hit::DialogField | Hit::BatchField(_) | Hit::PaletteField | Hit::MenuField | Hit::FindBox | Hit::ExplorerFilter | Hit::ExplorerRename | Hit::ExplorerPath | Hit::TextView | Hit::TextField(_) | Hit::InfoField) => IDC_IBEAM,
                         Some(Hit::Tool(t)) if self.tool_enabled(t) => IDC_HAND,
-                        _ if self.text_size_drag.is_some() || self.ui_scale_drag.is_some() || self.slide_drag.is_some() => IDC_SIZEWE,
-                        Some(Hit::TextSizeStep(2) | Hit::UiScaleStep(2) | Hit::SlideStep(2) | Hit::StyleStep(_, 2)) => IDC_SIZEWE,
-                        Some(Hit::TextSizeStep(_) | Hit::UiScaleStep(_) | Hit::SlideStep(_)) => IDC_HAND,
+                        _ if self.text_size_drag.is_some() || self.ui_scale_drag.is_some() || self.slide_drag.is_some() || self.volume_step_drag.is_some() => IDC_SIZEWE,
+                        Some(Hit::TextSizeStep(2) | Hit::UiScaleStep(2) | Hit::SlideStep(2) | Hit::VolumeStep(2) | Hit::StyleStep(_, 2)) => IDC_SIZEWE,
+                        Some(Hit::TextSizeStep(_) | Hit::UiScaleStep(_) | Hit::SlideStep(_) | Hit::VolumeStep(_)) => IDC_HAND,
                         // The explorer's tabs keep the arrow; their close and + buttons take the hand.
                         Some(
                             Hit::Reveal
@@ -734,6 +737,7 @@ impl App {
                         Some(Hit::TextSizeStep(2)) => self.text_size_drag = Some((x, self.settings.text_scale)),
                         Some(Hit::UiScaleStep(2)) => self.ui_scale_drag = Some((x * self.scale(), self.settings.ui_scale)),
                         Some(Hit::SlideStep(2)) => self.slide_drag = Some((x, self.settings.slideshow_seconds.clamp(1, 120))),
+                        Some(Hit::VolumeStep(2)) => self.volume_step_drag = Some((x, self.settings.wheel_volume)),
                         Some(Hit::StyleStep(n, 2)) => self.style_drag_start(n, x),
                         Some(Hit::PresetRow(list, i)) => self.preset_row_press(list, i as usize, y),
                         Some(Hit::AudioWave) => self.audio_press(x),
@@ -828,6 +832,9 @@ impl App {
                     if self.text_size_drag.take().is_some() {
                         settings::save(&self.settings);
                     }
+                    if self.volume_step_drag.take().is_some() {
+                        settings::save(&self.settings);
+                    }
                     if self.slide_drag.take().is_some() {
                         settings::save(&self.settings);
                     }
@@ -916,6 +923,7 @@ impl App {
                             Some(Hit::TextSizeStep(k @ (0 | 1))) => self.text_size_step(k),
                             Some(Hit::UiScaleStep(k @ (0 | 1))) => self.ui_scale_step(k),
                             Some(Hit::SlideStep(k @ (0 | 1))) => self.slideshow_step(k),
+                            Some(Hit::VolumeStep(k @ (0 | 1))) => self.volume_step(k),
                             Some(Hit::Reveal | Hit::InfoPath) => self.reveal(),
                             Some(Hit::StatusMore) => self.toggle_status_details(),
                             Some(Hit::InfoRow(i)) => self.info_copy(i),
@@ -1395,6 +1403,8 @@ impl App {
                         self.ui_scale_step(if delta > 0.0 { 1 } else { 0 });
                     } else if self.page_open() && matches!(self.hit(x, y), Some(Hit::SlideStep(_))) {
                         self.slideshow_step(if delta > 0.0 { 1 } else { 0 });
+                    } else if self.page_open() && matches!(self.hit(x, y), Some(Hit::VolumeStep(_))) {
+                        self.volume_step(if delta > 0.0 { 1 } else { 0 });
                     } else if let (true, Some(Hit::StyleStep(n, _))) = (self.page_open(), self.hit(x, y)) {
                         self.style_step(n, if delta > 0.0 { 1 } else { 0 });
                     } else if self.page_open() {
@@ -1465,7 +1475,7 @@ impl App {
                         return Some(LRESULT(0));
                     }
                     if self.hit(x, y).is_some_and(video::is_bar_hit) {
-                        self.video_volume_by(delta as f32 / 120.0 * 0.05);
+                        self.volume_wheel(delta as f32);
                         return Some(LRESULT(0));
                     }
                     if matches!(self.hit(x, y), Some(Hit::ArchiveCard | Hit::ArchiveList | Hit::ArchiveRow(_))) {
@@ -1500,7 +1510,7 @@ impl App {
                         let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
                         // Over a video the wheel is its volume; Ctrl+wheel still zooms.
                         if self.video_shown() && !ctrl {
-                            self.video_volume_by(delta as f32 / 120.0 * 0.05);
+                            self.volume_wheel(delta as f32);
                             return Some(LRESULT(0));
                         }
                         // A document scrolls through its pages (top to bottom since 2026-11-30); Shift scrolls

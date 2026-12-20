@@ -65,6 +65,8 @@ const CONTROL_ROOM: f32 = 224.0;
 /// The slideshow stepper's values, in seconds (a stepper, a drop-down before). A value set
 /// otherwise steps to its neighbours here.
 const SLIDESHOW_STEPS: [u32; 19] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30, 45, 60, 90, 120];
+/// What the wheel's volume stepper goes through (% a notch).
+const VOLUME_STEPS: [u32; 13] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, settings::WHEEL_VOLUME_MAX];
 /// The backdrop's blur, fully in (DIPs).
 pub(super) const BACKDROP_BLUR: f32 = 6.0;
 const WHEEL_STEP: f32 = 160.0;
@@ -393,15 +395,20 @@ impl Page {
 /// The slideshow's seconds `n` steps along `SLIDESHOW_STEPS` from `v` (− back, + on), held at the ends. From a
 /// value between two steps, the first step goes to the neighbour on that side.
 fn slideshow_stepped(v: u32, n: i32) -> u32 {
-    let last = SLIDESHOW_STEPS.len() as i32 - 1;
-    let i = match SLIDESHOW_STEPS.binary_search(&v) {
+    stepped(&SLIDESHOW_STEPS, v, n)
+}
+
+/// `n` steps along `steps` from `v`, as `slideshow_stepped`.
+fn stepped(steps: &[u32], v: u32, n: i32) -> u32 {
+    let last = steps.len() as i32 - 1;
+    let i = match steps.binary_search(&v) {
         Ok(i) => i as i32 + n,
         // Between steps `i - 1` and `i`.
         Err(i) if n < 0 => i as i32 + n,
         Err(i) if n > 0 => i as i32 + n - 1,
         Err(_) => return v,
     };
-    SLIDESHOW_STEPS[i.clamp(0, last) as usize]
+    steps[i.clamp(0, last) as usize]
 }
 
 /// What Settings' kept blur was drawn under (`Gfx::backdrop_kept`): the settings as saved, and the theme in use.
@@ -1940,6 +1947,9 @@ impl App {
         self.switch(g, r, Setting::VideoMuted, self.settings.video_start_muted, open);
         let r = rows.switch_row(g, "Resume long videos", "Videos over 5 minutes open where you stopped watching");
         self.switch(g, r, Setting::VideoResume, self.settings.video_resume, open);
+        rows.keys("mouse wheel scroll step sound louder quieter");
+        let r = rows.row_room(g, "Scrolling over a video changes the volume by", "Hold Ctrl while you scroll to zoom instead", 144.0, 0.0);
+        self.volume_stepper(g, right_part(r, 120.0, 30.0), open);
         rows.keys("waveform spectrogram audio music sound graph");
         let r = rows.switch_row(g, "Show the waveform for audio files", "");
         self.switch(g, r, Setting::AudioGraph, self.settings.audio_graph, open);
@@ -1960,7 +1970,6 @@ impl App {
         };
         let r = rows.button_row(g, "Copy-protected DVDs", &hint);
         self.text_button(g, r, button, Hit::PageLink(id), ui::Kind::Standard, open);
-        rows.note(g, "Over a video the mouse wheel changes the volume; hold Ctrl to zoom.");
     }
 
     fn page_appearance(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
@@ -2301,6 +2310,42 @@ impl App {
         let v = slideshow_stepped(v0, ((x - x0) / 6.0).round() as i32);
         if v != self.settings.slideshow_seconds {
             self.settings.slideshow_seconds = v;
+            self.invalidate();
+        }
+    }
+
+    /// How much the wheel changes a video's volume: − 5% +, along `VOLUME_STEPS`, as the slideshow's stepper.
+    fn volume_stepper(&mut self, g: &Gfx, b: D2D_RECT_F, open: bool) {
+        let v = self.settings.wheel_volume;
+        let can = [v > VOLUME_STEPS[0], v < VOLUME_STEPS[VOLUME_STEPS.len() - 1]];
+        let (minus, plus) = ui::stepper_buttons(b);
+        if open {
+            self.hits.add(Hit::VolumeStep(2), D2D_RECT_F { left: minus.right, right: plus.left, ..b });
+        }
+        let mut hot = [0.0; 2];
+        for (k, r) in [(0usize, minus), (1, plus)] {
+            let id = Hit::VolumeStep(k as u8);
+            if open && can[k] {
+                self.hits.add(id, r);
+            }
+            hot[k] = self.state(id, open && can[k]).hover;
+        }
+        ui::stepper(g, b, &format!("{v}%"), can, hot);
+    }
+
+    /// The volume stepper's − (0) or +.
+    pub(super) fn volume_step(&mut self, k: u8) {
+        self.settings.wheel_volume = stepped(&VOLUME_STEPS, self.settings.wheel_volume, if k == 0 { -1 } else { 1 });
+        settings::save(&self.settings);
+        self.invalidate();
+    }
+
+    /// The volume stepper's number dragged to `x`: a step for every 6 DIPs from where the press began.
+    pub(super) fn volume_step_drag_to(&mut self, x: f32) {
+        let Some((x0, v0)) = self.volume_step_drag else { return };
+        let v = stepped(&VOLUME_STEPS, v0, ((x - x0) / 6.0).round() as i32);
+        if v != self.settings.wheel_volume {
+            self.settings.wheel_volume = v;
             self.invalidate();
         }
     }

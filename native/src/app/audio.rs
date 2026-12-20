@@ -864,7 +864,7 @@ impl App {
         } else if shift {
             self.audio_pan(-notches * 0.15);
         } else {
-            self.video_volume_by(delta / 120.0 * 0.05);
+            self.volume_wheel(delta);
         }
     }
 

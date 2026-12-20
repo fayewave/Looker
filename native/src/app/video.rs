@@ -822,6 +822,14 @@ impl App {
         self.set_video_volume(self.settings.video_volume + delta, true);
     }
 
+    /// The wheel over a video, its bar or a song's lanes: the volume by Settings' step a notch (`wheel_volume`).
+    pub(super) fn volume_wheel(&mut self, delta: f32) {
+        let percent = wheel_percent(&mut self.volume_acc, delta, self.settings.wheel_volume);
+        if percent != 0.0 {
+            self.video_volume_by(percent / 100.0);
+        }
+    }
+
     /// Whether the sound is off, as the speaker button shows it. Browse mode doesn't change it.
     pub(super) fn video_muted(&self) -> bool {
         self.settings.video_muted
@@ -2007,5 +2015,37 @@ mod tests {
         assert_eq!(timecode_template(0.0, false), "00:00:00");
         assert_eq!(speed_text(0.25), "0.25\u{00D7}");
         assert_eq!(speed_text(2.0), "2\u{00D7}");
+    }
+}
+
+/// The whole percents a turn of the wheel (`delta`, 120 a notch) changes the volume by at `step` % a notch. What's short
+/// of a whole one waits in `acc`, as the volume is kept in whole percents and a touchpad's small turns would round to
+/// nothing; turning back drops it.
+fn wheel_percent(acc: &mut f32, delta: f32, step: u32) -> f32 {
+    if *acc * delta < 0.0 {
+        *acc = 0.0;
+    }
+    *acc += delta / 120.0 * step as f32;
+    let whole = (*acc + 0.001 * delta.signum()).trunc();
+    *acc -= whole;
+    whole
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::wheel_percent;
+
+    #[test]
+    fn wheel_volume_steps() {
+        let mut acc = 0.0;
+        assert_eq!(wheel_percent(&mut acc, 120.0, 5), 5.0);
+        assert_eq!(wheel_percent(&mut acc, -240.0, 2), -4.0);
+        // A touchpad's small turns add up to the same as a notch.
+        let sum: f32 = (0..12).map(|_| wheel_percent(&mut acc, 10.0, 1)).sum();
+        assert_eq!(sum, 1.0);
+        // Turning back doesn't first use up what was left.
+        acc = 0.0;
+        assert_eq!(wheel_percent(&mut acc, 60.0, 1), 0.0);
+        assert_eq!(wheel_percent(&mut acc, -120.0, 1), -1.0);
     }
 }
