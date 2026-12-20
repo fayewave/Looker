@@ -3077,7 +3077,8 @@ impl Gfx {
     }
 
     /// Whether `blur_backdrop(radius, Some(keep))` would draw the kept blur as it is: the caller then needn't draw
-    /// what's under it. Kept a second at most, so something live under it (a video) still moves now and then.
+    /// what's under it. Kept a second at most, so something live under it still moves now and then (a playing
+    /// video isn't kept at all: `App::page_covers`).
     pub fn backdrop_kept(&self, radius: f32, keep: u64) -> bool {
         self.blurred.as_ref().is_some_and(|b| b.1 == keep && b.2 == radius.to_bits() && b.3 == self.backdrop_key() && b.4.elapsed() < BLUR_KEPT)
     }

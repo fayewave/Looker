@@ -1099,6 +1099,9 @@ pub struct App {
     size_fx: foldersizes::SizeFx,
     /// The Settings card, while open or fading away.
     page: Option<page::Page>,
+    /// A video played under the last frame that drew what's under Settings: its blur isn't kept then
+    /// (`page_covers`), so the video moves at its own rate behind the card, not once a second.
+    live_under_page: bool,
     /// The welcome on a first launch or when Looker Pro comes on (welcome.rs), while it shows or fades away.
     welcome: Option<welcome::Welcome>,
     /// The distortion wave playing (app/wave.rs), its GPU pass (made on first use), and whether that failed.
@@ -2333,6 +2336,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             audio_pace: Default::default(),
             size_fx: Default::default(),
             page: None,
+            live_under_page: false,
             welcome: None,
             wave: None,
             wave_prev: None,

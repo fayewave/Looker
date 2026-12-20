@@ -1479,7 +1479,7 @@ impl App {
     pub(super) fn page_covers(&self, g: &Gfx) -> bool {
         let Some(p) = &self.page else { return false };
         let back = if p.held && p.open { 1.0 } else { p.shown.value(Instant::now())[0] };
-        p.open && back >= 1.0 && g.claim_kept_backdrop(BACKDROP_BLUR, backdrop_keep_key())
+        p.open && back >= 1.0 && !self.live_under_page && g.claim_kept_backdrop(BACKDROP_BLUR, backdrop_keep_key())
     }
 
     /// Draws the card (and the blur and dim behind it) over everything drawn so far. True while something on
@@ -1500,8 +1500,9 @@ impl App {
         let back = if p.held && p.open { 1.0 } else { shown };
         let (w, h) = self.size_dip();
         let window = rect(0.0, 0.0, w, h);
-        // Open and still, the blur is kept for the frames after (`page_covers`).
-        let keep = (open && back >= 1.0).then(backdrop_keep_key);
+        // Open and still, the blur is kept for the frames after (`page_covers`); not over a playing video, which
+        // is blurred afresh each of its frames (kept a second, it was choppy behind the card).
+        let keep = (open && back >= 1.0 && !self.live_under_page).then(backdrop_keep_key);
         g.blur_backdrop(BACKDROP_BLUR * back, keep);
         g.fill(window, gfx::rgba(0x000000, 0.5 * back));
         let body = rect(0.0, TITLE_H, w, h - TITLE_H);
