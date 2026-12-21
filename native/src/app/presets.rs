@@ -422,7 +422,7 @@ impl App {
         if names.len() < 2 || i >= names.len() {
             return;
         }
-        let buttons = vec![ui::DialogButton::new("Delete", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
+        let buttons = vec![ui::DialogButton::serious("Delete", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
         let body = match list {
             PresetList::SubStyles if i == self.settings.subtitle_style_default => "It's the default style: the style above it in the list becomes the default.".to_string(),
             PresetList::SubStyles => "Videos that use it go back to the default style.".to_string(),

@@ -207,7 +207,7 @@ impl App {
             _ if !self.settings.confirm_recycle => self.recycle_many(paths, None),
             n => {
                 let body = format!("Move these {n} items to the Recycle Bin?");
-                let buttons = vec![ui::DialogButton::new("Delete", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
+                let buttons = vec![ui::DialogButton::serious("Delete", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
                 self.open_dialog_ui(actions::DialogKind::DeleteMany(paths), ui::Dialog::new(format!("Delete {n} items"), body, buttons, 0, true));
             }
         }

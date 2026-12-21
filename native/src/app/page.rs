@@ -1437,7 +1437,7 @@ impl App {
     /// Reset Looker: every setting back to its default, the caches emptied, the saved window forgotten.
     fn confirm_reset(&mut self) {
         let body = "Every setting goes back to its default, the recent list and the decode cache are cleared, and the saved window size and position are forgotten.";
-        let buttons = vec![ui::DialogButton::new("Reset", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
+        let buttons = vec![ui::DialogButton::serious("Reset", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
         self.open_dialog_ui(actions::DialogKind::Reset, ui::Dialog::new("Reset Looker?".into(), body.into(), buttons, 1, false));
     }
 
@@ -2001,7 +2001,7 @@ impl App {
         // A small picture of the window in the theme (the settings redesign, stage 4, 2026-12-15; square tiles
         // of its colour before): two lines of text at the top left, its name at the bottom left in its own text colour
         // (no sidebar strip). Up to 124 DIPs wide, smaller (to 96) so a side's tiles fit one line, wrapping past that. Looker Pro's
-        // (Midnight, Darkroom) carry Pro's star; in free Looker they're dimmed and offer Pro.
+        // (Midnight, Grey) carry Pro's star; in free Looker they're dimmed and offer Pro.
         const GAP: f32 = 10.0;
         let tiles: Vec<(usize, ThemeId)> = ThemeId::PICKER
             .into_iter()
@@ -2016,7 +2016,7 @@ impl App {
         let lines = tiles.len().div_ceil(per).max(1);
         // In a search the tiles are found by the themes' names, under a label saying what they are.
         let label = if label.is_empty() && rows.searching() { "Theme" } else { label };
-        rows.keys("dark light midnight darkroom paper colours");
+        rows.keys("dark light midnight grey gray darkroom paper colours");
         let r = rows.row_with(g, label, "", lines as f32 * (th + GAP) - GAP);
         let (s, vt) = (&self.settings, &self.settings.viewer_theme);
         let chosen = shown_theme(match (viewer, side) {

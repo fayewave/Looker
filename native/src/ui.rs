@@ -223,6 +223,8 @@ pub enum Kind {
     Standard,
     /// Primary: solid accent, white content: the one thing to press (Save, a dialog's action).
     Accent,
+    /// The primary button where it deletes something or can't be taken back: solid red (`theme::danger`).
+    Danger,
     /// A toggle: tonal while off, the accent tint (`on_fill`) while on.
     Toggle(bool),
     /// Ghost: no fill until hovered (icon buttons, a card's close button, the command row).
@@ -404,10 +406,11 @@ pub fn frame(g: &Gfx, r: D2D_RECT_F, radius: f32, kind: Kind, s: &State) -> D2D1
     }
     let step = if s.pressed { 2.0 } else { s.hover };
     match kind {
-        Kind::Accent => {
-            let c = if s.pressed { mix(t.accent, 0x000000, 0.16) } else { mix(t.accent, 0xFFFFFF, 0.14 * s.hover) };
+        Kind::Accent | Kind::Danger => {
+            let (fill, ink) = if kind == Kind::Danger { theme::danger() } else { (t.accent, t.on_accent) };
+            let c = if s.pressed { mix(fill, 0x000000, 0.16) } else { mix(fill, 0xFFFFFF, 0.14 * s.hover) };
             g.fill_round(r, radius, c);
-            rgb(t.on_accent)
+            rgb(ink)
         }
         Kind::Subtle => {
             if step > 0.0 {
@@ -748,11 +751,18 @@ pub struct DialogButton<A> {
     pub action: A,
     /// A disabled button can't be clicked or focused (Rename with an empty name).
     pub enabled: bool,
+    /// Red (`Kind::Danger`), where it's the dialog's action.
+    pub serious: bool,
 }
 
 impl<A> DialogButton<A> {
     pub fn new(label: &str, action: A) -> DialogButton<A> {
-        DialogButton { label: label.into(), action, enabled: true }
+        DialogButton { label: label.into(), action, enabled: true, serious: false }
+    }
+
+    /// The action of a dialog that deletes something or can't be taken back: red.
+    pub fn serious(label: &str, action: A) -> DialogButton<A> {
+        DialogButton { serious: true, ..DialogButton::new(label, action) }
     }
 }
 
@@ -787,7 +797,7 @@ impl Choices {
 }
 
 /// A modal card, as VEIL's screenshot app asks "Delete this capture?": the window dimmed, a card with a title, text and/or a
-/// text box, and its buttons along the bottom: the first (the action) solid accent at the right, the others
+/// text box, and its buttons along the bottom: the first (the action) solid accent (red if `serious`) at the right, the others
 /// boxed from the left. Enter presses the default button, which has the keyboard focus to start with unless
 /// there is a text box (Enter in it presses the default button too). Opens fading in and growing from 96 %.
 pub struct Dialog<A> {
@@ -1041,7 +1051,7 @@ impl<A: Copy> Dialog<A> {
             _ => None,
         };
         for (i, (b, r)) in self.buttons.iter().zip(&l.buttons).enumerate() {
-            let kind = if i == 0 { Kind::Accent } else { Kind::Standard };
+            let kind = if i > 0 { Kind::Standard } else if b.serious { Kind::Danger } else { Kind::Accent };
             let st = State { enabled: b.enabled, ..buttons.get(i).copied().unwrap_or(State::IDLE) };
             let fg = button_frame(g, *r, kind, &st);
             label(g, &b.label, &g.fonts.body, *r, fg, Align::Center);

@@ -262,7 +262,7 @@ impl App {
             return;
         }
         let body = format!("Move \u{201C}{}\u{201D} to the Recycle Bin?", file_name(&path));
-        let buttons = vec![DialogButton::new("Delete", Choice::Confirm), DialogButton::new("Cancel", Choice::Cancel)];
+        let buttons = vec![DialogButton::serious("Delete", Choice::Confirm), DialogButton::new("Cancel", Choice::Cancel)];
         let title = if photo_format(crate::format::of_path(&path)) { "Delete photo" } else { "Delete file" };
         self.open_dialog_ui(DialogKind::Delete(path), Dialog::new(title.into(), body, buttons, 0, from_keyboard));
     }

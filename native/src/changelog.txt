@@ -1,3 +1,7 @@
+3.1.280.0 2026-12-21
+- When Looker asks you to confirm deleting, discarding or resetting something, the button that does it is red.
+- The Darkroom theme is called Grey now.
+
 3.1.279.0 2026-12-21
 - The Darkroom theme is a little brighter.
 

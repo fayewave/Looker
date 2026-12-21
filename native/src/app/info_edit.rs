@@ -586,7 +586,7 @@ impl App {
             (_, 1) => format!("all {n} unsaved changes"),
             _ => format!("all {n} unsaved changes in {files} files"),
         };
-        let buttons = vec![ui::DialogButton::new("Discard", Choice::Confirm), ui::DialogButton::new("Cancel", Choice::Cancel)];
+        let buttons = vec![ui::DialogButton::serious("Discard", Choice::Confirm), ui::DialogButton::new("Cancel", Choice::Cancel)];
         let body = format!("Discard {what}? The files stay as they are.");
         self.open_dialog_ui(DialogKind::InfoDiscard, ui::Dialog::new("Looker".into(), body, buttons, 0, false));
     }

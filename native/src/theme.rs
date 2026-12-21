@@ -61,11 +61,12 @@ impl ThemeId {
         matches!(self, ThemeId::Darkroom | ThemeId::Midnight)
     }
 
-    /// Its name in Settings (Black reads as Dark; `name` stays the settings file's word).
+    /// Its name in Settings (Black reads as Dark, and 2026-12-21: Darkroom as Grey; `name` stays the settings file's word).
     pub fn label(self) -> &'static str {
         match self {
             ThemeId::Black => "Dark",
             ThemeId::Dark => "Dark grey",
+            ThemeId::Darkroom => "Grey",
             other => other.name(),
         }
     }
@@ -1006,6 +1007,13 @@ pub fn page_alpha() -> f32 {
 /// The theme in use, raised (popups).
 pub fn raised() -> &'static Theme {
     id().raised()
+}
+
+/// The button that deletes something, or does what can't be taken back: the Crimson accent's red and
+/// the text on it, whatever the accent.
+pub fn danger() -> (u32, u32) {
+    let t = id().in_accent(Accent::Crimson);
+    (t.accent, t.on_accent)
 }
 
 /// Looker Pro's star (a brighter purple, not the accent): a light violet on dark surfaces, a deeper one

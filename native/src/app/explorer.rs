@@ -2421,13 +2421,13 @@ impl App {
         }
         let name = self.explorer.rows.iter().find(|r| files.first().is_some_and(|f| explorer::same_path(f, &r.path))).map(|r| r.name.clone()).unwrap_or_default();
         let body = if n == 1 { format!("Delete \u{201C}{name}\u{201D} for good? This can't be undone.") } else { format!("Delete these {n} items for good? This can't be undone.") };
-        let buttons = vec![ui::DialogButton::new("Delete", super::actions::Choice::Confirm), ui::DialogButton::new("Cancel", super::actions::Choice::Cancel)];
+        let buttons = vec![ui::DialogButton::serious("Delete", super::actions::Choice::Confirm), ui::DialogButton::new("Cancel", super::actions::Choice::Cancel)];
         self.open_dialog_ui(super::actions::DialogKind::DeleteForever(files), ui::Dialog::new("Delete permanently".into(), body, buttons, 1, true));
     }
 
     pub(super) fn ask_empty_bin(&mut self) {
         let body = "Delete everything in the Recycle Bin for good? This can't be undone.".to_string();
-        let buttons = vec![ui::DialogButton::new("Empty", super::actions::Choice::Confirm), ui::DialogButton::new("Cancel", super::actions::Choice::Cancel)];
+        let buttons = vec![ui::DialogButton::serious("Empty", super::actions::Choice::Confirm), ui::DialogButton::new("Cancel", super::actions::Choice::Cancel)];
         self.open_dialog_ui(super::actions::DialogKind::EmptyBin, ui::Dialog::new("Empty Recycle Bin".into(), body, buttons, 1, true));
     }
 
