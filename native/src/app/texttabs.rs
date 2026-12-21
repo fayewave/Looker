@@ -616,17 +616,17 @@ impl App {
         };
         match k {
             0 => vec![
-                item(TextAct::NewTab, 0xE710, "New tab", Some("Ctrl+N"), true),
-                item(TextAct::Open, 0xE8E5, "Open", Some("Ctrl+O"), true),
+                item(TextAct::NewTab, 0xE710, "New tab", accel(Cmd::TextNew), true),
+                item(TextAct::Open, 0xE8E5, "Open", accel(Cmd::OpenFile), true),
                 Entry::Separator,
-                item(TextAct::Save, 0xE74E, "Save", Some("Ctrl+S"), !ro),
-                item(TextAct::SaveAs, 0xE792, "Save as", Some("Ctrl+Shift+S"), true),
-                item(TextAct::SaveAll, 0xEA35, "Save all", Some("Ctrl+Alt+S"), self.text.docs.iter().any(|d| d.dirty() && !d.read_only)),
+                item(TextAct::Save, 0xE74E, "Save", accel(Cmd::Save), !ro),
+                item(TextAct::SaveAs, 0xE792, "Save as", accel(Cmd::SaveAs), true),
+                item(TextAct::SaveAll, 0xEA35, "Save all", accel(Cmd::SaveAll), self.text.docs.iter().any(|d| d.dirty() && !d.read_only)),
                 Entry::Separator,
                 item(TextAct::PageSetup, 0xE7C3, "Page setup", None, true),
-                item(TextAct::Print, 0xE749, "Print", Some("Ctrl+P"), true),
+                item(TextAct::Print, 0xE749, "Print", accel(Cmd::Print), true),
                 Entry::Separator,
-                item(TextAct::CloseTab, 0xE711, "Close tab", Some("Ctrl+W"), true),
+                item(TextAct::CloseTab, 0xE711, "Close tab", accel(Cmd::CloseTab), true),
             ],
             1 => {
                 let fonts = self.installed_families();
@@ -648,14 +648,14 @@ impl App {
                     item(TextAct::Paste, 0xE77F, "Paste", Some("Ctrl+V"), !ro),
                     item(TextAct::Delete, 0xE74D, "Delete", Some("Del"), sel && !ro),
                     Entry::Separator,
-                    item(TextAct::Find, 0xE721, "Find", Some("Ctrl+F"), true),
-                    item(TextAct::FindNext, 0xE70D, "Find next", Some("F3"), true),
-                    item(TextAct::FindPrev, 0xE70E, "Find previous", Some("Shift+F3"), true),
-                    item(TextAct::Replace, 0xF804, "Replace", Some("Ctrl+H"), !ro),
-                    item(TextAct::GoTo, 0xE8FD, "Go to line", Some("Ctrl+G"), true),
+                    item(TextAct::Find, 0xE721, "Find", accel(Cmd::Find), true),
+                    item(TextAct::FindNext, 0xE70D, "Find next", accel(Cmd::FindNext), true),
+                    item(TextAct::FindPrev, 0xE70E, "Find previous", accel(Cmd::FindPrev), true),
+                    item(TextAct::Replace, 0xF804, "Replace", accel(Cmd::Replace), !ro),
+                    item(TextAct::GoTo, 0xE8FD, "Go to line", accel(Cmd::GoToLine), true),
                     Entry::Separator,
                     item(TextAct::SelectAll, 0xE8B3, "Select all", Some("Ctrl+A"), true),
-                    item(TextAct::TimeDate, 0xEC92, "Time/Date", Some("F5"), !ro),
+                    item(TextAct::TimeDate, 0xEC92, "Time/Date", accel(Cmd::TimeDate), !ro),
                     Entry::Separator,
                     Entry::Sub(Some(0xE8D2), format!("Font: {}", s.text_font), font_entries),
                     Entry::Sub(Some(0xE8DD), "Font style".into(), style_entries),
@@ -665,9 +665,9 @@ impl App {
             _ => {
                 let md = tv.is_markdown();
                 vec![
-                    item(TextAct::ZoomIn, 0xE8A3, "Zoom in", Some("Ctrl+Plus"), true),
-                    item(TextAct::ZoomOut, 0xE71F, "Zoom out", Some("Ctrl+Minus"), true),
-                    item(TextAct::ZoomReset, 0xE9A6, "Restore default zoom", Some("Ctrl+0"), true),
+                    item(TextAct::ZoomIn, 0xE8A3, "Zoom in", accel(Cmd::ZoomIn), true),
+                    item(TextAct::ZoomOut, 0xE71F, "Zoom out", accel(Cmd::ZoomOut), true),
+                    item(TextAct::ZoomReset, 0xE9A6, "Restore default zoom", accel(Cmd::Fit), true),
                     Entry::Separator,
                     tick(TextAct::StatusBar, "Status bar", None, s.text_status, true),
                     tick(TextAct::LineNumbers, "Line numbers", None, s.text_numbers, true),

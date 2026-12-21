@@ -145,19 +145,23 @@ impl App {
 
     /// Keys while the find box has them.
     pub(super) fn doc_find_key(&mut self, vk: VIRTUAL_KEY, shift: bool, ctrl: bool) {
+        let k = Chord::now(vk);
         match vk {
-            VK_RETURN | VK_F3 => self.doc_find_step(if shift { -1 } else { 1 }),
+            VK_RETURN => self.doc_find_step(if shift { -1 } else { 1 }),
             VK_ESCAPE => self.close_doc_find(),
-            VK_F if ctrl => self.open_doc_find(),
+            _ if k.is(Cmd::FindNext) => self.doc_find_step(1),
+            _ if k.is(Cmd::FindPrev) => self.doc_find_step(-1),
+            _ if k.is(Cmd::Find) => self.open_doc_find(),
             _ => {
                 self.field_key(vk, shift, ctrl);
             }
         }
     }
 
-    /// Keys anywhere else: Ctrl+F opens the bar, F3 steps while it's open, Escape closes it. True when used.
-    pub(super) fn doc_find_global_key(&mut self, vk: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
-        if vk == VK_F && ctrl && !shift && self.doc_find_wanted() {
+    /// Keys anywhere else: Find opens the bar, next and previous step while it's open, Escape closes it. True when used.
+    pub(super) fn doc_find_global_key(&mut self, vk: VIRTUAL_KEY) -> bool {
+        let k = Chord::now(vk);
+        if k.is(Cmd::Find) && self.doc_find_wanted() {
             self.open_doc_find();
             return true;
         }
@@ -165,7 +169,8 @@ impl App {
             return false;
         }
         match vk {
-            VK_F3 => self.doc_find_step(if shift { -1 } else { 1 }),
+            _ if k.is(Cmd::FindNext) => self.doc_find_step(1),
+            _ if k.is(Cmd::FindPrev) => self.doc_find_step(-1),
             VK_ESCAPE => self.close_doc_find(),
             _ => return false,
         }

@@ -6032,10 +6032,10 @@ impl App {
                 })
             }
             Hit::CrumbMore => Some(self.explorer.hidden_crumbs.iter().map(Place::name).collect::<Vec<_>>().join("  \u{203A}  ")),
-            Hit::ExplorerBack => Some("Back (Alt+Left)".into()),
-            Hit::ExplorerForward => Some("Forward (Alt+Right)".into()),
-            Hit::ExplorerUp => Some("Up (Backspace)".into()),
-            Hit::ExplorerRefresh => Some("Refresh (F5)".into()),
+            Hit::ExplorerBack => Some(tip("Back", Cmd::Back)),
+            Hit::ExplorerForward => Some(tip("Forward", Cmd::Forward)),
+            Hit::ExplorerUp => Some(tip("Up", Cmd::Up)),
+            Hit::ExplorerRefresh => Some(tip("Refresh", Cmd::Refresh)),
             Hit::ExplorerHistory => Some("Recent folders".into()),
             Hit::ExplorerBookmarks => Some("Bookmarks".into()),
             Hit::ExplorerCollections => Some("Collections".into()),
@@ -6043,19 +6043,18 @@ impl App {
             Hit::ExplorerLayout => Some("Layout".into()),
             Hit::ExplorerCommand(i) => Some(
                 match i {
-                    0 => "New",
-                    1 => "Cut  (Ctrl+X)",
-                    2 => "Copy  (Ctrl+C)",
-                    3 => "Paste  (Ctrl+V)",
-                    4 => "Rename  (F2)",
-                    5 => "Share",
-                    _ => "Delete  (Del)",
-                }
-                .into(),
+                    0 => "New".into(),
+                    1 => tip("Cut", Cmd::Cut),
+                    2 => tip("Copy", Cmd::Copy),
+                    3 => tip("Paste", Cmd::Paste),
+                    4 => tip("Rename", Cmd::Rename),
+                    5 => "Share".into(),
+                    _ => tip("Delete", Cmd::Delete),
+                },
             ),
-            Hit::ExplorerPreview => Some(if self.preview_closed() { "Show the preview (Alt+P)" } else { "Close the preview (Alt+P)" }.into()),
-            Hit::TabNew => Some("New tab  (Ctrl+T)".into()),
-            Hit::TabClose(_) => Some("Close tab  (Ctrl+W)".into()),
+            Hit::ExplorerPreview => Some(tip(if self.preview_closed() { "Show the preview" } else { "Close the preview" }, Cmd::Preview)),
+            Hit::TabNew => Some(tip("New tab", Cmd::NewTab)),
+            Hit::TabClose(_) => Some(tip("Close tab", Cmd::CloseTab)),
             Hit::RailIcon(sec) => self.sidebar_items().iter().cloned().find(|it| it.target == SideTarget::Header(sec)).map(|it| it.label),
             // A sidebar folder's path; anything else there (This PC, a collection) its name.
             Hit::SideRow(i) => {
@@ -6211,9 +6210,14 @@ impl App {
         self.explorer.focused = inside;
     }
 
-    /// Keys for the explorer: Ctrl+F, Ctrl+Z / Ctrl+Y and B anywhere; the rest while it has the keys (a click
+    /// Keys for the explorer: finding, undo, the tabs and splits anywhere; the rest while it has the keys (a click
     /// went into it). None for keys it doesn't use.
-    pub(super) fn explorer_key(&mut self, vk: VIRTUAL_KEY, ctrl: bool, shift: bool) -> Option<LRESULT> {
+    pub(super) fn explorer_key(&mut self, k: Chord, vk: VIRTUAL_KEY, sys: bool) -> Option<LRESULT> {
+        use super::panes::Side;
+        const SPLITS: [(Cmd, Side); 4] = [(Cmd::SplitLeft, Side::Left), (Cmd::SplitRight, Side::Right), (Cmd::SplitUp, Side::Top), (Cmd::SplitDown, Side::Bottom)];
+        const LABELS: [Cmd; 7] = [Cmd::Label1, Cmd::Label2, Cmd::Label3, Cmd::Label4, Cmd::Label5, Cmd::Label6, Cmd::Label7];
+        let split = SPLITS.iter().find(|(c, _)| k.is(*c)).map(|(_, side)| *side);
+        let label = LABELS.iter().position(|c| k.is(*c)).map(|i| i as u8);
         let has = self.viewer.current.is_some() || self.home_explorer();
         // Escape closes the icon strip's flyout first.
         if vk == VK_ESCAPE && self.explorer.rail_fly.is_some() {
@@ -6222,55 +6226,50 @@ impl App {
             return Some(LRESULT(0));
         }
         match vk {
-            VK_F if ctrl && has => {
+            _ if k.is(Cmd::Find) && has => {
                 self.explorer_find();
                 return Some(LRESULT(0));
             }
-            VK_Z if ctrl && !shift => {
+            _ if k.is(Cmd::Undo) => {
                 self.explorer_undo();
                 return Some(LRESULT(0));
             }
-            VK_Y if ctrl => {
+            _ if k.is(Cmd::Redo) => {
                 self.explorer_redo();
                 return Some(LRESULT(0));
             }
-            VK_T if ctrl && !shift && self.explorer_shown() => {
+            _ if k.is(Cmd::NewTab) && self.explorer_shown() => {
                 self.new_tab(None);
                 return Some(LRESULT(0));
             }
-            VK_T if ctrl && shift && self.explorer_shown() => {
+            _ if k.is(Cmd::ReopenTab) && self.explorer_shown() => {
                 self.reopen_closed_tabs();
                 return Some(LRESULT(0));
             }
-            VK_W if ctrl && self.explorer_shown() && (self.explorer.tabs.len() > 1 || self.dual_on()) => {
+            _ if k.is(Cmd::CloseTab) && self.explorer_shown() && (self.explorer.tabs.len() > 1 || self.dual_on()) => {
                 let i = self.explorer.active_tab;
                 self.close_tab(i);
                 return Some(LRESULT(0));
             }
-            VK_TAB if ctrl && self.explorer_shown() => {
-                self.cycle_tab(shift);
+            _ if (k.is(Cmd::NextTab) || k.is(Cmd::PrevTab)) && self.explorer_shown() => {
+                self.cycle_tab(k.is(Cmd::PrevTab));
                 return Some(LRESULT(0));
             }
-            // Ctrl+Alt+arrow: the tab in front split off to that side (2026-11-22; the tab menu's Split items).
-            VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN if ctrl && !shift && self.explorer_shown() && unsafe { GetKeyState(VK_MENU.0 as i32) } < 0 => {
-                use super::panes::Side;
-                let side = match vk {
-                    VK_LEFT => Side::Left,
-                    VK_RIGHT => Side::Right,
-                    VK_UP => Side::Top,
-                    _ => Side::Bottom,
-                };
-                self.split_front_tab(side);
+            // The tab in front split off to that side (2026-11-22; the tab menu's Split items).
+            _ if self.explorer_shown() && split.is_some() => {
+                if let Some(side) = split {
+                    self.split_front_tab(side);
+                }
                 return Some(LRESULT(0));
             }
             // Space: browse mode's preview under the list slides up on the file under the pointer or the cursor's,
             // or back down; with the keys in the explorer, or the pointer over one of its files.
-            VK_SPACE if !ctrl && self.settings.space_previews && self.preview_below() && (self.explorer.focused || matches!(self.hover, Some(Hit::ExplorerRow(_)))) => {
+            _ if k.is(Cmd::QuickPreview) && self.settings.space_previews && self.preview_below() && (self.explorer.focused || matches!(self.hover, Some(Hit::ExplorerRow(_)))) => {
                 self.preview_space();
                 return Some(LRESULT(0));
             }
             // Tab: the next pane takes the keys (several showing).
-            VK_TAB if !ctrl && !shift && self.explorer_shown() && self.explorer.focused && self.dual_on() => {
+            _ if k.is(Cmd::NextPane) && self.explorer_shown() && self.explorer.focused && self.dual_on() => {
                 self.focus_other();
                 return Some(LRESULT(0));
             }
@@ -6280,16 +6279,25 @@ impl App {
             return None;
         }
         match vk {
-            VK_A if ctrl => self.explorer_select_all(),
-            VK_C if ctrl && !shift => self.explorer_clip(false),
-            VK_X if ctrl => self.explorer_clip(true),
-            VK_V if ctrl => self.explorer_paste(None),
-            VK_N if ctrl && shift => self.explorer_new_folder(),
-            VK_D if ctrl => self.explorer_favourite(),
-            VK_DELETE => self.explorer_delete(),
-            VK_F2 => self.explorer_rename_cursor(),
-            VK_F5 => self.explorer_refresh_all(),
-            VK_BACK => self.explorer_up(),
+            _ if k.is(Cmd::SelectAll) => self.explorer_select_all(),
+            _ if k.is(Cmd::Copy) => self.explorer_clip(false),
+            _ if k.is(Cmd::Cut) => self.explorer_clip(true),
+            _ if k.is(Cmd::Paste) => self.explorer_paste(None),
+            _ if k.is(Cmd::NewFolder) => self.explorer_new_folder(),
+            _ if k.is(Cmd::Favourite) => self.explorer_favourite(),
+            _ if k.is(Cmd::Delete) => self.explorer_delete(),
+            _ if k.is(Cmd::Rename) => self.explorer_rename_cursor(),
+            _ if k.is(Cmd::Refresh) => self.explorer_refresh_all(),
+            _ if k.is(Cmd::Up) => self.explorer_up(),
+            _ if k.is(Cmd::Back) => self.explorer_back(),
+            _ if k.is(Cmd::Forward) => self.explorer_forward(),
+            _ if k.is(Cmd::GoTo) => self.explorer_edit_path(),
+            _ if k.is(Cmd::Label0) => self.explorer_colour(None),
+            _ if label.is_some() => self.explorer_colour(label),
+            // The rest are the list's own keys: none with Alt.
+            _ if sys => return None,
+            // Refresh moved off F5: it doesn't start a slideshow from the list instead, unless it was given that key.
+            _ if k == Cmd::Refresh.default_key() && Cmd::Refresh.is_changed() && !Cmd::Slideshow.is_changed() => {}
             // Column view: Left and Right go between the columns.
             VK_LEFT if self.columns_on() => self.column_left(),
             VK_RIGHT if self.columns_on() => self.column_right(),
@@ -6306,7 +6314,7 @@ impl App {
             }
             // Letters and digits start the filter (their character comes as WM_CHAR: `explorer_type_to_filter`), not
             // the viewer's single-key commands.
-            _ if !ctrl && unsafe { GetKeyState(VK_MENU.0 as i32) } >= 0 && ((0x30..=0x39).contains(&vk.0) || (0x41..=0x5A).contains(&vk.0)) => {}
+            _ if k.types() && ((0x30..=0x39).contains(&k.vk) || (0x41..=0x5A).contains(&k.vk)) => {}
             _ => return None,
         }
         Some(LRESULT(0))

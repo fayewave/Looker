@@ -36,6 +36,7 @@ mod gfx;
 mod imaging;
 mod media;
 mod instance;
+mod keys;
 mod keyvalues;
 mod lucide;
 mod licence;

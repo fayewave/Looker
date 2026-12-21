@@ -38,6 +38,9 @@ pub(super) enum DialogKind {
     EmptyBin,
     Rename(PathBuf),
     Reset,
+    /// A key another command has, wanted for this one; every keybind back to its default (keybinds.rs).
+    KeyTaken(Cmd, Chord),
+    KeysReset,
     /// Save as default in the Folders and files menu (it replaces every saved view).
     DefaultView,
     /// Rip DVD's dialog, and a message with only OK.
@@ -658,6 +661,8 @@ impl App {
                 self.start_rip(*setup, first, second == 1, field.unwrap_or_default());
             }
             DialogKind::Reset => self.reset_app(),
+            DialogKind::KeyTaken(cmd, key) => self.keybind_take(cmd, key),
+            DialogKind::KeysReset => self.keys_reset(),
             DialogKind::RenamePreset(list, i) => {
                 self.preset_renamed(list, i, &field.unwrap_or_default());
             }

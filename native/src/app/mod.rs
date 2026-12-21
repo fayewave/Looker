@@ -36,6 +36,7 @@ mod home;
 mod landing;
 mod strip;
 mod input;
+mod keybinds;
 mod menus;
 mod menupopup;
 pub(crate) mod multi;
@@ -96,6 +97,7 @@ use crate::format;
 use crate::settings::{self, SavedWindow, Settings};
 use crate::viewer::{self, Outcome, Viewer};
 use crate::gfx::{self, Align, Gfx, rect, rgb};
+use crate::keys::{self, Chord, Cmd, accel, tip};
 use crate::ui::{self, contains};
 use crate::theme;
 use crate::view::View;
@@ -315,6 +317,10 @@ enum Hit {
     PickerDone,
     PickerCancel,
     PageLink(u8),
+    /// Settings' Keybinds (keybinds.rs), by command: its key's box, the × in it that turns it off, back to its default.
+    KeyBox(u8),
+    KeyOff(u8),
+    KeyReset(u8),
     /// A preset page's footer (`presets.rs`; only its rise animates under it).
     PresetFooter(presets::PresetList),
     /// A preset page's list (`presets.rs`): a preset's row (and the id its wash eases under), a button

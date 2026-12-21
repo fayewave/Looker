@@ -1,3 +1,7 @@
+3.1.282.0 2026-12-21
+- Settings has a Keybinds section, where you can change the key for almost everything Looker does, or turn it off.
+- Ctrl+L goes to the address bar, so you can type or paste a folder.
+
 3.1.281.0 2026-12-21
 - Settings, dialogs and the colour picker have the same smooth, rounder corners as the command palette.
 

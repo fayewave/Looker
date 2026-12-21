@@ -207,8 +207,8 @@ pub(super) fn check(action: Action, label: &str, on: bool) -> Entry<Action> {
 }
 
 /// A panel toggle: its icon and key, and a tickbox showing whether it's out.
-fn toggle(action: Action, glyph: u16, label: &str, accel: &'static str, enabled: bool, on: bool) -> Entry<Action> {
-    Entry::Item(MenuItem { locked: false, icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel: Some(accel), check: Some(on), enabled, current: false })
+fn toggle(action: Action, glyph: u16, label: &str, accel: Option<&'static str>, enabled: bool, on: bool) -> Entry<Action> {
+    Entry::Item(MenuItem { locked: false, icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel, check: Some(on), enabled, current: false })
 }
 
 impl App {
@@ -232,13 +232,13 @@ impl App {
         let mut e = Vec::new();
         if rotate {
             e.extend([
-                item(Action::RotateRight, 0xE7AD, "Rotate right", Some("Ctrl+R"), true),
-                item(Action::RotateLeft, 0xF800, "Rotate left", Some("Ctrl+Shift+R"), true),
+                item(Action::RotateRight, 0xE7AD, "Rotate right", accel(Cmd::RotateRight), true),
+                item(Action::RotateLeft, 0xF800, "Rotate left", accel(Cmd::RotateLeft), true),
             ]);
         }
         // Edit for what edit mode takes, not there otherwise, as Rotate.
         if self.can_edit() {
-            e.push(item(Action::Edit, 0xE70F, "Edit", Some("E"), true));
+            e.push(item(Action::Edit, 0xE70F, "Edit", accel(Cmd::Edit), true));
             if self.has_edit_clipboard() {
                 e.push(item(Action::PasteEdits(false), 0xE77F, "Paste edits", None, true));
             }
@@ -250,9 +250,9 @@ impl App {
             e.push(Entry::Separator);
         }
         if self.text_doc().is_some() {
-            e.push(item(Action::FindInDocument, 0xE721, "Find in document", Some("Ctrl+F"), true));
+            e.push(item(Action::FindInDocument, 0xE721, "Find in document", accel(Cmd::Find), true));
         } else if self.sheet_loaded() {
-            e.push(item(Action::FindInDocument, 0xE721, "Find in workbook", Some("Ctrl+F"), true));
+            e.push(item(Action::FindInDocument, 0xE721, "Find in workbook", accel(Cmd::Find), true));
         }
         // The small pages down a document's left (app/pagemap.rs).
         if image && self.page_count() >= 1 {
@@ -260,15 +260,15 @@ impl App {
         }
         let text = self.doc_has_selection();
         if text {
-            e.push(item(Action::CopyText, 0xE8C8, "Copy text", Some("Ctrl+C"), true));
+            e.push(item(Action::CopyText, 0xE8C8, "Copy text", accel(Cmd::Copy), true));
         }
         if copyable {
-            e.push(item(Action::CopyImage, 0xE8C8, if text { "Copy page" } else { "Copy" }, if text { None } else { Some("Ctrl+C") }, true));
+            e.push(item(Action::CopyImage, 0xE8C8, if text { "Copy page" } else { "Copy" }, if text { None } else { accel(Cmd::Copy) }, true));
         }
         e.extend([
-            item(Action::CopyPath, 0xE71B, "Copy path", Some("Ctrl+Shift+C"), file),
-            item(Action::Rename, 0xE8AC, "Rename", Some("F2"), file),
-            item(Action::Delete, 0xE74D, "Delete", Some("Del"), file),
+            item(Action::CopyPath, 0xE71B, "Copy path", accel(Cmd::CopyPath), file),
+            item(Action::Rename, 0xE8AC, "Rename", accel(Cmd::Rename), file),
+            item(Action::Delete, 0xE74D, "Delete", accel(Cmd::Delete), file),
             Entry::Separator,
         ]);
         // Open with, Share and Print, as Explorer's menu has them: Print for photos only.
@@ -278,19 +278,19 @@ impl App {
         }
         // Print for photos, PDFs and Word documents (2026-11-30).
         if photo || (image && matches!(kind, Some(F::Pdf | F::Docx | F::Slides))) {
-            e.push(item(Action::Print, 0xE749, "Print\u{2026}", Some("Ctrl+P"), true));
+            e.push(item(Action::Print, 0xE749, "Print\u{2026}", accel(Cmd::Print), true));
         }
         if photo {
             e.push(item(Action::Wallpaper, 0xE91B, "Set as wallpaper", None, true));
         }
-        e.push(item(Action::Reveal, 0xEC50, "Reveal in Explorer\u{2026}", Some("Ctrl+Shift+E"), file));
+        e.push(item(Action::Reveal, 0xEC50, "Reveal in Explorer\u{2026}", accel(Cmd::Reveal), file));
         // A video: which audio stream plays, in a submenu, there even with one.
         if self.video_shown() && self.player_ref().is_some() {
             e.push(Entry::Separator);
             // A picture at a time; a sound file has none.
             if self.player_ref().is_some_and(|p| !p.is_audio()) {
-                e.push(item(Action::VideoStep(true), 0xF80B, "Next frame", Some("."), true));
-                e.push(item(Action::VideoStep(false), 0xF80C, "Previous frame", Some(","), true));
+                e.push(item(Action::VideoStep(true), 0xF80B, "Next frame", accel(Cmd::NextFrame), true));
+                e.push(item(Action::VideoStep(false), 0xF80C, "Previous frame", accel(Cmd::PrevFrame), true));
             }
             // Loop, ticked as the player is now, as in the bar's Settings.
             let looping = self.player_ref().is_some_and(|p| p.looping());
@@ -321,11 +321,11 @@ impl App {
         // The File explorer toggle in a Looker View window only, under the checkerboard's group; an
         // explorer window's explorer is always there (2026-11-17).
         if self.view_only {
-            e.push(toggle(Action::ToggleExplorer, 0xE8B7, "File explorer", "Ctrl+E", has || self.home_explorer(), self.explorer_shown()));
+            e.push(toggle(Action::ToggleExplorer, 0xE8B7, "File explorer", accel(Cmd::Explorer), has || self.home_explorer(), self.explorer_shown()));
         }
         e.extend([
-            toggle(Action::ToggleStrip, 0xE90E, "Thumbnail strip", "Ctrl+Shift+T", has, self.strip_shown()),
-            toggle(Action::ToggleInfo, 0xE946, "Info panel", "Ctrl+I", has, self.info_shown()),
+            toggle(Action::ToggleStrip, 0xE90E, "Thumbnail strip", accel(Cmd::Strip), has, self.strip_shown()),
+            toggle(Action::ToggleInfo, 0xE946, "Info panel", accel(Cmd::Info), has, self.info_shown()),
         ]);
         e
     }
@@ -414,7 +414,7 @@ impl App {
     /// The thumbnail strip's menu.
     pub(super) fn open_strip_menu(&mut self, x: f32, y: f32) {
         let entries = vec![
-            toggle(Action::ToggleStrip, 0xE90E, "Thumbnail strip", "Ctrl+Shift+T", true, self.strip_shown()),
+            toggle(Action::ToggleStrip, 0xE90E, "Thumbnail strip", accel(Cmd::Strip), true, self.strip_shown()),
             // Off by default: the whole picture, letterboxed.
             Entry::Separator,
             check(Action::ToggleStripFill, "Fill thumbnails", self.settings.strip_fill),
@@ -991,11 +991,11 @@ impl App {
         // Ctrl+N is Explorer's with Pro (`new_window`), a Looker View window's without.
         let pro = crate::licence::pro();
         vec![
-            super::explorer_ops::locked_if(item(Action::NewExplorerWindow, 0xEC50, "New Explorer window", pro.then_some("Ctrl+N"), true), !pro),
-            item(Action::NewViewerWindow, 0xE78B, "New Viewer window", (!pro).then_some("Ctrl+N"), true),
+            super::explorer_ops::locked_if(item(Action::NewExplorerWindow, 0xEC50, "New Explorer window", accel(Cmd::NewWindow).filter(|_| pro), true), !pro),
+            item(Action::NewViewerWindow, 0xE78B, "New Viewer window", accel(Cmd::NewWindow).filter(|_| !pro), true),
             Entry::Separator,
-            item(Action::CommandPalette, 0xE721, "Command palette", Some("Alt+Space"), true),
-            item(Action::OpenSettings, 0xE713, "Settings", Some("Ctrl+,"), true),
+            item(Action::CommandPalette, 0xE721, "Command palette", accel(Cmd::Palette), true),
+            item(Action::OpenSettings, 0xE713, "Settings", accel(Cmd::Settings), true),
         ]
     }
 }

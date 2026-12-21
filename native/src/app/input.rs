@@ -104,6 +104,225 @@ impl App {
         }
     }
 
+    /// A key going down, wherever the keyboard is: each place it can be takes it or lets it go on to the next. `sys`: it
+    /// came with Alt held (or is F10), so only a command can have it, never a text box or a list.
+    fn key_down(&mut self, vk: VIRTUAL_KEY, sys: bool) -> Option<LRESULT> {
+        let k = Chord::now(vk);
+        let (ctrl, shift) = (k.ctrl, k.shift);
+        if matches!(vk, VK_SHIFT | VK_CONTROL) && self.explorer.row_drag.as_ref().is_some_and(|d| d.active) {
+            self.invalidate();
+            return Some(LRESULT(0));
+        }
+        if self.picker_live() {
+            self.picker_key(vk, shift, ctrl);
+            return Some(LRESULT(0));
+        }
+        if self.dialog.is_some() {
+            self.dialog_key(vk, shift, ctrl);
+            return Some(LRESULT(0));
+        }
+        if self.batch.is_some() && self.menu.is_none() {
+            self.batch_key(vk, shift, ctrl);
+            return Some(LRESULT(0));
+        }
+        if self.palette.is_some() {
+            self.palette_key(vk, shift, ctrl);
+            return Some(LRESULT(0));
+        }
+        if self.page_entry.is_some() && self.menu.is_none() && !sys {
+            self.page_entry_key(vk, shift, ctrl);
+            return Some(LRESULT(0));
+        }
+        if self.doc_find_focused() && self.menu.is_none() && !sys {
+            self.doc_find_key(vk, shift, ctrl);
+            return Some(LRESULT(0));
+        }
+        // The command palette, over whatever menu is open (not over Settings).
+        if k.is(Cmd::Palette) && !self.page_open() {
+            self.open_palette();
+            return Some(LRESULT(0));
+        }
+        if self.menu.is_some() {
+            self.menu_key(vk);
+            return Some(LRESULT(0));
+        }
+        self.hide_tooltip();
+        // Find on a document: its find bar; next, previous and Escape for the bar while it's open.
+        if !self.page_open() && self.doc_find_global_key(vk) {
+            return Some(LRESULT(0));
+        }
+        if self.info_editing() && !self.page_open() && !sys {
+            self.info_edit_key(vk, shift, ctrl);
+            return Some(LRESULT(0));
+        }
+        // Undo and redo: the info card's edits on the photo shown, before the explorer's.
+        if !self.page_open() && ((k.is(Cmd::Undo) && self.info_undo()) || (k.is(Cmd::Redo) && self.info_redo())) {
+            return Some(LRESULT(0));
+        }
+        if self.text_focused() && !self.page_open() && self.text_key(k, vk, sys) {
+            return Some(LRESULT(0));
+        }
+        if self.sheet_focused() && !self.page_open() && !sys && self.sheet_key(vk, shift, ctrl) {
+            return Some(LRESULT(0));
+        }
+        // A new window (the text editor's Ctrl+N, a new document, went first).
+        if k.is(Cmd::NewWindow) && !self.page_open() {
+            self.new_window(None);
+            return Some(LRESULT(0));
+        }
+        // Over a text file the zoom keys size its text (the still under it isn't shown).
+        if self.text_shown() && !self.page_open() && self.text_zoom_key(k) {
+            return Some(LRESULT(0));
+        }
+        if !self.page_open() {
+            // A text box with the keys keeps them all: what it doesn't use (a letter, whose character
+            // follows as WM_CHAR) mustn't reach the viewer's keys.
+            if self.explorer.field.is_some() && !sys {
+                self.explorer_field_key(vk, shift, ctrl);
+                return Some(LRESULT(0));
+            }
+            if let Some(r) = self.explorer_key(k, vk, sys) {
+                return Some(r);
+            }
+        }
+        // A page has the keyboard to itself: Escape closes it, nothing else reaches the viewer.
+        if self.page_open() {
+            // Its search box first, while it has the keys; Find gives it them.
+            if self.find_focused() && self.menu.is_none() && !sys && self.find_key(vk, shift, ctrl) {
+                return Some(LRESULT(0));
+            }
+            if k.is(Cmd::Find) {
+                self.set_find_focus(true);
+                return Some(LRESULT(0));
+            }
+            if vk == VK_ESCAPE || k.is(Cmd::Settings) {
+                self.close_page();
+            }
+            return Some(LRESULT(0));
+        }
+        if self.archive_key(vk, shift) || self.audio_key(vk) || self.video_key(k) || self.viewer_key(k) {
+            return Some(LRESULT(0));
+        }
+        if sys {
+            return None;
+        }
+        match vk {
+            // Page Up / Down: a PDF's pages while there is one that way, else the top / bottom
+            // of the explorer's list, else the folder's first / last photo.
+            VK_PRIOR if self.page_count() > 1 && self.pdf_page > 0 => self.turn_page(-1),
+            VK_NEXT if self.pdf_page + 1 < self.page_count() => self.turn_page(1),
+            VK_PRIOR if self.explorer_shown() => self.explorer_jump(false),
+            VK_NEXT if self.explorer_shown() => self.explorer_jump(true),
+            VK_PRIOR => self.jump(false),
+            VK_NEXT => self.jump(true),
+            // Escape steps out: the slideshow, then fullscreen, then the window.
+            VK_ESCAPE if self.slideshow.running => self.stop_slideshow(),
+            VK_ESCAPE if self.clean() => self.set_clean(false),
+            VK_ESCAPE if self.fullscreen.is_some() => self.toggle_fullscreen(),
+            // A Looker View window only: an explorer window isn't closed by Escape (as File Explorer).
+            VK_ESCAPE if self.view_only => unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            },
+            VK_UP | VK_DOWN if self.explorer_shown() => {
+                self.explorer_arrow(vk);
+            }
+            VK_RETURN if self.explorer_shown() => {
+                if !self.explorer_enter() {
+                    return None;
+                }
+            }
+            VK_APPS => {
+                let v = self.viewport();
+                self.open_context_menu((v.left + v.right) / 2.0, (v.top + v.bottom) / 2.0);
+            }
+            _ => return None,
+        }
+        Some(LRESULT(0))
+    }
+
+    /// The viewer's commands, and the window's that nothing before them took. False for a key that's none of them.
+    fn viewer_key(&mut self, k: Chord) -> bool {
+        // Up and Down on their own go through the file list while there is one.
+        if matches!(VIRTUAL_KEY(k.vk), VK_UP | VK_DOWN) && !k.ctrl && !k.alt && self.explorer_shown() {
+            return false;
+        }
+        if k.is(Cmd::PrevFile) || k.is(Cmd::NextFile) {
+            let (tool, d) = if k.is(Cmd::PrevFile) { (Tool::Previous, -1) } else { (Tool::Next, 1) };
+            self.press_tool_by_key(tool);
+            self.step(d);
+        } else if k.is(Cmd::FirstFile) {
+            self.jump(false);
+        } else if k.is(Cmd::LastFile) {
+            self.jump(true);
+        } else if k.is(Cmd::Fullscreen) {
+            self.toggle_fullscreen();
+        } else if k.is(Cmd::Slideshow) {
+            self.toggle_slideshow();
+        } else if k.is(Cmd::PlayPause) {
+            // Pauses a slideshow, else an animation.
+            if !self.slideshow_play_pause() && self.viewer.toggle_animation_pause() {
+                self.invalidate();
+            }
+        } else if k.is(Cmd::Fit) {
+            self.act(Tool::Fit);
+        } else if k.is(Cmd::ActualSize) {
+            if self.photo_up() && !self.model_active() {
+                let a = self.image_area();
+                self.view.actual_size_at(((a.right - a.left) / 2.0) as f64, ((a.bottom - a.top) / 2.0) as f64);
+                self.after_zoom();
+            }
+        } else if k.is(Cmd::ZoomIn) {
+            self.act(Tool::ZoomIn);
+        } else if k.is(Cmd::ZoomOut) {
+            self.act(Tool::ZoomOut);
+        } else if k.is(Cmd::Settings) {
+            self.open_page();
+        } else if k.is(Cmd::OpenFolder) {
+            self.open_folder_dialog();
+        } else if k.is(Cmd::OpenFile) {
+            self.open_dialog();
+        } else if k.is(Cmd::Reveal) {
+            self.reveal();
+        } else if k.is(Cmd::Explorer) {
+            self.toggle_explorer();
+        } else if k.is(Cmd::Preview) {
+            if self.explorer_shown() || self.viewer.current.is_some() {
+                self.toggle_preview();
+            }
+        } else if k.is(Cmd::Info) {
+            self.toggle_info();
+        } else if k.is(Cmd::Strip) {
+            self.toggle_strip();
+        } else if k.is(Cmd::Edit) {
+            if self.can_edit() {
+                self.begin_edit();
+            }
+        } else if k.is(Cmd::CopyPath) {
+            self.copy_path();
+        } else if k.is(Cmd::Copy) {
+            // Text selected on a document is what it copies; else the picture, as before.
+            if !(self.doc_has_selection() && self.copy_doc_text()) {
+                self.copy_image();
+            }
+        } else if k.is(Cmd::SelectAll) {
+            return self.doc_select_all();
+        } else if k.is(Cmd::RotateRight) || k.is(Cmd::RotateLeft) {
+            self.rotate_preview(k.is(Cmd::RotateRight));
+        } else if k.is(Cmd::Print) {
+            self.print_current();
+        } else if k.is(Cmd::Save) {
+            self.save_rotation();
+            self.save_info_edits();
+        } else if k.is(Cmd::Delete) {
+            self.confirm_delete(true);
+        } else if k.is(Cmd::Rename) {
+            self.begin_rename(true);
+        } else {
+            return false;
+        }
+        true
+    }
+
     pub(super) fn set_cap_hover(&mut self, c: Option<Caption>) {
         if self.cap_hover != c {
             self.cap_hover = c;
@@ -113,6 +332,13 @@ impl App {
 
     pub(super) unsafe fn handle(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         unsafe {
+            if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) {
+                keys::eat_char(false);
+            }
+            // A keybind being set in Settings takes the next key, whatever it is (keybinds.rs).
+            if let Some(r) = self.keybind_message(msg, wp, lp) {
+                return Some(r);
+            }
             // The welcome takes the pointer and keys first (welcome.rs).
             if self.welcome.is_some() {
                 if let Some(r) = self.welcome_message(msg, wp, lp) {
@@ -530,6 +756,9 @@ impl App {
                             | Hit::Toggle(_)
                             | Hit::ThemeChip(_)
                             | Hit::PageLink(_)
+                            | Hit::KeyBox(_)
+                            | Hit::KeyOff(_)
+                            | Hit::KeyReset(_)
                             | Hit::PresetRow(..)
                             | Hit::PresetAct(..)
                             | Hit::StyleStep(_, 0 | 1)
@@ -958,6 +1187,7 @@ impl App {
                             Some(Hit::Combo(s)) => self.open_combo(s),
                             Some(Hit::Toggle(s) | Hit::ProStar(s)) => self.toggle_setting(s),
                             Some(Hit::PageLink(i)) => self.page_link(i),
+                            Some(h @ (Hit::KeyBox(_) | Hit::KeyOff(_) | Hit::KeyReset(_))) => self.keybind_click(h),
                             Some(Hit::PresetRow(list, i)) if !reordered => self.preset_row(list, i as usize),
                             Some(Hit::PresetAct(list, a)) => self.preset_act(list, a),
                             Some(Hit::StyleStep(n, k @ (0 | 1))) => self.style_step(n, k),
@@ -1552,7 +1782,8 @@ impl App {
                 // Alt+Space: the command palette (2026-11-24; Ctrl+Shift+P still works), again to close it. Never
                 // Windows' window menu: the key, its WM_SYSCHAR and the SC_KEYMENU those would make are all kept from
                 // DefWindowProc.
-                WM_SYSKEYDOWN if VIRTUAL_KEY(wp.0 as u16) == VK_SPACE => {
+                WM_SYSKEYDOWN if Chord::now(VIRTUAL_KEY(wp.0 as u16)).is(Cmd::Palette) => {
+                    keys::eat_char(true);
                     if self.palette.is_some() {
                         self.close_palette();
                     } else {
@@ -1560,8 +1791,8 @@ impl App {
                     }
                     Some(LRESULT(0))
                 }
-                WM_SYSCHAR if wp.0 == ' ' as usize => Some(LRESULT(0)),
-                WM_SYSCOMMAND if (wp.0 & 0xFFF0) == 0xF100 && lp.0 == ' ' as isize => Some(LRESULT(0)),
+                WM_SYSCHAR if keys::ate_char() => Some(LRESULT(0)),
+                WM_SYSCOMMAND if (wp.0 & 0xFFF0) == 0xF100 && lp.0 == ' ' as isize && Chord::now(VK_SPACE).used() => Some(LRESULT(0)),
                 // Alt mid-drag makes shortcuts: the card says so, and it doesn't open the window menu.
                 WM_SYSKEYDOWN | WM_SYSKEYUP if VIRTUAL_KEY(wp.0 as u16) == VK_MENU && self.explorer.row_drag.as_ref().is_some_and(|d| d.active) => {
                     self.invalidate();
@@ -1572,193 +1803,14 @@ impl App {
                     self.invalidate();
                     None
                 }
-                WM_KEYUP if matches!(VIRTUAL_KEY(wp.0 as u16), VK_LEFT | VK_RIGHT) && self.key_press.is_some_and(|k| !k.2) => {
+                WM_KEYUP | WM_SYSKEYUP if self.key_press.is_some_and(|k| !k.2) => {
                     if let Some(k) = &mut self.key_press {
                         k.2 = true;
                     }
                     self.invalidate();
                     None
                 }
-                WM_KEYDOWN => {
-                    let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
-                    let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
-                    let vk = VIRTUAL_KEY(wp.0 as u16);
-                    if matches!(vk, VK_SHIFT | VK_CONTROL) && self.explorer.row_drag.as_ref().is_some_and(|d| d.active) {
-                        self.invalidate();
-                        return Some(LRESULT(0));
-                    }
-                    if self.picker_live() {
-                        self.picker_key(vk, shift, ctrl);
-                        return Some(LRESULT(0));
-                    }
-                    if self.dialog.is_some() {
-                        self.dialog_key(vk, shift, ctrl);
-                        return Some(LRESULT(0));
-                    }
-                    if self.batch.is_some() && self.menu.is_none() {
-                        self.batch_key(vk, shift, ctrl);
-                        return Some(LRESULT(0));
-                    }
-                    if self.palette.is_some() {
-                        self.palette_key(vk, shift, ctrl);
-                        return Some(LRESULT(0));
-                    }
-                    if self.page_entry.is_some() && self.menu.is_none() {
-                        self.page_entry_key(vk, shift, ctrl);
-                        return Some(LRESULT(0));
-                    }
-                    if self.doc_find_focused() && self.menu.is_none() {
-                        self.doc_find_key(vk, shift, ctrl);
-                        return Some(LRESULT(0));
-                    }
-                    // Ctrl+Shift+P: the command palette, over whatever menu is open (not over Settings).
-                    if vk == VK_P && ctrl && shift && !self.page_open() {
-                        self.open_palette();
-                        return Some(LRESULT(0));
-                    }
-                    if self.menu.is_some() {
-                        self.menu_key(vk);
-                        return Some(LRESULT(0));
-                    }
-                    self.hide_tooltip();
-                    // Ctrl+F on a document: its find bar; F3 and Escape for the bar while it's open.
-                    if !self.page_open() && self.doc_find_global_key(vk, ctrl, shift) {
-                        return Some(LRESULT(0));
-                    }
-                    if self.info_editing() && !self.page_open() {
-                        self.info_edit_key(vk, shift, ctrl);
-                        return Some(LRESULT(0));
-                    }
-                    // Ctrl+Z / Ctrl+Y: the info card's edits on the photo shown, before the explorer's.
-                    if ctrl && !self.page_open() && ((vk == VK_Z && !shift && self.info_undo()) || (vk == VK_Y && self.info_redo())) {
-                        return Some(LRESULT(0));
-                    }
-                    if self.text_focused() && !self.page_open() && self.text_key(vk, shift, ctrl) {
-                        return Some(LRESULT(0));
-                    }
-                    if self.sheet_focused() && !self.page_open() && self.sheet_key(vk, shift, ctrl) {
-                        return Some(LRESULT(0));
-                    }
-                    // Ctrl+N: a new window (the text editor's Ctrl+N, a new document, went first).
-                    if vk == VK_N && ctrl && !shift && !self.page_open() {
-                        self.new_window(None);
-                        return Some(LRESULT(0));
-                    }
-                    // Over a text file the zoom keys size its text (the still under it isn't shown).
-                    if ctrl && self.text_shown() && !self.page_open() && self.text_zoom_key(vk) {
-                        return Some(LRESULT(0));
-                    }
-                    if !self.page_open() {
-                        // A text box with the keys keeps them all: what it doesn't use (a letter, whose character
-                        // follows as WM_CHAR) mustn't reach the viewer's keys.
-                        if self.explorer.field.is_some() {
-                            self.explorer_field_key(vk, shift, ctrl);
-                            return Some(LRESULT(0));
-                        }
-                        if let Some(r) = self.explorer_key(vk, ctrl, shift) {
-                            return Some(r);
-                        }
-                    }
-                    // A page has the keyboard to itself: Escape closes it, nothing else reaches the viewer.
-                    if self.page_open() {
-                        // Its search box first, while it has the keys; Ctrl+F gives it them.
-                        if self.find_focused() && self.menu.is_none() && self.find_key(vk, shift, ctrl) {
-                            return Some(LRESULT(0));
-                        }
-                        if vk == VK_F && ctrl && !shift {
-                            self.set_find_focus(true);
-                            return Some(LRESULT(0));
-                        }
-                        if vk == VK_ESCAPE || (vk == VK_OEM_COMMA && ctrl) {
-                            self.close_page();
-                        }
-                        return Some(LRESULT(0));
-                    }
-                    if self.archive_key(vk, ctrl, shift) || self.audio_key(vk, ctrl) || self.video_key(vk, shift, ctrl) {
-                        return Some(LRESULT(0));
-                    }
-                    match vk {
-                        VK_LEFT | VK_RIGHT => {
-                            let (tool, d) = if vk == VK_LEFT { (Tool::Previous, -1) } else { (Tool::Next, 1) };
-                            self.press_tool_by_key(tool);
-                            self.step(d)
-                        }
-                        // Page Up / Down: a PDF's pages while there is one that way, else the top / bottom
-                        // of the explorer's list, else the folder's first / last photo.
-                        VK_PRIOR if self.page_count() > 1 && self.pdf_page > 0 => self.turn_page(-1),
-                        VK_NEXT if self.pdf_page + 1 < self.page_count() => self.turn_page(1),
-                        VK_PRIOR if self.explorer_shown() => self.explorer_jump(false),
-                        VK_NEXT if self.explorer_shown() => self.explorer_jump(true),
-                        VK_PRIOR => self.jump(false),
-                        VK_NEXT => self.jump(true),
-                        VK_HOME => self.jump(false),
-                        VK_END => self.jump(true),
-                        VK_F11 => self.toggle_fullscreen(),
-                        // Escape steps out: the slideshow, then fullscreen, then the window.
-                        VK_ESCAPE if self.slideshow.running => self.stop_slideshow(),
-                        VK_ESCAPE if self.clean() => self.set_clean(false),
-                        VK_ESCAPE if self.fullscreen.is_some() => self.toggle_fullscreen(),
-                        // A Looker View window only: an explorer window isn't closed by Escape (as File Explorer).
-                        VK_ESCAPE if self.view_only => {
-                            let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
-                        }
-                        VK_F5 => self.toggle_slideshow(),
-                        VK_SPACE => {
-                            // Pauses a slideshow, else an animation.
-                            if !self.slideshow_play_pause() && self.viewer.toggle_animation_pause() {
-                                self.invalidate();
-                            }
-                        }
-                        // The view, panel and browse keys all take Ctrl, so a bare letter is free for jumping
-                        // to a row in the explorer (2026-11-10; they were F, 1, E, T, I and B).
-                        VK_0 if ctrl => self.act(Tool::Fit),
-                        VK_1 if ctrl && self.photo_up() && !self.model_active() => {
-                            let a = self.image_area();
-                            self.view.actual_size_at(((a.right - a.left) / 2.0) as f64, ((a.bottom - a.top) / 2.0) as f64);
-                            self.after_zoom();
-                        }
-                        VK_OEM_PLUS | VK_ADD if ctrl => self.act(Tool::ZoomIn),
-                        VK_OEM_MINUS | VK_SUBTRACT if ctrl => self.act(Tool::ZoomOut),
-                        VK_OEM_COMMA if ctrl => self.open_page(),
-                        VK_O if ctrl && shift => self.open_folder_dialog(),
-                        VK_O if ctrl => self.open_dialog(),
-                        VK_E if ctrl && shift => self.reveal(),
-                        VK_E if ctrl => self.toggle_explorer(),
-                        VK_E if !shift && self.can_edit() => self.begin_edit(),
-                        VK_I if ctrl => self.toggle_info(),
-                        VK_T if ctrl && shift => self.toggle_strip(),
-                        VK_C if ctrl && shift => self.copy_path(),
-                        VK_C if ctrl => {
-                            // Text selected on a document is what Ctrl+C copies; else the picture, as before.
-                            if !(self.doc_has_selection() && self.copy_doc_text()) {
-                                self.copy_image();
-                            }
-                        }
-                        VK_A if ctrl && self.doc_select_all() => {}
-                        VK_R if ctrl => self.rotate_preview(!shift),
-                        VK_P if ctrl && !shift => self.print_current(),
-                        VK_S if ctrl => {
-                            self.save_rotation();
-                            self.save_info_edits();
-                        }
-                        VK_DELETE => self.confirm_delete(true),
-                        VK_F2 => self.begin_rename(true),
-                        VK_UP | VK_DOWN if self.explorer_shown() => {
-                            self.explorer_arrow(vk);
-                        }
-                        VK_RETURN if self.explorer_shown() => {
-                            if !self.explorer_enter() {
-                                return None;
-                            }
-                        }
-                        VK_APPS => {
-                            let v = self.viewport();
-                            self.open_context_menu((v.left + v.right) / 2.0, (v.top + v.bottom) / 2.0);
-                        }
-                        _ => return None,
-                    }
-                    Some(LRESULT(0))
-                }
+                WM_KEYDOWN => self.key_down(VIRTUAL_KEY(wp.0 as u16), false),
                 WM_TIMER => {
                     match wp.0 {
                         TIMER_UPGRADE => self.upgrade(),
@@ -1863,6 +1915,7 @@ impl App {
                     self.for_bands(|a| a.on_decoded());
                     Some(LRESULT(0))
                 }
+                WM_CHAR if keys::ate_char() => Some(LRESULT(0)),
                 WM_CHAR => {
                     if self.picker_live() {
                         self.picker_char(wp.0 as u16);
@@ -1906,28 +1959,12 @@ impl App {
                     self.text_menubar_click(k);
                     Some(LRESULT(0))
                 }
-                // Alt+P, as Explorer's preview pane: closes the preview (the explorer takes the window) or opens it.
-                WM_SYSKEYDOWN if self.dialog.is_none() && self.menu.is_none() && !self.page_open() && VIRTUAL_KEY(wp.0 as u16) == VK_P && (self.explorer_shown() || self.viewer.current.is_some()) => {
-                    self.toggle_preview();
-                    Some(LRESULT(0))
-                }
-                WM_SYSKEYDOWN if self.dialog.is_none() && self.menu.is_none() && self.explorer_shown() && self.explorer.focused => {
-                    let vk = VIRTUAL_KEY(wp.0 as u16);
-                    let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
-                    match vk {
-                        // Ctrl+Alt+arrow (should it come as a system key): split the front tab off that way.
-                        VK_LEFT if ctrl => self.split_front_tab(super::panes::Side::Left),
-                        VK_RIGHT if ctrl => self.split_front_tab(super::panes::Side::Right),
-                        VK_UP if ctrl => self.split_front_tab(super::panes::Side::Top),
-                        VK_DOWN if ctrl => self.split_front_tab(super::panes::Side::Bottom),
-                        VK_LEFT => self.explorer_back(),
-                        VK_RIGHT => self.explorer_forward(),
-                        VK_UP => self.explorer_up(),
-                        VK_0 => self.explorer_colour(None),
-                        _ if (VK_1.0..=VK_7.0).contains(&vk.0) => self.explorer_colour(Some((vk.0 - VK_1.0) as u8)),
-                        _ => return None,
-                    }
-                    Some(LRESULT(0))
+                // A command with Alt (Alt+P the preview, Alt+Left back) runs from wherever the keyboard is, but a menu or a
+                // popup over the window has it first.
+                WM_SYSKEYDOWN if self.menu.is_none() && self.dialog.is_none() && self.palette.is_none() && self.batch.is_none() && !self.picker_live() && Chord::now(VIRTUAL_KEY(wp.0 as u16)).used() => {
+                    let r = self.key_down(VIRTUAL_KEY(wp.0 as u16), true);
+                    keys::eat_char(r.is_some());
+                    r
                 }
                 WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION => {
                     self.place_ime();

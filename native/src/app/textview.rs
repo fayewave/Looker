@@ -2085,14 +2085,20 @@ impl App {
         }
     }
 
-    /// Ctrl+=, Ctrl+- and Ctrl+0 over a text file size its text (the still under it isn't shown).
-    pub(super) fn text_zoom_key(&mut self, vk: VIRTUAL_KEY) -> bool {
+    /// The zoom keys over a text file size its text (the still under it isn't shown).
+    pub(super) fn text_zoom_key(&mut self, k: Chord) -> bool {
+        match [Cmd::ZoomIn, Cmd::ZoomOut, Cmd::Fit].into_iter().find(|c| k.is(*c)) {
+            Some(c) => self.text_zoom(c),
+            None => false,
+        }
+    }
+
+    fn text_zoom(&mut self, by: Cmd) -> bool {
         let Some(tv) = self.text.cur_mut().filter(|_| self.placeholder.is_none()) else { return false };
-        tv.size = match vk {
-            VK_OEM_PLUS | VK_ADD => (tv.size + 2.0).min(SIZE_MAX),
-            VK_OEM_MINUS | VK_SUBTRACT => (tv.size - 2.0).max(SIZE_MIN),
-            VK_0 | VK_NUMPAD0 => tv.font.px,
-            _ => return false,
+        tv.size = match by {
+            Cmd::ZoomIn => (tv.size + 2.0).min(SIZE_MAX),
+            Cmd::ZoomOut => (tv.size - 2.0).max(SIZE_MIN),
+            _ => tv.font.px,
         };
         self.invalidate();
         true
@@ -2220,14 +2226,14 @@ impl App {
             item(TextAct::Delete, 0xE74D, "Delete", Some("Del"), sel && !ro),
             Entry::Separator,
             item(TextAct::SelectAll, 0xE8B3, "Select all", Some("Ctrl+A"), true),
-            item(TextAct::TimeDate, 0xEC92, "Time/Date", Some("F5"), !ro),
+            item(TextAct::TimeDate, 0xEC92, "Time/Date", accel(Cmd::TimeDate), !ro),
             Entry::Separator,
-            item(TextAct::Find, 0xE721, "Find", Some("Ctrl+F"), true),
-            item(TextAct::Replace, 0xF804, "Replace", Some("Ctrl+H"), !ro),
-            item(TextAct::GoTo, 0xE8FD, "Go to line", Some("Ctrl+G"), true),
+            item(TextAct::Find, 0xE721, "Find", accel(Cmd::Find), true),
+            item(TextAct::Replace, 0xF804, "Replace", accel(Cmd::Replace), !ro),
+            item(TextAct::GoTo, 0xE8FD, "Go to line", accel(Cmd::GoToLine), true),
             Entry::Separator,
             Entry::Item(ui::MenuItem { locked: false, icon: None, tint: None, action: menus::Action::Text(TextAct::Wrap), glyph: Some(0xE7FD), label: "Word wrap".into(), accel: None, check: Some(wrap), enabled: true, current: false }),
-            item(TextAct::SaveAs, 0xE792, "Save as", Some("Ctrl+Shift+S"), true),
+            item(TextAct::SaveAs, 0xE792, "Save as", accel(Cmd::SaveAs), true),
         ]);
         let Some(g) = &self.gfx else { return };
         self.menu = Some((menus::MenuKind::Text, ui::Menu::open(g, e, x, y, self.menu_bounds())));
@@ -2252,15 +2258,15 @@ impl App {
             TextAct::FindNext => return self.text_find(true),
             TextAct::FindPrev => return self.text_find(false),
             TextAct::ZoomIn => {
-                self.text_zoom_key(VK_OEM_PLUS);
+                self.text_zoom(Cmd::ZoomIn);
                 return;
             }
             TextAct::ZoomOut => {
-                self.text_zoom_key(VK_OEM_MINUS);
+                self.text_zoom(Cmd::ZoomOut);
                 return;
             }
             TextAct::ZoomReset => {
-                self.text_zoom_key(VK_0);
+                self.text_zoom(Cmd::Fit);
                 return;
             }
             TextAct::StatusBar | TextAct::LineNumbers | TextAct::Spell | TextAct::Autocorrect | TextAct::Markdown => {
@@ -2590,7 +2596,7 @@ impl App {
         // Changed on disk since it was read: the first Ctrl+S warns, the second overwrites.
         if tv.disk_changed && !tv.overwrite_armed {
             tv.overwrite_armed = true;
-            self.show_toast(format!("{name} changed on disk since it was opened. Ctrl+S again to overwrite it"), false);
+            self.show_toast(format!("{name} changed on disk since it was opened. Save again to overwrite it"), false);
             return false;
         }
         let path = tv.path.clone();
@@ -2692,35 +2698,41 @@ impl App {
 
     /// A key while the view (or its find bar) has the keyboard. It keeps them all (a letter's character follows as
     /// WM_CHAR) but the function keys it doesn't use.
-    pub(super) fn text_key(&mut self, vk: VIRTUAL_KEY, shift: bool, ctrl: bool) -> bool {
+    pub(super) fn text_key(&mut self, k: Chord, vk: VIRTUAL_KEY, sys: bool) -> bool {
+        let (shift, ctrl) = (k.shift, k.ctrl);
         let focus = self.text.cur().map_or(Focus::None, |tv| tv.focus);
-        let alt = unsafe { GetKeyState(VK_MENU.0 as i32) < 0 };
         // Everywhere in the view.
         match vk {
-            VK_N | VK_T if ctrl => return self.with_key(|a| a.text_new_tab()),
-            VK_O if ctrl => return self.with_key(|a| a.text_open_dialog()),
-            VK_W if ctrl => return self.with_key(|a| a.text_close_tab(a.text.active)),
-            VK_P if ctrl => return self.with_key(|a| a.text_print()),
-            VK_S if ctrl && alt => return self.with_key(|a| a.text_save_all()),
-            VK_TAB if ctrl => {
+            // (A key that types a character is the text's, whatever has it elsewhere.)
+            _ if k.types() => {}
+            _ if k.is(Cmd::TextNew) || k.is(Cmd::NewTab) => return self.with_key(|a| a.text_new_tab()),
+            _ if k.is(Cmd::OpenFile) => return self.with_key(|a| a.text_open_dialog()),
+            _ if k.is(Cmd::CloseTab) => return self.with_key(|a| a.text_close_tab(a.text.active)),
+            _ if k.is(Cmd::Print) => return self.with_key(|a| a.text_print()),
+            _ if k.is(Cmd::SaveAll) => return self.with_key(|a| a.text_save_all()),
+            _ if k.is(Cmd::NextTab) || k.is(Cmd::PrevTab) => {
                 let n = self.text.docs.len();
                 if n > 1 {
-                    let i = if shift { (self.text.active + n - 1) % n } else { (self.text.active + 1) % n };
+                    let i = if k.is(Cmd::PrevTab) { (self.text.active + n - 1) % n } else { (self.text.active + 1) % n };
                     self.text_select_tab(i);
                 }
                 return true;
             }
-            VK_F if ctrl => return self.with_key(|a| a.text_open_bar(BarMode::Find)),
-            VK_H if ctrl => return self.with_key(|a| a.text_action(TextAct::Replace)),
-            VK_G if ctrl => return self.with_key(|a| a.text_open_bar(BarMode::GoTo)),
-            VK_F3 => return self.with_key(|a| a.text_find(!shift)),
-            VK_S if ctrl && shift => return self.with_key(|a| {
+            _ if k.is(Cmd::Find) => return self.with_key(|a| a.text_open_bar(BarMode::Find)),
+            _ if k.is(Cmd::Replace) => return self.with_key(|a| a.text_action(TextAct::Replace)),
+            _ if k.is(Cmd::GoToLine) => return self.with_key(|a| a.text_open_bar(BarMode::GoTo)),
+            _ if k.is(Cmd::FindNext) => return self.with_key(|a| a.text_find(true)),
+            _ if k.is(Cmd::FindPrev) => return self.with_key(|a| a.text_find(false)),
+            _ if k.is(Cmd::SaveAs) => return self.with_key(|a| {
                 a.text_save_as();
             }),
-            VK_S if ctrl => return self.with_key(|a| {
+            _ if k.is(Cmd::Save) => return self.with_key(|a| {
                 a.text_save();
             }),
-            VK_OEM_PLUS | VK_ADD | VK_OEM_MINUS | VK_SUBTRACT | VK_0 | VK_NUMPAD0 if ctrl => return self.text_zoom_key(vk),
+            _ if k.is(Cmd::ZoomIn) || k.is(Cmd::ZoomOut) || k.is(Cmd::Fit) => return self.text_zoom_key(k),
+            _ if k.is(Cmd::TimeDate) && !matches!(focus, Focus::Find | Focus::Replace | Focus::GoTo) => return self.with_key(|a| a.text_action(TextAct::TimeDate)),
+            // The rest are the text's own: none with Alt.
+            _ if sys => return false,
             VK_ESCAPE => {
                 if self.text.cur().is_some_and(|tv| tv.bar.is_some()) {
                     self.text_close_bar();
@@ -2733,10 +2745,6 @@ impl App {
         }
         if matches!(focus, Focus::Find | Focus::Replace | Focus::GoTo) {
             return self.text_bar_key(vk, shift, ctrl, focus);
-        }
-        if vk == VK_F5 {
-            self.text_action(TextAct::TimeDate);
-            return true;
         }
         if (VK_F1.0..=VK_F24.0).contains(&vk.0) {
             return false;

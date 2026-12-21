@@ -995,105 +995,98 @@ impl App {
     }
 
     /// A key for the video; false when it isn't one (or no video is up).
-    pub(super) fn video_key(&mut self, vk: VIRTUAL_KEY, shift: bool, ctrl: bool) -> bool {
-        if ctrl || !self.video_shown() {
+    pub(super) fn video_key(&mut self, k: Chord) -> bool {
+        if !self.video_shown() {
             return false;
         }
         let explorer = self.explorer_shown();
-        match vk {
-            VK_M => {
-                self.toggle_mute();
-                self.show_video_toast(if self.video_muted() { "Muted" } else { "Sound on" });
+        let open = self.player().is_some();
+        let jump = if k.is(Cmd::JumpBack) { Some(-JUMP_US) } else { k.is(Cmd::JumpForward).then_some(JUMP_US) };
+        if k.is(Cmd::Mute) {
+            self.toggle_mute();
+            self.show_video_toast(if self.video_muted() { "Muted" } else { "Sound on" });
+        } else if k.is(Cmd::VolumeUp) || k.is(Cmd::VolumeDown) {
+            // The arrows go through the file list while there is one.
+            if explorer && matches!(VIRTUAL_KEY(k.vk), VK_UP | VK_DOWN) && !k.ctrl && !k.alt {
+                return false;
             }
-            VK_UP if !explorer => self.video_volume_by(0.05),
-            VK_DOWN if !explorer => self.video_volume_by(-0.05),
-            VK_SPACE if self.player().is_some() => self.video_click(),
-            // VLC's: G earlier, H later, V the next subtitle track.
-            VK_G if self.player().is_some() => self.subtitle_delay(-1),
-            VK_H if self.player().is_some() => self.subtitle_delay(1),
-            VK_V if self.player().is_some() => self.cycle_subtitles(),
-            // VLC's: Shift+N the next chapter, Shift+P the previous.
-            VK_N if shift && self.player_ref().is_some_and(|p| !p.chapters().is_empty()) => self.step_chapter(false),
-            VK_P if shift && self.player_ref().is_some_and(|p| !p.chapters().is_empty()) => self.step_chapter(true),
-            _ => {
-                let Some(p) = self.player() else {
-                    // Not open yet: the keys that would act on it are still taken, not passed to the photo keys.
-                    return matches!(vk, VK_SPACE | VK_K | VK_L | VK_J | VK_OEM_COMMA | VK_OEM_PERIOD) || (shift && matches!(vk, VK_LEFT | VK_RIGHT));
-                };
-                let mut toast = None;
+            self.video_volume_by(if k.is(Cmd::VolumeUp) { 0.05 } else { -0.05 });
+        } else if !open {
+            // Not open yet: the keys that would act on it are still taken, not passed to the photo keys.
+            return jump.is_some() || [Cmd::PlayPause, Cmd::Pause, Cmd::Faster, Cmd::Reverse, Cmd::PrevFrame, Cmd::NextFrame].iter().any(|c| k.is(*c));
+        } else if k.is(Cmd::PlayPause) {
+            self.video_click();
+        } else if k.is(Cmd::SubEarlier) {
+            // VLC's keys by default: G earlier, H later, V the next subtitle track.
+            self.subtitle_delay(-1);
+        } else if k.is(Cmd::SubLater) {
+            self.subtitle_delay(1);
+        } else if k.is(Cmd::NextSubtitles) {
+            self.cycle_subtitles();
+        } else if (k.is(Cmd::NextChapter) || k.is(Cmd::PrevChapter)) && self.player_ref().is_some_and(|p| !p.chapters().is_empty()) {
+            self.step_chapter(k.is(Cmd::PrevChapter));
+        } else if let Some(p) = self.player() {
+            let mut toast = None;
+            if let Some(by) = jump {
+                let t = p.position() + by;
+                p.seek(t, true);
+            } else if p.is_audio() {
                 // Sound only: no speeds or pictures to step; J and L jump back and forward.
-                if p.is_audio() {
-                    match vk {
-                        VK_K => p.set_playing(false),
-                        VK_L if !p.playing() => p.set_playing(true),
-                        VK_L | VK_J => {
-                            let t = p.position() + if vk == VK_L { JUMP_US } else { -JUMP_US };
-                            p.seek(t, true);
-                        }
-                        VK_LEFT | VK_RIGHT if shift => {
-                            let t = p.position() + if vk == VK_RIGHT { JUMP_US } else { -JUMP_US };
-                            p.seek(t, true);
-                        }
-                        _ => return false,
-                    }
-                    self.invalidate();
-                    return true;
+                if k.is(Cmd::Pause) {
+                    p.set_playing(false);
+                } else if k.is(Cmd::Faster) && !p.playing() {
+                    p.set_playing(true);
+                } else if k.is(Cmd::Faster) || k.is(Cmd::Reverse) {
+                    let t = p.position() + if k.is(Cmd::Faster) { JUMP_US } else { -JUMP_US };
+                    p.seek(t, true);
+                } else {
+                    return false;
                 }
-                match vk {
-                    VK_K => {
-                        p.set_playing(false);
+            } else if k.is(Cmd::Pause) {
+                p.set_playing(false);
+                p.set_speed(1.0);
+            } else if k.is(Cmd::Faster) {
+                // Backwards, it slows down, then plays forwards at 1x.
+                if p.reverse() {
+                    if p.speed() > 1.0 {
+                        let s = p.speed() / 2.0;
+                        p.play_reverse(s);
+                        toast = Some(reverse_text(s));
+                    } else {
                         p.set_speed(1.0);
+                        p.set_playing(true);
                     }
-                    // Backwards, L slows down, then plays forwards at 1x.
-                    VK_L if p.reverse() => {
-                        if p.speed() > 1.0 {
-                            let s = p.speed() / 2.0;
-                            p.play_reverse(s);
-                            toast = Some(reverse_text(s));
-                        } else {
-                            p.set_speed(1.0);
-                            p.set_playing(true);
-                        }
-                    }
-                    VK_L => {
-                        if !p.playing() {
-                            p.set_speed(1.0);
-                            p.set_playing(true);
-                        } else {
-                            let s = if p.speed() < 1.0 { 1.0 } else { (p.speed() * 2.0).min(4.0) };
-                            p.set_speed(s);
-                            toast = Some(speed_text(s));
-                        }
-                    }
-                    // J plays backwards (again: 2x, 4x); played forwards faster than 1x, it slows down first.
-                    VK_J => {
-                        if p.reverse() {
-                            let s = (p.speed() * 2.0).min(4.0);
-                            p.play_reverse(s);
-                            toast = Some(reverse_text(s));
-                        } else if p.playing() && p.speed() > 1.0 {
-                            let s = (p.speed() / 2.0).max(1.0);
-                            p.set_speed(s);
-                            toast = Some(speed_text(s));
-                        } else {
-                            p.play_reverse(1.0);
-                            toast = Some(reverse_text(1.0));
-                        }
-                    }
-                    // Said as the volume is.
-                    VK_OEM_PERIOD | VK_OEM_COMMA => {
-                        self.step_video(vk == VK_OEM_PERIOD);
-                        return true;
-                    }
-                    VK_LEFT | VK_RIGHT if shift => {
-                        let t = p.position() + if vk == VK_RIGHT { JUMP_US } else { -JUMP_US };
-                        p.seek(t, true);
-                    }
-                    _ => return false,
+                } else if !p.playing() {
+                    p.set_speed(1.0);
+                    p.set_playing(true);
+                } else {
+                    let s = if p.speed() < 1.0 { 1.0 } else { (p.speed() * 2.0).min(4.0) };
+                    p.set_speed(s);
+                    toast = Some(speed_text(s));
                 }
-                if let Some(t) = toast {
-                    self.show_video_toast(t);
+            } else if k.is(Cmd::Reverse) {
+                // Plays backwards (again: 2x, 4x); played forwards faster than 1x, it slows down first.
+                if p.reverse() {
+                    let s = (p.speed() * 2.0).min(4.0);
+                    p.play_reverse(s);
+                    toast = Some(reverse_text(s));
+                } else if p.playing() && p.speed() > 1.0 {
+                    let s = (p.speed() / 2.0).max(1.0);
+                    p.set_speed(s);
+                    toast = Some(speed_text(s));
+                } else {
+                    p.play_reverse(1.0);
+                    toast = Some(reverse_text(1.0));
                 }
+            } else if k.is(Cmd::NextFrame) || k.is(Cmd::PrevFrame) {
+                // Said as the volume is.
+                self.step_video(k.is(Cmd::NextFrame));
+                return true;
+            } else {
+                return false;
+            }
+            if let Some(t) = toast {
+                self.show_video_toast(t);
             }
         }
         self.invalidate();

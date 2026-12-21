@@ -607,7 +607,8 @@ impl App {
         e.p.crop = e.full();
         e.start = e.snap_now();
         self.edit = Some(e);
-        self.a11y_say("Edit mode. Tab moves through the panel; Ctrl+Z undoes, hold backslash to see the photo before; Enter saves a copy, Esc cancels.");
+        let hint = |c: Cmd, what: &str| crate::keys::accel(c).map(|k| format!("{k} {what}; ")).unwrap_or_default();
+        self.a11y_say(&format!("Edit mode. Tab moves through the panel; {}{}Enter saves a copy, Esc cancels.", hint(Cmd::Undo, "undoes"), hint(Cmd::EditBefore, "held shows the photo before")));
         self.invalidate();
     }
 
@@ -1519,8 +1520,8 @@ impl App {
                 Some(LRESULT(0))
             }
             WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MOUSEHWHEEL | WM_XBUTTONDOWN | WM_XBUTTONUP => Some(LRESULT(0)),
-            WM_KEYUP => {
-                if VIRTUAL_KEY(wp.0 as u16) == VK_OEM_5 {
+            WM_KEYUP | WM_SYSKEYUP => {
+                if self.edit.as_ref().is_some_and(|e| e.before_key) && Cmd::EditBefore.key().is_some_and(|b| b.vk == Chord::now(VIRTUAL_KEY(wp.0 as u16)).vk) {
                     let held = self.pressed == Some(Hit::EditBefore);
                     if let Some(e) = &mut self.edit {
                         e.before_key = false;
@@ -1531,10 +1532,16 @@ impl App {
                 }
                 None
             }
-            WM_KEYDOWN => {
+            // With Alt only the editor's own commands are its keys (and the window's others wait until it closes).
+            WM_SYSKEYDOWN if !EDIT_KEYS.iter().any(|c| Chord::now(VIRTUAL_KEY(wp.0 as u16)).is(*c)) => {
+                let k = Chord::now(VIRTUAL_KEY(wp.0 as u16));
+                (k.used() && !k.is(Cmd::Palette) && !k.is(Cmd::Fullscreen)).then_some(LRESULT(0))
+            }
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let vk = VIRTUAL_KEY(wp.0 as u16);
+                let k = Chord::now(vk);
+                crate::keys::eat_char(msg == WM_SYSKEYDOWN);
                 let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
-                let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
                 let focus = self.edit.as_ref().and_then(|e| e.focus);
                 let before = self.edit.as_ref().map(Edit::snap_now)?;
                 // What the key changed is one undo step with the same key's changes just before it.
@@ -1542,17 +1549,20 @@ impl App {
                 match vk {
                     VK_ESCAPE => self.cancel_edit(),
                     // \ held shows the photo as it was (its tone and colour; the crop stays).
-                    VK_OEM_5 => {
+                    _ if k.is(Cmd::EditBefore) => {
                         if let Some(e) = &mut self.edit {
                             e.before_key = true;
                             e.before = true;
                         }
                         self.invalidate();
                     }
-                    VK_Z if ctrl => self.edit_undo(shift),
-                    VK_Y if ctrl => self.edit_undo(true),
-                    VK_C if ctrl && shift => self.edit_copy(),
-                    VK_V if ctrl && shift => self.edit_paste(),
+                    _ if k.is(Cmd::Undo) => self.edit_undo(false),
+                    _ if k.is(Cmd::Redo) => self.edit_undo(true),
+                    _ if k.is(Cmd::EditCopy) => self.edit_copy(),
+                    _ if k.is(Cmd::EditPaste) => self.edit_paste(),
+                    // Saves over the photo, as elsewhere.
+                    _ if k.is(Cmd::Save) => self.edit_save(false),
+                    _ if k.is(Cmd::Fullscreen) || k.is(Cmd::Palette) => return None,
                     VK_DELETE | VK_BACK if focus == Some(Hit::EditCurve) => {
                         if let Some(e) = &mut self.edit {
                             let ch = e.curve_ch as usize;
@@ -1658,9 +1668,6 @@ impl App {
                         _ if vk == VK_RETURN => self.edit_save(true),
                         _ => {}
                     },
-                    // Ctrl+S saves over the photo, as elsewhere.
-                    VK_S if ctrl => self.edit_save(false),
-                    VK_F11 => return None,
                     _ => {}
                 }
                 if let (Some(g), Some(e)) = (group, &mut self.edit) {
@@ -1676,6 +1683,9 @@ impl App {
         }
     }
 }
+
+/// The commands edit mode has keys for (keys.rs).
+const EDIT_KEYS: [Cmd; 6] = [Cmd::EditBefore, Cmd::EditCopy, Cmd::EditPaste, Cmd::Undo, Cmd::Redo, Cmd::Save];
 
 /// Whether a file is the kind edit mode can take (a still picture; an animation turns out not to be once open).
 pub(super) fn editable_format(path: &std::path::Path) -> bool {

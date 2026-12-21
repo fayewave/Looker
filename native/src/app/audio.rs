@@ -902,20 +902,21 @@ impl App {
         vec![menus::check(menus::Action::AudioGraph(0), "Waveform", on && !spectrum), menus::check(menus::Action::AudioGraph(1), "Spectrogram", on && spectrum)]
     }
 
-    /// The waveform's keys: Escape drops the region; Ctrl+plus/minus zoom about the playhead, Ctrl+0 shows it all.
-    pub(super) fn audio_key(&mut self, vk: VIRTUAL_KEY, ctrl: bool) -> bool {
+    /// The waveform's keys: Escape drops the region; the zoom keys zoom about the playhead, Fit shows it all.
+    pub(super) fn audio_key(&mut self, vk: VIRTUAL_KEY) -> bool {
         if !self.audio_shown() || !self.settings.audio_graph {
             return false;
         }
+        let k = Chord::now(vk);
         match vk {
             VK_ESCAPE if self.player_ref().and_then(Engine::audio_ref).is_some_and(|p| p.region().is_some()) => {
                 self.audio_clear_region();
             }
-            VK_OEM_PLUS | VK_ADD | VK_OEM_MINUS | VK_SUBTRACT if ctrl => {
+            _ if k.is(Cmd::ZoomIn) || k.is(Cmd::ZoomOut) => {
                 let at = self.player_ref().and_then(Engine::audio_ref).map_or(0.0, |p| p.position_frame() as f64);
-                self.audio_zoom(if matches!(vk, VK_OEM_PLUS | VK_ADD) { 0.5 } else { 2.0 }, at);
+                self.audio_zoom(if k.is(Cmd::ZoomIn) { 0.5 } else { 2.0 }, at);
             }
-            VK_0 if ctrl => self.audio_zoom_fit(),
+            _ if k.is(Cmd::Fit) => self.audio_zoom_fit(),
             _ => return false,
         }
         true

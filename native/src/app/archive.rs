@@ -1024,8 +1024,8 @@ impl App {
         e.push(menus::item(menus::Action::ArchiveExtractTo, 0xE8DE, if all { "Extract all to\u{2026}" } else { "Extract to\u{2026}" }, None, !busy));
         e.push(ui::Entry::Separator);
         let copy = if n > 1 { format!("Copy {n} items") } else { "Copy".to_string() };
-        e.push(menus::item(menus::Action::ArchiveCopy, 0xE8C8, &copy, Some("Ctrl+C"), !all));
-        e.push(menus::item(menus::Action::ArchiveSelectAll, 0xE8B3, "Select all", Some("Ctrl+A"), true));
+        e.push(menus::item(menus::Action::ArchiveCopy, 0xE8C8, &copy, accel(Cmd::Copy), !all));
+        e.push(menus::item(menus::Action::ArchiveSelectAll, 0xE8B3, "Select all", accel(Cmd::SelectAll), true));
         let Some(g) = &self.gfx else { return };
         self.menu = Some((menus::MenuKind::Archive, ui::Menu::open(g, e, x, y, self.menu_bounds())));
         self.hide_tooltip();
@@ -1091,15 +1091,20 @@ impl App {
 
     /// Keys while an archive shows: ↑/↓ move (Shift extends), Enter goes into a folder, Backspace goes up,
     /// Alt+←/→ back and forward, Ctrl+A selects all.
-    pub(super) fn archive_key(&mut self, vk: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
+    pub(super) fn archive_key(&mut self, vk: VIRTUAL_KEY, shift: bool) -> bool {
         if !self.archive_shown() || self.page_open() || self.menu.is_some() || self.explorer.focused || !self.archive.as_ref().is_some_and(|a| a.focused) {
+            return false;
+        }
+        let k = Chord::now(vk);
+        // With Alt, only what was given such a key.
+        if k.alt && ![Cmd::SelectAll, Cmd::Up, Cmd::Copy].iter().any(|c| k.is(*c)) {
             return false;
         }
         let geo = self.archive_geom();
         let Some(a) = self.archive.as_mut() else { return false };
         let n = a.rows.len();
         match vk {
-            VK_A if ctrl => {
+            _ if k.is(Cmd::SelectAll) => {
                 a.selected = (0..n).collect();
             }
             VK_UP | VK_DOWN if n > 0 => {
@@ -1124,11 +1129,11 @@ impl App {
                     a.go(e.path);
                 }
             }
-            VK_BACK => {
+            _ if k.is(Cmd::Up) => {
                 self.archive_up();
                 return true;
             }
-            VK_C if ctrl => {
+            _ if k.is(Cmd::Copy) => {
                 self.archive_copy();
                 return true;
             }

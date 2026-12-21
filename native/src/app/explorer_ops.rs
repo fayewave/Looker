@@ -271,7 +271,7 @@ impl App {
         }
         let folder = self.write_dest().is_some();
         let e = vec![
-            item(Action::NewFolder, 0xE8F4, "Folder", Some("Ctrl+Shift+N"), folder),
+            item(Action::NewFolder, 0xE8F4, "Folder", accel(Cmd::NewFolder), folder),
             item(Action::NewTextFile, 0xE8A5, "Text document", None, folder),
         ];
         self.show_menu_below(MenuKind::NewItem, e, anchor);
@@ -549,7 +549,7 @@ impl App {
         let colours: Vec<Option<u8>> = paths.iter().map(|p| self.explorer.tags.get(p).colour).collect();
         let all = |c: u8| !colours.is_empty() && colours.iter().all(|&x| x == Some(c));
         vec![
-            item(Action::Favourite, if fav { 0xE735 } else { 0xE734 }, if fav { "Remove from favourites" } else { "Add to favourites" }, Some("Ctrl+D"), true),
+            item(Action::Favourite, if fav { 0xE735 } else { 0xE734 }, if fav { "Remove from favourites" } else { "Add to favourites" }, accel(Cmd::Favourite), true),
             Entry::Swatches(explorer::COLOURS.iter().enumerate().map(|(i, &(_, rgb_))| (Action::Colour(Some(i as u8)), rgb_, all(i as u8))).collect()),
         ]
     }
@@ -592,7 +592,7 @@ impl App {
             let open = if r.kind == Kind::Image { "Open" } else { "Preview" };
             let e = vec![
                 item(Action::Restore, 0xE7A7, "Restore", None, true),
-                item(Action::DeleteForever, 0xE74D, "Delete permanently\u{2026}", Some("Del"), true),
+                item(Action::DeleteForever, 0xE74D, "Delete permanently\u{2026}", accel(Cmd::Delete), true),
                 Entry::Separator,
                 item(Action::OpenItem, 0xE8A7, open, Some("Enter"), paths.len() == 1 && !r.is_folder()),
             ];
@@ -683,17 +683,17 @@ impl App {
         // Convert to ▸ (3.1.144.0): still pictures written again in another format beside themselves.
         e.extend(self.convert_entry(&paths));
         let drive = r.kind == Kind::Drive;
-        e.push(item(Action::Cut, 0xE8C6, "Cut", Some("Ctrl+X"), !drive));
-        e.push(item(Action::CopyFiles, 0xE8C8, "Copy", Some("Ctrl+C"), !drive));
+        e.push(item(Action::Cut, 0xE8C6, "Cut", accel(Cmd::Cut), !drive));
+        e.push(item(Action::CopyFiles, 0xE8C8, "Copy", accel(Cmd::Copy), !drive));
         if folder {
             e.push(item(Action::PasteInto, 0xE77F, "Paste into this folder", None, can_paste));
         } else {
-            e.push(item(Action::Paste, 0xE77F, "Paste", Some("Ctrl+V"), can_paste && self.explorer.folder().is_some()));
+            e.push(item(Action::Paste, 0xE77F, "Paste", accel(Cmd::Paste), can_paste && self.explorer.folder().is_some()));
         }
         e.push(Entry::Separator);
         let rename = if single { "Rename".to_string() } else { format!("Rename {n} items\u{2026}") };
-        e.push(item(Action::Rename, 0xE8AC, &rename, Some("F2"), !drive));
-        e.push(item(Action::Delete, 0xE74D, &if single { "Delete".to_string() } else { format!("Delete {n} items") }, Some("Del"), !drive));
+        e.push(item(Action::Rename, 0xE8AC, &rename, accel(Cmd::Rename), !drive));
+        e.push(item(Action::Delete, 0xE74D, &if single { "Delete".to_string() } else { format!("Delete {n} items") }, accel(Cmd::Delete), !drive));
         e.push(Entry::Separator);
         // Bookmark sits with the favourites star and the colours, as in a tab's menu.
         if folder {
@@ -726,22 +726,22 @@ impl App {
                 item(Action::RestoreAll, 0xE7A7, "Restore all items", None, any),
                 item(Action::EmptyBin, 0xE74D, "Empty Recycle Bin\u{2026}", None, any),
                 Entry::Separator,
-                item(Action::SelectAll, 0xE8B3, "Select all", Some("Ctrl+A"), any),
-                item(Action::Refresh, 0xE72C, "Refresh", Some("F5"), true),
+                item(Action::SelectAll, 0xE8B3, "Select all", accel(Cmd::SelectAll), any),
+                item(Action::Refresh, 0xE72C, "Refresh", accel(Cmd::Refresh), true),
             ];
         }
         let folder = self.explorer.folder().is_some();
         let undo = self.explorer.undo.last().map(|s| format!("Undo {}", s.what()));
         let redo = self.explorer.redo.last().map(|s| format!("Redo {}", s.what()));
         let mut e = vec![
-            item(Action::Undo, 0xE7A7, undo.as_deref().unwrap_or("Undo"), Some("Ctrl+Z"), undo.is_some()),
-            item(Action::Redo, 0xE7A6, redo.as_deref().unwrap_or("Redo"), Some("Ctrl+Y"), redo.is_some()),
+            item(Action::Undo, 0xE7A7, undo.as_deref().unwrap_or("Undo"), accel(Cmd::Undo), undo.is_some()),
+            item(Action::Redo, 0xE7A6, redo.as_deref().unwrap_or("Redo"), accel(Cmd::Redo), redo.is_some()),
             Entry::Separator,
-            item(Action::NewFolder, 0xE8F4, "New folder", Some("Ctrl+Shift+N"), folder),
-            item(Action::Paste, 0xE77F, "Paste", Some("Ctrl+V"), folder && clipboard_has_files()),
+            item(Action::NewFolder, 0xE8F4, "New folder", accel(Cmd::NewFolder), folder),
+            item(Action::Paste, 0xE77F, "Paste", accel(Cmd::Paste), folder && clipboard_has_files()),
             Entry::Separator,
-            item(Action::SelectAll, 0xE8B3, "Select all", Some("Ctrl+A"), !self.explorer.view.is_empty()),
-            item(Action::Refresh, 0xE72C, "Refresh", Some("F5"), true),
+            item(Action::SelectAll, 0xE8B3, "Select all", accel(Cmd::SelectAll), !self.explorer.view.is_empty()),
+            item(Action::Refresh, 0xE72C, "Refresh", accel(Cmd::Refresh), true),
         ];
         if self.explorer.folder().is_some_and(|f| crate::dvd::is_dvd(&f)) {
             e.push(Entry::Separator);
@@ -983,10 +983,10 @@ impl App {
     pub(super) fn tab_entries(&self, i: usize) -> Vec<Entry<Action>> {
         let n = self.explorer.tabs.len();
         let mut e = vec![
-            item(Action::NewTab, 0xE710, "New tab", Some("Ctrl+T"), true),
-            item(Action::CloseTab, 0xE711, "Close tab", Some("Ctrl+W"), n > 1 || self.dual_on()),
+            item(Action::NewTab, 0xE710, "New tab", accel(Cmd::NewTab), true),
+            item(Action::CloseTab, 0xE711, "Close tab", accel(Cmd::CloseTab), n > 1 || self.dual_on()),
             item(Action::CloseOtherTabs, 0xE711, "Close other tabs", None, n > 1),
-            item(Action::ReopenClosedTab, 0xE7A7, "Reopen closed tab", Some("Ctrl+Shift+T"), !self.explorer.closed_tabs.is_empty()),
+            item(Action::ReopenClosedTab, 0xE7A7, "Reopen closed tab", accel(Cmd::ReopenTab), !self.explorer.closed_tabs.is_empty()),
             item(Action::MoveTabToWindow, 0xE78B, "Move to new window", None, n > 1),
             Entry::Separator,
         ];
@@ -996,10 +996,10 @@ impl App {
         if (panes < super::panes::max_panes() || !crate::licence::pro()) && (n > 1 || panes == 1) {
             use super::panes::Side;
             // Hotkeys: Ctrl+Alt and the arrow towards the new pane.
-            e.push(item(Action::SplitTab(Side::Right), 0xF805, "Split right", Some("Ctrl+Alt+\u{2192}"), true));
-            e.push(item(Action::SplitTab(Side::Left), 0xF805, "Split left", Some("Ctrl+Alt+\u{2190}"), true));
-            e.push(item(Action::SplitTab(Side::Bottom), 0xF806, "Split down", Some("Ctrl+Alt+\u{2193}"), true));
-            e.push(item(Action::SplitTab(Side::Top), 0xF806, "Split up", Some("Ctrl+Alt+\u{2191}"), true));
+            e.push(item(Action::SplitTab(Side::Right), 0xF805, "Split right", accel(Cmd::SplitRight), true));
+            e.push(item(Action::SplitTab(Side::Left), 0xF805, "Split left", accel(Cmd::SplitLeft), true));
+            e.push(item(Action::SplitTab(Side::Bottom), 0xF806, "Split down", accel(Cmd::SplitDown), true));
+            e.push(item(Action::SplitTab(Side::Top), 0xF806, "Split up", accel(Cmd::SplitUp), true));
         }
         if self.dual_on() {
             e.push(item(Action::TabToOtherPane, 0xE8AB, "Move to next pane", None, true));
@@ -1022,8 +1022,8 @@ impl App {
     pub(super) fn text_tab_menu(&mut self, i: usize, x: f32, y: f32) {
         let n = self.text.docs.len();
         let e = vec![
-            item(Action::NewTab, 0xE710, "New tab", Some("Ctrl+T"), true),
-            item(Action::CloseTab, 0xE711, "Close tab", Some("Ctrl+W"), true),
+            item(Action::NewTab, 0xE710, "New tab", accel(Cmd::NewTab), true),
+            item(Action::CloseTab, 0xE711, "Close tab", accel(Cmd::CloseTab), true),
             item(Action::CloseOtherTabs, 0xE711, "Close other tabs", None, n > 1),
         ];
         self.show_menu(MenuKind::TextTab(i), e, x, y);

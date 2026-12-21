@@ -730,23 +730,23 @@ impl App {
         };
         if explorer {
             if self.explorer.history.can_back() {
-                add("Back", "Go", 0xE72B, Some("Alt+\u{2190}"), Extra::Back);
+                add("Back", "Go", 0xE72B, accel(Cmd::Back), Extra::Back);
             }
             if self.explorer.history.can_forward() {
-                add("Forward", "Go", 0xE72A, Some("Alt+\u{2192}"), Extra::Forward);
+                add("Forward", "Go", 0xE72A, accel(Cmd::Forward), Extra::Forward);
             }
-            add("Up a folder", "Go", 0xE74A, Some("Backspace"), Extra::Up);
-            add("Go to a folder\u{2026}", "Go", 0xE8DA, Some("Ctrl+L"), Extra::GoTo);
-            add("Find in this folder", "Go", 0xE721, Some("Ctrl+F"), Extra::Find);
+            add("Up a folder", "Go", 0xE74A, accel(Cmd::Up), Extra::Up);
+            add("Go to a folder\u{2026}", "Go", 0xE8DA, accel(Cmd::GoTo), Extra::GoTo);
+            add("Find in this folder", "Go", 0xE721, accel(Cmd::Find), Extra::Find);
         }
         let tools: [(Tool, &str, u16, Option<&str>); 7] = [
-            (Tool::Previous, "Previous file", 0xE76B, Some("\u{2190}")),
-            (Tool::Next, "Next file", 0xE76C, Some("\u{2192}")),
-            (Tool::ZoomIn, "Zoom in", 0xE8A3, Some("Ctrl++")),
-            (Tool::ZoomOut, "Zoom out", 0xE71F, Some("Ctrl+\u{2212}")),
-            (Tool::Fit, "Fit to window", 0xE9A6, Some("Ctrl+0")),
-            (Tool::Fullscreen, "Full screen", 0xE740, Some("F11")),
-            (Tool::ClosePreview, "Close the preview", 0xE90D, Some("Alt+P")),
+            (Tool::Previous, "Previous file", 0xE76B, accel(Cmd::PrevFile)),
+            (Tool::Next, "Next file", 0xE76C, accel(Cmd::NextFile)),
+            (Tool::ZoomIn, "Zoom in", 0xE8A3, accel(Cmd::ZoomIn)),
+            (Tool::ZoomOut, "Zoom out", 0xE71F, accel(Cmd::ZoomOut)),
+            (Tool::Fit, "Fit to window", 0xE9A6, accel(Cmd::Fit)),
+            (Tool::Fullscreen, "Full screen", 0xE740, accel(Cmd::Fullscreen)),
+            (Tool::ClosePreview, "Close the preview", 0xE90D, accel(Cmd::Preview)),
         ];
         for (t, label, glyph, accel) in tools {
             if file && self.tool_enabled(t) && (t != Tool::ClosePreview || self.preview_below()) {
@@ -754,10 +754,10 @@ impl App {
             }
         }
         if file {
-            add("Slideshow", "Viewer", 0xE786, Some("F5"), Extra::Slideshow);
+            add("Slideshow", "Viewer", 0xE786, accel(Cmd::Slideshow), Extra::Slideshow);
         }
-        add("Open a file\u{2026}", "Looker", 0xE8E5, Some("Ctrl+O"), Extra::OpenFile);
-        add("Open a folder\u{2026}", "Looker", 0xE838, Some("Ctrl+Shift+O"), Extra::OpenFolder);
+        add("Open a file\u{2026}", "Looker", 0xE8E5, accel(Cmd::OpenFile), Extra::OpenFile);
+        add("Open a folder\u{2026}", "Looker", 0xE838, accel(Cmd::OpenFolder), Extra::OpenFolder);
     }
 
     pub(super) fn palette_field(&mut self) -> Option<&mut TextField> {
@@ -852,7 +852,7 @@ impl App {
                     p.reveal = true;
                 }
             }
-            VK_P if ctrl && shift => self.close_palette(),
+            _ if Chord::now(vk).is(Cmd::Palette) => self.close_palette(),
             _ => {
                 self.field_key(vk, shift, ctrl);
             }

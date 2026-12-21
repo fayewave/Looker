@@ -169,6 +169,8 @@ pub(super) enum Section {
     Appearance,
     /// Looker Pro: what it adds, buying it, its key (app/pro.rs).
     Pro,
+    /// Every command's key, changeable (keybinds.rs).
+    Keybinds,
     /// The version, updates, the latest changes, links and licences (What's New's latest releases since the
     /// redesign).
     About,
@@ -180,7 +182,7 @@ impl Section {
     /// The sidebar's sections (the settings redesign, 2026-12-15: Advanced went into General, What's New into
     /// About). Looker Pro last, a card at the sidebar's foot.
     /// Explorer second, Viewer under it.
-    pub const ALL: [Section; 7] = [Section::General, Section::Explorer, Section::Viewer, Section::Appearance, Section::Video, Section::About, Section::Pro];
+    pub const ALL: [Section; 8] = [Section::General, Section::Explorer, Section::Viewer, Section::Appearance, Section::Video, Section::Keybinds, Section::About, Section::Pro];
 
     fn label(self) -> &'static str {
         match self {
@@ -189,6 +191,7 @@ impl Section {
             Section::Viewer => "Viewer",
             Section::Video => "Video and audio",
             Section::Appearance => "Appearance",
+            Section::Keybinds => "Keybinds",
             Section::Pro => "Looker Pro",
             Section::About => "About",
             Section::WhatsNew => "What's New",
@@ -203,6 +206,7 @@ impl Section {
             Section::Viewer => "How photos and other files behave once they're open.",
             Section::Video => "Playback, subtitles and sound for videos and music.",
             Section::Appearance => "Pick a theme and set how large text and controls are.",
+            Section::Keybinds => "Click a key and press the one you want instead. The × beside it turns it off.",
             Section::About => "",
             Section::WhatsNew => "Every release's changes, newest first.",
             Section::Pro => "",
@@ -216,6 +220,7 @@ impl Section {
             Section::Viewer => 0xE890,
             Section::Video => 0xE714,
             Section::Appearance => 0xE790,
+            Section::Keybinds => 0xE765,
             Section::Pro => 0xE734,
             Section::About => 0xE946,
             Section::WhatsNew => 0xE81C,
@@ -255,6 +260,8 @@ pub(super) mod link {
     /// Video and audio: add or remove the user's libdvdcss (copy-protected DVDs, dvdcss.rs).
     pub const DVDCSS_ADD: u8 = 20;
     pub const DVDCSS_REMOVE: u8 = 21;
+    /// Keybinds: every one back to its default.
+    pub const KEYS_RESET: u8 = 40;
     /// About: every release (What's New), and from there back to About.
     pub const WHATS_NEW: u8 = 22;
     pub const BACK: u8 = 23;
@@ -299,6 +306,9 @@ pub(super) struct Page {
     pub(super) cards: Vec<D2D_RECT_F>,
     /// What's New's measured cards, for the width and text size they were measured at.
     notes: Option<Notes>,
+    /// Keybinds: the command waiting for its key, and why the last key tried for one was no good.
+    pub(super) recording: Option<Cmd>,
+    pub(super) key_note: Option<(Cmd, String)>,
 }
 
 /// What's New's layout: each release's card height and its changes' wrapped heights, measured once for a width,
@@ -334,6 +344,8 @@ impl Page {
             preview: None,
             draft: None,
             cards: Vec::new(),
+            recording: None,
+            key_note: None,
             notes: None,
             find: crate::ui::TextField::new(crate::textedit::TextEdit::new("")),
             find_focus: false,
@@ -852,6 +864,8 @@ impl App {
             p.draft = None;
             if p.open {
                 p.open = false;
+                p.recording = None;
+                p.key_note = None;
                 p.thumb_drag = None;
                 p.shown.set([0.0], Instant::now());
                 self.close_menu();
@@ -874,6 +888,7 @@ impl App {
             Section::Viewer => self.page_viewer(g, rows, open),
             Section::Video => self.page_video(g, rows, open),
             Section::Appearance => self.page_appearance(g, rows, open),
+            Section::Keybinds => self.page_keybinds(g, rows, shown, open),
             Section::Pro => self.page_pro(g, rows, open),
             Section::About => self.page_about(g, rows, open),
             Section::WhatsNew => self.page_whats_new(g, rows, shown, usize::MAX),
@@ -977,6 +992,8 @@ impl App {
         if let Some(p) = &mut self.page {
             p.find.edit.clear();
             p.find_focus = false;
+            p.recording = None;
+            p.key_note = None;
         }
         // (No wave when Looker Pro's row is clicked: 2026-11-20. It plays when something else opens the page.)
         // One section gives way to another at once, with no fade (they faded out and in); coming
@@ -1421,6 +1438,7 @@ impl App {
                     shell_open("ms-settings:defaultapps");
                 }
             }
+            link::KEYS_RESET => self.confirm_keys_reset(),
             _ => self.confirm_reset(),
         }
     }
@@ -2169,7 +2187,7 @@ impl App {
     }
 
     /// A small text button at the right of a group's heading line (`Rows::heading`).
-    fn heading_link(&mut self, g: &Gfx, head: D2D_RECT_F, label: &str, id: Hit, open: bool) {
+    pub(super) fn heading_link(&mut self, g: &Gfx, head: D2D_RECT_F, label: &str, id: Hit, open: bool) {
         let h = 24.0;
         let bw = (g.measure(&wide(label), &g.fonts.body) + 20.0).ceil();
         let b = rect(g.snap(head.right - bw), g.snap((head.top + head.bottom - h) / 2.0), bw, h);

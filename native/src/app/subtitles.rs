@@ -377,8 +377,8 @@ impl App {
         e.push(ui::Entry::Separator);
         e.push(ui::Entry::Heading(subs::delay_text(v.subs.delay_us).replace("Subtitle delay", "Delay")));
         let item = |a: Action, label: &str, accel: Option<&'static str>, enabled: bool| ui::Entry::Item(ui::MenuItem { locked: false, icon: None, tint: None, action: a, glyph: None, label: label.into(), accel, check: None, enabled, current: false });
-        e.push(item(Action::SubDelay(-1), "Earlier", Some("G"), true));
-        e.push(item(Action::SubDelay(1), "Later", Some("H"), true));
+        e.push(item(Action::SubDelay(-1), "Earlier", accel(Cmd::SubEarlier), true));
+        e.push(item(Action::SubDelay(1), "Later", accel(Cmd::SubLater), true));
         e.push(item(Action::SubDelay(0), "Reset delay", None, v.subs.delay_us != 0));
         e.push(ui::Entry::Separator);
         e.push(ui::Entry::Heading("Style".into()));

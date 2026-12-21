@@ -501,7 +501,7 @@ impl App {
                 if h == Hit::VideoPlay {
                     let playing = self.player_ref().is_some_and(|p| p.playing());
                     i.name = if playing { "Pause".into() } else { "Play".into() };
-                    i.accel = "Space".into();
+                    i.accel = accel(Cmd::PlayPause).unwrap_or_default().into();
                 }
                 if h == Hit::VideoMute {
                     i.toggle = Some(self.settings.video_muted);
@@ -511,7 +511,7 @@ impl App {
             Hit::TextButton(_) | Hit::TextFoot(_) | Hit::TextTabNew | Hit::TextTabClose(_) => named(self, "Button"),
             Hit::ExplorerBack | Hit::ExplorerForward | Hit::ExplorerUp | Hit::ExplorerRefresh | Hit::ExplorerHistory | Hit::ExplorerBookmarks | Hit::ExplorerCollections | Hit::ExplorerGroup | Hit::ExplorerLayout | Hit::ExplorerPreview | Hit::ExplorerCommand(_) | Hit::TitleLogo | Hit::CrumbMore => named(self, "Button"),
             Hit::ExplorerSignIn => Info::button("Sign in"),
-            Hit::SideSettings => Info::button("Settings").help("Ctrl+,"),
+            Hit::SideSettings => Info::button("Settings").help(accel(Cmd::Settings).unwrap_or_default()),
             Hit::RailIcon(_) => named(self, "Section"),
             Hit::PageClose => Info::button("Close Settings").help("Esc"),
             // The welcome's buttons say what they draw; its dots and switch have no words of their own.
@@ -523,6 +523,14 @@ impl App {
             Hit::PageLink(super::page::link::BACK) => Info::button("Back to About"),
             Hit::FindBox => Info::edit("Search settings", self.page.as_ref().map(|p| p.find.edit.text()).unwrap_or_default()),
             Hit::FindClear => Info::button("Clear the search"),
+            Hit::KeyBox(i) | Hit::KeyOff(i) | Hit::KeyReset(i) => {
+                let cmd = Cmd::from_index(i)?;
+                match h {
+                    Hit::KeyBox(_) => Info { value: Some(accel(cmd).unwrap_or("Off").into()), ..Info::button(format!("Key for {}", cmd.label())) }.help("Press it, then the key you want"),
+                    Hit::KeyOff(_) => Info::button(format!("Turn off the key for {}", cmd.label())),
+                    _ => Info::button(format!("{}: back to {}", cmd.label(), cmd.default_key().text())),
+                }
+            }
             Hit::FindOpen(_) => Info::button(inside()),
             Hit::PageMapPage(i) => Info::button(format!("Page {}", i + 1)),
             Hit::PageLink(_) | Hit::PickerDone | Hit::PickerCancel | Hit::HomeFile | Hit::HomeFolder | Hit::RecentClear | Hit::DefaultHint | Hit::GetExtension | Hit::ArchiveBack | Hit::ArchiveForward | Hit::ArchiveUp | Hit::ArchiveExtractAll | Hit::ArchiveExtractTo | Hit::ArchiveCancel | Hit::AudioClear | Hit::RipCancel | Hit::ExtractCancel | Hit::PasteCancel | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::PathClear | Hit::ExplorerFilterClear | Hit::DialogFieldClear => {
@@ -713,11 +721,11 @@ impl App {
                 Info { value: Some(value), invoke: false, focusable: true, ..Info::new(UIA_PaneControlTypeId, "Tone curve") }
                     .help("Click the line to add a point, drag points, double-click one to take it out; Left and Right pick a point, Up and Down move it, Delete takes it out")
             }
-            Hit::EditCopy => Info { accel: "Ctrl+Shift+C".into(), ..Info::button("Copy edits") },
-            Hit::EditPaste => Info { accel: "Ctrl+Shift+V".into(), ..Info::button("Paste edits") },
-            Hit::EditUndo => Info { accel: "Ctrl+Z".into(), ..Info::button("Undo") },
-            Hit::EditRedo => Info { accel: "Ctrl+Y".into(), ..Info::button("Redo") },
-            Hit::EditBefore => Info { accel: "\\".into(), ..Info::button("Hold to see the photo before") },
+            Hit::EditCopy => Info { accel: accel(Cmd::EditCopy).unwrap_or_default().into(), ..Info::button("Copy edits") },
+            Hit::EditPaste => Info { accel: accel(Cmd::EditPaste).unwrap_or_default().into(), ..Info::button("Paste edits") },
+            Hit::EditUndo => Info { accel: accel(Cmd::Undo).unwrap_or_default().into(), ..Info::button("Undo") },
+            Hit::EditRedo => Info { accel: accel(Cmd::Redo).unwrap_or_default().into(), ..Info::button("Redo") },
+            Hit::EditBefore => Info { accel: accel(Cmd::EditBefore).unwrap_or_default().into(), ..Info::button("Hold to see the photo before") },
             Hit::EditReset | Hit::EditCancel | Hit::EditSave | Hit::EditSaveCopy => {
                 let name = match h {
                     Hit::EditReset => "Reset",
@@ -728,7 +736,7 @@ impl App {
                 let mut i = Info { focusable: true, ..Info::button(name) };
                 i.accel = match h {
                     Hit::EditCancel => "Esc",
-                    Hit::EditSave => "Ctrl+S",
+                    Hit::EditSave => accel(Cmd::Save).unwrap_or_default(),
                     Hit::EditSaveCopy => "Enter",
                     _ => "",
                 }
