@@ -2047,7 +2047,7 @@ impl App {
         // with no hits; a popup opening meanwhile ends it.
         let mut moving = false;
         if let Some((pp, at)) = self.explorer.popup_closing.take() {
-            let k = 1.0 - crate::motion::progress(at);
+            let k = 1.0 - crate::motion::popup(at);
             if k > 0.0 && self.explorer.path_edit.is_none() {
                 self.explorer.path_edit = Some(pp);
                 let n = self.hits.len();
@@ -2065,7 +2065,7 @@ impl App {
     /// The popup at `fade` (None: opening, from when it opened).
     fn draw_crumb_popup_at(&mut self, g: &Gfx, fade: Option<f32>) -> bool {
         let Some(pp) = &self.explorer.path_edit else { return false };
-        let e = fade.unwrap_or_else(|| crate::motion::progress(pp.opened));
+        let e = fade.unwrap_or_else(|| crate::motion::popup(pp.opened));
         let raised = theme::raised();
         let (ww, wh) = self.size_dip();
         let n = pp.shown.len();

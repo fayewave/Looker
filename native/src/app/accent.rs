@@ -220,7 +220,7 @@ impl App {
     /// dimmed, and goes the same way (VEIL's screenshot app's). True while it moves.
     pub(super) fn draw_accent_picker(&mut self, g: &Gfx, over: D2D_RECT_F) -> bool {
         let Some(p) = &self.accent_picker else { return false };
-        let ease = |at: Instant| if motion::enabled() { motion::ease_out(at.elapsed().as_secs_f32() / motion::EASE) } else { 1.0 };
+        let ease = |at: Instant| if motion::enabled() { motion::ease_out(at.elapsed().as_secs_f32() / motion::POPUP) } else { 1.0 };
         let e = match p.closing {
             Some(at) => 1.0 - ease(at),
             None => ease(p.opened),

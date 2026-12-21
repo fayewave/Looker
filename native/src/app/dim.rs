@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use super::App;
 use crate::gfx::{self, Gfx, rect};
-use crate::motion::Ease;
+use crate::motion::{Ease, POPUP};
 
 /// How dark the window goes behind a popup (black, at this opacity).
 const DIM: f32 = 0.5;
@@ -23,7 +23,7 @@ pub(super) struct Dim {
 
 impl Dim {
     pub fn new() -> Dim {
-        Dim { window: Ease::at([0.0]), over: Ease::at([0.0]), now: (0.0, 0.0) }
+        Dim { window: Ease::at([0.0]).over(POPUP), over: Ease::at([0.0]).over(POPUP), now: (0.0, 0.0) }
     }
 }
 

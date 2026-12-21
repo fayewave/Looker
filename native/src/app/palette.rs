@@ -1105,7 +1105,7 @@ impl App {
             }
             content.unwrap_or_else(|| self.palette_content(g, (card, field, list), live, field_hover, true))
         } else {
-            let e = if live { crate::motion::ease_out(t * OPEN / crate::motion::EASE) } else { 1.0 - crate::motion::ease_out(t) };
+            let e = if live { crate::motion::ease_out(t * OPEN / crate::motion::POPUP) } else { 1.0 - crate::motion::ease_out(t) };
             g.push_fade(e, 0.97 + 0.03 * e, (card.left + card.right) / 2.0, card.top);
             ui::modal_shadow(g, card, 10.0);
             g.fill_round(card, 10.0, rgb(raised.popup));

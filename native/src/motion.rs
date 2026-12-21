@@ -1,5 +1,5 @@
 //! The one motion rule, as VEIL's screenshot app has it: ease-out quart over 190 ms, for everything (panels sliding, hover
-//! washes fading out, switches, menus and cards opening). Retargeting mid-flight starts a new curve from
+//! washes fading out, switches); popups (menus, dialogs, Settings) take `POPUP`, a little longer. Retargeting mid-flight starts a new curve from
 //! wherever the value is, and a curve begins one frame in, so the first frame drawn already moves. With
 //! Windows' "Animation effects" off, everything jumps to its end.
 
@@ -11,6 +11,9 @@ use windows::core::BOOL;
 
 /// Seconds.
 pub const EASE: f32 = 0.19;
+/// What opens over the window and goes again, and the dim behind it (2026-12-21; it was `EASE`): Settings, dialogs,
+/// the colour picker, menus, the address bar's list, the find bar. The command palette has its own times.
+pub const POPUP: f32 = 0.25;
 const FRAME: f32 = 1.0 / 60.0;
 /// A frame this long after the last one was held up (`Ease::frame`). A steady 25 frames a second isn't.
 const LATE: f32 = 0.04;
@@ -128,10 +131,19 @@ impl Settle {
 
 /// How far (0..1, eased) something that started at `since` has come.
 pub fn progress(since: Instant) -> f32 {
+    progress_over(since, EASE)
+}
+
+/// The same for a popup that began to open or close at `since`.
+pub fn popup(since: Instant) -> f32 {
+    progress_over(since, POPUP)
+}
+
+fn progress_over(since: Instant, secs: f32) -> f32 {
     if !enabled() {
         return 1.0;
     }
-    ease_out((since.elapsed().as_secs_f32() + FRAME) / EASE)
+    ease_out((since.elapsed().as_secs_f32() + FRAME) / secs)
 }
 
 /// A page switching to another (Settings' sections, the subtitle styles and batch rename presets): the old page's

@@ -84,7 +84,7 @@ impl App {
         if !crate::motion::enabled() {
             return f.closing.is_some();
         }
-        f.closing.is_some() || f.opened.elapsed().as_secs_f32() < crate::motion::EASE + 0.05 || f.pop.is_some_and(|p| p.elapsed().as_secs_f32() < POP_SECS)
+        f.closing.is_some() || f.opened.elapsed().as_secs_f32() < crate::motion::POPUP + 0.05 || f.pop.is_some_and(|p| p.elapsed().as_secs_f32() < POP_SECS)
     }
 
     /// Opens the find bar (or gives it the keys again with its text selected), and asks for every page's text.
@@ -331,14 +331,14 @@ impl App {
         // Opening: fades in, sliding down and growing from 97 %; closing, the same backwards, then it's gone.
         let k = match f.closing {
             Some(t) => {
-                let p = crate::motion::progress(t);
+                let p = crate::motion::popup(t);
                 if p >= 1.0 {
                     self.doc_find = None;
                     return;
                 }
                 1.0 - p
             }
-            None => crate::motion::progress(f.opened),
+            None => crate::motion::popup(f.opened),
         };
         let open = f.open();
         // Another file came up with the bar open: find in that one.

@@ -310,7 +310,7 @@ struct Notes {
 
 impl Page {
     pub fn new(section: Section) -> Page {
-        let mut shown = Ease::at([0.0]);
+        let mut shown = Ease::at([0.0]).over(crate::motion::POPUP);
         let now = Instant::now();
         shown.set([1.0], now);
         Page {

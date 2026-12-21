@@ -8,7 +8,7 @@
 //!   outline warming to the accent; solid accent while pressed; a toggle that's on is an accent-tinted fill with an accent
 //!   outline. Radii: 2.5 rows, 4 menu highlights, 5 buttons, fields and tooltips, 8 menus, 10 cards and dialogs.
 //! - One motion rule (motion.rs): hover washes come on at once and fade out; switches, panels, menus (fade and
-//!   grow from 94 % about the corner they hang from), dialogs and cards (from 96 %) ease over 190 ms.
+//!   grow from 94 % about the corner they hang from), dialogs and cards (from 96 %) ease over 250 ms (`motion::POPUP`).
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -878,19 +878,19 @@ impl<A: Copy> Dialog<A> {
 
     /// Still opening: draw again next frame.
     pub fn moving(&self) -> bool {
-        motion::progress(self.opened) < 1.0
+        motion::popup(self.opened) < 1.0
     }
 
     /// Starts closing: the caller keeps drawing it (no longer hit-tested) until `gone`.
     pub fn close(&mut self) {
         if self.closing.is_none() {
-            self.closing = Some((Instant::now(), motion::progress(self.opened)));
+            self.closing = Some((Instant::now(), motion::popup(self.opened)));
         }
     }
 
     /// Done closing: nothing left to draw.
     pub fn gone(&self) -> bool {
-        self.closing.is_some_and(|(at, _)| motion::progress(at) >= 1.0)
+        self.closing.is_some_and(|(at, _)| motion::popup(at) >= 1.0)
     }
 
     fn button_w(g: &Gfx, label: &str) -> f32 {
@@ -1000,8 +1000,8 @@ impl<A: Copy> Dialog<A> {
     /// focus (for placing the IME window).
     pub fn draw(&mut self, g: &Gfx, l: &DialogLayout, buttons: &[State], field_hover: f32, clear: State, choices: &[State]) -> Option<D2D_RECT_F> {
         let e = match self.closing {
-            Some((at, from)) => from * (1.0 - motion::progress(at)),
-            None => motion::progress(self.opened),
+            Some((at, from)) => from * (1.0 - motion::popup(at)),
+            None => motion::popup(self.opened),
         };
         let raised = theme::raised();
         let c = l.card;
@@ -1725,7 +1725,7 @@ impl<A: Copy> Menu<A> {
     /// Starts closing: the caller keeps drawing it (no longer hit-tested) until `gone`.
     pub fn close(&mut self) {
         if self.closing.is_none() {
-            self.closing = Some((Instant::now(), motion::progress(self.opened)));
+            self.closing = Some((Instant::now(), motion::popup(self.opened)));
         }
         self.close_sub();
     }
@@ -1763,14 +1763,14 @@ impl<A: Copy> Menu<A> {
 
     /// Done closing: nothing left to draw.
     pub fn gone(&self) -> bool {
-        self.closing.is_some_and(|(at, _)| motion::progress(at) >= 1.0) && self.sub_out.as_ref().is_none_or(|s| s.gone())
+        self.closing.is_some_and(|(at, _)| motion::popup(at) >= 1.0) && self.sub_out.as_ref().is_none_or(|s| s.gone())
     }
 
     /// How open it is, 0 to 1: opening, or closing back down.
     fn openness(&self) -> f32 {
         match self.closing {
-            Some((at, from)) => from * (1.0 - motion::progress(at)),
-            None => motion::progress(self.opened),
+            Some((at, from)) => from * (1.0 - motion::popup(at)),
+            None => motion::popup(self.opened),
         }
     }
 
@@ -1828,8 +1828,8 @@ impl<A: Copy> Menu<A> {
     /// Still opening or closing (or a submenu is): draw again next frame.
     pub fn moving(&self) -> bool {
         let own = match self.closing {
-            Some((at, _)) => motion::progress(at) < 1.0,
-            None => motion::progress(self.opened) < 1.0,
+            Some((at, _)) => motion::popup(at) < 1.0,
+            None => motion::popup(self.opened) < 1.0,
         };
         own || self.scroll_moving() || self.entries.iter().any(|e| matches!(e, Entry::Loading)) || self.sub.as_ref().is_some_and(|(_, s)| s.moving()) || self.sub_out.as_ref().is_some_and(|s| s.moving())
     }
