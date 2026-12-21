@@ -1,3 +1,6 @@
+3.1.276.0 2026-12-21
+- The command palette no longer has a dark patch in its bottom right corner.
+
 3.1.275.0 2026-12-21
 - The command palette fades out in one piece when you close it. The middle used to vanish before the edge did.
 

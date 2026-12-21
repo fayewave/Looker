@@ -103,11 +103,11 @@ Out ps(float4 pos : SV_Position) {
     c = lerp(c, float4(panel.rgb, 1), T);
 
     // Light on the rim: from above left, and its bounce below right. No glint inside it: the mockup's sat on the search
-    // icon.
+    // icon; and no shade below right, which was a dark blob in that corner.
     float3 most = max(c.rgb, 1);
     float lit = dot(n, normalize(float2(-0.5, -0.86)));
     float rim = smoothstep(2.6, 0.2, -d) * (0.16 + 0.84 * pow(abs(lit), 2.2) * (lit > 0 ? 1 : 0.6));
-    c.rgb += G * (rim * 0.85 + pow(f, 3) * 0.1 * (0.6 + 0.4 * lit) - pow(f, 5) * 0.1 * max(-lit, 0));
+    c.rgb += G * (rim * 0.85 + pow(f, 3) * 0.1 * (0.6 + 0.4 * lit));
     c = lerp(c, float4(edge.rgb, 1), T * look.z * (1 - smoothstep(0.5, 1.1, -d)));
 
     if (panel.w > 0.5) {
