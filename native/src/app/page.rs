@@ -59,7 +59,7 @@ const PRO_CARD_H: f32 = 52.0;
 /// How many releases About shows (its "See every release" opens them all).
 const ABOUT_RELEASES: usize = 3;
 /// The sections a search looks through, in the sidebar's order (not Looker Pro's page: its cards are what it offers).
-const SEARCHED: [Section; 6] = [Section::General, Section::Explorer, Section::Viewer, Section::Appearance, Section::Video, Section::About];
+const SEARCHED: [Section; 7] = [Section::General, Section::Explorer, Section::Viewer, Section::Appearance, Section::Video, Section::Keybinds, Section::About];
 /// A row's label and hint stop this far short of the right edge: the room for its control (a drop-down is 200).
 const CONTROL_ROOM: f32 = 224.0;
 /// The slideshow stepper's values, in seconds (a stepper, a drop-down before). A value set

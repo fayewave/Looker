@@ -761,7 +761,11 @@ pub fn hover_tint() -> D2D1_COLOR_F {
 
 const DIALOG_PAD: f32 = 20.0;
 const DIALOG_MIN_W: f32 = 400.0;
-const DIALOG_MAX_W: f32 = 520.0;
+/// 440 since 3.1.288.0 (2026-12-21; it was 520): the text wraps, a long title too.
+const DIALOG_MAX_W: f32 = 440.0;
+/// With lists of options, whose rows are one line each and would be cut off (Rip DVD's formats).
+const DIALOG_LISTS_MAX_W: f32 = 600.0;
+const DIALOG_TITLE_LINE: f32 = 22.0;
 const DIALOG_BUTTON_H: f32 = 30.0;
 const DIALOG_BUTTON_GAP: f32 = 8.0;
 
@@ -936,7 +940,7 @@ impl<A: Copy> Dialog<A> {
                 natural = natural.max(g.measure(&wide(name), &g.fonts.body).max(g.measure(&wide(detail), &g.fonts.caption)) + 28.0);
             }
         }
-        let max_w = if self.choices.is_empty() { DIALOG_MAX_W } else { DIALOG_MAX_W + 80.0 };
+        let max_w = if self.choices.is_empty() { DIALOG_MAX_W } else { DIALOG_LISTS_MAX_W };
         let w = (natural.ceil() + DIALOG_PAD * 2.0).clamp(DIALOG_MIN_W, max_w).min(bounds.right - bounds.left - 32.0);
         let inner = w - DIALOG_PAD * 2.0;
         let body_h = if self.body.is_empty() { 0.0 } else { g.measure_height(&wide(&self.body), &g.fonts.body_wrap, inner).ceil() };
@@ -945,7 +949,9 @@ impl<A: Copy> Dialog<A> {
         let head_h = if self.field_label.is_some() { CHOICE_HEAD } else { 0.0 };
         let field_h = if self.field.is_some() { FIELD_H + head_h + if body_h + choices_h > 0.0 { 12.0 } else { 0.0 } } else { 0.0 };
         let content_h = body_h + choices_h + field_h;
-        let h = 48.0 + content_h + 24.0 + DIALOG_BUTTON_H + 18.0;
+        let title_h = if g.measure(&wide(&self.title), &g.fonts.title) <= inner { DIALOG_TITLE_LINE } else { g.measure_height(&wide(&self.title), &g.fonts.title_wrap, inner).ceil() };
+        let head = 18.0 + title_h + 8.0;
+        let h = head + content_h + 24.0 + DIALOG_BUTTON_H + 18.0;
         let x = g.snap((bounds.left + bounds.right - w) / 2.0);
         let y = g.snap((bounds.top + bounds.bottom - h) / 2.0);
         let card = rect(x, y, w, h);
@@ -967,7 +973,7 @@ impl<A: Copy> Dialog<A> {
                 }
             })
             .collect();
-        let body_top = y + 48.0;
+        let body_top = y + head;
         let field = self.field.as_ref().map(|_| rect(x + DIALOG_PAD, body_top + content_h - FIELD_H, inner, FIELD_H));
         let field_clear = match (&self.field, field) {
             (Some(f), Some(r)) if self.focus == Focus::Field && !f.edit.units().is_empty() => Some(TextField::clear_rect(r)),
@@ -994,7 +1000,7 @@ impl<A: Copy> Dialog<A> {
             choice_rows,
             choice_heads,
             field_head: field.filter(|_| self.field_label.is_some()).map(|f| rect(f.left, f.top - CHOICE_HEAD, f.right - f.left, CHOICE_HEAD - 8.0)),
-            title: rect(x + DIALOG_PAD, y + 18.0, inner, 22.0),
+            title: rect(x + DIALOG_PAD, y + 18.0, inner, title_h),
             body: rect(x + DIALOG_PAD, body_top, inner, body_h),
         }
     }
@@ -1036,7 +1042,8 @@ impl<A: Copy> Dialog<A> {
         let c = l.card;
         g.push_fade(e, 0.96 + 0.04 * e, (c.left + c.right) / 2.0, (c.top + c.bottom) / 2.0);
         modal_card(g, c, raised.popup, raised.divider);
-        label(g, &self.title, &g.fonts.title, l.title, rgb(raised.text), Align::Left);
+        let one_line = l.title.bottom - l.title.top <= DIALOG_TITLE_LINE + 1.0;
+        label(g, &self.title, if one_line { &g.fonts.title } else { &g.fonts.title_wrap }, l.title, rgb(raised.text), Align::Left);
         if !self.body.is_empty() {
             label(g, &self.body, &g.fonts.body_wrap, l.body, rgb(raised.label), Align::Left);
         }

@@ -242,6 +242,8 @@ pub struct Fonts {
     pub body: IDWriteTextFormat,
     /// 12 px, wrapping, top-aligned, 18 px lines: dialog text.
     pub body_wrap: IDWriteTextFormat,
+    /// `title` on several lines, 22 each (a dialog's long title).
+    pub title_wrap: IDWriteTextFormat,
     /// 16 px semibold: dialog titles.
     pub title: IDWriteTextFormat,
     /// 12 px, wrapping, top-aligned, 17 px lines: info card rows, setting notes.
@@ -3193,6 +3195,10 @@ fn make_fonts(core: &Text, scale: f32) -> Result<Fonts> {
         let caption = inter(12.0, DWRITE_FONT_WEIGHT_MEDIUM)?;
         let body = inter(12.0, DWRITE_FONT_WEIGHT_MEDIUM)?;
         let title = inter(16.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+        let title_wrap = inter(16.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+        title_wrap.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK)?;
+        title_wrap.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+        title_wrap.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 22.0 * scale, 16.5 * scale)?;
         let body_wrap = inter(12.0, DWRITE_FONT_WEIGHT_MEDIUM)?;
         body_wrap.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK)?;
         body_wrap.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
@@ -3241,7 +3247,7 @@ fn make_fonts(core: &Text, scale: f32) -> Result<Fonts> {
         };
         let tabular = dw.CreateTypography()?;
         tabular.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 })?;
-        Ok(Fonts { caption, body, body_wrap, title, caption_wrap, overline, page_title, body_large, search, icons: icon(16.0)?, caption_icons: icon(10.0)?, window_buttons, small_icons: icon(12.0)?, body_icons: icon(14.0)?, large_icons: icon(18.0)?, hero_icons: icon(96.0)?, subtitle_wrap, heading_wrap, tabular, _ellipsis: ellipsis })
+        Ok(Fonts { caption, body, body_wrap, title_wrap, title, caption_wrap, overline, page_title, body_large, search, icons: icon(16.0)?, caption_icons: icon(10.0)?, window_buttons, small_icons: icon(12.0)?, body_icons: icon(14.0)?, large_icons: icon(18.0)?, hero_icons: icon(96.0)?, subtitle_wrap, heading_wrap, tabular, _ellipsis: ellipsis })
     }
 }
 

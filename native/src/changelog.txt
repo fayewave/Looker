@@ -1,3 +1,7 @@
+3.1.288.0 2026-12-21
+- Dialogs that ask you something are a little narrower.
+- Searching Settings finds the keys in Keybinds too.
+
 3.1.287.0 2026-12-21
 - Looker asks before it clears your history or the recent files on Home.
 - Right-click History in the sidebar to clear it from there.
