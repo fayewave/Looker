@@ -582,6 +582,22 @@ pub fn modal_shadow_faded(g: &Gfx, r: D2D_RECT_F, radius: f32, opacity: f32) {
     shadow_faded(g, r, radius, opacity);
 }
 
+/// The corners of the popups that dim the window: continuous, as Apple's (`Gfx::fill_squircle`; the command palette's
+/// first, then all of them).
+pub const MODAL_R: f32 = 16.0;
+
+/// One of those popups' card: its shadow, its fill and a hairline inside its edge.
+pub fn modal_card(g: &Gfx, r: D2D_RECT_F, fill: u32, edge: u32) {
+    modal_shadow(g, r, MODAL_R);
+    modal_face(g, r, fill, edge);
+}
+
+/// [`modal_card`] without the shadow.
+pub fn modal_face(g: &Gfx, r: D2D_RECT_F, fill: u32, edge: u32) {
+    g.fill_squircle(r, MODAL_R, rgb(edge));
+    g.fill_squircle(grow(r, -g.px()), MODAL_R - g.px(), rgb(fill));
+}
+
 /// The keyboard focus: a 1.5 DIP ring in the signal colour just outside the control.
 pub fn focus_ring(g: &Gfx, r: D2D_RECT_F, radius: f32) {
     // 1.5 DIPs, 2 out (was 2 and 3: the author found it large and thick).
@@ -1016,9 +1032,7 @@ impl<A: Copy> Dialog<A> {
         let raised = theme::raised();
         let c = l.card;
         g.push_fade(e, 0.96 + 0.04 * e, (c.left + c.right) / 2.0, (c.top + c.bottom) / 2.0);
-        modal_shadow(g, c, 10.0);
-        g.fill_round(c, 10.0, rgb(raised.popup));
-        stroke(g, c, 10.0, rgb(raised.divider));
+        modal_card(g, c, raised.popup, raised.divider);
         label(g, &self.title, &g.fonts.title, l.title, rgb(raised.text), Align::Left);
         if !self.body.is_empty() {
             label(g, &self.body, &g.fonts.body_wrap, l.body, rgb(raised.label), Align::Left);

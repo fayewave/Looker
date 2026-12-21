@@ -1,3 +1,6 @@
+3.1.281.0 2026-12-21
+- Settings, dialogs and the colour picker have the same smooth, rounder corners as the command palette.
+
 3.1.280.0 2026-12-21
 - When Looker asks you to confirm deleting, discarding or resetting something, the button that does it is red.
 - The Darkroom theme is called Grey now.

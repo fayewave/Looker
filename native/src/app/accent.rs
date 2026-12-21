@@ -232,7 +232,7 @@ impl App {
         let moving = e > 0.0 && e < 1.0;
         let live = p.live();
         let t = theme::raised();
-        g.fill_round(over, 10.0, gfx::rgba(0x000000, 0.35 * e));
+        g.fill_squircle(over, ui::MODAL_R, gfx::rgba(0x000000, 0.35 * e));
         let (w, h) = (PICKER_W, 44.0 + PICKER_H + 46.0);
         let card = rect(g.snap(over.left + (over.right - over.left - w) / 2.0), g.snap(over.top + (over.bottom - over.top - h) / 2.0), w, h);
         if live {
@@ -243,10 +243,9 @@ impl App {
         }
         g.push_fade(e, 0.94 + 0.06 * e, (card.left + card.right) / 2.0, (card.top + card.bottom) / 2.0);
         for (grow, a) in [(6.0, 0.05), (4.0, 0.07), (2.0, 0.09)] {
-            g.fill_round(D2D_RECT_F { left: card.left - grow, top: card.top - grow + 3.0, right: card.right + grow, bottom: card.bottom + grow + 3.0 }, 10.0 + grow, gfx::rgba(0x000000, a));
+            g.fill_round(D2D_RECT_F { left: card.left - grow, top: card.top - grow + 3.0, right: card.right + grow, bottom: card.bottom + grow + 3.0 }, ui::MODAL_R + grow, gfx::rgba(0x000000, a));
         }
-        g.fill_round(card, 10.0, rgb(t.popup));
-        ui::stroke(g, card, 10.0, rgb(t.divider));
+        ui::modal_face(g, card, t.popup, t.divider);
         let title = p.target.map_or("Custom accent", |(paint, _)| paint.title());
         let presets = p.presets();
         g.text(&wide(title), &g.fonts.title, rect(card.left + 16.0, card.top + 14.0, w - 32.0, 22.0), rgb(t.text), Align::Left);

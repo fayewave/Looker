@@ -1503,10 +1503,8 @@ impl App {
         }
         let t = theme::raised();
         g.push_fade(shown, 0.96 + 0.04 * shown, (card.left + card.right) / 2.0, (card.top + card.bottom) / 2.0);
-        ui::modal_shadow(g, card, 10.0);
         // A step off the page's own colour, not the brighter menu grey.
-        g.fill_round(card, 10.0, rgb(t.sidebar));
-        ui::stroke(g, card, 10.0, rgb(t.divider));
+        ui::modal_card(g, card, t.sidebar, t.divider);
         let side = rect(card.left, card.top, SIDEBAR_W, ch);
         let pane = D2D_RECT_F { left: side.right + 1.0, ..card };
         // The Subtitle styles share the card (a floating panel again, as before 3.1.76.0's

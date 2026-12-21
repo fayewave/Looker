@@ -56,8 +56,6 @@ const EDGE_GRIP: f32 = 10.0;
 /// How fast an edge not under the pointer glides to where centring puts it (time constant).
 const EDGE_TAU: f32 = 0.07;
 const MAX_ROWS: usize = 10;
-/// The glass card's corners, continuous as Apple's; the plain card's are the other popups' 10.
-const GLASS_R: f32 = 16.0;
 /// How long the palette takes to spring open and to melt away, in seconds, and to join the one from the other when it's
 /// closed or opened again half way.
 const OPEN: f32 = 0.6;
@@ -1093,9 +1091,9 @@ impl App {
             // On the move the content is a picture on the glass; at rest it's drawn over it.
             let mut content = None;
             let mut drawn = if at_rest { Ok(()) } else { l.picture(g, card, || content = Some(self.palette_content(g, (card, field, list), live, field_hover, true))) };
-            ui::modal_shadow_faded(g, pose.place(card), GLASS_R, pose.opacity * (0.5 + 0.5 * pose.solid));
+            ui::modal_shadow_faded(g, pose.place(card), ui::MODAL_R, pose.opacity * (0.5 + 0.5 * pose.solid));
             let look = Look { panel: raised.popup, edge: raised.divider, dark: raised.dark, undimmed: 1.0 - self.over_dim() };
-            drawn = drawn.and_then(|()| l.draw(g, card, GLASS_R, &pose, &look, !at_rest));
+            drawn = drawn.and_then(|()| l.draw(g, card, ui::MODAL_R, &pose, &look, !at_rest));
             if let Err(e) = drawn {
                 // A plain card from the next frame on.
                 self.lens_failed = true;
@@ -1107,9 +1105,7 @@ impl App {
         } else {
             let e = if live { crate::motion::ease_out(t * OPEN / crate::motion::POPUP) } else { 1.0 - crate::motion::ease_out(t) };
             g.push_fade(e, 0.97 + 0.03 * e, (card.left + card.right) / 2.0, card.top);
-            ui::modal_shadow(g, card, 10.0);
-            g.fill_round(card, 10.0, rgb(raised.popup));
-            ui::stroke(g, card, 10.0, rgb(raised.divider));
+            ui::modal_card(g, card, raised.popup, raised.divider);
             let content = self.palette_content(g, (card, field, list), live, field_hover, false);
             g.pop_fade();
             content
@@ -1151,17 +1147,11 @@ impl App {
         // the card's top corners, a divider along its foot; its magnifier where the rows' icons are and its text
         // where their names start.
         g.push_clip(field);
-        if glass {
-            let px = g.px();
-            let inside = D2D_RECT_F { left: card.left + px, top: card.top + px, right: card.right - px, bottom: card.bottom - px };
-            g.fill_squircle(inside, GLASS_R - px, wash(raised.popup, raised.field));
-        } else {
-            let top = rect(field.left, field.top, field.right - field.left, FIELD_H + 10.0);
-            g.fill_round(top, 10.0, rgb(raised.field));
-            if !live && field_hover > 0.0 {
-                g.fill_round(top, 10.0, ui::ghost_fill(raised, field_hover * 0.5));
-            }
-            ui::stroke(g, card, 10.0, rgb(raised.divider));
+        let px = g.px();
+        let inside = D2D_RECT_F { left: card.left + px, top: card.top + px, right: card.right - px, bottom: card.bottom - px };
+        g.fill_squircle(inside, ui::MODAL_R - px, if glass { wash(raised.popup, raised.field) } else { rgb(raised.field) });
+        if !glass && !live && field_hover > 0.0 {
+            g.fill_squircle(inside, ui::MODAL_R - px, ui::ghost_fill(raised, field_hover * 0.5));
         }
         g.pop_clip();
         g.hline(card.left + 1.0, g.snap(field.bottom) - g.px(), card.right - card.left - 2.0, if glass { wash(raised.popup, raised.divider) } else { rgb(raised.divider) });
