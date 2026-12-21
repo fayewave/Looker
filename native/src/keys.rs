@@ -115,7 +115,8 @@ macro_rules! commands {
 
 commands! {
     General {
-        Palette "palette" "Command palette" a(VK_SPACE), [cs(VK_P)], PLACES, "commands launcher";
+        Palette "palette" "Command palette" a(VK_SPACE), [], PLACES, "commands launcher";
+        Palette2 "palette_2" "Command palette (second key)" cs(VK_P), [], PLACES, "commands launcher";
         Settings "settings" "Settings" c(VK_OEM_COMMA), [], MAIN, "preferences options";
         NewWindow "new_window" "New window" c(VK_N), [], LIST | VIEW | VIDEO, "";
         OpenFile "open_file" "Open a file" c(VK_O), [], MAIN | TEXT, "";
@@ -125,7 +126,8 @@ commands! {
         FindNext "find_next" "Next match" k(VK_F3), [], VIEW | TEXT, "find search";
         FindPrev "find_previous" "Previous match" s(VK_F3), [], VIEW | TEXT, "find search";
         Undo "undo" "Undo" c(VK_Z), [], LIST | VIEW | VIDEO | EDIT, "";
-        Redo "redo" "Redo" c(VK_Y), [cs(VK_Z)], LIST | VIEW | VIDEO | EDIT, "";
+        Redo "redo" "Redo" c(VK_Y), [], LIST | VIEW | VIDEO | EDIT, "";
+        Redo2 "redo_2" "Redo (second key)" cs(VK_Z), [], LIST | VIEW | VIDEO | EDIT, "";
         Save "save" "Save" c(VK_S), [], MAIN | EDIT | TEXT, "rotation details edits";
         Print "print" "Print" c(VK_P), [], MAIN | TEXT, "";
     }
@@ -138,7 +140,8 @@ commands! {
     Files {
         Back "back" "Back" a(VK_LEFT), [], LIST | PRO, "history";
         Forward "forward" "Forward" a(VK_RIGHT), [], LIST | PRO, "history";
-        Up "up" "Up a folder" k(VK_BACK), [a(VK_UP)], LIST, "parent";
+        Up "up" "Up a folder" k(VK_BACK), [], LIST, "parent";
+        Up2 "up_2" "Up a folder (second key)" a(VK_UP), [], LIST, "parent";
         GoTo "go_to" "Go to a folder" c(VK_L), [], LIST | PRO, "address path";
         Refresh "refresh" "Refresh" k(VK_F5), [], LIST | PRO, "reload";
         QuickPreview "quick_preview" "Preview the file under the pointer" k(VK_SPACE), [], LIST | PRO, "quick look";
@@ -278,12 +281,14 @@ impl Cmd {
         self.def().flags & other.def().flags & PLACES != 0
     }
 
-    /// The extra key that also runs it now, worth saying (the command palette's second one).
-    pub fn also(self) -> Option<Chord> {
-        if self != Cmd::Palette || self.is_changed() {
-            return None;
+    /// The command that is this one's second key, with a row of its own in Settings.
+    fn second(self) -> Option<Cmd> {
+        match self {
+            Cmd::Palette => Some(Cmd::Palette2),
+            Cmd::Redo => Some(Cmd::Redo2),
+            Cmd::Up => Some(Cmd::Up2),
+            _ => None,
         }
-        self.def().also.iter().copied().find(|a| a.is(self))
     }
 }
 
@@ -294,9 +299,14 @@ impl Chord {
         Chord { vk: main_key(vk.0), ctrl: held(VK_CONTROL), shift: held(VK_SHIFT), alt: held(VK_MENU) }
     }
 
-    /// Whether this runs `cmd`: its key, one of its extra ones, or (a default key like F11 or Delete) with Ctrl or
-    /// Shift held as well, unless another command was given that key or had it taken away.
+    /// Whether this runs `cmd`, by its key or its second one.
     pub fn is(self, cmd: Cmd) -> bool {
+        self.runs(cmd) || cmd.second().is_some_and(|c| self.runs(c))
+    }
+
+    /// Whether this is `cmd`'s key: the one it has, an extra one (Ctrl+Shift+Plus types Ctrl++), or (a default key like F11 or Delete) with Ctrl or
+    /// Shift held as well, unless another command was given that key or had it taken away.
+    fn runs(self, cmd: Cmd) -> bool {
         let d = cmd.def();
         if let Some(bind) = change(cmd) {
             return bind == Some(self);
@@ -591,13 +601,17 @@ mod tests {
         with(&[], || {
             assert!(s(VK_DELETE).is(Cmd::Delete) && s(VK_F11).is(Cmd::Fullscreen) && cs(VK_OEM_PLUS).is(Cmd::ZoomIn) && a(VK_UP).is(Cmd::Up));
             assert!(!s(VK_E).is(Cmd::Edit) && !c(VK_TAB).is(Cmd::NextPane) && !a(VK_F11).is(Cmd::Fullscreen));
-            assert_eq!(Cmd::Palette.also(), Some(cs(VK_P)));
+            assert!(cs(VK_P).is(Cmd::Palette) && cs(VK_Z).is(Cmd::Redo));
         });
         // Shift+Left turned off as "Jump back" doesn't become the previous file, and an extra key gives way.
-        with(&[(Cmd::JumpBack, None), (Cmd::Info, Some(cs(VK_P)))], || {
+        with(&[(Cmd::JumpBack, None), (Cmd::Palette2, None), (Cmd::Info, Some(cs(VK_P)))], || {
             assert!(!s(VK_LEFT).is(Cmd::PrevFile) && k(VK_LEFT).is(Cmd::PrevFile));
             assert!(!cs(VK_P).is(Cmd::Palette) && cs(VK_P).is(Cmd::Info) && a(VK_SPACE).is(Cmd::Palette));
-            assert_eq!(Cmd::Palette.also(), None);
+        });
+        // A second key is changed and turned off without the first, and the first without it.
+        with(&[(Cmd::Palette2, None), (Cmd::Redo, Some(k(VK_F9)))], || {
+            assert!(!cs(VK_P).is(Cmd::Palette) && a(VK_SPACE).is(Cmd::Palette));
+            assert!(k(VK_F9).is(Cmd::Redo) && cs(VK_Z).is(Cmd::Redo) && !c(VK_Y).is(Cmd::Redo));
         });
     }
 

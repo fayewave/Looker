@@ -30,10 +30,7 @@ impl App {
 
     fn keybind_row(&mut self, g: &Gfx, rows: &mut Rows, cmd: Cmd, view: D2D_RECT_F, open: bool) {
         let (waiting, note) = self.page.as_ref().map_or((false, None), |p| (p.recording == Some(cmd), p.key_note.as_ref().filter(|n| n.0 == cmd).map(|n| n.1.clone())));
-        let hint = match note {
-            Some(n) => n,
-            None => cmd.also().map(|k| format!("{} opens it too", k.text())).unwrap_or_default(),
-        };
+        let hint = note.unwrap_or_default();
         rows.keys(crate::keys::search_words(cmd));
         let r = rows.row_room(g, cmd.label(), &hint, BOX_W + RESET_W + 20.0, 0.0);
         // Out of sight (scrolled, or a search left it out): nothing to draw or press.
