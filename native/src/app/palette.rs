@@ -506,7 +506,9 @@ fn opening(t: f32) -> Pose {
     Pose::mix(&p, &Pose::REST, smooth((t / OPEN - 0.6) / 0.4))
 }
 
-/// The palette going, `t` seconds in ("Quick melt"): back to clear glass, a touch smaller, and gone.
+/// The palette going, `t` seconds in ("Quick melt"): a touch smaller, its content out of focus, and all of it fading as
+/// one. It clears only part of the way: clear glass is nothing but its rim, so the card seemed to vanish at once and
+/// leave its outline to fade.
 fn closing(t: f32) -> Pose {
     use crate::motion::smooth;
     let (e, bell) = (smooth(t / CLOSE), ((t / CLOSE).clamp(0.0, 1.0) * std::f32::consts::PI).sin());
@@ -514,19 +516,24 @@ fn closing(t: f32) -> Pose {
         w: 1.0 - 0.07 * e,
         h: 1.0 - 0.1 * e,
         bow: (2.0 * bell, -2.0 * bell),
-        solid: 1.0 - smooth(t / 0.1),
-        content: 1.0 - smooth(t / 0.09),
-        soft: smooth(t / 0.1),
-        opacity: 1.0 - smooth((t - 0.06) / 0.14),
+        solid: 1.0 - 0.35 * e,
+        content: 1.0 - smooth(t / 0.16),
+        soft: e,
+        opacity: 1.0 - e,
     }
 }
 
 /// Seconds into the opening or closing begun at `since`, a frame in at once (`crate::motion`). Tests hold it at a moment:
-/// the milliseconds in the file `LOOKER_TEST_PALETTE_AT` names.
-fn seconds(since: Instant) -> f32 {
+/// the milliseconds in the file `LOOKER_TEST_PALETTE_AT` names ("2000 60": the opening at 2000, the closing at 60).
+fn seconds(since: Instant, closing: bool) -> f32 {
     static HELD: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
     let held = HELD.get_or_init(|| std::env::var_os("LOOKER_TEST_PALETTE_AT")).as_ref();
-    let held = held.and_then(|f| std::fs::read_to_string(f).ok()?.trim().parse::<f32>().ok());
+    let held = held.and_then(|f| {
+        let f = std::fs::read_to_string(f).ok()?;
+        let mut ms = f.split_whitespace().filter_map(|v| v.parse::<f32>().ok());
+        let open = ms.next()?;
+        Some(if closing { ms.next().unwrap_or(open) } else { open })
+    });
     held.map_or_else(|| since.elapsed().as_secs_f32() + 1.0 / 60.0, |ms| ms / 1000.0)
 }
 
@@ -563,7 +570,7 @@ impl App {
         self.close_menu();
         self.hide_tooltip();
         // Opened again while it was still going: from where it is.
-        let from = self.palette_closing.take().map(|(p, at)| joined(p.from, closing(seconds(at)), seconds(at)));
+        let from = self.palette_closing.take().map(|(p, at)| joined(p.from, closing(seconds(at, true)), seconds(at, true)));
         let mut commands = self.palette_commands();
         let explorer = self.explorer_shown();
         if explorer {
@@ -628,7 +635,7 @@ impl App {
                 crate::quickfind::cancel();
             }
             p.resize = None;
-            let t = seconds(p.opened);
+            let t = seconds(p.opened, false);
             p.from = (t < OPEN && crate::motion::enabled()).then(|| joined(p.from, opening(t), t));
             self.palette_closing = Some((p, Instant::now()));
             self.text_drag = None;
@@ -1019,7 +1026,7 @@ impl App {
         }
         // Closing: drawn on its way out (as itself, briefly back in `palette`), taking no presses.
         let Some((p, at)) = self.palette_closing.take() else { return false };
-        if seconds(at) >= CLOSE || !crate::motion::enabled() {
+        if seconds(at, true) >= CLOSE || !crate::motion::enabled() {
             return false;
         }
         self.palette = Some(p);
@@ -1074,9 +1081,9 @@ impl App {
         }
         moving |= live && p.scroll_moving();
         let (pose, t) = match gone {
-            Some(at) => (joined(p.from, closing(seconds(at)), seconds(at)), seconds(at) / CLOSE),
-            None if !crate::motion::enabled() || seconds(p.opened) >= OPEN => (Pose::REST, 1.0),
-            None => (joined(p.from, opening(seconds(p.opened)), seconds(p.opened)), seconds(p.opened) / OPEN),
+            Some(at) => (joined(p.from, closing(seconds(at, true)), seconds(at, true)), seconds(at, true) / CLOSE),
+            None if !crate::motion::enabled() || seconds(p.opened, false) >= OPEN => (Pose::REST, 1.0),
+            None => (joined(p.from, opening(seconds(p.opened, false)), seconds(p.opened, false)), seconds(p.opened, false) / OPEN),
         };
         moving |= live && t < 1.0;
         let raised = theme::raised();
@@ -1462,6 +1469,11 @@ mod glass_tests {
         }
         assert_eq!(closing(0.0), Pose { bow: (0.0, -0.0), ..Pose::REST });
         assert!(closing(CLOSE).opacity < 1e-4);
+        // The card itself fades with its rim: it's still frosted as long as there's anything to see.
+        for i in 0..200 {
+            let p = closing(i as f32 / 1000.0);
+            assert!(p.solid > 0.6 && p.opacity <= closing((i as f32 - 1.0) / 1000.0).opacity, "{i} {p:?}");
+        }
         // Closed half way: from there.
         let half = opening(0.1);
         assert_eq!(joined(Some(half), closing(0.0), 0.0), half);
