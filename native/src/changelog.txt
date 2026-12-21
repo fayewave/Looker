@@ -1,3 +1,6 @@
+3.1.272.0 2026-12-21
+- The shadow behind Settings, dialogs and the command palette is lighter on the light themes.
+
 3.1.271.0 2026-12-21
 - Settings, dialogs and the command palette have a stronger shadow, so they stand out more from the window behind them.
 

@@ -570,7 +570,7 @@ pub fn shadow_faded(g: &Gfx, r: D2D_RECT_F, radius: f32, opacity: f32) {
 /// The shadow of the popups that dim the window (Settings, dialogs, the command palette): [`shadow`] with a deep one
 /// under it (stronger), lighter on the light themes, where all of it shows.
 pub fn modal_shadow(g: &Gfx, r: D2D_RECT_F, radius: f32) {
-    g.deep_shadow(r, radius, if theme::t().dark { 1.0 } else { 0.65 });
+    g.deep_shadow(r, radius, if theme::t().dark { 1.0 } else { 0.45 });
     shadow(g, r, radius);
 }
 
