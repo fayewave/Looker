@@ -1,3 +1,6 @@
+3.1.291.0 2026-12-22
+- Various bug fixes.
+
 3.1.290.0 2026-12-22
 - Keybinds has its own search box at the top. Type part of a command's name or a key, such as F11, to see only the matching rows.
 

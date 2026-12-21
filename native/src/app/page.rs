@@ -2048,7 +2048,10 @@ impl App {
         // when Windows is dark and one for when it's light.
         rows.heading(g, "Explorer windows");
         rows.keys("theme dark mode light mode folders");
-        self.pro_switch(g, rows, "Match Windows Theme", "", Setting::ThemeFollow, self.settings.theme_follow, open);
+        // A search drops the headings, so its results say which windows each theme row is for (the
+        // two sets looked like the same rows twice).
+        let which = if rows.searching() { "Explorer windows" } else { "" };
+        self.pro_switch(g, rows, "Match Windows Theme", which, Setting::ThemeFollow, self.settings.theme_follow, open);
         if self.settings.theme_follow {
             self.theme_chips(g, rows, "When Windows is dark", CHIPS_DARK, open);
             self.theme_chips(g, rows, "When Windows is light", CHIPS_LIGHT, open);
@@ -2058,7 +2061,8 @@ impl App {
         rows.heading(g, "Viewer windows");
         rows.note(g, "Viewer windows are the ones a photo or other file opens in.");
         rows.keys("theme dark mode light mode photo");
-        let r = rows.switch_row(g, "Match Windows Theme", "");
+        let which = if rows.searching() { "Viewer windows" } else { "" };
+        let r = rows.switch_row(g, "Match Windows Theme", which);
         self.switch(g, r, Setting::ViewerThemeFollow, self.settings.viewer_theme.follow, open);
         if self.settings.viewer_theme.follow {
             self.theme_chips(g, rows, "When Windows is dark", CHIPS_VIEWER | CHIPS_DARK, open);
@@ -2104,9 +2108,16 @@ impl App {
         let th = (w * 0.68).round();
         let per = (((inner_w + GAP) / (w + GAP)).floor() as usize).max(1);
         let lines = tiles.len().div_ceil(per).max(1);
-        // In a search the tiles are found by the themes' names, under a label saying what they are.
-        let label = if label.is_empty() && rows.searching() { "Theme" } else { label };
-        rows.keys("dark light midnight grey gray darkroom paper colours");
+        // In a search the tiles are found by the themes' names, under a label saying which windows they're for (the
+        // headings that say it are left out of a search's results).
+        let which = if viewer { "Viewer windows" } else { "Explorer windows" };
+        let label = match label {
+            _ if !rows.searching() => label.to_string(),
+            "" => format!("{which}' theme"),
+            _ => format!("{which} {}", label.to_lowercase().replacen("windows", "Windows", 1)),
+        };
+        let label = label.as_str();
+        rows.keys("theme dark light midnight grey gray darkroom paper colours");
         let r = rows.row_with(g, label, "", lines as f32 * (th + GAP) - GAP);
         let (s, vt) = (&self.settings, &self.settings.viewer_theme);
         let chosen = shown_theme(match (viewer, side) {
