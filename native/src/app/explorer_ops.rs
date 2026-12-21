@@ -1233,6 +1233,7 @@ impl App {
                 self.explorer_filter_changed();
             }
             (Action::ResetSectionOrder(sec), _) => self.reset_section_order(sec),
+            (Action::ClearHistory, _) => self.ask_clear_history(),
             (Action::HideSideRow(sec), MenuKind::Side(p)) if self.side_row_added(sec, &p) => self.remove_side_row(sec, &p),
             (Action::HideSideRow(sec), MenuKind::Side(p)) => self.hide_side_row(sec, &p),
             (Action::ShowSideRow(i), _) => self.show_side_row(i),

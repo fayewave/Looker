@@ -97,7 +97,7 @@ pub(super) const SHELL_ICON: f32 = 16.0;
 
 /// Windows' own icon for `kind`, centred in `r` (as VEIL Transient's Browser tab draws folders, drives and places):
 /// faded by `opacity`, recoloured in `tint`. False when Windows has none (the caller draws its glyph); nothing
-/// is drawn while it loads.
+/// is drawn while it loads, and it fades in (`shell_icons::fade`).
 pub(super) fn shell_icon(g: &Gfx, kind: &shell_icons::Kind, r: D2D_RECT_F, opacity: f32, tint: Option<u32>) -> bool {
     shell_icon_at(g, kind, r, SHELL_ICON, opacity, tint)
 }
@@ -107,7 +107,7 @@ pub(super) fn shell_icon_at(g: &Gfx, kind: &shell_icons::Kind, r: D2D_RECT_F, di
     let px = (dip * g.dpi / 96.0).round() as u32;
     match shell_icons::get(kind, px) {
         shell_icons::Lookup::Ready(icon) => {
-            g.draw_icon(&icon, r, dip, opacity, tint);
+            g.draw_icon(&icon, r, dip, opacity * shell_icons::fade(kind), tint);
             true
         }
         shell_icons::Lookup::Pending => true,

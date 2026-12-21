@@ -163,6 +163,41 @@ pub fn get(kind: &Kind, px: u32) -> Lookup {
     Lookup::Pending
 }
 
+thread_local! {
+    /// The icons drawn so far (the windows share one thread): when each still fading in was first drawn, or None.
+    static DRAWN: std::cell::RefCell<HashMap<Kind, Option<Instant>>> = std::cell::RefCell::new(HashMap::new());
+    static FADING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// How opaque to draw an icon that's ready: it fades in the first time it's drawn, as it arrives, instead of popping in.
+///  At another size, in another window or scrolled back to, it's there at once. A menu's ready-made
+/// ones never wait, so they don't fade.
+pub fn fade(kind: &Kind) -> f32 {
+    if matches!(kind, Kind::Given(_)) || !crate::motion::enabled() {
+        return 1.0;
+    }
+    DRAWN.with_borrow_mut(|drawn| {
+        let Some(at) = drawn.get_mut(kind) else {
+            drawn.insert(kind.clone(), Some(Instant::now()));
+            FADING.set(true);
+            return 0.0;
+        };
+        let Some(since) = *at else { return 1.0 };
+        let t = since.elapsed().as_secs_f32() / crate::motion::POPUP;
+        if t >= 1.0 {
+            *at = None;
+            return 1.0;
+        }
+        FADING.set(true);
+        crate::motion::smooth(t)
+    })
+}
+
+/// Whether an icon drawn since this was last asked is still fading in (draw again).
+pub fn fading() -> bool {
+    FADING.replace(false)
+}
+
 /// The system image lists (small, large, extra-large, jumbo: 16, 32, 48 and 256 px at 100 %, scaled with the system DPI)
 /// and the size each holds.
 struct Lists(Vec<(IImageList, u32)>);

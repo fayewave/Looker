@@ -1,3 +1,8 @@
+3.1.287.0 2026-12-21
+- Looker asks before it clears your history or the recent files on Home.
+- Right-click History in the sidebar to clear it from there.
+- File and folder icons fade in as they load, instead of popping in.
+
 3.1.286.0 2026-12-21
 - Buttons, list rows, tabs and text boxes are a little rounder.
 

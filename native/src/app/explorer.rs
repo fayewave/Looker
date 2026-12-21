@@ -5015,7 +5015,7 @@ impl App {
     }
 
     /// A section heading's menu: Reset to default puts its rows back in their own order (sections whose rows can
-    /// be dragged).
+    /// be dragged). History's clears it.
     pub(super) fn section_menu(&mut self, sec: SideSection, x: f32, y: f32) {
         let custom = match sec {
             SideSection::Cloud => !self.settings.cloud_order.is_empty(),
@@ -5023,11 +5023,16 @@ impl App {
             SideSection::Storage => !self.settings.storage_order.is_empty(),
             SideSection::Network => !self.settings.network_order.is_empty(),
             SideSection::Collections => !self.settings.collection_order.is_empty(),
-            SideSection::Bookmarks => false,
-            _ => return,
+            SideSection::Bookmarks | SideSection::History => false,
         };
         let hidden = self.hidden_rows(sec);
         let custom = custom || !hidden.is_empty() || self.settings.sidebar_added.iter().any(|a| a.starts_with(&sec.hidden_prefix()));
+        let clear = super::explorer_ops::item(super::menus::Action::ClearHistory, 0xE74D, "Clear history\u{2026}", None, true);
+        // From the folded strip there's nothing to fold.
+        if sec == SideSection::History && self.hits.rect_of(Hit::RailIcon(sec)).is_some() {
+            self.show_menu(super::menus::MenuKind::SideHeader(sec), vec![clear], x, y);
+            return;
+        }
         let closed = self.settings.sidebar_closed.contains(&sec);
         let mut e = vec![super::explorer_ops::item(super::menus::Action::ToggleSection(sec), if closed { 0xE70D } else { 0xE70E }, if closed { "Expand" } else { "Collapse" }, None, true)];
         if sec == SideSection::Storage {
@@ -5038,6 +5043,8 @@ impl App {
         if sec == SideSection::Bookmarks {
             // File Explorer's Quick access pins, once: its order is kept; rows drag as any bookmark.
             e.push(super::explorer_ops::item(super::menus::Action::ImportQuickAccess, 0xE896, "Add File Explorer's pinned folders", None, true));
+        } else if sec == SideSection::History {
+            e.push(clear);
         } else {
             // Rows hidden with "Hide from sidebar", brought back one at a time.
             if !hidden.is_empty() {

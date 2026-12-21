@@ -1010,7 +1010,8 @@ impl App {
         // The batch rename window follows what's picked here (app/batchrename.rs).
         self.sync_rename_window();
         self.pump_thumbs();
-        let moving = theme_moving || other_moving || text_moving || crate::ui::caret_trail_moving() || self.view.animating() || self.fades.moving || overlays_moving || card_moving || strip_moving || sliding || self.clean_moving() || page_moving || self.fade.is_some() || self.video_animating() || self.motion_animating() || self.audio_animating() || self.model_animating() || self.doc_find_animating() || self.sheet_animating();
+        let icons_fading = crate::shell_icons::fading();
+        let moving = icons_fading || theme_moving || other_moving || text_moving || crate::ui::caret_trail_moving() || self.view.animating() || self.fades.moving || overlays_moving || card_moving || strip_moving || sliding || self.clean_moving() || page_moving || self.fade.is_some() || self.video_animating() || self.motion_animating() || self.audio_animating() || self.model_animating() || self.doc_find_animating() || self.sheet_animating();
         let playing = self.video_playing_frames() || other_playing;
         if moving {
             self.invalidate();
@@ -1036,7 +1037,7 @@ impl App {
         // when another app opens over the window (the burst froze mid-way): a watchdog re-armed by
         // every frame, so it only fires (`TIMER_FRAMES`: a frame drawn there and then) once frames stop coming.
         // Not for playback, which may as well wait while nothing shows.
-        let transient = theme_moving || card_moving || overlays_moving || self.fades.moving || sliding || page_moving || strip_moving || self.fade.is_some() || self.view.animating();
+        let transient = icons_fading || theme_moving || card_moving || overlays_moving || self.fades.moving || sliding || page_moving || strip_moving || self.fade.is_some() || self.view.animating();
         unsafe {
             if transient {
                 SetTimer(Some(self.hwnd), TIMER_FRAMES, FRAMES_WATCHDOG_MS, None);

@@ -2132,8 +2132,8 @@ impl<A: Copy> Menu<A> {
             };
             let ir = rect(panel.left + MENU_ICON_X, y, 16.0, menu_row());
             let shell = it.icon.as_ref().map(|k| crate::shell_icons::get(k, (16.0 * g.dpi / 96.0).round() as u32));
-            if let Some(crate::shell_icons::Lookup::Ready(icon)) = &shell {
-                g.draw_icon(icon, ir, 16.0, if it.enabled { 1.0 } else { 0.45 }, None);
+            if let (Some(crate::shell_icons::Lookup::Ready(icon)), Some(kind)) = (&shell, &it.icon) {
+                g.draw_icon(icon, ir, 16.0, if it.enabled { 1.0 } else { 0.45 } * crate::shell_icons::fade(kind), None);
             } else if matches!(shell, Some(crate::shell_icons::Lookup::Pending)) {
                 // Loading: nothing yet (it redraws when it arrives).
             } else if let Some(glyph) = it.glyph {

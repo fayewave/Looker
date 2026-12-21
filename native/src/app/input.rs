@@ -1197,7 +1197,7 @@ impl App {
                             Some(Hit::HomeFile) => self.open_dialog(),
                             Some(Hit::HomeFolder) => self.open_folder_dialog(),
                             Some(Hit::RecentRow(i)) => self.open_recent(i),
-                            Some(Hit::RecentClear) => self.clear_recents(),
+                            Some(Hit::RecentClear) => self.ask_clear_recents(),
                             Some(Hit::DefaultHint) => self.page_link(page::link::DEFAULT_APP),
                             Some(Hit::DefaultHintClose) => self.dismiss_default_hint(),
                             Some(Hit::MenuItem(i)) => self.activate_menu(i),
@@ -1376,6 +1376,11 @@ impl App {
                             self.sidebar_menu(i, x, y);
                         }
                         Some(Hit::SideHeader(sec)) => {
+                            self.close_menu();
+                            self.section_menu(sec, x, y);
+                        }
+                        // The folded strip's History icon: the same menu.
+                        Some(Hit::RailIcon(sec @ crate::explorer::SideSection::History)) => {
                             self.close_menu();
                             self.section_menu(sec, x, y);
                         }

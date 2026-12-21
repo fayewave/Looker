@@ -1404,7 +1404,7 @@ impl App {
             link::LOGS => {
                 shell_open(&std::env::temp_dir().to_string_lossy());
             }
-            link::CLEAR_HISTORY => self.clear_history(),
+            link::CLEAR_HISTORY => self.ask_clear_history(),
             link::WHATS_NEW => self.show_section(Section::WhatsNew),
             link::BACK => self.show_section(Section::About),
             link::WELCOME_NEXT => {
@@ -1857,8 +1857,22 @@ impl App {
         self.invalidate();
     }
 
-    /// General's Clear all search history: the recent files, the folders visited and the command palette's picks.
-    fn clear_history(&mut self) {
+    /// Asks before `clear_history`.
+    pub(super) fn ask_clear_history(&mut self) {
+        let body = "Clear the folders you've visited, your recent files and your recent command palette picks? This can't be undone.";
+        let buttons = vec![ui::DialogButton::serious("Clear", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
+        self.open_dialog_ui(actions::DialogKind::ClearHistory, ui::Dialog::new("Clear history".into(), body.into(), buttons, 1, true));
+    }
+
+    /// Asks before Home's Clear empties its recent files.
+    pub(super) fn ask_clear_recents(&mut self) {
+        let body = "Clear the list of recent files on Home? This can't be undone.";
+        let buttons = vec![ui::DialogButton::serious("Clear", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
+        self.open_dialog_ui(actions::DialogKind::ClearRecents, ui::Dialog::new("Clear recent files".into(), body.into(), buttons, 1, true));
+    }
+
+    /// The whole history: the recent files, the folders visited and the command palette's picks.
+    pub(super) fn clear_history(&mut self) {
         self.settings.visited.clear();
         super::palette::clear_recent();
         self.clear_recents();

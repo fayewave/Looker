@@ -120,6 +120,8 @@ pub(super) enum Action {
     /// The whole filter emptied, typed words too (shown when it has some).
     ClearFilterAll,
     ResetSectionOrder(crate::explorer::SideSection),
+    /// The History heading's Clear history (it asks first).
+    ClearHistory,
     /// A sidebar row's "Hide from sidebar" (the row is the menu's `MenuKind::Side` place; this its section).
     HideSideRow(crate::explorer::SideSection),
     /// A heading's "Show hidden items" pick: the index in `Settings::sidebar_hidden`.
