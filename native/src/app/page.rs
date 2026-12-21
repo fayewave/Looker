@@ -1436,7 +1436,7 @@ impl App {
 
     /// Reset Looker: every setting back to its default, the caches emptied, the saved window forgotten.
     fn confirm_reset(&mut self) {
-        let body = "Every setting goes back to its default, the recent list and the decode cache are cleared, and the saved window size and position are forgotten. Your photos are not touched.";
+        let body = "Every setting goes back to its default, the recent list and the decode cache are cleared, and the saved window size and position are forgotten.";
         let buttons = vec![ui::DialogButton::new("Reset", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
         self.open_dialog_ui(actions::DialogKind::Reset, ui::Dialog::new("Reset Looker?".into(), body.into(), buttons, 1, false));
     }
@@ -2149,7 +2149,7 @@ impl App {
         } else {
             self.text_button(g, r, "Show next time", Hit::PageLink(link::WELCOME_NEXT), ui::Kind::Standard, open);
         }
-        let r = rows.button_row(g, "Reset Looker", "Every setting back to its default. Your files aren't touched");
+        let r = rows.button_row(g, "Reset Looker", "Puts every setting back to its default");
         self.text_button(g, r, "Reset\u{2026}", Hit::PageLink(link::RESET), ui::Kind::Standard, open);
         // VEIL's lockup at the foot, a link to veil.page: dimmed, full on hover. Not in a search.
         if rows.searching() {

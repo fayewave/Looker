@@ -1,3 +1,6 @@
+3.1.269.0 2026-12-21
+- Various bug fixes.
+
 3.1.268.0 2026-12-21
 - Settings, dialogs and the command palette all darken the window by the same amount now, title bar included, and a dialog opened over Settings no longer darkens it twice.
 - Dialogs fade out when you close them.
