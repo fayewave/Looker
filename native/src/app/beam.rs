@@ -392,14 +392,6 @@ fn curve(points: &[(f32, f32)], t: f32) -> f32 {
     points.last().map_or(0.0, |p| p.1)
 }
 
-/// The rounded box's signed distance (negative inside) at (x, y).
-fn rounded_sdf(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
-    let qx = (x - w / 2.0).abs() - (w / 2.0 - r);
-    let qy = (y - h / 2.0).abs() - (h / 2.0 - r);
-    let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
-    outside + qx.max(qy).min(0.0) - r
-}
-
 /// The error function (Abramowitz and Stegun 7.1.26, within 1.5e-7).
 fn erf(x: f32) -> f32 {
     let t = 1.0 / (1.0 + 0.327_591_1 * x.abs());
@@ -455,7 +447,7 @@ fn fixed(pw: u32, ph: u32, s: f32, radius: f32, look: &Look) -> Vec<Px> {
     for j in 0..ph {
         for i in 0..pw {
             let (x, y) = ((i as f32 + 0.5) / s, (j as f32 + 0.5) / s);
-            let d = rounded_sdf(x, y, w, h, radius);
+            let d = crate::squircle::distance(x, y, w, h, radius);
             let clip = cover(d);
             let ring = (clip - cover(d + 1.0)).max(0.0);
             let turn = ((x - w / 2.0).atan2(-(y - h / 2.0)) / std::f32::consts::TAU).rem_euclid(1.0);

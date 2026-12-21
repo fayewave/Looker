@@ -61,6 +61,7 @@ mod search;
 mod shellplace;
 mod shellverbs;
 mod spell;
+mod squircle;
 mod store;
 mod subs;
 mod syntax;

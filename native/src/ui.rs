@@ -582,7 +582,7 @@ pub fn modal_shadow_faded(g: &Gfx, r: D2D_RECT_F, radius: f32, opacity: f32) {
     shadow_faded(g, r, radius, opacity);
 }
 
-/// The corners of the popups that dim the window: continuous, as Apple's (`Gfx::fill_squircle`; the command palette's
+/// The corners of the popups that dim the window: continuous, as Apple's (`squircle.rs`; the command palette's
 /// first, then all of them).
 pub const MODAL_R: f32 = 16.0;
 
@@ -594,8 +594,8 @@ pub fn modal_card(g: &Gfx, r: D2D_RECT_F, fill: u32, edge: u32) {
 
 /// [`modal_card`] without the shadow.
 pub fn modal_face(g: &Gfx, r: D2D_RECT_F, fill: u32, edge: u32) {
-    g.fill_squircle(r, MODAL_R, rgb(edge));
-    g.fill_squircle(grow(r, -g.px()), MODAL_R - g.px(), rgb(fill));
+    g.fill_round(r, MODAL_R, rgb(edge));
+    g.fill_round(grow(r, -g.px()), MODAL_R - g.px(), rgb(fill));
 }
 
 /// The keyboard focus: a 1.5 DIP ring in the signal colour just outside the control.
@@ -1431,7 +1431,7 @@ impl Toast {
         g.push_fade(opacity, scale, ox, oy);
         shadow(g, r, 8.0);
         // Continuous corners, as Apple's.
-        g.fill_squircle(r, R_SURFACE, rgb(t.accent));
+        g.fill_round(r, R_SURFACE, rgb(t.accent));
         label(g, &self.text, font, r, rgb(t.on_accent), Align::Center);
         g.pop_fade();
     }
@@ -2212,7 +2212,7 @@ pub const SWITCH_H: f32 = 20.0;
 /// scale) is undone to find it on the card. The pointer near the card lights its edge too.
 pub fn pointer_glow(g: &Gfx, r: D2D_RECT_F, radius: f32, mouse: (f32, f32), colour: u32, strength: f32) {
     use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
-    use windows::Win32::Graphics::Direct2D::{D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT};
+    use windows::Win32::Graphics::Direct2D::D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES;
     unsafe {
         let mut m = windows_numerics::Matrix3x2::identity();
         g.dev.dc.GetTransform(&mut m);
@@ -2228,7 +2228,6 @@ pub fn pointer_glow(g: &Gfx, r: D2D_RECT_F, radius: f32, mouse: (f32, f32), colo
         if (x - nx).hypot(y - ny) > 230.0 {
             return;
         }
-        let shape = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
         let brush = |reach: f32, stops: &[(f32, f32)]| {
             let stops: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|&(p, a)| D2D1_GRADIENT_STOP { position: p, color: rgba(colour, a * strength) }).collect();
             let coll = g.gradient(&stops)?;
@@ -2236,11 +2235,10 @@ pub fn pointer_glow(g: &Gfx, r: D2D_RECT_F, radius: f32, mouse: (f32, f32), colo
             g.dev.dc.CreateRadialGradientBrush(&props, None, &coll).ok()
         };
         if let Some(b) = brush(230.0, &[(0.0, 0.16), (0.5, 0.06), (1.0, 0.0)]) {
-            g.dev.dc.FillRoundedRectangle(&shape, &b);
+            g.shape(r, radius).fill(&g.dev.dc, &b);
         }
         if let Some(b) = brush(180.0, &[(0.0, 1.0), (0.45, 0.35), (1.0, 0.0)]) {
-            let inner = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left + 0.5, top: r.top + 0.5, right: r.right - 0.5, bottom: r.bottom - 0.5 }, radiusX: radius - 0.5, radiusY: radius - 0.5 };
-            g.dev.dc.DrawRoundedRectangle(&inner, &b, 1.0, None);
+            g.shape(grow(r, -0.5), radius - 0.5).stroke(&g.dev.dc, &b, 1.0);
         }
     }
 }

@@ -563,9 +563,14 @@ float4 lensed(int which, float2 s, float2 split, float tn, float tf) {
 }
 
 float edgeSDF(float2 p, float2 halfSize, float radius) {
-    float r = min(radius, min(halfSize.x, halfSize.y));
-    float2 q = abs(p) - (halfSize - r);
-    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    // Continuous corners (squircle.rs's distance).
+    float m = min(halfSize.x, halfSize.y), r = min(radius, m);
+    float k = saturate((m / max(r, 1e-3) - 1.0) / 0.5287), e = max(r * (1.0 + 0.5287 * k), 1e-3), n = 2.0 + 1.26 * k;
+    float2 a = abs(p) - halfSize + e;
+    if (max(a.x, a.y) < 0.0) return max(a.x, a.y) - e;
+    float2 c = max(a, 1e-4) / e;
+    float l = pow(pow(c.x, n) + pow(c.y, n), 1.0 / n);
+    return (l - 1.0) * e / length(pow(c / l, n - 1.0));
 }
 
 float2 perimeterAt(float2 p, float2 halfSize, float r) {
@@ -1034,7 +1039,7 @@ impl Gpu {
                 let bp = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR };
                 let props = D2D1_BRUSH_PROPERTIES { opacity: 1.0, transform: windows_numerics::Matrix3x2::translation(x, y) };
                 if let Ok(brush) = dc.CreateBitmapBrush(&out.bmp, Some(&bp), Some(&props)) {
-                    dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: dest, radiusX: radius, radiusY: radius }, &brush);
+                    crate::squircle::Shape::new(dc, dest, radius).fill(dc, &brush);
                 }
             } else {
                 dc.DrawBitmap(&out.bmp, Some(&dest), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);

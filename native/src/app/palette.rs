@@ -1149,9 +1149,9 @@ impl App {
         g.push_clip(field);
         let px = g.px();
         let inside = D2D_RECT_F { left: card.left + px, top: card.top + px, right: card.right - px, bottom: card.bottom - px };
-        g.fill_squircle(inside, ui::MODAL_R - px, if glass { wash(raised.popup, raised.field) } else { rgb(raised.field) });
+        g.fill_round(inside, ui::MODAL_R - px, if glass { wash(raised.popup, raised.field) } else { rgb(raised.field) });
         if !glass && !live && field_hover > 0.0 {
-            g.fill_squircle(inside, ui::MODAL_R - px, ui::ghost_fill(raised, field_hover * 0.5));
+            g.fill_round(inside, ui::MODAL_R - px, ui::ghost_fill(raised, field_hover * 0.5));
         }
         g.pop_clip();
         g.hline(card.left + 1.0, g.snap(field.bottom) - g.px(), card.right - card.left - 2.0, if glass { wash(raised.popup, raised.divider) } else { rgb(raised.divider) });

@@ -232,7 +232,7 @@ impl App {
         let moving = e > 0.0 && e < 1.0;
         let live = p.live();
         let t = theme::raised();
-        g.fill_squircle(over, ui::MODAL_R, gfx::rgba(0x000000, 0.35 * e));
+        g.fill_round(over, ui::MODAL_R, gfx::rgba(0x000000, 0.35 * e));
         let (w, h) = (PICKER_W, 44.0 + PICKER_H + 46.0);
         let card = rect(g.snap(over.left + (over.right - over.left - w) / 2.0), g.snap(over.top + (over.bottom - over.top - h) / 2.0), w, h);
         if live {

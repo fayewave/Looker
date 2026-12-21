@@ -42,7 +42,7 @@ float2 half_size(float2 q) {
 }
 
 // The distance to the outline. Continuous corners: the curve starts 1.53 radii from the corner and eases in, as Apple's
-// (Gfx::fill_squircle), through the round corner's middle; where there's no room for that it goes back to round.
+// (squircle.rs), through the round corner's middle; where there's no room for that it goes back to round.
 float outline(float2 p, float radius) {
     float2 q = p - box.xy, e = half_size(q);
     float m = min(e.x, e.y), r = min(radius, m), E = min(r * 1.5287, m);

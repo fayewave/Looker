@@ -408,9 +408,9 @@ pub struct Gfx {
     /// ever shown, up to 256 KB each).
     icons: std::cell::RefCell<std::collections::HashMap<(usize, Option<u32>), (std::sync::Arc<crate::shell_icons::Icon>, ID2D1Bitmap1, u64)>>,
     icon_bytes: std::cell::Cell<usize>,
-    /// The soft shadow's blurred rounded square (`soft_shadow`), by corner radius (quarter DIPs), DPI and blur
-    /// (hundredths of a DIP).
-    shadows: std::cell::RefCell<std::collections::HashMap<(u32, u32, u32), (ID2D1Bitmap1, u32)>>,
+    /// The soft shadow's blurred rounded square (`soft_shadow`), by corner radius (quarter DIPs), how continuous it is
+    /// (eighths), DPI and blur (hundredths of a DIP).
+    shadows: std::cell::RefCell<std::collections::HashMap<(u32, u32, u32, u32), (ID2D1Bitmap1, u32)>>,
     /// Gradient stop collections by their stops (GAMMA_2_2, CLAMP; `gradient`): made again every frame before.
     gradients: std::cell::RefCell<std::collections::HashMap<Vec<u32>, ID2D1GradientStopCollection>>,
     /// Tab shapes by their box, corners, flare and outline (`tab_path`): each tab's were made again every frame.
@@ -1028,7 +1028,7 @@ impl Gfx {
         self.mark_copy(CopyShape::Round(r, radius));
         unsafe {
             self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
-            self.dev.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, brush);
+            self.shape(r, radius).fill(&self.dev.dc, brush);
             self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
         }
     }
@@ -1038,7 +1038,7 @@ impl Gfx {
     pub fn fill_round_brush(&self, r: D2D_RECT_F, radius: f32, brush: &ID2D1Brush, opacity: f32) {
         unsafe {
             brush.SetOpacity(opacity.clamp(0.0, 1.0));
-            self.dev.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, brush);
+            self.shape(r, radius).fill(&self.dev.dc, brush);
         }
     }
 
@@ -1134,7 +1134,7 @@ impl Gfx {
                     self.brush.SetColor(&clear);
                     match m.shape {
                         CopyShape::Rect(r) => dc.FillRectangle(&r, &self.brush),
-                        CopyShape::Round(r, radius) => dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &self.brush),
+                        CopyShape::Round(r, radius) => self.shape(r, radius).fill(dc, &self.brush),
                         CopyShape::Tab(r, top, flare) => {
                             if let Some(geo) = self.tab_path(self.snap_rect(r), top, flare, true, 0.0) {
                                 dc.FillGeometry(&geo, &self.brush, None);
@@ -1544,8 +1544,7 @@ impl Gfx {
                     let mut parts: Vec<Option<ID2D1Geometry>> = Vec::new();
                     for b in &boxes {
                         let radius = look.backdrop_round * (b.bottom - b.top);
-                        let rr = D2D1_ROUNDED_RECT { rect: *b, radiusX: radius, radiusY: radius };
-                        parts.push(Some(factory.CreateRoundedRectangleGeometry(&rr)?.cast()?));
+                        parts.push(Some(crate::squircle::Shape::new(dc, *b, radius).geometry(dc)?));
                     }
                     let group = factory.CreateGeometryGroup(D2D1_FILL_MODE_WINDING, &parts)?;
                     let fill = dc.CreateSolidColorBrush(&rgba(look.backdrop_colour, look.backdrop_alpha), None)?;
@@ -1851,12 +1850,13 @@ impl Gfx {
         // Its pixels a DIP. A wide blur has nothing fine in it: made small and stretched, or it'd take a tenth of a
         // second to work out at 200 %.
         let s = (self.dpi / 96.0).min(MAX_SIGMA_PX / cast.sigma);
-        // The radius as drawn (never more than half the surface's shorter side, as Direct2D draws it).
-        let radius = radius.min((r.right - r.left).min(r.bottom - r.top) / 2.0).max(0.0);
-        let key = ((radius * 4.0).round() as u32, self.dpi.round() as u32, (cast.sigma * 100.0).round() as u32);
+        // The corners as drawn, how continuous they are in eighths.
+        let (radius, round) = crate::squircle::fit(&r, radius);
+        let round = (round * 8.0).round();
+        let key = ((radius * 4.0).round() as u32, round as u32, self.dpi.round() as u32, (cast.sigma * 100.0).round() as u32);
         let mut cache = self.shadows.borrow_mut();
         if !cache.contains_key(&key) {
-            let Some(made) = shadow_square(radius * s, cast.sigma * s, cast.dark).and_then(|(px, n, pad)| self.bitmap(n, n, &px).ok().map(|b| (b, pad))) else { return false };
+            let Some(made) = shadow_square(radius * s, round / 8.0, cast.sigma * s, cast.dark).and_then(|(px, n, pad)| self.bitmap(n, n, &px).ok().map(|b| (b, pad))) else { return false };
             cache.insert(key, made);
         }
         let Some((bmp, pad)) = cache.get(&key) else { return false };
@@ -2277,9 +2277,15 @@ impl Gfx {
         }
     }
 
+    /// `r` with the app's corners (`squircle.rs`): continuous, or round where there's no room (circles, pills).
+    /// Everything rounded is drawn with it, never with Direct2D's rounded rectangle.
+    pub fn shape(&self, r: D2D_RECT_F, radius: f32) -> crate::squircle::Shape {
+        crate::squircle::Shape::new(&self.dev.dc, r, radius)
+    }
+
     pub fn fill_round(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F) {
-        let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
-        self.paint(color, |b| unsafe { self.dev.dc.FillRoundedRectangle(&rr, b) });
+        let shape = self.shape(r, radius);
+        self.paint(color, |b| shape.fill(&self.dev.dc, b));
     }
 
     /// A line `width` wide just inside `r`'s rounded edge. Its corners are concentric with the fill's
@@ -2289,8 +2295,8 @@ impl Gfx {
         let h = width / 2.0;
         let r = D2D_RECT_F { left: r.left + h, top: r.top + h, right: r.right - h, bottom: r.bottom - h };
         let rad = (radius - h).max(0.0);
-        let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: rad, radiusY: rad };
-        self.paint(color, |b| unsafe { self.dev.dc.DrawRoundedRectangle(&rr, b, width, None) });
+        let shape = self.shape(r, rad);
+        self.paint(color, |b| shape.stroke(&self.dev.dc, b, width));
     }
 
     /// One device pixel, in DIPs: for hairlines that stay crisp at any scale.
@@ -2416,7 +2422,7 @@ impl Gfx {
     /// `fill_round` lit by the same band (the Size column's folders with no size yet).
     pub fn fill_round_shine(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F, shine: D2D1_COLOR_F, centre: f32, half: f32) {
         let Some(b) = self.shine_brush(color, shine, centre, half) else { return };
-        unsafe { self.dev.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &b) };
+        self.shape(r, radius).fill(&self.dev.dc, &b);
     }
 
     /// `color` with a band of `shine` at x = `centre`, gone `half` DIPs either side of it.
@@ -2562,14 +2568,18 @@ impl Gfx {
                 arcSize: D2D1_ARC_SIZE_SMALL,
             };
             let (l, t, rt, b) = (r.left, r.top, r.right, r.bottom);
+            // The top corners, continuous: they have the tab's whole height. The flares into the card stay round.
+            let (top, k) = crate::squircle::fit(&D2D_RECT_F { bottom: t + 2.0 * (b - flare - t), ..r }, top);
+            let curve = crate::squircle::corner(top, k);
+            let e = curve[0].0;
             sink.BeginFigure(p(l - flare, b), if closed { D2D1_FIGURE_BEGIN_FILLED } else { D2D1_FIGURE_BEGIN_HOLLOW });
             if flare > 0.0 {
                 sink.AddArc(&arc(p(l, b - flare), flare, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE));
             }
-            sink.AddLine(p(l, t + top));
-            sink.AddArc(&arc(p(l + top, t), top, D2D1_SWEEP_DIRECTION_CLOCKWISE));
-            sink.AddLine(p(rt - top, t));
-            sink.AddArc(&arc(p(rt, t + top), top, D2D1_SWEEP_DIRECTION_CLOCKWISE));
+            sink.AddLine(p(l, t + e));
+            crate::squircle::add(&sink, &curve, |a, d| (l + d, t + a));
+            sink.AddLine(p(rt - e, t));
+            crate::squircle::add(&sink, &curve, |a, d| (rt - a, t + d));
             sink.AddLine(p(rt, b - flare));
             if flare > 0.0 {
                 sink.AddArc(&arc(p(rt + flare, b), flare, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE));
@@ -2690,14 +2700,15 @@ impl Gfx {
         let geo = unsafe {
             let Ok(geo) = self.dev.dc.GetFactory().and_then(|f| f.CreatePathGeometry()) else { return };
             let Ok(sink) = geo.Open() else { return };
-            let arc = |to: windows_numerics::Vector2, sweep: D2D1_SWEEP_DIRECTION| D2D1_ARC_SEGMENT { point: to, size: D2D_SIZE_F { width: radius, height: radius }, rotationAngle: 0.0, sweepDirection: sweep, arcSize: D2D1_ARC_SIZE_SMALL };
+            let (round, k) = crate::squircle::fit(&r, radius);
+            let curve = crate::squircle::corner(round, k);
+            let e = curve[0].0;
             // Top tail, the top corner, down the side, the bottom corner, the bottom tail.
-            let (into_side, out_of_side) = if right { (D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_CLOCKWISE) } else { (D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE) };
             sink.BeginFigure(v(x + dir * (radius + tail), r.top), D2D1_FIGURE_BEGIN_HOLLOW);
-            sink.AddLine(v(x + dir * radius, r.top));
-            sink.AddArc(&arc(v(x, r.top + radius), into_side));
-            sink.AddLine(v(x, r.bottom - radius));
-            sink.AddArc(&arc(v(x + dir * radius, r.bottom), out_of_side));
+            sink.AddLine(v(x + dir * e, r.top));
+            crate::squircle::add(&sink, &curve, |a, d| (x + dir * a, r.top + d));
+            sink.AddLine(v(x, r.bottom - e));
+            crate::squircle::add(&sink, &curve, |a, d| (x + dir * d, r.bottom - a));
             sink.AddLine(v(x + dir * (radius + tail), r.bottom));
             sink.EndFigure(D2D1_FIGURE_END_OPEN);
             if sink.Close().is_err() {
@@ -2752,10 +2763,7 @@ impl Gfx {
 
     /// What `draw` paints, inside `r` with its corners rounded by `radius`.
     pub fn with_round_clip(&self, r: D2D_RECT_F, radius: f32, draw: impl FnOnce()) {
-        let mask: Option<ID2D1Geometry> = unsafe {
-            self.dev.dc.GetFactory().ok().and_then(|f| f.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }).ok()).and_then(|g| g.cast().ok())
-        };
-        let Some(mask) = mask else {
+        let Ok(mask) = self.shape(r, radius).geometry(&self.dev.dc) else {
             draw();
             return;
         };
@@ -2817,52 +2825,6 @@ impl Gfx {
         }
     }
 
-    /// `r` with continuous corners, as Apple draws them (2026-12-18, the toast): each corner eases out of
-    /// the straight edge over 1.53 × `radius` in three cubic Béziers (the published iOS 7 `UIBezierPath`
-    /// constants) instead of a circle's quarter turn that starts abruptly. `radius` shrinks to fit a short side.
-    pub fn fill_squircle(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F) {
-        const K: f32 = 1.528_664_8;
-        let rad = radius.min((r.right - r.left).min(r.bottom - r.top) / 2.0 / K).max(0.0);
-        // One corner in its own frame: `a` back along the edge coming in, `b` along the edge going out.
-        const CORNER: [(f32, f32); 10] = [
-            (1.528_664_8, 0.0),
-            (1.088_493, 0.0), (0.868_406_9, 0.0), (0.669_934_3, 0.065_496),
-            (0.372_828_3, 0.187_617), (0.187_617, 0.372_828_3), (0.065_496, 0.669_934_3),
-            (0.0, 0.868_406_9), (0.0, 1.088_493), (0.0, 1.528_664_8),
-        ];
-        let corners: [&dyn Fn(f32, f32) -> (f32, f32); 4] = [
-            &|a, b| (r.right - a, r.top + b),
-            &|a, b| (r.right - b, r.bottom - a),
-            &|a, b| (r.left + a, r.bottom - b),
-            &|a, b| (r.left + b, r.top + a),
-        ];
-        let pt = |(x, y): (f32, f32)| windows_numerics::Vector2 { X: x, Y: y };
-        let geo = unsafe {
-            (|| -> Option<ID2D1PathGeometry> {
-                let geo = self.dev.dc.GetFactory().ok()?.CreatePathGeometry().ok()?;
-                let sink = geo.Open().ok()?;
-                for (i, at) in corners.iter().enumerate() {
-                    let p = |k: usize| pt(at(CORNER[k].0 * rad, CORNER[k].1 * rad));
-                    if i == 0 {
-                        sink.BeginFigure(p(0), D2D1_FIGURE_BEGIN_FILLED);
-                    } else {
-                        sink.AddLine(p(0));
-                    }
-                    for s in 0..3 {
-                        sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(1 + s * 3), point2: p(2 + s * 3), point3: p(3 + s * 3) });
-                    }
-                }
-                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                sink.Close().ok()?;
-                Some(geo)
-            })()
-        };
-        match geo {
-            Some(geo) => self.paint(color, |b| unsafe { self.dev.dc.FillGeometry(&geo, b, None) }),
-            None => self.fill_round(r, radius, color),
-        }
-    }
-
     /// One pass only (no [`Gfx::edge_pass`]): the waveform's envelopes are thousands of points, tessellated per
     /// draw, and their look was tuned as they are.
     pub fn fill_polygon(&self, points: &[(f32, f32)], color: D2D1_COLOR_F) {
@@ -2905,7 +2867,7 @@ impl Gfx {
             let end = if horizontal { windows_numerics::Vector2 { X: r.right, Y: r.top } } else { windows_numerics::Vector2 { X: r.left, Y: r.bottom } };
             let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: windows_numerics::Vector2 { X: r.left, Y: r.top }, endPoint: end };
             if let Ok(b) = self.dev.dc.CreateLinearGradientBrush(&props, None, &coll) {
-                self.dev.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &b);
+                self.shape(r, radius).fill(&self.dev.dc, &b);
             }
         }
     }
@@ -3538,10 +3500,10 @@ const DEEP: Cast = Cast { sigma: 24.0, drop: 12.0, dark: 1.0, cut: true };
 /// The most pixels a shadow's blur is worked out at (above the soft one's at 300 %).
 const MAX_SIGMA_PX: f32 = 8.0;
 
-/// The soft shadow's source: a rounded square (corner `radius` px) `pad` px in from each side of an `n`-pixel
+/// The soft shadow's source: a rounded square (corner `radius` px, `k` of the way to continuous) `pad` px in from each side of an `n`-pixel
 /// image, Gaussian-blurred (`sigma` px) to at most `dark` alpha, premultiplied black. A corner piece is `2 pad +
 /// radius` across, so the two middle pixels are a straight edge's profile. Returns (pixels, n, pad).
-fn shadow_square(radius: f32, sigma: f32, dark: f32) -> Option<(Vec<u8>, u32, u32)> {
+fn shadow_square(radius: f32, k: f32, sigma: f32, dark: f32) -> Option<(Vec<u8>, u32, u32)> {
     let pad = (3.0 * sigma).ceil().max(1.0) as usize;
     let r = radius.max(0.0);
     let c = 2 * pad + r.ceil() as usize;
@@ -3549,29 +3511,14 @@ fn shadow_square(radius: f32, sigma: f32, dark: f32) -> Option<(Vec<u8>, u32, u3
     if n > 1024 {
         return None;
     }
-    // Coverage of the shape, 4 x 4 samples a pixel.
-    let (lo, hi) = (pad as f32, (n - pad) as f32);
-    let inside = |x: f32, y: f32| -> bool {
-        if x < lo || x >= hi || y < lo || y >= hi {
-            return false;
-        }
-        let cx = x.clamp(lo + r, hi - r);
-        let cy = y.clamp(lo + r, hi - r);
-        let (dx, dy) = (x - cx, y - cy);
-        dx * dx + dy * dy <= r * r
-    };
+    // How much of each pixel the shape covers. A continuous corner reaches past `c`, but is straight there to within
+    // a hundredth of its radius.
+    let side = (n - 2 * pad) as f32;
     let mut a = vec![0f32; n * n];
-    for y in 0..n {
-        for x in 0..n {
-            let mut k = 0;
-            for sy in 0..4 {
-                for sx in 0..4 {
-                    if inside(x as f32 + (sx as f32 + 0.5) / 4.0, y as f32 + (sy as f32 + 0.5) / 4.0) {
-                        k += 1;
-                    }
-                }
-            }
-            a[y * n + x] = k as f32 / 16.0;
+    for y in pad..n - pad {
+        for x in pad..n - pad {
+            let (px, py) = ((x - pad) as f32 + 0.5, (y - pad) as f32 + 0.5);
+            a[y * n + x] = (0.5 - crate::squircle::distance_at(px, py, side, side, r, k)).clamp(0.0, 1.0);
         }
     }
     // Separable Gaussian, out to `pad` either way.
@@ -3898,6 +3845,70 @@ mod tests {
         assert_eq!(r.right - r.left, 6000.0);
     }
 
+    /// What a frame's worth of rounded shapes costs each way Direct2D can draw them.
+    /// `cargo test --profile fast rounded_speed -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn rounded_speed() {
+        let dev = create_device(true).unwrap();
+        let dc = &dev.dc;
+        let dc1: ID2D1DeviceContext1 = dc.cast().unwrap();
+        unsafe {
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+                colorContext: std::mem::ManuallyDrop::new(None),
+            };
+            let target = dc.CreateBitmap(D2D_SIZE_U { width: 2560, height: 1440 }, None, 0, &props).unwrap();
+            dc.SetTarget(&target);
+            let brush = dc.CreateSolidColorBrush(&rgba(0xFFFFFF, 0.5), None).unwrap();
+            let factory = dc.GetFactory().unwrap();
+            let zero = D2D_RECT_F { left: 0.0, top: 0.0, right: 240.0, bottom: 30.0 };
+            let kept = crate::squircle::path(&factory, &zero, 6.0).unwrap();
+            let mesh = dc1.CreateFilledGeometryRealization(&kept, 0.1).unwrap();
+            const N: usize = 300;
+            for (name, way) in [("rounded rectangle", 0), ("path made each time", 1), ("kept path, moved", 2), ("mesh, moved", 3), ("rounded rectangle", 0)] {
+                let mut best = [f64::MAX; 2];
+                for frame in 0..60 {
+                    let t = std::time::Instant::now();
+                    dc.BeginDraw();
+                    for i in 0..N {
+                        let (x, y) = ((i % 10) as f32 * 250.0, (i / 10) as f32 * 40.0 + frame as f32);
+                        let r = D2D_RECT_F { left: x, top: y, right: x + 240.0, bottom: y + 30.0 };
+                        match way {
+                            0 => dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 6.0, radiusY: 6.0 }, &brush),
+                            1 => dc.FillGeometry(&crate::squircle::path(&factory, &r, 6.0).unwrap(), &brush, None),
+                            _ => {
+                                let mut was = windows_numerics::Matrix3x2::identity();
+                                dc.GetTransform(&mut was);
+                                dc.SetTransform(&(windows_numerics::Matrix3x2::translation(x, y) * was));
+                                if way == 2 {
+                                    dc.FillGeometry(&kept, &brush, None);
+                                } else {
+                                    dc1.DrawGeometryRealization(&mesh, &brush);
+                                }
+                                dc.SetTransform(&was);
+                            }
+                        }
+                    }
+                    dc.EndDraw(None, None).unwrap();
+                    let cpu = t.elapsed().as_secs_f64() * 1000.0;
+                    // Until the GPU's done: read a pixel back.
+                    let cpu_props = D2D1_BITMAP_PROPERTIES1 { bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, colorContext: std::mem::ManuallyDrop::new(None), ..props };
+                    let back = dc.CreateBitmap(D2D_SIZE_U { width: 1, height: 1 }, None, 0, &cpu_props).unwrap();
+                    back.CopyFromBitmap(None, &target, Some(&D2D_RECT_U { left: 0, top: 0, right: 1, bottom: 1 })).unwrap();
+                    back.Map(D2D1_MAP_OPTIONS_READ).unwrap();
+                    back.Unmap().unwrap();
+                    let all = t.elapsed().as_secs_f64() * 1000.0;
+                    best = [best[0].min(cpu), best[1].min(all)];
+                }
+                println!("{N} x {name}: {:.2} ms to send, {:.2} ms with the GPU", best[0], best[1]);
+            }
+        }
+    }
+
     /// A card's shadow, fill and hairline on a light page, at 2x, written to `%TEMP%\looker-card-corner.png` to
     /// look at the corners. `cargo test --release card_corner -- --ignored`
     #[test]
@@ -3922,7 +3933,7 @@ mod tests {
             let brush = dc.CreateSolidColorBrush(&rgb(0), None).unwrap();
             let r = D2D_RECT_F { left: 20.0, top: 20.0, right: 100.0, bottom: 60.0 };
             // `soft_shadow`'s nine pieces, at 2x.
-            let (px, n, pad) = shadow_square(20.0, 2.6 * 2.0, 0.30).unwrap();
+            let (px, n, pad) = shadow_square(20.0, 1.0, 2.6 * 2.0, 0.30).unwrap();
             let bprops = D2D1_BITMAP_PROPERTIES1 {
                 pixelFormat: props.pixelFormat,
                 dpiX: 96.0,
@@ -3944,11 +3955,11 @@ mod tests {
                 }
             }
             brush.SetColor(&rgb(0xF6F1E8));
-            dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 10.0, radiusY: 10.0 }, &brush);
+            crate::squircle::Shape::new(dc, r, 10.0).fill(dc, &brush);
             brush.SetColor(&rgb(0xD9D1C3));
             let hp = 0.25;
             let s = D2D_RECT_F { left: r.left + hp, top: r.top + hp, right: r.right - hp, bottom: r.bottom - hp };
-            dc.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: s, radiusX: 10.0, radiusY: 10.0 }, &brush, 0.5, None);
+            crate::squircle::Shape::new(dc, s, 10.0 - hp).stroke(dc, &brush, 0.5);
             dc.EndDraw(None, None).unwrap();
             let cpu_props = D2D1_BITMAP_PROPERTIES1 { bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, ..props };
             let cpu = dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &cpu_props).unwrap();
