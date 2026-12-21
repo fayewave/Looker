@@ -1,3 +1,6 @@
+3.1.292.0 2026-12-22
+- The command palette opens and closes with a ring of colour and a few sparks, like the wave when you leave the welcome screen.
+
 3.1.291.0 2026-12-22
 - Various bug fixes.
 

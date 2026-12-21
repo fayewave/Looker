@@ -7,6 +7,7 @@ cbuffer C : register(b0) {
     float4 more;    // content's blur (mip), what the dim leaves, solid, what's behind has alpha
     float4 panel;   // the card's colour
     float4 edge;    // its outline's
+    float4 wave;    // the colour wave: its front (a share of the way out to the edge), its band's strength, the rim's, seconds
 };
 Texture2D behind : register(t0);
 Texture2D content : register(t1);
@@ -73,6 +74,18 @@ float4 back(float2 p) {
     return c;
 }
 
+// The welcome's distortion wave's colours (wave.rs `COLOURFUL`), flowing into one another.
+static const float3 WAVE[7] = {
+    float3(1.0, 0.788, 0.082), float3(0.494, 0.769, 1.0), float3(0.706, 0.157, 0.902), float3(0.922, 0.392, 0.627),
+    float3(1.0, 0.690, 0.478), float3(0.604, 0.627, 1.0), float3(0.498, 0.851, 0.933)
+};
+float3 wave_colour(float u) {
+    float x = frac(u) * 7;
+    int i = min(int(x), 6), j = i == 6 ? 0 : i + 1;
+    float m = frac(x);
+    return lerp(WAVE[i], WAVE[j], m * m * (3 - 2 * m));
+}
+
 struct Out {
     float4 colour : SV_Target0;
     float4 cover : SV_Target1;
@@ -90,10 +103,21 @@ Out ps(float4 pos : SV_Position) {
     n /= max(length(n), 1e-3);
     float f = 1 - saturate(-dl / 30), bend = pow(f, 2.4) * 58 * G;
     float2 at = p - n * bend;
+
+    // The colour wave (2026-12-22, after the welcome's: wave.rs): a ring going out from the middle swells what's
+    // behind under its front, splitting its colours, with a band of the wave's colours riding it.
+    float2 wq = p - box.xy, we = half_size(wq);
+    float wr = length(wq / we), reach = min(we.x, we.y);
+    float wd = (wr - wave.x) * reach;   // DIPs past the front (ahead of it > 0)
+    float2 out_dir = wq / max(length(wq), 1e-3);
+    float swell = wave.y > 0 ? exp(-wd * wd / 900) * wave.y * 9 : 0;
+    at -= out_dir * swell;
+    float split = max(bend * 0.1, swell * 0.35);
     float4 c = back(at);
-    if (bend > 1) {
-        c.r = back(at - n * bend * 0.1).r;
-        c.b = back(at + n * bend * 0.1).b;
+    if (split > 0.1) {
+        float2 s = bend * 0.1 > swell * 0.35 ? n : out_dir;
+        c.r = back(at - s * split).r;
+        c.b = back(at + s * split).b;
     }
     // Past white behind clear glass; behind the card as it stands, no brighter than white, or nothing reads on it.
     c.rgb = min(c.rgb, lerp(16, 1, solid));
@@ -114,6 +138,27 @@ Out ps(float4 pos : SV_Position) {
         float2 q = p - box.xy;
         float4 t = content.SampleLevel(smooth, q / half_size(q) * 0.5 + 0.5, more.x) * look.z;
         c = c * (1 - t.a) + t;
+    }
+
+    // The wave's band: sharp ahead of the front, trailing off behind it in lobes, pink just ahead and blue behind as
+    // the welcome's; and the rim lit in its colours once the front has reached it, the light running round.
+    if (wave.y > 0 || wave.z > 0) {
+        float turn = atan2(wq.y / we.y, wq.x / we.x), time = wave.w;
+        float lobes = 0.5 + 0.5 * sin(2 * turn + time * 1.4) * cos(turn - time * 0.7 + 1.2);
+        float band = 0;
+        if (wd < 22) band = wd >= 0 ? pow(1 - wd / 22, 3) : pow(1 - saturate(-wd / (46 * lerp(0.6, 1.3, lobes))), 2.3);
+        band *= wave.y;
+        float3 col = wave_colour(0.62 + turn / 6.2832 + time * 0.13 + wd * 0.0015);
+        col = lerp(col, float3(1, 0.478, 0.714), 0.5 * exp(-(wd - 12) * (wd - 12) / 400));
+        col = lerp(col, float3(0.353, 0.745, 1), 0.5 * exp(-(wd + 34) * (wd + 34) / 800));
+        col = lerp(col, 1, 0.55 * exp(-(wd + 3) * (wd + 3) / 100));
+        float hug = exp(-d * d / 9) * smoothstep(-0.2, 0.25, wave.x - 1) * wave.z;
+        float3 rimc = wave_colour(turn / 6.2832 + time * 0.3);
+        float a = 1 - (1 - band) * (1 - hug);
+        if (a > 0.0005) {
+            float3 w = (col * band + rimc * hug * (1 - band)) / max(a, 1e-3);
+            c.rgb = lerp(c.rgb, w * c.a, a);
+        }
     }
     // The light stops at white, on an HDR screen too: only what's behind goes past it.
     c.rgb = clamp(c.rgb, 0, most);
