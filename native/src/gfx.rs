@@ -408,8 +408,9 @@ pub struct Gfx {
     /// ever shown, up to 256 KB each).
     icons: std::cell::RefCell<std::collections::HashMap<(usize, Option<u32>), (std::sync::Arc<crate::shell_icons::Icon>, ID2D1Bitmap1, u64)>>,
     icon_bytes: std::cell::Cell<usize>,
-    /// The soft shadow's blurred rounded square (`soft_shadow`), by corner radius (quarter DIPs) and DPI.
-    shadows: std::cell::RefCell<std::collections::HashMap<(u32, u32), (ID2D1Bitmap1, u32)>>,
+    /// The soft shadow's blurred rounded square (`soft_shadow`), by corner radius (quarter DIPs), DPI and blur
+    /// (hundredths of a DIP).
+    shadows: std::cell::RefCell<std::collections::HashMap<(u32, u32, u32), (ID2D1Bitmap1, u32)>>,
     /// Gradient stop collections by their stops (GAMMA_2_2, CLAMP; `gradient`): made again every frame before.
     gradients: std::cell::RefCell<std::collections::HashMap<Vec<u32>, ID2D1GradientStopCollection>>,
     /// Tab shapes by their box, corners, flare and outline (`tab_path`): each tab's were made again every frame.
@@ -1834,20 +1835,28 @@ impl Gfx {
     /// drawn in nine pieces, the edges and middle stretched.
     /// False when the surface is too small for it (the caller draws the plain stepped shadow instead).
     pub fn soft_shadow(&self, r: D2D_RECT_F, radius: f32, opacity: f32) -> bool {
-        // Blur (standard deviation), drop and darkness, in DIPs and alpha.
-        const SIGMA: f32 = 2.6;
-        const DROP: f32 = 2.0;
-        const DARK: f32 = 0.30;
+        self.cast_shadow(r, radius, opacity, SOFT)
+    }
+
+    /// The deep shadow under Settings, dialogs and the command palette (stronger): wide, dark and
+    /// lower, under the soft one.
+    pub fn deep_shadow(&self, r: D2D_RECT_F, radius: f32, opacity: f32) {
+        self.cast_shadow(r, radius, opacity, DEEP);
+    }
+
+    fn cast_shadow(&self, r: D2D_RECT_F, radius: f32, opacity: f32, cast: Cast) -> bool {
         if opacity <= 0.0 {
             return true;
         }
-        let s = self.dpi / 96.0;
+        // Its pixels a DIP. A wide blur has nothing fine in it: made small and stretched, or it'd take a tenth of a
+        // second to work out at 200 %.
+        let s = (self.dpi / 96.0).min(MAX_SIGMA_PX / cast.sigma);
         // The radius as drawn (never more than half the surface's shorter side, as Direct2D draws it).
         let radius = radius.min((r.right - r.left).min(r.bottom - r.top) / 2.0).max(0.0);
-        let key = ((radius * 4.0).round() as u32, self.dpi.round() as u32);
+        let key = ((radius * 4.0).round() as u32, self.dpi.round() as u32, (cast.sigma * 100.0).round() as u32);
         let mut cache = self.shadows.borrow_mut();
         if !cache.contains_key(&key) {
-            let Some(made) = shadow_square(radius * s, SIGMA * s, DARK).and_then(|(px, n, pad)| self.bitmap(n, n, &px).ok().map(|b| (b, pad))) else { return false };
+            let Some(made) = shadow_square(radius * s, cast.sigma * s, cast.dark).and_then(|(px, n, pad)| self.bitmap(n, n, &px).ok().map(|b| (b, pad))) else { return false };
             cache.insert(key, made);
         }
         let Some((bmp, pad)) = cache.get(&key) else { return false };
@@ -1857,14 +1866,16 @@ impl Gfx {
         // so the 2 pixels in the middle are pure edge, stretched along the sides.
         let c = (n - 2.0) / 2.0;
         let grow = pad / s;
-        let out = D2D_RECT_F { left: self.snap(r.left - grow), top: self.snap(r.top - grow + DROP), right: self.snap(r.right + grow), bottom: self.snap(r.bottom + grow + DROP) };
-        let cd = c / s;
-        let (xs, ys) = ([out.left, out.left + cd, out.right - cd, out.right], [out.top, out.top + cd, out.bottom - cd, out.bottom]);
-        // A surface smaller than two corners' reach.
-        if xs[1] > xs[2] || ys[1] > ys[2] {
+        let out = D2D_RECT_F { left: self.snap(r.left - grow), top: self.snap(r.top - grow + cast.drop), right: self.snap(r.right + grow), bottom: self.snap(r.bottom + grow + cast.drop) };
+        // A surface smaller than two corners' reach: none, or the deep one's corners cut where they meet (the palette
+        // with one result, a short dialog), far enough in to be as dark as it gets.
+        let half = ((out.right - out.left) / 2.0, (out.bottom - out.top) / 2.0);
+        if !cast.cut && (c / s > half.0 || c / s > half.1) {
             return false;
         }
-        let src = [0.0, c, c + 2.0, n];
+        let (cx, cy) = ((c / s).min(half.0), (c / s).min(half.1));
+        let (xs, ys) = ([out.left, out.left + cx, out.right - cx, out.right], [out.top, out.top + cy, out.bottom - cy, out.bottom]);
+        let (sxs, sys) = ([0.0, cx * s, n - cx * s, n], [0.0, cy * s, n - cy * s, n]);
         unsafe {
             for row in 0..3 {
                 for col in 0..3 {
@@ -1872,7 +1883,7 @@ impl Gfx {
                     if d.right - d.left <= 0.0 || d.bottom - d.top <= 0.0 {
                         continue;
                     }
-                    let sr = D2D_RECT_F { left: src[col], top: src[row], right: src[col + 1], bottom: src[row + 1] };
+                    let sr = D2D_RECT_F { left: sxs[col], top: sys[row], right: sxs[col + 1], bottom: sys[row + 1] };
                     self.dev.dc.DrawBitmap(bmp, Some(&d), opacity, D2D1_INTERPOLATION_MODE_LINEAR, Some(&sr), None);
                 }
             }
@@ -3489,6 +3500,22 @@ pub fn tile_grid(width: u32, height: u32, max: u32) -> Vec<(u32, u32, u32, u32, 
     }
     out
 }
+
+/// A drop shadow: its blur (standard deviation) and drop in DIPs, how dark it gets, and whether a surface too small for
+/// its corners has them cut.
+#[derive(Clone, Copy)]
+struct Cast {
+    sigma: f32,
+    drop: f32,
+    dark: f32,
+    cut: bool,
+}
+/// Everything that floats.
+const SOFT: Cast = Cast { sigma: 2.6, drop: 2.0, dark: 0.30, cut: false };
+/// The popups over a dimmed window.
+const DEEP: Cast = Cast { sigma: 24.0, drop: 12.0, dark: 1.0, cut: true };
+/// The most pixels a shadow's blur is worked out at (above the soft one's at 300 %).
+const MAX_SIGMA_PX: f32 = 8.0;
 
 /// The soft shadow's source: a rounded square (corner `radius` px) `pad` px in from each side of an `n`-pixel
 /// image, Gaussian-blurred (`sigma` px) to at most `dark` alpha, premultiplied black. A corner piece is `2 pad +

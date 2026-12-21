@@ -567,6 +567,13 @@ pub fn shadow_faded(g: &Gfx, r: D2D_RECT_F, radius: f32, opacity: f32) {
     }
 }
 
+/// The shadow of the popups that dim the window (Settings, dialogs, the command palette): [`shadow`] with a deep one
+/// under it (stronger), lighter on the light themes, where all of it shows.
+pub fn modal_shadow(g: &Gfx, r: D2D_RECT_F, radius: f32) {
+    g.deep_shadow(r, radius, if theme::t().dark { 1.0 } else { 0.65 });
+    shadow(g, r, radius);
+}
+
 /// The keyboard focus: a 1.5 DIP ring in the signal colour just outside the control.
 pub fn focus_ring(g: &Gfx, r: D2D_RECT_F, radius: f32) {
     // 1.5 DIPs, 2 out (was 2 and 3: the author found it large and thick).
@@ -994,7 +1001,7 @@ impl<A: Copy> Dialog<A> {
         let raised = theme::raised();
         let c = l.card;
         g.push_fade(e, 0.96 + 0.04 * e, (c.left + c.right) / 2.0, (c.top + c.bottom) / 2.0);
-        shadow(g, c, 10.0);
+        modal_shadow(g, c, 10.0);
         g.fill_round(c, 10.0, rgb(raised.popup));
         stroke(g, c, 10.0, rgb(raised.divider));
         label(g, &self.title, &g.fonts.title, l.title, rgb(raised.text), Align::Left);

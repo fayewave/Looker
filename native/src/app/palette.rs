@@ -970,7 +970,7 @@ impl App {
         moving |= live && e < 1.0;
         let raised = theme::raised();
         g.push_fade(e, 0.97 + 0.03 * e, (card.left + card.right) / 2.0, card.top);
-        ui::shadow(g, card, 10.0);
+        ui::modal_shadow(g, card, 10.0);
         g.fill_round(card, 10.0, rgb(raised.popup));
         ui::stroke(g, card, 10.0, rgb(raised.divider));
         // The search is the card's whole top (2026-12-14, as the filter menu's): the text boxes' colour with

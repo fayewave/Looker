@@ -1503,7 +1503,7 @@ impl App {
         }
         let t = theme::raised();
         g.push_fade(shown, 0.96 + 0.04 * shown, (card.left + card.right) / 2.0, (card.top + card.bottom) / 2.0);
-        ui::shadow(g, card, 10.0);
+        ui::modal_shadow(g, card, 10.0);
         // A step off the page's own colour, not the brighter menu grey.
         g.fill_round(card, 10.0, rgb(t.sidebar));
         ui::stroke(g, card, 10.0, rgb(t.divider));
