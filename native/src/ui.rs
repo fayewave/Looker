@@ -331,10 +331,13 @@ pub fn field_ring(g: &Gfx, r: D2D_RECT_F, radius: f32, k: f32) {
 }
 
 /// Every control's corner radius: buttons, groups, the focus ring round a button, text boxes (the explorer's filter
-/// and path too), drop-downs, steppers and the welcome's buttons. Was 5 (6). The others: `R_SMALL`
+/// and path too), drop-downs, steppers and the welcome's buttons. Was 5 (6; 2026-12-21: 8, and
+/// `R_SMALL` 6, so their continuous corners show). The others: `R_SMALL`
 /// for rows and what sits inside a control, `R_SURFACE` for what floats (cards, menus, dialogs, toasts).
-pub const CONTROL_R: f32 = 6.0;
-pub const R_SMALL: f32 = 4.0;
+pub const CONTROL_R: f32 = 8.0;
+pub const R_SMALL: f32 = 6.0;
+/// A 16 DIP square's: tick boxes and swatches (any more and they'd be circles).
+pub const R_TICK: f32 = 4.0;
 pub const R_SURFACE: f32 = 10.0;
 
 /// Draws a button's frame in `r` and returns its content colour.
@@ -1429,7 +1432,7 @@ impl Toast {
         let scale = if coming { 1.0 + 0.08 * (1.0 - opacity) } else { 1.0 };
         let (ox, oy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
         g.push_fade(opacity, scale, ox, oy);
-        shadow(g, r, 8.0);
+        shadow(g, r, R_SURFACE);
         // Continuous corners, as Apple's.
         g.fill_round(r, R_SURFACE, rgb(t.accent));
         label(g, &self.text, font, r, rgb(t.on_accent), Align::Center);
@@ -2049,7 +2052,7 @@ impl<A: Copy> Menu<A> {
                     // corners the menu's, a divider along its foot, then the menu's top padding to the first row.
                     let b = Self::field_box_at(panel, i, y, self.width);
                     g.push_clip(b);
-                    g.fill_round(rect(b.left, b.top, b.right - b.left, b.bottom - b.top + 10.0), R_SURFACE, rgb(raised.field));
+                    g.fill_round(rect(b.left, b.top, b.right - b.left, b.bottom - b.top + 16.0), R_SURFACE, rgb(raised.field));
                     // The menu's outline again over it (the fill covered its top and sides).
                     stroke(g, panel, R_SURFACE, rgb(raised.divider));
                     g.pop_clip();
@@ -2148,13 +2151,13 @@ impl<A: Copy> Menu<A> {
                 let b = rect(panel.right - 11.0 - 16.0, y + (menu_row() - 16.0) / 2.0, 16.0, 16.0);
                 match it.check {
                     Some(true) => {
-                        g.fill_round(b, R_SMALL, faded(rgb(raised.accent), if it.enabled { 1.0 } else { 0.45 }));
+                        g.fill_round(b, R_TICK, faded(rgb(raised.accent), if it.enabled { 1.0 } else { 0.45 }));
                         let tick = rgb(raised.on_accent);
                         // Drawn, not the font's tick: a heavier stroke.
                         let (x, y) = (b.left, b.top);
                         g.polyline(&[(x + 4.2, y + 8.3), (x + 6.9, y + 11.0), (x + 11.9, y + 5.6)], tick, 1.9);
                     }
-                    Some(false) => g.fill_round(b, R_SMALL, track_fill(raised, if hot { 0.5 } else { 0.0 })),
+                    Some(false) => g.fill_round(b, R_TICK, track_fill(raised, if hot { 0.5 } else { 0.0 })),
                     None => {}
                 }
                 right = b.left - 8.0;

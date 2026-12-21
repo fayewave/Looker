@@ -1360,10 +1360,10 @@ impl App {
             let e = crate::motion::ease_out(((since.elapsed().as_secs_f32() + 1.0 / 60.0) / crate::motion::EASE).min(1.0));
             g.push_fade(e, 0.94 + 0.06 * e, m.0, m.1);
             let fr = rect((m.0 + 4.0).round(), (m.1 + 9.0).round(), 148.0, 28.0);
-            ui::shadow(g, fr, 6.0);
+            ui::shadow(g, fr, ui::CONTROL_R);
             let rt = theme::raised();
-            g.fill_round(fr, 6.0, rgb(rt.popup));
-            g.outline_round(fr, 6.0, rgb(t.divider), 1.0);
+            g.fill_round(fr, ui::CONTROL_R, rgb(rt.popup));
+            g.outline_round(fr, ui::CONTROL_R, rgb(t.divider), 1.0);
             let spec = self.tab_spec(idx);
             let ir = rect(fr.left + 12.0, fr.top, 16.0, 28.0);
             match &spec.icon {

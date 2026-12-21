@@ -240,9 +240,9 @@ impl App {
         // At the photo column's bottom left, where the status row now starts.
         let pill = rect(self.column_span().0, g.snap(bottom - PILL_H), w, PILL_H);
         self.hits.add(pill_hit, pill);
-        ui::shadow(g, pill, 8.0);
-        g.fill_round(pill, 8.0, rgb(raised.popup));
-        ui::stroke(g, pill, 8.0, rgb(raised.divider));
+        ui::shadow(g, pill, ui::R_SURFACE);
+        g.fill_round(pill, ui::R_SURFACE, rgb(raised.popup));
+        ui::stroke(g, pill, ui::R_SURFACE, rgb(raised.divider));
         ui::label(g, text, &g.fonts.body, rect(pill.left + 16.0, pill.top, tw, PILL_H - 2.0), rgb(raised.text), Align::Left);
         // The bar along the bottom edge, inside the corners.
         let track = rect(pill.left + 12.0, pill.bottom - 7.0, w - 24.0, 3.0);

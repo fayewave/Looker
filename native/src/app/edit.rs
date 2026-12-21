@@ -885,7 +885,7 @@ impl App {
             let label = ui::wide("Before");
             let tw = g.measure(&label, &g.fonts.body).ceil();
             let r = rect(l + 12.0, t + 12.0, tw + 20.0, 26.0);
-            g.fill_round(r, 6.0, gfx::rgba(0x000000, 0.65));
+            g.fill_round(r, ui::CONTROL_R, gfx::rgba(0x000000, 0.65));
             g.text(&label, &g.fonts.body, r, gfx::rgba(0xFFFFFF, 0.95), Align::Center);
         }
         // Hits: outside the frame turns the photo, inside moves it, edges and corners (on top) resize the frame.
@@ -921,7 +921,7 @@ impl App {
         let (x, w) = (panel.left + PAD, panel.right - panel.left - PAD * 2.0);
         let ring_on = |h: Hit, r: D2D_RECT_F| {
             if ring && focus == Some(h) {
-                ui::focus_ring(g, ui::grow(r, 2.0), 6.0);
+                ui::focus_ring(g, ui::grow(r, 2.0), ui::CONTROL_R);
             }
         };
 
@@ -1118,7 +1118,7 @@ impl App {
             self.hits.add(Hit::EditCurve, v);
         }
         placed.push((Hit::EditCurve, gr));
-        g.fill_round(gr, 4.0, gfx::rgba(t.track, 0.6));
+        g.fill_round(gr, ui::CONTROL_R, gfx::rgba(t.track, 0.6));
         let at = |px: f32, py: f32| (gr.left + px * (gr.right - gr.left), gr.bottom - py * (gr.bottom - gr.top));
         if let Some(hist) = self.viewer.current_entry().and_then(|e| e.histogram.clone()) {
             let bins = match ch_now {

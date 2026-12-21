@@ -1466,9 +1466,9 @@ impl App {
         let (wl, wr) = (area.left + 4.0, area.right - 4.0);
         let left = g.snap((x - w / 2.0).clamp(wl, (wr - w).max(wl)));
         let r = rect(left, g.snap(l.bar.top - 8.0 - h), w, h);
-        ui::shadow(g, r, 8.0);
-        g.fill_round(r, 8.0, rgb(raised.popup));
-        ui::stroke(g, r, 8.0, rgb(raised.divider));
+        ui::shadow(g, r, ui::R_SURFACE);
+        g.fill_round(r, ui::R_SURFACE, rgb(raised.popup));
+        ui::stroke(g, r, ui::R_SURFACE, rgb(raised.divider));
         if let Some((_, b, _, _)) = &v.still {
             let img = rect(r.left + (w - iw) / 2.0, r.top + 4.0, iw, ih);
             g.push_clip(img);

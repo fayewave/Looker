@@ -640,8 +640,8 @@ fn cap_w(g: &Gfx, label: &str, f: &Option<Format>) -> f32 {
 fn draw_cap(g: &Gfx, x: f32, y: f32, label: &str, f: &Option<Format>, h: f32) -> f32 {
     let w = cap_w(g, label, f);
     let r = rect(x, y, w, h);
-    g.fill_round(r, 5.0, rgb(BUTTON));
-    g.outline_round(r, 5.0, rgb(LINE), 1.0);
+    g.fill_round(r, ui::R_SMALL, rgb(BUTTON));
+    g.outline_round(r, ui::R_SMALL, rgb(LINE), 1.0);
     text(g, label, f, r, TEXT, 1.0, Align::Center);
     w
 }
@@ -1446,11 +1446,11 @@ impl App {
                     // Larger than it was (10 DIPs out), so the pop reads.
                     let e = motion::ease_out(pop);
                     let spread = 22.0 * e;
-                    g.outline_round(ui::grow(ic, spread / 2.0), 7.0 + spread / 2.0, rgba(SIGNAL, 0.7 * (1.0 - pop)), (spread * 0.55).max(0.01));
+                    g.outline_round(ui::grow(ic, spread / 2.0), ui::CONTROL_R + spread / 2.0, rgba(SIGNAL, 0.7 * (1.0 - pop)), (spread * 0.55).max(0.01));
                 }
                 // Grey while locked, taking the accent's tint as it opens: the blue drawn over the
                 // grey by how open it is.
-                g.fill_round(ic, 7.0, theme::mix(TILE, ACCENT_FILL, open));
+                g.fill_round(ic, ui::CONTROL_R, theme::mix(TILE, ACCENT_FILL, open));
                 let lift = 2.6 * 21.0 / 24.0 * (1.0 - open);
                 for (body, hole, a) in [(DIM, TILE, 1.0), (CARD_ICON, ACCENT_FILL, open)] {
                     if a <= 0.0 {
@@ -1464,7 +1464,7 @@ impl App {
                     }
                 }
             } else {
-                g.fill_round(ic, 7.0, rgb(ACCENT_FILL));
+                g.fill_round(ic, ui::CONTROL_R, rgb(ACCENT_FILL));
                 if let Some(b) = wl.icon(g, c.icon, 21.0, CARD_ICON) {
                     blit(g, &b, g.snap(ic.left + 6.0), g.snap(ic.top + 6.0), 1.0);
                 }
@@ -1801,7 +1801,7 @@ impl App {
             let prev = push_el(g, ca, cdy);
             card(g, r, 10.0, self.mouse);
             let ic = rect(r.left + 16.0, g.snap(r.top + 15.0), 33.0, 33.0);
-            g.fill_round(ic, 7.0, rgb(ACCENT_FILL));
+            g.fill_round(ic, ui::CONTROL_R, rgb(ACCENT_FILL));
             if let Some(b) = wl.icon(g, icon, 18.0, SIGNAL) {
                 blit(g, &b, g.snap(ic.left + 7.5), g.snap(ic.top + 7.5), 1.0);
             }
@@ -1892,8 +1892,8 @@ fn make_strips(g: &Gfx, f: &Option<Format>) -> [Vec<(Vec<u16>, f32)>; 2] {
 }
 
 fn draw_chip(g: &Gfx, label: &str, f: &Option<Format>, r: D2D_RECT_F) {
-    g.fill_round(r, 5.0, rgb(BUTTON));
-    g.outline_round(r, 5.0, rgb(LINE), 1.0);
+    g.fill_round(r, ui::R_SMALL, rgb(BUTTON));
+    g.outline_round(r, ui::R_SMALL, rgb(LINE), 1.0);
     text(g, label, f, r, LABEL, 1.0, Align::Center);
 }
 
@@ -1924,8 +1924,8 @@ fn draw_strip(g: &Gfx, items: &[(Vec<u16>, f32)], f: &Option<Format>, band: D2D_
         let (label, w) = &items[i % items.len()];
         if x + w > band.left {
             let r = rect(x, band.top, *w, band.bottom - band.top);
-            g.fill_round(r, 5.0, rgb(BUTTON));
-            g.outline_round(r, 5.0, rgb(LINE), 1.0);
+            g.fill_round(r, ui::R_SMALL, rgb(BUTTON));
+            g.outline_round(r, ui::R_SMALL, rgb(LINE), 1.0);
             g.text(label, fmt, r, rgb(LABEL), Align::Center);
         }
         x += w + GAP;

@@ -288,8 +288,8 @@ impl App {
         let st = if current { self.shown_sub_style() } else { &self.settings.subtitle_styles[i] };
         let sw = rect(r.left + 9.0, r.top + (item_h - 18.0) / 2.0, 18.0, 18.0);
         let bg = if st.backdrop != Backdrop::None { st.backdrop_colour } else { 0x2A2A2A };
-        g.fill_round(sw, 4.0, rgb(bg));
-        ui::stroke(g, sw, 4.0, gfx::rgba(t.ink, 0.2));
+        g.fill_round(sw, ui::R_TICK, rgb(bg));
+        ui::stroke(g, sw, ui::R_TICK, gfx::rgba(t.ink, 0.2));
         g.text(&wide("A"), &g.fonts.body, sw, rgb(st.colour), Align::Center);
     }
 
@@ -532,8 +532,8 @@ impl App {
         let fg = ui::field_button_frame(g, b, ui::Kind::Standard, &state);
         let c = st.paint(paint);
         let sw = rect(b.left + 9.0, b.top + 7.0, 16.0, 16.0);
-        g.fill_round(sw, 4.0, rgb(c));
-        ui::stroke(g, sw, 4.0, gfx::rgba(t.ink, 0.3));
+        g.fill_round(sw, ui::R_TICK, rgb(c));
+        ui::stroke(g, sw, ui::R_TICK, gfx::rgba(t.ink, 0.3));
         g.text_tabular(&wide(&format!("#{c:06X}")), &g.fonts.body, rect(sw.right + 8.0, b.top, b.right - sw.right - 14.0, 30.0), fg, Align::Left);
     }
 }

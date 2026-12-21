@@ -418,18 +418,18 @@ impl App {
             let pressed = hovered && self.pressed == Some(Hit::ExplorerRow(vi)) && !self.explorer.row_drag.as_ref().is_some_and(|d| d.active);
             let is_target = target.as_deref().is_some_and(|p| explorer::same_path(p, &r.path));
             if selected || is_target {
-                ui::surface(g, shape, 5.0, if is_target { rgb(theme::dim(t.selected, theme::glass_dim())) } else { ui::selected_fill(keys, hover) }, theme::glass_card());
+                ui::surface(g, shape, ui::CONTROL_R, if is_target { rgb(theme::dim(t.selected, theme::glass_dim())) } else { ui::selected_fill(keys, hover) }, theme::glass_card());
             } else if hover > 0.0 {
-                ui::surface_over(g, shape, 5.0, t.sidebar, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_card());
+                ui::surface_over(g, shape, ui::CONTROL_R, t.sidebar, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_card());
             }
             if pressed {
-                g.fill_round(shape, 5.0, ui::pressed_fill());
+                g.fill_round(shape, ui::CONTROL_R, ui::pressed_fill());
             }
             let at_cursor = if cursor { keys } else { 0.0 };
             if is_target {
-                ui::stroke(g, shape, 5.0, rgb(t.accent));
+                ui::stroke(g, shape, ui::CONTROL_R, rgb(t.accent));
             } else {
-                ui::row_line(g, shape, 5.0, at_cursor);
+                ui::row_line(g, shape, ui::CONTROL_R, at_cursor);
             }
             let faded = if r.hidden || self.explorer.is_cut(&r.path) { ui::FADED } else { 1.0 };
             let ink = |c: u32| gfx::rgba(c, faded);

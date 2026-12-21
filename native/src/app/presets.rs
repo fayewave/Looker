@@ -638,9 +638,9 @@ impl App {
         if let Some(d) = drag {
             let y = (top + d.from as f32 * item_h + d.y - d.y0).clamp(top - item_h / 2.0, top + (n as f32 - 0.5) * item_h);
             let r = rect(side.left + 12.0, y, SIDEBAR_W - 24.0, item_h);
-            ui::shadow(g, r, 5.0);
-            g.fill_round(r, 5.0, rgb(t.popup));
-            ui::stroke(g, r, 5.0, rgb(t.divider));
+            ui::shadow(g, r, ui::CONTROL_R);
+            g.fill_round(r, ui::CONTROL_R, rgb(t.popup));
+            ui::stroke(g, r, ui::CONTROL_R, rgb(t.divider));
             let on = if d.from == current { 1.0 } else { 0.0 };
             self.draw_preset_row(g, list, r, Some(d.from), on, 1.0, dirty);
         }

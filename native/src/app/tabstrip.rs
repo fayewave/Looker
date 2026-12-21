@@ -15,6 +15,8 @@ use crate::shell_icons;
 
 /// The tab strip's height (its tabs 4 less: 31 since 3.0.57.0, the author "a tad taller"; it was 32, the title bar's).
 pub(super) const STRIP_H: f32 = 35.0;
+/// A tab's top corners (were 7).
+const TAB_R: f32 = 9.0;
 /// The explorer's tab in front: a wash of the accent from its top, fading out down through the buttons and crumbs
 /// under it (2026-11-16; 0.10 until 2026-11-17, "a bit brighter", then 0.16 until 3.0.54.0, "a tad brighter"),
 /// this strong at the top, gone `WASH_BELOW` DIPs under the strip.
@@ -245,8 +247,8 @@ impl App {
         g.push_clip(lane);
         if let (Some(slot), Some(_)) = (ghost, drag) {
             let gb = rect(x0 + slot as f32 * tw + 3.5, strip.top + 4.0, tw - 7.0, STRIP_H - 4.0);
-            g.fill_tab(gb, 7.0, 0.0, gfx::rgba(t.accent, 0.10));
-            g.stroke_tab(D2D_RECT_F { bottom: gb.bottom - 1.0, ..gb }, 7.0, 0.0, rgb(t.accent));
+            g.fill_tab(gb, TAB_R, 0.0, gfx::rgba(t.accent, 0.10));
+            g.stroke_tab(D2D_RECT_F { bottom: gb.bottom - 1.0, ..gb }, TAB_R, 0.0, rgb(t.accent));
         }
         // The incoming tab's ghost: it starts under the tab and glides from slot to slot (VEIL Transient's).
         match (in_slot, incoming) {
@@ -256,8 +258,8 @@ impl App {
                 moving |= e.moving(now);
                 let gx = x0 + e.value(now)[0];
                 let gb = rect(gx + 3.5, strip.top + 4.0, tw - 7.0, STRIP_H - 4.0);
-                g.fill_tab(gb, 7.0, 0.0, gfx::rgba(t.accent, 0.10));
-                g.stroke_tab(D2D_RECT_F { bottom: gb.bottom - 1.0, ..gb }, 7.0, 0.0, rgb(t.accent));
+                g.fill_tab(gb, TAB_R, 0.0, gfx::rgba(t.accent, 0.10));
+                g.stroke_tab(D2D_RECT_F { bottom: gb.bottom - 1.0, ..gb }, TAB_R, 0.0, rgb(t.accent));
             }
             _ => {
                 st.pos.remove(&INCOMING);
@@ -289,34 +291,34 @@ impl App {
             let hot = !dragging && (self.hover == Some(id) || close_hot);
             if on {
                 if glassy {
-                    g.fill_tab_copy(body, 7.0, 4.0, gfx::rgba(t.sidebar, theme::glass_card()));
+                    g.fill_tab_copy(body, TAB_R, 4.0, gfx::rgba(t.sidebar, theme::glass_card()));
                 } else {
-                    g.fill_tab(body, 7.0, 4.0, rgb(t.sidebar));
+                    g.fill_tab(body, TAB_R, 4.0, rgb(t.sidebar));
                 }
                 let wash = if kind == StripKind::Explorer { WASH * self.tab_wash() } else { 0.0 };
                 // The wash's share at the strip's foot: the rest fades out in the rows under it (`draw_pane`).
                 let h = (body.bottom - body.top).max(1.0);
                 let foot = wash * WASH_BELOW / (h + WASH_BELOW);
                 if wash > 0.0 {
-                    g.fill_tab_vgradient(body, 7.0, 4.0, gfx::rgba(t.accent, wash), gfx::rgba(t.accent, foot));
+                    g.fill_tab_vgradient(body, TAB_R, 4.0, gfx::rgba(t.accent, wash), gfx::rgba(t.accent, foot));
                 }
                 // The outline, after the wash, blends over the tab (replacing, as the explorer's other lines do, it
                 // wiped the wash off its pixels) and takes the wash's tint at the flares, where it meets the card: the
                 // light theme's plain divider is lighter than the tinted tab and card.
                 let line = theme::mix(t.divider, t.accent, foot);
                 let a = if theme::glass() { theme::glass_card() } else { 1.0 };
-                g.stroke_tab(body, 7.0, 4.0, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a, ..line });
+                g.stroke_tab(body, TAB_R, 4.0, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a, ..line });
                 // Lit, the accent over the top, easing down its sides and round the flares a little way into
                 // the card (2026-11-16; it stopped above the flares since 2026-11-12).
                 if lit > 0.0 {
-                    g.stroke_tab_accent(body, 7.0, 4.0, gfx::rgba(t.accent, lit * ui::FOCUS_STRENGTH), 0.2, 0.45, 8.0);
+                    g.stroke_tab_accent(body, TAB_R, 4.0, gfx::rgba(t.accent, lit * ui::FOCUS_STRENGTH), 0.2, 0.45, 8.0);
                 }
             } else if hot || is_dragged {
                 if is_dragged {
-                    ui::shadow(g, body, 6.0);
-                    g.fill_tab(body, 7.0, 0.0, rgb(theme::raised().popup));
+                    ui::shadow(g, body, TAB_R);
+                    g.fill_tab(body, TAB_R, 0.0, rgb(theme::raised().popup));
                 }
-                g.fill_tab(D2D_RECT_F { bottom: body.bottom - 1.0, ..body }, 7.0, 0.0, gfx::rgba(t.ink, 0.05));
+                g.fill_tab(D2D_RECT_F { bottom: body.bottom - 1.0, ..body }, TAB_R, 0.0, gfx::rgba(t.ink, 0.05));
             }
             // A line between tabs that aren't in front (none beside the one in front, a hovered one or the slot).
             let p = pos_of(k);

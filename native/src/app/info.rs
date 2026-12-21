@@ -665,7 +665,7 @@ impl App {
                 // (2026-11-11; no bar down its left).
                 if fields[i].is_some_and(|f| changed.contains(&f)) {
                     let rr = D2D_RECT_F { left: x - 6.0, top: y - 3.0, right: x + w + 4.0, bottom: y + h + 3.0 };
-                    g.fill_round(rr, 5.0, gfx::rgba(th.accent, 0.12));
+                    g.fill_round(rr, ui::R_SMALL, gfx::rgba(th.accent, 0.12));
                 }
                 if let Some(hit) = hit {
                     let rr = D2D_RECT_F { left: x - 6.0, top: y - 3.0, right: x + w + 4.0, bottom: y + h + 3.0 };

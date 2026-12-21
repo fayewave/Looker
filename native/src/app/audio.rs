@@ -564,8 +564,8 @@ impl App {
             let pill = rect(g.snap((mx - tw / 2.0).clamp(lanes_r.left, lanes_r.right - tw)), lanes_r.top + 4.0, tw, 20.0);
             let raised = theme::raised();
             g.push_fade(k, 1.0, 0.0, 0.0);
-            g.fill_round(pill, 5.0, rgb(raised.popup));
-            ui::stroke(g, pill, 5.0, rgb(raised.divider));
+            g.fill_round(pill, ui::R_SMALL, rgb(raised.popup));
+            ui::stroke(g, pill, ui::R_SMALL, rgb(raised.divider));
             g.text_tabular(&wide(&label), &g.fonts.caption, pill, rgb(raised.text), Align::Center);
             g.pop_fade();
         }

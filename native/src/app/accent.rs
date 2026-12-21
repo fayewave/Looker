@@ -260,9 +260,9 @@ impl App {
         }
         let Some(p) = &mut self.accent_picker else { return moving };
         let (ph, ps, pv, current) = (p.h, p.s, p.v, p.colour());
-        g.fill_round(sv, 6.0, rgb(hsv_to_rgb(ph, 1.0, 1.0)));
-        g.fill_gradient_round(sv, 6.0, true, &[(0.0, gfx::rgba(0xFFFFFF, 1.0)), (1.0, gfx::rgba(0xFFFFFF, 0.0))]);
-        g.fill_gradient_round(sv, 6.0, false, &[(0.0, gfx::rgba(0x000000, 0.0)), (1.0, gfx::rgba(0x000000, 1.0))]);
+        g.fill_round(sv, ui::CONTROL_R, rgb(hsv_to_rgb(ph, 1.0, 1.0)));
+        g.fill_gradient_round(sv, ui::CONTROL_R, true, &[(0.0, gfx::rgba(0xFFFFFF, 1.0)), (1.0, gfx::rgba(0xFFFFFF, 0.0))]);
+        g.fill_gradient_round(sv, ui::CONTROL_R, false, &[(0.0, gfx::rgba(0x000000, 0.0)), (1.0, gfx::rgba(0x000000, 1.0))]);
         let (kx, ky) = (sv.left + ps * (sv.right - sv.left), sv.top + (1.0 - pv) * (sv.bottom - sv.top));
         g.fill_round(rect(kx - 8.0, ky - 8.0, 16.0, 16.0), 8.0, rgb(0xFFFFFF));
         g.fill_round(rect(kx - 6.0, ky - 6.0, 12.0, 12.0), 6.0, rgb(current));

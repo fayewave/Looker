@@ -1210,10 +1210,10 @@ impl App {
             if let Some(on) = c.check {
                 let b = rect(right - 16.0, y + (ROW_H - 16.0) / 2.0, 16.0, 16.0);
                 if on {
-                    g.fill_round(b, ui::R_SMALL, rgb(raised.accent));
+                    g.fill_round(b, ui::R_TICK, rgb(raised.accent));
                     g.polyline(&[(b.left + 4.2, b.top + 8.3), (b.left + 6.9, b.top + 11.0), (b.left + 11.9, b.top + 5.6)], rgb(raised.on_accent), 1.9);
                 } else {
-                    g.fill_round(b, ui::R_SMALL, ui::track_fill(raised, 0.0));
+                    g.fill_round(b, ui::R_TICK, ui::track_fill(raised, 0.0));
                 }
                 right = b.left - 10.0;
             }

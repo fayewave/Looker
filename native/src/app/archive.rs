@@ -523,21 +523,21 @@ impl App {
             let hover = self.fades.hover(Hit::ArchiveRow(vi as u32), hovered);
             let lit = hovered && self.pressed == Some(Hit::ArchiveRow(vi as u32)) && self.archive.as_ref().is_some_and(|a| a.rubber.is_none());
             if vi % 2 == 1 {
-                g.fill_round(row_r, 4.0, rgb(t.stripe));
+                g.fill_round(row_r, ui::R_SMALL, rgb(t.stripe));
             }
             if selected || is_target {
-                g.fill_round(row_r, 4.0, if is_target { rgb(t.selected) } else { ui::selected_fill(keys, hover) });
+                g.fill_round(row_r, ui::R_SMALL, if is_target { rgb(t.selected) } else { ui::selected_fill(keys, hover) });
             } else if hover > 0.0 {
-                g.fill_round(row_r, 4.0, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint });
+                g.fill_round(row_r, ui::R_SMALL, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint });
             }
             if lit {
-                g.fill_round(row_r, 4.0, ui::pressed_fill());
+                g.fill_round(row_r, ui::R_SMALL, ui::pressed_fill());
             }
             let at_cursor = if cursor && selected { keys } else { 0.0 };
             if is_target {
-                ui::stroke(g, row_r, 4.0, rgb(t.accent));
+                ui::stroke(g, row_r, ui::R_SMALL, rgb(t.accent));
             } else {
-                ui::row_line(g, row_r, 4.0, at_cursor);
+                ui::row_line(g, row_r, ui::R_SMALL, at_cursor);
             }
             let ink = |c: u32| rgb(c);
             let fade: f32 = if e.encrypted { 0.45 } else { 1.0 };
@@ -582,7 +582,7 @@ impl App {
         }
         // A drop into this folder (the list itself, not a folder row): the list outlined.
         if drop_dir.as_deref().is_some_and(|d| d == a.dir) {
-            ui::stroke(g, D2D_RECT_F { top: list.top + 1.0, bottom: list.bottom - 1.0, ..list }, 6.0, rgb(t.accent));
+            ui::stroke(g, D2D_RECT_F { top: list.top + 1.0, bottom: list.bottom - 1.0, ..list }, ui::CONTROL_R, rgb(t.accent));
         }
         let note = match &a.entries {
             None => Some("Reading\u{2026}".to_string()),

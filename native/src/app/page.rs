@@ -560,7 +560,8 @@ impl Rows {
         let fill = row_fill(t, lit);
         g.fill_round(card, ROW_CARD_R, fill);
         if let Some((bottom, above)) = self.prev.filter(|(b, _)| (*b - top).abs() < 0.5) {
-            let r = ROW_CARD_R;
+            // Past the end of a corner's curve (`squircle::REACH`).
+            let r = (ROW_CARD_R * crate::squircle::REACH).ceil();
             g.fill(rect(self.x, bottom - r, r, r), above);
             g.fill(rect(self.x + self.w - r, bottom - r, r, r), above);
             g.fill(rect(self.x, top, self.w, r), fill);
@@ -717,7 +718,7 @@ impl Rows {
 /// A settings row's padding left and right, the room between groups, the corners.
 const ROW_CARD_PAD: f32 = 16.0;
 const GROUP_GAP: f32 = 14.0;
-pub(super) const ROW_CARD_R: f32 = 8.0;
+pub(super) const ROW_CARD_R: f32 = 10.0;
 
 /// A settings row's fill: the Settings card's colour a step toward the text's (lighter on the dark themes, darker on
 /// the light ones), opaque so a group's bands can meet and overlap (`Rows::band`; it was a wash with a hairline edge
@@ -2064,9 +2065,9 @@ impl App {
             if locked {
                 g.push_fade(dim, 1.0, 0.0, 0.0);
             }
-            g.fill_round(c, 8.0, edge);
+            g.fill_round(c, ROW_CARD_R, edge);
             let inner = rect(c.left + bw, c.top + bw, w - 2.0 * bw, th - 2.0 * bw);
-            let radius = 8.0 - bw;
+            let radius = ROW_CARD_R - bw;
             g.fill_round(inner, radius, rgb(own.content));
             // Two lines of text at the top left.
             let bar = theme::mix(own.content, own.text, if own.dark { 0.2 } else { 0.14 });
@@ -2557,7 +2558,7 @@ impl App {
                     1.0
                 };
                 let icon = rect(card.left + PAD, card.top + PAD, ICON, ICON);
-                g.fill_round(icon, ui::CONTROL_R + 2.0, theme::mix(t.sidebar, pro, if t.dark { 0.16 } else { 0.12 }));
+                g.fill_round(icon, ui::CONTROL_R, theme::mix(t.sidebar, pro, if t.dark { 0.16 } else { 0.12 }));
                 g.text(&[f.icon], &g.fonts.icons, icon, gfx::rgba(pro, alpha), Align::Center);
                 let ty = icon.bottom + 10.0;
                 g.text(&wide(f.label), &g.fonts.body, rect(icon.left, ty, inner, line + 1.0), gfx::rgba(t.text, alpha), Align::Left);

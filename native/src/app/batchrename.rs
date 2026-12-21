@@ -719,8 +719,8 @@ impl App {
         }
         moving |= motion::glide_step(&mut b.glide, &mut b.scroll);
         b.scroll = b.scroll.clamp(0.0, b.max_scroll);
-        g.fill_round(list, 6.0, rgb(t.field));
-        ui::stroke(g, list, 6.0, rgb(t.divider));
+        g.fill_round(list, ui::CONTROL_R, rgb(t.field));
+        ui::stroke(g, list, ui::CONTROL_R, rgb(t.divider));
         g.push_clip(rect(list.left + 1.0, list.top + 1.0, list.right - list.left - 2.0, view));
         let first = (b.scroll / ROW_H).floor() as usize;
         let shown = (view / ROW_H).ceil() as usize + 1;

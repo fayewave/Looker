@@ -638,7 +638,7 @@ impl App {
             None => c.text.clone(),
         });
         let name_r = rect(r.bar.left + 10.0, r.bar.top + 5.0, 88.0, BAR_H - 10.0);
-        g.fill_round(name_r, 4.0, rgb(t.field));
+        g.fill_round(name_r, ui::R_SMALL, rgb(t.field));
         g.text_tabular(&wide(&name), &g.fonts.body, name_r, rgb(t.text), Align::Center);
         g.text(&wide("fx"), &g.fonts.body, rect(name_r.right + 8.0, r.bar.top, 20.0, BAR_H), rgb(t.label), Align::Center);
         let content_r = D2D_RECT_F { left: name_r.right + 36.0, right: r.bar.right - 12.0, ..r.bar };

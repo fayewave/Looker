@@ -360,9 +360,9 @@ impl App {
         let r = rect(g.snap(a.right - 12.0 - w), g.snap(a.top + 8.0 - BAR_DROP * (1.0 - k)), w, h);
         g.push_fade(k, 0.97 + 0.03 * k, (r.left + r.right) / 2.0, r.top);
         let raised = theme::raised();
-        ui::shadow(g, r, 8.0);
-        g.fill_round(r, 8.0, rgb(raised.popup));
-        ui::stroke(g, r, 8.0, rgb(raised.divider));
+        ui::shadow(g, r, ui::R_SURFACE);
+        g.fill_round(r, ui::R_SURFACE, rgb(raised.popup));
+        ui::stroke(g, r, ui::R_SURFACE, rgb(raised.divider));
         // Going, it takes no presses (they reach what's under it).
         let hits_from = self.hits.len();
         self.hits.add(Hit::DocFind, r);

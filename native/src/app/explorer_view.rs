@@ -864,7 +864,7 @@ impl App {
         let list_bottom = body.bottom - footer_h;
         if let Some((sx, sw)) = slot {
             let ghost = rect(sx + 1.0, hy + 1.0, sw - 2.0, list_bottom - hy - 2.0);
-            ui::stroke(g, ghost, 5.0, rgb(t.accent));
+            ui::stroke(g, ghost, ui::R_SMALL, rgb(t.accent));
         }
         // Each header as VEIL Transient's: a box stopping 4 DIPs short of the edges either side; hovered, the hover
         // tint with an accent outline; pressed (or its menu open), solid accent with white text. Titles all sit
@@ -882,14 +882,14 @@ impl App {
             let hovered = !c.dragged && !header_dragging && self.hover == Some(id);
             let pressed = !c.dragged && !header_dragging && ((self.pressed == Some(id) && hovered) || lit);
             if c.dragged {
-                ui::shadow(g, hb, 4.0);
-                g.fill_round(hb, 4.0, hover_tint);
-                ui::stroke(g, hb, 4.0, rgb(t.accent));
+                ui::shadow(g, hb, ui::R_SMALL);
+                g.fill_round(hb, ui::R_SMALL, hover_tint);
+                ui::stroke(g, hb, ui::R_SMALL, rgb(t.accent));
             } else if pressed {
-                ui::surface(g, hb, 4.0, hover_tint, theme::glass_card());
-                g.fill_round(hb, 4.0, ui::pressed_fill());
+                ui::surface(g, hb, ui::R_SMALL, hover_tint, theme::glass_card());
+                g.fill_round(hb, ui::R_SMALL, ui::pressed_fill());
             } else if hovered {
-                ui::surface(g, hb, 4.0, hover_tint, theme::glass_card());
+                ui::surface(g, hb, ui::R_SMALL, hover_tint, theme::glass_card());
             }
             let sorted = match xsort {
                 Some((k, d)) => (k == c.kind).then_some(d),
@@ -998,21 +998,21 @@ impl App {
             }
             let base = if vi % 2 == 1 { t.stripe } else { t.sidebar };
             if vi % 2 == 1 {
-                ui::surface(g, row, 4.0, rgb(t.stripe), theme::glass_card());
+                ui::surface(g, row, ui::R_SMALL, rgb(t.stripe), theme::glass_card());
             }
             if selected || is_target {
-                ui::surface(g, row, 4.0, if is_target { rgb(theme::dim(t.selected, theme::glass_dim())) } else { ui::selected_fill(keys, hover) }, theme::glass_card());
+                ui::surface(g, row, ui::R_SMALL, if is_target { rgb(theme::dim(t.selected, theme::glass_dim())) } else { ui::selected_fill(keys, hover) }, theme::glass_card());
             } else if hover > 0.0 {
-                ui::surface_over(g, row, 4.0, base, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_card());
+                ui::surface_over(g, row, ui::R_SMALL, base, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_card());
             }
             if lit {
-                g.fill_round(row, 4.0, ui::pressed_fill());
+                g.fill_round(row, ui::R_SMALL, ui::pressed_fill());
             }
             let at_cursor = if cursor { keys } else { 0.0 };
             if is_target {
-                ui::stroke(g, row, 4.0, rgb(t.accent));
+                ui::stroke(g, row, ui::R_SMALL, rgb(t.accent));
             } else {
-                ui::row_line(g, row, 4.0, at_cursor);
+                ui::row_line(g, row, ui::R_SMALL, at_cursor);
             }
             let faded = if r.hidden || self.explorer.is_cut(&r.path) { ui::FADED } else { 1.0 };
             let ink = |c: u32| gfx::rgba(c, faded);
@@ -1601,8 +1601,8 @@ impl App {
         if let (Some(di), Some(_)) = (dragged, drag) {
             let slot = order.iter().position(|&k| k == di).unwrap_or(0);
             let sr = rect(r.left + (RAIL_W - 32.0) / 2.0, top + slot as f32 * PITCH, 32.0, 32.0);
-            g.fill_round(sr, 5.0, gfx::rgba(theme::t().accent, 0.10));
-            ui::stroke(g, sr, 5.0, rgb(theme::t().accent));
+            g.fill_round(sr, ui::CONTROL_R, gfx::rgba(theme::t().accent, 0.10));
+            ui::stroke(g, sr, ui::CONTROL_R, rgb(theme::t().accent));
         }
         for &k in order.iter().filter(|&&k| Some(k) != dragged).chain(dragged.iter()) {
             let (sec, glyph) = secs[k];
@@ -1612,9 +1612,9 @@ impl App {
             if Some(k) == dragged {
                 // Lifted where the pointer holds it.
                 let raised = theme::raised();
-                ui::shadow(g, b, 5.0);
-                g.fill_round(b, 5.0, rgb(raised.popup));
-                ui::stroke(g, b, 5.0, rgb(raised.divider));
+                ui::shadow(g, b, ui::CONTROL_R);
+                g.fill_round(b, ui::CONTROL_R, rgb(raised.popup));
+                ui::stroke(g, b, ui::CONTROL_R, rgb(raised.divider));
                 g.text(&[glyph], &g.fonts.icons, b, rgb(raised.text), Align::Center);
                 continue;
             }
@@ -1887,10 +1887,10 @@ impl App {
                     let hover = self.fades.hover(hid, hovered);
                     let pressed = hovered && self.pressed == Some(hid);
                     if hover > 0.0 {
-                        ui::surface_over(g, box_, 4.0, t.pane, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_pane());
+                        ui::surface_over(g, box_, ui::R_SMALL, t.pane, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_pane());
                     }
                     if pressed {
-                        g.fill_round(box_, 4.0, ui::pressed_fill());
+                        g.fill_round(box_, ui::R_SMALL, ui::pressed_fill());
                     }
                     let (c, chev) = if hovered { (t.text, t.label) } else { (t.label, t.placeholder) };
                     // The section's icon a size up from the text's (12 read small beside the
@@ -1925,12 +1925,12 @@ impl App {
                     let is_target = false;
                     let hover = self.fades.hover(Hit::SideRow(i), self.hover == Some(Hit::SideRow(i)) && target.is_none());
                     if current || is_target {
-                        ui::surface(g, row, 4.0, ui::selected_fill(1.0, hover), theme::glass_pane());
+                        ui::surface(g, row, ui::R_SMALL, ui::selected_fill(1.0, hover), theme::glass_pane());
                         if is_target {
-                            ui::stroke(g, row, 4.0, rgb(t.accent));
+                            ui::stroke(g, row, ui::R_SMALL, rgb(t.accent));
                         }
                     } else if hover > 0.0 {
-                        ui::surface_over(g, row, 4.0, t.pane, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_pane());
+                        ui::surface_over(g, row, ui::R_SMALL, t.pane, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_pane());
                     }
                     let x = row.left + 4.0 + (it.depth.saturating_sub(1)) as f32 * 14.0;
                     if let Some(node) = &it.node {
@@ -1976,9 +1976,9 @@ impl App {
             let raised = theme::raised();
             let it = &items[blocks[di].1];
             let hr = rect(r.left + 6.0, head_y + 8.0, r.right - r.left - 12.0, row_h());
-            ui::shadow(g, hr, 4.0);
-            g.fill_round(hr, 4.0, rgb(raised.popup));
-            ui::stroke(g, hr, 4.0, rgb(raised.divider));
+            ui::shadow(g, hr, ui::R_SMALL);
+            g.fill_round(hr, ui::R_SMALL, rgb(raised.popup));
+            ui::stroke(g, hr, ui::R_SMALL, rgb(raised.divider));
             g.text(&[it.glyph], &g.fonts.small_icons, rect(hr.left + 4.0, hr.top, 16.0, row_h()), rgb(raised.text), Align::Center);
             g.text(&wide(&it.label), &g.fonts.body, rect(hr.left + 28.0, hr.top, hr.right - hr.left - 32.0, row_h()), rgb(raised.text), Align::Left);
         }
@@ -2081,9 +2081,9 @@ impl App {
         let panel = rect(x, y, w, h);
         self.hits.add(Hit::CrumbPopup, panel);
         g.push_fade(e, 0.94 + 0.06 * e, x, y);
-        ui::shadow(g, panel, 8.0);
-        g.fill_round(panel, 8.0, rgb(raised.popup));
-        ui::stroke(g, panel, 8.0, rgb(raised.divider));
+        ui::shadow(g, panel, ui::R_SURFACE);
+        g.fill_round(panel, ui::R_SURFACE, rgb(raised.popup));
+        ui::stroke(g, panel, ui::R_SURFACE, rgb(raised.divider));
 
         // The path box (a folder glyph, the text, a clear button), Up, close.
         let close = rect(panel.right - 8.0 - 28.0, y + 8.0, 28.0, 28.0);
@@ -2174,7 +2174,7 @@ impl App {
             for k in keys {
                 let kw = g.measure(&wide(k), &g.fonts.caption) + 12.0;
                 let kr = rect(cx, fy + 3.0, kw, 20.0);
-                g.fill_round(kr, 4.0, rgb(raised.button));
+                g.fill_round(kr, ui::R_SMALL, rgb(raised.button));
                 g.text(&wide(k), &g.fonts.caption, kr, rgb(raised.label), Align::Center);
                 cx += kw + 3.0;
             }
@@ -2269,9 +2269,9 @@ impl App {
         let (mx, my) = self.mouse;
         let fr = rect(g.snap(mx + 6.0), g.snap(my + 12.0), w, h);
         g.push_fade(k, 0.94 + 0.06 * k, mx, my);
-        ui::shadow(g, fr, 7.0);
-        g.fill_round(fr, 7.0, rgb(raised.popup));
-        ui::stroke(g, fr, 7.0, rgb(raised.divider));
+        ui::shadow(g, fr, ui::CONTROL_R);
+        g.fill_round(fr, ui::CONTROL_R, rgb(raised.popup));
+        ui::stroke(g, fr, ui::CONTROL_R, rgb(raised.divider));
         let ir = rect(fr.left + 10.0, fr.top + 7.0, 16.0, 16.0);
         if one_dir {
             if !shell_icon(g, &shell_icons::Kind::Folder, ir, 1.0, None) {
