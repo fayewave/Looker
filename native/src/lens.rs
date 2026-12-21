@@ -89,7 +89,8 @@ pub struct Lens {
     sampler: ID3D11SamplerState,
     raster: ID3D11RasterizerState,
     blend: ID3D11BlendState,
-    /// What's behind the card, with mips; under scRGB made from `raw`, the frame as it is.
+    /// What's behind the card, with mips; under scRGB made from `raw`, the frame as it is (and then, in `draw`, the
+    /// frame the glass goes on).
     behind: Option<Tex>,
     raw: Option<Tex>,
     /// The content as Direct2D draws it, and its copy with mips.
@@ -242,7 +243,7 @@ impl Lens {
                 let mut c = Constants::default();
                 c[0] = [size.0 as f32, size.1 as f32, 1.0, g.space().white_scale()];
                 c[4][3] = g.glass() as u8 as f32;
-                self.pass(&ctx, &self.to_srgb, &c, behind.rtv.clone(), None, [0.0, 0.0, size.0 as f32, size.1 as f32], [Some(raw.srv.clone()), None]);
+                self.pass(&ctx, &self.to_srgb, &c, behind.rtv.clone(), None, [0.0, 0.0, size.0 as f32, size.1 as f32], [Some(raw.srv.clone()), None, None]);
             } else {
                 self.raw = None;
                 ctx.CopySubresourceRegion(&behind.tex, 0, 0, 0, 0, &back, 0, None);
@@ -312,13 +313,19 @@ impl Lens {
             let mut rtv = None;
             g.d3d().CreateRenderTargetView(&back, None, Some(&mut rtv))?;
             let ctx = g.d3d().GetImmediateContext()?;
-            let views = [Some(behind.srv.clone()), self.content.as_ref().filter(|_| content).map(|c| c.srv.clone())];
+            // Under scRGB the shader lays the glass over the frame itself (lens.hlsl), so it reads it: `raw` again.
+            let under = self.raw.as_ref().filter(|_| scrgb.is_some());
+            if let Some(u) = under {
+                let part = D3D11_BOX { left: l as u32, top: t as u32, front: 0, right: (l + w) as u32, bottom: (t + h) as u32, back: 1 };
+                ctx.CopySubresourceRegion(&u.tex, 0, part.left, part.top, 0, &back, 0, Some(&part));
+            }
+            let views = [Some(behind.srv.clone()), self.content.as_ref().filter(|_| content).map(|c| c.srv.clone()), under.map(|u| u.srv.clone())];
             self.pass(&ctx, &self.ps, &c, rtv, Some(&self.blend), [l, t, w, h], views);
         }
         Ok(())
     }
 
-    unsafe fn pass(&self, ctx: &ID3D11DeviceContext, ps: &ID3D11PixelShader, c: &Constants, to: Option<ID3D11RenderTargetView>, blend: Option<&ID3D11BlendState>, [l, t, w, h]: [f32; 4], views: [Option<ID3D11ShaderResourceView>; 2]) {
+    unsafe fn pass(&self, ctx: &ID3D11DeviceContext, ps: &ID3D11PixelShader, c: &Constants, to: Option<ID3D11RenderTargetView>, blend: Option<&ID3D11BlendState>, [l, t, w, h]: [f32; 4], views: [Option<ID3D11ShaderResourceView>; 3]) {
         unsafe {
             ctx.UpdateSubresource(&self.cb, 0, None, c.as_ptr() as _, 0, 0);
             ctx.OMSetRenderTargets(Some(&[to]), None);
@@ -334,7 +341,7 @@ impl Lens {
             ctx.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
             ctx.PSSetShaderResources(0, Some(&views));
             ctx.Draw(3, 0);
-            ctx.PSSetShaderResources(0, Some(&[None, None]));
+            ctx.PSSetShaderResources(0, Some(&[None, None, None]));
             ctx.OMSetRenderTargets(None, None);
             ctx.OMSetBlendState(None, None, u32::MAX);
         }

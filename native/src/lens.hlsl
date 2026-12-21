@@ -10,6 +10,7 @@ cbuffer C : register(b0) {
 };
 Texture2D behind : register(t0);
 Texture2D content : register(t1);
+Texture2D under : register(t2);   // scRGB: the frame the glass goes on, as it stands (dimmed, with the shadow)
 SamplerState smooth : register(s0);
 
 float4 vs(uint i : SV_VertexID) : SV_Position {
@@ -26,11 +27,13 @@ float3 decode(float3 c) {
 }
 
 // An scRGB frame as the SDR one's values (over 1 past white), for the rest to work the same on both.
-float4 to_srgb(float4 pos : SV_Position) : SV_Target {
-    float4 c = behind.Load(int3(pos.xy, 0));
+float4 as_srgb(float4 c) {
     float a = more.w > 0.5 ? c.a : 1;
     if (a <= 0) return 0;
     return float4(encode(c.rgb / a / frame.w) * a, a);
+}
+float4 to_srgb(float4 pos : SV_Position) : SV_Target {
+    return as_srgb(behind.Load(int3(pos.xy, 0)));
 }
 
 float2 half_size(float2 q) {
@@ -101,6 +104,7 @@ Out ps(float4 pos : SV_Position) {
 
     // Light on the rim: from above left, and its bounce below right. No glint inside it: the mockup's sat on the search
     // icon.
+    float3 most = max(c.rgb, 1);
     float lit = dot(n, normalize(float2(-0.5, -0.86)));
     float rim = smoothstep(2.6, 0.2, -d) * (0.16 + 0.84 * pow(abs(lit), 2.2) * (lit > 0 ? 1 : 0.6));
     c.rgb += G * (rim * 0.85 + pow(f, 3) * 0.1 * (0.6 + 0.4 * lit) - pow(f, 5) * 0.1 * max(-lit, 0));
@@ -111,9 +115,14 @@ Out ps(float4 pos : SV_Position) {
         float4 t = content.SampleLevel(smooth, q / half_size(q) * 0.5 + 0.5, more.x) * look.z;
         c = c * (1 - t.a) + t;
     }
-    c.rgb = max(c.rgb, 0);
+    // The light stops at white, on an HDR screen too: only what's behind goes past it.
+    c.rgb = clamp(c.rgb, 0, most);
     c.a = saturate(c.a);
     if (frame.w > 0) {
+        // Laid over the frame here, as SDR values: the buffer's own blending is of light, and a thin bright rim fading
+        // out over something dark stays far too bright in it.
+        c = lerp(as_srgb(under.Load(int3(pos.xy, 0))), c, cover);
+        cover = 1;
         c.rgb = decode(c.rgb / max(c.a, 1e-3)) * c.a * frame.w;
     } else {
         // Half a level of noise: the blurred colours would step.
