@@ -477,32 +477,34 @@ impl Palette {
 }
 
 /// The palette springing open, `t` seconds in (2026-12-21, picked from mockups: "Splash", with hardly any squish and
-/// no ripple): clear glass at about half size grows past its size by a pixel or so and settles, its edges bowing as
-/// little, while it frosts over and its content comes into focus.
+/// no ripple; calmer since 2026-12-22: from 70 % not half, the springs damped 0.96 not 0.84, a smaller wobble): clear
+/// glass grows to its size, hardly past it, its edges bowing a little, while it frosts over and its content comes into
+/// focus.
 fn opening(t: f32) -> Pose {
     use crate::motion::smooth;
     // Damped springs worked out for any `t`: 0 to 1, and a wobble round 0.
     let spring = |t: f32, hz: f32| {
-        let (t, z, w) = (t.max(0.0), 0.84f32, std::f32::consts::TAU * hz);
+        let (t, z, w) = (t.max(0.0), 0.96f32, std::f32::consts::TAU * hz);
         let d = w * (1.0 - z * z).sqrt();
         1.0 - (-z * w * t).exp() * ((d * t).cos() + z * w / d * (d * t).sin())
     };
     let wobble = {
         let (t, w) = ((t - 0.02).max(0.0), std::f32::consts::TAU * 3.1);
-        0.5 * (-0.6 * w * t).exp() * (w * 0.8 * t).sin()
+        0.2 * (-0.6 * w * t).exp() * (w * 0.8 * t).sin()
     };
     let p = Pose {
-        w: 0.5 + 0.5 * spring(t, 3.2),
-        h: 0.42 + 0.58 * spring(t - 0.01, 3.1),
+        w: 0.7 + 0.3 * spring(t, 3.2),
+        h: 0.64 + 0.36 * spring(t - 0.01, 3.1),
         bow: (-6.0 * wobble, 7.0 * wobble),
         solid: smooth((t - 0.12) / 0.26),
         content: smooth((t - 0.05) / 0.18),
         soft: 1.0 - smooth((t - 0.05) / 0.25),
         opacity: smooth(t / 0.06),
         // The welcome wave's distortion (no ripple, its bending): what's behind and the content come
-        // in pulled towards the middle, swell out past it a little and settle, their colours split while they bend.
-        warp: 0.3 * (-7.0 * t).exp() * (15.0 * t).cos(),
-        split: 7.0 * (1.0 - smooth((t - 0.04) / 0.3)),
+        // in pulled towards the middle and ease out of it, their colours split while they bend. It swelled out past the
+        // middle too until the author found the opening too bouncy (2026-12-22).
+        warp: 0.18 * (1.0 - smooth(t / 0.3)),
+        split: 5.0 * (1.0 - smooth((t - 0.04) / 0.3)),
     };
     // What's left of the spring is eased out by the end.
     Pose::mix(&p, &Pose::REST, smooth((t / OPEN - 0.6) / 0.4))
@@ -1458,7 +1460,7 @@ mod glass_tests {
         let end = opening(OPEN - 1e-3);
         assert!((end.w - 1.0).abs() * 800.0 < 0.1 && (end.h - 1.0).abs() * 800.0 < 0.1, "{end:?}");
         assert_eq!(opening(OPEN), Pose::REST);
-        assert!(opening(0.0).w <= 0.5 && opening(0.0).opacity == 0.0);
+        assert!(opening(0.0).w <= 0.7 && opening(0.0).opacity == 0.0);
         // Hardly any squish: under 2 DIPs past its size (640 wide) and of bow.
         for i in 0..600 {
             let p = opening(i as f32 / 1000.0);

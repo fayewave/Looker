@@ -1,3 +1,6 @@
+3.1.294.0 2026-12-22
+- Various bug fixes.
+
 3.1.293.0 2026-12-22
 - The command palette bends what's behind it and splits its colours as it opens and closes, like the welcome screen's wave, instead of the ring of colour and sparks.
 
