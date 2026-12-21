@@ -969,8 +969,6 @@ impl App {
         let e = closing.unwrap_or_else(|| crate::motion::progress(p.opened));
         moving |= live && e < 1.0;
         let raised = theme::raised();
-        // A smoke over the window: still readable round it, but set back (0.28 until 3.1.139.0, the author: a tad darker).
-        g.fill(window, gfx::rgba(0x000000, 0.38 * e));
         g.push_fade(e, 0.97 + 0.03 * e, (card.left + card.right) / 2.0, card.top);
         ui::shadow(g, card, 10.0);
         g.fill_round(card, 10.0, rgb(raised.popup));

@@ -11,6 +11,7 @@ mod batchrename;
 mod beam;
 mod chrome;
 mod clean;
+mod dim;
 mod docfind;
 mod sheetview;
 mod doctext;
@@ -1025,6 +1026,12 @@ pub struct App {
     /// The hit whose tooltip is showing (after `ui::TOOLTIP_DELAY_MS` of hovering it).
     tooltip: Option<Hit>,
     dialog: Option<(actions::DialogKind, ui::Dialog<actions::Choice>)>,
+    /// The dialog just answered, fading out (drawn, never pressed).
+    dialog_closing: Option<ui::Dialog<actions::Choice>>,
+    /// The darkness behind Settings, dialogs and the command palette (app/dim.rs).
+    dim: dim::Dim,
+    /// Where the title bar's icon button was last drawn.
+    title_logo: D2D_RECT_F,
     toast: Option<ui::Toast>,
     /// The DVD being ripped (app/rip.rs).
     ripping: Option<rip::Ripping>,
@@ -2301,6 +2308,9 @@ fn open_window(o: Opening) -> Option<*mut App> {
             a11y_hits: Vec::new(),
             tooltip: None,
             dialog: None,
+            dialog_closing: None,
+            dim: dim::Dim::new(),
+            title_logo: rect(0.0, 0.0, 0.0, 0.0),
             toast: None,
             ripping: None,
             extracting: None,

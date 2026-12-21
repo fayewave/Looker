@@ -898,16 +898,21 @@ impl App {
             }
             g.pop_fade();
         }
-        // The Settings card dims all of that; the title bar stays over it, as VEIL's screenshot app's does.
-        let texts_at_page = g.texts.borrow().as_ref().map_or(0, Vec::len);
-        let page_moving = self.draw_page(&mut g, covered);
-        lap("toolbar, status, page");
-        // Looker Pro's page coming on the wave (app/wave.rs).
-        let page_moving = page_moving | self.draw_wave(&g, super::wave::Layer::Card);
-        if self.chrome() && ui_on {
+        if self.chrome() && ui_on && !covered {
             g.push_fade(ui_k, 1.0, 0.0, 0.0);
             self.draw_title(&g);
             g.pop_fade();
+        }
+        // The Settings card dims all of that, the title bar too (2026-12-21; it stayed bright over the dim).
+        let dimming = self.step_dim();
+        let texts_at_page = g.texts.borrow().as_ref().map_or(0, Vec::len);
+        let page_moving = self.draw_page(&mut g, covered) | dimming;
+        lap("toolbar, status, page");
+        // Looker Pro's page coming on the wave (app/wave.rs).
+        let page_moving = page_moving | self.draw_wave(&g, super::wave::Layer::Card);
+        // Settings has the window's presses, but for the title bar's icon.
+        if self.chrome() && ui_on && self.page_open() {
+            self.hits.add(Hit::TitleLogo, self.title_logo);
         }
         // Over everything, the explorer and the bars too: where the explorer's edge will hold, while it's dragged
         // near there (its fade keeps the frames coming).
@@ -1057,6 +1062,7 @@ impl App {
         };
         let button = D2D_RECT_F { right, ..icon_button };
         self.hits.add(Hit::TitleLogo, button);
+        self.title_logo = button;
         let open = matches!(self.menu, Some((menus::MenuKind::Logo, _)));
         let mut st = self.state(Hit::TitleLogo, true);
         if open {
@@ -1885,7 +1891,18 @@ impl App {
         self.menus_out = menus;
         self.menu = open;
         self.filter_field = search.into_inner();
+        self.draw_dim(g);
         moving |= self.draw_palette(g);
+        // The dialog just answered, playing its opening backwards; never hit-tested, nor there for a screen reader.
+        if let Some(mut d) = self.dialog_closing.take().filter(|d| !d.gone()) {
+            let (w, h) = self.size_dip();
+            let texts = g.texts.borrow_mut().take();
+            let layout = d.layout(g, rect(0.0, 0.0, w, h));
+            d.draw(g, &layout, &[], 0.0, ui::State::IDLE, &[]);
+            *g.texts.borrow_mut() = texts;
+            self.dialog_closing = Some(d);
+            moving = true;
+        }
         if self.dialog.is_some() {
             let (w, h) = self.size_dip();
             let window = rect(0.0, 0.0, w, h);
@@ -1916,7 +1933,7 @@ impl App {
                 choice_states.push(self.state(Hit::DialogChoice(i, j), true));
             }
             if let Some((_, d)) = &mut self.dialog {
-                self.caret_rect = d.draw(g, &layout, window, &states, field_hover, clear, &choice_states);
+                self.caret_rect = d.draw(g, &layout, &states, field_hover, clear, &choice_states);
                 moving |= d.moving();
             }
         }

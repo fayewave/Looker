@@ -622,7 +622,11 @@ impl App {
 
     /// A dialog button was chosen (click, Enter, Escape = Cancel).
     pub(super) fn dialog_choose(&mut self, choice: Choice) {
-        let Some((kind, d)) = self.dialog.take() else { return };
+        let Some((kind, mut d)) = self.dialog.take() else { return };
+        let field = d.field.as_ref().map(|f| f.edit.text());
+        let (first, second) = (d.picked(0), d.picked(1));
+        d.close();
+        self.dialog_closing = Some(d);
         self.text_drag = None;
         self.caret_rect = None;
         self.set_ime(false);
@@ -640,7 +644,6 @@ impl App {
             return self.preset_leave_answer(list, then, choice);
         }
         if matches!(kind, DialogKind::ProOffer | DialogKind::ProKey) {
-            let field = d.field.map(|f| f.edit.text());
             return self.pro_dialog_answer(&kind, choice, field);
         }
         if choice != Choice::Confirm {
@@ -652,19 +655,16 @@ impl App {
             DialogKind::Notice => {}
             DialogKind::DvdNeedsCss(path) => self.choose_dvdcss(Some(path)),
             DialogKind::Rip(setup) => {
-                let (title, mp4) = (d.picked(0), d.picked(1) == 1);
-                let name = d.field.map(|f| f.edit.text()).unwrap_or_default();
-                self.start_rip(*setup, title, mp4, name);
+                self.start_rip(*setup, first, second == 1, field.unwrap_or_default());
             }
             DialogKind::Reset => self.reset_app(),
             DialogKind::RenamePreset(list, i) => {
-                let name = d.field.map(|f| f.edit.text()).unwrap_or_default();
-                self.preset_renamed(list, i, &name);
+                self.preset_renamed(list, i, &field.unwrap_or_default());
             }
             DialogKind::DeletePreset(list, i) => self.preset_deleted(list, i),
             DialogKind::DefaultView => self.set_default_view(),
             DialogKind::Rename(path) => {
-                let name = d.field.map(|f| f.edit.text()).unwrap_or_default();
+                let name = field.unwrap_or_default();
                 if name.trim().is_empty() {
                     return;
                 }

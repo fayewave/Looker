@@ -555,7 +555,7 @@ impl App {
         self.end_preset_frame(&g, frame);
         g.pop_fade();
         self.draw_rename_title(&g);
-        let overlays = self.draw_overlays(&g);
+        let overlays = self.step_dim() | self.draw_overlays(&g);
         let switching = self.step_switch_fade(&g);
         if let Err(e) = g.end() {
             crate::trace::mark(format!("present failed: {e}"));

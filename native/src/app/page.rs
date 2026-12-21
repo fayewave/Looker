@@ -270,10 +270,6 @@ pub(super) struct Page {
     pub(super) find: crate::ui::TextField,
     pub(super) find_focus: bool,
     pub(super) find_rect: D2D_RECT_F,
-    /// Opened from a dialog (the Looker Pro offer's Get Looker Pro): its blur and dim start full, taking over from
-    /// the dialog's dim, instead of easing in from nothing (the backdrop cleared for a few frames
-    /// and blurred again). Until it closes.
-    pub(super) held: bool,
     pub(super) mode: Mode,
     pub(super) shown: Ease<1>,
     section: Section,
@@ -319,7 +315,6 @@ impl Page {
         shown.set([1.0], now);
         Page {
             open: true,
-            held: false,
             mode: Mode::Settings,
             shown,
             section,
@@ -793,16 +788,12 @@ impl App {
         }
     }
 
-    /// `open_page_at` without the wave (the Looker Pro offer's Get Looker Pro just goes there), its
-    /// backdrop held full from the dialog's (`Page::held`).
+    /// `open_page_at` without the wave (the Looker Pro offer's Get Looker Pro just goes there).
     pub(super) fn open_page_at_quiet(&mut self, section: Section) {
         if self.page.as_ref().is_some_and(|p| p.open && p.mode == Mode::Settings) {
             self.switch_section_now(section);
         } else {
             self.open_page_at_now(section);
-        }
-        if let Some(p) = &mut self.page {
-            p.held = true;
         }
     }
 
@@ -823,7 +814,6 @@ impl App {
             // Reopened on its way out: it comes back from where it is.
             Some(p) => {
                 p.open = true;
-                p.held = false;
                 p.shown.set([1.0], Instant::now());
                 if p.mode != Mode::Settings {
                     p.switch_card = swap;
@@ -1477,7 +1467,7 @@ impl App {
     /// second, each the whole window under the card.
     pub(super) fn page_covers(&self, g: &Gfx, beam_only: bool) -> bool {
         let Some(p) = &self.page else { return false };
-        beam_only && p.open && (p.held || p.shown.value(Instant::now())[0] >= 1.0) && g.backdrop_kept(backdrop_keep_key())
+        beam_only && p.open && p.shown.value(Instant::now())[0] >= 1.0 && g.backdrop_kept(backdrop_keep_key())
     }
 
     /// Draws the card (and the dim behind it) over everything drawn so far, or over the copy kept of it when `covered`
@@ -1493,17 +1483,15 @@ impl App {
         }
         moving |= p.step_scroll();
         let open = p.open;
-        // Under the card the window dims as it comes in; held full when it took over from a dialog.
-        let back = if p.held && p.open { 1.0 } else { shown };
         let (w, h) = self.size_dip();
         let window = rect(0.0, 0.0, w, h);
         // Open and still, a copy is kept for the beam's frames after.
         g.lay_backdrop(match () {
             _ if covered => gfx::Backdrop::Kept,
-            _ if open && back >= 1.0 && self.beam_ticking => gfx::Backdrop::Keep(backdrop_keep_key()),
+            _ if open && self.dim_full() && self.beam_ticking => gfx::Backdrop::Keep(backdrop_keep_key()),
             _ => gfx::Backdrop::Fresh,
         });
-        g.fill(window, gfx::rgba(0x000000, 0.5 * back));
+        self.draw_page_dim(g);
         let body = rect(0.0, TITLE_H, w, h - TITLE_H);
         let cw =((body.right - body.left) * CARD_SHARE_W).clamp(CARD_W, CARD_MAX_W).min(body.right - body.left - 32.0).max(480.0);
         let ch = ((body.bottom - body.top) * CARD_SHARE_H).clamp(CARD_H, CARD_MAX_H).min(body.bottom - body.top - 64.0).max(240.0);

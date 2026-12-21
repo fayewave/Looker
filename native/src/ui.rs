@@ -792,6 +792,8 @@ pub struct Dialog<A> {
     /// Show the focus ring (Tab or an arrow moved the focus).
     pub focus_visible: bool,
     opened: Instant,
+    /// Answered: when, and how open it was then (it plays its opening backwards, as a menu).
+    closing: Option<(Instant, f32)>,
 }
 
 pub struct DialogLayout {
@@ -812,7 +814,7 @@ impl<A: Copy> Dialog<A> {
     /// `_from_keyboard`: no longer shows the focus ring at once (Delete's dialog opened with a thick
     /// ring round Delete); like a browser's focus-visible, it shows once Tab or an arrow moves the focus.
     pub fn new(title: String, body: String, buttons: Vec<DialogButton<A>>, default: usize, _from_keyboard: bool) -> Dialog<A> {
-        Dialog { title, body, field: None, choices: Vec::new(), field_label: None, buttons, default, focus: Focus::Button(default), focus_visible: false, opened: Instant::now() }
+        Dialog { title, body, field: None, choices: Vec::new(), field_label: None, buttons, default, focus: Focus::Button(default), focus_visible: false, opened: Instant::now(), closing: None }
     }
 
     /// Adds lists of options; the first takes the keyboard focus (unless there is a text box).
@@ -865,6 +867,18 @@ impl<A: Copy> Dialog<A> {
     /// Still opening: draw again next frame.
     pub fn moving(&self) -> bool {
         motion::progress(self.opened) < 1.0
+    }
+
+    /// Starts closing: the caller keeps drawing it (no longer hit-tested) until `gone`.
+    pub fn close(&mut self) {
+        if self.closing.is_none() {
+            self.closing = Some((Instant::now(), motion::progress(self.opened)));
+        }
+    }
+
+    /// Done closing: nothing left to draw.
+    pub fn gone(&self) -> bool {
+        self.closing.is_some_and(|(at, _)| motion::progress(at) >= 1.0)
     }
 
     fn button_w(g: &Gfx, label: &str) -> f32 {
@@ -970,11 +984,14 @@ impl<A: Copy> Dialog<A> {
         self.buttons.get(i).filter(|b| b.enabled).map(|b| b.action)
     }
 
-    /// Draws the dialog. Returns the caret rect while the text box has focus (for placing the IME window).
-    pub fn draw(&mut self, g: &Gfx, l: &DialogLayout, window: D2D_RECT_F, buttons: &[State], field_hover: f32, clear: State, choices: &[State]) -> Option<D2D_RECT_F> {
-        let e = motion::progress(self.opened);
+    /// Draws the dialog's card (the dim behind it is `App::draw_dim`'s). Returns the caret rect while the text box has
+    /// focus (for placing the IME window).
+    pub fn draw(&mut self, g: &Gfx, l: &DialogLayout, buttons: &[State], field_hover: f32, clear: State, choices: &[State]) -> Option<D2D_RECT_F> {
+        let e = match self.closing {
+            Some((at, from)) => from * (1.0 - motion::progress(at)),
+            None => motion::progress(self.opened),
+        };
         let raised = theme::raised();
-        g.fill(window, rgba(0x000000, 0.5 * e));
         let c = l.card;
         g.push_fade(e, 0.96 + 0.04 * e, (c.left + c.right) / 2.0, (c.top + c.bottom) / 2.0);
         shadow(g, c, 10.0);
@@ -1006,7 +1023,7 @@ impl<A: Copy> Dialog<A> {
                 focus_ring(g, r, CONTROL_R);
             }
         }
-        let focused = self.focus == Focus::Field;
+        let focused = self.focus == Focus::Field && self.closing.is_none();
         let caret = match (&mut self.field, l.field) {
             (Some(f), Some(r)) => f.draw(g, r, raised, focused, field_hover, l.field_clear.map(|cr| (cr, clear))),
             _ => None,
