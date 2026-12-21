@@ -1,3 +1,6 @@
+3.1.265.0 2026-12-21
+- Various bug fixes.
+
 3.1.264.0 2026-12-21
 - Settings > Video and audio lets you choose how much the volume changes when you scroll over a video, from 1% to 25%.
 

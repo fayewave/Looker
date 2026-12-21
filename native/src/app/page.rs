@@ -1948,7 +1948,7 @@ impl App {
         let r = rows.switch_row(g, "Resume long videos", "Videos over 5 minutes open where you stopped watching");
         self.switch(g, r, Setting::VideoResume, self.settings.video_resume, open);
         rows.keys("mouse wheel scroll step sound louder quieter");
-        let r = rows.row_room(g, "Scrolling over a video changes the volume by", "Hold Ctrl while you scroll to zoom instead", 144.0, 0.0);
+        let r = rows.row_room(g, "Scrolling over a video changes the volume by", "", 144.0, 0.0);
         self.volume_stepper(g, right_part(r, 120.0, 30.0), open);
         rows.keys("waveform spectrogram audio music sound graph");
         let r = rows.switch_row(g, "Show the waveform for audio files", "");
