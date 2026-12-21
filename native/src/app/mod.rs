@@ -317,9 +317,10 @@ enum Hit {
     PickerDone,
     PickerCancel,
     PageLink(u8),
-    /// Settings' Keybinds (keybinds.rs), by command: its key's box, the × in it that turns it off, back to its default.
-    KeyBox(u8),
-    KeyOff(u8),
+    /// Settings' Keybinds (keybinds.rs), by command: one of its two keys' boxes, the × in it that takes the key away, back
+    /// to its defaults.
+    KeyBox(u8, u8),
+    KeyOff(u8, u8),
     KeyReset(u8),
     /// A preset page's footer (`presets.rs`; only its rise animates under it).
     PresetFooter(presets::PresetList),

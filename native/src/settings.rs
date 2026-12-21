@@ -379,8 +379,8 @@ pub struct Settings {
     pub restore_tabs: bool,
     /// Recycling asks first (one file or several). On by default; deleting for good always asks.
     pub confirm_recycle: bool,
-    /// Keybinds changed from their defaults (Settings > Keybinds, keys.rs); no key: turned off.
-    pub keybinds: Vec<(crate::keys::Cmd, crate::keys::Bind)>,
+    /// Commands with keys changed from their defaults (Settings > Keybinds, keys.rs).
+    pub keybinds: Vec<(crate::keys::Cmd, crate::keys::Keys)>,
     /// Looker View windows' placement and panels (their own; every other setting is shared).
     pub viewer: ViewerSide,
 }
@@ -1176,8 +1176,8 @@ pub fn format(s: &Settings) -> String {
     }
     out.push_str(&format!("restore_tabs={}\n", s.restore_tabs as u8));
     out.push_str(&format!("confirm_recycle={}\n", s.confirm_recycle as u8));
-    for &(cmd, bind) in &s.keybinds {
-        out.push_str(&crate::keys::line(cmd, bind));
+    for &(cmd, keys) in &s.keybinds {
+        out.push_str(&crate::keys::line(cmd, keys));
     }
     out.push_str(&format!("theme={}\n", s.theme.name().to_lowercase()));
     out.push_str(&format!("theme_follow={}\n", s.theme_follow as i32));
@@ -1883,7 +1883,7 @@ accent_custom=123456
             start_folder: Some(PathBuf::from(r"D:\Photos")),
             restore_tabs: false,
             confirm_recycle: false,
-            keybinds: vec![(crate::keys::Cmd::Info, crate::keys::Chord::parse("Ctrl+Shift+F7")), (crate::keys::Cmd::Edit, None)],
+            keybinds: vec![(crate::keys::Cmd::Info, [crate::keys::Chord::parse("Ctrl+Shift+F7"), crate::keys::Chord::parse("F8")]), (crate::keys::Cmd::Edit, [None, None])],
             viewer: ViewerSide { window: Some(SavedWindow { left: 5, top: 6, right: 805, bottom: 606, maximized: false }), info_visible: true, info_width: 300.0, explorer_visible: true, explorer_width: 520.0, strip_visible: true, strip_height: 120.0, sidebar_width: 260.0, sidebar_rail: true },
         };
         assert_eq!(parse(&format(&s)), s);

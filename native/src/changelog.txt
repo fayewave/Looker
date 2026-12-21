@@ -1,5 +1,5 @@
-3.1.283.0 2026-12-21
-- The second keys for the command palette, Redo and Up a folder have their own rows in Keybinds, so you can change those too.
+3.1.284.0 2026-12-21
+- Every command in Keybinds has room for two keys, side by side on its row.
 
 3.1.282.0 2026-12-21
 - Settings has a Keybinds section, where you can change the key for almost everything Looker does, or turn it off.

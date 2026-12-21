@@ -6297,7 +6297,7 @@ impl App {
             // The rest are the list's own keys: none with Alt.
             _ if sys => return None,
             // Refresh moved off F5: it doesn't start a slideshow from the list instead, unless it was given that key.
-            _ if k == Cmd::Refresh.default_key() && Cmd::Refresh.is_changed() && !Cmd::Slideshow.is_changed() => {}
+            _ if Cmd::Refresh.default_keys().contains(&Some(k)) && Cmd::Refresh.is_changed() && !Cmd::Slideshow.is_changed() => {}
             // Column view: Left and Right go between the columns.
             VK_LEFT if self.columns_on() => self.column_left(),
             VK_RIGHT if self.columns_on() => self.column_right(),

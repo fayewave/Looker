@@ -425,7 +425,7 @@ impl App {
             | Hit::SideRow(_) => self.explorer_tooltip(h),
             Hit::PresetAct(list, a) => Self::preset_tooltip(list, a).map(String::from),
             Hit::StyleColour(_) | Hit::StyleStep(..) => Self::style_tooltip(h).map(String::from),
-            Hit::KeyBox(_) | Hit::KeyOff(_) | Hit::KeyReset(_) => Self::keybind_tooltip(h),
+            Hit::KeyBox(..) | Hit::KeyOff(..) | Hit::KeyReset(_) => Self::keybind_tooltip(h),
             Hit::VideoFullscreen => Some(accel(Cmd::Fullscreen).map_or("Fullscreen (double-click)".into(), |k| format!("Fullscreen ({k}, double-click)"))),
             Hit::VideoVolume => {
                 let keys: String = [Cmd::VolumeUp, Cmd::VolumeDown].into_iter().filter_map(accel).map(|k| format!("{k} ")).collect();

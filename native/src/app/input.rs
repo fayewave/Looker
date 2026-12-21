@@ -756,8 +756,8 @@ impl App {
                             | Hit::Toggle(_)
                             | Hit::ThemeChip(_)
                             | Hit::PageLink(_)
-                            | Hit::KeyBox(_)
-                            | Hit::KeyOff(_)
+                            | Hit::KeyBox(..)
+                            | Hit::KeyOff(..)
                             | Hit::KeyReset(_)
                             | Hit::PresetRow(..)
                             | Hit::PresetAct(..)
@@ -1187,7 +1187,7 @@ impl App {
                             Some(Hit::Combo(s)) => self.open_combo(s),
                             Some(Hit::Toggle(s) | Hit::ProStar(s)) => self.toggle_setting(s),
                             Some(Hit::PageLink(i)) => self.page_link(i),
-                            Some(h @ (Hit::KeyBox(_) | Hit::KeyOff(_) | Hit::KeyReset(_))) => self.keybind_click(h),
+                            Some(h @ (Hit::KeyBox(..) | Hit::KeyOff(..) | Hit::KeyReset(_))) => self.keybind_click(h),
                             Some(Hit::PresetRow(list, i)) if !reordered => self.preset_row(list, i as usize),
                             Some(Hit::PresetAct(list, a)) => self.preset_act(list, a),
                             Some(Hit::StyleStep(n, k @ (0 | 1))) => self.style_step(n, k),

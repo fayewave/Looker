@@ -93,30 +93,35 @@ pub struct Def {
     id: &'static str,
     pub label: &'static str,
     pub group: Group,
-    default: Chord,
-    /// More keys that run it until it's changed.
-    also: &'static [Chord],
+    /// The keys it comes with: most have only the first.
+    default: Keys,
     flags: u8,
     /// More words a search in Settings finds it by.
     words: &'static str,
 }
 
+/// A command's two keys as Settings lists them; `None` is an empty box.
+pub type Keys = [Option<Chord>; 2];
+
+const fn second_key(k: &[Chord]) -> Option<Chord> {
+    if k.is_empty() { None } else { Some(k[0]) }
+}
+
 macro_rules! commands {
-    ($($group:ident { $($cmd:ident $id:literal $label:literal $key:expr, [$($also:expr),*], $flags:expr, $words:literal;)* })*) => {
+    ($($group:ident { $($cmd:ident $id:literal $label:literal $key:expr, [$($second:expr)?], $flags:expr, $words:literal;)* })*) => {
         /// A command with a key.
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
         #[repr(u8)]
         pub enum Cmd { $($($cmd,)*)* }
 
         /// Every command, in Settings' order (`Cmd as usize` is its place).
-        pub static ALL: &[Def] = &[$($(Def { cmd: Cmd::$cmd, id: $id, label: $label, group: Group::$group, default: $key, also: &[$($also),*], flags: $flags, words: $words },)*)*];
+        pub static ALL: &[Def] = &[$($(Def { cmd: Cmd::$cmd, id: $id, label: $label, group: Group::$group, default: [Some($key), second_key(&[$($second)?])], flags: $flags, words: $words },)*)*];
     };
 }
 
 commands! {
     General {
-        Palette "palette" "Command palette" a(VK_SPACE), [], PLACES, "commands launcher";
-        Palette2 "palette_2" "Command palette (second key)" cs(VK_P), [], PLACES, "commands launcher";
+        Palette "palette" "Command palette" a(VK_SPACE), [cs(VK_P)], PLACES, "commands launcher";
         Settings "settings" "Settings" c(VK_OEM_COMMA), [], MAIN, "preferences options";
         NewWindow "new_window" "New window" c(VK_N), [], LIST | VIEW | VIDEO, "";
         OpenFile "open_file" "Open a file" c(VK_O), [], MAIN | TEXT, "";
@@ -126,8 +131,7 @@ commands! {
         FindNext "find_next" "Next match" k(VK_F3), [], VIEW | TEXT, "find search";
         FindPrev "find_previous" "Previous match" s(VK_F3), [], VIEW | TEXT, "find search";
         Undo "undo" "Undo" c(VK_Z), [], LIST | VIEW | VIDEO | EDIT, "";
-        Redo "redo" "Redo" c(VK_Y), [], LIST | VIEW | VIDEO | EDIT, "";
-        Redo2 "redo_2" "Redo (second key)" cs(VK_Z), [], LIST | VIEW | VIDEO | EDIT, "";
+        Redo "redo" "Redo" c(VK_Y), [cs(VK_Z)], LIST | VIEW | VIDEO | EDIT, "";
         Save "save" "Save" c(VK_S), [], MAIN | EDIT | TEXT, "rotation details edits";
         Print "print" "Print" c(VK_P), [], MAIN | TEXT, "";
     }
@@ -140,8 +144,7 @@ commands! {
     Files {
         Back "back" "Back" a(VK_LEFT), [], LIST | PRO, "history";
         Forward "forward" "Forward" a(VK_RIGHT), [], LIST | PRO, "history";
-        Up "up" "Up a folder" k(VK_BACK), [], LIST, "parent";
-        Up2 "up_2" "Up a folder (second key)" a(VK_UP), [], LIST, "parent";
+        Up "up" "Up a folder" k(VK_BACK), [a(VK_UP)], LIST, "parent";
         GoTo "go_to" "Go to a folder" c(VK_L), [], LIST | PRO, "address path";
         Refresh "refresh" "Refresh" k(VK_F5), [], LIST | PRO, "reload";
         QuickPreview "quick_preview" "Preview the file under the pointer" k(VK_SPACE), [], LIST | PRO, "quick look";
@@ -225,24 +228,21 @@ commands! {
     }
 }
 
-/// A changed command's key: `None` is off.
-pub type Bind = Option<Chord>;
-
 /// The changes in use, by `Cmd as usize`; `None` keeps the default. Every window's.
-static CHANGED: RwLock<Vec<Option<Bind>>> = RwLock::new(Vec::new());
+static CHANGED: RwLock<Vec<Option<Keys>>> = RwLock::new(Vec::new());
 
 /// Puts the settings' changes in use (when they're read and each time they're saved).
-pub fn set(changes: &[(Cmd, Bind)]) {
+pub fn set(changes: &[(Cmd, Keys)]) {
     let mut v = vec![None; ALL.len()];
-    for &(cmd, bind) in changes {
-        v[cmd as usize] = Some(bind);
+    for &(cmd, keys) in changes {
+        v[cmd as usize] = Some(keys);
     }
     if let Ok(mut now) = CHANGED.write() {
         *now = v;
     }
 }
 
-fn change(cmd: Cmd) -> Option<Bind> {
+fn change(cmd: Cmd) -> Option<Keys> {
     CHANGED.read().ok().and_then(|v| v.get(cmd as usize).copied().flatten())
 }
 
@@ -259,12 +259,18 @@ impl Cmd {
         ALL.get(i as usize).map(|d| d.cmd)
     }
 
-    /// Its key now.
-    pub fn key(self) -> Bind {
-        change(self).unwrap_or(Some(self.def().default))
+    /// Its keys now.
+    pub fn keys(self) -> Keys {
+        change(self).unwrap_or(self.def().default)
     }
 
-    pub fn default_key(self) -> Chord {
+    /// The key menus show: the first it has.
+    fn key(self) -> Option<Chord> {
+        let k = self.keys();
+        k[0].or(k[1])
+    }
+
+    pub fn default_keys(self) -> Keys {
         self.def().default
     }
 
@@ -280,16 +286,6 @@ impl Cmd {
     fn shares(self, other: Cmd) -> bool {
         self.def().flags & other.def().flags & PLACES != 0
     }
-
-    /// The command that is this one's second key, with a row of its own in Settings.
-    fn second(self) -> Option<Cmd> {
-        match self {
-            Cmd::Palette => Some(Cmd::Palette2),
-            Cmd::Redo => Some(Cmd::Redo2),
-            Cmd::Up => Some(Cmd::Up2),
-            _ => None,
-        }
-    }
 }
 
 impl Chord {
@@ -299,23 +295,15 @@ impl Chord {
         Chord { vk: main_key(vk.0), ctrl: held(VK_CONTROL), shift: held(VK_SHIFT), alt: held(VK_MENU) }
     }
 
-    /// Whether this runs `cmd`, by its key or its second one.
+    /// Whether this runs `cmd`: one of its keys, or its first with Ctrl or Shift held as well while that's the default
+    /// (F11, Delete), unless another command was given that key or had it taken away.
     pub fn is(self, cmd: Cmd) -> bool {
-        self.runs(cmd) || cmd.second().is_some_and(|c| self.runs(c))
-    }
-
-    /// Whether this is `cmd`'s key: the one it has, an extra one (Ctrl+Shift+Plus types Ctrl++), or (a default key like F11 or Delete) with Ctrl or
-    /// Shift held as well, unless another command was given that key or had it taken away.
-    fn runs(self, cmd: Cmd) -> bool {
-        let d = cmd.def();
-        if let Some(bind) = change(cmd) {
-            return bind == Some(self);
-        }
-        if d.default == self {
+        let (keys, first) = (cmd.keys(), cmd.default_keys()[0]);
+        if keys.contains(&Some(self)) {
             return true;
         }
-        let loose = d.default == (Chord { ctrl: false, shift: false, ..self }) && !self.alt && !types(self.vk) && self.vk != VK_TAB.0;
-        (loose || d.also.contains(&self)) && !ALL.iter().any(|o| o.cmd != cmd && cmd.shares(o.cmd) && change(o.cmd).is_some_and(|b| b == Some(self) || o.default == self))
+        let loose = first == Some(Chord { ctrl: false, shift: false, ..self }) && !self.alt && !types(self.vk) && self.vk != VK_TAB.0;
+        loose && keys[0] == first && !ALL.iter().any(|o| o.cmd != cmd && cmd.shares(o.cmd) && change(o.cmd).is_some_and(|b| b.contains(&Some(self)) || o.default.contains(&Some(self))))
     }
 
     /// Some command has it.
@@ -461,16 +449,23 @@ pub fn tip(text: &str, cmd: Cmd) -> String {
     }
 }
 
-/// What a search in Settings finds `cmd` by, besides its name: its key as written, and what people might call it.
+/// Keys as a sentence has them: "Alt+Space and Ctrl+Shift+P".
+pub fn list(keys: impl IntoIterator<Item = Chord>) -> String {
+    keys.into_iter().map(Chord::text).collect::<Vec<_>>().join(" and ")
+}
+
+/// What a search in Settings finds `cmd` by, besides its name: its keys as written, and what people might call it.
 pub fn search_words(cmd: Cmd) -> &'static str {
-    keep(format!("{} {} keybind keyboard shortcut hotkey", accel(cmd).unwrap_or("off disabled"), cmd.def().words))
+    let keys: Vec<String> = cmd.keys().into_iter().flatten().map(Chord::text).collect();
+    let keys = if keys.is_empty() { "off disabled".into() } else { keys.join(" ") };
+    keep(format!("{keys} {} keybind keyboard shortcut hotkey", cmd.def().words))
 }
 
 /// Why `cmd` can't have this key, if it can't.
 pub fn refuse(cmd: Cmd, key: Chord) -> Option<String> {
     let flags = cmd.def().flags;
     let vk = VIRTUAL_KEY(key.vk);
-    if key == cmd.default_key() {
+    if cmd.default_keys().contains(&Some(key)) {
         return None;
     }
     if (key.alt && matches!(vk, VK_F4 | VK_TAB | VK_ESCAPE)) || (key.ctrl && vk == VK_ESCAPE) || (key.ctrl && key.alt && vk == VK_DELETE) {
@@ -494,31 +489,39 @@ pub fn refuse(cmd: Cmd, key: Chord) -> Option<String> {
     None
 }
 
-/// The commands that would lose `key` if `cmd` had it. Two that have shared a key from the start may keep on.
-pub fn clashes(cmd: Cmd, key: Chord) -> Vec<Cmd> {
-    ALL.iter().map(|d| d.cmd).filter(|&o| o != cmd && cmd.shares(o) && o.key() == Some(key)).collect()
+/// The commands that would lose a key if `cmd` had `keys`. (One it has already was settled before.)
+pub fn clashes(cmd: Cmd, keys: Keys) -> Vec<Cmd> {
+    let had = cmd.keys();
+    let wanted = |k: &Chord| keys.contains(&Some(*k)) && !had.contains(&Some(*k));
+    ALL.iter().map(|d| d.cmd).filter(|&o| o != cmd && cmd.shares(o) && o.keys().iter().flatten().any(wanted)).collect()
 }
 
-/// `changes` with `cmd` on `key` (or off) and `lose` off. A command back on its default isn't a change.
-pub fn changed(changes: &[(Cmd, Bind)], cmd: Cmd, key: Bind, lose: &[Cmd]) -> Vec<(Cmd, Bind)> {
-    let mut out: Vec<(Cmd, Bind)> = changes.iter().copied().filter(|(c, _)| *c != cmd && !lose.contains(c)).collect();
-    out.extend(lose.iter().map(|&c| (c, None)));
-    if key != Some(cmd.default_key()) {
-        out.push((cmd, key));
-    }
+/// `changes` with `cmd` on `keys`, which the commands in `lose` no longer have. A command back on its defaults isn't a
+/// change.
+pub fn changed(changes: &[(Cmd, Keys)], cmd: Cmd, keys: Keys, lose: &[Cmd]) -> Vec<(Cmd, Keys)> {
+    let mut out: Vec<(Cmd, Keys)> = changes.iter().copied().filter(|(c, _)| *c != cmd && !lose.contains(c)).collect();
+    let now = |c: Cmd| changes.iter().find(|o| o.0 == c).map_or(c.default_keys(), |o| o.1);
+    out.extend(lose.iter().map(|&c| (c, now(c).map(|k| k.filter(|_| !keys.contains(&k))))));
+    out.push((cmd, keys));
+    out.retain(|(c, k)| *k != c.default_keys());
     out.sort_by_key(|(c, _)| *c as u8);
     out
 }
 
-/// A settings line (`key.rotate_left=Ctrl+Shift+R`, or `off`), its name without `key.`.
-pub fn parse_line(id: &str, value: &str) -> Option<(Cmd, Bind)> {
+/// A settings line (`key.rotate_left=Ctrl+Shift+R, off`), its name without `key.`. With one key (3.1.282) the second is
+/// the default's.
+pub fn parse_line(id: &str, value: &str) -> Option<(Cmd, Keys)> {
     let d = ALL.iter().find(|d| d.id == id)?;
-    let bind = if value == "off" { None } else { Some(Chord::parse(value)?) };
-    (bind != Some(d.default)).then_some((d.cmd, bind))
+    let mut keys = d.default;
+    for (slot, v) in keys.iter_mut().zip(value.split(',').map(str::trim)) {
+        *slot = if v == "off" { None } else { Some(Chord::parse(v)?) };
+    }
+    (keys != d.default).then_some((d.cmd, keys))
 }
 
-pub fn line(cmd: Cmd, bind: Bind) -> String {
-    format!("key.{}={}\n", cmd.def().id, bind.map_or("off".into(), Chord::save))
+pub fn line(cmd: Cmd, keys: Keys) -> String {
+    let [a, b] = keys.map(|k| k.map_or("off".into(), Chord::save));
+    format!("key.{}={a}, {b}\n", cmd.def().id)
 }
 
 thread_local! {
@@ -543,11 +546,17 @@ mod tests {
     /// The tests that change the keys in use take turns.
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn with(changes: &[(Cmd, Bind)], f: impl FnOnce()) {
+    fn with(changes: &[(Cmd, Keys)], f: impl FnOnce()) {
         let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         set(changes);
         f();
         set(&[]);
+    }
+
+    const OFF: Keys = [None, None];
+
+    fn one(k: Chord) -> Keys {
+        [Some(k), None]
     }
 
     #[test]
@@ -558,8 +567,7 @@ mod tests {
             assert_eq!(d.cmd as usize, i);
             assert!(d.flags & PLACES != 0, "{} listens nowhere", d.id);
             for o in &ALL[i + 1..] {
-                assert!(!(d.cmd.shares(o.cmd) && d.default == o.default), "{} and {} have the same key in the same place", d.id, o.id);
-                assert!(!(d.cmd.shares(o.cmd) && (d.also.contains(&o.default) || o.also.contains(&d.default))), "{} and {}", d.id, o.id);
+                assert!(!(d.cmd.shares(o.cmd) && d.default.iter().flatten().any(|k| o.default.contains(&Some(*k)))), "{} and {} have the same key in the same place", d.id, o.id);
             }
         }
         for g in Group::ALL {
@@ -570,7 +578,7 @@ mod tests {
     #[test]
     fn keys_go_through_the_settings_file() {
         for d in ALL {
-            for key in std::iter::once(&d.default).chain(d.also) {
+            for key in d.default.iter().flatten() {
                 assert_eq!(Chord::parse(&key.save()), Some(*key), "{}", key.save());
             }
         }
@@ -580,19 +588,34 @@ mod tests {
         for bad in ["", "Ctrl", "Ctrl+", "Meta+K", "F25", "F0", "#", "#00", "k", "Ctrl+KK"] {
             assert_eq!(Chord::parse(bad), None, "{bad}");
         }
-        assert_eq!(parse_line("info", "off"), Some((Cmd::Info, None)));
-        assert_eq!(parse_line("info", "Ctrl+I"), None); // its default: no change
+        for (cmd, keys) in [(Cmd::Info, OFF), (Cmd::Info, [None, Some(c(VK_OEM_COMMA))]), (Cmd::Palette, one(a(VK_SPACE))), (Cmd::Info, [Some(c(VK_I)), Some(k(VK_F7))])] {
+            let l = line(cmd, keys);
+            let (id, v) = l.trim().strip_prefix("key.").unwrap().split_once('=').unwrap();
+            assert_eq!(parse_line(id, v), Some((cmd, keys)), "{l}");
+        }
+        assert_eq!(parse_line("info", "F7"), Some((Cmd::Info, one(k(VK_F7)))));
+        assert_eq!(parse_line("info", "Ctrl+I, off"), None); // its defaults: no change
         assert_eq!(parse_line("nothing", "Ctrl+I"), None);
-        assert_eq!(line(Cmd::Info, Some(k(VK_F7))), "key.info=F7\n");
     }
 
     #[test]
     fn a_changed_command_leaves_its_key() {
-        with(&[(Cmd::Info, Some(k(VK_F7))), (Cmd::Fullscreen, None)], || {
+        with(&[(Cmd::Info, one(k(VK_F7))), (Cmd::Fullscreen, OFF)], || {
             assert!(k(VK_F7).is(Cmd::Info) && !c(VK_I).is(Cmd::Info));
             assert!(!k(VK_F11).is(Cmd::Fullscreen) && !s(VK_F11).is(Cmd::Fullscreen) && !k(VK_F11).used());
             assert_eq!((accel(Cmd::Info), accel(Cmd::Fullscreen)), (Some("F7"), None));
             assert_eq!((tip("Info panel", Cmd::Info), tip("Fullscreen", Cmd::Fullscreen)), ("Info panel (F7)".into(), "Fullscreen".into()));
+        });
+    }
+
+    #[test]
+    fn two_keys_for_a_command() {
+        with(&[(Cmd::Fullscreen, [Some(k(VK_F11)), Some(k(VK_F9))]), (Cmd::Info, [None, Some(k(VK_F7))]), (Cmd::Redo, one(c(VK_Y)))], || {
+            // Both run it, and the first still does with Shift held.
+            assert!(k(VK_F11).is(Cmd::Fullscreen) && k(VK_F9).is(Cmd::Fullscreen) && s(VK_F11).is(Cmd::Fullscreen) && !s(VK_F9).is(Cmd::Fullscreen));
+            // A menu shows the first it has.
+            assert_eq!((accel(Cmd::Fullscreen), accel(Cmd::Info)), (Some("F11"), Some("F7")));
+            assert!(c(VK_Y).is(Cmd::Redo) && !cs(VK_Z).is(Cmd::Redo));
         });
     }
 
@@ -603,27 +626,23 @@ mod tests {
             assert!(!s(VK_E).is(Cmd::Edit) && !c(VK_TAB).is(Cmd::NextPane) && !a(VK_F11).is(Cmd::Fullscreen));
             assert!(cs(VK_P).is(Cmd::Palette) && cs(VK_Z).is(Cmd::Redo));
         });
-        // Shift+Left turned off as "Jump back" doesn't become the previous file, and an extra key gives way.
-        with(&[(Cmd::JumpBack, None), (Cmd::Palette2, None), (Cmd::Info, Some(cs(VK_P)))], || {
-            assert!(!s(VK_LEFT).is(Cmd::PrevFile) && k(VK_LEFT).is(Cmd::PrevFile));
-            assert!(!cs(VK_P).is(Cmd::Palette) && cs(VK_P).is(Cmd::Info) && a(VK_SPACE).is(Cmd::Palette));
-        });
-        // A second key is changed and turned off without the first, and the first without it.
-        with(&[(Cmd::Palette2, None), (Cmd::Redo, Some(k(VK_F9)))], || {
-            assert!(!cs(VK_P).is(Cmd::Palette) && a(VK_SPACE).is(Cmd::Palette));
-            assert!(k(VK_F9).is(Cmd::Redo) && cs(VK_Z).is(Cmd::Redo) && !c(VK_Y).is(Cmd::Redo));
-        });
+        // Shift+Left turned off as "Jump back" doesn't become the previous file.
+        with(&[(Cmd::JumpBack, OFF)], || assert!(!s(VK_LEFT).is(Cmd::PrevFile) && k(VK_LEFT).is(Cmd::PrevFile)));
     }
 
     #[test]
     fn taking_a_key() {
         with(&[], || {
-            assert_eq!(clashes(Cmd::Info, c(VK_E)), vec![Cmd::Explorer]);
-            assert_eq!(clashes(Cmd::TextNew, c(VK_E)), vec![]); // never at the same time
-            assert_eq!(clashes(Cmd::Slideshow, k(VK_F5)), vec![]); // Refresh is the file list's
-            let v = changed(&[], Cmd::Info, Some(c(VK_E)), &[Cmd::Explorer]);
-            assert_eq!(v, vec![(Cmd::Explorer, None), (Cmd::Info, Some(c(VK_E)))]);
-            assert_eq!(changed(&v, Cmd::Info, Some(c(VK_I)), &[]), vec![(Cmd::Explorer, None)]);
+            assert_eq!(clashes(Cmd::Info, one(c(VK_E))), vec![Cmd::Explorer]);
+            assert_eq!(clashes(Cmd::TextNew, one(c(VK_E))), vec![]); // never at the same time
+            assert_eq!(clashes(Cmd::Slideshow, one(k(VK_F5))), vec![]); // Refresh is the file list's
+            // The palette loses the one that was taken and keeps the other.
+            let keys = [Some(c(VK_I)), Some(cs(VK_P))];
+            assert_eq!(clashes(Cmd::Info, keys), vec![Cmd::Palette]);
+            let v = changed(&[], Cmd::Info, keys, &[Cmd::Palette]);
+            assert_eq!(v, vec![(Cmd::Palette, one(a(VK_SPACE))), (Cmd::Info, keys)]);
+            assert_eq!(changed(&v, Cmd::Info, one(c(VK_I)), &[]), vec![(Cmd::Palette, one(a(VK_SPACE)))]);
+            assert_eq!(changed(&v, Cmd::Palette, Cmd::Palette.default_keys(), &[Cmd::Info]), vec![]);
         });
     }
 
@@ -635,7 +654,9 @@ mod tests {
         assert!(refuse(Cmd::RotateRight, k(VK_R)).is_none() && refuse(Cmd::Mute, k(VK_LEFT)).is_none());
         assert!(refuse(Cmd::Refresh, k(VK_LEFT)).is_some() && refuse(Cmd::Replace, k(VK_BACK)).is_some());
         for d in ALL {
-            assert_eq!(refuse(d.cmd, d.default), None, "{}", d.id);
+            for key in d.default.iter().flatten() {
+                assert_eq!(refuse(d.cmd, *key), None, "{}", d.id);
+            }
         }
     }
 }

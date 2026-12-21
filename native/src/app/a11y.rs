@@ -523,12 +523,12 @@ impl App {
             Hit::PageLink(super::page::link::BACK) => Info::button("Back to About"),
             Hit::FindBox => Info::edit("Search settings", self.page.as_ref().map(|p| p.find.edit.text()).unwrap_or_default()),
             Hit::FindClear => Info::button("Clear the search"),
-            Hit::KeyBox(i) | Hit::KeyOff(i) | Hit::KeyReset(i) => {
+            Hit::KeyBox(i, _) | Hit::KeyOff(i, _) | Hit::KeyReset(i) => {
                 let cmd = Cmd::from_index(i)?;
                 match h {
-                    Hit::KeyBox(_) => Info { value: Some(accel(cmd).unwrap_or("Off").into()), ..Info::button(format!("Key for {}", cmd.label())) }.help("Press it, then the key you want"),
-                    Hit::KeyOff(_) => Info::button(format!("Turn off the key for {}", cmd.label())),
-                    _ => Info::button(format!("{}: back to {}", cmd.label(), cmd.default_key().text())),
+                    Hit::KeyBox(_, n) => Info { value: Some(cmd.keys()[n as usize].map_or("None".into(), Chord::text)), ..Info::button(format!("{} key for {}", if n == 0 { "First" } else { "Second" }, cmd.label())) }.help("Press it, then the key you want"),
+                    Hit::KeyOff(_, n) => Info::button(format!("Remove {} from {}", cmd.keys()[n as usize].map_or("the key".into(), Chord::text), cmd.label())),
+                    _ => Info::button(format!("{}: back to {}", cmd.label(), keys::list(cmd.default_keys().into_iter().flatten()))),
                 }
             }
             Hit::FindOpen(_) => Info::button(inside()),

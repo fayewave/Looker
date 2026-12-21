@@ -38,8 +38,8 @@ pub(super) enum DialogKind {
     EmptyBin,
     Rename(PathBuf),
     Reset,
-    /// A key another command has, wanted for this one; every keybind back to its default (keybinds.rs).
-    KeyTaken(Cmd, Chord),
+    /// The keys this command is to have, some of them another's; every keybind back to its default (keybinds.rs).
+    KeyTaken(Cmd, keys::Keys),
     KeysReset,
     /// Save as default in the Folders and files menu (it replaces every saved view).
     DefaultView,
@@ -661,7 +661,7 @@ impl App {
                 self.start_rip(*setup, first, second == 1, field.unwrap_or_default());
             }
             DialogKind::Reset => self.reset_app(),
-            DialogKind::KeyTaken(cmd, key) => self.keybind_take(cmd, key),
+            DialogKind::KeyTaken(cmd, keys) => self.keybind_take(cmd, keys),
             DialogKind::KeysReset => self.keys_reset(),
             DialogKind::RenamePreset(list, i) => {
                 self.preset_renamed(list, i, &field.unwrap_or_default());

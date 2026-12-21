@@ -1521,7 +1521,7 @@ impl App {
             }
             WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MOUSEHWHEEL | WM_XBUTTONDOWN | WM_XBUTTONUP => Some(LRESULT(0)),
             WM_KEYUP | WM_SYSKEYUP => {
-                if self.edit.as_ref().is_some_and(|e| e.before_key) && Cmd::EditBefore.key().is_some_and(|b| b.vk == Chord::now(VIRTUAL_KEY(wp.0 as u16)).vk) {
+                if self.edit.as_ref().is_some_and(|e| e.before_key) && Cmd::EditBefore.keys().iter().flatten().any(|b| b.vk == Chord::now(VIRTUAL_KEY(wp.0 as u16)).vk) {
                     let held = self.pressed == Some(Hit::EditBefore);
                     if let Some(e) = &mut self.edit {
                         e.before_key = false;

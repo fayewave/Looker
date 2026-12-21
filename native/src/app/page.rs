@@ -206,7 +206,7 @@ impl Section {
             Section::Viewer => "How photos and other files behave once they're open.",
             Section::Video => "Playback, subtitles and sound for videos and music.",
             Section::Appearance => "Pick a theme and set how large text and controls are.",
-            Section::Keybinds => "Click a key and press the one you want instead. The × beside it turns it off.",
+            Section::Keybinds => "Each command can have two keys. Click a box and press one, or clear it with the ×.",
             Section::About => "",
             Section::WhatsNew => "Every release's changes, newest first.",
             Section::Pro => "",
@@ -306,8 +306,8 @@ pub(super) struct Page {
     pub(super) cards: Vec<D2D_RECT_F>,
     /// What's New's measured cards, for the width and text size they were measured at.
     notes: Option<Notes>,
-    /// Keybinds: the command waiting for its key, and why the last key tried for one was no good.
-    pub(super) recording: Option<Cmd>,
+    /// Keybinds: the command (and which of its two) waiting for a key, and why the last key tried for one was no good.
+    pub(super) recording: Option<(Cmd, u8)>,
     pub(super) key_note: Option<(Cmd, String)>,
 }
 
