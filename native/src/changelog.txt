@@ -1,3 +1,6 @@
+3.1.279.0 2026-12-21
+- The Darkroom theme is a little brighter.
+
 3.1.278.0 2026-12-21
 - The command palette no longer has a dark patch in its bottom right corner.
 

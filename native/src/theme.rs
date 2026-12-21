@@ -354,37 +354,38 @@ pub const PAPER_RAISED: Theme = Theme { divider: 0xDDD6C7, track: 0xD6CEBD, fiel
 
 // Darkroom (Looker Pro): a photo editor's neutral grey page, lighter than the cards around it, so a
 // photo's colours and exposure are judged against grey, not black. The page is never tinted (neither by the accent nor
-// by Acrylic's darkening: `tint_neutrals`, `glass_variant`); the accent is lightened to read on it (`derive`). As light
-// as the page can be with Blue still at 3:1 on it and white text on the accent.
+// by Acrylic's darkening: `tint_neutrals`, `glass_variant`); the accent is lightened to read on it (`derive`). A tad
+// brighter all through since 3.1.279.0 (2026-12-21; the page was 0x2B2B2B, where Blue read at 3:1 on it: 2.85 now,
+// as lightened further it would need black text on its buttons).
 pub const DARKROOM: Theme = Theme {
     dark: true,
     ink: 0xFFFFFF,
-    sidebar: 0x1E1E1E,
-    content: 0x2B2B2B,
-    stripe: 0x252525,
-    divider: 0x363636,
-    track: 0x404040,
+    sidebar: 0x242424,
+    content: 0x313131,
+    stripe: 0x2B2B2B,
+    divider: 0x3C3C3C,
+    track: 0x464646,
     text: 0xEDEDED,
     label: 0xB6B6B6,
     placeholder: 0x9C9C9C,
     icon: 0xABABAB,
     accent: 0xF52524,
     on_accent: 0xFFFFFF,
-    accent_fill: 0x552424,
-    hover_fill: 0x333333,
-    row_select: 0x3B3B3B,
+    accent_fill: 0x5B2929,
+    hover_fill: 0x393939,
+    row_select: 0x414141,
     warn: 0xF0A040,
     signal: 0xFF6B6A,
     close_hover: 0xC42B1C,
-    popup: 0x272727,
-    field: 0x1A1A1A,
-    button: 0x2A2A2A,
-    selected: 0x4A2020,
-    checker: [0x262626, 0x2B2B2B],
-    bar: 0x1E1E1E,
-    pane: 0x171717,
+    popup: 0x2D2D2D,
+    field: 0x202020,
+    button: 0x303030,
+    selected: 0x502525,
+    checker: [0x2C2C2C, 0x313131],
+    bar: 0x242424,
+    pane: 0x1D1D1D,
 };
-pub const DARKROOM_RAISED: Theme = Theme { divider: 0x444444, track: 0x4A4A4A, field: 0x202020, button: 0x333333, hover_fill: 0x3A3A3A, row_select: 0x444444, ..DARKROOM };
+pub const DARKROOM_RAISED: Theme = Theme { divider: 0x4A4A4A, track: 0x505050, field: 0x262626, button: 0x393939, hover_fill: 0x3E3E3E, row_select: 0x454545, ..DARKROOM };
 
 // Midnight (Looker Pro, 2026-11-22, a tad darker the same day): deep navy all through, Looker's blue at night. The navy is its own, whatever
 // the accent (as Paper's cream is), and the checkerboard round the photo is navy too (as Paper's is warm): it's what
@@ -465,8 +466,9 @@ fn derive(base: &Theme, id: ThemeId, a: Accent, h: &Hue) -> Theme {
     let solid = |c: u32| if h.exact { c } else { soften(c) };
     if t.dark {
         (t.accent, t.signal, t.on_accent) = (solid(h.dark[0]), solid(h.dark[2]), h.dark[3]);
-        // Darkroom's grey page is lighter than any other dark theme's: the accent comes up until it reads at 3:1 on it.
-        let least = 3.05 * (luminance(base.content) + 0.05) - 0.05;
+        // Darkroom's grey page is lighter than any other dark theme's: the accent comes up until it reads at 3:1 on it,
+        // or as far as white text on it allows.
+        let least = (3.05 * (luminance(base.content) + 0.05) - 0.05).min(0.178);
         if id == ThemeId::Darkroom && luminance(t.accent) < least {
             (t.accent, t.on_accent) = readable(relight(t.accent, least), true);
         }
@@ -1070,7 +1072,9 @@ mod tests {
                     // Crimson is Looker's red as the author picked it (white on F52524 is 4.06): held to that, the rest to 4.5.
                     let on_accent_min = if name == "Crimson" { 4.0 } else { 4.45 };
                     assert!(contrast(t.on_accent, t.accent) >= on_accent_min, "{at}: text on the accent {:.2}", contrast(t.on_accent, t.accent));
-                    assert!(contrast(t.accent, t.content) >= 3.0, "{at}: accent on the page {:.2}", contrast(t.accent, t.content));
+                    // Darkroom's page is as light as the author wants it, the accent as light as white text on it allows.
+                    let on_page_min = if id == ThemeId::Darkroom { 2.8 } else { 3.0 };
+                    assert!(contrast(t.accent, t.content) >= on_page_min, "{at}: accent on the page {:.2}", contrast(t.accent, t.content));
                 }
             }
         }
