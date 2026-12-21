@@ -1,4 +1,4 @@
-//! The Settings card, as VEIL's screenshot app has it: a card in the middle of the window over the viewer, which blurs and
+//! The Settings card, as VEIL's screenshot app has it: a card in the middle of the window over the viewer, which
 //! dims behind it as the card fades in and grows from 96 %. A sidebar of sections at the left (General, Appearance,
 //! Viewer, Video and audio, Explorer, About, and Looker Pro as a card at its foot: the settings redesign);
 //! the picked section's title and a line about it, then its rows in groups under headings, each row a
@@ -65,8 +65,6 @@ const CONTROL_ROOM: f32 = 224.0;
 /// The slideshow stepper's values, in seconds (a stepper, a drop-down before). A value set
 /// otherwise steps to its neighbours here.
 const SLIDESHOW_STEPS: [u32; 19] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30, 45, 60, 90, 120];
-/// The backdrop's blur, fully in (DIPs).
-pub(super) const BACKDROP_BLUR: f32 = 6.0;
 const WHEEL_STEP: f32 = 160.0;
 /// What a Looker Pro setting's star takes before the switch, in free Looker (`locked_switch`).
 const LOCKED_W: f32 = 34.0;
@@ -404,9 +402,9 @@ fn slideshow_stepped(v: u32, n: i32) -> u32 {
     SLIDESHOW_STEPS[i.clamp(0, last) as usize]
 }
 
-/// What Settings' kept blur was drawn under (`Gfx::backdrop_kept`): the settings as saved, and the theme in use.
+/// What the frame kept behind Settings was drawn under (`Gfx::backdrop_kept`): the settings as saved, and the theme in use.
 /// A theme pick is saved before `apply_theme` draws one last frame in the old theme for its fade: keyed by the
-/// saves alone, that frame's blur was kept, the old colours behind the card for a second.
+/// saves alone, that frame was kept, the old colours behind the card for a second.
 fn backdrop_keep_key() -> u64 {
     (settings::saves() << 8) | theme::id() as u64
 }
@@ -1473,18 +1471,18 @@ impl App {
 
     // --- Drawing ------------------------------------------------------------------------------------
 
-    /// Whether Settings sits open over a blur kept from an earlier frame (`Gfx::backdrop_kept`): nothing under the
-    /// card needs drawing this frame. With the beam going, Settings drew ~40 frames a second, each the whole window
-    /// under the card and its blur again.
-    pub(super) fn page_covers(&self, g: &Gfx) -> bool {
+    /// Whether this frame can draw what's behind Settings from the copy kept of it (`Gfx::backdrop_kept`), nothing under
+    /// the card drawn again: only for the beam's own ticks (`beam_only`), as anything else that asks for a frame may have
+    /// changed what's there, which shows sharp behind the card. With the beam going, Settings drew ~40 frames a
+    /// second, each the whole window under the card.
+    pub(super) fn page_covers(&self, g: &Gfx, beam_only: bool) -> bool {
         let Some(p) = &self.page else { return false };
-        let back = if p.held && p.open { 1.0 } else { p.shown.value(Instant::now())[0] };
-        p.open && back >= 1.0 && !self.live_under_page && g.claim_kept_backdrop(BACKDROP_BLUR, backdrop_keep_key())
+        beam_only && p.open && (p.held || p.shown.value(Instant::now())[0] >= 1.0) && g.backdrop_kept(backdrop_keep_key())
     }
 
-    /// Draws the card (and the blur and dim behind it) over everything drawn so far. True while something on
-    /// it moves.
-    pub(super) fn draw_page(&mut self, g: &mut Gfx) -> bool {
+    /// Draws the card (and the dim behind it) over everything drawn so far, or over the copy kept of it when `covered`
+    /// (`page_covers`). True while something on it moves.
+    pub(super) fn draw_page(&mut self, g: &mut Gfx, covered: bool) -> bool {
         let Some(p) = &mut self.page else { return false };
         let now = Instant::now();
         let shown = p.shown.value(now)[0];
@@ -1495,15 +1493,16 @@ impl App {
         }
         moving |= p.step_scroll();
         let open = p.open;
-        // Under the card the viewer blurs as it comes in (dimmed only, should the blur fail); held full when it took
-        // over from a dialog.
+        // Under the card the window dims as it comes in; held full when it took over from a dialog.
         let back = if p.held && p.open { 1.0 } else { shown };
         let (w, h) = self.size_dip();
         let window = rect(0.0, 0.0, w, h);
-        // Open and still, the blur is kept for the frames after (`page_covers`); not over a playing video, which
-        // is blurred afresh each of its frames (kept a second, it was choppy behind the card).
-        let keep = (open && back >= 1.0 && !self.live_under_page).then(backdrop_keep_key);
-        g.blur_backdrop(BACKDROP_BLUR * back, keep);
+        // Open and still, a copy is kept for the beam's frames after.
+        g.lay_backdrop(match () {
+            _ if covered => gfx::Backdrop::Kept,
+            _ if open && back >= 1.0 && self.beam_ticking => gfx::Backdrop::Keep(backdrop_keep_key()),
+            _ => gfx::Backdrop::Fresh,
+        });
         g.fill(window, gfx::rgba(0x000000, 0.5 * back));
         let body = rect(0.0, TITLE_H, w, h - TITLE_H);
         let cw =((body.right - body.left) * CARD_SHARE_W).clamp(CARD_W, CARD_MAX_W).min(body.right - body.left - 32.0).max(480.0);

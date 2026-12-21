@@ -12,7 +12,7 @@
 //!
 //! What doesn't move (each pixel's angle, ring coverage and the spots) is worked out once per size; a frame only
 //! turns the window, applies the colour matrix and copies ~50 KB into a bitmap. It redraws on its own timer
-//! (`TIMER_BEAM`, ~60 a second: Settings' blurred card at the monitor's 360 would cost far more than the beam).
+//! (`TIMER_BEAM`, ~60 a second: the Settings card at the monitor's 360 would cost far more than the beam).
 
 use std::time::Instant;
 
@@ -537,7 +537,10 @@ impl App {
     /// `TIMER_BEAM`: the next frame while Settings shows, else the timer stops.
     pub(super) fn on_beam_timer(&mut self) {
         if self.page.is_some() {
-            self.invalidate();
+            self.beam_frame.set(true);
+            unsafe {
+                let _ = InvalidateRect(Some(self.hwnd), None, false);
+            }
         } else {
             self.beam_timer(false);
         }

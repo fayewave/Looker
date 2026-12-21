@@ -326,8 +326,19 @@ struct FrostCopy {
     brush: ID2D1ImageBrush,
 }
 
-/// How long Settings' blurred backdrop is drawn again as it is (`Gfx::backdrop_kept`).
-const BLUR_KEPT: std::time::Duration = std::time::Duration::from_secs(1);
+/// What `Gfx::lay_backdrop` does with what's drawn so far.
+#[derive(Clone, Copy)]
+pub enum Backdrop {
+    /// Only settles it.
+    Fresh,
+    /// Also copies it, under this key (`Gfx::backdrop_kept`).
+    Keep(u64),
+    /// Nothing was drawn: puts back the copy.
+    Kept,
+}
+
+/// How long the frame kept behind Settings is drawn again as it is, at most (`Gfx::backdrop_kept`).
+const BACKDROP_KEPT: std::time::Duration = std::time::Duration::from_secs(1);
 /// Shell icons kept on the GPU (`draw_icon`): about 250 jumbo icons, thousands of small ones.
 const ICONS_KEPT: usize = 64 << 20;
 
@@ -374,16 +385,11 @@ pub struct Gfx {
     layouts: std::cell::RefCell<std::collections::HashMap<LayoutKey, LayoutEntry>>,
     /// Frames begun, for the layouts' ages.
     frame: std::cell::Cell<u64>,
-    /// The copy of the frame `blur_backdrop` blurs, kept while the size, format and DPI stay.
+    /// What's behind the Settings card, copied off the frame (`lay_backdrop`), with the texture's size, format and
+    /// DPI; and once it holds a frame, the key it was kept under and when (`backdrop_kept`).
     backdrop: Option<(ID3D11Texture2D, ID2D1Bitmap1, (u32, u32, i32, u32))>,
-    /// The blurred backdrop as last drawn with a `keep` key (`blur_backdrop`), with that key, its radius, the frame
-    /// key and when: drawn again as it is while they match (`backdrop_kept`).
-    blurred: Option<(ID2D1Bitmap1, u64, u32, (u32, u32, bool, u32), std::time::Instant)>,
-    /// This frame skipped drawing what's under Settings because its blur was kept (`claim_kept_backdrop`): the
-    /// blur is drawn as kept even if its second runs out before `blur_backdrop`, as blurring the frame then would
-    /// blur an empty page (the Acrylic behind the window, bright, kept another second).
-    kept_claimed: std::cell::Cell<bool>,
-    blur_failed: bool,
+    kept: Option<(u64, std::time::Instant)>,
+    backdrop_failed: bool,
     /// A theme change's crossfade: the next `end` keeps a copy of the frame as drawn
     /// (`snapshot_next`), and frames after lay it over themselves at `crossfade` (1 down to 0).
     snap_request: std::cell::Cell<bool>,
@@ -621,9 +627,8 @@ impl Gfx {
                 layouts: Default::default(),
                 frame: Default::default(),
                 backdrop: None,
-                blurred: None,
-                kept_claimed: std::cell::Cell::new(false),
-                blur_failed: false,
+                kept: None,
+                backdrop_failed: false,
                 snap_request: std::cell::Cell::new(false),
                 snapshot: std::cell::RefCell::new(None),
                 crossfade: std::cell::Cell::new(0.0),
@@ -846,7 +851,6 @@ impl Gfx {
     pub fn begin(&self, bg: u32, alpha: f32, hole: Option<(D2D_RECT_F, f32)>, keep: &[D2D_RECT_F]) {
         let alpha = if self.glass { alpha.clamp(0.0, 1.0) } else { 1.0 };
         self.glass_frame.set(alpha < 1.0);
-        self.kept_claimed.set(false);
         let frame = self.frame.get() + 1;
         self.frame.set(frame);
         if frame % LAYOUT_SWEEP == 0 {
@@ -3051,71 +3055,65 @@ impl Gfx {
         }
     }
 
-    /// Blurs everything drawn so far this frame by `radius` DIPs: the Settings card's backdrop, as VEIL's screenshot app
-    /// blurs its captures behind its card. The frame so far is copied off the back buffer on the GPU and drawn
-    /// back blurred. Under scRGB the UI drawn so far is laid on the photo layer first and the UI layer starts
-    /// again empty, so what follows draws over the blur. False (nothing changed) when it can't be done.
-    pub fn blur_backdrop(&mut self, radius: f32, keep: Option<u64>) -> bool {
-        if radius < 0.05 {
-            return true;
-        }
-        match unsafe { self.try_blur(radius, keep) } {
-            Ok(()) => true,
-            Err(e) => {
-                if !self.blur_failed {
-                    self.blur_failed = true;
-                    crate::trace::mark(format!("backdrop blur failed: {e}"));
-                }
-                false
+    /// Settles what's drawn so far this frame as what's behind the Settings card, for the dim and the card to go
+    /// over (it was blurred here until 3.1.267.0). Under scRGB the UI drawn so far is laid on the photo
+    /// layer and the UI layer starts again empty. `Backdrop::Keep` also copies the frame, on the GPU, for later
+    /// frames to draw back with `Backdrop::Kept` in place of drawing it all again.
+    pub fn lay_backdrop(&mut self, how: Backdrop) {
+        if let Err(e) = unsafe { self.try_lay_backdrop(how) } {
+            self.kept = None;
+            if !self.backdrop_failed {
+                self.backdrop_failed = true;
+                crate::trace::mark(format!("Settings backdrop failed: {e}"));
             }
         }
     }
 
-    /// The frame's shape, for `blurred`: a kept backdrop is only good for frames of the same size, space and DPI.
-    fn backdrop_key(&self) -> (u32, u32, bool, u32) {
-        (self.size.0, self.size.1, self.space.is_scrgb(), self.dpi.to_bits())
+    /// Whether a frame kept under `keep` can be drawn back (`Backdrop::Kept`): the caller then needn't draw what's
+    /// behind the card.
+    pub fn backdrop_kept(&self, keep: u64) -> bool {
+        self.backdrop.is_some() && self.kept.is_some_and(|(k, at)| k == keep && at.elapsed() < BACKDROP_KEPT)
     }
 
-    /// Whether `blur_backdrop(radius, Some(keep))` would draw the kept blur as it is: the caller then needn't draw
-    /// what's under it. Kept a second at most, so something live under it still moves now and then (a playing
-    /// video isn't kept at all: `App::page_covers`).
-    pub fn backdrop_kept(&self, radius: f32, keep: u64) -> bool {
-        self.blurred.as_ref().is_some_and(|b| b.1 == keep && b.2 == radius.to_bits() && b.3 == self.backdrop_key() && b.4.elapsed() < BLUR_KEPT)
-    }
-
-    /// `backdrop_kept`, for a frame that then leaves out what's under the blur: this frame's `blur_backdrop`
-    /// draws the kept blur whatever the clock says by then (`kept_claimed`).
-    pub fn claim_kept_backdrop(&self, radius: f32, keep: u64) -> bool {
-        let kept = self.backdrop_kept(radius, keep);
-        self.kept_claimed.set(kept);
-        kept
-    }
-
-    unsafe fn try_blur(&mut self, radius: f32, keep: Option<u64>) -> Result<()> {
+    unsafe fn try_lay_backdrop(&mut self, how: Backdrop) -> Result<()> {
         unsafe {
+            let overlay = if self.space.is_scrgb() { self.ui.clone() } else { None };
+            if overlay.is_none() && matches!(how, Backdrop::Fresh) {
+                return Ok(());
+            }
             let dc = self.dev.dc.clone();
             let Some(target) = self.target.clone() else { return Err(windows::Win32::Foundation::E_FAIL.into()) };
             let mut prev = windows_numerics::Matrix3x2::identity();
             dc.GetTransform(&mut prev);
             dc.SetTransform(&windows_numerics::Matrix3x2::identity());
-            let overlay = if self.space.is_scrgb() { self.ui.clone() } else { None };
             if let Some(o) = &overlay {
                 self.flatten_ui(o, &target)?;
             }
-            let overlay = overlay.map(|o| o.bitmap);
-            // In place of the frame (with Mica it's see-through: laid over, it would show twice).
-            let mode = if self.glass { D2D1_COMPOSITE_MODE_SOURCE_COPY } else { D2D1_COMPOSITE_MODE_SOURCE_OVER };
-            let claimed = self.kept_claimed.get() && keep.is_some();
-            let kept = keep.filter(|&k| claimed || self.backdrop_kept(radius, k)).and(self.blurred.as_ref()).map(|b| b.0.clone());
-            if let Some(b) = kept {
-                dc.DrawImage(&b, None, None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, mode);
-                if let Some(bitmap) = &overlay {
-                    dc.SetTarget(bitmap);
-                    dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+            let done = match how {
+                Backdrop::Fresh => Ok(()),
+                Backdrop::Keep(k) => self.keep_backdrop(k),
+                Backdrop::Kept => {
+                    // In place of the frame (with Acrylic it's see-through: laid over, it would show twice).
+                    let mode = if self.glass { D2D1_COMPOSITE_MODE_SOURCE_COPY } else { D2D1_COMPOSITE_MODE_SOURCE_OVER };
+                    if let Some((_, bmp, _)) = &self.backdrop {
+                        dc.DrawImage(bmp, None, None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, mode);
+                    }
+                    Ok(())
                 }
-                dc.SetTransform(&prev);
-                return Ok(());
+            };
+            if let Some(o) = &overlay {
+                dc.SetTarget(&o.bitmap);
+                dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             }
+            dc.SetTransform(&prev);
+            done
+        }
+    }
+
+    /// Copies the frame so far off the back buffer into `backdrop`.
+    unsafe fn keep_backdrop(&mut self, keep: u64) -> Result<()> {
+        unsafe {
+            let dc = self.dev.dc.clone();
             dc.Flush(None, None)?;
             let back: ID3D11Texture2D = self.swap.GetBuffer(0)?;
             let mut desc = D3D11_TEXTURE2D_DESC::default();
@@ -3148,39 +3146,9 @@ impl Gfx {
                 let bmp = dc.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
                 self.backdrop = Some((tex, bmp, key));
             }
-            let (tex, bmp, _) = self.backdrop.as_ref().unwrap();
+            let (tex, ..) = self.backdrop.as_ref().unwrap();
             self.dev.d3d.GetImmediateContext()?.CopyResource(tex, &back);
-            let blur = dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
-            blur.SetInput(0, bmp, true);
-            set_f32(&blur, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, radius)?;
-            // Edges keep their colour rather than fading to nothing.
-            set_u32(&blur, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_BORDER_MODE_HARD.0 as u32)?;
-            let mut out: ID2D1Image = blur.GetOutput()?;
-            // Kept for the frames after: drawn once into a bitmap of the frame's own format.
-            self.blurred = None;
-            if let Some(k) = keep {
-                let props = D2D1_BITMAP_PROPERTIES1 {
-                    pixelFormat: D2D1_PIXEL_FORMAT { format: desc.Format, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-                    dpiX: self.dpi,
-                    dpiY: self.dpi,
-                    bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
-                    colorContext: std::mem::ManuallyDrop::new(None),
-                };
-                if let Ok(b) = dc.CreateBitmap(D2D_SIZE_U { width: desc.Width, height: desc.Height }, None, 0, &props) {
-                    dc.SetTarget(&b);
-                    dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
-                    dc.DrawImage(&out, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_COPY);
-                    dc.SetTarget(&target);
-                    out = b.cast()?;
-                    self.blurred = Some((b, k, radius.to_bits(), self.backdrop_key(), std::time::Instant::now()));
-                }
-            }
-            dc.DrawImage(&out, None, None, D2D1_INTERPOLATION_MODE_LINEAR, mode);
-            if let Some(bitmap) = &overlay {
-                dc.SetTarget(bitmap);
-                dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
-            }
-            dc.SetTransform(&prev);
+            self.kept = Some((keep, std::time::Instant::now()));
             Ok(())
         }
     }

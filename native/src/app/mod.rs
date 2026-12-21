@@ -1094,6 +1094,9 @@ pub struct App {
     /// Only a playing video asked for the next frame (`invalidate_for_video`): WM_PAINT may wait out a vsync
     /// instead while its next picture isn't due.
     video_frame: std::cell::Cell<bool>,
+    /// The beam's timer asked for a frame (`on_beam_timer`): with nothing else asking, only the card is drawn again
+    /// (`page_covers`).
+    beam_frame: std::cell::Cell<bool>,
     /// Sound playing alone: where its playhead was drawn (µs) and how many µs move it a device pixel on the
     /// waveform (`audio_due`), so its frames come as it moves a pixel or its clock a second, not every vsync.
     audio_pace: std::cell::Cell<Option<(i64, f64)>>,
@@ -1101,9 +1104,6 @@ pub struct App {
     size_fx: foldersizes::SizeFx,
     /// The Settings card, while open or fading away.
     page: Option<page::Page>,
-    /// A video played under the last frame that drew what's under Settings: its blur isn't kept then
-    /// (`page_covers`), so the video moves at its own rate behind the card, not once a second.
-    live_under_page: bool,
     /// The welcome on a first launch or when Looker Pro comes on (welcome.rs), while it shows or fades away.
     welcome: Option<welcome::Welcome>,
     /// The distortion wave playing (app/wave.rs), its GPU pass (made on first use), and whether that failed.
@@ -2339,10 +2339,10 @@ fn open_window(o: Opening) -> Option<*mut App> {
             resort_cost: std::time::Duration::ZERO,
             frame_asked: Default::default(),
             video_frame: Default::default(),
+            beam_frame: Default::default(),
             audio_pace: Default::default(),
             size_fx: Default::default(),
             page: None,
-            live_under_page: false,
             welcome: None,
             wave: None,
             wave_prev: None,

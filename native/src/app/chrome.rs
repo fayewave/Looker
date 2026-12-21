@@ -694,15 +694,15 @@ impl App {
     /// WM_PAINT: whether this frame can be skipped, a vsync waited out instead (then asked for again). Only while
     /// nothing but a playing video wants frames and its next picture isn't due by the coming vsync.
     pub(super) fn paint_can_wait(&self) -> bool {
-        self.video_frame.get() && !self.frame_asked.get() && self.video_frame_can_wait() && super::video::wait_vblank(self.hwnd)
+        self.video_frame.get() && !self.frame_asked.get() && !self.beam_frame.get() && self.video_frame_can_wait() && super::video::wait_vblank(self.hwnd)
     }
 
     pub(super) fn render(&mut self) {
         if !self.ready {
             return;
         }
-        self.frame_asked.set(false);
-        self.video_frame.set(false);
+        let (asked, video) = (self.frame_asked.take(), self.video_frame.take());
+        let beam_only = self.beam_frame.take() && !asked && !video;
         crate::ui::set_caret_still(!self.active);
         let Some(mut g) = self.gfx.take() else { return };
         // (Also drawn outside its own messages: `multi::show_one`.)
@@ -769,8 +769,8 @@ impl App {
         }
         g.begin(self.theme().content, theme::page_alpha(), hole, &keep);
         lap("begun");
-        // Settings open over a kept blur: nothing under the card is drawn (`page_covers`).
-        let covered = self.page_covers(&g);
+        // The beam ticking in Settings: nothing under the card is drawn again (`page_covers`).
+        let covered = self.page_covers(&g, beam_only);
         let editing = self.edit.is_some();
         let (mut card_moving, mut strip_moving, mut other_moving, mut other_playing) = (false, false, false, false);
         if covered {
@@ -898,9 +898,9 @@ impl App {
             }
             g.pop_fade();
         }
-        // The Settings card blurs and dims all of that; the title bar stays over it, as VEIL's screenshot app's does.
+        // The Settings card dims all of that; the title bar stays over it, as VEIL's screenshot app's does.
         let texts_at_page = g.texts.borrow().as_ref().map_or(0, Vec::len);
-        let page_moving = self.draw_page(&mut g);
+        let page_moving = self.draw_page(&mut g, covered);
         lap("toolbar, status, page");
         // Looker Pro's page coming on the wave (app/wave.rs).
         let page_moving = page_moving | self.draw_wave(&g, super::wave::Layer::Card);
@@ -965,10 +965,6 @@ impl App {
         self.pump_thumbs();
         let moving = theme_moving || other_moving || text_moving || crate::ui::caret_trail_moving() || self.view.animating() || self.fades.moving || overlays_moving || card_moving || strip_moving || sliding || self.clean_moving() || page_moving || self.fade.is_some() || self.video_animating() || self.motion_animating() || self.audio_animating() || self.model_animating() || self.doc_find_animating() || self.sheet_animating();
         let playing = self.video_playing_frames() || other_playing;
-        // (A covered frame drew no other band, so it can't tell; nothing played, or it wouldn't be covered.)
-        if !covered {
-            self.live_under_page = playing;
-        }
         if moving {
             self.invalidate();
         } else if playing {

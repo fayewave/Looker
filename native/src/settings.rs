@@ -1435,7 +1435,7 @@ pub fn from_legacy(get: impl Fn(&str) -> Option<Legacy>) -> Settings {
     s
 }
 
-/// Saves so far: Settings' blurred backdrop is drawn again after one (`App::page_covers`), as a setting can change
+/// Saves so far: what's behind Settings is drawn again after one (`App::page_covers`), as a setting can change
 /// what's under the card.
 static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
