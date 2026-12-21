@@ -65,8 +65,6 @@ const CONTROL_ROOM: f32 = 224.0;
 /// The slideshow stepper's values, in seconds (a stepper, a drop-down before). A value set
 /// otherwise steps to its neighbours here.
 const SLIDESHOW_STEPS: [u32; 19] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30, 45, 60, 90, 120];
-/// What the wheel's volume stepper goes through (% a notch).
-const VOLUME_STEPS: [u32; 13] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, settings::WHEEL_VOLUME_MAX];
 /// The backdrop's blur, fully in (DIPs).
 pub(super) const BACKDROP_BLUR: f32 = 6.0;
 const WHEEL_STEP: f32 = 160.0;
@@ -395,20 +393,15 @@ impl Page {
 /// The slideshow's seconds `n` steps along `SLIDESHOW_STEPS` from `v` (− back, + on), held at the ends. From a
 /// value between two steps, the first step goes to the neighbour on that side.
 fn slideshow_stepped(v: u32, n: i32) -> u32 {
-    stepped(&SLIDESHOW_STEPS, v, n)
-}
-
-/// `n` steps along `steps` from `v`, as `slideshow_stepped`.
-fn stepped(steps: &[u32], v: u32, n: i32) -> u32 {
-    let last = steps.len() as i32 - 1;
-    let i = match steps.binary_search(&v) {
+    let last = SLIDESHOW_STEPS.len() as i32 - 1;
+    let i = match SLIDESHOW_STEPS.binary_search(&v) {
         Ok(i) => i as i32 + n,
         // Between steps `i - 1` and `i`.
         Err(i) if n < 0 => i as i32 + n,
         Err(i) if n > 0 => i as i32 + n - 1,
         Err(_) => return v,
     };
-    steps[i.clamp(0, last) as usize]
+    SLIDESHOW_STEPS[i.clamp(0, last) as usize]
 }
 
 /// What Settings' kept blur was drawn under (`Gfx::backdrop_kept`): the settings as saved, and the theme in use.
@@ -2314,10 +2307,10 @@ impl App {
         }
     }
 
-    /// How much the wheel changes a video's volume: − 5% +, along `VOLUME_STEPS`, as the slideshow's stepper.
+    /// How much the wheel changes a video's volume: − 5% +, in 1 % steps, as the slideshow's stepper.
     fn volume_stepper(&mut self, g: &Gfx, b: D2D_RECT_F, open: bool) {
         let v = self.settings.wheel_volume;
-        let can = [v > VOLUME_STEPS[0], v < VOLUME_STEPS[VOLUME_STEPS.len() - 1]];
+        let can = [v > 1, v < settings::WHEEL_VOLUME_MAX];
         let (minus, plus) = ui::stepper_buttons(b);
         if open {
             self.hits.add(Hit::VolumeStep(2), D2D_RECT_F { left: minus.right, right: plus.left, ..b });
@@ -2335,7 +2328,7 @@ impl App {
 
     /// The volume stepper's − (0) or +.
     pub(super) fn volume_step(&mut self, k: u8) {
-        self.settings.wheel_volume = stepped(&VOLUME_STEPS, self.settings.wheel_volume, if k == 0 { -1 } else { 1 });
+        self.settings.wheel_volume = self.settings.wheel_volume.saturating_add_signed(if k == 0 { -1 } else { 1 }).clamp(1, settings::WHEEL_VOLUME_MAX);
         settings::save(&self.settings);
         self.invalidate();
     }
@@ -2343,7 +2336,7 @@ impl App {
     /// The volume stepper's number dragged to `x`: a step for every 6 DIPs from where the press began.
     pub(super) fn volume_step_drag_to(&mut self, x: f32) {
         let Some((x0, v0)) = self.volume_step_drag else { return };
-        let v = stepped(&VOLUME_STEPS, v0, ((x - x0) / 6.0).round() as i32);
+        let v = v0.saturating_add_signed(((x - x0) / 6.0).round() as i32).clamp(1, settings::WHEEL_VOLUME_MAX);
         if v != self.settings.wheel_volume {
             self.settings.wheel_volume = v;
             self.invalidate();

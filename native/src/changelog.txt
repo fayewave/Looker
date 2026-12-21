@@ -1,3 +1,6 @@
+3.1.266.0 2026-12-21
+- Various bug fixes.
+
 3.1.265.0 2026-12-21
 - Various bug fixes.
 
