@@ -59,8 +59,7 @@ const MAX_ROWS: usize = 10;
 /// How long the palette takes to spring open and to melt away, in seconds, and to join the one from the other when it's
 /// closed or opened again half way.
 const OPEN: f32 = 0.6;
-/// 0.2 until the colour wave: its ring and sparks need a moment to get out.
-const CLOSE: f32 = 0.28;
+const CLOSE: f32 = 0.2;
 const JOIN: f32 = 0.09;
 /// How long a scroll glides (wheel notches and the cursor's row coming into view), as the explorer's lists.
 const SCROLL_MS: f32 = crate::motion::SCROLL_MS;
@@ -500,12 +499,10 @@ fn opening(t: f32) -> Pose {
         content: smooth((t - 0.05) / 0.18),
         soft: 1.0 - smooth((t - 0.05) / 0.25),
         opacity: smooth(t / 0.06),
-        // The welcome's colour wave, in small: a ring of its colours goes out through the glass as it
-        // grows, lights the rim on reaching it and sends sparks off (`palette_sparks`).
-        front: 1.5 * crate::motion::ease_out((t / 0.38).clamp(0.0, 1.0)),
-        glow: 0.85 * smooth(t / 0.05) * (1.0 - smooth((t - 0.16) / 0.2)),
-        rim: 0.9 * (1.0 - smooth((t - 0.2) / 0.3)),
-        time: t,
+        // The welcome wave's distortion (no ripple, its bending): what's behind and the content come
+        // in pulled towards the middle, swell out past it a little and settle, their colours split while they bend.
+        warp: 0.3 * (-7.0 * t).exp() * (15.0 * t).cos(),
+        split: 7.0 * (1.0 - smooth((t - 0.04) / 0.3)),
     };
     // What's left of the spring is eased out by the end.
     Pose::mix(&p, &Pose::REST, smooth((t / OPEN - 0.6) / 0.4))
@@ -525,50 +522,10 @@ fn closing(t: f32) -> Pose {
         content: 1.0 - smooth(t / 0.16),
         soft: e,
         opacity: 1.0 - e,
-        // The colour wave going out once more as it melts.
-        front: 1.4 * crate::motion::ease_out((t / CLOSE).clamp(0.0, 1.0)),
-        glow: 0.8 * bell,
-        rim: 0.8 * bell,
-        time: t,
+        // Pulled in towards the middle as it melts, its colours splitting (the welcome wave's distortion).
+        warp: 0.22 * e,
+        split: 6.0 * e,
     }
-}
-
-/// When the sparks leave the rim: as the opening's ring reaches it, or soon into the closing.
-const SPARKS_OPEN: f32 = 0.15;
-const SPARKS_CLOSE: f32 = 0.05;
-const SPARK_LIFE: f32 = 0.34;
-const SPARK_COUNT: usize = 16;
-
-/// The sparks off the rim at `t` seconds into the opening or closing (as the welcome wave's, smaller): each leaves a
-/// point on the edge, flies out a little, sways and twinkles, and fades. (x, y, radius, alpha) round `card`.
-fn sparks(card: D2D_RECT_F, t: f32, closing: bool) -> Vec<(f32, f32, f32, f32)> {
-    let (cx, cy) = ((card.left + card.right) / 2.0, (card.top + card.bottom) / 2.0);
-    let (hw, hh) = ((card.right - card.left) / 2.0, (card.bottom - card.top) / 2.0);
-    let hash = |i: usize, k: f64| (((i + 1) as f64 * k) % 1.0) as f32;
-    (0..SPARK_COUNT)
-        .filter_map(|i| {
-            // The closing's are quicker: they're gone with the card.
-            let (start, life) = if closing { (SPARKS_CLOSE, SPARK_LIFE * 0.6) } else { (SPARKS_OPEN, SPARK_LIFE) };
-            let start = start + if closing { 0.03 } else { 0.06 } * hash(i, 0.618_033_988_7);
-            let life = life * (0.6 + 0.4 * hash(i, 0.645_751_311_1));
-            let k = (t - start) / life;
-            if !(0.0..1.0).contains(&k) {
-                return None;
-            }
-            let turn = (i as f32 + hash(i, 0.754_877_666_2)) / SPARK_COUNT as f32 * std::f32::consts::TAU;
-            let (dx, dy) = (turn.cos(), turn.sin());
-            // Where a line out from the middle leaves the card (its corners are near enough).
-            let edge = (hw / dx.abs().max(1e-3)).min(hh / dy.abs().max(1e-3));
-            let out = 6.0 + (14.0 + 30.0 * hash(i, 0.819_172_513_4)) * crate::motion::ease_out(k);
-            let sway = (3.0 + 8.0 * hash(i, 0.414_213_562_4)) * (k * 9.0 + hash(i, 0.732_050_807_6) * 6.3).sin() * k;
-            let x = cx + dx * (edge + out) - dy * sway;
-            let y = cy + dy * (edge + out) + dx * sway;
-            let twinkle = 0.7 + 0.3 * (t * (8.0 + 12.0 * hash(i, 0.236_067_977_5)) + i as f32).sin();
-            let alpha = (0.35 + 0.65 * hash(i, 0.605_551_275_5)) * twinkle * crate::motion::smooth(k / 0.15) * (1.0 - crate::motion::smooth(k));
-            let r = 0.9 + 0.9 * hash(i, 0.549_700_477_9);
-            Some((x, y, r, alpha))
-        })
-        .collect()
 }
 
 /// Seconds into the opening or closing begun at `since`, a frame in at once (`crate::motion`). Tests hold it at a moment:
@@ -1134,15 +1091,9 @@ impl App {
             None => (joined(p.from, opening(seconds(p.opened, false)), seconds(p.opened, false)), seconds(p.opened, false) / OPEN),
         };
         moving |= live && t < 1.0;
-        let secs = match gone {
-            Some(at) => seconds(at, true),
-            None => seconds(p.opened, false),
-        };
         let raised = theme::raised();
         let mut lens = self.lens.take();
-        let mut glass = false;
         let content = if let Some(l) = lens.as_mut().filter(|l| l.fresh()) {
-            glass = true;
             let at_rest = pose == Pose::REST;
             // On the move the content is a picture on the glass; at rest it's drawn over it.
             let mut content = None;
@@ -1166,18 +1117,7 @@ impl App {
             g.pop_fade();
             content
         };
-        let glass = glass && lens.is_some();
         self.lens = lens;
-        // The colour wave's sparks off the rim, with the glass (not on its plain card, or with Windows' animation effects off).
-        if glass && crate::motion::enabled() {
-            for (x, y, r, a) in sparks(pose.place(card), secs, gone.is_some()) {
-                let e = windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE { point: windows_numerics::Vector2 { X: x, Y: y }, radiusX: r, radiusY: r };
-                unsafe {
-                    g.brush.SetColor(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: a.min(1.0) });
-                    g.dev.dc.FillEllipse(&e, &g.brush);
-                }
-            }
-        }
         if !live {
             return true;
         }

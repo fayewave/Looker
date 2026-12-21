@@ -37,16 +37,14 @@ pub struct Pose {
     pub content: f32,
     pub soft: f32,
     pub opacity: f32,
-    /// The colour wave (as the welcome's): how far its ring has gone out (1: the edge), how strong its
-    /// band is, how lit the rim is, and seconds in (its colours flow with time).
-    pub front: f32,
-    pub glow: f32,
-    pub rim: f32,
-    pub time: f32,
+    /// The welcome wave's distortion: how far what's behind and the content are pulled in towards the
+    /// middle (a share, more towards the edges; less than 0 swells them out), and how far their colours split (DIPs).
+    pub warp: f32,
+    pub split: f32,
 }
 
 impl Pose {
-    pub const REST: Pose = Pose { w: 1.0, h: 1.0, bow: (0.0, 0.0), solid: 1.0, content: 1.0, soft: 0.0, opacity: 1.0, front: 0.0, glow: 0.0, rim: 0.0, time: 0.0 };
+    pub const REST: Pose = Pose { w: 1.0, h: 1.0, bow: (0.0, 0.0), solid: 1.0, content: 1.0, soft: 0.0, opacity: 1.0, warp: 0.0, split: 0.0 };
 
     pub fn mix(a: &Pose, b: &Pose, t: f32) -> Pose {
         let m = |a: f32, b: f32| a + (b - a) * t;
@@ -58,10 +56,8 @@ impl Pose {
             content: m(a.content, b.content),
             soft: m(a.soft, b.soft),
             opacity: m(a.opacity, b.opacity),
-            front: m(a.front, b.front),
-            glow: m(a.glow, b.glow),
-            rim: m(a.rim, b.rim),
-            time: m(a.time, b.time),
+            warp: m(a.warp, b.warp),
+            split: m(a.split, b.split),
         }
     }
 
@@ -165,7 +161,7 @@ fn constants(card: D2D_RECT_F, radius: f32, pose: &Pose, look: &Look, frame: (u3
         [(pose.soft * (2.5 + s.log2())).max(0.0), look.undimmed, pose.solid, alpha as u8 as f32],
         [p[0], p[1], p[2], content as u8 as f32],
         [e[0], e[1], e[2], 0.0],
-        [pose.front, pose.glow, pose.rim, pose.time],
+        [pose.warp, pose.split, 0.0, 0.0],
     ]
 }
 

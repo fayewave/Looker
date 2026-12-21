@@ -1,3 +1,6 @@
+3.1.293.0 2026-12-22
+- The command palette bends what's behind it and splits its colours as it opens and closes, like the welcome screen's wave, instead of the ring of colour and sparks.
+
 3.1.292.0 2026-12-22
 - The command palette opens and closes with a ring of colour and a few sparks, like the wave when you leave the welcome screen.
 
