@@ -1,3 +1,7 @@
+3.1.270.0 2026-12-21
+- Right-click a video for Next frame and Previous frame. The menu stays open so you can keep stepping.
+- Going back a frame and then forward again always shows the new frame and its time.
+
 3.1.269.0 2026-12-21
 - Various bug fixes.
 

@@ -974,6 +974,17 @@ impl App {
         self.invalidate();
     }
 
+    /// Pauses and goes one picture on, or back (`.` and `,`, and the right-click menu's).
+    pub(super) fn step_video(&mut self, on: bool) {
+        let Some(p) = self.player().filter(|p| !p.is_audio()) else { return };
+        if on {
+            p.step_forward();
+        } else {
+            p.step_back();
+        }
+        self.show_video_toast(if on { "Next frame" } else { "Previous frame" });
+    }
+
     pub(super) fn toggle_video_loop(&mut self) {
         let Some(v) = self.video.as_mut() else { return };
         let Some(p) = v.player.as_mut() else { return };
@@ -1070,13 +1081,9 @@ impl App {
                         }
                     }
                     // Said as the volume is.
-                    VK_OEM_PERIOD => {
-                        p.step_forward();
-                        toast = Some("Next frame".to_string());
-                    }
-                    VK_OEM_COMMA => {
-                        p.step_back();
-                        toast = Some("Previous frame".to_string());
+                    VK_OEM_PERIOD | VK_OEM_COMMA => {
+                        self.step_video(vk == VK_OEM_PERIOD);
+                        return true;
                     }
                     VK_LEFT | VK_RIGHT if shift => {
                         let t = p.position() + if vk == VK_RIGHT { JUMP_US } else { -JUMP_US };

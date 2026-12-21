@@ -374,8 +374,8 @@ pub struct Player {
     target: Option<i64>,
     /// Loops instead of stopping at the end (short clips).
     pub looping: bool,
-    /// A frame step waiting for its picture.
-    step: bool,
+    /// Frame steps still to show, on (+) or back (-).
+    steps: i32,
     /// A seek to a picture already queued (paused): shown next, the decoder untouched.
     jump: bool,
     /// Every picture's time from the container's index (`Decoder::frame_times`), empty without one.
@@ -460,7 +460,7 @@ impl Player {
                 decode_thread(s, &p, device.0, o, video, audio, passthrough)
             })
             .ok();
-        Player { shared, info: None, shown: None, target: None, jump: false, looping: false, step: false, frames: Vec::new(), tracks: Vec::new(), vtracks: Vec::new(), stracks: Vec::new(), start_us: 0, chapters: Vec::new(), shown_count: 0, dropped: 0, starved: 0, waiting: false, opened }
+        Player { shared, info: None, shown: None, target: None, jump: false, looping: false, steps: 0, frames: Vec::new(), tracks: Vec::new(), vtracks: Vec::new(), stracks: Vec::new(), start_us: 0, chapters: Vec::new(), shown_count: 0, dropped: 0, starved: 0, waiting: false, opened }
     }
 
     /// The stream's facts once the decoder is open (`Err` when it couldn't be).
@@ -503,7 +503,7 @@ impl Player {
                 st.set_anchor(p.pts_us, now);
                 pick = Some(p);
             }
-        } else if self.step && !fresh {
+        } else if self.steps > 0 && !fresh {
             // A frame step: the next picture, and the clock moves to it. Never the one on screen again: from a cached
             // picture the decoder is asked for "at or before its end", and with times rounded to the microsecond
             // (120 fps: 8333.33 µs) that end can fall 1 µs short of the next picture, giving this one back
@@ -513,9 +513,11 @@ impl Player {
                 st.pictures.pop_front();
             }
             if let Some(p) = st.pictures.pop_front() {
-                self.step = false;
+                self.steps -= 1;
                 st.set_anchor(p.pts_us, now);
                 pick = Some(p);
+            } else if st.end && st.hold.is_none() {
+                self.steps = 0; // nothing after the last picture
             }
         } else if fresh {
             // The first picture after a seek (or the very first): shown at once, and the clock starts from it
@@ -530,6 +532,17 @@ impl Player {
                 // Backwards from the very first picture: nothing before it.
                 drop(st);
                 self.leave_reverse(false);
+                return None;
+            } else if st.end && st.seek.is_none() && st.hold.is_none() && self.shown.is_some() {
+                // A seek past the last picture that found none: what's on screen stays, and it has landed.
+                if let Some(s) = self.shown.as_mut() {
+                    s.0 = epoch;
+                }
+                self.target = None;
+                drop(st);
+                if self.steps < 0 {
+                    self.back_one();
+                }
                 return None;
             }
         } else if st.reverse {
@@ -601,6 +614,10 @@ impl Player {
         let p = pick?;
         self.shown_count += 1;
         self.shown = Some((epoch, p.pts_us, p.duration_us));
+        // Steps back pressed while this one was on its way.
+        if self.steps < 0 {
+            self.back_one();
+        }
         Some(Due { picture: p })
     }
 
@@ -610,7 +627,7 @@ impl Player {
     /// drew 360 whole frames a second).
     pub fn picture_due(&self, at: Instant) -> bool {
         let st = self.shared.lock();
-        if !st.playing || self.jump || self.step || st.end || self.shown.is_none_or(|(e, _, _)| e != st.epoch) {
+        if !st.playing || self.jump || self.steps != 0 || st.end || self.shown.is_none_or(|(e, _, _)| e != st.epoch) {
             return true;
         }
         let t = st.clock(at);
@@ -624,10 +641,12 @@ impl Player {
         }
     }
 
-    /// Whether frames are moving (the UI keeps drawing every vsync), or the first picture is still to come.
+    /// Whether frames are moving (the UI keeps drawing every vsync), or a picture is still to come: the first, a
+    /// seek's, a frame step's (a step on from a picture stepped back to waits for the decoder, and no
+    /// frame was asked for when it came, so the picture and the time stayed).
     pub fn animating(&self) -> bool {
         let st = self.shared.lock();
-        st.playing || self.shown.is_none_or(|(e, _, _)| e != st.epoch)
+        st.playing || self.jump || self.steps != 0 || self.shown.is_none_or(|(e, _, _)| e != st.epoch)
     }
 
     pub fn playing(&self) -> bool {
@@ -635,6 +654,9 @@ impl Player {
     }
 
     pub fn set_playing(&mut self, play: bool) {
+        if play {
+            self.steps = 0;
+        }
         let now = Instant::now();
         let mut st = self.shared.lock();
         if st.reverse {
@@ -701,6 +723,7 @@ impl Player {
 
     /// Jumps to `us` (clamped to the video): to the keyframe before it, or `exact`ly.
     pub fn seek(&mut self, us: i64, exact: bool) {
+        self.steps = 0;
         let d = self.duration();
         let us = if d > 0 { us.clamp(0, d) } else { us.max(0) };
         let now = Instant::now();
@@ -723,7 +746,7 @@ impl Player {
         }
         // Paused and exact (dragging the seek bar slowly): the picture on screen or one already decoded may be the
         // one, and then the decoder isn't touched at all.
-        if exact && !st.playing && st.seek.is_none() && !self.step {
+        if exact && !st.playing && st.seek.is_none() {
             if let Some((_, pts, dur)) = self.shown.filter(|s| s.0 == st.epoch) {
                 if us >= pts && us < pts + dur.max(1) {
                     self.jump = false;
@@ -759,6 +782,7 @@ impl Player {
         self.jump = false;
         st.clear();
         st.epoch = st.epoch.wrapping_add(1);
+        st.need_next = false;
         st.set_anchor(us, now);
         // Paused and exact, and a copy of that picture is cached (scrubbing back): on screen at once, and the
         // decoder stays put until more pictures are wanted.
@@ -780,20 +804,43 @@ impl Player {
 
     /// Pauses and shows the next picture (at the next `due`).
     pub fn step_forward(&mut self) {
-        self.set_playing(false);
-        self.step = true;
-        self.shared.lock().need_next = true;
-        self.shared.wake.notify_all();
+        self.step(1);
     }
 
-    /// Paused: the picture before the one on screen. Aims at the middle of it: a picture's time is rounded to
-    /// the microsecond, so "just before this one" can fall on the boundary and land on this one again.
+    /// Pauses and shows the picture before the one on screen.
     pub fn step_back(&mut self) {
+        self.step(-1);
+    }
+
+    /// Frame steps, on or back: each is one picture from the last, those pressed before it came too (up to
+    /// `MAX_STEPS`, so a held key stops when it's let go).
+    fn step(&mut self, by: i32) {
+        const MAX_STEPS: i32 = 3;
         self.set_playing(false);
+        self.steps = (self.steps + by).clamp(-MAX_STEPS, MAX_STEPS);
+        if self.steps > 0 {
+            self.shared.lock().need_next = true;
+            self.shared.wake.notify_all();
+        } else if self.steps < 0 && self.settled() {
+            self.back_one();
+        }
+    }
+
+    /// Goes to the picture before the one on screen, for one of `steps`. Aims a quarter into it: times are rounded to
+    /// the microsecond, so "just before this one" can fall on the boundary and land on this one again, and the time
+    /// said meanwhile (`position`) is already its own.
+    fn back_one(&mut self) {
         let Some((_, pts, dur)) = self.shown else { return };
-        let t = pts - dur.max(2) / 2;
-        if t >= 0 {
-            self.seek(t, true);
+        let before = match frame_number_in(&self.frames, pts) {
+            Some(i) => i.checked_sub(1).map(|b| self.frames[b] + (self.frames[i] - self.frames[b]) / 4),
+            None => Some(pts - dur.max(4) * 3 / 4).filter(|&t| t >= 0),
+        };
+        match before {
+            Some(t) => {
+                self.steps += 1;
+                self.reposition(t, true);
+            }
+            None => self.steps = 0, // the first picture
         }
     }
 
@@ -832,7 +879,7 @@ impl Player {
         st.set_anchor(from, now);
         drop(st);
         self.jump = false;
-        self.step = false;
+        self.steps = 0;
         self.target = None;
         self.shared.wake.notify_all();
         self.shared.interrupt();
@@ -1151,7 +1198,7 @@ fn decode_thread(shared: Arc<Shared>, path: &Path, d3d11: *mut std::ffi::c_void,
 /// where it is), then decoding forwards; the last picture at or before `us` is the one shown. Gives up when a newer
 /// seek comes (epoch `epoch` is over).
 fn exact_on_gpu(dec: &mut Decoder, shared: &Shared, us: i64, epoch: u32, dec_pos: &mut Option<i64>, up: Option<&Uploader>) {
-    let near = dec_pos.is_some_and(|d| us >= d && us - d <= 2_000_000);
+    let mut near = dec_pos.is_some_and(|d| us >= d && us - d <= 2_000_000);
     if !near {
         if let Err(e) = dec.seek(us, false) {
             crate::trace::mark(format!("video: seek: {e}"));
@@ -1196,6 +1243,15 @@ fn exact_on_gpu(dec: &mut Decoder, shared: &Shared, us: i64, epoch: u32, dec_pos
                 if end > us && !st.audio_dead && !samples.is_empty() && st.epoch == epoch {
                     st.audio_frames += samples.len() / st.fpf;
                     st.audio.push_back(Chunk { pts, samples, read: 0 });
+                }
+            }
+            // On from the last picture there's nothing (the seek bar dragged to its end): from the keyframe instead, so
+            // the last one shows.
+            Ok(Item::End) if near && best.is_none() => {
+                near = false;
+                *dec_pos = None;
+                if let Err(e) = dec.seek(us, false) {
+                    crate::trace::mark(format!("video: seek: {e}"));
                 }
             }
             Ok(Item::End) => {
@@ -2199,7 +2255,7 @@ mod tests {
         let (mut steps, mut stuck, mut miscounted) = (0, 0, 0);
         for round in 0..6 {
             // A slow drag forward fills the cache; then back over it, and steps from there.
-            let base = mid + round * 40 * frame;
+            let base = (mid + round * 40 * frame).min(info.duration_us - 32 * frame); // short clips end first
             for i in 0..30 {
                 p.seek(base + i * frame + frame / 2, true);
                 next_due(&mut p);
@@ -2227,6 +2283,116 @@ mod tests {
         println!("{stuck} of {steps} steps didn't move, {miscounted} miscounted; {} pictures listed", p.frames.len());
         assert_eq!(stuck, 0);
         assert_eq!(miscounted, 0);
+    }
+
+    /// Frame steps back and forward (back then forward, the picture and the time sometimes stayed), the
+    /// player asked only while the window would draw: once for the key, then while it's `animating`. On the GPU as in
+    /// the app, or `LOOKER_TEST_CPU=1`.
+    /// `LOOKER_CODECS=%LOCALAPPDATA%\Looker\codecs LOOKER_DECODE=x.mp4 cargo test --profile fast -- --ignored --nocapture steps_both_ways`
+    #[test]
+    #[ignore]
+    fn steps_both_ways() {
+        let path = std::path::PathBuf::from(std::env::var("LOOKER_DECODE").expect("set LOOKER_DECODE"));
+        let device = std::env::var_os("LOOKER_TEST_CPU").is_none().then(|| unsafe {
+            use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+            use windows::Win32::Graphics::Direct3D11::*;
+            use windows::core::Interface;
+            let mut d = None;
+            D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, Default::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut d), None, None).unwrap();
+            let d: ID3D11Device = d.unwrap();
+            let _ = d.cast::<ID3D11Multithread>().unwrap().SetMultithreadProtected(true);
+            d
+        });
+        let raw = device.as_ref().map_or(std::ptr::null_mut(), |d| windows::core::Interface::as_raw(d));
+        let mut p = Player::open(&path, crate::gfx::Sendable(raw), false, 0.0, true);
+        let t = Instant::now();
+        while p.poll_open().is_none() {
+            assert!(t.elapsed() < Duration::from_secs(3), "never opened");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        next_due(&mut p).expect("first picture");
+        let count = p.frames.len() as i64;
+        assert!(count > 40, "{count} pictures listed");
+        // What the window draws, one frame after another, until it stops asking for them; the picture then on screen.
+        let settle = |p: &mut Player| {
+            let t = Instant::now();
+            loop {
+                p.due(Instant::now());
+                if !p.animating() {
+                    break;
+                }
+                assert!(t.elapsed() < Duration::from_secs(3), "never settled at {}", p.position());
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            frame_number_in(&p.frames, p.shown.unwrap().1).unwrap() as i64
+        };
+        let (mut steps, mut wrong) = (0, 0);
+        for at in [count / 7, count / 3, count / 2, count * 4 / 5] {
+            // Back/forward, forward/back, runs each way, and presses faster than the pictures come.
+            for (name, keys) in [("back, on", "-+-+-+-+"), ("on, back", "+-+-+-+-"), ("back x8", "--------"), ("on x8", "++++++++"), ("mixed", "--+--+-++-+"), ("quick", "(-+)(-+)(+-)(--)(++)(--+)(++-)(-+-)")] {
+                let to = p.frames[at as usize] + 1;
+                p.seek(to, true);
+                let mut want = settle(&mut p);
+                let mut quick = false;
+                for k in keys.chars() {
+                    match k {
+                        '(' => quick = true,
+                        ')' => quick = false,
+                        '-' => {
+                            p.step_back();
+                            want -= 1;
+                        }
+                        _ => {
+                            p.step_forward();
+                            want += 1;
+                        }
+                    }
+                    if quick || k == '(' {
+                        continue;
+                    }
+                    // The next key comes a little later, as fast as anyone presses.
+                    let got = settle(&mut p);
+                    std::thread::sleep(Duration::from_millis(if at == count / 2 { 0 } else { 60 }));
+                    steps += 1;
+                    if got != want {
+                        wrong += 1;
+                        println!("  {name} from {at}: on {got}, not {want}");
+                        want = got;
+                    }
+                    let said = frame_number_in(&p.frames, p.position()).unwrap() as i64;
+                    assert_eq!(said, got, "the time isn't the picture's");
+                }
+            }
+        }
+        // Past either end nothing moves, and the window stops drawing.
+        p.seek(0, true);
+        settle(&mut p);
+        for _ in 0..3 {
+            p.step_back();
+            assert_eq!(settle(&mut p), 0);
+        }
+        p.step_forward();
+        let first = settle(&mut p);
+        p.seek(p.frames[count as usize - 1] + 1, true);
+        let last = settle(&mut p);
+        for _ in 0..3 {
+            p.step_forward();
+            assert!(settle(&mut p) >= last);
+        }
+        let end = settle(&mut p);
+        p.step_back();
+        let before = settle(&mut p);
+        // The seek bar dragged to its end, twice: the last picture, and a step back from it.
+        for from in [p.frames[count as usize - 3] + 1, p.duration()] {
+            p.seek(from, true);
+            settle(&mut p);
+            p.seek(p.duration(), true);
+            assert_eq!(settle(&mut p), end);
+        }
+        p.step_back();
+        assert_eq!(settle(&mut p), end - 1);
+        println!("{wrong} of {steps} steps wrong; first step to {first}; end {end} of {count}, back to {before}");
+        assert_eq!((wrong, first, before), (0, 1, end - 1));
     }
 
     /// Opens `LOOKER_DECODE` on the CPU, paused, and checks the first picture, frame steps and exact seeks.

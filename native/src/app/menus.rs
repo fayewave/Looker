@@ -58,6 +58,8 @@ pub(super) enum Action {
     RemoveRecent,
     /// The video bar's Settings menu: loop on/off.
     ToggleVideoLoop,
+    /// The context menu: the video one picture on (true) or back.
+    VideoStep(bool),
     /// An audio file's Waveform (0) or Spectrogram (1) under the cover: shown, or hidden when it's the one up.
     AudioGraph(u8),
     /// The context menu: play this audio stream of the video.
@@ -285,6 +287,11 @@ impl App {
         // A video: which audio stream plays, in a submenu, there even with one.
         if self.video_shown() && self.player_ref().is_some() {
             e.push(Entry::Separator);
+            // A picture at a time; a sound file has none.
+            if self.player_ref().is_some_and(|p| !p.is_audio()) {
+                e.push(item(Action::VideoStep(true), 0xF80B, "Next frame", Some("."), true));
+                e.push(item(Action::VideoStep(false), 0xF80C, "Previous frame", Some(","), true));
+            }
             // Loop, ticked as the player is now, as in the bar's Settings.
             let looping = self.player_ref().is_some_and(|p| p.looping());
             e.push(Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::ToggleVideoLoop, glyph: Some(0xE8EE), label: "Loop".into(), accel: None, check: Some(looping), enabled: true, current: false }));
@@ -616,6 +623,7 @@ impl App {
             Action::AudioTrack(_)
                 | Action::VideoTrack(_)
                 | Action::ToggleVideoLoop
+                | Action::VideoStep(_)
                 | Action::AudioGraph(_)
                 | Action::SubOff
                 | Action::SubStream(_)
@@ -802,6 +810,7 @@ impl App {
             Action::AudioTrack(s) => self.set_audio_track(s),
             Action::VideoTrack(s) => self.set_video_track(s),
             Action::ToggleVideoLoop => self.toggle_video_loop(),
+            Action::VideoStep(on) => self.step_video(on),
             Action::AudioGraph(i) => self.toggle_audio_graph(i),
             Action::Chapter(i) => self.go_to_chapter(i),
             Action::TogglePassthrough => self.toggle_passthrough(),

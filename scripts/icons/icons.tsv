@@ -138,6 +138,8 @@ F807	panel-bottom	l	Status bar
 F808	move-horizontal	l	Size columns
 F809	files	l	Several files
 F80A	case-sensitive	l	Match case
+F80B	step-forward	l	Next frame
+F80C	step-back	l	Previous frame
 svg	star	l	Looker Pro's star
 svg	image	l	The welcome's
 svg	film	l
