@@ -505,6 +505,8 @@ fn opening(t: f32) -> Pose {
         // middle too until the author found the opening too bouncy (2026-12-22).
         warp: 0.18 * (1.0 - smooth(t / 0.3)),
         split: 5.0 * (1.0 - smooth((t - 0.04) / 0.3)),
+        // What's behind blurs over the whole opening (it was done within 0.2 s, with the content).
+        blur: smooth(t / OPEN),
     };
     // What's left of the spring is eased out by the end.
     Pose::mix(&p, &Pose::REST, smooth((t / OPEN - 0.6) / 0.4))
@@ -527,6 +529,8 @@ fn closing(t: f32) -> Pose {
         // Pulled in towards the middle as it melts, its colours splitting (the welcome wave's distortion).
         warp: 0.22 * e,
         split: 6.0 * e,
+        // As it was when the blur came with the frost and the content: it stays mostly blurred as it goes.
+        blur: (1.0 - 0.35 * e).max(smooth((1.0 - smooth(t / 0.16)) * 1.6)),
     }
 }
 
