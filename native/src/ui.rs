@@ -760,9 +760,9 @@ pub fn hover_tint() -> D2D1_COLOR_F {
 // --- Dialogs -----------------------------------------------------------------------------------------
 
 const DIALOG_PAD: f32 = 20.0;
-const DIALOG_MIN_W: f32 = 400.0;
-/// 440 since 3.1.288.0 (2026-12-21; it was 520): the text wraps, a long title too.
-const DIALOG_MAX_W: f32 = 440.0;
+/// 320 to 360 since 3.1.289.0 (2026-12-21; it was 400 to 520): the text wraps, a long title too.
+const DIALOG_MIN_W: f32 = 320.0;
+const DIALOG_MAX_W: f32 = 360.0;
 /// With lists of options, whose rows are one line each and would be cut off (Rip DVD's formats).
 const DIALOG_LISTS_MAX_W: f32 = 600.0;
 const DIALOG_TITLE_LINE: f32 = 22.0;
@@ -941,7 +941,9 @@ impl<A: Copy> Dialog<A> {
             }
         }
         let max_w = if self.choices.is_empty() { DIALOG_MAX_W } else { DIALOG_LISTS_MAX_W };
-        let w = (natural.ceil() + DIALOG_PAD * 2.0).clamp(DIALOG_MIN_W, max_w).min(bounds.right - bounds.left - 32.0);
+        // The buttons always fit side by side.
+        let buttons_w = self.buttons.iter().map(|b| Self::button_w(g, &b.label) + DIALOG_BUTTON_GAP).sum::<f32>() - DIALOG_BUTTON_GAP;
+        let w = (natural.ceil() + DIALOG_PAD * 2.0).clamp(DIALOG_MIN_W, max_w).max(buttons_w + DIALOG_PAD * 2.0).min(bounds.right - bounds.left - 32.0);
         let inner = w - DIALOG_PAD * 2.0;
         let body_h = if self.body.is_empty() { 0.0 } else { g.measure_height(&wide(&self.body), &g.fonts.body_wrap, inner).ceil() };
         let lists_h: f32 = self.choices.iter().map(|c| c.height() + 12.0).sum();
