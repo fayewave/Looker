@@ -1891,6 +1891,7 @@ impl App {
         self.menus_out = menus;
         self.menu = open;
         self.filter_field = search.into_inner();
+        self.palette_behind(g);
         self.draw_dim(g);
         moving |= self.draw_palette(g);
         // The dialog just answered, playing its opening backwards; never hit-tested, nor there for a screen reader.

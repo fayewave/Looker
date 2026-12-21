@@ -58,9 +58,13 @@ impl App {
 
     /// The dim under dialogs and the palette, over everything else.
     pub(super) fn draw_dim(&self, g: &Gfx) {
+        self.fill_dim(g, self.over_dim());
+    }
+
+    /// How dark that is (black, at this opacity).
+    pub(super) fn over_dim(&self) -> f32 {
         // With no Settings card, all of it (Settings just gone may leave a last trace to fade).
-        let k = if self.page.is_some() { self.dim.now.1 } else { self.dim.now.0 };
-        self.fill_dim(g, DIM * k);
+        DIM * if self.page.is_some() { self.dim.now.1 } else { self.dim.now.0 }
     }
 
     fn fill_dim(&self, g: &Gfx, a: f32) {

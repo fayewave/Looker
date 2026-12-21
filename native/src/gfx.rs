@@ -3066,6 +3066,27 @@ impl Gfx {
         }
     }
 
+    /// The swap chain's buffer this frame is drawn into (under scRGB, the photo layer).
+    pub fn back_buffer(&self) -> Result<ID3D11Texture2D> {
+        unsafe { self.swap.GetBuffer(0) }
+    }
+
+    /// Under scRGB, lays the UI drawn so far this frame on the photo layer and starts the UI layer again empty, so the
+    /// frame is all in `back_buffer`. Otherwise it's there already.
+    pub fn settle(&self) -> Result<()> {
+        let (true, Some(o), Some(target)) = (self.space.is_scrgb(), &self.ui, &self.target) else { return Ok(()) };
+        unsafe {
+            let dc = &self.dev.dc;
+            let mut prev = windows_numerics::Matrix3x2::identity();
+            dc.GetTransform(&mut prev);
+            let done = self.flatten_ui(o, target);
+            dc.SetTarget(&o.bitmap);
+            dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+            dc.SetTransform(&prev);
+            done
+        }
+    }
+
     /// Settles what's drawn so far this frame as what's behind the Settings card, for the dim and the card to go
     /// over (it was blurred here until 3.1.267.0). Under scRGB the UI drawn so far is laid on the photo
     /// layer and the UI layer starts again empty. `Backdrop::Keep` also copies the frame, on the GPU, for later

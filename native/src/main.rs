@@ -76,6 +76,7 @@ mod vault;
 mod view;
 mod viewer;
 mod xlsx;
+mod lens;
 mod waveform;
 mod wave;
 mod yuv;

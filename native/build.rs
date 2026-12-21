@@ -12,6 +12,46 @@ fn main() {
     println!("cargo:rustc-env=LOOKER_VERSION={shown}");
 
     exe_icon();
+    shaders();
+}
+
+#[link(name = "d3dcompiler_47", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn D3DCompile(src: *const u8, len: usize, name: *const u8, defines: *const u8, include: *const u8, entry: *const u8, target: *const u8, flags1: u32, flags2: u32, code: *mut *mut Blob, errors: *mut *mut Blob) -> i32;
+}
+
+/// ID3DBlob: its size and pointer come after IUnknown's three.
+#[repr(C)]
+struct Blob {
+    methods: *const [usize; 5],
+}
+
+fn blob(b: *const Blob) -> Vec<u8> {
+    if b.is_null() {
+        return Vec::new();
+    }
+    unsafe {
+        let m = &*(*b).methods;
+        let at: extern "system" fn(*const Blob) -> *const u8 = std::mem::transmute(m[3]);
+        let len: extern "system" fn(*const Blob) -> usize = std::mem::transmute(m[4]);
+        std::slice::from_raw_parts(at(b), len(b)).to_vec()
+    }
+}
+
+/// The command palette's glass (src/lens.rs), compiled here so its first opening doesn't wait for the compiler.
+fn shaders() {
+    println!("cargo:rerun-if-changed=src/lens.hlsl");
+    let src = std::fs::read("src/lens.hlsl").expect("src/lens.hlsl");
+    let out = std::env::var("OUT_DIR").unwrap();
+    for (entry, target) in [("vs", "vs_4_0"), ("ps", "ps_4_0"), ("to_srgb", "ps_4_0")] {
+        let (e, t) = (format!("{entry}\0"), format!("{target}\0"));
+        let (mut code, mut errors) = (std::ptr::null_mut(), std::ptr::null_mut());
+        const OPTIMISE: u32 = 1 << 15; // D3DCOMPILE_OPTIMIZATION_LEVEL3
+        let null = std::ptr::null();
+        let r = unsafe { D3DCompile(src.as_ptr(), src.len(), null, null, null, e.as_ptr(), t.as_ptr(), OPTIMISE, 0, &mut code, &mut errors) };
+        assert!(r >= 0, "lens.hlsl {entry}: {}", String::from_utf8_lossy(&blob(errors)));
+        std::fs::write(std::path::Path::new(&out).join(format!("lens.{entry}")), blob(code)).unwrap();
+    }
 }
 
 /// Puts `assets/AppIcon.ico` (made by `scripts/Generate-Logos.ps1`) into the exe as its icon resource. Explorer reads

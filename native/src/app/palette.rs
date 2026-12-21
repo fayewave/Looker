@@ -1,5 +1,5 @@
 //! The command palette (Alt+Space since 3.1.109.0, Ctrl+Shift+P too, or Looker's menu; 3.1.105.0, EXPLORER-PLAN step
-//! 4): a card near the window's top with a box to type in and every command that can run now, best match first
+//! 4): a card of glass (`crate::lens`) near the window's top with a box to type in and every command that can run now, best match first
 //! (`crate::palette::score`).
 //!
 //! Its commands are the menus' own, read from them as they'd open now (the viewer's right-click menu, the
@@ -30,7 +30,10 @@ use std::time::Instant;
 use super::*;
 use super::explorer::{Explorer, FOLDER_TINT, SideTarget};
 use super::menus::{Action, MenuKind};
+use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+
 use crate::explorer::Place;
+use crate::lens::{Lens, Look, Pose};
 use crate::textedit::TextEdit;
 use crate::ui::{Entry, TextField};
 
@@ -53,6 +56,13 @@ const EDGE_GRIP: f32 = 10.0;
 /// How fast an edge not under the pointer glides to where centring puts it (time constant).
 const EDGE_TAU: f32 = 0.07;
 const MAX_ROWS: usize = 10;
+/// The glass card's corners, continuous as Apple's; the plain card's are the other popups' 10.
+const GLASS_R: f32 = 16.0;
+/// How long the palette takes to spring open and to melt away, in seconds, and to join the one from the other when it's
+/// closed or opened again half way.
+const OPEN: f32 = 0.6;
+const CLOSE: f32 = 0.2;
+const JOIN: f32 = 0.09;
 /// How long a scroll glides (wheel notches and the cursor's row coming into view), as the explorer's lists.
 const SCROLL_MS: f32 = crate::motion::SCROLL_MS;
 const PLACEHOLDER: &str = "Type a command, a place or a file";
@@ -170,6 +180,8 @@ pub(super) struct Palette {
     /// the wheel).
     reveal: bool,
     opened: Instant,
+    /// How it stood when it was opened while still closing, or closed while still opening.
+    from: Option<Pose>,
     /// The row the pointer was last over: moving onto another moves the cursor there.
     last_hover: Option<usize>,
     /// The width its edges were dragged to, centred in the window (`Settings::palette_width`, 0 = `DEFAULT_W`).
@@ -466,6 +478,82 @@ impl Palette {
     }
 }
 
+/// The palette springing open, `t` seconds in (2026-12-21, picked from mockups: "Splash", with hardly any squish and
+/// no ripple): clear glass at about half size grows past its size by a pixel or so and settles, its edges bowing as
+/// little, while it frosts over and its content comes into focus.
+fn opening(t: f32) -> Pose {
+    use crate::motion::smooth;
+    // Damped springs worked out for any `t`: 0 to 1, and a wobble round 0.
+    let spring = |t: f32, hz: f32| {
+        let (t, z, w) = (t.max(0.0), 0.84f32, std::f32::consts::TAU * hz);
+        let d = w * (1.0 - z * z).sqrt();
+        1.0 - (-z * w * t).exp() * ((d * t).cos() + z * w / d * (d * t).sin())
+    };
+    let wobble = {
+        let (t, w) = ((t - 0.02).max(0.0), std::f32::consts::TAU * 3.1);
+        0.5 * (-0.6 * w * t).exp() * (w * 0.8 * t).sin()
+    };
+    let p = Pose {
+        w: 0.5 + 0.5 * spring(t, 3.2),
+        h: 0.42 + 0.58 * spring(t - 0.01, 3.1),
+        bow: (-6.0 * wobble, 7.0 * wobble),
+        solid: smooth((t - 0.12) / 0.26),
+        content: smooth((t - 0.05) / 0.18),
+        soft: 1.0 - smooth((t - 0.05) / 0.25),
+        opacity: smooth(t / 0.06),
+    };
+    // What's left of the spring is eased out by the end.
+    Pose::mix(&p, &Pose::REST, smooth((t / OPEN - 0.6) / 0.4))
+}
+
+/// The palette going, `t` seconds in ("Quick melt"): back to clear glass, a touch smaller, and gone.
+fn closing(t: f32) -> Pose {
+    use crate::motion::smooth;
+    let (e, bell) = (smooth(t / CLOSE), ((t / CLOSE).clamp(0.0, 1.0) * std::f32::consts::PI).sin());
+    Pose {
+        w: 1.0 - 0.07 * e,
+        h: 1.0 - 0.1 * e,
+        bow: (2.0 * bell, -2.0 * bell),
+        solid: 1.0 - smooth(t / 0.1),
+        content: 1.0 - smooth(t / 0.09),
+        soft: smooth(t / 0.1),
+        opacity: 1.0 - smooth((t - 0.06) / 0.14),
+    }
+}
+
+/// Seconds into the opening or closing begun at `since`, a frame in at once (`crate::motion`). Tests hold it at a moment:
+/// the milliseconds in the file `LOOKER_TEST_PALETTE_AT` names.
+fn seconds(since: Instant) -> f32 {
+    static HELD: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
+    let held = HELD.get_or_init(|| std::env::var_os("LOOKER_TEST_PALETTE_AT")).as_ref();
+    let held = held.and_then(|f| std::fs::read_to_string(f).ok()?.trim().parse::<f32>().ok());
+    held.map_or_else(|| since.elapsed().as_secs_f32() + 1.0 / 60.0, |ms| ms / 1000.0)
+}
+
+/// `pose`, coming from `from` over the first `JOIN` seconds.
+fn joined(from: Option<Pose>, pose: Pose, t: f32) -> Pose {
+    from.map_or(pose, |f| Pose::mix(&f, &pose, crate::motion::smooth(t / JOIN)))
+}
+
+/// The least of an ink that, laid over `from`, comes to `to`: a surface's colour as a wash, for the glass to show through.
+fn wash(from: u32, to: u32) -> D2D1_COLOR_F {
+    let ch = |c: u32| [16, 8, 0].map(|b| (c >> b & 0xFF) as f32 / 255.0);
+    let (f, t) = (ch(from), ch(to));
+    let a = (0..3).map(|i| if t[i] > f[i] { (t[i] - f[i]) / (1.0 - f[i]) } else if t[i] < f[i] { (f[i] - t[i]) / f[i] } else { 0.0 }).fold(0.0, f32::max);
+    if a <= 0.0 {
+        return D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
+    }
+    let ink = |i: usize| ((t[i] - f[i] * (1.0 - a)) / a).clamp(0.0, 1.0);
+    D2D1_COLOR_F { r: ink(0), g: ink(1), b: ink(2), a }
+}
+
+/// What drawing the palette's content found, for its hits: the rows, the scrollbar and the caret.
+struct Content {
+    rows: Vec<(usize, D2D_RECT_F)>,
+    thumb: Option<(D2D_RECT_F, f32, f32)>,
+    caret: Option<D2D_RECT_F>,
+}
+
 impl App {
     /// Alt+Space (or Ctrl+Shift+P), or Looker's menu: the palette, its commands read from the menus as they stand now.
     pub(super) fn open_palette(&mut self) {
@@ -474,7 +562,8 @@ impl App {
         }
         self.close_menu();
         self.hide_tooltip();
-        self.palette_closing = None;
+        // Opened again while it was still going: from where it is.
+        let from = self.palette_closing.take().map(|(p, at)| joined(p.from, closing(seconds(at)), seconds(at)));
         let mut commands = self.palette_commands();
         let explorer = self.explorer_shown();
         if explorer {
@@ -513,6 +602,7 @@ impl App {
             scroll_at: None,
             reveal: false,
             opened: Instant::now(),
+            from,
             last_hover: None,
             width,
             height: self.settings.palette_height,
@@ -531,13 +621,15 @@ impl App {
         self.invalidate();
     }
 
-    /// Closes it: it fades and shrinks away as it came (`palette_closing`, drawn with no hits).
+    /// Closes it: it melts away (`palette_closing`, drawn with no hits).
     pub(super) fn close_palette(&mut self) {
         if let Some(mut p) = self.palette.take() {
             if p.disk {
                 crate::quickfind::cancel();
             }
             p.resize = None;
+            let t = seconds(p.opened);
+            p.from = (t < OPEN && crate::motion::enabled()).then(|| joined(p.from, opening(t), t));
             self.palette_closing = Some((p, Instant::now()));
             self.text_drag = None;
             self.caret_rect = None;
@@ -898,33 +990,54 @@ impl App {
         }
     }
 
+    /// Before the dim goes over the window: what's behind the palette, copied for its glass while it's up. It's a plain
+    /// card with no graphics card to draw the glass, or if that failed.
+    pub(super) fn palette_behind(&mut self, g: &Gfx) {
+        if self.palette.is_none() && self.palette_closing.is_none() {
+            if let Some(l) = &mut self.lens {
+                l.forget();
+            }
+            return;
+        }
+        if g.is_warp() || self.lens_failed {
+            return;
+        }
+        let taken = match self.lens.take().filter(|l| l.owned_by(g)).map_or_else(|| Lens::new(g), Ok) {
+            Ok(mut l) => l.take(g).map(|()| self.lens = Some(l)),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = taken {
+            self.lens_failed = true;
+            crate::trace::mark(format!("palette glass failed: {e}"));
+        }
+    }
+
     /// Draws the palette (from `draw_overlays`). Returns whether it's still moving.
     pub(super) fn draw_palette(&mut self, g: &Gfx) -> bool {
         if self.palette.is_some() {
             return self.draw_palette_card(g, None);
         }
-        // Closing: drawn fading out (as itself, briefly back in `palette`), taking no presses.
+        // Closing: drawn on its way out (as itself, briefly back in `palette`), taking no presses.
         let Some((p, at)) = self.palette_closing.take() else { return false };
-        let t = crate::motion::progress(at);
-        if t >= 1.0 {
+        if seconds(at) >= CLOSE || !crate::motion::enabled() {
             return false;
         }
         self.palette = Some(p);
-        self.draw_palette_card(g, Some(1.0 - t));
+        self.draw_palette_card(g, Some(at));
         let p = self.palette.take();
         self.palette_closing = p.map(|p| (p, at));
         true
     }
 
-    /// The card, at `closing`'s opacity when it's on its way out (no hits, hover or caret then).
-    fn draw_palette_card(&mut self, g: &Gfx, closing: Option<f32>) -> bool {
+    /// The card; `gone`: when it was closed, on its way out (no hits, hover or caret then).
+    fn draw_palette_card(&mut self, g: &Gfx, gone: Option<Instant>) -> bool {
         let (w, h) = self.size_dip();
         let window = rect(0.0, 0.0, w, h);
         let Some(p) = &mut self.palette else { return false };
-        let mut moving = closing.is_none() && p.settle_edges(w, h);
+        let mut moving = gone.is_none() && p.settle_edges(w, h);
         let (card, field, list) = p.layout(g, window);
         let max = p.max_scroll(list);
-        let live = closing.is_none();
+        let live = gone.is_none();
         if live {
             self.hits.add(Hit::PaletteSurface, window);
             self.hits.add(Hit::PaletteCard, card);
@@ -944,11 +1057,6 @@ impl App {
             p.last_hover = hover_row;
         }
         let view = list.bottom - list.top;
-        // The rows scroll under the search's divider and out at the card's foot (they stopped
-        // `INSET` short of both); the padding stays at the ends of the list.
-        let area = D2D_RECT_F { top: field.bottom, bottom: card.bottom - 1.0, ..list };
-        // With a scrollbar the rows stop short of it, so it never sits over their ends.
-        let row_w = list.right - list.left - if max > 0.0 { SCROLL_GUTTER } else { 0.0 };
         if p.scroll > max {
             p.scroll = max;
             p.scroll_at = None;
@@ -965,25 +1073,91 @@ impl App {
             p.ease_scroll(to.clamp(0.0, max));
         }
         moving |= live && p.scroll_moving();
-        let scroll = p.scroll_now();
-        let e = closing.unwrap_or_else(|| crate::motion::progress(p.opened));
-        moving |= live && e < 1.0;
+        let (pose, t) = match gone {
+            Some(at) => (joined(p.from, closing(seconds(at)), seconds(at)), seconds(at) / CLOSE),
+            None if !crate::motion::enabled() || seconds(p.opened) >= OPEN => (Pose::REST, 1.0),
+            None => (joined(p.from, opening(seconds(p.opened)), seconds(p.opened)), seconds(p.opened) / OPEN),
+        };
+        moving |= live && t < 1.0;
         let raised = theme::raised();
-        g.push_fade(e, 0.97 + 0.03 * e, (card.left + card.right) / 2.0, card.top);
-        ui::modal_shadow(g, card, 10.0);
-        g.fill_round(card, 10.0, rgb(raised.popup));
-        ui::stroke(g, card, 10.0, rgb(raised.divider));
+        let mut lens = self.lens.take();
+        let content = if let Some(l) = lens.as_mut().filter(|l| l.fresh()) {
+            let at_rest = pose == Pose::REST;
+            // On the move the content is a picture on the glass; at rest it's drawn over it.
+            let mut content = None;
+            let mut drawn = if at_rest { Ok(()) } else { l.picture(g, card, || content = Some(self.palette_content(g, (card, field, list), live, field_hover, true))) };
+            ui::modal_shadow_faded(g, pose.place(card), GLASS_R, pose.opacity * (0.5 + 0.5 * pose.solid));
+            let look = Look { panel: raised.popup, edge: raised.divider, dark: raised.dark, undimmed: 1.0 - self.over_dim() };
+            drawn = drawn.and_then(|()| l.draw(g, card, GLASS_R, &pose, &look, !at_rest));
+            if let Err(e) = drawn {
+                // A plain card from the next frame on.
+                self.lens_failed = true;
+                lens = None;
+                moving = true;
+                crate::trace::mark(format!("palette glass failed: {e}"));
+            }
+            content.unwrap_or_else(|| self.palette_content(g, (card, field, list), live, field_hover, true))
+        } else {
+            let e = if live { crate::motion::ease_out(t * OPEN / crate::motion::EASE) } else { 1.0 - crate::motion::ease_out(t) };
+            g.push_fade(e, 0.97 + 0.03 * e, (card.left + card.right) / 2.0, card.top);
+            ui::modal_shadow(g, card, 10.0);
+            g.fill_round(card, 10.0, rgb(raised.popup));
+            ui::stroke(g, card, 10.0, rgb(raised.divider));
+            let content = self.palette_content(g, (card, field, list), live, field_hover, false);
+            g.pop_fade();
+            content
+        };
+        self.lens = lens;
+        if !live {
+            return true;
+        }
+        let area = D2D_RECT_F { top: field.bottom, bottom: card.bottom - 1.0, ..list };
+        for (vi, r) in content.rows {
+            let clipped = rect(r.left, r.top.max(area.top), r.right - r.left, (r.bottom.min(area.bottom) - r.top.max(area.top)).max(0.0));
+            self.hits.add(Hit::PaletteRow(vi as u16), clipped);
+        }
+        if let Some((tr, ..)) = content.thumb {
+            self.hits.add(Hit::PaletteThumb, tr);
+        }
+        // The edges drag to resize it (over the rows' ends: last added wins).
+        self.hits.add(Hit::PaletteEdge(0), rect(card.left - EDGE_GRIP / 2.0, card.top, EDGE_GRIP, card.bottom - card.top));
+        self.hits.add(Hit::PaletteEdge(1), rect(card.right - EDGE_GRIP / 2.0, card.top, EDGE_GRIP, card.bottom - card.top));
+        // The bottom drags for more (or fewer) results.
+        self.hits.add(Hit::PaletteEdge(2), rect(card.left + EDGE_GRIP / 2.0, card.bottom - EDGE_GRIP / 2.0, card.right - card.left - EDGE_GRIP, EDGE_GRIP));
+        self.caret_rect = content.caret;
+        moving
+    }
+
+    /// The search box and the rows, on a card already there: `glass`, with the surfaces of their own see-through.
+    fn palette_content(&mut self, g: &Gfx, (card, field, list): (D2D_RECT_F, D2D_RECT_F, D2D_RECT_F), live: bool, field_hover: f32, glass: bool) -> Content {
+        let Some(p) = &mut self.palette else { return Content { rows: Vec::new(), thumb: None, caret: None } };
+        let max = p.max_scroll(list);
+        let view = list.bottom - list.top;
+        // The rows scroll under the search's divider and out at the card's foot (they stopped
+        // `INSET` short of both); the padding stays at the ends of the list.
+        let area = D2D_RECT_F { top: field.bottom, bottom: card.bottom - 1.0, ..list };
+        // With a scrollbar the rows stop short of it, so it never sits over their ends.
+        let row_w = list.right - list.left - if max > 0.0 { SCROLL_GUTTER } else { 0.0 };
+        let scroll = p.scroll_now();
+        let raised = theme::raised();
         // The search is the card's whole top (2026-12-14, as the filter menu's): the text boxes' colour with
         // the card's top corners, a divider along its foot; its magnifier where the rows' icons are and its text
         // where their names start.
         g.push_clip(field);
-        g.fill_round(rect(field.left, field.top, field.right - field.left, FIELD_H + 10.0), 10.0, rgb(raised.field));
-        if !live && field_hover > 0.0 {
-            g.fill_round(rect(field.left, field.top, field.right - field.left, FIELD_H + 10.0), 10.0, ui::ghost_fill(raised, field_hover * 0.5));
+        if glass {
+            let px = g.px();
+            let inside = D2D_RECT_F { left: card.left + px, top: card.top + px, right: card.right - px, bottom: card.bottom - px };
+            g.fill_squircle(inside, GLASS_R - px, wash(raised.popup, raised.field));
+        } else {
+            let top = rect(field.left, field.top, field.right - field.left, FIELD_H + 10.0);
+            g.fill_round(top, 10.0, rgb(raised.field));
+            if !live && field_hover > 0.0 {
+                g.fill_round(top, 10.0, ui::ghost_fill(raised, field_hover * 0.5));
+            }
+            ui::stroke(g, card, 10.0, rgb(raised.divider));
         }
-        ui::stroke(g, card, 10.0, rgb(raised.divider));
         g.pop_clip();
-        g.hline(card.left + 1.0, g.snap(field.bottom) - g.px(), card.right - card.left - 2.0, rgb(raised.divider));
+        g.hline(card.left + 1.0, g.snap(field.bottom) - g.px(), card.right - card.left - 2.0, if glass { wash(raised.popup, raised.divider) } else { rgb(raised.divider) });
         let left = field.left + INSET;
         // Larger than the rows' icons, as the text is.
         g.text(&[0xE721], &g.fonts.large_icons, rect(left + 7.0, field.top, 24.0, FIELD_H), rgb(raised.icon), Align::Center);
@@ -1094,24 +1268,7 @@ impl App {
             }
             g.pop_clip();
         }
-        g.pop_fade();
-        if !live {
-            return true;
-        }
-        for (vi, r) in rows {
-            let clipped = rect(r.left, r.top.max(area.top), r.right - r.left, (r.bottom.min(area.bottom) - r.top.max(area.top)).max(0.0));
-            self.hits.add(Hit::PaletteRow(vi as u16), clipped);
-        }
-        if let Some((tr, ..)) = thumb {
-            self.hits.add(Hit::PaletteThumb, tr);
-        }
-        // The edges drag to resize it (over the rows' ends: last added wins).
-        self.hits.add(Hit::PaletteEdge(0), rect(card.left - EDGE_GRIP / 2.0, card.top, EDGE_GRIP, card.bottom - card.top));
-        self.hits.add(Hit::PaletteEdge(1), rect(card.right - EDGE_GRIP / 2.0, card.top, EDGE_GRIP, card.bottom - card.top));
-        // The bottom drags for more (or fewer) results.
-        self.hits.add(Hit::PaletteEdge(2), rect(card.left + EDGE_GRIP / 2.0, card.bottom - EDGE_GRIP / 2.0, card.right - card.left - EDGE_GRIP, EDGE_GRIP));
-        self.caret_rect = caret;
-        moving
+        Content { rows, thumb, caret }
     }
 
     /// A press on an edge: it follows the pointer, the card staying centred (the other edge glides after it).
@@ -1283,6 +1440,42 @@ fn flatten_in(out: &mut Vec<Command>, entries: Vec<Entry<Action>>, kind: &MenuKi
             Entry::Heading(h) => heading = Some(h),
             Entry::Separator => heading = None,
             _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod glass_tests {
+    use super::*;
+
+    #[test]
+    fn opens_and_closes_smoothly() {
+        // Near enough at rest that the last frame doesn't jump: under a tenth of a pixel, the card 800 wide.
+        let end = opening(OPEN - 1e-3);
+        assert!((end.w - 1.0).abs() * 800.0 < 0.1 && (end.h - 1.0).abs() * 800.0 < 0.1, "{end:?}");
+        assert_eq!(opening(OPEN), Pose::REST);
+        assert!(opening(0.0).w <= 0.5 && opening(0.0).opacity == 0.0);
+        // Hardly any squish: under 2 DIPs past its size (640 wide) and of bow.
+        for i in 0..600 {
+            let p = opening(i as f32 / 1000.0);
+            assert!((p.w - 1.0) * 320.0 < 2.0 && p.bow.0.abs() < 2.0 && p.bow.1.abs() < 2.0, "{i} {p:?}");
+        }
+        assert_eq!(closing(0.0), Pose { bow: (0.0, -0.0), ..Pose::REST });
+        assert!(closing(CLOSE).opacity < 1e-4);
+        // Closed half way: from there.
+        let half = opening(0.1);
+        assert_eq!(joined(Some(half), closing(0.0), 0.0), half);
+    }
+
+    #[test]
+    fn washes_come_to_the_colour() {
+        for (from, to) in [(0x1C1C23, 0x141419), (0x1C1C23, 0x343643), (0xFFFFFF, 0xF3F4FA), (0x202028, 0x202028)] {
+            let w = wash(from, to);
+            for (b, ink) in [(16, w.r), (8, w.g), (0, w.b)] {
+                let f = (from >> b & 0xFF) as f32 / 255.0;
+                let got = f * (1.0 - w.a) + ink * w.a;
+                assert!((got * 255.0 - (to >> b & 0xFF) as f32).abs() < 0.6, "{from:x} {to:x}");
+            }
         }
     }
 }

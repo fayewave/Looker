@@ -1,3 +1,7 @@
+3.1.273.0 2026-12-21
+- The command palette is made of glass now: it springs open as a clear pane that bends what's behind it, then frosts over as the list comes into focus. Closing it melts it away.
+- The palette has smoother, rounder corners.
+
 3.1.272.0 2026-12-21
 - The shadow behind Settings, dialogs and the command palette is lighter on the light themes.
 

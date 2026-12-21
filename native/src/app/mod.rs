@@ -1049,6 +1049,9 @@ pub struct App {
     palette: Option<palette::Palette>,
     /// The palette just closed, fading out (drawn, never pressed).
     palette_closing: Option<(palette::Palette, std::time::Instant)>,
+    /// The palette's glass (made on first use), and whether that failed (it's a plain card then).
+    lens: Option<crate::lens::Lens>,
+    lens_failed: bool,
     /// The other window a tab dragged out of this one is over (app/tabmove.rs).
     tab_out_target: Option<isize>,
     /// Clockwise quarter turns of the unsaved rotation preview.
@@ -2320,6 +2323,8 @@ fn open_window(o: Opening) -> Option<*mut App> {
             preset_drag: None,
             palette: None,
             palette_closing: None,
+            lens: None,
+            lens_failed: false,
             tab_out_target: None,
             turns: 0,
             saving_rotation: false,
