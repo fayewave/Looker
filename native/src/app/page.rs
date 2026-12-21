@@ -277,6 +277,11 @@ pub(super) struct Page {
     pub(super) find: crate::ui::TextField,
     pub(super) find_focus: bool,
     pub(super) find_rect: D2D_RECT_F,
+    /// Keybinds' own search box at the top of its rows: it filters the commands by name or key. While
+    /// `find_focus`, `on_keys` says this box has the keys rather than the sidebar's.
+    pub(super) key_find: crate::ui::TextField,
+    pub(super) key_find_rect: D2D_RECT_F,
+    pub(super) on_keys: bool,
     pub(super) mode: Mode,
     pub(super) shown: Ease<1>,
     section: Section,
@@ -350,7 +355,24 @@ impl Page {
             find: crate::ui::TextField::new(crate::textedit::TextEdit::new("")),
             find_focus: false,
             find_rect: D2D_RECT_F::default(),
+            key_find: crate::ui::TextField::new(crate::textedit::TextEdit::new("")),
+            key_find_rect: D2D_RECT_F::default(),
+            on_keys: false,
         }
+    }
+
+    /// The search box that has (or last had) the keys: Keybinds' own, or the sidebar's.
+    pub(super) fn find_field(&mut self) -> &mut crate::ui::TextField {
+        if self.on_keys { &mut self.key_find } else { &mut self.find }
+    }
+
+    pub(super) fn find_field_rect(&self) -> D2D_RECT_F {
+        if self.on_keys { self.key_find_rect } else { self.find_rect }
+    }
+
+    /// Keybinds' box shows and filters its rows (no search through every section is on).
+    pub(super) fn keys_filtering(&self) -> bool {
+        self.mode == Mode::Settings && self.section == Section::Keybinds && !self.searching()
     }
 
     /// Settings shows a search's results (the sidebar's box has words in it).
@@ -911,15 +933,40 @@ impl App {
         self.dialog.is_none() && self.page.as_ref().is_some_and(|p| p.open && p.mode == Mode::Settings && p.find_focus)
     }
 
-    /// Gives the search box the keys, or takes them away (a press anywhere else on the card).
+    /// Gives the sidebar's search box the keys, or takes them away from either box (a press anywhere else on the card).
     pub(super) fn set_find_focus(&mut self, on: bool) {
+        self.focus_find(on, false);
+    }
+
+    /// Gives Keybinds' search box the keys.
+    pub(super) fn set_key_find_focus(&mut self) {
+        self.focus_find(true, true);
+    }
+
+    fn focus_find(&mut self, on: bool, keys: bool) {
         let Some(p) = &mut self.page else { return };
-        if p.find_focus != on {
+        let keys = on && keys;
+        if p.find_focus != on || p.on_keys != keys {
             p.find_focus = on;
+            p.on_keys = keys;
             self.invalidate();
         }
         if on {
             self.restart_caret();
+        }
+    }
+
+    /// The box Find and typing go to: Keybinds' own on its section (unless the sidebar's has the keys), else the sidebar's.
+    fn find_goes_to_keys(&self) -> bool {
+        self.page.as_ref().is_some_and(|p| p.keys_filtering() && !(p.find_focus && !p.on_keys))
+    }
+
+    /// Find (Ctrl+F) on Settings: the box it goes to takes the keys.
+    pub(super) fn find_command(&mut self) {
+        if self.find_goes_to_keys() {
+            self.set_key_find_focus();
+        } else {
+            self.set_find_focus(true);
         }
     }
 
@@ -933,9 +980,9 @@ impl App {
         if unit < 32 || unit == 127 {
             return true;
         }
-        self.set_find_focus(true);
+        self.find_command();
         if let Some(p) = &mut self.page {
-            p.find.edit.type_unit(unit);
+            p.find_field().edit.type_unit(unit);
         }
         self.find_changed();
         self.restart_caret();
@@ -946,8 +993,9 @@ impl App {
     /// closes Settings); the rest edit the text. True when it used the key.
     pub(super) fn find_key(&mut self, vk: VIRTUAL_KEY, shift: bool, ctrl: bool) -> bool {
         if vk == VK_ESCAPE {
-            if self.page.as_ref().is_some_and(|p| !p.find.edit.text().is_empty()) {
-                self.find_clear();
+            if self.page.as_mut().is_some_and(|p| !p.find_field().edit.text().is_empty()) {
+                let keys = self.page.as_ref().is_some_and(|p| p.on_keys);
+                if keys { self.key_find_clear() } else { self.find_clear() }
             } else {
                 self.set_find_focus(false);
             }
@@ -979,6 +1027,15 @@ impl App {
         self.find_changed();
     }
 
+    /// Keybinds' search box's clear button: every command again, the box keeping the keys.
+    pub(super) fn key_find_clear(&mut self) {
+        if let Some(p) = &mut self.page {
+            p.key_find.edit.clear();
+        }
+        self.set_key_find_focus();
+        self.find_changed();
+    }
+
     /// A result's "Open" button: its section, the search over.
     pub(super) fn find_open(&mut self, i: usize) {
         if let Some(&sec) = Section::ALL.get(i) {
@@ -992,7 +1049,9 @@ impl App {
         let searched = self.page.as_ref().is_some_and(|p| p.searching());
         if let Some(p) = &mut self.page {
             p.find.edit.clear();
+            p.key_find.edit.clear();
             p.find_focus = false;
+            p.on_keys = false;
             p.recording = None;
             p.key_note = None;
         }
@@ -1557,7 +1616,7 @@ impl App {
         // in it, the accent ring while it has the keys, a clear button once it has words.
         {
             let bx = rect(side.left + 12.0, side.top + 56.0, SIDEBAR_W - 24.0, 32.0);
-            let focused = self.find_focused();
+            let focused = self.find_focused() && self.page.as_ref().is_some_and(|p| !p.on_keys);
             if open {
                 self.hits.add(Hit::FindBox, bx);
             }

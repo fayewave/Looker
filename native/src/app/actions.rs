@@ -375,7 +375,7 @@ impl App {
             return self.dialog.as_mut().and_then(|(_, d)| d.field.as_mut());
         }
         if self.find_focused() {
-            return self.page.as_mut().map(|p| &mut p.find);
+            return self.page.as_mut().map(|p| p.find_field());
         }
         if self.info_editing() {
             return self.info_field_mut();
@@ -407,7 +407,7 @@ impl App {
             return self.hits.rect_of(Hit::DialogField);
         }
         if self.find_focused() {
-            return self.page.as_ref().map(|p| p.find_rect);
+            return self.page.as_ref().map(|p| p.find_field_rect());
         }
         if self.info_editing() {
             return self.hits.rect_of(Hit::InfoField);
@@ -471,7 +471,7 @@ impl App {
         } else if self.dialog.is_some() {
             self.dialog.as_mut().filter(|(_, d)| d.field_focused()).and_then(|(_, d)| d.field.as_mut())
         } else if self.find_focused() {
-            self.page.as_mut().map(|p| &mut p.find)
+            self.page.as_mut().map(|p| p.find_field())
         } else if self.info_editing() {
             self.info_field_mut()
         } else if self.doc_find_focused() {

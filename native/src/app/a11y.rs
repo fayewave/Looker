@@ -523,6 +523,8 @@ impl App {
             Hit::PageLink(super::page::link::BACK) => Info::button("Back to About"),
             Hit::FindBox => Info::edit("Search settings", self.page.as_ref().map(|p| p.find.edit.text()).unwrap_or_default()),
             Hit::FindClear => Info::button("Clear the search"),
+            Hit::KeyFind => Info::edit("Search keybinds", self.page.as_ref().map(|p| p.key_find.edit.text()).unwrap_or_default()),
+            Hit::KeyFindClear => Info::button("Clear the keybinds search"),
             Hit::KeyBox(i, _) | Hit::KeyOff(i, _) | Hit::KeyReset(i) => {
                 let cmd = Cmd::from_index(i)?;
                 match h {

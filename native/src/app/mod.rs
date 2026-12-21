@@ -322,6 +322,9 @@ enum Hit {
     KeyBox(u8, u8),
     KeyOff(u8, u8),
     KeyReset(u8),
+    /// Keybinds' search box at the top of its rows, and its clear button.
+    KeyFind,
+    KeyFindClear,
     /// A preset page's footer (`presets.rs`; only its rise animates under it).
     PresetFooter(presets::PresetList),
     /// A preset page's list (`presets.rs`): a preset's row (and the id its wash eases under), a button

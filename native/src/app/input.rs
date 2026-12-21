@@ -192,7 +192,7 @@ impl App {
                 return Some(LRESULT(0));
             }
             if k.is(Cmd::Find) {
-                self.set_find_focus(true);
+                self.find_command();
                 return Some(LRESULT(0));
             }
             if vk == VK_ESCAPE || k.is(Cmd::Settings) {
@@ -727,7 +727,7 @@ impl App {
                         Some(Hit::EditCrop(4 | 8)) => IDC_SIZEWE,
                         Some(Hit::EditStraighten | Hit::EditExposure | Hit::EditAdjust(_) | Hit::EditCurve) => IDC_HAND,
                         Some(Hit::SideHeader(_)) => IDC_SIZEALL,
-                        Some(Hit::DialogField | Hit::BatchField(_) | Hit::PaletteField | Hit::MenuField | Hit::FindBox | Hit::ExplorerFilter | Hit::ExplorerRename | Hit::ExplorerPath | Hit::TextView | Hit::TextField(_) | Hit::InfoField) => IDC_IBEAM,
+                        Some(Hit::DialogField | Hit::BatchField(_) | Hit::PaletteField | Hit::MenuField | Hit::FindBox | Hit::KeyFind | Hit::ExplorerFilter | Hit::ExplorerRename | Hit::ExplorerPath | Hit::TextView | Hit::TextField(_) | Hit::InfoField) => IDC_IBEAM,
                         Some(Hit::Tool(t)) if self.tool_enabled(t) => IDC_HAND,
                         _ if self.text_size_drag.is_some() || self.ui_scale_drag.is_some() || self.slide_drag.is_some() || self.volume_step_drag.is_some() => IDC_SIZEWE,
                         Some(Hit::TextSizeStep(2) | Hit::UiScaleStep(2) | Hit::SlideStep(2) | Hit::VolumeStep(2) | Hit::StyleStep(_, 2)) => IDC_SIZEWE,
@@ -750,6 +750,7 @@ impl App {
                             | Hit::DialogFieldClear
                             | Hit::PageNav(_)
                             | Hit::FindClear
+                            | Hit::KeyFindClear
                             | Hit::FindOpen(_)
                             | Hit::PageClose
                             | Hit::Combo(_)
@@ -880,7 +881,12 @@ impl App {
                                 self.field_press(x, false);
                                 return Some(LRESULT(0));
                             }
-                            Some(Hit::FindClear) => {}
+                            Some(Hit::KeyFind) => {
+                                self.set_key_find_focus();
+                                self.field_press(x, false);
+                                return Some(LRESULT(0));
+                            }
+                            Some(Hit::FindClear | Hit::KeyFindClear) => {}
                             _ => self.set_find_focus(false),
                         }
                     }
@@ -1182,6 +1188,7 @@ impl App {
                             Some(Hit::PageClose) => self.close_page(),
                             Some(Hit::PageNav(i)) => self.page_section(i as usize),
                             Some(Hit::FindClear) => self.find_clear(),
+                            Some(Hit::KeyFindClear) => self.key_find_clear(),
                             Some(Hit::FindOpen(i)) => self.find_open(i as usize),
                             Some(Hit::ThemeChip(i)) => self.pick_theme(i as usize),
                             Some(Hit::Combo(s)) => self.open_combo(s),

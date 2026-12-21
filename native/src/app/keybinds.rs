@@ -11,21 +11,81 @@ const BOX_GAP: f32 = 8.0;
 /// The button back to the defaults, left of the boxes.
 const RESET_W: f32 = 28.0;
 
+/// Every word typed in Keybinds' search box is in the command's name, its search words or one of its keys.
+fn keybind_matches(cmd: Cmd, words: &[String]) -> bool {
+    if words.is_empty() {
+        return true;
+    }
+    let keys: Vec<String> = cmd.keys().into_iter().flatten().map(Chord::text).collect();
+    let hay = format!("{} {} {}", cmd.label(), crate::keys::search_words(cmd), keys.join(" ")).to_lowercase();
+    words.iter().all(|w| hay.contains(w.as_str()))
+}
+
 impl App {
     pub(super) fn page_keybinds(&mut self, g: &Gfx, rows: &mut Rows, view: D2D_RECT_F, open: bool) {
         let pro = crate::licence::pro();
-        for (n, group) in Group::ALL.into_iter().enumerate() {
-            let cmds: Vec<Cmd> = ALL.iter().filter(|d| d.group == group && (pro || !d.cmd.pro())).map(|d| d.cmd).collect();
+        // Its own search box at the top, not in a search through every section.
+        let words: Vec<String> = if rows.searching() {
+            Vec::new()
+        } else {
+            self.keybind_find_box(g, rows, open);
+            self.page.as_ref().map(|p| p.key_find.edit.text().to_lowercase().split_whitespace().map(str::to_string).collect()).unwrap_or_default()
+        };
+        let mut first = true;
+        for group in Group::ALL {
+            let cmds: Vec<Cmd> = ALL.iter().filter(|d| d.group == group && (pro || !d.cmd.pro()) && keybind_matches(d.cmd, &words)).map(|d| d.cmd).collect();
             if cmds.is_empty() {
                 continue;
             }
             let head = rows.heading(g, group.label());
-            if n == 0 && !self.settings.keybinds.is_empty() && !rows.searching() {
+            if first && !self.settings.keybinds.is_empty() && !rows.searching() && words.is_empty() {
                 self.heading_link(g, head, "Reset all", Hit::PageLink(super::page::link::KEYS_RESET), open);
             }
+            first = false;
             for cmd in cmds {
                 self.keybind_row(g, rows, cmd, view, open);
             }
+        }
+        if first && !words.is_empty() {
+            rows.note(g, "No command has that name or key. Try fewer letters, or a key's name such as F11.");
+        }
+    }
+
+    /// The search box over the rows: a well with the magnifier, the accent ring while it has the keys, a clear button
+    /// once it has words (as the sidebar's).
+    fn keybind_find_box(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
+        let t = theme::raised();
+        let bx = rect(rows.x, g.snap(rows.y), rows.w, 32.0);
+        rows.y = bx.bottom;
+        let focused = self.find_focused() && self.page.as_ref().is_some_and(|p| p.on_keys);
+        if open {
+            self.hits.add(Hit::KeyFind, bx);
+        }
+        let hov = self.state(Hit::KeyFind, open).hover;
+        g.fill_round(bx, ui::CONTROL_R, ui::field_fill(t, if focused { 0.0 } else { hov }));
+        ui::field_ring(g, bx, ui::CONTROL_R, if focused { 1.0 } else { 0.0 });
+        g.text(&[0xE721], &g.fonts.body_icons, rect(bx.left + 4.0, bx.top, 24.0, 32.0), rgb(t.icon), Align::Center);
+        let empty = self.page.as_ref().is_none_or(|p| p.key_find.edit.units().is_empty());
+        let tr = rect(bx.left + 24.0, bx.top + 2.0, bx.right - bx.left - if empty { 28.0 } else { 52.0 }, 28.0);
+        if !empty {
+            let c = rect(bx.right - 28.0, bx.top + 4.0, 24.0, 24.0);
+            if open {
+                self.hits.add(Hit::KeyFindClear, c);
+            }
+            let st = self.state(Hit::KeyFindClear, open);
+            let fg = ui::button_frame(g, c, ui::Kind::Subtle, &st);
+            g.text(&[0xE894], &g.fonts.small_icons, c, fg, Align::Center);
+        }
+        if let Some(p) = &mut self.page {
+            p.key_find_rect = tr;
+            let caret = p.key_find.draw_text(g, tr, t, focused, None);
+            if focused {
+                self.caret_rect = caret;
+            }
+        }
+        if empty {
+            let ph = rect(tr.left + ui::FIELD_PAD + 2.0, bx.top, tr.right - tr.left - ui::FIELD_PAD - 2.0, 32.0);
+            ui::label(g, "Search by command or key", &g.fonts.body, ph, theme::mix(t.placeholder, t.field, 0.35), Align::Left);
         }
     }
 
