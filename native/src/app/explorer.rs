@@ -181,10 +181,26 @@ pub(super) struct CrumbPopup {
     pub max_scroll: f32,
     /// A wheel scroll under way (`motion::glide_by`, the one glide every list scrolls on).
     pub glide: Option<crate::motion::Glide>,
+    /// The rows' area as last drawn, and the scrollbar held: where on the thumb the press was.
+    pub list: D2D_RECT_F,
+    pub thumb_drag: Option<f32>,
     /// When it opened: it fades in growing from 94 % about its top-left corner, as menus do.
     pub opened: Instant,
     /// The crumb it's for (shown outlined while it's open).
     pub crumb: Option<usize>,
+}
+
+impl CrumbPopup {
+    /// The scrollbar's track (right of the rows) and its thumb's top and height; None while every row fits.
+    pub(super) fn thumb(&self) -> Option<(D2D_RECT_F, f32, f32)> {
+        if self.max_scroll <= 0.0 {
+            return None;
+        }
+        let view = self.list.bottom - self.list.top;
+        let h = (view * view / (view + self.max_scroll)).max(24.0).min(view);
+        let track = D2D_RECT_F { left: self.list.right - super::explorer_view::POPUP_GUTTER, ..self.list };
+        Some((track, self.list.top + self.scroll / self.max_scroll * (view - h), h))
+    }
 }
 
 /// A text box of the explorer's with the keyboard.
@@ -3385,7 +3401,7 @@ impl App {
         let mut edit = TextEdit::new(&text);
         edit.select_all();
         self.explorer.path_edit =
-            Some(CrumbPopup { field: TextField::new(edit), anchor, listed: None, serial: 0, entries: Vec::new(), icons: Vec::new(), shown: Vec::new(), cursor: None, scroll: 0.0, max_scroll: 0.0, glide: None, opened: Instant::now(), crumb: None });
+            Some(CrumbPopup { field: TextField::new(edit), anchor, listed: None, serial: 0, entries: Vec::new(), icons: Vec::new(), shown: Vec::new(), cursor: None, scroll: 0.0, max_scroll: 0.0, glide: None, list: D2D_RECT_F::default(), thumb_drag: None, opened: Instant::now(), crumb: None });
         self.popup_list(dir);
         self.explorer_focus_field(EField::Path);
     }
@@ -3583,6 +3599,30 @@ impl App {
 
     pub(super) fn popup_clear(&mut self) {
         self.popup_set_text("");
+    }
+
+    /// A press on the popup's scrollbar: on the thumb it holds where it was taken, elsewhere the thumb's middle jumps
+    /// there; then it follows the pointer.
+    pub(super) fn popup_thumb_press(&mut self, y: f32) {
+        let Some(pp) = &mut self.explorer.path_edit else { return };
+        let Some((_, top, h)) = pp.thumb() else { return };
+        pp.thumb_drag = Some(if y >= top && y < top + h { y - top } else { h / 2.0 });
+        self.popup_thumb_move(y);
+    }
+
+    pub(super) fn popup_thumb_move(&mut self, y: f32) {
+        let Some(pp) = &mut self.explorer.path_edit else { return };
+        let (Some(held), Some((_, _, h))) = (pp.thumb_drag, pp.thumb()) else { return };
+        let travel = (pp.list.bottom - pp.list.top - h).max(1.0);
+        pp.scroll = ((y - held - pp.list.top) / travel).clamp(0.0, 1.0) * pp.max_scroll;
+        pp.glide = None;
+        self.invalidate();
+    }
+
+    pub(super) fn popup_thumb_up(&mut self) {
+        if self.explorer.path_edit.as_mut().and_then(|pp| pp.thumb_drag.take()).is_some() {
+            self.invalidate();
+        }
     }
 
     pub(super) fn scroll_popup(&mut self, delta: f32) {
@@ -6170,6 +6210,7 @@ impl App {
                     | Hit::ExplorerPath
                     | Hit::CrumbPopup
                     | Hit::CrumbPopupRow(_)
+                    | Hit::CrumbPopupThumb
                     | Hit::CrumbPopupUp
                     | Hit::CrumbPopupClose
                     | Hit::PathClear
@@ -6207,7 +6248,7 @@ impl App {
         let keep = match self.explorer.field {
             Some(EField::Filter) => matches!(h, Some(Hit::ExplorerFilter | Hit::ExplorerFilterClear | Hit::ExplorerFilterMenu)),
             Some(EField::Rename) => h == Some(Hit::ExplorerRename),
-            Some(EField::Path) => matches!(h, Some(Hit::ExplorerPath | Hit::CrumbPopup | Hit::CrumbPopupRow(_) | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::PathClear)),
+            Some(EField::Path) => matches!(h, Some(Hit::ExplorerPath | Hit::CrumbPopup | Hit::CrumbPopupRow(_) | Hit::CrumbPopupThumb | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::PathClear)),
             None => true,
         };
         if !keep {

@@ -505,6 +505,7 @@ impl App {
                         self.palette_edge_move(x, y);
                     }
                     self.palette_thumb_move(y);
+                    self.popup_thumb_move(y);
                     if self.info_card.drag.is_some() {
                         self.info_grip_drag(x);
                     }
@@ -935,6 +936,7 @@ impl App {
                         Some(Hit::ColumnEdge(i)) => self.column_edge_press(i as usize, x),
                         Some(Hit::ColumnHScroll) => self.hthumb_press(x),
                         Some(Hit::ExplorerThumb) => self.thumb_press(y),
+                        Some(Hit::CrumbPopupThumb) => self.popup_thumb_press(y),
                         Some(Hit::SidebarGrip) => self.sidebar_grip_press(x),
                         Some(Hit::FlyoutGrip) => self.fly_grip_press(x),
                         Some(Hit::PreviewGrip) => self.preview_grip_down(y),
@@ -1039,6 +1041,7 @@ impl App {
                     self.text_drag = None;
                     self.palette_edge_up();
                     self.palette_thumb_up();
+                    self.popup_thumb_up();
                     self.info_grip_release();
                     self.strip_grip_release();
                     self.explorer_grip_release();
@@ -1658,7 +1661,7 @@ impl App {
                         self.scroll_strip(delta as f32);
                         return Some(LRESULT(0));
                     }
-                    if matches!(self.hit(x, y), Some(Hit::CrumbPopup | Hit::CrumbPopupRow(_) | Hit::ExplorerPath)) {
+                    if matches!(self.hit(x, y), Some(Hit::CrumbPopup | Hit::CrumbPopupRow(_) | Hit::CrumbPopupThumb | Hit::ExplorerPath)) {
                         self.scroll_popup(delta as f32);
                         return Some(LRESULT(0));
                     }

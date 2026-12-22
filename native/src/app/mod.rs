@@ -393,9 +393,10 @@ enum Hit {
     CrumbMore,
     CrumbArea,
     ExplorerPath,
-    /// VEIL Transient's crumb popup: its panel, a row, Up, close, the path box's clear button.
+    /// VEIL Transient's crumb popup: its panel, a row, its scrollbar (the whole track), Up, close, the path box's clear button.
     CrumbPopup,
     CrumbPopupRow(usize),
+    CrumbPopupThumb,
     CrumbPopupUp,
     CrumbPopupClose,
     PathClear,

@@ -62,7 +62,7 @@ fn cmd_row_shadow() -> f32 {
 /// the names under it. Presses are worked out from it too (`active_field_rect`: they were 18 DIPs off).
 const PATH_BOX_H: f32 = 36.0;
 pub(super) fn path_text_rect(r: D2D_RECT_F) -> D2D_RECT_F {
-    D2D_RECT_F { left: r.left + 24.0, top: r.top + 4.0, right: r.right - 4.0, bottom: r.bottom - 4.0 }
+    D2D_RECT_F { left: r.left + 26.0, top: r.top + 4.0, right: r.right - 4.0, bottom: r.bottom - 4.0 }
 }
 
 /// Where the filter's text goes in its box `fr` (the whole box is the text box: `draw_filter_box`).
@@ -98,6 +98,8 @@ pub(super) const ICON_W: f32 = 24.0;
 /// The crumb popup's rows, and how many show before it scrolls.
 pub(super) fn popup_row() -> f32 { crate::gfx::tsr(25.0) }
 pub(super) const POPUP_ROWS: usize = 12;
+/// The room its scrollbar takes at the rows' right, when they don't all fit.
+pub(super) const POPUP_GUTTER: f32 = 14.0;
 pub(super) const ICON_H: f32 = 18.0;
 /// Windows' icons are drawn this many DIPs across (the shell's small icon, as VEIL Transient's Browser draws them).
 pub(super) const SHELL_ICON: f32 = 16.0;
@@ -2109,7 +2111,9 @@ impl App {
         let focused = self.explorer.field == Some(EField::Path);
         g.fill_round(fr, ui::CONTROL_R, ui::field_fill(raised, 0.0));
         ui::field_ring(g, fr, ui::CONTROL_R, if focused { 1.0 } else { 0.0 });
-        g.text(&[0xE8B7], &g.fonts.body_icons, rect(fr.left + 5.0, fr.top, 20.0, PATH_BOX_H), rgb(raised.placeholder), Align::Center);
+        // As far in from the box's side as it is from its top and bottom ("far to the left"); the rows'
+        // icons and names line up under it and the path.
+        g.text(&[0xE8B7], &g.fonts.body_icons, rect(fr.left + 8.5, fr.top, 20.0, PATH_BOX_H), rgb(raised.placeholder), Align::Center);
         let text_r = path_text_rect(fr);
         let clear = (!empty).then(|| {
             let cr = ui::TextField::clear_rect(text_r);
@@ -2135,10 +2139,14 @@ impl App {
         let list = rect(x + 6.0, y + head, w - 12.0, rows as f32 * popup_row());
         let pp = self.explorer.path_edit.as_mut().unwrap();
         pp.max_scroll = (n as f32 * popup_row() - list.bottom + list.top).max(0.0);
+        pp.list = list;
         // The wheel glides as every list's does (it jumped here).
         let gliding = crate::motion::glide_step(&mut pp.glide, &mut pp.scroll);
         pp.scroll = pp.scroll.min(pp.max_scroll);
         let (scroll, cursor) = (pp.scroll, pp.cursor);
+        let (thumb, held) = (pp.thumb(), pp.thumb_drag.is_some());
+        // With a scrollbar the rows stop short of it.
+        let row_w = list.right - list.left - if thumb.is_some() { POPUP_GUTTER } else { 0.0 };
         let items: Vec<(usize, PathBuf, bool, Option<shell_icons::Kind>)> =
             pp.shown.iter().enumerate().map(|(k, &i)| (k, pp.entries[i].0.clone(), pp.entries[i].1, pp.icons.get(i).cloned().flatten())).collect();
         let pending = pp.entries.is_empty() && pp.listed.is_some();
@@ -2149,7 +2157,7 @@ impl App {
         }
         let first = (scroll / popup_row()).floor() as usize;
         for (k, path, is_dir, icon) in items.into_iter().skip(first).take(POPUP_ROWS + 1) {
-            let row = rect(list.left, list.top + k as f32 * popup_row() - scroll, list.right - list.left, popup_row());
+            let row = rect(list.left, list.top + k as f32 * popup_row() - scroll, row_w, popup_row());
             self.hits.add(Hit::CrumbPopupRow(k), D2D_RECT_F { top: row.top.max(list.top), bottom: row.bottom.min(list.bottom), ..row });
             let hover = self.fades.hover(Hit::CrumbPopupRow(k), self.hover == Some(Hit::CrumbPopupRow(k)));
             // As a menu's rows: the ghost wash under the pointer or the keys.
@@ -2157,7 +2165,7 @@ impl App {
             if lit > 0.0 {
                 g.fill_round(row, ui::R_SMALL, ui::ghost_fill(raised, lit));
             }
-            let ir = rect(row.left + 8.0, row.top, 18.0, popup_row());
+            let ir = rect(row.left + 11.0, row.top, 18.0, popup_row());
             // Each row's icon as the list shows it (files all had the one placeholder glyph).
             let shell = if path.parent().is_none() {
                 Some(shell_icons::Kind::Path(path.clone()))
@@ -2178,9 +2186,14 @@ impl App {
                 };
                 g.text(&[glyph], &g.fonts.body_icons, ir, rgb(tint), Align::Center);
             }
-            g.text(&wide(&explorer::folder_name(&path)), &g.fonts.body, rect(row.left + 34.0, row.top, row.right - row.left - 40.0, popup_row()), rgb(raised.text), Align::Left);
+            g.text(&wide(&explorer::folder_name(&path)), &g.fonts.body, rect(row.left + 37.0, row.top, row.right - row.left - 43.0, popup_row()), rgb(raised.text), Align::Left);
         }
         g.pop_clip();
+        if let Some((track, top, h)) = thumb {
+            self.hits.add(Hit::CrumbPopupThumb, D2D_RECT_F { right: panel.right, ..track });
+            let lit = self.fades.hover(Hit::CrumbPopupThumb, held || self.hover == Some(Hit::CrumbPopupThumb));
+            ui::scroll_thumb(g, rect(track.right - ui::SCROLL_W, top, ui::SCROLL_W, h), lit);
+        }
 
         // The keys, as chips.
         let fy = panel.bottom - 30.0;

@@ -405,6 +405,7 @@ impl App {
             | Hit::PaneSplitter(_)
             | Hit::CrumbArea
             | Hit::CrumbPopup
+            | Hit::CrumbPopupThumb
             | Hit::ColEdge(_)
             | Hit::ColumnPane(_)
             | Hit::ColumnEdge(_)
