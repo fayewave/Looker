@@ -37,6 +37,7 @@ mod landing;
 mod strip;
 mod input;
 mod keybinds;
+mod filetypes_page;
 mod menus;
 mod menupopup;
 pub(crate) mod multi;
@@ -289,7 +290,7 @@ enum Hit {
     PageClose,
     PageThumb,
     /// A settings row's card (the nth drawn): only for its hover highlight, under the row's own controls.
-    SettingCard(u8),
+    SettingCard(u16),
     Combo(page::Setting),
     Toggle(page::Setting),
     /// Settings > Appearance's text size stepper: its − (0) and + (1).
@@ -320,6 +321,15 @@ enum Hit {
     KeyBox(u8, u8),
     KeyOff(u8, u8),
     KeyReset(u8),
+    /// Settings' File types (filetypes_page.rs): a kind's row (folds it open or shut), a drop-down, the button that puts a
+    /// type back to its kind's, the one that takes an added type off, the box a type is added in and its button (true:
+    /// the one offered by a search that found nothing).
+    FileKind(u8),
+    FileOpener(crate::filetypes::Slot),
+    FileTypeBack(crate::filetypes::Slot),
+    FileTypeRemove(crate::filetypes::Slot),
+    FileTypeBox,
+    FileTypeAdd(bool),
     /// Keybinds' search box at the top of its rows, and its clear button.
     KeyFind,
     KeyFindClear,

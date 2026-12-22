@@ -19,6 +19,7 @@ use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 use super::*;
+use super::filetypes_page::Opens;
 use crate::explorer::{self, ColKind, Collection, Group, History, Kind, Place, Row, SearchField, SideSection, Term, Watcher};
 use crate::motion::Ease;
 use crate::settings::{EXPLORER_MIN, INFO_MAX};
@@ -2809,10 +2810,11 @@ impl App {
         } else if r.is_folder() {
             let place = self.row_place(&r);
             self.explorer_go(place, true);
-        } else if (r.kind == Kind::Other || (!self.view_only && r.kind == Kind::Image && !crate::shellverbs::opens_in_looker(&r.path))) && !r.is_device() && self.explorer.place != Some(Place::RecycleBin) {
+        } else if let Some(with) = (matches!(r.kind, Kind::Other | Kind::Image) && !r.is_device() && self.explorer.place != Some(Place::RecycleBin)).then(|| self.opens_with(&r.path, r.kind == Kind::Image)).filter(|w| !matches!(w, Opens::Looker)) {
             // A file Looker doesn't show opens as in File Explorer: a program runs, a document
             // opens in its app; a shortcut to a folder goes there in Looker. So does one Looker shows whose type
-            // another app is the default for (a .wav set to open in VEIL Transient). The row is picked, the preview left be.
+            // another app is the default for (a .wav set to open in VEIL Transient), or that Settings > File types gives to an
+            // app. The row is picked, the preview left be.
             let e = &mut self.explorer;
             e.cursor = Some(r.path.clone());
             e.anchor = Some(r.path.clone());
@@ -2821,7 +2823,10 @@ impl App {
             match crate::shellverbs::link_target(&r.path).filter(|t| t.is_dir()) {
                 Some(dir) => self.explorer_go(Place::Folder(dir), true),
                 None => {
-                    crate::shellverbs::open_default(self.hwnd, &r.path);
+                    match &with {
+                        Opens::App(a) => self.open_in_app(&r.path, a),
+                        _ => crate::shellverbs::open_default(self.hwnd, &r.path),
+                    }
                     self.explorer.launch = Some((r.path.clone(), std::time::Instant::now()));
                     crate::trace::watch_burst();
                 }
@@ -3550,10 +3555,10 @@ impl App {
         } else if let Some(dir) = p.parent().map(Path::to_path_buf) {
             self.explorer_go(Place::Folder(dir), true);
             self.explorer.came_from = Some(p.clone());
-            if crate::format::is_supported(&p) {
-                self.open_file(p);
-            } else {
-                crate::shellverbs::open_default(self.hwnd, &p);
+            match self.opens_with(&p, crate::format::is_supported(&p)) {
+                Opens::Looker => self.open_file(p),
+                Opens::Windows => crate::shellverbs::open_default(self.hwnd, &p),
+                Opens::App(a) => self.open_in_app(&p, &a),
             }
         }
     }
@@ -6621,7 +6626,7 @@ impl App {
         if !self.filter_menu_open() {
             return;
         }
-        let entries = self.filter_menu_entries();
+        let entries = if matches!(self.menu, Some((super::menus::MenuKind::AppPicker(_), _))) { self.app_picker_entries() } else { self.filter_menu_entries() };
         let bounds = self.menu_bounds();
         let query = !self.filter_menu_text().trim().is_empty();
         let Some(g) = self.gfx.as_ref() else { return };
@@ -6659,8 +6664,9 @@ impl App {
         self.invalidate();
     }
 
+    /// A menu with a search box at its top is open: the filter menu, or File types' list of apps.
     pub(super) fn filter_menu_open(&self) -> bool {
-        matches!(self.menu, Some((super::menus::MenuKind::FilterMenu, _)))
+        matches!(self.menu, Some((super::menus::MenuKind::FilterMenu | super::menus::MenuKind::AppPicker(_), _)))
     }
 
     /// What's typed in the filter menu's search box.
@@ -6675,7 +6681,7 @@ impl App {
 
     /// Where its text box is drawn (`active_field_rect`).
     pub(super) fn filter_menu_field_rect(&self) -> Option<D2D_RECT_F> {
-        self.menu.as_ref().filter(|(k, _)| matches!(k, super::menus::MenuKind::FilterMenu)).and_then(|(_, m)| m.field_rects()).map(|(_, r)| r)
+        self.menu.as_ref().filter(|(k, _)| matches!(k, super::menus::MenuKind::FilterMenu | super::menus::MenuKind::AppPicker(_))).and_then(|(_, m)| m.field_rects()).map(|(_, r)| r)
     }
 
     /// A character typed while the filter menu is open: into its search box. True when the menu took it.

@@ -46,7 +46,7 @@ const NAV_TOP: f32 = 100.0;
 /// How many releases About shows (its "See every release" opens them all).
 const ABOUT_RELEASES: usize = 3;
 /// The sections a search looks through, in the sidebar's order.
-const SEARCHED: [Section; 7] = Section::ALL;
+const SEARCHED: [Section; 8] = Section::ALL;
 /// A row's label and hint stop this far short of the right edge: the room for its control (a drop-down is 200).
 const CONTROL_ROOM: f32 = 224.0;
 /// The slideshow stepper's values, in seconds (a stepper, a drop-down before). A value set
@@ -121,6 +121,8 @@ pub(super) enum Section {
     /// The explorer's own settings.
     Explorer,
     Viewer,
+    /// What each type of file opens with from Looker (filetypes_page.rs).
+    FileTypes,
     Video,
     Appearance,
     /// Every command's key, changeable (keybinds.rs).
@@ -136,13 +138,14 @@ impl Section {
     /// The sidebar's sections (the settings redesign, 2026-12-15: Advanced went into General, What's New into
     /// About).
     /// Explorer second, Viewer under it.
-    pub const ALL: [Section; 7] = [Section::General, Section::Explorer, Section::Viewer, Section::Appearance, Section::Video, Section::Keybinds, Section::About];
+    pub const ALL: [Section; 8] = [Section::General, Section::Explorer, Section::Viewer, Section::FileTypes, Section::Appearance, Section::Video, Section::Keybinds, Section::About];
 
     fn label(self) -> &'static str {
         match self {
             Section::General => "General",
             Section::Explorer => "Explorer",
             Section::Viewer => "Viewer",
+            Section::FileTypes => "File types",
             Section::Video => "Video and audio",
             Section::Appearance => "Appearance",
             Section::Keybinds => "Keybinds",
@@ -157,6 +160,7 @@ impl Section {
             Section::General => "Choose how Looker opens files and what it keeps between sessions.",
             Section::Explorer => "How Looker's own explorer windows open, list and search your files.",
             Section::Viewer => "How photos and other files behave once they're open.",
+            Section::FileTypes => "Choose what opens a file when you double-click it in Looker. Your other apps aren't affected.",
             Section::Video => "Playback, subtitles and sound for videos and music.",
             Section::Appearance => "Pick a theme and set how large text and controls are.",
             Section::Keybinds => "Each command can have two keys. Click a box and press one, or clear it with the ×.",
@@ -170,6 +174,7 @@ impl Section {
             Section::General => 0xE713,
             Section::Explorer => 0xE8B7,
             Section::Viewer => 0xE890,
+            Section::FileTypes => 0xF80D,
             Section::Video => 0xE714,
             Section::Appearance => 0xE790,
             Section::Keybinds => 0xE765,
@@ -206,6 +211,8 @@ pub(super) mod link {
     pub const DVDCSS_REMOVE: u8 = 21;
     /// Keybinds: every one back to its default.
     pub const KEYS_RESET: u8 = 40;
+    /// File types: every type set apart from its kind follows it again.
+    pub const TYPES_RESET: u8 = 41;
     /// About: every release (What's New), and from there back to About.
     pub const WHATS_NEW: u8 = 22;
     pub const BACK: u8 = 23;
@@ -226,6 +233,16 @@ pub(super) struct Page {
     pub(super) key_find: crate::ui::TextField,
     pub(super) key_find_rect: D2D_RECT_F,
     pub(super) on_keys: bool,
+    /// File types (its search box is `key_find`): the box a type is added in, whether it has the keys while `find_focus`,
+    /// why the last one typed was no good; the kinds unfolded (a bit each); the apps of the menu that's open; whether what
+    /// it lists has been looked up ahead.
+    pub(super) add_type: crate::ui::TextField,
+    pub(super) add_rect: D2D_RECT_F,
+    pub(super) on_add: bool,
+    pub(super) add_note: Option<&'static str>,
+    pub(super) kinds_open: u16,
+    pub(super) apps: Vec<crate::shellverbs::App>,
+    pub(super) types_warmed: bool,
     pub(super) mode: Mode,
     pub(super) shown: Ease<1>,
     section: Section,
@@ -302,21 +319,32 @@ impl Page {
             key_find: crate::ui::TextField::new(crate::textedit::TextEdit::new("")),
             key_find_rect: D2D_RECT_F::default(),
             on_keys: false,
+            add_type: crate::ui::TextField::new(crate::textedit::TextEdit::new("")),
+            add_rect: D2D_RECT_F::default(),
+            on_add: false,
+            add_note: None,
+            kinds_open: 0,
+            apps: Vec::new(),
+            types_warmed: false,
         }
     }
 
     /// The search box that has (or last had) the keys: Keybinds' own, or the sidebar's.
     pub(super) fn find_field(&mut self) -> &mut crate::ui::TextField {
-        if self.on_keys { &mut self.key_find } else { &mut self.find }
+        if self.on_add { &mut self.add_type } else if self.on_keys { &mut self.key_find } else { &mut self.find }
     }
 
     pub(super) fn find_field_rect(&self) -> D2D_RECT_F {
-        if self.on_keys { self.key_find_rect } else { self.find_rect }
+        if self.on_add { self.add_rect } else if self.on_keys { self.key_find_rect } else { self.find_rect }
     }
 
-    /// Keybinds' box shows and filters its rows (no search through every section is on).
+    /// Keybinds' box (or File types') shows and filters its rows (no search through every section is on).
     pub(super) fn keys_filtering(&self) -> bool {
-        self.mode == Mode::Settings && self.section == Section::Keybinds && !self.searching()
+        self.mode == Mode::Settings && matches!(self.section, Section::Keybinds | Section::FileTypes) && !self.searching()
+    }
+
+    pub(super) fn on_file_types(&self) -> bool {
+        self.section == Section::FileTypes
     }
 
     /// Settings shows a search's results (the sidebar's box has words in it).
@@ -621,6 +649,18 @@ impl Rows {
         r
     }
 
+    /// A row whose label its page draws itself (it's still found by it): the rect inside its padding.
+    pub(super) fn bare_row(&mut self, g: &Gfx, label: &str) -> D2D_RECT_F {
+        let h = crate::gfx::tsr(ROW_H);
+        if !self.admit(g, label, "") {
+            return self.limbo(h);
+        }
+        let lit = self.lit.get(self.cards.len()).copied().unwrap_or(0.0);
+        let card = self.band(g, h, lit);
+        self.cards.push(card);
+        rect(card.left + ROW_CARD_PAD, card.top, self.w - ROW_CARD_PAD * 2.0, h)
+    }
+
     /// A group's heading over its rows. Returns its line (for a link at its right).
     pub(super) fn heading(&mut self, g: &Gfx, text: &str) -> D2D_RECT_F {
         // A search's results are headed by their sections' names instead (`admit`).
@@ -673,7 +713,7 @@ impl App {
         let inside = |r: &D2D_RECT_F| mx >= r.left && mx < r.right && my >= r.top && my < r.bottom;
         let cards = self.page.as_ref().map(|p| p.cards.clone()).unwrap_or_default();
         let over = if open && self.menu.is_none() && inside(&view) { cards.iter().position(inside) } else { None };
-        let lit = (0..cards.len().min(256)).map(|i| self.fades.hover(Hit::SettingCard(i as u8), over == Some(i))).collect();
+        let lit = (0..cards.len().min(1024)).map(|i| self.fades.hover(Hit::SettingCard(i as u16), over == Some(i))).collect();
         Rows { x, w, y, cards: Vec::new(), lit, prev: None, top: y, section: Section::General, find: None }
     }
 
@@ -681,8 +721,8 @@ impl App {
     /// `hits_at`), so moving onto or off one redraws.
     pub(super) fn keep_cards(&mut self, rows: &mut Rows, hits_at: usize, open: bool) {
         if open {
-            for (i, c) in rows.cards.iter().enumerate().take(256).rev() {
-                self.hits.insert(hits_at, Hit::SettingCard(i as u8), *c);
+            for (i, c) in rows.cards.iter().enumerate().take(1024).rev() {
+                self.hits.insert(hits_at, Hit::SettingCard(i as u16), *c);
             }
         }
         if let Some(p) = &mut self.page {
@@ -797,6 +837,7 @@ impl App {
             Section::Video => self.page_video(g, rows, open),
             Section::Appearance => self.page_appearance(g, rows, open),
             Section::Keybinds => self.page_keybinds(g, rows, shown, open),
+            Section::FileTypes => self.page_filetypes(g, rows, shown, open),
             Section::About => self.page_about(g, rows, open),
             Section::WhatsNew => self.page_whats_new(g, rows, shown, usize::MAX),
         }
@@ -822,17 +863,26 @@ impl App {
         self.focus_find(on, false);
     }
 
-    /// Gives Keybinds' search box the keys.
+    /// Gives Keybinds' (or File types') search box the keys.
     pub(super) fn set_key_find_focus(&mut self) {
         self.focus_find(true, true);
+    }
+
+    /// Gives the keys to the box a file type is added in.
+    pub(super) fn set_add_focus(&mut self) {
+        self.focus_find(true, false);
+        if let Some(p) = &mut self.page {
+            p.on_add = true;
+        }
     }
 
     fn focus_find(&mut self, on: bool, keys: bool) {
         let Some(p) = &mut self.page else { return };
         let keys = on && keys;
-        if p.find_focus != on || p.on_keys != keys {
+        if p.find_focus != on || p.on_keys != keys || p.on_add {
             p.find_focus = on;
             p.on_keys = keys;
+            p.on_add = false;
             self.invalidate();
         }
         if on {
@@ -864,7 +914,9 @@ impl App {
         if unit < 32 || unit == 127 {
             return true;
         }
-        self.find_command();
+        if !self.page.as_ref().is_some_and(|p| p.find_focus && p.on_add) {
+            self.find_command();
+        }
         if let Some(p) = &mut self.page {
             p.find_field().edit.type_unit(unit);
         }
@@ -876,8 +928,17 @@ impl App {
     /// A key while the search box has the keys: Escape clears it, and when it's empty lets it go (the next Escape
     /// closes Settings); the rest edit the text. True when it used the key.
     pub(super) fn find_key(&mut self, vk: VIRTUAL_KEY, shift: bool, ctrl: bool) -> bool {
+        if self.page.as_ref().is_some_and(|p| p.on_add) && vk == VK_RETURN {
+            self.filetypes_add(false);
+            return true;
+        }
         if vk == VK_ESCAPE {
-            if self.page.as_mut().is_some_and(|p| !p.find_field().edit.text().is_empty()) {
+            if self.page.as_mut().is_some_and(|p| p.on_add && !p.add_type.edit.text().is_empty()) {
+                if let Some(p) = &mut self.page {
+                    p.add_type.edit.clear();
+                }
+                self.find_changed();
+            } else if self.page.as_mut().is_some_and(|p| !p.find_field().edit.text().is_empty()) {
                 let keys = self.page.as_ref().is_some_and(|p| p.on_keys);
                 if keys { self.key_find_clear() } else { self.find_clear() }
             } else {
@@ -893,6 +954,11 @@ impl App {
 
     /// The search's words changed: its results start from the top.
     pub(super) fn find_changed(&mut self) {
+        if let Some(p) = self.page.as_mut().filter(|p| p.on_add) {
+            // The add box isn't a search: the page stays where it is.
+            p.add_note = None;
+            return self.invalidate();
+        }
         if let Some(p) = &mut self.page {
             p.target = 0.0;
             p.pos = 0.0;
@@ -928,7 +994,7 @@ impl App {
     }
 
     /// Settings switches to `sec` (at once, ending any search).
-    fn show_section(&mut self, sec: Section) {
+    pub(super) fn show_section(&mut self, sec: Section) {
         // Picking a section ends a search (its results showed every section's).
         let searched = self.page.as_ref().is_some_and(|p| p.searching());
         if let Some(p) = &mut self.page {
@@ -936,6 +1002,9 @@ impl App {
             p.key_find.edit.clear();
             p.find_focus = false;
             p.on_keys = false;
+            p.on_add = false;
+            p.add_type.edit.clear();
+            p.add_note = None;
             p.recording = None;
             p.key_note = None;
         }
@@ -1253,6 +1322,7 @@ impl App {
 
     pub(super) fn page_link(&mut self, i: u8) {
         match i {
+            link::TYPES_RESET => self.confirm_types_reset(),
             link::STORE => {
                 if !shell_open(STORE) {
                     shell_open("https://apps.microsoft.com/detail/9NV130N4C2GZ");
@@ -1411,7 +1481,7 @@ impl App {
         // in it, the accent ring while it has the keys, a clear button once it has words.
         {
             let bx = rect(side.left + 12.0, side.top + 56.0, SIDEBAR_W - 24.0, 32.0);
-            let focused = self.find_focused() && self.page.as_ref().is_some_and(|p| !p.on_keys);
+            let focused = self.find_focused() && self.page.as_ref().is_some_and(|p| !p.on_keys && !p.on_add);
             if open {
                 self.hits.add(Hit::FindBox, bx);
             }

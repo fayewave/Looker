@@ -16,7 +16,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    ASSOC_FILTER_RECOMMENDED, BHID_DataObject, IAssocHandler, IDataTransferManagerInterop, IShellItemArray, OAIF_ALLOW_REGISTRATION,
+    ASSOC_FILTER, ASSOC_FILTER_NONE, ASSOC_FILTER_RECOMMENDED, BHID_DataObject, IAssocHandler, IObjectWithAppUserModelID, IDataTransferManagerInterop, IShellItemArray, OAIF_ALLOW_REGISTRATION,
     OAIF_EXEC, OPENASINFO, SHAssocEnumHandlers, SHCreateShellItemArrayFromIDLists, SHLoadIndirectString, SHOpenWithDialog,
     SHParseDisplayName,
 };
@@ -27,10 +27,11 @@ use windows::core::{HSTRING, Interface, PCWSTR, PWSTR};
 /// One app registered for a file type: its name as Windows shows it, its exe (or, for some packaged apps, a
 /// name) and its icon. Plain data, so it's found on a thread of its own and kept: Windows' enumeration costs
 /// 50-70 ms, too much for a menu opening.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct App {
     pub name: String,
-    exe: String,
+    /// Its exe, or a packaged app's id (`Package_hash!App`).
+    pub exe: String,
     pub icon: Option<crate::shell_icons::Kind>,
 }
 
@@ -111,9 +112,13 @@ pub fn warm(path: &Path) {
 }
 
 fn enumerate(ext: &str) -> Vec<(App, IAssocHandler)> {
+    handlers(ext, ASSOC_FILTER_RECOMMENDED)
+}
+
+fn handlers(ext: &str, which: ASSOC_FILTER) -> Vec<(App, IAssocHandler)> {
     let mut out = Vec::new();
     unsafe {
-        let Ok(list) = SHAssocEnumHandlers(&HSTRING::from(ext), ASSOC_FILTER_RECOMMENDED) else { return out };
+        let Ok(list) = SHAssocEnumHandlers(&HSTRING::from(ext), which) else { return out };
         loop {
             let mut one = [None];
             let mut got = 0u32;
@@ -121,7 +126,13 @@ fn enumerate(ext: &str) -> Vec<(App, IAssocHandler)> {
                 break;
             }
             let Some(handler) = one[0].take() else { break };
-            let exe = handler.GetName().map(|p| take(p)).unwrap_or_default();
+            let mut exe = handler.GetName().map(|p| take(p)).unwrap_or_default();
+            // A packaged app: its id, which stays the same when it updates (its folder doesn't).
+            if !exe.contains('\\') || exe.to_lowercase().contains("\\windowsapps\\") {
+                if let Some(id) = handler.cast::<IObjectWithAppUserModelID>().ok().and_then(|o| o.GetAppID().ok()).map(|p| take(p)).filter(|id| id.contains('!')) {
+                    exe = id;
+                }
+            }
             let name = handler.GetUIName().map(|p| take(p)).unwrap_or_default();
             if name.is_empty() || is_looker(&exe, &name) {
                 continue;
@@ -156,6 +167,180 @@ fn icon_kind(location: &str, index: i32) -> Option<crate::shell_icons::Kind> {
 fn is_looker(exe: &str, name: &str) -> bool {
     let exe = exe.to_lowercase();
     exe.contains("looker-photoviewer") || exe.ends_with("\\looker.exe") || name == "Looker"
+}
+
+// --- An app of the user's choosing (Settings > File types) --------------------------------------------
+
+pub enum Failed {
+    /// The app isn't installed any more.
+    Gone,
+    Other(String),
+}
+
+const APPS_FOLDER: &str = "shell:AppsFolder\\";
+
+fn is_package_id(s: &str) -> bool {
+    s.contains('!') && !s.contains('\\')
+}
+
+/// A packaged app's icon by its id, to be kept: its logo's file moves with every update.
+pub fn lasting_icon(app: &mut App) {
+    if is_package_id(&app.exe) {
+        app.icon = Some(crate::shell_icons::Kind::Shell(format!("{APPS_FOLDER}{}", app.exe)));
+    }
+}
+
+fn is_there(app: &App) -> bool {
+    if is_package_id(&app.exe) {
+        let mut pidl = std::ptr::null_mut();
+        let ok = unsafe { SHParseDisplayName(&HSTRING::from(format!("{APPS_FOLDER}{}", app.exe)), None, &mut pidl, 0, None) }.is_ok() && !pidl.is_null();
+        unsafe { CoTaskMemFree(Some(pidl as _)) };
+        return ok;
+    }
+    !app.exe.contains('\\') || Path::new(&app.exe).is_file()
+}
+
+/// Opens `path` in `app`: as Windows' Open with does when the app is registered for the type, else handed to the
+/// app directly.
+pub fn open_in(hwnd: HWND, path: &Path, app: &App) -> Result<(), Failed> {
+    let ext = extension(path).unwrap_or_default();
+    let couldnt = |e: windows::core::Error| Failed::Other(format!("Couldn't open it in {}: {}", app.name, e.message()));
+    let invoke = |h: &IAssocHandler| -> Result<(), Failed> {
+        let data = data_object(&[path.to_path_buf()]).ok_or_else(|| Failed::Other("Couldn't hand the file over".into()))?;
+        unsafe { h.Invoke(&data) }.map_err(couldnt)
+    };
+    let known = enumerate(&ext);
+    if let Some((_, h)) = known.iter().find(|(a, _)| a.exe.eq_ignore_ascii_case(&app.exe)) {
+        return invoke(h);
+    }
+    let there = is_there(app);
+    if there && is_package_id(&app.exe) {
+        use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance};
+        use windows::Win32::UI::Shell::{ApplicationActivationManager, IApplicationActivationManager, IShellItem, SHCreateItemFromParsingName, SHCreateShellItemArrayFromShellItem};
+        let file = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let go = || unsafe {
+            let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(file.as_os_str()), None)?;
+            let items: IShellItemArray = SHCreateShellItemArrayFromShellItem(&item)?;
+            let manager: IApplicationActivationManager = CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)?;
+            manager.ActivateForFile(&HSTRING::from(app.exe.as_str()), &items, windows::core::w!("open")).map(|_| ())
+        };
+        return go().map_err(couldnt);
+    }
+    if there && app.exe.contains('\\') {
+        run_program(hwnd, app.exe.clone(), format!("\"{}\"", path.display()), path.parent().map(Path::to_path_buf));
+        return Ok(());
+    }
+    // Known by its name alone, or moved by an update.
+    if let Some((_, h)) = known.iter().find(|(a, _)| a.name == app.name) {
+        return invoke(h);
+    }
+    if let Some((_, h)) = handlers(&ext, ASSOC_FILTER_NONE).iter().find(|(a, _)| a.name == app.name) {
+        return invoke(h);
+    }
+    Err(if there { Failed::Other(format!("{} can't open {ext} files", app.name)) } else { Failed::Gone })
+}
+
+/// `apps_for` a type, only if it's been looked up.
+pub fn apps_known(ext: &str) -> Option<Arc<Vec<App>>> {
+    cached(&format!(".{ext}")).map(|(_, a)| a)
+}
+
+/// The app Windows opens a type with, by name; None when it has none.
+pub fn windows_app(ext: &str) -> Option<String> {
+    use windows::Win32::UI::Shell::{ASSOCF_INIT_IGNOREUNKNOWN, ASSOCF_NOTRUNCATE, ASSOCSTR_FRIENDLYAPPNAME, AssocQueryStringW};
+    let mut buf = [0u16; 1024];
+    let mut n = buf.len() as u32;
+    unsafe { AssocQueryStringW(ASSOCF_INIT_IGNOREUNKNOWN | ASSOCF_NOTRUNCATE, ASSOCSTR_FRIENDLYAPPNAME, &HSTRING::from(format!(".{ext}")), PCWSTR::null(), Some(PWSTR(buf.as_mut_ptr())), &mut n) }.ok().ok()?;
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..len])).filter(|s| !s.trim().is_empty())
+}
+
+static INSTALLED: Mutex<Option<(Instant, Arc<Vec<App>>)>> = Mutex::new(None);
+
+/// Every app in the Start menu's list that a file could be handed to, by name. Looked up here unless
+/// `warm_file_types` has lately.
+pub fn installed_apps() -> Arc<Vec<App>> {
+    let mut kept = INSTALLED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, apps)) = kept.as_ref() {
+        if at.elapsed() < FRESH {
+            return apps.clone();
+        }
+    }
+    let apps = Arc::new(list_installed().unwrap_or_default());
+    *kept = Some((Instant::now(), apps.clone()));
+    apps
+}
+
+fn list_installed() -> windows::core::Result<Vec<App>> {
+    use windows::Win32::Foundation::PROPERTYKEY;
+    use windows::Win32::UI::Shell::{BHID_EnumItems, IEnumShellItems, IShellItem, IShellItem2, SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING};
+    // System.Link.TargetParsingPath: a desktop app's exe.
+    const TARGET: PROPERTYKEY = PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0xb9b4b3fc_2b51_4a42_b5d8_324146afcf25), pid: 2 };
+    let mut out: Vec<App> = Vec::new();
+    unsafe {
+        let folder: IShellItem = SHCreateItemFromParsingName(windows::core::w!("shell:AppsFolder"), None)?;
+        let items: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
+        loop {
+            let mut one = [None];
+            let mut got = 0u32;
+            if items.Next(&mut one, Some(&mut got)).is_err() || got == 0 {
+                break;
+            }
+            let Some(item) = one[0].take() else { break };
+            let name = item.GetDisplayName(SIGDN_NORMALDISPLAY).map(|p| take(p)).unwrap_or_default();
+            let id = item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING).map(|p| take(p)).unwrap_or_default();
+            let icon = Some(crate::shell_icons::Kind::Shell(format!("{APPS_FOLDER}{id}")));
+            let exe = if is_package_id(&id) {
+                id
+            } else {
+                // Shortcuts to web pages, help files and uninstallers aren't apps to open a file with.
+                let target = item.cast::<IShellItem2>().and_then(|i| i.GetString(&TARGET)).map(|p| take(p)).unwrap_or_default();
+                if !target.to_lowercase().ends_with(".exe") || !Path::new(&target).is_file() {
+                    continue;
+                }
+                target
+            };
+            if name.is_empty() || name.to_lowercase().contains("uninstall") || is_looker(&exe, &name) || out.iter().any(|a| a.name == name) {
+                continue;
+            }
+            out.push(App { name, exe, icon });
+        }
+    }
+    out.sort_by_key(|a| a.name.to_lowercase());
+    Ok(out)
+}
+
+/// An exe picked by hand as an app, named as Windows names it.
+pub fn app_of_exe(exe: &Path) -> App {
+    let file = HSTRING::from(exe.as_os_str());
+    let name = {
+        use windows::Win32::UI::Shell::{ASSOCF_OPEN_BYEXENAME, ASSOCSTR_FRIENDLYAPPNAME, AssocQueryStringW};
+        let mut buf = [0u16; 512];
+        let mut n = buf.len() as u32;
+        let ok = unsafe { AssocQueryStringW(ASSOCF_OPEN_BYEXENAME, ASSOCSTR_FRIENDLYAPPNAME, &file, PCWSTR::null(), Some(PWSTR(buf.as_mut_ptr())), &mut n) }.is_ok();
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        ok.then(|| String::from_utf16_lossy(&buf[..len])).filter(|s| !s.trim().is_empty())
+    };
+    let name = name.or_else(|| exe.file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_default();
+    App { name, exe: exe.to_string_lossy().into_owned(), icon: Some(crate::shell_icons::Kind::Location(exe.to_string_lossy().into_owned(), 0)) }
+}
+
+/// What the File types page will ask for, looked up on a thread of its own: Windows' names for the types, the apps for
+/// `exts` and the installed apps.
+pub fn warm_file_types(names: Vec<String>, exts: Vec<String>) {
+    warm_type_names(names);
+    let _ = std::thread::Builder::new().name("file-type-apps".into()).spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        }
+        for e in exts {
+            let e = format!(".{e}");
+            if !cached(&e).is_some_and(|(at, _)| at.elapsed() < FRESH) {
+                store(e.clone(), look_up(&e));
+            }
+        }
+        installed_apps();
+    });
 }
 
 /// The shell's data object for these files, as Explorer hands a selection to a verb.

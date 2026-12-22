@@ -29,6 +29,7 @@ mod explorer;
 mod virtualdrop;
 mod file_icons;
 mod fileops;
+mod filetypes;
 mod folder;
 mod folderhandler;
 mod format;

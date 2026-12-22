@@ -1173,6 +1173,11 @@ impl App {
                 }
             }
             (Action::OpenWith(i), MenuKind::Rows(_)) => self.open_with(i as usize, &paths),
+            (Action::FileTypes, MenuKind::Rows(_)) => {
+                if let Some(p) = first {
+                    self.open_file_types(&p);
+                }
+            }
             (Action::ChooseApp, MenuKind::Rows(_)) => {
                 if let Some(p) = first {
                     self.choose_app(&p);

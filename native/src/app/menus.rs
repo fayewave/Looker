@@ -194,6 +194,9 @@ pub(super) enum Action {
     /// One of Windows' own rows (`shellitems.rs`), by its place in the open menu.
     Shell(u16),
     ChooseApp,
+    /// Open with's last row: Settings > File types at this file's type. In its list of apps, a program found on disk.
+    FileTypes,
+    BrowseApp,
     /// Windows' share sheet, and its Print Pictures dialog (photos).
     Share,
     Print,
@@ -709,6 +712,8 @@ impl App {
                     self.set_video_frames(on);
                 }
             }
+            Some(MenuKind::Opener(slot)) => self.opener_action(slot, action),
+            Some(MenuKind::AppPicker(slot)) => self.app_picker_action(slot, action),
             Some(MenuKind::Combo(which)) => {
                 if let Action::Choose(i) = action {
                     self.choose(which, i);
@@ -779,6 +784,12 @@ impl App {
                     self.open_with(i as usize, &[p]);
                 }
             }
+            Action::FileTypes => {
+                if let Some(p) = self.target_path() {
+                    self.open_file_types(&p);
+                }
+            }
+            Action::BrowseApp => {}
             Action::ChooseApp => {
                 if let Some(p) = self.target_path() {
                     self.choose_app(&p);
@@ -879,6 +890,9 @@ pub(super) enum MenuKind {
     Jump(bool, Vec<crate::explorer::Place>),
     /// A Settings drop-down.
     Combo(page::Setting),
+    /// A File types drop-down, and its "Choose an app…" list.
+    Opener(crate::filetypes::Slot),
+    AppPicker(crate::filetypes::Slot),
     /// A recent file on the home page.
     Recent(PathBuf),
     /// A preset's row in a preset page's sidebar, by its place in the list.

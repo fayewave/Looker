@@ -27,7 +27,7 @@ impl App {
         let words: Vec<String> = if rows.searching() {
             Vec::new()
         } else {
-            self.keybind_find_box(g, rows, open);
+            self.section_find_box(g, rows, "Search by command or key", open);
             self.page.as_ref().map(|p| p.key_find.edit.text().to_lowercase().split_whitespace().map(str::to_string).collect()).unwrap_or_default()
         };
         let mut first = true;
@@ -51,8 +51,8 @@ impl App {
     }
 
     /// The search box over the rows: a well with the magnifier, the accent ring while it has the keys, a clear button
-    /// once it has words (as the sidebar's).
-    fn keybind_find_box(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
+    /// once it has words (as the sidebar's). File types has one too, with its own `hint`.
+    pub(super) fn section_find_box(&mut self, g: &Gfx, rows: &mut Rows, hint: &str, open: bool) {
         let t = theme::raised();
         let bx = rect(rows.x, g.snap(rows.y), rows.w, 32.0);
         rows.y = bx.bottom;
@@ -84,7 +84,7 @@ impl App {
         }
         if empty {
             let ph = rect(tr.left + ui::FIELD_PAD + 2.0, bx.top, tr.right - tr.left - ui::FIELD_PAD - 2.0, 32.0);
-            ui::label(g, "Search by command or key", &g.fonts.body, ph, theme::mix(t.placeholder, t.field, 0.35), Align::Left);
+            ui::label(g, hint, &g.fonts.body, ph, theme::mix(t.placeholder, t.field, 0.35), Align::Left);
         }
     }
 

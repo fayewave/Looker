@@ -729,7 +729,7 @@ impl App {
                         Some(Hit::EditCrop(4 | 8)) => IDC_SIZEWE,
                         Some(Hit::EditStraighten | Hit::EditExposure | Hit::EditAdjust(_) | Hit::EditCurve) => IDC_HAND,
                         Some(Hit::SideHeader(_)) => IDC_SIZEALL,
-                        Some(Hit::DialogField | Hit::BatchField(_) | Hit::PaletteField | Hit::MenuField | Hit::FindBox | Hit::KeyFind | Hit::ExplorerFilter | Hit::ExplorerRename | Hit::ExplorerPath | Hit::TextView | Hit::TextField(_) | Hit::InfoField) => IDC_IBEAM,
+                        Some(Hit::DialogField | Hit::BatchField(_) | Hit::PaletteField | Hit::MenuField | Hit::FindBox | Hit::KeyFind | Hit::FileTypeBox | Hit::ExplorerFilter | Hit::ExplorerRename | Hit::ExplorerPath | Hit::TextView | Hit::TextField(_) | Hit::InfoField) => IDC_IBEAM,
                         Some(Hit::Tool(t)) if self.tool_enabled(t) => IDC_HAND,
                         _ if self.text_size_drag.is_some() || self.ui_scale_drag.is_some() || self.slide_drag.is_some() || self.volume_step_drag.is_some() => IDC_SIZEWE,
                         Some(Hit::TextSizeStep(2) | Hit::UiScaleStep(2) | Hit::SlideStep(2) | Hit::VolumeStep(2) | Hit::StyleStep(_, 2)) => IDC_SIZEWE,
@@ -762,6 +762,11 @@ impl App {
                             | Hit::KeyBox(..)
                             | Hit::KeyOff(..)
                             | Hit::KeyReset(_)
+                            | Hit::FileKind(_)
+                            | Hit::FileOpener(_)
+                            | Hit::FileTypeBack(_)
+                            | Hit::FileTypeRemove(_)
+                            | Hit::FileTypeAdd(_)
                             | Hit::PresetRow(..)
                             | Hit::PresetAct(..)
                             | Hit::StyleStep(_, 0 | 1)
@@ -851,7 +856,7 @@ impl App {
                         let reopening = matches!(h, Some(Hit::Tool(Tool::Sort | Tool::More | Tool::Filter))) && !own;
                         // A Settings drop-down pressed again: its menu just closes (it closed and
                         // opened again, the press carrying on to the drop-down).
-                        let own_combo = matches!((h, &self.menu), (Some(Hit::Combo(c)), Some((menus::MenuKind::Combo(m), _))) if c == *m);
+                        let own_combo = matches!((h, &self.menu), (Some(Hit::Combo(c)), Some((menus::MenuKind::Combo(m), _))) if c == *m) || matches!((h, &self.menu), (Some(Hit::FileOpener(c)), Some((menus::MenuKind::Opener(m) | menus::MenuKind::AppPicker(m), _))) if c == *m);
                         self.close_menu();
                         if own_combo || (!reopening && !on_card) {
                             return Some(LRESULT(0));
@@ -888,7 +893,12 @@ impl App {
                                 self.field_press(x, false);
                                 return Some(LRESULT(0));
                             }
-                            Some(Hit::FindClear | Hit::KeyFindClear) => {}
+                            Some(Hit::FileTypeBox) => {
+                                self.set_add_focus();
+                                self.field_press(x, false);
+                                return Some(LRESULT(0));
+                            }
+                            Some(Hit::FindClear | Hit::KeyFindClear | Hit::FileTypeAdd(_)) => {}
                             _ => self.set_find_focus(false),
                         }
                     }
@@ -1199,6 +1209,7 @@ impl App {
                             Some(Hit::Toggle(s)) => self.toggle_setting(s),
                             Some(Hit::PageLink(i)) => self.page_link(i),
                             Some(h @ (Hit::KeyBox(..) | Hit::KeyOff(..) | Hit::KeyReset(_))) => self.keybind_click(h),
+                            Some(h @ (Hit::FileKind(_) | Hit::FileOpener(_) | Hit::FileTypeBack(_) | Hit::FileTypeRemove(_) | Hit::FileTypeAdd(_))) => self.filetypes_click(h),
                             Some(Hit::PresetRow(list, i)) if !reordered => self.preset_row(list, i as usize),
                             Some(Hit::PresetAct(list, a)) => self.preset_act(list, a),
                             Some(Hit::StyleStep(n, k @ (0 | 1))) => self.style_step(n, k),

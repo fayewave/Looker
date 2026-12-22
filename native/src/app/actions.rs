@@ -44,6 +44,7 @@ pub(super) enum DialogKind {
     /// The keys this command is to have, some of them another's; every keybind back to its default (keybinds.rs).
     KeyTaken(Cmd, keys::Keys),
     KeysReset,
+    TypesReset,
     /// Save as default in the Folders and files menu (it replaces every saved view).
     DefaultView,
     /// Rip DVD's dialog, and a message with only OK.
@@ -207,6 +208,9 @@ impl App {
             rows.push(Entry::Separator);
         }
         rows.push(item(Action::ChooseApp, 0xE712, "Choose another app\u{2026}", None, paths.len() == 1));
+        if paths.len() == 1 {
+            rows.extend(Self::file_types_item(first));
+        }
         Some(Entry::Sub(Some(0xE7AC), "Open with".into(), rows))
     }
 
@@ -663,6 +667,7 @@ impl App {
             DialogKind::Reset => self.reset_app(),
             DialogKind::KeyTaken(cmd, keys) => self.keybind_take(cmd, keys),
             DialogKind::KeysReset => self.keys_reset(),
+            DialogKind::TypesReset => self.types_reset(),
             DialogKind::RenamePreset(list, i) => {
                 self.preset_renamed(list, i, &field.unwrap_or_default());
             }

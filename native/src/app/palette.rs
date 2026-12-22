@@ -32,6 +32,7 @@ use super::explorer::{Explorer, FOLDER_TINT, SideTarget};
 use super::menus::{Action, MenuKind};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 
+use super::filetypes_page::Opens;
 use crate::explorer::Place;
 use crate::lens::{Lens, Look, Pose};
 use crate::textedit::TextEdit;
@@ -973,10 +974,13 @@ impl App {
                 self.explorer_commit_fields();
                 self.explorer_crumb(place);
             }
-        } else if r.kind == crate::explorer::Kind::Other || (!self.view_only && r.kind == crate::explorer::Kind::Image && !crate::shellverbs::opens_in_looker(&path)) {
+        } else if let Some(with) = Some(self.opens_with(&path, r.kind == crate::explorer::Kind::Image)).filter(|w| !matches!(w, Opens::Looker)) {
             match crate::shellverbs::link_target(&path).filter(|t| t.is_dir()) {
                 Some(dir) => self.open_found(crate::explorer::row_from(dir, true, 0, 0, 0, 0)),
-                None => crate::shellverbs::open_default(self.hwnd, &path),
+                None => match &with {
+                    Opens::App(a) => self.open_in_app(&path, a),
+                    _ => crate::shellverbs::open_default(self.hwnd, &path),
+                },
             }
         } else if self.view_only {
             self.open(path);

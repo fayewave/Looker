@@ -524,8 +524,15 @@ impl App {
             Hit::PageLink(super::page::link::BACK) => Info::button("Back to About"),
             Hit::FindBox => Info::edit("Search settings", self.page.as_ref().map(|p| p.find.edit.text()).unwrap_or_default()),
             Hit::FindClear => Info::button("Clear the search"),
-            Hit::KeyFind => Info::edit("Search keybinds", self.page.as_ref().map(|p| p.key_find.edit.text()).unwrap_or_default()),
-            Hit::KeyFindClear => Info::button("Clear the keybinds search"),
+            Hit::KeyFind => Info::edit(if self.page.as_ref().is_some_and(|p| p.on_file_types()) { "Search file types" } else { "Search keybinds" }, self.page.as_ref().map(|p| p.key_find.edit.text()).unwrap_or_default()),
+            Hit::KeyFindClear => Info::button("Clear the search of this section"),
+            Hit::FileTypeBox => Info::edit("Add a file type", self.page.as_ref().map(|p| p.add_type.edit.text()).unwrap_or_default()),
+            Hit::FileTypeAdd(_) => Info::button("Add"),
+            Hit::FileOpener(_) => {
+                let (name, value) = self.filetypes_a11y(h)?;
+                Info { value, focusable: true, ..Info::new(UIA_ComboBoxControlTypeId, name) }
+            }
+            Hit::FileKind(_) | Hit::FileTypeBack(_) | Hit::FileTypeRemove(_) => Info::button(self.filetypes_a11y(h)?.0),
             Hit::KeyBox(i, _) | Hit::KeyOff(i, _) | Hit::KeyReset(i) => {
                 let cmd = Cmd::from_index(i)?;
                 match h {

@@ -140,6 +140,7 @@ F809	files	l	Several files
 F80A	case-sensitive	l	Match case
 F80B	step-forward	l	Next frame
 F80C	step-back	l	Previous frame
+F80D	file-cog	l	Settings' File types
 svg	image	l	The welcome's
 svg	film	l
 svg	sun	l
