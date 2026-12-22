@@ -373,6 +373,17 @@ impl App {
     /// A new window with the explorer at `place`; by default where this one's explorer is (as Explorer's Ctrl+N),
     /// else the photo's folder, else This PC.
     pub(super) fn new_window(&mut self, place: Option<Place>) {
+        // Looker started with only a photo's window open, for the first time: the two panes a new user starts with.
+        if place.is_none() && self.view_only {
+            let mut settings = self.explorer_settings();
+            if super::first_panes(&mut settings) {
+                self.settings.welcome_seen = settings.welcome_seen;
+                let placement = self.cascade();
+                let r = placement.rect;
+                settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
+                return self.ask_window(NewWindow { settings, placement, place: None, file: None, viewer: false, after: After::Nothing, rename: None });
+            }
+        }
         let place = place
             .or_else(|| self.explorer.place.clone())
             .or_else(|| self.current_path().and_then(Path::parent).map(|f| Place::Folder(f.to_path_buf())))

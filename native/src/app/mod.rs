@@ -24,7 +24,7 @@ mod explorer;
 mod extract;
 pub(crate) use batchedit::PasteResult;
 pub(crate) use extract::ExtractResult;
-pub(crate) use welcome::SEEN_VIEWER;
+pub(crate) use welcome::{SEEN_VIEWER, first_panes};
 mod explorer_columns;
 mod explorer_ops;
 mod explorer_view;

@@ -74,6 +74,8 @@ pub(super) const FEATURES: [(&str, &str); 4] = [
 pub(super) const DEMO_ASPECT: f32 = 980.0 / 520.0;
 /// A feature's picture is this many ems tall.
 pub(super) const PICTURE_H: f32 = 21.3;
+/// How tall the row with the arrows and the folder is, in ems.
+const CRUMBS: f32 = 2.8;
 
 // The pointer's round, in seconds from its start: over the row, pressed, the window opening, the pointer away, the
 // window closing, the end.
@@ -197,15 +199,20 @@ impl Mock<'_> {
         }
     }
 
-    /// The strip of tabs, `w` wide, with `name`'s in it; its height.
-    fn tabs(&self, x: f32, y: f32, w: f32, name: &str) -> f32 {
+    /// The strip of tabs, `w` wide, with `name`'s in it, and the tab's colour fading out over the `glow` below it; the
+    /// strip's height. The fade starts a little up behind the strip and the tab's foot ends a little down in it, both in
+    /// the tab's own colour: meeting edge to edge between two pixels, they showed a line there.
+    fn tabs(&self, x: f32, y: f32, w: f32, name: &str, glow: f32) -> f32 {
         let (e, h) = (self.em, 2.9 * self.em);
+        const LAP: f32 = 2.0;
+        let fade = rect(x, y + h - LAP, w, glow + LAP);
+        self.g.fill_vgradient(fade, &[(0.0, rgb(TAB)), (2.0 * LAP / (glow + LAP), rgb(TAB)), (1.0, rgb(WIN))]);
         self.g.fill(rect(x, y, w, h), rgb(SIDE));
         let tw = (self.text_w(name, false) + (0.9 + 1.25 + 0.6 + 2.4) * e).min(w * 0.85);
         let tab = rect(x + 0.6 * e, y + 0.5 * e, tw, 2.4 * e);
         // Rounded at the top only: its foot runs under the clip.
-        self.g.push_clip(rect(tab.left, tab.top, tw, 2.4 * e));
-        self.g.fill_round(rect(tab.left, tab.top, tw, 4.0 * e), 0.6 * e, rgb(TAB));
+        self.g.push_clip(rect(tab.left, tab.top, tw, 2.4 * e + LAP));
+        self.g.fill_round(rect(tab.left, tab.top, tw, 5.0 * e), 0.6 * e, rgb(TAB));
         self.g.pop_clip();
         let cy = (tab.top + tab.bottom) / 2.0;
         self.thumb(Kind::Folder, tab.left + (0.9 + 0.625) * e, cy, 1.25, 1.0);
@@ -216,8 +223,7 @@ impl Mock<'_> {
 
     /// The arrows and the folder shown (`above` before it); its height.
     fn crumbs(&self, x: f32, y: f32, w: f32, above: &str, name: &str) -> f32 {
-        let (e, h) = (self.em, 2.8 * self.em);
-        self.g.fill_vgradient(rect(x, y, w, h), &[(0.0, rgb(TAB)), (1.0, rgb(WIN))]);
+        let (e, h) = (self.em, CRUMBS * self.em);
         let cy = y + h / 2.0;
         let mut cx = x + 1.0 * e;
         for glyph in [BACK, FORWARD, UP] {
@@ -292,7 +298,7 @@ impl Mock<'_> {
                 self.text(name, 1.0, false, rect(n.left + 2.4 * e, n.top, n.right - n.left - 2.4 * e, 2.26 * e), TEXT, Align::Left);
             }
             let (x, w) = (r.left + side, r.right - r.left - side);
-            let mut y = r.top + self.tabs(x, r.top, w, "Holiday");
+            let mut y = r.top + self.tabs(x, r.top, w, "Holiday", CRUMBS * e);
             y += self.crumbs(x, y, w, "Pictures", "Holiday");
             g.fill(rect(x, r.top, 1.0, r.bottom - r.top), rgb(0x2A2C38));
             self.window_buttons(r.right, r.top + 0.2 * e);
@@ -427,7 +433,8 @@ impl Mock<'_> {
             g.fill(win, rgb(WIN));
             match i {
                 0 => {
-                    let y = y + self.tabs(x, y, w, "This PC");
+                    // The fade runs on past the search box.
+                    let y = y + self.tabs(x, y, w, "This PC", 4.6 * e);
                     let q = rect(x + 0.7 * e, y + 0.8 * e, w - 1.4 * e, 2.7 * e);
                     g.fill_round(q, 0.6 * e, rgb(0x15161F));
                     g.outline_round(q, 0.6 * e, rgb(0x3A3E55), 1.0);
@@ -437,7 +444,7 @@ impl Mock<'_> {
                 }
                 1 => {
                     let half = (w / 2.0).round();
-                    let y = y + self.tabs(x, y, half, "Holiday");
+                    let y = y + self.tabs(x, y, half, "Holiday", CRUMBS * e);
                     let y = y + self.crumbs(x, y, half, "", "Holiday");
                     self.rows(x, y, half, &[(photo(TREE), "Autumn tree.jpeg", ""), (photo(COAST), "Coast at dusk.jpeg", ""), (PDF, "House plans.pdf", ""), (photo(ROCKS), "Red rocks.jpeg", "")], true);
                     self.photo(TREE, rect(x + half, r.top, w - half, h));
@@ -449,7 +456,7 @@ impl Mock<'_> {
                     let left: &[(Kind, &str, &str)] = &[(photo(TREE), "Autumn tree.jpeg", ""), (photo(COAST), "Coast at dusk.jpeg", ""), (photo(ROCKS), "Red rocks.jpeg", ""), (PDF, "House plans.pdf", "")];
                     let right: &[(Kind, &str, &str)] = &[(Kind::Folder, "2025", ""), (Kind::Folder, "2026", ""), (Kind::Folder, "Videos", ""), (Kind::Folder, "Documents", "")];
                     for (x, w, name, files) in [(x, half, "Holiday", left), (x + half, w - half, "Backup", right)] {
-                        let y = y + self.tabs(x, y, w, name);
+                        let y = y + self.tabs(x, y, w, name, CRUMBS * e);
                         let y = y + self.crumbs(x, y, w, "", name);
                         self.rows(x, y, w, files, false);
                     }

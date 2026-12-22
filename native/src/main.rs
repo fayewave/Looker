@@ -147,7 +147,10 @@ fn main() {
     // The sidebar's drives, known folders and cloud folders, read while the window is made (explorer.rs).
     explorer::prefetch_places();
     // A file opened from Windows opens in a Looker View window: the viewer windows' placement and panels.
-    let settings = if path.is_some() { loaded.as_viewer() } else { loaded };
+    let mut settings = if path.is_some() { loaded.as_viewer() } else { loaded };
+    if path.is_none() {
+        app::first_panes(&mut settings);
+    }
     explorer::set_show_hidden(settings.explorer_hidden);
     index::set_enabled(settings.search_index);
     gfx::preset_text_scale(settings.text_scale);

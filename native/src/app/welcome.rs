@@ -40,6 +40,33 @@ pub(crate) const SEEN_EXPLORER: u8 = 2;
 /// With neither: shown again because someone asked (Settings > About, or Reset Looker). The folders switch then
 /// starts as they have it.
 pub(crate) const AGAIN: u8 = 4;
+/// A new user's first window was a photo's: their first explorer window is still to come (`first_panes`).
+const NEW_PANES: u8 = 8;
+
+/// A new user's first explorer window has two panes side by side, This PC on the left and Pictures on the right.
+///  Never over tabs someone already has. True when it set them.
+pub(crate) fn first_panes(s: &mut Settings) -> bool {
+    if !panes_due(s) {
+        return false;
+    }
+    use crate::explorer::{Place, known_places, place_key};
+    let Some(pictures) = known_places().into_iter().find(|(n, _, _)| n == "Pictures").map(|(_, p, _)| p) else { return false };
+    s.welcome_seen &= !NEW_PANES;
+    s.tabs = vec![place_key(&Place::Computer)];
+    s.tab_active = 0;
+    s.tabs2 = vec![place_key(&Place::Folder(pictures))];
+    s.tab_active2 = 0;
+    s.pane_tree = "H0.500(*,*)".into();
+    s.split = 1;
+    s.split_share = 0.5;
+    s.pane_focus = 0;
+    true
+}
+
+fn panes_due(s: &Settings) -> bool {
+    let new = s.welcome_seen & (SEEN_VIEWER | SEEN_EXPLORER) == 0 || s.welcome_seen & NEW_PANES != 0;
+    new && s.tabs.is_empty() && s.tabs2.is_empty()
+}
 
 /// The welcome has shown since Looker started: only one window has it.
 static SHOWN: AtomicBool = AtomicBool::new(false);
@@ -464,15 +491,15 @@ impl Welcome {
     }
 
     /// One of Lucide's icons (`lucide::markup`), `dips` square, stroked in `colour`.
-    fn icon(&mut self, g: &Gfx, name: &str, dips: f32, colour: u32) -> Option<ID2D1Bitmap1> {
+    fn icon(&mut self, g: &Gfx, name: &str, dips: f32, stroke: f32, colour: u32) -> Option<ID2D1Bitmap1> {
         self.check_dpi(g);
         let n = (dips * g.dpi / 96.0).round().max(1.0) as u32;
-        let key = format!("i:{name}:{n}:{colour:06X}");
+        let key = format!("i:{name}:{n}:{stroke}:{colour:06X}");
         self.art
             .entry(key)
             .or_insert_with(|| {
                 let svg = format!(
-                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#{colour:06X}\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\">{}</svg>",
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#{colour:06X}\" stroke-width=\"{stroke}\" stroke-linecap=\"round\" stroke-linejoin=\"round\">{}</svg>",
                     crate::lucide::markup(name)
                 );
                 svg_raster(g, &svg, n, n)
@@ -573,7 +600,8 @@ impl App {
         };
         self.welcome = Some(Welcome::new(flow, (box_w as f32 * 1.1) as u32, on, real, !first));
         // Once: seen as soon as it shows, so Looker closed half way through doesn't bring it back.
-        self.settings.welcome_seen = SEEN_VIEWER | SEEN_EXPLORER;
+        let panes_later = first && self.view_only;
+        self.settings.welcome_seen = SEEN_VIEWER | SEEN_EXPLORER | if panes_later { NEW_PANES } else { 0 };
         if std::env::var_os("LOOKER_WELCOME").is_none() {
             settings::save(&self.settings);
         }
@@ -1102,8 +1130,18 @@ impl App {
         // Side by side, or the names over the window in a narrow one.
         let two = cw >= 760.0;
         let gap = if two { 40.0 } else { 28.0 };
-        let lw = if two { ((cw - gap) * 0.3).floor() } else { cw };
-        let em = clampf(13.0, w * 0.016, 20.0);
+        // The pictures are a little smaller than the page has room for, and the list and picture
+        // together are centred.
+        const SMALLER: f32 = 0.92;
+        let (lw, pw) = if two {
+            let lw = ((cw - gap) * 0.3).floor();
+            (lw, ((cw - gap - lw) * SMALLER).round())
+        } else {
+            let pw = (cw * SMALLER).round();
+            (pw, pw)
+        };
+        let x0 = (x0 + (cw - if two { lw + gap + pw } else { pw }) / 2.0).round();
+        let em = clampf(13.0, w * 0.016 * SMALLER, 20.0 * SMALLER);
         let ph = (mock::PICTURE_H * em).round();
         let name_f = font(g, 600, clampf(17.0, w * 0.0185, 22.0), 1.25);
         let what_f = font(g, 400, 15.0, 1.45);
@@ -1155,9 +1193,8 @@ impl App {
         }
         pop_el(g, prev);
         // It ends as far from the window's right edge as the list starts from its left.
-        let edge = x0 + cw;
         let left = if two { x0 + lw + gap } else { x0 };
-        let r = rect(left, if two { y0 + (total - ph) / 2.0 } else { y0 + list_h + gap }, edge - left, ph);
+        let r = rect(left, if two { y0 + (total - ph) / 2.0 } else { y0 + list_h + gap }, pw, ph);
         let (ra, rdy) = rise(since, 0.28);
         let prev = push_el(g, ra, rdy);
         let (mark, word) = (wl.mark(g, 18.0, TEXT, 0), None);
@@ -1290,8 +1327,15 @@ impl App {
         let (ra, rdy) = rise(since, 0.35);
         let prev = push_el(g, ra, rdy);
         for ((yes, bold, rest), lh) in checks.iter().zip(&lines) {
-            if let Some(ic) = wl.icon(g, if *yes { "circle-check" } else { "circle-alert" }, 18.0, if *yes { OK } else { DIM }) {
-                blit(g, &ic, g.snap(x), g.snap(y + 2.0), 1.0);
+            // A solid disc in the folders switch's green, the tick large in it.
+            let disc = rect(g.snap(x), g.snap(y + 1.0), 20.0, 20.0);
+            if *yes {
+                g.fill_round(disc, 10.0, rgb(OK_TRACK));
+                if let Some(ic) = wl.icon(g, "check", 14.0, 3.2, 0xFFFFFF) {
+                    blit(g, &ic, disc.left + 3.0, disc.top + 3.0, 1.0);
+                }
+            } else if let Some(ic) = wl.icon(g, "circle-alert", 20.0, 1.8, DIM) {
+                blit(g, &ic, disc.left, disc.top, 1.0);
             }
             rich_line(g, bold, rest, &li_b, &li, rect(x + 28.0, y, bw + 2.0, lh + 4.0));
             y += lh + 12.0;
@@ -1383,6 +1427,20 @@ mod tests {
 
     /// New users see all of it in any window; the free viewer's users the explorer's pages, in an explorer window only;
     /// Looker Pro's users nothing.
+    #[test]
+    fn who_starts_with_two_panes() {
+        let s = |seen: u8, tabs: &[&str]| Settings { welcome_seen: seen, tabs: tabs.iter().map(|t| t.to_string()).collect(), ..Settings::default() };
+        assert!(panes_due(&s(0, &[])));
+        // Their first window was a photo's; Reset Looker.
+        assert!(panes_due(&s(SEEN_VIEWER | SEEN_EXPLORER | NEW_PANES, &[])));
+        assert!(panes_due(&s(AGAIN, &[])));
+        // Someone with tabs, whatever they've seen; people who had Looker before.
+        assert!(!panes_due(&s(0, &["C:"])));
+        assert!(!panes_due(&s(AGAIN, &["C:"])));
+        assert!(!panes_due(&s(SEEN_VIEWER, &[])));
+        assert!(!panes_due(&s(SEEN_VIEWER | SEEN_EXPLORER, &[])));
+    }
+
     #[test]
     fn who_sees_which_pages() {
         for viewer in [false, true] {
