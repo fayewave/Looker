@@ -546,7 +546,7 @@ impl App {
         self.filter_field = Some(Box::new(crate::ui::TextField::new(crate::textedit::TextEdit::new(""))));
         let e = self.app_picker_entries();
         let Some(g) = &self.gfx else { return };
-        self.menu = Some((MenuKind::AppPicker(slot), ui::Menu::below(g, e, r, self.menu_bounds())));
+        self.menu = Some((MenuKind::AppPicker(slot), ui::Menu::below_at_most(g, e, r, self.menu_bounds(), 14.0)));
         self.restart_caret();
         self.hide_tooltip();
         self.invalidate();

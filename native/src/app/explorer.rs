@@ -6656,9 +6656,8 @@ impl App {
             }
             if searched {
                 m.cursor = if query { m.entries.iter().position(|e| matches!(e, crate::ui::Entry::Item(it) if it.enabled)) } else { None };
-                if let Some(c) = m.cursor {
-                    m.reveal(c);
-                }
+                // The top, where the box is and the first thing found with it.
+                m.reveal(0);
             }
         }
         self.invalidate();

@@ -1576,6 +1576,8 @@ pub struct Menu<A> {
     /// Taller than the window: how tall it's drawn, and how far its rows are scrolled (the wheel, the keyboard's
     /// cursor). Windows' own rows (`shellmenu`) made the explorer's menus that long.
     max_h: Option<f32>,
+    /// The tallest it may be however tall the screen is (`below_at_most`).
+    most: f32,
     /// Where its rows are scrolled to; drawn easing there from `scroll_from` since `scroll_at` (the one curve).
     pub scroll: f32,
     scroll_from: f32,
@@ -1627,7 +1629,7 @@ impl<A: Copy> Menu<A> {
     }
 
     fn make(entries: Vec<Entry<A>>, x: f32, y: f32, width: f32, origin: (f32, f32)) -> Menu<A> {
-        Menu { entries, x, y, width, cursor: None, origin, opened: Instant::now(), sub: None, closing: None, sub_out: None, max_h: None, scroll: 0.0, scroll_from: 0.0, scroll_at: None }
+        Menu { entries, x, y, width, cursor: None, origin, opened: Instant::now(), sub: None, closing: None, sub_out: None, max_h: None, most: f32::INFINITY, scroll: 0.0, scroll_from: 0.0, scroll_at: None }
     }
 
     /// Caps it at `room` tall (scrolling the rest).
@@ -1787,13 +1789,13 @@ impl<A: Copy> Menu<A> {
         // Where it is, if there's room below for ten rows or all of it: the new rows run on down and scroll, and
         // nothing already there moves from under the pointer. Else nudged up, as tall as the window allows.
         let content = Self::height_of(&self.entries);
-        let below = bounds.bottom - 4.0 - self.y;
+        let below = (bounds.bottom - 4.0 - self.y).min(self.most);
         if content <= below {
             self.max_h = None;
         } else if below >= content.min(menu_row() * 10.0) {
             self.max_h = Some(below);
         } else {
-            let room = menu_room(bounds);
+            let room = menu_room(bounds).min(self.most);
             self.max_h = (content > room).then_some(room);
             self.y = (bounds.bottom - 4.0 - self.height()).max(bounds.top + 4.0);
         }
@@ -1835,8 +1837,14 @@ impl<A: Copy> Menu<A> {
     /// A menu hanging 4 DIPs below `anchor` (a drop-down, the sort button), at least as wide as it; above it
     /// when there's no room below.
     pub fn below(g: &Gfx, entries: Vec<Entry<A>>, anchor: D2D_RECT_F, bounds: D2D_RECT_F) -> Menu<A> {
+        Self::below_at_most(g, entries, anchor, bounds, f32::INFINITY)
+    }
+
+    /// `below`, never taller than `rows` rows: a long list (File types' apps) scrolls instead of filling the screen.
+    pub fn below_at_most(g: &Gfx, entries: Vec<Entry<A>>, anchor: D2D_RECT_F, bounds: D2D_RECT_F, rows: f32) -> Menu<A> {
         let width = Self::natural_width(g, &entries).max((anchor.right - anchor.left).ceil());
-        let room = menu_room(bounds);
+        let most = rows * menu_row();
+        let room = menu_room(bounds).min(most);
         let h = Self::height_of(&entries).min(room);
         let (mut x, mut ox) = (anchor.left, anchor.left);
         if x + width > bounds.right - 4.0 {
@@ -1849,7 +1857,9 @@ impl<A: Copy> Menu<A> {
             (anchor.bottom + 4.0, anchor.bottom + 4.0)
         };
         let y = y.min(bounds.bottom - 4.0 - h).max(bounds.top + 4.0);
-        Self::make(entries, x, y, width, (ox, oy.clamp(y, y + h))).capped(room)
+        let mut m = Self::make(entries, x, y, width, (ox, oy.clamp(y, y + h))).capped(room);
+        m.most = most;
+        m
     }
 
     fn height_of(entries: &[Entry<A>]) -> f32 {

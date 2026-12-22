@@ -1,3 +1,6 @@
+3.1.317.0 2026-12-22
+- Various bug fixes.
+
 3.1.316.0 2026-12-22
 - Settings has a new File types section, where you choose what opens a file when you double-click it in Looker: Looker, the Windows default or any app on your PC. You can set a whole kind, such as audio, or a single type.
 - Right-click a file and pick Open with > Change what opens these files to go straight to its type.
