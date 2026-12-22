@@ -256,10 +256,11 @@ const MIDNIGHT_INK: u32 = 0x96AFFF;
 const CONTROL_DARK: [f32; 3] = [0.11, 0.17, 0.23];
 const CONTROL_LIGHT: [f32; 3] = [0.09, 0.14, 0.19];
 const CONTROL_MIDNIGHT: [f32; 3] = [0.14, 0.21, 0.28];
-/// A text box's well, at rest (hover adds `FIELD_HOVER`).
-const FIELD_DARK: f32 = 0.10;
-const FIELD_LIGHT: f32 = 0.06;
-const FIELD_HOVER: f32 = 0.03;
+/// A text box's well: black over what it sits on, darker than it in every theme (it was a wash of the
+/// ink, lighter than the surface on the dark themes). Hover takes `FIELD_HOVER` off the dark ones, adds it on the light.
+const FIELD_DARK: f32 = 0.55;
+const FIELD_LIGHT: f32 = 0.09;
+const FIELD_HOVER: [f32; 2] = [-0.12, 0.03];
 /// A switch's or slider's track while off.
 const TRACK_DARK: f32 = 0.30;
 const TRACK_LIGHT: f32 = 0.32;
@@ -307,7 +308,7 @@ pub fn on_ink(t: &Theme) -> D2D1_COLOR_F {
 
 /// A text box's well, `hover` 0..1.
 pub fn field_fill(t: &Theme, hover: f32) -> D2D1_COLOR_F {
-    rgba(control_ink(t), if t.dark { FIELD_DARK } else { FIELD_LIGHT } + FIELD_HOVER * hover)
+    rgba(0x000000, if t.dark { FIELD_DARK + FIELD_HOVER[0] * hover } else { FIELD_LIGHT + FIELD_HOVER[1] * hover })
 }
 
 /// A switch's or slider's track while off, `hover` 0..1.
@@ -328,6 +329,13 @@ pub fn field_ring(g: &Gfx, r: D2D_RECT_F, radius: f32, k: f32) {
         let inner = rect(r.left + w / 2.0, r.top + w / 2.0, r.right - r.left - w, r.bottom - r.top - w);
         g.outline_round(inner, radius - w / 2.0, rgba(theme::t().accent, k), w);
     }
+}
+
+/// A text box's ring while it has the keys: the breadcrumb popup's path, dialogs, every boxed `TextField`
+/// (`field_ring` looked thick there). A crisp pixel at the edge and a faint quarter inside it: at one pixel flat
+/// the corners came out jagged, with nothing to blend each step of the curve.
+pub fn field_line(g: &Gfx, r: D2D_RECT_F, radius: f32) {
+    g.outline_round(r, radius, rgb(theme::t().accent), 1.25);
 }
 
 /// Every control's corner radius: buttons, groups, the focus ring round a button, text boxes (the explorer's filter
@@ -1295,7 +1303,9 @@ impl TextField {
     pub fn draw(&mut self, g: &Gfx, r: D2D_RECT_F, t: &Theme, focused: bool, hover: f32, clear: Option<(D2D_RECT_F, State)>) -> Option<D2D_RECT_F> {
         // A well with no edge; the accent ring while it has the keys (the controls audit).
         g.fill_round(r, CONTROL_R, field_fill(t, if focused { 0.0 } else { hover }));
-        field_ring(g, r, CONTROL_R, if focused { 1.0 } else { 0.0 });
+        if focused {
+            field_line(g, r, CONTROL_R);
+        }
         self.draw_text(g, r, t, focused, clear)
     }
 

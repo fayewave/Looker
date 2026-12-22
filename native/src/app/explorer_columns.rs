@@ -834,7 +834,8 @@ impl App {
                 self.hits.add(Hit::ExplorerRename, fr);
                 let focused_field = self.explorer.field == Some(super::explorer::EField::Rename);
                 if let Some((_, f)) = self.explorer.rename.as_mut() {
-                    let caret = f.draw(g, fr, theme::t(), focused_field, 0.0, None);
+                    // No box: the name's own row or cell, with the selection and caret in it.
+                    let caret = f.draw_text(g, fr, theme::t(), focused_field, None);
                     if focused_field {
                         self.caret_rect = caret;
                     }

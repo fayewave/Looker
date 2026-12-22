@@ -469,10 +469,20 @@ impl App {
                 // Beside an icon (not under one) its text starts where the name was.
                 let pad = if matches!(layout, Layout::Icons(_)) { 2.0 } else { crate::ui::FIELD_PAD };
                 let fr = rect(name_r.left - pad, name_r.top + if matches!(layout, Layout::Icons(_)) { 0.0 } else { (name_r.bottom - name_r.top - 22.0) / 2.0 }, name_r.right - name_r.left + pad + 2.0, 22.0);
+                // Under an icon the name stays centred as it's typed, starting where it was (while it fits).
+                let fr = match (layout, self.explorer.rename.as_ref()) {
+                    (Layout::Icons(_), Some((_, f))) => {
+                        let w = g.measure(f.edit.units(), &g.fonts.body);
+                        let left = g.snap((name_r.left + name_r.right - w) / 2.0) - crate::ui::FIELD_PAD;
+                        D2D_RECT_F { left: left.max(fr.left), ..fr }
+                    }
+                    _ => fr,
+                };
                 self.hits.add(Hit::ExplorerRename, fr);
                 let focused_field = self.explorer.field == Some(EField::Rename);
                 if let Some((_, f)) = self.explorer.rename.as_mut() {
-                    let caret = f.draw(g, fr, theme::t(), focused_field, 0.0, None);
+                    // No box: the name's own row or cell, with the selection and caret in it.
+                    let caret = f.draw_text(g, fr, theme::t(), focused_field, None);
                     if focused_field {
                         self.caret_rect = caret;
                     }

@@ -1108,7 +1108,8 @@ impl App {
                     self.hits.add(Hit::ExplorerRename, fr);
                     let focused_field = self.explorer.field == Some(EField::Rename);
                     if let Some((_, f)) = self.explorer.rename.as_mut() {
-                        let caret = f.draw(g, fr, theme::t(), focused_field, 0.0, None);
+                        // No box: the name's own row or cell, with the selection and caret in it.
+                        let caret = f.draw_text(g, fr, theme::t(), focused_field, None);
                         if focused_field {
                             self.caret_rect = caret;
                         }
@@ -2110,10 +2111,8 @@ impl App {
         self.hits.add(Hit::ExplorerPath, fr);
         let focused = self.explorer.field == Some(EField::Path);
         g.fill_round(fr, ui::CONTROL_R, ui::field_fill(raised, 0.0));
-        // One crisp pixel: `field_ring`'s soft edges, faint on the command bar's dark search box, read as a thicker line on
-        // this lighter fill.
         if focused {
-            ui::stroke(g, fr, ui::CONTROL_R, rgb(theme::t().accent));
+            ui::field_line(g, fr, ui::CONTROL_R);
         }
         // As far in from the box's side as it is from its top and bottom ("far to the left"); the rows'
         // icons and names line up under it and the path.
