@@ -23,7 +23,6 @@ fn keybind_matches(cmd: Cmd, words: &[String]) -> bool {
 
 impl App {
     pub(super) fn page_keybinds(&mut self, g: &Gfx, rows: &mut Rows, view: D2D_RECT_F, open: bool) {
-        let pro = crate::licence::pro();
         // Its own search box at the top, not in a search through every section.
         let words: Vec<String> = if rows.searching() {
             Vec::new()
@@ -33,7 +32,7 @@ impl App {
         };
         let mut first = true;
         for group in Group::ALL {
-            let cmds: Vec<Cmd> = ALL.iter().filter(|d| d.group == group && (pro || !d.cmd.pro()) && keybind_matches(d.cmd, &words)).map(|d| d.cmd).collect();
+            let cmds: Vec<Cmd> = ALL.iter().filter(|d| d.group == group && keybind_matches(d.cmd, &words)).map(|d| d.cmd).collect();
             if cmds.is_empty() {
                 continue;
             }
@@ -251,11 +250,9 @@ impl App {
         self.open_dialog_ui(actions::DialogKind::KeyTaken(cmd, keys), ui::Dialog::new(format!("Use {k} for \u{201C}{}\u{201D}?", cmd.label()), body, buttons, 0, true));
     }
 
-    /// The commands that would lose a key to `cmd`. (Free Looker doesn't list the explorer's commands, so it doesn't ask
-    /// about their keys either.)
+    /// The commands that would lose a key to `cmd`.
     fn keybind_losers(cmd: Cmd, keys: Keys) -> Vec<Cmd> {
-        let pro = crate::licence::pro();
-        crate::keys::clashes(cmd, keys).into_iter().filter(|c| pro || !c.pro()).collect()
+        crate::keys::clashes(cmd, keys)
     }
 
     /// The dialog's "Use it here".

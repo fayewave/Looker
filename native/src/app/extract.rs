@@ -4,7 +4,7 @@
 //! left (rip.rs's, stacked above a rip's) shows how far, with Cancel. An archive holding just one folder of its
 //! own name is unpacked without it, so "photos.zip" doesn't become "photos\photos".
 //!
-//! Compress to ▸ ZIP file / 7z file (Looker Pro, 3.1.14.0) is the other way: the rows picked into a new archive
+//! Compress to ▸ ZIP file / 7z file (3.1.14.0) is the other way: the rows picked into a new archive
 //! beside them (one item: named after it; several: after their folder), written on a file-op thread in Looker
 //! itself (it only reads the user's own files, nothing to parse: no decode host) under the same pill, then picked
 //! with its name ready to type, as Explorer's "Compress to" does.
@@ -187,10 +187,6 @@ impl App {
 
     /// The row menu's Compress to: `paths` into a new archive of `kind` in their folder.
     pub(super) fn compress(&mut self, paths: Vec<PathBuf>, kind: arc::NewKind) {
-        if !crate::licence::pro() {
-            self.offer_pro("Compressing files into a zip or 7z");
-            return;
-        }
         let paths: Vec<PathBuf> = paths.into_iter().filter(|p| !fileops::is_shell_name(p)).collect();
         if self.extracting.is_some() || paths.is_empty() {
             return;
@@ -255,7 +251,6 @@ impl App {
         let free = self.extracting.is_none();
         let row = |t: Target| {
             Entry::Item(MenuItem {
-                locked: false,
                 icon: None,
                 tint: None,
                 action: Action::Convert(t),

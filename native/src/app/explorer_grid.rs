@@ -170,10 +170,6 @@ impl App {
         if to == at {
             return;
         }
-        // Free Looker has Details, List and Small icons only (the grid views are Looker Pro's).
-        if matches!(explorer::ZOOM[to], Zoom::View(l) if l.is_grid()) && !crate::licence::pro() {
-            return;
-        }
         // What's drawn now, to fade out under the new view (from where a step still easing has got to).
         let (from, from_h) = (self.explorer.look.layout, self.explorer.look.height);
         let (from_scroll, _) = self.explorer.scroll_now();
@@ -209,8 +205,7 @@ impl App {
     fn draw_files(&mut self, g: &Gfx, body: D2D_RECT_F) -> bool {
         if self.columns_on() {
             self.draw_columns(g, body)
-        } else if self.explorer.look.layout.is_grid() && crate::licence::pro() {
-            // (A grid view kept from Looker Pro draws as Details in free Looker.)
+        } else if self.explorer.look.layout.is_grid() {
             self.draw_grid(g, body)
         } else {
             self.draw_list(g, body)

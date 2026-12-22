@@ -1,15 +1,13 @@
-//! The welcome: full-window pages over everything, shown once to a new user (Looker: three pages) and when Looker
-//! Pro comes on (four pages, the folders question among them). The design is the mockup the author approved on
-//! 2026-11-20 (brand/mockups/welcome, `welcome.src.html`): one of their three photos behind each page, crossfading and
-//! slowly settling, under a dark scrim; Looker's Black theme in its Blue accent whatever the theme is; the pages
-//! slide up and fade, their parts rising in one after another on the ease-out curve; Pro's letters lit by Settings'
-//! beam (beam.rs). It fills the Looker window, not the screen (2026-11-20; it went full screen until
-//! 3.1.21.0), with Windows' buttons and a draggable title row of its own (`welcome_chrome`, `WM_NCHITTEST`).
+//! The welcome: full-window pages over everything, shown once. the author designed the pages on 2026-12-22 : one of their three photos behind each page, crossfading and slowly settling, under a dark
+//! scrim; Looker's Black theme in its Blue accent whatever the theme is; the pages slide up and fade, their parts
+//! rising in one after another on the ease-out curve. The Looker windows on them are drawn (welcomemock.rs). It fills
+//! the Looker window, not the screen, with Windows' buttons and a draggable title row of its own
+//! (`welcome_chrome`, `WM_NCHITTEST`).
 //!
-//! When: once for everyone, new users and those who had Looker before it (a settings file without
-//! a `welcome=` line has seen nothing): Looker's pages, or Pro's for someone with Pro; marked seen the moment it
-//! shows. Pro's also show on the launch its activation reopens (`pro::welcome_layout` calls `pro_came_on`). Test
-//! runs (`LOOKER_NEW_INSTANCE`) never show it unless `LOOKER_WELCOME=free|pro` asks (and nothing is saved then).
+//! When (`flow_for`): a new user sees all five pages in their first window. Someone who had the free viewer from
+//! before Looker's explorer was everyone's sees the explorer's three once, in their first explorer window, with "Open
+//! folders with Looker" as they have it. Someone who had Looker Pro sees nothing. Marked seen the moment it shows. Test
+//! runs (`LOOKER_NEW_INSTANCE`) never show it unless `LOOKER_WELCOME=new|existing` asks (and nothing is saved then).
 //!
 //! It takes every pointer and key message first (`welcome_message`), as edit mode does, and while it covers the
 //! window `render` draws nothing else (`render_welcome`).
@@ -25,61 +23,48 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::gfx::rgba;
 
-use super::beam::Beam;
 use super::wave::{Layer, Then};
+use super::welcomemock::{self as mock, COAST, FEATURES, Mock, ROCKS, TREE};
 use super::*;
 use crate::motion;
 
 pub(super) const TIMER_WELCOME: usize = 41;
-/// The ambient motion's frames (the strip of file types, the photo settling, the beams): about 60 a second, as the
-/// beam's; transitions draw every frame.
+/// The slow motion's frames (the photo settling, the switch's pulse, page 2's picture between its moves): about 60 a
+/// second; transitions draw every frame.
 const TICK_MS: u32 = 16;
 
 /// `Settings::welcome_seen`'s bits.
-pub(crate) const SEEN_FREE: u8 = 1;
-pub(crate) const SEEN_PRO: u8 = 2;
-/// With `SEEN_FREE` clear: the next launch shows Looker's pages even with Pro (Settings > Advanced, for testing).
-pub(crate) const NEXT_FREE: u8 = 4;
+/// The free viewer's, from before 2026-12-22 (the explorer was Looker Pro, sold apart).
+pub(crate) const SEEN_VIEWER: u8 = 1;
+pub(crate) const SEEN_EXPLORER: u8 = 2;
+/// With neither: shown again because someone asked (Settings > About, or Reset Looker). The folders switch then
+/// starts as they have it.
+pub(crate) const AGAIN: u8 = 4;
 
-static PRO_PENDING: AtomicBool = AtomicBool::new(false);
-/// This launch's Pro welcome is its activation's (Looker opened on This PC beside the Desktop).
-static PRO_FRESH: AtomicBool = AtomicBool::new(false);
-
-/// Looker Pro just came on (the launch its activation reopened): its welcome shows.
-pub(crate) fn pro_came_on() {
-    PRO_PENDING.store(true, Ordering::SeqCst);
-}
+/// The welcome has shown since Looker started: only one window has it.
+static SHOWN: AtomicBool = AtomicBool::new(false);
 
 // The mockup's colours: Looker's Black theme in its Blue accent, every grey leaning to it (theme.rs).
 const BG: u32 = 0x02030A;
 const CARD: u32 = 0x090910;
-const CARD_ALPHA: f32 = 0.84;
 const BUTTON: u32 = 0x111319;
 const HOVER: u32 = 0x1D1E24;
 const LINE: u32 = 0x232532;
-/// "You're ready"'s card, a step brighter than `CARD`/`LINE` (`ready_card`).
-const READY_FILL: u32 = 0x12131D;
-const READY_LINE: u32 = 0x3A3D52;
 const TRACK: u32 = 0x2D2D34;
+/// The dots of the pages before this one, and a hovered card's edge.
+const ACCENT_LINE: u32 = 0x2B3A8C;
 const TEXT: u32 = 0xE4E5E9;
 const LABEL: u32 = 0xAEB0B5;
 const DIM: u32 = 0x85868D;
 const ACCENT: u32 = 0x3252FF;
-const SIGNAL: u32 = 0x466EFF;
-/// The feature cards' icons, a tad brighter than `SIGNAL`; their badge stays `ACCENT_FILL`.
-const CARD_ICON: u32 = 0x6A8BFF;
-/// The badge strips stop this far in from their card's edges, fading out over 28 DIPs there.
-const STRIP_INSET: f32 = 20.0;
-const ACCENT_FILL: u32 = 0x1E2A4E;
-const SELECTED: u32 = 0x162244;
-const ACCENT_LINE: u32 = 0x2B3A8C;
+/// The chosen feature's bar (page 3).
+const PICK_BAR: u32 = 0x5B76FF;
 const OK: u32 = 0x41D69B;
-/// "Open folders in Looker" switched on (the Pro welcome's page 3): success green in place of the accent:
-///  the card's and pills' fill, their edge, the switch's track.
+/// "Open folders with Looker" switched on: success green in place of the accent: the card's fill, its
+/// edge, the switch's track.
 const OK_FILL: u32 = 0x0F2A1F;
-/// How long a page's own motion runs after it comes on (its elements rising in, the feature cards unlocking): 3 s
-/// until the slower unlocks.
-const PAGE_MOTION_SECS: f32 = 3.6;
+/// How long a page's own motion runs after it comes on (its elements rising in).
+const PAGE_MOTION_SECS: f32 = 2.4;
 const OK_LINE: u32 = 0x2E9E6E;
 const OK_TRACK: u32 = 0x23A26C;
 /// The switch card's icon tile while off, grey (it was the accent's fill, with a yellow folder).
@@ -92,7 +77,8 @@ pub(super) mod code {
     pub const BACK: u8 = 1;
     pub const SKIP: u8 = 2;
     pub const TOGGLE: u8 = 3;
-    pub const SEE_PRO: u8 = 4;
+    /// A feature's name on page 3: `PICK + i`.
+    pub const PICK: u8 = 4;
     /// A page's dot: `DOT + i`.
     pub const DOT: u8 = 10;
 }
@@ -104,123 +90,64 @@ const SAFE_SIDE: f32 = 32.0;
 /// Seconds: a page leaving, the whole welcome going.
 const LEAVE: f32 = 0.8;
 const CLOSE: f32 = 0.7;
+/// Page 3's pictures crossfading.
+const PICK_FADE: f32 = 0.25;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Flow {
-    Free,
-    Pro,
+    New,
+    /// Someone who had the free viewer.
+    Existing,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
     Hello,
     Opens,
-    Ready,
-    ProHello,
-    Powers,
+    Explorer,
     Folders,
-    Home,
+    Ready,
 }
 
 impl Flow {
     fn pages(self) -> &'static [Page] {
         match self {
-            Flow::Free => &[Page::Hello, Page::Opens, Page::Ready],
-            Flow::Pro => &[Page::ProHello, Page::Powers, Page::Folders, Page::Home],
+            Flow::New => &[Page::Hello, Page::Opens, Page::Explorer, Page::Folders, Page::Ready],
+            Flow::Existing => &[Page::Explorer, Page::Folders, Page::Ready],
         }
     }
 }
 
-/// Which welcome this launch shows, if any.
-pub(super) fn wanted(s: &Settings) -> Option<Flow> {
-    if let Ok(v) = std::env::var("LOOKER_WELCOME") {
-        return match v.as_str() {
-            "free" => Some(Flow::Free),
-            "pro" => Some(Flow::Pro),
-            _ => None,
-        };
+/// The welcome for someone who has seen `seen`, in a window that is (`viewer`) or isn't a Looker View one.
+fn flow_for(seen: u8, viewer: bool) -> Option<Flow> {
+    if seen & (SEEN_VIEWER | SEEN_EXPLORER) == 0 {
+        Some(Flow::New)
+    } else if seen & SEEN_EXPLORER == 0 && !viewer {
+        Some(Flow::Existing)
+    } else {
+        None
     }
-    if multi::test_run() {
+}
+
+/// Which welcome this window shows, if any (`hidden`: it's made ahead and shown later).
+pub(super) fn wanted(s: &Settings, viewer: bool, hidden: bool) -> Option<Flow> {
+    if hidden {
         return None;
     }
-    let pro = crate::licence::pro();
-    if PRO_PENDING.swap(false, Ordering::SeqCst) && pro {
-        PRO_FRESH.store(true, Ordering::SeqCst);
-        return Some(Flow::Pro);
-    }
-    if s.welcome_seen & SEEN_FREE == 0 {
-        return Some(if pro && s.welcome_seen & NEXT_FREE == 0 { Flow::Pro } else { Flow::Free });
-    }
-    None
+    let seen = match std::env::var("LOOKER_WELCOME").as_deref() {
+        Ok("new") => 0,
+        Ok("existing") => SEEN_VIEWER,
+        _ if multi::test_run() => return None,
+        _ => s.welcome_seen,
+    };
+    let flow = flow_for(seen, viewer)?;
+    (!SHOWN.swap(true, Ordering::SeqCst)).then_some(flow)
 }
-
-// --- Words -------------------------------------------------------------------------------------------
-
-struct Card {
-    icon: &'static str,
-    title: &'static str,
-    body: &'static str,
-    /// A strip of every extension of a kind, sliding past (0 photos, 1 video and audio).
-    strip: Option<usize>,
-    chips: &'static [&'static str],
-}
-
-const FREE_CARDS: [Card; 8] = [
-    Card { icon: "image", title: "Photos and camera RAW", body: "Looker reads every common format and matches the colours to your screen.", strip: Some(0), chips: &[] },
-    Card { icon: "film", title: "Video and music", body: "Plays nearly any video or audio file, with chapters, subtitles you can restyle and a waveform.", strip: Some(1), chips: &[] },
-    Card { icon: "sun", title: "HDR photos and video", body: "They play at full brightness on an HDR screen and are toned down to fit any other.", strip: None, chips: &[] },
-    Card { icon: "sliders-horizontal", title: "Quick edits", body: "Crop, straighten and adjust light, colour and curves, then copy the edit onto other photos.", strip: None, chips: &[] },
-    Card { icon: "box", title: "3D models", body: "Opens OBJ, STL, glTF and 3MF files. Drag to turn the model and scroll to zoom.", strip: None, chips: &[] },
-    Card { icon: "file-text", title: "Documents and code", body: "Read PDFs and Office files, and edit code with its syntax coloured and mistakes underlined.", strip: None, chips: &[] },
-    Card { icon: "archive", title: "Inside archives", body: "Look through ZIP, 7z and RAR without unpacking them first.", strip: None, chips: &[] },
-    Card { icon: "zap", title: "Fast to open", body: "Looker is native code that draws on your graphics card, so photos open as you double-click.", strip: None, chips: &[] },
-];
-
-const PRO_CARDS: [Card; 8] = [
-    Card { icon: "", title: "Split view", body: "Drag a tab to any edge to split the window, or out into a window of its own.", strip: None, chips: &[] },
-    Card { icon: "", title: "Your folders open here", body: "Folders, drives and Win+E open in Looker. So does \u{201C}Show in folder\u{201D} from other apps.", strip: None, chips: &[] },
-    Card { icon: "", title: "Search every drive", body: "Looker keeps its own index: a folder search takes about 12 ms.", strip: None, chips: &["size:", "modified:", "kind:"] },
-    Card { icon: "", title: "Recycle Bin, phones, cameras", body: "Browse them like any folder, restore what you deleted and copy photos off your phone.", strip: None, chips: &[] },
-    Card { icon: "", title: "Windows' right-click items", body: "Items your other apps add to the right-click menu show up in Looker's menus too.", strip: None, chips: &[] },
-    Card { icon: "", title: "Batch rename", body: "Rename many files at once with find and replace, numbering or dates, and see every new name first.", strip: None, chips: &[] },
-    Card { icon: "", title: "Compress and folder sizes", body: "Make a ZIP or 7z from a file's right-click menu. The Size column shows how big each folder is.", strip: None, chips: &[] },
-    Card { icon: "", title: "File Explorer's views", body: "Details, List, Tiles, Icons and Columns are all here. Hold Ctrl and turn the wheel to switch.", strip: None, chips: &[] },
-];
-
-/// The free done page's keys: the caps, then what they do.
-const KEYS: [(&[&str], &str); 5] = [
-    (&["\u{2190}", "\u{2192}"], "Previous and next file"),
-    (&["E"], "Edit: crop, straighten, light and colour"),
-    (&["Ctrl", "I"], "Details: camera, size, place"),
-    (&["F11"], "Full screen"),
-    (&["Ctrl", ","], "Settings"),
-];
-
-const UPSELL: [&str; 4] = [
-    "Folders, drives and Win+E open in Looker",
-    "Up to twelve panes, each with its own preview",
-    "Search every drive in milliseconds",
-    "Recycle Bin, phones, cameras and batch rename",
-];
-
-/// Pro's done page: icon, title, line, keys (the last key's text after a "+" is a word, not a cap).
-const SHORTCUTS: [(&str, &str, &str, &[&str]); 5] = [
-    ("columns-2", "Next pane", "Switch to the pane beside this one", &["Tab"]),
-    ("search", "Search", "Type, then Enter to search every subfolder", &["Ctrl", "F"]),
-    ("layout-grid", "Change the view", "From Details to extra large icons", &["Ctrl", "+ wheel"]),
-    ("panel-top", "New tab", "Drag it to an edge to split", &["Ctrl", "T"]),
-    ("image", "Preview", "Show or hide the file under the pointer", &["Space"]),
-];
-
-/// The padlock's shackle: Lucide's lock's, its right leg cut short so it can open off the body.
-const SHACKLE: &str = r#"<path d="M7 11V7a5 5 0 0 1 10 0v2"/>"#;
 
 // --- State -------------------------------------------------------------------------------------------
 
 pub(super) struct Welcome {
     flow: Flow,
-    /// Pro just came on (Looker opened on This PC beside the Desktop), not someone who had it already.
-    fresh: bool,
     at: usize,
     /// When page `at` came on.
     since: Instant,
@@ -230,10 +157,12 @@ pub(super) struct Welcome {
     folders_since: Instant,
     /// The switch really changes Windows' folder handler (the installed package, not a test run).
     folders_real: bool,
-    /// The switch's state has gone to Windows: its page (or one past it) came on, or it was flipped. It starts on,
-    ///  so it's put in place once the page shows it, not before.
+    /// The switch's state has gone to Windows, or came from it. For a new user it starts on, so it's
+    /// put in place once its page shows it, not before.
     folders_set: bool,
     closing: Option<Instant>,
+    /// Page 3's chosen feature, the one before it, and when it was chosen (they crossfade).
+    pick: (usize, usize, Instant),
     /// Waiting for its wave to bring it in (the bare page until then: app/wave.rs).
     opening: bool,
     /// The photo behind the page (index into `photos`, since), and the one it's crossfading from.
@@ -246,47 +175,33 @@ pub(super) struct Welcome {
     photos: Vec<Option<ID2D1Bitmap1>>,
     art: HashMap<String, Option<ID2D1Bitmap1>>,
     art_dpi: f32,
-    pro_art: HashMap<u32, Option<(ID2D1Bitmap1, [f32; 4])>>,
-    /// The Looker Pro wordmark by ink height in pixels (`landing::pro_wordmark_sized`).
-    pro_mark: HashMap<u32, Option<landing::ProMark>>,
-    /// The two strips' badges (text, width), measured once.
-    strips: Option<[Vec<(Vec<u16>, f32)>; 2]>,
-    card_beam: Beam,
-    button_beam: Beam,
-    text_beam: Beam,
     ticking: bool,
 }
 
 impl Welcome {
-    fn new(flow: Flow, box_w: u32, folders_on: bool, folders_real: bool) -> Welcome {
+    fn new(flow: Flow, box_w: u32, folders_on: bool, folders_real: bool, folders_set: bool) -> Welcome {
         let now = Instant::now();
         Welcome {
             flow,
-            fresh: PRO_FRESH.load(Ordering::SeqCst),
             at: 0,
             since: now,
             last: None,
             folders_on,
             folders_since: now - std::time::Duration::from_secs(5),
             folders_real,
-            folders_set: false,
+            folders_set,
             closing: None,
+            pick: (0, 0, now - std::time::Duration::from_secs(5)),
             opening: motion::enabled(),
-            wp: (wallpaper_for(flow, 0), now),
+            wp: (flow.pages()[0].photo(), now),
             wp_prev: None,
-            deep: motion::Ease::at([0.0]).over(1.2),
-            brand: motion::Ease::at([0.0]).over(0.5),
+            deep: motion::Ease::at([flow.pages()[0].inner()]).over(1.2),
+            brand: motion::Ease::at([flow.pages()[0].inner()]).over(0.5),
             born: now,
             decoded: decode_photos(box_w),
             photos: vec![None, None, None],
             art: HashMap::new(),
             art_dpi: 0.0,
-            pro_art: HashMap::new(),
-            pro_mark: HashMap::new(),
-            strips: None,
-            card_beam: Beam::new(),
-            button_beam: Beam::new(),
-            text_beam: Beam::new(),
             ticking: false,
         }
     }
@@ -294,12 +209,7 @@ impl Welcome {
     /// Bitmaps made on the WARP device are no good on the hardware one (gfx.rs).
     pub(super) fn device_lost(&mut self) {
         self.art.clear();
-        self.pro_art.clear();
-        self.pro_mark.clear();
         self.photos = vec![None, None, None];
-        self.card_beam.device_lost();
-        self.button_beam.device_lost();
-        self.text_beam.device_lost();
     }
 
     fn page(&self) -> Page {
@@ -323,50 +233,69 @@ impl Welcome {
         self.last = Some((self.at, n > self.at));
         self.at = n;
         self.since = now;
-        let k = wallpaper_for(self.flow, n);
+        let k = self.page().photo();
         if k != self.wp.0 {
             self.wp_prev = Some(self.wp);
             self.wp = (k, now);
         }
-        self.deep.set([if n > 0 { 1.0 } else { 0.0 }], now);
-        self.brand.set([if n > 0 { 1.0 } else { 0.0 }], now);
+        let inner = self.page().inner();
+        self.deep.set([inner], now);
+        self.brand.set([inner], now);
+    }
+
+    /// Chooses feature `i` on page 3.
+    fn choose(&mut self, i: usize) {
+        if i < FEATURES.len() && i != self.pick.0 {
+            self.pick = (i, self.pick.0, Instant::now());
+        }
     }
 
     fn next_label(&self) -> &'static str {
-        match (self.page(), self.folders_on) {
-            (Page::Hello, _) => "Get started",
-            (Page::Opens | Page::Powers, _) => "Continue",
-            (Page::Ready, _) => "Start using Looker",
-            (Page::ProHello, _) => "See what's new",
-            (Page::Folders, false) => "Not now",
-            (Page::Folders, true) => "Continue",
-            (Page::Home, _) if self.fresh => "Open This PC",
-            (Page::Home, _) => "Start using Looker Pro",
+        match self.page() {
+            Page::Hello => "Get started",
+            Page::Folders if !self.folders_on => "Not now",
+            Page::Opens | Page::Explorer | Page::Folders => "Continue",
+            // The same whichever way the switch is.
+            Page::Ready => "Start using Looker",
         }
     }
 
-    /// Something is moving that wants every frame (a page coming or going, the switch, the closing fade), not just
-    /// the ambient 60 a second.
+    /// Seconds into page 2's animation (None with Windows' animation effects off: a still).
+    fn demo_secs(&self) -> Option<f32> {
+        motion::enabled().then(|| (secs(self.since) - 0.5).max(0.0))
+    }
+
+    /// Something is moving that wants every frame (a page coming or going, the switch, page 2's windows, the closing
+    /// fade), not just the slow 60 a second.
     fn fast(&self) -> bool {
-        motion::enabled() && (secs(self.since) < PAGE_MOTION_SECS - 0.3 || secs(self.folders_since) < 1.4 || self.closing.is_some() || self.photos.iter().any(Option::is_none))
+        motion::enabled()
+            && (secs(self.since) < PAGE_MOTION_SECS - 0.3
+                || secs(self.folders_since) < 1.4
+                || secs(self.pick.2) < PICK_FADE
+                || self.closing.is_some()
+                || self.photos.iter().any(Option::is_none)
+                || (self.page() == Page::Opens && self.demo_secs().is_some_and(mock::demo_moving)))
     }
 
-    /// Something keeps moving slowly: the photo settling, the strips, the beams, the switch's pulse.
+    /// Something keeps moving slowly: the photo settling, page 2's picture, the switch's pulse.
     fn ambient(&self) -> bool {
-        if !motion::enabled() {
-            return false;
-        }
-        secs(self.wp.1) < 14.5
-            || self.flow == Flow::Pro
-            || matches!(self.page(), Page::Opens | Page::Ready)
+        motion::enabled() && (secs(self.wp.1) < 14.5 || self.page() == Page::Opens || (self.page() == Page::Folders && !self.folders_on))
     }
 }
 
-/// The photo behind page `i`: the mockup's (Looker's pages from the first, Pro's from the third).
-fn wallpaper_for(flow: Flow, i: usize) -> usize {
-    match flow {
-        Flow::Free => i % 3,
-        Flow::Pro => (i + 2) % 3,
+impl Page {
+    /// The photo behind it.
+    fn photo(self) -> usize {
+        match self {
+            Page::Hello | Page::Folders => COAST,
+            Page::Opens | Page::Ready => ROCKS,
+            Page::Explorer => TREE,
+        }
+    }
+
+    /// Every page but the first: its photo is dimmed, and the brand is at the top.
+    fn inner(self) -> f32 {
+        if self == Page::Hello { 0.0 } else { 1.0 }
     }
 }
 
@@ -385,8 +314,8 @@ fn decode_photos(box_w: u32) -> Arc<Mutex<Vec<Option<crate::imaging::Decoded>>>>
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
         let Ok(f) = (unsafe { CoCreateInstance::<_, IWICImagingFactory>(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER) }) else { return };
-        // The mockup's order: Photo (2), (1), (3).
-        for (i, bytes) in [P2, P1, P3].into_iter().enumerate() {
+        // As `COAST`, `ROCKS` and `TREE` count them.
+        for (i, bytes) in [P1, P2, P3].into_iter().enumerate() {
             match crate::imaging::decode_memory_srgb(&f, bytes, w, w * 3 / 4) {
                 Ok(d) => {
                     if let Ok(mut o) = to.lock() {
@@ -457,6 +386,8 @@ fn rise(since: Option<Instant>, delay: f32) -> (f32, f32) {
 #[derive(Clone, Copy)]
 struct Place {
     k: f32,
+    /// `k` without the page's own growing or shrinking: how far the page is scaled down to fit.
+    fit: f32,
     cx: f32,
     cy: f32,
     dy: f32,
@@ -524,12 +455,10 @@ impl Welcome {
         if self.art_dpi != g.dpi {
             self.art_dpi = g.dpi;
             self.art.clear();
-            self.pro_art.clear();
-            self.pro_mark.clear();
         }
     }
 
-    /// One of Lucide's icons (`lucide::markup`; "shackle" is the padlock's), `dips` square, stroked in `colour`.
+    /// One of Lucide's icons (`lucide::markup`), `dips` square, stroked in `colour`.
     fn icon(&mut self, g: &Gfx, name: &str, dips: f32, colour: u32) -> Option<ID2D1Bitmap1> {
         self.check_dpi(g);
         let n = (dips * g.dpi / 96.0).round().max(1.0) as u32;
@@ -539,23 +468,7 @@ impl Welcome {
             .or_insert_with(|| {
                 let svg = format!(
                     "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#{colour:06X}\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\">{}</svg>",
-                    if name == "shackle" { SHACKLE } else { crate::lucide::markup(name) }
-                );
-                svg_raster(g, &svg, n, n)
-            })
-            .clone()
-    }
-
-    /// The padlock's body (the shackle is `icon("shackle")`, drawn apart so it can open).
-    /// In `body`, its keyhole in `hole` (the badge's fill showing through).
-    fn lock_body(&mut self, g: &Gfx, dips: f32, body: u32, hole: u32) -> Option<ID2D1Bitmap1> {
-        self.check_dpi(g);
-        let n = (dips * g.dpi / 96.0).round().max(1.0) as u32;
-        self.art
-            .entry(format!("lock:{n}:{body:06X}:{hole:06X}"))
-            .or_insert_with(|| {
-                let svg = format!(
-                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\"><rect x=\"3\" y=\"11\" width=\"18\" height=\"11\" rx=\"2\" fill=\"#{body:06X}\"/><circle cx=\"12\" cy=\"16.5\" r=\"1.6\" fill=\"#{hole:06X}\"/></svg>"
+                    crate::lucide::markup(name)
                 );
                 svg_raster(g, &svg, n, n)
             })
@@ -573,20 +486,6 @@ impl Welcome {
         self.check_dpi(g);
         let n = (h * g.dpi / 96.0).round().max(1.0) as u32;
         self.art.entry(format!("w:{n}")).or_insert_with(|| landing::wordmark_sized(g, n, TEXT)).clone()
-    }
-
-    /// The PRO letters, their ink `h` DIPs tall, and their box in the raster.
-    fn pro_letters(&mut self, g: &Gfx, h: f32) -> Option<(ID2D1Bitmap1, [f32; 4])> {
-        self.check_dpi(g);
-        let n = (h * g.dpi / 96.0).round().max(1.0) as u32;
-        self.pro_art.entry(n).or_insert_with(|| landing::pro_letters_sized(g, n, 0.45)).clone()
-    }
-
-    /// The Looker Pro wordmark, its ink `h` DIPs tall, with its PRO letters' mask (`landing::pro_wordmark_sized`).
-    fn pro_mark(&mut self, g: &Gfx, h: f32) -> Option<landing::ProMark> {
-        self.check_dpi(g);
-        let n = (h * g.dpi / 96.0).round().max(1.0) as u32;
-        self.pro_mark.entry(n).or_insert_with(|| landing::pro_wordmark_sized(g, n, 0.45, TEXT)).clone()
     }
 
     /// The decoded photos onto the GPU once they're there (on the hardware device; on WARP only if it's
@@ -632,113 +531,7 @@ fn raster_size(g: &Gfx, bmp: &ID2D1Bitmap1) -> (f32, f32) {
 
 // --- Drawing -----------------------------------------------------------------------------------------
 
-/// A keycap: its width for `label`.
-fn cap_w(g: &Gfx, label: &str, f: &Option<Format>) -> f32 {
-    (width(g, label, f) + 14.0).max(24.0)
-}
-
-fn draw_cap(g: &Gfx, x: f32, y: f32, label: &str, f: &Option<Format>, h: f32) -> f32 {
-    let w = cap_w(g, label, f);
-    let r = rect(x, y, w, h);
-    g.fill_round(r, ui::R_SMALL, rgb(BUTTON));
-    g.outline_round(r, ui::R_SMALL, rgb(LINE), 1.0);
-    text(g, label, f, r, TEXT, 1.0, Align::Center);
-    w
-}
-
-/// A run of caps (and a trailing "+ word" as plain text), `h` tall; its width.
-fn caps_w(g: &Gfx, keys: &[&str], f: &Option<Format>, word: &Option<Format>) -> f32 {
-    let mut w = 0.0;
-    for (i, k) in keys.iter().enumerate() {
-        if i > 0 {
-            w += 5.0;
-        }
-        w += if k.starts_with('+') { width(g, k, word) } else { cap_w(g, k, f) };
-    }
-    w
-}
-
-fn draw_caps(g: &Gfx, x: f32, y: f32, keys: &[&str], f: &Option<Format>, word: &Option<Format>, h: f32) {
-    let mut x = x;
-    for (i, k) in keys.iter().enumerate() {
-        if i > 0 {
-            x += 5.0;
-        }
-        if k.starts_with('+') {
-            let w = width(g, k, word);
-            text(g, k, word, rect(x, y, w + 2.0, h), DIM, 1.0, Align::Left);
-            x += w;
-        } else {
-            x += draw_cap(g, x, y, k, f, h);
-        }
-    }
-}
-
-/// A card's surface (`.card`): the shadow, the fill at the glass opacity, the hairline, and the pointer's light over
-/// it (`ui::pointer_glow`).
-fn card(g: &Gfx, r: D2D_RECT_F, radius: f32, mouse: (f32, f32)) {
-    ui::shadow(g, r, radius);
-    g.fill_round(r, radius, rgba(CARD, CARD_ALPHA));
-    g.outline_round(r, radius, rgb(LINE), 1.0);
-    ui::pointer_glow(g, r, radius, mouse, CARD_ICON, 1.0);
-}
-
-/// "You're ready"'s card: brighter than the rest, fill and edge, so it reads first.
-fn ready_card(g: &Gfx, r: D2D_RECT_F, radius: f32, mouse: (f32, f32)) {
-    ui::shadow(g, r, radius);
-    g.fill_round(r, radius, rgba(READY_FILL, CARD_ALPHA));
-    g.outline_round(r, radius, rgb(READY_LINE), 1.0);
-    ui::pointer_glow(g, r, radius, mouse, CARD_ICON, 1.0);
-}
-
-/// A ring drawn round to `k` of its turn from the top (the done pages' tick's circle).
-fn arc(g: &Gfx, cx: f32, cy: f32, r: f32, k: f32, c: u32, w: f32) {
-    if k <= 0.0 {
-        return;
-    }
-    let n = (64.0 * k).ceil().max(2.0) as usize;
-    let pts: Vec<(f32, f32)> = (0..=n)
-        .map(|i| {
-            let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * k * i as f32 / n as f32;
-            (cx + r * a.cos(), cy + r * a.sin())
-        })
-        .collect();
-    g.polyline(&pts, rgb(c), w);
-}
-
-/// A polyline drawn along to `k` of its length.
-fn partial_line(g: &Gfx, pts: &[(f32, f32)], k: f32, c: u32, w: f32) {
-    if k <= 0.0 || pts.len() < 2 {
-        return;
-    }
-    let lens: Vec<f32> = pts.windows(2).map(|p| ((p[1].0 - p[0].0).powi(2) + (p[1].1 - p[0].1).powi(2)).sqrt()).collect();
-    let mut left = lens.iter().sum::<f32>() * k;
-    let mut out = vec![pts[0]];
-    for (i, l) in lens.iter().enumerate() {
-        if left >= *l {
-            out.push(pts[i + 1]);
-            left -= l;
-        } else {
-            let t = left / l;
-            out.push((pts[i].0 + (pts[i + 1].0 - pts[i].0) * t, pts[i].1 + (pts[i + 1].1 - pts[i].1) * t));
-            break;
-        }
-    }
-    g.polyline(&out, rgb(c), w);
-}
-
-/// The done pages' tick: its ring drawing round, then the tick, 64 DIPs square at (x, y).
-fn done_ring(g: &Gfx, x: f32, y: f32, since: Option<Instant>) {
-    let (a, b) = match since {
-        Some(t) => (prog(t, 0.3, 1.0), prog(t, 1.0, 0.6)),
-        None => (1.0, 1.0),
-    };
-    arc(g, x + 32.0, y + 32.0, 29.0, a, OK, 2.5);
-    partial_line(g, &[(x + 21.0, y + 33.0), (x + 28.5, y + 40.5), (x + 44.0, y + 25.0)], b, OK, 3.0);
-}
-
-/// File Explorer's yellow folder, `s` times its 16 x 13 DIPs, its middle at (cx, cy).
-/// `yellow_folder`'s shape in greys (the Pro welcome's switch, off).
+/// `yellow_folder`'s shape in greys (the folders switch, off).
 fn grey_folder(g: &Gfx, cx: f32, cy: f32, s: f32, a: f32) {
     let (w, h) = (16.0 * s, 13.0 * s);
     let (x, y) = (cx - w / 2.0, cy - h / 2.0);
@@ -746,8 +539,8 @@ fn grey_folder(g: &Gfx, cx: f32, cy: f32, s: f32, a: f32) {
     g.fill_gradient_round(rect(x, y, w, h), 2.5 * s, false, &[(0.0, rgba(0xA9ABB2, a)), (1.0, rgba(0x8C8E95, a))]);
 }
 
-#[allow(dead_code)]
-fn yellow_folder(g: &Gfx, cx: f32, cy: f32, s: f32, a: f32) {
+/// File Explorer's yellow folder, `s` times its 16 x 13 DIPs, its middle at (cx, cy).
+pub(super) fn yellow_folder(g: &Gfx, cx: f32, cy: f32, s: f32, a: f32) {
     let (w, h) = (16.0 * s, 13.0 * s);
     let (x, y) = (cx - w / 2.0, cy - h / 2.0);
     g.fill_round(rect(x, y - 2.0 * s, 7.0 * s, 4.0 * s), 2.0 * s, rgba(0xD99F32, a));
@@ -763,19 +556,19 @@ impl App {
     /// Starts the welcome in this window (before its first frame).
     pub(super) fn start_welcome(&mut self, flow: Flow) {
         let real = crate::store::packaged() && !multi::test_run();
-        // Open folders in Looker starts on: `settle_welcome_folders` turns it on in Windows once
-        // its page comes on, and the switch there turns it off.
-        let on = flow == Flow::Pro;
+        // For a new user Open folders with Looker starts on: `settle_welcome_folders` turns it on in
+        // Windows once its page comes on, and the switch there turns it off. Anyone else keeps what they have.
+        let first = flow == Flow::New && self.settings.welcome_seen & AGAIN == 0;
+        let on = if real { first || self.open_folders_on() } else { flow == Flow::New };
         let box_w = unsafe {
             let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
             let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
             let _ = GetMonitorInfoW(mon, &mut mi);
             (mi.rcMonitor.right - mi.rcMonitor.left) as u32
         };
-        self.welcome = Some(Welcome::new(flow, (box_w as f32 * 1.1) as u32, on, real));
+        self.welcome = Some(Welcome::new(flow, (box_w as f32 * 1.1) as u32, on, real, !first));
         // Once: seen as soon as it shows, so Looker closed half way through doesn't bring it back.
-        self.settings.welcome_seen &= !NEXT_FREE;
-        self.settings.welcome_seen |=if flow == Flow::Pro { SEEN_FREE | SEEN_PRO } else { SEEN_FREE };
+        self.settings.welcome_seen = SEEN_VIEWER | SEEN_EXPLORER;
         if std::env::var_os("LOOKER_WELCOME").is_none() {
             settings::save(&self.settings);
         }
@@ -783,14 +576,8 @@ impl App {
         self.invalidate();
     }
 
-    /// The welcome is done: what it showed is marked seen and the window comes out of full screen, then the wave
-    /// carries it into Looker from its last button (app/wave.rs), or it fades out.
+    /// The welcome is done: the wave carries it into Looker from its last button (app/wave.rs), or it fades out.
     fn finish_welcome(&mut self) {
-        self.finish_welcome_from(code::NEXT);
-    }
-
-    /// `finish_welcome`, the wave leaving from button `from`.
-    fn finish_welcome_from(&mut self, from: u8) {
         if self.wave_pending(Then::LeaveWelcome) {
             return;
         }
@@ -798,19 +585,9 @@ impl App {
         if wl.closing.is_some() {
             return;
         }
-        let flow = wl.flow;
         self.settle_welcome_folders(true);
-        // Free Looker's first look after it is a clean slate: the home page with the file list put
-        // away. A file the launch opened stays open.
-        if flow != Flow::Pro && self.view_only && self.viewer.current.is_none() && self.settings.explorer_visible {
-            self.toggle_explorer();
-        }
-        self.settings.welcome_seen |= if flow == Flow::Pro { SEEN_FREE | SEEN_PRO } else { SEEN_FREE };
-        if !multi::test_run() || std::env::var_os("LOOKER_WELCOME").is_none() {
-            settings::save(&self.settings);
-        }
         // The button's place is read again from the frame that copies the welcome.
-        let hit = Hit::Welcome(from);
+        let hit = Hit::Welcome(code::NEXT);
         let source = self.hits.rect_of(hit).unwrap_or_else(|| {
             let (w, h) = self.size_dip();
             rect(w - 200.0, h - 64.0, 172.0, 36.0)
@@ -878,11 +655,7 @@ impl App {
                     self.toggle_open_folders();
                 }
             }
-            code::SEE_PRO => {
-                // (The welcome's wave carries it into Settings; Looker Pro's own doesn't play too.)
-                self.finish_welcome_from(code::SEE_PRO);
-                self.open_page_at(page::Section::Pro);
-            }
+            c if (code::PICK..code::PICK + FEATURES.len() as u8).contains(&c) => wl.choose((c - code::PICK) as usize),
             c if c >= code::DOT => {
                 wl.go((c - code::DOT) as usize);
             }
@@ -896,7 +669,7 @@ impl App {
     /// the welcome closes, `finishing`), so the switch that starts on is true from when it shows.
     fn settle_welcome_folders(&mut self, finishing: bool) {
         let Some(wl) = &mut self.welcome else { return };
-        if wl.flow != Flow::Pro || wl.folders_set {
+        if wl.folders_set {
             return;
         }
         let reached = finishing || wl.flow.pages().iter().position(|&p| p == Page::Folders).is_some_and(|i| wl.at >= i);
@@ -1013,6 +786,13 @@ impl App {
                 match vk {
                     VK_RIGHT | VK_RETURN => self.welcome_act(code::NEXT),
                     VK_LEFT => self.welcome_act(code::BACK),
+                    VK_UP | VK_DOWN => {
+                        if let Some(wl) = self.welcome.as_mut().filter(|w| w.page() == Page::Explorer) {
+                            let i = wl.pick.0;
+                            wl.choose(if vk == VK_UP { i.wrapping_sub(1) } else { i + 1 });
+                            self.invalidate();
+                        }
+                    }
                     VK_ESCAPE if last => self.finish_welcome(),
                     VK_ESCAPE => self.welcome_act(code::SKIP),
                     VK_SPACE if self.welcome.as_ref().is_some_and(|w| w.page() == Page::Folders) => self.welcome_act(code::TOGGLE),
@@ -1151,17 +931,7 @@ impl App {
                 x += mw + 9.0;
             }
             if let Some(wm) = wl.wordmark(g, 11.0) {
-                let (ww, _) = raster_size(g, &wm);
                 blit(g, &wm, g.snap(x), g.snap(row - 5.5), 1.0);
-                x += ww + 9.0;
-            }
-            if wl.flow == Flow::Pro {
-                let f = font(g, 600, 10.0, 0.0);
-                let tw = width(g, "PRO", &f) + 12.0;
-                let r = rect(g.snap(x), g.snap(row - 9.0), tw, 18.0);
-                g.fill_round(r, 5.0, rgb(SELECTED));
-                g.outline_round(r, 5.0, rgb(ACCENT), 1.0);
-                text(g, "PRO", &f, r, TEXT, 1.0, Align::Center);
             }
             pop_el(g, prev);
         }
@@ -1215,10 +985,6 @@ impl App {
         } else {
             g.fill_round(nr, ui::CONTROL_R, rgb(ACCENT));
         }
-        // Not "Not now": the beam is for going on.
-        if wl.flow == Flow::Pro && !asking {
-            wl.button_beam.draw(g, nr, ui::CONTROL_R, true);
-        }
         let fg = if asking { TEXT } else { 0xFFFFFF };
         text(g, label, &bf, nr, fg, 1.0, Align::Center);
         if wl.at > 0 {
@@ -1245,17 +1011,17 @@ impl App {
         }
         // Laid out at its natural size, then scaled down to fit a short window.
         let cw = (w - 2.0 * SAFE_SIDE).min(match page {
-            Page::Hello | Page::ProHello => 720.0,
-            Page::Opens | Page::Powers => 1100.0,
-            Page::Ready | Page::Home => 980.0,
+            Page::Hello => 720.0,
+            Page::Opens | Page::Explorer => 980.0,
             Page::Folders => 780.0,
+            Page::Ready => 720.0,
         });
         let natural = self.welcome_layout(g, wl, page, cw, w, 0.0, None, false, None);
         let room = (h - SAFE_TOP - SAFE_BOTTOM).max(100.0);
         let k = (room / natural).min(1.0).max(0.55);
         let y0 = SAFE_TOP + (room - natural * k).max(0.0) / 2.0;
         // Laid out from y0 at full size, then scaled by k about (w/2, y0) so its top stays at y0.
-        let place = Place { k: k * s, cx: w / 2.0, cy: y0, dy };
+        let place = Place { k: k * s, fit: k, cx: w / 2.0, cy: y0, dy };
         let prev = xf(g);
         g.push_fade(a, k * s, w / 2.0, y0);
         set_xf(g, &(Matrix3x2::translation(0.0, dy) * xf(g)));
@@ -1269,40 +1035,19 @@ impl App {
     fn welcome_layout(&mut self, g: &Gfx, wl: &mut Welcome, page: Page, cw: f32, w: f32, y0: f32, since: Option<Instant>, draw: bool, place: Option<(Place, bool)>) -> f32 {
         let x0 = ((w - cw) / 2.0).round();
         match page {
-            Page::Hello | Page::ProHello => self.welcome_hero(g, wl, page == Page::ProHello, x0, cw, w, y0, since, draw),
-            Page::Opens | Page::Powers => self.welcome_bento(g, wl, page == Page::Powers, x0, cw, y0, since, draw),
-            Page::Ready => self.welcome_ready(g, wl, x0, cw, y0, since, draw, place),
+            Page::Hello => self.welcome_hero(g, wl, w, y0, since, draw),
+            Page::Opens => self.welcome_opens(g, wl, x0, cw, y0, since, draw),
+            Page::Explorer => self.welcome_explorer(g, wl, x0, cw, w, y0, since, draw, place),
             Page::Folders => self.welcome_folders(g, wl, x0, cw, y0, since, draw, place),
-            Page::Home => self.welcome_home(g, wl, x0, cw, y0, since, draw),
+            Page::Ready => self.welcome_ready(g, wl, x0, cw, y0, since, draw),
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn welcome_hero(&mut self, g: &Gfx, wl: &mut Welcome, pro: bool, x0: f32, cw: f32, w: f32, y0: f32, since: Option<Instant>, draw: bool) -> f32 {
-        let h1 = font(g, 600, clampf(30.0, w * 0.046, 54.0), 1.08);
-        let lede = font(g, 400, clampf(15.0, w * 0.015, 17.5), 1.55);
-        let title = if pro { "Looker Pro is on." } else { "Looker opens nearly every file you have." };
-        let body = if pro {
-            "Looker now opens your folders as well as your files. Its explorer windows are as quick as the viewer, show the same preview and give you tabs and panes to work in."
-        } else {
-            "It's a viewer for Windows\u{A0}11. Photos, videos, music, documents, 3D models and archives open as soon as you double-click them, with their colours shown accurately."
-        };
-        let lede_w = cw.min(560.0);
-        // Two lines of about the same length when it doesn't fit on one ("files." alone on the
-        // second read badly).
-        let balanced;
-        let title = if height(g, title, &h1, cw) > height(g, "Looker", &h1, cw) * 1.5 {
-            balanced = balance_lines(title);
-            balanced.as_str()
-        } else {
-            title
-        };
-        let th = height(g, title, &h1, cw);
-        let bh = height(g, body, &lede, lede_w);
-        let (logo_w, logo_h) = (112.0, 65.0);
-        let (wm_h, wm_gap) = (43.0, if pro { 32.0 } else { 42.0 });
-        let pro_h = if pro { 86.0 } else { 0.0 };
-        let total = logo_h + 24.0 + wm_h + wm_gap + pro_h + th + 16.0 + bh;
+    /// Looker's logo alone.
+    fn welcome_hero(&mut self, g: &Gfx, wl: &mut Welcome, w: f32, y0: f32, since: Option<Instant>, draw: bool) -> f32 {
+        let (logo_w, logo_h) = (150.0, 87.0);
+        let wm_h = 58.0;
+        let total = logo_h + 32.0 + wm_h;
         if !draw {
             return total;
         }
@@ -1323,7 +1068,7 @@ impl App {
                 set_xf(g, &prev);
             }
         }
-        y += logo_h + 24.0;
+        y += logo_h + 32.0;
         // The wordmark wipes in from the left.
         if let Some(wm) = wl.wordmark(g, wm_h) {
             let t = since.map_or(1.0, |s| prog(s, 0.75, 1.1));
@@ -1333,284 +1078,95 @@ impl App {
             blit(g, &wm, x, g.snap(y), 0.4 + 0.6 * t);
             g.pop_clip();
         }
-        y += wm_h + wm_gap;
-        if pro {
-            // PRO, lit by the beam (Settings > Looker Pro's light), coming in from a little smaller.
-            let ink = 58.0;
-            if let Some((mask, share)) = wl.pro_letters(g, ink) {
-                let t = since.map_or(1.0, |s| prog(s, 0.7, 1.2));
-                let (mw, mh) = raster_size(g, &mask);
-                let r = rect(g.snap(cx - mw / 2.0), g.snap(y + (pro_h - 26.0 - mh * (share[3] - share[1])) / 2.0 - mh * share[1]), mw, mh);
-                let ccy = (r.top + r.bottom) / 2.0;
-                g.push_fade(t, 0.86 + 0.14 * t, cx, ccy);
-                wl.text_beam.text_glow(g, r, &mask, share, true);
-                g.draw_bitmap(&mask, r, 1.0);
-                wl.text_beam.text_light(g, r, &mask, share, true);
-                g.pop_fade();
-            }
-            y += pro_h;
-        }
-        let (ra, rdy) = rise(since, if pro { 1.5 } else { 1.25 });
-        let prev = push_el(g, ra, rdy);
-        text(g, title, &h1, rect(x0, y, cw, th + 4.0), TEXT, 1.0, Align::Center);
-        pop_el(g, prev);
-        y += th + 16.0;
-        let (ra, rdy) = rise(since, if pro { 1.65 } else { 1.4 });
-        let prev = push_el(g, ra, rdy);
-        text(g, body, &lede, rect(cx - lede_w / 2.0, y, lede_w, bh + 4.0), LABEL, 1.0, Align::Center);
-        pop_el(g, prev);
         total
     }
 
+    /// Browse and open: a pointer opening files from an explorer window, each in a window of its own.
     #[allow(clippy::too_many_arguments)]
-    fn welcome_bento(&mut self, g: &Gfx, wl: &mut Welcome, pro: bool, x0: f32, cw: f32, y0: f32, since: Option<Instant>, draw: bool) -> f32 {
-        let h2 = font(g, 600, clampf(26.0, cw * 0.036, 40.0), 1.12);
-        let sub = font(g, 400, 15.0, 1.55);
-        let h3 = font(g, 600, 15.0, 1.3);
-        let p = font(g, 400, 13.5, 1.5);
-        let chip_f = font(g, 600, 10.5, 0.0);
-        let (title, line) = if pro {
-            ("Here's what Looker Pro adds.", "All of it is already switched on.")
-        } else {
-            // No line under the title.
-            ("Here's what Looker can do.", "")
-        };
-        let th = height(g, title, &h2, cw);
-        let lw = cw.min(560.0);
-        // An empty line takes no room, nor the gap above it.
-        let lh = if line.is_empty() { -8.0 } else { height(g, line, &sub, lw) };
-        let cols = if cw >= 900.0 { 4 } else { 2 };
-        let gap = 14.0;
-        let card_w = ((cw - gap * (cols - 1) as f32) / cols as f32).floor();
-        let cards: &[Card] = if pro { &PRO_CARDS } else { &FREE_CARDS };
-        const CHIP_H: f32 = 22.0;
-        let inner = card_w - 40.0;
-        let card_h = cards
-            .iter()
-            .map(|c| 20.0 + 33.0 + 14.0 + height(g, c.title, &h3, inner) + 4.0 + height(g, c.body, &p, inner) + if c.strip.is_some() || !c.chips.is_empty() { 12.0 + CHIP_H } else { 0.0 } + 18.0)
-            .fold(0.0, f32::max)
-            .ceil();
-        let rows = cards.len().div_ceil(cols);
-        let grid_h = rows as f32 * card_h + (rows - 1) as f32 * gap;
-        let total = th + 8.0 + lh + 24.0 + grid_h;
+    fn welcome_opens(&mut self, g: &Gfx, wl: &mut Welcome, x0: f32, cw: f32, y0: f32, since: Option<Instant>, draw: bool) -> f32 {
+        let h2 = font(g, 600, clampf(26.0, cw * 0.041, 40.0), 1.12);
+        let head = "Browse and view your files in one app.";
+        let hh = height(g, head, &h2, cw);
+        let dh = cw / mock::DEMO_ASPECT;
+        let total = hh + 30.0 + dh;
         if !draw {
             return total;
         }
-        if wl.strips.is_none() {
-            wl.strips = Some(make_strips(g, &chip_f));
-        }
-        let mut y = y0;
         let (ra, rdy) = rise(since, 0.16);
         let prev = push_el(g, ra, rdy);
-        text(g, title, &h2, rect(x0, y, cw, th + 4.0), TEXT, 1.0, Align::Left);
+        text(g, head, &h2, rect(x0, y0, cw, hh + 4.0), TEXT, 1.0, Align::Center);
         pop_el(g, prev);
-        y += th + 8.0;
-        if !line.is_empty() {
-            let (ra, rdy) = rise(since, 0.22);
-            let prev = push_el(g, ra, rdy);
-            text(g, line, &sub, rect(x0, y, lw, lh + 4.0), LABEL, 1.0, Align::Left);
-            pop_el(g, prev);
-        }
-        y += lh + 24.0;
-        for (i, c) in cards.iter().enumerate() {
-            let (col, row) = (i % cols, i / cols);
-            let r = rect(x0 + col as f32 * (card_w + gap), y + row as f32 * (card_h + gap), card_w, card_h);
-            let (ca, cdy) = match since {
-                Some(t) => {
-                    let k = prog(t, i as f32 * 0.055 + 0.18, 0.8);
-                    (k, 16.0 * (1.0 - k))
-                }
-                None => (1.0, 0.0),
-            };
-            if ca <= 0.0 {
-                continue;
-            }
-            let prev = push_el(g, ca, cdy);
-            card(g, r, 10.0, self.mouse);
-            let ic = rect(r.left + 20.0, r.top + 20.0, 33.0, 33.0);
-            // The padlock opening, a ring popping off it as it does (Looker Pro's page).
-            let (open, pop) = match since {
-                // Slower again (2026-11-22; 0.075 s apart, 0.7 s each on 2026-11-21): further apart, each lock
-                // taking longer to open. The last card's pop still ends inside the page's `PAGE_MOTION_SECS` of
-                // motion (`since`), the grid being 8 at most: 7 x 0.12 + 0.85 + 1.2 = 2.89 s.
-                Some(t) if pro => {
-                    let at = i as f32 * 0.12 + 0.85;
-                    (prog(t, at, 0.8), prog(t, at, 1.2))
-                }
-                _ => (1.0, 1.0),
-            };
-            // Its words dimmed until it unlocks (2026-11-21; 0.4 at first, a bit dimmer since).
-            let words = 0.28 + 0.72 * open;
-            if pro {
-                if pop < 1.0 {
-                    // Larger than it was (10 DIPs out), so the pop reads.
-                    let e = motion::ease_out(pop);
-                    let spread = 22.0 * e;
-                    g.outline_round(ui::grow(ic, spread / 2.0), ui::CONTROL_R + spread / 2.0, rgba(SIGNAL, 0.7 * (1.0 - pop)), (spread * 0.55).max(0.01));
-                }
-                // Grey while locked, taking the accent's tint as it opens: the blue drawn over the
-                // grey by how open it is.
-                g.fill_round(ic, ui::CONTROL_R, theme::mix(TILE, ACCENT_FILL, open));
-                let lift = 2.6 * 21.0 / 24.0 * (1.0 - open);
-                for (body, hole, a) in [(DIM, TILE, 1.0), (CARD_ICON, ACCENT_FILL, open)] {
-                    if a <= 0.0 {
-                        continue;
-                    }
-                    if let Some(b) = wl.lock_body(g, 21.0, body, hole) {
-                        blit(g, &b, g.snap(ic.left + 6.0), g.snap(ic.top + 6.0), a);
-                    }
-                    if let Some(s) = wl.icon(g, "shackle", 21.0, body) {
-                        blit(g, &s, g.snap(ic.left + 6.0), ic.top + 6.0 + lift, a);
-                    }
-                }
-            } else {
-                g.fill_round(ic, ui::CONTROL_R, rgb(ACCENT_FILL));
-                if let Some(b) = wl.icon(g, c.icon, 21.0, CARD_ICON) {
-                    blit(g, &b, g.snap(ic.left + 6.0), g.snap(ic.top + 6.0), 1.0);
-                }
-            }
-            let mut ty = r.top + 20.0 + 33.0 + 14.0;
-            let hh = height(g, c.title, &h3, inner);
-            text(g, c.title, &h3, rect(r.left + 20.0, ty, inner, hh + 4.0), TEXT, words, Align::Left);
-            ty += hh + 4.0;
-            let ph = height(g, c.body, &p, inner);
-            text(g, c.body, &p, rect(r.left + 20.0, ty, inner, ph + 4.0), LABEL, words, Align::Left);
-            ty += ph + 12.0;
-            // The badges dimmed with the words until the card unlocks.
-            g.push_fade(words, 1.0, 0.0, 0.0);
-            if let Some(k) = c.strip {
-                let band = rect(r.left + STRIP_INSET, ty, card_w - 2.0 * STRIP_INSET, CHIP_H);
-                let strips = wl.strips.as_ref().unwrap();
-                draw_strip(g, &strips[k], &chip_f, band, secs(wl.born));
-            } else if !c.chips.is_empty() {
-                let mut x = r.left + 20.0;
-                for chip in c.chips {
-                    let cw = width(g, chip, &chip_f) + 14.0;
-                    draw_chip(g, chip, &chip_f, rect(x, ty, cw, CHIP_H));
-                    x += cw + 6.0;
-                }
-            }
-            g.pop_fade();
-            pop_el(g, prev);
-        }
+        let (ra, rdy) = rise(since, 0.28);
+        let prev = push_el(g, ra, rdy);
+        let (mark, word) = (wl.mark(g, 18.0, TEXT, 0), wl.wordmark(g, 18.0));
+        Mock { g, em: 0.0, photos: &wl.photos, mark, word }.demo(rect(x0, y0 + hh + 30.0, cw, dh), wl.demo_secs());
+        pop_el(g, prev);
         total
     }
 
+    /// The explorer: the features' names in a list, and one large Looker window showing the chosen one, cut off by the
+    /// window's right edge. Nothing moves until a name is clicked.
     #[allow(clippy::too_many_arguments)]
-    fn welcome_ready(&mut self, g: &Gfx, wl: &mut Welcome, x0: f32, cw: f32, y0: f32, since: Option<Instant>, draw: bool, place: Option<(Place, bool)>) -> f32 {
-        let two = cw >= 900.0;
-        let gap = 44.0;
-        let (lw, rw) = if two { (((cw - gap) * 1.1 / 2.1).floor(), ((cw - gap) / 2.1).floor()) } else { (cw, cw.min(520.0)) };
-        let h2 = font(g, 600, clampf(30.0, cw * 0.047, 46.0), 1.12);
-        let lede = font(g, 400, 15.0, 1.55);
-        let key_f = font(g, 600, 11.5, 0.0);
-        let row_f = font(g, 400, 13.0, 0.0);
-        let head = "You're ready.";
-        let body = "Open a file from anywhere in Windows, or drop one onto this window. Here are a few keys you'll use every day.";
-        // "You're ready" in a card of its own beside the Looker Pro card, `PAD` inside, as that one.
-        const PAD: f32 = 26.0;
-        let lin = lw - 2.0 * PAD;
-        let lede_w = lin.min(430.0);
-        let hh = height(g, head, &h2, lin);
-        let bh = height(g, body, &lede, lede_w);
-        let keys_h = KEYS.len() as f32 * 24.0 + (KEYS.len() - 1) as f32 * 10.0;
-        let left_h = 64.0 + 22.0 + hh + 8.0 + bh + 26.0 + keys_h;
-        // The card: PRO, a title, a line, the list, the button, the small print.
-        let h3 = font(g, 600, 17.0, 1.3);
-        let p = font(g, 400, 13.5, 1.5);
-        let small = font(g, 400, 12.0, 1.4);
-        let btn_f = font(g, 500, 14.0, 0.0);
-        let inner = rw - 52.0;
-        let t1 = "Want Looker to replace File Explorer?";
-        let t2 = "Looker Pro turns it into a full file manager, with the same speed and the same preview.";
-        let t3 = "You pay once, from Settings > Looker Pro whenever you like.";
-        let (h3h, ph, sh) = (height(g, t1, &h3, inner), height(g, t2, &p, inner), height(g, t3, &small, inner));
-        let items: Vec<f32> = UPSELL.iter().map(|s| height(g, s, &p, inner - 26.0)).collect();
-        let list_h = items.iter().sum::<f32>() + 9.0 * (items.len() - 1) as f32;
-        let pro_block = 40.0;
-        let card_h = 26.0 + pro_block + h3h + 6.0 + ph + 16.0 + list_h + 20.0 + 36.0 + 12.0 + sh + 26.0;
-        let left_card = left_h + 2.0 * PAD;
-        // Side by side, the two cards are as tall as each other.
-        let (left_card, card_h) = if two { (left_card.max(card_h), left_card.max(card_h)) } else { (left_card, card_h) };
-        let total = if two { card_h } else { left_card + gap + card_h };
+    fn welcome_explorer(&mut self, g: &Gfx, wl: &mut Welcome, x0: f32, cw: f32, w: f32, y0: f32, since: Option<Instant>, draw: bool, place: Option<(Place, bool)>) -> f32 {
+        // Side by side, or the names over the window in a narrow one.
+        let two = cw >= 760.0;
+        let gap = if two { 40.0 } else { 28.0 };
+        let lw = if two { ((cw - gap) * 0.3).floor() } else { cw };
+        let em = clampf(13.0, w * 0.016, 20.0);
+        let ph = (mock::PICTURE_H * em).round();
+        let name_f = font(g, 600, clampf(17.0, w * 0.0185, 22.0), 1.25);
+        let what_f = font(g, 400, 15.0, 1.45);
+        const PAD: f32 = 13.0;
+        const INDENT: f32 = 20.0;
+        let tw = lw - INDENT;
+        let names: Vec<f32> = FEATURES.iter().map(|(n, _)| height(g, n, &name_f, tw)).collect();
+        // Room for the longest description, so the list stays put whichever is chosen.
+        let whats: Vec<f32> = FEATURES.iter().map(|(_, d)| height(g, d, &what_f, tw) + 5.0).collect();
+        let list_h = names.iter().sum::<f32>() + 2.0 * PAD * names.len() as f32 + whats.iter().copied().fold(0.0, f32::max);
+        let total = if two { ph.max(list_h) } else { list_h + gap + ph };
         if !draw {
             return total;
         }
-        let (ly, ry, rx) = if two { (y0, y0, x0 + lw + gap) } else { (y0, y0 + left_card + gap, x0) };
-        let (ra, rdy) = rise(since, 0.15);
+        let k = prog(wl.pick.2, 0.0, PICK_FADE);
+        let (ra, rdy) = rise(since, 0.16);
         let prev = push_el(g, ra, rdy);
-        ready_card(g, rect(x0, ly, lw, left_card), 10.0, self.mouse);
-        pop_el(g, prev);
-        let (x0, lw) = (x0 + PAD, lin);
-        let mut y = ly + PAD;
-        done_ring(g, x0, y, since);
-        y += 64.0 + 22.0;
-        let (ra, rdy) = rise(since, 0.3);
-        let prev = push_el(g, ra, rdy);
-        text(g, head, &h2, rect(x0, y, lw, hh + 4.0), TEXT, 1.0, Align::Left);
-        pop_el(g, prev);
-        y += hh + 8.0;
-        let (ra, rdy) = rise(since, 0.4);
-        let prev = push_el(g, ra, rdy);
-        text(g, body, &lede, rect(x0, y, lede_w, bh + 4.0), LABEL, 1.0, Align::Left);
-        pop_el(g, prev);
-        y += bh + 26.0;
-        let (ra, rdy) = rise(since, 0.52);
-        let prev = push_el(g, ra, rdy);
-        let caps_col = KEYS.iter().map(|(k, _)| caps_w(g, k, &key_f, &row_f)).fold(0.0, f32::max);
-        for (keys, what) in KEYS {
-            draw_caps(g, x0, y, keys, &key_f, &row_f, 24.0);
-            text(g, what, &row_f, rect(x0 + caps_col + 16.0, y, lw - caps_col - 16.0, 24.0), LABEL, 1.0, Align::Left);
-            y += 34.0;
-        }
-        pop_el(g, prev);
-
-        // The Looker Pro card, its edge lit by the beam.
-        let (ra, rdy) = rise(since, 0.65);
-        let prev = push_el(g, ra, rdy);
-        let cr = rect(rx, ry, rw, card_h);
-        card(g, cr, 10.0, self.mouse);
-        wl.card_beam.draw(g, cr, 10.0, true);
-        let (x, mut y) = (rx + 26.0, ry + 26.0);
-        // The Looker Pro wordmark (it was PRO alone), its PRO lit by the beam as in Settings.
-        const MARK_H: f32 = 24.0;
-        if let Some((bmp, mask, share, ink)) = wl.pro_mark(g, MARK_H) {
-            let (mw, mh) = raster_size(g, &bmp);
-            let r = rect(g.snap(x - mw * ink[0]), g.snap(y + (pro_block - 8.0 - MARK_H) / 2.0 - mh * ink[1]), mw, mh);
-            wl.text_beam.text_glow(g, r, &mask, share, true);
-            g.draw_bitmap(&bmp, r, 1.0);
-            wl.text_beam.text_light(g, r, &mask, share, true);
-        }
-        y += pro_block;
-        text(g, t1, &h3, rect(x, y, inner, h3h + 4.0), TEXT, 1.0, Align::Left);
-        y += h3h + 6.0;
-        text(g, t2, &p, rect(x, y, inner, ph + 4.0), LABEL, 1.0, Align::Left);
-        y += ph + 16.0;
-        for (s, ih) in UPSELL.iter().zip(&items) {
-            if let Some(c) = wl.icon(g, "check", 16.0, SIGNAL) {
-                blit(g, &c, g.snap(x), g.snap(y + 2.0), 1.0);
+        let mut y = if two { y0 + (total - list_h) / 2.0 } else { y0 };
+        for (i, (name, what)) in FEATURES.iter().enumerate() {
+            let on = i == wl.pick.0;
+            let h = names[i] + 2.0 * PAD + if on { whats[i] } else { 0.0 };
+            let r = rect(x0, y, lw, h);
+            let id = Hit::Welcome(code::PICK + i as u8);
+            let live = place.is_some_and(|(_, l)| l);
+            if let Some((pl, true)) = place {
+                self.hits.add(id, pl.map(r));
             }
-            text(g, s, &p, rect(x + 26.0, y, inner - 26.0, ih + 4.0), LABEL, 1.0, Align::Left);
-            y += ih + 9.0;
-        }
-        y += 20.0 - 9.0;
-        let label = "See Looker Pro";
-        let bw = width(g, label, &btn_f) + 32.0;
-        let br = rect(g.snap(x), g.snap(y), bw, 36.0);
-        let id = Hit::Welcome(code::SEE_PRO);
-        let live = place.is_some_and(|(_, l)| l) && ra >= 1.0;
-        if let Some((pl, true)) = place {
-            if live {
-                self.hits.add(id, pl.map(br));
+            let st = self.state(id, live);
+            g.fill(rect(g.snap(x0), y, 3.0, h), if on { rgb(PICK_BAR) } else { rgba(0xFFFFFF, 0.15) });
+            let c = if on { rgb(0xFFFFFF) } else { theme::mix(LABEL, TEXT, st.hover) };
+            if let Some(f) = &name_f {
+                g.text(&wide(name), f, rect(x0 + INDENT, y + PAD, tw, names[i] + 4.0), c, Align::Left);
             }
+            if on {
+                text(g, what, &what_f, rect(x0 + INDENT, y + PAD + names[i] + 5.0, tw, whats[i] + 4.0), 0xC6C8CE, k, Align::Left);
+            }
+            y += h;
         }
-        let st = self.state(id, live);
-        g.fill_round(br, ui::CONTROL_R, theme::mix(BUTTON, HOVER, st.hover));
-        g.outline_round(br, ui::CONTROL_R, theme::mix(LINE, ACCENT_LINE, st.hover), 1.0);
-        wl.button_beam.draw(g, br, ui::CONTROL_R, true);
-        text(g, label, &btn_f, br, TEXT, 1.0, Align::Center);
-        y += 36.0 + 12.0;
-        text(g, t3, &small, rect(x, y, inner, sh + 4.0), DIM, 1.0, Align::Left);
+        pop_el(g, prev);
+        // To the window's right edge, wherever the page's scale puts that.
+        let fit = place.map_or(1.0, |(p, _)| p.fit);
+        let edge = w / 2.0 + w / 2.0 / fit;
+        let left = if two { x0 + lw + gap } else { x0 };
+        let r = rect(left, if two { y0 + (total - ph) / 2.0 } else { y0 + list_h + gap }, edge - left, ph);
+        let (ra, rdy) = rise(since, 0.28);
+        let prev = push_el(g, ra, rdy);
+        let (mark, word) = (wl.mark(g, 18.0, TEXT, 0), None);
+        let m = Mock { g, em, photos: &wl.photos, mark, word };
+        if k < 1.0 {
+            m.feature(r, wl.pick.1);
+        }
+        g.push_fade(k, 1.0, 0.0, 0.0);
+        m.feature(r, wl.pick.0);
+        g.pop_fade();
         pop_el(g, prev);
         total
     }
@@ -1618,22 +1174,16 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn welcome_folders(&mut self, g: &Gfx, wl: &mut Welcome, x0: f32, cw: f32, y0: f32, since: Option<Instant>, draw: bool, place: Option<(Place, bool)>) -> f32 {
         let h2 = font(g, 600, clampf(28.0, cw * 0.054, 42.0), 1.12);
-        let sub = font(g, 400, 15.0, 1.55);
         let t_f = font(g, 600, 16.0, 1.3);
         let d_f = font(g, 400, 13.0, 1.45);
         let head = "Make Looker your File Explorer?";
-        let line = "Folders, drives and Win+E open here instead, with your tabs, panes and preview. File Explorer is still there whenever you want it.";
-        let lw = cw.min(540.0);
         let hh = height(g, head, &h2, cw);
-        let lh = height(g, line, &sub, lw);
         let tw = cw.min(580.0);
         let t_inner = tw - 40.0 - 46.0 - 16.0 - 16.0 - 48.0;
-        let tt = "Open folders in Looker";
+        let tt = "Open folders with Looker";
         let td = "You can change this any time in Settings > Explorer.";
         let toggle_h = 18.0 + (height(g, tt, &t_f, t_inner) + 3.0 + height(g, td, &d_f, t_inner)).max(46.0) + 18.0;
-        // (The three cards under the switch, saying what it changes, and the line saying it worked went:
-        // 2026-12-13.)
-        let total = hh + 8.0 + lh + 30.0 + toggle_h;
+        let total = hh + 30.0 + toggle_h;
         if !draw {
             return total;
         }
@@ -1643,12 +1193,7 @@ impl App {
         let prev = push_el(g, ra, rdy);
         text(g, head, &h2, rect(x0, y, cw, hh + 4.0), TEXT, 1.0, Align::Center);
         pop_el(g, prev);
-        y += hh + 8.0;
-        let (ra, rdy) = rise(since, 0.33);
-        let prev = push_el(g, ra, rdy);
-        text(g, line, &sub, rect(cx - lw / 2.0, y, lw, lh + 4.0), LABEL, 1.0, Align::Center);
-        pop_el(g, prev);
-        y += lh + 30.0;
+        y += hh + 30.0;
 
         // The switch, in a card the whole of which flips it.
         let on = if wl.folders_on { prog(wl.folders_since, 0.0, 0.45) } else { 1.0 - prog(wl.folders_since, 0.0, 0.45) };
@@ -1709,30 +1254,16 @@ impl App {
         let knob = rect(sw.left + 3.0 + 22.0 * on, sw.top + 4.0, 18.0, 18.0);
         g.fill_round(knob, 9.0, theme::mix(TEXT, 0xFFFFFF, on));
         pop_el(g, prev);
-        // (The "Done. Press Win+E to try it." line under the switch went too: 2026-12-13.)
         total
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn welcome_home(&mut self, g: &Gfx, wl: &mut Welcome, x0: f32, cw: f32, y0: f32, since: Option<Instant>, draw: bool) -> f32 {
-        let two = cw >= 900.0;
-        let gap = 44.0;
-        let (lw, rw) = if two { (((cw - gap) * 1.1 / 2.1).floor(), ((cw - gap) / 2.1).floor()) } else { (cw, cw.min(520.0)) };
-        let h2 = font(g, 600, clampf(30.0, cw * 0.047, 46.0), 1.12);
-        let lede = font(g, 400, 15.0, 1.55);
-        let li = font(g, 400, 14.0, 1.45);
-        let li_b = font(g, 600, 14.0, 1.45);
-        let h4 = font(g, 600, 14.0, 0.0);
-        let sp = font(g, 400, 12.5, 0.0);
-        let key_f = font(g, 600, 11.5, 0.0);
+    fn welcome_ready(&mut self, g: &Gfx, wl: &mut Welcome, x0: f32, cw: f32, y0: f32, since: Option<Instant>, draw: bool) -> f32 {
+        let h2 = font(g, 600, clampf(30.0, cw * 0.064, 46.0), 1.12);
+        let li = font(g, 400, 15.0, 1.45);
+        let li_b = font(g, 600, 15.0, 1.45);
         let head = "You're ready.";
-        let body = if wl.fresh {
-            "Looker opens with This PC beside your Desktop, so you can start moving things straight away."
-        } else {
-            "Your explorer windows are set up, so you can start moving things straight away."
-        };
-        let checks: [(bool, &str, &str); 3] = [
-            (true, "Looker Pro is active", " on this PC"),
+        let checks: [(bool, &str, &str); 2] = [
             (true, "Search index", " builds in the background, at low priority"),
             if wl.folders_on {
                 (true, "Folders and Win+E", " open in Looker")
@@ -1740,88 +1271,40 @@ impl App {
                 (false, "Folders and Win+E", " still open File Explorer. Turn on Open folders in Looker in Settings > Explorer whenever you like")
             },
         ];
-        // In a card of its own, `PAD` inside, as Looker's "You're ready".
-        const PAD: f32 = 26.0;
-        let lin = lw - 2.0 * PAD;
-        let lede_w = lin.min(430.0);
-        let hh = height(g, head, &h2, lin);
-        let bh = height(g, body, &lede, lede_w);
-        let cl_w = lin - 28.0;
-        let lines: Vec<f32> = checks.iter().map(|(_, b, r)| height(g, &format!("{b}{r}"), &li_b, cl_w)).collect();
-        let checks_h = lines.iter().sum::<f32>() + 10.0 * (lines.len() - 1) as f32;
-        let left_h = 64.0 + 22.0 + hh + 8.0 + bh + 26.0 + checks_h + 2.0 * PAD;
-        const SC_H: f32 = 63.0;
-        let right_h = SHORTCUTS.len() as f32 * SC_H + (SHORTCUTS.len() - 1) as f32 * 10.0;
-        let total = if two { left_h.max(right_h) } else { left_h + gap + right_h };
+        let hh = height(g, head, &h2, cw);
+        // The lines as one block, its middle the page's.
+        let max = cw.min(520.0) - 28.0;
+        let bw = checks.iter().map(|(_, b, r)| width(g, &format!("{b}{r}"), &li_b)).fold(0.0, f32::max).min(max);
+        let lines: Vec<f32> = checks.iter().map(|(_, b, r)| height(g, &format!("{b}{r}"), &li_b, bw)).collect();
+        let total = hh + 26.0 + lines.iter().sum::<f32>() + 12.0;
         if !draw {
             return total;
         }
-        let (ly, ry, rx) = if two { (y0 + (total - left_h) / 2.0, y0 + (total - right_h) / 2.0, x0 + lw + gap) } else { (y0, y0 + left_h + gap, x0) };
-        let (ra, rdy) = rise(since, 0.15);
+        let (ra, rdy) = rise(since, 0.2);
         let prev = push_el(g, ra, rdy);
-        ready_card(g, rect(x0, ly, lw, left_h), 10.0, self.mouse);
+        text(g, head, &h2, rect(x0, y0, cw, hh + 4.0), TEXT, 1.0, Align::Center);
         pop_el(g, prev);
-        let (x0, lw) = (x0 + PAD, lin);
-        let mut y = ly + PAD;
-        done_ring(g, x0, y, since);
-        y += 64.0 + 22.0;
-        let (ra, rdy) = rise(since, 0.3);
-        let prev = push_el(g, ra, rdy);
-        text(g, head, &h2, rect(x0, y, lw, hh + 4.0), TEXT, 1.0, Align::Left);
-        pop_el(g, prev);
-        y += hh + 8.0;
-        let (ra, rdy) = rise(since, 0.4);
-        let prev = push_el(g, ra, rdy);
-        text(g, body, &lede, rect(x0, y, lede_w, bh + 4.0), LABEL, 1.0, Align::Left);
-        pop_el(g, prev);
-        y += bh + 26.0;
-        let (ra, rdy) = rise(since, 0.52);
+        let mut y = y0 + hh + 26.0;
+        let x = x0 + (cw - bw - 28.0) / 2.0;
+        let (ra, rdy) = rise(since, 0.35);
         let prev = push_el(g, ra, rdy);
         for ((yes, bold, rest), lh) in checks.iter().zip(&lines) {
             if let Some(ic) = wl.icon(g, if *yes { "circle-check" } else { "circle-alert" }, 18.0, if *yes { OK } else { DIM }) {
-                blit(g, &ic, g.snap(x0), g.snap(y + 1.0), 1.0);
+                blit(g, &ic, g.snap(x), g.snap(y + 2.0), 1.0);
             }
-            rich_line(g, bold, rest, &li_b, &li, rect(x0 + 28.0, y, cl_w, lh + 4.0));
-            y += lh + 10.0;
+            rich_line(g, bold, rest, &li_b, &li, rect(x + 28.0, y, bw + 2.0, lh + 4.0));
+            y += lh + 12.0;
         }
         pop_el(g, prev);
-        // The shortcuts, each a card.
-        for (i, (icon, title, line, keys)) in SHORTCUTS.iter().enumerate() {
-            let r = rect(rx, ry + i as f32 * (SC_H + 10.0), rw, SC_H);
-            let (ca, cdy) = match since {
-                Some(s) => {
-                    let k = prog(s, i as f32 * 0.08 + 0.4, 0.8);
-                    (k, 16.0 * (1.0 - k))
-                }
-                None => (1.0, 0.0),
-            };
-            if ca <= 0.0 {
-                continue;
-            }
-            let prev = push_el(g, ca, cdy);
-            card(g, r, 10.0, self.mouse);
-            let ic = rect(r.left + 16.0, g.snap(r.top + 15.0), 33.0, 33.0);
-            g.fill_round(ic, ui::CONTROL_R, rgb(ACCENT_FILL));
-            if let Some(b) = wl.icon(g, icon, 18.0, SIGNAL) {
-                blit(g, &b, g.snap(ic.left + 7.5), g.snap(ic.top + 7.5), 1.0);
-            }
-            let kw = caps_w(g, keys, &key_f, &sp);
-            let tx = ic.right + 14.0;
-            let tw = (r.right - 16.0 - kw - 12.0 - tx).max(40.0);
-            text(g, title, &h4, rect(tx, r.top + 13.0, tw, 20.0), TEXT, 1.0, Align::Left);
-            text(g, line, &sp, rect(tx, r.top + 33.0, tw, 18.0), LABEL, 1.0, Align::Left);
-            draw_caps(g, r.right - 16.0 - kw, g.snap(r.top + (SC_H - 24.0) / 2.0), keys, &key_f, &sp, 24.0);
-            pop_el(g, prev);
-        }
         total
     }
 }
 
-/// The photo behind the page (crossfading from the one before, each settling from 108 % over 14 s), a step darker
-/// past the first page, under the scrim that keeps the words readable.
 /// How much of the page's colour lies over the photo on every page after the first.
 const DEEP_DIM: f32 = 0.6;
 
+/// The photo behind the page (crossfading from the one before, each settling from 108 % over 14 s), a step darker
+/// past the first page, under the scrim that keeps the words readable.
 fn draw_background(g: &Gfx, wl: &Welcome, w: f32, h: f32) {
     g.fill(rect(0.0, 0.0, w, h), rgb(BG));
     let layer = |g: &Gfx, (i, since): (usize, Instant), a: f32| {
@@ -1873,68 +1356,6 @@ fn radial_scrim(g: &Gfx, w: f32, h: f32) {
     }
 }
 
-/// The strips' badges: every extension Looker opens of a kind, upper case, in format.rs's order.
-fn make_strips(g: &Gfx, f: &Option<Format>) -> [Vec<(Vec<u16>, f32)>; 2] {
-    use crate::format::{Format as F, from_extension, is_photo};
-    let mut photos = Vec::new();
-    let mut media = Vec::new();
-    for e in crate::format::EXTENSIONS {
-        let kind = from_extension(Some(e));
-        let label = e.to_ascii_uppercase();
-        let item = || (wide(&label), width(g, &label, f) + 14.0);
-        if matches!(kind, F::Video | F::Audio) {
-            media.push(item());
-        } else if is_photo(kind) && kind != F::Unknown {
-            photos.push(item());
-        }
-    }
-    [photos, media]
-}
-
-fn draw_chip(g: &Gfx, label: &str, f: &Option<Format>, r: D2D_RECT_F) {
-    g.fill_round(r, ui::R_SMALL, rgb(BUTTON));
-    g.outline_round(r, ui::R_SMALL, rgb(LINE), 1.0);
-    text(g, label, f, r, LABEL, 1.0, Align::Center);
-}
-
-/// `s` broken at the space nearest its middle, so its two lines are about as long as each other.
-fn balance_lines(s: &str) -> String {
-    let mid = s.chars().count() / 2;
-    let best = s.char_indices().filter(|(_, c)| *c == ' ').min_by_key(|(i, _)| s[..*i].chars().count().abs_diff(mid));
-    match best {
-        Some((i, _)) => format!("{}\n{}", &s[..i], &s[i + 1..]),
-        None => s.to_string(),
-    }
-}
-
-/// A strip of badges sliding left for ever, 30 DIPs a second, faded at the card's edges.
-fn draw_strip(g: &Gfx, items: &[(Vec<u16>, f32)], f: &Option<Format>, band: D2D_RECT_F, t: f32) {
-    const GAP: f32 = 6.0;
-    let Some(fmt) = f else { return };
-    let loop_w: f32 = items.iter().map(|(_, w)| w + GAP).sum();
-    if loop_w <= 0.0 {
-        return;
-    }
-    let off = (t * 30.0) % loop_w;
-    g.push_hfade_layer(band, 28.0, 1.0, 1.0);
-    g.push_clip(band);
-    let mut x = band.left - off;
-    let mut i = 0;
-    while x < band.right {
-        let (label, w) = &items[i % items.len()];
-        if x + w > band.left {
-            let r = rect(x, band.top, *w, band.bottom - band.top);
-            g.fill_round(r, ui::R_SMALL, rgb(BUTTON));
-            g.outline_round(r, ui::R_SMALL, rgb(LINE), 1.0);
-            g.text(label, fmt, r, rgb(LABEL), Align::Center);
-        }
-        x += w + GAP;
-        i += 1;
-    }
-    g.pop_clip();
-    g.pop_layer();
-}
-
 /// "**bold** rest" wrapped in `r`: the bold run in the text's colour, the rest in the label's.
 fn rich_line(g: &Gfx, bold: &str, rest: &str, fb: &Option<Format>, f: &Option<Format>, r: D2D_RECT_F) {
     use windows::Win32::Graphics::DirectWrite::{DWRITE_FONT_WEIGHT, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_RANGE};
@@ -1952,5 +1373,24 @@ fn rich_line(g: &Gfx, bold: &str, rest: &str, fb: &Option<Format>, f: &Option<Fo
             let _ = l.SetDrawingEffect(&b, range);
         }
         g.draw_layout(&l, r.left, r.top, rgb(TEXT));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// New users see all of it in any window; the free viewer's users the explorer's pages, in an explorer window only;
+    /// Looker Pro's users nothing.
+    #[test]
+    fn who_sees_which_pages() {
+        for viewer in [false, true] {
+            assert_eq!(flow_for(0, viewer), Some(Flow::New));
+            assert_eq!(flow_for(AGAIN, viewer), Some(Flow::New));
+            assert_eq!(flow_for(SEEN_EXPLORER, viewer), None);
+            assert_eq!(flow_for(SEEN_VIEWER | SEEN_EXPLORER, viewer), None);
+        }
+        assert_eq!(flow_for(SEEN_VIEWER, false), Some(Flow::Existing));
+        assert_eq!(flow_for(SEEN_VIEWER, true), None);
     }
 }

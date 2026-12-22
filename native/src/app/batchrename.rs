@@ -12,7 +12,7 @@
 //! options are a draft of the picked preset: the footer offers Discard and Save while they differ, and picking
 //! another preset asks first. They're remembered as they were left (`Settings::rename_last`), so the page opens with
 //! the options used last. Rename does them all on a file-op thread (two passes when one's new name is another's old
-//! one, so swaps work) as one undo step (`Step::RenameMany`). Looker Pro (3.1.14.0; the page 3.1.143.0).
+//! one, so swaps work) as one undo step (`Step::RenameMany`). (3.1.14.0; the page 3.1.143.0).
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -155,12 +155,8 @@ impl BatchRename {
 }
 
 impl App {
-    /// Rename with more than one item picked: the batch rename window (Looker Pro), or the one open brought forward.
+    /// Rename with more than one item picked: the batch rename window, or the one open brought forward.
     pub(super) fn open_batch_rename(&mut self, paths: Vec<PathBuf>) {
-        if !crate::licence::pro() {
-            self.offer_pro("Renaming several files at once");
-            return;
-        }
         let paths: Vec<PathBuf> = paths.into_iter().filter(|p| !fileops::is_shell_name(p) && p.parent().is_some()).collect();
         if paths.len() < 2 {
             if let Some(p) = paths.into_iter().next() {

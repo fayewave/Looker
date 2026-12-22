@@ -1497,7 +1497,7 @@ impl App {
                 // Enter searches under the place showing (`explorer_search`); the longest that fits.
                 let room = text_r.right - text_r.left - 12.0;
                 let find = accel(Cmd::Find).map(|k| format!("   {k}")).unwrap_or_default();
-                let long = (self.searchable_root().is_some() && crate::licence::pro()).then(|| format!("Filter {what}, Enter searches subfolders{find}"));
+                let long = self.searchable_root().is_some().then(|| format!("Filter {what}, Enter searches subfolders{find}"));
                 let ph = long
                     .into_iter()
                     .chain([format!("Filter {what}\u{2026}{find}"), format!("Filter {what}\u{2026}")])
@@ -1548,7 +1548,7 @@ impl App {
                 if !s.done {
                     out.push((Some(0xE721u16), format!("Searching {} folders", s.scanned)));
                 } else if s.capped {
-                    out.push((Some(0xE721u16), format!("First {}", crate::search::cap())));
+                    out.push((Some(0xE721u16), format!("First {}", crate::search::CAP)));
                 } else if s.source == crate::search::Source::Index {
                     out.push((Some(0xE721u16), "Index".to_string()));
                 } else {

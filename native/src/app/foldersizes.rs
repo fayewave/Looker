@@ -1,4 +1,4 @@
-//! The explorer's side of folder sizes (`foldersize.rs`, Looker Pro): a listing's folders take any size already
+//! The explorer's side of folder sizes (`foldersize.rs`): a listing's folders take any size already
 //! known and ask for the rest, while the Size column shows (Details with Size among its columns) or the list is
 //! sorted by size; sizes coming back fill every pane's rows and, sorted by size, take their places.
 //!
@@ -116,7 +116,6 @@ impl App {
     pub(super) fn wants_folder_sizes(&self) -> bool {
         let look = &self.explorer.look;
         self.settings.explorer_folder_sizes
-            && crate::licence::pro()
             && (look.layout == Layout::List && look.columns.iter().any(|(c, _)| *c == ColKind::Size) || by_size(look))
     }
 
@@ -155,7 +154,7 @@ impl App {
         filled
     }
 
-    /// Folder sizes on or off (the view menu's, Settings > Explorer's; Looker Pro's: callers offer Pro first).
+    /// Folder sizes on or off (the view menu's, Settings > Explorer's).
     pub(super) fn toggle_folder_sizes(&mut self) {
         self.settings.explorer_folder_sizes = !self.settings.explorer_folder_sizes;
         crate::settings::save(&self.settings);

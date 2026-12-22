@@ -8,7 +8,6 @@ mod archive;
 mod actions;
 mod batchedit;
 mod batchrename;
-mod beam;
 mod chrome;
 mod clean;
 mod dim;
@@ -25,6 +24,7 @@ mod explorer;
 mod extract;
 pub(crate) use batchedit::PasteResult;
 pub(crate) use extract::ExtractResult;
+pub(crate) use welcome::SEEN_VIEWER;
 mod explorer_columns;
 mod explorer_ops;
 mod explorer_view;
@@ -47,8 +47,7 @@ mod palette;
 mod panes;
 mod previews;
 mod presets;
-mod pro;
-pub(crate) use pro::{release_folders_if_free, wake_all as wake_for_licence, welcome_layout};
+mod reopen;
 mod rip;
 mod shellitems;
 mod shellwindow;
@@ -67,6 +66,7 @@ mod uia;
 mod video;
 mod wave;
 mod welcome;
+mod welcomemock;
 
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -292,8 +292,6 @@ enum Hit {
     SettingCard(u8),
     Combo(page::Setting),
     Toggle(page::Setting),
-    /// A Looker Pro setting's star (page.rs `pro_switch`): "Requires Looker Pro"; a click is the row's.
-    ProStar(page::Setting),
     /// Settings > Appearance's text size stepper: its − (0) and + (1).
     TextSizeStep(u8),
     /// Its interface size stepper: − (0), + (1), the number (2).
@@ -539,7 +537,7 @@ enum Hit {
     /// Everything under a dialog's smoke: modal, nothing to click. Only the card for a dialog a press outside closes
     /// (`DialogOutside`).
     DialogSurface,
-    /// Under a dialog that a press outside closes (the Looker Pro offer): the whole window, under
+    /// Under a dialog that a press outside closes: the whole window, under
     /// the card's `DialogSurface`.
     DialogOutside,
     /// The batch rename card (app/batchrename.rs): behind it (the whole window), its list, Find (0) and Replace
@@ -1100,13 +1098,8 @@ pub struct App {
     landing: landing::Landing,
     /// Looker View's home page: the recent files (app/home.rs).
     home: home::Home,
-    /// Settings' Looker Pro button's border beam (beam.rs), and whether its timer runs.
-    /// Settings' Looker Pro stars' light in free Looker (`Beam::for_icons`).
-    star_beam: beam::Beam,
-    beam: beam::Beam,
     /// The window's icon, the place's (taskicon.rs).
     task_icon: taskicon::TaskIcon,
-    beam_ticking: bool,
     /// `TIMER_RESORT` is set (`resort_soon`), and how long the last sort-and-filter pass of streamed rows took.
     resort_timer: bool,
     resort_cost: std::time::Duration,
@@ -1115,9 +1108,6 @@ pub struct App {
     /// Only a playing video asked for the next frame (`invalidate_for_video`): WM_PAINT may wait out a vsync
     /// instead while its next picture isn't due.
     video_frame: std::cell::Cell<bool>,
-    /// The beam's timer asked for a frame (`on_beam_timer`): with nothing else asking, only the card is drawn again
-    /// (`page_covers`).
-    beam_frame: std::cell::Cell<bool>,
     /// Sound playing alone: where its playhead was drawn (µs) and how many µs move it a device pixel on the
     /// waveform (`audio_due`), so its frames come as it moves a pixel or its clock a second, not every vsync.
     audio_pace: std::cell::Cell<Option<(i64, f64)>>,
@@ -1125,7 +1115,7 @@ pub struct App {
     size_fx: foldersizes::SizeFx,
     /// The Settings card, while open or fading away.
     page: Option<page::Page>,
-    /// The welcome on a first launch or when Looker Pro comes on (welcome.rs), while it shows or fades away.
+    /// The welcome (welcome.rs), while it shows or fades away.
     welcome: Option<welcome::Welcome>,
     /// The distortion wave playing (app/wave.rs), its GPU pass (made on first use), and whether that failed.
     wave: Option<wave::Wave>,
@@ -1624,18 +1614,6 @@ impl App {
     /// Another launch handed its file over (single instance). A file opens in a Looker View window of its own, a new
     /// one each time (as the Store's Looker); a folder in the explorer.
     fn activated(&mut self, launch: crate::instance::Launch) {
-        // Free Looker (Pro paused, or a renewal pending) still Windows' folder handler: File Explorer takes it.
-        if !crate::licence::pro() {
-            let folder = match &launch {
-                crate::instance::Launch::Folder(f) => Some(Some(f.clone())),
-                crate::instance::Launch::Explorer => Some(None),
-                crate::instance::Launch::File(_) => None,
-            };
-            if let Some(folder) = folder {
-                let _ = std::thread::Builder::new().name("file-explorer".into()).spawn(move || crate::shellverbs::open_in_file_explorer(folder.as_deref()));
-                return;
-            }
-        }
         let path = match launch {
             crate::instance::Launch::File(p) => p,
             // A viewer window has no tabs to put it in: an explorer window of its own.
@@ -1924,8 +1902,6 @@ impl App {
             self.thumbs.device_lost(g);
         }
         self.landing.device_lost();
-        self.beam.device_lost();
-        self.star_beam.device_lost();
         if let Some(w) = &mut self.welcome {
             w.device_lost();
         }
@@ -2252,7 +2228,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
         theme::set_accent(settings.accent);
         theme::set_custom(settings.accent_custom);
         // A batch rename window is its explorer window's: the main theme.
-        let own_theme = page::shown_theme(settings.window_theme(view_only && rename.is_none()));
+        let own_theme = settings.window_theme(view_only && rename.is_none());
         theme::set(own_theme);
         pool.set_theme(own_theme);
         set_date_columns(&settings);
@@ -2357,15 +2333,11 @@ fn open_window(o: Opening) -> Option<*mut App> {
             folder_change_due: None,
             landing: landing::Landing::new(),
             home: home::Home::new(),
-            beam: beam::Beam::new(),
-            star_beam: beam::Beam::for_icons(),
             task_icon: taskicon::TaskIcon::default(),
-            beam_ticking: false,
             resort_timer: false,
             resort_cost: std::time::Duration::ZERO,
             frame_asked: Default::default(),
             video_frame: Default::default(),
-            beam_frame: Default::default(),
             audio_pace: Default::default(),
             size_fx: Default::default(),
             page: None,
@@ -2541,9 +2513,10 @@ fn open_window(o: Opening) -> Option<*mut App> {
         if let Some((owner, items)) = rename {
             app.begin_rename_window(owner, items);
         }
-        // A new user's first launch, or Looker Pro just on: the welcome, in place before the first frame.
-        if first {
-            if let Some(flow) = welcome::wanted(&app.settings) {
+        // The welcome, in place before the first frame: a new user's first window, or the first explorer window of
+        // someone who had the free viewer.
+        if app.rename_owner.is_none() {
+            if let Some(flow) = welcome::wanted(&app.settings, app.view_only, hidden) {
                 app.start_welcome(flow);
             }
         }
@@ -2594,8 +2567,7 @@ pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: 
         // The batch rename windows' (app/batchrename.rs): the same windows, under a name of their own.
         RegisterClassExW(&WNDCLASSEXW { lpszClassName: w!("LookerRenameWindow"), ..class });
         // A file opened from Windows opens in a Looker View window (multi.rs); main gave it the viewer's settings.
-        // Free Looker's windows are all Looker View windows (app/pro.rs).
-        let view_only = path.is_some() || !crate::licence::pro();
+        let view_only = path.is_some();
         let opened = open_window(Opening { path, launch, launch_keys, settings, placement, pool, gfx: GfxSource::Thread(gfx_thread), place: None, first: true, view_only, hidden: false, rename: None });
         if opened.is_none() {
             panic!("CreateWindowExW");
@@ -2611,8 +2583,8 @@ pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: 
         }
         // Saves still with the settings writer reach the disk before anything ends (or a new process reads them).
         crate::settings::flush();
-        // A key just turned Looker Pro on: the explorer opens in a new process (pro.rs).
-        pro::reopen_if_asked();
+        // Settings asked for a restart: a new process (reopen.rs).
+        reopen::reopen_if_asked();
         // Settings were saved on WM_CLOSE and the trace flushed on WM_DESTROY; nothing is left to tear down.
         // ExitProcess would run every DLL's detach first (the GPU driver's among them), keeping the process,
         // and with it the single-instance mutex, alive ~4.5 s after the window is gone: a photo opened in

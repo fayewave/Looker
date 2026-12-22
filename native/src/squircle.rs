@@ -145,6 +145,7 @@ impl Shape {
 
 /// The distance to the outline of a `w` x `h` box at (x, y) in it, negative inside (`lens.hlsl`'s `outline`, for what's
 /// worked out a pixel at a time).
+#[cfg(test)]
 pub fn distance(x: f32, y: f32, w: f32, h: f32, radius: f32) -> f32 {
     let (r, k) = fit(&D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h }, radius);
     distance_at(x, y, w, h, r, k)

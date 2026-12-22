@@ -133,8 +133,7 @@ impl IDropTarget_Impl for DropTarget_Impl {
         let mut e = DROPEFFECT_NONE;
         if let Some(app) = self.app() {
             let (x, y) = self.dip(app, pt);
-            // Virtual files (from zips and other apps) are Looker Pro's.
-            if !paths.is_empty() && (!virtual_files || crate::licence::pro()) {
+            if !paths.is_empty() {
                 e = app.drag_in_enter(paths, keys.0, allowed.0, virtual_files, x, y);
             }
         }

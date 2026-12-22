@@ -40,7 +40,7 @@ use windows::Win32::Storage::FileSystem::{
 use windows::core::HSTRING;
 
 use crate::explorer::Row;
-use crate::search::{Query, cap};
+use crate::search::{CAP, Query};
 
 const DIR: u16 = 1;
 const HIDDEN: u16 = 2;
@@ -49,12 +49,8 @@ const GONE: u16 = 8;
 /// No next item / no first item.
 const NONE: u32 = u32::MAX;
 /// The saved file's layout; another number is ignored (the drive is walked again).
-/// The file's header: "LKIX" and its version (2), sealed in Looker Pro's vault (`crate::vault`): without it no index
-/// is saved or loaded.
-fn file_header() -> ([u8; 4], u32) {
-    let t = crate::vault::table();
-    (t.index_magic, t.index_version)
-}
+/// The file's header.
+const FILE_HEADER: ([u8; 4], u32) = (*b"LKIX", 2);
 /// How long the items stay in memory after the last search.
 const PARK_AFTER: std::time::Duration = std::time::Duration::from_secs(90);
 /// How often the parker looks.
@@ -420,10 +416,7 @@ impl Volume {
 
     fn save(&self, to: &Path) -> std::io::Result<()> {
         let tmp = to.with_extension("tmp");
-        let (magic, version) = file_header();
-        if version == u32::MAX {
-            return Err(std::io::Error::other("no index without Looker Pro"));
-        }
+        let (magic, version) = FILE_HEADER;
         {
             let mut w = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp)?);
             w.write_all(&magic)?;
@@ -539,7 +532,7 @@ fn read_u32(r: &mut impl Read) -> Option<u32> {
 fn read_header(r: &mut impl Read, root: &Path) -> Option<(usize, usize)> {
     let mut magic = [0u8; 4];
     r.read_exact(&mut magic).ok()?;
-    let (want, version) = file_header();
+    let (want, version) = FILE_HEADER;
     if magic != want || read_u32(r)? != version {
         return None;
     }
@@ -1137,7 +1130,7 @@ pub fn search(roots: &[PathBuf], q: &Query) -> Option<Vec<Row>> {
         for i in hits {
             if v.shown(i, start) == Some(true) && i != start {
                 paths.push(v.path(i));
-                if paths.len() >= cap() {
+                if paths.len() >= CAP {
                     break;
                 }
             }
@@ -1250,7 +1243,7 @@ impl Volume {
     }
 }
 
-/// The command palette's search of every indexed drive (Looker Pro's, `quickfind.rs`): the `keep` best matches by
+/// The command palette's search of every indexed drive (`quickfind.rs`): the `keep` best matches by
 /// `rank`, from what's loaded now (a drive still being walked the first time is left out; one parked is loaded).
 /// Nothing is read from disk but parked drives' index files. None when cancelled, or the index is off.
 pub fn quick_find(q: &Query, path_words: &[String], keep: usize, rank: &(dyn Fn(&str, bool, u32) -> u32 + Sync), cancelled: &(dyn Fn() -> bool + Sync)) -> Option<Found> {

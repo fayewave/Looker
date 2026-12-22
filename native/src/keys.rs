@@ -82,8 +82,7 @@ const EDIT: u8 = 8;
 const TEXT: u8 = 16;
 /// Reached only once the file list has let the key go, so a letter on its own is fine (E edits a photo).
 const LETTERS: u8 = 32;
-/// The explorer's: not listed in free Looker.
-const PRO: u8 = 64;
+/// The explorer's.
 const PLACES: u8 = LIST | VIEW | VIDEO | EDIT | TEXT;
 const MAIN: u8 = LIST | VIEW | VIDEO | LETTERS;
 
@@ -142,44 +141,44 @@ commands! {
         Strip "thumbnails" "Show or hide the thumbnail strip" cs(VK_T), [], VIEW | VIDEO | LETTERS, "filmstrip";
     }
     Files {
-        Back "back" "Back" a(VK_LEFT), [], LIST | PRO, "history";
-        Forward "forward" "Forward" a(VK_RIGHT), [], LIST | PRO, "history";
+        Back "back" "Back" a(VK_LEFT), [], LIST, "history";
+        Forward "forward" "Forward" a(VK_RIGHT), [], LIST, "history";
         Up "up" "Up a folder" k(VK_BACK), [a(VK_UP)], LIST, "parent";
-        GoTo "go_to" "Go to a folder" c(VK_L), [], LIST | PRO, "address path";
-        Refresh "refresh" "Refresh" k(VK_F5), [], LIST | PRO, "reload";
-        QuickPreview "quick_preview" "Preview the file under the pointer" k(VK_SPACE), [], LIST | PRO, "quick look";
+        GoTo "go_to" "Go to a folder" c(VK_L), [], LIST, "address path";
+        Refresh "refresh" "Refresh" k(VK_F5), [], LIST, "reload";
+        QuickPreview "quick_preview" "Preview the file under the pointer" k(VK_SPACE), [], LIST, "quick look";
         SelectAll "select_all" "Select all" c(VK_A), [], LIST | VIEW, "";
-        Cut "cut" "Cut" c(VK_X), [], LIST | PRO, "clipboard move";
+        Cut "cut" "Cut" c(VK_X), [], LIST, "clipboard move";
         Copy "copy" "Copy" c(VK_C), [], LIST | VIEW | VIDEO, "clipboard files picture text";
-        Paste "paste" "Paste" c(VK_V), [], LIST | PRO, "clipboard";
+        Paste "paste" "Paste" c(VK_V), [], LIST, "clipboard";
         CopyPath "copy_path" "Copy the path" cs(VK_C), [], MAIN, "clipboard address";
         Rename "rename" "Rename" k(VK_F2), [], LIST | VIEW | VIDEO, "";
         Delete "delete" "Delete" k(VK_DELETE), [], LIST | VIEW | VIDEO, "recycle bin remove";
-        NewFolder "new_folder" "New folder" cs(VK_N), [], LIST | PRO, "create";
-        Favourite "favourite" "Add to or remove from favourites" c(VK_D), [], LIST | PRO, "favorite bookmark star";
+        NewFolder "new_folder" "New folder" cs(VK_N), [], LIST, "create";
+        Favourite "favourite" "Add to or remove from favourites" c(VK_D), [], LIST, "favorite bookmark star";
         Reveal "reveal" "Reveal in File Explorer" cs(VK_E), [], MAIN, "show windows";
     }
     Tabs {
-        NewTab "new_tab" "New tab" c(VK_T), [], LIST | VIEW | VIDEO | TEXT | PRO, "";
+        NewTab "new_tab" "New tab" c(VK_T), [], LIST | VIEW | VIDEO | TEXT, "";
         CloseTab "close_tab" "Close tab" c(VK_W), [], LIST | VIEW | VIDEO | TEXT, "";
-        ReopenTab "reopen_tab" "Reopen a closed tab" cs(VK_T), [], LIST | PRO, "restore";
+        ReopenTab "reopen_tab" "Reopen a closed tab" cs(VK_T), [], LIST, "restore";
         NextTab "next_tab" "Next tab" c(VK_TAB), [], LIST | VIEW | VIDEO | TEXT, "switch";
         PrevTab "previous_tab" "Previous tab" cs(VK_TAB), [], LIST | VIEW | VIDEO | TEXT, "switch";
-        NextPane "next_pane" "Next pane" k(VK_TAB), [], LIST | PRO, "switch split";
-        SplitLeft "split_left" "Split left" ca(VK_LEFT), [], LIST | VIEW | VIDEO | PRO, "pane";
-        SplitRight "split_right" "Split right" ca(VK_RIGHT), [], LIST | VIEW | VIDEO | PRO, "pane";
-        SplitUp "split_up" "Split up" ca(VK_UP), [], LIST | VIEW | VIDEO | PRO, "pane";
-        SplitDown "split_down" "Split down" ca(VK_DOWN), [], LIST | VIEW | VIDEO | PRO, "pane";
+        NextPane "next_pane" "Next pane" k(VK_TAB), [], LIST, "switch split";
+        SplitLeft "split_left" "Split left" ca(VK_LEFT), [], LIST | VIEW | VIDEO, "pane";
+        SplitRight "split_right" "Split right" ca(VK_RIGHT), [], LIST | VIEW | VIDEO, "pane";
+        SplitUp "split_up" "Split up" ca(VK_UP), [], LIST | VIEW | VIDEO, "pane";
+        SplitDown "split_down" "Split down" ca(VK_DOWN), [], LIST | VIEW | VIDEO, "pane";
     }
     Labels {
-        Label1 "label_red" "Red label" a(VK_1), [], LIST | PRO, "colour color tag";
-        Label2 "label_orange" "Orange label" a(VK_2), [], LIST | PRO, "colour color tag";
-        Label3 "label_yellow" "Yellow label" a(VK_3), [], LIST | PRO, "colour color tag";
-        Label4 "label_green" "Green label" a(VK_4), [], LIST | PRO, "colour color tag";
-        Label5 "label_blue" "Blue label" a(VK_5), [], LIST | PRO, "colour color tag";
-        Label6 "label_purple" "Purple label" a(VK_6), [], LIST | PRO, "colour color tag";
-        Label7 "label_grey" "Grey label" a(VK_7), [], LIST | PRO, "colour color tag gray";
-        Label0 "label_none" "Remove the label" a(VK_0), [], LIST | PRO, "colour color tag clear";
+        Label1 "label_red" "Red label" a(VK_1), [], LIST, "colour color tag";
+        Label2 "label_orange" "Orange label" a(VK_2), [], LIST, "colour color tag";
+        Label3 "label_yellow" "Yellow label" a(VK_3), [], LIST, "colour color tag";
+        Label4 "label_green" "Green label" a(VK_4), [], LIST, "colour color tag";
+        Label5 "label_blue" "Blue label" a(VK_5), [], LIST, "colour color tag";
+        Label6 "label_purple" "Purple label" a(VK_6), [], LIST, "colour color tag";
+        Label7 "label_grey" "Grey label" a(VK_7), [], LIST, "colour color tag gray";
+        Label0 "label_none" "Remove the label" a(VK_0), [], LIST, "colour color tag clear";
     }
     Viewer {
         PrevFile "previous_file" "Previous file" k(VK_LEFT), [], VIEW | VIDEO | LETTERS, "photo";
@@ -276,11 +275,6 @@ impl Cmd {
 
     pub fn is_changed(self) -> bool {
         change(self).is_some()
-    }
-
-    /// The explorer's, which free Looker hasn't.
-    pub fn pro(self) -> bool {
-        self.def().flags & PRO != 0
     }
 
     fn shares(self, other: Cmd) -> bool {

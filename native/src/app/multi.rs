@@ -159,12 +159,6 @@ fn viewer_count() -> usize {
     VIEWERS.lock().unwrap().len()
 }
 
-/// Every window open is a Looker View window (free Looker's only kind).
-pub(super) fn only_viewers() -> bool {
-    let n = count() - RENAMERS.lock().unwrap().len();
-    n > 0 && viewer_count() == n
-}
-
 /// `settings::save` wrote the file: the other windows take the shared settings.
 pub(crate) fn saved(s: &Settings) {
     let me = HANDLING.get();
@@ -186,7 +180,7 @@ pub(super) struct NewWindow {
     placement: Placement,
     place: Option<Place>,
     file: Option<PathBuf>,
-    /// A Looker View window even with no file (free Looker's windows: app/pro.rs).
+    /// A Looker View window even with no file.
     viewer: bool,
     /// What it does once made (an explorer window handing it the viewer's work).
     after: After,
@@ -383,18 +377,6 @@ impl App {
             .or_else(|| self.explorer.place.clone())
             .or_else(|| self.current_path().and_then(Path::parent).map(|f| Place::Folder(f.to_path_buf())))
             .unwrap_or(Place::Computer);
-        // Explorer windows are Looker Pro's: free Looker opens a Looker View window, its file list at the place.
-        if !crate::licence::pro() {
-            let mut base = self.settings.clone();
-            if let Some(disk) = settings::last_saved() {
-                base.viewer = disk.viewer;
-            }
-            let mut settings = base.as_viewer();
-            let placement = cascaded(super::initial_placement(&settings), viewer_count() as i32);
-            let r = placement.rect;
-            settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
-            return self.ask_window(NewWindow { settings, placement, place: Some(place), file: None, viewer: true, after: After::Nothing, rename: None });
-        }
         let placement = self.cascade();
         let mut settings = self.explorer_settings();
         // It starts with one tab, at the place.
@@ -587,7 +569,7 @@ impl App {
     pub(super) fn open_window_at(&mut self, place: Place) {
         self.explorer_go(place, true);
         self.open_as_explorer(None, false);
-        // A Looker View window (free Looker): the card beside the viewer, no browse mode to jump to.
+        // A Looker View window: the card beside the viewer, no browse mode to jump to.
         if self.view_only {
             return;
         }

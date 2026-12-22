@@ -20,12 +20,9 @@ use crate::explorer::{Row, SearchField, Term};
 /// A batch of results: boxed `Batch` in the LPARAM.
 pub const WM_SEARCH: u32 = WM_APP + 27;
 /// At most this many results (the list stays quick; the count says it stopped).
-/// Most results one search shows: 50,000, a number sealed in Looker Pro's vault (`crate::vault`); 0 without it.
-pub fn cap() -> usize {
-    crate::vault::table().search_cap
-}
+pub const CAP: usize = 50_000;
 
-/// Results for search `serial`: new rows, folders read so far, whether it's finished, and whether it hit `cap()`.
+/// Results for search `serial`: new rows, folders read so far, whether it's finished, and whether it hit `CAP`.
 pub struct Batch {
     pub serial: u64,
     pub rows: Vec<Row>,
@@ -121,7 +118,7 @@ pub fn start(hwnd: HWND, serial: u64, roots: Vec<PathBuf>, query: Query) {
         let answer = crate::index::search(&roots, &query).map(|r| (r, Source::Index));
         if let Some((rows, source)) = answer {
             if CURRENT.load(Ordering::Relaxed) == serial {
-                let capped = rows.len() >= cap();
+                let capped = rows.len() >= CAP;
                 let b = Batch { serial, rows, scanned: 0, done: true, capped, source };
                 let ptr = Box::into_raw(Box::new(b));
                 unsafe {
@@ -164,7 +161,7 @@ fn walk_all(hwnd: HWND, serial: u64, roots: Vec<PathBuf>, query: Query) {
                 rows,
                 scanned: shared.scanned.load(Ordering::Relaxed),
                 done,
-                capped: shared.total.load(Ordering::Relaxed) >= cap(),
+                capped: shared.total.load(Ordering::Relaxed) >= CAP,
                 source: Source::Walk,
             };
             let ptr = Box::into_raw(Box::new(b));
@@ -197,7 +194,7 @@ fn walk(serial: u64, s: &Shared, q: &Query) {
         let dir = {
             let mut queue = s.queue.lock().unwrap();
             loop {
-                if CURRENT.load(Ordering::Relaxed) != serial || s.total.load(Ordering::Relaxed) >= cap() {
+                if CURRENT.load(Ordering::Relaxed) != serial || s.total.load(Ordering::Relaxed) >= CAP {
                     s.finished.store(true, Ordering::Relaxed);
                     s.wake.notify_all();
                     return;
@@ -238,7 +235,7 @@ fn walk(serial: u64, s: &Shared, q: &Query) {
         }
         s.scanned.fetch_add(1, Ordering::Relaxed);
         if !hits.is_empty() {
-            let room = cap().saturating_sub(s.total.load(Ordering::Relaxed));
+            let room = CAP.saturating_sub(s.total.load(Ordering::Relaxed));
             hits.truncate(room);
             s.total.fetch_add(hits.len(), Ordering::Relaxed);
             s.found.lock().unwrap().extend(hits);

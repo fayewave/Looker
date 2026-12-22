@@ -1,4 +1,4 @@
-//! Folder sizes for the explorer's Size column (Looker Pro, 3.1.14.0): each folder listed is walked on a
+//! Folder sizes for the explorer's Size column (3.1.14.0): each folder listed is walked on a
 //! background thread (low CPU and I/O priority) and its files' sizes added up, everything inside included, hidden
 //! and system files too (what the folder takes); junctions and symbolic links aren't followed (cloud folders are
 //! reparse points too, and are walked: only names and sizes are read, nothing downloads). Local drives only: a

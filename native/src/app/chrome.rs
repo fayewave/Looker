@@ -502,8 +502,6 @@ impl App {
             Hit::Tool(Tool::Explorer) => "File explorer",
             Hit::Tool(Tool::Home) => "Home",
             Hit::DefaultHintClose => "Don't show this again",
-            Hit::ProStar(_) => "Requires Looker Pro",
-            Hit::ThemeChip(c) if super::page::locked_chip(c) => "Requires Looker Pro",
             Hit::Tool(Tool::Strip) => "Thumbnails",
             Hit::Tool(Tool::Info) => "Info panel",
             Hit::Tool(Tool::ClosePreview) => "Close the preview",
@@ -736,15 +734,15 @@ impl App {
     /// WM_PAINT: whether this frame can be skipped, a vsync waited out instead (then asked for again). Only while
     /// nothing but a playing video wants frames and its next picture isn't due by the coming vsync.
     pub(super) fn paint_can_wait(&self) -> bool {
-        self.video_frame.get() && !self.frame_asked.get() && !self.beam_frame.get() && self.video_frame_can_wait() && super::video::wait_vblank(self.hwnd)
+        self.video_frame.get() && !self.frame_asked.get() && self.video_frame_can_wait() && super::video::wait_vblank(self.hwnd)
     }
 
     pub(super) fn render(&mut self) {
         if !self.ready {
             return;
         }
-        let (asked, video) = (self.frame_asked.take(), self.video_frame.take());
-        let beam_only = self.beam_frame.take() && !asked && !video;
+        self.frame_asked.set(false);
+        self.video_frame.set(false);
         crate::ui::set_caret_still(!self.active);
         let Some(mut g) = self.gfx.take() else { return };
         // (Also drawn outside its own messages: `multi::show_one`.)
@@ -812,154 +810,147 @@ impl App {
         }
         g.begin(self.theme().content, theme::page_alpha(), hole, &keep);
         lap("begun");
-        // The beam ticking in Settings: nothing under the card is drawn again (`page_covers`).
-        let covered = self.page_covers(&g, beam_only);
         let editing = self.edit.is_some();
-        let (mut card_moving, mut strip_moving, mut other_moving, mut other_playing) = (false, false, false, false);
-        if covered {
-            g.begin_ui(None);
-            self.update_media();
-        } else {
-            // Bottom to top: hits added later win.
-            // The preview closed: the explorer is the whole window and nothing of the preview is drawn; closing or
-            // opening, the explorer is drawn over it (after its bars) as it slides, and it fades into the page.
-            // (Under the list, browse mode's preview isn't covered: the explorer leaves its band free.)
-            let gone = if self.preview_below() { 0.0 } else { self.preview_gone() };
-            let hidden = self.preview_hidden();
-            // Two panes side by side, the other's preview open too (app/previews.rs): its photo goes into the photo layer
-            // first, then this one's.
-            let other_photo = self.draw_other_bands(|a| {
-                a.step_clean();
-                a.prepare_model(&g);
-                a.prepare_video(&g);
-                a.prepare_audio(&g);
-                a.prepare_archive(&g);
-                a.prepare_text();
-                a.prepare_sheet();
-                a.prepare_subtitles(&g);
-                a.draw_viewport_photo(&mut g)
-            });
-            let photo = !hidden && self.draw_viewport_photo(&mut g);
-            // The toolbars' acrylic, each band's and this one's: the photo blurred under their buttons, while the photo
-            // layer is still the target (`frost_toolbar`).
-            self.toolbar_frost.clear();
-            self.draw_other_bands(|a| {
-                if a.chrome() && a.clean_k > 0.0 {
-                    a.frost_toolbar(&g, a.clean_k);
-                }
-                false
-            });
-            if self.chrome() && ui_on && self.edit.is_none() && !hidden {
-                self.frost_toolbar(&g, ui_k);
+        let mut other_playing = false;
+        // Bottom to top: hits added later win.
+        // The preview closed: the explorer is the whole window and nothing of the preview is drawn; closing or
+        // opening, the explorer is drawn over it (after its bars) as it slides, and it fades into the page.
+        // (Under the list, browse mode's preview isn't covered: the explorer leaves its band free.)
+        let gone = if self.preview_below() { 0.0 } else { self.preview_gone() };
+        let hidden = self.preview_hidden();
+        // Two panes side by side, the other's preview open too (app/previews.rs): its photo goes into the photo layer
+        // first, then this one's.
+        let other_photo = self.draw_other_bands(|a| {
+            a.step_clean();
+            a.prepare_model(&g);
+            a.prepare_video(&g);
+            a.prepare_audio(&g);
+            a.prepare_archive(&g);
+            a.prepare_text();
+            a.prepare_sheet();
+            a.prepare_subtitles(&g);
+            a.draw_viewport_photo(&mut g)
+        });
+        let photo = !hidden && self.draw_viewport_photo(&mut g);
+        // The toolbars' acrylic, each band's and this one's: the photo blurred under their buttons, while the photo
+        // layer is still the target (`frost_toolbar`).
+        self.toolbar_frost.clear();
+        self.draw_other_bands(|a| {
+            if a.chrome() && a.clean_k > 0.0 {
+                a.frost_toolbar(&g, a.clean_k);
             }
-            lap("photo");
-            // The UI layer starts here, once (under HDR, the 8-bit layer over the photo layer): without it the UI went
-            // into the photo layer, washed out, and frames failed to present (3.0.14.0's frozen window). With no photo
-            // anywhere it's opaque in the page's colour.
-            g.begin_ui(if photo || other_photo { None } else { Some(self.theme().content) });
-            if !hidden {
-                self.draw_viewport_ui(&mut g, ui_k);
-            }
-            // Clean view turns the Info pane and a Looker View window's explorer card off (app/clean.rs): they slide
-            // away unfaded. The strip stays on and fades with the bars, where it is; gone, it can't be pressed. An
-            // explorer window's explorer isn't the preview's: it stays as it is (`around_k`).
-            let panel_hits = self.hits.len();
-            let info_moving = !editing && !hidden && self.draw_info(&g);
-            lap("viewport ui + info");
-            if !ui_on {
-                self.hits.truncate(panel_hits);
-            }
-            // The explorer's hover highlights end at once, no fade out.
-            self.fades.instant_out = true;
-            g.push_fade(if self.view_only { 1.0 } else { around_k }, 1.0, 0.0, 0.0);
-            card_moving = info_moving | (!editing && gone <= 0.0 && self.draw_explorer(&g));
-            g.pop_fade();
-            self.fades.instant_out = false;
-            if around_k <= 0.0 {
-                self.hits.truncate(panel_hits);
-            }
-            let strip_hits = self.hits.len();
-            g.push_fade(ui_k, 1.0, 0.0, 0.0);
-            strip_moving = !editing && !hidden && self.draw_strip(&g);
-            g.pop_fade();
-            if !ui_on {
-                self.hits.truncate(strip_hits);
-            }
-            lap("explorer + strip");
-            other_moving = self.draw_other_bands(|a| {
-                    // Its own clean view, stepped with its photo above.
-                    let (ui_k, ui_on) = (a.clean_k, a.clean_k > 0.0);
-                    a.draw_viewport_ui(&mut g, ui_k);
-                    let panel_hits = a.hits.len();
-                    g.push_fade(ui_k, 1.0, 0.0, 0.0);
-                    // Its own info card and strip (each preview's own: `Band::panels`).
-                    let panels = a.edit.is_none() && (a.draw_info(&g) | a.draw_strip(&g));
-                    if !ui_on {
-                        a.hits.truncate(panel_hits);
-                    }
-                    if a.viewer.current.is_some() && a.placeholder.is_none() {
-                        if ui_on {
-                            a.draw_doc_scroll(&g);
-                            a.draw_page_map(&g);
-                            a.draw_doc_find(&g);
-                        }
-                        a.draw_view_cube(&g);
-                        a.draw_video_flash(&g);
-                        a.draw_video_bar(&g);
-                        if ui_on {
-                            a.draw_motion_bar(&g);
-                        }
-                    }
-                    if a.chrome() && ui_on {
-                        a.draw_toolbar(&g);
-                        a.draw_status(&g);
-                    }
-                    g.pop_fade();
-                    // Its hover washes fading too (its own fades, swapped in).
-                    // A playing video: frames only as its pictures are due (`video_frame_can_wait`).
-                    other_playing |= a.video_playing_frames();
-                    panels || a.clean_moving() || a.view.animating() || a.video_animating() || a.video_waiting() || a.audio_animating() || a.audio_waiting() || a.archive_waiting() || a.model_animating() || a.fade.is_some() || a.fades.moving || a.doc_find_animating() || a.sheet_animating()
-                });
-            // The other preview's top edge resizes it too, lit and with its cursor (over the band, whose hits fold into
-            // `Hit::OtherPane`): a press there gives that pane the keys and goes on as a drag of its own grip.
-            other_moving |= self.draw_other_preview_grip(&g);
-            g.push_fade(ui_k, 1.0, 0.0, 0.0);
-            if editing {
-                self.draw_edit_panel(&g);
-            } else if !hidden && self.viewer.current.is_some() && self.placeholder.is_none() {
-                if ui_on {
-                    self.draw_doc_scroll(&g);
-                    self.draw_page_map(&g);
-                    self.draw_doc_find(&g);
-                }
-                self.draw_view_cube(&g);
-                self.draw_video_flash(&g);
-                self.draw_video_bar(&g);
-                if ui_on {
-                    self.draw_motion_bar(&g);
-                }
-            }
-            self.update_media();
-            lap("other bands + bars");
-            if self.chrome() && ui_on && !editing && !hidden {
-                self.draw_toolbar(&g);
-                self.draw_status(&g);
-            } else if !self.chrome() && ui_on && !editing && !hidden && !self.video_shown() {
-                // Not over a video: its bar has its own button.
-                self.draw_fullscreen_exit(&g);
-            }
-            g.pop_fade();
-            g.push_fade(around_k, 1.0, 0.0, 0.0);
-            if !editing && gone > 0.0 {
-                let (w, h) = self.size_dip();
-                g.fill(rect(0.0, 0.0, w, h), gfx::rgba(self.theme().content, gone));
-                self.fades.instant_out = true;
-                card_moving |= self.draw_explorer(&g);
-                self.fades.instant_out = false;
-            }
-            g.pop_fade();
+            false
+        });
+        if self.chrome() && ui_on && self.edit.is_none() && !hidden {
+            self.frost_toolbar(&g, ui_k);
         }
-        if self.chrome() && around_k > 0.0 && !covered {
+        lap("photo");
+        // The UI layer starts here, once (under HDR, the 8-bit layer over the photo layer): without it the UI went
+        // into the photo layer, washed out, and frames failed to present (3.0.14.0's frozen window). With no photo
+        // anywhere it's opaque in the page's colour.
+        g.begin_ui(if photo || other_photo { None } else { Some(self.theme().content) });
+        if !hidden {
+            self.draw_viewport_ui(&mut g, ui_k);
+        }
+        // Clean view turns the Info pane and a Looker View window's explorer card off (app/clean.rs): they slide
+        // away unfaded. The strip stays on and fades with the bars, where it is; gone, it can't be pressed. An
+        // explorer window's explorer isn't the preview's: it stays as it is (`around_k`).
+        let panel_hits = self.hits.len();
+        let info_moving = !editing && !hidden && self.draw_info(&g);
+        lap("viewport ui + info");
+        if !ui_on {
+            self.hits.truncate(panel_hits);
+        }
+        // The explorer's hover highlights end at once, no fade out.
+        self.fades.instant_out = true;
+        g.push_fade(if self.view_only { 1.0 } else { around_k }, 1.0, 0.0, 0.0);
+        let mut card_moving = info_moving | (!editing && gone <= 0.0 && self.draw_explorer(&g));
+        g.pop_fade();
+        self.fades.instant_out = false;
+        if around_k <= 0.0 {
+            self.hits.truncate(panel_hits);
+        }
+        let strip_hits = self.hits.len();
+        g.push_fade(ui_k, 1.0, 0.0, 0.0);
+        let strip_moving = !editing && !hidden && self.draw_strip(&g);
+        g.pop_fade();
+        if !ui_on {
+            self.hits.truncate(strip_hits);
+        }
+        lap("explorer + strip");
+        let mut other_moving = self.draw_other_bands(|a| {
+                // Its own clean view, stepped with its photo above.
+                let (ui_k, ui_on) = (a.clean_k, a.clean_k > 0.0);
+                a.draw_viewport_ui(&mut g, ui_k);
+                let panel_hits = a.hits.len();
+                g.push_fade(ui_k, 1.0, 0.0, 0.0);
+                // Its own info card and strip (each preview's own: `Band::panels`).
+                let panels = a.edit.is_none() && (a.draw_info(&g) | a.draw_strip(&g));
+                if !ui_on {
+                    a.hits.truncate(panel_hits);
+                }
+                if a.viewer.current.is_some() && a.placeholder.is_none() {
+                    if ui_on {
+                        a.draw_doc_scroll(&g);
+                        a.draw_page_map(&g);
+                        a.draw_doc_find(&g);
+                    }
+                    a.draw_view_cube(&g);
+                    a.draw_video_flash(&g);
+                    a.draw_video_bar(&g);
+                    if ui_on {
+                        a.draw_motion_bar(&g);
+                    }
+                }
+                if a.chrome() && ui_on {
+                    a.draw_toolbar(&g);
+                    a.draw_status(&g);
+                }
+                g.pop_fade();
+                // Its hover washes fading too (its own fades, swapped in).
+                // A playing video: frames only as its pictures are due (`video_frame_can_wait`).
+                other_playing |= a.video_playing_frames();
+                panels || a.clean_moving() || a.view.animating() || a.video_animating() || a.video_waiting() || a.audio_animating() || a.audio_waiting() || a.archive_waiting() || a.model_animating() || a.fade.is_some() || a.fades.moving || a.doc_find_animating() || a.sheet_animating()
+            });
+        // The other preview's top edge resizes it too, lit and with its cursor (over the band, whose hits fold into
+        // `Hit::OtherPane`): a press there gives that pane the keys and goes on as a drag of its own grip.
+        other_moving |= self.draw_other_preview_grip(&g);
+        g.push_fade(ui_k, 1.0, 0.0, 0.0);
+        if editing {
+            self.draw_edit_panel(&g);
+        } else if !hidden && self.viewer.current.is_some() && self.placeholder.is_none() {
+            if ui_on {
+                self.draw_doc_scroll(&g);
+                self.draw_page_map(&g);
+                self.draw_doc_find(&g);
+            }
+            self.draw_view_cube(&g);
+            self.draw_video_flash(&g);
+            self.draw_video_bar(&g);
+            if ui_on {
+                self.draw_motion_bar(&g);
+            }
+        }
+        self.update_media();
+        lap("other bands + bars");
+        if self.chrome() && ui_on && !editing && !hidden {
+            self.draw_toolbar(&g);
+            self.draw_status(&g);
+        } else if !self.chrome() && ui_on && !editing && !hidden && !self.video_shown() {
+            // Not over a video: its bar has its own button.
+            self.draw_fullscreen_exit(&g);
+        }
+        g.pop_fade();
+        g.push_fade(around_k, 1.0, 0.0, 0.0);
+        if !editing && gone > 0.0 {
+            let (w, h) = self.size_dip();
+            g.fill(rect(0.0, 0.0, w, h), gfx::rgba(self.theme().content, gone));
+            self.fades.instant_out = true;
+            card_moving |= self.draw_explorer(&g);
+            self.fades.instant_out = false;
+        }
+        g.pop_fade();
+        if self.chrome() && around_k > 0.0 {
             g.push_fade(around_k, 1.0, 0.0, 0.0);
             self.draw_title(&g);
             g.pop_fade();
@@ -967,10 +958,8 @@ impl App {
         // The Settings card dims all of that, the title bar too (2026-12-21; it stayed bright over the dim).
         let dimming = self.step_dim();
         let texts_at_page = g.texts.borrow().as_ref().map_or(0, Vec::len);
-        let page_moving = self.draw_page(&mut g, covered) | dimming;
+        let page_moving = self.draw_page(&mut g) | dimming;
         lap("toolbar, status, page");
-        // Looker Pro's page coming on the wave (app/wave.rs).
-        let page_moving = page_moving | self.draw_wave(&g, super::wave::Layer::Card);
         // Settings has the window's presses, but for the title bar's icon.
         if self.chrome() && around_k > 0.0 && self.page_open() {
             self.hits.add(Hit::TitleLogo, self.title_logo);
@@ -1923,10 +1912,6 @@ impl App {
             Some(Hit::MenuSwatch(i, k)) => Some((i, k)),
             _ => None,
         };
-        // Locked (Looker Pro) items' star, as Settings' (and a step lighter under the pointer): Pro's purple.
-        let dark = theme::raised().dark;
-        let stars = self.pro_star(g, theme::pro_star(dark)).zip(self.pro_star(g, theme::pro_star_hover(dark)));
-        let star = stars.as_ref().map(|(a, b)| (a, b));
         let menus = std::mem::take(&mut self.menus_out);
         let open = self.menu.take();
         // The filter menu's search box: a real text box (caret, selection, drags), drawn inside the menu's fade.
@@ -1938,12 +1923,12 @@ impl App {
         };
         let draw = |g: &Gfx| {
             for m in &menus {
-                m.draw(g, None, None, star);
+                m.draw(g, None, None);
             }
             if let Some((_, m)) = &open {
-                m.draw_with(g, hover, swatch, star, &draw_field);
+                m.draw_with(g, hover, swatch, &draw_field);
                 if let Some((_, s)) = &m.sub {
-                    s.draw(g, sub_hover, None, star);
+                    s.draw(g, sub_hover, None);
                 }
             }
         };

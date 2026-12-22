@@ -540,11 +540,6 @@ impl App {
     /// folder's, kept in its view like the rest of it (so Saved view and Save as default carry it); Columns is this
     /// tab's alone. Either is what new tabs open in (a view then gives way to the folder's).
     pub(super) fn set_layout(&mut self, layout: Layout) {
-        // File Explorer's views (List, the icon sizes, Tiles) are Looker Pro's; Details and Columns are free.
-        if layout.is_grid() && !crate::licence::pro() {
-            self.offer_pro("File Explorer's views");
-            return;
-        }
         if self.settings.explorer_layout != layout {
             self.settings.explorer_layout = layout;
             settings::save(&self.settings);

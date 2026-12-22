@@ -3,7 +3,7 @@
 //! folder", and the recently shown files with thumbnails (click to open, right-click to remove, Clear for all). The
 //! block sits a little above centre (2 : 3) of the photo's area and scrolls when it's too short. Recent entries whose
 //! files are gone are dropped; checking runs off the UI thread, since a sleeping drive or a cloud placeholder can
-//! stall it. Explorer windows (Looker Pro) have no home page: they open to the folder last viewed.
+//! stall it. Explorer windows have no home page: they open to the folder last viewed.
 
 use std::os::windows::fs::MetadataExt;
 use std::time::Instant;

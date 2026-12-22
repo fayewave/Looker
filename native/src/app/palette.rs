@@ -4,7 +4,7 @@
 //!
 //! Its commands are the menus' own, read from them as they'd open now (the viewer's right-click menu, the
 //! explorer's for the picked rows, the list's, the Layout and Folders and files menus, the front tab's, Sort,
-//! Looker's menu), so names, icons, keys, ticks and Looker Pro's locks always agree with the menus, and a pick runs
+//! Looker's menu), so names, icons, keys, and ticks always agree with the menus, and a pick runs
 //! exactly what the same pick in its menu does (`dispatch_action`). Greyed-out items aren't listed. A few that only
 //! have keys or toolbar buttons are added (`Extra`). Picked commands come first next time, across launches too
 //! (`palette-recent.txt` in the data folder, 3.1.106.0).
@@ -12,10 +12,10 @@
 //! Besides commands (3.1.106.0): the sidebar's places ("Go to Downloads", every section's, open trees' folders
 //! too), the folder's own files and folders once two letters are typed (`files_for`: `palette::in_order` sorts
 //! out the names without allocating, then the first `FILE_SCAN` left are scored; the best `MAX_FILES` listed with
-//! Windows' icons), a Looker View window's recent files, and with Looker Pro a last row that searches the folder
+//! Windows' icons), a Looker View window's recent files, and a last row that searches the folder
 //! and everything under it for what's typed (`explorer_search`, as Enter in the filter).
 //!
-//! With Looker Pro and the search index on, every file and folder on the local drives too (3.1.137.0):
+//! With the search index on, every file and folder on the local drives too (3.1.137.0):
 //! each key asks Looker's name index on a thread of its own (`quickfind.rs`), the best matches
 //! come back as rows with their folder beside them (`Run::Disk`), the last answer's rows that still match staying
 //! meanwhile. Enter opens one as a double-click in the list would (a folder in the explorer, a picture in a Looker
@@ -68,7 +68,7 @@ const JOIN: f32 = 0.09;
 /// How long a scroll glides (wheel notches and the cursor's row coming into view), as the explorer's lists.
 const SCROLL_MS: f32 = crate::motion::SCROLL_MS;
 const PLACEHOLDER: &str = "Type a command, a place or a file";
-/// With the whole computer searched (Looker Pro).
+/// With the whole computer searched.
 const PLACEHOLDER_PC: &str = "Type a command, a place, or any file or folder on this PC";
 /// File results listed at most, and names scored at most once the cheap test has passed them (a huge folder and
 /// two letters would otherwise score most of it on every key).
@@ -131,7 +131,6 @@ struct Command {
     swatch: Option<u32>,
     accel: Option<String>,
     check: Option<bool>,
-    locked: bool,
     /// Added to its score (places and files rank a little under commands).
     bias: i32,
     run: Run,
@@ -139,7 +138,7 @@ struct Command {
 
 impl Command {
     fn new(label: String, group: &'static str, glyph: Option<u16>, run: Run) -> Command {
-        Command { label, group, detail: None, glyph, tint: None, swatch: None, accel: None, check: None, locked: false, bias: 0, run }
+        Command { label, group, detail: None, glyph, tint: None, swatch: None, accel: None, check: None, bias: 0, run }
     }
 
     /// What it's remembered by: a place or file by where it is, a command by its group and name.
@@ -161,7 +160,7 @@ pub(super) struct Palette {
     /// Whether the folder showing's rows are looked through, and whether a search row is offered.
     files: bool,
     can_search: bool,
-    /// The whole computer is looked through (Looker Pro with the index on), and what it last answered: the text
+    /// The whole computer is looked through (with the index on), and what it last answered: the text
     /// asked, its rows, every match, drives searched of those indexed; and the serial of the answer awaited.
     disk: bool,
     disk_text: String,
@@ -169,7 +168,7 @@ pub(super) struct Palette {
     disk_total: usize,
     disk_drives: (usize, usize),
     disk_serial: u64,
-    /// A last row offers every drive's matches in the explorer (Looker Pro, and the folder row isn't This PC's).
+    /// A last row offers every drive's matches in the explorer (the folder row isn't This PC's).
     search_all: bool,
     /// `commands` matching what's typed, best first.
     shown: Vec<usize>,
@@ -610,12 +609,12 @@ impl App {
         let mut seen = std::collections::HashSet::new();
         commands.retain(|c| seen.insert(c.key()));
         let base = commands.len();
-        let can_search = explorer && crate::licence::pro() && self.searchable_root().is_some();
-        let disk = crate::licence::pro() && self.settings.search_index && std::env::var_os("LOOKER_NO_INDEX").is_none();
+        let can_search = explorer && self.searchable_root().is_some();
+        let disk = self.settings.search_index && std::env::var_os("LOOKER_NO_INDEX").is_none();
         if disk {
             crate::index::warm();
         }
-        let search_all = crate::licence::pro() && !(can_search && self.searchable_root() == Some(Place::Computer));
+        let search_all = !(can_search && self.searchable_root() == Some(Place::Computer));
         let files = explorer && matches!(self.explorer.place, Some(Place::Folder(_)) | Some(Place::Computer) | Some(Place::Search(..)) | Some(Place::Collection(_)));
         let width = self.settings.palette_width;
         let mut p = Palette {
@@ -1241,9 +1240,6 @@ impl App {
                 g.fill_round(row, ui::CONTROL_R, ui::ghost_fill(raised, 1.0));
             }
             let on_accent = false;
-            if c.locked {
-                g.push_fade(if hot { 0.8 } else { 0.6 }, 1.0, 0.0, 0.0);
-            }
             let fg = if on_accent { rgb(raised.on_accent) } else { rgb(raised.text) };
             let soft = if on_accent { gfx::rgba(raised.on_accent, 0.8) } else { rgb(raised.label) };
             let icon = rect(row.left + 10.0, y, 18.0, ROW_H);
@@ -1268,11 +1264,6 @@ impl App {
                 }
                 right = b.left - 10.0;
             }
-            if c.locked {
-                let star = theme::pro_star(raised.dark);
-                g.text(&[0xE735], &g.fonts.small_icons, rect(right - 14.0, y, 14.0, ROW_H), rgb(star), Align::Center);
-                right -= 24.0;
-            }
             // The row the keys are on says what Shift+Enter does for a file or folder from the computer.
             let hint = (hot && matches!(c.run, Run::Disk(_))).then_some("Shift+Enter opens its folder");
             if let Some(a) = c.accel.as_deref().or(hint) {
@@ -1287,9 +1278,6 @@ impl App {
             if right - gx > 30.0 {
                 let side = c.detail.as_deref().unwrap_or(c.group);
                 ui::label(g, side, &g.fonts.caption, rect(gx, y, right - gx, ROW_H), soft, Align::Left);
-            }
-            if c.locked {
-                g.pop_fade();
             }
         }
         g.pop_clip();
@@ -1459,7 +1447,6 @@ fn flatten_in(out: &mut Vec<Command>, entries: Vec<Entry<Action>>, kind: &MenuKi
                 let mut c = Command::new(under.map_or(m.label.clone(), |h| format!("{h}: {}", m.label)), group, m.glyph.or(glyph), Run::Menu(kind.clone(), m.action));
                 c.accel = m.accel.map(String::from);
                 c.check = m.check;
-                c.locked = m.locked;
                 out.push(c);
             }
             Entry::Sub(g, label, rows) => flatten_in(out, rows, kind, group, Some(&label), g),

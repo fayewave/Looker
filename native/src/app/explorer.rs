@@ -287,10 +287,7 @@ pub(super) struct SpringLoad {
 }
 
 /// How long a drag rests on a folder before it opens, and how often that's checked.
-/// How long a drag rests on a folder before it opens: 750 ms, sealed in Looker Pro's vault (`crate::vault`).
-pub(super) fn spring_ms() -> u128 {
-    crate::vault::table().spring_ms
-}
+pub(super) const SPRING_MS: u128 = 750;
 const MK_CONTROL_BIT: u32 = 0x8;
 const MK_SHIFT_BIT: u32 = 0x4;
 pub const TIMER_SPRING: usize = 19;
@@ -1928,10 +1925,7 @@ impl App {
                 }
             };
             e.search = Some(SearchState { scanned: 0, done: false, capped: false, source: crate::search::Source::Walk });
-            // (A search tab kept from Looker Pro finds nothing in free Looker.)
-            if crate::licence::spot() {
-                crate::search::start(self.hwnd, e.serial as u64, roots, crate::search::Query::parse(q));
-            }
+            crate::search::start(self.hwnd, e.serial as u64, roots, crate::search::Query::parse(q));
         } else if !searching {
             e.search = None;
         }
@@ -2474,10 +2468,6 @@ impl App {
         let Some(root) = self.searchable_root() else { return };
         let q = self.explorer.filter.edit.text().trim().to_string();
         if q.is_empty() {
-            return;
-        }
-        // Pro's: free Looker never gets here (Enter in the filter doesn't search there, and offers nothing).
-        if !crate::licence::pro() {
             return;
         }
         if crate::search::Query::parse(&q).is_empty() {
@@ -3190,15 +3180,15 @@ impl App {
         let terms = explorer::filter_terms(&self.explorer.filter.edit.text());
         let have = |f: SearchField, w: &str| terms.iter().any(|t| matches!(t, Term::Field(g, v) if *g == f && v == w));
         let ticked = |key: &str| terms.iter().any(|t| matches!(t, Term::Field(SearchField::Ext, v) if v.trim_start_matches('.') == key));
-        let tick = |action: Action, label: &str, on: bool| Entry::Item(MenuItem { locked: false, icon: None, tint: None, action, glyph: None, label: label.into(), accel: None, check: Some(on), enabled: true, current: false });
-        let note = |label: &str| Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::FilterTerm(0, u8::MAX), glyph: None, label: label.into(), accel: None, check: None, enabled: false, current: false });
+        let tick = |action: Action, label: &str, on: bool| Entry::Item(MenuItem { icon: None, tint: None, action, glyph: None, label: label.into(), accel: None, check: Some(on), enabled: true, current: false });
+        let note = |label: &str| Entry::Item(MenuItem { icon: None, tint: None, action: Action::FilterTerm(0, u8::MAX), glyph: None, label: label.into(), accel: None, check: None, enabled: false, current: false });
         let type_row = |i: usize, key: &str, n: usize| {
             let (icon, glyph) = match key {
                 "folder" => (Some(crate::shell_icons::Kind::Folder), None),
                 "drive" => (None, Some(0xEDA2)),
                 _ => (Some(super::explorer_view::file_icon_of(std::path::Path::new(&format!("x.{key}")), true)), None),
             };
-            Entry::Item(MenuItem { locked: false, icon, tint: None, action: Action::FilterTerm(0, i as u8), glyph, label: crate::shellverbs::type_name(key), accel: Some(count_text(n)), check: Some(ticked(key)), enabled: true, current: false })
+            Entry::Item(MenuItem { icon, tint: None, action: Action::FilterTerm(0, i as u8), glyph, label: crate::shellverbs::type_name(key), accel: Some(count_text(n)), check: Some(ticked(key)), enabled: true, current: false })
         };
         // The first `shown` (and any ticked further down), then Show more with how many are left.
         let limited = |found: Vec<(usize, String, usize)>| -> Vec<Entry<Action>> {
@@ -3213,7 +3203,7 @@ impl App {
                 }
             }
             if left > 0 {
-                rows.push(Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::FilterTypesMore, glyph: Some(0xE70D), label: "Show more".into(), accel: Some(count_text(left)), check: None, enabled: true, current: false }));
+                rows.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::FilterTypesMore, glyph: Some(0xE70D), label: "Show more".into(), accel: Some(count_text(left)), check: None, enabled: true, current: false }));
             }
             rows
         };
@@ -3316,7 +3306,7 @@ impl App {
             }
             // Pro only, with Settings > Explorer's switch on. Free Looker's Enter is the plain one below, no Pro offer
             // (it popped the offer up).
-            (EField::Filter, VK_RETURN) if !self.explorer.filter.edit.units().is_empty() && self.searchable_root().is_some() && crate::licence::pro() && self.settings.enter_searches => {
+            (EField::Filter, VK_RETURN) if !self.explorer.filter.edit.units().is_empty() && self.searchable_root().is_some() && self.settings.enter_searches => {
                 self.explorer_blur_field();
                 self.explorer_search();
             }
@@ -3693,7 +3683,7 @@ impl App {
             use std::hash::{Hash, Hasher};
             let s = &self.settings;
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (self.explorer.side_gen, self.explorer.net_searching, self.explorer.tags.version, crate::licence::pro()).hash(&mut h);
+            (self.explorer.side_gen, self.explorer.net_searching, self.explorer.tags.version).hash(&mut h);
             (&s.sidebar_order, &s.collection_order, &s.sidebar_hidden, &s.sidebar_added).hash(&mut h);
             // Their bytes (a Path hashes component by component, a few times slower).
             for p in [&s.bookmarks, &s.visited] {
@@ -3778,9 +3768,7 @@ impl App {
                         self.push_tree(&mut out, "p", &path, name, glyph, 1);
                     }
                     // The Recycle Bin is a place, not storage (2026-12-05; it was Storage's last row).
-                    if crate::licence::pro() {
-                        out.push(SideItem { depth: 1, glyph: 0xE74D, tint: None, label: explorer::RECYCLE_BIN_NAME.into(), target: SideTarget::Place(Place::RecycleBin), node: None, expanded: false });
-                    }
+                    out.push(SideItem { depth: 1, glyph: 0xE74D, tint: None, label: explorer::RECYCLE_BIN_NAME.into(), target: SideTarget::Place(Place::RecycleBin), node: None, expanded: false });
                     self.push_added(&mut out, from, sec, "p");
                     hide_entries(&mut out, from, sec, &self.settings.sidebar_hidden);
                     order_entries(&mut out, from, &self.settings.places_order);
@@ -3791,11 +3779,7 @@ impl App {
                     self.read_places();
                     let (_, drives) = self.explorer.places.clone().unwrap_or_default();
                     out.push(SideItem { depth: 1, glyph: 0xE7F8, tint: None, label: explorer::COMPUTER_NAME.into(), target: SideTarget::Place(Place::Computer), node: None, expanded: false });
-                    let pro = crate::licence::pro();
                     for d in drives {
-                        if d.is_device() && !pro {
-                            continue;
-                        }
                         if d.is_device() {
                             // A phone or camera: its folders open in the list (no tree: reading one is slow).
                             let chain = vec![(d.path.to_string_lossy().into_owned(), d.name.clone())];
@@ -4457,8 +4441,7 @@ impl App {
         let restore = self.settings.restore_tabs;
         let places: Vec<Option<Place>> = if restore { self.settings.tabs.iter().map(|k| explorer::place_from_key(k)).collect() } else { Vec::new() };
         // Two panes saved: the first one's tabs come back even when it had one (app/panes.rs).
-        // (Panes are Looker Pro's: free Looker brings back the first pane's tabs only.)
-        let dual = restore && (self.settings.split != 0 || !self.settings.pane_tree.is_empty()) && !self.settings.tabs2.is_empty() && crate::licence::pro();
+        let dual = restore && (self.settings.split != 0 || !self.settings.pane_tree.is_empty()) && !self.settings.tabs2.is_empty();
         if places.len() > 1 || (dual && !places.is_empty()) {
             let e = &mut self.explorer;
             e.tabs = places
@@ -4492,7 +4475,7 @@ impl App {
     /// Explorer), only the installed package (or `LOOKER_SHELL_WINDOW` set, for tests).
     pub(super) fn update_shell_window(&mut self) {
         let test = std::env::var_os("LOOKER_SHELL_WINDOW").is_some();
-        let wanted = self.explorer_shown() && crate::licence::pro() && (test || (crate::store::packaged() && crate::folderhandler::enabled()));
+        let wanted = self.explorer_shown() && (test || (crate::store::packaged() && crate::folderhandler::enabled()));
         let mut folders: Vec<PathBuf> = Vec::new();
         if wanted {
             let mut all = tab_folders(&self.explorer);
@@ -4599,7 +4582,7 @@ impl App {
 
     pub(super) fn save_tabs(&mut self) {
         self.update_shell_window();
-        if self.explorer_shown() && crate::licence::pro() {
+        if self.explorer_shown() {
             crate::shellmenu::warm();
             // Looker's own search index, built in the background.
             crate::index::ensure_started();
@@ -5105,7 +5088,7 @@ impl App {
         let mut e = vec![super::explorer_ops::item(super::menus::Action::ToggleSection(sec), if closed { 0xE70D } else { 0xE70E }, if closed { "Expand" } else { "Collapse" }, None, true)];
         if sec == SideSection::Storage {
             // The drives' space bars, a tick as the view menu's toggles.
-            e.push(crate::ui::Entry::Item(crate::ui::MenuItem { locked: false, icon: None, tint: None, action: super::menus::Action::ToggleDriveSpace, glyph: Some(0xEDA2), label: "Drive space".into(), accel: None, check: Some(self.settings.sidebar_drive_space), enabled: true, current: false }));
+            e.push(crate::ui::Entry::Item(crate::ui::MenuItem { icon: None, tint: None, action: super::menus::Action::ToggleDriveSpace, glyph: Some(0xEDA2), label: "Drive space".into(), accel: None, check: Some(self.settings.sidebar_drive_space), enabled: true, current: false }));
         }
         e.push(crate::ui::Entry::Separator);
         if sec == SideSection::Bookmarks {
@@ -5798,8 +5781,7 @@ impl App {
 
     /// A drag moved: the folder it rests on starts its spring-loading time again when it changes.
     fn spring_follow(&mut self) {
-        // Spring-loaded folders are Looker Pro's (and its switch in Settings > Explorer).
-        if !crate::licence::pro() || !self.settings.spring_folders {
+        if !self.settings.spring_folders {
             return;
         }
         // Not the folder showing (the list's own drop target), in the pane the pointer is over.
@@ -5857,7 +5839,7 @@ impl App {
             }
             return;
         }
-        let Some(target) = s.target.clone().filter(|_| s.since.elapsed().as_millis() >= spring_ms()) else { return };
+        let Some(target) = s.target.clone().filter(|_| s.since.elapsed().as_millis() >= SPRING_MS) else { return };
         s.target = None;
         match self.hit(self.mouse.0, self.mouse.1) {
             // Over another pane: its folder or tab opens there, not in the pane the drag came from.
@@ -5930,7 +5912,7 @@ impl App {
             Hit::SideRow(i) => match &self.sidebar_items().get(i)?.target {
                 SideTarget::Place(Place::Folder(p)) => p.clone(),
                 // The Recycle Bin: a drop recycles (not what's already in it, which can't be dragged).
-                SideTarget::Place(Place::RecycleBin) if crate::licence::pro() => PathBuf::from(explorer::BIN_TARGET),
+                SideTarget::Place(Place::RecycleBin) => PathBuf::from(explorer::BIN_TARGET),
                 _ => return None,
             },
             // Another tab's folder (VEIL Transient's: drop onto a tab).

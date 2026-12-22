@@ -46,11 +46,6 @@ impl App {
         d.window.moving(now) || d.over.moving(now)
     }
 
-    /// The window is as dark as it gets.
-    pub(super) fn dim_full(&self) -> bool {
-        self.dim.now.0 >= 1.0
-    }
-
     /// The dim under the Settings card.
     pub(super) fn draw_page_dim(&self, g: &Gfx) {
         self.fill_dim(g, under_card(self.dim.now.0, self.dim.now.1));

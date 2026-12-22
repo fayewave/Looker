@@ -13,7 +13,7 @@ pub(super) enum Action {
     /// Looker's menu and Alt+Space (or Ctrl+Shift+P): the command palette (app/palette.rs).
     CommandPalette,
     /// Looker's menu and Ctrl+N: a new window (app/multi.rs).
-    /// Looker's menu: an explorer window (Looker Pro's; free Looker offers Pro), and a Looker View window at its home page.
+    /// Looker's menu: an explorer window, and a Looker View window at its home page.
     NewExplorerWindow,
     NewViewerWindow,
     /// The explorer's: this folder in a new window; a tab's: the tab moved to a new window.
@@ -128,7 +128,7 @@ pub(super) enum Action {
     ShowSideRow(usize),
     /// The Bookmarks heading's "Add File Explorer's pinned folders": Quick access's pins added as bookmarks.
     ImportQuickAccess,
-    /// The view menu's Folder sizes (`foldersize.rs`, Looker Pro).
+    /// The view menu's Folder sizes (`foldersize.rs`).
     ToggleFolderSizes,
     /// A search result's: its folder opened with it selected.
     OpenLocation,
@@ -200,17 +200,17 @@ pub(super) enum Action {
 }
 
 pub(super) fn item(action: Action, glyph: u16, label: &str, accel: Option<&'static str>, enabled: bool) -> Entry<Action> {
-    Entry::Item(MenuItem { locked: false, icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel, check: None, enabled, current: false })
+    Entry::Item(MenuItem { icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel, check: None, enabled, current: false })
 }
 
 /// An item with a tickbox at the right: ticked when on (a setting, or the one picked of several).
 pub(super) fn check(action: Action, label: &str, on: bool) -> Entry<Action> {
-    Entry::Item(MenuItem { locked: false, icon: None, tint: None, action, glyph: None, label: label.into(), accel: None, check: Some(on), enabled: true, current: false })
+    Entry::Item(MenuItem { icon: None, tint: None, action, glyph: None, label: label.into(), accel: None, check: Some(on), enabled: true, current: false })
 }
 
 /// A panel toggle: its icon and key, and a tickbox showing whether it's out.
 fn toggle(action: Action, glyph: u16, label: &str, accel: Option<&'static str>, enabled: bool, on: bool) -> Entry<Action> {
-    Entry::Item(MenuItem { locked: false, icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel, check: Some(on), enabled, current: false })
+    Entry::Item(MenuItem { icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel, check: Some(on), enabled, current: false })
 }
 
 impl App {
@@ -258,7 +258,7 @@ impl App {
         }
         // The small pages down a document's left (app/pagemap.rs).
         if image && self.page_count() >= 1 {
-            e.push(Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::TogglePageMap, glyph: Some(0xF809), label: "Page thumbnails".into(), accel: None, check: Some(self.settings.page_map), enabled: true, current: false }));
+            e.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::TogglePageMap, glyph: Some(0xF809), label: "Page thumbnails".into(), accel: None, check: Some(self.settings.page_map), enabled: true, current: false }));
         }
         let text = self.doc_has_selection();
         if text {
@@ -296,7 +296,7 @@ impl App {
             }
             // Loop, ticked as the player is now, as in the bar's Settings.
             let looping = self.player_ref().is_some_and(|p| p.looping());
-            e.push(Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::ToggleVideoLoop, glyph: Some(0xE8EE), label: "Loop".into(), accel: None, check: Some(looping), enabled: true, current: false }));
+            e.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::ToggleVideoLoop, glyph: Some(0xE8EE), label: "Loop".into(), accel: None, check: Some(looping), enabled: true, current: false }));
             e.extend(self.audio_graph_entries());
             // Which picture and sound streams play, and the subtitles: off, the video's own, the files beside it,
             // one picked by hand; delay, size.
@@ -306,7 +306,6 @@ impl App {
         if checker {
             // The checkerboard for this kind of file: videos have a setting of their own.
             e.push(Entry::Item(MenuItem {
-                locked: false,
                 icon: None,
                 tint: None,
                 action: Action::ToggleCheckerboard,
@@ -555,7 +554,7 @@ impl App {
         if !self.player_ref().is_some_and(video::Engine::is_audio) {
             let tracks = self.video_audio_tracks();
             let rows: Vec<Entry<Action>> = if tracks.is_empty() {
-                vec![Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::AudioTrack(-1), glyph: None, label: "No audio".into(), accel: None, check: None, enabled: false, current: false })]
+                vec![Entry::Item(MenuItem { icon: None, tint: None, action: Action::AudioTrack(-1), glyph: None, label: "No audio".into(), accel: None, check: None, enabled: false, current: false })]
             } else {
                 let mixed = self.video_audio_mixed();
                 let several = tracks.len() > 1;
@@ -832,7 +831,6 @@ impl App {
                     self.open_page();
                 }
             }
-            Action::NewExplorerWindow if !crate::licence::pro() => self.offer_pro("Explorer windows"),
             Action::NewExplorerWindow => self.new_window(None),
             Action::NewViewerWindow => self.new_viewer_window(),
             Action::CommandPalette => self.open_palette(),
@@ -990,11 +988,9 @@ impl App {
 
     /// Looker's menu's entries (the command palette lists them too).
     pub(super) fn logo_entries(&self) -> Vec<Entry<Action>> {
-        // Ctrl+N is Explorer's with Pro (`new_window`), a Looker View window's without.
-        let pro = crate::licence::pro();
         vec![
-            super::explorer_ops::locked_if(item(Action::NewExplorerWindow, 0xEC50, "New Explorer window", accel(Cmd::NewWindow).filter(|_| pro), true), !pro),
-            item(Action::NewViewerWindow, 0xE78B, "New Viewer window", accel(Cmd::NewWindow).filter(|_| !pro), true),
+            item(Action::NewExplorerWindow, 0xEC50, "New Explorer window", accel(Cmd::NewWindow), true),
+            item(Action::NewViewerWindow, 0xE78B, "New Viewer window", None, true),
             Entry::Separator,
             item(Action::CommandPalette, 0xE721, "Command palette", accel(Cmd::Palette), true),
             item(Action::OpenSettings, 0xE713, "Settings", accel(Cmd::Settings), true),

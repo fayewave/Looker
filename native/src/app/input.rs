@@ -857,7 +857,7 @@ impl App {
                             return Some(LRESULT(0));
                         }
                     }
-                    // A press outside a dialog that allows it (the Looker Pro offer, a delete's) closes it, as its Cancel.
+                    // A press outside a dialog that allows it (a delete's) closes it, as its Cancel.
                     if h == Some(Hit::DialogOutside) {
                         self.dialog_choose(super::actions::Choice::Cancel);
                         return Some(LRESULT(0));
@@ -1196,7 +1196,7 @@ impl App {
                             Some(Hit::FindOpen(i)) => self.find_open(i as usize),
                             Some(Hit::ThemeChip(i)) => self.pick_theme(i as usize),
                             Some(Hit::Combo(s)) => self.open_combo(s),
-                            Some(Hit::Toggle(s) | Hit::ProStar(s)) => self.toggle_setting(s),
+                            Some(Hit::Toggle(s)) => self.toggle_setting(s),
                             Some(Hit::PageLink(i)) => self.page_link(i),
                             Some(h @ (Hit::KeyBox(..) | Hit::KeyOff(..) | Hit::KeyReset(_))) => self.keybind_click(h),
                             Some(Hit::PresetRow(list, i)) if !reordered => self.preset_row(list, i as usize),
@@ -1838,7 +1838,6 @@ impl App {
                             self.invalidate();
                         }
                         explorer::TIMER_RESORT => self.on_resort_timer(),
-                        beam::TIMER_BEAM => self.on_beam_timer(),
                         foldersizes::TIMER_SIZE_SHINE => self.on_size_shine_timer(),
                         // No frame came for a while mid-animation: one now (it re-arms itself while it moves).
                         TIMER_FRAMES => self.render(),
@@ -2307,15 +2306,6 @@ impl App {
                 // Windows went dark or light: a theme that matches Windows follows it.
                 multi::WM_SETTINGS_SYNC => {
                     self.on_settings_sync();
-                    Some(LRESULT(0))
-                }
-                // Test hook (test runs only): wparam 1 = a key just turned Pro on (the new process unlocked).
-                super::pro::WM_LICENCE if wp.0 == 1 && multi::test_run() => {
-                    self.test_reopen_as_pro();
-                    Some(LRESULT(0))
-                }
-                super::pro::WM_LICENCE => {
-                    self.on_licence();
                     Some(LRESULT(0))
                 }
                 super::tabmove::WM_TAB_HOVER => {

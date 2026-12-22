@@ -1,6 +1,6 @@
 //! The Settings card, as VEIL's screenshot app has it: a card in the middle of the window over the viewer, which
 //! dims behind it as the card fades in and grows from 96 %. A sidebar of sections at the left (General, Appearance,
-//! Viewer, Video and audio, Explorer, About, and Looker Pro as a card at its foot: the settings redesign);
+//! Viewer, Video and audio, Explorer, and About: the settings redesign);
 //! the picked section's title and a line about it, then its rows in groups under headings, each row a
 //! label with a hint under it (wrapped, never cut short) and its control at the right, a hairline between the rows
 //! of a group (`Rows::band`). A new section shows at once (no fade since 2026-12-15);
@@ -35,65 +35,25 @@ const CHIPS_LIGHT: u8 = 0x20;
 /// With one of the above: the chip picks the Looker View windows' own theme (`Settings::viewer_theme`).
 const CHIPS_VIEWER: u8 = 0x40;
 
-/// The theme drawn for the one picked: a Looker Pro theme (`ThemeId::pro`) only with Pro, else Black (the setting
-/// is kept, so it comes back with Pro).
-pub(super) fn shown_theme(id: ThemeId) -> ThemeId {
-    if id.pro() && !crate::licence::pro() { ThemeId::Black } else { id }
-}
-
-/// A Looker Pro theme's chip (by its `Hit::ThemeChip` code), or any explorer windows' chip, in free Looker: locked
-/// (its tooltip says so).
-pub(super) fn locked_chip(code: u8) -> bool {
-    !crate::licence::pro() && (code & CHIPS_VIEWER == 0 || ThemeId::PICKER.get((code & 0x0F) as usize).is_some_and(|t| t.pro()))
-}
 const PANE_LEFT: f32 = 28.0;
 const PANE_RIGHT: f32 = 24.0;
 /// The pane's head: the section's title and the line under it (`Section::blurb`).
 const PANE_HEAD: f32 = 84.0;
-/// The head of a section with no line under its title: Looker Pro and About, whose titles are their wordmarks.
+/// The head of a section with no line under its title: About, whose title is its wordmark.
 const PANE_HEAD_BARE: f32 = 64.0;
 /// Where the sidebar's sections start, under its title.
 const NAV_TOP: f32 = 100.0;
-/// The Looker Pro card at the sidebar's foot.
-const PRO_CARD_H: f32 = 52.0;
 /// How many releases About shows (its "See every release" opens them all).
 const ABOUT_RELEASES: usize = 3;
-/// The sections a search looks through, in the sidebar's order (not Looker Pro's page: its cards are what it offers).
-const SEARCHED: [Section; 7] = [Section::General, Section::Explorer, Section::Viewer, Section::Appearance, Section::Video, Section::Keybinds, Section::About];
+/// The sections a search looks through, in the sidebar's order.
+const SEARCHED: [Section; 7] = Section::ALL;
 /// A row's label and hint stop this far short of the right edge: the room for its control (a drop-down is 200).
 const CONTROL_ROOM: f32 = 224.0;
 /// The slideshow stepper's values, in seconds (a stepper, a drop-down before). A value set
 /// otherwise steps to its neighbours here.
 const SLIDESHOW_STEPS: [u32; 19] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30, 45, 60, 90, 120];
 const WHEEL_STEP: f32 = 160.0;
-/// What a Looker Pro setting's star takes before the switch, in free Looker (`locked_switch`).
-const LOCKED_W: f32 = 34.0;
-/// A locked setting's label and hint, and its switch, dimmed to this.
-const LOCKED_DIM: f32 = 0.6;
-/// What a locked row comes up to under the pointer.
-const LOCKED_HOVER: f32 = 0.8;
-
 const STORE: &str = "ms-windows-store://pdp/?productid=9NV130N4C2GZ";
-
-/// A Looker Pro feature without a switch of its own (`Setting::Showcase`): Explorer's tiles under "Also in Looker
-/// Pro", and what Looker Pro's offer calls it.
-pub(super) struct Showcased {
-    pub label: &'static str,
-    pub hint: &'static str,
-    pub offer: &'static str,
-    /// Its tile's Lucide icon (icons.tsv).
-    pub icon: u16,
-}
-
-/// Looker Pro's features without a switch of their own, by index; tiles at the foot of Explorer
-/// since the settings redesign.
-pub(super) const SHOWCASE: [Showcased; 5] = [
-    Showcased { label: "Explorer windows", hint: "Ctrl+N, Win+E and Looker's menu open the explorer in a window of its own, with tabs", offer: "Explorer windows", icon: 0xE78B },
-    Showcased { label: "Split panes", hint: "Drag a tab to any edge for up to twelve panes, each with its own preview", offer: "More than one pane", icon: 0xF805 },
-    Showcased { label: "Every File Explorer view", hint: "List, Tiles, icons and Columns beside Details. Hold Ctrl and scroll to step through them", offer: "File Explorer's views", icon: 0xE8A9 },
-    Showcased { label: "Batch rename", hint: "Rename many files at once with find and replace, numbering and dates", offer: "Renaming several files at once", icon: 0xE8AC },
-    Showcased { label: "Compress to ZIP or 7z", hint: "Straight from a file's right-click menu, beside Extract", offer: "Compressing files into a zip or 7z", icon: 0xF012 },
-];
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Setting {
@@ -108,7 +68,7 @@ pub(super) enum Setting {
     /// Looker View's home page lists recent files (off clears the list).
     Recents,
     TaskbarIcon,
-    /// Open files in the preview (Looker Pro: explorer windows only).
+    /// Open files in the preview (explorer windows only).
     OpenInPreview,
     Checkerboard,
     CheckerboardVideo,
@@ -133,17 +93,13 @@ pub(super) enum Setting {
     OpenFolders,
     /// The search index (`index.rs`).
     SearchIndex,
-    /// Looker Pro's switches: Folder sizes, Windows' right-click items, spring-loaded folders,
+    /// Explorer's switches: Folder sizes, Windows' right-click items, spring-loaded folders,
     /// Enter searching every folder inside, Space previewing the file under the pointer.
     FolderSizes,
     ShellItems,
     Spring,
     EnterSearch,
     SpacePreview,
-    /// A Looker Pro feature shown in Settings for what it is (`SHOWCASE`): locked in free Looker, "Included" with Pro.
-    Showcase(u8),
-    /// Settings > Looker Pro's "Use Looker Pro" (owners only: off pauses Pro, `licence::set_paused`).
-    UsePro,
     /// The Subtitle styles card's (`substyle.rs`): the style in use's font, weight, box, italics, file colours.
     SubFont,
     SubWeight,
@@ -162,13 +118,11 @@ pub(super) enum Mode {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Section {
     General,
-    /// The explorer's own settings (2026-11-22; they were General's Looker Pro group): each Looker Pro's.
+    /// The explorer's own settings.
     Explorer,
     Viewer,
     Video,
     Appearance,
-    /// Looker Pro: what it adds, buying it, its key (app/pro.rs).
-    Pro,
     /// Every command's key, changeable (keybinds.rs).
     Keybinds,
     /// The version, updates, the latest changes, links and licences (What's New's latest releases since the
@@ -180,9 +134,9 @@ pub(super) enum Section {
 
 impl Section {
     /// The sidebar's sections (the settings redesign, 2026-12-15: Advanced went into General, What's New into
-    /// About). Looker Pro last, a card at the sidebar's foot.
+    /// About).
     /// Explorer second, Viewer under it.
-    pub const ALL: [Section; 8] = [Section::General, Section::Explorer, Section::Viewer, Section::Appearance, Section::Video, Section::Keybinds, Section::About, Section::Pro];
+    pub const ALL: [Section; 7] = [Section::General, Section::Explorer, Section::Viewer, Section::Appearance, Section::Video, Section::Keybinds, Section::About];
 
     fn label(self) -> &'static str {
         match self {
@@ -192,7 +146,6 @@ impl Section {
             Section::Video => "Video and audio",
             Section::Appearance => "Appearance",
             Section::Keybinds => "Keybinds",
-            Section::Pro => "Looker Pro",
             Section::About => "About",
             Section::WhatsNew => "What's New",
         }
@@ -209,7 +162,6 @@ impl Section {
             Section::Keybinds => "Each command can have two keys. Click a box and press one, or clear it with the ×.",
             Section::About => "",
             Section::WhatsNew => "Every release's changes, newest first.",
-            Section::Pro => "",
         }
     }
 
@@ -221,7 +173,6 @@ impl Section {
             Section::Video => 0xE714,
             Section::Appearance => 0xE790,
             Section::Keybinds => 0xE765,
-            Section::Pro => 0xE734,
             Section::About => 0xE946,
             Section::WhatsNew => 0xE81C,
         }
@@ -243,15 +194,8 @@ pub(super) mod link {
     pub const LOGS: u8 = 6;
     pub const LICENCES: u8 = 7;
     pub const SUB_STYLES: u8 = 8;
-    /// Looker Pro (app/pro.rs): buy it, enter a key, free this PC's slot, the VEIL account page.
-    pub const PRO_BUY: u8 = 9;
-    pub const PRO_KEY: u8 = 10;
-    pub const PRO_DEACTIVATE: u8 = 11;
-    pub const PRO_ACCOUNT: u8 = 12;
     /// Advanced: the welcome on the next launch, as on a first one.
     pub const WELCOME_NEXT: u8 = 15;
-    /// Advanced: Looker's welcome on the next launch, even with Pro.
-    pub const WELCOME_NEXT_FREE: u8 = 16;
     /// Advanced: the welcome set for the next launch, Looker closes and opens again to show it.
     pub const WELCOME_RESTART: u8 = 19;
     /// About: Support (an email to hello@veil.page) and VEIL's lockup (veil.page).
@@ -429,13 +373,6 @@ fn slideshow_stepped(v: u32, n: i32) -> u32 {
         Err(_) => return v,
     };
     SLIDESHOW_STEPS[i.clamp(0, last) as usize]
-}
-
-/// What the frame kept behind Settings was drawn under (`Gfx::backdrop_kept`): the settings as saved, and the theme in use.
-/// A theme pick is saved before `apply_theme` draws one last frame in the old theme for its fade: keyed by the
-/// saves alone, that frame was kept, the old colours behind the card for a second.
-fn backdrop_keep_key() -> u64 {
-    (settings::saves() << 8) | theme::id() as u64
 }
 
 /// The double-click drop-downs' choices.
@@ -637,12 +574,6 @@ impl Rows {
         self.row_room(g, label, hint, ui::SWITCH_W + 32.0, 0.0)
     }
 
-    /// A Looker Pro setting's row: room for its star (if it has one) before the switch (`App::pro_switch`), its
-    /// text dimmed while locked.
-    pub(super) fn pro_row(&mut self, g: &Gfx, label: &str, hint: &str, alpha: f32, star: bool) -> D2D_RECT_F {
-        self.row_text(g, label, hint, ui::SWITCH_W + 32.0 + if star { LOCKED_W } else { 0.0 }, 0.0, alpha)
-    }
-
     /// A row whose control is a text button.
     pub(super) fn button_row(&mut self, g: &Gfx, label: &str, hint: &str) -> D2D_RECT_F {
         self.row_room(g, label, hint, 168.0, 0.0)
@@ -654,13 +585,9 @@ impl Rows {
         self.row_room(g, label, hint, CONTROL_ROOM, extra)
     }
 
-    pub(super) fn row_room(&mut self, g: &Gfx, label: &str, hint: &str, room: f32, extra: f32) -> D2D_RECT_F {
-        self.row_text(g, label, hint, room, extra, 1.0)
-    }
-
-    /// `row_room` with its label and hint at `alpha` (a locked Looker Pro setting's are dimmed). Each row is a card
+    /// A row with `room` for its control at the right and `extra` under its label. Each row is a card
     /// of its own (they were split by dividers); the rect returned is inside its padding.
-    fn row_text(&mut self, g: &Gfx, label: &str, hint: &str, room: f32, extra: f32, alpha: f32) -> D2D_RECT_F {
+    pub(super) fn row_room(&mut self, g: &Gfx, label: &str, hint: &str, room: f32, extra: f32) -> D2D_RECT_F {
         if !self.admit(g, label, hint) {
             return self.limbo(crate::gfx::tsr(ROW_H));
         }
@@ -678,36 +605,20 @@ impl Rows {
         // Room under the row's own controls (theme chips) stays inside the card, with the card's side padding under
         // it: as far as the label's capitals sit from its top (the Theme card had twice that).
         let card_h = h + if extra > 0.0 { extra + ROW_CARD_PAD } else { 0.0 };
-        // In a group a locked row's band is as bright as the others' (it was dimmed a little as a card of its own):
-        // its text and switch say it's locked.
         let lit = self.lit.get(self.cards.len()).copied().unwrap_or(0.0);
         let card = self.band(g, card_h, lit);
         self.cards.push(card);
         let r = rect(self.x + ROW_CARD_PAD, card.top, inner_w, h);
         if hint.is_empty() {
-            g.text(&wide(label), &g.fonts.body, rect(r.left, r.top, tw, h), gfx::rgba(t.text, alpha), Align::Left);
+            g.text(&wide(label), &g.fonts.body, rect(r.left, r.top, tw, h), rgb(t.text), Align::Left);
         } else {
             // The label and hint centred in the row, a DIP high: the room above the label's capitals then matches
             // the room under the hint's baseline (they sat 6 from the top and 13 from the bottom).
             let top = r.top + ((h - block) / 2.0 - 1.0).round();
-            g.text(&wide(label), &g.fonts.body, rect(r.left, top, tw, line + 1.0), gfx::rgba(t.text, alpha), Align::Left);
-            g.text(&wide(hint), &g.fonts.caption_wrap, rect(r.left, top + line, tw, hint_h), gfx::rgba(t.label, alpha), Align::Left);
+            g.text(&wide(label), &g.fonts.body, rect(r.left, top, tw, line + 1.0), rgb(t.text), Align::Left);
+            g.text(&wide(hint), &g.fonts.caption_wrap, rect(r.left, top + line, tw, hint_h), rgb(t.label), Align::Left);
         }
         r
-    }
-
-    /// A break between groups of rows (a line until each row became a card: room now, as `gap`).
-    pub(super) fn divider(&mut self, _g: &Gfx) {
-        self.gap();
-    }
-
-    /// Room between groups of rows; the next row starts a new group.
-    pub(super) fn gap(&mut self) {
-        self.end_group();
-        if self.searching() {
-            return;
-        }
-        self.y += GROUP_GAP;
     }
 
     /// A group's heading over its rows. Returns its line (for a link at its right).
@@ -737,9 +648,8 @@ impl Rows {
     }
 }
 
-/// A settings row's padding left and right, the room between groups, the corners.
+/// A settings row's padding left and right, the corners.
 const ROW_CARD_PAD: f32 = 16.0;
-const GROUP_GAP: f32 = 14.0;
 pub(super) const ROW_CARD_R: f32 = 10.0;
 
 /// A settings row's fill: the Settings card's colour a step toward the text's (lighter on the dark themes, darker on
@@ -808,31 +718,6 @@ impl App {
     }
 
     pub(super) fn open_page_at(&mut self, section: Section) {
-        let pro = Section::ALL.iter().position(|s| *s == Section::Pro).unwrap_or(0);
-        let shown = |p: &Page| p.open && p.mode == Mode::Settings;
-        // Up already on another section: Looker Pro comes across the card on the wave, as from its row.
-        if section == Section::Pro && self.page_settled() && self.page.as_ref().is_some_and(|p| shown(p) && p.section != Section::Pro) && self.wave_pro(pro) {
-            return;
-        }
-        let was_pro = self.page.as_ref().is_some_and(|p| shown(p) && p.section == Section::Pro);
-        self.open_page_at_now(section);
-        // Opened onto Looker Pro: the page swells and lights on its own once the card is in.
-        if section == Section::Pro && !was_pro && self.page.as_ref().is_some_and(|p| p.section == Section::Pro) {
-            let hit = Hit::PageNav(pro as u8);
-            self.start_wave(crate::wave::Kind::Horizontal, super::wave::Layer::Card, rect(0.0, 0.0, 1.0, 1.0), Some(hit), None);
-        }
-    }
-
-    /// `open_page_at` without the wave (the Looker Pro offer's Get Looker Pro just goes there).
-    pub(super) fn open_page_at_quiet(&mut self, section: Section) {
-        if self.page.as_ref().is_some_and(|p| p.open && p.mode == Mode::Settings) {
-            self.switch_section_now(section);
-        } else {
-            self.open_page_at_now(section);
-        }
-    }
-
-    fn open_page_at_now(&mut self, section: Section) {
         self.stop_slideshow();
         // The Updates section asks again unless an answer that needs action is in.
         if matches!(self.update, UpdateStatus::Unknown | UpdateStatus::UpToDate) {
@@ -912,7 +797,6 @@ impl App {
             Section::Video => self.page_video(g, rows, open),
             Section::Appearance => self.page_appearance(g, rows, open),
             Section::Keybinds => self.page_keybinds(g, rows, shown, open),
-            Section::Pro => self.page_pro(g, rows, open),
             Section::About => self.page_about(g, rows, open),
             Section::WhatsNew => self.page_whats_new(g, rows, shown, usize::MAX),
         }
@@ -1055,7 +939,6 @@ impl App {
             p.recording = None;
             p.key_note = None;
         }
-        // (No wave when Looker Pro's row is clicked: 2026-11-20. It plays when something else opens the page.)
         // One section gives way to another at once, with no fade (they faded out and in); coming
         // back from the Subtitle styles card still fades in.
         if let Some(p) = &mut self.page {
@@ -1071,27 +954,6 @@ impl App {
                 self.invalidate();
             }
         }
-    }
-
-    /// The wave from Looker Pro's row (`i` in the sidebar) carrying the card to its page. False when it can't run.
-    fn wave_pro(&mut self, i: usize) -> bool {
-        let hit = Hit::PageNav(i as u8);
-        let Some(source) = self.hits.rect_of(hit) else { return false };
-        self.close_menu();
-        self.start_wave(crate::wave::Kind::Horizontal, super::wave::Layer::Card, source, Some(hit), Some(super::wave::Then::ProSection))
-    }
-
-    /// Settings shows `sec` at once, its rows without their fade in (a wave carries them in).
-    pub(super) fn switch_section_now(&mut self, sec: Section) {
-        if let Some(p) = &mut self.page {
-            p.mode = Mode::Settings;
-            p.section = sec;
-            p.switched = Instant::now() - std::time::Duration::from_secs(1);
-            p.target = 0.0;
-            p.pos = 0.0;
-            p.vel = 0.0;
-        }
-        self.invalidate();
     }
 
     /// The Settings card is all the way in (and taking input).
@@ -1188,10 +1050,6 @@ impl App {
             self.style_toggle(which);
             return;
         }
-        if which == Setting::UsePro {
-            self.toggle_use_pro();
-            return;
-        }
         let s = &mut self.settings;
         match which {
             Setting::Backdrop => {
@@ -1208,10 +1066,6 @@ impl App {
                 }
                 self.home.stale();
             }
-            Setting::TaskbarIcon if !crate::licence::pro() => {
-                self.offer_pro("The folder's icon on the taskbar");
-                return;
-            }
             Setting::TaskbarIcon => s.taskbar_folder_icon = !s.taskbar_folder_icon,
             Setting::OpenInPreview => s.open_in_preview = !s.open_in_preview,
             Setting::Window => {
@@ -1224,11 +1078,6 @@ impl App {
             Setting::ConfirmRecycle => s.confirm_recycle = !s.confirm_recycle,
             Setting::Checkerboard => s.checkerboard = !s.checkerboard,
             Setting::CheckerboardVideo => s.checkerboard_video = !s.checkerboard_video,
-            // Explorer windows' theme is Looker Pro's.
-            Setting::ThemeFollow if !crate::licence::pro() => {
-                self.offer_pro("A theme of their own for explorer windows");
-                return;
-            }
             Setting::ThemeFollow => {
                 s.theme_follow = !s.theme_follow;
                 // The theme in use becomes the pick for its side, so nothing changes until Windows does (VEIL's screenshot app's).
@@ -1271,17 +1120,8 @@ impl App {
                 self.toggle_passthrough();
                 return;
             }
-            // Pro (app/pro.rs): free Looker can turn them off, not on.
             Setting::OpenFolders => {
-                if !crate::licence::pro() {
-                    self.offer_pro("Opening folders, drives and Win+E in Looker");
-                    return;
-                }
                 self.toggle_open_folders();
-                return;
-            }
-            Setting::SearchIndex if !crate::licence::pro() => {
-                self.offer_pro("The search index");
                 return;
             }
             Setting::SearchIndex => {
@@ -1291,20 +1131,6 @@ impl App {
                     crate::index::ensure_started();
                 }
             }
-            // Looker Pro's: free Looker offers it.
-            Setting::FolderSizes | Setting::ShellItems | Setting::Spring | Setting::EnterSearch | Setting::SpacePreview | Setting::Showcase(_) if !crate::licence::pro() => {
-                let what = match which {
-                    Setting::FolderSizes => "Folder sizes",
-                    Setting::ShellItems => "Windows' own items in Looker's menus",
-                    Setting::Spring => "Folders that spring open under a drag",
-                    Setting::EnterSearch => "Searching every folder inside this one",
-                    Setting::SpacePreview => "The Preview Pane",
-                    Setting::Showcase(i) => SHOWCASE.get(i as usize).map_or("This", |f| f.offer),
-                    _ => "This",
-                };
-                self.offer_pro(what);
-                return;
-            }
             Setting::FolderSizes => {
                 self.toggle_folder_sizes();
                 return;
@@ -1313,8 +1139,6 @@ impl App {
             Setting::Spring => s.spring_folders = !s.spring_folders,
             Setting::EnterSearch => s.enter_searches = !s.enter_searches,
             Setting::SpacePreview => s.space_previews = !s.space_previews,
-            // With Pro it's simply there: nothing to switch.
-            Setting::Showcase(_) => return,
             Setting::VideoMuted => s.video_start_muted = !s.video_start_muted,
             Setting::VideoResume => s.video_resume = !s.video_resume,
             Setting::AudioGraph => s.audio_graph = !s.audio_graph,
@@ -1329,14 +1153,6 @@ impl App {
     pub(super) fn pick_theme(&mut self, code: usize) {
         let (side, i) = (code as u8 & 0xF0, code & 0x0F);
         let Some(id) = ThemeId::PICKER.get(i).copied() else { return };
-        if id.pro() && !crate::licence::pro() {
-            self.offer_pro(&format!("The {} theme", id.label()));
-            return;
-        }
-        if side & CHIPS_VIEWER == 0 && !crate::licence::pro() {
-            self.offer_pro("A theme of their own for explorer windows");
-            return;
-        }
         let s = &mut self.settings;
         let vt = &mut s.viewer_theme;
         match side {
@@ -1407,7 +1223,7 @@ impl App {
 
     /// The theme this window draws in: a Looker View window's own while viewer windows have one, else the main one.
     pub(super) fn window_theme(&self) -> ThemeId {
-        shown_theme(self.settings.window_theme(self.view_only))
+        self.settings.window_theme(self.view_only)
     }
 
     /// Puts the settings' theme in use, the window frame included.
@@ -1459,7 +1275,6 @@ impl App {
                 self.show_toast("Removed libdvdcss", false);
                 self.invalidate();
             }
-            link::PRO_BUY | link::PRO_KEY | link::PRO_DEACTIVATE | link::PRO_ACCOUNT => self.pro_link(i),
             link::LOGS => {
                 shell_open(&std::env::temp_dir().to_string_lossy());
             }
@@ -1467,18 +1282,12 @@ impl App {
             link::WHATS_NEW => self.show_section(Section::WhatsNew),
             link::BACK => self.show_section(Section::About),
             link::WELCOME_NEXT => {
-                // Not seen: the next launch shows it as a first one does (Looker Pro's pages with Pro).
-                self.settings.welcome_seen = 0;
+                // Not seen: the next launch shows all of it, the folders switch as it is now.
+                self.settings.welcome_seen = welcome::AGAIN;
                 settings::save(&self.settings);
                 self.invalidate();
             }
             link::WELCOME_RESTART => self.restart_looker(),
-            link::WELCOME_NEXT_FREE => {
-                // Looker's pages on the next launch, even with Pro.
-                self.settings.welcome_seen = super::welcome::NEXT_FREE;
-                settings::save(&self.settings);
-                self.invalidate();
-            }
             link::SUPPORT => {
                 shell_open("mailto:hello@veil.page");
             }
@@ -1521,6 +1330,7 @@ impl App {
 
     pub(super) fn reset_app(&mut self) {
         self.settings = Settings::default();
+        self.settings.welcome_seen = welcome::AGAIN;
         settings::save(&self.settings);
         self.skip_placement_save = true;
         if let Some(dir) = settings::data_dir() {
@@ -1539,18 +1349,8 @@ impl App {
 
     // --- Drawing ------------------------------------------------------------------------------------
 
-    /// Whether this frame can draw what's behind Settings from the copy kept of it (`Gfx::backdrop_kept`), nothing under
-    /// the card drawn again: only for the beam's own ticks (`beam_only`), as anything else that asks for a frame may have
-    /// changed what's there, which shows sharp behind the card. With the beam going, Settings drew ~40 frames a
-    /// second, each the whole window under the card.
-    pub(super) fn page_covers(&self, g: &Gfx, beam_only: bool) -> bool {
-        let Some(p) = &self.page else { return false };
-        beam_only && p.open && p.shown.value(Instant::now())[0] >= 1.0 && g.backdrop_kept(backdrop_keep_key())
-    }
-
-    /// Draws the card (and the dim behind it) over everything drawn so far, or over the copy kept of it when `covered`
-    /// (`page_covers`). True while something on it moves.
-    pub(super) fn draw_page(&mut self, g: &mut Gfx, covered: bool) -> bool {
+    /// Draws the card (and the dim behind it) over everything drawn so far. True while something on it moves.
+    pub(super) fn draw_page(&mut self, g: &mut Gfx) -> bool {
         let Some(p) = &mut self.page else { return false };
         let now = Instant::now();
         let shown = p.shown.value(now)[0];
@@ -1563,12 +1363,7 @@ impl App {
         let open = p.open;
         let (w, h) = self.size_dip();
         let window = rect(0.0, 0.0, w, h);
-        // Open and still, a copy is kept for the beam's frames after.
-        g.lay_backdrop(match () {
-            _ if covered => gfx::Backdrop::Kept,
-            _ if open && self.dim_full() && self.beam_ticking => gfx::Backdrop::Keep(backdrop_keep_key()),
-            _ => gfx::Backdrop::Fresh,
-        });
+        g.lay_backdrop();
         self.draw_page_dim(g);
         let body = rect(0.0, TITLE_H, w, h - TITLE_H);
         let cw =((body.right - body.left) * CARD_SHARE_W).clamp(CARD_W, CARD_MAX_W).min(body.right - body.left - 32.0).max(480.0);
@@ -1652,28 +1447,16 @@ impl App {
         // No section is lit while a search shows results from all of them.
         let current = self.page.as_ref().filter(|p| !p.searching()).map(|p| p.section.nav());
         let mut y = side.top + NAV_TOP;
-        let mut beam_animates = false;
         for (i, sec) in Section::ALL.into_iter().enumerate() {
-            let pro = sec == Section::Pro;
-            // Looker Pro is a card at the sidebar's foot (the settings redesign), saying whether it's
-            // on; it was a row of its own under a divider.
-            let r = if pro {
-                let h = crate::gfx::tsr(PRO_CARD_H);
-                rect(side.left + 12.0, g.snap(side.bottom - 12.0 - h), SIDEBAR_W - 24.0, h)
-            } else {
-                rect(side.left + 12.0, y, SIDEBAR_W - 24.0, item_h())
-            };
+            let r = rect(side.left + 12.0, y, SIDEBAR_W - 24.0, item_h());
             let id = Hit::PageNav(i as u8);
             if open {
                 self.hits.add(id, r);
             }
             let on = self.fades.get(Hit::PageNavOn(i as u8), current == Some(sec));
             let hov = self.state(id, open).hover;
-            let radius = if pro { ROW_CARD_R } else { ui::CONTROL_R };
-            if pro {
-                // A settings row's fill, lit under the pointer as they are.
-                g.fill_round(r, radius, row_fill(t, hov * (1.0 - on)));
-            } else if hov > 0.0 && on < 1.0 {
+            let radius = ui::CONTROL_R;
+            if hov > 0.0 && on < 1.0 {
                 // The picked section's tile is accent-tinted, as a button that's on; hover a neutral grey.
                 g.fill_round(r, radius, ui::ghost_fill(t, hov * (1.0 - on)));
             }
@@ -1682,45 +1465,14 @@ impl App {
                 g.fill_round(r, radius, D2D1_COLOR_F { a: c.a * on, ..c });
             }
             let fg = theme::mix(t.label, t.text, on.max(hov));
-            if !pro {
-                g.text(&[sec.icon()], &g.fonts.body_icons, rect(r.left + 6.0, r.top, 24.0, item_h()), fg, Align::Center);
-                g.text(&wide(sec.label()), &g.fonts.body, rect(r.left + 38.0, r.top, r.right - r.left - 42.0, item_h()), fg, Align::Left);
-            } else {
-                // Looker Pro's card: a rainbow light riding its edge (beam.rs). Not once Pro is on
-                // (the tick says it); the page's PRO letters still need the beam's timer.
-                beam_animates = if crate::licence::pro() { crate::motion::enabled() && current == Some(Section::Pro) } else { self.beam.draw(g, r, radius, t.dark) };
-                let s = super::landing::PRO_STAR_H;
-                let mid = (r.top + r.bottom) / 2.0;
-                if let Some(bmp) = self.pro_star(g, theme::pro_star(t.dark)) {
-                    g.draw_bitmap(&bmp, rect(g.snap(r.left + 14.0), g.snap(mid - s / 2.0), s, s), 1.0);
-                }
-                let status = if crate::licence::paused() {
-                    "Disabled"
-                } else if crate::licence::pro() {
-                    "Enabled"
-                } else {
-                    "See what it adds"
-                };
-                let line = crate::gfx::tsr(17.0);
-                let tx = r.left + 24.0 + s;
-                let tw = r.right - tx - 30.0;
-                g.text(&wide("Looker Pro"), &g.fonts.overline, rect(tx, mid - line, tw, line), rgb(t.text), Align::Left);
-                g.text(&wide(status), &g.fonts.caption, rect(tx, mid, tw, line), fg, Align::Left);
-                // Looker Pro on: a tick at its right, white (the accent was barely there).
-                if crate::licence::pro() {
-                    let tick = if t.dark { 0xFFFFFF } else { t.text };
-                    g.text(&[0xE73E], &g.fonts.body_icons, rect(r.right - 30.0, r.top, 24.0, r.bottom - r.top), rgb(tick), Align::Center);
-                }
-                continue;
-            }
+            g.text(&[sec.icon()], &g.fonts.body_icons, rect(r.left + 6.0, r.top, 24.0, item_h()), fg, Align::Center);
+            g.text(&wide(sec.label()), &g.fonts.body, rect(r.left + 38.0, r.top, r.right - r.left - 42.0, item_h()), fg, Align::Left);
             // The update waiting, marked where it is.
             if sec == Section::About && self.update == UpdateStatus::Available {
                 g.fill_round(rect(r.right - 16.0, r.top + (item_h() - 7.0) / 2.0, 7.0, 7.0), 3.5, rgb(t.accent));
             }
             y += item_h();
         }
-        // Not behind other apps: the beam holds still until the window's active again (each tick was a frame).
-        self.beam_timer(beam_animates && open && self.active);
     }
 
     /// The picked section's rows. True while they move.
@@ -1736,27 +1488,12 @@ impl App {
         let x = pane.left + PANE_LEFT;
         let w = pane.right - pane.left - PANE_LEFT - PANE_RIGHT;
         let head = rect(x, pane.top + 18.0, w, 28.0);
-        // Looker Pro's title is its wordmark, PRO lit by the beam (here in the head row beside the
-        // close button, as every section's title, not at the top of the scrolling page). It fades with the page.
         if let Some(q) = &query {
             g.push_fade(e, 1.0, 0.0, 0.0);
             g.text(&wide(&format!("Results for \u{201C}{q}\u{201D}")), &g.fonts.page_title, rect(head.left, head.top, head.right - head.left - 40.0, head.bottom - head.top), rgb(t.text), Align::Left);
             g.pop_fade();
-        } else if section == Section::Pro {
-            if let Some((bmp, mask, share, ink)) = self.pro_head_mark(g) {
-                let size = unsafe { bmp.GetPixelSize() };
-                let k = 96.0 / g.dpi;
-                let (mw, mh) = (size.width as f32 * k, size.height as f32 * k);
-                let ink_h = mh * (ink[3] - ink[1]);
-                let r = rect(g.snap(x - mw * ink[0]), g.snap((head.top + head.bottom - ink_h) / 2.0 - mh * ink[1]), mw, mh);
-                g.push_fade(e, 1.0, 0.0, 0.0);
-                self.beam.text_glow(g, r, &mask, share, t.dark);
-                g.draw_bitmap(&bmp, r, 1.0);
-                self.beam.text_light(g, r, &mask, share, t.dark);
-                g.pop_fade();
-            }
         } else if section == Section::About {
-            // About's title is Looker's wordmark, the same height as Looker Pro's.
+            // About's title is Looker's wordmark.
             if let Some(bmp) = self.about_head_mark(g) {
                 let size = unsafe { bmp.GetPixelSize() };
                 let k = 96.0 / g.dpi;
@@ -1938,45 +1675,38 @@ impl App {
         self.show_toast("History cleared", false);
     }
 
-    /// The explorer's settings (a section of their own, under General), each Looker Pro's. In groups
-    /// by what they change since the redesign, no star on each row (nor a badge by the title since
-    /// 2026-12-15), and Pro's features with nothing to switch as tiles at the foot.
+    /// The explorer's settings (a section of their own, under General), in groups by what they
+    /// change since the redesign.
     fn page_explorer(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
         rows.heading(g, "Opening folders and files");
         let folders = "Folders, drives and Win+E open in Looker's explorer instead of File Explorer.";
-        // Off whatever Windows' setting says without Pro: free Looker hands folders to File Explorer (shellverbs.rs).
-        let on = crate::licence::pro() && self.open_folders_on();
-        self.pro_switch(g, rows, "Open folders in Looker", folders, Setting::OpenFolders, on, open);
-        // Free Looker's windows are all Looker View ones, which open files in their own card anyway.
-        if crate::licence::pro() {
-            let on = self.settings.open_in_preview;
-            self.pro_switch(g, rows, "Open files in the preview", "Double-clicking a photo or video opens it in the preview pane instead of a new window", Setting::OpenInPreview, on, open);
-        }
-        // Explorer windows only (taskicon.rs), so Looker Pro's.
+        let on = self.open_folders_on();
+        self.switch_setting(g, rows, "Open folders in Looker", folders, Setting::OpenFolders, on, open);
+        let on = self.settings.open_in_preview;
+        self.switch_setting(g, rows, "Open files in the preview", "Double-clicking a photo or video opens it in the preview pane instead of a new window", Setting::OpenInPreview, on, open);
+        // Explorer windows only (taskicon.rs).
         let on = self.settings.taskbar_folder_icon;
-        self.pro_switch(g, rows, "Folder icon on the taskbar", "", Setting::TaskbarIcon, on, open);
+        self.switch_setting(g, rows, "Folder icon on the taskbar", "", Setting::TaskbarIcon, on, open);
         rows.heading(g, "File list");
-        let on = crate::licence::pro() && self.settings.explorer_folder_sizes;
-        self.pro_switch(g, rows, "Folder sizes", "", Setting::FolderSizes, on, open);
-        let on = crate::licence::pro() && self.settings.spring_folders;
-        self.pro_switch(g, rows, "Spring-loaded folders", "Hold a drag over a folder and it opens, so you can drop deeper inside", Setting::Spring, on, open);
+        let on = self.settings.explorer_folder_sizes;
+        self.switch_setting(g, rows, "Folder sizes", "", Setting::FolderSizes, on, open);
+        let on = self.settings.spring_folders;
+        self.switch_setting(g, rows, "Spring-loaded folders", "Hold a drag over a folder and it opens, so you can drop deeper inside", Setting::Spring, on, open);
         // Explorer's since 3.1.238.0 (2026-12-16; it was Viewer's).
-        let on = crate::licence::pro() && self.settings.space_previews;
-        self.pro_switch(g, rows, "Space opens the Preview Pane", "", Setting::SpacePreview, on, open);
+        let on = self.settings.space_previews;
+        self.switch_setting(g, rows, "Space opens the Preview Pane", "", Setting::SpacePreview, on, open);
         rows.heading(g, "Search");
         // What it holds now, once it holds anything.
         let mb = crate::index::bytes() >> 20;
         let held = if mb > 0 { format!(" Now {mb} MB in memory.") } else { String::new() };
         let desc = format!("Looker indexes your drives in the background, so searches are instant.{held}");
         let on = self.settings.search_index;
-        self.pro_switch(g, rows, "Search index", &desc, Setting::SearchIndex, on, open);
-        let on = crate::licence::pro() && self.settings.enter_searches;
-        self.pro_switch(g, rows, "Enter searches every folder inside", "Type in the filter and press Enter to find files anywhere under the folder you're in", Setting::EnterSearch, on, open);
+        self.switch_setting(g, rows, "Search index", &desc, Setting::SearchIndex, on, open);
+        let on = self.settings.enter_searches;
+        self.switch_setting(g, rows, "Enter searches every folder inside", "Type in the filter and press Enter to find files anywhere under the folder you're in", Setting::EnterSearch, on, open);
         rows.heading(g, "Right-click menus");
-        let on = crate::licence::pro() && self.settings.shell_menu_items;
-        self.pro_switch(g, rows, "Windows' items in right-click menus", "Other apps' menu items (7-Zip, your editors, cloud apps) at the end of Looker's own menus", Setting::ShellItems, on, open);
-        rows.heading(g, "Also in Looker Pro");
-        self.pro_tiles(g, rows, open);
+        let on = self.settings.shell_menu_items;
+        self.switch_setting(g, rows, "Windows' items in right-click menus", "Other apps' menu items (7-Zip, your editors, cloud apps) at the end of Looker's own menus", Setting::ShellItems, on, open);
     }
 
     /// How any file shows (Photos until 3.1.10.0, 2026-11-20: its rows were never photos' alone), the
@@ -2043,15 +1773,14 @@ impl App {
     }
 
     fn page_appearance(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
-        // Two themes for everyone: explorer windows' (Looker Pro's: locked in free Looker, whose
-        // windows are all viewer windows) and viewer windows'. VEIL's screenshot app's each: one theme, or (matching Windows) one for
+        // Two themes: explorer windows' and viewer windows'. VEIL's screenshot app's each: one theme, or (matching Windows) one for
         // when Windows is dark and one for when it's light.
         rows.heading(g, "Explorer windows");
         rows.keys("theme dark mode light mode folders");
         // A search drops the headings, so its results say which windows each theme row is for (the
         // two sets looked like the same rows twice).
         let which = if rows.searching() { "Explorer windows" } else { "" };
-        self.pro_switch(g, rows, "Match Windows Theme", which, Setting::ThemeFollow, self.settings.theme_follow, open);
+        self.switch_setting(g, rows, "Match Windows Theme", which, Setting::ThemeFollow, self.settings.theme_follow, open);
         if self.settings.theme_follow {
             self.theme_chips(g, rows, "When Windows is dark", CHIPS_DARK, open);
             self.theme_chips(g, rows, "When Windows is light", CHIPS_LIGHT, open);
@@ -2094,8 +1823,7 @@ impl App {
         let (side, viewer) = (code & !CHIPS_VIEWER, code & CHIPS_VIEWER != 0);
         // A small picture of the window in the theme (the settings redesign, stage 4, 2026-12-15; square tiles
         // of its colour before): two lines of text at the top left, its name at the bottom left in its own text colour
-        // (no sidebar strip). Up to 124 DIPs wide, smaller (to 96) so a side's tiles fit one line, wrapping past that. Looker Pro's
-        // (Midnight, Grey) carry Pro's star; in free Looker they're dimmed and offer Pro.
+        // (no sidebar strip). Up to 124 DIPs wide, smaller (to 96) so a side's tiles fit one line, wrapping past that.
         const GAP: f32 = 10.0;
         let tiles: Vec<(usize, ThemeId)> = ThemeId::PICKER
             .into_iter()
@@ -2120,15 +1848,14 @@ impl App {
         rows.keys("theme dark light midnight grey gray darkroom paper colours");
         let r = rows.row_with(g, label, "", lines as f32 * (th + GAP) - GAP);
         let (s, vt) = (&self.settings, &self.settings.viewer_theme);
-        let chosen = shown_theme(match (viewer, side) {
+        let chosen = match (viewer, side) {
             (false, CHIPS_DARK) => s.theme_dark,
             (false, CHIPS_LIGHT) => s.theme_light,
             (false, _) => s.theme,
             (true, CHIPS_DARK) => vt.dark,
             (true, CHIPS_LIGHT) => vt.light,
             (true, _) => vt.theme,
-        });
-        let pro = crate::licence::pro();
+        };
         for (k, &(i, id)) in tiles.iter().enumerate() {
             let c = rect(r.left + (k % per) as f32 * (w + GAP), r.bottom + (k / per) as f32 * (th + GAP), w, th);
             let hit = Hit::ThemeChip(code | i as u8);
@@ -2137,8 +1864,6 @@ impl App {
             }
             self.a11y_mark(hit, super::a11y::Mark::Selected(chosen == id));
             let st = self.state(hit, open);
-            let locked = (id.pro() || !viewer) && !pro;
-            let dim = if locked { LOCKED_DIM + (LOCKED_HOVER - LOCKED_DIM) * st.hover } else { 1.0 };
             let (own, card) = (id.theme(), theme::raised());
             // The edge is a fill under the tile's (a stroke over it came out jagged on the corners): the accent, 2
             // DIPs, for the one in use; else a pixel of the controls' line, firmer under the pointer.
@@ -2146,9 +1871,6 @@ impl App {
             let picked = chosen == id;
             let bw = if picked { 2.0 } else { g.px() };
             let edge = if picked { rgb(card.accent) } else { theme::mix(card.divider, card.label, 0.6 * st.hover) };
-            if locked {
-                g.push_fade(dim, 1.0, 0.0, 0.0);
-            }
             g.fill_round(c, ROW_CARD_R, edge);
             let inner = rect(c.left + bw, c.top + bw, w - 2.0 * bw, th - 2.0 * bw);
             let radius = ROW_CARD_R - bw;
@@ -2166,16 +1888,6 @@ impl App {
             let name = wide(id.label());
             let nh = g.measure_height(&name, &g.fonts.body, w).ceil();
             g.text(&name, &g.fonts.body, rect(bx, c.bottom - 7.0 - nh, c.right - bx - 4.0, nh), rgb(own.text), Align::Left);
-            if locked {
-                g.pop_fade();
-            }
-            if id.pro() {
-                let s = super::landing::PRO_STAR_H;
-                let star = rect(g.snap(c.right - 9.0 - s), g.snap(c.top + 9.0), s, s);
-                if let Some(bmp) = self.pro_star(g, theme::pro_star(own.dark)) {
-                    g.draw_bitmap(&bmp, star, 1.0);
-                }
-            }
         }
     }
 
@@ -2212,7 +1924,7 @@ impl App {
     }
 
     fn page_about(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
-        // The wordmark is the head row's title (`draw_page_content`), as Looker Pro's is.
+        // The wordmark is the head row's title (`draw_page_content`).
         self.page_updates(g, rows, open);
         // What's New's latest releases, every one a click away (it was a section of its own until the settings
         // redesign).
@@ -2231,7 +1943,7 @@ impl App {
         let r = rows.button_row(g, "Open-source licences", "");
         self.text_button(g, r, "View licences", Hit::PageLink(link::LICENCES), ui::Kind::Standard, open);
         // Every component Build-Codecs ships (its codecs\licenses folder), with the font (2026-11-13).
-        rows.note(g, "Inter (SIL Open Font License); Lucide (ISC) for the icons; libheif, libde265, dav1d and libavif for HEIC and AVIF; LibRaw, Little CMS and JasPer for camera RAW; FFmpeg, mpg123, libogg, libvorbis and liblc3 for video and sound; libass, FreeType, HarfBuzz, FriBidi, libaribcaption and libzvbi for subtitles; libopenmpt, FluidSynth and the GeneralUser GS sound bank for music files; libarchive, zlib, bzip2, liblzma, LZ4 and Zstandard for archives; libraries.dev's border-beam and distortion-waves (MIT, Jakub Antalik) for the beam and the wave. Portions of this software are copyright \u{00A9} The FreeType Project (www.freetype.org).");
+        rows.note(g, "Inter (SIL Open Font License); Lucide (ISC) for the icons; libheif, libde265, dav1d and libavif for HEIC and AVIF; LibRaw, Little CMS and JasPer for camera RAW; FFmpeg, mpg123, libogg, libvorbis and liblc3 for video and sound; libass, FreeType, HarfBuzz, FriBidi, libaribcaption and libzvbi for subtitles; libopenmpt, FluidSynth and the GeneralUser GS sound bank for music files; libarchive, zlib, bzip2, liblzma, LZ4 and Zstandard for archives; libraries.dev's distortion-waves (MIT, Jakub Antalik) for the wave. Portions of this software are copyright \u{00A9} The FreeType Project (www.freetype.org).");
         // Advanced's rows (a section of its own until the redesign; General's, then About's).
         rows.heading(g, "Memory and troubleshooting");
         rows.keys("cache ram");
@@ -2239,10 +1951,9 @@ impl App {
         self.combo(g, right_part(r, 200.0, 30.0), Setting::Cache, open);
         let r = rows.button_row(g, "Logs", "Helpful when reporting a problem. For support, email hello@veil.page");
         self.text_button(g, r, "Open folder", Hit::PageLink(link::LOGS), ui::Kind::Standard, open);
-        // On the next launch (to test a first launch), as on a first one: Looker Pro's pages with
-        // Pro, Looker's without; once set, the button restarts Looker to show it now
+        // On the next launch (to test a first launch), as on a first one; once set, the button restarts Looker to show it now
         // (`link::WELCOME_RESTART`).
-        let pending = self.settings.welcome_seen & super::welcome::SEEN_FREE == 0;
+        let pending = self.settings.welcome_seen & (welcome::SEEN_VIEWER | welcome::SEEN_EXPLORER) == 0;
         let note = if pending { "It shows the next time Looker opens" } else { "Show the welcome the next time Looker opens, as on a first launch" };
         let r = rows.button_row(g, "Welcome on next launch", note);
         if pending {
@@ -2529,128 +2240,10 @@ impl App {
         ui::toggle_switch(g, right_part(r, ui::SWITCH_W, ui::SWITCH_H), k, &st, press);
     }
 
-    /// `switch` for Looker Pro's own switches (its settings with Pro on, Use Looker Pro): in the Looker Pro button's
-    /// beam colours, not the accent.
-    pub(super) fn beam_switch(&mut self, g: &Gfx, r: D2D_RECT_F, which: Setting, on: bool, open: bool) {
-        let id = Hit::Toggle(which);
-        if open {
-            self.hits.add(id, r);
-        }
-        self.a11y_mark(id, super::a11y::Mark::Toggle(on));
-        let st = self.state(id, open);
-        let k = self.fades.get(Hit::ToggleAnim(which), on);
-        let stops = super::beam::Beam::switch_stops(theme::t().dark);
-        let press = self.fades.get(Hit::TogglePress(which), st.pressed);
-        ui::pro_toggle_switch(g, right_part(r, ui::SWITCH_W, ui::SWITCH_H), k, &st, press, &stops);
-    }
-
-    /// A Looker Pro setting's row: Pro's star before its switch (the Looker Pro section's
-    /// outline, in the accent), with Pro or without. On Explorer there's no star (the settings redesign,
-    /// 2026-12-15: every row there is Pro's). In free Looker it's locked: the switch
-    /// off and faded, the text dimmed, and the row offers Pro (`toggle_setting`).
-    pub(super) fn pro_switch(&mut self, g: &Gfx, rows: &mut Rows, label: &str, hint: &str, which: Setting, on: bool, open: bool) {
-        let locked = !crate::licence::pro();
-        let star = rows.section != Section::Explorer;
-        // Locked, the whole row lights up under the pointer: its text, switch and star come up from
-        // dimmed. Read before the row draws (the hover is last frame's, as every control's).
-        let hov = if locked { self.state(Hit::Toggle(which), open).hover.max(self.state(Hit::ProStar(which), open).hover) } else { 0.0 };
-        // Up to `LOCKED_HOVER`, not full (full read as too bright).
-        let dim = LOCKED_DIM + (LOCKED_HOVER - LOCKED_DIM) * hov;
-        let r = rows.pro_row(g, label, hint, if locked { dim } else { 1.0 }, star);
-        let sw = right_part(r, ui::SWITCH_W, ui::SWITCH_H);
-        if locked {
-            let id = Hit::Toggle(which);
-            if open {
-                self.hits.add(id, r);
-            }
-            self.a11y_mark(id, super::a11y::Mark::Toggle(false));
-            g.push_fade(dim, 1.0, 0.0, 0.0);
-            ui::locked_switch(g, sw, hov);
-            g.pop_fade();
-        } else {
-            self.beam_switch(g, r, which, on, open);
-        }
-        if !star {
-            return;
-        }
-        let t = theme::raised();
-        let s = super::landing::PRO_STAR_H;
-        let star = rect(g.snap(sw.left - 29.0), g.snap((r.top + r.bottom - s) / 2.0), s, s);
-        // Its own hit over the row's, for the tooltip ("Requires Looker Pro"); a click does what the row's does.
-        if open {
-            self.hits.add(Hit::ProStar(which), rect(star.left - 4.0, star.top - 4.0, s + 8.0, s + 8.0));
-        }
-        let Some(bmp) = self.pro_star(g, theme::pro_star(t.dark)) else { return };
-        // Plain, no beam light along its edge.
-        g.draw_bitmap(&bmp, star, 1.0);
-        // Hovered (locked): the star a step lighter too.
-        if hov > 0.0 {
-            if let Some(b) = self.pro_star(g, theme::pro_star_hover(t.dark)) {
-                g.draw_bitmap(&b, star, hov);
-            }
-        }
-    }
-
-    /// Looker Pro's features with nothing to switch (`SHOWCASE`) as tiles, three to a line where their names fit
-    /// (the settings redesign, 2026-12-15: they were rows with a tick where a switch would be, which read as
-    /// switches that didn't work). Each is a card of the page's, so it lights under the pointer; in free Looker its
-    /// text is dimmed as a locked row's and a click offers Pro (`toggle_setting`).
-    fn pro_tiles(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
-        const GAP: f32 = 10.0;
-        const PAD: f32 = 14.0;
-        const ICON: f32 = 30.0;
-        rows.end_group();
-        let t = theme::raised();
-        let locked = !crate::licence::pro();
-        let pro = theme::pro_star(t.dark);
-        let widest = SHOWCASE.iter().map(|f| g.measure(&wide(f.label), &g.fonts.body)).fold(0.0, f32::max);
-        let cols = if (rows.w - GAP * 2.0) / 3.0 - PAD * 2.0 >= widest { 3 } else { 2 };
-        let tw = ((rows.w - GAP * (cols as f32 - 1.0)) / cols as f32).floor();
-        let inner = tw - PAD * 2.0;
-        let line = crate::gfx::tsr(19.0);
-        let hint_h: Vec<f32> = SHOWCASE.iter().map(|f| g.measure_height(&wide(f.hint), &g.fonts.caption_wrap, inner).ceil()).collect();
-        // A search shows the tiles it finds (the first making room for Explorer's name above them).
-        let tiles: Vec<usize> = (0..SHOWCASE.len()).filter(|&i| rows.find.as_ref().is_none_or(|f| f.matches(SHOWCASE[i].label, SHOWCASE[i].hint))).collect();
-        if tiles.is_empty() {
-            return;
-        }
-        if rows.searching() {
-            let first = &SHOWCASE[tiles[0]];
-            rows.admit(g, first.label, first.hint);
-            if let Some(f) = &mut rows.find {
-                f.found += tiles.len() - 1;
-            }
-        }
-        for chunk in tiles.chunks(cols) {
-            let h = g.snap(PAD + ICON + 10.0 + line + chunk.iter().map(|&i| hint_h[i]).fold(0.0, f32::max) + PAD - 2.0);
-            let top = g.snap(rows.y);
-            for (j, &i) in chunk.iter().enumerate() {
-                let f = &SHOWCASE[i];
-                let which = Setting::Showcase(i as u8);
-                let card = rect(g.snap(rows.x + (tw + GAP) * j as f32), top, tw, h);
-                let lit = rows.lit.get(rows.cards.len()).copied().unwrap_or(0.0);
-                rows.cards.push(card);
-                g.fill_round(card, ROW_CARD_R, row_fill(t, lit));
-                let alpha = if locked {
-                    let id = Hit::Toggle(which);
-                    if open {
-                        self.hits.add(id, card);
-                    }
-                    self.a11y_mark(id, super::a11y::Mark::Toggle(false));
-                    LOCKED_DIM + (LOCKED_HOVER - LOCKED_DIM) * self.state(id, open).hover
-                } else {
-                    1.0
-                };
-                let icon = rect(card.left + PAD, card.top + PAD, ICON, ICON);
-                g.fill_round(icon, ui::CONTROL_R, theme::mix(t.sidebar, pro, if t.dark { 0.16 } else { 0.12 }));
-                g.text(&[f.icon], &g.fonts.icons, icon, gfx::rgba(pro, alpha), Align::Center);
-                let ty = icon.bottom + 10.0;
-                g.text(&wide(f.label), &g.fonts.body, rect(icon.left, ty, inner, line + 1.0), gfx::rgba(t.text, alpha), Align::Left);
-                g.text(&wide(f.hint), &g.fonts.caption_wrap, rect(icon.left, ty + line, inner, hint_h[i]), gfx::rgba(t.label, alpha), Align::Left);
-            }
-            rows.y = top + h + GAP;
-        }
-        rows.y -= GAP;
+    /// A row and its switch.
+    pub(super) fn switch_setting(&mut self, g: &Gfx, rows: &mut Rows, label: &str, hint: &str, which: Setting, on: bool, open: bool) {
+        let r = rows.switch_row(g, label, hint);
+        self.switch(g, r, which, on, open);
     }
 
     /// A text button at the right of row `r`.

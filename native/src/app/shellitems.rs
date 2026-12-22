@@ -141,7 +141,7 @@ fn entries(rows: &[Row], keys: &mut Vec<String>) -> Vec<Entry<Action>> {
             Row::Item { key, label, enabled, checked, icon } => {
                 let action = Action::Shell(keys.len().min(u16::MAX as usize) as u16);
                 keys.push(key.clone());
-                Entry::Item(MenuItem { locked: false, action, glyph: None, label: label.clone(), accel: None, check: checked.then_some(true), enabled: *enabled, current: false, tint: None, icon: icon.clone() })
+                Entry::Item(MenuItem { action, glyph: None, label: label.clone(), accel: None, check: checked.then_some(true), enabled: *enabled, current: false, tint: None, icon: icon.clone() })
             }
             Row::Sub { label, children } => Entry::Sub(None, label.clone(), entries(children, keys)),
         })
@@ -186,9 +186,7 @@ impl App {
     /// Shows one of the explorer's menus with Windows' rows for `target` at its end: from the cache now if this
     /// kind of item in this folder was asked before, else when they arrive.
     pub(super) fn show_menu_with_shell(&mut self, kind: MenuKind, own: Vec<Entry<Action>>, x: f32, y: f32, target: Target) {
-        // Windows' own items are Looker Pro's: free Looker shows its own only, as Pro does with Settings > Explorer's
-        // switch off.
-        if !crate::licence::pro() || !self.settings.shell_menu_items {
+        if !self.settings.shell_menu_items {
             self.show_menu(kind, own, x, y);
             return;
         }

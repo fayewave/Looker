@@ -373,10 +373,10 @@ impl App {
             }
         }
         e.push(ui::Entry::Separator);
-        e.push(ui::Entry::Item(ui::MenuItem { locked: false, icon: None, tint: None, action: Action::SubAdd, glyph: Some(0xE8E5), label: "Add subtitle file\u{2026}".into(), accel: None, check: None, enabled: true, current: false }));
+        e.push(ui::Entry::Item(ui::MenuItem { icon: None, tint: None, action: Action::SubAdd, glyph: Some(0xE8E5), label: "Add subtitle file\u{2026}".into(), accel: None, check: None, enabled: true, current: false }));
         e.push(ui::Entry::Separator);
         e.push(ui::Entry::Heading(subs::delay_text(v.subs.delay_us).replace("Subtitle delay", "Delay")));
-        let item = |a: Action, label: &str, accel: Option<&'static str>, enabled: bool| ui::Entry::Item(ui::MenuItem { locked: false, icon: None, tint: None, action: a, glyph: None, label: label.into(), accel, check: None, enabled, current: false });
+        let item = |a: Action, label: &str, accel: Option<&'static str>, enabled: bool| ui::Entry::Item(ui::MenuItem { icon: None, tint: None, action: a, glyph: None, label: label.into(), accel, check: None, enabled, current: false });
         e.push(item(Action::SubDelay(-1), "Earlier", accel(Cmd::SubEarlier), true));
         e.push(item(Action::SubDelay(1), "Later", accel(Cmd::SubLater), true));
         e.push(item(Action::SubDelay(0), "Reset delay", None, v.subs.delay_us != 0));
@@ -386,7 +386,7 @@ impl App {
         for (i, st) in self.settings.subtitle_styles.iter().enumerate() {
             e.push(check(Action::SubStyle(i), &st.name, i == picked));
         }
-        e.push(ui::Entry::Item(ui::MenuItem { locked: false, icon: None, tint: None, action: Action::SubStyles, glyph: Some(0xE790), label: "Customise styles\u{2026}".into(), accel: None, check: None, enabled: true, current: false }));
+        e.push(ui::Entry::Item(ui::MenuItem { icon: None, tint: None, action: Action::SubStyles, glyph: Some(0xE790), label: "Customise styles\u{2026}".into(), accel: None, check: None, enabled: true, current: false }));
         e
     }
 

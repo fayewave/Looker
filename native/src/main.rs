@@ -40,7 +40,6 @@ mod instance;
 mod keys;
 mod keyvalues;
 mod lucide;
-mod licence;
 mod metadata;
 mod metawrite;
 mod model;
@@ -75,7 +74,6 @@ mod trace;
 mod trail;
 mod udf;
 mod ui;
-mod vault;
 mod view;
 mod viewer;
 mod xlsx;
@@ -124,7 +122,7 @@ fn main() {
         trace::mark("handed to the running instance");
         return;
     }
-    // The device and fonts, made while the licence, settings and colour space are read (~6 ms sooner than after
+    // The device and fonts, made while the settings and colour space are read (~6 ms sooner than after
     // them; the device is what the window waits on). The title icon's size comes once the placement is known.
     let (icon_size, icon_size_rx) = std::sync::mpsc::channel::<u32>();
     let gfx_thread = std::thread::Builder::new()
@@ -145,33 +143,13 @@ fn main() {
             Some((gfx::Sendable((dev, text)), icon))
         })
         .expect("spawn gfx init");
-    // Looker Pro's licence, read and checked before anything Pro starts (no network unless a key is stored).
-    licence::init(app::wake_for_licence);
     let loaded = settings::load();
-    // "Use Looker Pro" off (Settings > Looker Pro): Looker as it is without Pro, from the first gate on.
-    licence::set_paused(loaded.pro_paused);
-    app::release_folders_if_free();
-    // A folder or Win+E from Windows while Looker is free (Pro paused, or a renewal pending, so Windows still sends
-    // them here): File Explorer opens it, and this launch is done.
-    // Never in a test run (`LOOKER_NEW_INSTANCE`): a test's `--folder` launch of a customer build opened File Explorer
-    // in front of the author (2026-11-24).
-    if !licence::pro() && std::env::var_os("LOOKER_NEW_INSTANCE").is_none() {
-        match &launch {
-            instance::Launch::Folder(f) => return shellverbs::open_in_file_explorer(Some(f)),
-            instance::Launch::Explorer => return shellverbs::open_in_file_explorer(None),
-            instance::Launch::File(_) => {}
-        }
-    }
     // The sidebar's drives, known folders and cloud folders, read while the window is made (explorer.rs).
     explorer::prefetch_places();
-    // A file opened from Windows opens in a Looker View window: the viewer windows' placement and panels. So does
-    // every window of free Looker, as Looker 2 opened: explorer windows are Looker Pro's.
-    let mut settings = if path.is_some() || !licence::pro() { loaded.as_viewer() } else { loaded };
-    if path.is_none() {
-        app::welcome_layout(&mut settings);
-    }
+    // A file opened from Windows opens in a Looker View window: the viewer windows' placement and panels.
+    let settings = if path.is_some() { loaded.as_viewer() } else { loaded };
     explorer::set_show_hidden(settings.explorer_hidden);
-    index::set_enabled(settings.search_index && licence::pro());
+    index::set_enabled(settings.search_index);
     gfx::preset_text_scale(settings.text_scale);
     let placement = app::initial_placement(&settings);
     // Before the launch decode: it decodes for the colour space of the monitor the window opens on.

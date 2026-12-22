@@ -6,9 +6,6 @@ use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory2, IWICImagingFac
 use super::*;
 
 static WORDMARK: &[u8] = include_bytes!("../../assets/Brand/looker_wordmark.svg");
-/// "Looker Pro" in the wordmark's font (Basteleur Bold), scale and sideways stretch: the wordmark's own path, then
-/// "Pro" from the font's outlines with its mean tracking and the font's kerning (2026-11-18). Same colour swap.
-static PRO_WORDMARK: &[u8] = include_bytes!("../../assets/Brand/looker_pro_wordmark.svg");
 /// Settings > About's wordmark height in DIPs, rasterized at it (drawn 1:1). 42 ("a tad
 /// bigger"; it was drawn 36, from a 52 raster).
 pub(super) const WORDMARK_H: f32 = 42.0;
@@ -17,17 +14,6 @@ pub(super) const WORDMARK_H: f32 = 42.0;
 static VEIL_LOCKUP: &[u8] = include_bytes!("../../assets/Brand/veil_lockup.svg");
 /// Its height in DIPs, rasterized at it (drawn 1:1).
 pub(super) const VEIL_H: f32 = 24.0;
-/// Looker Pro's star beside its settings: Lucide's star in the swap colour. An SVG rather than the
-/// icon fonts' glyph so free Looker's beam light (beam.rs `text_light`, masked by the same raster in white) lines up.
-fn pro_star_svg() -> String {
-    format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#F52524\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">{}</svg>",
-        crate::lucide::markup("star")
-    )
-}
-/// The star's size in DIPs.
-pub(super) const PRO_STAR_H: f32 = 16.0;
-
 /// The v4 wordmark's glyphs (Basteleur Bold, font units): its ink runs from the overshoot under the baseline (-15)
 /// to the k's top (828), and the SVG's viewBox is exactly that ink; the lowercase body (the o's) is -15..565, the
 /// capital L 0..750.
@@ -55,28 +41,22 @@ pub(super) struct Landing {
     wordmark: Option<(f32, u32, ID2D1Bitmap1)>,
     /// The title bar's, for (dpi, colour, quarter pixels down, bitmap).
     title: Option<(f32, u32, u32, ID2D1Bitmap1)>,
-    /// Settings > Looker Pro's title in the card's head row, for (dpi, colour, the wordmark and its PRO mask).
-    pro_head: Option<(f32, u32, ProMark)>,
     /// Settings > About's title in the head row, for (dpi, colour, bitmap).
     about_head: Option<(f32, u32, ID2D1Bitmap1)>,
     /// VEIL's lockup, for (dpi, colour, bitmap).
     veil: Option<(f32, u32, ID2D1Bitmap1)>,
-    /// Looker Pro's star in the accent and in white (the beam's mask), for (dpi, colour, bitmap).
-    stars: Vec<(f32, u32, ID2D1Bitmap1)>,
 }
 
 impl Landing {
     pub fn new() -> Landing {
-        Landing { wordmark: None, title: None, pro_head: None, about_head: None, veil: None, stars: Vec::new() }
+        Landing { wordmark: None, title: None, about_head: None, veil: None }
     }
 
     pub fn device_lost(&mut self) {
         self.wordmark = None;
         self.title = None;
-        self.pro_head = None;
         self.about_head = None;
         self.veil = None;
-        self.stars.clear();
     }
 }
 
@@ -94,17 +74,6 @@ impl App {
         Some(bmp)
     }
 
-    /// Looker Pro's star, `PRO_STAR_H` square, in `colour`.
-    pub(super) fn pro_star(&mut self, g: &Gfx, colour: u32) -> Option<ID2D1Bitmap1> {
-        if let Some((_, _, bmp)) = self.landing.stars.iter().find(|(d, c, _)| *d == g.dpi && *c == colour) {
-            return Some(bmp.clone());
-        }
-        let bmp = svg_bitmap(g, pro_star_svg().as_bytes(), (PRO_STAR_H * g.dpi / 96.0).round() as u32, 1, colour)?;
-        self.landing.stars.retain(|(d, _, _)| *d == g.dpi);
-        self.landing.stars.push((g.dpi, colour, bmp.clone()));
-        Some(bmp)
-    }
-
     /// VEIL's lockup, `VEIL_H` tall, in the text's colour.
     pub(super) fn veil_lockup(&mut self, g: &Gfx) -> Option<ID2D1Bitmap1> {
         let colour = theme::t().text;
@@ -118,8 +87,7 @@ impl App {
         Some(bmp)
     }
 
-    /// Settings > About's title: Looker's wordmark in the text's colour, `PRO_HEAD_H` tall as
-    /// Looker Pro's.
+    /// Settings > About's title: Looker's wordmark in the text's colour, `HEAD_H` tall.
     pub(super) fn about_head_mark(&mut self, g: &Gfx) -> Option<ID2D1Bitmap1> {
         let colour = theme::raised().text;
         if let Some((dpi, c, b)) = &self.landing.about_head {
@@ -127,137 +95,15 @@ impl App {
                 return Some(b.clone());
             }
         }
-        let b = wordmark_bitmap(g, (PRO_HEAD_H * g.dpi / 96.0).round() as u32, colour)?;
+        let b = wordmark_bitmap(g, (HEAD_H * g.dpi / 96.0).round() as u32, colour)?;
         self.landing.about_head = Some((g.dpi, colour, b.clone()));
         Some(b)
     }
 
-    /// Settings > Looker Pro's title (in the head row beside the close button, not scrolling with
-    /// the page): the wordmark in the text's colour, its ink `PRO_HEAD_H` tall, and its PRO letters' mask.
-    pub(super) fn pro_head_mark(&mut self, g: &Gfx) -> Option<ProMark> {
-        let colour = theme::raised().text;
-        if let Some((dpi, c, m)) = &self.landing.pro_head {
-            if *dpi == g.dpi && *c == colour {
-                return Some(m.clone());
-            }
-        }
-        let m = pro_wordmark_sized(g, (PRO_HEAD_H * g.dpi / 96.0).round() as u32, 0.45, colour)?;
-        self.landing.pro_head = Some((g.dpi, colour, m.clone()));
-        Some(m)
-    }
-
 }
 
-/// The Looker Pro wordmark SVG with only its PRO letters left in, their box in its coordinates, and its size.
-fn pro_path() -> Option<(String, [f64; 4], f64, f64)> {
-    {
-        let text = String::from_utf8_lossy(PRO_WORDMARK);
-        let (vw, vh) = crate::imaging::svg::intrinsic_size(&text)?;
-        // Each <path .../> and the box of its coordinates (they come in x, y pairs).
-        let mut paths = Vec::new();
-        let mut at = 0;
-        while let Some(i) = text[at..].find("<path") {
-            let start = at + i;
-            let end = start + text[start..].find("/>")? + 2;
-            let el = &text[start..end];
-            let d = el.find(" d=\"").map(|j| &el[j + 4..])?;
-            let d = &d[..d.find('"')?];
-            // Absolute commands only (the export's M, L, Q, H, V, Z): H takes an x, V a y, the rest x, y pairs.
-            let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-            let (mut cmd, mut want_y) = ('M', false);
-            let mut num = String::new();
-            let mut take = |num: &mut String, cmd: char, want_y: &mut bool| {
-                if let Ok(v) = num.parse::<f64>() {
-                    let is_y = match cmd {
-                        'H' => false,
-                        'V' => true,
-                        _ => std::mem::replace(want_y, !*want_y),
-                    };
-                    if is_y {
-                        y0 = y0.min(v);
-                        y1 = y1.max(v);
-                    } else {
-                        x0 = x0.min(v);
-                        x1 = x1.max(v);
-                    }
-                }
-                num.clear();
-            };
-            for ch in d.chars() {
-                if ch.is_ascii_alphabetic() {
-                    take(&mut num, cmd, &mut want_y);
-                    cmd = ch;
-                    want_y = false;
-                } else if ch == '-' && !num.is_empty() {
-                    take(&mut num, cmd, &mut want_y);
-                    num.push(ch);
-                } else if ch.is_ascii_digit() || ch == '.' || ch == '-' {
-                    num.push(ch);
-                } else {
-                    take(&mut num, cmd, &mut want_y);
-                }
-            }
-            take(&mut num, cmd, &mut want_y);
-            paths.push((start, end, [x0, y0, x1, y1]));
-            at = end;
-        }
-        let pro = paths.iter().max_by(|a, b| a.2[0].total_cmp(&b.2[0]))?;
-        let mut only = String::new();
-        let mut last = 0;
-        for p in &paths {
-            only.push_str(&text[last..p.0]);
-            if p.0 == pro.0 {
-                only.push_str(&text[p.0..p.1]);
-            }
-            last = p.1;
-        }
-        only.push_str(&text[last..]);
-        Some((only, pro.2, vw, vh))
-    }
-}
-
-/// The PRO letters alone, white, their ink `ink_px` device pixels tall in a raster with `pad` of that height round
-/// them (room for their glow), and their box as shares of the raster: the welcome's (welcome.rs), lit by a beam.
-/// The whole Looker Pro wordmark in `colour`, its ink `ink_px` tall with `pad` of its height spare all round, and its
-/// PRO letters alone in white in a raster the same size; then the letters' box and the ink's as shares of the raster.
-/// The welcome's last page (the wordmark, not PRO alone) lights the letters as Settings does.
-/// Settings > Looker Pro's head-row title: the wordmark's ink this tall (DIPs).
-pub(super) const PRO_HEAD_H: f32 = 27.0;
-
-pub(super) type ProMark =(ID2D1Bitmap1, ID2D1Bitmap1, [f32; 4], [f32; 4]);
-pub(super) fn pro_wordmark_sized(g: &Gfx, ink_px: u32, pad: f64, colour: u32) -> Option<ProMark> {
-    let (only, b, vw, vh) = pro_path()?;
-    let p = vh * pad;
-    let (x0, y0, w, h) = (-p, -p, vw + 2.0 * p, vh + 2.0 * p);
-    let head = |svg: &str| -> Option<String> {
-        let start = svg.find("<svg")?;
-        let end = start + svg[start..].find('>')?;
-        Some(format!("<svg width=\"{w}\" height=\"{h}\" viewBox=\"{x0} {y0} {w} {h}\" xmlns=\"http://www.w3.org/2000/svg\"{}", &svg[end..]))
-    };
-    let full = head(&String::from_utf8_lossy(PRO_WORDMARK))?;
-    let letters = head(&only)?;
-    let px_h = (ink_px as f64 * (1.0 + 2.0 * pad)).round() as u32;
-    let aspect = (w / h).ceil() as u32 + 1;
-    let bmp = svg_bitmap(g, full.as_bytes(), px_h, aspect, colour)?;
-    let mask = svg_bitmap(g, letters.as_bytes(), px_h, aspect, 0xFFFFFF)?;
-    let share = [((b[0] + p) / w) as f32, ((b[1] + p) / h) as f32, ((b[2] + p) / w) as f32, ((b[3] + p) / h) as f32];
-    let ink = [(p / w) as f32, (p / h) as f32, ((vw + p) / w) as f32, ((vh + p) / h) as f32];
-    Some((bmp, mask, share, ink))
-}
-
-pub(super) fn pro_letters_sized(g: &Gfx, ink_px: u32, pad: f64) -> Option<(ID2D1Bitmap1, [f32; 4])> {
-    let (only, b, _, _) = pro_path()?;
-    let (iw, ih) = (b[2] - b[0], b[3] - b[1]);
-    let p = ih * pad;
-    let (x0, y0, w, h) = (b[0] - p, b[1] - p, iw + 2.0 * p, ih + 2.0 * p);
-    let start = only.find("<svg")?;
-    let end = start + only[start..].find('>')?;
-    let svg = format!("<svg width=\"{w}\" height=\"{h}\" viewBox=\"{x0} {y0} {w} {h}\" xmlns=\"http://www.w3.org/2000/svg\"{}", &only[end..]);
-    let px_h = (ink_px as f64 * (1.0 + 2.0 * pad)).round() as u32;
-    let bmp = svg_bitmap(g, svg.as_bytes(), px_h, 8, 0xFFFFFF)?;
-    let share = [(p / w) as f32, (p / h) as f32, ((p + iw) / w) as f32, ((p + ih) / h) as f32];
-    Some((bmp, share))
-}
+/// Settings > About's head-row title: the wordmark's ink this tall (DIPs).
+pub(super) const HEAD_H: f32 = 27.0;
 
 /// The v4 mark `( )` `h` device pixels tall in `colour`: both crescents (`side` 0), the left alone (1) or the right
 /// alone (2), each in the whole mark's raster so they line up.

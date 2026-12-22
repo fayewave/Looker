@@ -24,7 +24,7 @@ E72B	arrow-left	l	Back
 E72C	refresh-cw	l	Refresh, reset
 E72D	share	l
 E72E	lock	l	Saved view
-E734	star	l	Favourites, Looker Pro
+E734	star	l	Favourites
 E735	star	f	A favourite
 E737	app-window	l	An app without an icon
 E738	minus	l	Zoom out, remove
@@ -104,7 +104,6 @@ E90D	panel-bottom	l	Preview (under the list)
 E90E	layout-panel-top	l	Thumbnail strip
 E91B	image	l	Pictures
 E930	circle-check	l
-E945	zap	l	Fast
 E946	info	l
 E958	disc-3	l	Rip DVD
 E968	network	l
@@ -141,7 +140,6 @@ F809	files	l	Several files
 F80A	case-sensitive	l	Match case
 F80B	step-forward	l	Next frame
 F80C	step-back	l	Previous frame
-svg	star	l	Looker Pro's star
 svg	image	l	The welcome's
 svg	film	l
 svg	sun	l

@@ -14,7 +14,6 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::time::Instant;
 
-use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 
@@ -1497,18 +1496,7 @@ pub struct MenuItem<A> {
     /// Windows' own icon in place of the glyph (a folder's, a drive's, This PC's), as the sidebar draws them; the
     /// glyph stands in while Windows has none.
     pub icon: Option<crate::shell_icons::Kind>,
-    /// A Looker Pro item in free Looker: dimmed as Settings' locked rows, lighter under the
-    /// pointer, with Pro's star at the right; still picked (it offers Pro).
-    pub locked: bool,
 }
-
-/// What a locked menu item's text and icon are dimmed to, and come up to under the pointer (Settings' locked rows').
-pub const LOCKED_DIM: f32 = 0.6;
-pub const LOCKED_HOVER: f32 = 0.8;
-/// The Pro star's room at a locked item's right.
-const MENU_STAR_W: f32 = 26.0;
-/// The star's size (`landing::PRO_STAR_H`, Settings' stars).
-pub const MENU_STAR_H: f32 = 16.0;
 
 /// A value with a minus and a plus (VEIL Transient's "Height  [-  1 row  +]"): each button an action, None when
 /// it's at its limit. Pressing one leaves the menu open.
@@ -1623,8 +1611,7 @@ impl<A: Copy> Menu<A> {
             if let Entry::Item(i) = e {
                 let hint = i.accel.map_or(0.0, |a| g.measure(&wide(a), &g.fonts.caption) + 24.0);
                 let check = if checks { 32.0 } else { 0.0 };
-                let star = if i.locked { MENU_STAR_W } else { 0.0 };
-                w = w.max(label_x + g.measure(&wide(&i.label), &g.fonts.body) + hint + check + star + 18.0);
+                w = w.max(label_x + g.measure(&wide(&i.label), &g.fonts.body) + hint + check + 18.0);
             }
             if let Entry::Stepper(s) = e {
                 w = w.max(label_x + g.measure(&wide(&s.label), &g.fonts.body) + 16.0 + STEPPER_W + 11.0);
@@ -1985,10 +1972,8 @@ impl<A: Copy> Menu<A> {
     }
 
     /// Draws the menu. `hover` is the entry under the pointer, `swatch` the swatch.
-    /// `star`: Looker Pro's star (`PRO_STAR_H` square, in the accent) for locked items, and a lighter one for their
-    /// hover.
-    pub fn draw(&self, g: &Gfx, hover: Option<usize>, swatch: Option<(usize, usize)>, star: Option<(&ID2D1Bitmap1, &ID2D1Bitmap1)>) {
-        self.draw_with(g, hover, swatch, star, &|_, _| {});
+    pub fn draw(&self, g: &Gfx, hover: Option<usize>, swatch: Option<(usize, usize)>) {
+        self.draw_with(g, hover, swatch, &|_, _| {});
     }
 
     /// The search box row's box (`Entry::Field` at entry `i`, its row at `y`): from the menu's top edge when it's the
@@ -2021,9 +2006,9 @@ impl<A: Copy> Menu<A> {
     }
 
     /// `draw`, with `field` drawing a search box row's text (its rect given), inside the menu's fade.
-    pub fn draw_with(&self, g: &Gfx, hover: Option<usize>, swatch: Option<(usize, usize)>, star: Option<(&ID2D1Bitmap1, &ID2D1Bitmap1)>, field: &dyn Fn(&Gfx, D2D_RECT_F)) {
+    pub fn draw_with(&self, g: &Gfx, hover: Option<usize>, swatch: Option<(usize, usize)>, field: &dyn Fn(&Gfx, D2D_RECT_F)) {
         if let Some(s) = self.sub_out.as_ref().filter(|s| !s.gone()) {
-            s.draw(g, None, None, star);
+            s.draw(g, None, None);
         }
         let e = self.openness();
         if e <= 0.0 && self.closing.is_some() {
@@ -2131,16 +2116,7 @@ impl<A: Copy> Menu<A> {
                 Entry::Item(it) => it,
             };
             let row = rect(panel.left + MENU_INSET, y, self.width - MENU_INSET * 2.0, menu_row());
-            let lit = it.enabled && (hover == Some(i) || (hover.is_none() && self.cursor == Some(i)));
-            // Locked: no accent fill; the row comes up from dimmed instead, as Settings' locked rows do.
-            let hot = lit && !it.locked;
-            if it.locked {
-                let dim = if lit { LOCKED_HOVER } else { LOCKED_DIM };
-                if lit {
-                    g.fill_round(row, R_SMALL, ghost_fill(raised, 1.0));
-                }
-                g.push_fade(dim, 1.0, 0.0, 0.0);
-            }
+            let hot = it.enabled && (hover == Some(i) || (hover.is_none() && self.cursor == Some(i)));
             // The row under the pointer or the keys: the ghost wash; the current choice: the accent tint (the
             // controls audit, 2026-12-14: no solid accent rows).
             if it.current {
@@ -2188,23 +2164,9 @@ impl<A: Copy> Menu<A> {
                 }
                 right = b.left - 8.0;
             }
-            let star_x = right - MENU_STAR_H;
-            if it.locked {
-                right = star_x - 10.0;
-            }
             if let Some(a) = it.accel {
                 let hc = rgb(raised.label);
                 label(g, a, &g.fonts.caption, rect(right - 200.0, y, 200.0, menu_row()), hc, Align::Right);
-            }
-            if it.locked {
-                g.pop_fade();
-                if let Some((s, light)) = star {
-                    let h = MENU_STAR_H;
-                    // A DIP above the row's middle: the star's points weigh it down, so box-centred it read low.
-                    //  Dimmed with the row (full, it was too bright beside the dimmed text).
-                    let b = rect(g.snap(star_x), g.snap(y + (menu_row() - h) / 2.0 - 1.0), h, h);
-                    g.draw_bitmap(if lit { light } else { s }, b, if lit { LOCKED_HOVER } else { LOCKED_DIM });
-                }
             }
             y += menu_row();
         }
@@ -2234,44 +2196,6 @@ pub fn dropdown(g: &Gfx, r: D2D_RECT_F, value: &str, s: &State, open: bool) {
 pub const SWITCH_W: f32 = 36.0;
 pub const SWITCH_H: f32 = 20.0;
 
-/// A switch's track and knob in `r` (36 x 20), `on` eased 0..1 so the knob slides and the track fills: off,
-/// the track colour with a divider outline (hover tints both); on, solid accent.
-/// The pointer's light on a card (the welcome's and Looker Pro's cards): a soft glow round it inside
-/// the card, and its edge brightened near it. `mouse` in window DIPs; the device context's transform (a rise, a
-/// scale) is undone to find it on the card. The pointer near the card lights its edge too.
-pub fn pointer_glow(g: &Gfx, r: D2D_RECT_F, radius: f32, mouse: (f32, f32), colour: u32, strength: f32) {
-    use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
-    use windows::Win32::Graphics::Direct2D::D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES;
-    unsafe {
-        let mut m = windows_numerics::Matrix3x2::identity();
-        g.dev.dc.GetTransform(&mut m);
-        let det = m.M11 * m.M22 - m.M12 * m.M21;
-        if det.abs() < 1e-6 {
-            return;
-        }
-        let (dx, dy) = (mouse.0 - m.M31, mouse.1 - m.M32);
-        let (x, y) = ((dx * m.M22 - dy * m.M21) / det, (-dx * m.M12 + dy * m.M11) / det);
-        // Near enough counts, not only over it: the light grows on the card's edge as the pointer
-        // comes up to it, the gradients falling off with distance as they do inside.
-        let (nx, ny) = (x.clamp(r.left, r.right), y.clamp(r.top, r.bottom));
-        if (x - nx).hypot(y - ny) > 230.0 {
-            return;
-        }
-        let brush = |reach: f32, stops: &[(f32, f32)]| {
-            let stops: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|&(p, a)| D2D1_GRADIENT_STOP { position: p, color: rgba(colour, a * strength) }).collect();
-            let coll = g.gradient(&stops)?;
-            let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center: windows_numerics::Vector2 { X: x, Y: y }, gradientOriginOffset: windows_numerics::Vector2 { X: 0.0, Y: 0.0 }, radiusX: reach, radiusY: reach };
-            g.dev.dc.CreateRadialGradientBrush(&props, None, &coll).ok()
-        };
-        if let Some(b) = brush(230.0, &[(0.0, 0.16), (0.5, 0.06), (1.0, 0.0)]) {
-            g.shape(r, radius).fill(&g.dev.dc, &b);
-        }
-        if let Some(b) = brush(180.0, &[(0.0, 1.0), (0.45, 0.35), (1.0, 0.0)]) {
-            g.shape(grow(r, -0.5), radius - 0.5).stroke(&g.dev.dc, &b, 1.0);
-        }
-    }
-}
-
 /// A switch's knob: 14 DIPs, 3 in from the track's ends, `on` 0..1 along it; pressed, it stretches 4 DIPs toward
 /// where it will go, `press` 0..1 easing it there (it was all at once, so the press looked like a
 /// slide caught a few frames in).
@@ -2286,14 +2210,6 @@ fn knob_off(t: &Theme) -> u32 {
     if t.dark { t.text } else { 0xFFFFFF }
 }
 
-/// A locked Looker Pro setting's switch (Settings, free Looker): off, its hover grey rather than the accent.
-pub fn locked_switch(g: &Gfx, r: D2D_RECT_F, hover: f32) {
-    let t = theme::t();
-    let r = snapped(g, r);
-    g.fill_round(r, 10.0, track_fill(t, 0.5 * hover));
-    switch_knob(g, r, 0.0, 0.0, mix(knob_off(t), t.label, 0.5 - 0.3 * hover));
-}
-
 /// The track of a switch: off, `track_fill`; on, the accent (a touch lighter hovered, deeper pressed), `on` 0..1.
 fn switch_track(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State, press: f32, t: &Theme) {
     let off = track_fill(t, s.hover + (2.0 - s.hover) * press);
@@ -2306,24 +2222,6 @@ fn switch_track(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State, press: f32, t: &Them
         let acc = D2D1_COLOR_F { r: up.r + (down.r - up.r) * press, g: up.g + (down.g - up.g) * press, b: up.b + (down.b - up.b) * press, a: on };
         g.fill_round(r, 10.0, acc);
     }
-}
-
-/// A Looker Pro setting's switch with Pro on: on, its track is the Looker Pro button's beam
-/// colours across it (`stops`, left to right, from `beam::Beam::switch_stops`) rather than the accent; off, as
-/// any switch.
-pub fn pro_toggle_switch(g: &Gfx, r: D2D_RECT_F, on: f32, s: &State, press: f32, stops: &[u32]) {
-    let t = theme::t();
-    let r = snapped(g, r);
-    if on < 1.0 {
-        g.fill_round(r, 10.0, track_fill(t, s.hover + (2.0 - s.hover) * press));
-    }
-    if on > 0.0 && stops.len() > 1 {
-        let last = (stops.len() - 1) as f32;
-        let st: Vec<(f32, D2D1_COLOR_F)> = stops.iter().enumerate().map(|(i, &c)| (i as f32 / last, faded(mix(c, 0xFFFFFF, 0.16 * s.hover), on))).collect();
-        g.fill_gradient_round(r, 10.0, true, &st);
-    }
-    let knob = mix(knob_off(t), 0xFFFFFF, on);
-    switch_knob(g, r, on, press, knob);
 }
 
 /// A switch's track and knob in `r` (36 x 20), `on` eased 0..1 so the knob slides and the track fills: off, the

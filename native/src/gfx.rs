@@ -195,6 +195,16 @@ impl Text {
         }
     }
 
+    /// Looker's icons at any size, centred (the welcome's drawn windows): the 18 DIP cut, scaled.
+    pub fn icons_at(&self, size: f32) -> Result<IDWriteTextFormat> {
+        unsafe {
+            let f = self.dwrite.CreateTextFormat(w!("Looker Icons 18"), &self.icons, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
+            prep(&f)?;
+            f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            Ok(f)
+        }
+    }
+
     /// A one-line Inter format, ellipsis-trimmed, vertically centred (for drawing outside the UI, e.g. mtl.rs).
     pub fn inter(&self, size: f32, weight: DWRITE_FONT_WEIGHT) -> Result<IDWriteTextFormat> {
         unsafe {
@@ -328,19 +338,6 @@ struct FrostCopy {
     brush: ID2D1ImageBrush,
 }
 
-/// What `Gfx::lay_backdrop` does with what's drawn so far.
-#[derive(Clone, Copy)]
-pub enum Backdrop {
-    /// Only settles it.
-    Fresh,
-    /// Also copies it, under this key (`Gfx::backdrop_kept`).
-    Keep(u64),
-    /// Nothing was drawn: puts back the copy.
-    Kept,
-}
-
-/// How long the frame kept behind Settings is drawn again as it is, at most (`Gfx::backdrop_kept`).
-const BACKDROP_KEPT: std::time::Duration = std::time::Duration::from_secs(1);
 /// Shell icons kept on the GPU (`draw_icon`): about 250 jumbo icons, thousands of small ones.
 const ICONS_KEPT: usize = 64 << 20;
 
@@ -387,10 +384,6 @@ pub struct Gfx {
     layouts: std::cell::RefCell<std::collections::HashMap<LayoutKey, LayoutEntry>>,
     /// Frames begun, for the layouts' ages.
     frame: std::cell::Cell<u64>,
-    /// What's behind the Settings card, copied off the frame (`lay_backdrop`), with the texture's size, format and
-    /// DPI; and once it holds a frame, the key it was kept under and when (`backdrop_kept`).
-    backdrop: Option<(ID3D11Texture2D, ID2D1Bitmap1, (u32, u32, i32, u32))>,
-    kept: Option<(u64, std::time::Instant)>,
     backdrop_failed: bool,
     /// A theme change's crossfade: the next `end` keeps a copy of the frame as drawn
     /// (`snapshot_next`), and frames after lay it over themselves at `crossfade` (1 down to 0).
@@ -629,8 +622,6 @@ impl Gfx {
                 baselines: Default::default(),
                 layouts: Default::default(),
                 frame: Default::default(),
-                backdrop: None,
-                kept: None,
                 backdrop_failed: false,
                 snap_request: std::cell::Cell::new(false),
                 snapshot: std::cell::RefCell::new(None),
@@ -676,7 +667,6 @@ impl Gfx {
             self.target = None;
             self.checker = None;
             self.ui = None;
-            self.backdrop = None;
             *self.snapshot.get_mut() = None;
             *self.frost_copy.get_mut() = None;
             self.icons.borrow_mut().clear();
@@ -699,7 +689,6 @@ impl Gfx {
         self.space = space;
         self.checker = None;
         self.ui = None;
-        self.backdrop = None;
         *self.snapshot.get_mut() = None;
         *self.frost_copy.get_mut() = None;
         if new_chain {
@@ -722,7 +711,6 @@ impl Gfx {
         }
         self.glass = glass;
         self.ui = None;
-        self.backdrop = None;
         *self.snapshot.get_mut() = None;
         *self.frost_copy.get_mut() = None;
         unsafe {
@@ -829,7 +817,6 @@ impl Gfx {
             self.dev.dc.SetTarget(None);
             self.target = None;
             self.ui = None;
-            self.backdrop = None;
             *self.snapshot.get_mut() = None;
             *self.frost_copy.get_mut() = None;
             if dpi != self.dpi {
@@ -3110,11 +3097,9 @@ impl Gfx {
 
     /// Settles what's drawn so far this frame as what's behind the Settings card, for the dim and the card to go
     /// over (it was blurred here until 3.1.267.0). Under scRGB the UI drawn so far is laid on the photo
-    /// layer and the UI layer starts again empty. `Backdrop::Keep` also copies the frame, on the GPU, for later
-    /// frames to draw back with `Backdrop::Kept` in place of drawing it all again.
-    pub fn lay_backdrop(&mut self, how: Backdrop) {
-        if let Err(e) = unsafe { self.try_lay_backdrop(how) } {
-            self.kept = None;
+    /// layer and the UI layer starts again empty.
+    pub fn lay_backdrop(&mut self) {
+        if let Err(e) = unsafe { self.try_lay_backdrop() } {
             if !self.backdrop_failed {
                 self.backdrop_failed = true;
                 crate::trace::mark(format!("Settings backdrop failed: {e}"));
@@ -3122,86 +3107,18 @@ impl Gfx {
         }
     }
 
-    /// Whether a frame kept under `keep` can be drawn back (`Backdrop::Kept`): the caller then needn't draw what's
-    /// behind the card.
-    pub fn backdrop_kept(&self, keep: u64) -> bool {
-        self.backdrop.is_some() && self.kept.is_some_and(|(k, at)| k == keep && at.elapsed() < BACKDROP_KEPT)
-    }
-
-    unsafe fn try_lay_backdrop(&mut self, how: Backdrop) -> Result<()> {
+    unsafe fn try_lay_backdrop(&mut self) -> Result<()> {
         unsafe {
-            let overlay = if self.space.is_scrgb() { self.ui.clone() } else { None };
-            if overlay.is_none() && matches!(how, Backdrop::Fresh) {
-                return Ok(());
-            }
+            let Some(o) = self.ui.clone().filter(|_| self.space.is_scrgb()) else { return Ok(()) };
             let dc = self.dev.dc.clone();
             let Some(target) = self.target.clone() else { return Err(windows::Win32::Foundation::E_FAIL.into()) };
             let mut prev = windows_numerics::Matrix3x2::identity();
             dc.GetTransform(&mut prev);
             dc.SetTransform(&windows_numerics::Matrix3x2::identity());
-            if let Some(o) = &overlay {
-                self.flatten_ui(o, &target)?;
-            }
-            let done = match how {
-                Backdrop::Fresh => Ok(()),
-                Backdrop::Keep(k) => self.keep_backdrop(k),
-                Backdrop::Kept => {
-                    // In place of the frame (with Acrylic it's see-through: laid over, it would show twice).
-                    let mode = if self.glass { D2D1_COMPOSITE_MODE_SOURCE_COPY } else { D2D1_COMPOSITE_MODE_SOURCE_OVER };
-                    if let Some((_, bmp, _)) = &self.backdrop {
-                        dc.DrawImage(bmp, None, None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, mode);
-                    }
-                    Ok(())
-                }
-            };
-            if let Some(o) = &overlay {
-                dc.SetTarget(&o.bitmap);
-                dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
-            }
+            self.flatten_ui(&o, &target)?;
+            dc.SetTarget(&o.bitmap);
+            dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             dc.SetTransform(&prev);
-            done
-        }
-    }
-
-    /// Copies the frame so far off the back buffer into `backdrop`.
-    unsafe fn keep_backdrop(&mut self, keep: u64) -> Result<()> {
-        unsafe {
-            let dc = self.dev.dc.clone();
-            dc.Flush(None, None)?;
-            let back: ID3D11Texture2D = self.swap.GetBuffer(0)?;
-            let mut desc = D3D11_TEXTURE2D_DESC::default();
-            back.GetDesc(&mut desc);
-            let key = (desc.Width, desc.Height, desc.Format.0, self.dpi.to_bits());
-            if self.backdrop.as_ref().is_none_or(|b| b.2 != key) {
-                let copy = D3D11_TEXTURE2D_DESC {
-                    Width: desc.Width,
-                    Height: desc.Height,
-                    MipLevels: 1,
-                    ArraySize: 1,
-                    Format: desc.Format,
-                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                    Usage: D3D11_USAGE_DEFAULT,
-                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-                    CPUAccessFlags: 0,
-                    MiscFlags: 0,
-                };
-                let mut tex = None;
-                self.dev.d3d.CreateTexture2D(&copy, None, Some(&mut tex))?;
-                let tex = tex.ok_or(windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
-                let surface: IDXGISurface = tex.cast()?;
-                let props = D2D1_BITMAP_PROPERTIES1 {
-                    pixelFormat: D2D1_PIXEL_FORMAT { format: desc.Format, alphaMode: self.alpha_mode() },
-                    dpiX: self.dpi,
-                    dpiY: self.dpi,
-                    bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
-                    colorContext: std::mem::ManuallyDrop::new(None),
-                };
-                let bmp = dc.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
-                self.backdrop = Some((tex, bmp, key));
-            }
-            let (tex, ..) = self.backdrop.as_ref().unwrap();
-            self.dev.d3d.GetImmediateContext()?.CopyResource(tex, &back);
-            self.kept = Some((keep, std::time::Instant::now()));
             Ok(())
         }
     }

@@ -22,10 +22,10 @@ pub(super) enum Choice {
 }
 
 impl DialogKind {
-    /// A press outside the card closes it, as its Cancel (the Looker Pro offer; 2026-11-24: every
-    /// delete's too).
+    /// A press outside the card closes it, as its Cancel (2026-11-24: every
+    /// delete's).
     pub(super) fn light_dismiss(&self) -> bool {
-        matches!(self, DialogKind::ProOffer | DialogKind::Delete(_) | DialogKind::DeleteMany(_) | DialogKind::DeleteForever(_) | DialogKind::EmptyBin | DialogKind::ClearHistory | DialogKind::ClearRecents)
+        matches!(self, DialogKind::Delete(_) | DialogKind::DeleteMany(_) | DialogKind::DeleteForever(_) | DialogKind::EmptyBin | DialogKind::ClearHistory | DialogKind::ClearRecents)
     }
 }
 
@@ -62,10 +62,6 @@ pub(super) enum DialogKind {
     DeletePreset(super::presets::PresetList, usize),
     /// Unsaved changes to a preset: Save, Discard or Cancel, then what was asked.
     PresetUnsaved(super::presets::PresetList, super::presets::Pending),
-    /// A Pro feature in free Looker: Get Looker Pro (Confirm), Enter key (Discard), Not now (app/pro.rs).
-    ProOffer,
-    /// The Looker Pro key's text box.
-    ProKey,
 }
 
 pub(super) use crate::format::is_photo as photo_format;
@@ -204,7 +200,7 @@ impl App {
             .take(u8::MAX as usize)
             .enumerate()
             .map(|(i, a)| {
-                Entry::Item(MenuItem { locked: false, icon: a.icon.clone(), tint: None, action: Action::OpenWith(i as u8), glyph: Some(0xE737), label: a.name.clone(), accel: None, check: None, enabled: true, current: false })
+                Entry::Item(MenuItem { icon: a.icon.clone(), tint: None, action: Action::OpenWith(i as u8), glyph: Some(0xE737), label: a.name.clone(), accel: None, check: None, enabled: true, current: false })
             })
             .collect();
         if !rows.is_empty() {
@@ -653,14 +649,11 @@ impl App {
         if let DialogKind::PresetUnsaved(list, then) = kind {
             return self.preset_leave_answer(list, then, choice);
         }
-        if matches!(kind, DialogKind::ProOffer | DialogKind::ProKey) {
-            return self.pro_dialog_answer(&kind, choice, field);
-        }
         if choice != Choice::Confirm {
             return;
         }
         match kind {
-            DialogKind::TextClose(_) | DialogKind::InfoClose | DialogKind::PresetUnsaved(..) | DialogKind::ProOffer | DialogKind::ProKey => {}
+            DialogKind::TextClose(_) | DialogKind::InfoClose | DialogKind::PresetUnsaved(..) => {}
             DialogKind::InfoDiscard => self.info_discard_all(),
             DialogKind::Notice => {}
             DialogKind::DvdNeedsCss(path) => self.choose_dvdcss(Some(path)),

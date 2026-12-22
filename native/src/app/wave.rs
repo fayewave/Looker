@@ -1,6 +1,5 @@
 //! Where the distortion wave (crate::wave) plays: the welcome coming on (a ring from its middle),
-//! the welcome's last button leaving it for Looker (up from the button), and Settings' Looker Pro page appearing
-//! (across the card from its row, or over the page alone when Settings opens straight onto it).
+//! and its last button leaving it for Looker (up from the button).
 //!
 //! A wave that changes the screen asks for the change (`Then`) instead of making it: the next frame draws the old
 //! screen as usual, the wave copies it at its place in the frame (`draw_wave`, its `Layer`) and only then makes the
@@ -23,8 +22,6 @@ pub(super) enum Then {
     ShowWelcome,
     /// The welcome goes, Looker under it.
     LeaveWelcome,
-    /// Settings shows Looker Pro.
-    ProSection,
 }
 
 /// Where in the frame a wave is drawn, and over what.
@@ -32,8 +29,6 @@ pub(super) enum Then {
 pub(super) enum Layer {
     /// Over the welcome (the window, while it covers it).
     Welcome,
-    /// Over the Settings card, under the title bar.
-    Card,
     /// Over the whole window, under the menus.
     Window,
 }
@@ -87,15 +82,6 @@ impl App {
         self.wave.as_ref().is_some_and(|w| w.then == Some(then))
     }
 
-    /// The area a wave over `layer` covers this frame (window DIPs) and its corners' radius; None when it's gone.
-    fn wave_area(&self, layer: Layer) -> Option<(D2D_RECT_F, f32)> {
-        let (w, h) = self.size_dip();
-        match layer {
-            Layer::Welcome | Layer::Window => Some((rect(0.0, 0.0, w, h), 0.0)),
-            Layer::Card => self.hits.rect_of(Hit::PageCard).map(|r| (r, 10.0)),
-        }
-    }
-
     /// At `layer`'s place in the frame (nothing pushed): the screen left copied and the change made, or the wave
     /// drawn over what's been drawn so far. True while it runs (keep the frames coming).
     pub(super) fn draw_wave(&mut self, g: &Gfx, layer: Layer) -> bool {
@@ -111,14 +97,8 @@ impl App {
                 Err(e) => return self.wave_give_up(Some(e)),
             }
         }
-        let Some((area, radius)) = self.wave_area(layer) else {
-            self.wave_end();
-            return false;
-        };
-        // Settings opened straight onto Looker Pro: the page swells once the card is in.
-        if layer == Layer::Card && self.wave.as_ref().is_some_and(|w| w.start.is_none() && w.then.is_none()) && !self.page_settled() {
-            return true;
-        }
+        let (w, h) = self.size_dip();
+        let (area, radius) = (rect(0.0, 0.0, w, h), 0.0);
         let s = g.dpi / 96.0;
         let (pw, ph) = self.gfx_px_size(g);
         let px = [
@@ -184,7 +164,6 @@ impl App {
                 self.drop_welcome();
                 wv.layer = Layer::Window;
             }
-            Then::ProSection => self.switch_section_now(super::page::Section::Pro),
         }
     }
 

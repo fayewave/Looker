@@ -57,16 +57,8 @@ pub(super) fn group_glyph(g: Group) -> u16 {
     }
 }
 
-/// The item locked (a Looker Pro one in free Looker: dimmed, with Pro's star) when `locked`.
-pub(super) fn locked_if(mut e: Entry<Action>, locked: bool) -> Entry<Action> {
-    if let Entry::Item(i) = &mut e {
-        i.locked = locked;
-    }
-    e
-}
-
 pub(super) fn item(action: Action, glyph: u16, label: &str, accel: Option<&'static str>, enabled: bool) -> Entry<Action> {
-    Entry::Item(MenuItem { locked: false, icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel, check: None, enabled, current: false })
+    Entry::Item(MenuItem { icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel, check: None, enabled, current: false })
 }
 
 fn clipboard_has_files() -> bool {
@@ -672,10 +664,9 @@ impl App {
         if on_disk {
             use crate::imaging::archive::NewKind;
             let free = self.extracting.is_none();
-            let locked = !crate::licence::pro();
             let rows = vec![
-                locked_if(item(Action::Compress(NewKind::Zip), 0xF012, "ZIP file", None, free), locked),
-                locked_if(item(Action::Compress(NewKind::SevenZip), 0xF012, "7z file", None, free), locked),
+                item(Action::Compress(NewKind::Zip), 0xF012, "ZIP file", None, free),
+                item(Action::Compress(NewKind::SevenZip), 0xF012, "7z file", None, free),
             ];
             e.push(Entry::Sub(Some(0xF012), "Compress to".into(), rows));
             skip.push("compress");
@@ -817,7 +808,7 @@ impl App {
                     Place::Shell(_) => 0xE8EA,
                     Place::Search(..) => 0xE721,
                 };
-                Entry::Item(MenuItem { locked: false, icon: super::explorer_view::place_icon(p), tint: None, action: Action::HistoryJump(i), glyph: Some(glyph), label: p.name(), accel: None, check: None, enabled: true, current: Some(i) == at })
+                Entry::Item(MenuItem { icon: super::explorer_view::place_icon(p), tint: None, action: Action::HistoryJump(i), glyph: Some(glyph), label: p.name(), accel: None, check: None, enabled: true, current: Some(i) == at })
             })
             .collect();
         self.show_menu_below(MenuKind::History, e, anchor);
@@ -844,11 +835,11 @@ impl App {
                     let current = self.explorer.place.as_ref().is_some_and(|q| q.same(p));
                     let (glyph, tint) = if it.glyph == 0xE8B7 { (0xE8D5, Some(super::explorer::FOLDER_TINT)) } else { (it.glyph, it.tint) };
                     // Windows' icons, as the sidebar's (the bookmarks had the plain glyph).
-                    e.push(Entry::Item(MenuItem { locked: false, icon: super::explorer_view::place_icon(p), tint, action: Action::Crumb(places.len()), glyph: Some(glyph), label: it.label.clone(), accel: None, check: None, enabled: true, current }));
+                    e.push(Entry::Item(MenuItem { icon: super::explorer_view::place_icon(p), tint, action: Action::Crumb(places.len()), glyph: Some(glyph), label: it.label.clone(), accel: None, check: None, enabled: true, current }));
                     places.push(p.clone());
                 }
                 SideTarget::Hint if !e.is_empty() => {
-                    e.push(Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::Crumb(usize::MAX), glyph: None, label: it.label.clone(), accel: None, check: None, enabled: false, current: false }));
+                    e.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::Crumb(usize::MAX), glyph: None, label: it.label.clone(), accel: None, check: None, enabled: false, current: false }));
                 }
                 _ => {}
             }
@@ -871,7 +862,7 @@ impl App {
         let v = &self.explorer.look;
         let folder = self.explorer.folder().is_some();
         let ticked = |action, glyph, label: &str, on: bool, enabled: bool| {
-            Entry::Item(MenuItem { locked: false, icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel: None, check: Some(on), enabled, current: false })
+            Entry::Item(MenuItem { icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel: None, check: Some(on), enabled, current: false })
         };
         let mut e = vec![Entry::Heading("Folders and files".into())];
         for g in Group::ALL {
@@ -884,9 +875,8 @@ impl App {
         e.push(ticked(Action::ToggleHidden, 0xE890, "Hidden files", self.settings.explorer_hidden, true));
         // The floating counts bar at the list's bottom right: the view's, as the rest.
         e.push(ticked(Action::ToggleStatusBar, 0xF807, "Status bar", v.status_bar, true));
-        // Every folder's (Looker Pro): the Size column adds up what's in each folder.
-        let pro = crate::licence::pro();
-        e.push(locked_if(ticked(Action::ToggleFolderSizes, 0xEDA2, "Folder sizes", self.settings.explorer_folder_sizes && pro, true), !pro));
+        // Every folder's: the Size column adds up what's in each folder.
+        e.push(ticked(Action::ToggleFolderSizes, 0xEDA2, "Folder sizes", self.settings.explorer_folder_sizes, true));
         // No Height stepper since 3.1.74.0: rows are one row tall (settings.rs resets old views);
         // Ctrl+wheel's Details steps still make them taller.
         e.push(Entry::Separator);
@@ -906,7 +896,7 @@ impl App {
         e.push(ticked(Action::SavedView(Some(Scope::Tree)), 0xE72E, "This folder and subfolders", scope == Some(Scope::Tree), folder));
         if let Some(s) = inherited {
             let name = crate::explorer::Place::Folder(s.path.clone()).name();
-            e.push(Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::Crumb(usize::MAX), glyph: None, label: format!("Following \u{201C}{name}\u{201D}"), accel: None, check: None, enabled: false, current: false }));
+            e.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::Crumb(usize::MAX), glyph: None, label: format!("Following \u{201C}{name}\u{201D}"), accel: None, check: None, enabled: false, current: false }));
         }
         e.push(Entry::Separator);
         // Save as default also clears every saved view, so it's worth it while any exist even if this one matches.
@@ -935,7 +925,7 @@ impl App {
     pub(super) fn layout_entries(&self) -> Vec<Entry<Action>> {
         let l = self.explorer.look.layout;
         let ticked = |action, glyph, label: &str, on: bool| {
-            Entry::Item(MenuItem { locked: false, icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel: None, check: Some(on), enabled: true, current: false })
+            Entry::Item(MenuItem { icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel: None, check: Some(on), enabled: true, current: false })
         };
         // Explorer's views, smallest to largest (Ctrl+wheel steps through them, Details' heights too), then columns.
         use crate::explorer::IconSize;
@@ -950,23 +940,18 @@ impl App {
             Layout::Tiles,
         ] {
             let (label, glyph) = v.label();
-            // (Free Looker: they offer Looker Pro.)
-            e.push(locked_if(ticked(Action::Layout(v), glyph, label, l == v), v.is_grid() && !crate::licence::pro()));
+            e.push(ticked(Action::Layout(v), glyph, label, l == v));
         }
         e.push(Entry::Separator);
         let (label, glyph) = Layout::Columns.label();
         e.push(ticked(Action::Layout(Layout::Columns), glyph, label, l == Layout::Columns));
         e.push(Entry::Separator);
-        e.push(Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::Layout(l), glyph: None, label: "Ctrl+wheel: smaller or bigger".into(), accel: None, check: None, enabled: false, current: false }));
+        e.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::Layout(l), glyph: None, label: "Ctrl+wheel: smaller or bigger".into(), accel: None, check: None, enabled: false, current: false }));
         e
     }
 
-    /// Ctrl+Alt+arrow: the front tab split off to `side`, as its menu's Split items (free Looker: the Pro offer).
+    /// Ctrl+Alt+arrow: the front tab split off to `side`, as its menu's Split items.
     pub(super) fn split_front_tab(&mut self, side: super::panes::Side) {
-        if !crate::licence::pro() {
-            self.offer_pro("More than one pane");
-            return;
-        }
         let i = self.explorer.active_tab;
         let me = self.explorer.pane_key();
         self.split_with(me, i, side);
@@ -992,8 +977,7 @@ impl App {
         ];
         // Several panes (app/panes.rs): split this one (up to four), or send the tab to the next.
         let panes = self.dual.as_ref().map_or(1, |d| d.order().len());
-        // (Free Looker shows them too: they offer Looker Pro.)
-        if (panes < super::panes::max_panes() || !crate::licence::pro()) && (n > 1 || panes == 1) {
+        if panes < super::panes::MAX_PANES && (n > 1 || panes == 1) {
             use super::panes::Side;
             // Hotkeys: Ctrl+Alt and the arrow towards the new pane.
             e.push(item(Action::SplitTab(Side::Right), 0xF805, "Split right", accel(Cmd::SplitRight), true));
@@ -1057,7 +1041,7 @@ impl App {
             for &k in kinds {
                 let shown = cols.iter().any(|(s, _)| *s == k);
                 any |= shown;
-                sub.push(Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::ColToggle(k), glyph: None, label: k.label().into(), accel: None, check: Some(shown), enabled: k != ColKind::Name, current: false }));
+                sub.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::ColToggle(k), glyph: None, label: k.label().into(), accel: None, check: Some(shown), enabled: k != ColKind::Name, current: false }));
             }
             let e_sub = &mut sub;
             // VEIL Transient's Date and Time options, under its columns: how the dates read.
@@ -1072,7 +1056,7 @@ impl App {
                         4 | 5 => s.date_show_time,
                         _ => s.date_show_date,
                     };
-                    e_sub.push(Entry::Item(MenuItem { locked: false, icon: None, tint: None, action: Action::DateOption(i), glyph: None, label: label.into(), accel: None, check: Some(on), enabled, current: false }));
+                    e_sub.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::DateOption(i), glyph: None, label: label.into(), accel: None, check: Some(on), enabled, current: false }));
                 }
             }
             e.push(Entry::Sub(any.then_some(0xE73E), name.into(), sub));
@@ -1222,7 +1206,6 @@ impl App {
             (Action::Redo, _) => self.explorer_redo(),
             (Action::ToggleSubfolders, _) => self.toggle_subfolders(),
             (Action::ToggleHidden, _) => self.toggle_hidden(),
-            (Action::ToggleFolderSizes, _) if !crate::licence::pro() => self.offer_pro("Folder sizes"),
             (Action::ToggleFolderSizes, _) => self.toggle_folder_sizes(),
             (Action::ToggleSection(sec), _) => self.toggle_section(sec),
             (Action::FilterTerm(field, i), _) => self.filter_term(field, i),
@@ -1288,7 +1271,6 @@ impl App {
                 }
             }
             (Action::MoveTabToWindow, MenuKind::Tab(i)) => self.move_tab_to_window(i),
-            (Action::SplitTab(_), MenuKind::Tab(_)) if !crate::licence::pro() => self.offer_pro("More than one pane"),
             (Action::SplitTab(side), MenuKind::Tab(i)) => {
                 self.switch_tab(i);
                 let me = self.explorer.pane_key();

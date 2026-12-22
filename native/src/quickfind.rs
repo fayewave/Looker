@@ -1,4 +1,4 @@
-//! The command palette's search of the whole computer (Looker Pro, 3.1.137.0, 2026-12-03):
+//! The command palette's search of the whole computer (3.1.137.0, 2026-12-03):
 //! what's typed is looked up in Looker's own name index (`index.rs`) on every key, off the UI
 //! thread, and the best matches come back to the window as rows (`WM_QUICK_FOUND`, a boxed `Answer`).
 //!

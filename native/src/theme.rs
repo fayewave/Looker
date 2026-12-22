@@ -28,9 +28,9 @@ pub enum ThemeId {
     Dark,
     Light,
     Paper,
-    /// Looker Pro: a neutral grey page, as a photo editor's, to judge photos against.
+    ///  a neutral grey page, as a photo editor's, to judge photos against.
     Darkroom,
-    /// Looker Pro: deep navy, Looker's blue.
+    /// Deep navy, Looker's blue.
     Midnight,
 }
 
@@ -40,7 +40,7 @@ const COUNT: usize = 6;
 impl ThemeId {
     /// Every theme, in `ThemeId` order.
     pub const ALL: [ThemeId; COUNT] = [ThemeId::Black, ThemeId::Dark, ThemeId::Light, ThemeId::Paper, ThemeId::Darkroom, ThemeId::Midnight];
-    /// The ones Settings offers, darkest to lightest, Looker Pro's beside Dark: no Dark grey since
+    /// The ones Settings offers, darkest to lightest, Darkroom and Midnight beside Dark: no Dark grey since
     /// 2026-11-17 (Black is the dark theme). Dark stays in `ALL` and the tables, which its place indexes; a
     /// setting of it reads as Black (`parse`).
     pub const PICKER: [ThemeId; 5] = [ThemeId::Black, ThemeId::Midnight, ThemeId::Darkroom, ThemeId::Paper, ThemeId::Light];
@@ -54,11 +54,6 @@ impl ThemeId {
             ThemeId::Darkroom => "Darkroom",
             ThemeId::Midnight => "Midnight",
         }
-    }
-
-    /// A Looker Pro theme: free Looker draws Black in its place (the setting kept for when Pro comes back).
-    pub fn pro(self) -> bool {
-        matches!(self, ThemeId::Darkroom | ThemeId::Midnight)
     }
 
     /// Its name in Settings (Black reads as Dark, and 2026-12-21: Darkroom as Grey; `name` stays the settings file's word).
@@ -83,7 +78,7 @@ impl ThemeId {
     }
 
     /// A theme by name, old ones too: Ember, Garnet and Blush (until 2026-11-10), Dark grey (`dark_grey`) from before
-    /// them, and Ambient (Looker Pro, 3.1.72.0 only: the author dropped it the same day).
+    /// them, and Ambient (3.1.72.0 only: the author dropped it the same day).
     pub fn parse(s: &str) -> Option<ThemeId> {
         let old = [("ember", ThemeId::Black), ("garnet", ThemeId::Dark), ("blush", ThemeId::Light), ("dark_grey", ThemeId::Dark), ("ambient", ThemeId::Black)];
         let t = ThemeId::ALL.into_iter().map(|t| (t.name(), t)).chain(old).find(|(n, _)| n.eq_ignore_ascii_case(s)).map(|(_, t)| t);
@@ -353,7 +348,7 @@ pub const PAPER: Theme = Theme {
 };
 pub const PAPER_RAISED: Theme = Theme { divider: 0xDDD6C7, track: 0xD6CEBD, field: 0xECE6DA, ..PAPER };
 
-// Darkroom (Looker Pro): a photo editor's neutral grey page, lighter than the cards around it, so a
+// Darkroom: a photo editor's neutral grey page, lighter than the cards around it, so a
 // photo's colours and exposure are judged against grey, not black. The page is never tinted (neither by the accent nor
 // by Acrylic's darkening: `tint_neutrals`, `glass_variant`); the accent is lightened to read on it (`derive`). A tad
 // brighter all through since 3.1.279.0 (2026-12-21; the page was 0x2B2B2B, where Blue read at 3:1 on it: 2.85 now,
@@ -388,7 +383,7 @@ pub const DARKROOM: Theme = Theme {
 };
 pub const DARKROOM_RAISED: Theme = Theme { divider: 0x4A4A4A, track: 0x505050, field: 0x262626, button: 0x393939, hover_fill: 0x3E3E3E, row_select: 0x454545, ..DARKROOM };
 
-// Midnight (Looker Pro, 2026-11-22, a tad darker the same day): deep navy all through, Looker's blue at night. The navy is its own, whatever
+// Midnight (2026-11-22, a tad darker the same day): deep navy all through, Looker's blue at night. The navy is its own, whatever
 // the accent (as Paper's cream is), and the checkerboard round the photo is navy too (as Paper's is warm): it's what
 // shows of the page in the viewer.
 pub const MIDNIGHT: Theme = Theme {
@@ -1016,21 +1011,6 @@ pub fn danger() -> (u32, u32) {
     (t.accent, t.on_accent)
 }
 
-/// Looker Pro's star (a brighter purple, not the accent): a light violet on dark surfaces, a deeper one
-/// on light ones, each at 3:1 or more against every surface it's drawn on in every theme (a test checks).
-const PRO_PURPLE_DARK: u32 = 0xB48CFF;
-const PRO_PURPLE_LIGHT: u32 = 0x7A3BE6;
-
-/// The Pro star's colour on a dark (`dark`) or light surface.
-pub fn pro_star(dark: bool) -> u32 {
-    if dark { PRO_PURPLE_DARK } else { PRO_PURPLE_LIGHT }
-}
-
-/// The Pro star under the pointer: a step lighter on dark surfaces, deeper on light ones.
-pub fn pro_star_hover(dark: bool) -> u32 {
-    if dark { mix_u32(PRO_PURPLE_DARK, 0xFFFFFF, 0.35) } else { mix_u32(PRO_PURPLE_LIGHT, 0x000000, 0.25) }
-}
-
 /// `a` to `b` by `k` (0..1), opaque.
 pub fn mix(a: u32, b: u32, k: f32) -> D2D1_COLOR_F {
     let (a, b) = (rgb(a), rgb(b));
@@ -1126,27 +1106,6 @@ mod tests {
         }
     }
 
-    /// The Pro star reads at 3:1 on every surface of every theme offered it can sit on (pages, cards, Settings' row cards lit or
-    /// not, popups and menus, fields, buttons, rows), in every accent, plain, raised and over Acrylic.
-    #[test]
-    fn pro_star_contrast() {
-        for a in Accent::ALL[..6].iter() {
-            for row in themes(*a).iter() {
-                // The themes Settings offers (Dark grey, kept only for its index, isn't one).
-                for t in ThemeId::PICKER.iter().map(|id| &row[*id as usize]) {
-                    let star = pro_star(t.dark);
-                    let hover = pro_star_hover(t.dark);
-                    for bg in [t.content, t.sidebar, t.stripe, t.pane, t.bar, t.popup, t.field, t.button, t.hover_fill, t.row_select] {
-                        for card in [bg, mix_u32(bg, t.text, 0.045), mix_u32(bg, t.text, 0.08)] {
-                            assert!(contrast(star, card) >= 3.0, "{} star on {card:06X}: {:.2}", a.name(), contrast(star, card));
-                            assert!(contrast(hover, card) >= 3.0, "{} hovered star on {card:06X}: {:.2}", a.name(), contrast(hover, card));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     /// Crimson is the themes as drawn, but for the greys' hair of tint (`tint_neutrals`).
     #[test]
     fn crimson_is_as_drawn() {
@@ -1169,7 +1128,6 @@ mod tests {
         assert_eq!(ThemeId::parse("dark_grey"), Some(ThemeId::Black));
         assert_eq!(ThemeId::parse("dark"), Some(ThemeId::Black));
         assert_eq!(ThemeId::parse("ambient"), Some(ThemeId::Black));
-        assert_eq!(ThemeId::PICKER.iter().filter(|t| t.pro()).count(), 2);
         for id in ThemeId::PICKER {
             assert_eq!(ThemeId::parse(id.name()), Some(id));
         }

@@ -517,7 +517,7 @@ impl App {
             Hit::PageClose => Info::button("Close Settings").help("Esc"),
             // The welcome's buttons say what they draw; its dots and switch have no words of their own.
             Hit::Welcome(c) => match c {
-                welcome::code::TOGGLE => Info::button("Open folders in Looker".to_string()),
+                welcome::code::TOGGLE => Info::button("Open folders with Looker".to_string()),
                 c if c >= welcome::code::DOT => Info::button(format!("Page {}", c - welcome::code::DOT + 1)),
                 _ => named(self, "Next"),
             },
@@ -598,7 +598,6 @@ impl App {
             Hit::PickerSv => Info { invoke: false, ..Info::new(UIA_SliderControlTypeId, "Saturation and brightness") },
             Hit::PickerHue => Info { invoke: false, ..Info::new(UIA_SliderControlTypeId, "Hue") },
             Hit::PickerHex => Info::edit("Hex colour", inside()),
-            Hit::ProStar(_) => return None,
             Hit::RecentRow(i) => {
                 let name = self.recent_path(i).map(|p| file_name(&p)).unwrap_or_else(|| inside());
                 Info::item(UIA_ListItemControlTypeId, name, false).help(inside())

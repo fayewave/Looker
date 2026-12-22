@@ -45,7 +45,9 @@ if ($TrustedSigning -and -not $Publisher) { throw '-TrustedSigning needs -Publis
 
 if ($Fast -and ($Store -or $TrustedSigning)) { throw '-Fast is for sideloads only: Store and GitHub packages build with full LTO.' }
 
+
 $layout = Join-Path ([IO.Path]::GetTempPath()) "looker-native-package-$Platform"
+$version = New-NativeLayout -Root $root -OutDir $layout -RequireCodecs -Publisher $Publisher -CargoProfile $(if ($Fast) { 'fast' } else { 'release' })
 if ($version -notmatch '\.0$') { throw "The Store needs revision 0; the manifest says $version." }
 
 $packageDir = [IO.Path]::GetFullPath((Join-Path $OutDir $Platform))

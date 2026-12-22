@@ -1,3 +1,9 @@
+3.1.311.0 2026-12-22
+- Everything in Looker Pro is now part of Looker for everyone, with no key to enter. That includes tabs and split panes, search on every drive, batch rename, folder sizes, and the Midnight and Grey themes.
+- Opening Looker from the Start menu now opens a file explorer window. Photos and other files you open from Windows still open in a viewer window.
+- The welcome has five new pages that show how browsing and viewing work together. Settings > About can show it again.
+- Various bug fixes.
+
 3.1.310.0 2026-12-22
 - The row of a file you're renaming turns darker (whiter in the light themes), so its name is easier to read as you type.
 
