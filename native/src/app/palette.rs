@@ -482,16 +482,18 @@ impl Palette {
 /// focus.
 fn opening(t: f32) -> Pose {
     use crate::motion::smooth;
-    // Damped springs worked out for any `t`: 0 to 1, and a wobble round 0.
+    // Damped springs worked out for any `t`: 0 to 1, and a wobble round 0. Calmed to 0.96 and a 0.2 wobble when the author
+    // found the opening too bouncy, then given a tad of it back (0.88, 0.32; 2026-12-22).
     let spring = |t: f32, hz: f32| {
-        let (t, z, w) = (t.max(0.0), 0.96f32, std::f32::consts::TAU * hz);
+        let (t, z, w) = (t.max(0.0), 0.88f32, std::f32::consts::TAU * hz);
         let d = w * (1.0 - z * z).sqrt();
         1.0 - (-z * w * t).exp() * ((d * t).cos() + z * w / d * (d * t).sin())
     };
     let wobble = {
         let (t, w) = ((t - 0.02).max(0.0), std::f32::consts::TAU * 3.1);
-        0.2 * (-0.6 * w * t).exp() * (w * 0.8 * t).sin()
+        0.32 * (-0.6 * w * t).exp() * (w * 0.8 * t).sin()
     };
+    let arc = (std::f32::consts::PI * (t / OPEN).clamp(0.0, 1.0)).sin().powi(2);
     let p = Pose {
         w: 0.7 + 0.3 * spring(t, 3.2),
         h: 0.64 + 0.36 * spring(t - 0.01, 3.1),
@@ -500,14 +502,12 @@ fn opening(t: f32) -> Pose {
         content: smooth((t - 0.05) / 0.18),
         soft: 1.0 - smooth((t - 0.05) / 0.25),
         opacity: smooth(t / 0.06),
-        // The welcome wave's distortion (no ripple, its bending): what's behind and the content come
-        // in pulled towards the middle and ease out of it, their colours split while they bend. It swelled out past the
-        // middle too until the author found the opening too bouncy (2026-12-22).
-        // They rise from nothing, as the rim's bend does: at full on the first frame, what was under the palette jumped as
-        // it appeared.
-        warp: 0.18 * smooth(t / 0.1) * (1.0 - smooth((t - 0.05) / 0.3)),
-        split: 5.0 * smooth(t / 0.1) * (1.0 - smooth((t - 0.08) / 0.3)),
-        bend: smooth(t / 0.16),
+        // The welcome wave's distortion (no ripple, its bending). It grows over the whole opening, from
+        // none to full only as it ends: at full on the first frame, then within 0.16 s, what was under the palette jumped
+        // as it appeared. The rim's bend stays at rest; the pull and the split, which don't, swell and go in one slow arc.
+        warp: 0.14 * arc,
+        split: 4.0 * arc,
+        bend: smooth(t / OPEN),
         // What's behind blurs over the whole opening (it was done within 0.2 s, with the content).
         blur: smooth(t / OPEN),
     };
