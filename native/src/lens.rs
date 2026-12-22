@@ -44,10 +44,13 @@ pub struct Pose {
     /// How blurred what's behind it is, 0 to 1 (its own, over the whole opening; it came with the
     /// frost and the content, done in a fifth of a second).
     pub blur: f32,
+    /// How strongly its rim bends what's behind, 0 to 1 (at full from the first frame, what was under the
+    /// palette jumped as it appeared).
+    pub bend: f32,
 }
 
 impl Pose {
-    pub const REST: Pose = Pose { w: 1.0, h: 1.0, bow: (0.0, 0.0), solid: 1.0, content: 1.0, soft: 0.0, opacity: 1.0, warp: 0.0, split: 0.0, blur: 1.0 };
+    pub const REST: Pose = Pose { w: 1.0, h: 1.0, bow: (0.0, 0.0), solid: 1.0, content: 1.0, soft: 0.0, opacity: 1.0, warp: 0.0, split: 0.0, blur: 1.0, bend: 1.0 };
 
     pub fn mix(a: &Pose, b: &Pose, t: f32) -> Pose {
         let m = |a: f32, b: f32| a + (b - a) * t;
@@ -62,6 +65,7 @@ impl Pose {
             warp: m(a.warp, b.warp),
             split: m(a.split, b.split),
             blur: m(a.blur, b.blur),
+            bend: m(a.bend, b.bend),
         }
     }
 
@@ -147,7 +151,7 @@ fn fits(t: &Option<Tex>, size: (u32, u32), format: DXGI_FORMAT) -> bool {
 
 /// The blur behind the card (as the mockup's: about 12 DIPs a texel at rest) as a mip at `s` pixels a DIP.
 fn mip(blur: f32, s: f32) -> f32 {
-    (0.8 + (4.6 - 0.8) * blur - 1.0 + s.log2()).max(0.0)
+    (blur * (3.6 + s.log2())).max(0.0)
 }
 
 fn constants(card: D2D_RECT_F, radius: f32, pose: &Pose, look: &Look, frame: (u32, u32), s: f32, white: Option<f32>, alpha: bool, content: bool) -> Constants {
@@ -160,7 +164,7 @@ fn constants(card: D2D_RECT_F, radius: f32, pose: &Pose, look: &Look, frame: (u3
         [frame.0 as f32, frame.1 as f32, s, white.unwrap_or(0.0)],
         [(r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, (r.right - r.left) / 2.0, (r.bottom - r.top) / 2.0],
         [pose.bow.0, pose.bow.1, radius, pose.opacity],
-        [m(1.0, 0.75), tint, pose.content, mip(pose.blur, s)],
+        [m(1.0, 0.75) * pose.bend, tint, pose.content, mip(pose.blur, s)],
         [(pose.soft * (2.5 + s.log2())).max(0.0), look.undimmed, pose.solid, alpha as u8 as f32],
         [p[0], p[1], p[2], content as u8 as f32],
         [e[0], e[1], e[2], 0.0],

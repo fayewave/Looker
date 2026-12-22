@@ -503,8 +503,11 @@ fn opening(t: f32) -> Pose {
         // The welcome wave's distortion (no ripple, its bending): what's behind and the content come
         // in pulled towards the middle and ease out of it, their colours split while they bend. It swelled out past the
         // middle too until the author found the opening too bouncy (2026-12-22).
-        warp: 0.18 * (1.0 - smooth(t / 0.3)),
-        split: 5.0 * (1.0 - smooth((t - 0.04) / 0.3)),
+        // They rise from nothing, as the rim's bend does: at full on the first frame, what was under the palette jumped as
+        // it appeared.
+        warp: 0.18 * smooth(t / 0.1) * (1.0 - smooth((t - 0.05) / 0.3)),
+        split: 5.0 * smooth(t / 0.1) * (1.0 - smooth((t - 0.08) / 0.3)),
+        bend: smooth(t / 0.16),
         // What's behind blurs over the whole opening (it was done within 0.2 s, with the content).
         blur: smooth(t / OPEN),
     };
@@ -531,6 +534,7 @@ fn closing(t: f32) -> Pose {
         split: 6.0 * e,
         // As it was when the blur came with the frost and the content: it stays mostly blurred as it goes.
         blur: (1.0 - 0.35 * e).max(smooth((1.0 - smooth(t / 0.16)) * 1.6)),
+        bend: 1.0,
     }
 }
 
@@ -1465,6 +1469,9 @@ mod glass_tests {
         assert!((end.w - 1.0).abs() * 800.0 < 0.1 && (end.h - 1.0).abs() * 800.0 < 0.1, "{end:?}");
         assert_eq!(opening(OPEN), Pose::REST);
         assert!(opening(0.0).w <= 0.7 && opening(0.0).opacity == 0.0);
+        // What's under it is untouched on the first frame: no bend, pull, split or blur.
+        let o = opening(0.0);
+        assert!(o.bend == 0.0 && o.warp == 0.0 && o.split == 0.0 && o.blur == 0.0);
         // Hardly any squish: under 2 DIPs past its size (640 wide) and of bow.
         for i in 0..600 {
             let p = opening(i as f32 / 1000.0);
