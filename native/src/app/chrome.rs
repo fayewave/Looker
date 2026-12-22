@@ -782,6 +782,7 @@ impl App {
         // Clean view's opacity: what floats over the photo is drawn at it, and not at all (nor hit) once gone.
         let ui_k = self.step_clean();
         let ui_on = ui_k > 0.0;
+        let around_k = self.around_k();
         let sliding = self.step_slides();
         self.prepare_model(&g);
         self.prepare_video(&g);
@@ -802,7 +803,7 @@ impl App {
         });
         // (Rounded as the card is: `ui::glass_card`'s 10. Past the window's edges, an explorer window's corners don't show.)
         // (None while clean view fades the card: the page goes under it, so it fades to the page, not to a hole.)
-        let hole = (theme::glass() && self.edit.is_none() && ui_k >= 1.0).then(|| self.explorer_glass_rect()).flatten().map(|r| (r, 10.0));
+        let hole = (theme::glass() && self.edit.is_none() && around_k >= 1.0).then(|| self.explorer_glass_rect()).flatten().map(|r| (r, 10.0));
         let mut keep = Vec::new();
         if hole.is_some() && self.preview_below() {
             let (l, r) = self.band_span();
@@ -828,6 +829,7 @@ impl App {
             // Two panes side by side, the other's preview open too (app/previews.rs): its photo goes into the photo layer
             // first, then this one's.
             let other_photo = self.draw_other_bands(|a| {
+                a.step_clean();
                 a.prepare_model(&g);
                 a.prepare_video(&g);
                 a.prepare_audio(&g);
@@ -842,8 +844,8 @@ impl App {
             // layer is still the target (`frost_toolbar`).
             self.toolbar_frost.clear();
             self.draw_other_bands(|a| {
-                if a.chrome() && ui_on {
-                    a.frost_toolbar(&g, ui_k);
+                if a.chrome() && a.clean_k > 0.0 {
+                    a.frost_toolbar(&g, a.clean_k);
                 }
                 false
             });
@@ -859,28 +861,42 @@ impl App {
                 self.draw_viewport_ui(&mut g, ui_k);
             }
             // Clean view turns the Info pane and a Looker View window's explorer card off (app/clean.rs): they slide
-            // away unfaded. An explorer window's explorer and the strip stay on and fade with the bars, where they
-            // are; gone, they can't be pressed.
+            // away unfaded. The strip stays on and fades with the bars, where it is; gone, it can't be pressed. An
+            // explorer window's explorer isn't the preview's: it stays as it is (`around_k`).
             let panel_hits = self.hits.len();
             let info_moving = !editing && !hidden && self.draw_info(&g);
             lap("viewport ui + info");
-            // The explorer's hover highlights end at once, no fade out.
-            self.fades.instant_out = true;
-            g.push_fade(if self.view_only { 1.0 } else { ui_k }, 1.0, 0.0, 0.0);
-            card_moving = info_moving | (!editing && gone <= 0.0 && self.draw_explorer(&g));
-            g.pop_fade();
-            self.fades.instant_out = false;
-            g.push_fade(ui_k, 1.0, 0.0, 0.0);
-            strip_moving = !editing && !hidden && self.draw_strip(&g);
             if !ui_on {
                 self.hits.truncate(panel_hits);
             }
+            // The explorer's hover highlights end at once, no fade out.
+            self.fades.instant_out = true;
+            g.push_fade(if self.view_only { 1.0 } else { around_k }, 1.0, 0.0, 0.0);
+            card_moving = info_moving | (!editing && gone <= 0.0 && self.draw_explorer(&g));
+            g.pop_fade();
+            self.fades.instant_out = false;
+            if around_k <= 0.0 {
+                self.hits.truncate(panel_hits);
+            }
+            let strip_hits = self.hits.len();
+            g.push_fade(ui_k, 1.0, 0.0, 0.0);
+            strip_moving = !editing && !hidden && self.draw_strip(&g);
+            g.pop_fade();
+            if !ui_on {
+                self.hits.truncate(strip_hits);
+            }
             lap("explorer + strip");
             other_moving = self.draw_other_bands(|a| {
+                    // Its own clean view, stepped with its photo above.
+                    let (ui_k, ui_on) = (a.clean_k, a.clean_k > 0.0);
                     a.draw_viewport_ui(&mut g, ui_k);
+                    let panel_hits = a.hits.len();
                     g.push_fade(ui_k, 1.0, 0.0, 0.0);
                     // Its own info card and strip (each preview's own: `Band::panels`).
                     let panels = a.edit.is_none() && (a.draw_info(&g) | a.draw_strip(&g));
+                    if !ui_on {
+                        a.hits.truncate(panel_hits);
+                    }
                     if a.viewer.current.is_some() && a.placeholder.is_none() {
                         if ui_on {
                             a.draw_doc_scroll(&g);
@@ -902,11 +918,12 @@ impl App {
                     // Its hover washes fading too (its own fades, swapped in).
                     // A playing video: frames only as its pictures are due (`video_frame_can_wait`).
                     other_playing |= a.video_playing_frames();
-                    panels || a.view.animating() || a.video_animating() || a.video_waiting() || a.audio_animating() || a.audio_waiting() || a.archive_waiting() || a.model_animating() || a.fade.is_some() || a.fades.moving || a.doc_find_animating() || a.sheet_animating()
+                    panels || a.clean_moving() || a.view.animating() || a.video_animating() || a.video_waiting() || a.audio_animating() || a.audio_waiting() || a.archive_waiting() || a.model_animating() || a.fade.is_some() || a.fades.moving || a.doc_find_animating() || a.sheet_animating()
                 });
             // The other preview's top edge resizes it too, lit and with its cursor (over the band, whose hits fold into
             // `Hit::OtherPane`): a press there gives that pane the keys and goes on as a drag of its own grip.
             other_moving |= self.draw_other_preview_grip(&g);
+            g.push_fade(ui_k, 1.0, 0.0, 0.0);
             if editing {
                 self.draw_edit_panel(&g);
             } else if !hidden && self.viewer.current.is_some() && self.placeholder.is_none() {
@@ -931,6 +948,8 @@ impl App {
                 // Not over a video: its bar has its own button.
                 self.draw_fullscreen_exit(&g);
             }
+            g.pop_fade();
+            g.push_fade(around_k, 1.0, 0.0, 0.0);
             if !editing && gone > 0.0 {
                 let (w, h) = self.size_dip();
                 g.fill(rect(0.0, 0.0, w, h), gfx::rgba(self.theme().content, gone));
@@ -940,8 +959,8 @@ impl App {
             }
             g.pop_fade();
         }
-        if self.chrome() && ui_on && !covered {
-            g.push_fade(ui_k, 1.0, 0.0, 0.0);
+        if self.chrome() && around_k > 0.0 && !covered {
+            g.push_fade(around_k, 1.0, 0.0, 0.0);
             self.draw_title(&g);
             g.pop_fade();
         }
@@ -953,7 +972,7 @@ impl App {
         // Looker Pro's page coming on the wave (app/wave.rs).
         let page_moving = page_moving | self.draw_wave(&g, super::wave::Layer::Card);
         // Settings has the window's presses, but for the title bar's icon.
-        if self.chrome() && ui_on && self.page_open() {
+        if self.chrome() && around_k > 0.0 && self.page_open() {
             self.hits.add(Hit::TitleLogo, self.title_logo);
         }
         // Over everything, the explorer and the bars too: where the explorer's edge will hold, while it's dragged

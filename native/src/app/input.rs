@@ -380,8 +380,9 @@ impl App {
                             HTTOP
                         } as isize));
                     }
-                    // Clean view: the title bar and toolbar aren't there; a click anywhere is on the photo.
-                    if self.clean() {
+                    // Clean view: the title bar and toolbar aren't there; a click anywhere is on the photo. (An explorer
+                    // window's title bar stays.)
+                    if self.clean() && self.view_only {
                         return Some(LRESULT(HTCLIENT as isize));
                     }
                     for (c, ht) in [(Caption::Close, HTCLOSE), (Caption::Max, HTMAXBUTTON), (Caption::Min, HTMINBUTTON)] {

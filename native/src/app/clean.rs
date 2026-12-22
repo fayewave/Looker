@@ -2,6 +2,10 @@
 //! them, the page and Live Photo pills) and the strip with it, and turns the Info pane and a Looker View window's explorer card off (they slide away), leaving the photo alone; it still
 //! zooms, pans and steps. The bars and the strip fade where they are; the photo refits to the room the panes leave, as their own toggles do. Another single click brings it all back. The click waits out the
 //! double-click time, so a double-click still zooms without the UI blinking.
+//!
+//! In an explorer window it's the preview's own UI that goes (its toolbar, status row, strip and Info pane): the explorer and
+//! the title bar stay (they faded too, leaving the backdrop's blur). Each preview has its own
+//! (`Preview::clean_view`).
 
 use std::time::Instant;
 
@@ -30,7 +34,7 @@ impl App {
     /// The UI's opacity this frame (1 shown, 0 gone), easing towards where clean view says. Leaving what it
     /// applies to (a video, Settings) brings the UI back for good.
     pub(super) fn step_clean(&mut self) -> f32 {
-        if self.clean_view && !self.clean_possible() {
+        if self.clean_view && !(self.settings.click_hides_ui && self.clean_possible()) {
             self.clean_view = false;
         }
         let now = Instant::now();
@@ -38,6 +42,12 @@ impl App {
         self.clean_fade.settle(now);
         self.clean_k = self.clean_fade.value(now)[0];
         self.clean_k
+    }
+
+    /// The opacity of what's round the preview, the explorer and the title bar: clean view takes them only where the photo has
+    /// the window (a Looker View window, fullscreen).
+    pub(super) fn around_k(&self) -> f32 {
+        if self.view_only || self.fullscreen.is_some() { self.clean_k } else { 1.0 }
     }
 
     /// The text size eases to the setting (Settings > Appearance): the fonts are remade every frame of it, and

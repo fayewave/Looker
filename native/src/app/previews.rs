@@ -52,6 +52,10 @@ pub(super) struct Preview {
     page_map: pagemap::PageMap,
     doc_find: Option<docfind::DocFind>,
     sheet: Option<sheetview::SheetView>,
+    /// Its own clean view (app/clean.rs): a click on its photo hides its bars, not another preview's.
+    clean_view: bool,
+    clean_fade: crate::motion::Ease<1>,
+    clean_k: f32,
     /// What its info card shows (the file's metadata, scroll); edits waiting stay the window's.
     card: info::Card,
 }
@@ -112,6 +116,9 @@ impl Preview {
             page_map: Default::default(),
             doc_find: None,
             sheet: None,
+            clean_view: false,
+            clean_fade: crate::motion::Ease::at([1.0]),
+            clean_k: 1.0,
             card: info::Card::new(),
         })
     }
@@ -158,6 +165,9 @@ impl Preview {
         swap(&mut self.page_map, &mut app.page_map);
         swap(&mut self.doc_find, &mut app.doc_find);
         swap(&mut self.sheet, &mut app.sheet);
+        swap(&mut self.clean_view, &mut app.clean_view);
+        swap(&mut self.clean_fade, &mut app.clean_fade);
+        swap(&mut self.clean_k, &mut app.clean_k);
         self.card.swap_view(&mut app.info_card);
     }
 
