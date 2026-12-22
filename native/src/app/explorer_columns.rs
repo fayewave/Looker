@@ -780,9 +780,10 @@ impl App {
                 (next.as_deref().is_some_and(|nx| explorer::same_path(nx, &r.path)), false)
             };
             let is_target = target.as_deref().is_some_and(|tp| explorer::same_path(tp, &r.path));
+            let renaming = active && self.explorer.rename.as_ref().is_some_and(|(p, _)| explorer::same_path(p, &r.path));
             let lit = active && hovered && self.pressed == Some(id) && !self.explorer.row_drag.as_ref().is_some_and(|d| d.active);
             if selected || is_target {
-                ui::surface(g, row, ui::R_SMALL, if is_target { rgb(theme::dim(t.selected, theme::glass_dim())) } else { ui::selected_fill(keys, hover) }, theme::glass_card());
+                ui::surface(g, row, ui::R_SMALL, if is_target { rgb(theme::dim(t.selected, theme::glass_dim())) } else if renaming { ui::renaming_fill() } else { ui::selected_fill(keys, hover) }, theme::glass_card());
             } else if hover > 0.0 {
                 ui::surface_over(g, row, ui::R_SMALL, t.sidebar, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_card());
             }
@@ -826,7 +827,6 @@ impl App {
                 name_right -= 14.0;
             }
             let tx = row.left + icon_w + 14.0;
-            let renaming = active && self.explorer.rename.as_ref().is_some_and(|(p, _)| explorer::same_path(p, &r.path));
             if renaming {
                 // As tall as the row, its text exactly where the name was (it jumped right).
                 let left = tx - crate::ui::FIELD_PAD;

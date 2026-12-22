@@ -417,8 +417,9 @@ impl App {
             let hover = self.fades.hover(Hit::ExplorerRow(vi), hovered);
             let pressed = hovered && self.pressed == Some(Hit::ExplorerRow(vi)) && !self.explorer.row_drag.as_ref().is_some_and(|d| d.active);
             let is_target = target.as_deref().is_some_and(|p| explorer::same_path(p, &r.path));
+            let renaming = self.explorer.rename.as_ref().is_some_and(|(p, _)| explorer::same_path(p, &r.path));
             if selected || is_target {
-                ui::surface(g, shape, ui::CONTROL_R, if is_target { rgb(theme::dim(t.selected, theme::glass_dim())) } else { ui::selected_fill(keys, hover) }, theme::glass_card());
+                ui::surface(g, shape, ui::CONTROL_R, if is_target { rgb(theme::dim(t.selected, theme::glass_dim())) } else if renaming { ui::renaming_fill() } else { ui::selected_fill(keys, hover) }, theme::glass_card());
             } else if hover > 0.0 {
                 ui::surface_over(g, shape, ui::CONTROL_R, t.sidebar, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_card());
             }
@@ -434,7 +435,6 @@ impl App {
             let faded = if r.hidden || self.explorer.is_cut(&r.path) { ui::FADED } else { 1.0 };
             let ink = |c: u32| gfx::rgba(c, faded);
             let meta = explorer::with_norm(&r.path, |k| self.explorer.meta.get(k).cloned());
-            let renaming = self.explorer.rename.as_ref().is_some_and(|(p, _)| explorer::same_path(p, &r.path));
             // Where the picture and the name go in this view.
             let (ib, name_r, more) = match layout {
                 Layout::Icons(s) => {

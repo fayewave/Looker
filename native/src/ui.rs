@@ -729,6 +729,13 @@ pub const FOCUS_STRENGTH: f32 = 0.5;
 /// none is dimmed without it (2026-11-13 to -15): the others' selection is grey and their cursor hidden. `k` is the
 /// panel's keyboard fade, 1 with it.
 
+/// The row or cell whose name is being typed (darker, more contrast): the selected tint nearly black on the
+/// dark themes, nearly white on the light ones, so the name and its highlight stand out. At once, no fade.
+pub fn renaming_fill() -> D2D1_COLOR_F {
+    let t = theme::t();
+    rgb(theme::mix_u32(theme::dim(t.selected, theme::glass_dim()), if t.dark { 0x000000 } else { 0xFFFFFF }, 0.8))
+}
+
 /// A selected row's fill: the accent tint while its panel has the keyboard; without, the accent at the brightness of
 /// the 26 % ink grey it was until 3.1.167.0 (2026-12-13; 26 % since 3.1.9.0, so another pane's selection still
 /// reads; `theme::unfocused_select`, the same brightness with Acrylic off as on since 3.1.74.0).

@@ -1,3 +1,6 @@
+3.1.310.0 2026-12-22
+- The row of a file you're renaming turns darker (whiter in the light themes), so its name is easier to read as you type.
+
 3.1.309.0 2026-12-22
 - Text boxes are darker inside, so they stand out more from what's around them.
 - Renaming a file edits its name in place, without a box around it.

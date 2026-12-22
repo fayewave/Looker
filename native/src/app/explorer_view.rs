@@ -1004,6 +1004,7 @@ impl App {
             let selected = self.explorer.is_selected(&r.path);
             let cursor = self.explorer.cursor.as_deref().is_some_and(|c| explorer::same_path(c, &r.path));
             let is_target = false;
+            let renaming = self.explorer.rename.as_ref().is_some_and(|(p, _)| explorer::same_path(p, &r.path));
             // Row states (the controls audit): picked, the accent tint (one or several alike);
             // hovered, a neutral lift; pressed, a wash over either; the keyboard's cursor outlined.
             let hovered = self.hover == Some(Hit::ExplorerRow(vi)) && target.is_none();
@@ -1017,7 +1018,7 @@ impl App {
                 ui::surface(g, row, ui::R_SMALL, rgb(t.stripe), theme::glass_card());
             }
             if selected || is_target {
-                ui::surface(g, row, ui::R_SMALL, if is_target { rgb(theme::dim(t.selected, theme::glass_dim())) } else { ui::selected_fill(keys, hover) }, theme::glass_card());
+                ui::surface(g, row, ui::R_SMALL, if is_target { rgb(theme::dim(t.selected, theme::glass_dim())) } else if renaming { ui::renaming_fill() } else { ui::selected_fill(keys, hover) }, theme::glass_card());
             } else if hover > 0.0 {
                 ui::surface_over(g, row, ui::R_SMALL, base, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_card());
             }
@@ -1100,7 +1101,6 @@ impl App {
                     g.fill_round(rect(name_right - 9.0, row.top + (rh - 8.0) / 2.0, 8.0, 8.0), 4.0, rgb(col));
                     name_right -= 14.0;
                 }
-                let renaming = self.explorer.rename.as_ref().is_some_and(|(p, _)| explorer::same_path(p, &r.path));
                 if renaming {
                     // As tall as the row, its text exactly where the name was (it jumped right).
                     let left = tx - crate::ui::FIELD_PAD;
