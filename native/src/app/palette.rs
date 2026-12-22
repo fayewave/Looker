@@ -493,10 +493,10 @@ fn opening(t: f32) -> Pose {
         content: smooth((t - 0.05) / 0.18),
         soft: 1.0 - smooth((t - 0.05) / 0.25),
         opacity: smooth(t / 0.06),
-        // The welcome wave's distortion (no ripple, its bending). It grows over the whole opening, from
-        // none to full only as it ends: at full on the first frame, then within 0.16 s, what was under the palette jumped
-        // as it appeared. The rim's bend stays at rest; the pull and the split, which don't, swell and go in one slow arc.
-        warp: 0.14 * arc,
+        // No pull: its edges warped in and back out ("remove" it). The colours still split in one slow
+        // arc, and the rim's bend, which stays at rest, grows over the whole opening: at full on the first frame, then
+        // within 0.16 s, what was under the palette jumped as it appeared.
+        warp: 0.0,
         split: 4.0 * arc,
         bend: smooth(t / OPEN),
         // What's behind blurs over the whole opening (it was done within 0.2 s, with the content).
@@ -1463,11 +1463,11 @@ mod glass_tests {
         // What's under it is untouched on the first frame: no bend, pull, split or blur.
         let o = opening(0.0);
         assert!(o.bend == 0.0 && o.warp == 0.0 && o.split == 0.0 && o.blur == 0.0);
-        // The whole palette grows as one and never past its size; its edges never bow.
+        // The whole palette grows as one and never past its size; its edges never bow or warp.
         let mut most = 0.0f32;
         for i in 0..600 {
             let p = opening(i as f32 / 1000.0);
-            assert!(p.w == p.h && p.bow == (0.0, 0.0), "{i} {p:?}");
+            assert!(p.w == p.h && p.bow == (0.0, 0.0) && p.warp == 0.0, "{i} {p:?}");
             most = most.max(p.w);
         }
         assert!(most <= 1.0, "{most}");
