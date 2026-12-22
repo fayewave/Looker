@@ -7,7 +7,7 @@ cbuffer C : register(b0) {
     float4 more;    // content's blur (mip), what the dim leaves, solid, what's behind has alpha
     float4 panel;   // the card's colour
     float4 edge;    // its outline's
-    float4 wave;    // the wave's distortion: how far it pulls in (< 0: swells out), its colour split (DIPs at the edge)
+    float4 wave;    // the wave's distortion: how far it pulls in (< 0: swells out), its colour split (DIPs at the edge); the content's size over the glass's
 };
 Texture2D behind : register(t0);
 Texture2D content : register(t1);
@@ -76,7 +76,7 @@ float4 back(float2 p) {
 
 // The content at `q` from the glass's middle (DIPs); nothing past its edges (the wave pulls in from beyond them).
 float4 picture(float2 q) {
-    float2 uv = q / half_size(q) * 0.5 + 0.5;
+    float2 uv = q / (half_size(q) * wave.z) * 0.5 + 0.5;
     if (any(uv != saturate(uv))) return 0;
     return content.SampleLevel(smooth, uv, more.x) * look.z;
 }

@@ -59,6 +59,8 @@ const MAX_ROWS: usize = 10;
 /// How long the palette takes to spring open and to melt away, in seconds, and to join the one from the other when it's
 /// closed or opened again half way.
 const OPEN: f32 = 0.6;
+/// How long it takes to grow to its size.
+const GROW: f32 = 0.45;
 /// How long the colours are split as it opens.
 const SPLIT: f32 = 0.26;
 const CLOSE: f32 = 0.2;
@@ -485,13 +487,16 @@ fn opening(t: f32) -> Pose {
     use crate::motion::smooth;
     // The whole palette, its content too, grows to its size and no further ("remove the bounce"; it
     // sprang once past it, and before that its edges bowed on their own).
-    let scale = 0.7 + 0.3 * crate::motion::ease_out(t / 0.45);
+    let scale = 0.7 + 0.3 * crate::motion::ease_out(t / GROW);
+    // The glass starts a bit smaller than the content on it, cutting its edges off, and catches up as both grow.
+    let glass = 1.0 - 0.12 * (1.0 - crate::motion::ease_out_soft(t / GROW));
     // The colours' split comes and goes while the palette still visibly grows (over all of `OPEN`, it
     // was left fading on the text once the rest had come to a stop).
     let arc = (std::f32::consts::PI * (t / SPLIT).clamp(0.0, 1.0)).sin().powi(2);
     let p = Pose {
-        w: scale,
-        h: scale,
+        w: scale * glass,
+        h: scale * glass,
+        inner: 1.0 / glass,
         bow: (0.0, 0.0),
         solid: smooth((t - 0.12) / 0.26),
         content: smooth((t - 0.05) / 0.18),
@@ -519,6 +524,7 @@ fn closing(t: f32) -> Pose {
     Pose {
         w: 1.0 - 0.07 * e,
         h: 1.0 - 0.1 * e,
+        inner: 1.0,
         bow: (2.0 * bell, -2.0 * bell),
         solid: 1.0 - 0.35 * e,
         content: 1.0 - smooth(t / 0.16),
@@ -1475,6 +1481,9 @@ mod glass_tests {
             most = most.max(p.w);
         }
         assert!(most <= 1.0, "{most}");
+        // The glass starts smaller than the content, never larger, and has caught up once it's grown.
+        assert!(opening(0.0).inner > 1.1 && (0..600).all(|i| opening(i as f32 / 1000.0).inner >= 1.0));
+        assert!((opening(GROW).inner - 1.0).abs() < 1e-4);
         // The colours are back together while it still grows.
         assert!(opening(SPLIT).split < 1e-3 && opening(SPLIT).w < 0.995);
         assert_eq!(closing(0.0), Pose { bow: (0.0, -0.0), ..Pose::REST });

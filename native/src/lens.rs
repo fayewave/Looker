@@ -29,6 +29,8 @@ pub struct Pose {
     /// Its size, as a share of the card's.
     pub w: f32,
     pub h: f32,
+    /// The content's size as a share of the glass's: over 1, the glass cuts its edges off.
+    pub inner: f32,
     /// How far its sides, and its top and bottom, bow out (DIPs).
     pub bow: (f32, f32),
     /// From clear glass to the frosted, tinted card.
@@ -50,13 +52,14 @@ pub struct Pose {
 }
 
 impl Pose {
-    pub const REST: Pose = Pose { w: 1.0, h: 1.0, bow: (0.0, 0.0), solid: 1.0, content: 1.0, soft: 0.0, opacity: 1.0, warp: 0.0, split: 0.0, blur: 1.0, bend: 1.0 };
+    pub const REST: Pose = Pose { w: 1.0, h: 1.0, inner: 1.0, bow: (0.0, 0.0), solid: 1.0, content: 1.0, soft: 0.0, opacity: 1.0, warp: 0.0, split: 0.0, blur: 1.0, bend: 1.0 };
 
     pub fn mix(a: &Pose, b: &Pose, t: f32) -> Pose {
         let m = |a: f32, b: f32| a + (b - a) * t;
         Pose {
             w: m(a.w, b.w),
             h: m(a.h, b.h),
+            inner: m(a.inner, b.inner),
             bow: (m(a.bow.0, b.bow.0), m(a.bow.1, b.bow.1)),
             solid: m(a.solid, b.solid),
             content: m(a.content, b.content),
@@ -168,7 +171,7 @@ fn constants(card: D2D_RECT_F, radius: f32, pose: &Pose, look: &Look, frame: (u3
         [(pose.soft * (2.5 + s.log2())).max(0.0), look.undimmed, pose.solid, alpha as u8 as f32],
         [p[0], p[1], p[2], content as u8 as f32],
         [e[0], e[1], e[2], 0.0],
-        [pose.warp, pose.split, 0.0, 0.0],
+        [pose.warp, pose.split, pose.inner, 0.0],
     ]
 }
 
