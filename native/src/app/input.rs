@@ -500,7 +500,7 @@ impl App {
                     if self.text_drag.is_some() {
                         self.field_drag(x);
                     }
-                    if self.palette_resizing() {
+                    if self.palette_resizing().is_some() {
                         self.palette_edge_move(x, y);
                     }
                     self.palette_thumb_move(y);
@@ -703,12 +703,12 @@ impl App {
                         h => h,
                     };
                     // As VEIL's screenshot app: a hand over anything that clicks.
-                    let cursor = match hover {
+                    let cursor = match self.palette_resizing().map(Hit::PaletteEdge).or(hover) {
                         // The zoom level drags left and right (all the way through a drag, wherever the pointer goes).
                         _ if self.zoom_scrub.is_some_and(|(_, moved)| moved) => IDC_SIZEWE,
-                        _ if self.palette_resizing_height() => IDC_SIZENS,
-                        _ if self.palette_resizing() => IDC_SIZEWE,
                         Some(Hit::PaletteEdge(2)) => IDC_SIZENS,
+                        Some(Hit::PaletteEdge(3)) => IDC_SIZENESW,
+                        Some(Hit::PaletteEdge(4)) => IDC_SIZENWSE,
                         Some(Hit::PaletteEdge(_)) => IDC_SIZEWE,
                         Some(Hit::Viewport) if self.doc_ibeam() => IDC_IBEAM,
                         Some(Hit::Tool(Tool::Page)) if self.page_entry.is_some() => IDC_IBEAM,

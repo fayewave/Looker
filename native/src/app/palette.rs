@@ -53,6 +53,8 @@ const SCROLL_GUTTER: f32 = 14.0;
 const TEXT_X: f32 = 38.0;
 /// How wide each edge's grip is (half inside the card, half out).
 const EDGE_GRIP: f32 = 10.0;
+/// How far into the card its bottom corners are grabbed.
+const CORNER_GRIP: f32 = 16.0;
 /// How fast an edge not under the pointer glides to where centring puts it (time constant).
 const EDGE_TAU: f32 = 0.07;
 const MAX_ROWS: usize = 10;
@@ -61,8 +63,6 @@ const MAX_ROWS: usize = 10;
 const OPEN: f32 = 0.6;
 /// How long it takes to grow to its size.
 const GROW: f32 = 0.45;
-/// How long the colours are split as it opens.
-const SPLIT: f32 = 0.26;
 const CLOSE: f32 = 0.2;
 const JOIN: f32 = 0.09;
 /// How long a scroll glides (wheel notches and the cursor's row coming into view), as the explorer's lists.
@@ -191,9 +191,8 @@ pub(super) struct Palette {
     /// The edges as drawn (left, right), gliding to the centred ones; None until the first frame.
     edges: Option<(f32, f32)>,
     last_frame: Instant,
-    /// An edge being dragged: which (0 left, 1 right, 2 the bottom), where the press was (x, or y for the bottom),
-    /// and the width or results height then.
-    resize: Option<(u8, f32, f32)>,
+    /// An edge or corner being dragged.
+    resize: Option<Resize>,
     /// The results area's height as its bottom edge was dragged to (`Settings::palette_height`, 0 = as tall as the
     /// results, up to `MAX_ROWS`), and as drawn: gliding there after a double-click, None until the first frame.
     height: f32,
@@ -272,6 +271,21 @@ fn files_for(e: &Explorer, q: &str) -> Vec<Command> {
             Some(c)
         })
         .collect()
+}
+
+/// An edge or corner of the card held: which (`Hit::PaletteEdge`), where the press was, and the card's width and its
+/// results' height then.
+#[derive(Clone, Copy)]
+struct Resize {
+    side: u8,
+    from: (f32, f32),
+    width: f32,
+    list_h: f32,
+}
+
+/// Whether dragging `side` (`Hit::PaletteEdge`) moves the card's left edge, its right and its bottom.
+fn moves(side: u8) -> (bool, bool, bool) {
+    (matches!(side, 0 | 3), matches!(side, 1 | 4), matches!(side, 2..=4))
 }
 
 impl Palette {
@@ -441,10 +455,12 @@ impl Palette {
         let k = if crate::motion::enabled() { 1.0 - (-dt / EDGE_TAU).exp() } else { 1.0 };
         l += (tl - l) * k;
         r += (tr - r) * k;
-        match self.resize {
-            Some((0, ..)) => l = tl,
-            Some((1, ..)) => r = tr,
-            _ => {}
+        let (left, right, _) = self.resize.map_or((false, false, false), |z| moves(z.side));
+        if left {
+            l = tl;
+        }
+        if right {
+            r = tr;
         }
         let moving = (l - tl).abs() > 0.2 || (r - tr).abs() > 0.2;
         self.edges = Some(if moving { (l, r) } else { (tl, tr) });
@@ -490,9 +506,6 @@ fn opening(t: f32) -> Pose {
     let scale = 0.7 + 0.3 * crate::motion::ease_out(t / GROW);
     // The glass starts a bit smaller than the content on it, cutting its edges off, and catches up as both grow.
     let glass = 1.0 - 0.12 * (1.0 - crate::motion::ease_out_soft(t / GROW));
-    // The colours' split comes and goes while the palette still visibly grows (over all of `OPEN`, it
-    // was left fading on the text once the rest had come to a stop).
-    let arc = (std::f32::consts::PI * (t / SPLIT).clamp(0.0, 1.0)).sin().powi(2);
     let p = Pose {
         w: scale * glass,
         h: scale * glass,
@@ -502,11 +515,11 @@ fn opening(t: f32) -> Pose {
         content: smooth((t - 0.05) / 0.18),
         soft: 1.0 - smooth((t - 0.05) / 0.25),
         opacity: smooth(t / 0.06),
-        // No pull: its edges warped in and back out ("remove" it). The colours still split in one
-        // arc, and the rim's bend, which stays at rest, grows over the whole opening: at full on the first frame, then
+        // No pull, which warped its edges in and back out, and no colour split ("remove" both). The rim's
+        // bend, which stays at rest, grows over the whole opening: at full on the first frame, then
         // within 0.16 s, what was under the palette jumped as it appeared.
         warp: 0.0,
-        split: 4.0 * arc,
+        split: 0.0,
         bend: smooth(t / OPEN),
         // What's behind blurs over the whole opening (it was done within 0.2 s, with the content).
         blur: smooth(t / OPEN),
@@ -1145,6 +1158,26 @@ impl App {
         self.hits.add(Hit::PaletteEdge(1), rect(card.right - EDGE_GRIP / 2.0, card.top, EDGE_GRIP, card.bottom - card.top));
         // The bottom drags for more (or fewer) results.
         self.hits.add(Hit::PaletteEdge(2), rect(card.left + EDGE_GRIP / 2.0, card.bottom - EDGE_GRIP / 2.0, card.right - card.left - EDGE_GRIP, EDGE_GRIP));
+        // Its bottom corners drag both ways at once; the top stays where it is.
+        let (out, top) = (EDGE_GRIP / 2.0, card.bottom - CORNER_GRIP);
+        self.hits.add(Hit::PaletteEdge(3), rect(card.left - out, top, out + CORNER_GRIP, CORNER_GRIP + out));
+        self.hits.add(Hit::PaletteEdge(4), rect(card.right - CORNER_GRIP, top, CORNER_GRIP + out, CORNER_GRIP + out));
+        // The one under the pointer glows, to show it drags: in the accent while it's held, as the
+        // cards' edges (`ui::card_edge`).
+        if t >= 1.0 {
+            let held = self.palette_resizing();
+            let lit = held.or(match self.hover {
+                Some(Hit::PaletteEdge(s)) if self.pressed.is_none() => Some(s),
+                _ => None,
+            });
+            for side in 0..5 {
+                let h = self.fades.hover(Hit::PaletteEdge(side), lit == Some(side));
+                if h > 0.0 {
+                    let c = if held == Some(side) { raised.accent } else { raised.ink };
+                    g.glow_edge(card, ui::MODAL_R, side, c, h * if held == Some(side) { 0.9 } else { 0.5 });
+                }
+            }
+        }
         self.caret_rect = content.caret;
         moving
     }
@@ -1286,20 +1319,14 @@ impl App {
         Content { rows, thumb, caret }
     }
 
-    /// A press on an edge: it follows the pointer, the card staying centred (the other edge glides after it).
+    /// A press on an edge or a bottom corner: it follows the pointer, the card staying centred (the other edge glides
+    /// after it).
     pub(super) fn palette_edge_down(&mut self, side: u8, x: f32, y: f32) {
         let (w, h) = self.size_dip();
         if let Some(p) = &mut self.palette {
-            if side == 2 {
-                let list_h = p.list_h.unwrap_or_else(|| p.target_list_h(h));
-                p.height = list_h;
-                p.gliding_h = false;
-                p.resize = Some((2, y, list_h));
-            } else {
-                let width = p.target_width(w);
-                p.width = width;
-                p.resize = Some((side, x, width));
-            }
+            let list_h = p.list_h.unwrap_or_else(|| p.target_list_h(h));
+            p.gliding_h = false;
+            p.resize = Some(Resize { side, from: (x, y), width: p.target_width(w), list_h });
         }
     }
 
@@ -1350,74 +1377,67 @@ impl App {
         }
     }
 
-    /// Whether the edge held is the bottom (the cursor is the up-down one).
-    pub(super) fn palette_resizing_height(&self) -> bool {
-        self.palette.as_ref().is_some_and(|p| matches!(p.resize, Some((2, ..))))
-    }
-
-    pub(super) fn palette_resizing(&self) -> bool {
-        self.palette.as_ref().is_some_and(|p| p.resize.is_some())
+    /// The edge or corner held (`Hit::PaletteEdge`).
+    pub(super) fn palette_resizing(&self) -> Option<u8> {
+        self.palette.as_ref()?.resize.map(|r| r.side)
     }
 
     pub(super) fn palette_edge_move(&mut self, x: f32, y: f32) {
         let (w, h) = self.size_dip();
         let Some(p) = &mut self.palette else { return };
-        let Some((side, from, width)) = p.resize else { return };
-        if side == 2 {
+        let Some(r) = p.resize else { return };
+        let (left, right, bottom) = moves(r.side);
+        // Not before it moves that way: a click, or a corner dragged only sideways, leaves the height the results'.
+        if bottom && (y != r.from.1 || p.height > 0.0) {
             let most = Palette::most_list_h(h);
-            p.height = (width + y - from).clamp((ROW_H * 3.0).min(most), most);
-            self.invalidate();
-            return;
+            p.height = (r.list_h + y - r.from.1).clamp((ROW_H * 3.0).min(most), most);
         }
-        // Centred, an edge moving by d makes the card 2d wider.
-        let d = if side == 0 { from - x } else { x - from };
-        p.width = (width + 2.0 * d).clamp(MIN_W.min(w - 16.0), (w - 32.0).max(MIN_W.min(w - 16.0)));
+        if (left || right) && (x != r.from.0 || p.width > 0.0) {
+            // Centred, an edge moving by d makes the card 2d wider.
+            let d = if left { r.from.0 - x } else { x - r.from.0 };
+            p.width = (r.width + 2.0 * d).clamp(MIN_W.min(w - 16.0), (w - 32.0).max(MIN_W.min(w - 16.0)));
+        }
         self.invalidate();
     }
 
-    /// The drag ends: the width is kept for next time (every window's).
+    /// The drag ends: the size is kept for next time (every window's).
     pub(super) fn palette_edge_up(&mut self) {
         let Some(p) = &mut self.palette else { return };
-        let Some((side, ..)) = p.resize.take() else { return };
-        if side == 2 {
-            let height = p.height.round();
-            if (self.settings.palette_height - height).abs() >= 1.0 {
-                self.settings.palette_height = height;
-                settings::save(&self.settings);
-            }
-            self.invalidate();
-            return;
+        let Some(r) = p.resize.take() else { return };
+        let (left, right, bottom) = moves(r.side);
+        let (width, height) = (p.width.round(), p.height.round());
+        let mut changed = false;
+        if bottom && (self.settings.palette_height - height).abs() >= 1.0 {
+            self.settings.palette_height = height;
+            changed = true;
         }
-        let width = p.width.round();
-        if (self.settings.palette_width - width).abs() >= 1.0 {
+        if (left || right) && (self.settings.palette_width - width).abs() >= 1.0 {
             self.settings.palette_width = width;
+            changed = true;
+        }
+        if changed {
             settings::save(&self.settings);
         }
         self.invalidate();
     }
 
     /// A double-click on an edge: back to the width it started at; on the bottom, as tall as its results again,
-    /// gliding there.
+    /// gliding there; on a corner, both.
     pub(super) fn palette_edge_reset(&mut self, side: u8) {
-        if side == 2 {
-            if let Some(p) = &mut self.palette {
-                p.height = 0.0;
-                p.resize = None;
-                p.gliding_h = true;
-            }
-            if self.settings.palette_height != 0.0 {
-                self.settings.palette_height = 0.0;
-                settings::save(&self.settings);
-            }
-            self.invalidate();
-            return;
+        let (left, right, bottom) = moves(side);
+        let Some(p) = &mut self.palette else { return };
+        p.resize = None;
+        let before = (self.settings.palette_width, self.settings.palette_height);
+        if bottom {
+            p.height = 0.0;
+            p.gliding_h = true;
+            self.settings.palette_height = 0.0;
         }
-        if let Some(p) = &mut self.palette {
-            p.width = DEFAULT_W;
-            p.resize = None;
-        }
-        if self.settings.palette_width != 0.0 {
+        if left || right {
+            p.width = 0.0;
             self.settings.palette_width = 0.0;
+        }
+        if before != (self.settings.palette_width, self.settings.palette_height) {
             settings::save(&self.settings);
         }
         self.invalidate();
@@ -1477,15 +1497,13 @@ mod glass_tests {
         let mut most = 0.0f32;
         for i in 0..600 {
             let p = opening(i as f32 / 1000.0);
-            assert!(p.w == p.h && p.bow == (0.0, 0.0) && p.warp == 0.0, "{i} {p:?}");
+            assert!(p.w == p.h && p.bow == (0.0, 0.0) && p.warp == 0.0 && p.split == 0.0, "{i} {p:?}");
             most = most.max(p.w);
         }
         assert!(most <= 1.0, "{most}");
         // The glass starts smaller than the content, never larger, and has caught up once it's grown.
         assert!(opening(0.0).inner > 1.1 && (0..600).all(|i| opening(i as f32 / 1000.0).inner >= 1.0));
         assert!((opening(GROW).inner - 1.0).abs() < 1e-4);
-        // The colours are back together while it still grows.
-        assert!(opening(SPLIT).split < 1e-3 && opening(SPLIT).w < 0.995);
         assert_eq!(closing(0.0), Pose { bow: (0.0, -0.0), ..Pose::REST });
         assert!(closing(CLOSE).opacity < 1e-4);
         // The card itself fades with its rim: it's still frosted as long as there's anything to see.

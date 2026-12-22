@@ -1,3 +1,8 @@
+3.1.303.0 2026-12-22
+- The edges of the command palette light up when you point at them, to show you can drag them.
+- Drag either bottom corner of the command palette to change its width and height together.
+- Various bug fixes.
+
 3.1.302.0 2026-12-22
 - Various bug fixes.
 

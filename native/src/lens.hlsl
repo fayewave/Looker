@@ -107,12 +107,11 @@ Out ps(float4 pos : SV_Position) {
     float2 out_dir = wq / max(length(wq), 1e-3);
     at += wq * wave.x * wk;
     float wsplit = wave.y * saturate(sqrt(wk));
-    float split = max(bend * 0.1, wsplit);
     float4 c = back(at);
-    if (split > 0.1) {
-        float2 s = bend * 0.1 > wsplit ? n : out_dir;
-        c.r = back(at - s * split).r;
-        c.b = back(at + s * split).b;
+    // Only the wave splits colours: the rim's bend did too, plain to see through the clear glass of the opening.
+    if (wsplit > 0.1) {
+        c.r = back(at - out_dir * wsplit).r;
+        c.b = back(at + out_dir * wsplit).b;
     }
     // Past white behind clear glass; behind the card as it stands, no brighter than white, or nothing reads on it.
     c.rgb = min(c.rgb, lerp(16, 1, solid));

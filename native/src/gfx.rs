@@ -2748,6 +2748,63 @@ impl Gfx {
         }
     }
 
+    /// Part of a card's outline lit, with a soft glow round it, by `amount` (0 to 1): its left (`side` 0), right (1) or
+    /// bottom (2) edge, fading away round the corners, or its bottom left (3) or right (4) corner, fading along both edges.
+    pub fn glow_edge(&self, r: D2D_RECT_F, radius: f32, side: u8, color: u32, amount: f32) {
+        let v = |x: f32, y: f32| windows_numerics::Vector2 { X: x, Y: y };
+        let stops: Vec<D2D1_GRADIENT_STOP> = (0..=12)
+            .map(|i| {
+                let u = i as f32 / 12.0;
+                D2D1_GRADIENT_STOP { position: u, color: rgba(color, 1.0 - u * u * (3.0 - 2.0 * u)) }
+            })
+            .collect();
+        let Some(coll) = self.gradient(&stops) else { return };
+        let reach = radius + 24.0;
+        let brush: Result<ID2D1Brush> = unsafe {
+            if side >= 3 {
+                let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                    center: v(if side == 3 { r.left } else { r.right }, r.bottom),
+                    gradientOriginOffset: v(0.0, 0.0),
+                    radiusX: 120.0,
+                    radiusY: 120.0,
+                };
+                self.dev.dc.CreateRadialGradientBrush(&props, None, &coll).and_then(|b| b.cast())
+            } else {
+                let (start, end) = match side {
+                    0 => (v(r.left, 0.0), v(r.left + reach, 0.0)),
+                    1 => (v(r.right, 0.0), v(r.right - reach, 0.0)),
+                    _ => (v(0.0, r.bottom), v(0.0, r.bottom - reach)),
+                };
+                self.dev.dc.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: start, endPoint: end }, None, &coll).and_then(|b| b.cast())
+            }
+        };
+        let Ok(brush) = brush else { return };
+        // All of it through one fading mask: a fade in each faint stroke stepped at the same places in all of them.
+        let out = 12.0;
+        let mut params = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: D2D_RECT_F { left: r.left - out, top: r.top - out, right: r.right + out, bottom: r.bottom + out },
+            geometricMask: std::mem::ManuallyDrop::new(None),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: windows_numerics::Matrix3x2::identity(),
+            opacity: amount,
+            opacityBrush: std::mem::ManuallyDrop::new(Some(brush)),
+            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+        };
+        unsafe {
+            self.dev.dc.PushLayer(&params, None);
+            std::mem::ManuallyDrop::drop(&mut params.opacityBrush);
+        }
+        self.layers.set(self.layers.get() + 1);
+        // The glow, 5 DIPs either way and faint (twice that was too large and strong): strokes ever wider
+        // over each other, brightest on the edge. Then the edge itself.
+        let shape = self.shape(r, radius);
+        for i in 1..=5 {
+            self.paint(rgba(color, 0.03), |b| shape.stroke(&self.dev.dc, b, i as f32 * 2.0));
+        }
+        self.outline_round(r, radius, rgb(color), 1.5);
+        self.pop_layer();
+    }
+
     fn path(&self, points: &[(f32, f32)], closed: bool) -> Option<ID2D1PathGeometry> {
         let (&first, rest) = points.split_first()?;
         unsafe {

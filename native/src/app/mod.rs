@@ -554,7 +554,7 @@ enum Hit {
     PaletteCard,
     PaletteField,
     PaletteRow(u16),
-    /// The card's left (0) or right (1) edge: drags to resize it.
+    /// The card's left (0), right (1) or bottom (2) edge, or its bottom left (3) or right (4) corner: drags to resize it.
     PaletteEdge(u8),
     /// The command palette's scrollbar (its whole track): a press jumps there, then drags.
     PaletteThumb,
