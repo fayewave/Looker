@@ -1,3 +1,6 @@
+3.1.318.0 2026-12-22
+- The list of apps in Settings > File types has a scroll bar, and its search box stays at the top as you scroll.
+
 3.1.317.0 2026-12-22
 - Various bug fixes.
 

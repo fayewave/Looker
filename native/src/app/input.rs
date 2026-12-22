@@ -506,6 +506,9 @@ impl App {
                     }
                     self.palette_thumb_move(y);
                     self.popup_thumb_move(y);
+                    if self.menu.as_mut().is_some_and(|(_, m)| m.bar_move(y)) {
+                        self.invalidate();
+                    }
                     if self.info_card.drag.is_some() {
                         self.info_grip_drag(x);
                     }
@@ -845,7 +848,7 @@ impl App {
                         return Some(LRESULT(0));
                     }
                     // Light dismiss: a press outside an open menu only closes it.
-                    if self.menu.is_some() && !matches!(h, Some(Hit::MenuItem(_) | Hit::MenuSurface | Hit::MenuField | Hit::MenuSwatch(..))) {
+                    if self.menu.is_some() && !matches!(h, Some(Hit::MenuItem(_) | Hit::MenuSurface | Hit::MenuField | Hit::MenuThumb | Hit::MenuSwatch(..))) {
                         // On the card, a press elsewhere on it closes the menu and carries on (another drop-down).
                         let on_card = self.page_open() && h.is_some_and(|h| h != Hit::PageSurface);
                         // A toolbar drop-down pressed: its own menu just closes; another menu closes and it opens.
@@ -874,6 +877,10 @@ impl App {
                     }
                     SetCapture(self.hwnd);
                     self.pressed = h;
+                    if h == Some(Hit::MenuThumb) {
+                        self.menu_bar_press(y);
+                        return Some(LRESULT(0));
+                    }
                     // The filter menu's search box: the caret goes where it's pressed, a drag selects.
                     if h == Some(Hit::MenuField) {
                         self.field_press(x, false);
@@ -1052,6 +1059,9 @@ impl App {
                     self.palette_edge_up();
                     self.palette_thumb_up();
                     self.popup_thumb_up();
+                    if self.menu.as_mut().is_some_and(|(_, m)| m.bar_release()) {
+                        self.invalidate();
+                    }
                     self.info_grip_release();
                     self.strip_grip_release();
                     self.explorer_grip_release();
@@ -1437,6 +1447,13 @@ impl App {
                 WM_LBUTTONDBLCLK => {
                     self.clean_cancel();
                     let (x, y) = self.dip_from_lparam(lp);
+                    // A menu's scrollbar pressed twice quickly: a press like the first.
+                    if self.hit(x, y) == Some(Hit::MenuThumb) {
+                        self.pressed = Some(Hit::MenuThumb);
+                        SetCapture(self.hwnd);
+                        self.menu_bar_press(y);
+                        return Some(LRESULT(0));
+                    }
                     // The filter menu's search box: a word picked.
                     if self.menu.is_some() && self.hit(x, y) == Some(Hit::MenuField) {
                         self.pressed = Some(Hit::MenuField);
@@ -1628,7 +1645,7 @@ impl App {
                     }
                     // Over an open menu taller than the window: the wheel scrolls it (its submenu if over that).
                     let (mx, my) = self.screen_to_dip(lp);
-                    if matches!(self.hit(mx, my), Some(Hit::MenuSurface | Hit::MenuItem(_) | Hit::MenuSwatch(..))) {
+                    if matches!(self.hit(mx, my), Some(Hit::MenuSurface | Hit::MenuItem(_) | Hit::MenuField | Hit::MenuThumb | Hit::MenuSwatch(..))) {
                         let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f32;
                         let dy = -delta / 120.0 * ui::MENU_SCROLL_STEP;
                         if let Some((_, m)) = self.menu.as_mut() {

@@ -1582,7 +1582,15 @@ pub struct Menu<A> {
     pub scroll: f32,
     scroll_from: f32,
     scroll_at: Option<Instant>,
+    /// Its scrollbar's thumb held: where on it the press was; and how lit it's drawn (`Fades::hover`'s, from the owner).
+    grab: Option<f32>,
+    pub bar_lit: f32,
 }
+
+/// What a scrollbar takes off a barred menu's rows, and how far those fade out at an end they run past (the
+/// explorer's sidebar's shade: 36, coming in over the first 24 of scroll).
+const MENU_BAR: f32 = 10.0;
+const MENU_SHADE: f32 = 36.0;
 
 /// A scrolled menu moves as the explorer's lists do (3 rows a notch over the one curve with a
 /// frame's head start felt jumpy): this far a wheel notch, easing over this long, from the frame the wheel turned.
@@ -1629,7 +1637,7 @@ impl<A: Copy> Menu<A> {
     }
 
     fn make(entries: Vec<Entry<A>>, x: f32, y: f32, width: f32, origin: (f32, f32)) -> Menu<A> {
-        Menu { entries, x, y, width, cursor: None, origin, opened: Instant::now(), sub: None, closing: None, sub_out: None, max_h: None, most: f32::INFINITY, scroll: 0.0, scroll_from: 0.0, scroll_at: None }
+        Menu { entries, x, y, width, cursor: None, origin, opened: Instant::now(), sub: None, closing: None, sub_out: None, max_h: None, most: f32::INFINITY, scroll: 0.0, scroll_from: 0.0, scroll_at: None, grab: None, bar_lit: 0.0 }
     }
 
     /// Caps it at `room` tall (scrolling the rest).
@@ -1678,9 +1686,69 @@ impl<A: Copy> Menu<A> {
         self.scroll_at.is_some_and(|at| motion::enabled() && at.elapsed().as_secs_f32() * 1000.0 < MENU_SCROLL_MS)
     }
 
+    /// A long list capped below the screen's height (`below_at_most`) that doesn't fit: it has a scrollbar and fades out
+    /// at its ends, its search box staying put, where other long menus have chevrons.
+    fn barred(&self) -> bool {
+        self.most.is_finite() && self.max_h.is_some()
+    }
+
+    /// The search box's height at the top of a barred menu, which its rows scroll under.
+    fn head(&self) -> f32 {
+        if self.barred() && matches!(self.entries.first(), Some(Entry::Field(..))) { MENU_FIELD_H } else { 0.0 }
+    }
+
+    /// A barred menu's scrollbar: its track, and its thumb's top and height.
+    fn bar(&self) -> Option<(D2D_RECT_F, f32, f32)> {
+        let max = self.max_scroll();
+        if !self.barred() || max <= 0.0 {
+            return None;
+        }
+        let b = self.bounds();
+        let track = D2D_RECT_F { left: b.right - 4.0 - SCROLL_W, top: b.top + self.head() + 4.0, right: b.right - 4.0, bottom: b.bottom - 4.0 };
+        let view = track.bottom - track.top;
+        let h = (view * view / (view + max)).max(24.0).min(view);
+        Some((track, track.top + self.scroll_now().min(max) / max * (view - h), h))
+    }
+
+    /// Where the scrollbar takes the pointer.
+    pub fn bar_rect(&self) -> Option<D2D_RECT_F> {
+        self.bar().map(|(t, _, _)| D2D_RECT_F { left: t.left - 2.0, right: t.right + 4.0, ..t })
+    }
+
+    pub fn bar_held(&self) -> bool {
+        self.grab.is_some()
+    }
+
+    /// A press on the scrollbar: the thumb is held where it was taken; elsewhere its middle jumps there.
+    pub fn bar_press(&mut self, y: f32) {
+        let Some((_, top, h)) = self.bar() else { return };
+        self.grab = Some(if y >= top && y < top + h { y - top } else { h / 2.0 });
+        self.bar_move(y);
+    }
+
+    /// The held thumb follows the pointer; false when it isn't held.
+    pub fn bar_move(&mut self, y: f32) -> bool {
+        let (Some(held), Some((track, _, h))) = (self.grab, self.bar()) else { return false };
+        self.scroll = ((y - held - track.top) / (track.bottom - track.top - h).max(1.0)).clamp(0.0, 1.0) * self.max_scroll();
+        self.scroll_at = None;
+        true
+    }
+
+    pub fn bar_release(&mut self) -> bool {
+        self.grab.take().is_some()
+    }
+
+    /// How wide its rows are.
+    fn row_w(&self) -> f32 {
+        self.width - MENU_INSET * 2.0 - if self.barred() { MENU_BAR } else { 0.0 }
+    }
+
     /// Where rows show, top and bottom: the panel less the chevron strips of a scrolled menu.
     fn view(&self) -> (f32, f32) {
         let b = self.bounds();
+        if self.barred() {
+            return (b.top + self.head(), b.bottom);
+        }
         let scroll = self.scroll_now();
         let top = if scroll > 0.5 { b.top + MENU_MORE } else { b.top };
         let bottom = if scroll < self.max_scroll() - 0.5 { b.bottom - MENU_MORE } else { b.bottom };
@@ -1702,10 +1770,12 @@ impl<A: Copy> Menu<A> {
         let y: f32 = MENU_PAD_TOP + self.entries.iter().take(i).map(entry_h).sum::<f32>();
         let h = self.entries.get(i).map_or(0.0, entry_h);
         let mut to = self.scroll;
-        if y - MENU_MORE < to {
-            to = y - MENU_MORE;
-        } else if y + h + MENU_MORE > to + self.height() {
-            to = y + h + MENU_MORE - self.height();
+        // Clear of the chevrons, or of the search box and the fades.
+        let (above, below) = if self.barred() { (self.head() + MENU_SHADE, MENU_SHADE) } else { (MENU_MORE, MENU_MORE) };
+        if y - above < to {
+            to = y - above;
+        } else if y + h + below > to + self.height() {
+            to = y + h + below - self.height();
         }
         let to = to.clamp(0.0, self.max_scroll());
         if (to - self.scroll).abs() > 0.01 {
@@ -1780,7 +1850,8 @@ impl<A: Copy> Menu<A> {
             return;
         }
         self.close_sub();
-        let width = Self::natural_width(g, &entries).max(self.width);
+        let bar = if self.most.is_finite() { MENU_BAR } else { 0.0 };
+        let width = (Self::natural_width(g, &entries) + bar).max(self.width);
         if self.x + width > bounds.right - 4.0 {
             self.x = (bounds.right - 4.0 - width).max(bounds.left + 4.0);
         }
@@ -1842,7 +1913,8 @@ impl<A: Copy> Menu<A> {
 
     /// `below`, never taller than `rows` rows: a long list (File types' apps) scrolls instead of filling the screen.
     pub fn below_at_most(g: &Gfx, entries: Vec<Entry<A>>, anchor: D2D_RECT_F, bounds: D2D_RECT_F, rows: f32) -> Menu<A> {
-        let width = Self::natural_width(g, &entries).max((anchor.right - anchor.left).ceil());
+        let bar = if rows.is_finite() { MENU_BAR } else { 0.0 };
+        let width = (Self::natural_width(g, &entries) + bar).max((anchor.right - anchor.left).ceil());
         let most = rows * menu_row();
         let room = menu_room(bounds).min(most);
         let h = Self::height_of(&entries).min(room);
@@ -1891,7 +1963,7 @@ impl<A: Copy> Menu<A> {
         for (i, e) in self.entries.iter().enumerate() {
             match e {
                 Entry::Item(_) | Entry::Sub(..) => {
-                    if let Some(r) = self.shown(rect(self.x + MENU_INSET, y, self.width - MENU_INSET * 2.0, menu_row())) {
+                    if let Some(r) = self.shown(rect(self.x + MENU_INSET, y, self.row_w(), menu_row())) {
                         out.push((i, r));
                     }
                     y += menu_row();
@@ -2007,6 +2079,7 @@ impl<A: Copy> Menu<A> {
         let mut y = panel.top + MENU_PAD_TOP - self.scroll_now();
         for (i, e) in self.entries.iter().enumerate() {
             if let Entry::Field(..) = e {
+                let y = if self.barred() && i == 0 { panel.top + MENU_PAD_TOP } else { y };
                 let b = Self::field_box_at(panel, i, y, self.width);
                 return Some((b, Self::field_text_at(b, icons)));
             }
@@ -2035,7 +2108,23 @@ impl<A: Copy> Menu<A> {
         let label_x = if icons { MENU_LABEL_X_ICONS } else { MENU_LABEL_X };
         let mut y = panel.top + MENU_PAD_TOP - self.scroll_now();
         let (view_top, view_bottom) = self.view();
-        g.push_clip(rect(panel.left, view_top, panel.right - panel.left, view_bottom - view_top));
+        let view = rect(panel.left, view_top, panel.right - panel.left, view_bottom - view_top);
+        let barred = self.barred();
+        let open_view = || {
+            g.push_clip(view);
+            if barred {
+                let (above, below) = (self.scroll_now(), self.max_scroll() - self.scroll_now());
+                let shade = |past: f32| (past / 24.0).clamp(0.0, 1.0) * MENU_SHADE;
+                g.push_vfade_layer(view, shade(above), shade(below));
+            }
+        };
+        let close_view = || {
+            if barred {
+                g.pop_layer();
+            }
+            g.pop_clip();
+        };
+        open_view();
         for (i, en) in self.entries.iter().enumerate() {
             let it = match en {
                 Entry::Sub(glyph, text, _) => {
@@ -2071,7 +2160,11 @@ impl<A: Copy> Menu<A> {
                     // `TextField` (`field`: caret, selection, the streak), the divider under.
                     // Filled a step darker than the menu (the text boxes' own colour), its top
                     // corners the menu's, a divider along its foot, then the menu's top padding to the first row.
-                    let b = Self::field_box_at(panel, i, y, self.width);
+                    let pinned = barred && i == 0;
+                    if pinned {
+                        close_view();
+                    }
+                    let b = Self::field_box_at(panel, i, if pinned { panel.top + MENU_PAD_TOP } else { y }, self.width);
                     g.push_clip(b);
                     g.fill_round(rect(b.left, b.top, b.right - b.left, b.bottom - b.top + 16.0), R_SURFACE, rgb(raised.field));
                     // The menu's outline again over it (the fill covered its top and sides).
@@ -2084,6 +2177,9 @@ impl<A: Copy> Menu<A> {
                         label(g, placeholder, &g.fonts.body, D2D_RECT_F { left: tr.left + FIELD_PAD, ..tr }, rgb(raised.placeholder), Align::Left);
                     }
                     field(g, tr);
+                    if pinned {
+                        open_view();
+                    }
                     y += MENU_FIELD_H;
                     continue;
                 }
@@ -2125,7 +2221,7 @@ impl<A: Copy> Menu<A> {
                 }
                 Entry::Item(it) => it,
             };
-            let row = rect(panel.left + MENU_INSET, y, self.width - MENU_INSET * 2.0, menu_row());
+            let row = rect(panel.left + MENU_INSET, y, self.row_w(), menu_row());
             let hot = it.enabled && (hover == Some(i) || (hover.is_none() && self.cursor == Some(i)));
             // The row under the pointer or the keys: the ghost wash; the current choice: the accent tint (the
             // controls audit, 2026-12-14: no solid accent rows).
@@ -2157,10 +2253,10 @@ impl<A: Copy> Menu<A> {
                     g.text(&[glyph], &g.fonts.body_icons, rect(panel.left + MENU_ICON_X, y, 16.0, menu_row()), ic, Align::Center);
                 }
             }
-            label(g, &it.label, &g.fonts.body, rect(panel.left + label_x, y, self.width - label_x - 14.0, menu_row()), fg, Align::Left);
-            let mut right = panel.right - 13.0;
+            label(g, &it.label, &g.fonts.body, rect(panel.left + label_x, y, row.right - 8.0 - panel.left - label_x, menu_row()), fg, Align::Left);
+            let mut right = row.right - 7.0;
             if checks {
-                let b = rect(panel.right - 11.0 - 16.0, y + (menu_row() - 16.0) / 2.0, 16.0, 16.0);
+                let b = rect(row.right - 5.0 - 16.0, y + (menu_row() - 16.0) / 2.0, 16.0, 16.0);
                 match it.check {
                     Some(true) => {
                         g.fill_round(b, R_TICK, faded(rgb(raised.accent), if it.enabled { 1.0 } else { 0.45 }));
@@ -2180,12 +2276,15 @@ impl<A: Copy> Menu<A> {
             }
             y += menu_row();
         }
-        g.pop_clip();
+        close_view();
+        if let Some((track, top, h)) = self.bar() {
+            scroll_thumb(g, rect(track.left, top, SCROLL_W, h), self.bar_lit);
+        }
         // Scrolled: a chevron at the end there's more of.
-        if view_top > panel.top {
+        if !barred && view_top > panel.top {
             g.text(&[0xE70E], &g.fonts.caption_icons, rect(panel.left, panel.top + 1.0, panel.right - panel.left, MENU_MORE), rgb(raised.icon), Align::Center);
         }
-        if view_bottom < panel.bottom {
+        if !barred && view_bottom < panel.bottom {
             g.text(&[0xE70D], &g.fonts.caption_icons, rect(panel.left, view_bottom - 1.0, panel.right - panel.left, MENU_MORE), rgb(raised.icon), Align::Center);
         }
         g.pop_fade();

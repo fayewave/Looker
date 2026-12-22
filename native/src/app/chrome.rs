@@ -1856,8 +1856,10 @@ impl App {
             Some(Hit::MenuItem(i)) => Some(i),
             _ => None,
         };
+        let hovered = hovered.filter(|_| !self.menu.as_ref().is_some_and(|(_, m)| m.bar_held()));
         let bounds = self.menu_bounds();
         if let Some((_, m)) = &mut self.menu {
+            m.bar_lit = self.fades.hover(Hit::MenuThumb, m.bar_held() || self.hover == Some(Hit::MenuThumb));
             match hovered {
                 Some(i) if i < ui::MENU_SUB && m.is_sub(i) => {
                     if m.sub.as_ref().map(|s| s.0) != Some(i) {
@@ -1878,6 +1880,9 @@ impl App {
             }
             for (i, r) in m.item_rects() {
                 self.hits.add(Hit::MenuItem(i), r);
+            }
+            if let Some(r) = m.bar_rect() {
+                self.hits.add(Hit::MenuThumb, r);
             }
             for (i, k, r) in m.swatch_rects() {
                 self.hits.add(Hit::MenuSwatch(i, k), r);
