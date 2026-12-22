@@ -386,8 +386,6 @@ fn rise(since: Option<Instant>, delay: f32) -> (f32, f32) {
 #[derive(Clone, Copy)]
 struct Place {
     k: f32,
-    /// `k` without the page's own growing or shrinking: how far the page is scaled down to fit.
-    fit: f32,
     cx: f32,
     cy: f32,
     dy: f32,
@@ -1021,7 +1019,7 @@ impl App {
         let k = (room / natural).min(1.0).max(0.55);
         let y0 = SAFE_TOP + (room - natural * k).max(0.0) / 2.0;
         // Laid out from y0 at full size, then scaled by k about (w/2, y0) so its top stays at y0.
-        let place = Place { k: k * s, fit: k, cx: w / 2.0, cy: y0, dy };
+        let place = Place { k: k * s, cx: w / 2.0, cy: y0, dy };
         let prev = xf(g);
         g.push_fade(a, k * s, w / 2.0, y0);
         set_xf(g, &(Matrix3x2::translation(0.0, dy) * xf(g)));
@@ -1045,9 +1043,9 @@ impl App {
 
     /// Looker's logo alone.
     fn welcome_hero(&mut self, g: &Gfx, wl: &mut Welcome, w: f32, y0: f32, since: Option<Instant>, draw: bool) -> f32 {
-        let (logo_w, logo_h) = (150.0, 87.0);
-        let wm_h = 58.0;
-        let total = logo_h + 32.0 + wm_h;
+        let (logo_w, logo_h) = (126.0, 73.0);
+        let wm_h = 49.0;
+        let total = logo_h + 27.0 + wm_h;
         if !draw {
             return total;
         }
@@ -1068,7 +1066,7 @@ impl App {
                 set_xf(g, &prev);
             }
         }
-        y += logo_h + 32.0;
+        y += logo_h + 27.0;
         // The wordmark wipes in from the left.
         if let Some(wm) = wl.wordmark(g, wm_h) {
             let t = since.map_or(1.0, |s| prog(s, 0.75, 1.1));
@@ -1087,7 +1085,9 @@ impl App {
         let h2 = font(g, 600, clampf(26.0, cw * 0.041, 40.0), 1.12);
         let head = "Browse and view your files in one app.";
         let hh = height(g, head, &h2, cw);
-        let dh = cw / mock::DEMO_ASPECT;
+        // Smaller than the page, but no smaller than its words can take in a narrow window.
+        let dw = (cw * 0.8).max(cw.min(600.0)).round();
+        let dh = dw / mock::DEMO_ASPECT;
         let total = hh + 30.0 + dh;
         if !draw {
             return total;
@@ -1099,13 +1099,13 @@ impl App {
         let (ra, rdy) = rise(since, 0.28);
         let prev = push_el(g, ra, rdy);
         let (mark, word) = (wl.mark(g, 18.0, TEXT, 0), wl.wordmark(g, 18.0));
-        Mock { g, em: 0.0, photos: &wl.photos, mark, word }.demo(rect(x0, y0 + hh + 30.0, cw, dh), wl.demo_secs());
+        Mock { g, em: 0.0, photos: &wl.photos, mark, word }.demo(rect((x0 + (cw - dw) / 2.0).round(), y0 + hh + 30.0, dw, dh), wl.demo_secs());
         pop_el(g, prev);
         total
     }
 
-    /// The explorer: the features' names in a list, and one large Looker window showing the chosen one, cut off by the
-    /// window's right edge. Nothing moves until a name is clicked.
+    /// The explorer: the features' names in a list, and one large Looker window showing the chosen one.
+    /// Nothing moves until a name is clicked.
     #[allow(clippy::too_many_arguments)]
     fn welcome_explorer(&mut self, g: &Gfx, wl: &mut Welcome, x0: f32, cw: f32, w: f32, y0: f32, since: Option<Instant>, draw: bool, place: Option<(Place, bool)>) -> f32 {
         // Side by side, or the names over the window in a narrow one.
@@ -1152,9 +1152,8 @@ impl App {
             y += h;
         }
         pop_el(g, prev);
-        // To the window's right edge, wherever the page's scale puts that.
-        let fit = place.map_or(1.0, |(p, _)| p.fit);
-        let edge = w / 2.0 + w / 2.0 / fit;
+        // It ends as far from the window's right edge as the list starts from its left.
+        let edge = x0 + cw;
         let left = if two { x0 + lw + gap } else { x0 };
         let r = rect(left, if two { y0 + (total - ph) / 2.0 } else { y0 + list_h + gap }, edge - left, ph);
         let (ra, rdy) = rise(since, 0.28);

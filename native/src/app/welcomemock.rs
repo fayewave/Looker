@@ -257,7 +257,7 @@ impl Mock<'_> {
     fn rows(&self, x: f32, y: f32, w: f32, files: &[(Kind, &str, &str)], pick: bool) {
         let e = self.em;
         for (i, (kind, name, end)) in files.iter().enumerate() {
-            self.row(rect(x + 0.7 * e, y + (0.3 + 3.05 * i as f32) * e, w - 1.9 * e, 3.05 * e), *kind, name, end, pick && i == 0);
+            self.row(rect(x + 0.7 * e, y + (0.3 + 3.05 * i as f32) * e, w - 1.4 * e, 3.05 * e), *kind, name, end, pick && i == 0);
         }
     }
 
@@ -416,12 +416,10 @@ impl Mock<'_> {
         self.g.fill_polygon(&pts, rgb(0xFFFFFF));
     }
 
-    /// Feature `i`'s picture (`FEATURES`): one large window from `r`'s left to the edge of the page at its right, which
-    /// cuts it off.
+    /// Feature `i`'s picture (`FEATURES`): one large window filling `r`.
     pub fn feature(&self, r: D2D_RECT_F, i: usize) {
         let (g, e) = (self.g, self.em);
-        // The window's own right edge is past the page's.
-        let win = rect(r.left, r.top, r.right - r.left + 6.0 * e, r.bottom - r.top);
+        let win = r;
         let (x, y, w, h) = (r.left, r.top, r.right - r.left, r.bottom - r.top);
         let photo = |i| Kind::Photo(i);
         ui::shadow(g, win, 0.7 * e);
@@ -429,8 +427,8 @@ impl Mock<'_> {
             g.fill(win, rgb(WIN));
             match i {
                 0 => {
-                    let y = y + self.tabs(x, y, w + 6.0 * e, "This PC");
-                    let q = rect(x + 0.7 * e, y + 0.8 * e, w - 1.9 * e, 2.7 * e);
+                    let y = y + self.tabs(x, y, w, "This PC");
+                    let q = rect(x + 0.7 * e, y + 0.8 * e, w - 1.4 * e, 2.7 * e);
                     g.fill_round(q, 0.6 * e, rgb(0x15161F));
                     g.outline_round(q, 0.6 * e, rgb(0x3A3E55), 1.0);
                     self.icon(SEARCH, 1.2, q.left + 1.5 * e, (q.top + q.bottom) / 2.0, LABEL);
@@ -443,6 +441,7 @@ impl Mock<'_> {
                     let y = y + self.crumbs(x, y, half, "", "Holiday");
                     self.rows(x, y, half, &[(photo(TREE), "Autumn tree.jpeg", ""), (photo(COAST), "Coast at dusk.jpeg", ""), (PDF, "House plans.pdf", ""), (photo(ROCKS), "Red rocks.jpeg", "")], true);
                     self.photo(TREE, rect(x + half, r.top, w - half, h));
+                    g.fill_vgradient(rect(x + half, r.top, w - half, 4.0 * e), &[(0.0, rgba(0, 0.8)), (1.0, rgba(0, 0.0))]);
                     g.fill(rect(x + half, r.top, 1.0, h), rgb(EDGE));
                 }
                 2 => {
@@ -465,9 +464,9 @@ impl Mock<'_> {
                     g.fill(s, rgba(WIN, 0.9));
                     g.fill(rect(s.left, s.top, w, 1.0), rgb(EDGE));
                     let kinds = [(photo(COAST), "Photo"), (RAW, "Camera RAW"), (Kind::Video(ROCKS), "Video"), (PDF, "PDF"), (DOC, "Word"), (MODEL, "3D model")];
-                    let cell = (w - 1.4 * e - 0.5 * e * 5.0) / 6.0;
+                    let cell = (w - 1.4 * e - 0.2 * e * 5.0) / 6.0;
                     for (n, (kind, name)) in kinds.into_iter().enumerate() {
-                        let c = rect(x + 0.7 * e + n as f32 * (cell + 0.5 * e), s.top + 0.7 * e, cell, strip - 1.4 * e);
+                        let c = rect(x + 0.7 * e + n as f32 * (cell + 0.2 * e), s.top + 0.7 * e, cell, strip - 1.4 * e);
                         if n == 0 {
                             g.fill_round(c, 0.5 * e, rgb(PICKED));
                             g.outline_round(c, 0.5 * e, rgb(ACCENT), 1.0);
@@ -477,6 +476,7 @@ impl Mock<'_> {
                     }
                 }
             }
+            self.window_buttons(r.right, r.top);
         });
         g.outline_round(win, 0.7 * e, rgb(EDGE), 1.0);
     }
