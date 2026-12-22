@@ -420,8 +420,12 @@ impl App {
         }
         let h = self.explorer_field_hit()?;
         let r = self.hits.rect_of(h)?;
-        // The filter's text starts after its search glyph, inside its box.
-        Some(if h == Hit::ExplorerFilter { super::explorer_view::filter_text_rect(r) } else { r })
+        // The filter's text starts after its search glyph, inside its box; the path's after its folder.
+        Some(match h {
+            Hit::ExplorerFilter => super::explorer_view::filter_text_rect(r),
+            Hit::ExplorerPath => super::explorer_view::path_text_rect(r),
+            _ => r,
+        })
     }
 
     /// Shows the caret and restarts its blink (after any edit or move).

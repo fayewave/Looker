@@ -58,6 +58,13 @@ fn cmd_row_shadow() -> f32 {
     if theme::t().dark { 1.0 } else { 0.5 }
 }
 
+/// The crumb popup's path box: its height, and where its text goes in the box `r`, past the folder glyph and in line with
+/// the names under it. Presses are worked out from it too (`active_field_rect`: they were 18 DIPs off).
+const PATH_BOX_H: f32 = 36.0;
+pub(super) fn path_text_rect(r: D2D_RECT_F) -> D2D_RECT_F {
+    D2D_RECT_F { left: r.left + 24.0, top: r.top + 4.0, right: r.right - 4.0, bottom: r.bottom - 4.0 }
+}
+
 /// Where the filter's text goes in its box `fr` (the whole box is the text box: `draw_filter_box`).
 pub(super) fn filter_text_rect(fr: D2D_RECT_F) -> D2D_RECT_F {
     D2D_RECT_F { left: fr.left + FILTER_TEXT_X, top: fr.top + BAR_PAD, right: fr.right - BAR_PAD - NAV, bottom: fr.bottom - BAR_PAD }
@@ -2082,7 +2089,9 @@ impl App {
         let can_up = pp.listed.is_some();
         let rows = n.clamp(1, POPUP_ROWS);
         let w = 560.0f32.min(ww - 16.0);
-        let h = 44.0 + rows as f32 * popup_row() + 8.0 + 34.0;
+        // Room round the path box, and in it (28 tall, its text hugged the sides).
+        let head = PATH_BOX_H + 16.0;
+        let h = head + rows as f32 * popup_row() + 8.0 + 34.0;
         let x = g.snap((anchor.left - 6.0).clamp(8.0, (ww - w - 8.0).max(8.0)));
         let y = g.snap((anchor.bottom + 4.0).min(wh - h - 8.0).max(8.0));
         let panel = rect(x, y, w, h);
@@ -2093,20 +2102,20 @@ impl App {
         ui::stroke(g, panel, ui::R_SURFACE, rgb(raised.divider));
 
         // The path box (a folder glyph, the text, a clear button), Up, close.
-        let close = rect(panel.right - 8.0 - 28.0, y + 8.0, 28.0, 28.0);
-        let up = rect(close.left - 2.0 - 28.0, y + 8.0, 28.0, 28.0);
-        let fr = rect(x + 8.0, y + 8.0, up.left - 8.0 - (x + 8.0), 28.0);
+        let close = rect(panel.right - 8.0 - 28.0, y + 8.0 + (PATH_BOX_H - 28.0) / 2.0, 28.0, 28.0);
+        let up = rect(close.left - 2.0 - 28.0, close.top, 28.0, 28.0);
+        let fr = rect(x + 8.0, y + 8.0, up.left - 8.0 - (x + 8.0), PATH_BOX_H);
         self.hits.add(Hit::ExplorerPath, fr);
         let focused = self.explorer.field == Some(EField::Path);
         g.fill_round(fr, ui::CONTROL_R, ui::field_fill(raised, 0.0));
         ui::field_ring(g, fr, ui::CONTROL_R, if focused { 1.0 } else { 0.0 });
-        g.text(&[0xE8B7], &g.fonts.small_icons, rect(fr.left + 4.0, fr.top, 20.0, 28.0), rgb(raised.placeholder), Align::Center);
+        g.text(&[0xE8B7], &g.fonts.body_icons, rect(fr.left + 5.0, fr.top, 20.0, PATH_BOX_H), rgb(raised.placeholder), Align::Center);
+        let text_r = path_text_rect(fr);
         let clear = (!empty).then(|| {
-            let cr = ui::TextField::clear_rect(fr);
+            let cr = ui::TextField::clear_rect(text_r);
             self.hits.add(Hit::PathClear, cr);
             (cr, self.state(Hit::PathClear, true))
         });
-        let text_r = D2D_RECT_F { left: fr.left + 18.0, ..fr };
         for (id, r, glyph, enabled) in [(Hit::CrumbPopupUp, up, 0xE74Au16, can_up), (Hit::CrumbPopupClose, close, 0xE711, true)] {
             self.hits.add(id, r);
             let st = self.state(id, enabled);
@@ -2123,7 +2132,7 @@ impl App {
         }
 
         // The entries.
-        let list = rect(x + 6.0, y + 44.0, w - 12.0, rows as f32 * popup_row());
+        let list = rect(x + 6.0, y + head, w - 12.0, rows as f32 * popup_row());
         let pp = self.explorer.path_edit.as_mut().unwrap();
         pp.max_scroll = (n as f32 * popup_row() - list.bottom + list.top).max(0.0);
         // The wheel glides as every list's does (it jumped here).
