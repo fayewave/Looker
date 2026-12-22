@@ -1,3 +1,6 @@
+3.1.305.0 2026-12-22
+- Various bug fixes.
+
 3.1.304.0 2026-12-22
 - Clicking a photo in the preview hides only the preview's own buttons and bars. It used to fade out the rest of the window too.
 

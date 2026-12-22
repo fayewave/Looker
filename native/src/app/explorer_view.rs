@@ -576,7 +576,14 @@ impl App {
         self.hits.add(id, r);
         let st = self.state(id, enabled);
         let fg = ui::button_frame(g, r, if on { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
-        g.text(&[glyph], &g.fonts.body_icons, r, fg, Align::Center);
+        // The breadcrumb row's look one size: Lucide's refresh fills its box more than its arrows do, so
+        // at one font size it's a quarter larger (13.4 DIPs across against 10.7). Now 11.8 and 11.4.
+        let font = match glyph {
+            0xE72C => &g.fonts.small_icons,
+            0xE72A | 0xE72B | 0xE74A => &g.fonts.icons,
+            _ => &g.fonts.body_icons,
+        };
+        g.text(&[glyph], font, r, fg, Align::Center);
     }
 
     /// The Folders and files button: a folder with a gear at its bottom right.
@@ -634,7 +641,7 @@ impl App {
         let st = self.state(Hit::ExplorerHistory, true);
         let open = matches!(self.menu, Some((menus::MenuKind::History, _)));
         let fg = ui::button_frame(g, hist, if open { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
-        g.text(&[0xE70D], &g.fonts.caption_icons, hist, fg, Align::Center);
+        g.text(&[0xE70D], &g.fonts.small_icons, hist, fg, Align::Center);
 
         // The crumbs, beside the buttons.
         let (cx0, cx1) = (hist.right + 6.0, main.right - 8.0);
