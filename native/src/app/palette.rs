@@ -59,6 +59,8 @@ const MAX_ROWS: usize = 10;
 /// How long the palette takes to spring open and to melt away, in seconds, and to join the one from the other when it's
 /// closed or opened again half way.
 const OPEN: f32 = 0.6;
+/// How long the colours are split as it opens.
+const SPLIT: f32 = 0.26;
 const CLOSE: f32 = 0.2;
 const JOIN: f32 = 0.09;
 /// How long a scroll glides (wheel notches and the cursor's row coming into view), as the explorer's lists.
@@ -484,7 +486,9 @@ fn opening(t: f32) -> Pose {
     // The whole palette, its content too, grows to its size and no further ("remove the bounce"; it
     // sprang once past it, and before that its edges bowed on their own).
     let scale = 0.7 + 0.3 * crate::motion::ease_out(t / 0.45);
-    let arc = (std::f32::consts::PI * (t / OPEN).clamp(0.0, 1.0)).sin().powi(2);
+    // The colours' split comes and goes while the palette still visibly grows (over all of `OPEN`, it
+    // was left fading on the text once the rest had come to a stop).
+    let arc = (std::f32::consts::PI * (t / SPLIT).clamp(0.0, 1.0)).sin().powi(2);
     let p = Pose {
         w: scale,
         h: scale,
@@ -493,7 +497,7 @@ fn opening(t: f32) -> Pose {
         content: smooth((t - 0.05) / 0.18),
         soft: 1.0 - smooth((t - 0.05) / 0.25),
         opacity: smooth(t / 0.06),
-        // No pull: its edges warped in and back out ("remove" it). The colours still split in one slow
+        // No pull: its edges warped in and back out ("remove" it). The colours still split in one
         // arc, and the rim's bend, which stays at rest, grows over the whole opening: at full on the first frame, then
         // within 0.16 s, what was under the palette jumped as it appeared.
         warp: 0.0,
@@ -1471,6 +1475,8 @@ mod glass_tests {
             most = most.max(p.w);
         }
         assert!(most <= 1.0, "{most}");
+        // The colours are back together while it still grows.
+        assert!(opening(SPLIT).split < 1e-3 && opening(SPLIT).w < 0.995);
         assert_eq!(closing(0.0), Pose { bow: (0.0, -0.0), ..Pose::REST });
         assert!(closing(CLOSE).opacity < 1e-4);
         // The card itself fades with its rim: it's still frosted as long as there's anything to see.
