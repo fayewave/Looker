@@ -477,27 +477,24 @@ impl Palette {
 }
 
 /// The palette springing open, `t` seconds in (2026-12-21, picked from mockups: "Splash", with hardly any squish and
-/// no ripple; calmer since 2026-12-22: from 70 % not half, the springs damped 0.96 not 0.84, a smaller wobble): clear
-/// glass grows to its size, hardly past it, its edges bowing a little, while it frosts over and its content comes into
-/// focus.
+/// no ripple; calmer since 2026-12-22: from 70 % not half, the whole palette springing a little past its size, its edges
+/// not bowing): clear glass grows to its size, just past it, while it frosts over and its content comes into focus.
 fn opening(t: f32) -> Pose {
     use crate::motion::smooth;
-    // Damped springs worked out for any `t`: 0 to 1, and a wobble round 0. Calmed to 0.96 and a 0.2 wobble when the author
-    // found the opening too bouncy, then given a tad of it back (0.88, 0.32; 2026-12-22).
+    // A damped spring worked out for any `t`, 0 to 1. The whole palette springs on it, its content too, once past its
+    // size and back (0.75: under 1 %, about 3 DIPs a side); its edges no longer bow on their own ("drop
+    // the bounciness of just being on the plate and instead add it to the entire palette and make it less bouncy").
     let spring = |t: f32, hz: f32| {
-        let (t, z, w) = (t.max(0.0), 0.88f32, std::f32::consts::TAU * hz);
+        let (t, z, w) = (t.max(0.0), 0.75f32, std::f32::consts::TAU * hz);
         let d = w * (1.0 - z * z).sqrt();
         1.0 - (-z * w * t).exp() * ((d * t).cos() + z * w / d * (d * t).sin())
     };
-    let wobble = {
-        let (t, w) = ((t - 0.02).max(0.0), std::f32::consts::TAU * 3.1);
-        0.32 * (-0.6 * w * t).exp() * (w * 0.8 * t).sin()
-    };
+    let scale = 0.7 + 0.3 * spring(t, 3.2);
     let arc = (std::f32::consts::PI * (t / OPEN).clamp(0.0, 1.0)).sin().powi(2);
     let p = Pose {
-        w: 0.7 + 0.3 * spring(t, 3.2),
-        h: 0.64 + 0.36 * spring(t - 0.01, 3.1),
-        bow: (-6.0 * wobble, 7.0 * wobble),
+        w: scale,
+        h: scale,
+        bow: (0.0, 0.0),
         solid: smooth((t - 0.12) / 0.26),
         content: smooth((t - 0.05) / 0.18),
         soft: 1.0 - smooth((t - 0.05) / 0.25),
@@ -1472,11 +1469,14 @@ mod glass_tests {
         // What's under it is untouched on the first frame: no bend, pull, split or blur.
         let o = opening(0.0);
         assert!(o.bend == 0.0 && o.warp == 0.0 && o.split == 0.0 && o.blur == 0.0);
-        // Hardly any squish: under 2 DIPs past its size (640 wide) and of bow.
+        // The whole palette springs as one, a little past its size (640 wide: 1 to 4 DIPs a side); its edges never bow.
+        let mut most = 0.0f32;
         for i in 0..600 {
             let p = opening(i as f32 / 1000.0);
-            assert!((p.w - 1.0) * 320.0 < 2.0 && p.bow.0.abs() < 2.0 && p.bow.1.abs() < 2.0, "{i} {p:?}");
+            assert!(p.w == p.h && p.bow == (0.0, 0.0), "{i} {p:?}");
+            most = most.max(p.w);
         }
+        assert!((1.0..4.0).contains(&((most - 1.0) * 320.0)), "{most}");
         assert_eq!(closing(0.0), Pose { bow: (0.0, -0.0), ..Pose::REST });
         assert!(closing(CLOSE).opacity < 1e-4);
         // The card itself fades with its rim: it's still frosted as long as there's anything to see.
