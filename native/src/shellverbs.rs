@@ -421,6 +421,34 @@ pub fn open_default(hwnd: HWND, path: &Path) {
     });
 }
 
+/// Starts a program with its arguments in `dir`, as typing it in File Explorer's address bar does. Errors are Windows' own
+/// dialogs.
+pub fn run_program(hwnd: HWND, program: String, args: String, dir: Option<PathBuf>) {
+    let owner = hwnd.0 as isize;
+    let _ = std::thread::Builder::new().name("run-program".into()).spawn(move || {
+        use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        }
+        let (file, args) = (HSTRING::from(program), HSTRING::from(args));
+        let dir = dir.or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from)).map(|d| HSTRING::from(d.as_os_str()));
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOASYNC,
+            hwnd: HWND(owner as _),
+            lpFile: PCWSTR(file.as_ptr()),
+            lpParameters: PCWSTR(args.as_ptr()),
+            lpDirectory: dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        unsafe {
+            let _ = ShellExecuteExW(&mut info);
+        }
+    });
+}
+
 /// Windows' name for a file type, as File Explorer's Type column shows it ("MP4 video", "PNG image", "File
 /// folder"), by `explorer::type_key` (an extension, `folder`, `drive`, `none`). From the registry only
 /// (`SHGFI_USEFILEATTRIBUTES`: no file read, no handler loaded); kept per type. Falls back to "MP4 file".

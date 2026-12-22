@@ -3475,7 +3475,7 @@ impl App {
     /// The typed text changed: the folder it names lists (if it isn't already), the rest filters it.
     fn popup_typed(&mut self) {
         let Some(pp) = &self.explorer.path_edit else { return };
-        let (dir, _) = explorer::split_typed(&pp.field.edit.text());
+        let (dir, _) = crate::address::typed(&pp.field.edit.text(), self.typed_base().as_deref());
         let want = (!dir.is_empty()).then(|| PathBuf::from(&dir));
         let same = match (&want, &pp.listed) {
             (Some(a), Some(b)) => explorer::same_path(a, b),
@@ -3494,8 +3494,9 @@ impl App {
     /// Which entries the text after the last separator lets through (all of them when nothing's typed); the
     /// cursor goes to the first match.
     fn popup_filter(&mut self) {
+        let base = self.typed_base();
         let Some(pp) = &mut self.explorer.path_edit else { return };
-        let (_, rest) = explorer::split_typed(&pp.field.edit.text());
+        let (_, rest) = crate::address::typed(&pp.field.edit.text(), base.as_deref());
         let rest = rest.to_lowercase();
         pp.shown = (0..pp.entries.len()).filter(|&i| rest.is_empty() || explorer::folder_name(&pp.entries[i].0).to_lowercase().contains(&rest)).collect();
         // Names that start with it first.
@@ -3633,24 +3634,51 @@ impl App {
         }
     }
 
-    /// Enter with no row under the cursor: a folder lists; a file lists its folder with it selected;
-    /// "This PC" (or nothing) the drives.
+    /// The folder showing, which what's typed in the popup is relative to.
+    fn typed_base(&self) -> Option<PathBuf> {
+        match &self.explorer.place {
+            Some(Place::Folder(f)) => Some(f.clone()),
+            _ => None,
+        }
+    }
+
+    /// Enter with no row under the cursor: where File Explorer's address bar would go (`address.rs`). A folder shows, a
+    /// file opens, a web address or a program starts; what only File Explorer can show opens there.
     fn explorer_go_typed_path(&mut self) {
+        use crate::address::Target;
         let text = self.explorer.path_edit.as_ref().map(|p| p.field.edit.text()).unwrap_or_default();
-        let text = text.trim().trim_matches('"');
-        let expanded = if let Some(rest) = text.strip_prefix('~') {
-            std::env::var("USERPROFILE").map(|h| format!("{h}{rest}")).unwrap_or_else(|_| text.to_string())
-        } else {
-            text.to_string()
+        let base = self.typed_base();
+        let Some(target) = crate::address::resolve(&text, base.as_deref()) else {
+            return self.show_toast(&format!("Couldn't find \u{201c}{}\u{201d}", text.trim()), false);
         };
-        let p = PathBuf::from(&expanded);
-        if p.exists() {
-            self.popup_open(p);
-        } else if text.eq_ignore_ascii_case(explorer::COMPUTER_NAME) || text.is_empty() {
-            self.close_popup();
-            self.explorer_go(Place::Computer, true);
-        } else {
-            self.show_toast("Couldn't find that folder", false);
+        match target {
+            Target::Path(p) if explorer::is_server(&p) => {
+                self.close_popup();
+                self.explorer_go(Place::Folder(p), true);
+            }
+            Target::Path(p) => self.popup_open(p),
+            Target::Computer => {
+                self.close_popup();
+                self.explorer_go(Place::Computer, true);
+            }
+            Target::RecycleBin => {
+                self.close_popup();
+                self.explorer_go(Place::RecycleBin, true);
+            }
+            Target::FileExplorer(name) => {
+                self.close_popup();
+                let _ = std::thread::Builder::new().name("file-explorer".into()).spawn(move || crate::shellverbs::open_in_file_explorer(Some(Path::new(&name))));
+            }
+            Target::Link(url) => {
+                self.close_popup();
+                if !super::page::shell_open(&url) {
+                    self.show_toast(&format!("No app could open \u{201c}{url}\u{201d}"), false);
+                }
+            }
+            Target::Run(program, args) => {
+                self.close_popup();
+                crate::shellverbs::run_program(self.hwnd, program, args, base);
+            }
         }
     }
 

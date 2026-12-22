@@ -586,10 +586,10 @@ impl App {
         let st = self.state(id, enabled);
         let fg = ui::button_frame(g, r, if on { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
         // The breadcrumb row's look one size: Lucide's refresh fills its box more than its arrows do, so
-        // at one font size it's a quarter larger (13.4 DIPs across against 10.7). Now 11.8 and 11.4.
+        // at one font size it's a quarter larger (at 14, 13.4 DIPs across against 10.7). A step up from 16 and 12 (the author, later that
+        // day: "a tad larger").
         let font = match glyph {
-            0xE72C => &g.fonts.small_icons,
-            0xE72A | 0xE72B | 0xE74A => &g.fonts.icons,
+            0xE72A | 0xE72B | 0xE74A => &g.fonts.large_icons,
             _ => &g.fonts.body_icons,
         };
         g.text(&[glyph], font, r, fg, Align::Center);
@@ -650,7 +650,7 @@ impl App {
         let st = self.state(Hit::ExplorerHistory, true);
         let open = matches!(self.menu, Some((menus::MenuKind::History, _)));
         let fg = ui::button_frame(g, hist, if open { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
-        g.text(&[0xE70D], &g.fonts.small_icons, hist, fg, Align::Center);
+        g.text(&[0xE70D], &g.fonts.body_icons, hist, fg, Align::Center);
 
         // The crumbs, beside the buttons.
         let (cx0, cx1) = (hist.right + 6.0, main.right - 8.0);
@@ -2110,7 +2110,11 @@ impl App {
         self.hits.add(Hit::ExplorerPath, fr);
         let focused = self.explorer.field == Some(EField::Path);
         g.fill_round(fr, ui::CONTROL_R, ui::field_fill(raised, 0.0));
-        ui::field_ring(g, fr, ui::CONTROL_R, if focused { 1.0 } else { 0.0 });
+        // One crisp pixel: `field_ring`'s soft edges, faint on the command bar's dark search box, read as a thicker line on
+        // this lighter fill.
+        if focused {
+            ui::stroke(g, fr, ui::CONTROL_R, rgb(theme::t().accent));
+        }
         // As far in from the box's side as it is from its top and bottom ("far to the left"); the rows'
         // icons and names line up under it and the path.
         g.text(&[0xE8B7], &g.fonts.body_icons, rect(fr.left + 8.5, fr.top, 20.0, PATH_BOX_H), rgb(raised.placeholder), Align::Center);

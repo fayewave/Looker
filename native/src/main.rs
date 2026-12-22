@@ -7,6 +7,7 @@
 
 #![windows_subsystem = "windows"]
 
+mod address;
 mod app;
 mod audio;
 mod changelog;

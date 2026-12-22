@@ -211,6 +211,34 @@ pub fn empty(owner: isize) -> Result<(), String> {
     unsafe { SHEmptyRecycleBinW(Some(HWND(owner as _)), None, SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI) }.map_err(|e| why(&e))
 }
 
+// --- Places by the shell's name ------------------------------------------------------------------------------
+
+/// What a `shell:` name leads to (`address.rs`).
+pub enum Named {
+    Computer,
+    RecycleBin,
+    Path(PathBuf),
+    /// A folder of the shell's own with no files on a disk.
+    Other,
+}
+
+pub fn named(parsing: &str) -> Option<Named> {
+    com();
+    let item: IShellItem = unsafe { SHCreateItemFromParsingName(&HSTRING::from(parsing), None) }.ok()?;
+    let name = name_of(&item, SIGDN_DESKTOPABSOLUTEPARSING).unwrap_or_default();
+    if name.eq_ignore_ascii_case(RECYCLE_BIN_PARSING) {
+        return Some(Named::RecycleBin);
+    }
+    if name.eq_ignore_ascii_case("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}") {
+        return Some(Named::Computer);
+    }
+    // A library's path is the file describing it, not a folder.
+    Some(match name_of(&item, SIGDN_FILESYSPATH).map(PathBuf::from) {
+        Some(p) if p.is_dir() || !is_folder(&item) => Named::Path(p),
+        _ => Named::Other,
+    })
+}
+
 // --- File Explorer's Quick access ----------------------------------------------------------------------------
 
 /// System.Home.IsPinned: true for the folders pinned to Quick access, false for the ones it lists as frequent.
