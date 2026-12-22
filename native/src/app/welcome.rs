@@ -1301,20 +1301,21 @@ impl App {
         let li = font(g, 400, 15.0, 1.45);
         let li_b = font(g, 600, 15.0, 1.45);
         let head = "You're ready.";
-        let checks: [(bool, &str, &str); 2] = [
+        let checks: [(bool, &str, &str); 3] = [
             (true, "Search index", " builds in the background, at low priority"),
             if wl.folders_on {
                 (true, "Folders and Win+E", " open in Looker")
             } else {
                 (false, "Folders and Win+E", " still open File Explorer. Turn on Open folders in Looker in Settings > Explorer whenever you like")
             },
+            (true, "Settings", " has themes, text size, keybinds and more"),
         ];
         let hh = height(g, head, &h2, cw);
         // The lines as one block, its middle the page's.
         let max = cw.min(520.0) - 28.0;
         let bw = checks.iter().map(|(_, b, r)| width(g, &format!("{b}{r}"), &li_b)).fold(0.0, f32::max).min(max);
         let lines: Vec<f32> = checks.iter().map(|(_, b, r)| height(g, &format!("{b}{r}"), &li_b, bw)).collect();
-        let total = hh + 26.0 + lines.iter().sum::<f32>() + 12.0;
+        let total = hh + 26.0 + lines.iter().sum::<f32>() + 12.0 * (lines.len() - 1) as f32;
         if !draw {
             return total;
         }
