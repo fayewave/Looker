@@ -90,8 +90,8 @@ const SAFE_SIDE: f32 = 32.0;
 /// Seconds: a page leaving, the whole welcome going.
 const LEAVE: f32 = 0.8;
 const CLOSE: f32 = 0.7;
-/// Page 3's pictures crossfading.
-const PICK_FADE: f32 = 0.25;
+/// Page 3's descriptions opening and closing, and its pictures crossfading.
+const PICK_FADE: f32 = 0.32;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Flow {
@@ -163,13 +163,14 @@ pub(super) struct Welcome {
     closing: Option<Instant>,
     /// Page 3's chosen feature, the one before it, and when it was chosen (they crossfade).
     pick: (usize, usize, Instant),
+    /// How far open each feature's description is, 0..1.
+    open: motion::Ease<{ FEATURES.len() }>,
     /// Waiting for its wave to bring it in (the bare page until then: app/wave.rs).
     opening: bool,
     /// The photo behind the page (index into `photos`, since), and the one it's crossfading from.
     wp: (usize, Instant),
     wp_prev: Option<(usize, Instant)>,
     deep: motion::Ease<1>,
-    brand: motion::Ease<1>,
     born: Instant,
     decoded: Arc<Mutex<Vec<Option<crate::imaging::Decoded>>>>,
     photos: Vec<Option<ID2D1Bitmap1>>,
@@ -192,11 +193,11 @@ impl Welcome {
             folders_set,
             closing: None,
             pick: (0, 0, now - std::time::Duration::from_secs(5)),
+            open: motion::Ease::at(only(0)).over(PICK_FADE),
             opening: motion::enabled(),
             wp: (flow.pages()[0].photo(), now),
             wp_prev: None,
             deep: motion::Ease::at([flow.pages()[0].inner()]).over(1.2),
-            brand: motion::Ease::at([flow.pages()[0].inner()]).over(0.5),
             born: now,
             decoded: decode_photos(box_w),
             photos: vec![None, None, None],
@@ -240,13 +241,14 @@ impl Welcome {
         }
         let inner = self.page().inner();
         self.deep.set([inner], now);
-        self.brand.set([inner], now);
     }
 
     /// Chooses feature `i` on page 3.
     fn choose(&mut self, i: usize) {
         if i < FEATURES.len() && i != self.pick.0 {
-            self.pick = (i, self.pick.0, Instant::now());
+            let now = Instant::now();
+            self.pick = (i, self.pick.0, now);
+            self.open.set(only(i), now);
         }
     }
 
@@ -293,7 +295,7 @@ impl Page {
         }
     }
 
-    /// Every page but the first: its photo is dimmed, and the brand is at the top.
+    /// Every page but the first: its photo is dimmed.
     fn inner(self) -> f32 {
         if self == Page::Hello { 0.0 } else { 1.0 }
     }
@@ -334,6 +336,11 @@ fn decode_photos(box_w: u32) -> Arc<Mutex<Vec<Option<crate::imaging::Decoded>>>>
 /// Seconds since `t` (a long time when Windows' animation effects are off: everything at its end).
 fn secs(t: Instant) -> f32 {
     if motion::enabled() { t.elapsed().as_secs_f32() } else { 1e6 }
+}
+
+/// 1 for feature `i`, 0 for the others.
+fn only(i: usize) -> [f32; FEATURES.len()] {
+    std::array::from_fn(|n| if n == i { 1.0 } else { 0.0 })
 }
 
 /// How far (eased) something `dur` long, starting `delay` after `t`, has come.
@@ -911,28 +918,11 @@ impl App {
         fast
     }
 
-    /// The top row (the brand) and the bar (count, dots, Back and the page's button).
+    /// The top row (Windows' buttons) and the bar (count, dots, Back and the page's button).
     fn welcome_chrome(&mut self, g: &Gfx, wl: &mut Welcome, w: f32, h: f32, live: bool) {
-        let now = Instant::now();
-        // In the window's title row (it isn't full screen): Windows' buttons at the right, the
-        // brand in the row beside them.
-        let row = TITLE_H / 2.0;
+        // In the window's title row (it isn't full screen): Windows' buttons at the right, and no
+        // logo at the left.
         self.draw_captions(g, TEXT, DIM, 0xFFFFFF);
-        // The brand, from the second page.
-        let b = wl.brand.value(now)[0];
-        if b > 0.0 {
-            let prev = push_el(g, b, -6.0 * (1.0 - b));
-            let mut x = 16.0;
-            if let Some(m) = wl.mark(g, 13.0, TEXT, 0) {
-                let (mw, _) = raster_size(g, &m);
-                blit(g, &m, g.snap(x), g.snap(row - 6.5), 1.0);
-                x += mw + 9.0;
-            }
-            if let Some(wm) = wl.wordmark(g, 11.0) {
-                blit(g, &wm, g.snap(x), g.snap(row - 5.5), 1.0);
-            }
-            pop_el(g, prev);
-        }
         // (No Skip button since 3.1.35.0, 2026-11-21: Esc still skips.)
 
         // The bar.
@@ -1088,7 +1078,8 @@ impl App {
         // Smaller than the page, but no smaller than its words can take in a narrow window.
         let dw = (cw * 0.8).max(cw.min(600.0)).round();
         let dh = dw / mock::DEMO_ASPECT;
-        let total = hh + 30.0 + dh;
+        const GAP: f32 = 56.0;
+        let total = hh + GAP + dh;
         if !draw {
             return total;
         }
@@ -1099,7 +1090,7 @@ impl App {
         let (ra, rdy) = rise(since, 0.28);
         let prev = push_el(g, ra, rdy);
         let (mark, word) = (wl.mark(g, 18.0, TEXT, 0), wl.wordmark(g, 18.0));
-        Mock { g, em: 0.0, photos: &wl.photos, mark, word }.demo(rect((x0 + (cw - dw) / 2.0).round(), y0 + hh + 30.0, dw, dh), wl.demo_secs());
+        Mock { g, em: 0.0, photos: &wl.photos, mark, word }.demo(rect((x0 + (cw - dw) / 2.0).round(), y0 + hh + GAP, dw, dh), wl.demo_secs());
         pop_el(g, prev);
         total
     }
@@ -1131,9 +1122,11 @@ impl App {
         let (ra, rdy) = rise(since, 0.16);
         let prev = push_el(g, ra, rdy);
         let mut y = if two { y0 + (total - list_h) / 2.0 } else { y0 };
+        // The description of the one left closes as the chosen one's opens.
+        let open = wl.open.value(Instant::now());
         for (i, (name, what)) in FEATURES.iter().enumerate() {
-            let on = i == wl.pick.0;
-            let h = names[i] + 2.0 * PAD + if on { whats[i] } else { 0.0 };
+            let on = open[i];
+            let h = names[i] + 2.0 * PAD + whats[i] * on;
             let r = rect(x0, y, lw, h);
             let id = Hit::Welcome(code::PICK + i as u8);
             let live = place.is_some_and(|(_, l)| l);
@@ -1141,13 +1134,22 @@ impl App {
                 self.hits.add(id, pl.map(r));
             }
             let st = self.state(id, live);
-            g.fill(rect(g.snap(x0), y, 3.0, h), if on { rgb(PICK_BAR) } else { rgba(0xFFFFFF, 0.15) });
-            let c = if on { rgb(0xFFFFFF) } else { theme::mix(LABEL, TEXT, st.hover) };
+            g.fill(rect(g.snap(x0), y, 3.0, h), rgba(0xFFFFFF, 0.15 * (1.0 - on)));
+            g.fill(rect(g.snap(x0), y, 3.0, h), rgba(PICK_BAR, on));
+            let c = theme::mix(LABEL, TEXT, st.hover);
+            let c = D2D1_COLOR_F { r: c.r + (1.0 - c.r) * on, g: c.g + (1.0 - c.g) * on, b: c.b + (1.0 - c.b) * on, a: 1.0 };
             if let Some(f) = &name_f {
                 g.text(&wide(name), f, rect(x0 + INDENT, y + PAD, tw, names[i] + 4.0), c, Align::Left);
             }
-            if on {
-                text(g, what, &what_f, rect(x0 + INDENT, y + PAD + names[i] + 5.0, tw, whats[i] + 4.0), 0xC6C8CE, k, Align::Left);
+            if on > 0.0 {
+                let top = y + PAD + names[i];
+                if on < 1.0 {
+                    g.push_clip(rect(x0 + INDENT, top, tw, whats[i] * on));
+                }
+                text(g, what, &what_f, rect(x0 + INDENT, top + 5.0, tw, whats[i] + 4.0), 0xC6C8CE, on, Align::Left);
+                if on < 1.0 {
+                    g.pop_clip();
+                }
             }
             y += h;
         }

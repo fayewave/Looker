@@ -1,3 +1,7 @@
+3.1.313.0 2026-12-22
+- In the welcome, clicking a feature opens its description smoothly while the last one closes, and Looker's logo is no longer at the top left of each page.
+- Various bug fixes.
+
 3.1.312.0 2026-12-22
 - The welcome's logo and its animation of files opening are smaller, and the pictures of Looker's features are whole windows instead of running off the page.
 
