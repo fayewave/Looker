@@ -1,5 +1,6 @@
 //! A folder's details in the Inspector: how many folders and files are in it, everything under it
-//! counted, its size and when it was made. Read on a thread of its own, stopped when the Inspector moves on; the
+//! counted, its size and when it was made. The rows are the same for every folder on a drive that's counted, empty until
+//! their value is in, so nothing moves from one folder to the next. Read on a thread of its own, stopped when the Inspector moves on; the
 //! counts of what's directly in it show at once, the rest as it's finished.
 
 use std::path::Path;
@@ -16,6 +17,8 @@ struct Facts {
     own: Option<(u64, u64)>,
     /// Everything under it.
     all: Option<Tally>,
+    /// Everything under it is counted, on this kind of drive.
+    counts: bool,
     /// `all` is being worked out.
     counting: bool,
 }
@@ -24,7 +27,11 @@ struct Facts {
 pub(super) struct Watching {
     facts: Arc<Mutex<Facts>>,
     stop: Arc<AtomicBool>,
+    since: std::time::Instant,
 }
+
+/// Counting says so only once it has taken this long: most folders are done sooner, and the word flashed by.
+const PATIENCE: std::time::Duration = std::time::Duration::from_millis(400);
 
 impl Drop for Watching {
     fn drop(&mut self) {
@@ -34,19 +41,15 @@ impl Drop for Watching {
 
 /// Starts reading what's in `path`. Everything under it is counted only on the kinds of drive folder sizes are for
 /// (Settings > Explorer), and never a whole drive.
-pub(super) fn look_into(hwnd: HWND, path: &Path) -> Watching {
+pub(super) fn look_into(hwnd: HWND, path: &Path, created: FILETIME) -> Watching {
     let counting = path.parent().is_some() && foldersize::walks(path);
-    let facts = Arc::new(Mutex::new(Facts { counting, ..Facts::default() }));
+    let facts = Arc::new(Mutex::new(Facts { created, counts: counting, counting, ..Facts::default() }));
     let stop = Arc::new(AtomicBool::new(false));
     let raw = hwnd.0 as isize;
     let (f, s, p) = (facts.clone(), stop.clone(), path.to_path_buf());
     crate::fileops::spawn(hwnd, false, move || {
         use std::os::windows::fs::MetadataExt;
         let put = |change: &dyn Fn(&mut Facts)| change(&mut f.lock().unwrap_or_else(|e| e.into_inner()));
-        if let Ok(m) = std::fs::metadata(&p) {
-            let t = m.creation_time();
-            put(&|f| f.created = FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 });
-        }
         if let Ok(dir) = std::fs::read_dir(&p) {
             let mut own = (0, 0);
             for e in dir.flatten() {
@@ -72,7 +75,14 @@ pub(super) fn look_into(hwnd: HWND, path: &Path) -> Watching {
         }
         crate::fileops::Done::FolderFacts
     });
-    Watching { facts, stop }
+    if counting {
+        // Drawn again when it's time to say it's counting, if it still is.
+        crate::fileops::spawn(hwnd, false, || {
+            std::thread::sleep(PATIENCE);
+            crate::fileops::Done::FolderFacts
+        });
+    }
+    Watching { facts, stop, since: std::time::Instant::now() }
 }
 
 fn count(n: u64, one: &str, many: &str) -> String {
@@ -93,17 +103,16 @@ impl App {
     pub(super) fn folder_rows(&self, exact: bool) -> Vec<(&'static str, String)> {
         let Some(w) = self.placeholder.as_ref().and_then(|p| p.facts.as_ref()) else { return Vec::new() };
         let f = *w.facts.lock().unwrap_or_else(|e| e.into_inner());
-        let mut out = Vec::new();
-        if let Some((folders, files)) = f.own {
-            out.push(("Contains", contents(folders, files)));
-            if folders > 0 && let Some(t) = f.all {
-                out.push(("With subfolders", contents(t.folders, t.files)));
-            }
-        }
-        match f.all {
-            Some(t) => out.push(("Size", if exact { super::info::size_text(t.bytes) } else { format_bytes(t.bytes) })),
-            None if f.counting => out.push(("Size", "Calculating\u{2026}".into())),
-            None => {}
+        let waiting = || if w.since.elapsed() >= PATIENCE { "Calculating\u{2026}".to_string() } else { String::new() };
+        let mut out = vec![("Contains", f.own.map_or_else(String::new, |(folders, files)| contents(folders, files)))];
+        if f.counts {
+            let of = |say: &dyn Fn(Tally) -> String| match f.all {
+                Some(t) => say(t),
+                None if f.counting => waiting(),
+                None => "\u{2013}".into(),
+            };
+            out.push(("With subfolders", of(&|t| contents(t.folders, t.files))));
+            out.push(("Size", of(&|t| if exact { super::info::size_text(t.bytes) } else { format_bytes(t.bytes) })));
         }
         if super::info::ft_set(f.created) {
             out.push(("Created", format_time(f.created)));

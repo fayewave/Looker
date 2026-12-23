@@ -444,10 +444,8 @@ impl App {
             for (side, b) in &bands {
                 match side {
                     InspectorSide::Auto | InspectorSide::Bottom => crate::ui::hairline_h(g, b.left, b.top - g.px(), b.right - b.left, t.divider),
-                    InspectorSide::Top => {
-                        crate::ui::hairline_h(g, b.left, b.top - g.px(), b.right - b.left, t.divider);
-                        crate::ui::hairline_h(g, b.left, b.bottom, b.right - b.left, t.divider);
-                    }
+                    // No line under the command bar either: it fades up into it.
+                    InspectorSide::Top => crate::ui::hairline_h(g, b.left, b.bottom, b.right - b.left, t.divider),
                     InspectorSide::Left | InspectorSide::Right => {
                         let x = if *side == InspectorSide::Left { b.right } else { b.left - g.px() };
                         let line = rect(x, b.top, g.px(), b.bottom - b.top);
@@ -2395,6 +2393,9 @@ impl App {
     /// the cards.
     pub(super) fn draw_placeholder(&mut self, g: &Gfx) {
         let Some((path, stamp, cloud, folder)) = self.placeholder.as_ref().map(|p| (p.path.clone(), p.stamp, p.cloud, p.folder)) else { return };
+        if folder {
+            return self.draw_folder_details(g, &path);
+        }
         let a = self.image_area();
         let name = wide(&file_name(&path));
         let w = (a.right - a.left - 32.0).clamp(1.0, 520.0);
@@ -2403,45 +2404,66 @@ impl App {
         // The preview box: up to 640 x 400, leaving room for the name.
         let (bw, bh) = ((a.right - a.left - 64.0).clamp(1.0, 640.0), (a.bottom - a.top - name_h - 84.0).clamp(1.0, 400.0));
         let px = ((bw.max(bh) * self.scale() / 64.0).ceil() as u32 * 64).clamp(128, 1024);
-        // A folder: its glyph (a folder's shell thumbnail would read the files inside, cloud ones included).
-        let thumb = if folder {
-            None
-        } else {
-            self.thumbs.want(&path, stamp, px, cloud, true);
-            self.thumbs.get(&path, stamp)
-        };
+        self.thumbs.want(&path, stamp, px, cloud, true);
+        let thumb = self.thumbs.get(&path, stamp);
         let icon_h = if thumb.is_some() { bh } else { 120.0 };
-        // A folder's details under its name, as many as there's room for; the Info panel has them too.
-        const ROW: f32 = 22.0;
-        let mut facts = if self.settings.info_visible { Vec::new() } else { self.folder_card_rows() };
-        facts.truncate(((a.bottom - a.top - icon_h - name_h - 52.0) / ROW).max(0.0) as usize);
-        let facts_h = if facts.is_empty() { 0.0 } else { 16.0 + ROW * facts.len() as f32 };
-        let top = ((a.top + a.bottom) - (icon_h + 20.0 + name_h + facts_h)) / 2.0;
+        let top = ((a.top + a.bottom) - (icon_h + 20.0 + name_h)) / 2.0;
         match thumb {
             Some(t) => t.draw_fit(g, rect(cx - bw / 2.0, top, bw, bh)),
             None => {
                 // Windows' icon at 112 DIPs (the jumbo list's), in the glyph's place.
                 const ICON: f32 = 112.0;
-                let shown = !folder && shell_icon_at(g, &file_icon_of(&path, cloud), rect(g.snap(cx - ICON / 2.0), g.snap(top + (icon_h - ICON) / 2.0), ICON, ICON), ICON, 1.0, None);
+                let shown = shell_icon_at(g, &file_icon_of(&path, cloud), rect(g.snap(cx - ICON / 2.0), g.snap(top + (icon_h - ICON) / 2.0), ICON, ICON), ICON, 1.0, None);
                 if !shown {
-                    g.text(&[if folder { 0xE8B7 } else { 0xE7C3 }], &g.fonts.hero_icons, rect(cx - 80.0, top, 160.0, icon_h), rgb(theme::t().icon), Align::Center);
+                    g.text(&[0xE7C3], &g.fonts.hero_icons, rect(cx - 80.0, top, 160.0, icon_h), rgb(theme::t().icon), Align::Center);
                 }
             }
         }
         g.text(&name, &g.fonts.subtitle_wrap, rect(cx - w / 2.0, top + icon_h + 20.0, w, name_h + 4.0), rgb(theme::t().text), Align::Center);
-        if !facts.is_empty() {
-            let t = theme::t();
-            let texts: Vec<_> = facts.iter().map(|(l, v)| (wide(l), wide(v))).collect();
-            let label_w = texts.iter().map(|(l, _)| g.measure(l, &g.fonts.body)).fold(0.0, f32::max).ceil();
-            let value_w = texts.iter().map(|(_, v)| g.measure(v, &g.fonts.body)).fold(0.0, f32::max).ceil() + 1.0;
-            let gap = 20.0;
-            let value_w = value_w.min((a.right - a.left - 32.0 - label_w - gap).max(1.0));
-            let left = g.snap(cx - (label_w + gap + value_w) / 2.0);
-            let mut y = g.snap(top + icon_h + 20.0 + name_h + 16.0);
-            for (l, v) in &texts {
-                g.text(l, &g.fonts.body, rect(left, y, label_w + 1.0, ROW), rgb(t.label), Align::Left);
-                g.text(v, &g.fonts.body, rect(left + label_w + gap, y, value_w, ROW), rgb(t.text), Align::Left);
-                y += ROW;
+    }
+
+    /// The folder picked in the list: its icon and name at the Inspector's top left, and its details under them as the Info
+    /// panel has them, each its name with the value below (centred, they moved with every folder). The
+    /// same rows at the same places for every folder, in as many columns as a low Inspector needs.
+    fn draw_folder_details(&mut self, g: &Gfx, path: &Path) {
+        const PAD: f32 = 12.0;
+        const ICON: f32 = 32.0;
+        const HEAD: f32 = ICON + 14.0;
+        const ROW: f32 = 44.0;
+        const COL: f32 = 220.0;
+        const GAP: f32 = 24.0;
+        let t = theme::t();
+        let a = self.image_area();
+        let (x, y, w) = (g.snap(a.left + PAD), g.snap(a.top + 8.0), a.right - a.left - 2.0 * PAD);
+        if w < 60.0 || a.bottom - y < ICON {
+            return;
+        }
+        let ir = rect(x, y, ICON, ICON);
+        if !shell_icon_at(g, &shell_icons::Kind::Folder, ir, ICON, 1.0, None) {
+            g.text(&[0xE8D5], &g.fonts.large_icons, ir, rgb(FOLDER_TINT), Align::Center);
+        }
+        let nw = w - ICON - 10.0;
+        ui::label(g, &file_name(path), &g.fonts.title, rect(x + ICON + 10.0, y, nw, ICON), rgb(t.text), Align::Left);
+        // The Info panel has them, when it's open.
+        if self.settings.info_visible {
+            return;
+        }
+        let rows = self.folder_card_rows();
+        let top = y + HEAD;
+        let deep = (((a.bottom - top) / ROW).floor() as usize).clamp(0, rows.len());
+        if deep == 0 {
+            return;
+        }
+        let fit = (((w + GAP) / (COL + GAP)).floor() as usize).max(1);
+        let cols = rows.len().div_ceil(deep).min(fit);
+        let col_w = if cols == 1 { w } else { ((w + GAP) / cols as f32 - GAP).min(360.0) };
+        for (i, (label, value)) in rows.iter().enumerate().take(deep * cols) {
+            let (cx, cy) = (g.snap(x + (i / deep) as f32 * (col_w + GAP)), g.snap(top + (i % deep) as f32 * ROW));
+            g.text(&wide(label), &g.fonts.caption, rect(cx, cy, col_w, 16.0), rgb(t.label), Align::Left);
+            g.text(&wide(&middle_fit(g, value, col_w)), &g.fonts.body, rect(cx, cy + 16.0, col_w, 18.0), rgb(t.text), Align::Left);
+            // The Info panel's faint line between two of them.
+            if i % deep + 1 < deep && i + 1 < rows.len() {
+                g.hline(cx, g.snap(cy + ROW - 5.0), col_w, gfx::rgba(t.divider, 0.6));
             }
         }
     }

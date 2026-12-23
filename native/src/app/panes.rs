@@ -452,6 +452,8 @@ pub(super) struct TabDropUi {
     landed: Option<Landed>,
     /// The place a dropped tab took: its tint fades out over the pane as that comes in.
     fading: Option<(Ease<4>, Spring)>,
+    /// The pane a tab was just dropped on, and when.
+    pop: Option<(u64, Instant)>,
     /// The list side, whole, as last laid out.
     side: D2D_RECT_F,
     /// Where each pane's room ends up, while any opens or closes.
@@ -462,6 +464,20 @@ pub(super) struct TabDropUi {
     taken: bool,
     /// When the frame being drawn began: its panes are all laid out for then.
     clock: Option<Instant>,
+}
+
+/// How long a pane takes to settle after a tab is dropped on it.
+const POP_SECS: f32 = 0.42;
+
+/// How a pane a tab was dropped on `t` seconds ago shows, (opacity, scale): it comes down from just above, gives a
+/// little and settles.
+fn popped(t: f32) -> (f32, f32) {
+    if !(0.0..POP_SECS).contains(&t) {
+        return (1.0, 1.0);
+    }
+    // To nothing by the end, so it doesn't snap to its size.
+    let end = 1.0 - (t / POP_SECS).powi(3);
+    ((0.45 + t / 0.1 * 0.55).min(1.0), 1.0 + 0.045 * (-9.0 * t).exp() * (17.0 * t).cos() * end)
 }
 
 /// A tab just let go of: its card fading out, and it coming up on a pane's strip.
@@ -487,6 +503,7 @@ impl Default for TabDropUi {
             card: None,
             landed: None,
             fading: None,
+            pop: None,
             side: D2D_RECT_F::default(),
             settled: Vec::new(),
             pictures: Vec::new(),
@@ -906,8 +923,11 @@ impl App {
             }
         }
         if let Some(l) = lays.iter().find(|l| l.key == live_key) {
+            let pop = self.tab_drop.pop.filter(|p| p.0 == live_key).map(|p| now.saturating_duration_since(p.1).as_secs_f32());
+            let (fade, scale) = pop.map_or((1.0, 1.0), popped);
+            moving |= pop.is_some_and(|t| t < POP_SECS);
             g.push_clip(l.shown);
-            g.push_fade(l.fade, 1.0, 0.0, 0.0);
+            g.push_fade(l.fade * fade, scale, (l.lay.left + l.lay.right) / 2.0, (l.lay.top + l.lay.bottom) / 2.0);
             moving |= self.draw_pane(g, l.lay, frame_inner);
             g.pop_fade();
             g.pop_clip();
@@ -1124,16 +1144,17 @@ impl App {
         if !self.dual.as_ref().is_some_and(|d| d.has(key)) || key == self.explorer.pane_key() || from >= self.explorer.tabs.len() {
             return;
         }
+        let alone = self.explorer.tabs.len() == 1;
+        let old = self.explorer.pane_key();
+        // Pictured before its rows go with the tab.
+        if alone {
+            self.picture_pane(old, true);
+        }
         // The tab in front takes its state (place, history, selection) with it.
         if from == self.explorer.active_tab {
             self.park_tab();
         }
         let inspected = self.inspected(from);
-        let alone = self.explorer.tabs.len() == 1;
-        let old = self.explorer.pane_key();
-        if alone {
-            self.picture_pane(old, true);
-        }
         let t = if alone {
             self.explorer.watcher = None;
             self.explorer.active_tab = 0;
@@ -1463,7 +1484,7 @@ impl App {
             let ui = &mut self.tab_drop;
             if ui.target.is_some() || ui.tint.is_some() || ui.lift.is_some() {
                 let was = std::mem::take(ui);
-                *ui = TabDropUi { main: was.main, side: was.side, settled: was.settled, pictures: was.pictures, taken: was.taken, clock: was.clock, landed: was.landed, fading: was.fading, ..TabDropUi::default() };
+                *ui = TabDropUi { main: was.main, side: was.side, settled: was.settled, pictures: was.pictures, taken: was.taken, clock: was.clock, landed: was.landed, fading: was.fading, pop: was.pop, ..TabDropUi::default() };
             }
             return self.draw_landing(g);
         };
@@ -1598,7 +1619,12 @@ impl App {
             }
         }
         if let Some(l) = self.tab_drop.landed.as_ref() {
-            draw_card(g, l.card, &l.spec, 1.0 - l.k.value(now)[0]);
+            // Dropped on a pane, it goes down onto it.
+            let k = l.k.value(now)[0];
+            let onto = self.tab_drop.pop.is_some_and(|p| p.0 == l.pane && now.saturating_duration_since(p.1).as_secs_f32() < POP_SECS);
+            g.push_fade(1.0, if onto { 1.0 - 0.18 * k } else { 1.0 }, (l.card.left + l.card.right) / 2.0, (l.card.top + l.card.bottom) / 2.0);
+            draw_card(g, l.card, &l.spec, 1.0 - k);
+            g.pop_fade();
             moving = true;
         }
         moving
@@ -1641,6 +1667,7 @@ impl App {
     pub(super) fn drop_tab(&mut self, from: usize, drop: Drop, card: Option<D2D_RECT_F>) {
         let spec = self.tab_spec(from);
         let tint = self.tab_drop.tint.take();
+        let onto_pane = !matches!(drop, Drop::Strip { .. });
         let copied = matches!(drop, Drop::Split { pane, .. } if pane == self.explorer.pane_key()) && self.explorer.tabs.len() == 1;
         let panes = self.pane_count();
         match drop {
@@ -1653,6 +1680,10 @@ impl App {
         if !copied || self.pane_count() > panes {
             let id = self.explorer.tabs.get(self.explorer.active_tab).map_or(0, |t| t.id);
             self.land_tab(card, spec, id);
+        }
+        // It drops onto the pane, which gives a little under it.
+        if onto_pane && crate::motion::enabled() {
+            self.tab_drop.pop = Some((self.explorer.pane_key(), Instant::now()));
         }
         // The place's tint goes with it, to where the pane ends up.
         if let Some(mut at) = tint {

@@ -554,6 +554,20 @@ pub(super) struct TabState {
     pub layout: explorer::Layout,
     /// The folders opened in its lists.
     pub open: HashSet<String>,
+    /// Its rows as last listed, and of where: they show at once when it comes back, while it lists again
+    /// (switching tabs left the list empty for a frame or more).
+    pub rows: Option<(Place, Vec<Row>)>,
+}
+
+/// How long a tab coming to the front for the first time waits for its list before it's drawn without.
+const FIRST_LIST: std::time::Duration = std::time::Duration::from_millis(60);
+
+/// A listing being waited for: the thread leaves it here, or posts it once nobody waits.
+#[derive(Default)]
+struct Handover {
+    given_up: bool,
+    /// A `Box<Listed>`, as it's posted.
+    listed: Option<isize>,
 }
 
 /// A sidebar section dragged by its heading, as VEIL Transient's: the heading follows the pointer, the others make
@@ -625,6 +639,8 @@ pub(super) struct Explorer {
     pub(super) place: Option<Place>,
     /// Listing a new place (not a re-list) since then: a slow one (a network share, a sleeping drive) says so.
     pub(super) loading: Option<Instant>,
+    /// The rows are a tab's as it was left, until its list is in.
+    pub(super) kept_rows: bool,
     /// Why the place showing couldn't be read.
     pub(super) error: Option<String>,
     pub(super) rows: Vec<Row>,
@@ -905,6 +921,7 @@ impl Explorer {
         Explorer {
             place: None,
             loading: None,
+            kept_rows: false,
             error: None,
             rows: Vec::new(),
             view: Vec::new(),
@@ -2018,6 +2035,34 @@ impl App {
     }
 
     pub(super) fn explorer_list(&mut self, place: Place, refresh: bool) {
+        self.start_list(place, refresh, None);
+    }
+
+    /// Lists `place` again (a refresh), waiting up to `wait` for it: most folders are read well inside a frame or two.
+    fn list_waiting(&mut self, place: Place, wait: std::time::Duration) {
+        if wait.is_zero() {
+            return self.explorer_list(place, true);
+        }
+        let hand = Arc::new((std::sync::Mutex::new(Handover::default()), std::sync::Condvar::new()));
+        self.start_list(place, true, Some(hand.clone()));
+        let held = hand.0.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut held, _) = hand.1.wait_timeout_while(held, wait, |h| h.listed.is_none()).unwrap_or_else(|e| e.into_inner());
+        held.given_up = true;
+        let listed = held.listed.take();
+        drop(held);
+        match listed {
+            Some(ptr) => self.on_explorer_listed(*unsafe { Box::from_raw(ptr as *mut Listed) }),
+            None => {
+                // It says it's loading, not that the folder is empty.
+                self.explorer.loading = Some(Instant::now());
+                unsafe {
+                    SetTimer(Some(self.hwnd), TIMER_LOADING, LOADING_MS, None);
+                }
+            }
+        }
+    }
+
+    fn start_list(&mut self, place: Place, refresh: bool, hand: Option<Arc<(std::sync::Mutex<Handover>, std::sync::Condvar)>>) {
         // This pane's search still walking for the results being left (or refreshed) stops; another pane's goes on.
         crate::search::stop_pane(self.explorer.pane_key());
         if !refresh {
@@ -2045,6 +2090,14 @@ impl App {
                 let (rows, error) = explorer::list_checked(&place, sort, group, &tagged, deep);
                 let rows = explorer::with_open(rows, &open, sort, group);
                 let ptr = Box::into_raw(Box::new(Listed { serial, place, rows, refresh, pane: None, error, branch: false, open }));
+                if let Some(hand) = hand {
+                    let mut h = hand.0.lock().unwrap_or_else(|e| e.into_inner());
+                    if !h.given_up {
+                        h.listed = Some(ptr as isize);
+                        hand.1.notify_one();
+                        return;
+                    }
+                }
                 unsafe {
                     if PostMessageW(Some(HWND(hwnd as _)), explorer::WM_EXPLORER_LISTED, WPARAM(0), LPARAM(ptr as isize)).is_err() {
                         drop(Box::from_raw(ptr));
@@ -2069,6 +2122,7 @@ impl App {
         }
         self.explorer.cols.active_listed = true;
         self.explorer.loading = None;
+        let kept = std::mem::take(&mut self.explorer.kept_rows);
         self.explorer.error = l.error.clone();
         // The covering file was renamed or deleted: the photo underneath comes back.
         if self.placeholder.as_ref().is_some_and(|p| !p.path.exists()) {
@@ -2173,6 +2227,10 @@ impl App {
         } else if let Some(c) = e.cursor.clone() {
             if e.index_of(&c).is_none() {
                 e.cursor = None;
+            }
+            // A tab brought back is already showing where it was scrolled to.
+            if kept {
+                e.reveal = None;
             }
         }
         self.refresh_filter_menu();
@@ -2356,7 +2414,9 @@ impl App {
             self.explorer.reveal = Some(i);
         }
         let folder = md.as_ref().is_some_and(|m| m.is_dir());
-        let facts = folder.then(|| super::folderinfo::look_into(self.hwnd, &path));
+        let created = md.as_ref().map_or(0, |m| m.creation_time());
+        let created = FILETIME { dwLowDateTime: created as u32, dwHighDateTime: (created >> 32) as u32 };
+        let facts = folder.then(|| super::folderinfo::look_into(self.hwnd, &path, created));
         self.placeholder = Some(Placeholder { size: md.filter(|m| !m.is_dir()).map(|m| m.len()), modified, path, stamp, cloud, folder, facts });
         self.invalidate();
     }
@@ -4968,6 +5028,12 @@ impl App {
         t.cols = std::mem::take(&mut e.cols);
         t.layout = e.look.layout;
         t.open = std::mem::take(&mut e.open);
+        // (A search walks again; a list still being read has none yet.)
+        let kept = !matches!(e.place, None | Some(Place::Search(..))) && e.loading.is_none() && !e.rows.is_empty();
+        t.rows = if kept { e.place.clone().map(|p| (p, std::mem::take(&mut e.rows))) } else { None };
+        e.view.clear();
+        e.sections.clear();
+        e.rows.clear();
     }
 
     /// Brings tab `i` to the front as it was left, listing its place again.
@@ -4982,6 +5048,7 @@ impl App {
         e.selected = std::mem::take(&mut t.selected);
         let scroll = t.scroll;
         let layout = t.layout;
+        let rows = t.rows.take().filter(|(p, _)| place.as_ref().is_some_and(|q| q.same(p)));
         e.cols = std::mem::take(&mut t.cols);
         e.open = std::mem::take(&mut t.open);
         e.cols.active_listed = false;
@@ -5014,7 +5081,20 @@ impl App {
                 } else if self.explorer.cols.panes.is_empty() {
                     self.columns_reset(false);
                 }
-                self.explorer_list(p, true);
+                match rows {
+                    Some((_, rows)) => {
+                        let e = &mut self.explorer;
+                        e.loading = None;
+                        e.error = None;
+                        e.rows = rows;
+                        e.filter_view();
+                        e.cols.active_listed = true;
+                        e.kept_rows = true;
+                        self.explorer_list(p, true);
+                    }
+                    // Not at launch, where the window comes first.
+                    None => self.list_waiting(p, if self.gfx.is_some() && !self.other_band { FIRST_LIST } else { std::time::Duration::ZERO }),
+                }
             }
             None => self.explorer_go(Place::Computer, true),
         }

@@ -1,3 +1,9 @@
+4.0.37.0 2026-12-23
+- Switching tabs shows the folder's files straight away. The list used to go blank for a moment first.
+- A tab dropped onto a pane now lands on it with a small pop.
+- The Inspector shows a folder's details at the top left, in the same places for every folder, so they stay still as you click from one to the next.
+- With the Inspector above the files, its top fades into the command bar, as it does on the left and right.
+
 4.0.36.0 2026-12-23
 - A tab or pane fades out as it closes or moves away.
 - When you drag a tab along the tab bar, the outline of where it will land fades out after you let go.

@@ -1674,9 +1674,9 @@ impl App {
         }
     }
 
-    /// The Inspector, beside the list (not above or under it).
-    fn beside_list(&self) -> bool {
-        self.preview_below() && self.inspector_side().beside() && self.fullscreen.is_none()
+    /// The Inspector right under the command bar: beside the list, or above it. It fades out up to it.
+    fn under_commands(&self) -> bool {
+        self.preview_below() && (self.inspector_side().beside() || self.inspector_side() == crate::settings::InspectorSide::Top) && self.fullscreen.is_none()
     }
 
     /// The preview's photo layer: its background and the photo (a page, a video's picture, a model). False with
@@ -1686,23 +1686,23 @@ impl App {
         let v = self.viewport();
         self.hits.add(Hit::Viewport, if self.preview_below() { self.photo_layer() } else { v });
         let bg = self.photo_layer();
-        // The Inspector beside the list: its background and what's on it fade out up to the command bar, into the list's own
+        // The Inspector beside or above the list: its background and what's on it fade out up to the command bar, into the list's own
         // surface, as its edge does.
-        let beside = self.beside_list() && bg.right > bg.left;
-        if beside {
+        let fades = self.under_commands() && bg.right > bg.left;
+        if fades {
             let t = theme::t();
             let head = D2D_RECT_F { bottom: (bg.top + super::explorer_view::EDGE_FADE).min(bg.bottom), ..bg };
             let from = windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: if theme::glass() { theme::glass_card() } else { 1.0 }, ..g.photo_rgb(t.sidebar) };
             g.fill_copy(head, from);
         }
         if self.viewer.current.is_none() {
-            if beside && g.push_top_fade(bg, super::explorer_view::EDGE_FADE) {
+            if fades && g.push_top_fade(bg, super::explorer_view::EDGE_FADE) {
                 g.fill(bg, g.photo_rgb(self.theme().content));
                 g.pop_top_fade();
             }
-            return beside;
+            return fades;
         }
-        let fading = beside && g.push_top_fade(bg, super::explorer_view::EDGE_FADE);
+        let fading = fades && g.push_top_fade(bg, super::explorer_view::EDGE_FADE);
         if self.audio_shown() {
             // An audio file sits on the page itself (its cover is a picture of its own, not a photo on a canvas).
             g.fill(bg, g.photo_rgb(self.theme().content));
@@ -1873,8 +1873,8 @@ impl App {
             let (w, _) = self.size_dip();
             g.fill(D2D_RECT_F { top: self.content_bottom(), left: self.left_inset(), right: w - self.right_inset(), ..bg }, rgb(t.bar));
         }
-        // (Not beside the list, where the background fades into the command row: the buttons have fills of their own.)
-        if self.chrome() && !self.beside_list() {
+        // (Not beside or above the list, where the background fades into the command row: the buttons have fills of their own.)
+        if self.chrome() && !self.under_commands() {
             let buttons_bottom = self.preview_top() + TOOLBAR_H;
             g.fill_vgradient(D2D_RECT_F { bottom: buttons_bottom, ..bg }, &edge_out);
         }
