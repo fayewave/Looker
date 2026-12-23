@@ -1984,11 +1984,10 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
                 let what = if n == 1 { "1 item".to_string() } else { format!("{n} items") };
                 // Enter searches under the place showing (`explorer_search`); the longest that fits.
                 let room = text_r.right - text_r.left - 12.0;
-                let find = accel(Cmd::Find).map(|k| format!("   {k}")).unwrap_or_default();
-                let long = self.searchable_root().is_some().then(|| format!("Search {what}, Enter includes subfolders{find}"));
+                let long = self.searchable_root().is_some().then(|| format!("Search {what}, Enter includes subfolders"));
                 let ph = long
                     .into_iter()
-                    .chain([format!("Search {what}\u{2026}{find}"), format!("Search {what}\u{2026}")])
+                    .chain([format!("Search {what}\u{2026}")])
                     .find(|p| g.measure(&wide(p), &g.fonts.body) <= room)
                     .unwrap_or_else(|| format!("Search {what}\u{2026}"));
                 // A step dimmer than other placeholders: toward the surface's own colour.

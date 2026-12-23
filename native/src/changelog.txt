@@ -1,3 +1,6 @@
+4.0.54.0 2026-12-24
+- The search box no longer shows its keyboard shortcut.
+
 4.0.53.0 2026-12-24
 - The highlight on the breadcrumbs is the same size as the path box it turns into.
 

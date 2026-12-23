@@ -3814,6 +3814,8 @@ impl App {
     /// the one showing.
     pub(super) fn crumb_popup(&mut self, i: usize, anchor: D2D_RECT_F) {
         let Some(place) = self.explorer.place.clone() else { return };
+        // Under the row's highlight, also from a chevron, which is shorter.
+        let anchor = D2D_RECT_F { bottom: self.hits.rect_of(Hit::CrumbArea).map_or(anchor.bottom, |r| r.bottom), ..anchor };
         match explorer::crumbs(&place).get(i) {
             Some(Place::Folder(f)) => self.open_popup(Some(f.clone()), anchor),
             Some(Place::Computer) => self.open_popup(None, anchor),
