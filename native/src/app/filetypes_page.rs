@@ -108,8 +108,6 @@ impl App {
         if !typed.is_empty() {
             return self.filetypes_found(g, rows, &typed, view, open);
         }
-        rows.y += 10.0;
-        self.windows_defaults_row(g, rows, open);
         let head = rows.heading(g, "Files Looker can show");
         if self.settings.open_with.any_apart() {
             self.heading_link(g, head, "Reset all", Hit::PageLink(link::TYPES_RESET), open);
@@ -127,6 +125,9 @@ impl App {
             self.type_row(g, rows, Slot::Extra(i as u16), view, open);
         }
         self.add_row(g, rows, open);
+        // Last on the page (2026-12-23; it was over the kinds for a version).
+        rows.heading(g, "Outside Looker");
+        self.windows_defaults_row(g, rows, open);
     }
 
     /// The way to Windows' own Default apps page (General had it, on a card of its own at its top).

@@ -1,3 +1,6 @@
+4.0.1.0 2026-12-23
+- Various bug fixes.
+
 4.0.0.0 2026-12-23
 - Everything that was in Looker Pro is now part of Looker and free for everyone, including the full file explorer, search across every drive and all the themes.
 - Settings > General has separate speeds for scrolling with a mouse wheel and with a touchpad.
