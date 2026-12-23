@@ -37,6 +37,9 @@ HERE = Path(__file__).resolve().parent
 NATIVE = HERE.parent.parent / "native"
 OUT = NATIVE / "assets" / "Fonts"
 STORE = HERE / "lucide.json"
+# The few from Tabler (tabler.io/icons, MIT) that the author picked over Lucide's: "tabler:<name>" in icons.tsv. The same
+# 24-unit box and lines, so they're drawn alike.
+TABLER = HERE / "tabler.json"
 
 
 def read_map():
@@ -135,7 +138,7 @@ def build(size, rows, icons):
     fb.setupNameTable({
         "familyName": family,
         "styleName": "Regular",
-        "copyright": "Lucide: Copyright (c) 2026 Lucide Icons and Contributors (ISC); Copyright (c) 2013-present Cole Bemis (MIT)",
+        "copyright": "Lucide: Copyright (c) 2026 Lucide Icons and Contributors (ISC); Copyright (c) 2013-present Cole Bemis (MIT). Tabler Icons: Copyright (c) 2020-2026 Paweł Kuna (MIT)",
         "description": "Lucide's icons (lucide.dev), their lines outlined, for Looker",
     })
     fb.setupOS2(version=4, sTypoAscender=EM, sTypoDescender=0, sTypoLineGap=0, usWinAscent=EM, usWinDescent=0, fsSelection=0x40 | 0x80)
@@ -217,11 +220,12 @@ def main():
     args = ap.parse_args()
     rows = read_map()
     if args.package:
-        pull(args.package, {name for _, name, _ in rows})
+        pull(args.package, {name for _, name, _ in rows if not name.startswith("tabler:")})
     store = json.loads(STORE.read_text(encoding="utf-8"))
+    store["icons"].update({f"tabler:{n}": d for n, d in json.loads(TABLER.read_text(encoding="utf-8"))["icons"].items()})
     missing = {name for _, name, _ in rows} - set(store["icons"])
     if missing:
-        sys.exit(f"not in lucide.json, run with --from: {', '.join(sorted(missing))}")
+        sys.exit(f"not in lucide.json (run with --from) or tabler.json: {', '.join(sorted(missing))}")
     built = {size: build(size, rows, store["icons"]) for size in SIZES}
     rust(rows, store["icons"], store["version"])
     if args.check:

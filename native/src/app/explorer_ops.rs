@@ -827,7 +827,7 @@ impl App {
         e.push(ticked(Action::SavedView(Some(Scope::Tree)), "This folder and its subfolders", scope == Some(Scope::Tree), folder));
         // It also clears every saved view, so it's worth it while any exist even if this one matches.
         let shown = place.map_or_else(|| self.explorer.look.clone(), |p| self.look_to_keep(p));
-        let can = shown != self.settings.default_view() || self.settings.views.iter().any(|s| s.scope != Scope::Off);
+        let can = place.map_or(true, |p| shown != self.default_view_for(p)) || self.settings.views.iter().any(|s| s.scope != Scope::Off);
         e.push(ticked(Action::SetDefaultView, "All folders\u{2026}", default, can));
         e.push(Entry::Separator);
         e.push(plain(Action::SavedView(None), "Reset to default".into(), any && !default));

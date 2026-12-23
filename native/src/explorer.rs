@@ -437,10 +437,12 @@ pub enum ColKind {
     Composer,
     Bpm,
     Key,
+    /// Whether a cloud folder's item is on this PC (`syncstatus`): an icon.
+    Status,
 }
 
 impl ColKind {
-    pub const ALL: [ColKind; 47] = [
+    pub const ALL: [ColKind; 48] = [
         ColKind::Name,
         ColKind::Extension,
         ColKind::Type,
@@ -488,11 +490,12 @@ impl ColKind {
         ColKind::Composer,
         ColKind::Bpm,
         ColKind::Key,
+        ColKind::Status,
     ];
 
     /// The header menu's categories (VEIL Transient's: each a submenu), each with its columns.
     pub const GROUPS: [(&'static str, &'static [ColKind]); 8] = [
-        ("Standard", &[ColKind::Name, ColKind::Extension, ColKind::Type, ColKind::Size, ColKind::Parent, ColKind::Path]),
+        ("Standard", &[ColKind::Name, ColKind::Extension, ColKind::Type, ColKind::Size, ColKind::Status, ColKind::Parent, ColKind::Path]),
         ("Date and Time", &[ColKind::Modified, ColKind::Created, ColKind::Taken]),
         ("Image", &[ColKind::Dimensions, ColKind::Width, ColKind::Height, ColKind::Megapixels, ColKind::AspectRatio]),
         (
@@ -569,6 +572,7 @@ impl ColKind {
             ColKind::Composer => "Composer",
             ColKind::Bpm => "BPM",
             ColKind::Key => "Key",
+            ColKind::Status => "Status",
         }
     }
 
@@ -621,6 +625,7 @@ impl ColKind {
             ColKind::Composer => "composer",
             ColKind::Bpm => "bpm",
             ColKind::Key => "key",
+            ColKind::Status => "status",
         }
     }
 
@@ -676,6 +681,7 @@ impl ColKind {
             ColKind::Composer => 140.0,
             ColKind::Bpm => 60.0,
             ColKind::Key => 60.0,
+            ColKind::Status => 76.0,
         }
     }
 
@@ -686,7 +692,7 @@ impl ColKind {
 
     /// Read from the file itself, off the UI thread, as rows come on screen.
     pub fn lazy(self) -> bool {
-        !matches!(self, ColKind::Name | ColKind::Extension | ColKind::Type | ColKind::Size | ColKind::Parent | ColKind::Path | ColKind::Modified | ColKind::Created)
+        !matches!(self, ColKind::Name | ColKind::Extension | ColKind::Type | ColKind::Size | ColKind::Parent | ColKind::Path | ColKind::Modified | ColKind::Created | ColKind::Status)
     }
 
     /// The toolbar's sort this column drives (the viewer's ←/→ order follows); the others sort the list alone.
@@ -708,6 +714,14 @@ impl ColKind {
     pub fn defaults() -> Vec<(ColKind, f32)> {
         // Dimensions isn't a default; it's one tick away in the header menu.
         [ColKind::Name, ColKind::Modified, ColKind::Size, ColKind::Type].into_iter().map(|c| (c, c.default_width())).collect()
+    }
+
+    /// The Status column put in where File Explorer has it, after the name.
+    pub fn add_status(cols: &mut Vec<(ColKind, f32)>) {
+        if cols.iter().all(|(c, _)| *c != ColKind::Status) {
+            let at = cols.iter().position(|(c, _)| *c == ColKind::Name).map_or(0, |i| i + 1);
+            cols.insert(at, (ColKind::Status, ColKind::Status.default_width()));
+        }
     }
 
     /// "name:0,modified:132,…" for the settings file.

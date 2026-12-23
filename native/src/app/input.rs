@@ -2418,6 +2418,10 @@ impl App {
                     self.on_tab_adopt(moved);
                     Some(LRESULT(0))
                 }
+                crate::syncstatus::WM_SYNC_STATUS => {
+                    self.on_sync_status();
+                    Some(LRESULT(0))
+                }
                 crate::foldersize::WM_FOLDER_SIZES => {
                     self.on_folder_sizes();
                     Some(LRESULT(0))

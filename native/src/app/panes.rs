@@ -1373,6 +1373,7 @@ impl App {
         self.explorer.watcher = None;
         crate::foldersize::request(crate::foldersize::Owner { hwnd: self.hwnd.0 as isize, pane: me }, Vec::new());
         self.size_fx.forget_pane(me);
+        crate::syncstatus::show(self.hwnd.0 as isize, me, Vec::new());
         self.explorer.tabs.clear();
         self.focus_key(heir);
         self.fold_pane(me);

@@ -220,6 +220,7 @@ pub(super) fn cell_text(r: &explorer::Row, c: ColKind, m: Option<&Meta>) -> Stri
         ColKind::Path => r.shown_parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
         ColKind::Modified if r.kind != Kind::Drive => ft(r.stamp),
         ColKind::Created if r.kind != Kind::Drive => ft(r.created),
+        ColKind::Status => sync_status(r).map_or(String::new(), |s| s.label().into()),
         ColKind::Taken => m.and_then(|m| m.taken).map_or(String::new(), |t| {
             let st = SYSTEMTIME { wYear: t.year, wMonth: t.month, wDay: t.day, wHour: t.hour, wMinute: t.minute, wSecond: t.second, ..Default::default() };
             format_column(&st)
@@ -235,6 +236,36 @@ pub(super) fn cell_text(r: &explorer::Row, c: ColKind, m: Option<&Meta>) -> Stri
         c if c.lazy() => m.and_then(|m| m.field(c)).unwrap_or_default().to_string(),
         _ => String::new(),
     }
+}
+
+/// A cloud folder's item: whether it's on this PC.
+pub(super) fn sync_status(r: &explorer::Row) -> Option<crate::syncstatus::Status> {
+    if r.shell.is_some() || !crate::syncstatus::synced(&r.path) { None } else { crate::syncstatus::of(&r.path, r.cloud) }
+}
+
+/// The room a status icon takes beside a name.
+pub(super) const SYNC_W: f32 = 18.0;
+
+/// A status's icon, in the middle of `r`: File Explorer's meanings (a cloud, a tick, a solid tick) in Looker's icons.
+pub(super) fn draw_sync_status(g: &Gfx, r: D2D_RECT_F, s: crate::syncstatus::Status, alpha: f32) {
+    use crate::syncstatus::Status;
+    let t = theme::t();
+    let (green, blue, red, amber) = if t.dark { (0x4CC38A, 0x6CB2FF, 0xFF6B6B, 0xF2C94C) } else { (0x1E8E5A, 0x1F6FD0, 0xC93636, 0xA87400) };
+    let (glyph, colour) = match s {
+        Status::Error => (0xF81F, red),
+        Status::Warning => (0xF81F, amber),
+        Status::Syncing | Status::Pending => (0xE72C, blue),
+        Status::Online => (0xE753, blue),
+        Status::Local => (0xE930, green),
+        Status::Excluded => (0xF81E, t.placeholder),
+        Status::Kept => {
+            let (cx, cy) = (g.snap((r.left + r.right) / 2.0), g.snap((r.top + r.bottom) / 2.0));
+            g.fill_round(rect(cx - 6.5, cy - 6.5, 13.0, 13.0), 6.5, gfx::rgba(green, alpha));
+            g.text(&[0xE73E], &g.fonts.caption_icons, rect(cx - 8.0, cy - 8.0, 16.0, 16.0), gfx::rgba(t.sidebar, alpha), Align::Center);
+            return;
+        }
+    };
+    g.text(&[glyph], &g.fonts.small_icons, r, gfx::rgba(colour, alpha), Align::Center);
 }
 
 /// A column as drawn this frame (eased, or following the pointer while it's dragged).
@@ -1414,6 +1445,9 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         let target = self.explorer.row_drag.as_ref().filter(|d| d.active).and_then(|d| d.target.clone());
         let lazy_shown = cols.iter().any(|c| c.kind.lazy());
         let mut lazy_wanted = Vec::new();
+        // Cloud statuses, in their column or, without it, at the end of the name.
+        let status_col = cols.iter().any(|c| c.kind == ColKind::Status);
+        let mut synced = Vec::new();
 
         g.push_clip(D2D_RECT_F { left: body.left, right: body.right, ..list });
         if n == 0 && self.explorer.sections.is_empty() {
@@ -1505,11 +1539,25 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
             }
             let tag = self.explorer.tags.get(&r.path);
             let meta = explorer::with_norm(&r.path, |k| self.explorer.meta.get(k).cloned());
+            if r.shell.is_none() && crate::syncstatus::synced(&r.path) {
+                synced.push(r.path.clone());
+            }
+            let status = sync_status(&r);
             for c in &cols {
                 let (x, w) = (c.x, c.w);
                 if c.dragged {
                     // Lifted over the others, as its header is.
                     g.fill(rect(x, row.top, w, rh), gfx::rgba(raised.popup, 0.92));
+                }
+                if c.kind == ColKind::Status {
+                    if let Some(s) = status {
+                        // Under the heading's first letters, as every column's values are.
+                        draw_sync_status(g, rect(x + 8.0, row.top, 14.0f32.min((w - 8.0).max(0.0)), rh), s, faded);
+                        if hovered {
+                            self.explorer.cell_tips.push((rect(x, row.top, w, rh), s.label().into()));
+                        }
+                    }
+                    continue;
                 }
                 if c.kind != ColKind::Name {
                     let text = cell_text(&r, c.kind, meta.as_deref());
@@ -1577,6 +1625,14 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
                 }
                 let tx = x + step + icon_w + 14.0;
                 let mut name_right = x + w - 6.0;
+                if let Some(s) = status.filter(|_| !status_col) {
+                    let sr = rect(name_right - 14.0, row.top, 14.0, rh);
+                    draw_sync_status(g, sr, s, faded);
+                    if hovered {
+                        self.explorer.cell_tips.push((sr, s.label().into()));
+                    }
+                    name_right -= SYNC_W;
+                }
                 if tag.favourite {
                     g.text(&[0xE735], &g.fonts.small_icons, rect(name_right - 14.0, row.top, 14.0, rh), rgb(0xF2C94C), Align::Center);
                     name_right -= 18.0;
@@ -1609,6 +1665,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         self.explorer.turn = turn.map(|(t, _)| t);
         let bursting = self.draw_burst(g, burst, 4.0);
         g.pop_clip();
+        crate::syncstatus::show(self.hwnd.0 as isize, self.explorer.pane_key(), synced);
         if !lazy_wanted.is_empty() {
             self.want_meta(&lazy_wanted);
         }

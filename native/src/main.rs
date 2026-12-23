@@ -72,6 +72,7 @@ mod tags;
 mod textedit;
 mod theme;
 mod thumbs;
+mod syncstatus;
 mod touchpad;
 mod trace;
 mod trail;

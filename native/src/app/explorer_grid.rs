@@ -10,7 +10,7 @@
 use std::time::Instant;
 
 use super::explorer::EField;
-use super::explorer_view::{RowLook, row_h, row_look};
+use super::explorer_view::{RowLook, SYNC_W, draw_sync_status, row_h, row_look, sync_status};
 use super::*;
 use crate::explorer::{self, Kind, Layout, Zoom};
 use crate::motion;
@@ -568,6 +568,7 @@ impl App {
         let target = self.explorer.row_drag.as_ref().filter(|d| d.active).and_then(|d| d.target.clone());
         let hover_tint = ui::hover_tint();
         let mut lazy_wanted = Vec::new();
+        let mut synced = Vec::new();
 
         g.push_clip(D2D_RECT_F { left: body.left, right: body.right, ..list });
         if n == 0 && self.explorer.sections.is_empty() {
@@ -664,6 +665,10 @@ impl App {
             let faded = if r.hidden || self.explorer.is_cut(&r.path) { ui::FADED } else { 1.0 };
             let ink = |c: u32| gfx::rgba(c, faded);
             let meta = explorer::with_norm(&r.path, |k| self.explorer.meta.get(k).cloned());
+            if r.shell.is_none() && crate::syncstatus::synced(&r.path) {
+                synced.push(r.path.clone());
+            }
+            let status = sync_status(&r);
             // Where the picture and the name go in this view.
             let (ib, name_r, more) = match layout {
                 Layout::Icons(s) => {
@@ -720,7 +725,12 @@ impl App {
                 match layout {
                     // Under the picture, centred, two lines at most.
                     Layout::Icons(_) => g.text(&wide(&r.name), &g.fonts.body_wrap, name_r, ink(t.text), Align::Center),
-                    _ => g.text(&wide(&r.name), &g.fonts.body, name_r, ink(t.text), Align::Left),
+                    // (Short of its status and tags, where they're beside it.)
+                    _ => {
+                        let tag = self.explorer.tags.get(&r.path);
+                        let marks = if more { 0.0 } else { status.map_or(0.0, |_| SYNC_W) + if tag.favourite { 18.0 } else { 0.0 } + if tag.colour.is_some() { 14.0 } else { 0.0 } };
+                        g.text(&wide(&r.name), &g.fonts.body, D2D_RECT_F { right: (name_r.right - marks).max(name_r.left), ..name_r }, ink(t.text), Align::Left);
+                    }
                 }
             }
             // Tiles: the type, then the size (a file) or the date (a folder), dimmer.
@@ -733,6 +743,14 @@ impl App {
             // Its tags, at the cell's top right.
             let tag = self.explorer.tags.get(&r.path);
             let mut tx = cell.right - 8.0;
+            if let Some(s) = status {
+                let sr = rect(tx - 14.0, cell.top + 4.0, 14.0, 14.0);
+                draw_sync_status(g, sr, s, faded);
+                if hovered {
+                    self.explorer.cell_tips.push((sr, s.label().into()));
+                }
+                tx -= SYNC_W;
+            }
             if tag.favourite {
                 g.text(&[0xE735], &g.fonts.small_icons, rect(tx - 14.0, cell.top + 4.0, 14.0, 14.0), rgb(0xF2C94C), Align::Center);
                 tx -= 18.0;
@@ -752,6 +770,7 @@ impl App {
         self.explorer.turn = turn.map(|(t, _)| t);
         let bursting = self.draw_burst(g, burst, 5.0);
         g.pop_clip();
+        crate::syncstatus::show(self.hwnd.0 as isize, self.explorer.pane_key(), synced);
         if !lazy_wanted.is_empty() {
             self.want_meta(&lazy_wanted);
         }

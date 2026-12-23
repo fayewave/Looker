@@ -1,3 +1,8 @@
+4.0.59.0 2026-12-24
+- Folders synced by Dropbox, OneDrive, iCloud Drive and similar apps have a Status column. It shows which items are online only, which are on this PC, and which are still syncing.
+- If you close the Status column, or use another view, the status icon appears beside each name instead.
+- Various bug fixes.
+
 4.0.58.0 2026-12-24
 - The breadcrumbs' popup and the search history slide straight down when they open.
 - The messages after undoing or redoing something now just say "Undo" or "Redo".

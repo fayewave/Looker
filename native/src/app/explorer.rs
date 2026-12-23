@@ -1325,6 +1325,9 @@ impl Explorer {
     /// grouped.
     pub(super) fn sort_only(&mut self, sort: crate::folder::Sort, group: Group) {
         let (xsort, meta) = (self.look.xsort, &self.meta);
+        if xsort.is_some_and(|(c, _)| c == ColKind::Status) {
+            crate::syncstatus::ask(self.rows.iter().filter(|r| r.shell.is_none() && crate::syncstatus::synced(&r.path)).map(|r| r.path.clone()));
+        }
         explorer::sort_nested(&mut self.rows, &mut |rows| {
             explorer::sort_rows(rows, sort, group);
             if let Some((c, desc)) = xsort {
@@ -2582,6 +2585,10 @@ impl App {
             let at = v.columns.iter().position(|(c, _)| *c == ColKind::Modified).map_or(v.columns.len(), |i| i + 1);
             v.columns.insert(at, (ColKind::Parent, 200.0));
         }
+        // A cloud folder's items say whether they're on this PC, as in File Explorer.
+        if self.settings.cloud_status && matches!(place, Place::Folder(p) if crate::syncstatus::synced(p)) {
+            ColKind::add_status(&mut v.columns);
+        }
         v
     }
 
@@ -3085,6 +3092,12 @@ impl App {
             Some(p) => self.look_to_keep(&p),
             None => self.explorer.look.clone(),
         };
+        // A cloud folder's Status column goes for the cloud folders, not for every folder.
+        let mut v = v;
+        if matches!(self.view_place(), Some(Place::Folder(p)) if crate::syncstatus::synced(&p)) {
+            self.settings.cloud_status = v.columns.iter().any(|(c, _)| *c == ColKind::Status);
+            v.columns.retain(|(c, _)| *c != ColKind::Status);
+        }
         self.settings.set_default_view(&v);
         self.settings.views.clear();
         settings::save(&self.settings);
@@ -4743,6 +4756,21 @@ impl App {
         self.invalidate();
     }
 
+    /// `WM_SYNC_STATUS`: cloud statuses changed. Lists sorted by them take their new order.
+    pub(super) fn on_sync_status(&mut self) {
+        let mut due = false;
+        for e in std::iter::once(&mut self.explorer).chain(self.dual.as_mut().map_or(&mut [][..], |d| &mut d.parked[..]).iter_mut().map(|p| &mut *p.ex)) {
+            if e.look.xsort.is_some_and(|(c, _)| c == ColKind::Status) {
+                e.resort_due = true;
+                due = true;
+            }
+        }
+        if due {
+            self.resort_soon();
+        }
+        self.invalidate();
+    }
+
     // --- Columns ------------------------------------------------------------------------------------
 
     fn save_columns(&mut self) {
@@ -4897,6 +4925,13 @@ impl App {
         }
         let Some(g) = self.gfx.as_ref() else { return };
         let mut w = g.measure(&wide(c.label()), &g.fonts.body) + 34.0;
+        // (Its cells are icons.)
+        if c == ColKind::Status {
+            self.explorer.look.columns[idx].1 = w.ceil();
+            self.animate_columns();
+            self.save_columns();
+            return;
+        }
         // A date column fits its format as set now (two-digit year, time or not...), whatever the folder holds.
         if c.is_date() {
             w = w.max(date_sample_w(g));
@@ -4971,6 +5006,9 @@ impl App {
 
     pub(super) fn col_restore(&mut self) {
         self.explorer.look.columns = ColKind::defaults();
+        if matches!(&self.explorer.place, Some(Place::Folder(p)) if crate::syncstatus::synced(p)) {
+            ColKind::add_status(&mut self.explorer.look.columns);
+        }
         self.animate_columns();
         if self.explorer.look.xsort.take().is_some() {
             self.explorer.resort(self.explorer.look.sort, self.explorer.look.group);
@@ -7109,6 +7147,7 @@ fn sort_key(r: &Row, c: ColKind, m: Option<&Meta>) -> SortKey {
         ColKind::Path => text(r.shown_parent().map(|p| p.to_string_lossy().into_owned())),
         ColKind::Modified => SortKey::Num(r.stamp as f64),
         ColKind::Created => SortKey::Num(r.created as f64),
+        ColKind::Status => crate::syncstatus::of(&r.path, r.cloud).map_or(SortKey::None, |s| SortKey::Num(s as u8 as f64)),
         ColKind::Taken => m.and_then(|m| m.taken).map_or(SortKey::None, |t| {
             SortKey::Num(((((t.year as u64 * 13 + t.month as u64) * 32 + t.day as u64) * 24 + t.hour as u64) * 60 + t.minute as u64) as f64 * 60.0 + t.second as f64)
         }),

@@ -63,6 +63,8 @@ pub(super) struct Columns {
     pub active_listed: bool,
     pub hscroll: f32,
     pub hanim: Option<(f32, f32, Instant)>,
+    /// The rows drawn this frame that a cloud app syncs (`syncstatus`).
+    pub synced: Vec<PathBuf>,
     pub max_h: f32,
     /// Scroll sideways to show the last column (and the active one) on the next frame.
     pub reveal: bool,
@@ -642,6 +644,8 @@ impl App {
             edges.push(x + w);
             x += w;
         }
+        let synced = std::mem::take(&mut self.explorer.cols.synced);
+        crate::syncstatus::show(self.hwnd.0 as isize, self.explorer.pane_key(), synced);
         // The edges over every column (a column's rows mustn't take its left neighbour's edge).
         let resizing = self.explorer.cols.resize.map(|r| r.0);
         for (i, &ex) in edges.iter().enumerate() {
@@ -815,6 +819,17 @@ impl App {
             if r.is_folder() {
                 g.text(&[0xE76C], &g.fonts.caption_icons, rect(name_right - 14.0, row.top, 14.0, rh), ink(t.placeholder), Align::Center);
                 name_right -= 18.0;
+            }
+            if r.shell.is_none() && crate::syncstatus::synced(&r.path) {
+                self.explorer.cols.synced.push(r.path.clone());
+            }
+            if let Some(s) = super::explorer_view::sync_status(&r) {
+                let sr = rect(name_right - 14.0, row.top, 14.0, rh);
+                super::explorer_view::draw_sync_status(g, sr, s, faded);
+                if hovered && active {
+                    self.explorer.cell_tips.push((sr, s.label().into()));
+                }
+                name_right -= super::explorer_view::SYNC_W;
             }
             let tag = self.explorer.tags.get(&r.path);
             if tag.favourite {
