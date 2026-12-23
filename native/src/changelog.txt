@@ -1,3 +1,7 @@
+4.0.39.0 2026-12-23
+- Folding or opening the sidebar no longer plays again when you click into another pane.
+- Various bug fixes.
+
 4.0.38.0 2026-12-23
 - A tab dropped onto a pane or its tabs settles into place without bouncing, and its Inspector moves with it.
 - Panes keep their see-through background while they move. It used to appear only once the animation had finished.

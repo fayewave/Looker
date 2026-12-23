@@ -789,6 +789,10 @@ pub(super) struct Explorer {
     pub(super) side_edge: Option<f32>,
     /// The sidebar was last drawn folded to its icon strip: its empty space drags the window (WM_NCHITTEST).
     pub(super) rail_folded: bool,
+    /// How far the sidebar is open, and its fly-out. Here and not in `App::fades`, which each pane has its own of: the
+    /// pane clicked into still had the sidebar as it last was, and played it again.
+    pub(super) side_open: Option<Ease<1>>,
+    pub(super) fly_open: Option<Ease<1>>,
     /// A file just opened with Windows from its row, and when: its outline bursts out and fades
     /// (`App::draw_burst`).
     pub(super) launch: Option<(PathBuf, std::time::Instant)>,
@@ -1001,6 +1005,8 @@ impl Explorer {
             title_right: None,
             side_edge: None,
             rail_folded: false,
+            side_open: None,
+            fly_open: None,
             launch: None,
             launch_shape: None,
             band_room: None,

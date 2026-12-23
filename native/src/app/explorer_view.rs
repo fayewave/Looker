@@ -15,6 +15,7 @@ use super::explorer::LOADING_MS;
 use super::foldersizes::Blank;
 use crate::settings::InspectorSide;
 use crate::explorer::{self, ColKind, Kind, Place};
+use crate::motion::Ease;
 use crate::shell_icons;
 
 pub(super) fn row_h() -> f32 { crate::gfx::row(26.0) }
@@ -52,6 +53,17 @@ const FILTER_MIN: f32 = 140.0;
 /// How far down its side the Inspector's edge fades in from the command bar.
 pub(super) const EDGE_FADE: f32 = 72.0;
 const FILTER_GAP: f32 = 8.0;
+/// From the top of the tabs' row to a tab's.
+const TAB_TOP: f32 = 4.0;
+
+/// A switch of the window's own eased (`Fades::get`, but the same whichever pane has the keys).
+fn eased(e: &mut Option<Ease<1>>, on: bool, moving: &mut bool) -> f32 {
+    let (target, now) = ([on as u8 as f32], Instant::now());
+    let e = e.get_or_insert_with(|| Ease::at(target));
+    e.set(target, now);
+    *moving |= e.moving(now);
+    e.value(now)[0]
+}
 
 /// How dark the command row's shadow is (the command bar and the filter box): fainter on the light themes, Paper and
 /// Light (too strong there).
@@ -367,7 +379,7 @@ impl App {
         // in past its narrowest or the card leaves the list too little room beside it. It eases between the two.
         let full_w = self.sidebar_w().clamp(SIDEBAR_MIN, SIDEBAR_MAX);
         let room = w - full_w >= LIST_MIN;
-        let open = self.fades.get(Hit::SidebarColumn, room && !self.settings.sidebar_rail);
+        let open = eased(&mut self.explorer.side_open, room && !self.settings.sidebar_rail, &mut self.fades.moving);
         let mut moving = (open > 0.0 && open < 1.0) | self.sidebar_springing() | self.explorer.side_settle.is_some_and(|s| s.moving());
         // Only its own choice of width gives on the rubber band (the strip the card forces doesn't resize).
         let resizable = room || self.settings.sidebar_rail;
@@ -492,12 +504,17 @@ impl App {
             ui::surface(g, frame_inner, 9.0, rgb(theme::t().pane), theme::glass_pane());
             g.pop_clip();
         }
-        crate::ui::hairline(g, rect(side.right, main_full.top, g.px(), inner.bottom - main_full.top), theme::t().divider);
+        let line = rect(side.right, main_full.top, g.px(), inner.bottom - main_full.top);
         if bar_h > 0.0 {
-            // Up into the separate title bar it fades out (it stopped dead at the tabs).
+            // Under a title bar of its own it fades out beside the tabs, gone by their tops.
             let t = theme::t();
             let from = gfx::rgba(t.pane, if theme::glass() { theme::glass_pane() } else { 1.0 });
-            g.copy_blend(|| g.fill_vgradient(rect(side.right, inner.top, g.px(), main_full.top - inner.top), &[(0.0, from), (1.0, ui::glass_line(t.divider))]));
+            let (top, foot) = (line.top + TAB_TOP, line.top + TITLE_H);
+            g.fill_copy(D2D_RECT_F { bottom: top, ..line }, from);
+            g.copy_blend(|| g.fill_vgradient(D2D_RECT_F { top, bottom: foot, ..line }, &[(0.0, from), (1.0, ui::glass_line(t.divider))]));
+            crate::ui::hairline(g, D2D_RECT_F { top: foot, ..line }, t.divider);
+        } else {
+            crate::ui::hairline(g, line, theme::t().divider);
         }
         // Its edge resizes it: a line in the accent while held, the ink on hover.
         // (Its hit goes in after the list's, which would otherwise take the half over it.)
@@ -513,7 +530,7 @@ impl App {
         if open >= 0.5 && self.explorer.rail_fly.is_some() {
             self.explorer.rail_fly = None;
         }
-        let fly = self.fades.get(Hit::RailFlyout, self.explorer.rail_fly.is_some());
+        let fly = eased(&mut self.explorer.fly_open, self.explorer.rail_fly.is_some(), &mut self.fades.moving);
         moving |= fly > 0.0 && fly < 1.0 || self.explorer.fly_settle.is_some_and(|s| s.moving());
         if let (true, Some(sec)) = (fly > 0.0, self.explorer.fly_shown) {
             // Its own width (wider than the sidebar by default, and its edge resizes it).
