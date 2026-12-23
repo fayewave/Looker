@@ -123,6 +123,10 @@ pub(super) const ICON_W: f32 = 24.0;
 /// The crumb popup's rows, and how many show before it scrolls.
 pub(super) fn popup_row() -> f32 { crate::gfx::row(25.0) }
 pub(super) const POPUP_ROWS: usize = 12;
+/// Room over the breadcrumb popup's first row and under its last, which scrolls away with them.
+pub(super) const POPUP_PAD: f32 = 6.0;
+/// The area of `rows` rows of it.
+pub(super) fn popup_view(rows: usize) -> f32 { rows as f32 * popup_row() + 2.0 * POPUP_PAD }
 /// The room its scrollbar takes at the rows' right, when they don't all fit.
 pub(super) const POPUP_GUTTER: f32 = 14.0;
 pub(super) const ICON_H: f32 = 18.0;
@@ -1015,9 +1019,12 @@ impl App {
         // (Kept lit under the box rising over it, or the row dims first.)
         let over = open || self.hover == Some(Hit::CrumbArea) || self.hover == Some(Hit::Crumb(all.len() - 1));
         let lit = self.fades.hover(Hit::CrumbArea, over);
-        ui::crumb_area_frame(g, fr, lit * (1.0 - k));
+        // From the current folder to the row's end, the box growing out of it over the rest.
+        let near = laid.last().map_or(fr.left, |(r, _)| r.left);
+        let grown = D2D_RECT_F { left: near + (fr.left - near) * k, ..fr };
+        ui::crumb_area_frame(g, grown, lit * (1.0 - k));
         if k > 0.0 {
-            ui::lift(g, fr, ui::CONTROL_R, t, k);
+            ui::lift(g, grown, ui::CONTROL_R, t, k);
         }
         if open {
             self.hits.add(Hit::ExplorerPath, fr);
@@ -1026,12 +1033,13 @@ impl App {
             }
         } else {
             if from > 0 {
-                self.hits.add(Hit::CrumbMore, D2D_RECT_F { right: x0 + more_w, ..fr });
+                self.hits.add(Hit::CrumbMore, D2D_RECT_F { right: x0 + more_w + CHEVRON, ..fr });
             }
             for (j, (r, _)) in laid.iter().enumerate() {
                 self.hits.add(Hit::Crumb(from + j), D2D_RECT_F { top: fr.top, bottom: fr.bottom, ..*r });
                 if from + j + 1 < all.len() {
-                    self.hits.add(Hit::CrumbChevron(from + j), rect(r.right, y + 4.0, CHEVRON, h - 8.0));
+                    // As tall as the row: over and under it isn't the current folder's.
+                    self.hits.add(Hit::CrumbChevron(from + j), D2D_RECT_F { left: r.right, right: r.right + CHEVRON, ..fr });
                 }
             }
         }
@@ -1147,7 +1155,8 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
             if let (Some(i), Some((a, _)), Some((la, _))) = (first, first.and_then(|i| parts[i]), parts.last().copied().flatten()) {
                 let last = parts.len() - 1;
                 let right = lerp(start(last), at(la)) + at(units.len()) - at(la);
-                let left = lerp(start(i), at(a));
+                // Inside the box, as far in from its side as it ends up, while that grows over the names.
+                let left = lerp(start(i), at(a)).max(grown.left + at(a) - fr.left).min(right);
                 let area_k = k * k * if t.dark { 0.75 } else { 0.35 };
                 g.fill_round(D2D_RECT_F { left, right, top: area.top + 3.0, bottom: area.bottom - 3.0 }, ui::SELECT_R, gfx::rgba(t.accent, area_k));
             }
@@ -1892,17 +1901,20 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         // Not while the filter menu's own search box has the keys (two boxes looked active).
         let focused = self.explorer.field == Some(EField::Filter) && !self.filter_menu_open();
         let hover = self.state(Hit::ExplorerFilter, true).hover;
-        // The outline eases to the accent with the focus, as the hover's half does.
         let lit = self.fades.get(Hit::FilterFocus, focused);
         // Text in it but not the keys: the outline stays lit, so it's plain the list is filtered.
         let has_text = !self.explorer.filter.edit.units().is_empty();
         let active = self.fades.get(Hit::FilterActive, has_text && !focused);
-        // Flat at rest, as every text box; up while it has the keys or filters without them, then with a faint accent edge.
-        let up = lit.max(active);
-        if up < 1.0 {
-            g.fill_round(fr, BAR_R, ui::field_fill(t, hover));
+        // At rest it's one of the command row's bars, their surface, shadow and edge (the text boxes' flat
+        // grey didn't fit there), with a ghost wash under the pointer; with the keys it lifts as every text box.
+        ui::shadow_faded(g, fr, BAR_R, cmd_row_shadow());
+        ui::surface(g, fr, BAR_R, rgb(t.pane), theme::glass_pane());
+        g.copy_blend(|| ui::stroke(g, fr, BAR_R, ui::glass_line(t.divider)));
+        let wash = hover * (1.0 - lit) * 0.5;
+        if wash > 0.0 {
+            g.fill_round(fr, BAR_R, ui::ghost_fill(t, wash));
         }
-        ui::lift(g, fr, BAR_R, t, up);
+        ui::lift(g, fr, BAR_R, t, lit);
         ui::field_ring(g, fr, BAR_R, active * (1.0 - lit) * 0.6);
         let h = fr.bottom - fr.top;
         if k > 0.005 {
@@ -2716,12 +2728,25 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         // Under the breadcrumbs' own box it's as wide as they are, without a path box of its own.
         let w = if inline { anchor.right - anchor.left } else { 560.0f32.min(ww - 16.0) };
         // Room round the path box, and in it (28 tall, its text hugged the sides).
-        let head = if inline { 6.0 } else { PATH_BOX_H + 16.0 };
-        let foot = 8.0 + 34.0;
+        // The rows' area runs from the popup's top, or its path box, to the line over the keys.
+        let head = if inline { 0.0 } else { PATH_BOX_H + 10.0 };
+        let foot = 34.0;
         // Never over the box it's for: fewer rows in a low window.
-        let fit = if inline { ((wh - 8.0 - anchor.bottom - 4.0 - head - foot) / popup_row()).max(1.0) as usize } else { POPUP_ROWS };
-        let rows = n.min(fit).clamp(1, POPUP_ROWS);
-        let h = head + rows as f32 * popup_row() + foot;
+        let default = popup_view(POPUP_ROWS);
+        let under = wh - 8.0 - anchor.bottom - 4.0 - head - foot;
+        let fit = if inline { under } else { under.max(default) }.max(popup_view(1));
+        let all = popup_view(n.max(1));
+        // As tall as its bottom edge was last dragged to.
+        let limit = if self.settings.popup_height > 0.0 { self.settings.popup_height } else { default };
+        let mut list_h = all.min(limit).min(fit);
+        let mut growing = false;
+        if let Some((at, from)) = pp.grow {
+            let k = crate::motion::popup(at);
+            growing = k < 1.0;
+            list_h = from + (list_h - from) * k;
+        }
+        let list_h = g.snap(list_h);
+        let h = head + list_h + foot;
         let x = g.snap((anchor.left - if inline { 0.0 } else { 6.0 }).clamp(8.0, (ww - w - 8.0).max(8.0)));
         let y = g.snap((anchor.bottom + 4.0).min(wh - h - 8.0).max(8.0));
         let panel = rect(x, y, w, h);
@@ -2736,10 +2761,16 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         }
 
         // The entries.
-        let list = rect(x + 6.0, y + head, w - 12.0, rows as f32 * popup_row());
+        let list = rect(x + 6.0, y + head, w - 12.0, list_h);
+        let top = list.top + POPUP_PAD;
         let pp = self.explorer.path_edit.as_mut().unwrap();
-        pp.max_scroll = (n as f32 * popup_row() - list.bottom + list.top).max(0.0);
+        pp.max_scroll = (all - list_h).max(0.0);
         pp.list = list;
+        pp.fit = fit;
+        if !growing {
+            pp.grow = None;
+        }
+        let resizing = pp.edge_drag.is_some();
         // The wheel glides as every list's does (it jumped here).
         let gliding = crate::motion::glide_step(&mut pp.glide, &mut pp.scroll);
         pp.scroll = pp.scroll.min(pp.max_scroll);
@@ -2750,14 +2781,21 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         let items: Vec<(usize, PathBuf, bool, Option<shell_icons::Kind>)> =
             pp.shown.iter().enumerate().map(|(k, &i)| (k, pp.entries[i].0.clone(), pp.entries[i].1, pp.icons.get(i).cloned().flatten())).collect();
         let pending = pp.pending;
-        g.push_clip(list);
+        let max_scroll = pp.max_scroll;
+        g.push_clip(D2D_RECT_F { top: list.top + g.px(), ..list });
+        // Rows scrolled past an end fade out there, as a menu's.
+        let shaded = max_scroll > 0.0;
+        if shaded {
+            let shade = |past: f32| (past / 24.0).clamp(0.0, 1.0) * ui::MENU_SHADE;
+            g.push_vfade_layer(list, shade(scroll), shade(max_scroll - scroll));
+        }
         if items.is_empty() {
             let msg = if pending { "\u{2026}" } else { "Nothing here" };
-            g.text(&wide(msg), &g.fonts.body, rect(list.left + 12.0, list.top, list.right - list.left - 24.0, popup_row()), rgb(raised.placeholder), Align::Left);
+            g.text(&wide(msg), &g.fonts.body, rect(list.left + 12.0, top, list.right - list.left - 24.0, popup_row()), rgb(raised.placeholder), Align::Left);
         }
-        let first = (scroll / popup_row()).floor() as usize;
-        for (k, path, is_dir, icon) in items.into_iter().skip(first).take(POPUP_ROWS + 1) {
-            let row = rect(list.left, list.top + k as f32 * popup_row() - scroll, row_w, popup_row());
+        let first = ((scroll - POPUP_PAD) / popup_row()).floor().max(0.0) as usize;
+        for (k, path, is_dir, icon) in items.into_iter().skip(first).take((list_h / popup_row()).ceil() as usize + 1) {
+            let row = rect(list.left, top + k as f32 * popup_row() - scroll, row_w, popup_row());
             self.hits.add(Hit::CrumbPopupRow(k), D2D_RECT_F { top: row.top.max(list.top), bottom: row.bottom.min(list.bottom), ..row });
             let hover = self.fades.hover(Hit::CrumbPopupRow(k), self.hover == Some(Hit::CrumbPopupRow(k)));
             // As a menu's rows: the ghost wash under the pointer or the keys.
@@ -2788,6 +2826,9 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
             }
             g.text(&wide(&explorer::folder_name(&path)), &g.fonts.body, rect(row.left + 37.0, row.top, row.right - row.left - 43.0, popup_row()), rgb(raised.text), Align::Left);
         }
+        if shaded {
+            g.pop_layer();
+        }
         g.pop_clip();
         if let Some((track, top, h)) = thumb {
             self.hits.add(Hit::CrumbPopupThumb, D2D_RECT_F { right: panel.right, ..track });
@@ -2815,8 +2856,15 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
             g.text(&wide(what), &g.fonts.caption, rect(cx + 3.0, fy + 3.0, tw + 2.0, 20.0), rgb(raised.placeholder), Align::Left);
             cx += tw + 18.0;
         }
+        // Its bottom edge resizes it, as the context menus'.
+        self.hits.add(Hit::CrumbPopupEdge, rect(panel.left, panel.bottom - 4.0, w, 8.0));
+        let lit = self.fades.hover(Hit::CrumbPopupEdge, resizing || (self.pressed.is_none() && self.hover == Some(Hit::CrumbPopupEdge)));
+        if lit > 0.0 {
+            let (c, a) = if resizing { (raised.accent, 0.9) } else { (raised.ink, 0.5) };
+            g.edge_line(panel, ui::R_SURFACE, false, c, a * lit);
+        }
         g.pop_fade();
-        e < 1.0 || gliding
+        e < 1.0 || gliding || growing
     }
 
     /// A drag of rows, as VEIL Transient's: an accent box over the folder a drop would go into (a row, a tab, a

@@ -428,6 +428,8 @@ enum Hit {
     CrumbPopup,
     CrumbPopupRow(usize),
     CrumbPopupThumb,
+    /// Its bottom edge, which resizes it.
+    CrumbPopupEdge,
     CrumbPopupUp,
     CrumbPopupClose,
     /// The filter box's past searches (app/filterhistory.rs): the list, a search, its X.

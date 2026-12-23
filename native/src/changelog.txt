@@ -1,3 +1,9 @@
+4.0.57.0 2026-12-24
+- Drag the bottom edge of the breadcrumbs' popup to make it taller or shorter. Double-click the edge to go back to the default height.
+- The popup's list fades out at the top and bottom as you scroll.
+- The search box matches the rest of the command bar again until you click into it.
+- Pointing at the current folder in the breadcrumbs highlights only that folder and the empty space after it.
+
 4.0.56.0 2026-12-24
 - Text boxes have a new look. They're flat until you click into one, then it lightens and lifts off the page.
 - The breadcrumbs turn into the path box a little faster.

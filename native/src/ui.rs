@@ -1704,7 +1704,7 @@ pub struct Menu<A> {
 /// What a scrollbar takes off a scrolling menu's rows, and how far those fade out at an end they run past (the
 /// explorer's sidebar's shade: 36, coming in over the first 24 of scroll).
 const MENU_BAR: f32 = 10.0;
-const MENU_SHADE: f32 = 36.0;
+pub const MENU_SHADE: f32 = 36.0;
 
 /// A scrolled menu moves as the explorer's lists do (3 rows a notch over the one curve with a
 /// frame's head start felt jumpy): this far a wheel notch, easing over this long, from the frame the wheel turned.

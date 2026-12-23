@@ -219,6 +219,11 @@ pub(super) struct CrumbPopup {
     /// The rows' area as last drawn, and the scrollbar held: where on the thumb the press was.
     pub list: D2D_RECT_F,
     pub thumb_drag: Option<f32>,
+    /// The bottom edge held: where the pointer went down, how tall the rows' area was, and whether it's moved.
+    pub edge_drag: Option<(f32, f32, bool)>,
+    /// The most rows' area there's room for, as last drawn; and going back to the default height: since when, from what.
+    pub fit: f32,
+    pub grow: Option<(Instant, f32)>,
     /// When it opened: it fades in growing from 94 % about its top-left corner, as menus do.
     pub opened: Instant,
     /// The crumb it's for (shown outlined while it's open).
@@ -268,6 +273,9 @@ impl CrumbPopup {
             glide: None,
             list: D2D_RECT_F::default(),
             thumb_drag: None,
+            edge_drag: None,
+            fit: 0.0,
+            grow: None,
             opened: Instant::now(),
             crumb: None,
             inline: false,
@@ -288,10 +296,11 @@ impl CrumbPopup {
         if self.max_scroll <= 0.0 {
             return None;
         }
-        let view = self.list.bottom - self.list.top;
+        let pad = super::explorer_view::POPUP_PAD;
+        let track = D2D_RECT_F { left: self.list.right - super::explorer_view::POPUP_GUTTER, top: self.list.top + pad, bottom: self.list.bottom - pad, ..self.list };
+        let view = track.bottom - track.top;
         let h = (view * view / (view + self.max_scroll)).max(24.0).min(view);
-        let track = D2D_RECT_F { left: self.list.right - super::explorer_view::POPUP_GUTTER, ..self.list };
-        Some((track, self.list.top + self.scroll / self.max_scroll * (view - h), h))
+        Some((track, track.top + self.scroll / self.max_scroll * (view - h), h))
     }
 }
 
@@ -3953,7 +3962,7 @@ impl App {
         // Kept in view.
         let row = super::explorer_view::popup_row();
         let view = (pp.list.bottom - pp.list.top).max(row);
-        let (top, bottom) = (i as f32 * row, i as f32 * row + row);
+        let (top, bottom) = (i as f32 * row, i as f32 * row + row + 2.0 * super::explorer_view::POPUP_PAD);
         if top < pp.scroll {
             pp.scroll = top;
             pp.glide = None;
@@ -4053,9 +4062,9 @@ impl App {
 
     pub(super) fn popup_thumb_move(&mut self, y: f32) {
         let Some(pp) = &mut self.explorer.path_edit else { return };
-        let (Some(held), Some((_, _, h))) = (pp.thumb_drag, pp.thumb()) else { return };
-        let travel = (pp.list.bottom - pp.list.top - h).max(1.0);
-        pp.scroll = ((y - held - pp.list.top) / travel).clamp(0.0, 1.0) * pp.max_scroll;
+        let (Some(held), Some((track, _, h))) = (pp.thumb_drag, pp.thumb()) else { return };
+        let travel = (track.bottom - track.top - h).max(1.0);
+        pp.scroll = ((y - held - track.top) / travel).clamp(0.0, 1.0) * pp.max_scroll;
         pp.glide = None;
         self.invalidate();
     }
@@ -4064,6 +4073,53 @@ impl App {
         if self.explorer.path_edit.as_mut().and_then(|pp| pp.thumb_drag.take()).is_some() {
             self.invalidate();
         }
+    }
+
+    /// The popup's bottom edge, dragged: how tall it gets, kept for the next one (`Settings::popup_height`).
+    pub(super) fn popup_edge_press(&mut self, y: f32) {
+        if let Some(pp) = &mut self.explorer.path_edit {
+            pp.edge_drag = Some((y, pp.list.bottom - pp.list.top, false));
+            pp.grow = None;
+        }
+    }
+
+    pub(super) fn popup_edge_move(&mut self, y: f32) {
+        let was = self.settings.popup_height;
+        let Some(pp) = &mut self.explorer.path_edit else { return };
+        let Some((from, h, moved)) = &mut pp.edge_drag else { return };
+        *moved |= (y - *from).abs() >= 2.0;
+        if !*moved {
+            return;
+        }
+        let view = super::explorer_view::popup_view;
+        let want = (*h + y - *from).clamp(view(3), pp.fit.max(view(3)));
+        // Pulled past a short folder's last row: that asks for no less than before.
+        let short = want >= view(pp.shown.len().max(1));
+        let old = if was > 0.0 { was } else { view(super::explorer_view::POPUP_ROWS) };
+        self.settings.popup_height = if short { want.max(old) } else { want };
+        self.invalidate();
+    }
+
+    pub(super) fn popup_edge_up(&mut self) {
+        if let Some((_, _, moved)) = self.explorer.path_edit.as_mut().and_then(|pp| pp.edge_drag.take()) {
+            if moved {
+                self.settings.popup_height = self.settings.popup_height.round();
+                crate::settings::save(&self.settings);
+            }
+            self.invalidate();
+        }
+    }
+
+    /// A double-click on the edge: the default height again, gliding there.
+    pub(super) fn popup_edge_reset(&mut self) {
+        if let Some(pp) = &mut self.explorer.path_edit {
+            pp.grow = Some((Instant::now(), pp.list.bottom - pp.list.top));
+        }
+        if self.settings.popup_height != 0.0 {
+            self.settings.popup_height = 0.0;
+            crate::settings::save(&self.settings);
+        }
+        self.invalidate();
     }
 
     pub(super) fn scroll_popup(&mut self, delta: f32) {
@@ -6768,6 +6824,7 @@ impl App {
                     | Hit::CrumbPopup
                     | Hit::CrumbPopupRow(_)
                     | Hit::CrumbPopupThumb
+                    | Hit::CrumbPopupEdge
                     | Hit::CrumbPopupUp
                     | Hit::CrumbPopupClose
                     | Hit::PathClear
@@ -6804,7 +6861,7 @@ impl App {
         let keep = match self.explorer.field {
             Some(EField::Filter) => matches!(h, Some(Hit::ExplorerFilter | Hit::ExplorerFilterClear | Hit::ExplorerFilterMenu | Hit::FilterPop | Hit::FilterPopRow(_) | Hit::FilterPopForget(_))),
             Some(EField::Rename) => h == Some(Hit::ExplorerRename),
-            Some(EField::Path) => matches!(h, Some(Hit::ExplorerPath | Hit::CrumbPopup | Hit::CrumbPopupRow(_) | Hit::CrumbPopupThumb | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::PathClear)),
+            Some(EField::Path) => matches!(h, Some(Hit::ExplorerPath | Hit::CrumbPopup | Hit::CrumbPopupRow(_) | Hit::CrumbPopupThumb | Hit::CrumbPopupEdge | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::PathClear)),
             None => true,
         };
         if !keep {

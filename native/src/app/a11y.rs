@@ -409,6 +409,7 @@ impl App {
             | Hit::CrumbArea
             | Hit::CrumbPopup
             | Hit::CrumbPopupThumb
+            | Hit::CrumbPopupEdge
             | Hit::FilterPop
             | Hit::ColEdge(_)
             | Hit::ColumnPane(_)

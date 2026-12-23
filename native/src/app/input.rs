@@ -511,6 +511,7 @@ impl App {
                     }
                     self.palette_thumb_move(y);
                     self.popup_thumb_move(y);
+                    self.popup_edge_move(y);
                     self.menu_pointer_moved(x, y);
                     self.menu_drag_move(y);
                     if self.info_card.drag.is_some() {
@@ -736,7 +737,7 @@ impl App {
                         Some(Hit::PreviewGrip) => if self.grip_across(None) { IDC_SIZEWE } else { IDC_SIZENS },
                         Some(Hit::OtherPreviewGrip(i)) => if self.grip_across(Some(i)) { IDC_SIZEWE } else { IDC_SIZENS },
                         Some(Hit::MenuEdge(..)) if self.menu_pointer_still() => IDC_ARROW,
-                        Some(Hit::StripGrip | Hit::MenuEdge(..)) => IDC_SIZENS,
+                        Some(Hit::StripGrip | Hit::MenuEdge(..) | Hit::CrumbPopupEdge) => IDC_SIZENS,
                         Some(Hit::EditCrop(0)) => IDC_SIZEALL,
                         Some(Hit::EditCrop(1 | 5)) => IDC_SIZENWSE,
                         Some(Hit::EditCrop(3 | 7)) => IDC_SIZENESW,
@@ -970,6 +971,7 @@ impl App {
                         Some(Hit::ColumnHScroll) => self.hthumb_press(x),
                         Some(Hit::ExplorerThumb) => self.thumb_press(y),
                         Some(Hit::CrumbPopupThumb) => self.popup_thumb_press(y),
+                        Some(Hit::CrumbPopupEdge) => self.popup_edge_press(y),
                         Some(Hit::SidebarGrip) => self.sidebar_grip_press(x),
                         Some(Hit::FlyoutGrip) => self.fly_grip_press(x),
                         Some(Hit::PreviewGrip) => self.preview_grip_down(x, y),
@@ -1077,6 +1079,7 @@ impl App {
                     self.palette_edge_up();
                     self.palette_thumb_up();
                     self.popup_thumb_up();
+                    self.popup_edge_up();
                     self.menu_drag_release();
                     self.info_grip_release();
                     self.strip_grip_release();
@@ -1497,6 +1500,10 @@ impl App {
                             self.menu_edge_reset(sub, top);
                             return Some(LRESULT(0));
                         }
+                        Some(Hit::CrumbPopupEdge) => {
+                            self.popup_edge_reset();
+                            return Some(LRESULT(0));
+                        }
                         _ => {}
                     }
                     // The filter menu's search box: a word picked.
@@ -1664,6 +1671,7 @@ impl App {
                     self.strip_grip_release();
                     self.explorer_grip_release();
                     self.page_thumb_release();
+                    self.popup_edge_up();
                     self.menu_drag_release();
                     None
                 }
@@ -1742,7 +1750,7 @@ impl App {
                         self.scroll_strip(roll);
                         return Some(LRESULT(0));
                     }
-                    if matches!(self.hit(x, y), Some(Hit::CrumbPopup | Hit::CrumbPopupRow(_) | Hit::CrumbPopupThumb | Hit::ExplorerPath)) {
+                    if matches!(self.hit(x, y), Some(Hit::CrumbPopup | Hit::CrumbPopupRow(_) | Hit::CrumbPopupThumb | Hit::CrumbPopupEdge | Hit::ExplorerPath)) {
                         self.scroll_popup(roll);
                         return Some(LRESULT(0));
                     }
