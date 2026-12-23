@@ -423,7 +423,7 @@ impl App {
         // The filter's text starts after its search glyph, inside its box; the path's after its folder.
         Some(match h {
             Hit::ExplorerFilter => super::explorer_view::filter_text_rect(r),
-            Hit::ExplorerPath => super::explorer_view::path_text_rect(r),
+            Hit::ExplorerPath if !self.explorer.path_edit.as_ref().is_some_and(|p| p.inline) => super::explorer_view::path_text_rect(r),
             _ => r,
         })
     }

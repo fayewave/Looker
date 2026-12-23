@@ -1333,21 +1333,35 @@ impl TextField {
         self.draw_text(g, r, t, focused, clear)
     }
 
-    /// The text, selection, caret and clear button without the box (for a box drawn by the caller, with an
-    /// icon in it, say). Returns the caret rect when focused.
-    pub fn draw_text(&mut self, g: &Gfx, r: D2D_RECT_F, t: &Theme, focused: bool, clear: Option<(D2D_RECT_F, State)>) -> Option<D2D_RECT_F> {
-        let tr = Self::text_rect(r, clear.is_some());
-        let Some(layout) = g.layout(self.edit.units(), self.font(g), r.bottom - r.top) else { return None };
+    /// Scrolls so the caret is in view in `tr`, and never further than the text needs. Returns the caret's x in the text.
+    fn keep_caret_in(&mut self, g: &Gfx, layout: &windows::Win32::Graphics::DirectWrite::IDWriteTextLayout, tr: D2D_RECT_F) -> f32 {
         let width = tr.right - tr.left;
-        let (cx, _, _) = g.caret_at(&layout, self.edit.caret());
-        // Keep the caret in view, and never scroll further than the text needs.
+        let (cx, _, _) = g.caret_at(layout, self.edit.caret());
         if cx - self.scroll > width - 2.0 {
             self.scroll = cx - width + 2.0;
         }
         if cx - self.scroll < 0.0 {
             self.scroll = cx;
         }
-        self.scroll = self.scroll.min((g.layout_width(&layout) - width + 2.0).max(0.0)).max(0.0);
+        self.scroll = self.scroll.min((g.layout_width(layout) - width + 2.0).max(0.0)).max(0.0);
+        cx
+    }
+
+    /// Where the text would start if it were drawn in `r`, and the room it's clipped to (the breadcrumbs glide there).
+    pub fn place_text(&mut self, g: &Gfx, r: D2D_RECT_F, with_clear: bool) -> (f32, D2D_RECT_F) {
+        let tr = Self::text_rect(r, with_clear);
+        if let Some(layout) = g.layout(self.edit.units(), self.font(g), r.bottom - r.top) {
+            self.keep_caret_in(g, &layout, tr);
+        }
+        (tr.left - self.scroll, tr)
+    }
+
+    /// The text, selection, caret and clear button without the box (for a box drawn by the caller, with an
+    /// icon in it, say). Returns the caret rect when focused.
+    pub fn draw_text(&mut self, g: &Gfx, r: D2D_RECT_F, t: &Theme, focused: bool, clear: Option<(D2D_RECT_F, State)>) -> Option<D2D_RECT_F> {
+        let tr = Self::text_rect(r, clear.is_some());
+        let layout = g.layout(self.edit.units(), self.font(g), r.bottom - r.top)?;
+        let cx = self.keep_caret_in(g, &layout, tr);
 
         g.push_clip(tr);
         let x0 = tr.left - self.scroll;

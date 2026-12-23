@@ -1477,6 +1477,44 @@ pub fn crumbs(place: &Place) -> Vec<Place> {
     out
 }
 
+/// What the breadcrumbs' text box says for `place`: a folder's path, else its name.
+pub fn box_text(place: &Place) -> String {
+    match place {
+        Place::Folder(p) => {
+            let s = p.to_string_lossy();
+            let cut = s.trim_end_matches('\\');
+            // (A drive keeps its backslash: `C:` alone is wherever a program last was on it.)
+            if cut.ends_with(':') { format!("{cut}\\") } else { cut.to_string() }
+        }
+        other => other.name(),
+    }
+}
+
+/// Which UTF-16 units of `box_text` each of `crumbs` is (None: it isn't in the path, as This PC).
+pub fn box_parts(place: &Place, crumbs: &[Place]) -> Vec<Option<(usize, usize)>> {
+    let text = box_text(place);
+    let mut from = 0;
+    crumbs
+        .iter()
+        .enumerate()
+        .map(|(i, c)| match (place, c) {
+            (Place::Folder(_), Place::Folder(p)) => {
+                let s = p.to_string_lossy();
+                let head = s.trim_end_matches('\\');
+                if !text.starts_with(head) {
+                    return None;
+                }
+                let end = head.encode_utf16().count();
+                let part = (from, end);
+                from = end + 1;
+                (part.0 < part.1).then_some(part)
+            }
+            (Place::Folder(_), _) => None,
+            _ => (i + 1 == crumbs.len()).then(|| (0, text.encode_utf16().count())),
+        })
+        .collect()
+}
+
 /// Every place listed, oldest first; Back and Forward walk it like a browser's.
 #[derive(Default)]
 pub struct History {
@@ -2459,6 +2497,21 @@ fn changed_folders(buf: &[u64], got: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crumbs_find_their_part_of_the_path() {
+        let parts = |p: &str| {
+            let place = Place::Folder(p.into());
+            let text: Vec<u16> = box_text(&place).encode_utf16().collect();
+            box_parts(&place, &crumbs(&place)).into_iter().map(|r| r.map(|(a, b)| String::from_utf16(&text[a..b]).unwrap())).collect::<Vec<_>>()
+        };
+        let some = |v: &[&str]| std::iter::once(None).chain(v.iter().map(|s| Some(s.to_string()))).collect::<Vec<_>>();
+        assert_eq!(parts(r"C:\Users\Zo\u{eb}\Pictures".replace(r"\u{eb}", "\u{eb}").as_str()), some(&["C:", "Users", "Zo\u{eb}", "Pictures"]));
+        assert_eq!(parts(r"C:\"), some(&["C:"]));
+        assert_eq!(box_text(&Place::Folder(r"C:\".into())), r"C:\");
+        assert_eq!(parts(r"\\server\share\a"), some(&[r"\\server", "share", "a"]));
+        assert_eq!(box_parts(&Place::Computer, &crumbs(&Place::Computer)), vec![Some((0, COMPUTER_NAME.len()))]);
+    }
 
     #[test]
     fn back_to_the_default_look() {

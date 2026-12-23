@@ -32,6 +32,8 @@ pub(super) const NAV_ROWS: f32 = CRUMB_TOP + NAV + CRUMB_FOOT + BAR_H;
 /// The room over and under the crumbs' row (were 6 and 4, "a tad larger").
 const CRUMB_TOP: f32 = 9.0;
 const CRUMB_FOOT: f32 = 7.0;
+/// How much taller than the crumbs' row their text box is, over and under it ("larger").
+const CRUMB_BOX_GROW: f32 = 3.0;
 /// The tab strip's height (VEIL Transient's).
 const STRIP_H: f32 = super::tabstrip::STRIP_H;
 /// The sidebar column's width range (its width is the user's, `Settings::sidebar_width`).
@@ -632,7 +634,8 @@ impl App {
             let r = D2D_RECT_F { bottom: (strip_bottom + WASH_BELOW).min(main.bottom), ..main };
             g.fill_vgradient(r, &[(0.0, gfx::rgba(t.accent, foot)), (1.0, gfx::rgba(t.accent, 0.0))]);
         }
-        let top = self.draw_nav(g, main);
+        let (top, gliding) = self.draw_nav(g, main);
+        moving |= gliding;
         let body = self.beside_band(D2D_RECT_F { top, ..main });
         self.explorer.grid = None;
         g.push_clip(body);
@@ -792,7 +795,7 @@ impl App {
     /// The buttons above the list, and the crumbs: back, forward, up, refresh, history, then the crumbs along the top row;
     /// the command bar and the filter on the row under it (the crumbs had a row of their own). The
     /// Inspector's button is by the counts bar (`draw_inspector_bar`). As tall as `PANE_HEAD` says, with the tabs.
-    fn draw_nav(&mut self, g: &Gfx, main: D2D_RECT_F) -> f32 {
+    fn draw_nav(&mut self, g: &Gfx, main: D2D_RECT_F) -> (f32, bool) {
         let t = theme::t();
         let y = main.top + CRUMB_TOP;
         let can_up = self.explorer.place.as_ref().and_then(Place::parent).is_some();
@@ -817,10 +820,7 @@ impl App {
         let (cx0, cx1) = (hist.right + 6.0, main.right - 8.0);
         let crumbs = rect(cx0, y, (cx1 - cx0).max(0.0), NAV);
         self.hits.add(Hit::CrumbArea, crumbs);
-        // Its empty space hovered: the row lights, and the last crumb with it.
-        let area = self.state(Hit::CrumbArea, true).hover;
-        ui::crumb_area_frame(g, D2D_RECT_F { top: crumbs.top + 2.0, bottom: crumbs.bottom - 2.0, ..crumbs }, area);
-        self.draw_crumbs(g, crumbs.left, crumbs.right, crumbs.top, NAV);
+        let gliding = self.draw_crumbs(g, crumbs);
         // The row under them, from the right: the grouping, the layout. (Bookmarks and places are the sidebar's,
         // always there now; the browse mode button went, 2026-11-16: B, Ctrl+B and pulling the card's edge still
         // switch.)
@@ -878,7 +878,7 @@ impl App {
         }
         self.draw_filter_box(g, search, open);
         let _ = t;
-        cmd_bar.bottom + 4.0
+        (cmd_bar.bottom + 4.0, gliding)
     }
 
     /// The command bar's room (its buttons' row at `y`): the file commands in a bar of their own, as many as fit, then
@@ -964,15 +964,18 @@ impl App {
         g.copy_blend(|| ui::stroke(g, bar, BAR_R, ui::glass_line(t.divider)));
     }
 
-    /// Crumbs from `x0` to `x1`: ancestors are links, the last one (where you are) is plain; clicking it edits
-    /// the path. The chevrons between them open a crumb's folders. When they don't fit, the leading ones fold
-    /// into "…", which opens a menu of them.
-    fn draw_crumbs(&mut self, g: &Gfx, x0: f32, x1: f32, y: f32, h: f32) {
+    /// The breadcrumbs in `area`: where you are is the last one. All of it is one target: a click turns it into a text
+    /// box with the path in it, each name gliding to its place in the path, and back when the box closes.
+    ///  A right-click on a crumb or a chevron opens that folder's popup. When they don't fit, the leading ones
+    /// fold into "…", whose right-click menu has them. Returns whether it's still moving.
+    fn draw_crumbs(&mut self, g: &Gfx, area: D2D_RECT_F) -> bool {
         let Some(place) = self.explorer.place.clone() else {
             self.explorer.hidden_crumbs.clear();
-            return;
+            return false;
         };
         let t = theme::t();
+        let (x0, x1, y, h) = (area.left, area.right, area.top, area.bottom - area.top);
+        let fr = D2D_RECT_F { top: area.top + 2.0, bottom: area.bottom - 2.0, ..area };
         let all = explorer::crumbs(&place);
         const PAD: f32 = 6.0;
         const CHEVRON: f32 = 16.0;
@@ -994,48 +997,221 @@ impl App {
             from += 1;
         }
         self.explorer.hidden_crumbs = all[..from].to_vec();
-        let mut x = x0;
-        if from > 0 {
-            let r = rect(x, y, more_w, h);
-            self.hits.add(Hit::CrumbMore, r);
-            let st = self.state(Hit::CrumbMore, true);
-            let open = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
-            let fg = ui::crumb_frame(g, D2D_RECT_F { top: r.top + 2.0, bottom: r.bottom - 2.0, ..r }, &st, open, rgb(t.label));
-            g.text(&wide("\u{2026}"), &g.fonts.body, r, fg, Align::Center);
-            x += more_w;
-            let cr = rect(x, y, CHEVRON, h);
-            g.text(&[0xE76C], &g.fonts.caption_icons, cr, rgb(t.placeholder), Align::Center);
-            x += CHEVRON;
-        }
+        // Each crumb's rect and name, those that show.
+        let mut x = x0 + if from > 0 { more_w + CHEVRON } else { 0.0 };
+        let mut laid: Vec<(D2D_RECT_F, String)> = Vec::new();
         for i in from..all.len() {
             let last = i + 1 == all.len();
             let w = if last { widths[i].min((x1 - x).max(0.0)) } else { widths[i] };
             // The last one squeezed by the row's end: shortened in the middle too, to what's left.
             let name = if last && w < widths[i] { middle_fit(g, &names[i], (w - 2.0 - 2.0 * PAD).max(0.0)) } else { names[i].clone() };
-            let r = rect(x, y, w, h);
-            let id = Hit::Crumb(i);
-            self.hits.add(id, r);
-            let mut st = self.state(id, true);
-            if last && self.hover == Some(Hit::CrumbArea) {
-                st.hover = 1.0;
+            laid.push((rect(x, y, w, h), name));
+            x += w + CHEVRON;
+        }
+
+        let open = self.explorer.path_edit.as_ref().is_some_and(|p| p.inline);
+        let now = std::time::Instant::now();
+        let b = &mut self.explorer.crumb_box;
+        b.k.set(if open { 1.0 } else { 0.0 }, now);
+        b.k.step(now);
+        let k = b.k.value(now).clamp(0.0, 1.0);
+        let moving = b.k.moving(now);
+
+        // The box: the highlight under the pointer grows into it.
+        let boxed = D2D_RECT_F { top: area.top - CRUMB_BOX_GROW, bottom: area.bottom + CRUMB_BOX_GROW, ..area };
+        let frame = D2D_RECT_F { top: fr.top + (boxed.top - fr.top) * k, bottom: fr.bottom + (boxed.bottom - fr.bottom) * k, ..area };
+        let radius = ui::R_SMALL + (ui::CONTROL_R - ui::R_SMALL) * k;
+        self.hits.add(Hit::CrumbArea, area);
+        let over = !open && matches!(self.hover, Some(Hit::CrumbArea | Hit::Crumb(_) | Hit::CrumbChevron(_) | Hit::CrumbMore));
+        let lit = self.fades.hover(Hit::CrumbArea, over);
+        ui::crumb_area_frame(g, frame, lit * (1.0 - k));
+        if k > 0.0 {
+            let fill = ui::field_fill(t, 0.0);
+            g.fill_round(frame, radius, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: fill.a * k, ..fill });
+            g.outline_round(frame, radius, gfx::rgba(t.accent, k), 1.25);
+        }
+        if open {
+            self.hits.add(Hit::ExplorerPath, boxed);
+            if let Some(pp) = &mut self.explorer.path_edit {
+                pp.anchor = boxed;
             }
-            let fill = D2D_RECT_F { top: r.top + 2.0, bottom: r.bottom - 2.0, ..r };
-            let is_target = false;
-            let open = self.explorer.path_edit.as_ref().is_some_and(|p| p.crumb == Some(i));
-            let colour = ui::crumb_frame(g, fill, &st, is_target || open, if last { rgb(t.text) } else { rgb(t.label) });
-            g.text(&wide(&name), &g.fonts.body, r, colour, Align::Center);
-            x += w;
-            if !last {
-                let cr = rect(x, y + 4.0, CHEVRON, h - 8.0);
-                let cid = Hit::CrumbChevron(i);
-                self.hits.add(cid, cr);
-                let st = self.state(cid, true);
-                let open = self.explorer.path_edit.as_ref().is_some_and(|p| p.crumb == Some(i + 1));
-                let fg = ui::crumb_frame(g, cr, &st, false, rgb(t.placeholder));
-                g.text(&[if open { 0xE70D } else { 0xE76C }], &g.fonts.caption_icons, cr, fg, Align::Center);
-                x += CHEVRON;
+        } else {
+            if from > 0 {
+                self.hits.add(Hit::CrumbMore, rect(x0, y, more_w, h));
+            }
+            for (j, (r, _)) in laid.iter().enumerate() {
+                self.hits.add(Hit::Crumb(from + j), *r);
+                if from + j + 1 < all.len() {
+                    self.hits.add(Hit::CrumbChevron(from + j), rect(r.right, y + 4.0, CHEVRON, h - 8.0));
+                }
             }
         }
+
+        // The box's text, settled or being typed in.
+        let typing = self.explorer.path_edit.as_ref().is_some_and(|p| p.inline && p.edited);
+        if open {
+            let focused = self.explorer.field == Some(EField::Path);
+            let empty = self.explorer.path_edit.as_ref().is_none_or(|p| p.field.edit.units().is_empty());
+            let clear = (!empty).then(|| {
+                let cr = ui::TextField::clear_rect(boxed);
+                self.hits.add(Hit::PathClear, cr);
+                (cr, self.state(Hit::PathClear, true))
+            });
+            let e = &mut self.explorer;
+            let Some(pp) = e.path_edit.as_mut() else { return moving };
+            let (tx, _) = pp.field.place_text(g, boxed, clear.is_some());
+            let (a, z) = pp.field.edit.selection();
+            e.crumb_box.dx = tx - area.left;
+            e.crumb_box.selected = a != z && z - a == pp.field.edit.units().len();
+            e.crumb_box.text = pp.field.edit.units().to_vec();
+            if !moving || typing {
+                let caret = pp.field.draw_text(g, boxed, t, focused, clear);
+                if focused {
+                    self.caret_rect = caret;
+                }
+                return moving;
+            }
+        }
+
+        if k <= 0.0 {
+            if from > 0 {
+                let r = rect(x0, y, more_w, h);
+                let st = self.state(Hit::CrumbMore, true);
+                let fg = if matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _))) { ui::crumb_frame(g, D2D_RECT_F { top: fr.top, bottom: fr.bottom, ..r }, &st, true, rgb(t.label)) } else { ui::link_color(st.hover) };
+                g.text(&wide("\u{2026}"), &g.fonts.body, r, fg, Align::Center);
+                g.text(&[0xE76C], &g.fonts.caption_icons, rect(x0 + more_w, y, CHEVRON, h), rgb(t.placeholder), Align::Center);
+            }
+            let popup = self.explorer.path_edit.as_ref().and_then(|p| p.crumb);
+            for (j, (r, name)) in laid.iter().enumerate() {
+                let i = from + j;
+                let last = i + 1 == all.len();
+                let st = self.state(Hit::Crumb(i), true);
+                // The one whose popup is open is lit; the one under the pointer brightens, for a right-click.
+                let fg = if popup == Some(i) { ui::crumb_frame(g, D2D_RECT_F { top: fr.top, bottom: fr.bottom, ..*r }, &st, true, rgb(t.text)) } else if last { rgb(t.text) } else { ui::link_color(st.hover) };
+                g.text(&wide(name), &g.fonts.body, *r, fg, Align::Center);
+                if !last {
+                    let glyph = if popup == Some(i + 1) { 0xE70D } else { 0xE76C };
+                    g.text(&[glyph], &g.fonts.caption_icons, rect(r.right, y, CHEVRON, h), rgb(t.placeholder), Align::Center);
+                }
+            }
+            return moving;
+        }
+
+        let hovered: Vec<f32> = (0..all.len()).map(|i| if open { 0.0 } else { self.state(Hit::Crumb(i), true).hover }).collect();
+        // On the way: every name between its crumb and its place in the path, the chevrons turning into backslashes.
+        let b = &self.explorer.crumb_box;
+        let (was, tx, selected) = (b.text.clone(), area.left + b.dx, b.selected);
+        // Closed on another text than where you are now (typed over, or gone elsewhere): the folders both have glide as
+        // ever; with none in common the text gives way to the crumbs.
+        let here = wide(&explorer::box_text(&place));
+        let common = was.iter().zip(&here).take_while(|(a, b)| a == b).count();
+        let same = was == here || (matches!(place, Place::Folder(_)) && here[..common].contains(&(b'\\' as u16)));
+        let left_over = if same && common == here.len() { was[common..].to_vec() } else { Vec::new() };
+        let units = if same { here } else { was };
+        let ink = |c: u32, a: f32| gfx::rgba(c, a.clamp(0.0, 1.0));
+        let lerp = |a: f32, b: f32| a + (b - a) * k;
+        let Some(full) = g.layout(&units, &g.fonts.body, h) else { return moving };
+        let clip = D2D_RECT_F { left: lerp(area.left, area.left + ui::FIELD_PAD), right: lerp(area.right, area.right - 28.0), ..frame };
+        let clear = ui::TextField::clear_rect(boxed);
+        g.text(&[0xE894], &g.fonts.small_icons, clear, ink(t.label, k * k), Align::Center);
+        g.push_clip(clip);
+        let parts = if same { explorer::box_parts(&place, &all) } else { vec![None; all.len()] };
+        let piece = |s: &[u16], x: f32, c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F| {
+            if c.a > 0.004 && !s.is_empty() {
+                if let Some(l) = g.layout(s, &g.fonts.body, h) {
+                    g.draw_layout(&l, x, y, c);
+                }
+            }
+        };
+        let at = |u: usize| tx + g.caret_at(&full, u.min(units.len())).0;
+        if !same {
+            piece(&units, tx, ink(t.text, k * 1.4 - 0.4));
+        }
+        piece(&left_over, at(units.len()), ink(t.text, k * 2.0 - 1.0));
+        let gone = if same { (1.0 - k) * (1.0 - k) } else { 1.0 - k * 1.4 };
+        let more_x = x0 + PAD + 1.0;
+        // Where each name in the path starts out, as a crumb: its own letters in the crumb's name ("C:" in "Local Disk (C:)").
+        let text_x = |j: usize| {
+            let (r, name) = &laid[j];
+            r.left + (r.right - r.left - g.measure(&wide(name), &g.fonts.body)) / 2.0
+        };
+        let split = |i: usize| -> Option<(String, String, f32)> {
+            let (a, z) = parts[i]?;
+            let j = i.checked_sub(from)?;
+            let word = String::from_utf16_lossy(&units[a..z]);
+            let (head, tail) = laid[j].1.split_once(word.as_str())?;
+            Some((head.to_string(), tail.to_string(), text_x(j) + g.measure(&wide(head), &g.fonts.body)))
+        };
+        let shown_start = |i: usize| split(i).map(|s| s.2).or_else(|| i.checked_sub(from).map(text_x));
+        // The folded ones are already spaced as in the path, just left of the first that shows: they slide in with it
+        // (from the "…" itself they came out piled on each other).
+        let lead = parts.get(from).copied().flatten().zip(shown_start(from)).map_or(0.0, |((a, _), x)| x - at(a));
+        let start = |i: usize| shown_start(i).unwrap_or_else(|| parts[i].map_or(more_x, |(a, _)| at(a) + lead));
+        if selected && same {
+            let first = parts.iter().position(Option::is_some);
+            if let (Some(i), Some((a, _)), Some((la, _))) = (first, first.and_then(|i| parts[i]), parts.last().copied().flatten()) {
+                let last = parts.len() - 1;
+                let right = lerp(start(last), at(la)) + at(units.len()) - at(la);
+                let left = lerp(start(i), at(a));
+                let area_k = k * k * if t.dark { 0.75 } else { 0.35 };
+                g.fill(D2D_RECT_F { left, right, top: frame.top + 3.0 * k, bottom: frame.bottom - 3.0 * k }, gfx::rgba(t.accent, area_k));
+            }
+        }
+        // How far the first name in the path has gone: what isn't in it leaves along with it.
+        let shift = parts.iter().enumerate().find_map(|(i, p)| p.map(|(a, _)| (at(a) - start(i)) * k)).unwrap_or(0.0);
+        let unfolded = crate::motion::smooth((k - 0.35) / 0.65);
+        if from > 0 {
+            let dx = if same { -lead * k } else { 0.0 };
+            let a = if same { 1.0 - k * 2.5 } else { gone };
+            piece(&wide("\u{2026}"), more_x + dx, ink(t.label, a));
+            g.text(&[0xE76C], &g.fonts.caption_icons, rect(x0 + more_w + dx, y, CHEVRON, h), ink(t.placeholder, a), Align::Center);
+        }
+        for i in 0..all.len() {
+            let last = i + 1 == all.len();
+            let base = if last { t.text } else { t.label };
+            let shown = i.checked_sub(from);
+            let mut moved = shift;
+            if let Some((a, z)) = parts[i] {
+                let word = &units[a..z];
+                let (sx, dx) = (start(i), at(a));
+                let nx = lerp(sx, dx);
+                moved = nx - sx;
+                let c = ui::link_color(if last { 1.0 } else { k.max(hovered[i]) });
+                // A drive's crumb has the path's backslash already.
+                let own_slash = split(i).is_some_and(|(_, tail, _)| tail == "\\");
+                match (split(i), shown) {
+                    (Some((head, tail, _)), _) => {
+                        let hw = g.measure(&wide(&head), &g.fonts.body);
+                        piece(&wide(&head), nx - hw, ink(base, gone));
+                        piece(word, nx, c);
+                        piece(&wide(&tail), nx + at(z) - dx, if own_slash { c } else { ink(base, gone) });
+                    }
+                    // Shortened as a crumb: the one fades into the other as they go.
+                    (None, Some(j)) => {
+                        piece(&wide(&laid[j].1), nx, ink(base, 1.0 - k * 1.5));
+                        piece(word, nx, ink(t.text, k * 1.5 - 0.5));
+                    }
+                    // Folded away: out of the "…".
+                    (None, None) => piece(word, nx, ink(t.text, unfolded)),
+                }
+                // Its backslash, from where its chevron is.
+                let end = z + 1;
+                if end <= units.len() && !own_slash {
+                    let slash = nx + at(z) - dx;
+                    let crumb_x = shown.map(|j| laid[j].0.right + 5.0).filter(|_| !last);
+                    piece(&units[z..end], crumb_x.map_or(slash, |x| lerp(x, at(z))), ink(t.text, if shown.is_some() { k * k } else { unfolded }));
+                }
+            } else if let Some(j) = shown {
+                piece(&wide(&laid[j].1), text_x(j) + moved, ink(base, gone));
+            }
+            if let (Some(j), false) = (shown, last) {
+                let r = laid[j].0;
+                let dx = if let (Some((_, z)), true) = (parts[i], same) { lerp(0.0, at(z) - (r.right + 5.0)) } else { moved };
+                g.text(&[0xE76C], &g.fonts.caption_icons, rect(r.right + dx, y, CHEVRON, h), ink(t.placeholder, gone), Align::Center);
+            }
+        }
+        g.pop_clip();
+        moving
     }
 
     /// The name being changed, in `fr`: no box, the name's own row or cell with the selection and caret in it.
@@ -2527,31 +2703,10 @@ impl App {
         moving | self.draw_crumb_popup_at(g, None)
     }
 
-    /// The popup at `fade` (None: opening, from when it opened).
-    fn draw_crumb_popup_at(&mut self, g: &Gfx, fade: Option<f32>) -> bool {
-        let Some(pp) = &self.explorer.path_edit else { return false };
-        let e = fade.unwrap_or_else(|| crate::motion::popup(pp.opened));
+    /// The popup's top: the path box (a folder glyph, the text, a clear button), Up, close.
+    fn draw_popup_head(&mut self, g: &Gfx, panel: D2D_RECT_F, empty: bool, can_up: bool) {
         let raised = theme::raised();
-        let (ww, wh) = self.size_dip();
-        let n = pp.shown.len();
-        let anchor = pp.anchor;
-        let empty = pp.field.edit.units().is_empty();
-        let can_up = pp.listed.is_some();
-        let rows = n.clamp(1, POPUP_ROWS);
-        let w = 560.0f32.min(ww - 16.0);
-        // Room round the path box, and in it (28 tall, its text hugged the sides).
-        let head = PATH_BOX_H + 16.0;
-        let h = head + rows as f32 * popup_row() + 8.0 + 34.0;
-        let x = g.snap((anchor.left - 6.0).clamp(8.0, (ww - w - 8.0).max(8.0)));
-        let y = g.snap((anchor.bottom + 4.0).min(wh - h - 8.0).max(8.0));
-        let panel = rect(x, y, w, h);
-        self.hits.add(Hit::CrumbPopup, panel);
-        g.push_fade(e, 0.94 + 0.06 * e, x, y);
-        ui::shadow(g, panel, ui::R_SURFACE);
-        g.fill_round(panel, ui::R_SURFACE, rgb(raised.popup));
-        ui::stroke(g, panel, ui::R_SURFACE, rgb(raised.divider));
-
-        // The path box (a folder glyph, the text, a clear button), Up, close.
+        let (x, y) = (panel.left, panel.top);
         let close = rect(panel.right - 8.0 - 28.0, y + 8.0 + (PATH_BOX_H - 28.0) / 2.0, 28.0, 28.0);
         let up = rect(close.left - 2.0 - 28.0, close.top, 28.0, 28.0);
         let fr = rect(x + 8.0, y + 8.0, up.left - 8.0 - (x + 8.0), PATH_BOX_H);
@@ -2576,13 +2731,48 @@ impl App {
             let fg = ui::button_frame(g, r, ui::Kind::Subtle, &st);
             g.text(&[glyph], &g.fonts.body_icons, r, fg, Align::Center);
         }
-        let Some(pp) = self.explorer.path_edit.as_mut() else {
-            g.pop_fade();
+        if let Some(pp) = self.explorer.path_edit.as_mut() {
+            let caret = pp.field.draw_text(g, text_r, raised, focused, clear);
+            if focused {
+                self.caret_rect = caret;
+            }
+        }
+    }
+
+    /// The popup at `fade` (None: opening, from when it opened).
+    fn draw_crumb_popup_at(&mut self, g: &Gfx, fade: Option<f32>) -> bool {
+        let Some(pp) = &mut self.explorer.path_edit else { return false };
+        // The breadcrumbs' own text box (`draw_crumbs`) has just the list, once there's something typed for it.
+        if !pp.lists() {
+            pp.list_at = None;
             return false;
-        };
-        let caret = pp.field.draw_text(g, text_r, raised, focused, clear);
-        if focused {
-            self.caret_rect = caret;
+        }
+        let inline = pp.inline;
+        let since = if inline { *pp.list_at.get_or_insert_with(std::time::Instant::now) } else { pp.opened };
+        let e = fade.unwrap_or_else(|| crate::motion::popup(since));
+        let Some(pp) = &self.explorer.path_edit else { return false };
+        let raised = theme::raised();
+        let (ww, wh) = self.size_dip();
+        let n = pp.shown.len();
+        let anchor = pp.anchor;
+        let empty = pp.field.edit.units().is_empty();
+        let can_up = pp.listed.is_some();
+        let rows = n.clamp(1, POPUP_ROWS);
+        let w = 560.0f32.min(if inline { anchor.right - anchor.left } else { ww - 16.0 });
+        // Room round the path box, and in it (28 tall, its text hugged the sides).
+        let head = if inline { 6.0 } else { PATH_BOX_H + 16.0 };
+        let h = head + rows as f32 * popup_row() + if inline { 6.0 } else { 8.0 + 34.0 };
+        let x = g.snap((anchor.left - if inline { 0.0 } else { 6.0 }).clamp(8.0, (ww - w - 8.0).max(8.0)));
+        let y = g.snap((anchor.bottom + 4.0).min(wh - h - 8.0).max(8.0));
+        let panel = rect(x, y, w, h);
+        self.hits.add(Hit::CrumbPopup, panel);
+        g.push_fade(e, 0.94 + 0.06 * e, x, y);
+        ui::shadow(g, panel, ui::R_SURFACE);
+        g.fill_round(panel, ui::R_SURFACE, rgb(raised.popup));
+        ui::stroke(g, panel, ui::R_SURFACE, rgb(raised.divider));
+
+        if !inline {
+            self.draw_popup_head(g, panel, empty, can_up);
         }
 
         // The entries.
@@ -2599,7 +2789,7 @@ impl App {
         let row_w = list.right - list.left - if thumb.is_some() { POPUP_GUTTER } else { 0.0 };
         let items: Vec<(usize, PathBuf, bool, Option<shell_icons::Kind>)> =
             pp.shown.iter().enumerate().map(|(k, &i)| (k, pp.entries[i].0.clone(), pp.entries[i].1, pp.icons.get(i).cloned().flatten())).collect();
-        let pending = pp.entries.is_empty() && pp.listed.is_some();
+        let pending = pp.pending;
         g.push_clip(list);
         if items.is_empty() {
             let msg = if pending { "\u{2026}" } else { "Nothing here" };
@@ -2645,6 +2835,10 @@ impl App {
             ui::scroll_thumb(g, rect(track.right - ui::SCROLL_W, top, ui::SCROLL_W, h), lit);
         }
 
+        if inline {
+            g.pop_fade();
+            return e < 1.0 || gliding;
+        }
         // The keys, as chips.
         let fy = panel.bottom - 30.0;
         g.hline(panel.left, g.snap(fy - 4.0), w, rgb(raised.divider));

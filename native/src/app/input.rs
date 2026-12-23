@@ -744,7 +744,7 @@ impl App {
                         Some(Hit::EditCrop(4 | 8)) => IDC_SIZEWE,
                         Some(Hit::EditStraighten | Hit::EditExposure | Hit::EditAdjust(_) | Hit::EditCurve) => IDC_HAND,
                         Some(Hit::SideHeader(_)) => IDC_SIZEALL,
-                        Some(Hit::DialogField | Hit::BatchField(_) | Hit::PaletteField | Hit::MenuField | Hit::FindBox | Hit::KeyFind | Hit::FileTypeBox | Hit::ExplorerFilter | Hit::ExplorerRename | Hit::ExplorerPath | Hit::TextView | Hit::TextField(_) | Hit::InfoField) => IDC_IBEAM,
+                        Some(Hit::DialogField | Hit::BatchField(_) | Hit::PaletteField | Hit::MenuField | Hit::FindBox | Hit::KeyFind | Hit::FileTypeBox | Hit::ExplorerFilter | Hit::ExplorerRename | Hit::ExplorerPath | Hit::Crumb(_) | Hit::CrumbMore | Hit::CrumbChevron(_) | Hit::CrumbArea | Hit::TextView | Hit::TextField(_) | Hit::InfoField) => IDC_IBEAM,
                         Some(Hit::Tool(t)) if self.tool_enabled(t) => IDC_HAND,
                         _ if self.text_size_drag.is_some() || self.ui_scale_drag.is_some() || self.spacing_drag.is_some() || self.slide_drag.is_some() || self.volume_step_drag.is_some() || self.scroll_step_drag.is_some() => IDC_SIZEWE,
                         Some(Hit::TextSizeStep(2) | Hit::UiScaleStep(2) | Hit::SpacingStep(2) | Hit::SlideStep(2) | Hit::VolumeStep(2) | Hit::ScrollStep(_, 2) | Hit::StyleStep(_, 2)) => IDC_SIZEWE,
@@ -816,8 +816,6 @@ impl App {
                             | Hit::ExplorerBack
                             | Hit::ExplorerSignIn
                             | Hit::ExplorerForward
-                            | Hit::Crumb(_)
-                            | Hit::CrumbMore
                             | Hit::StripCell(_)
                             | Hit::ExplorerUp
                             | Hit::ExplorerRefresh
@@ -829,7 +827,6 @@ impl App {
                             | Hit::ExplorerCommand(_)
                             | Hit::TitleLogo
                             | Hit::SideSettings
-                            | Hit::CrumbChevron(_)
                             | Hit::ColHeader(_)
                             | Hit::ExplorerFilterClear
                             | Hit::ExplorerFilterMenu
@@ -1160,20 +1157,11 @@ impl App {
                             Some(Hit::TitleLogo) => self.logo_menu(r.unwrap_or_default()),
                             Some(Hit::SideSettings) => self.run_action(menus::Action::OpenSettings),
                             Some(Hit::RailIcon(s)) => self.rail_click(s),
-                            Some(h @ Hit::CrumbChevron(i)) => {
-                                if !self.popup_toggled_off(h) {
-                                    self.crumb_popup(i + 1, r.unwrap_or_default());
-                                }
-                            }
                             Some(Hit::CrumbPopupRow(i)) => self.popup_pick(i),
                             Some(Hit::CrumbPopupUp) => self.popup_up(),
                             Some(Hit::CrumbPopupClose) => self.close_popup(),
                             Some(Hit::PathClear) => self.popup_clear(),
-                            Some(Hit::CrumbArea) => {
-                                if !self.popup_toggled_off(Hit::CrumbArea) {
-                                    self.explorer_edit_path();
-                                }
-                            }
+                            Some(Hit::CrumbArea | Hit::CrumbChevron(_) | Hit::CrumbMore) => self.explorer_edit_path(),
                             Some(Hit::ColHeader(c)) => self.header_click(c as usize),
                             Some(Hit::FilterPopRow(i)) => self.filter_pop_pick(i),
                             Some(Hit::FilterPopForget(i)) => self.filter_pop_forget(i),
@@ -1228,12 +1216,7 @@ impl App {
                             Some(Hit::ExplorerBack) => self.explorer_back(),
                             Some(Hit::ExplorerSignIn) => self.explorer_sign_in(),
                             Some(Hit::ExplorerForward) => self.explorer_forward(),
-                            Some(Hit::Crumb(i)) => {
-                                if !self.popup_toggled_off(Hit::Crumb(i)) {
-                                    self.crumb_click(i);
-                                }
-                            }
-                            Some(Hit::CrumbMore) => self.open_crumb_menu(),
+                            Some(Hit::Crumb(i)) => self.crumb_click(i),
                             Some(Hit::PageClose) => self.close_page(),
                             Some(Hit::PageNav(i)) => self.page_section(i as usize),
                             Some(Hit::FindClear) => self.find_clear(),
@@ -1472,6 +1455,15 @@ impl App {
                             self.close_menu();
                             let r = self.hits.rect_of(Hit::Crumb(i)).unwrap_or_default();
                             self.crumb_popup(i, r);
+                        }
+                        Some(Hit::CrumbChevron(i)) => {
+                            self.close_menu();
+                            let r = self.hits.rect_of(Hit::CrumbChevron(i)).unwrap_or_default();
+                            self.crumb_popup(i + 1, r);
+                        }
+                        Some(Hit::CrumbMore) => {
+                            self.close_menu();
+                            self.open_crumb_menu();
                         }
                         Some(Hit::Viewport | Hit::MenuSurface | Hit::MenuItem(_) | Hit::MenuField | Hit::MenuEdge(..)) if self.viewer.current.is_some() || self.placeholder.is_some() => {
                             self.open_context_menu(x, y);
