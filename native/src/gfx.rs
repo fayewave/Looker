@@ -1925,6 +1925,12 @@ impl Gfx {
         self.cast_shadow(r, radius, opacity, DEEP);
     }
 
+    /// The shadow under a text box rising (`ui::lift`), `k` of the way: it drops as the box goes up.
+    pub fn lift_shadow(&self, r: D2D_RECT_F, radius: f32, opacity: f32, k: f32) {
+        let up = LIFT.drop * (1.0 - k);
+        self.cast_shadow(D2D_RECT_F { top: r.top - up, bottom: r.bottom - up, ..r }, radius, opacity, LIFT);
+    }
+
     fn cast_shadow(&self, r: D2D_RECT_F, radius: f32, opacity: f32, cast: Cast) -> bool {
         if opacity <= 0.0 {
             return true;
@@ -2379,6 +2385,19 @@ impl Gfx {
         let rad = (radius - h).max(0.0);
         let shape = self.shape(r, rad);
         self.paint(color, |b| shape.stroke(&self.dev.dc, b, width));
+    }
+
+    /// `outline_round` going from `top` to `rest` within the corners' height (a lit top edge).
+    pub fn outline_round_down(&self, r: D2D_RECT_F, radius: f32, top: D2D1_COLOR_F, rest: D2D1_COLOR_F, width: f32) {
+        let h = width / 2.0;
+        let r = D2D_RECT_F { left: r.left + h, top: r.top + h, right: r.right - h, bottom: r.bottom - h };
+        let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: top }, D2D1_GRADIENT_STOP { position: 1.0, color: rest }];
+        let Some(coll) = self.gradient(&stops) else { return };
+        let at = |y: f32| windows_numerics::Vector2 { X: r.left, Y: y };
+        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: at(r.top), endPoint: at(r.top + radius.max(1.0)) };
+        if let Ok(b) = unsafe { self.dev.dc.CreateLinearGradientBrush(&props, None, &coll) } {
+            self.shape(r, (radius - h).max(0.0)).stroke(&self.dev.dc, &b, width);
+        }
     }
 
     /// One device pixel, in DIPs: for hairlines that stay crisp at any scale.
@@ -3639,6 +3658,8 @@ struct Cast {
 const SOFT: Cast = Cast { sigma: 2.6, drop: 2.0, dark: 0.30, cut: false };
 /// The popups over a dimmed window.
 const DEEP: Cast = Cast { sigma: 24.0, drop: 12.0, dark: 1.0, cut: true };
+/// A text box with the keys.
+const LIFT: Cast = Cast { sigma: 5.0, drop: 3.0, dark: 0.45, cut: true };
 /// The most pixels a shadow's blur is worked out at (above the soft one's at 300 %).
 const MAX_SIGMA_PX: f32 = 8.0;
 

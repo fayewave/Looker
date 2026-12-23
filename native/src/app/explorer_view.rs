@@ -21,12 +21,6 @@ use crate::shell_icons;
 
 pub(super) fn row_h() -> f32 { crate::gfx::row(26.0) }
 const NAV: f32 = 28.0;
-/// The filter box's outline flying in when typing starts the filter: how long (seconds), and how much bigger it
-/// starts on each side (DIPs across, down).
-const FILTER_FLY: f32 = 0.4;
-const FILTER_FLY_GROW: (f32, f32) = (40.0, 22.0);
-/// How far (s) the fly-in's trail runs behind its ring.
-const FILTER_TRAIL_LAG: f32 = 0.16;
 /// The nav rows' height under a pane's tab strip: the crumbs' row and the floating command bar (`draw_nav`).
 pub(super) const NAV_ROWS: f32 = CRUMB_TOP + NAV + CRUMB_FOOT + BAR_H;
 /// The room over and under the crumbs' row (were 6 and 4, "a tad larger").
@@ -561,8 +555,6 @@ impl App {
         if let Some(grip) = side_grip {
             self.hits.add(Hit::SidebarGrip, grip);
         }
-        // The filter's outline flying in (`draw_filter_box`): drawn with the overlays, past the window's edges.
-        moving |= self.filter_ring.is_some();
         g.pop_fade();
         g.pop_clip();
 
@@ -1020,13 +1012,12 @@ impl App {
 
         // The box: the highlight under the pointer becomes it.
         self.hits.add(Hit::CrumbArea, fr);
-        let over = !open && (self.hover == Some(Hit::CrumbArea) || self.hover == Some(Hit::Crumb(all.len() - 1)));
+        // (Kept lit under the box rising over it, or the row dims first.)
+        let over = open || self.hover == Some(Hit::CrumbArea) || self.hover == Some(Hit::Crumb(all.len() - 1));
         let lit = self.fades.hover(Hit::CrumbArea, over);
         ui::crumb_area_frame(g, fr, lit * (1.0 - k));
         if k > 0.0 {
-            let fill = ui::field_fill(t, 0.0);
-            g.fill_round(fr, ui::CONTROL_R, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: fill.a * k, ..fill });
-            g.outline_round(fr, ui::CONTROL_R, gfx::rgba(t.accent, k), 1.25);
+            ui::lift(g, fr, ui::CONTROL_R, t, k);
         }
         if open {
             self.hits.add(Hit::ExplorerPath, fr);
@@ -1158,7 +1149,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
                 let right = lerp(start(last), at(la)) + at(units.len()) - at(la);
                 let left = lerp(start(i), at(a));
                 let area_k = k * k * if t.dark { 0.75 } else { 0.35 };
-                g.fill(D2D_RECT_F { left, right, top: area.top + 3.0, bottom: area.bottom - 3.0 }, gfx::rgba(t.accent, area_k));
+                g.fill_round(D2D_RECT_F { left, right, top: area.top + 3.0, bottom: area.bottom - 3.0 }, ui::SELECT_R, gfx::rgba(t.accent, area_k));
             }
         }
         // How far the first name in the path has gone: what isn't in it leaves along with it.
@@ -1906,53 +1897,13 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         // Text in it but not the keys: the outline stays lit, so it's plain the list is filtered.
         let has_text = !self.explorer.filter.edit.units().is_empty();
         let active = self.fades.get(Hit::FilterActive, has_text && !focused);
-        // The command bar's own surface, shadow and edge beside it; the accent ring with the keys,
-        // fainter while it filters without them, and a ghost wash under the pointer.
-        ui::shadow_faded(g, fr, BAR_R, cmd_row_shadow());
-        ui::surface(g, fr, BAR_R, rgb(t.pane), theme::glass_pane());
-        g.copy_blend(|| ui::stroke(g, fr, BAR_R, ui::glass_line(t.divider)));
-        let wash = hover * (1.0 - lit) * 0.5;
-        if wash > 0.0 {
-            g.fill_round(fr, BAR_R, ui::ghost_fill(t, wash));
+        // Flat at rest, as every text box; up while it has the keys or filters without them, then with a faint accent edge.
+        let up = lit.max(active);
+        if up < 1.0 {
+            g.fill_round(fr, BAR_R, ui::field_fill(t, hover));
         }
-        // Typing in the list started it: the ring flies in from bigger instead of fading in where it is, leading the
-        // eye to the box. Always centred on the box: it's drawn with the overlays in a window of its
-        // own (app/menupopup.rs), so it runs over the other pane, the tabs and past the window's edges.
-        // Its clock starts with the first frame drawn, not the key: filtering a big folder can hold that frame up.
-        if self.explorer.filter_fly == Some(None) && focused {
-            self.explorer.filter_fly = Some(Some(std::time::Instant::now()));
-        }
-        // The trail's tail flies the same path `FILTER_TRAIL_LAG` behind the ring, so it lands too instead of vanishing;
-        //  the ring sits on the box until it has.
-        let fly = self.explorer.filter_fly.flatten().map(|at| at.elapsed().as_secs_f32()).filter(|s| *s < FILTER_FLY + FILTER_TRAIL_LAG && focused);
-        if fly.is_none() {
-            self.explorer.filter_fly = None;
-        }
-        if let Some(s) = fly {
-            let p = (s / FILTER_FLY).min(1.0);
-            let tail_p = ((s - FILTER_TRAIL_LAG) / FILTER_FLY).clamp(0.0, 1.0);
-            // The softer curve: quart had it nearly home in the first 80 ms, before the eye found it.
-            let at = |p: f32| {
-                let k = 1.0 - crate::motion::ease_out_soft(p);
-                let (gx, gy) = (FILTER_FLY_GROW.0 * k, FILTER_FLY_GROW.1 * k);
-                // Its corners rounder as it grows.
-                (D2D_RECT_F { left: fr.left - gx, top: fr.top - gy, right: fr.right + gx, bottom: fr.bottom + gy }, BAR_R + gy * 0.5)
-            };
-            let (ring, radius) = at(p);
-            let (tail, tail_radius) = at(tail_p);
-            let (start, _) = at(0.0);
-            // Lit almost at once (3.1.231.0's fade over the first 30 % hid it while it was still big). As it closes on
-            // the box it and its trail fade into the box's own outline, drawn as at rest all along under it, so
-            // nothing is left to vanish when the popup goes (3.1.243.0 dropped from the popup's full accent to the
-            // resting 0.6 in one frame).
-            let from = FILTER_FLY * 0.6;
-            let q = ((s - from) / (FILTER_FLY + FILTER_TRAIL_LAG - from)).clamp(0.0, 1.0);
-            let settle = 1.0 - q * q * (3.0 - 2.0 * q);
-            self.filter_ring = Some(super::FilterRing { ring, lit: (p / 0.08).min(1.0) * settle, radius, start, tail, tail_radius });
-            ui::field_ring(g, fr, BAR_R, lit.max(active * 0.6));
-        } else {
-            ui::field_ring(g, fr, BAR_R, lit.max(active * 0.6));
-        }
+        ui::lift(g, fr, BAR_R, t, up);
+        ui::field_ring(g, fr, BAR_R, active * (1.0 - lit) * 0.6);
         let h = fr.bottom - fr.top;
         if k > 0.005 {
             g.push_fade(k, 1.0, 0.0, 0.0);
@@ -2715,9 +2666,11 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         let fr = rect(x + 8.0, y + 8.0, up.left - 8.0 - (x + 8.0), PATH_BOX_H);
         self.hits.add(Hit::ExplorerPath, fr);
         let focused = self.explorer.field == Some(EField::Path);
-        g.fill_round(fr, ui::CONTROL_R, ui::field_fill(raised, 0.0));
-        if focused {
-            ui::field_line(g, fr, ui::CONTROL_R);
+        if let Some(pp) = self.explorer.path_edit.as_mut() {
+            // Its shadow stays on the panel.
+            g.push_clip(panel);
+            pp.field.draw_box(g, fr, ui::CONTROL_R, raised, focused, 0.0);
+            g.pop_clip();
         }
         // As far in from the box's side as it is from its top and bottom ("far to the left"); the rows'
         // icons and names line up under it and the path.

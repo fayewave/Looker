@@ -322,8 +322,9 @@ impl App {
             self.hits.add(Hit::FileTypeBox, bx);
         }
         let hov = self.state(Hit::FileTypeBox, open).hover;
-        g.fill_round(bx, ui::CONTROL_R, ui::field_fill(t, if focused { 0.0 } else { hov }));
-        ui::field_ring(g, bx, ui::CONTROL_R, if focused { 1.0 } else { 0.0 });
+        if let Some(p) = &mut self.page {
+            p.add_type.draw_box(g, bx, ui::CONTROL_R, t, focused, hov);
+        }
         let tr = rect(bx.left + 4.0, bx.top + 2.0, bx.right - bx.left - 8.0, 28.0);
         let mut empty = true;
         if let Some(p) = &mut self.page {

@@ -1538,8 +1538,9 @@ impl App {
                 self.hits.add(Hit::FindBox, bx);
             }
             let hov = self.state(Hit::FindBox, open).hover;
-            g.fill_round(bx, ui::CONTROL_R, ui::field_fill(t, if focused { 0.0 } else { hov }));
-            ui::field_ring(g, bx, ui::CONTROL_R, if focused { 1.0 } else { 0.0 });
+            if let Some(p) = &mut self.page {
+                p.find.draw_box(g, bx, ui::CONTROL_R, t, focused, hov);
+            }
             g.text(&[0xE721], &g.fonts.body_icons, rect(bx.left + 4.0, bx.top, 24.0, 32.0), rgb(t.icon), Align::Center);
             let empty = self.page.as_ref().is_none_or(|p| p.find.edit.units().is_empty());
             // 28 tall, as the explorer's filter text, so the caret is its height (16), not the box's.

@@ -987,20 +987,6 @@ fn format_local(local: &SYSTEMTIME) -> String {
     }
 }
 
-/// The filter's outline flying in, for one frame (`App::filter_ring`).
-#[derive(Clone, Copy)]
-pub(super) struct FilterRing {
-    /// Where the ring is, how lit and its corners' radius.
-    ring: D2D_RECT_F,
-    lit: f32,
-    radius: f32,
-    /// Where it set off from: the popup covers it all the way in.
-    start: D2D_RECT_F,
-    /// The trail's tail, following the ring's path a little behind it, and its radius.
-    tail: D2D_RECT_F,
-    tail_radius: f32,
-}
-
 pub struct App {
     hwnd: HWND,
     /// A Looker View window (multi.rs): only the viewer, with the explorer card beside the photo; no browse mode.
@@ -1039,9 +1025,6 @@ pub struct App {
 
     hits: ui::Hits<Hit>,
     fades: ui::Fades<Hit>,
-    /// The filter box's outline flying in from bigger, for this frame (`draw_filter_box`): where it is, how lit and
-    /// its corners' radius. Drawn with the overlays in a window of its own (`ring_popup`), past the window's edges.
-    filter_ring: Option<FilterRing>,
     menu: Option<(menus::MenuKind, ui::Menu<menus::Action>)>,
     /// Windows' own rows in the explorer's menus (`shellitems.rs`).
     shell: shellitems::ShellRows,
@@ -1052,9 +1035,6 @@ pub struct App {
     /// The menus' own window, so they can reach past this one's edges (app/menupopup.rs), and whether it failed.
     menu_popup: Option<menupopup::MenuPopup>,
     menu_popup_failed: bool,
-    /// The same for the filter's outline flying in (`filter_ring`), and whether it failed.
-    ring_popup: Option<menupopup::MenuPopup>,
-    ring_popup_failed: bool,
     /// The text editor's documents, one a tab (texttabs.rs, textview.rs).
     text: texttabs::TextDocs,
     /// The printer and paper last picked (Print, Page setup): the dialogs' DEVMODE and DEVNAMES.
@@ -2338,15 +2318,12 @@ fn open_window(o: Opening) -> Option<*mut App> {
             switch_fade: None,
             hits: ui::Hits::new(),
             fades: ui::Fades::new(),
-            filter_ring: None,
             menu: None,
             shell: Default::default(),
             open_folders: None,
             menus_out: Vec::new(),
             menu_popup: None,
             menu_popup_failed: false,
-            ring_popup: None,
-            ring_popup_failed: false,
             text: texttabs::TextDocs::new(),
             print_devmode: (HGLOBAL::default(), HGLOBAL::default()),
             uia: None,

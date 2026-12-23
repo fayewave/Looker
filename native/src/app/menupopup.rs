@@ -155,56 +155,28 @@ impl App {
         }
     }
 
-    /// The pointer is over the menus' popup, or the filter ring's (the window's own mouse-leave means nothing then).
+    /// The pointer is over the menus' popup (the window's own mouse-leave means nothing then).
     pub(super) fn pointer_over_menu_popup(&self) -> bool {
         let mut c = POINT::default();
         unsafe {
             let _ = GetCursorPos(&mut c);
         }
         let under = unsafe { WindowFromPoint(c) };
-        [&self.menu_popup, &self.ring_popup].into_iter().any(|p| p.as_ref().is_some_and(|p| p.shown && p.hwnd == under))
+        self.menu_popup.as_ref().is_some_and(|p| p.shown && p.hwnd == under)
     }
 
     /// Draws the menus (`draw`, in client coordinates) into the popup placed over `area` (client DIPs, the menus'
     /// bounds); hides it when `area` is None. False when they couldn't go there: draw them in the window.
     pub(super) fn menus_in_popup(&mut self, g: &Gfx, area: Option<D2D_RECT_F>, draw: &dyn Fn(&Gfx)) -> bool {
-        self.in_popup(Which::Menus, g, area, SHADOW_ROOM, draw)
-    }
-
-    /// The filter box's outline flying in (`App::filter_ring`), in a popup of its own so it reaches past the window's
-    /// edges, as the menus do. Drawn in the window when that can't be.
-    pub(super) fn draw_filter_ring(&mut self, g: &Gfx) {
-        let ring = self.filter_ring.take();
-        let draw = |g: &Gfx| {
-            if let Some(f) = ring {
-                draw_ring_trail(g, f);
-                crate::ui::field_ring(g, f.ring, f.radius, f.lit);
-            }
-        };
-        if !self.in_popup(Which::Ring, g, ring.map(|f| f.start), 3.0, &draw) {
-            draw(g);
-        }
-    }
-
-    fn slot(&mut self, which: Which) -> (&mut Option<MenuPopup>, &mut bool) {
-        match which {
-            Which::Menus => (&mut self.menu_popup, &mut self.menu_popup_failed),
-            Which::Ring => (&mut self.ring_popup, &mut self.ring_popup_failed),
-        }
-    }
-
-    /// Draws `draw` into `which` popup placed over `area` (client DIPs) with `room` round it; hides it when `area` is
-    /// None. False when it couldn't go there.
-    fn in_popup(&mut self, which: Which, g: &Gfx, area: Option<D2D_RECT_F>, room: f32, draw: &dyn Fn(&Gfx)) -> bool {
         let Some(area) = area else {
-            self.hide_popup(which);
+            self.hide_popup();
             return true;
         };
         let hwnd = self.hwnd;
-        let (slot, failed) = self.slot(which);
-        if *failed {
+        if self.menu_popup_failed {
             return false;
         }
+        let (slot, failed) = (&mut self.menu_popup, &mut self.menu_popup_failed);
         if slot.is_none() {
             match create(hwnd) {
                 Some(hwnd) => *slot = Some(MenuPopup { hwnd, surface: None, origin: (0.0, 0.0), placed: (0, 0, 0, 0), region: (0, 0, 0, 0), shown: false, drawn: false }),
@@ -243,7 +215,7 @@ impl App {
                 p.origin = ((placed.0 - o.x) as f32 / s, (placed.1 - o.y) as f32 / s);
                 let origin = p.origin;
                 // The region: the menus and their shadows, in the popup's pixels. Only it shows, so only it is drawn.
-                let a = D2D_RECT_F { left: area.left - room, top: area.top - room, right: area.right + room, bottom: area.bottom + room };
+                let a = D2D_RECT_F { left: area.left - SHADOW_ROOM, top: area.top - SHADOW_ROOM, right: area.right + SHADOW_ROOM, bottom: area.bottom + SHADOW_ROOM };
                 let region = (
                     (o.x as f32 + a.left * s).floor() as i32 - placed.0,
                     (o.y as f32 + a.top * s).floor() as i32 - placed.1,
@@ -273,73 +245,34 @@ impl App {
                 Some(())
             })()
             .is_some();
-        let (slot, failed) = self.slot(which);
         if !ok {
-            *failed = true;
+            self.menu_popup_failed = true;
             crate::trace::mark("popup: couldn't draw on it; it draws in the window");
             unsafe {
                 let _ = ShowWindow(p.hwnd, SW_HIDE);
             }
             p.shown = false;
         }
-        *slot = Some(p);
+        self.menu_popup = Some(p);
         ok
     }
 
     /// After the frame: shows what was drawn on the popups.
     pub(super) fn present_menu_popup(&mut self, g: &Gfx) {
-        for p in [&mut self.menu_popup, &mut self.ring_popup] {
-            if let Some(p) = p.as_mut().filter(|p| p.drawn) {
-                p.drawn = false;
-                if let Some(s) = &mut p.surface {
-                    let _ = g.present_surface(s);
-                }
+        if let Some(p) = self.menu_popup.as_mut().filter(|p| p.drawn) {
+            p.drawn = false;
+            if let Some(s) = &mut p.surface {
+                let _ = g.present_surface(s);
             }
         }
     }
 
-    fn hide_popup(&mut self, which: Which) {
-        if let Some(p) = self.slot(which).0.as_mut().filter(|p| p.shown) {
+    fn hide_popup(&mut self) {
+        if let Some(p) = self.menu_popup.as_mut().filter(|p| p.shown) {
             unsafe {
                 let _ = ShowWindow(p.hwnd, SW_HIDE);
             }
             p.shown = false;
         }
     }
-}
-
-#[derive(Clone, Copy)]
-enum Which {
-    Menus,
-    Ring,
-}
-
-/// The filter ring's trail (2026-12-16, as the open burst's fill): a gradient from its tail in to the ring,
-/// strongest at the ring and fading out to nothing at the tail. The tail flies the ring's path a little behind it, so
-/// the trail shortens and lands in the box after the ring (3.1.243.0: it ran back to the start and vanished at once).
-/// Drawn in a layer from the outside in, each smaller shape COPY-replacing the band inside the last; the box itself
-/// is punched out last, so the trail never covers what's typed.
-fn draw_ring_trail(g: &Gfx, f: super::FilterRing) {
-    const STEPS: usize = 16;
-    const EDGE: f32 = 0.5;
-    if f.lit <= 0.005 || f.tail.left - f.ring.left > -0.25 {
-        return;
-    }
-    let lerp = |a: f32, b: f32, k: f32| a + (b - a) * k;
-    let accent = crate::theme::t().accent;
-    g.push_fade(f.lit.min(0.999), 1.0, 0.0, 0.0);
-    g.copy_blend(|| {
-        for i in 0..=STEPS {
-            let k = i as f32 / STEPS as f32;
-            let r = D2D_RECT_F {
-                left: lerp(f.tail.left, f.ring.left, k),
-                top: lerp(f.tail.top, f.ring.top, k),
-                right: lerp(f.tail.right, f.ring.right, k),
-                bottom: lerp(f.tail.bottom, f.ring.bottom, k),
-            };
-            g.fill_round(r, lerp(f.tail_radius, f.radius, k), gfx::rgba(accent, EDGE * k.powf(1.25)));
-        }
-        g.fill_round(f.ring, f.radius, gfx::rgba(accent, 0.0));
-    });
-    g.pop_fade();
 }

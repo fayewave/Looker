@@ -398,10 +398,7 @@ impl App {
             f.rect = field;
             let focused = f.focused;
             // The buttons' corner, as they sit in the bar alike.
-            g.fill_round(field, ui::R_SMALL, ui::field_fill(&raised, if focused { 0.0 } else { hover }));
-            if focused {
-                ui::field_line(g, field, ui::R_SMALL);
-            }
+            f.field.draw_box(g, field, ui::R_SMALL, &raised, focused, hover);
             f.field.draw_text(g, field, &raised, focused, None);
             if f.field.edit.units().is_empty() {
                 let hint = D2D_RECT_F { left: field.left + ui::FIELD_PAD, ..field };

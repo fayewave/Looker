@@ -258,11 +258,18 @@ const MIDNIGHT_INK: u32 = 0x96AFFF;
 const CONTROL_DARK: [f32; 3] = [0.11, 0.17, 0.23];
 const CONTROL_LIGHT: [f32; 3] = [0.09, 0.14, 0.19];
 const CONTROL_MIDNIGHT: [f32; 3] = [0.14, 0.21, 0.28];
-/// A text box's well: black over what it sits on, darker than it in every theme (it was a wash of the
-/// ink, lighter than the surface on the dark themes). Hover takes `FIELD_HOVER` off the dark ones, adds it on the light.
-const FIELD_DARK: f32 = 0.55;
-const FIELD_LIGHT: f32 = 0.09;
-const FIELD_HOVER: [f32; 2] = [-0.12, 0.03];
+/// A text box at rest: the ink over what it sits on, flat, and what hover adds (2026-12-24, "Lift": picked from
+/// mockups; it was a black well with an accent ring). Clicked into, it rises: `lift`.
+const FIELD_REST: f32 = 0.07;
+const FIELD_MIDNIGHT: f32 = 0.10;
+const FIELD_HOVER: f32 = 0.04;
+/// A lifted box's fill on the dark themes: the popups' grey with this much ink (the light ones': white).
+const LIFT_FILL: f32 = 0.075;
+/// Its edge, and its lit top edge on the dark themes.
+const LIFT_EDGE: f32 = 0.12;
+const LIFT_TOP: f32 = 0.24;
+/// A selection's corners in a text box (5 was too round).
+pub const SELECT_R: f32 = 2.5;
 /// A switch's or slider's track while off.
 const TRACK_DARK: f32 = 0.30;
 const TRACK_LIGHT: f32 = 0.32;
@@ -308,9 +315,40 @@ pub fn on_ink(t: &Theme) -> D2D1_COLOR_F {
     if t.dark { mix(t.accent, 0xFFFFFF, 0.6) } else { mix(t.accent, 0x000000, 0.35) }
 }
 
-/// A text box's well, `hover` 0..1.
+/// A text box's fill at rest, `hover` 0..1.
 pub fn field_fill(t: &Theme, hover: f32) -> D2D1_COLOR_F {
-    rgba(0x000000, if t.dark { FIELD_DARK + FIELD_HOVER[0] * hover } else { FIELD_LIGHT + FIELD_HOVER[1] * hover })
+    let rest = if control_ink(t) == MIDNIGHT_INK { FIELD_MIDNIGHT } else { FIELD_REST };
+    rgba(control_ink(t), rest + FIELD_HOVER * hover)
+}
+
+/// A text box with the keys, `k` of the way up (0: nothing): lighter than everything round it, a thin edge lit along the
+/// top, and a shadow that grows and drops as it rises. It never changes size, so its text stays sharp.
+pub fn lift(g: &Gfx, r: D2D_RECT_F, radius: f32, t: &Theme, k: f32) {
+    let k = k.clamp(0.0, 1.0);
+    if k <= 0.0 {
+        return;
+    }
+    // Behind the fill by the square, or the box would darken before it lightens.
+    g.lift_shadow(r, radius, k * k * if t.dark { 1.0 } else { 0.4 }, k);
+    let fill = if t.dark { mix(t.popup, control_ink(t), LIFT_FILL) } else { rgb(0xFFFFFF) };
+    g.fill_round(r, radius, faded(fill, k));
+    let top = if t.dark { LIFT_TOP } else { LIFT_EDGE };
+    g.outline_round_down(r, radius, rgba(t.ink, top * k), rgba(t.ink, LIFT_EDGE * k), g.px());
+}
+
+/// The caret in a text box: the accent, light enough to see on the dark themes.
+fn caret_ink(t: &Theme, alpha: f32) -> D2D1_COLOR_F {
+    faded(if t.dark { mix(t.accent, 0xFFFFFF, 0.5) } else { rgb(t.accent) }, alpha)
+}
+
+thread_local! {
+    /// When the last box to start rising or settling is done (`TextField::draw_box`).
+    static LIFTING: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// A text box is rising or settling: the window keeps drawing frames.
+pub fn lift_moving() -> bool {
+    LIFTING.with(|l| l.get()).is_some_and(|until| Instant::now() < until)
 }
 
 /// A switch's or slider's track while off, `hover` 0..1.
@@ -324,20 +362,13 @@ pub fn disabled_text(t: &Theme) -> D2D1_COLOR_F {
     rgba(t.text, DISABLED_TEXT)
 }
 
-/// The keyboard focus inside a text box (or a box drawn by its owner): the accent, 1.5 DIPs.
+/// The accent round a box: a keybind waiting for its key, the explorer's search while it filters without the keys.
 pub fn field_ring(g: &Gfx, r: D2D_RECT_F, radius: f32, k: f32) {
     if k > 0.0 {
         let w = 1.5;
         let inner = rect(r.left + w / 2.0, r.top + w / 2.0, r.right - r.left - w, r.bottom - r.top - w);
         g.outline_round(inner, radius - w / 2.0, rgba(theme::t().accent, k), w);
     }
-}
-
-/// A text box's ring while it has the keys: the breadcrumb popup's path, dialogs, every boxed `TextField`
-/// (`field_ring` looked thick there). A crisp pixel at the edge and a faint quarter inside it: at one pixel flat
-/// the corners came out jagged, with nothing to blend each step of the curve.
-pub fn field_line(g: &Gfx, r: D2D_RECT_F, radius: f32) {
-    g.outline_round(r, radius, rgb(theme::t().accent), 1.25);
 }
 
 /// Every control's corner radius: buttons, groups, the focus ring round a button, text boxes (the explorer's filter
@@ -1295,11 +1326,13 @@ pub struct TextField {
     pub caret_on: bool,
     /// In `Fonts::search` rather than `body` (the command palette's).
     pub large: bool,
+    /// How far the box has risen (`lift`).
+    lift: motion::Ease<1>,
 }
 
 impl TextField {
     pub fn new(edit: TextEdit) -> TextField {
-        TextField { edit, scroll: 0.0, caret_on: true, large: false }
+        TextField { edit, scroll: 0.0, caret_on: true, large: false, lift: motion::Ease::at([0.0]) }
     }
 
     fn font<'a>(&self, g: &'a Gfx) -> &'a IDWriteTextFormat {
@@ -1327,12 +1360,22 @@ impl TextField {
     /// Draws the box in theme `t`'s colours; `clear` is the clear button's rect and state while it shows.
     /// Returns the caret rect when focused.
     pub fn draw(&mut self, g: &Gfx, r: D2D_RECT_F, t: &Theme, focused: bool, hover: f32, clear: Option<(D2D_RECT_F, State)>) -> Option<D2D_RECT_F> {
-        // A well with no edge; the accent ring while it has the keys (the controls audit).
-        g.fill_round(r, CONTROL_R, field_fill(t, if focused { 0.0 } else { hover }));
-        if focused {
-            field_line(g, r, CONTROL_R);
-        }
+        self.draw_box(g, r, CONTROL_R, t, focused, hover);
         self.draw_text(g, r, t, focused, clear)
+    }
+
+    /// Just the box: flat at rest, rising while it has the keys (`lift`).
+    pub fn draw_box(&mut self, g: &Gfx, r: D2D_RECT_F, radius: f32, t: &Theme, focused: bool, hover: f32) {
+        let now = Instant::now();
+        self.lift.set([if focused { 1.0 } else { 0.0 }], now);
+        if self.lift.moving(now) {
+            LIFTING.with(|l| l.set(Some(now + std::time::Duration::from_secs_f32(motion::EASE))));
+        }
+        let [k] = self.lift.value(now);
+        if k < 1.0 {
+            g.fill_round(r, radius, field_fill(t, hover));
+        }
+        lift(g, r, radius, t, k);
     }
 
     /// Scrolls so the caret is in view in `tr`, and never further than the text needs. Returns the caret's x in the text.
@@ -1373,7 +1416,7 @@ impl TextField {
             let (xb, _, _) = g.caret_at(&layout, b);
             // The accent itself, see-through enough for the text over it (`accent_fill`, a dim wash,
             // was hard to see), from just inside the box's edge to just inside the other.
-            g.fill(rect(x0 + xa, r.top + 3.0, xb - xa, r.bottom - r.top - 6.0), rgba(t.accent, if t.dark { 0.75 } else { 0.35 }));
+            g.fill_round(rect(x0 + xa, r.top + 3.0, xb - xa, r.bottom - r.top - 6.0), SELECT_R, rgba(t.accent, if t.dark { 0.75 } else { 0.35 }));
         }
         let caret = rect(g.snap(x0 + cx), r.top + 6.0, g.px().max(1.0), r.bottom - r.top - 12.0);
         // The launcher's streak (under the text) and fading caret; a selection shows no caret.
@@ -1383,7 +1426,7 @@ impl TextField {
         }
         g.draw_layout(&layout, x0, r.top, rgb(t.text));
         if let Some((_, alpha)) = fx {
-            g.fill(caret, rgba(t.text, alpha));
+            g.fill(caret, caret_ink(t, alpha));
         }
         g.pop_clip();
 

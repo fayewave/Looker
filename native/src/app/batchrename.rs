@@ -564,7 +564,7 @@ impl App {
         if let Some(t) = texts {
             self.a11y_publish(t, 0, 0);
         }
-        if crate::shell_icons::fading() || moving || overlays || switching || self.fades.moving || crate::ui::caret_trail_moving() {
+        if crate::shell_icons::fading() || moving || overlays || switching || self.fades.moving || crate::ui::caret_trail_moving() || crate::ui::lift_moving() {
             self.invalidate();
         }
     }

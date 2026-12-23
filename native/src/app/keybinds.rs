@@ -51,7 +51,7 @@ impl App {
         }
     }
 
-    /// The search box over the rows: a well with the magnifier, the accent ring while it has the keys, a clear button
+    /// The search box over the rows: with the magnifier in it and a clear button
     /// once it has words (as the sidebar's). File types has one too, with its own `hint`.
     pub(super) fn section_find_box(&mut self, g: &Gfx, x: f32, y: f32, w: f32, hint: &str, open: bool) {
         let t = theme::raised();
@@ -61,8 +61,9 @@ impl App {
             self.hits.add(Hit::KeyFind, bx);
         }
         let hov = self.state(Hit::KeyFind, open).hover;
-        g.fill_round(bx, ui::CONTROL_R, ui::field_fill(t, if focused { 0.0 } else { hov }));
-        ui::field_ring(g, bx, ui::CONTROL_R, if focused { 1.0 } else { 0.0 });
+        if let Some(p) = &mut self.page {
+            p.key_find.draw_box(g, bx, ui::CONTROL_R, t, focused, hov);
+        }
         g.text(&[0xE721], &g.fonts.body_icons, rect(bx.left + 4.0, bx.top, 24.0, 32.0), rgb(t.icon), Align::Center);
         let empty = self.page.as_ref().is_none_or(|p| p.key_find.edit.units().is_empty());
         let tr = rect(bx.left + 24.0, bx.top + 2.0, bx.right - bx.left - if empty { 28.0 } else { 52.0 }, 28.0);

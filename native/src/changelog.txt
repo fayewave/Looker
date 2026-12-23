@@ -1,3 +1,7 @@
+4.0.56.0 2026-12-24
+- Text boxes have a new look. They're flat until you click into one, then it lightens and lifts off the page.
+- The breadcrumbs turn into the path box a little faster.
+
 4.0.55.0 2026-12-24
 - Various bug fixes.
 

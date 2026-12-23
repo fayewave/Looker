@@ -1154,7 +1154,7 @@ impl App {
         self.sync_rename_window();
         self.pump_thumbs();
         let icons_fading = crate::shell_icons::fading();
-        let moving = icons_fading || theme_moving || other_moving || text_moving || crate::ui::caret_trail_moving() || self.view.animating() || self.fades.moving || overlays_moving || card_moving || strip_moving || sliding || self.clean_moving() || page_moving || self.fade.is_some() || self.video_animating() || self.motion_animating() || self.audio_animating() || self.model_animating() || self.doc_find_animating() || self.sheet_animating();
+        let moving = icons_fading || theme_moving || other_moving || text_moving || crate::ui::caret_trail_moving() || crate::ui::lift_moving() || self.view.animating() || self.fades.moving || overlays_moving || card_moving || strip_moving || sliding || self.clean_moving() || page_moving || self.fade.is_some() || self.video_animating() || self.motion_animating() || self.audio_animating() || self.model_animating() || self.doc_find_animating() || self.sheet_animating();
         let playing = self.video_playing_frames() || other_playing;
         if moving {
             self.invalidate();
@@ -2148,8 +2148,6 @@ impl App {
             }
             moving |= m.moving() || m.sub.as_ref().is_some_and(|(_, s)| s.moving());
         }
-        // The filter's outline flying in (explorer_view.rs `draw_filter_box`), in a window of its own too.
-        self.draw_filter_ring(g);
         // Everything open or closing, drawn in the menus' own window so it can reach past this one's edges
         // (app/menupopup.rs), else here.
         let union = |a: Option<D2D_RECT_F>, b: D2D_RECT_F| {

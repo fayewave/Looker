@@ -250,7 +250,7 @@ impl CrumbBox {
 }
 
 /// How quickly the crumbs glide (`motion::Spring`): slower than a tab, as each name is followed by eye.
-const CRUMB_SPRING: f32 = 18.0;
+const CRUMB_SPRING: f32 = 24.0;
 
 impl CrumbPopup {
     fn new(edit: TextEdit, anchor: D2D_RECT_F) -> CrumbPopup {
@@ -772,10 +772,6 @@ pub(super) struct Explorer {
     /// The filter box's width while it was last open (`draw_nav`): shrinking into its magnifier eases from there,
     /// whatever made it shrink.
     pub(super) filter_open_w: f32,
-    /// When typing in the list started the filter: its outline flies in from bigger to lead the eye to it
-    /// (`draw_filter_box`).
-    /// `Some(None)`: wanted, its clock starting with the first frame drawn.
-    pub(super) filter_fly: Option<Option<Instant>>,
     pub(super) rename: Option<(PathBuf, TextField)>,
     pub(super) path_edit: Option<CrumbPopup>,
     pub(super) crumb_box: CrumbBox,
@@ -1033,7 +1029,6 @@ impl Explorer {
             field: None,
             filter: TextField::new(TextEdit::new("")),
             filter_open_w: 0.0,
-            filter_fly: None,
             rename: None,
             path_edit: None,
             crumb_box: CrumbBox::new(),
@@ -3335,7 +3330,6 @@ impl App {
     pub(super) fn explorer_type_to_filter(&mut self, unit: u16) {
         self.explorer.filter.edit.select_all();
         self.explorer_focus_field(EField::Filter);
-        self.explorer.filter_fly = crate::motion::enabled().then_some(None);
         self.explorer_char(unit);
     }
 
@@ -7111,7 +7105,6 @@ pub(super) fn swap_pane(a: &mut Explorer, b: &mut Explorer) {
     std::mem::swap(&mut a.field, &mut b.field);
     std::mem::swap(&mut a.filter, &mut b.filter);
     std::mem::swap(&mut a.filter_open_w, &mut b.filter_open_w);
-    std::mem::swap(&mut a.filter_fly, &mut b.filter_fly);
     std::mem::swap(&mut a.rename, &mut b.rename);
     std::mem::swap(&mut a.path_edit, &mut b.path_edit);
     std::mem::swap(&mut a.crumb_box, &mut b.crumb_box);
