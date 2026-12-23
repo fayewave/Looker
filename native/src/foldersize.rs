@@ -2,8 +2,8 @@
 //! background thread (low CPU and I/O priority) and its files' sizes added up, everything inside included, hidden
 //! and system files too (what the folder takes); junctions and symbolic links aren't followed (cloud folders are
 //! reparse points too, and are walked: only names and sizes are read, nothing downloads). Which kinds of drive are
-//! walked is the user's (`Drives`, Settings > Explorer): network ones start off, since a big folder there means minutes
-//! of SMB round trips.
+//! walked is the user's (`Drives`, Settings > Explorer): only SSDs start on, since a big folder on the others can
+//! take minutes.
 //!
 //! Results are kept for a while (`FRESH`), so going back to a folder shows them at once, and handed to the window
 //! that asked in batches (`WM_FOLDER_SIZES`, then `take`). An explorer pane asking again (another listing) drops
@@ -64,7 +64,7 @@ pub struct Drives {
 }
 
 impl Drives {
-    pub const DEFAULT: Drives = Drives { ssd: true, hdd: true, network: false };
+    pub const DEFAULT: Drives = Drives { ssd: true, hdd: false, network: false };
 
     const fn bits(self) -> u8 {
         self.ssd as u8 * Kind::Ssd as u8 | self.hdd as u8 * Kind::Hdd as u8 | self.network as u8 * Kind::Network as u8

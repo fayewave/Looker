@@ -1812,17 +1812,17 @@ impl App {
         self.switch_setting(g, rows, "Folder icon on the taskbar", "", Setting::TaskbarIcon, on, open);
         rows.heading(g, "File list");
         let on = self.settings.explorer_folder_sizes;
-        self.switch_setting(g, rows, "Folder sizes", "Show the size of each folder in the Size column", Setting::FolderSizes, on, open);
+        self.switch_setting(g, rows, "Folder sizes", "Calculate the size of folders", Setting::FolderSizes, on, open);
         if on {
             let d = self.settings.folder_size_drives;
-            for (label, hint, keys, which, on) in [
-                ("SSDs", "Includes USB sticks and memory cards", "folder sizes solid state drives", Setting::SizesSsd, d.ssd),
-                ("Hard drives", "", "folder sizes hdds", Setting::SizesHdd, d.hdd),
-                ("Network drives", "Large folders can take several minutes to calculate", "folder sizes nas shared", Setting::SizesNetwork, d.network),
+            for (label, keys, which, on) in [
+                ("SSDs", "folder sizes solid state drives usb sticks memory cards", Setting::SizesSsd, d.ssd),
+                ("HDDs", "folder sizes hard drives disks", Setting::SizesHdd, d.hdd),
+                ("Network drives", "folder sizes nas shared", Setting::SizesNetwork, d.network),
             ] {
                 rows.keys(keys);
                 rows.inset = SUB_INSET;
-                self.switch_setting(g, rows, label, hint, which, on, open);
+                self.switch_setting(g, rows, label, "", which, on, open);
                 rows.inset = 0.0;
             }
         }

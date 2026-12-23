@@ -992,7 +992,8 @@ pub fn parse(text: &str) -> Settings {
             "explorer_status_bar" => s.explorer_status_bar = v != "0",
             "explorer_folder_sizes" => s.explorer_folder_sizes = v != "0",
             "folder_sizes_ssd" => s.folder_size_drives.ssd = v != "0",
-            "folder_sizes_hdd" => s.folder_size_drives.hdd = v != "0",
+            // (`folder_sizes_hdd` was 4.0.13.0's, saved on by default: not read, so HDDs start off.)
+            "folder_sizes_hdds" => s.folder_size_drives.hdd = v != "0",
             "folder_sizes_network" => s.folder_size_drives.network = v == "1",
             "explorer_stripes" => s.explorer_stripes = v != "0",
             "sidebar_drive_space" => s.sidebar_drive_space = v != "0",
@@ -1288,7 +1289,7 @@ pub fn format(s: &Settings) -> String {
     out.push_str(&format!("explorer_status_bar={}\n", s.explorer_status_bar as i32));
     out.push_str(&format!("explorer_folder_sizes={}\n", s.explorer_folder_sizes as i32));
     out.push_str(&format!("folder_sizes_ssd={}\n", s.folder_size_drives.ssd as i32));
-    out.push_str(&format!("folder_sizes_hdd={}\n", s.folder_size_drives.hdd as i32));
+    out.push_str(&format!("folder_sizes_hdds={}\n", s.folder_size_drives.hdd as i32));
     out.push_str(&format!("folder_sizes_network={}\n", s.folder_size_drives.network as i32));
     out.push_str(&format!("explorer_stripes={}\n", s.explorer_stripes as i32));
     out.push_str(&format!("sidebar_drive_space={}\n", s.sidebar_drive_space as i32));
@@ -1831,7 +1832,7 @@ accent_custom=123456
             explorer_hidden: true,
             explorer_status_bar: false,
             explorer_folder_sizes: false,
-            folder_size_drives: crate::foldersize::Drives { ssd: false, hdd: false, network: true },
+            folder_size_drives: crate::foldersize::Drives { ssd: false, hdd: true, network: true },
             explorer_stripes: false,
             sidebar_drive_space: false,
             histogram_folded: true,
