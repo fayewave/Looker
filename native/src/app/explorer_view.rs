@@ -964,9 +964,9 @@ impl App {
         g.copy_blend(|| ui::stroke(g, bar, BAR_R, ui::glass_line(t.divider)));
     }
 
-    /// The breadcrumbs in `area`: where you are is the last one. All of it is one target: a click turns it into a text
-    /// box with the path in it, each name gliding to its place in the path, and back when the box closes.
-    ///  A right-click on a crumb or a chevron opens that folder's popup. When they don't fit, the leading ones
+    /// The breadcrumbs in `area`: where you are is the last one, the others open their folder. A click on the last one or
+    /// the empty space after it turns the row into a text box with the path in it, each name gliding to its place in the
+    /// path, and back when the box closes. A right-click on a crumb or a chevron opens that folder's popup. When they don't fit, the leading ones
     /// fold into "…", whose right-click menu has them. Returns whether it's still moving.
     fn draw_crumbs(&mut self, g: &Gfx, area: D2D_RECT_F) -> bool {
         let Some(place) = self.explorer.place.clone() else {
@@ -1022,7 +1022,7 @@ impl App {
         let frame = D2D_RECT_F { top: fr.top + (boxed.top - fr.top) * k, bottom: fr.bottom + (boxed.bottom - fr.bottom) * k, ..area };
         let radius = ui::R_SMALL + (ui::CONTROL_R - ui::R_SMALL) * k;
         self.hits.add(Hit::CrumbArea, area);
-        let over = !open && matches!(self.hover, Some(Hit::CrumbArea | Hit::Crumb(_) | Hit::CrumbChevron(_) | Hit::CrumbMore));
+        let over = !open && (self.hover == Some(Hit::CrumbArea) || self.hover == Some(Hit::Crumb(all.len() - 1)));
         let lit = self.fades.hover(Hit::CrumbArea, over);
         ui::crumb_area_frame(g, frame, lit * (1.0 - k));
         if k > 0.0 {
@@ -1077,7 +1077,8 @@ impl App {
             if from > 0 {
                 let r = rect(x0, y, more_w, h);
                 let st = self.state(Hit::CrumbMore, true);
-                let fg = if matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _))) { ui::crumb_frame(g, D2D_RECT_F { top: fr.top, bottom: fr.bottom, ..r }, &st, true, rgb(t.label)) } else { ui::link_color(st.hover) };
+let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
+                let fg = ui::crumb_frame(g, D2D_RECT_F { top: fr.top, bottom: fr.bottom, ..r }, &st, on, rgb(t.label));
                 g.text(&wide("\u{2026}"), &g.fonts.body, r, fg, Align::Center);
                 g.text(&[0xE76C], &g.fonts.caption_icons, rect(x0 + more_w, y, CHEVRON, h), rgb(t.placeholder), Align::Center);
             }
@@ -1086,12 +1087,16 @@ impl App {
                 let i = from + j;
                 let last = i + 1 == all.len();
                 let st = self.state(Hit::Crumb(i), true);
-                // The one whose popup is open is lit; the one under the pointer brightens, for a right-click.
-                let fg = if popup == Some(i) { ui::crumb_frame(g, D2D_RECT_F { top: fr.top, bottom: fr.bottom, ..*r }, &st, true, rgb(t.text)) } else if last { rgb(t.text) } else { ui::link_color(st.hover) };
+                // The last one lights with the whole row, as they open the same box.
+                let chip = D2D_RECT_F { top: fr.top, bottom: fr.bottom, ..*r };
+                let fg = if last && popup != Some(i) { rgb(t.text) } else { ui::crumb_frame(g, chip, &st, popup == Some(i), rgb(t.label)) };
                 g.text(&wide(name), &g.fonts.body, *r, fg, Align::Center);
                 if !last {
                     let glyph = if popup == Some(i + 1) { 0xE70D } else { 0xE76C };
-                    g.text(&[glyph], &g.fonts.caption_icons, rect(r.right, y, CHEVRON, h), rgb(t.placeholder), Align::Center);
+                    let cr = rect(r.right, y + 4.0, CHEVRON, h - 8.0);
+                    let st = self.state(Hit::CrumbChevron(i), true);
+                    let fg = ui::crumb_frame(g, cr, &st, false, rgb(t.placeholder));
+                    g.text(&[glyph], &g.fonts.caption_icons, cr, fg, Align::Center);
                 }
             }
             return moving;
@@ -2757,11 +2762,15 @@ impl App {
         let anchor = pp.anchor;
         let empty = pp.field.edit.units().is_empty();
         let can_up = pp.listed.is_some();
-        let rows = n.clamp(1, POPUP_ROWS);
-        let w = 560.0f32.min(if inline { anchor.right - anchor.left } else { ww - 16.0 });
+        // Under the breadcrumbs' own box it's as wide as they are, without a path box of its own.
+        let w = if inline { anchor.right - anchor.left } else { 560.0f32.min(ww - 16.0) };
         // Room round the path box, and in it (28 tall, its text hugged the sides).
         let head = if inline { 6.0 } else { PATH_BOX_H + 16.0 };
-        let h = head + rows as f32 * popup_row() + if inline { 6.0 } else { 8.0 + 34.0 };
+        let foot = 8.0 + 34.0;
+        // Never over the box it's for: fewer rows in a low window.
+        let fit = if inline { ((wh - 8.0 - anchor.bottom - 4.0 - head - foot) / popup_row()).max(1.0) as usize } else { POPUP_ROWS };
+        let rows = n.min(fit).clamp(1, POPUP_ROWS);
+        let h = head + rows as f32 * popup_row() + foot;
         let x = g.snap((anchor.left - if inline { 0.0 } else { 6.0 }).clamp(8.0, (ww - w - 8.0).max(8.0)));
         let y = g.snap((anchor.bottom + 4.0).min(wh - h - 8.0).max(8.0));
         let panel = rect(x, y, w, h);
@@ -2835,15 +2844,15 @@ impl App {
             ui::scroll_thumb(g, rect(track.right - ui::SCROLL_W, top, ui::SCROLL_W, h), lit);
         }
 
-        if inline {
-            g.pop_fade();
-            return e < 1.0 || gliding;
-        }
         // The keys, as chips.
         let fy = panel.bottom - 30.0;
         g.hline(panel.left, g.snap(fy - 4.0), w, rgb(raised.divider));
         let mut cx = x + 10.0;
         for (keys, what) in [(&["Up", "Down"][..], "to move"), (&["Enter"][..], "to go"), (&["Tab"][..], "to step in"), (&["Esc"][..], "to close")] {
+            let need = keys.iter().map(|k| g.measure(&wide(k), &g.fonts.caption) + 15.0).sum::<f32>() + g.measure(&wide(what), &g.fonts.caption) + 5.0;
+            if cx + need > panel.right - 6.0 {
+                break;
+            }
             for k in keys {
                 let kw = g.measure(&wide(k), &g.fonts.caption) + 12.0;
                 let kr = rect(cx, fy + 3.0, kw, 20.0);
@@ -2854,9 +2863,6 @@ impl App {
             let tw = g.measure(&wide(what), &g.fonts.caption);
             g.text(&wide(what), &g.fonts.caption, rect(cx + 3.0, fy + 3.0, tw + 2.0, 20.0), rgb(raised.placeholder), Align::Left);
             cx += tw + 18.0;
-            if cx > panel.right - 60.0 {
-                break;
-            }
         }
         g.pop_fade();
         e < 1.0 || gliding

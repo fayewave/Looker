@@ -1,3 +1,7 @@
+4.0.52.0 2026-12-24
+- Click the current folder in the breadcrumbs, or the empty space after it, to type a path. Clicking a parent folder opens it again.
+- The path box also lists what's in the folder, in the same popup as a right-click and as wide as the breadcrumbs.
+
 4.0.51.0 2026-12-24
 - Click anywhere on the breadcrumbs to turn them into a text box with the folder's path, ready to copy or type over. Matching folders and files are listed as you type.
 - Right-click a breadcrumb to look through that folder without leaving the one you're in, or hold Ctrl and click it to go there.

@@ -224,7 +224,7 @@ pub(super) struct CrumbPopup {
     /// The crumb it's for (shown outlined while it's open).
     pub crumb: Option<usize>,
     /// The breadcrumbs themselves turned into the text box (a click on them), not the popup of a
-    /// right-click: its list only shows once something's typed.
+    /// right-click: that popup shows under it, without its path box.
     pub inline: bool,
     /// Its text was changed, and when its list came up.
     pub edited: bool,
@@ -277,10 +277,10 @@ impl CrumbPopup {
         }
     }
 
-    /// Whether its list shows: always under the popup's path box, under the breadcrumbs' once something's typed that
-    /// it has something for.
+    /// Whether it shows: under the breadcrumbs' own box only once there's a folder listed (a flash of "\u{2026}" first
+    /// otherwise), so not in the Recycle Bin and the like until something's typed.
     pub(super) fn lists(&self) -> bool {
-        !self.inline || (self.edited && !self.field.edit.units().is_empty() && (!self.shown.is_empty() || (self.pending && self.list_at.is_some())))
+        !self.inline || (self.serial > 0 && (!self.pending || self.list_at.is_some()))
     }
 
     /// The scrollbar's track (right of the rows) and its thumb's top and height; None while every row fits.
@@ -779,6 +779,8 @@ pub(super) struct Explorer {
     pub(super) rename: Option<(PathBuf, TextField)>,
     pub(super) path_edit: Option<CrumbPopup>,
     pub(super) crumb_box: CrumbBox,
+    /// The press under way closed the popup of the chevron it's on: its click doesn't reopen it.
+    pub(super) popup_toggled: Option<Hit>,
     /// The crumb popup just closed, fading out as menus do (`draw_crumb_popup`), and when it closed.
     pub(super) popup_closing: Option<(CrumbPopup, std::time::Instant)>,
     /// A folder just made: its rename opens once it's listed.
@@ -1035,6 +1037,7 @@ impl Explorer {
             rename: None,
             path_edit: None,
             crumb_box: CrumbBox::new(),
+            popup_toggled: None,
             popup_closing: None,
             pending_rename: None,
             row_drag: None,
@@ -3796,6 +3799,12 @@ impl App {
         let mut edit = TextEdit::new(&explorer::box_text(&place));
         edit.select_all();
         self.explorer.path_edit = Some(CrumbPopup { inline: true, ..CrumbPopup::new(edit, area) });
+        // Under it, what a right-click on the last crumb shows.
+        match place {
+            Place::Folder(f) => self.popup_list(Some(f)),
+            Place::Computer => self.popup_list(None),
+            _ => {}
+        }
         self.explorer_focus_field(EField::Path);
         self.hide_tooltip();
         self.invalidate();
@@ -3899,7 +3908,7 @@ impl App {
         let Some(pp) = &self.explorer.path_edit else { return };
         let (dir, _) = crate::address::typed(&pp.field.edit.text(), self.typed_base().as_deref());
         let want = (!dir.is_empty()).then(|| PathBuf::from(&dir));
-        let same = match (&want, &pp.listed) {
+        let same = pp.serial > 0 && match (&want, &pp.listed) {
             (Some(a), Some(b)) => explorer::same_path(a, b),
             (None, None) => true,
             _ => false,
@@ -3919,7 +3928,8 @@ impl App {
         let base = self.typed_base();
         let Some(pp) = &mut self.explorer.path_edit else { return };
         let (_, rest) = crate::address::typed(&pp.field.edit.text(), base.as_deref());
-        let rest = rest.to_lowercase();
+        // (The breadcrumbs' box untouched: its whole path is the folder that's listed.)
+        let rest = if pp.inline && !pp.edited { String::new() } else { rest.to_lowercase() };
         pp.shown = (0..pp.entries.len()).filter(|&i| rest.is_empty() || explorer::folder_name(&pp.entries[i].0).to_lowercase().contains(&rest)).collect();
         // Names that start with it first.
         if !rest.is_empty() {
@@ -3946,7 +3956,7 @@ impl App {
         pp.cursor = Some(i);
         // Kept in view.
         let row = super::explorer_view::popup_row();
-        let view = super::explorer_view::POPUP_ROWS as f32 * row;
+        let view = (pp.list.bottom - pp.list.top).max(row);
         let (top, bottom) = (i as f32 * row, i as f32 * row + row);
         if top < pp.scroll {
             pp.scroll = top;
@@ -3970,7 +3980,9 @@ impl App {
             return self.close_popup();
         }
         // Half a name typed: the first folder or file it could be.
-        let first = pp.shown.first().filter(|_| pp.lists()).map(|&i| pp.entries[i].0.clone());
+        let (dir, rest) = crate::address::typed(&pp.field.edit.text(), self.typed_base().as_deref());
+        let of_it = !rest.is_empty() && pp.listed.as_ref().map_or(dir.is_empty(), |l| explorer::same_path(l, Path::new(&dir)));
+        let first = pp.shown.first().filter(|_| of_it).map(|&i| pp.entries[i].0.clone());
         match first {
             Some(p) if crate::address::resolve(&pp.field.edit.text(), self.typed_base().as_deref()).is_none() => self.popup_open(p),
             _ => self.explorer_go_typed_path(),
@@ -4002,7 +4014,7 @@ impl App {
 
     /// Tab: into the folder under the cursor (its path typed in, listed).
     pub(super) fn popup_step_in(&mut self) {
-        let pick = self.explorer.path_edit.as_ref().and_then(|pp| pp.cursor.or((pp.inline && pp.lists()).then_some(0)).and_then(|c| pp.shown.get(c)).map(|&i| pp.entries[i].clone()));
+        let pick = self.explorer.path_edit.as_ref().and_then(|pp| pp.cursor.or((pp.inline && pp.edited).then_some(0)).and_then(|c| pp.shown.get(c)).map(|&i| pp.entries[i].clone()));
         if let Some((p, true)) = pick {
             self.popup_set_text(&format!("{}\\", p.to_string_lossy().trim_end_matches('\\')));
         }
@@ -6707,13 +6719,23 @@ impl App {
         self.explorer.hidden_crumbs.clone()
     }
 
-    /// A click on crumb `i`: the text box, as anywhere on the breadcrumbs; with Ctrl it goes to that folder.
+    /// The click on `h` ends a press that closed its own popup (`explorer_press_focus`): nothing more to do.
+    pub(super) fn popup_toggled_off(&mut self, h: Hit) -> bool {
+        self.explorer.popup_toggled.take() == Some(h)
+    }
+
+    /// The crumb of where you are.
+    pub(super) fn last_crumb(&self) -> Option<usize> {
+        self.explorer.place.as_ref().and_then(|p| explorer::crumbs(p).len().checked_sub(1))
+    }
+
+    /// A crumb was clicked: a parent folder opens; the last one (where you are) turns the row into the text box.
     pub(super) fn crumb_click(&mut self, i: usize) {
-        let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 };
-        let to = self.explorer.place.as_ref().filter(|_| ctrl).and_then(|p| explorer::crumbs(p).get(i).cloned());
-        match to {
-            Some(p) => self.explorer_crumb(p),
-            None => self.explorer_edit_path(),
+        let Some(place) = self.explorer.place.clone() else { return };
+        let all = explorer::crumbs(&place);
+        match all.get(i) {
+            Some(p) if i + 1 < all.len() => self.explorer_crumb(p.clone()),
+            _ => self.explorer_edit_path(),
         }
     }
 
@@ -6778,6 +6800,11 @@ impl App {
         if matches!(h, Some(Hit::MenuItem(_) | Hit::MenuSurface | Hit::MenuThumb(_) | Hit::MenuEdge(..) | Hit::MenuSwatch(..) | Hit::DialogSurface | Hit::DialogOutside | Hit::DialogButton(_) | Hit::DialogField | Hit::DialogFieldClear)) {
             return;
         }
+        // A press on the chevron whose popup is open closes it below, and the click it ends in mustn't open it again.
+        self.explorer.popup_toggled = match (h, self.explorer.path_edit.as_ref().and_then(|p| p.crumb)) {
+            (Some(Hit::CrumbChevron(i)), Some(c)) if c == i + 1 => h,
+            _ => None,
+        };
         let keep = match self.explorer.field {
             Some(EField::Filter) => matches!(h, Some(Hit::ExplorerFilter | Hit::ExplorerFilterClear | Hit::ExplorerFilterMenu | Hit::FilterPop | Hit::FilterPopRow(_) | Hit::FilterPopForget(_))),
             Some(EField::Rename) => h == Some(Hit::ExplorerRename),
