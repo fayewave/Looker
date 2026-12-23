@@ -19,14 +19,15 @@
 //!
 //! A new pane slides in from its side while the one it split narrows (`Split::open`); a pane whose last tab leaves
 //! folds away the same way, a picture of it as it was pushed out by the pane beside it (`picture_pane`,
-//! 2026-12-23: it emptied at once). A tab let go of flies from the pointer to its place (`Flight`). Each split's line resizes it (double-click: halves). Saved with the tabs (`tab2=`,
+//! 2026-12-23: it emptied at once). A tab let go of comes up in its place as its card fades
+//! out under the pointer (`Landed`). Each split's line resizes it (double-click: halves). Saved with the tabs (`tab2=`,
 //! `tab3=`... lines, `pane_tree`).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::explorer::{EDGE_SECS, Explorer, TabState};
-use super::tabstrip::{STRIP_H, TabSpec, tab_face};
+use super::tabstrip::{LIFTED, STRIP_H, TabSpec, tab_face};
 use super::*;
 use std::time::Instant;
 use crate::motion::{Ease, PANE_SPRING, Spring, TAB_SPRING};
@@ -41,6 +42,8 @@ pub(super) const MAX_PANES: usize = 12;
 const TILE: f32 = 88.0;
 const TILE_S: f32 = 68.0;
 const EDGE_T: f32 = 14.0;
+/// How long a tab let go of takes to come up in its place.
+const LAND_SECS: f32 = 0.16;
 /// A Looker View window's panes all show its one photo: one column.
 const ONE_COLUMN: u64 = u64::MAX;
 
@@ -443,8 +446,8 @@ pub(super) struct TabDropUi {
     lift: Option<(D2D_RECT_F, Spring)>,
     /// The floating tab, as last drawn.
     pub card: Option<D2D_RECT_F>,
-    /// A tab let go of, on its way to its place.
-    flight: Option<Flight>,
+    /// A tab just let go of.
+    landed: Option<Landed>,
     /// The place a dropped tab took: its tint fades out over the pane as that comes in.
     fading: Option<(Ease<4>, Spring)>,
     /// The list side, whole, as last laid out.
@@ -459,13 +462,13 @@ pub(super) struct TabDropUi {
     clock: Option<Instant>,
 }
 
-/// A tab let go of: from the pointer to its place on a pane's strip.
-struct Flight {
-    from: D2D_RECT_F,
+/// A tab just let go of: its card fading out, and it coming up on a pane's strip.
+struct Landed {
+    card: D2D_RECT_F,
     spec: TabSpec,
     pane: u64,
     id: u64,
-    k: Spring,
+    k: Ease<1>,
 }
 
 impl Default for TabDropUi {
@@ -480,7 +483,7 @@ impl Default for TabDropUi {
             shade: Ease::at([0.0]),
             lift: None,
             card: None,
-            flight: None,
+            landed: None,
             fading: None,
             side: D2D_RECT_F::default(),
             settled: Vec::new(),
@@ -863,7 +866,7 @@ impl App {
     pub(super) fn draw_panes(&mut self, g: &Gfx, main: D2D_RECT_F, frame_inner: D2D_RECT_F, cuts: &[(u64, f32)]) -> bool {
         // The pane with the keys has no tab coming in (it may have been a parked pane last frame).
         self.explorer.strip.incoming = None;
-        self.aim_flight();
+        self.aim_landing();
         let cut = |k: u64| cuts.iter().find(|(p, _)| *p == k).map_or(f32::INFINITY, |(_, t)| t - 1.0);
         let now = self.tab_drop.clock.unwrap_or_else(Instant::now);
         let Some(mut d) = self.dual.take() else {
@@ -1060,7 +1063,6 @@ impl App {
             return;
         }
         let emptied = lone && target != live;
-        let (at, spec) = (self.hits.rect_of(Hit::Tab(from as u8)).filter(|_| !lone), self.tab_spec(from));
         if emptied {
             self.picture_pane(live, true);
         }
@@ -1107,7 +1109,6 @@ impl App {
             self.inspect_again(i, whole);
         }
         self.settle_rooms();
-        self.fly_tab(at, spec, 0);
         self.save_tabs();
     }
 
@@ -1152,9 +1153,7 @@ impl App {
     /// The tab menu's Move to other pane: the next one.
     pub(super) fn move_to_other(&mut self, from: usize) {
         if let Some(k) = self.next_pane().filter(|_| from < self.explorer.tabs.len()) {
-            let (at, spec) = (self.hits.rect_of(Hit::Tab(from as u8)), self.tab_spec(from));
             self.move_to_pane(k, from, None);
-            self.fly_tab(at, spec, self.explorer.tabs[self.explorer.active_tab].id);
         }
     }
 
@@ -1427,11 +1426,9 @@ impl App {
         let lone = self.explorer.tabs.len() == 1;
         let room = self.pane_count() < MAX_PANES || (lone && !live && self.dual_on());
         let sides = room && (!live || !lone || !self.dual_on());
-        // Each side's tile at that edge of the pane's list (under its crumbs and command bar), the centre's in the
-        // middle (the top and bottom ones sat by the middle); smaller when the pane is too small for
-        // them to stay clear of each other.
-        let nav = super::explorer_view::NAV_ROWS;
-        let b = if r_h(&b) > nav + TILE + TILE_S * 2.0 { D2D_RECT_F { top: b.top + nav, ..b } } else { b };
+        // Each side's tile as far in from that edge of the pane (its top: under the tabs; 2026-12-23, it sat under
+        // the command bar), the centre's in the middle; smaller when the pane is too small for them to stay clear of
+        // each other.
         let s = ((r_h(&b) - EDGE_T * 2.0) / (TILE + TILE_S * 2.0 + 24.0)).min((r_w(&b) - EDGE_T * 2.0) / (TILE + TILE_S * 2.0 + 24.0)).clamp(0.45, 1.0);
         let (t, ts, edge) = (TILE * s, TILE_S * s, EDGE_T * s.max(0.6));
         let (cx, cy) = ((b.left + b.right) / 2.0, (b.top + b.bottom) / 2.0);
@@ -1456,9 +1453,9 @@ impl App {
             let ui = &mut self.tab_drop;
             if ui.target.is_some() || ui.tint.is_some() || ui.lift.is_some() {
                 let was = std::mem::take(ui);
-                *ui = TabDropUi { main: was.main, side: was.side, settled: was.settled, pictures: was.pictures, taken: was.taken, clock: was.clock, flight: was.flight, fading: was.fading, ..TabDropUi::default() };
+                *ui = TabDropUi { main: was.main, side: was.side, settled: was.settled, pictures: was.pictures, taken: was.taken, clock: was.clock, landed: was.landed, fading: was.fading, ..TabDropUi::default() };
             }
-            return self.draw_flight(g);
+            return self.draw_landing(g);
         };
         let (m, in_own, own_slot, idx) = ((dr.x, dr.y), dr.in_band, dr.insert, dr.idx);
         let live = self.explorer.pane_key();
@@ -1555,25 +1552,21 @@ impl App {
         moving
     }
 
-    /// Tab `id` of the pane with the keys was let go of at `from` (as `spec`): it flies to its place.
-    pub(super) fn fly_tab(&mut self, from: Option<D2D_RECT_F>, spec: TabSpec, id: u64) {
-        let Some(from) = from.filter(|_| crate::motion::enabled()) else { return };
-        let mut k = Spring::at(0.0, TAB_SPRING);
-        k.set(1.0, Instant::now());
-        self.tab_drop.flight = Some(Flight { from, spec, pane: self.explorer.pane_key(), id, k });
+    /// Tab `id` of the pane with the keys was let go of: its card fades out where it was (`card`) as the tab comes up in
+    /// its place (the card flew there, and shouldn't).
+    pub(super) fn land_tab(&mut self, card: Option<D2D_RECT_F>, spec: TabSpec, id: u64) {
+        let Some(card) = card.filter(|_| crate::motion::enabled()) else { return };
+        let mut k = Ease::at([0.0]).over(LAND_SECS);
+        k.set([1.0], Instant::now());
+        self.tab_drop.landed = Some(Landed { card, spec, pane: self.explorer.pane_key(), id, k });
         self.invalidate();
     }
 
-    /// Before the strips draw: the one a tab is flying to keeps its place clear until it's there.
-    fn aim_flight(&mut self) {
+    /// Before the strips draw: how much of a tab just let go of shows in its place.
+    fn aim_landing(&mut self) {
         let now = Instant::now();
-        if let Some(f) = self.tab_drop.flight.as_mut() {
-            f.k.step(now);
-            if !f.k.moving(now) {
-                self.tab_drop.flight = None;
-            }
-        }
-        let aim = self.tab_drop.flight.as_ref().map(|f| (f.pane, (f.id, ((f.k.value(now) - 0.9) / 0.08).clamp(0.0, 1.0))));
+        self.tab_drop.landed.take_if(|l| !l.k.moving(now));
+        let aim = self.tab_drop.landed.as_ref().map(|l| (l.pane, (l.id, LIFTED + (1.0 - LIFTED) * l.k.value(now)[0])));
         let live = self.explorer.pane_key();
         let aim = if self.tab_drop.taken { self.explorer.tabs.first().map(|t| (live, (t.id, 0.0))) } else { aim };
         self.explorer.strip.landing = aim.filter(|a| a.0 == live).map(|a| a.1);
@@ -1582,8 +1575,8 @@ impl App {
         }
     }
 
-    /// The tab let go of on its way, and the tint of the place it took fading out. True while either moves.
-    fn draw_flight(&mut self, g: &Gfx) -> bool {
+    /// The card of a tab let go of and the tint of the place it took, fading out. True while either does.
+    fn draw_landing(&mut self, g: &Gfx) -> bool {
         let now = Instant::now();
         let mut moving = false;
         if let Some((at, shade)) = self.tab_drop.fading.as_mut() {
@@ -1594,18 +1587,43 @@ impl App {
                 self.tab_drop.fading = None;
             }
         }
-        let Some(f) = self.tab_drop.flight.as_ref() else { return moving };
-        let strip = if f.pane == self.explorer.pane_key() {
-            Some(&self.explorer.strip)
-        } else {
-            self.dual.as_ref().and_then(|d| d.index_of(f.pane).map(|i| &d.parked[i].ex.strip))
-        };
-        let Some(to) = strip.and_then(|s| s.land_rect) else {
-            self.tab_drop.flight = None;
-            return moving;
-        };
-        let k = f.k.value(now);
-        draw_card(g, between(f.from, to, k), &f.spec, 1.0 - ((k - 0.94) / 0.06).clamp(0.0, 1.0));
+        if let Some(l) = self.tab_drop.landed.as_ref() {
+            draw_card(g, l.card, &l.spec, 1.0 - l.k.value(now)[0]);
+            moving = true;
+        }
+        moving
+    }
+
+    /// Esc during a tab drag, here or in the text editor's strip: the tab goes back to its place and the drop targets go.
+    /// False when none was being dragged.
+    pub(super) fn cancel_tab_drag(&mut self) -> bool {
+        use super::tabstrip::StripKind;
+        let (card, tint, in_own) = (self.tab_drop.card.take(), self.tab_drop.tint.take(), self.explorer.strip.drag.as_ref().is_some_and(|d| d.in_band));
+        let explorer = self.strip_release(StripKind::Explorer);
+        if explorer.is_none() && self.strip_release(StripKind::Text).is_none() {
+            return false;
+        }
+        if let Some((from, _)) = explorer {
+            self.tab_out_forget();
+            self.tab_drop.target = None;
+            let now = Instant::now();
+            if let Some(at) = tint {
+                let mut shade = Spring::at(self.tab_drop.shade.value(now)[0], PANE_SPRING);
+                shade.set(0.0, now);
+                self.tab_drop.fading = Some((at, shade));
+            }
+            if !in_own {
+                let spec = self.tab_spec(from);
+                let id = spec.id;
+                self.land_tab(card, spec, id);
+            }
+        }
+        // Letting the button go after it is no click.
+        self.pressed = None;
+        unsafe {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+        }
+        self.invalidate();
         true
     }
 
@@ -1624,7 +1642,7 @@ impl App {
         // but for a pane that couldn't be made).
         if !copied || self.pane_count() > panes {
             let id = self.explorer.tabs.get(self.explorer.active_tab).map_or(0, |t| t.id);
-            self.fly_tab(card, spec, id);
+            self.land_tab(card, spec, id);
         }
         // The place's tint goes with it, to where the pane ends up.
         if let Some(mut at) = tint {

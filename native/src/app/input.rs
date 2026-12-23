@@ -110,6 +110,9 @@ impl App {
     fn key_down(&mut self, vk: VIRTUAL_KEY, sys: bool) -> Option<LRESULT> {
         let k = Chord::now(vk);
         let (ctrl, shift) = (k.ctrl, k.shift);
+        if vk == VK_ESCAPE && self.cancel_tab_drag() {
+            return Some(LRESULT(0));
+        }
         if matches!(vk, VK_SHIFT | VK_CONTROL) && self.explorer.row_drag.as_ref().is_some_and(|d| d.active) {
             self.invalidate();
             return Some(LRESULT(0));

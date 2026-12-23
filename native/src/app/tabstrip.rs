@@ -85,9 +85,8 @@ pub(super) struct TabStrip {
     /// How far the dragged tab has caught up with the pointer (0..1), and where it was held last frame.
     pin: Spring,
     held: Option<(u64, f32)>,
-    /// The tab a dropped one is flying to, and how much of it shows yet (`App::draw_flight`): where it is, as drawn.
+    /// A tab just dropped, and how much of it shows yet (`App::land_tab`).
     pub landing: Option<(u64, f32)>,
-    pub land_rect: Option<D2D_RECT_F>,
     /// The dragged tab as last drawn here (its place, while it's off the strip).
     pub drag_rect: Option<D2D_RECT_F>,
     /// The strip and a tab's width, last drawn.
@@ -109,7 +108,6 @@ impl Default for TabStrip {
             pin: Spring::at(0.0, TAB_SPRING * 1.5),
             held: None,
             landing: None,
-            land_rect: None,
             drag_rect: None,
             area: None,
         }
@@ -187,6 +185,8 @@ impl TabStrip {
     }
 }
 
+/// How much of a dragged tab's own place shows while it's off the strip.
+pub(super) const LIFTED: f32 = 0.35;
 /// How long after a change a strip's tabs move to their places; then they're put there.
 const ANIM: Duration = Duration::from_millis(800);
 
@@ -395,7 +395,6 @@ impl App {
         }
         let lane = D2D_RECT_F { right: strip.right - plus_w, ..strip };
         g.push_clip(lane);
-        st.land_rect = None;
         let dragging = st.drag.as_ref().is_some_and(|d| d.active);
         // Off the strip, a dragged tab is under the pointer: the one here is only its place, faint.
         let lifted = st.drag.as_ref().filter(|d| d.active && !d.in_band && d.idx < n).map(|d| tabs[d.idx].id);
@@ -445,9 +444,8 @@ impl App {
             let body = rect(x + 3.5, strip.top + 4.0, tw * share - 7.0, STRIP_H - 4.0);
             // As it is at its full width: one opening shows more and more of it.
             let full = D2D_RECT_F { right: body.left + tw - 7.0, ..body };
-            let mut solid = if lifted == Some(tab.id) { 0.35 } else { share };
+            let mut solid = if lifted == Some(tab.id) { LIFTED } else { share };
             if let Some((_, a)) = landing.filter(|l| l.0 == tab.id) {
-                st.land_rect = Some(full);
                 solid = a;
             }
             if is_dragged || lifted == Some(tab.id) {

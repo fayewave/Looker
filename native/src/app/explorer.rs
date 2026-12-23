@@ -5204,11 +5204,11 @@ impl App {
         if !in_own {
             match target {
                 Some(drop) => self.drop_tab(from, drop, card),
-                // Nowhere: it flies back to its place.
+                // Nowhere: it's back in its place.
                 None => {
                     let spec = self.tab_spec(from);
                     let id = spec.id;
-                    self.fly_tab(card, spec, id);
+                    self.land_tab(card, spec, id);
                 }
             }
             self.invalidate();

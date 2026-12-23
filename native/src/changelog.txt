@@ -1,3 +1,8 @@
+4.0.35.0 2026-12-23
+- Press Esc while dragging a tab to cancel. The tab goes back to where it was.
+- A tab you let go of appears in its new place straight away, and the card under the pointer fades out instead of flying there.
+- The top drop point is now as close to the top of the pane as the others are to their edges.
+
 4.0.34.0 2026-12-23
 - Tabs and panes move a little faster when you open, close or drop them.
 - The card that follows the pointer when you drag a tab now has the same border and text colours as the right-click menus.

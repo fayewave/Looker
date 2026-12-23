@@ -116,6 +116,15 @@ impl App {
         self.tab_out_target = target.map(|h| h.0 as isize);
     }
 
+    /// The window a dragged tab was over hears it's not coming.
+    pub(super) fn tab_out_forget(&mut self) {
+        if let Some(h) = self.tab_out_target.take() {
+            unsafe {
+                let _ = PostMessageW(Some(HWND(h as _)), WM_TAB_HOVER, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
     /// Let go of a tab outside the window: into the window under it, or a new window there. True if it went.
     pub(super) fn tab_out_release(&mut self, x: f32, y: f32) -> bool {
         let Some(d) = self.explorer.strip.drag.as_ref() else { return false };
@@ -124,11 +133,7 @@ impl App {
         }
         let (idx, grab) = (d.idx, d.grab);
         let p = screen_point(self, x, y);
-        if let Some(h) = self.tab_out_target.take() {
-            unsafe {
-                let _ = PostMessageW(Some(HWND(h as _)), WM_TAB_HOVER, WPARAM(0), LPARAM(0));
-            }
-        }
+        self.tab_out_forget();
         let target = window_at(self.hwnd, p);
         let place = self.tab_place(idx).unwrap_or(Place::Computer);
         let inspected = self.inspected(idx);
@@ -165,7 +170,7 @@ impl App {
             None => {
                 let spec = self.tab_spec(idx);
                 let id = spec.id;
-                self.fly_tab(card, spec, id);
+                self.land_tab(card, spec, id);
             }
         }
         self.invalidate();
@@ -180,7 +185,7 @@ impl App {
     }
 
     /// `WM_TAB_ADOPT`: a tab dropped here from another window opens as a tab of this one, in front: of the pane it was let
-    /// go over, where on its strip it was if that's where, flying there from the pointer.
+    /// go over, where on its strip it was if that's where.
     pub(super) fn on_tab_adopt(&mut self, place: Place, inspected: Option<Inspected>) {
         if self.view_only {
             return self.new_window(Some(place));
@@ -208,7 +213,7 @@ impl App {
         if inside {
             let spec = self.tab_spec(self.explorer.active_tab);
             let id = spec.id;
-            self.fly_tab(Some(super::panes::card_at(at)), spec, id);
+            self.land_tab(Some(super::panes::card_at(at)), spec, id);
         }
         if let Some(i) = inspected {
             self.inspect_again(i, false);
