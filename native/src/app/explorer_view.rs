@@ -1377,19 +1377,25 @@ impl App {
 
     /// The Settings button at the sidebar's foot (`side_settings_rect`): a square of the counts bar's glass with a
     /// gear (its corners rounding as the counts bar's once open); the update dot sits on it (draw_title keeps it on
-    /// the logo when no button shows).
+    /// the logo when no button shows). Folded, it's one of the strip's icons at its foot, with no box.
     fn draw_side_settings(&mut self, g: &Gfx, bar: D2D_RECT_F, open: f32) {
         let t = theme::t();
         let radius = ui::CONTROL_R + (9.0 - ui::CONTROL_R) * open;
         self.hits.add(Hit::SideSettings, bar);
-        let frost = g.frost(bar, 6.0);
-        ui::shadow(g, bar, radius);
-        match &frost {
-            Some(b) => {
-                g.fill_round_brush_copy(bar, radius, b);
-                g.fill_round(bar, radius, gfx::rgba(t.pane, 0.45));
+        if open >= 1.0 {
+            let frost = g.frost(bar, 6.0);
+            ui::shadow(g, bar, radius);
+            match &frost {
+                Some(b) => {
+                    g.fill_round_brush_copy(bar, radius, b);
+                    g.fill_round(bar, radius, gfx::rgba(t.pane, 0.45));
+                }
+                None => ui::surface(g, bar, radius, rgb(t.pane), theme::glass_pane()),
             }
-            None => ui::surface(g, bar, radius, rgb(t.pane), theme::glass_pane()),
+        } else if open > 0.0 {
+            // Its box fades with the sidebar.
+            ui::shadow_faded(g, bar, radius, open);
+            g.fill_round(bar, radius, gfx::rgba(t.pane, theme::glass_pane() * open));
         }
         let open_page = self.page_open();
         let mut st = self.state(Hit::SideSettings, true);
@@ -1397,7 +1403,11 @@ impl App {
             st.hover = 1.0;
         }
         let fg = ui::frame(g, bar, radius, ui::Kind::Subtle, &st);
-        g.copy_blend(|| ui::stroke(g, bar, radius, ui::glass_line(t.divider)));
+        if open >= 1.0 {
+            g.copy_blend(|| ui::stroke(g, bar, radius, ui::glass_line(t.divider)));
+        } else if open > 0.0 {
+            ui::stroke(g, bar, radius, gfx::rgba(t.divider, open));
+        }
         let icon = bar;
         g.text(&[0xE713], &g.fonts.icons, icon, fg, Align::Center);
         // A newer version is waiting (Settings > Updates): the accent dot on the gear's corner.

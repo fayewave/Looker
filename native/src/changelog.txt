@@ -1,3 +1,8 @@
+4.0.2.0 2026-12-23
+- Looker's text is 13 px instead of 12, so it's a little easier to read.
+- Text size in Settings > Appearance is now shown in pixels, from 11 to 16.
+- With the sidebar folded, Settings is a plain icon like the ones above it.
+
 4.0.1.0 2026-12-23
 - Various bug fixes.
 

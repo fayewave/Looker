@@ -362,9 +362,9 @@ pub struct Settings {
     pub rename_last: Option<crate::renamer::Options>,
     /// Where the batch rename window was last left (it's a window of its own beside the explorer, 3.1.145.0).
     pub rename_window: Option<SavedWindow>,
-    /// The UI's text size, a scale of the default (Settings > Appearance, TEXT_SCALES): the fonts grow and so do
-    /// the rows that hold them; icons keep their size.
-    pub text_scale: f32,
+    /// The UI's main text size in px (Settings > Appearance, TEXT_SIZES): the fonts grow and so do the rows that
+    /// hold them; icons keep their size. 13 since 4.0.2.0 (2026-12-23; a percentage of 12 before).
+    pub text_size: f32,
     /// The whole interface's size (Settings > Appearance, UI_SCALES): everything drawn at this times the
     /// monitor's DPI, text, icons and panels alike; a photo at 100 % stays one pixel per pixel.
     pub ui_scale: f32,
@@ -387,12 +387,20 @@ pub struct Settings {
     pub viewer: ViewerSide,
 }
 
-/// The text size slider's range and step.
-pub const TEXT_SCALES: (f32, f32, f32) = (0.8, 1.3, 0.05);
+/// The text size stepper's smallest and largest, in whole px, and the size a new Looker has.
+pub const TEXT_SIZES: (f32, f32) = (11.0, 16.0);
+pub const TEXT_SIZE: f32 = 13.0;
+/// The size the interface was laid out at: `gfx::ts()` is the text size over this.
+const TEXT_BASE: f32 = 12.0;
 /// The interface size stepper's range and step.
 pub const UI_SCALES: (f32, f32, f32) = (0.75, 1.5, 0.05);
 
 impl Settings {
+    /// What the fonts, and the rows that hold them, are drawn at (`gfx::ts`).
+    pub fn text_scale(&self) -> f32 {
+        self.text_size / TEXT_BASE
+    }
+
     /// The subtitle style in use.
     /// Another window's settings, keeping this window's own: its placement, its tabs, which panels show and their
     /// sizes, browse mode (app/multi.rs).
@@ -608,7 +616,7 @@ impl Backdrop {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, dblclick_photo_fullscreen: false, dblclick_video_zoom: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, viewer_theme: ViewerTheme::default(), bars_opaque: false, title_wordmark: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_fill: false, page_map: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, panels2: Panels { preview_h: PREVIEW_H, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, fly_width: FLY_WIDTH, explorer_subfolders: false, explorer_hidden: false, explorer_status_bar: true, explorer_folder_sizes: true, sidebar_drive_space: true, histogram_folded: false, status_open: false, palette_width: 0.0, palette_height: 0.0, taskbar_folder_icon: true, shell_menu_items: true, spring_folders: true, enter_searches: true, space_previews: true, open_in_preview: false, welcome_seen: 0, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, explorer_view_layout: crate::explorer::Layout::List, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), cloud_order: Vec::new(), places_order: Vec::new(), storage_order: Vec::new(), network_order: Vec::new(), sidebar_hidden: Vec::new(), sidebar_added: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: true, date_pad: true, date_align: true, date_24h: false, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, wheel_volume: WHEEL_VOLUME, scroll_mouse: 100, scroll_touchpad: 100, audio_graph: false, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, subtitle_style_default: 0, rename_presets: crate::renamer::presets(), rename_preset: 0, rename_last: None, rename_window: None, text_scale: 1.0, ui_scale: 1.0, click_hides_ui: true, start_at: StartAt::Last, start_folder: None, restore_tabs: true, confirm_recycle: true, keybinds: Vec::new(), open_with: crate::filetypes::Choices::default(), viewer: ViewerSide::default() }
+        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, dblclick_photo_fullscreen: false, dblclick_video_zoom: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, viewer_theme: ViewerTheme::default(), bars_opaque: false, title_wordmark: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_fill: false, page_map: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, panels2: Panels { preview_h: PREVIEW_H, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, fly_width: FLY_WIDTH, explorer_subfolders: false, explorer_hidden: false, explorer_status_bar: true, explorer_folder_sizes: true, sidebar_drive_space: true, histogram_folded: false, status_open: false, palette_width: 0.0, palette_height: 0.0, taskbar_folder_icon: true, shell_menu_items: true, spring_folders: true, enter_searches: true, space_previews: true, open_in_preview: false, welcome_seen: 0, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, explorer_view_layout: crate::explorer::Layout::List, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), cloud_order: Vec::new(), places_order: Vec::new(), storage_order: Vec::new(), network_order: Vec::new(), sidebar_hidden: Vec::new(), sidebar_added: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: true, date_pad: true, date_align: true, date_24h: false, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, wheel_volume: WHEEL_VOLUME, scroll_mouse: 100, scroll_touchpad: 100, audio_graph: false, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, subtitle_style_default: 0, rename_presets: crate::renamer::presets(), rename_preset: 0, rename_last: None, rename_window: None, text_size: TEXT_SIZE, ui_scale: 1.0, click_hides_ui: true, start_at: StartAt::Last, start_folder: None, restore_tabs: true, confirm_recycle: true, keybinds: Vec::new(), open_with: crate::filetypes::Choices::default(), viewer: ViewerSide::default() }
     }
 }
 
@@ -900,7 +908,9 @@ pub fn parse(text: &str) -> Settings {
                 }
             }
             "ui_scale" => s.ui_scale = v.parse::<f32>().ok().filter(|x| x.is_finite()).map_or(1.0, |x| x.clamp(UI_SCALES.0, UI_SCALES.1)),
-            "text_scale" => s.text_scale = v.parse::<f32>().ok().filter(|x| x.is_finite()).map_or(1.0, |x| x.clamp(TEXT_SCALES.0, TEXT_SCALES.1)),
+            "text_size" => s.text_size = v.parse::<f32>().ok().filter(|x| x.is_finite()).map_or(TEXT_SIZE, |x| x.round().clamp(TEXT_SIZES.0, TEXT_SIZES.1)),
+            // Before 4.0.2.0: a scale of 12 px. Left at 100 %, it takes the new default.
+            "text_scale" => s.text_size = v.parse::<f32>().ok().filter(|x| x.is_finite() && (x - 1.0).abs() > 0.001).map_or(TEXT_SIZE, |x| (x * TEXT_BASE).round().clamp(TEXT_SIZES.0, TEXT_SIZES.1)),
             "theme" => s.theme = crate::theme::ThemeId::parse(v).unwrap_or(crate::theme::ThemeId::Black),
             "theme_follow" => s.theme_follow = v != "0",
             "theme_dark" => s.theme_dark = crate::theme::ThemeId::parse(v).filter(|t| t.theme().dark).unwrap_or(crate::theme::ThemeId::Black),
@@ -1182,7 +1192,7 @@ pub fn format(s: &Settings) -> String {
     if let Some(w) = s.rename_window {
         out.push_str(&format!("rename_window={} {} {} {}\n", w.left, w.top, w.right, w.bottom));
     }
-    out.push_str(&format!("text_scale={:.2}\n", s.text_scale));
+    out.push_str(&format!("text_size={:.0}\n", s.text_size));
     out.push_str(&format!("ui_scale={:.2}\n", s.ui_scale));
     out.push_str(&format!("click_hides_ui={}\n", s.click_hides_ui as u8));
     out.push_str(&format!("start_at={}\n", s.start_at.key()));
@@ -1613,6 +1623,14 @@ mod tests {
         assert_eq!(parse("start_at=pc\n").start_at, StartAt::ThisPc);
     }
 
+    /// The text size was a percentage of 12 px until 4.0.2.0; 100 % takes the new default.
+    #[test]
+    fn text_size_from_the_old_scale() {
+        for (line, px) in [("", 13.0), ("text_scale=1.00\n", 13.0), ("text_scale=1.15\n", 14.0), ("text_scale=0.80\n", 11.0), ("text_scale=1.30\n", 16.0), ("text_size=12\n", 12.0), ("text_size=99\n", 16.0)] {
+            assert_eq!(parse(line).text_size, px, "{line}");
+        }
+    }
+
     #[test]
     fn welcome_once_for_everyone() {
         assert_eq!(Settings::default().welcome_seen, 0);
@@ -1886,7 +1904,7 @@ accent_custom=123456
             rename_preset: 3,
             rename_last: Some(crate::renamer::Options { replace: "{nn} {name}".into(), extension: true, ..Default::default() }),
             rename_window: Some(SavedWindow { left: 100, top: 80, right: 1100, bottom: 800, maximized: false }),
-            text_scale: 1.15,
+            text_size: 15.0,
             ui_scale: 1.25,
             click_hides_ui: true,
             start_at: StartAt::ThisPc,

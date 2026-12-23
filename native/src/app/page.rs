@@ -1448,8 +1448,10 @@ impl App {
         g.lay_backdrop();
         self.draw_page_dim(g);
         let body = rect(0.0, TITLE_H, w, h - TITLE_H);
-        let cw =((body.right - body.left) * CARD_SHARE_W).clamp(CARD_W, CARD_MAX_W).min(body.right - body.left - 32.0).max(480.0);
-        let ch = ((body.bottom - body.top) * CARD_SHARE_H).clamp(CARD_H, CARD_MAX_H).min(body.bottom - body.top - 64.0).max(240.0);
+        // Wider and taller with bigger text, so as much fits on it (13 px became the default, 2026-12-23).
+        let ts = gfx::ts().max(1.0);
+        let cw = ((body.right - body.left) * CARD_SHARE_W).clamp(CARD_W * ts, CARD_MAX_W * ts).min(body.right - body.left - 32.0).max(480.0);
+        let ch = ((body.bottom - body.top) * CARD_SHARE_H).clamp(CARD_H * ts, CARD_MAX_H * ts).min(body.bottom - body.top - 64.0).max(240.0);
         let card = rect(g.snap((w - cw) / 2.0), g.snap(body.top + ((body.bottom - body.top - ch) / 2.0).max(8.0)), cw, ch);
         if open {
             // Modal: the whole window is the card's, and a press outside it puts it away.
@@ -1906,7 +1908,7 @@ impl App {
         let (side, viewer) = (code & !CHIPS_VIEWER, code & CHIPS_VIEWER != 0);
         // A small picture of the window in the theme (the settings redesign, stage 4, 2026-12-15; square tiles
         // of its colour before): two lines of text at the top left, its name at the bottom left in its own text colour
-        // (no sidebar strip). Up to 124 DIPs wide, smaller (to 96) so a side's tiles fit one line, wrapping past that.
+        // (no sidebar strip). Up to 124 DIPs wide, smaller (to 90) so a side's tiles fit one line, wrapping past that.
         const GAP: f32 = 10.0;
         let tiles: Vec<(usize, ThemeId)> = ThemeId::PICKER
             .into_iter()
@@ -1915,7 +1917,7 @@ impl App {
             .collect();
         let inner_w = rows.w - ROW_CARD_PAD * 2.0;
         let n = tiles.len().max(1) as f32;
-        let w = ((inner_w - GAP * (n - 1.0)) / n).floor().clamp(96.0, 124.0);
+        let w = ((inner_w - GAP * (n - 1.0)) / n).floor().clamp(90.0, 124.0);
         let th = (w * 0.68).round();
         let per = (((inner_w + GAP) / (w + GAP)).floor() as usize).max(1);
         let lines = tiles.len().div_ceil(per).max(1);
@@ -2131,10 +2133,10 @@ impl App {
         rows.end_group();
     }
 
-    /// The text size: VEIL Transient's stepper, − 100% +, in 5 % steps (the menus' Height stepper, at a row's size).
+    /// The text size: VEIL Transient's stepper, − 13 px +, a px a step (2026-12-23; a percentage before).
     fn text_size_stepper(&mut self, g: &Gfx, b: D2D_RECT_F, open: bool) {
-        let (lo, hi, _) = settings::TEXT_SCALES;
-        let v = self.settings.text_scale;
+        let (lo, hi) = settings::TEXT_SIZES;
+        let v = self.settings.text_size;
         let can = [v > lo + 1e-3, v < hi - 1e-3];
         let (minus, plus) = ui::stepper_buttons(b);
         // The number between the buttons drags left and right, a step every 6 DIPs (VEIL Transient's).
@@ -2150,7 +2152,7 @@ impl App {
             }
             hot[k] = self.state(id, open && can[k]).hover;
         }
-        ui::stepper(g, b, &format!("{:.0}%", v * 100.0), can, hot);
+        ui::stepper(g, b, &format!("{v:.0} px"), can, hot);
     }
 
     /// The slideshow's seconds: − 5 s +, along `SLIDESHOW_STEPS`, as the text size's stepper.
@@ -2332,22 +2334,22 @@ impl App {
         self.set_ui_scale(v0 + ((px - x0) / (6.0 * monitor)).round() * step);
     }
 
-    /// The stepper's number dragged to `x`: a step for every 6 DIPs from where the press began.
+    /// The stepper's number dragged to `x`: a px for every 16 DIPs from where the press began.
     pub(super) fn text_size_drag_to(&mut self, x: f32) {
         let Some((x0, v0)) = self.text_size_drag else { return };
-        let (lo, hi, step) = settings::TEXT_SCALES;
-        let v = ((v0 + ((x - x0) / 6.0).round() * step).clamp(lo, hi) * 100.0).round() / 100.0;
-        if v != self.settings.text_scale {
-            self.settings.text_scale = v;
+        let (lo, hi) = settings::TEXT_SIZES;
+        // 16 DIPs a px: at the other steppers' 6 the six sizes went by in a flick.
+        let v = (v0 + ((x - x0) / 16.0).round()).clamp(lo, hi);
+        if v != self.settings.text_size {
+            self.settings.text_size = v;
             self.invalidate();
         }
     }
 
     /// The stepper's − (0) or +: a step smaller or bigger. The fonts ease to it.
     pub(super) fn text_size_step(&mut self, k: u8) {
-        let (lo, hi, step) = settings::TEXT_SCALES;
-        let v = self.settings.text_scale + if k == 0 { -step } else { step };
-        self.settings.text_scale = ((v.clamp(lo, hi)) * 100.0).round() / 100.0;
+        let (lo, hi) = settings::TEXT_SIZES;
+        self.settings.text_size = (self.settings.text_size + if k == 0 { -1.0 } else { 1.0 }).clamp(lo, hi);
         settings::save(&self.settings);
         self.invalidate();
     }

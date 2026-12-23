@@ -992,7 +992,7 @@ impl App {
                     match h {
                         Some(Hit::VideoSeek) => self.scrub_start(x),
                         Some(Hit::VideoVolume) => self.volume_at(x),
-                        Some(Hit::TextSizeStep(2)) => self.text_size_drag = Some((x, self.settings.text_scale)),
+                        Some(Hit::TextSizeStep(2)) => self.text_size_drag = Some((x, self.settings.text_size)),
                         Some(Hit::UiScaleStep(2)) => self.ui_scale_drag = Some((x * self.scale(), self.settings.ui_scale)),
                         Some(Hit::SlideStep(2)) => self.slide_drag = Some((x, self.settings.slideshow_seconds.clamp(1, 120))),
                         Some(Hit::VolumeStep(2)) => self.volume_step_drag = Some((x, self.settings.wheel_volume)),
