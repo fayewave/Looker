@@ -2428,47 +2428,60 @@ impl App {
 
     /// The folder picked in the list: its icon and name at the Inspector's top left, and its details under them as the Info
     /// panel has them, each its name with the value below (centred, they moved with every folder). The
-    /// same rows at the same places for every folder, in as many columns as a low Inspector needs.
+    /// same rows at the same places for every folder, in one column that scrolls where the Inspector is too low for it
+    /// (they went into more columns as it got lower).
     fn draw_folder_details(&mut self, g: &Gfx, path: &Path) {
         const PAD: f32 = 12.0;
+        const TOP: f32 = 8.0;
         const ICON: f32 = 32.0;
         const HEAD: f32 = ICON + 14.0;
         const ROW: f32 = 44.0;
-        const COL: f32 = 220.0;
-        const GAP: f32 = 24.0;
         let t = theme::t();
         let a = self.image_area();
-        let (x, y, w) = (g.snap(a.left + PAD), g.snap(a.top + 8.0), a.right - a.left - 2.0 * PAD);
-        if w < 60.0 || a.bottom - y < ICON {
+        let (x, w, view_h) = (g.snap(a.left + PAD), a.right - a.left - 2.0 * PAD, a.bottom - a.top);
+        if w < 60.0 || view_h < ICON {
             return;
         }
+        let rows = self.folder_card_rows();
+        let content_h = TOP + HEAD + rows.len() as f32 * ROW;
+        let Some(p) = self.placeholder.as_mut() else { return };
+        p.max_scroll = (content_h - view_h).max(0.0);
+        if let Some(gl) = p.glide.as_mut() {
+            gl.to = gl.to.min(p.max_scroll);
+        }
+        let moving = crate::motion::glide_step(&mut p.glide, &mut p.scroll);
+        p.scroll = p.scroll.clamp(0.0, p.max_scroll);
+        let (scroll, max_scroll) = (p.scroll, p.max_scroll);
+        if moving {
+            self.invalidate();
+        }
+        g.push_clip(a);
+        let y = g.snap(a.top + TOP - scroll);
         let ir = rect(x, y, ICON, ICON);
         if !shell_icon_at(g, &shell_icons::Kind::Folder, ir, ICON, 1.0, None) {
             g.text(&[0xE8D5], &g.fonts.large_icons, ir, rgb(FOLDER_TINT), Align::Center);
         }
         let nw = w - ICON - 10.0;
         ui::label(g, &file_name(path), &g.fonts.title, rect(x + ICON + 10.0, y, nw, ICON), rgb(t.text), Align::Left);
-        // The Info panel has them, when it's open.
-        if self.settings.info_visible {
-            return;
-        }
-        let rows = self.folder_card_rows();
-        let top = y + HEAD;
-        let deep = (((a.bottom - top) / ROW).floor() as usize).clamp(0, rows.len());
-        if deep == 0 {
-            return;
-        }
-        let fit = (((w + GAP) / (COL + GAP)).floor() as usize).max(1);
-        let cols = rows.len().div_ceil(deep).min(fit);
-        let col_w = if cols == 1 { w } else { ((w + GAP) / cols as f32 - GAP).min(360.0) };
-        for (i, (label, value)) in rows.iter().enumerate().take(deep * cols) {
-            let (cx, cy) = (g.snap(x + (i / deep) as f32 * (col_w + GAP)), g.snap(top + (i % deep) as f32 * ROW));
-            g.text(&wide(label), &g.fonts.caption, rect(cx, cy, col_w, 16.0), rgb(t.label), Align::Left);
-            g.text(&wide(&middle_fit(g, value, col_w)), &g.fonts.body, rect(cx, cy + 16.0, col_w, 18.0), rgb(t.text), Align::Left);
-            // The Info panel's faint line between two of them.
-            if i % deep + 1 < deep && i + 1 < rows.len() {
-                g.hline(cx, g.snap(cy + ROW - 5.0), col_w, gfx::rgba(t.divider, 0.6));
+        for (i, (label, value)) in rows.iter().enumerate() {
+            let cy = y + HEAD + i as f32 * ROW;
+            if cy + ROW < a.top || cy > a.bottom {
+                continue;
             }
+            g.text(&wide(label), &g.fonts.caption, rect(x, cy, w, 16.0), rgb(t.label), Align::Left);
+            g.text(&wide(&middle_fit(g, value, w)), &g.fonts.body, rect(x, cy + 16.0, w, 18.0), rgb(t.text), Align::Left);
+            // The Info panel's faint line between two of them.
+            if i + 1 < rows.len() {
+                g.hline(x, g.snap(cy + ROW - 5.0), w, gfx::rgba(t.divider, 0.6));
+            }
+        }
+        g.pop_clip();
+        // The thumb while the pointer is over them, or while they scroll, as the Info panel's.
+        if max_scroll > 0.0 && (moving || self.hover == Some(Hit::Viewport)) {
+            let track = view_h - 8.0;
+            let thumb_h = (view_h * view_h / content_h).max(28.0).min(track);
+            let ty = a.top + 4.0 + (track - thumb_h) * scroll / max_scroll;
+            ui::scroll_thumb(g, rect(a.right - 2.0 - ui::SCROLL_W, ty, ui::SCROLL_W, thumb_h), 0.0);
         }
     }
 

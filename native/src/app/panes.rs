@@ -473,10 +473,10 @@ pub(super) struct TabDropUi {
 }
 
 /// How long a pane takes to fill its place after a tab is dropped on it.
-const POP_SECS: f32 = 0.5;
+const POP_SECS: f32 = 0.35;
 
 /// How long a dropped tab takes to fade in over what its pane showed, and that picture's key.
-const UNDER_SECS: f32 = 0.45;
+const UNDER_SECS: f32 = 0.33;
 const UNDER: u64 = u64::MAX;
 
 /// When a drop that started at `start` counts from in a frame drawn `now`, the one before it drawn at `seen`: from its first
@@ -494,7 +494,7 @@ fn paced(start: Instant, seen: Option<Instant>, now: Instant) -> Instant {
 /// fill it, setting off gently and never past its size (from above it, it snapped). It isn't faded itself: that
 /// takes a layer, and its acrylic only came in once that was over. What was there fades out over it (`lay_under`).
 fn popped(t: f32) -> f32 {
-    let w = 13.0 * t;
+    let w = 19.0 * t;
     1.0 - 0.06 * (1.0 + w) * (-w).exp()
 }
 

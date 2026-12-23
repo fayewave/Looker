@@ -2424,7 +2424,7 @@ impl App {
         let created = md.as_ref().map_or(0, |m| m.creation_time());
         let created = FILETIME { dwLowDateTime: created as u32, dwHighDateTime: (created >> 32) as u32 };
         let facts = folder.then(|| super::folderinfo::look_into(self.hwnd, &path, created));
-        self.placeholder = Some(Placeholder { size: md.filter(|m| !m.is_dir()).map(|m| m.len()), modified, path, stamp, cloud, folder, facts });
+        self.placeholder = Some(Placeholder { size: md.filter(|m| !m.is_dir()).map(|m| m.len()), modified, path, stamp, cloud, folder, facts, scroll: 0.0, glide: None, max_scroll: 0.0 });
         self.invalidate();
     }
 

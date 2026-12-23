@@ -1,3 +1,7 @@
+4.0.44.0 2026-12-23
+- A folder's details in the Inspector are in one column that you can scroll. The Info panel and Thumbnails buttons are off while it shows a folder.
+- A tab you drop onto a pane grows into place faster.
+
 4.0.43.0 2026-12-23
 - When you drop a tab onto a pane, the tab that was showing there fades out fully, even if the new one takes a moment to load.
 - Various bug fixes.

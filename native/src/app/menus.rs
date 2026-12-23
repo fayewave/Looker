@@ -339,8 +339,8 @@ impl App {
             e.push(toggle(Action::ToggleExplorer, 0xE8B7, "File explorer", accel(Cmd::Explorer), has || self.home_explorer(), self.explorer_shown()));
         }
         e.extend([
-            toggle(Action::ToggleStrip, 0xE90E, "Thumbnail strip", accel(Cmd::Strip), has, self.strip_shown() && !self.clean()),
-            toggle(Action::ToggleInfo, 0xE946, "Info panel", accel(Cmd::Info), has, self.info_shown()),
+            toggle(Action::ToggleStrip, 0xE90E, "Thumbnail strip", accel(Cmd::Strip), has && !self.folder_inspected(), self.strip_shown() && !self.clean()),
+            toggle(Action::ToggleInfo, 0xE946, "Info panel", accel(Cmd::Info), has && !self.folder_inspected(), self.info_shown()),
         ]);
         // What a click on the photo does, for those with that off too.
         if self.clean_possible() {

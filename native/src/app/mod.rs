@@ -664,6 +664,10 @@ pub(super) struct Placeholder {
     folder: bool,
     /// And what's in it, as it's found out.
     facts: Option<folderinfo::Watching>,
+    /// How far its details are scrolled, and how far they can be (the last frame's).
+    scroll: f32,
+    glide: Option<crate::motion::Glide>,
+    max_scroll: f32,
 }
 
 struct FileInfo {

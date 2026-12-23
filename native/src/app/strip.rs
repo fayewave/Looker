@@ -250,7 +250,7 @@ impl App {
     }
 
     pub(super) fn strip_shown(&self) -> bool {
-        self.settings.strip_visible && self.panels_allowed()
+        self.settings.strip_visible && self.panels_allowed() && !self.folder_inspected()
     }
 
     /// Its height as it shows: the setting, or on its way there after a double-click.
@@ -412,7 +412,7 @@ impl App {
     }
 
     pub(super) fn toggle_strip(&mut self) {
-        if self.viewer.current.is_none() {
+        if self.viewer.current.is_none() || self.folder_inspected() {
             return;
         }
         if self.clean_toggle(self.settings.strip_visible) {

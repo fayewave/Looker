@@ -25,7 +25,7 @@ const TITLE_H: f32 = 16.0;
 const FOOTER_H: f32 = 46.0;
 const SCROLL_MS: f32 = crate::motion::SCROLL_MS;
 /// Pixels scrolled per wheel notch.
-const SCROLL_STEP: f32 = 96.0;
+pub(super) const SCROLL_STEP: f32 = 96.0;
 /// The image keeps at least this much width when the card is dragged wider.
 const MIN_IMAGE_W: f32 = 480.0;
 /// The histogram folded: a short row saying what it is.
@@ -146,7 +146,7 @@ pub(super) fn format_exif_time(t: ExifTime) -> String {
 
 impl App {
     pub(super) fn info_shown(&self) -> bool {
-        self.settings.info_visible && self.panels_allowed() && !self.clean_view
+        self.settings.info_visible && self.panels_allowed() && !self.clean_view && !self.folder_inspected()
     }
 
     /// What the card takes from the right of the viewport (its width, margins included).
@@ -209,7 +209,7 @@ impl App {
     }
 
     pub(super) fn toggle_info(&mut self) {
-        if self.viewer.current.is_none() {
+        if self.viewer.current.is_none() || self.folder_inspected() {
             return;
         }
         if self.clean_toggle(self.settings.info_visible) {

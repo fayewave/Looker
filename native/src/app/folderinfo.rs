@@ -120,9 +120,22 @@ impl App {
         out
     }
 
+    /// The Inspector shows a folder, not a file.
+    pub(super) fn folder_inspected(&self) -> bool {
+        self.placeholder.as_ref().is_some_and(|p| p.folder)
+    }
+
+    /// The wheel over a folder's details scrolls them. False when they all fit (or it isn't over them).
+    pub(super) fn folder_wheel(&mut self, delta: f32) -> bool {
+        let Some(p) = self.placeholder.as_mut().filter(|p| p.folder && p.max_scroll > 0.0) else { return false };
+        crate::motion::glide_by(&mut p.glide, &mut p.scroll, -delta / 120.0 * super::info::SCROLL_STEP, p.max_scroll);
+        self.invalidate();
+        true
+    }
+
     /// The rows under the folder's name on its card.
     pub(super) fn folder_card_rows(&self) -> Vec<(&'static str, String)> {
-        let mut rows = self.folder_rows(false);
+        let mut rows = self.folder_rows(true);
         if let Some(p) = self.placeholder.as_ref().filter(|p| p.folder) {
             if let Some(t) = p.modified {
                 rows.push(("Modified", format_time(t)));

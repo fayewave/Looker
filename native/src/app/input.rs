@@ -1797,6 +1797,9 @@ impl App {
                         self.scroll_explorer(roll);
                         return Some(LRESULT(0));
                     }
+                    if self.hit(x, y) == Some(Hit::Viewport) && self.folder_wheel(roll) {
+                        return Some(LRESULT(0));
+                    }
                     if self.viewer.current.is_none() {
                         // The home page scrolls its recent files, but not from over the file list beside it.
                         if self.home_shown() && !(self.explorer_shown() && contains(&self.explorer_rect(), x, y)) {

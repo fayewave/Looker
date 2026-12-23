@@ -445,7 +445,8 @@ impl App {
             Tool::PageNext => has && self.pdf_page + 1 < self.page_count(),
             Tool::Page => has,
             Tool::SaveRotation => !self.saving_rotation,
-            Tool::Info | Tool::Strip => has,
+            // A folder's details are all on its own page, and it has no thumbnails.
+            Tool::Info | Tool::Strip => has && !self.folder_inspected(),
             Tool::Explorer => has || self.home_explorer(),
             _ => has,
         }
