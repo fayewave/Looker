@@ -9,7 +9,7 @@
 use std::time::Instant;
 
 use super::explorer::{EField, FOLDER_TINT, Meta, SideTarget};
-use super::explorer_tree::{ARROW_ROOM, INDENT};
+use super::explorer_tree::{ARROW_GAP, ARROW_ROOM, INDENT};
 use super::*;
 use super::explorer::LOADING_MS;
 use super::foldersizes::Blank;
@@ -1156,7 +1156,7 @@ impl App {
                 let squeezed = w < icon_w + 6.0 + step;
                 if step >= ARROW_ROOM && r.opens_in_place() {
                     // Just left of the folder's icon (16 wide, in the middle of its box).
-                    let mid = ib.left + (icon_w - SHELL_ICON) / 2.0 - 13.0;
+                    let mid = ib.left + (icon_w - SHELL_ICON) / 2.0 - ARROW_GAP;
                     // (Half a DIP down: the glyph sits high in its line.)
                     let ab = rect(mid - 9.0, row.top + 0.5, 18.0, rh);
                     if vi != usize::MAX && !c.dragged && visible.bottom > visible.top {
@@ -2093,21 +2093,22 @@ impl App {
                     } else if hover > 0.0 {
                         ui::surface_over(g, row, ui::R_SMALL, t.pane, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_pane());
                     }
-                    let x = row.left + 4.0 + (it.depth.saturating_sub(1)) as f32 * 14.0;
+                    let x = row.left + 4.0 + (it.depth.saturating_sub(1)) as f32 * INDENT;
                     if let Some(node) = &it.node {
-                        let cr = rect(x, icon_line, 16.0, row_h());
+                        // (Half a DIP down, as the list's.)
+                        let cr = rect(x, icon_line + 0.5, 16.0, row_h());
                         if let Some(i) = real {
                             self.hits.add(Hit::SideChevron(i), cr);
                         }
                         match turn.as_ref().filter(|(t, _)| t.key == *node) {
                             Some((_, k)) => {
                                 let (cx, cy) = ((cr.left + cr.right) / 2.0, (cr.top + cr.bottom) / 2.0);
-                                g.turned(90.0 * k, cx, cy, || g.text(&[0xE76C], &g.fonts.caption_icons, cr, rgb(t.placeholder), Align::Center));
+                                g.turned(90.0 * k, cx, cy, || g.text(&[0xE76C], &g.fonts.small_icons, cr, rgb(t.placeholder), Align::Center));
                             }
-                            None => g.text(&[if it.expanded { 0xE70D } else { 0xE76C }], &g.fonts.caption_icons, cr, rgb(t.placeholder), Align::Center),
+                            None => g.text(&[if it.expanded { 0xE70D } else { 0xE76C }], &g.fonts.small_icons, cr, rgb(t.placeholder), Align::Center),
                         }
                     }
-                    let ix = x + 18.0;
+                    let ix = x + 8.0 + ARROW_GAP;
                     // Windows' icons for places, drives, bookmarks and history (by path: Downloads' arrow, a
                     // drive's own), the one folder icon for the folders opened under them, as VEIL Transient's tree.
                     // A cloud folder (Places' "c" rows): its app's logo, from its shell entry.

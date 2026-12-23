@@ -21,6 +21,8 @@ use crate::explorer::{self, Kind, Layout, Place, Row, Watcher};
 pub(super) const INDENT: f32 = 16.0;
 /// The room the arrows take before the first icon.
 pub(super) const ARROW_ROOM: f32 = 18.0;
+/// From an arrow's middle to the icon after it, in the list and the sidebar.
+pub(super) const ARROW_GAP: f32 = 13.0;
 /// Rows of a closing folder kept to draw as it folds away: more than any window shows.
 const GHOSTS: usize = 300;
 
