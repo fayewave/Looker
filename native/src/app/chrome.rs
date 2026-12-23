@@ -30,8 +30,13 @@ impl App {
             // The status row sits under the photo's column only: the cards run to the bottom.
             let top = TITLE_H;
             // Browse mode: the preview is the band under the explorer's list.
-            // (Its pane's bottom: each pane's preview is cut out of its own.)
-            let (top, h) = if self.preview_below() { (self.preview_band_top().max(top), self.band_room().1) } else { (top, h) };
+            // (Or on another side of it: `Settings::inspector_side`. Each pane's is cut out of its own.)
+            let (top, h) = if self.preview_below() {
+                let b = self.band();
+                (b.top.max(top), b.bottom)
+            } else {
+                (top, h)
+            };
             D2D_RECT_F { left: 0.0, top, right: w, bottom: h.max(top) }
         } else {
             D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h.max(1.0) }
@@ -41,7 +46,7 @@ impl App {
     /// Where the content ends at the bottom: above the status row, or the window's edge in fullscreen.
     pub(super) fn content_bottom(&self) -> f32 {
         let (_, h) = self.size_dip();
-        let h = if self.preview_below() { self.band_room().1 } else { h };
+        let h = if self.preview_below() { self.band().bottom } else { h };
         if self.chrome() { h - status_h() } else { h }
     }
 
@@ -111,8 +116,8 @@ impl App {
         let (_, wh) = self.size_dip();
         // Under the list, the band alone: the explorer covers the rest.
         if self.preview_below() {
-            let (l, r) = self.band_span();
-            return D2D_RECT_F { left: l, right: r.max(l), ..v };
+            let b = self.band();
+            return D2D_RECT_F { left: b.left, right: b.right.max(b.left), ..v };
         }
         let (top, bottom) = if self.chrome() { (0.0, wh) } else { (v.top, self.content_bottom()) };
         D2D_RECT_F { top, bottom, ..v }
@@ -155,7 +160,7 @@ impl App {
 
     /// The preview's top: under the title bar's row, or browse mode's band under the list.
     pub(super) fn preview_top(&self) -> f32 {
-        if self.preview_below() { self.preview_band_top() } else { TITLE_H }
+        if self.preview_below() { self.band().top } else { TITLE_H }
     }
 
     /// The preview under the list while it slides open or shut: its band, which what's drawn on it is kept inside
@@ -164,14 +169,26 @@ impl App {
         if !self.preview_below() || self.preview_gone() <= 0.0 {
             return None;
         }
-        let (l, r) = self.band_span();
-        let (top, bottom) = (self.preview_band_top(), self.band_room().1);
-        Some(rect(l, top, (r - l).max(0.0), (bottom - top).max(0.0)))
+        let b = self.band();
+        Some(rect(b.left, b.top, (b.right - b.left).max(0.0), (b.bottom - b.top).max(0.0)))
     }
 
     /// How much of the toolbar shows as that band slides: gone before the band is too low to hold it.
     fn toolbar_k(&self) -> f32 {
+        // Beside the list: once most of its width is out (its buttons are the ones it ends with: `tool_rects`).
+        if self.settings.inspector_side.beside() && self.preview_below() {
+            return 1.0 - (self.band_to_come() / (0.3 * self.band_size()).max(1.0)).clamp(0.0, 1.0);
+        }
         self.band_clip().map_or(1.0, |b| ((b.bottom - b.top - (TOOLBAR_GAP + BUTTON_H + 8.0)) / 60.0).clamp(0.0, 1.0))
+    }
+
+    /// The width still to slide out while the Inspector opens beside the list.
+    fn band_to_come(&self) -> f32 {
+        if !self.preview_below() || !self.settings.inspector_side.beside() {
+            return 0.0;
+        }
+        let b = self.band();
+        (self.band_size() - (b.right - b.left)).max(0.0)
     }
 
     /// The toolbar's buttons' top edge: inside the preview, the cards' margin under its top.
@@ -332,7 +349,7 @@ impl App {
                 .collect()
         };
         let (span_l, span_r) = self.toolbar_span();
-        let room = span_r - span_l - 16.0;
+        let room = span_r - span_l - 16.0 + self.band_to_come();
         let mut n = 0;
         while n < GIVE.len() && run(&left_of(&GIVE[..n]), &GIVE[..n]) + run(&right_of(&GIVE[..n]), &GIVE[..n]) > room {
             n += 1;
@@ -371,14 +388,22 @@ impl App {
     /// greyed by `tool_enabled`; an animation or a multi-page file shows as one once decoded.
     pub(super) fn tool_applies(&self, t: Tool) -> bool {
         use format::Format as F;
-        let Some(e) = self.viewer.current_entry() else { return true };
         // A file Looker can't open covers the photo: nothing to turn, edit or zoom.
         let cover = self.placeholder.is_some();
-        let picture = !cover && super::edit::editable_kind(e.format) && e.pages == 0;
+        // Before it has loaded, what its name says it is (the zoom and page buttons came up for a moment
+        // as the Inspector opened on an archive).
+        let (format, pages, frames) = match (self.viewer.current_entry(), self.viewer.current.as_ref()) {
+            (Some(e), _) => (e.format, e.pages, e.frames.borrow().len()),
+            (None, Some((p, _))) => (format::of_path(p), 0, 0),
+            // An Inspector with nothing in it.
+            (None, None) if !self.view_only => return !matches!(t, Tool::Rotate | Tool::Edit | Tool::ZoomOut | Tool::Zoom | Tool::ZoomIn | Tool::Fit | Tool::PagePrevious | Tool::Page | Tool::PageNext),
+            (None, None) => return true,
+        };
+        let picture = !cover && super::edit::editable_kind(format) && pages == 0;
         match t {
             Tool::Rotate => picture,
-            Tool::Edit => picture && e.frames.borrow().len() <= 1,
-            Tool::ZoomOut | Tool::Zoom | Tool::ZoomIn | Tool::Fit => !cover && !matches!(e.format, F::Audio | F::Text | F::Sheet | F::Archive),
+            Tool::Edit => picture && frames <= 1,
+            Tool::ZoomOut | Tool::Zoom | Tool::ZoomIn | Tool::Fit => !cover && !matches!(format, F::Audio | F::Text | F::Sheet | F::Archive),
             Tool::PagePrevious | Tool::Page | Tool::PageNext => !cover && self.page_count() > 1,
             _ => true,
         }
@@ -444,12 +469,11 @@ impl App {
             | Hit::ExplorerUp
             | Hit::ExplorerRefresh
             | Hit::ExplorerHistory
-            | Hit::ExplorerBookmarks
-            | Hit::ExplorerCollections
             | Hit::ExplorerGroup
             | Hit::ExplorerLayout
             | Hit::ExplorerSort
             | Hit::ExplorerPreview
+            | Hit::InspectorSide
             | Hit::ExplorerCommand(_)
             | Hit::Tab(_)
             | Hit::RailIcon(_)
@@ -537,7 +561,7 @@ impl App {
             Hit::DefaultHintClose => "Don't show this again",
             Hit::Tool(Tool::Strip) => "Thumbnails",
             Hit::Tool(Tool::Info) => "Info panel",
-            Hit::Tool(Tool::ClosePreview) => "Close the preview",
+            Hit::Tool(Tool::ClosePreview) => "Close the Inspector",
             Hit::TitleLogo => "Looker",
             Hit::SideSettings => "Settings",
             Hit::Reveal => "Show this file in File Explorer",
@@ -837,8 +861,7 @@ impl App {
         let hole = (theme::glass() && self.edit.is_none() && around_k >= 1.0).then(|| self.explorer_glass_rect()).flatten().map(|r| (r, 10.0));
         let mut keep = Vec::new();
         if hole.is_some() && self.preview_below() {
-            let (l, r) = self.band_span();
-            keep.push(D2D_RECT_F { left: l, top: self.preview_band_top(), right: r, bottom: self.band_room().1 });
+            keep.push(self.band());
             keep.extend(self.band_rects());
         }
         g.begin(self.theme().content, theme::page_alpha(), hole, &keep);
@@ -1560,16 +1583,15 @@ impl App {
         if !self.preview_below() {
             return self.draw_status_row(g);
         }
-        let (w, _) = self.size_dip();
-        let h = self.band_room().1;
-        let top = self.preview_band_top();
+        let b = self.band();
+        let (top, h) = (b.top, b.bottom);
         // Gone before the toolbar, coming down with the band's top, reaches it: out between 160 and 90 DIPs of
         // band showing (fully open bands are at least `PREVIEW_BAND_MIN`, 160).
-        let k = (((h - top) - 90.0) / 70.0).clamp(0.0, 1.0);
+        let k = (((h - top) - 90.0) / 70.0).clamp(0.0, 1.0).min(self.toolbar_k());
         if k <= 0.01 {
             return;
         }
-        g.push_clip(rect(0.0, top, w, (h - top).max(0.0)));
+        g.push_clip(rect(b.left, top, (b.right - b.left).max(0.0), (h - top).max(0.0)));
         g.push_fade(k, 1.0, 0.0, 0.0);
         self.draw_status_row(g);
         g.pop_fade();

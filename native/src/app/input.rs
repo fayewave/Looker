@@ -565,7 +565,7 @@ impl App {
                         self.fly_grip_drag(x);
                     }
                     if self.explorer.preview_drag.is_some() {
-                        self.preview_grip_move(y);
+                        self.preview_grip_move(x, y);
                     }
                     if self.pressed == Some(Hit::PageThumb) {
                         self.page_thumb_drag(y);
@@ -727,7 +727,8 @@ impl App {
                         Some(Hit::Tool(Tool::Zoom)) if self.tool_enabled(Tool::Zoom) => IDC_SIZEWE,
                         Some(Hit::InfoGrip | Hit::ExplorerGrip | Hit::ColEdge(_) | Hit::ColumnEdge(_) | Hit::SidebarGrip | Hit::FlyoutGrip) => IDC_SIZEWE,
                         Some(Hit::PaneSplitter(i)) => if self.splitter_across(i) { IDC_SIZEWE } else { IDC_SIZENS },
-                        Some(Hit::PreviewGrip | Hit::OtherPreviewGrip(_)) => IDC_SIZENS,
+                        Some(Hit::PreviewGrip) => if self.grip_across(None) { IDC_SIZEWE } else { IDC_SIZENS },
+                        Some(Hit::OtherPreviewGrip(i)) => if self.grip_across(Some(i)) { IDC_SIZEWE } else { IDC_SIZENS },
                         Some(Hit::MenuEdge(..)) if self.menu_pointer_still() => IDC_ARROW,
                         Some(Hit::StripGrip | Hit::MenuEdge(..)) => IDC_SIZENS,
                         Some(Hit::EditCrop(0)) => IDC_SIZEALL,
@@ -815,12 +816,11 @@ impl App {
                             | Hit::ExplorerUp
                             | Hit::ExplorerRefresh
                             | Hit::ExplorerHistory
-                            | Hit::ExplorerBookmarks
-                            | Hit::ExplorerCollections
                             | Hit::ExplorerGroup
                             | Hit::ExplorerLayout
                             | Hit::ExplorerSort
                             | Hit::ExplorerPreview
+                            | Hit::InspectorSide
                             | Hit::ExplorerCommand(_)
                             | Hit::TitleLogo
                             | Hit::SideSettings
@@ -966,8 +966,8 @@ impl App {
                         Some(Hit::CrumbPopupThumb) => self.popup_thumb_press(y),
                         Some(Hit::SidebarGrip) => self.sidebar_grip_press(x),
                         Some(Hit::FlyoutGrip) => self.fly_grip_press(x),
-                        Some(Hit::PreviewGrip) => self.preview_grip_down(y),
-                        Some(Hit::OtherPreviewGrip(i)) => self.other_preview_grip_down(i, y),
+                        Some(Hit::PreviewGrip) => self.preview_grip_down(x, y),
+                        Some(Hit::OtherPreviewGrip(i)) => self.other_preview_grip_down(i, x, y),
                         Some(Hit::SideHeader(s)) => self.section_press(s, y),
                         Some(Hit::RailIcon(s)) => self.rail_press(s, y),
                         Some(Hit::SideRow(i)) => self.side_row_press(i, y),
@@ -1143,12 +1143,11 @@ impl App {
                             Some(Hit::ExplorerUp) => self.explorer_up(),
                             Some(Hit::ExplorerRefresh) => self.explorer_refresh_all(),
                             Some(Hit::ExplorerHistory) => self.explorer_history_menu(r.unwrap_or_default()),
-                            Some(Hit::ExplorerBookmarks) => self.explorer_jump_menu(false, r.unwrap_or_default()),
-                            Some(Hit::ExplorerCollections) => self.explorer_jump_menu(true, r.unwrap_or_default()),
                             Some(Hit::ExplorerGroup) => self.explorer_group_menu(r.unwrap_or_default()),
                             Some(Hit::ExplorerLayout) => self.explorer_layout_menu(r.unwrap_or_default()),
                             Some(Hit::ExplorerSort) => self.explorer_sort_menu(r.unwrap_or_default()),
                             Some(Hit::ExplorerPreview) => self.toggle_preview(),
+                            Some(Hit::InspectorSide) => self.inspector_side_menu(r.unwrap_or_default()),
                             Some(Hit::ExplorerCommand(i)) => self.explorer_command(i, r.unwrap_or_default()),
                             Some(Hit::TitleLogo) => self.logo_menu(r.unwrap_or_default()),
                             Some(Hit::SideSettings) => self.run_action(menus::Action::OpenSettings),
@@ -1430,6 +1429,11 @@ impl App {
                         Some(Hit::SideHeader(sec)) => {
                             self.close_menu();
                             self.section_menu(sec, x, y);
+                        }
+                        Some(h @ (Hit::ExplorerPreview | Hit::InspectorSide)) => {
+                            self.close_menu();
+                            let r = self.hits.rect_of(h).unwrap_or_default();
+                            self.inspector_side_menu(r);
                         }
                         // The folded strip's History icon: the same menu.
                         Some(Hit::RailIcon(sec @ crate::explorer::SideSection::History)) => {

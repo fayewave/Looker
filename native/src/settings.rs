@@ -16,11 +16,56 @@ pub struct SavedWindow {
     pub maximized: bool,
 }
 
-/// One preview's height, info card and strip: `Settings` holds the pane with the keys' in its own fields and the
+/// Which side of its pane's file list the Inspector sits on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum InspectorSide {
+    #[default]
+    Bottom,
+    Top,
+    Left,
+    Right,
+}
+
+impl InspectorSide {
+    pub const ALL: [InspectorSide; 4] = [InspectorSide::Bottom, InspectorSide::Top, InspectorSide::Left, InspectorSide::Right];
+
+    /// As the settings file has it.
+    pub fn key(self) -> &'static str {
+        match self {
+            InspectorSide::Bottom => "bottom",
+            InspectorSide::Top => "top",
+            InspectorSide::Left => "left",
+            InspectorSide::Right => "right",
+        }
+    }
+
+    pub fn parse(s: &str) -> InspectorSide {
+        Self::ALL.into_iter().find(|d| d.key() == s).unwrap_or_default()
+    }
+
+    /// Its name in the menu, and its icon (a panel on that side).
+    pub fn label(self) -> (&'static str, u16) {
+        match self {
+            InspectorSide::Bottom => ("Bottom", 0xE90D),
+            InspectorSide::Top => ("Top", 0xF819),
+            InspectorSide::Left => ("Left", 0xF81A),
+            InspectorSide::Right => ("Right", 0xF81B),
+        }
+    }
+
+    /// Beside the list, not above or below it.
+    pub fn beside(self) -> bool {
+        matches!(self, InspectorSide::Left | InspectorSide::Right)
+    }
+}
+
+/// One preview's side, size, info card and strip: `Settings` holds the pane with the keys' in its own fields and the
 /// other pane's here (`panels2`; app/previews.rs swaps them with the panes).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Panels {
+    pub side: InspectorSide,
     pub preview_h: f32,
+    pub preview_w: f32,
     pub info_visible: bool,
     pub info_width: f32,
     pub strip_visible: bool,
@@ -30,13 +75,15 @@ pub struct Panels {
 impl Panels {
     /// The pane with the keys' (`s`'s own fields).
     pub fn of(s: &Settings) -> Panels {
-        Panels { preview_h: s.preview_h, info_visible: s.info_visible, info_width: s.info_width, strip_visible: s.strip_visible, strip_height: s.strip_height }
+        Panels { side: s.inspector_side, preview_h: s.preview_h, preview_w: s.preview_w, info_visible: s.info_visible, info_width: s.info_width, strip_visible: s.strip_visible, strip_height: s.strip_height }
     }
 
     /// Trades places with `s`'s own fields.
     pub fn swap_with(&mut self, s: &mut Settings) {
         use std::mem::swap;
+        swap(&mut self.side, &mut s.inspector_side);
         swap(&mut self.preview_h, &mut s.preview_h);
+        swap(&mut self.preview_w, &mut s.preview_w);
         swap(&mut self.info_visible, &mut s.info_visible);
         swap(&mut self.info_width, &mut s.info_width);
         swap(&mut self.strip_visible, &mut s.strip_visible);
@@ -181,8 +228,10 @@ pub struct Settings {
     pub default_hint_dismissed: bool,
     /// The explorer's bookmarked folders, in the order they were added.
     pub bookmarks: Vec<PathBuf>,
-    /// Folders the explorer listed, most recent first, at most [`VISITED_CAPACITY`] (its sidebar's History).
+    /// Folders the explorer listed, most recent first (its sidebar's History, which shows `history_len` of them).
     pub visited: Vec<PathBuf>,
+    /// How many of them are kept: `HISTORY_MIN` to `HISTORY_MAX` (History's menu).
+    pub history_len: usize,
     /// Where the explorer puts folders among the files.
     pub explorer_group: crate::explorer::Group,
     /// Browse mode's width as a share of the window's, as its edge was last dragged (0: the default, all but
@@ -195,6 +244,9 @@ pub struct Settings {
     pub preview_closed2: bool,
     /// Browse mode's preview, under the list: its share of the window's height (its top edge drags).
     pub preview_h: f32,
+    /// Its share of its pane's width while it's beside the list, and which side of the list it's on.
+    pub preview_w: f32,
+    pub inspector_side: InspectorSide,
     /// The other of two panes' preview's height, info card and strip (each pane has its own: app/previews.rs);
     /// `preview_h`, `info_*` and `strip_*` are the pane with the keys'.
     pub panels2: Panels,
@@ -271,8 +323,9 @@ pub struct Settings {
     pub sidebar_order: Vec<crate::explorer::SideSection>,
     /// The sections folded away to their headings.
     pub sidebar_closed: Vec<crate::explorer::SideSection>,
-    /// The Collections section's order as dragged: 0 Favourites, 1 + a colour tag's index (empty: the default).
-    pub collection_order: Vec<u8>,
+    /// The order the rows of Favourites and each colour tag were dragged into (`SideSection::tag_index`), as
+    /// `cloud_order`: a `<section>_order=` line each.
+    pub tag_orders: [Vec<String>; 8],
     /// The order the Cloud, Places and Network rows were dragged into: place keys
     /// (`explorer::place_key`), any not listed after these in their own order. Empty = the default.
     pub cloud_order: Vec<String>,
@@ -455,6 +508,8 @@ impl Settings {
         self.preview_closed = from.preview_closed;
         self.preview_closed2 = from.preview_closed2;
         self.preview_h = from.preview_h;
+        self.preview_w = from.preview_w;
+        self.inspector_side = from.inspector_side;
         self.strip_visible = from.strip_visible;
         self.strip_height = from.strip_height;
         self.panels2 = from.panels2;
@@ -536,12 +591,16 @@ pub const RESUME_MIN_SECS: u32 = 300;
 pub const EXPLORER_WIDTH: f32 = 320.0;
 /// The home page lists this many recent files (it was 12).
 pub const RECENT_CAPACITY: usize = 50;
-pub const VISITED_CAPACITY: usize = 10;
+pub const HISTORY_LEN: usize = 10;
+pub const HISTORY_MIN: usize = 5;
+pub const HISTORY_MAX: usize = 20;
 pub const SIDEBAR_WIDTH: f32 = 210.0;
 /// The icon strip's flyout's default width: wider than the sidebar's, room for the tree's names.
 pub const FLY_WIDTH: f32 = 300.0;
 /// The preview under the list: its default share of the window's height (a tad smaller than 0.45).
 pub const PREVIEW_H: f32 = 0.4;
+/// Beside the list: its default share of its pane's width.
+pub const PREVIEW_W: f32 = 0.4;
 pub const CACHE_MB: u32 = 512;
 /// The choices the Settings page offers for the decode cache.
 pub const CACHE_CHOICES: [u32; 5] = [128, 256, 512, 1024, 2048];
@@ -554,6 +613,17 @@ fn scroll_speed(v: &str) -> u32 {
 /// `wheel_volume` by default, and its most.
 pub const WHEEL_VOLUME: u32 = 5;
 pub const WHEEL_VOLUME_MAX: u32 = 25;
+/// A speed as saved before 4.0.25.0, when 100 % was a quarter faster: the old default is the new one, and a speed someone
+/// chose stays as fast as it was.
+fn old_scroll_speed(v: &str) -> u32 {
+    match v.parse::<u32>() {
+        Ok(n) if n != 100 => ((n as f32 / SCROLL_FULL / 10.0).round() as u32 * 10).clamp(SCROLL_SPEEDS.0, SCROLL_SPEEDS.1),
+        _ => 100,
+    }
+}
+
+/// How much of the wheel's own travel 100 % is (80 % was the right speed, so it's 100 % now).
+pub const SCROLL_FULL: f32 = 0.8;
 /// The scroll speeds' least, most and step, in %.
 pub const SCROLL_SPEEDS: (u32, u32, u32) = (20, 300, 10);
 pub const STRIP_MIN: f32 = 56.0;
@@ -630,7 +700,7 @@ impl Backdrop {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, dblclick_photo_fullscreen: false, dblclick_video_zoom: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, viewer_theme: ViewerTheme::default(), bars_opaque: false, title_wordmark: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_fill: false, page_map: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, panels2: Panels { preview_h: PREVIEW_H, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, fly_width: FLY_WIDTH, explorer_subfolders: false, explorer_hidden: false, explorer_status_bar: true, explorer_folder_sizes: true, folder_size_drives: crate::foldersize::Drives::DEFAULT, explorer_stripes: true, sidebar_drive_space: true, histogram_folded: false, status_open: false, palette_width: 0.0, palette_height: 0.0, menu_height: 0.0, taskbar_folder_icon: true, shell_menu_items: true, spring_folders: true, enter_searches: true, space_previews: true, welcome_seen: 0, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_group_by: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, explorer_view_layout: crate::explorer::Layout::List, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), cloud_order: Vec::new(), places_order: Vec::new(), storage_order: Vec::new(), network_order: Vec::new(), sidebar_hidden: Vec::new(), sidebar_added: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: true, date_pad: true, date_align: true, date_24h: false, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, wheel_volume: WHEEL_VOLUME, scroll_mouse: 100, scroll_touchpad: 100, audio_graph: false, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, subtitle_style_default: 0, rename_presets: crate::renamer::presets(), rename_preset: 0, rename_last: None, rename_window: None, text_size: TEXT_SIZE, ui_scale: 1.0, click_hides_ui: true, clean_hides_captions: false, start_at: StartAt::Last, start_folder: None, restore_tabs: true, confirm_recycle: true, keybinds: Vec::new(), open_with: crate::filetypes::Choices::default(), viewer: ViewerSide::default() }
+        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, dblclick_photo_fullscreen: false, dblclick_video_zoom: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, viewer_theme: ViewerTheme::default(), bars_opaque: false, title_wordmark: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_fill: false, page_map: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), history_len: HISTORY_LEN, explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, preview_w: PREVIEW_W, inspector_side: InspectorSide::Bottom, panels2: Panels { side: InspectorSide::Bottom, preview_h: PREVIEW_H, preview_w: PREVIEW_W, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, fly_width: FLY_WIDTH, explorer_subfolders: false, explorer_hidden: false, explorer_status_bar: true, explorer_folder_sizes: true, folder_size_drives: crate::foldersize::Drives::DEFAULT, explorer_stripes: true, sidebar_drive_space: true, histogram_folded: false, status_open: false, palette_width: 0.0, palette_height: 0.0, menu_height: 0.0, taskbar_folder_icon: true, shell_menu_items: true, spring_folders: true, enter_searches: true, space_previews: true, welcome_seen: 0, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_group_by: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, explorer_view_layout: crate::explorer::Layout::List, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), tag_orders: Default::default(), cloud_order: Vec::new(), places_order: Vec::new(), storage_order: Vec::new(), network_order: Vec::new(), sidebar_hidden: Vec::new(), sidebar_added: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: true, date_pad: true, date_align: true, date_24h: false, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, wheel_volume: WHEEL_VOLUME, scroll_mouse: 100, scroll_touchpad: 100, audio_graph: false, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, subtitle_style_default: 0, rename_presets: crate::renamer::presets(), rename_preset: 0, rename_last: None, rename_window: None, text_size: TEXT_SIZE, ui_scale: 1.0, click_hides_ui: true, clean_hides_captions: false, start_at: StartAt::Last, start_folder: None, restore_tabs: true, confirm_recycle: true, keybinds: Vec::new(), open_with: crate::filetypes::Choices::default(), viewer: ViewerSide::default() }
     }
 }
 
@@ -662,7 +732,7 @@ impl Settings {
         }
         self.visited.retain(|r| !same_file(r, path));
         self.visited.insert(0, path.to_path_buf());
-        self.visited.truncate(VISITED_CAPACITY);
+        self.visited.truncate(self.history_len);
         true
     }
 
@@ -758,7 +828,8 @@ impl Settings {
             SideSection::Places => Some(&mut self.places_order),
             SideSection::Storage => Some(&mut self.storage_order),
             SideSection::Network => Some(&mut self.network_order),
-            _ => None,
+            SideSection::Favourites | SideSection::Colour(_) => sec.tag_index().and_then(|i| self.tag_orders.get_mut(i)),
+            SideSection::Bookmarks | SideSection::History => None,
         }
     }
 
@@ -814,6 +885,7 @@ fn file() -> Option<PathBuf> {
 pub fn parse(text: &str) -> Settings {
     let mut s = Settings::default();
     s.welcome_seen = crate::app::SEEN_VIEWER;
+    let mut old_collections: Vec<u8> = Vec::new();
     // A file from before the File types page has no lines of it: Windows' default apps, as before.
     s.open_with = crate::filetypes::Choices::existing();
     // The first style line replaces the presets; before styles, `subtitle_size` was the one setting.
@@ -877,8 +949,11 @@ pub fn parse(text: &str) -> Settings {
             "video_loop" => s.video_loop_secs = if v == "always" { u32::MAX } else { v.parse().unwrap_or(10) },
             "video_start_muted" => s.video_start_muted = v == "1",
             "video_resume" => s.video_resume = v != "0",
-            "scroll_mouse" => s.scroll_mouse = scroll_speed(v),
-            "scroll_touchpad" => s.scroll_touchpad = scroll_speed(v),
+            // (Written by older builds only: a file has these or the two under them.)
+            "scroll_mouse" => s.scroll_mouse = old_scroll_speed(v),
+            "scroll_touchpad" => s.scroll_touchpad = old_scroll_speed(v),
+            "scroll_speed_mouse" => s.scroll_mouse = scroll_speed(v),
+            "scroll_speed_touchpad" => s.scroll_touchpad = scroll_speed(v),
             "wheel_volume" => s.wheel_volume = v.parse::<u32>().map_or(WHEEL_VOLUME, |n| n.clamp(1, WHEEL_VOLUME_MAX)),
             "subtitle_size" => legacy_size = v.parse::<f32>().ok(),
             "subtitle_style" => {
@@ -960,7 +1035,8 @@ pub fn parse(text: &str) -> Settings {
             "default_hint_dismissed" => s.default_hint_dismissed = v == "1",
             "slideshow_seconds" => s.slideshow_seconds = v.parse::<u32>().map_or(SLIDESHOW_SECONDS, |n| n.clamp(1, 120)),
             "bookmark" if !v.is_empty() => s.bookmarks.push(PathBuf::from(v)),
-            "visited" if !v.is_empty() && s.visited.len() < VISITED_CAPACITY => s.visited.push(PathBuf::from(v)),
+            "visited" if !v.is_empty() && s.visited.len() < HISTORY_MAX => s.visited.push(PathBuf::from(v)),
+            "history_length" => s.history_len = v.parse::<usize>().map_or(HISTORY_LEN, |n| n.clamp(HISTORY_MIN, HISTORY_MAX)),
             "explorer_group" => s.explorer_group = crate::explorer::Group::parse(v).unwrap_or_default(),
             "sidebar_width" => s.sidebar_width = v.parse::<f32>().map_or(SIDEBAR_WIDTH, |w| w.clamp(150.0, 420.0)),
             "sidebar_rail" => s.sidebar_rail = v == "1",
@@ -968,6 +1044,10 @@ pub fn parse(text: &str) -> Settings {
             "preview_closed" => s.preview_closed = v == "1",
             "preview_closed2" => s.preview_closed2 = v == "1",
             "preview_h" => s.preview_h = v.parse::<f32>().map_or(PREVIEW_H, |f| f.clamp(0.1, 0.9)),
+            "preview_w" => s.preview_w = v.parse::<f32>().map_or(PREVIEW_W, |f| f.clamp(0.1, 0.9)),
+            "inspector_side" => s.inspector_side = InspectorSide::parse(v),
+            "preview_w2" => s.panels2.preview_w = v.parse::<f32>().map_or(PREVIEW_W, |f| f.clamp(0.1, 0.9)),
+            "inspector_side2" => s.panels2.side = InspectorSide::parse(v),
             "preview_h2" => {
                 s.panels2.preview_h = v.parse::<f32>().map_or(PREVIEW_H, |f| f.clamp(0.1, 0.9));
                 panels2_read = true;
@@ -1040,7 +1120,8 @@ pub fn parse(text: &str) -> Settings {
             "explorer_layout" => (s.explorer_layout, s.explorer_column_w) = crate::explorer::Layout::parse(v),
             "sidebar_order" => s.sidebar_order = crate::explorer::SideSection::parse_list(v),
             "sidebar_closed" => s.sidebar_closed = crate::explorer::SideSection::parse_set(v),
-            "collection_order" => s.collection_order = v.split(',').filter_map(|k| k.trim().parse::<u8>().ok()).collect(),
+            // Before 4.0.25.0: Collections' rows as dragged, 0 Favourites and 1 + a colour. They're sections now.
+            "collection_order" => old_collections = v.split(',').filter_map(|k| k.trim().parse::<u8>().ok()).collect(),
             "cloud_order" => s.cloud_order = order_list(v),
             "places_order" => s.places_order = order_list(v),
             "storage_order" => s.storage_order = order_list(v),
@@ -1058,10 +1139,11 @@ pub fn parse(text: &str) -> Settings {
             "pane_tree" => s.pane_tree = v.chars().filter(|c| matches!(c, '*' | 'H' | 'V' | '(' | ')' | ',' | '.' | '0'..='9')).take(200).collect(),
             "pane_preview" => {
                 let f: Vec<&str> = v.split(' ').collect();
-                if let [i, closed, h, iv, iw, sv, sh] = f[..] {
+                // (The last two since 4.0.25.0.)
+                if let [i, closed, h, iv, iw, sv, sh, ref more @ ..] = f[..] {
                     if let (Ok(i), Ok(h), Ok(iw), Ok(sh)) = (i.parse::<u8>(), h.parse::<f32>(), iw.parse::<f32>(), sh.parse::<f32>()) {
                         if s.pane_previews.len() < 12 {
-                            let p = Panels { preview_h: h.clamp(0.1, 0.9), info_visible: iv == "1", info_width: iw.clamp(INFO_MIN, INFO_MAX), strip_visible: sv == "1", strip_height: sh.clamp(STRIP_MIN, STRIP_MAX) };
+                            let p = Panels { side: more.first().map_or_else(Default::default, |k| InspectorSide::parse(k)), preview_h: h.clamp(0.1, 0.9), preview_w: more.get(1).and_then(|w| w.parse::<f32>().ok()).map_or(PREVIEW_W, |w| w.clamp(0.1, 0.9)), info_visible: iv == "1", info_width: iw.clamp(INFO_MIN, INFO_MAX), strip_visible: sv == "1", strip_height: sh.clamp(STRIP_MIN, STRIP_MAX) };
                             s.pane_previews.push((i, closed == "1", p));
                         }
                     }
@@ -1090,9 +1172,26 @@ pub fn parse(text: &str) -> Settings {
                 s.date_24h = v.contains('h');
             }
             "browse_share" => s.browse_share = v.parse::<f32>().map_or(0.0, |f| if (0.2..=0.95).contains(&f) { f } else { 0.0 }),
-            _ => {}
+            _ => {
+                // Favourites' and the colours' rows: `red_order=` and so on.
+                if let Some(i) = k.strip_suffix("_order").and_then(crate::explorer::SideSection::from_key).and_then(|x| x.tag_index()) {
+                    s.tag_orders[i] = order_list(v);
+                }
+            }
         }
     }
+    s.visited.truncate(s.history_len);
+    if !old_collections.is_empty() {
+        crate::explorer::SideSection::order_tags(&mut s.sidebar_order, &old_collections);
+    }
+    // One of Collections' rows that was hidden: its section starts folded.
+    for x in crate::explorer::SideSection::tags() {
+        let Some(key) = x.collection().map(|c| format!("collections:{}", crate::explorer::place_key(&crate::explorer::Place::Collection(c)))) else { continue };
+        if s.sidebar_hidden.iter().any(|h| h.eq_ignore_ascii_case(&key)) && !s.sidebar_closed.contains(&x) {
+            s.sidebar_closed.push(x);
+        }
+    }
+    s.sidebar_hidden.retain(|h| !h.starts_with("collections:"));
     if s.subtitle_styles.is_empty() {
         s.subtitle_styles = crate::substyle::presets();
     }
@@ -1197,8 +1296,8 @@ pub fn format(s: &Settings) -> String {
     out.push_str(&format!("video_start_muted={}\n", s.video_start_muted as i32));
     out.push_str(&format!("video_resume={}\n", s.video_resume as i32));
     out.push_str(&format!("wheel_volume={}\n", s.wheel_volume));
-    out.push_str(&format!("scroll_mouse={}\n", s.scroll_mouse));
-    out.push_str(&format!("scroll_touchpad={}\n", s.scroll_touchpad));
+    out.push_str(&format!("scroll_speed_mouse={}\n", s.scroll_mouse));
+    out.push_str(&format!("scroll_speed_touchpad={}\n", s.scroll_touchpad));
     out.push_str("subtitle_styles_v=2\n");
     out.push_str(&format!("subtitle_style_active={}\n", s.subtitle_style));
     out.push_str(&format!("subtitle_style_default={}\n", s.subtitle_style_default));
@@ -1263,7 +1362,8 @@ pub fn format(s: &Settings) -> String {
     for b in &s.bookmarks {
         out.push_str(&format!("bookmark={}\n", b.display()));
     }
-    for v in &s.visited {
+    out.push_str(&format!("history_length={}\n", s.history_len));
+    for v in s.visited.iter().take(s.history_len) {
         out.push_str(&format!("visited={}\n", v.display()));
     }
     out.push_str(&format!("explorer_group={}\n", s.explorer_group.key()));
@@ -1275,8 +1375,12 @@ pub fn format(s: &Settings) -> String {
     out.push_str(&format!("preview_closed={}\n", s.preview_closed as u8));
     out.push_str(&format!("preview_closed2={}\n", s.preview_closed2 as u8));
     out.push_str(&format!("preview_h={:.3}\n", s.preview_h));
+    out.push_str(&format!("preview_w={:.3}\n", s.preview_w));
+    out.push_str(&format!("inspector_side={}\n", s.inspector_side.key()));
     let p = &s.panels2;
     out.push_str(&format!("preview_h2={:.3}\n", p.preview_h));
+    out.push_str(&format!("preview_w2={:.3}\n", p.preview_w));
+    out.push_str(&format!("inspector_side2={}\n", p.side.key()));
     out.push_str(&format!("info_visible2={}\n", p.info_visible as i32));
     out.push_str(&format!("info_width2={}\n", p.info_width.round()));
     out.push_str(&format!("strip_visible2={}\n", p.strip_visible as i32));
@@ -1325,7 +1429,9 @@ pub fn format(s: &Settings) -> String {
     }
     out.push_str(&format!("sidebar_order={}\n", crate::explorer::SideSection::format(&s.sidebar_order)));
     out.push_str(&format!("sidebar_closed={}\n", crate::explorer::SideSection::format(&s.sidebar_closed)));
-    out.push_str(&format!("collection_order={}\n", s.collection_order.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(",")));
+    for (x, order) in crate::explorer::SideSection::tags().zip(&s.tag_orders).filter(|(_, o)| !o.is_empty()) {
+        out.push_str(&format!("{}_order={}\n", x.key(), order.join("|")));
+    }
     out.push_str(&format!("cloud_order={}\n", s.cloud_order.join("|")));
     out.push_str(&format!("places_order={}\n", s.places_order.join("|")));
     out.push_str(&format!("storage_order={}\n", s.storage_order.join("|")));
@@ -1358,13 +1464,15 @@ pub fn format(s: &Settings) -> String {
     }
     for (i, closed, p) in &s.pane_previews {
         out.push_str(&format!(
-            "pane_preview={i} {} {:.3} {} {} {} {}\n",
+            "pane_preview={i} {} {:.3} {} {} {} {} {} {:.3}\n",
             *closed as u8,
             p.preview_h,
             p.info_visible as u8,
             p.info_width.round(),
             p.strip_visible as u8,
-            p.strip_height.round()
+            p.strip_height.round(),
+            p.side.key(),
+            p.preview_w
         ));
     }
     out.push_str(&format!(
@@ -1829,12 +1937,15 @@ accent_custom=123456
             default_hint_dismissed: true,
             bookmarks: vec![PathBuf::from(r"S:\SFX Library"), PathBuf::from(r"C:\Users\me\Pictures")],
             visited: vec![PathBuf::from(r"C:\Users\me\Pictures\2026")],
+            history_len: 15,
             explorer_group: crate::explorer::Group::Mixed,
             browse_share: 0.625,
             preview_closed: true,
             preview_closed2: false,
             preview_h: 0.3,
-            panels2: Panels { preview_h: 0.6, info_visible: false, info_width: 380.0, strip_visible: false, strip_height: 140.0 },
+            preview_w: 0.35,
+            inspector_side: InspectorSide::Right,
+            panels2: Panels { side: InspectorSide::Top, preview_h: 0.6, preview_w: 0.45, info_visible: false, info_width: 380.0, strip_visible: false, strip_height: 140.0 },
             explorer_columns: vec![(crate::explorer::ColKind::Name, 0.0), (crate::explorer::ColKind::Taken, 150.0)],
             sidebar_width: 260.0,
             sidebar_rail: true,
@@ -1872,9 +1983,9 @@ accent_custom=123456
                 },
                 crate::explorer::SavedView { path: PathBuf::from(r"D:\"), scope: crate::explorer::Scope::Off, view: crate::explorer::View::default() },
             ],
-            sidebar_order: vec![crate::explorer::SideSection::History, crate::explorer::SideSection::Cloud, crate::explorer::SideSection::Places, crate::explorer::SideSection::Storage, crate::explorer::SideSection::Bookmarks, crate::explorer::SideSection::Network, crate::explorer::SideSection::Collections],
+            sidebar_order: vec![crate::explorer::SideSection::History, crate::explorer::SideSection::Cloud, crate::explorer::SideSection::Places, crate::explorer::SideSection::Storage, crate::explorer::SideSection::Bookmarks, crate::explorer::SideSection::Network, crate::explorer::SideSection::Colour(2), crate::explorer::SideSection::Favourites, crate::explorer::SideSection::Colour(0), crate::explorer::SideSection::Colour(1), crate::explorer::SideSection::Colour(3), crate::explorer::SideSection::Colour(4), crate::explorer::SideSection::Colour(5), crate::explorer::SideSection::Colour(6)],
             sidebar_closed: vec![crate::explorer::SideSection::Places],
-            collection_order: vec![3, 0, 1],
+            tag_orders: { let mut o: [Vec<String>; 8] = Default::default(); o[0] = vec![r"D:\Shoots".into(), "::favourites".into()]; o[3] = vec![r"C:\x".into()]; o },
             cloud_order: vec![r"C:\Users\x\OneDrive".into()],
             places_order: vec!["::pc".into(), r"C:\".into()],
             storage_order: vec![r"D:\".into(), "::pc".into()],
@@ -1892,7 +2003,7 @@ accent_custom=123456
             pane_focus: 1,
             tabs_more: vec![(vec![r"E:\Third".into()], 0, vec![crate::explorer::Layout::List])],
             pane_tree: "H0.500(V0.375(*,*),*)".into(),
-            pane_previews: vec![(2, true, Panels { preview_h: 0.5, info_visible: true, info_width: 330.0, strip_visible: false, strip_height: 120.0 })],
+            pane_previews: vec![(2, true, Panels { side: InspectorSide::Left, preview_h: 0.5, preview_w: 0.25, info_visible: true, info_width: 330.0, strip_visible: false, strip_height: 120.0 })],
             date_show_date: false,
             date_show_time: true,
             date_two_digit_year: true,
@@ -2018,5 +2129,30 @@ accent_custom=123456
         let s = parse("garbage\nwindow=10 10 5 5 0\nremember_window=0\nunknown=1");
         assert_eq!(s.window, None);
         assert!(!s.remember_window);
+    }
+
+    #[test]
+    fn older_files_carry_over() {
+        use crate::explorer::SideSection::*;
+        // Collections became Favourites and the colours (4.0.25.0): together where it was, in its rows' order, folded if
+        // it was; a row that was hidden is a folded section.
+        let s = parse("sidebar_order=history,collections,bookmarks\ncollection_order=3,0\nsidebar_closed=places\nsidebar_hidden=collections:::colour:1|places:C:\\x\n");
+        assert_eq!(s.sidebar_order[0], History);
+        assert_eq!(s.sidebar_order[1..4], [Colour(2), Favourites, Colour(0)]);
+        assert_eq!(s.sidebar_order.last(), Some(&Bookmarks));
+        assert_eq!(s.sidebar_closed, vec![Places, Colour(1)]);
+        assert_eq!(s.sidebar_hidden, vec![r"places:C:\x".to_string()]);
+        assert_eq!(parse(&format(&s)), s);
+        assert_eq!(parse("sidebar_closed=collections\n").sidebar_closed.len(), 8);
+        // History keeps as many as it's set to, 5 to 20.
+        let many: String = (0..30).map(|i| format!("visited=C:\\{i}\n")).collect();
+        assert_eq!(parse(&many).visited.len(), 10);
+        assert_eq!(parse(&format!("history_length=15\n{many}")).visited.len(), 15);
+        assert_eq!(parse(&format!("{many}history_length=5\n")).visited.len(), 5);
+        assert_eq!(parse("history_length=99\n").history_len, 20);
+        // The scroll speed's 80 % became 100 %.
+        for (old, new) in [(100, 100), (80, 100), (160, 200), (40, 50)] {
+            assert_eq!(parse(&format!("scroll_mouse={old}\n")).scroll_mouse, new, "{old}");
+        }
     }
 }

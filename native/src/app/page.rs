@@ -1833,7 +1833,8 @@ impl App {
         self.switch_setting(g, rows, "Spring-loaded folders", "Hold a drag over a folder and it opens, so you can drop deeper inside", Setting::Spring, on, open);
         // Explorer's since 3.1.238.0 (2026-12-16; it was Viewer's).
         let on = self.settings.space_previews;
-        self.switch_setting(g, rows, "Space opens the Preview Pane", "", Setting::SpacePreview, on, open);
+        rows.keys("preview pane quick look");
+        self.switch_setting(g, rows, "Space opens the Inspector", "", Setting::SpacePreview, on, open);
         rows.heading(g, "Search");
         // What it holds now, once it holds anything.
         let mb = crate::index::bytes() >> 20;
@@ -2301,7 +2302,7 @@ impl App {
     /// a message, by what scrolls; zooming, volume and stepping through files take the wheel as it comes.
     pub(super) fn roll(&mut self, delta: f32) -> f32 {
         let pad = crate::touchpad::sent_wheel(delta, &mut self.pad_scrolled);
-        delta * *self.scroll_speed(pad as u8) as f32 / 100.0
+        delta * settings::SCROLL_FULL * *self.scroll_speed(pad as u8) as f32 / 100.0
     }
 
     /// A scroll speed: − 100% +, in 10 % steps, as the slideshow's stepper.

@@ -395,9 +395,6 @@ enum Hit {
     /// The nav row's Refresh, beside Up: lists the tab's folder again (F5).
     ExplorerRefresh,
     ExplorerHistory,
-    /// The card's Bookmarks and Collections drop-downs (browse mode has them in its sidebar).
-    ExplorerBookmarks,
-    ExplorerCollections,
     ExplorerGroup,
     /// The Layout button: List or Columns, for the tab in front.
     ExplorerLayout,
@@ -405,6 +402,8 @@ enum Hit {
     ExplorerSort,
     /// The explorer's preview button: close the preview (the explorer takes the window) or open it.
     ExplorerPreview,
+    /// The arrow beside it: which side of the list the Inspector is on.
+    InspectorSide,
     /// Another explorer pane (`Dual::parked[i]`, several showing): a press gives it the keys and goes on to what's
     /// there (panes.rs).
     OtherPane(u8),

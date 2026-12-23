@@ -5,7 +5,7 @@
 //! "This PC", and buttons for the sidebar, the grouping, the bookmark and browse mode), column headers that
 //! sort (Name, Date modified, Size; Dimensions and Type as they fit), the list, and a filter box with the
 //! folder's count. Once the card is wide enough a sidebar runs down its left: Bookmarks (opening into trees),
-//! Collections (favourites and colour tags), History (folders listed lately) and Places (the user's folders
+//! Favourites and the colour tags in use, History (folders listed lately) and Places (the user's folders
 //! and the drives, also trees); a narrower card shows it in place of the list behind a toggle.
 //!
 //! Click an image to open it; Ctrl-click and Shift-click select several; double-click (or Enter) a folder to
@@ -22,7 +22,7 @@ use super::*;
 use super::filetypes_page::Opens;
 use crate::explorer::{self, ColKind, Collection, Group, History, Kind, Place, Row, SearchField, SideSection, Term, Watcher};
 use crate::motion::Ease;
-use crate::settings::{EXPLORER_MIN, INFO_MAX};
+use crate::settings::{EXPLORER_MIN, INFO_MAX, InspectorSide};
 use crate::textedit::TextEdit;
 use crate::ui::TextField;
 
@@ -110,6 +110,36 @@ pub(super) const PREVIEW_BAND_MIN: f32 = 160.0;
 const LIST_ABOVE_MIN: f32 = 180.0;
 /// What a pane lower than the window keeps above its preview: its tab strip, buttons, crumbs and a row.
 const PANE_LIST_MIN: f32 = 140.0;
+/// The Inspector beside the list: its narrowest, and the least it leaves the list. Above the list, the rows' least.
+const BAND_MIN_W: f32 = 260.0;
+const LIST_BESIDE_MIN: f32 = 240.0;
+const LIST_BELOW_MIN: f32 = 120.0;
+
+/// The Inspector's band on `side` of its pane `room`, `size` deep, `open` (0-1) of it out. At the bottom it takes the
+/// pane's whole width from its foot; on the other sides it starts under the pane's buttons, which stay across its top.
+pub(super) fn band_at(side: InspectorSide, room: D2D_RECT_F, size: f32, open: f32) -> D2D_RECT_F {
+    let under = (room.top + super::explorer_view::PANE_HEAD).min(room.bottom);
+    let out = size * open;
+    match side {
+        InspectorSide::Bottom => D2D_RECT_F { top: (room.bottom - out).round(), ..room },
+        InspectorSide::Top => D2D_RECT_F { top: under, bottom: (under + out).round().min(room.bottom), ..room },
+        InspectorSide::Left => D2D_RECT_F { top: under, right: (room.left + out).round().min(room.right), ..room },
+        InspectorSide::Right => D2D_RECT_F { top: under, left: (room.right - out).round().max(room.left), ..room },
+    }
+}
+
+/// The edge of the Inspector's band `b` that resizes it: where it takes the pointer, and the line it lights.
+fn band_grip(side: InspectorSide, b: D2D_RECT_F) -> (D2D_RECT_F, D2D_RECT_F) {
+    if side.beside() {
+        let x = if side == InspectorSide::Left { b.right } else { b.left };
+        let h = (b.bottom - b.top).max(0.0);
+        (rect(x - ui::GRIP / 2.0, b.top, ui::GRIP, h), rect(x - 1.0, b.top + 10.0, 2.0, (h - 20.0).max(0.0)))
+    } else {
+        let y = if side == InspectorSide::Top { b.bottom } else { b.top };
+        let w = (b.right - b.left).max(0.0);
+        (rect(b.left, y - ui::GRIP / 2.0, w, ui::GRIP), rect(b.left + 10.0, y - 1.0, (w - 20.0).max(0.0), 2.0))
+    }
+}
 /// Changes on disk often come in bursts (a copy writes, renames, sets times): re-list once they settle.
 pub(super) const REFRESH_MS: u32 = 150;
 /// ...but a folder that never settles (a long download, a render writing into it) lists again this often meanwhile.
@@ -752,14 +782,11 @@ pub(super) struct Explorer {
     pub(super) launch: Option<(PathBuf, std::time::Instant)>,
     /// Where that row was drawn this frame (shape, corner radius), for `App::draw_burst_over`.
     pub(super) launch_shape: Option<(D2D_RECT_F, f32)>,
-    /// The preview's band under the list, left and right, as last drawn: under the pane with the keys only when
-    /// two sit side by side, else the whole list side.
-    pub(super) band_span: Option<(f32, f32)>,
-    /// The pane the band is cut out of, top and bottom, as last laid out (app/panes.rs; None: the window's height).
-    pub(super) band_room: Option<(f32, f32)>,
-    /// The preview's top edge held (browse mode): the pointer's y then and its share of the height then.
+    /// The pane the Inspector's band is cut out of, as last laid out (app/panes.rs; None: the whole list side).
+    pub(super) band_room: Option<D2D_RECT_F>,
+    /// The Inspector's edge held (browse mode): the pointer then, along the way it resizes, and its share then.
     pub(super) preview_drag: Option<(f32, f32)>,
-    /// The preview's height easing back to its default (its edge double-clicked).
+    /// The Inspector's size easing back to its default (its edge double-clicked).
     pub(super) preview_settle: Option<crate::motion::Settle>,
     /// Ctrl+wheel's change of view easing in (`explorer_grid.rs`): the view left drawn fading out under the new one.
     pub(super) zoom_fade: Option<super::explorer_grid::ZoomFade>,
@@ -834,6 +861,9 @@ pub(super) struct Explorer {
     /// read again, a drive came, computers found): `sidebar_items` keeps its list while this and the settings it
     /// reads stay the same.
     pub(super) side_gen: u64,
+    /// The tagged paths that are folders (`explorer::norm`), and the tags' version they were looked up for.
+    tagged_folders: HashSet<String>,
+    tagged_read: Option<u64>,
     side_cache: Option<(u64, std::rc::Rc<Vec<SideItem>>)>,
     /// Undo and redo for file operations (explorer_ops.rs).
     pub(super) undo: Vec<super::explorer_ops::Step>,
@@ -960,7 +990,6 @@ impl Explorer {
             rail_folded: false,
             launch: None,
             launch_shape: None,
-            band_span: None,
             band_room: None,
             preview_drag: None,
             preview_settle: None,
@@ -1002,6 +1031,8 @@ impl Explorer {
             net_gen: 0,
             net_searching: 0,
             side_gen: 0,
+            tagged_folders: HashSet::new(),
+            tagged_read: None,
             side_cache: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -1354,7 +1385,7 @@ impl App {
     pub(super) fn left_inset(&self) -> f32 {
         // Under the list: the preview starts at the sidebar's edge (or the pane's, two side by side).
         if self.preview_below() {
-            return self.band_span().0 + MARGIN; // the card's margin off the sidebar, as off the card beside a photo
+            return self.band().left + MARGIN; // the card's margin off the sidebar, as off the card beside a photo
         }
         self.explorer_width() * self.slides.explorer.value()
     }
@@ -1390,11 +1421,9 @@ impl App {
         })
     }
 
-    /// The band under the list, left and right: the pane with the keys' (two side by side), else the sidebar's
-    /// edge to the window's.
-    pub(super) fn band_span(&self) -> (f32, f32) {
-        let (w, _) = self.size_dip();
-        self.explorer.band_span.unwrap_or_else(|| (self.side_edge(), w))
+    /// The Inspector's band, as much of it as has slid out: on its side of the pane with the keys.
+    pub(super) fn band(&self) -> D2D_RECT_F {
+        band_at(self.settings.inspector_side, self.band_room(), self.band_size(), 1.0 - self.preview_gone())
     }
 
     /// Off the window's right, what the band leaves to the other pane (with a margin), while it's under the left one.
@@ -1403,29 +1432,43 @@ impl App {
             return 0.0;
         }
         let (w, _) = self.size_dip();
-        let r = self.band_span().1;
+        let r = self.band().right;
         if r < w - 0.5 { w - r + MARGIN } else { 0.0 }
     }
 
-    /// The pane the preview's band is cut out of, top and bottom: each pane has its own; one
-    /// pane, the window's height.
-    pub(super) fn band_room(&self) -> (f32, f32) {
-        let (_, h) = self.size_dip();
-        if self.preview_below() { self.explorer.band_room.unwrap_or((0.0, h)) } else { (0.0, h) }
+    /// The pane the Inspector's band is cut out of: each pane has its own; one pane, the whole
+    /// list side.
+    pub(super) fn band_room(&self) -> D2D_RECT_F {
+        self.explorer.band_room.unwrap_or_else(|| {
+            let (w, h) = self.size_dip();
+            D2D_RECT_F { left: self.side_edge(), top: 0.0, right: w, bottom: h }
+        })
     }
 
-    /// The preview's full height under the list (its share of its pane, kept clear of both ends).
-    pub(super) fn preview_band_h(&self) -> f32 {
-        let h = self.band_h_in(self.settings.preview_h, self.band_room());
+    /// How deep the Inspector is when it's all the way out: its height, or its width beside the list (its share of its
+    /// pane, kept clear of both ends).
+    pub(super) fn band_size(&self) -> f32 {
+        let s = self.band_size_in(&settings::Panels::of(&self.settings), self.band_room());
         match self.explorer.preview_settle {
-            Some(s) if s.moving() => s.value(h).round(),
-            _ => h,
+            Some(t) if t.moving() => t.value(s).round(),
+            _ => s,
         }
     }
 
-    /// A preview's height under its list for its share of its pane (`room`, top and bottom).
-    pub(super) fn band_h_in(&self, share: f32, room: (f32, f32)) -> f32 {
-        let h = (room.1 - room.0).max(0.0);
+    /// `band_size` for an Inspector with these panels in the pane `room`.
+    pub(super) fn band_size_in(&self, p: &settings::Panels, room: D2D_RECT_F) -> f32 {
+        let head = super::explorer_view::PANE_HEAD;
+        if p.side.beside() {
+            let w = (room.right - room.left).max(0.0);
+            let max = (w - LIST_BESIDE_MIN).max(BAND_MIN_W);
+            return (w * p.preview_w).clamp(BAND_MIN_W, max).min((w * 0.6).max(0.0)).round();
+        }
+        let share = p.preview_h;
+        let h = (room.bottom - room.top).max(0.0);
+        if p.side == InspectorSide::Top {
+            let max = (h - head - LIST_BELOW_MIN).max(PREVIEW_BAND_MIN);
+            return (h * share).clamp(PREVIEW_BAND_MIN, max).min((h - head).max(0.0)).round();
+        }
         // A pane lower than the window keeps its strip, buttons and a row or so of list above its band; the whole
         // window's height, the title bar and `LIST_ABOVE_MIN`.
         let (_, wh) = self.size_dip();
@@ -1435,19 +1478,43 @@ impl App {
         (h * share).clamp(PREVIEW_BAND_MIN, max).min((h - super::tabstrip::STRIP_H).max(0.0)).round()
     }
 
-    /// The top of the preview under the list, as much of it as has slid up (its pane's bottom while closed).
-    pub(super) fn preview_band_top(&self) -> f32 {
-        (self.band_room().1 - self.preview_band_h() * (1.0 - self.preview_gone())).round()
-    }
-
-    /// Its top edge's grip, while it's open under the list.
-    pub(super) fn preview_grip(&self) -> Option<D2D_RECT_F> {
+    /// The grip on its edge by the list, while it's open: where it takes the pointer, and its line.
+    pub(super) fn preview_grip(&self) -> Option<(D2D_RECT_F, D2D_RECT_F)> {
         if !self.preview_below() || self.preview_closed() {
             return None;
         }
-        let top = self.preview_band_top();
-        let (l, r) = self.band_span();
-        Some(rect(l, top - ui::GRIP / 2.0, (r - l).max(0.0), ui::GRIP))
+        Some(band_grip(self.settings.inspector_side, self.band()))
+    }
+
+    /// The Inspector under the pointer's grip (`Hit::PreviewGrip`, or another pane's) resizes across, not up and down.
+    pub(super) fn grip_across(&self, other: Option<u8>) -> bool {
+        let Some(i) = other else { return self.settings.inspector_side.beside() };
+        let Some(d) = self.dual.as_ref() else { return false };
+        (0..d.bands.len()).find(|&j| d.band_pane(j) == Some(i as usize)).is_some_and(|j| d.bands[j].panels.side.beside())
+    }
+
+    /// The Inspector moves to another side of its pane's list, sliding in there (opening if it was closed).
+    pub(super) fn set_inspector_side(&mut self, side: InspectorSide) {
+        if self.view_only {
+            return;
+        }
+        let moved = self.settings.inspector_side != side;
+        if moved {
+            self.settings.inspector_side = side;
+            self.explorer.preview_settle = None;
+            self.explorer.preview_drag = None;
+        }
+        if self.settings.preview_closed {
+            self.toggle_preview(); // (saves)
+            return;
+        }
+        if moved {
+            settings::save(&self.settings);
+            self.explorer.full.jump([1.0]);
+            self.explorer.full.set([0.0], Instant::now());
+            self.layout_changed();
+            self.invalidate();
+        }
     }
 
     /// The other columns' previews' top edges (open, beside this one's): their grips, lit on hover. True while one fades.
@@ -1457,40 +1524,52 @@ impl App {
             let open = self.dual.as_ref().is_some_and(|d| !d.bands[j].closed);
             let Some(band) = self.band_rect(j).filter(|_| open && self.edit.is_none()) else { continue };
             let Some(i) = self.dual.as_ref().and_then(|d| d.band_pane(j)) else { continue };
-            let grip = rect(band.left, band.top - ui::GRIP / 2.0, (band.right - band.left).max(0.0), ui::GRIP);
+            let side = self.dual.as_ref().map_or(InspectorSide::Bottom, |d| d.bands[j].panels.side);
+            let (grip, line) = band_grip(side, band);
             let hit = Hit::OtherPreviewGrip(i as u8);
             self.hits.add(hit, grip);
             let k = self.fades.hover(hit, self.hover == Some(hit));
-            ui::grip_line(g, rect(grip.left + 10.0, band.top - 1.0, (grip.right - grip.left - 20.0).max(0.0), 2.0), k, false);
+            ui::grip_line(g, line, k, false);
         }
         self.fades.moving
     }
 
     /// Another preview's top edge pressed: its pane takes the keys (its grip is this one's now) and the drag starts.
-    pub(super) fn other_preview_grip_down(&mut self, i: u8, y: f32) {
+    pub(super) fn other_preview_grip_down(&mut self, i: u8, x: f32, y: f32) {
         self.focus_pane(i as usize);
         self.render();
-        self.preview_grip_down(y);
+        self.preview_grip_down(x, y);
         self.pressed = Some(Hit::PreviewGrip);
     }
 
-    /// The preview's top edge pressed: it follows the pointer until let go.
-    pub(super) fn preview_grip_down(&mut self, y: f32) {
+    /// The Inspector's edge pressed: it follows the pointer until let go.
+    pub(super) fn preview_grip_down(&mut self, x: f32, y: f32) {
         self.explorer.preview_settle = None;
-        self.explorer.preview_drag = Some((y, self.settings.preview_h));
+        let side = self.settings.inspector_side;
+        // From the size showing, which the pane's room can hold under its share.
+        let room = self.band_room();
+        let whole = if side.beside() { room.right - room.left } else { room.bottom - room.top };
+        self.explorer.preview_drag = Some((if side.beside() { x } else { y }, self.band_size() / whole.max(1.0)));
     }
 
-    pub(super) fn preview_grip_move(&mut self, y: f32) {
-        let Some((y0, share0)) = self.explorer.preview_drag else { return };
-        let (top, bottom) = self.band_room();
-        let h = bottom - top;
-        if h <= 0.0 {
+    pub(super) fn preview_grip_move(&mut self, x: f32, y: f32) {
+        let Some((from, share0)) = self.explorer.preview_drag else { return };
+        let side = self.settings.inspector_side;
+        let room = self.band_room();
+        let whole = if side.beside() { room.right - room.left } else { room.bottom - room.top };
+        if whole <= 0.0 {
             return;
         }
-        let band = h * share0 - (y - y0);
-        // (Clamped as `band_h_in` clamps it, so the share can't run past where the band stops.)
-        let band = self.band_h_in(band / h, (top, bottom));
-        self.settings.preview_h = (band / h).clamp(0.1, 0.9);
+        // Away from the side it's on makes it bigger.
+        let by = if side.beside() { x } else { y } - from;
+        let by = if matches!(side, InspectorSide::Bottom | InspectorSide::Right) { -by } else { by };
+        let mut p = settings::Panels::of(&self.settings);
+        let share = |p: &mut settings::Panels, v: f32| *(if side.beside() { &mut p.preview_w } else { &mut p.preview_h }) = v;
+        share(&mut p, share0 + by / whole);
+        // (Clamped as `band_size_in` clamps it, so the share can't run past where the band stops.)
+        let size = self.band_size_in(&p, room);
+        share(&mut p, (size / whole).clamp(0.1, 0.9));
+        (self.settings.preview_h, self.settings.preview_w) = (p.preview_h, p.preview_w);
         self.layout_changed();
         self.invalidate();
     }
@@ -1506,8 +1585,12 @@ impl App {
     pub(super) fn preview_grip_reset(&mut self) {
         // It eases from where it is to its default, as the cards' edges do.
         self.explorer.preview_drag = None;
-        self.explorer.preview_settle = Some(crate::motion::Settle::over(self.preview_band_h(), EDGE_SECS));
-        self.settings.preview_h = crate::settings::PREVIEW_H;
+        self.explorer.preview_settle = Some(crate::motion::Settle::over(self.band_size(), EDGE_SECS));
+        if self.settings.inspector_side.beside() {
+            self.settings.preview_w = crate::settings::PREVIEW_W;
+        } else {
+            self.settings.preview_h = crate::settings::PREVIEW_H;
+        }
         settings::save(&self.settings);
         self.layout_changed();
         self.invalidate();
@@ -1538,7 +1621,6 @@ impl App {
 
     /// Slid out to the left by however much of it is hidden.
     pub(super) fn explorer_rect(&self) -> D2D_RECT_F {
-        let v = self.viewport();
         let w = self.explorer_width();
         let dx = w * (1.0 - self.slides.explorer.value());
         // Part of the window's side (Looker is a file explorer first): no margin on the left or at
@@ -1547,9 +1629,11 @@ impl App {
         // Up to the window's top too: its tabs are the title bar's row.
         // The preview under the list: the explorer is the whole window (the preview is cut out of its list side).
         if self.preview_below() {
-            let (ww, _) = self.size_dip();
-            return D2D_RECT_F { left: v.left - dx, top: 0.0, right: ww, bottom: self.size_dip().1 };
+            // (Not from `viewport`: that's the band, which is laid out from this until the first frame is drawn.)
+            let (ww, wh) = self.size_dip();
+            return D2D_RECT_F { left: -dx, top: 0.0, right: ww, bottom: wh };
         }
+        let v = self.viewport();
         let mut right = v.left + w - MARGIN - dx;
         // The preview closing: the explorer slides over it to the window's right edge.
         let k = self.preview_gone();
@@ -2131,6 +2215,7 @@ impl App {
         // The open trees list their folders again too, and the drives are read again (not taken from another
         // window's last read).
         self.explorer.places = None;
+        self.explorer.tagged_read = None;
         self.explorer.side_gen += 1;
         PLACES_READ.with(|p| *p.borrow_mut() = None);
         crate::drivespace::refresh();
@@ -3774,7 +3859,7 @@ impl App {
             let s = &self.settings;
             let mut h = std::collections::hash_map::DefaultHasher::new();
             (self.explorer.side_gen, self.explorer.net_searching, self.explorer.tags.version).hash(&mut h);
-            (&s.sidebar_order, &s.collection_order, &s.sidebar_hidden, &s.sidebar_added).hash(&mut h);
+            (&s.sidebar_order, &s.tag_orders, &s.sidebar_hidden, &s.sidebar_added, s.history_len).hash(&mut h);
             // Their bytes (a Path hashes component by component, a few times slower).
             for p in [&s.bookmarks, &s.visited] {
                 p.len().hash(&mut h);
@@ -3812,24 +3897,41 @@ impl App {
                         }
                     }
                 }
-                SideSection::Collections => {
-                    out.push(heading(sec, "Collections", 0xE734));
-                    // In the order they were dragged into, less those hidden.
-                    for k in self.collection_order().into_iter().filter(|&k| !self.collection_hidden(k)) {
-                        if k == 0 {
-                            out.push(SideItem { depth: 1, glyph: 0xE735, tint: Some(0xF2C94C), label: "Favourites".into(), target: SideTarget::Place(Place::Collection(Collection::Favourites)), node: None, expanded: false });
-                        } else {
-                            let c = k - 1;
-                            let (name, rgb_) = explorer::COLOURS[c as usize];
-                            out.push(SideItem { depth: 1, glyph: 0xEA3B, tint: Some(rgb_), label: name.into(), target: SideTarget::Place(Place::Collection(Collection::Colour(c))), node: None, expanded: false });
-                        }
+                SideSection::Favourites | SideSection::Colour(_) => {
+                    let Some(c) = sec.collection() else { continue };
+                    self.read_tagged();
+                    let tagged = self.explorer.tags.in_collection(c);
+                    let (head_glyph, glyph, tint, all) = match c {
+                        Collection::Favourites => (0xE734, 0xE735, 0xF2C94C, "All favourites".to_string()),
+                        Collection::Colour(i) => (0xEA3B, 0xEA3B, explorer::COLOURS[i as usize].1, format!("All {} items", c.name().to_lowercase())),
+                    };
+                    // A colour nothing has shows no heading (as History).
+                    if tagged.is_empty() && c != Collection::Favourites {
+                        continue;
+                    }
+                    out.push(SideItem { tint: (c != Collection::Favourites).then_some(tint), ..heading(sec, sec_name(sec), head_glyph) });
+                    if tagged.is_empty() {
+                        out.push(SideItem { depth: 1, glyph: 0, tint: None, label: "Nothing in your favourites yet".into(), target: SideTarget::Hint, node: None, expanded: false });
+                        continue;
+                    }
+                    // Everything in it, files too, as a list; then its folders, opening into trees.
+                    let from = out.len();
+                    out.push(SideItem { depth: 1, glyph, tint: Some(tint), label: all, target: SideTarget::Place(Place::Collection(c)), node: None, expanded: false });
+                    let mut folders: Vec<(String, PathBuf)> = tagged.into_iter().filter(|p| self.explorer.tagged_folders.contains(&explorer::norm(p))).map(|p| (explorer::folder_name(&p), p)).collect();
+                    folders.sort_by_cached_key(|(n, p)| (n.to_lowercase(), p.clone()));
+                    for (name, p) in folders {
+                        self.push_tree(&mut out, sec.key(), &p, name, 0xE8B7, 1);
+                    }
+                    if let Some(order) = sec.tag_index().map(|i| &self.settings.tag_orders[i]) {
+                        order_entries(&mut out, from, order);
                     }
                 }
                 SideSection::History => {
                     if !self.settings.visited.is_empty() {
                         out.push(heading(sec, "History", 0xE81C));
-                        for v in self.settings.visited.clone() {
-                            out.push(SideItem { depth: 1, glyph: 0xE8B7, tint: Some(FOLDER_TINT), label: explorer::folder_name(&v), target: SideTarget::Place(Place::Folder(v)), node: None, expanded: false });
+                        let visited: Vec<PathBuf> = self.settings.visited.iter().take(self.settings.history_len).cloned().collect();
+                        for v in visited {
+                            self.push_tree(&mut out, "h", &v, explorer::folder_name(&v), 0xE8B7, 1);
                         }
                     }
                 }
@@ -3912,6 +4014,31 @@ impl App {
             }
         }
         out
+    }
+
+    /// Which tagged paths are folders (the favourites' and colours' sections list those), looked up on a thread: a
+    /// sleeping disk or a server can take seconds to say. Once per change to the tags, and again after F5 or a drive
+    /// coming or going.
+    fn read_tagged(&mut self) {
+        let version = self.explorer.tags.version;
+        if self.explorer.tagged_read == Some(version) {
+            return;
+        }
+        self.explorer.tagged_read = Some(version);
+        let paths = self.explorer.tags.paths();
+        if paths.is_empty() {
+            self.explorer.tagged_folders.clear();
+            return;
+        }
+        crate::fileops::spawn(self.hwnd, false, move || crate::fileops::Done::TaggedFolders(paths.into_iter().filter(|p| p.is_dir()).map(|p| explorer::norm(&p)).collect()));
+    }
+
+    pub(super) fn on_tagged_folders(&mut self, folders: HashSet<String>) {
+        if self.explorer.tagged_folders != folders {
+            self.explorer.tagged_folders = folders;
+            self.explorer.side_gen += 1;
+            self.invalidate();
+        }
     }
 
     /// Places' folders and drives, and the mapped network drives, read once (again after F5).
@@ -4017,6 +4144,7 @@ impl App {
         if !same {
             *old = drives.clone();
             self.explorer.side_gen += 1;
+            self.explorer.tagged_read = None;
             self.explorer.net_drives = explorer::network_drives_of(&drives);
             self.keep_places_read();
             // A drive came or went (or a disc's name changed): This PC's list shows it too, in every pane on it.
@@ -5059,8 +5187,8 @@ impl App {
         true
     }
 
-    /// The sidebar row `i`'s section and its place among the section's entries, when it's a bookmark or a collection
-    /// (what can be dragged into another order).
+    /// The sidebar row `i`'s section and its place among the section's entries, when it can be dragged into
+    /// another order (every section's but History's).
     pub(super) fn side_entry(&mut self, i: usize) -> Option<(SideSection, usize)> {
         let items = self.sidebar_items();
         let it = items.get(i)?;
@@ -5069,7 +5197,7 @@ impl App {
         }
         let head = items[..i].iter().rposition(|x| matches!(x.target, SideTarget::Header(_)))?;
         let SideTarget::Header(sec) = items[head].target else { return None };
-        if !matches!(sec, SideSection::Bookmarks | SideSection::Collections | SideSection::Cloud | SideSection::Places | SideSection::Storage | SideSection::Network) {
+        if sec == SideSection::History {
             return None;
         }
         let n = items[head + 1..i].iter().filter(|x| x.depth == 1 && matches!(x.target, SideTarget::Place(_))).count();
@@ -5114,16 +5242,6 @@ impl App {
                         b.insert(d.insert.min(b.len()), it);
                     }
                 }
-                SideSection::Collections => {
-                    // The rows showing move; hidden ones keep their places after them.
-                    let (mut order, hidden): (Vec<u8>, Vec<u8>) = self.collection_order().into_iter().partition(|&k| !self.collection_hidden(k));
-                    if d.from < order.len() {
-                        let it = order.remove(d.from);
-                        order.insert(d.insert.min(order.len()), it);
-                    }
-                    order.extend(hidden);
-                    self.settings.collection_order = order;
-                }
                 sec => {
                     // The section's rows as they show now, by key, with the one dragged moved.
                     let mut order = self.section_keys(sec);
@@ -5158,21 +5276,26 @@ impl App {
     /// A section heading's menu: Reset to default puts its rows back in their own order (sections whose rows can
     /// be dragged). History's clears it.
     pub(super) fn section_menu(&mut self, sec: SideSection, x: f32, y: f32) {
-        let custom = match sec {
-            SideSection::Cloud => !self.settings.cloud_order.is_empty(),
-            SideSection::Places => !self.settings.places_order.is_empty(),
-            SideSection::Storage => !self.settings.storage_order.is_empty(),
-            SideSection::Network => !self.settings.network_order.is_empty(),
-            SideSection::Collections => !self.settings.collection_order.is_empty(),
-            SideSection::Bookmarks | SideSection::History => false,
-        };
+        let e = self.section_entries(sec);
+        self.show_menu(super::menus::MenuKind::SideHeader(sec), e, x, y);
+    }
+
+    pub(super) fn section_entries(&mut self, sec: SideSection) -> Vec<crate::ui::Entry<super::menus::Action>> {
+        let custom = self.settings.section_order(sec).is_some_and(|o| !o.is_empty());
         let hidden = self.hidden_rows(sec);
         let custom = custom || !hidden.is_empty() || self.settings.sidebar_added.iter().any(|a| a.starts_with(&sec.hidden_prefix()));
         let clear = super::explorer_ops::item(super::menus::Action::ClearHistory, 0xE74D, "Clear history\u{2026}", None, true);
+        // How many folders History keeps, the menu staying open as it's changed.
+        let len = self.settings.history_len;
+        let length = crate::ui::Entry::Stepper(crate::ui::Stepper {
+            label: "History length".into(),
+            value: len.to_string(),
+            dec: (len > settings::HISTORY_MIN).then_some(super::menus::Action::HistoryLength(len.saturating_sub(1) as u8)),
+            inc: (len < settings::HISTORY_MAX).then_some(super::menus::Action::HistoryLength(len as u8 + 1)),
+        });
         // From the folded strip there's nothing to fold.
         if sec == SideSection::History && self.hits.rect_of(Hit::RailIcon(sec)).is_some() {
-            self.show_menu(super::menus::MenuKind::SideHeader(sec), vec![clear], x, y);
-            return;
+            return vec![length, crate::ui::Entry::Separator, clear];
         }
         let closed = self.settings.sidebar_closed.contains(&sec);
         let mut e = vec![super::explorer_ops::item(super::menus::Action::ToggleSection(sec), if closed { 0xE70D } else { 0xE70E }, if closed { "Expand" } else { "Collapse" }, None, true)];
@@ -5185,6 +5308,7 @@ impl App {
             // File Explorer's Quick access pins, once: its order is kept; rows drag as any bookmark.
             e.push(super::explorer_ops::item(super::menus::Action::ImportQuickAccess, 0xE896, "Add File Explorer's pinned folders", None, true));
         } else if sec == SideSection::History {
+            e.push(length);
             e.push(clear);
         } else {
             // Rows hidden with "Hide from sidebar", brought back one at a time.
@@ -5195,14 +5319,16 @@ impl App {
             // Puts the rows back in their own order, shows every hidden one again and takes out folders added.
             e.push(super::explorer_ops::item(super::menus::Action::ResetSectionOrder(sec), 0xE72C, "Reset to default", None, custom));
         }
-        self.show_menu(super::menus::MenuKind::SideHeader(sec), e, x, y);
+        e
     }
 
-    /// Whether a collection (0 Favourites, else a colour + 1) is hidden from the sidebar.
-    fn collection_hidden(&self, k: u8) -> bool {
-        let c = if k == 0 { Collection::Favourites } else { Collection::Colour(k - 1) };
-        let key = SideSection::Collections.hidden_key(&Place::Collection(c));
-        self.settings.sidebar_hidden.iter().any(|h| h.eq_ignore_ascii_case(&key))
+    /// History's length stepped in its menu. Fewer only hides the rest until another folder is opened, so stepping
+    /// back up brings them back.
+    pub(super) fn set_history_length(&mut self, n: usize) {
+        self.settings.history_len = n.clamp(settings::HISTORY_MIN, settings::HISTORY_MAX);
+        settings::save(&self.settings);
+        self.explorer.row_anim_until = Instant::now() + std::time::Duration::from_millis(400);
+        self.invalidate();
     }
 
     /// A section's hidden rows that would show if they weren't hidden: (index in `sidebar_hidden`, name), in the
@@ -5280,29 +5406,14 @@ impl App {
 
     /// Reset to default: the section's rows in their own order again, none hidden, none added.
     pub(super) fn reset_section_order(&mut self, sec: SideSection) {
-        match sec {
-            SideSection::Cloud => self.settings.cloud_order.clear(),
-            SideSection::Places => self.settings.places_order.clear(),
-            SideSection::Storage => self.settings.storage_order.clear(),
-            SideSection::Network => self.settings.network_order.clear(),
-            SideSection::Collections => self.settings.collection_order.clear(),
-            _ => return,
-        }
+        let Some(order) = self.settings.section_order(sec) else { return };
+        order.clear();
         let prefix = sec.hidden_prefix();
         self.settings.sidebar_hidden.retain(|h| !h.starts_with(&prefix));
         self.settings.sidebar_added.retain(|a| !a.starts_with(&prefix));
         settings::save(&self.settings);
         self.explorer.row_anim_until = Instant::now() + std::time::Duration::from_millis(400);
         self.invalidate();
-    }
-
-    /// The Collections section's entries in order, as `settings::collection_order` keys (0 Favourites, 1 + a colour):
-    /// the order they were dragged into, then any that aren't in it yet, in the colours' own order.
-    pub(super) fn collection_order(&self) -> Vec<u8> {
-        let present: Vec<u8> = std::iter::once(0).chain(self.explorer.tags.colours_in_use().into_iter().map(|c| c + 1)).collect();
-        let mut out: Vec<u8> = self.settings.collection_order.iter().copied().filter(|k| present.contains(k)).collect();
-        out.extend(present.into_iter().filter(|k| !self.settings.collection_order.contains(k)));
-        out
     }
 
     // --- Sidebar width --------------------------------------------------------------------------------
@@ -6204,8 +6315,6 @@ impl App {
             Hit::ExplorerUp => Some(tip("Up", Cmd::Up)),
             Hit::ExplorerRefresh => Some(tip("Refresh", Cmd::Refresh)),
             Hit::ExplorerHistory => Some("Recent folders".into()),
-            Hit::ExplorerBookmarks => Some("Bookmarks".into()),
-            Hit::ExplorerCollections => Some("Collections".into()),
             Hit::ExplorerGroup => Some("Folders and files".into()),
             Hit::ExplorerLayout => Some("View".into()),
             Hit::ExplorerSort => Some(self.list_sort_tooltip()),
@@ -6220,7 +6329,8 @@ impl App {
                     _ => tip("Delete", Cmd::Delete),
                 },
             ),
-            Hit::ExplorerPreview => Some(tip(if self.preview_closed() { "Show the preview" } else { "Close the preview" }, Cmd::Preview)),
+            Hit::ExplorerPreview => Some(tip(if self.preview_closed() { "Open the Inspector" } else { "Close the Inspector" }, Cmd::Preview)),
+            Hit::InspectorSide => Some("Inspector position".into()),
             Hit::TabNew => Some(tip("New tab", Cmd::NewTab)),
             Hit::TabClose(_) => Some(tip("Close tab", Cmd::CloseTab)),
             Hit::RailIcon(sec) => self.sidebar_items().iter().cloned().find(|it| it.target == SideTarget::Header(sec)).map(|it| it.label),
@@ -6317,12 +6427,11 @@ impl App {
                     | Hit::ExplorerUp
                     | Hit::ExplorerRefresh
                     | Hit::ExplorerHistory
-                    | Hit::ExplorerBookmarks
-                    | Hit::ExplorerCollections
                     | Hit::ExplorerGroup
                     | Hit::ExplorerLayout
                     | Hit::ExplorerSort
                     | Hit::ExplorerPreview
+                    | Hit::InspectorSide
                     | Hit::ExplorerCommand(_)
                     | Hit::Tab(_)
                     | Hit::TabClose(_)
@@ -6524,7 +6633,8 @@ fn space_text(b: u64) -> String {
 pub(super) fn sec_name(sec: SideSection) -> &'static str {
     match sec {
         SideSection::Bookmarks => "Bookmarks",
-        SideSection::Collections => "Collections",
+        SideSection::Favourites => "Favourites",
+        SideSection::Colour(i) => explorer::COLOURS.get(i as usize).map_or("Colour", |c| c.0),
         SideSection::Cloud => "Cloud",
         SideSection::Places => "Places",
         SideSection::Storage => "Storage",

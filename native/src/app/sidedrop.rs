@@ -4,7 +4,8 @@
 //!
 //! Bookmarks are `Settings::bookmarks`; Cloud, Places, Storage and Network show Looker's own rows, so a folder added
 //! there is kept in `Settings::sidebar_added` (its row's menu has Remove from sidebar, and the heading's Reset to
-//! default takes it out) and its place in the section's order. Collections and History aren't lists of folders to add to.
+//! default takes it out) and its place in the section's order. Favourites, the colours and History
+//! aren't lists of folders to add to.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;

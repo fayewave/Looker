@@ -517,7 +517,7 @@ impl App {
                 i
             }
             Hit::TextButton(_) | Hit::TextFoot(_) | Hit::TextTabNew | Hit::TextTabClose(_) => named(self, "Button"),
-            Hit::ExplorerBack | Hit::ExplorerForward | Hit::ExplorerUp | Hit::ExplorerRefresh | Hit::ExplorerHistory | Hit::ExplorerBookmarks | Hit::ExplorerCollections | Hit::ExplorerGroup | Hit::ExplorerLayout | Hit::ExplorerSort | Hit::ExplorerPreview | Hit::ExplorerCommand(_) | Hit::TitleLogo | Hit::CrumbMore => named(self, "Button"),
+            Hit::ExplorerBack | Hit::ExplorerForward | Hit::ExplorerUp | Hit::ExplorerRefresh | Hit::ExplorerHistory | Hit::ExplorerGroup | Hit::ExplorerLayout | Hit::ExplorerSort | Hit::ExplorerPreview | Hit::InspectorSide | Hit::ExplorerCommand(_) | Hit::TitleLogo | Hit::CrumbMore => named(self, "Button"),
             Hit::ExplorerSignIn => Info::button("Sign in"),
             Hit::SideSettings => Info::button("Settings").help(accel(Cmd::Settings).unwrap_or_default()),
             Hit::RailIcon(_) => named(self, "Section"),

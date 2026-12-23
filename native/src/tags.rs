@@ -118,12 +118,9 @@ impl Tags {
             .collect()
     }
 
-    /// Which colours have anything tagged (the sidebar shows those).
-    pub fn colours_in_use(&self) -> Vec<u8> {
-        let mut v: Vec<u8> = self.map.values().filter_map(|(_, t)| t.colour).collect();
-        v.sort_unstable();
-        v.dedup();
-        v
+    /// Every tagged path.
+    pub fn paths(&self) -> Vec<PathBuf> {
+        self.map.values().map(|(p, _)| p.clone()).collect()
     }
 
     /// `from` (a file, or a folder and everything in it) is now at `to`: its tags follow.
@@ -160,7 +157,7 @@ mod tests {
         t.map.insert(explorer::norm(Path::new(r"C:\a\sub\x.png")), (PathBuf::from(r"C:\a\sub\x.png"), Tag { favourite: true, colour: None }));
         let hits: Vec<_> = t.map.values().filter_map(|(p, _)| explorer::rebase(p, Path::new(r"C:\a\sub"), Path::new(r"D:\b"))).collect();
         assert!(hits.contains(&PathBuf::from(r"D:\b\x.png")));
-        assert_eq!(t.colours_in_use(), vec![2]);
+        assert_eq!(t.paths().len(), 3);
         assert_eq!(t.in_collection(Collection::Favourites).len(), 2);
     }
 }

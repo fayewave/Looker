@@ -3689,7 +3689,7 @@ mod tests {
             .filter_map(|l| u32::from_str_radix(l.split('\t').next()?, 16).ok())
             .collect();
         let mut files: Vec<_> = std::fs::read_dir(root.join("src/app")).unwrap().map(|f| f.unwrap().path()).collect();
-        files.extend(["ui.rs", "explorer.rs", "rowfilter.rs"].map(|f| root.join("src").join(f)));
+        files.extend(["ui.rs", "explorer.rs", "rowfilter.rs", "settings.rs"].map(|f| root.join("src").join(f)));
         let mut drawn = std::collections::BTreeSet::new();
         for f in files.iter().filter(|f| f.extension().is_some_and(|e| e == "rs")) {
             let text = std::fs::read_to_string(f).unwrap();

@@ -1831,8 +1831,13 @@ impl App {
         let sw = g.measure_tabular(&wide(&size), &g.fonts.caption).ceil() + 12.0;
         x -= sw;
         g.text_tabular(&wide(&size), &g.fonts.caption, rect(x, ft, sw, FOOT_H), rgb(t.label), Align::Center);
+        // (As many as fit clear of the caret's place: an Inspector beside the list can be narrow.)
+        let left_end = fr.left + g.measure_tabular(&wide(&left), &g.fonts.caption).ceil() + 8.0;
         for (id, label) in chips {
             let w = g.measure(&wide(&label), &g.fonts.caption).ceil() + 16.0;
+            if x - w - 2.0 < left_end {
+                break;
+            }
             x -= w + 2.0;
             let cr = rect(x, ft + 3.0, w, FOOT_H - 6.0);
             let hit = Hit::TextFoot(id);

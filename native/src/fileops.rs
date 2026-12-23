@@ -60,6 +60,8 @@ pub enum Done {
     /// A new folder, or (`file`) a new empty file (the command row's New ▸ Text document).
     NewFolder { path: Result<PathBuf, String>, origin: Origin, file: bool },
     FolderRemoved { path: PathBuf, ok: bool, origin: Origin, file: bool },
+    /// Which tagged paths are folders, for the sidebar (`App::read_tagged`).
+    TaggedFolders(std::collections::HashSet<String>),
     /// Rip DVD: the disc read (or why it can't be ripped), and a finished rip.
     DvdOpened { path: PathBuf, result: Result<Box<crate::dvd::Disc>, String> },
     Ripped { out: PathBuf, result: Result<(), String> },

@@ -1,5 +1,5 @@
 //! A preview per pane (2026-11-16 for two side by side; every pane since 2026-11-17): each pane's band is cut
-//! out of its own bottom (`Explorer::band_room`, the pane's top and bottom; its height a share of the pane's).
+//! out of one side of it (`Explorer::band_room`, the pane; `Settings::inspector_side`; its size a share of the pane's).
 //!
 //! The pane with the keys keeps its preview where the viewer always kept it, in `App`'s own fields, so every viewer
 //! feature works on it unchanged. The other panes' wait in `Dual::bands` (each a `Band`: this `Preview` and the rest
@@ -200,8 +200,7 @@ pub(super) struct Band {
     pub panels: crate::settings::Panels,
     slides: (ui::Slide, ui::Slide),
     pub full: crate::motion::Ease<1>,
-    pub band_span: Option<(f32, f32)>,
-    pub band_room: Option<(f32, f32)>,
+    pub band_room: Option<D2D_RECT_F>,
     preview_drag: Option<(f32, f32)>,
     preview_settle: Option<crate::motion::Settle>,
 }
@@ -216,7 +215,6 @@ impl Band {
             panels: crate::settings::Panels::of(&app.settings),
             slides: (ui::Slide::new(app.settings.info_visible), ui::Slide::new(app.settings.strip_visible)),
             full: crate::motion::Ease::at([1.0]).over(super::explorer::EDGE_SECS),
-            band_span: None,
             band_room: None,
             preview_drag: None,
             preview_settle: None,
@@ -247,7 +245,6 @@ impl Band {
     pub(super) fn swap(&mut self, app: &mut App) {
         use std::mem::swap;
         swap(&mut app.explorer.full, &mut self.full);
-        swap(&mut app.explorer.band_span, &mut self.band_span);
         swap(&mut app.explorer.band_room, &mut self.band_room);
         swap(&mut app.explorer.preview_drag, &mut self.preview_drag);
         swap(&mut app.explorer.preview_settle, &mut self.preview_settle);
@@ -272,11 +269,9 @@ impl App {
             return None;
         }
         let b = self.dual.as_ref()?.bands.get(j)?;
-        let (l, r) = b.band_span?;
         let room = b.band_room?;
         let gone = b.full.value(Instant::now())[0];
-        let top = (room.1 - self.band_h_in(b.panels.preview_h, room) * (1.0 - gone)).round();
-        Some(D2D_RECT_F { left: l, top, right: r, bottom: room.1 })
+        Some(super::explorer::band_at(b.panels.side, room, self.band_size_in(&b.panels, room), 1.0 - gone))
     }
 
     /// Every other column's band shown, as last laid out.

@@ -157,11 +157,16 @@ impl App {
     /// The card's width, easing back to its default after a double-click on its edge, stretched or bouncing
     /// past its narrowest or widest.
     pub(super) fn info_w(&self) -> f32 {
-        let w = self.settings.info_width + self.info_stretch();
+        let w = self.settings.info_width.min(self.info_cap()) + self.info_stretch();
         match self.info_card.settle {
             Some(s) if s.moving() => s.value(w),
             _ => w,
         }
+    }
+
+    /// The card's widest: in an Inspector beside the list, narrower than the card's own limit, it leaves the photo some.
+    fn info_cap(&self) -> f32 {
+        if self.preview_below() && self.settings.inspector_side.beside() { (self.band_size() - 120.0).max(200.0) } else { f32::INFINITY }
     }
 
     fn info_stretch(&self) -> f32 {
@@ -188,7 +193,7 @@ impl App {
         let mut v = self.viewport();
         // Under one of two panes side by side, its band's right edge (it was the window's: under the other band).
         if self.preview_below() {
-            v.right = v.right.min(self.band_span().1);
+            v.right = v.right.min(self.band().right);
         }
         let w = self.info_w();
         let dx = w * (1.0 - self.slides.info.value());
@@ -310,13 +315,13 @@ impl App {
     pub(super) fn info_grip_press(&mut self, x: f32) {
         self.info_card.spring = None;
         self.info_card.stretch = 0.0;
-        self.info_card.drag = Some((x, self.settings.info_width));
+        self.info_card.drag = Some((x, self.settings.info_width.min(self.info_cap())));
     }
 
     pub(super) fn info_grip_drag(&mut self, x: f32) {
         let Some((x0, w0)) = self.info_card.drag else { return };
         let (ww, _) = self.size_dip();
-        let cap = INFO_MAX.min((ww - MIN_IMAGE_W).max(INFO_MIN));
+        let cap = INFO_MAX.min((ww - MIN_IMAGE_W).max(INFO_MIN)).min(self.info_cap().max(INFO_MIN));
         // Dragging left makes the card wider.
         let raw = (w0 + (x0 - x)).round();
         let w = raw.clamp(INFO_MIN, cap);
@@ -542,8 +547,8 @@ impl App {
             return self.draw_info_card(g);
         }
         let (w, _) = self.size_dip();
-        let (l, r) = self.band_span();
-        g.push_clip(D2D_RECT_F { left: l, top: 0.0, right: r.min(w), bottom: self.band_room().1 });
+        let b = self.band();
+        g.push_clip(D2D_RECT_F { left: b.left, top: 0.0, right: b.right.min(w), bottom: b.bottom });
         let moving = self.draw_info_card(g);
         g.pop_clip();
         moving

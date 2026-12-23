@@ -1,3 +1,14 @@
+4.0.25.0 2026-12-23
+- The preview pane is now called the Inspector. Its button is in a bar of its own beside the status bar.
+- Click the arrow next to the Inspector's button to put it at the bottom, top, left or right of the file list. Each pane keeps its own position.
+- Favourites and each colour tag are now sections of their own in the sidebar, in place of Collections. Drag their headings into any order.
+- Folders in Favourites, the colour tags and History expand in the sidebar to show their subfolders.
+- Right-click History in the sidebar to choose how many folders it keeps, from 5 to 20.
+- The View menu lists the views in the order Ctrl+mouse wheel steps through them.
+- Scrolling is a little slower by default. The new 100% is the same speed as 80% was, and any other speed you had chosen stays the same.
+- When there's less room above the files, the filter box gets smaller before the buttons do.
+- Various bug fixes.
+
 4.0.24.0 2026-12-23
 - Click a group's heading to collapse it, and click it again to expand it.
 - The Layout button is now called View. It sits next to Sort and shows the name of the current view.

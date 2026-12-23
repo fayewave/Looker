@@ -706,6 +706,9 @@ impl App {
             flatten(&mut out, self.tab_entries(i), &MenuKind::Tab(i), "Tab");
             flatten(&mut out, self.arrange_entries(), &MenuKind::Layout, "View");
             flatten(&mut out, self.group_entries(), &MenuKind::Group, "View");
+            if !self.view_only {
+                flatten(&mut out, self.inspector_side_entries(), &MenuKind::InspectorSide, "View");
+            }
         }
         if explorer_first {
             viewer(&mut out);
@@ -723,11 +726,14 @@ impl App {
     /// The sidebar's places, every section's (folded or not), as "Go to" commands; not the one showing.
     fn palette_places(&mut self, out: &mut Vec<Command>) {
         let here = self.explorer.place.clone();
+        let mut seen: Vec<Place> = Vec::new();
         for it in self.sidebar_items().iter().cloned() {
             let SideTarget::Place(p) = it.target else { continue };
-            if here.as_ref().is_some_and(|h| h.same(&p)) {
+            // A folder in several sections (a bookmark that's a favourite too) is listed once.
+            if here.as_ref().is_some_and(|h| h.same(&p)) || seen.iter().any(|s| s.same(&p)) {
                 continue;
             }
+            seen.push(p.clone());
             let mut c = Command::new(it.label, "Go to", Some(it.glyph).filter(|&g| g != 0), Run::Place(p.clone()));
             c.tint = it.tint.or((it.glyph == 0xE8B7).then_some(FOLDER_TINT));
             c.detail = match &p {
@@ -778,7 +784,7 @@ impl App {
             (Tool::ZoomOut, "Zoom out", 0xE71F, accel(Cmd::ZoomOut)),
             (Tool::Fit, "Fit to window", 0xE9A6, accel(Cmd::Fit)),
             (Tool::Fullscreen, "Full screen", 0xE740, accel(Cmd::Fullscreen)),
-            (Tool::ClosePreview, "Close the preview", 0xE90D, accel(Cmd::Preview)),
+            (Tool::ClosePreview, "Close the Inspector", 0xE90D, accel(Cmd::Preview)),
         ];
         for (t, label, glyph, accel) in tools {
             if file && self.tool_enabled(t) && (t != Tool::ClosePreview || self.preview_below()) {

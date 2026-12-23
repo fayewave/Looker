@@ -810,48 +810,6 @@ impl App {
         self.show_menu_below(MenuKind::History, e, anchor);
     }
 
-    /// The card's Bookmarks or Collections drop-down: browse mode's sidebar section as a menu, its rows in the order
-    /// they're in there, where you are outlined in the accent.
-    pub(super) fn explorer_jump_menu(&mut self, collections: bool, anchor: D2D_RECT_F) {
-        let section = if collections { explorer::SideSection::Collections } else { explorer::SideSection::Bookmarks };
-        let mut places = Vec::new();
-        let mut e = Vec::new();
-        for it in self.sidebar_items().iter().cloned() {
-            match &it.target {
-                SideTarget::Header(s) => {
-                    if *s == section {
-                        places.clear();
-                        e.clear();
-                        e.push(Entry::Heading(it.label.clone()));
-                    } else if !e.is_empty() {
-                        break;
-                    }
-                }
-                SideTarget::Place(p) if !e.is_empty() && it.depth == 1 => {
-                    let current = self.explorer.place.as_ref().is_some_and(|q| q.same(p));
-                    let (glyph, tint) = if it.glyph == 0xE8B7 { (0xE8D5, Some(super::explorer::FOLDER_TINT)) } else { (it.glyph, it.tint) };
-                    // Windows' icons, as the sidebar's (the bookmarks had the plain glyph).
-                    e.push(Entry::Item(MenuItem { icon: super::explorer_view::place_icon(p), tint, action: Action::Crumb(places.len()), glyph: Some(glyph), label: it.label.clone(), accel: None, check: None, enabled: true, current }));
-                    places.push(p.clone());
-                }
-                SideTarget::Hint if !e.is_empty() => {
-                    e.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::Crumb(usize::MAX), glyph: None, label: it.label.clone(), accel: None, check: None, enabled: false, current: false }));
-                }
-                _ => {}
-            }
-        }
-        if e.is_empty() {
-            return;
-        }
-        // Bookmarking the folder listed heads the Bookmarks (it was a button of its own).
-        if let Some(f) = self.bookmarkable().filter(|_| !collections) {
-            let marked = self.settings.is_bookmarked(&f);
-            e.insert(0, item(Action::Bookmark, if marked { 0xE738 } else { 0xE710 }, if marked { "Remove bookmark" } else { "Add bookmark" }, None, true));
-            e.insert(1, Entry::Separator);
-        }
-        self.show_menu_below(MenuKind::Jump(collections, places), e, anchor);
-    }
-
     /// The Folders and files button's menu, after VEIL Transient's: where folders go, what's listed, the rows'
     /// height, and the folder's saved view.
     pub(super) fn group_entries(&self) -> Vec<Entry<Action>> {
@@ -917,24 +875,41 @@ impl App {
         self.show_menu_below(MenuKind::Layout, e, anchor);
     }
 
+    /// The arrow beside the Inspector's button: which side of the list it's on.
+    pub(super) fn inspector_side_menu(&mut self, anchor: D2D_RECT_F) {
+        if matches!(self.menu, Some((MenuKind::InspectorSide, _))) {
+            self.close_menu();
+            return;
+        }
+        let e = self.inspector_side_entries();
+        self.show_menu_below(MenuKind::InspectorSide, e, anchor);
+    }
+
+    /// Its entries (the command palette lists them too).
+    pub(super) fn inspector_side_entries(&self) -> Vec<Entry<Action>> {
+        let now = self.settings.inspector_side;
+        let mut e = vec![Entry::Heading("Inspector position".into())];
+        e.extend(crate::settings::InspectorSide::ALL.into_iter().map(|s| {
+            let (label, glyph) = s.label();
+            Entry::Item(MenuItem { icon: None, tint: None, action: Action::InspectorSide(s), glyph: Some(glyph), label: label.into(), accel: None, check: Some(s == now), enabled: true, current: false })
+        }));
+        e
+    }
+
     /// The View button's menu's entries (the command palette lists them too).
     pub(super) fn layout_entries(&self) -> Vec<Entry<Action>> {
         let l = self.explorer.look.layout;
         let ticked = |action, glyph, label: &str, on: bool| {
             Entry::Item(MenuItem { icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel: None, check: Some(on), enabled: true, current: false })
         };
-        // Explorer's views, smallest to largest (Ctrl+wheel steps through them, Details' heights too), then columns.
-        use crate::explorer::IconSize;
+        // In the order Ctrl+wheel steps through them: wheel up goes up the list, to the biggest. Then
+        // columns, which it leaves out.
         let mut e = vec![Entry::Heading("View".into())];
-        for v in [
-            Layout::Icons(IconSize::ExtraLarge),
-            Layout::Icons(IconSize::Large),
-            Layout::Icons(IconSize::Medium),
-            Layout::SmallIcons,
-            Layout::Compact,
-            Layout::List,
-            Layout::Tiles,
-        ] {
+        for z in explorer::ZOOM.iter().rev() {
+            let v = match *z {
+                explorer::Zoom::View(v) => v,
+                explorer::Zoom::Details(_) => Layout::List,
+            };
             let (label, glyph) = v.label();
             e.push(ticked(Action::Layout(v), glyph, label, l == v));
         }
@@ -1219,6 +1194,7 @@ impl App {
             }
             (Action::ResetSectionOrder(sec), _) => self.reset_section_order(sec),
             (Action::ClearHistory, _) => self.ask_clear_history(),
+            (Action::HistoryLength(n), _) => self.set_history_length(n as usize),
             (Action::HideSideRow(sec), MenuKind::Side(p)) if self.side_row_added(sec, &p) => self.remove_side_row(sec, &p),
             (Action::HideSideRow(sec), MenuKind::Side(p)) => self.hide_side_row(sec, &p),
             (Action::ShowSideRow(i), _) => self.show_side_row(i),

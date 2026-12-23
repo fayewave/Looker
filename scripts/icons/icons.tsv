@@ -100,7 +100,10 @@ E8EC	tag	l	Colour labels
 E8EE	repeat	l	Loop, wrap around
 E8F4	folder-plus	l	New folder
 E8FD	list	l	Details
-E90D	panel-bottom	l	Preview (under the list)
+E90D	panel-bottom	l	Inspector, at the bottom
+F819	panel-top	l	Inspector, at the top
+F81A	panel-left	l	Inspector, on the left
+F81B	panel-right	l	Inspector, on the right
 E90E	layout-panel-top	l	Thumbnail strip
 E91B	image	l	Pictures
 E930	circle-check	l

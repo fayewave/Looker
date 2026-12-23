@@ -129,6 +129,8 @@ pub(super) enum Action {
     ResetSectionOrder(crate::explorer::SideSection),
     /// The History heading's Clear history (it asks first).
     ClearHistory,
+    /// History's length, from its heading's menu.
+    HistoryLength(u8),
     /// A sidebar row's "Hide from sidebar" (the row is the menu's `MenuKind::Side` place; this its section).
     HideSideRow(crate::explorer::SideSection),
     /// A heading's "Show hidden items" pick: the index in `Settings::sidebar_hidden`.
@@ -164,6 +166,8 @@ pub(super) enum Action {
     ColFitAll,
     /// The explorer's layout (the view menu), and column view's edge menu.
     Layout(crate::explorer::Layout),
+    /// The Inspector to this side of the list.
+    InspectorSide(crate::settings::InspectorSide),
     ColumnFit,
     ColumnFitAll,
     ColumnAllThis,
@@ -764,6 +768,11 @@ impl App {
             Some(k @ (MenuKind::Layout | MenuKind::ListSort | MenuKind::Rows(_) | MenuKind::ExplorerBg | MenuKind::NewItem | MenuKind::Side(_) | MenuKind::SideHeader(_) | MenuKind::FilterMenu | MenuKind::History | MenuKind::Group | MenuKind::Columns(_) | MenuKind::ColumnEdge(_) | MenuKind::Tab(_))) => {
                 self.run_explorer_action(action, k)
             }
+            Some(MenuKind::InspectorSide) => {
+                if let Action::InspectorSide(side) = action {
+                    self.set_inspector_side(side);
+                }
+            }
             Some(MenuKind::DropHere) => self.drop_here(action),
             Some(MenuKind::Recent(path)) => self.remove_recent(&path),
             Some(MenuKind::PresetRow(list, i)) => {
@@ -801,10 +810,8 @@ impl App {
                     self.choose(which, i);
                 }
             }
-            Some(MenuKind::Crumbs(places) | MenuKind::Jump(_, places)) => {
-                if action == Action::Bookmark {
-                    self.explorer_toggle_bookmark(None);
-                } else if let Action::Crumb(i) = action {
+            Some(MenuKind::Crumbs(places)) => {
+                if let Action::Crumb(i) = action {
                     if let Some(p) = places.get(i) {
                         self.explorer_crumb(p.clone());
                     }
@@ -821,8 +828,12 @@ impl App {
         if self.menu.as_ref().is_some_and(|(_, m)| m.is_stepper(i)) {
             let Some(kind) = self.menu.as_ref().map(|(k, _)| k.clone()) else { return };
             self.run_explorer_action(action, kind.clone());
-            if kind == MenuKind::Group {
-                let entries = self.group_entries();
+            let entries = match kind {
+                MenuKind::Group => Some(self.group_entries()),
+                MenuKind::SideHeader(sec) => Some(self.section_entries(sec)),
+                _ => None,
+            };
+            if let Some(entries) = entries {
                 if let Some((_, m)) = self.menu.as_mut() {
                     m.entries = entries;
                 }
@@ -945,6 +956,8 @@ pub(super) enum MenuKind {
     Layout,
     /// Its Sort button.
     ListSort,
+    /// The arrow beside the Inspector's button.
+    InspectorSide,
     /// An archive's rows or list.
     Archive,
     Sort,
@@ -971,8 +984,6 @@ pub(super) enum MenuKind {
     Tab(usize),
     /// The breadcrumb overflow, holding these places.
     Crumbs(Vec<crate::explorer::Place>),
-    /// The card's Bookmarks (false) or Collections (true) drop-down, holding these places.
-    Jump(bool, Vec<crate::explorer::Place>),
     /// A Settings drop-down.
     Combo(page::Setting),
     /// A File types drop-down, and its "Choose an app…" list.
@@ -1009,7 +1020,7 @@ pub(super) enum MenuKind {
 /// text editor's File/Edit/View did; every row of drop-downs should).
 fn menu_bar_of(h: Hit) -> Option<u8> {
     match h {
-        Hit::ExplorerHistory | Hit::ExplorerBookmarks | Hit::ExplorerCollections | Hit::ExplorerGroup | Hit::ExplorerLayout | Hit::ExplorerSort => Some(0),
+        Hit::ExplorerHistory | Hit::ExplorerGroup | Hit::ExplorerLayout | Hit::ExplorerSort => Some(0),
         Hit::CrumbMore | Hit::CrumbChevron(_) => Some(1),
         Hit::VideoSettings | Hit::VideoTime => Some(2),
         Hit::TextMenuBar(_) => Some(3),
@@ -1024,11 +1035,10 @@ impl App {
         if let Some((kind, _)) = &self.menu {
             return match kind {
                 MenuKind::History => Some(Hit::ExplorerHistory),
-                MenuKind::Jump(false, _) => Some(Hit::ExplorerBookmarks),
-                MenuKind::Jump(true, _) => Some(Hit::ExplorerCollections),
                 MenuKind::Group => Some(Hit::ExplorerGroup),
                 MenuKind::Layout => Some(Hit::ExplorerLayout),
                 MenuKind::ListSort => Some(Hit::ExplorerSort),
+                MenuKind::InspectorSide => Some(Hit::InspectorSide),
                 MenuKind::NewItem => Some(Hit::ExplorerCommand(0)),
                 MenuKind::Logo => Some(Hit::TitleLogo),
                 MenuKind::Crumbs(_) => Some(Hit::CrumbMore),
@@ -1054,8 +1064,6 @@ impl App {
         let Some(r) = self.hits.rect_of(h) else { return };
         match h {
             Hit::ExplorerHistory => self.explorer_history_menu(r),
-            Hit::ExplorerBookmarks => self.explorer_jump_menu(false, r),
-            Hit::ExplorerCollections => self.explorer_jump_menu(true, r),
             Hit::ExplorerGroup => self.explorer_group_menu(r),
             Hit::ExplorerLayout => self.explorer_layout_menu(r),
             Hit::ExplorerSort => self.explorer_sort_menu(r),
