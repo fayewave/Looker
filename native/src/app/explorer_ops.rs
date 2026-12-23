@@ -521,7 +521,7 @@ impl App {
 
     // --- Menus --------------------------------------------------------------------------------------
 
-    fn show_menu_below(&mut self, kind: MenuKind, entries: Vec<Entry<Action>>, anchor: D2D_RECT_F) {
+    pub(super) fn show_menu_below(&mut self, kind: MenuKind, entries: Vec<Entry<Action>>, anchor: D2D_RECT_F) {
         let Some(g) = &self.gfx else { return };
         self.menu = Some((kind, Menu::below(g, entries, anchor, self.menu_bounds())));
         self.hide_tooltip();
@@ -695,14 +695,17 @@ impl App {
     /// The list's own menu, away from any row.
     pub(super) fn explorer_bg_menu(&mut self, x: f32, y: f32) {
         self.explorer.focused = true;
-        let e = self.bg_entries();
+        // View, Sort by and Group by first, as File Explorer has them.
+        let mut e = self.arrange_entries();
+        e.push(Entry::Separator);
+        e.extend(self.bg_entries());
         match self.explorer.folder().filter(|_| self.explorer.place != Some(Place::RecycleBin)) {
             Some(f) => self.show_menu_with_shell(MenuKind::ExplorerBg, e, x, y, crate::shellmenu::Target::Background(f)),
             None => self.show_menu(MenuKind::ExplorerBg, e, x, y),
         }
     }
 
-    /// The list's own menu's entries (the command palette lists them too).
+    /// The list's own menu's entries under those (the command palette lists them too).
     pub(super) fn bg_entries(&self) -> Vec<Entry<Action>> {
         if self.explorer.place == Some(Place::RecycleBin) {
             let any = !self.explorer.rows.is_empty();
@@ -1106,6 +1109,7 @@ impl App {
             (Action::OpenInNewTab, MenuKind::Side(Place::RecycleBin)) => self.new_tab(Some(Place::RecycleBin)),
             (Action::HistoryJump(i), _) => self.explorer_history_jump(i),
             (Action::Group(g), _) => self.set_explorer_group(g),
+            (a @ (Action::ListSort(_) | Action::ListSortDesc(_) | Action::GroupBy(_) | Action::GroupByDesc(_)), _) => self.list_sort_action(a),
             (Action::OpenItem, MenuKind::Side(p)) => self.explorer_crumb(p),
             (Action::OpenItem, MenuKind::Rows(_)) => {
                 if let Some(vi) = first.as_deref().and_then(|p| self.explorer.index_of(p)) {

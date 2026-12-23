@@ -4,6 +4,20 @@
 
 use super::*;
 
+/// A sort in words, for a Sort button's tooltip.
+pub(super) fn sort_words(s: crate::folder::Sort) -> String {
+    use crate::folder::SortField;
+    let (field, order) = match (s.field, s.descending) {
+        (SortField::Name, false) => ("name", "A to Z"),
+        (SortField::Name, true) => ("name", "Z to A"),
+        (SortField::Date, false) => ("date modified", "oldest first"),
+        (SortField::Date, true) => ("date modified", "newest first"),
+        (SortField::Size, false) => ("size", "smallest first"),
+        (SortField::Size, true) => ("size", "largest first"),
+    };
+    format!("Sorted by {field}, {order}")
+}
+
 impl App {
     pub(super) fn chrome(&self) -> bool {
         self.fullscreen.is_none()
@@ -434,6 +448,7 @@ impl App {
             | Hit::ExplorerCollections
             | Hit::ExplorerGroup
             | Hit::ExplorerLayout
+            | Hit::ExplorerSort
             | Hit::ExplorerPreview
             | Hit::ExplorerCommand(_)
             | Hit::Tab(_)
@@ -1296,17 +1311,7 @@ impl App {
     }
 
     pub(super) fn sort_tooltip(&self) -> String {
-        use crate::folder::SortField;
-        let s = self.viewer_sort();
-        let (field, order) = match (s.field, s.descending) {
-            (SortField::Name, false) => ("name", "A to Z"),
-            (SortField::Name, true) => ("name", "Z to A"),
-            (SortField::Date, false) => ("date modified", "oldest first"),
-            (SortField::Date, true) => ("date modified", "newest first"),
-            (SortField::Size, false) => ("size", "smallest first"),
-            (SortField::Size, true) => ("size", "largest first"),
-        };
-        format!("Sorted by {field}, {order}")
+        sort_words(self.viewer_sort())
     }
 
     /// Full screen has no toolbar: its button alone at the top right takes it back to a window.

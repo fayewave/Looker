@@ -1,3 +1,8 @@
+4.0.23.0 2026-12-23
+- Right-click an empty part of a folder to find View, Sort by and Group by at the top of the menu.
+- Group by splits a folder under headings by name, date modified, type or size. It works in every layout except Columns, and Looker remembers it for each folder.
+- The command bar has a Sort button in every layout, so you can sort icons, tiles and columns without switching to Details.
+
 4.0.22.0 2026-12-23
 - Right-click menus have a search box at the top. Start typing as soon as the menu opens to find any item in it, including items inside its submenus, and press Enter to pick the first one.
 - You can drag the top edge of a menu to resize it too.

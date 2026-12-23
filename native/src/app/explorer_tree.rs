@@ -270,7 +270,7 @@ impl App {
         e.turn = Some(Turn::new(explorer::norm(&path), true));
         // Its rows as they're drawn, to fold away.
         let end = explorer::under_end(&e.rows, at);
-        let under = e.view[vi + 1..].iter().take_while(|&&i| i < end).count();
+        let under = e.view[vi + 1..].iter().take_while(|&&i| i > at && i < end).count();
         let ghosts = (vi + 1..vi + 1 + under.min(GHOSTS)).filter_map(|v| Some((e.row(v)?.clone(), e.depth_at(v)))).collect();
         e.rows.drain(at + 1..end);
         e.leave_closed(Some(&path));
@@ -349,8 +349,9 @@ impl App {
         // The list stays where it is: only what's under the folder moves.
         e.reveal = None;
         if let Some(vi) = e.index_of(dir).filter(|_| fresh) {
-            let end = explorer::under_end(&e.rows, e.view[vi]);
-            let under = e.view[vi + 1..].iter().take_while(|&&i| i < end).count();
+            let at = e.view[vi];
+            let end = explorer::under_end(&e.rows, at);
+            let under = e.view[vi + 1..].iter().take_while(|&&i| i > at && i < end).count();
             if under > 0 {
                 e.fold = Some(Fold { at: vi, rows: under, ghosts: Vec::new(), closing: false, start: Instant::now() });
             }

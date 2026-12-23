@@ -703,7 +703,7 @@ impl App {
             flatten(&mut out, self.bg_entries(), &MenuKind::ExplorerBg, "Folder");
             let i = self.explorer.active_tab;
             flatten(&mut out, self.tab_entries(i), &MenuKind::Tab(i), "Tab");
-            flatten(&mut out, self.layout_entries(), &MenuKind::Layout, "View");
+            flatten(&mut out, self.arrange_entries(), &MenuKind::Layout, "View");
             flatten(&mut out, self.group_entries(), &MenuKind::Group, "View");
         }
         if explorer_first {

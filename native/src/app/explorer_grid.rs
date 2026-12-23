@@ -62,13 +62,25 @@ impl ZoomFade {
 
 /// A grid's shape this frame: where it is, its cells' size, how many in a line, and which way lines go (`across`:
 /// Explorer's List, filling down then across and scrolling sideways; else filling across then down).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Grid {
     pub list: D2D_RECT_F,
     pub cw: f32,
     pub ch: f32,
     pub per: usize,
     pub across: bool,
+    /// The groups' headings' height: over each group's first line, or (`across`) along the top. 0 without groups.
+    pub head: f32,
+    /// The groups, in order (one, of everything, without): each starts a new line.
+    pub parts: std::rc::Rc<[Part]>,
+}
+
+/// A group's cells: the first and past the last, and where its first line is along the content.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Part {
+    pub start: usize,
+    pub end: usize,
+    pub at: f32,
 }
 
 impl Grid {
@@ -80,17 +92,73 @@ impl Grid {
         if self.across { self.list.right - self.list.left } else { self.list.bottom - self.list.top }
     }
 
-    fn content_len(&self, n: usize) -> f32 {
-        n.div_ceil(self.per.max(1)) as f32 * self.line_len()
+    /// Its `n` cells in groups starting at `starts` (none: all together).
+    fn with_parts(mut self, starts: &[usize], n: usize) -> Grid {
+        if starts.is_empty() {
+            self.head = 0.0;
+            self.parts = [Part { start: 0, end: n, at: 0.0 }].into();
+            return self;
+        }
+        let mut at = 0.0;
+        let mut parts = Vec::with_capacity(starts.len());
+        for (k, &start) in starts.iter().enumerate() {
+            if !self.across {
+                at += self.head;
+            }
+            let p = Part { start, end: starts.get(k + 1).copied().unwrap_or(n), at };
+            at += self.lines(p) as f32 * self.line_len();
+            parts.push(p);
+        }
+        self.parts = parts.into();
+        self
+    }
+
+    fn lines(&self, p: Part) -> usize {
+        (p.end - p.start).div_ceil(self.per.max(1))
+    }
+
+    fn content_len(&self) -> f32 {
+        self.parts.last().map_or(0.0, |&p| p.at + self.lines(p) as f32 * self.line_len())
+    }
+
+    /// The group cell `i` is in, and its line and place along that there.
+    fn place(&self, i: usize) -> (usize, usize, usize) {
+        let k = self.parts.partition_point(|p| p.start <= i).saturating_sub(1);
+        let j = i - self.parts.get(k).map_or(0, |p| p.start.min(i));
+        (k, j / self.per.max(1), j % self.per.max(1))
+    }
+
+    /// Where cell `i`'s line starts along the content.
+    fn line_at(&self, i: usize) -> f32 {
+        let (k, line, _) = self.place(i);
+        self.parts.get(k).map_or(0.0, |p| p.at) + line as f32 * self.line_len()
+    }
+
+    /// The cells whose lines are in sight, from `a` to `b` along the content (and a line more).
+    fn in_sight(&self, a: f32, b: f32) -> std::ops::Range<usize> {
+        let len = self.line_len();
+        let (mut first, mut last) = (usize::MAX, 0);
+        for &p in self.parts.iter() {
+            let lines = self.lines(p);
+            if p.at > b + len || p.at + (lines as f32) * len < a {
+                continue;
+            }
+            let lo = ((a - p.at) / len).floor().max(0.0) as usize;
+            let hi = (((b - p.at) / len).ceil().max(0.0) as usize + 1).min(lines);
+            first = first.min(p.start + lo * self.per);
+            last = last.max((p.start + hi * self.per).min(p.end));
+        }
+        first.min(last)..last
     }
 
     /// Cell `i`, `scroll` along the lines.
     pub fn cell(&self, i: usize, scroll: f32) -> D2D_RECT_F {
-        let (line, pos) = (i / self.per.max(1), i % self.per.max(1));
+        let pos = self.place(i).2 as f32;
+        let at = self.line_at(i) - scroll;
         let (x, y) = if self.across {
-            (self.list.left + line as f32 * self.cw - scroll, self.list.top + pos as f32 * self.ch)
+            (self.list.left + at, self.list.top + self.head + pos * self.ch)
         } else {
-            (self.list.left + pos as f32 * self.cw, self.list.top + line as f32 * self.ch - scroll)
+            (self.list.left + pos * self.cw, self.list.top + at)
         };
         rect(x, y, self.cw, self.ch)
     }
@@ -101,23 +169,24 @@ impl Grid {
     }
 
     /// The cells a rectangle in content coordinates crosses.
-    fn cells_in(&self, x0: f32, y0: f32, x1: f32, y1: f32, n: usize) -> Vec<usize> {
-        let (a0, a1, b0, b1) = if self.across { (x0, x1, y0, y1) } else { (y0, y1, x0, x1) };
+    fn cells_in(&self, x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<usize> {
+        let (a0, a1, b0, b1) = if self.across { (x0, x1, y0 - self.head, y1 - self.head) } else { (y0, y1, x0, x1) };
         let (line_len, pos_len) = if self.across { (self.cw, self.ch) } else { (self.ch, self.cw) };
-        let lines = n.div_ceil(self.per.max(1));
-        let first_line = (a0 / line_len).floor().max(0.0) as usize;
-        let last_line = ((a1 / line_len).floor().max(0.0) as usize).min(lines.saturating_sub(1));
         let first_pos = (b0 / pos_len).floor().max(0.0) as usize;
         let last_pos = ((b1 / pos_len).floor().max(0.0) as usize).min(self.per.saturating_sub(1));
         let mut out = Vec::new();
-        if a1 < 0.0 || b1 < 0.0 || lines == 0 {
+        if a1 < 0.0 || b1 < 0.0 {
             return out;
         }
-        for line in first_line..=last_line {
-            for pos in first_pos..=last_pos {
-                let i = line * self.per + pos;
-                if i < n {
-                    out.push(i);
+        for &p in self.parts.iter().filter(|p| p.at <= a1) {
+            let first_line = ((a0 - p.at) / line_len).floor().max(0.0) as usize;
+            let end_line = (((a1 - p.at) / line_len).floor() as usize + 1).min(self.lines(p));
+            for line in first_line..end_line {
+                for pos in first_pos..=last_pos {
+                    let i = p.start + line * self.per + pos;
+                    if i < p.end {
+                        out.push(i);
+                    }
                 }
             }
         }
@@ -134,6 +203,70 @@ impl Grid {
             (VK_DOWN, false) | (VK_RIGHT, true) => per,
             _ => 0,
         }
+    }
+
+    /// How far an arrow key moves the cursor from cell `i`: between groups, to the cell above or below, not that many
+    /// cells on (a group's last line may be short).
+    pub fn step_from(&self, vk: VIRTUAL_KEY, i: usize) -> isize {
+        let d = self.step(vk);
+        if d.unsigned_abs() < 2 && self.per > 1 || self.parts.len() < 2 {
+            return d;
+        }
+        if d == 0 || matches!((vk, self.across), (VK_LEFT | VK_RIGHT, false) | (VK_UP | VK_DOWN, true)) {
+            return d;
+        }
+        let (k, line, pos) = self.place(i);
+        let p = self.parts[k];
+        let to = if d > 0 {
+            if line + 1 < self.lines(p) {
+                (i + self.per).min(p.end - 1)
+            } else {
+                self.parts.get(k + 1).map_or(i, |n| (n.start + pos).min(n.end - 1))
+            }
+        } else if line > 0 {
+            i - self.per
+        } else if k > 0 {
+            let q = self.parts[k - 1];
+            (q.start + (self.lines(q) - 1) * self.per + pos).min(q.end - 1)
+        } else {
+            i
+        };
+        to as isize - i as isize
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grid(across: bool, starts: &[usize], n: usize) -> Grid {
+        Grid { list: rect(0.0, 0.0, 300.0, 200.0), cw: 100.0, ch: 50.0, per: 3, across, head: 20.0, parts: [].into() }.with_parts(starts, n)
+    }
+
+    #[test]
+    fn plain_cells_run_on() {
+        let g = grid(false, &[], 8);
+        assert_eq!((g.content_len(), g.cell(4, 10.0)), (150.0, rect(100.0, 40.0, 100.0, 50.0)));
+        assert_eq!((g.in_sight(0.0, 60.0), g.in_sight(55.0, 60.0)), (0..8, 3..8));
+        assert_eq!(g.cells_in(50.0, 10.0, 150.0, 60.0), [0, 1, 3, 4]);
+        assert_eq!(g.step_from(VK_DOWN, 1), 3);
+    }
+
+    #[test]
+    fn groups_start_new_lines() {
+        // Four, one, three.
+        let g = grid(false, &[0, 4, 5], 8);
+        assert_eq!(g.content_len(), 3.0 * 20.0 + 4.0 * 50.0);
+        let tops: Vec<f32> = [0, 3, 4, 5].iter().map(|&i| g.cell(i, 0.0).top).collect();
+        assert_eq!(tops, [20.0, 70.0, 140.0, 210.0]);
+        assert_eq!(g.cells_in(0.0, 75.0, 299.0, 150.0), [3, 4]);
+        assert!(g.cells_in(0.0, 0.0, 299.0, 15.0).iter().all(|&i| i < 3));
+        assert_eq!([g.step_from(VK_DOWN, 1), g.step_from(VK_DOWN, 3), g.step_from(VK_DOWN, 4), g.step_from(VK_DOWN, 6)], [2, 1, 1, 0]);
+        assert_eq!([g.step_from(VK_UP, 6), g.step_from(VK_UP, 4), g.step_from(VK_UP, 0), g.step_from(VK_RIGHT, 3)], [-2, -1, 0, 1]);
+        assert_eq!(g.in_sight(130.0, 160.0).end, 8);
+        // Sideways: the headings are along the top, a group to a column.
+        let g = grid(true, &[0, 4, 5], 8);
+        assert_eq!((g.content_len(), g.cell(4, 0.0)), (400.0, rect(200.0, 20.0, 100.0, 50.0)));
     }
 }
 
@@ -206,6 +339,7 @@ impl App {
 
     /// The files in the view's layout: the columns, a grid view or Details.
     fn draw_files(&mut self, g: &Gfx, body: D2D_RECT_F) -> bool {
+        self.fit_groups();
         if self.columns_on() {
             self.draw_columns(g, body)
         } else if self.explorer.look.layout.is_grid() {
@@ -262,7 +396,13 @@ impl App {
     /// An arrow key in the explorer: in a grid, along or across its lines; in Details, Up and Down a row. False when
     /// it does nothing here (Left and Right in Details).
     pub(super) fn explorer_arrow(&mut self, vk: VIRTUAL_KEY) -> bool {
-        let d = match self.explorer.grid {
+        let d = match &self.explorer.grid {
+            // (0 at the first or last line of all: nowhere to go, but the key is still the list's.)
+            Some(g) if self.explorer.sections.len() > 1 && g.step(vk) != 0 => match self.explorer.cursor.as_deref().and_then(|c| self.explorer.index_of(c)) {
+                Some(i) if g.step_from(vk, i) == 0 => return true,
+                Some(i) => g.step_from(vk, i),
+                None => g.step(vk),
+            },
             Some(g) => g.step(vk),
             None => match vk {
                 VK_UP => -1,
@@ -316,8 +456,7 @@ impl App {
         }
         let (scroll, _) = self.explorer.scroll_now();
         let (px, py) = g.content_point(x.clamp(g.list.left, g.list.right), y.clamp(g.list.top, g.list.bottom), scroll);
-        let n = self.explorer.view.len();
-        let hits = g.cells_in(sx.min(px), sy.min(py), sx.max(px), sy.max(py), n);
+        let hits = g.cells_in(sx.min(px), sy.min(py), sx.max(px), sy.max(py));
         let cursor = hits.last().copied();
         self.marquee_select(hits, cursor);
     }
@@ -347,41 +486,43 @@ impl App {
             Layout::Icons(s) => (s.px() + 28.0, s.px() + 52.0, false),
             _ => (220.0, rh, false),
         };
+        let starts: Vec<usize> = self.explorer.sections.iter().map(|s| s.start).collect();
+        let head = if starts.is_empty() { 0.0 } else { super::explorer_groups::head_h() };
         let (per, cw) = if across {
-            (((lh / ch).floor() as usize).max(1), cw)
+            ((((lh - head) / ch).floor() as usize).max(1), cw)
         } else {
             let per = ((lw / cw).floor() as usize).max(1);
             (per, lw / per as f32)
         };
-        let grid = Grid { list, cw, ch, per, across };
-        self.explorer.grid = Some(grid);
+        let n = self.explorer.view.len();
+        let grid = Grid { list, cw, ch, per, across, head, parts: [].into() }.with_parts(&starts, n);
+        self.explorer.grid = Some(grid.clone());
         // Details' geometry isn't this frame's (its selection rectangle and press rules go by `grid`).
         self.explorer.list_geom = Some((list, ch, (list.left, list.right)));
-        let n = self.explorer.view.len();
-        let content = grid.content_len(n);
+        let content = grid.content_len();
         let drawn = grid.view_len();
         let view = (drawn - under).max(1.0);
         self.explorer.max_scroll = (content - view).max(0.0);
         if let Some((i, ax, ay)) = self.explorer.zoom_anchor.take() {
             // The view changed under the pointer: the cell that was there stays on its line.
-            let line = (i / per) as f32 * grid.line_len();
+            let line = grid.line_at(i);
             let a = if across { ax - list.left } else { ay - list.top };
             self.explorer.reveal = None;
             self.explorer.anim = None;
             self.explorer.scroll = (line + grid.line_len() / 2.0 - a).clamp(0.0, self.explorer.max_scroll);
         }
         if let Some(i) = self.explorer.reveal.take() {
-            let line = (i / per) as f32 * grid.line_len();
+            let line = grid.line_at(i);
+            // (A group's first line brings its heading along.)
+            let top = if !across && grid.place(i).1 == 0 { line - grid.head } else { line };
             let (cur, _) = self.explorer.scroll_now();
-            let to = if line < cur { line } else if line + grid.line_len() > cur + view { line + grid.line_len() - view } else { cur };
+            let to = if top < cur { top } else if line + grid.line_len() > cur + view { line + grid.line_len() - view } else { cur };
             self.explorer.anim = None;
             self.explorer.scroll = to.clamp(0.0, self.explorer.max_scroll);
         }
         let (scroll, moving) = self.explorer.scroll_now();
         let scroll = scroll.clamp(0.0, self.explorer.max_scroll);
-        let line_len = grid.line_len();
-        let first = ((scroll / line_len).floor() as usize) * per;
-        let last = ((((scroll + drawn) / line_len).ceil() as usize + 1) * per).min(n);
+        let shown = grid.in_sight(scroll, scroll + drawn);
         let keys = self.fades.get(Hit::Tab(u8::MAX), self.explorer.focused);
         let target = self.explorer.row_drag.as_ref().filter(|d| d.active).and_then(|d| d.target.clone());
         let hover_tint = ui::hover_tint();
@@ -394,12 +535,14 @@ impl App {
         // Every other row a shade apart, as Details', in the views whose cells are one line of text:
         // one band under all of a row's cells.
         let stripes = self.settings.explorer_stripes && matches!(layout, Layout::SmallIcons | Layout::Compact);
-        let row_of = |i: usize| if across { i % per } else { i / per };
-        if stripes && n > 0 {
-            let rows = if across { 0..per.min(n) } else { first / per..last.div_ceil(per) };
+        let row_of = |i: usize| if across { grid.place(i).2 } else { grid.place(i).1 };
+        for &p in grid.parts.iter().filter(|p| stripes && p.end > p.start) {
+            let n = p.end - p.start;
+            let rows = if across { 0..per.min(n) } else { shown.start.max(p.start).saturating_sub(p.start) / per..shown.end.min(p.end).saturating_sub(p.start).div_ceil(per) };
             for row in rows.filter(|r| r % 2 == 1) {
                 // The first and last cells in it.
                 let (a, b) = if across { (row, row + (n - 1 - row) / per * per) } else { (row * per, ((row + 1) * per).min(n) - 1) };
+                let (a, b) = (p.start + a, p.start + b);
                 let (a, b) = (grid.cell(a, scroll), grid.cell(b, scroll));
                 let (left, right) = ((a.left + 2.0).max(body.left - 20.0), (b.right - 2.0).min(body.right + 20.0));
                 if right > left {
@@ -407,8 +550,19 @@ impl App {
                 }
             }
         }
+        for (s, p) in self.explorer.sections.iter().zip(grid.parts.iter()) {
+            // Over its first line, or along the top of its columns.
+            let r = if across {
+                rect(list.left + p.at - scroll, list.top, grid.lines(*p) as f32 * cw - 12.0, grid.head)
+            } else {
+                rect(list.left, g.snap(list.top + p.at - grid.head - scroll), lw, grid.head)
+            };
+            if r.right > body.left && r.left < body.right && r.bottom > list.top && r.top < list.bottom {
+                self.draw_group_head(g, r, s);
+            }
+        }
         let mut burst = None;
-        for vi in first..last {
+        for vi in shown {
             let Some(r) = self.explorer.row(vi).cloned() else { break };
             let cell = grid.cell(vi, scroll);
             let cell = rect(g.snap(cell.left), g.snap(cell.top), cell.right - cell.left, cell.bottom - cell.top);

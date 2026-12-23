@@ -52,6 +52,7 @@ mod photoedit;
 mod print;
 mod quickfind;
 mod renamer;
+mod listgroups;
 mod rowfilter;
 mod player;
 mod settings;

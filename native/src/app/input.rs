@@ -819,6 +819,7 @@ impl App {
                             | Hit::ExplorerCollections
                             | Hit::ExplorerGroup
                             | Hit::ExplorerLayout
+                            | Hit::ExplorerSort
                             | Hit::ExplorerPreview
                             | Hit::ExplorerCommand(_)
                             | Hit::TitleLogo
@@ -1145,6 +1146,7 @@ impl App {
                             Some(Hit::ExplorerCollections) => self.explorer_jump_menu(true, r.unwrap_or_default()),
                             Some(Hit::ExplorerGroup) => self.explorer_group_menu(r.unwrap_or_default()),
                             Some(Hit::ExplorerLayout) => self.explorer_layout_menu(r.unwrap_or_default()),
+                            Some(Hit::ExplorerSort) => self.explorer_sort_menu(r.unwrap_or_default()),
                             Some(Hit::ExplorerPreview) => self.toggle_preview(),
                             Some(Hit::ExplorerCommand(i)) => self.explorer_command(i, r.unwrap_or_default()),
                             Some(Hit::TitleLogo) => self.logo_menu(r.unwrap_or_default()),

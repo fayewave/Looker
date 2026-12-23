@@ -129,6 +129,7 @@ F0E2	grid-3x3	l	Checkerboard
 F158	box	l	3D models
 F800	rotate-ccw	l	Rotate left, play again
 F801	folder-cog	l	Folders and files
+F818	group	l	Group by
 F802	audio-lines	l	A sound file
 F803	clipboard-list	l	Copy all details
 F804	replace	l	Replace

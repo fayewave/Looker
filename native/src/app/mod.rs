@@ -29,6 +29,7 @@ mod explorer_columns;
 mod explorer_ops;
 mod explorer_view;
 mod explorer_grid;
+mod explorer_groups;
 mod explorer_tree;
 mod info;
 mod info_edit;
@@ -398,6 +399,8 @@ enum Hit {
     ExplorerGroup,
     /// The Layout button: List or Columns, for the tab in front.
     ExplorerLayout,
+    /// The command bar's Sort button.
+    ExplorerSort,
     /// The explorer's preview button: close the preview (the explorer takes the window) or open it.
     ExplorerPreview,
     /// Another explorer pane (`Dual::parked[i]`, several showing): a press gives it the keys and goes on to what's

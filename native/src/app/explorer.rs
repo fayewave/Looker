@@ -726,6 +726,10 @@ pub(super) struct Explorer {
     /// Let go: the rectangle, when, and its corner nearest the pointer, where the fade starts.
     pub(super) marquee_fade: Option<(D2D_RECT_F, std::time::Instant, (f32, f32))>,
     pub(super) list_geom: Option<(D2D_RECT_F, f32, (f32, f32))>,
+    /// The list's groups and their headings, in order (`listgroups.rs`; none when it isn't grouped), and what `view` was
+    /// put in order for.
+    pub(super) sections: Vec<crate::listgroups::Section>,
+    pub(super) grouped: crate::listgroups::By,
     /// The list's visible area as last drawn (above the floating bar): a drag over it drops into the folder showing,
     /// and it's what lights up then, as VEIL Transient's list does.
     pub(super) drop_area: Option<D2D_RECT_F>,
@@ -943,6 +947,8 @@ impl Explorer {
             marquee_shown: None,
             marquee_fade: None,
             list_geom: None,
+            sections: Vec::new(),
+            grouped: None,
             drop_area: None,
             popup_toggled: None,
             grid: None,
@@ -1166,6 +1172,7 @@ impl Explorer {
         self.depths = explorer::shown_depths(&self.rows, &view);
         self.fold = None;
         self.view = view;
+        self.arrange_groups();
         self.search_unread = unread;
     }
 
@@ -1195,7 +1202,7 @@ impl Explorer {
 
 /// `rows` by column `c` over their present order (which breaks its ties): rows whose value isn't known (yet) go
 /// last either way; folders stay grouped. The list's column sort and the crumb popup's.
-fn sort_by_column<'m>(rows: &mut Vec<Row>, c: ColKind, desc: bool, group: Group, meta: impl Fn(&Row) -> Option<&'m Meta>) {
+pub(super) fn sort_by_column<'m>(rows: &mut Vec<Row>, c: ColKind, desc: bool, group: Group, meta: impl Fn(&Row) -> Option<&'m Meta>) {
     {
         let keys: Vec<SortKey> = rows.iter().map(|r| sort_key(r, c, meta(r))).collect();
         let mut order: Vec<usize> = (0..rows.len()).collect();
@@ -1844,6 +1851,7 @@ impl App {
         e.watcher = None;
         e.rows.clear();
         e.view.clear();
+        e.sections.clear();
         e.selected.clear();
         e.scroll = 0.0;
         e.anim = None;
@@ -2251,7 +2259,8 @@ impl App {
 
     /// Takes on a view for the place about to list (a column sort on a column it doesn't show goes).
     pub(super) fn adopt_view(&mut self, mut v: explorer::View) {
-        if v.xsort.is_some_and(|(k, _)| v.columns.iter().all(|(c, _)| *c != k)) {
+        // (By type stays: every layout's Sort has it.)
+        if v.xsort.is_some_and(|(k, _)| k != ColKind::Type && v.columns.iter().all(|(c, _)| *c != k)) {
             v.xsort = None;
         }
         let e = &mut self.explorer;
@@ -2696,7 +2705,7 @@ impl App {
         }
         if nv != self.explorer.look {
             let relist = nv.subfolders != self.explorer.look.subfolders || nv.other_files != self.explorer.look.other_files;
-            let resort = nv.group != self.explorer.look.group || nv.sort != self.explorer.look.sort || nv.xsort != self.explorer.look.xsort;
+            let resort = nv.group != self.explorer.look.group || nv.sort != self.explorer.look.sort || nv.xsort != self.explorer.look.xsort || nv.by != self.explorer.look.by;
             self.adopt_view(nv);
             if resort {
                 self.columns_refresh();
@@ -2718,10 +2727,10 @@ impl App {
     pub(super) fn confirm_default_view(&mut self) {
         let n = self.settings.views.iter().filter(|v| v.scope != explorer::Scope::Off).count();
         let body = if n == 0 {
-            "Every folder without a view of its own shows this one: its layout, columns, sort, row height and where the folders go.".to_string()
+            "Every folder without a view of its own shows this one: its layout, columns, sort, groups, row height and where the folders go.".to_string()
         } else {
             format!(
-                "Every folder shows this view: its layout, columns, sort, row height and where the folders go. The {n} saved {} replaced, so every folder uses the new default.",
+                "Every folder shows this view: its layout, columns, sort, groups, row height and where the folders go. The {n} saved {} replaced, so every folder uses the new default.",
                 if n == 1 { "view is" } else { "views are" }
             )
         };
@@ -3034,7 +3043,7 @@ impl App {
         let target = e.anim.map_or(e.scroll, |(_, to, _)| to);
         // Details: four rows. A grid goes by its view's cells (one column of Explorer's List, which scrolls sideways);
         // Tiles and icons by `grid_wheel_step`, so bigger cells don't send a notch flying.
-        let step = match e.grid {
+        let step = match &e.grid {
             Some(g) if g.across => g.line_len(),
             Some(g) => grid_wheel_step(g.line_len()),
             None => e.list_geom.map_or(super::explorer_view::row_h(), |(_, rh, _)| rh) * WHEEL_ITEMS,
@@ -4755,6 +4764,7 @@ impl App {
         e.watcher = None;
         e.rows.clear();
         e.view.clear();
+        e.sections.clear();
         e.rename = None;
         e.fade_path_edit();
         e.anim = None;
@@ -5650,7 +5660,7 @@ impl App {
     }
 
     pub(super) fn marquee_press(&mut self, x: f32, y: f32) {
-        if let Some(g) = self.explorer.grid {
+        if let Some(g) = self.explorer.grid.clone() {
             self.grid_marquee_press(g, x, y);
             return;
         }
@@ -5664,7 +5674,7 @@ impl App {
     /// The pointer moved with the rectangle held: past a few DIPs it selects what it crosses (scrolling the list
     /// when it's dragged past its top or bottom).
     pub(super) fn marquee_move(&mut self, x: f32, y: f32) {
-        if let Some(g) = self.explorer.grid {
+        if let Some(g) = self.explorer.grid.clone() {
             self.grid_marquee_move(g, x, y);
             return;
         }
@@ -5692,10 +5702,8 @@ impl App {
         let py = y.clamp(list.top, list.bottom) - list.top + scroll;
         let (top, bottom) = (sy.min(py), sy.max(py));
         let n = self.explorer.view.len();
-        let first = (top / rh).floor().max(0.0) as usize;
-        let last = ((bottom / rh).floor().max(0.0) as usize).min(n.saturating_sub(1));
-        let rows: Vec<usize> = if n > 0 && first < n && bottom >= 0.0 { (first..=last).collect() } else { Vec::new() };
-        let cursor = (n > 0 && first < n).then_some(if py >= sy { last } else { first });
+        let rows: Vec<usize> = self.explorer.spots(rh).between(top, bottom, n).collect();
+        let cursor = if py >= sy { rows.last() } else { rows.first() }.copied();
         self.marquee_select(rows, cursor);
     }
 
@@ -6192,6 +6200,7 @@ impl App {
             Hit::ExplorerCollections => Some("Collections".into()),
             Hit::ExplorerGroup => Some("Folders and files".into()),
             Hit::ExplorerLayout => Some("Layout".into()),
+            Hit::ExplorerSort => Some(self.list_sort_tooltip()),
             Hit::ExplorerCommand(i) => Some(
                 match i {
                     0 => "New".into(),
@@ -6303,6 +6312,7 @@ impl App {
                     | Hit::ExplorerCollections
                     | Hit::ExplorerGroup
                     | Hit::ExplorerLayout
+                    | Hit::ExplorerSort
                     | Hit::ExplorerPreview
                     | Hit::ExplorerCommand(_)
                     | Hit::Tab(_)
@@ -6672,6 +6682,8 @@ pub(super) fn swap_pane(a: &mut Explorer, b: &mut Explorer) {
     std::mem::swap(&mut a.marquee_shown, &mut b.marquee_shown);
     std::mem::swap(&mut a.marquee_fade, &mut b.marquee_fade);
     std::mem::swap(&mut a.list_geom, &mut b.list_geom);
+    std::mem::swap(&mut a.sections, &mut b.sections);
+    std::mem::swap(&mut a.grouped, &mut b.grouped);
     std::mem::swap(&mut a.drop_area, &mut b.drop_area);
     std::mem::swap(&mut a.grid, &mut b.grid);
     std::mem::swap(&mut a.zoom_fade, &mut b.zoom_fade);

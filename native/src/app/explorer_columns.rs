@@ -322,7 +322,7 @@ impl App {
 
     /// Lists a column that hasn't the keys, off the UI thread (`on_column_listed`).
     fn column_list(&self, id: u64, place: Place) {
-        let (sort, group) = (self.explorer.look.sort, self.explorer.look.group);
+        let (sort, group, xsort) = (self.explorer.look.sort, self.explorer.look.group, self.explorer.look.xsort);
         let tagged = match &place {
             Place::Collection(c) => self.explorer.tags.in_collection(*c),
             _ => Vec::new(),
@@ -333,7 +333,10 @@ impl App {
         std::thread::Builder::new()
             .name("explorer-column".into())
             .spawn(move || {
-                let rows = explorer::list(&place, sort, group, &tagged, false);
+                let mut rows = explorer::list(&place, sort, group, &tagged, false);
+                if let Some((c, desc)) = xsort {
+                    super::explorer::sort_by_column(&mut rows, c, desc, group, |_| None);
+                }
                 let ptr = Box::into_raw(Box::new(Listed { serial, place, rows, refresh: false, pane: Some(id), error: None, branch: false, open: Default::default() }));
                 unsafe {
                     if PostMessageW(Some(HWND(hwnd as _)), explorer::WM_EXPLORER_LISTED, WPARAM(0), LPARAM(ptr as isize)).is_err() {

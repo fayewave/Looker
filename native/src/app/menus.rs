@@ -106,6 +106,11 @@ pub(super) enum Action {
     SelectAll,
     HistoryJump(usize),
     Group(crate::explorer::Group),
+    /// Sort by and Group by, as the list's own menu and the command bar's Sort have them.
+    ListSort(crate::explorer::ColKind),
+    ListSortDesc(bool),
+    GroupBy(Option<crate::listgroups::GroupBy>),
+    GroupByDesc(bool),
     ToggleSubfolders,
     ToggleHidden,
     ToggleStatusBar,
@@ -756,7 +761,7 @@ impl App {
     /// What a menu's pick does, by the kind of menu it was in (a menu's, or the command palette's).
     pub(super) fn dispatch_action(&mut self, kind: Option<MenuKind>, action: Action) {
         match kind {
-            Some(k @ (MenuKind::Layout | MenuKind::Rows(_) | MenuKind::ExplorerBg | MenuKind::NewItem | MenuKind::Side(_) | MenuKind::SideHeader(_) | MenuKind::FilterMenu | MenuKind::History | MenuKind::Group | MenuKind::Columns(_) | MenuKind::ColumnEdge(_) | MenuKind::Tab(_))) => {
+            Some(k @ (MenuKind::Layout | MenuKind::ListSort | MenuKind::Rows(_) | MenuKind::ExplorerBg | MenuKind::NewItem | MenuKind::Side(_) | MenuKind::SideHeader(_) | MenuKind::FilterMenu | MenuKind::History | MenuKind::Group | MenuKind::Columns(_) | MenuKind::ColumnEdge(_) | MenuKind::Tab(_))) => {
                 self.run_explorer_action(action, k)
             }
             Some(MenuKind::DropHere) => self.drop_here(action),
@@ -938,6 +943,8 @@ pub(super) enum MenuKind {
     Context,
     /// The explorer's Layout button.
     Layout,
+    /// Its Sort button.
+    ListSort,
     /// An archive's rows or list.
     Archive,
     Sort,
@@ -1002,7 +1009,7 @@ pub(super) enum MenuKind {
 /// text editor's File/Edit/View did; every row of drop-downs should).
 fn menu_bar_of(h: Hit) -> Option<u8> {
     match h {
-        Hit::ExplorerHistory | Hit::ExplorerBookmarks | Hit::ExplorerCollections | Hit::ExplorerGroup | Hit::ExplorerLayout => Some(0),
+        Hit::ExplorerHistory | Hit::ExplorerBookmarks | Hit::ExplorerCollections | Hit::ExplorerGroup | Hit::ExplorerLayout | Hit::ExplorerSort => Some(0),
         Hit::CrumbMore | Hit::CrumbChevron(_) => Some(1),
         Hit::VideoSettings | Hit::VideoTime => Some(2),
         Hit::TextMenuBar(_) => Some(3),
@@ -1021,6 +1028,7 @@ impl App {
                 MenuKind::Jump(true, _) => Some(Hit::ExplorerCollections),
                 MenuKind::Group => Some(Hit::ExplorerGroup),
                 MenuKind::Layout => Some(Hit::ExplorerLayout),
+                MenuKind::ListSort => Some(Hit::ExplorerSort),
                 MenuKind::NewItem => Some(Hit::ExplorerCommand(0)),
                 MenuKind::Logo => Some(Hit::TitleLogo),
                 MenuKind::Crumbs(_) => Some(Hit::CrumbMore),
@@ -1050,6 +1058,7 @@ impl App {
             Hit::ExplorerCollections => self.explorer_jump_menu(true, r),
             Hit::ExplorerGroup => self.explorer_group_menu(r),
             Hit::ExplorerLayout => self.explorer_layout_menu(r),
+            Hit::ExplorerSort => self.explorer_sort_menu(r),
             Hit::CrumbMore => {
                 self.close_popup();
                 self.open_crumb_menu();

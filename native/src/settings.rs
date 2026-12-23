@@ -256,6 +256,8 @@ pub struct Settings {
     pub explorer_height: u8,
     /// The default view's sort by a column the list alone sorts by (`sort` is its name/date/size one).
     pub explorer_xsort: Option<(crate::explorer::ColKind, bool)>,
+    /// What the default view is grouped by.
+    pub explorer_group_by: crate::listgroups::By,
     /// The layout last picked, which new tabs open in: Columns is a tab's own, any other layout gives way to the
     /// folder's view. Its line also holds column view's column width (the default view's).
     pub explorer_layout: crate::explorer::Layout,
@@ -628,7 +630,7 @@ impl Backdrop {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, dblclick_photo_fullscreen: false, dblclick_video_zoom: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, viewer_theme: ViewerTheme::default(), bars_opaque: false, title_wordmark: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_fill: false, page_map: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, panels2: Panels { preview_h: PREVIEW_H, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, fly_width: FLY_WIDTH, explorer_subfolders: false, explorer_hidden: false, explorer_status_bar: true, explorer_folder_sizes: true, folder_size_drives: crate::foldersize::Drives::DEFAULT, explorer_stripes: true, sidebar_drive_space: true, histogram_folded: false, status_open: false, palette_width: 0.0, palette_height: 0.0, menu_height: 0.0, taskbar_folder_icon: true, shell_menu_items: true, spring_folders: true, enter_searches: true, space_previews: true, welcome_seen: 0, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, explorer_view_layout: crate::explorer::Layout::List, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), cloud_order: Vec::new(), places_order: Vec::new(), storage_order: Vec::new(), network_order: Vec::new(), sidebar_hidden: Vec::new(), sidebar_added: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: true, date_pad: true, date_align: true, date_24h: false, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, wheel_volume: WHEEL_VOLUME, scroll_mouse: 100, scroll_touchpad: 100, audio_graph: false, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, subtitle_style_default: 0, rename_presets: crate::renamer::presets(), rename_preset: 0, rename_last: None, rename_window: None, text_size: TEXT_SIZE, ui_scale: 1.0, click_hides_ui: true, clean_hides_captions: false, start_at: StartAt::Last, start_folder: None, restore_tabs: true, confirm_recycle: true, keybinds: Vec::new(), open_with: crate::filetypes::Choices::default(), viewer: ViewerSide::default() }
+        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, dblclick_photo_fullscreen: false, dblclick_video_zoom: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, viewer_theme: ViewerTheme::default(), bars_opaque: false, title_wordmark: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_fill: false, page_map: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, panels2: Panels { preview_h: PREVIEW_H, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, fly_width: FLY_WIDTH, explorer_subfolders: false, explorer_hidden: false, explorer_status_bar: true, explorer_folder_sizes: true, folder_size_drives: crate::foldersize::Drives::DEFAULT, explorer_stripes: true, sidebar_drive_space: true, histogram_folded: false, status_open: false, palette_width: 0.0, palette_height: 0.0, menu_height: 0.0, taskbar_folder_icon: true, shell_menu_items: true, spring_folders: true, enter_searches: true, space_previews: true, welcome_seen: 0, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_group_by: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, explorer_view_layout: crate::explorer::Layout::List, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), cloud_order: Vec::new(), places_order: Vec::new(), storage_order: Vec::new(), network_order: Vec::new(), sidebar_hidden: Vec::new(), sidebar_added: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: true, date_pad: true, date_align: true, date_24h: false, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, wheel_volume: WHEEL_VOLUME, scroll_mouse: 100, scroll_touchpad: 100, audio_graph: false, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, subtitle_style_default: 0, rename_presets: crate::renamer::presets(), rename_preset: 0, rename_last: None, rename_window: None, text_size: TEXT_SIZE, ui_scale: 1.0, click_hides_ui: true, clean_hides_captions: false, start_at: StartAt::Last, start_folder: None, restore_tabs: true, confirm_recycle: true, keybinds: Vec::new(), open_with: crate::filetypes::Choices::default(), viewer: ViewerSide::default() }
     }
 }
 
@@ -725,6 +727,7 @@ impl Settings {
             columns: self.explorer_columns.clone(),
             sort: self.sort,
             xsort: self.explorer_xsort,
+            by: self.explorer_group_by,
             layout: self.explorer_view_layout,
             column_w: self.explorer_column_w,
             status_bar: self.explorer_status_bar,
@@ -739,6 +742,7 @@ impl Settings {
         self.explorer_columns = v.columns.clone();
         self.sort = v.sort;
         self.explorer_xsort = v.xsort;
+        self.explorer_group_by = v.by;
         if v.layout != crate::explorer::Layout::Columns {
             self.explorer_view_layout = v.layout;
         }
@@ -818,7 +822,7 @@ pub fn parse(text: &str) -> Settings {
     // The first preset line replaces Looker's presets.
     let mut presets_read = false;
     let (mut view3_at, mut view_layout): (Vec<usize>, Option<crate::explorer::Layout>) = (Vec::new(), None);
-    // The views read from `view5=` lines (the ones that know their status bar).
+    // The views read from `view5=` lines and later (the ones that know their status bar).
     let mut status_at: Vec<usize> = Vec::new();
     let mut accent_v = 1;
     // A file from before viewer windows always had their own theme: they keep the one they drew in (the main one).
@@ -1014,6 +1018,7 @@ pub fn parse(text: &str) -> Settings {
             "search_index" => s.search_index = v == "1",
             "explorer_height" => s.explorer_height = v.parse::<u8>().map_or(1, |h| h.clamp(1, crate::explorer::HEIGHT_MAX)),
             "explorer_xsort" => s.explorer_xsort = crate::explorer::parse_xsort(v),
+            "explorer_group_by" => s.explorer_group_by = crate::listgroups::parse(v),
             // Before views kept their sort: the default's at the time (its `sort=` line comes first).
             "view" => s.views.extend(crate::explorer::SavedView::parse_v1(v, s.sort)),
             "view2" => s.views.extend(crate::explorer::SavedView::parse(v)),
@@ -1025,8 +1030,8 @@ pub fn parse(text: &str) -> Settings {
                 }
             }
             "view4" => s.views.extend(crate::explorer::SavedView::parse3(v)),
-            "view5" => {
-                if let Some(sv) = crate::explorer::SavedView::parse5(v) {
+            "view5" | "view6" => {
+                if let Some(sv) = if k == "view6" { crate::explorer::SavedView::parse6(v) } else { crate::explorer::SavedView::parse5(v) } {
                     status_at.push(s.views.len());
                     s.views.push(sv);
                 }
@@ -1132,7 +1137,7 @@ pub fn parse(text: &str) -> Settings {
             v.view.layout = s.explorer_view_layout;
         }
     }
-    // Views saved before they kept the status bar (every line but `view5=`) show the default's.
+    // Views saved before they kept the status bar (every line before `view5=`) show the default's.
     for (i, v) in s.views.iter_mut().enumerate() {
         if !status_at.contains(&i) {
             v.view.status_bar = s.explorer_status_bar;
@@ -1311,11 +1316,12 @@ pub fn format(s: &Settings) -> String {
     out.push_str(&format!("search_index={}\n", s.search_index as i32));
     out.push_str(&format!("explorer_height={}\n", s.explorer_height));
     out.push_str(&format!("explorer_xsort={}\n", crate::explorer::format_xsort(s.explorer_xsort)));
+    out.push_str(&format!("explorer_group_by={}\n", crate::listgroups::format(s.explorer_group_by)));
     out.push_str(&format!("explorer_layout={}\n", s.explorer_layout.format(s.explorer_column_w)));
     out.push_str(&format!("explorer_view_layout={}\n", s.explorer_view_layout.key()));
     // view4: as view3, but its layout counts (since 3.1.32.0).
     for v in &s.views {
-        out.push_str(&format!("view5={}\n", v.format()));
+        out.push_str(&format!("view6={}\n", v.format()));
     }
     out.push_str(&format!("sidebar_order={}\n", crate::explorer::SideSection::format(&s.sidebar_order)));
     out.push_str(&format!("sidebar_closed={}\n", crate::explorer::SideSection::format(&s.sidebar_closed)));
@@ -1854,6 +1860,7 @@ accent_custom=123456
             search_index: false,
             explorer_height: 1, // one-row rows only (any other reads as 1)
             explorer_xsort: None,
+            explorer_group_by: Some((crate::listgroups::GroupBy::Type, false)),
             explorer_layout: crate::explorer::Layout::Columns,
             explorer_column_w: 300.0,
             explorer_view_layout: crate::explorer::Layout::Icons(crate::explorer::IconSize::Large),
@@ -1861,7 +1868,7 @@ accent_custom=123456
                 crate::explorer::SavedView {
                     path: PathBuf::from(r"C:\Users\me\Pictures; odd"),
                     scope: crate::explorer::Scope::Tree,
-                    view: crate::explorer::View { group: crate::explorer::Group::FilesFirst, subfolders: true, other_files: true, height: 1, columns: crate::explorer::ColKind::defaults(), sort: Sort { field: crate::folder::SortField::Size, descending: true }, xsort: Some((crate::explorer::ColKind::Camera, false)), layout: crate::explorer::Layout::Tiles, column_w: 280.0, status_bar: false },
+                    view: crate::explorer::View { group: crate::explorer::Group::FilesFirst, subfolders: true, other_files: true, height: 1, columns: crate::explorer::ColKind::defaults(), sort: Sort { field: crate::folder::SortField::Size, descending: true }, xsort: Some((crate::explorer::ColKind::Camera, false)), by: Some((crate::listgroups::GroupBy::Size, true)), layout: crate::explorer::Layout::Tiles, column_w: 280.0, status_bar: false },
                 },
                 crate::explorer::SavedView { path: PathBuf::from(r"D:\"), scope: crate::explorer::Scope::Off, view: crate::explorer::View::default() },
             ],

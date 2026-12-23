@@ -381,7 +381,7 @@ impl Row {
     }
 
     #[cfg(test)]
-    fn test(name: &str, kind: Kind, stamp: u64, size: u64) -> Row {
+    pub fn test(name: &str, kind: Kind, stamp: u64, size: u64) -> Row {
         Row { path: PathBuf::from(name), name: name.into(), name_h: HSTRING::from(name), kind, stamp, created: 0, size, cloud: false, custom_icon: false, hidden: false, shell: None, dir_size: None, depth: 0 }
     }
 }
@@ -885,6 +885,8 @@ pub struct View {
     pub sort: Sort,
     /// A column the list alone is sorted by instead (Camera, Dimensions, …), and descending.
     pub xsort: Option<(ColKind, bool)>,
+    /// Split under headings, as File Explorer's Group by (`group` is only where folders go).
+    pub by: crate::listgroups::By,
     /// A list with columns of details, or a column view (a column per folder down the path).
     pub layout: Layout,
     /// Column view's columns' width (each can be dragged wider or narrower on its own for a while; "Make all
@@ -1014,7 +1016,7 @@ impl Layout {
 
 impl Default for View {
     fn default() -> Self {
-        View { group: Group::default(), subfolders: false, other_files: true, height: 1, columns: ColKind::defaults(), sort: Sort::default(), xsort: None, layout: Layout::List, column_w: COLUMN_W, status_bar: true }
+        View { group: Group::default(), subfolders: false, other_files: true, height: 1, columns: ColKind::defaults(), sort: Sort::default(), xsort: None, by: None, layout: Layout::List, column_w: COLUMN_W, status_bar: true }
     }
 }
 
@@ -1070,14 +1072,14 @@ pub struct SavedView {
 }
 
 impl SavedView {
-    /// `scope;group;subfolders;other;height;columns;sort;xsort;layout;status;path` (a `view5=` line; the path
+    /// `scope;group;subfolders;other;height;columns;sort;xsort;layout;status;by;path` (a `view6=` line; the path
     /// last: it may hold anything). `xsort` is `-` or "column asc|desc"; `layout` is `Layout::format`'s;
-    /// `status` 1 or 0, the status bar.
+    /// `status` 1 or 0, the status bar; `by` is `listgroups::format`'s.
     pub fn format(&self) -> String {
         let v = &self.view;
         let xsort = format_xsort(v.xsort);
         format!(
-            "{};{};{};{};{};{};{};{};{};{};{}",
+            "{};{};{};{};{};{};{};{};{};{};{};{}",
             self.scope.key(),
             v.group.key(),
             v.subfolders as i32,
@@ -1088,11 +1090,23 @@ impl SavedView {
             xsort,
             v.layout.format(v.column_w),
             v.status_bar as i32,
+            crate::listgroups::format(v.by),
             self.path.display()
         )
     }
 
-    /// A `view5=` line (`format`).
+    /// A `view6=` line (`format`).
+    pub fn parse6(s: &str) -> Option<SavedView> {
+        let f: Vec<&str> = s.splitn(12, ';').collect();
+        if f.len() != 12 || f[11].is_empty() {
+            return None;
+        }
+        let mut sv = SavedView::parse5(&format!("{};{}", f[..10].join(";"), f[11]))?;
+        sv.view.by = crate::listgroups::parse(f[10]);
+        Some(sv)
+    }
+
+    /// A `view5=` line (before views could be grouped: `format`'s without `by`).
     pub fn parse5(s: &str) -> Option<SavedView> {
         let f: Vec<&str> = s.splitn(11, ';').collect();
         if f.len() != 11 || f[10].is_empty() {
@@ -1144,6 +1158,7 @@ impl SavedView {
             columns: ColKind::parse_list(f[5]),
             sort,
             xsort: None,
+            by: None,
             layout: Layout::List,
             column_w: COLUMN_W,
             // Lines without it take the default's (settings.rs).
@@ -2776,12 +2791,16 @@ mod tests {
         one.view.layout = Layout::Columns;
         one.view.column_w = 310.0;
         one.view.status_bar = false;
-        assert_eq!(SavedView::parse5(&one.format()).as_ref(), Some(&one));
+        one.view.by = Some((crate::listgroups::GroupBy::Modified, true));
+        assert_eq!(SavedView::parse6(&one.format()).as_ref(), Some(&one));
         // A path with semicolons in it, and a place that isn't a folder.
         one.path = PathBuf::from(r"C:\a;b\c");
-        assert_eq!(SavedView::parse5(&one.format()).as_ref(), Some(&one));
+        assert_eq!(SavedView::parse6(&one.format()).as_ref(), Some(&one));
         one.path = view_key(&Place::Collection(Collection::Colour(3)));
-        assert_eq!(SavedView::parse5(&one.format()).as_ref(), Some(&one));
+        assert_eq!(SavedView::parse6(&one.format()).as_ref(), Some(&one));
+        // A `view5=` line (no groups).
+        let v5 = SavedView::parse5(r"folder;mixed;0;1;1;name:0;name asc;-;tiles 240;0;C:\a;b").unwrap();
+        assert_eq!((v5.view.by, v5.view.status_bar, v5.path.clone()), (None, false, PathBuf::from(r"C:\a;b")));
         // A `view4=` line (no status bar) reads, with the bar on until settings.rs gives it the default's.
         let v4 = SavedView::parse3(r"folder;mixed;0;1;1;name:0;name asc;-;tiles 240;C:\a;b").unwrap();
         assert_eq!((v4.view.layout, v4.view.status_bar, v4.path.clone()), (Layout::Tiles, true, PathBuf::from(r"C:\a;b")));
