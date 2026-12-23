@@ -427,6 +427,7 @@ impl App {
             Hit::StyleColour(_) | Hit::StyleStep(..) => Self::style_tooltip(h).map(String::from),
             Hit::KeyBox(..) | Hit::KeyOff(..) | Hit::KeyReset(_) => Self::keybind_tooltip(h),
             Hit::FileTypeBack(_) | Hit::FileTypeRemove(_) => self.filetypes_tooltip(h),
+            Hit::Revert(w) => Some(self.revert_words(w)),
             Hit::VideoFullscreen => Some(accel(Cmd::Fullscreen).map_or("Fullscreen (double-click)".into(), |k| format!("Fullscreen ({k}, double-click)"))),
             Hit::VideoVolume => {
                 let keys: String = [Cmd::VolumeUp, Cmd::VolumeDown].into_iter().filter_map(accel).map(|k| format!("{k} ")).collect();
@@ -956,6 +957,13 @@ impl App {
             self.draw_title(&g);
             g.pop_fade();
         }
+        let captions_k = self.captions_k();
+        if self.chrome() && captions_k > 0.0 {
+            let t = self.theme();
+            g.push_fade(captions_k, 1.0, 0.0, 0.0);
+            self.draw_captions(&g, t.text, t.placeholder, t.ink);
+            g.pop_fade();
+        }
         // The Settings card dims all of that, the title bar too (2026-12-21; it stayed bright over the dim).
         let dimming = self.step_dim();
         let texts_at_page = g.texts.borrow().as_ref().map_or(0, Vec::len);
@@ -1143,8 +1151,6 @@ impl App {
         if self.update == crate::store::UpdateStatus::Available && self.hits.rect_of(Hit::SideSettings).is_none() {
             g.fill_round(rect(icon_button.right - 7.0, icon_button.top + 1.0, 6.0, 6.0), 3.0, rgb(t.accent));
         }
-
-        self.draw_captions(g, t.text, t.placeholder, t.ink);
     }
 
     /// Windows' three buttons at the title bar's right, glyphs in `text` (`faint` while the window is inactive),

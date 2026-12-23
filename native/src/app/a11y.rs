@@ -390,6 +390,7 @@ impl App {
             | Hit::PageThumb
             | Hit::SettingCard(_)
             | Hit::ToggleAnim(_)
+            | Hit::RevertShow(_)
             | Hit::TogglePress(_)
             | Hit::PickerOutside
             | Hit::PickerCard
@@ -601,6 +602,10 @@ impl App {
                     i.toggle = Some(false);
                 }
                 i
+            }
+            Hit::Revert(w) => {
+                let label = label_left_of(texts, r).unwrap_or_else(|| "Setting".into());
+                Info::button(format!("{label}: {}", self.revert_words(w).replacen("Back", "back", 1)))
             }
             Hit::Combo(_) => {
                 let label = label_left_of(texts, r).unwrap_or_else(|| "Choice".into());

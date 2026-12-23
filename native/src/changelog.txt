@@ -1,3 +1,8 @@
+4.0.6.0 2026-12-23
+- Clicking a photo to hide the interface now leaves Minimise, Maximise and Close in the corner. If you'd rather they went too, turn on "Also hide minimise, maximise and close" in Settings > Viewer.
+- "New windows and tabs open to" in Settings > General always has a "Choose a folder…" option, so you can pick a different folder later.
+- Any setting you've changed in Settings has a small button beside it that puts it back to its default.
+
 4.0.5.0 2026-12-23
 - Settings > Default apps has a Reset to defaults button, which puts every type of file back to how Looker first came.
 - The search box in Default apps and Keybinds stays at the top while you scroll.

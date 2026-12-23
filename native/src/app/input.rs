@@ -380,9 +380,10 @@ impl App {
                             HTTOP
                         } as isize));
                     }
-                    // Clean view: the title bar and toolbar aren't there; a click anywhere is on the photo. (An explorer
-                    // window's title bar stays.)
-                    if self.clean() && self.view_only {
+                    // Clean view: the title bar and toolbar aren't there; a click anywhere is on the photo, but for the
+                    // window's buttons while they stay. (An explorer window's title bar stays.)
+                    let off_captions = self.settings.clean_hides_captions || ![Caption::Close, Caption::Max, Caption::Min].iter().any(|&c| contains(&self.caption_rect(c), x, y));
+                    if off_captions && self.clean() && self.view_only {
                         return Some(LRESULT(HTCLIENT as isize));
                     }
                     for (c, ht) in [(Caption::Close, HTCLOSE), (Caption::Max, HTMAXBUTTON), (Caption::Min, HTMINBUTTON)] {
@@ -768,6 +769,7 @@ impl App {
                             | Hit::KeyBox(..)
                             | Hit::KeyOff(..)
                             | Hit::KeyReset(_)
+                            | Hit::Revert(_)
                             | Hit::FileKind(_)
                             | Hit::FileOpener(_)
                             | Hit::FileTypeBack(_)
@@ -1225,6 +1227,7 @@ impl App {
                             Some(Hit::ThemeChip(i)) => self.pick_theme(i as usize),
                             Some(Hit::Combo(s)) => self.open_combo(s),
                             Some(Hit::Toggle(s)) => self.toggle_setting(s),
+                            Some(Hit::Revert(w)) => self.revert(w),
                             Some(Hit::PageLink(i)) => self.page_link(i),
                             Some(h @ (Hit::KeyBox(..) | Hit::KeyOff(..) | Hit::KeyReset(_))) => self.keybind_click(h),
                             Some(h @ (Hit::FileKind(_) | Hit::FileOpener(_) | Hit::FileTypeBack(_) | Hit::FileTypeRemove(_) | Hit::FileTypeAdd(_))) => self.filetypes_click(h),

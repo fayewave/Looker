@@ -3,6 +3,8 @@
 //! zooms, pans and steps. The bars and the strip fade where they are; the photo refits to the room the panes leave, as their own toggles do. Another single click brings it all back. The click waits out the
 //! double-click time, so a double-click still zooms without the UI blinking.
 //!
+//! Windows' three buttons stay (`captions_k`), unless Settings > Viewer's "Also hide minimise, maximise and close" is on.
+//!
 //! In an explorer window it's the preview's own UI that goes (its toolbar, status row, strip and Info pane): the explorer and
 //! the title bar stay (they faded too, leaving the backdrop's blur). Each preview has its own
 //! (`Preview::clean_view`).
@@ -48,6 +50,11 @@ impl App {
     /// the window (a Looker View window, fullscreen).
     pub(super) fn around_k(&self) -> f32 {
         if self.view_only || self.fullscreen.is_some() { self.clean_k } else { 1.0 }
+    }
+
+    /// The opacity of Minimise, Maximise and Close: clean view leaves them, but for the setting that takes them too.
+    pub(super) fn captions_k(&self) -> f32 {
+        if self.settings.clean_hides_captions { self.around_k() } else { 1.0 }
     }
 
     /// The text size eases to the setting (Settings > Appearance): the fonts are remade every frame of it, and

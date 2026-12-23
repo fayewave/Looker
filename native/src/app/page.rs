@@ -11,6 +11,7 @@
 
 use std::time::Instant;
 
+use super::revert::{REVERT_ROOM, Revert};
 use super::*;
 use crate::motion::{self, Ease};
 use crate::settings::CACHE_CHOICES;
@@ -29,11 +30,11 @@ const CARD_SHARE_W: f32 = 0.72;
 const CARD_SHARE_H: f32 = 0.85;
 /// Which theme a chip picks (its `Hit::ThemeChip` code's high bits): the one in use, or with Match Windows on, the
 /// one for when Windows is dark or light.
-const CHIPS_ANY: u8 = 0x00;
-const CHIPS_DARK: u8 = 0x10;
-const CHIPS_LIGHT: u8 = 0x20;
+pub(super) const CHIPS_ANY: u8 = 0x00;
+pub(super) const CHIPS_DARK: u8 = 0x10;
+pub(super) const CHIPS_LIGHT: u8 = 0x20;
 /// With one of the above: the chip picks the Looker View windows' own theme (`Settings::viewer_theme`).
-const CHIPS_VIEWER: u8 = 0x40;
+pub(super) const CHIPS_VIEWER: u8 = 0x40;
 
 const PANE_LEFT: f32 = 28.0;
 const PANE_RIGHT: f32 = 24.0;
@@ -48,7 +49,7 @@ const ABOUT_RELEASES: usize = 3;
 /// The sections a search looks through, in the sidebar's order.
 const SEARCHED: [Section; 8] = Section::ALL;
 /// A row's label and hint stop this far short of the right edge: the room for its control (a drop-down is 200).
-const CONTROL_ROOM: f32 = 224.0;
+const CONTROL_ROOM: f32 = 224.0 + REVERT_ROOM;
 /// The slideshow stepper's values, in seconds (a stepper, a drop-down before). A value set
 /// otherwise steps to its neighbours here.
 const SLIDESHOW_STEPS: [u32; 19] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30, 45, 60, 90, 120];
@@ -86,6 +87,7 @@ pub(super) enum Setting {
     DblPhoto,
     DblVideo,
     CleanClick,
+    CleanCaptions,
     Passthrough,
     /// Video and audio's Default subtitle style (`Settings::subtitle_style_default`).
     SubDefault,
@@ -411,7 +413,7 @@ const DBL_ZOOM: &str = "Zoom to 100% and back";
 const DBL_FULL: &str = "Full screen";
 
 /// The choices of a drop-down setting, and which is picked.
-fn choices(s: &Settings, which: Setting) -> (Vec<String>, usize) {
+pub(super) fn choices(s: &Settings, which: Setting) -> (Vec<String>, usize) {
     let owned = |v: &[&str]| v.iter().map(|l| l.to_string()).collect::<Vec<_>>();
     match which {
         Setting::Wheel => (owned(&["Zoom in and out", "Next and previous file"]), s.wheel_navigates as usize),
@@ -422,8 +424,11 @@ fn choices(s: &Settings, which: Setting) -> (Vec<String>, usize) {
         Setting::Zoom => (owned(&["The mouse pointer", "The middle of the view"]), s.zoom_center as usize),
         // The folder by its name once one is chosen; picking it again chooses another.
         Setting::StartAt => {
-            let folder = s.start_folder.as_deref().map_or_else(|| "A folder you choose\u{2026}".to_string(), crate::explorer::folder_name);
-            (vec!["Last used folder".into(), "This PC".into(), folder], settings::StartAt::ALL.iter().position(|a| *a == s.start_at).unwrap_or(0))
+            // The folder chosen before has a line of its own, so another can always be picked.
+            let mut names = owned(&["Last used folder", "This PC"]);
+            names.extend(s.start_folder.as_deref().map(crate::explorer::folder_name));
+            names.push("Choose a folder\u{2026}".into());
+            (names, settings::StartAt::ALL.iter().position(|a| *a == s.start_at).unwrap_or(0))
         }
         Setting::Cache => (
             owned(&["128 MB", "256 MB", "512 MB", "1 GB", "2 GB"]),
@@ -574,7 +579,7 @@ impl Rows {
 
     /// A row whose control is a switch: its text runs nearly to the edge.
     pub(super) fn switch_row(&mut self, g: &Gfx, label: &str, hint: &str) -> D2D_RECT_F {
-        self.row_room(g, label, hint, ui::SWITCH_W + 32.0, 0.0)
+        self.row_room(g, label, hint, ui::SWITCH_W + 32.0 + REVERT_ROOM, 0.0)
     }
 
     /// A row whose control is a text button.
@@ -703,7 +708,7 @@ impl Rows {
 }
 
 /// A settings row's padding left and right, the corners.
-const ROW_CARD_PAD: f32 = 16.0;
+pub(super) const ROW_CARD_PAD: f32 = 16.0;
 pub(super) const ROW_CARD_R: f32 = 10.0;
 
 /// A settings row's fill: the Settings card's colour a step toward the text's (lighter on the dark themes, darker on
@@ -1199,6 +1204,7 @@ impl App {
                     self.clean_view = false;
                 }
             }
+            Setting::CleanCaptions => s.clean_hides_captions = !s.clean_hides_captions,
             Setting::Passthrough => {
                 self.toggle_passthrough();
                 return;
@@ -1728,7 +1734,7 @@ impl App {
         rows.heading(g, "Scrolling");
         for (which, label) in [(0, "Mouse wheel speed"), (1, "Touchpad speed")] {
             rows.keys("scroll sensitivity faster slower trackpad mouse wheel");
-            let r = rows.row_room(g, label, "", 144.0, 0.0);
+            let r = rows.row_room(g, label, "", 144.0 + REVERT_ROOM, 0.0);
             self.scroll_stepper(g, right_part(r, 120.0, 30.0), which, open);
         }
         rows.heading(g, "Home and history");
@@ -1743,11 +1749,11 @@ impl App {
         self.switch(g, r, Setting::ConfirmRecycle, self.settings.confirm_recycle, open);
     }
 
-    /// General's "New windows and tabs open to": the last folder, This PC, or a folder (picked here; picked again
-    /// to change it, and left as it was when the picker is cancelled).
+    /// General's "New windows and tabs open to": the last folder, This PC, the folder chosen before, or another one
+    /// (picked here, and left as it was when the picker is cancelled).
     fn choose_start(&mut self, i: usize) {
         let at = settings::StartAt::ALL[i.min(2)];
-        if at == settings::StartAt::Folder {
+        if at == settings::StartAt::Folder && (i > 2 || self.settings.start_folder.is_none()) {
             let Some(f) = self.choose_folder() else { return };
             self.settings.start_folder = Some(f);
         }
@@ -1832,8 +1838,13 @@ impl App {
         rows.heading(g, "Viewing");
         let r = rows.switch_row(g, "Hide the interface when you click a photo", "");
         self.switch(g, r, Setting::CleanClick, self.settings.click_hides_ui, open);
+        if self.settings.click_hides_ui {
+            rows.keys("window buttons minimize maximize title bar interface click photo");
+            let r = rows.switch_row(g, "Also hide minimise, maximise and close", "");
+            self.switch(g, r, Setting::CleanCaptions, self.settings.clean_hides_captions, open);
+        }
         rows.keys("slideshow seconds interval delay");
-        let r = rows.row_room(g, "Slideshow speed", "", 144.0, 0.0);
+        let r = rows.row_room(g, "Slideshow speed", "", 144.0 + REVERT_ROOM, 0.0);
         self.slideshow_stepper(g, right_part(r, 120.0, 30.0), open);
         rows.heading(g, "Transparency");
         let r = rows.switch_row(g, "Checkerboard behind images", "");
@@ -1851,7 +1862,7 @@ impl App {
         let r = rows.switch_row(g, "Resume long videos", "Videos over 5 minutes open where you stopped watching");
         self.switch(g, r, Setting::VideoResume, self.settings.video_resume, open);
         rows.keys("mouse wheel scroll step sound louder quieter");
-        let r = rows.row_room(g, "Scrolling over a video changes the volume by", "", 144.0, 0.0);
+        let r = rows.row_room(g, "Scrolling over a video changes the volume by", "", 144.0 + REVERT_ROOM, 0.0);
         self.volume_stepper(g, right_part(r, 120.0, 30.0), open);
         rows.keys("waveform spectrogram audio music sound graph");
         let r = rows.switch_row(g, "Show the waveform for audio files", "");
@@ -1878,37 +1889,37 @@ impl App {
     fn page_appearance(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
         // Two themes: explorer windows' and viewer windows'. VEIL's screenshot app's each: one theme, or (matching Windows) one for
         // when Windows is dark and one for when it's light.
-        rows.heading(g, "Explorer windows");
+        let head = rows.heading(g, "Explorer windows");
         rows.keys("theme dark mode light mode folders");
         // A search drops the headings, so its results say which windows each theme row is for (the
         // two sets looked like the same rows twice).
         let which = if rows.searching() { "Explorer windows" } else { "" };
         self.switch_setting(g, rows, "Match Windows Theme", which, Setting::ThemeFollow, self.settings.theme_follow, open);
         if self.settings.theme_follow {
-            self.theme_chips(g, rows, "When Windows is dark", CHIPS_DARK, open);
-            self.theme_chips(g, rows, "When Windows is light", CHIPS_LIGHT, open);
+            self.theme_chips(g, rows, "When Windows is dark", CHIPS_DARK, head, open);
+            self.theme_chips(g, rows, "When Windows is light", CHIPS_LIGHT, head, open);
         } else {
-            self.theme_chips(g, rows, "", CHIPS_ANY, open);
+            self.theme_chips(g, rows, "", CHIPS_ANY, head, open);
         }
-        rows.heading(g, "Viewer windows");
+        let head = rows.heading(g, "Viewer windows");
         rows.note(g, "Viewer windows are the ones a photo or other file opens in.");
         rows.keys("theme dark mode light mode photo");
         let which = if rows.searching() { "Viewer windows" } else { "" };
         let r = rows.switch_row(g, "Match Windows Theme", which);
         self.switch(g, r, Setting::ViewerThemeFollow, self.settings.viewer_theme.follow, open);
         if self.settings.viewer_theme.follow {
-            self.theme_chips(g, rows, "When Windows is dark", CHIPS_VIEWER | CHIPS_DARK, open);
-            self.theme_chips(g, rows, "When Windows is light", CHIPS_VIEWER | CHIPS_LIGHT, open);
+            self.theme_chips(g, rows, "When Windows is dark", CHIPS_VIEWER | CHIPS_DARK, head, open);
+            self.theme_chips(g, rows, "When Windows is light", CHIPS_VIEWER | CHIPS_LIGHT, head, open);
         } else {
-            self.theme_chips(g, rows, "", CHIPS_VIEWER | CHIPS_ANY, open);
+            self.theme_chips(g, rows, "", CHIPS_VIEWER | CHIPS_ANY, head, open);
         }
         // No accent choice in Looker Explorer: Blue always (settings.rs).
         rows.heading(g, "Size and backdrop");
         rows.keys("font bigger smaller larger zoom scale");
-        let r = rows.row_room(g, "Text size", "", 144.0, 0.0);
+        let r = rows.row_room(g, "Text size", "", 144.0 + REVERT_ROOM, 0.0);
         self.text_size_stepper(g, right_part(r, 120.0, 30.0), open);
         rows.keys("bigger smaller larger zoom scale dpi");
-        let r = rows.row_room(g, "Interface size", "", 144.0, 0.0);
+        let r = rows.row_room(g, "Interface size", "", 144.0 + REVERT_ROOM, 0.0);
         self.ui_scale_stepper(g, right_part(r, 120.0, 30.0), open);
         // A switch since 3.1.41.0: Acrylic was the drop-down's only choice besides Off.
         rows.keys("transparency transparent blur backdrop mica");
@@ -1921,8 +1932,9 @@ impl App {
     }
 
     /// A row of theme chips under `label`: the dark themes (`CHIPS_DARK`), the light ones, or all (`CHIPS_ANY`),
-    /// each ticked as the theme for that side; with `CHIPS_VIEWER`, the viewer windows' own theme's.
-    fn theme_chips(&mut self, g: &Gfx, rows: &mut Rows, label: &str, code: u8, open: bool) {
+    /// each ticked as the theme for that side; with `CHIPS_VIEWER`, the viewer windows' own theme's. `head`: the
+    /// group's heading line, where the revert button goes for a row with no label.
+    fn theme_chips(&mut self, g: &Gfx, rows: &mut Rows, label: &str, code: u8, head: D2D_RECT_F, open: bool) {
         let (side, viewer) = (code & !CHIPS_VIEWER, code & CHIPS_VIEWER != 0);
         // A small picture of the window in the theme (the settings redesign, stage 4, 2026-12-15; square tiles
         // of its colour before): two lines of text at the top left, its name at the bottom left in its own text colour
@@ -1950,6 +1962,7 @@ impl App {
         let label = label.as_str();
         rows.keys("theme dark light midnight grey gray darkroom paper colours");
         let r = rows.row_with(g, label, "", lines as f32 * (th + GAP) - GAP);
+        self.revert_theme(g, if label.is_empty() { head } else { r }, label.is_empty(), code, open);
         let (s, vt) = (&self.settings, &self.settings.viewer_theme);
         let chosen = match (viewer, side) {
             (false, CHIPS_DARK) => s.theme_dark,
@@ -2171,6 +2184,7 @@ impl App {
             hot[k] = self.state(id, open && can[k]).hover;
         }
         ui::stepper(g, b, &format!("{v} px"), can, hot);
+        self.revert_button(g, b, Revert::TextSize, open);
     }
 
     /// The slideshow's seconds: − 5 s +, along `SLIDESHOW_STEPS`, as the text size's stepper.
@@ -2190,6 +2204,7 @@ impl App {
             hot[k] = self.state(id, open && can[k]).hover;
         }
         ui::stepper(g, b, &format!("{v} s"), can, hot);
+        self.revert_button(g, b, Revert::Slideshow, open);
     }
 
     /// The slideshow stepper's − (0) or +.
@@ -2226,6 +2241,7 @@ impl App {
             hot[k] = self.state(id, open && can[k]).hover;
         }
         ui::stepper(g, b, &format!("{v}%"), can, hot);
+        self.revert_button(g, b, Revert::Volume, open);
     }
 
     /// The volume stepper's − (0) or +.
@@ -2273,6 +2289,7 @@ impl App {
             hot[k] = self.state(id, open && can[k]).hover;
         }
         ui::stepper(g, b, &format!("{v}%"), can, hot);
+        self.revert_button(g, b, Revert::Scroll(which), open);
     }
 
     fn set_scroll_speed(&mut self, which: u8, v: i32) {
@@ -2317,10 +2334,11 @@ impl App {
             hot[k] = self.state(id, open && can[k]).hover;
         }
         ui::stepper(g, b, &format!("{:.0}%", v * 100.0), can, hot);
+        self.revert_button(g, b, Revert::UiScale, open);
     }
 
     /// The interface size set: the window drawn at the new DPI at once (the layout and the photo's fit follow).
-    fn set_ui_scale(&mut self, v: f32) {
+    pub(super) fn set_ui_scale(&mut self, v: f32) {
         let (lo, hi, _) = settings::UI_SCALES;
         let v = (v.clamp(lo, hi) * 100.0).round() / 100.0;
         if v == self.settings.ui_scale {
@@ -2380,6 +2398,7 @@ impl App {
         let menu_open = matches!(&self.menu, Some((menus::MenuKind::Combo(c), _)) if *c == which);
         let (items, sel) = self.choices_for(which);
         ui::dropdown(g, r, items.get(sel).map_or("", String::as_str), &st, menu_open);
+        self.revert_button(g, r, Revert::Choice(which), open);
     }
 
     /// A switch at the right of row `r`; the whole row toggles it.
@@ -2392,7 +2411,9 @@ impl App {
         let st = self.state(id, open);
         let k = self.fades.get(Hit::ToggleAnim(which), on);
         let press = self.fades.get(Hit::TogglePress(which), st.pressed);
-        ui::toggle_switch(g, right_part(r, ui::SWITCH_W, ui::SWITCH_H), k, &st, press);
+        let knob = right_part(r, ui::SWITCH_W, ui::SWITCH_H);
+        ui::toggle_switch(g, knob, k, &st, press);
+        self.revert_button(g, knob, Revert::Switch(which), open);
     }
 
     /// A row and its switch.

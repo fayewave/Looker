@@ -37,6 +37,7 @@ mod landing;
 mod strip;
 mod input;
 mod keybinds;
+mod revert;
 mod filetypes_page;
 mod menus;
 mod menupopup;
@@ -293,6 +294,9 @@ enum Hit {
     SettingCard(u16),
     Combo(page::Setting),
     Toggle(page::Setting),
+    /// The button beside a changed setting that puts it back (revert.rs), and its fade in (a fade's key, never a hit).
+    Revert(revert::Revert),
+    RevertShow(revert::Revert),
     /// Settings > Appearance's text size stepper: its − (0) and + (1).
     TextSizeStep(u8),
     /// Its interface size stepper: − (0), + (1), the number (2).
