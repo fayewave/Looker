@@ -415,7 +415,7 @@ impl App {
             let pos = p.pos.clamp(0.0, max);
             let above = (pos / 24.0).clamp(0.0, 1.0);
             let below = ((max - pos) / 24.0).clamp(0.0, 1.0);
-            let shade = |a: f32| gfx::rgba(t.sidebar, a * 0.92);
+            let shade = |a: f32| gfx::rgba(t.popup, a * 0.92);
             g.push_clip(view);
             if above > 0.0 {
                 g.fill_vgradient(rect(view.left, view.top, view.right - view.left, SHADE_H), &[(0.0, shade(above)), (1.0, shade(0.0))]);

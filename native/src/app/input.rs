@@ -596,6 +596,9 @@ impl App {
                     if self.pressed == Some(Hit::VolumeStep(2)) {
                         self.volume_step_drag_to(x);
                     }
+                    if matches!(self.pressed, Some(Hit::ScrollStep(_, 2))) {
+                        self.scroll_drag_to(x);
+                    }
                     if self.pressed == Some(Hit::UiScaleStep(2)) {
                         self.ui_scale_drag_to(x);
                     }
@@ -734,9 +737,9 @@ impl App {
                         Some(Hit::SideHeader(_)) => IDC_SIZEALL,
                         Some(Hit::DialogField | Hit::BatchField(_) | Hit::PaletteField | Hit::MenuField | Hit::FindBox | Hit::KeyFind | Hit::FileTypeBox | Hit::ExplorerFilter | Hit::ExplorerRename | Hit::ExplorerPath | Hit::TextView | Hit::TextField(_) | Hit::InfoField) => IDC_IBEAM,
                         Some(Hit::Tool(t)) if self.tool_enabled(t) => IDC_HAND,
-                        _ if self.text_size_drag.is_some() || self.ui_scale_drag.is_some() || self.slide_drag.is_some() || self.volume_step_drag.is_some() => IDC_SIZEWE,
-                        Some(Hit::TextSizeStep(2) | Hit::UiScaleStep(2) | Hit::SlideStep(2) | Hit::VolumeStep(2) | Hit::StyleStep(_, 2)) => IDC_SIZEWE,
-                        Some(Hit::TextSizeStep(_) | Hit::UiScaleStep(_) | Hit::SlideStep(_) | Hit::VolumeStep(_)) => IDC_HAND,
+                        _ if self.text_size_drag.is_some() || self.ui_scale_drag.is_some() || self.slide_drag.is_some() || self.volume_step_drag.is_some() || self.scroll_step_drag.is_some() => IDC_SIZEWE,
+                        Some(Hit::TextSizeStep(2) | Hit::UiScaleStep(2) | Hit::SlideStep(2) | Hit::VolumeStep(2) | Hit::ScrollStep(_, 2) | Hit::StyleStep(_, 2)) => IDC_SIZEWE,
+                        Some(Hit::TextSizeStep(_) | Hit::UiScaleStep(_) | Hit::SlideStep(_) | Hit::VolumeStep(_) | Hit::ScrollStep(..)) => IDC_HAND,
                         // The explorer's tabs keep the arrow; their close and + buttons take the hand.
                         Some(
                             Hit::Reveal
@@ -993,6 +996,7 @@ impl App {
                         Some(Hit::UiScaleStep(2)) => self.ui_scale_drag = Some((x * self.scale(), self.settings.ui_scale)),
                         Some(Hit::SlideStep(2)) => self.slide_drag = Some((x, self.settings.slideshow_seconds.clamp(1, 120))),
                         Some(Hit::VolumeStep(2)) => self.volume_step_drag = Some((x, self.settings.wheel_volume)),
+                        Some(Hit::ScrollStep(w, 2)) => self.scroll_drag_start(w, x),
                         Some(Hit::StyleStep(n, 2)) => self.style_drag_start(n, x),
                         Some(Hit::PresetRow(list, i)) => self.preset_row_press(list, i as usize, y),
                         Some(Hit::AudioWave) => self.audio_press(x),
@@ -1094,6 +1098,9 @@ impl App {
                     if self.volume_step_drag.take().is_some() {
                         settings::save(&self.settings);
                     }
+                    if self.scroll_step_drag.take().is_some() {
+                        settings::save(&self.settings);
+                    }
                     if self.slide_drag.take().is_some() {
                         settings::save(&self.settings);
                     }
@@ -1183,6 +1190,7 @@ impl App {
                             Some(Hit::UiScaleStep(k @ (0 | 1))) => self.ui_scale_step(k),
                             Some(Hit::SlideStep(k @ (0 | 1))) => self.slideshow_step(k),
                             Some(Hit::VolumeStep(k @ (0 | 1))) => self.volume_step(k),
+                            Some(Hit::ScrollStep(w, k @ (0 | 1))) => self.scroll_speed_step(w, k),
                             Some(Hit::Reveal | Hit::InfoPath) => self.reveal(),
                             Some(Hit::StatusMore) => self.toggle_status_details(),
                             Some(Hit::InfoRow(i)) => self.info_copy(i),
@@ -1619,7 +1627,7 @@ impl App {
                 }
                 // A sideways wheel (or a touchpad's sideways swipe) over a text file scrolls it sideways.
                 WM_MOUSEHWHEEL => {
-                    let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f32;
+                    let delta = self.roll(((wp.0 >> 16) & 0xFFFF) as i16 as f32);
                     let (x, y) = self.screen_to_dip(lp);
                     if matches!(self.hit(x, y), Some(Hit::TextView | Hit::TextHScroll)) {
                         self.text_hwheel(delta);
@@ -1633,21 +1641,20 @@ impl App {
                     if self.dialog.is_some() {
                         return Some(LRESULT(0));
                     }
+                    // What scrolls goes by `roll`; zooming, volume and steps by `delta`.
+                    let roll = self.roll(((wp.0 >> 16) & 0xFFFF) as i16 as f32);
                     if self.batch.is_some() {
-                        let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f32;
-                        self.batch_wheel(-delta / 120.0);
+                        self.batch_wheel(-roll / 120.0);
                         return Some(LRESULT(0));
                     }
                     if self.palette.is_some() {
-                        let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f32;
-                        self.palette_scroll(-delta / 120.0 * 34.0 * explorer::WHEEL_ITEMS);
+                        self.palette_scroll(-roll / 120.0 * 34.0 * explorer::WHEEL_ITEMS);
                         return Some(LRESULT(0));
                     }
                     // Over an open menu taller than the window: the wheel scrolls it (its submenu if over that).
                     let (mx, my) = self.screen_to_dip(lp);
                     if matches!(self.hit(mx, my), Some(Hit::MenuSurface | Hit::MenuItem(_) | Hit::MenuField | Hit::MenuThumb | Hit::MenuSwatch(..))) {
-                        let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f32;
-                        let dy = -delta / 120.0 * ui::MENU_SCROLL_STEP;
+                        let dy = -roll / 120.0 * ui::MENU_SCROLL_STEP;
                         if let Some((_, m)) = self.menu.as_mut() {
                             let in_sub = m.sub.as_ref().is_some_and(|(_, s)| ui::contains(&s.bounds(), mx, my));
                             let moved = match (in_sub, m.sub.as_mut()) {
@@ -1679,22 +1686,24 @@ impl App {
                         self.slideshow_step(if delta > 0.0 { 1 } else { 0 });
                     } else if self.page_open() && matches!(self.hit(x, y), Some(Hit::VolumeStep(_))) {
                         self.volume_step(if delta > 0.0 { 1 } else { 0 });
+                    } else if let (true, Some(Hit::ScrollStep(w, _))) = (self.page_open(), self.hit(x, y)) {
+                        self.scroll_speed_step(w, if delta > 0.0 { 1 } else { 0 });
                     } else if let (true, Some(Hit::StyleStep(n, _))) = (self.page_open(), self.hit(x, y)) {
                         self.style_step(n, if delta > 0.0 { 1 } else { 0 });
                     } else if self.page_open() {
-                        self.scroll_page(delta as f32);
+                        self.scroll_page(roll);
                         return Some(LRESULT(0));
                     }
                     if matches!(self.hit(x, y), Some(Hit::Strip | Hit::StripCell(_) | Hit::StripGrip)) {
-                        self.scroll_strip(delta as f32);
+                        self.scroll_strip(roll);
                         return Some(LRESULT(0));
                     }
                     if matches!(self.hit(x, y), Some(Hit::CrumbPopup | Hit::CrumbPopupRow(_) | Hit::CrumbPopupThumb | Hit::ExplorerPath)) {
-                        self.scroll_popup(delta as f32);
+                        self.scroll_popup(roll);
                         return Some(LRESULT(0));
                     }
                     if matches!(self.hit(x, y), Some(Hit::Sidebar | Hit::SideRow(_) | Hit::SideChevron(_) | Hit::SideHeader(_))) {
-                        self.scroll_sidebar(delta as f32);
+                        self.scroll_sidebar(roll);
                         return Some(LRESULT(0));
                     }
                     // Ctrl+wheel over the explorer's files: the view smaller or bigger (Explorer's).
@@ -1714,16 +1723,16 @@ impl App {
                         let h = self.hit(x, y);
                         let over = matches!(h, Some(Hit::ColumnRow(..) | Hit::ColumnPane(_) | Hit::ColumnEdge(_) | Hit::ColumnHScroll | Hit::ExplorerRow(_) | Hit::ExplorerList));
                         if over && (GetKeyState(VK_SHIFT.0 as i32) < 0 || matches!(h, Some(Hit::ColumnHScroll | Hit::ColumnEdge(_)))) {
-                            self.scroll_columns_sideways(-delta as f32);
+                            self.scroll_columns_sideways(-roll);
                             return Some(LRESULT(0));
                         }
                         if let Some(Hit::ColumnRow(p, _) | Hit::ColumnPane(p)) = h {
-                            self.scroll_column(p as usize, delta as f32);
+                            self.scroll_column(p as usize, roll);
                             return Some(LRESULT(0));
                         }
                     }
                     if let Some(Hit::OtherPane(i)) = self.hit(x, y) {
-                        self.with_parked(i as usize, |a| a.scroll_explorer(delta as f32));
+                        self.with_parked(i as usize, |a| a.scroll_explorer(roll));
                         return Some(LRESULT(0));
                     }
                     if matches!(
@@ -1738,13 +1747,13 @@ impl App {
                                 | Hit::ExplorerRename
                         )
                     ) {
-                        self.scroll_explorer(delta as f32);
+                        self.scroll_explorer(roll);
                         return Some(LRESULT(0));
                     }
                     if self.viewer.current.is_none() {
                         // The home page scrolls its recent files, but not from over the file list beside it.
                         if self.home_shown() && !(self.explorer_shown() && contains(&self.explorer_rect(), x, y)) {
-                            self.scroll_home(delta as f32);
+                            self.scroll_home(roll);
                         }
                         return Some(LRESULT(0));
                     }
@@ -1753,31 +1762,35 @@ impl App {
                         return Some(LRESULT(0));
                     }
                     if matches!(self.hit(x, y), Some(Hit::ArchiveCard | Hit::ArchiveList | Hit::ArchiveRow(_))) {
-                        self.archive_wheel(delta as f32);
+                        self.archive_wheel(roll);
                         return Some(LRESULT(0));
                     }
                     if matches!(self.hit(x, y), Some(Hit::SheetCard | Hit::SheetGrid | Hit::SheetColHeader | Hit::SheetRowHeader | Hit::SheetCorner | Hit::SheetVScroll | Hit::SheetHScroll)) {
-                        self.sheet_wheel(delta as f32, GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_SHIFT.0 as i32) < 0);
+                        let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+                        self.sheet_wheel(if ctrl { delta as f32 } else { roll }, ctrl, GetKeyState(VK_SHIFT.0 as i32) < 0);
                         return Some(LRESULT(0));
                     }
                     if matches!(self.hit(x, y), Some(Hit::SheetTab(_) | Hit::SheetTabs)) {
-                        self.sheet_tabs_wheel(delta as f32);
+                        self.sheet_tabs_wheel(roll);
                         return Some(LRESULT(0));
                     }
                     if matches!(self.hit(x, y), Some(Hit::TextView | Hit::TextScroll | Hit::TextHScroll)) {
-                        self.text_wheel(delta as f32, GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_SHIFT.0 as i32) < 0);
+                        let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+                        self.text_wheel(if ctrl { delta as f32 } else { roll }, ctrl, GetKeyState(VK_SHIFT.0 as i32) < 0);
                         return Some(LRESULT(0));
                     }
                     if matches!(self.hit(x, y), Some(Hit::AudioWave | Hit::AudioScroll)) {
-                        self.audio_wheel(delta as f32, x, GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_SHIFT.0 as i32) < 0);
+                        // Shift scrolls along the sound; by itself it's the volume, with Ctrl the zoom.
+                        let (ctrl, shift) = (GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_SHIFT.0 as i32) < 0);
+                        self.audio_wheel(if shift && !ctrl { roll } else { delta as f32 }, x, ctrl, shift);
                         return Some(LRESULT(0));
                     }
                     if matches!(self.hit(x, y), Some(Hit::InfoCard | Hit::InfoPath | Hit::InfoRow(_) | Hit::InfoGrip | Hit::InfoEdit(_) | Hit::InfoField | Hit::InfoStar(_) | Hit::InfoAdd | Hit::InfoHistogram)) {
-                        self.scroll_info(delta as f32);
+                        self.scroll_info(roll);
                         return Some(LRESULT(0));
                     }
                     if matches!(self.hit(x, y), Some(Hit::PageMap | Hit::PageMapPage(_) | Hit::PageMapScroll)) {
-                        self.page_map_wheel(delta as f32);
+                        self.page_map_wheel(roll);
                         return Some(LRESULT(0));
                     }
                     if matches!(self.hit(x, y), Some(Hit::Viewport | Hit::DocScroll)) && self.view.has_content() {
@@ -1790,7 +1803,7 @@ impl App {
                         // A document scrolls through its pages (top to bottom since 2026-11-30); Shift scrolls
                         // across, Ctrl+wheel zooms as on a photo.
                         if self.current_doc().is_some() && !ctrl && self.placeholder.is_none() {
-                            let step = delta / 120.0 * DOC_WHEEL_STEP;
+                            let step = roll as f64 / 120.0 * DOC_WHEEL_STEP;
                             if GetKeyState(VK_SHIFT.0 as i32) < 0 {
                                 self.view.glide(step, 0.0);
                             } else {

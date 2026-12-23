@@ -542,7 +542,7 @@ impl App {
         *g.texts.borrow_mut() = self.a11y_recording().then(Vec::new);
         self.fades.begin();
         theme::set_glass(false, self.active, g.space().is_scrgb());
-        let bg = theme::raised().sidebar;
+        let bg = theme::raised().popup;
         g.begin(bg, 1.0, None, &[]);
         g.begin_ui(Some(bg));
         let (frame, side, pane) = self.begin_preset_frame(&g, 1.0, true, Hit::BatchSurface, Hit::BatchSurface);

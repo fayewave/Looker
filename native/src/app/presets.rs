@@ -575,7 +575,7 @@ impl App {
             let grow = windows_numerics::Matrix3x2::scale_around(s, s, windows_numerics::Vector2 { X: w / 2.0, Y: h / 2.0 });
             unsafe { g.dev.dc.SetTransform(&(grow * prev)) };
         }
-        g.fill(window, rgb(t.sidebar));
+        g.fill(window, rgb(t.popup));
         crate::ui::hairline_h(g, 0.0, g.snap(TITLE_H), w, t.divider);
         let side = rect(0.0, TITLE_H, SIDEBAR_W, h - TITLE_H);
         let room = (w - side.right - 1.0).max(0.0);

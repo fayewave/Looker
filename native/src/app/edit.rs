@@ -1492,6 +1492,7 @@ impl App {
                 let over_panel = x >= panel.left && x <= panel.right && y >= panel.top && y <= panel.bottom;
                 if over_panel {
                     // The panel scrolls (kept in range as it's drawn).
+                    let delta = self.roll(delta);
                     if let Some(e) = &mut self.edit {
                         e.scroll = (e.scroll - delta / 120.0 * 96.0).clamp(0.0, e.scroll_max);
                     }

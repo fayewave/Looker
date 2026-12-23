@@ -1,3 +1,10 @@
+4.0.0.0 2026-12-23
+- Everything that was in Looker Pro is now part of Looker and free for everyone, including the full file explorer, search across every drive and all the themes.
+- Settings > General has separate speeds for scrolling with a mouse wheel and with a touchpad.
+- File types in Settings is now called Default apps, and has a button that opens Windows' own default apps page.
+- Categories in Default apps slide open and closed, and the ones that open in Looker are blue.
+- Settings, Subtitle styles and Batch rename have the same background colour as Looker's other popups.
+
 3.1.318.0 2026-12-22
 - The list of apps in Settings > File types has a scroll bar, and its search box stays at the top as you scroll.
 

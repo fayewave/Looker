@@ -328,6 +328,9 @@ pub struct Settings {
     pub video_resume: bool,
     /// How much a notch of the wheel over a video or its bar changes the volume, in % (1-25).
     pub wheel_volume: u32,
+    /// How far a mouse's wheel and a touchpad scroll, in % (2026-12-23; `App::roll`).
+    pub scroll_mouse: u32,
+    pub scroll_touchpad: u32,
     /// Audio files show their waveform (or spectrogram) under the cover; off, the cover alone.
     pub audio_graph: bool,
     /// Audio files show their spectrogram instead of the waveform.
@@ -522,9 +525,15 @@ pub const CACHE_MB: u32 = 512;
 pub const CACHE_CHOICES: [u32; 5] = [128, 256, 512, 1024, 2048];
 pub const STRIP_HEIGHT: f32 = 96.0;
 pub const SLIDESHOW_SECONDS: u32 = 4;
+fn scroll_speed(v: &str) -> u32 {
+    v.parse::<u32>().map_or(100, |n| n.clamp(SCROLL_SPEEDS.0, SCROLL_SPEEDS.1))
+}
+
 /// `wheel_volume` by default, and its most.
 pub const WHEEL_VOLUME: u32 = 5;
 pub const WHEEL_VOLUME_MAX: u32 = 25;
+/// The scroll speeds' least, most and step, in %.
+pub const SCROLL_SPEEDS: (u32, u32, u32) = (20, 300, 10);
 pub const STRIP_MIN: f32 = 56.0;
 pub const STRIP_MAX: f32 = 480.0;
 
@@ -599,7 +608,7 @@ impl Backdrop {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, dblclick_photo_fullscreen: false, dblclick_video_zoom: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, viewer_theme: ViewerTheme::default(), bars_opaque: false, title_wordmark: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_fill: false, page_map: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, panels2: Panels { preview_h: PREVIEW_H, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, fly_width: FLY_WIDTH, explorer_subfolders: false, explorer_hidden: false, explorer_status_bar: true, explorer_folder_sizes: true, sidebar_drive_space: true, histogram_folded: false, status_open: false, palette_width: 0.0, palette_height: 0.0, taskbar_folder_icon: true, shell_menu_items: true, spring_folders: true, enter_searches: true, space_previews: true, open_in_preview: false, welcome_seen: 0, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, explorer_view_layout: crate::explorer::Layout::List, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), cloud_order: Vec::new(), places_order: Vec::new(), storage_order: Vec::new(), network_order: Vec::new(), sidebar_hidden: Vec::new(), sidebar_added: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: true, date_pad: true, date_align: true, date_24h: false, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, wheel_volume: WHEEL_VOLUME, audio_graph: false, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, subtitle_style_default: 0, rename_presets: crate::renamer::presets(), rename_preset: 0, rename_last: None, rename_window: None, text_scale: 1.0, ui_scale: 1.0, click_hides_ui: true, start_at: StartAt::Last, start_folder: None, restore_tabs: true, confirm_recycle: true, keybinds: Vec::new(), open_with: crate::filetypes::Choices::default(), viewer: ViewerSide::default() }
+        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, dblclick_photo_fullscreen: false, dblclick_video_zoom: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, viewer_theme: ViewerTheme::default(), bars_opaque: false, title_wordmark: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_fill: false, page_map: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, panels2: Panels { preview_h: PREVIEW_H, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, fly_width: FLY_WIDTH, explorer_subfolders: false, explorer_hidden: false, explorer_status_bar: true, explorer_folder_sizes: true, sidebar_drive_space: true, histogram_folded: false, status_open: false, palette_width: 0.0, palette_height: 0.0, taskbar_folder_icon: true, shell_menu_items: true, spring_folders: true, enter_searches: true, space_previews: true, open_in_preview: false, welcome_seen: 0, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, explorer_view_layout: crate::explorer::Layout::List, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), collection_order: Vec::new(), cloud_order: Vec::new(), places_order: Vec::new(), storage_order: Vec::new(), network_order: Vec::new(), sidebar_hidden: Vec::new(), sidebar_added: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: true, date_pad: true, date_align: true, date_24h: false, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, wheel_volume: WHEEL_VOLUME, scroll_mouse: 100, scroll_touchpad: 100, audio_graph: false, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, subtitle_style_default: 0, rename_presets: crate::renamer::presets(), rename_preset: 0, rename_last: None, rename_window: None, text_scale: 1.0, ui_scale: 1.0, click_hides_ui: true, start_at: StartAt::Last, start_folder: None, restore_tabs: true, confirm_recycle: true, keybinds: Vec::new(), open_with: crate::filetypes::Choices::default(), viewer: ViewerSide::default() }
     }
 }
 
@@ -844,6 +853,8 @@ pub fn parse(text: &str) -> Settings {
             "video_loop" => s.video_loop_secs = if v == "always" { u32::MAX } else { v.parse().unwrap_or(10) },
             "video_start_muted" => s.video_start_muted = v == "1",
             "video_resume" => s.video_resume = v != "0",
+            "scroll_mouse" => s.scroll_mouse = scroll_speed(v),
+            "scroll_touchpad" => s.scroll_touchpad = scroll_speed(v),
             "wheel_volume" => s.wheel_volume = v.parse::<u32>().map_or(WHEEL_VOLUME, |n| n.clamp(1, WHEEL_VOLUME_MAX)),
             "subtitle_size" => legacy_size = v.parse::<f32>().ok(),
             "subtitle_style" => {
@@ -1153,6 +1164,8 @@ pub fn format(s: &Settings) -> String {
     out.push_str(&format!("video_start_muted={}\n", s.video_start_muted as i32));
     out.push_str(&format!("video_resume={}\n", s.video_resume as i32));
     out.push_str(&format!("wheel_volume={}\n", s.wheel_volume));
+    out.push_str(&format!("scroll_mouse={}\n", s.scroll_mouse));
+    out.push_str(&format!("scroll_touchpad={}\n", s.scroll_touchpad));
     out.push_str("subtitle_styles_v=2\n");
     out.push_str(&format!("subtitle_style_active={}\n", s.subtitle_style));
     out.push_str(&format!("subtitle_style_default={}\n", s.subtitle_style_default));
@@ -1841,6 +1854,8 @@ accent_custom=123456
             video_start_muted: true,
             video_resume: false,
             wheel_volume: 10,
+            scroll_mouse: 150,
+            scroll_touchpad: 70,
             audio_graph: true,
             audio_spectrum: true,
             text_wrap: false,

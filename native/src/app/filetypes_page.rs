@@ -9,6 +9,7 @@ use crate::filetypes::{Kind, Opener, Slot, clean};
 use crate::format::EXTENSIONS;
 use crate::shellverbs::{self, App as Program};
 use crate::ui::{Entry, MenuItem};
+use std::time::Instant;
 
 const PICK_W: f32 = 200.0;
 const PICK_H: f32 = 30.0;
@@ -91,6 +92,7 @@ impl App {
     pub(super) fn page_filetypes(&mut self, g: &Gfx, rows: &mut Rows, view: D2D_RECT_F, open: bool) {
         if rows.searching() {
             // Through every section: the kinds, each found by its types.
+            self.windows_defaults_row(g, rows, open);
             for k in Kind::ALL {
                 rows.keys(kind_words(k));
                 self.kind_row(g, rows, k, view, open);
@@ -106,17 +108,18 @@ impl App {
         if !typed.is_empty() {
             return self.filetypes_found(g, rows, &typed, view, open);
         }
+        rows.y += 10.0;
+        self.windows_defaults_row(g, rows, open);
         let head = rows.heading(g, "Files Looker can show");
         if self.settings.open_with.any_apart() {
             self.heading_link(g, head, "Reset all", Hit::PageLink(link::TYPES_RESET), open);
         }
-        let unfolded = self.page.as_ref().map_or(0, |p| p.kinds_open);
+        let now = Instant::now();
         for k in Kind::ALL {
             self.kind_row(g, rows, k, view, open);
-            if k != Kind::Pdf && unfolded & (1 << k as u16) != 0 {
-                for i in k.types() {
-                    self.type_row(g, rows, Slot::Type(i), view, open);
-                }
+            let v = self.page.as_ref().map_or(0.0, |p| p.kind_folds[k as usize].value(now)[0]);
+            if k != Kind::Pdf && v > 0.0 {
+                self.types_fold(g, rows, k, v, view, open);
             }
         }
         rows.heading(g, "Files Looker can't show");
@@ -124,6 +127,25 @@ impl App {
             self.type_row(g, rows, Slot::Extra(i as u16), view, open);
         }
         self.add_row(g, rows, open);
+    }
+
+    /// The way to Windows' own Default apps page (General had it, on a card of its own at its top).
+    fn windows_defaults_row(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
+        rows.keys("file types default viewer open with photos set");
+        let r = rows.button_row(g, "Windows default apps", "Choose what opens a file outside Looker, such as on the desktop");
+        self.text_button(g, r, "Open", Hit::PageLink(link::DEFAULT_APP), ui::Kind::Standard, open);
+    }
+
+    /// The types unfolded under a kind, `v` of the way open: the rows under them slide down as far as they show, and what
+    /// they hold comes in over it. A kind of a hundred types moves only as far as the page's bottom edge.
+    fn types_fold(&mut self, g: &Gfx, rows: &mut Rows, k: Kind, v: f32, view: D2D_RECT_F, open: bool) {
+        let part = (v < 1.0).then(|| (rows.fold_start(g, k.types().count(), v, view), self.hits.len()));
+        for i in k.types() {
+            self.type_row(g, rows, Slot::Type(i), view, open);
+        }
+        if let Some((fold, hits_at)) = part {
+            self.hits.clip_since(hits_at, rows.fold_end(g, fold, v));
+        }
     }
 
     /// The types a search finds: by the start of the extension, Windows' name for the type, or the kind's name.
@@ -183,10 +205,19 @@ impl App {
             if open {
                 self.hits.add(id, rect(rows.x, r.top, rows.w, r.bottom - r.top));
             }
-            let on = self.page.as_ref().is_some_and(|p| p.kinds_open & (1 << k as u16) != 0);
+            let (on, v) = self.page.as_ref().map_or((false, 0.0), |p| {
+                let e = &p.kind_folds[k as usize];
+                (e.target()[0] > 0.0, e.value(Instant::now())[0])
+            });
             self.a11y_mark(id, super::a11y::Mark::Toggle(on));
             let hov = self.state(id, open).hover;
-            g.text(&[if on { 0xE70D } else { 0xE76C }], &g.fonts.caption_icons, rect(r.left - 1.0, r.top, 16.0, r.bottom - r.top), theme::mix(t.label, t.text, hov), Align::Center);
+            let (cr, ink) = (rect(r.left - 1.0, r.top, 16.0, r.bottom - r.top), theme::mix(t.label, t.text, hov));
+            if v > 0.0 && v < 1.0 {
+                // The chevron turns down with the fold.
+                g.turned(90.0 * v, (cr.left + cr.right) / 2.0, (cr.top + cr.bottom) / 2.0, || g.text(&[0xE76C], &g.fonts.caption_icons, cr, ink, Align::Center));
+            } else {
+                g.text(&[if v > 0.0 { 0xE70D } else { 0xE76C }], &g.fonts.caption_icons, cr, ink, Align::Center);
+            }
         }
         let b = self.opener_box(g, r, Slot::Kind(k as u8), false, open);
         let mut right = b.left - 14.0;
@@ -246,7 +277,12 @@ impl App {
         let menu_open = matches!(&self.menu, Some((MenuKind::Opener(s) | MenuKind::AppPicker(s), _)) if *s == slot);
         let step = if st.pressed { 2.0 } else if menu_open { 1.0 } else { st.hover };
         let t = theme::t();
-        if quiet {
+        // One that opens in Looker is tinted blue, as a button that's on (the full accent was too strong).
+        let ours = !quiet && matches!(self.settings.open_with.get(slot), Opener::Looker);
+        if ours {
+            let c = ui::on_fill(t);
+            g.fill_round(b, ui::CONTROL_R, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: c.a + 0.1 * step.min(1.0), ..c });
+        } else if quiet {
             if step > 0.0 {
                 g.fill_round(b, ui::CONTROL_R, ui::ghost_fill(t, step.min(1.0)));
             }
@@ -343,7 +379,8 @@ impl App {
         match h {
             Hit::FileKind(k) => {
                 if let Some(p) = &mut self.page {
-                    p.kinds_open ^= 1 << k;
+                    let e = &mut p.kind_folds[k as usize];
+                    e.set([1.0 - e.target()[0]], Instant::now());
                 }
             }
             Hit::FileOpener(slot) => return self.opener_menu(slot),

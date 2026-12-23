@@ -301,6 +301,8 @@ enum Hit {
     SlideStep(u8),
     /// Video and audio's "Scrolling over a video changes the volume by" stepper: − (0), + (1), the number (2).
     VolumeStep(u8),
+    /// General's scroll speeds: the mouse wheel's (0) or the touchpad's (1), then − (0), + (1), the number (2).
+    ScrollStep(u8, u8),
     ToggleAnim(page::Setting),
     /// A switch's press, eased (its knob stretching): a fade's key, never a hit.
     TogglePress(page::Setting),
@@ -1254,6 +1256,10 @@ pub struct App {
     slide_drag: Option<(f32, u32)>,
     /// The same for the wheel's volume step (`Hit::VolumeStep(2)`).
     volume_step_drag: Option<(f32, u32)>,
+    /// The same for a scroll speed (`Hit::ScrollStep(which, 2)`), which one first.
+    scroll_step_drag: Option<(u8, f32, u32)>,
+    /// When a touchpad last scrolled (`touchpad::sent_wheel`).
+    pad_scrolled: Option<std::time::Instant>,
     cap_hover: Option<Caption>,
     cap_pressed: Option<Caption>,
 }
@@ -2419,6 +2425,8 @@ fn open_window(o: Opening) -> Option<*mut App> {
             ui_scale_drag: None,
             slide_drag: None,
             volume_step_drag: None,
+            scroll_step_drag: None,
+            pad_scrolled: None,
             drop_text_w: [30.0, 34.0],
             cap_hover: None,
             cap_pressed: None,

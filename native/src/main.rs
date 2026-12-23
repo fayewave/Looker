@@ -71,6 +71,7 @@ mod tags;
 mod textedit;
 mod theme;
 mod thumbs;
+mod touchpad;
 mod trace;
 mod trail;
 mod udf;

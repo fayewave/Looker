@@ -3027,6 +3027,24 @@ impl Gfx {
         }
     }
 
+    /// What `draw` draws, turned `deg` degrees clockwise about (cx, cy).
+    pub fn turned(&self, deg: f32, cx: f32, cy: f32, draw: impl FnOnce()) {
+        let p = self.transform();
+        let (s, c) = deg.to_radians().sin_cos();
+        let (tx, ty) = (cx - cx * c + cy * s, cy - cx * s - cy * c);
+        let m = windows_numerics::Matrix3x2 {
+            M11: c * p.M11 + s * p.M21,
+            M12: c * p.M12 + s * p.M22,
+            M21: -s * p.M11 + c * p.M21,
+            M22: -s * p.M12 + c * p.M22,
+            M31: tx * p.M11 + ty * p.M21 + p.M31,
+            M32: tx * p.M12 + ty * p.M22 + p.M32,
+        };
+        unsafe { self.dev.dc.SetTransform(&m) };
+        draw();
+        unsafe { self.dev.dc.SetTransform(&p) };
+    }
+
     /// Draws what follows at `opacity`, scaled by `scale` about (ox, oy) in DIPs: a menu, dialog or card
     /// opening (VEIL's screenshot app's fade-and-grow). Pair with `pop_fade`. Once fully shown no layer is pushed.
     pub fn push_fade(&self, opacity: f32, scale: f32, ox: f32, oy: f32) {

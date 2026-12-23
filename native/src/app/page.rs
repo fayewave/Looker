@@ -145,7 +145,7 @@ impl Section {
             Section::General => "General",
             Section::Explorer => "Explorer",
             Section::Viewer => "Viewer",
-            Section::FileTypes => "File types",
+            Section::FileTypes => "Default apps",
             Section::Video => "Video and audio",
             Section::Appearance => "Appearance",
             Section::Keybinds => "Keybinds",
@@ -157,7 +157,7 @@ impl Section {
     /// The line under the section's title.
     fn blurb(self) -> &'static str {
         match self {
-            Section::General => "Choose how Looker opens files and what it keeps between sessions.",
+            Section::General => "Choose where new windows open, how fast Looker scrolls and what it remembers.",
             Section::Explorer => "How Looker's own explorer windows open, list and search your files.",
             Section::Viewer => "How photos and other files behave once they're open.",
             Section::FileTypes => "Choose what opens a file when you double-click it in Looker. Your other apps aren't affected.",
@@ -234,13 +234,13 @@ pub(super) struct Page {
     pub(super) key_find_rect: D2D_RECT_F,
     pub(super) on_keys: bool,
     /// File types (its search box is `key_find`): the box a type is added in, whether it has the keys while `find_focus`,
-    /// why the last one typed was no good; the kinds unfolded (a bit each); the apps of the menu that's open; whether what
+    /// why the last one typed was no good; how far each kind is unfolded; the apps of the menu that's open; whether what
     /// it lists has been looked up ahead.
     pub(super) add_type: crate::ui::TextField,
     pub(super) add_rect: D2D_RECT_F,
     pub(super) on_add: bool,
     pub(super) add_note: Option<&'static str>,
-    pub(super) kinds_open: u16,
+    pub(super) kind_folds: [Ease<1>; crate::filetypes::Kind::ALL.len()],
     pub(super) apps: Vec<crate::shellverbs::App>,
     pub(super) types_warmed: bool,
     pub(super) mode: Mode,
@@ -323,7 +323,7 @@ impl Page {
             add_rect: D2D_RECT_F::default(),
             on_add: false,
             add_note: None,
-            kinds_open: 0,
+            kind_folds: [Ease::at([0.0]).over(FOLD); crate::filetypes::Kind::ALL.len()],
             apps: Vec::new(),
             types_warmed: false,
         }
@@ -564,34 +564,6 @@ impl Rows {
         self.prev = None;
     }
 
-    /// A row on an accent-tinted card of its own, an icon on a tile before its label and hint (General's Default
-    /// file viewer: the settings redesign). Returns the row as `row` does, for its button.
-    pub(super) fn feature(&mut self, g: &Gfx, label: &str, hint: &str) -> D2D_RECT_F {
-        if !self.admit(g, label, hint) {
-            return self.limbo(56.0);
-        }
-        // Its height with the icon tile it had (36 DIPs) until 3.1.238.0 (no icon).
-        const MIN_H: f32 = 64.0;
-        self.end_group();
-        let t = theme::raised();
-        let inner_w = self.w - ROW_CARD_PAD * 2.0;
-        let tw = (inner_w - 150.0).max(160.0);
-        let hint_h = g.measure_height(&wide(hint), &g.fonts.caption_wrap, tw).ceil();
-        let line = crate::gfx::tsr(19.0);
-        let block = line + hint_h;
-        let h = g.snap((block + 30.0).max(MIN_H));
-        let lit = self.lit.get(self.cards.len()).copied().unwrap_or(0.0);
-        let card = rect(self.x, g.snap(self.y), self.w, h);
-        g.fill_round(card, ROW_CARD_R, theme::mix(t.sidebar, t.accent, 0.10 + 0.05 * lit));
-        let tx = card.left + ROW_CARD_PAD;
-        let top = card.top + ((h - block) / 2.0 - 1.0).round();
-        g.text(&wide(label), &g.fonts.body, rect(tx, top, tw, line + 1.0), rgb(t.text), Align::Left);
-        g.text(&wide(hint), &g.fonts.caption_wrap, rect(tx, top + line, tw, hint_h), rgb(t.label), Align::Left);
-        self.cards.push(card);
-        self.y = card.bottom;
-        rect(card.left + ROW_CARD_PAD, card.top, inner_w, h)
-    }
-
     /// A row with `label` (and a hint under it, if any), its divider below; returns the row rect.
     pub(super) fn row(&mut self, g: &Gfx, label: &str, hint: &str) -> D2D_RECT_F {
         self.row_room(g, label, hint, CONTROL_ROOM, 0.0)
@@ -688,6 +660,45 @@ impl Rows {
     }
 }
 
+/// A fold's run (Default apps' kinds), in seconds.
+const FOLD: f32 = 0.26;
+
+/// Rows part of the way unfolded (`Rows::fold_start`): their top, how much shows, and the cards laid out before them.
+pub(super) struct Fold {
+    top: f32,
+    shown: f32,
+    cards_at: usize,
+}
+
+impl Rows {
+    /// The next `n` bare rows are `v` of the way unfolded: only that much of them shows. No further than `view`'s bottom,
+    /// so a long run of rows moves at the pace of a short one.
+    pub(super) fn fold_start(&mut self, g: &Gfx, n: usize, v: f32, view: D2D_RECT_F) -> Fold {
+        let row = g.snap(crate::gfx::tsr(ROW_H));
+        let top = g.snap(self.y);
+        let shown = g.snap((row * n as f32).min((view.bottom - top).max(row)) * v);
+        // From above their top: the first of them squares off the corners of the row over it (`band`).
+        g.push_clip(rect(self.x, top - 24.0, self.w, shown + 24.0));
+        Fold { top, shown, cards_at: self.cards.len() }
+    }
+
+    /// Those rows are drawn: what they hold fades toward their own colour, and the next row starts where they're cut.
+    /// Returns what shows of them.
+    pub(super) fn fold_end(&mut self, g: &Gfx, f: Fold, v: f32) -> D2D_RECT_F {
+        let r = rect(self.x, f.top, self.w, f.shown);
+        let fill = row_fill(theme::raised(), 0.0);
+        g.fill(r, D2D1_COLOR_F { a: 1.0 - v, ..fill });
+        g.pop_clip();
+        for c in &mut self.cards[f.cards_at..] {
+            c.top = c.top.min(r.bottom);
+            c.bottom = c.bottom.min(r.bottom);
+        }
+        self.y = r.bottom;
+        self.prev = Some((r.bottom, fill));
+        r
+    }
+}
+
 /// A settings row's padding left and right, the corners.
 const ROW_CARD_PAD: f32 = 16.0;
 pub(super) const ROW_CARD_R: f32 = 10.0;
@@ -697,12 +708,12 @@ pub(super) const ROW_CARD_R: f32 = 10.0;
 /// round each row). `lit`: its hover highlight, a step firmer.
 fn row_fill(t: &theme::Theme, lit: f32) -> D2D1_COLOR_F {
     let (fill, fill_lit) = if t.dark { (0.05, 0.085) } else { (0.045, 0.07) };
-    theme::mix(t.sidebar, t.text, fill + (fill_lit - fill) * lit)
+    theme::mix(t.popup, t.text, fill + (fill_lit - fill) * lit)
 }
 
 /// The hairline between two rows of a group.
 fn row_seam(t: &theme::Theme) -> D2D1_COLOR_F {
-    theme::mix(t.sidebar, t.text, 0.11)
+    theme::mix(t.popup, t.text, 0.11)
 }
 
 impl App {
@@ -1430,6 +1441,7 @@ impl App {
             return false;
         }
         moving |= p.step_scroll();
+        moving |= p.kind_folds.iter().any(|e| e.moving(now));
         let open = p.open;
         let (w, h) = self.size_dip();
         let window = rect(0.0, 0.0, w, h);
@@ -1446,8 +1458,8 @@ impl App {
         }
         let t = theme::raised();
         g.push_fade(shown, 0.96 + 0.04 * shown, (card.left + card.right) / 2.0, (card.top + card.bottom) / 2.0);
-        // A step off the page's own colour, not the brighter menu grey.
-        ui::modal_card(g, card, t.sidebar, t.divider);
+        // The dialogs' and command palette's grey (it was the page's cards', darker than every other popup).
+        ui::modal_card(g, card, t.popup, t.divider);
         let side = rect(card.left, card.top, SIDEBAR_W, ch);
         let pane = D2D_RECT_F { left: side.right + 1.0, ..card };
         // The Subtitle styles share the card (a floating panel again, as before 3.1.76.0's
@@ -1655,7 +1667,7 @@ impl App {
             let max = (used - p.view_h).max(0.0);
             let above = (p.pos / 24.0).clamp(0.0, 1.0);
             let below = ((max - p.pos) / 24.0).clamp(0.0, 1.0);
-            let shade = |a: f32| gfx::rgba(t.sidebar, a * 0.92);
+            let shade = |a: f32| gfx::rgba(t.popup, a * 0.92);
             const SHADE_H: f32 = 36.0;
             let (l, w) = (pane.left, pane.right - pane.left - 10.0);
             if above > 0.0 {
@@ -1682,11 +1694,6 @@ impl App {
     }
 
     fn page_general(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
-        // What most people open Settings for, on a card of its own at the top (the settings redesign).
-        rows.keys("default app open with photos viewer");
-        let r = rows.feature(g, "Default file viewer", "Open files in Looker when you double-click them in File Explorer");
-        // The page's main button.
-        self.text_button(g, r, "Set as default", Hit::PageLink(link::DEFAULT_APP), ui::Kind::Accent, open);
         // Where windows and tabs open, and what comes back.
         rows.heading(g, "Windows and tabs");
         let folder = self.settings.start_folder.as_ref().filter(|_| self.settings.start_at == settings::StartAt::Folder).map(|f| f.display().to_string());
@@ -1698,6 +1705,12 @@ impl App {
         self.switch(g, r, Setting::RestoreTabs, self.settings.restore_tabs, open);
         let r = rows.switch_row(g, "Remember window size and position", "");
         self.switch(g, r, Setting::Window, self.settings.remember_window, open);
+        rows.heading(g, "Scrolling");
+        for (which, label) in [(0, "Mouse wheel speed"), (1, "Touchpad speed")] {
+            rows.keys("scroll sensitivity faster slower trackpad mouse wheel");
+            let r = rows.row_room(g, label, "", 144.0, 0.0);
+            self.scroll_stepper(g, right_part(r, 120.0, 30.0), which, open);
+        }
         rows.heading(g, "Home and history");
         let r = rows.switch_row(g, "Show recent files on Home", "");
         self.switch(g, r, Setting::Recents, self.settings.recents_enabled, open);
@@ -2210,6 +2223,60 @@ impl App {
             self.settings.wheel_volume = v;
             self.invalidate();
         }
+    }
+
+    fn scroll_speed(&mut self, which: u8) -> &mut u32 {
+        if which == 0 { &mut self.settings.scroll_mouse } else { &mut self.settings.scroll_touchpad }
+    }
+
+    /// How far a wheel message of `delta` scrolls, by the speed set for what sent it: the mouse, or a touchpad. Asked once
+    /// a message, by what scrolls; zooming, volume and stepping through files take the wheel as it comes.
+    pub(super) fn roll(&mut self, delta: f32) -> f32 {
+        let pad = crate::touchpad::sent_wheel(delta, &mut self.pad_scrolled);
+        delta * *self.scroll_speed(pad as u8) as f32 / 100.0
+    }
+
+    /// A scroll speed: − 100% +, in 10 % steps, as the slideshow's stepper.
+    fn scroll_stepper(&mut self, g: &Gfx, b: D2D_RECT_F, which: u8, open: bool) {
+        let v = *self.scroll_speed(which);
+        let can = [v > settings::SCROLL_SPEEDS.0, v < settings::SCROLL_SPEEDS.1];
+        let (minus, plus) = ui::stepper_buttons(b);
+        if open {
+            self.hits.add(Hit::ScrollStep(which, 2), D2D_RECT_F { left: minus.right, right: plus.left, ..b });
+        }
+        let mut hot = [0.0; 2];
+        for (k, r) in [(0usize, minus), (1, plus)] {
+            let id = Hit::ScrollStep(which, k as u8);
+            if open && can[k] {
+                self.hits.add(id, r);
+            }
+            hot[k] = self.state(id, open && can[k]).hover;
+        }
+        ui::stepper(g, b, &format!("{v}%"), can, hot);
+    }
+
+    fn set_scroll_speed(&mut self, which: u8, v: i32) {
+        let (lo, hi, _) = settings::SCROLL_SPEEDS;
+        *self.scroll_speed(which) = v.clamp(lo as i32, hi as i32) as u32;
+        self.invalidate();
+    }
+
+    /// A scroll speed's − (0) or +.
+    pub(super) fn scroll_speed_step(&mut self, which: u8, k: u8) {
+        let step = settings::SCROLL_SPEEDS.2 as i32;
+        let v = *self.scroll_speed(which) as i32;
+        self.set_scroll_speed(which, v + if k == 0 { -step } else { step });
+        settings::save(&self.settings);
+    }
+
+    pub(super) fn scroll_drag_start(&mut self, which: u8, x: f32) {
+        self.scroll_step_drag = Some((which, x, *self.scroll_speed(which)));
+    }
+
+    /// Its number dragged to `x`: a step for every 6 DIPs from where the press began.
+    pub(super) fn scroll_drag_to(&mut self, x: f32) {
+        let Some((which, x0, v0)) = self.scroll_step_drag else { return };
+        self.set_scroll_speed(which, v0 as i32 + ((x - x0) / 6.0).round() as i32 * settings::SCROLL_SPEEDS.2 as i32);
     }
 
     /// The interface size: − 100% +, in 5 % steps, as the text size's stepper.
