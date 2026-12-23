@@ -1,3 +1,7 @@
+4.0.15.0 2026-12-23
+- Submenus fade out fully when they close. They used to be cut off partway.
+- Various bug fixes.
+
 4.0.14.0 2026-12-23
 - Folder sizes are now off by default on HDDs. You can turn them on in Settings > Explorer.
 

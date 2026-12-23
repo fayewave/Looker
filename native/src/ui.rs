@@ -1571,8 +1571,8 @@ pub struct Menu<A> {
     pub sub: Option<(usize, Box<Menu<A>>)>,
     /// Closing: when, and how far open it was then (it shrinks back from there, the opening played backwards).
     closing: Option<(Instant, f32)>,
-    /// The submenu that closed last, drawn while it fades out.
-    sub_out: Option<Box<Menu<A>>>,
+    /// Submenus closing, drawn while they fade out (several when the pointer runs down rows that have them).
+    sub_out: Vec<Box<Menu<A>>>,
     /// Taller than the window: how tall it's drawn, and how far its rows are scrolled (the wheel, the keyboard's
     /// cursor). Windows' own rows (`shellmenu`) made the explorer's menus that long.
     max_h: Option<f32>,
@@ -1637,7 +1637,7 @@ impl<A: Copy> Menu<A> {
     }
 
     fn make(entries: Vec<Entry<A>>, x: f32, y: f32, width: f32, origin: (f32, f32)) -> Menu<A> {
-        Menu { entries, x, y, width, cursor: None, origin, opened: Instant::now(), sub: None, closing: None, sub_out: None, max_h: None, most: f32::INFINITY, scroll: 0.0, scroll_from: 0.0, scroll_at: None, grab: None, bar_lit: 0.0 }
+        Menu { entries, x, y, width, cursor: None, origin, opened: Instant::now(), sub: None, closing: None, sub_out: Vec::new(), max_h: None, most: f32::INFINITY, scroll: 0.0, scroll_from: 0.0, scroll_at: None, grab: None, bar_lit: 0.0 }
     }
 
     /// Caps it at `room` tall (scrolling the rest).
@@ -1830,7 +1830,8 @@ impl<A: Copy> Menu<A> {
     pub fn close_sub(&mut self) {
         if let Some((_, mut s)) = self.sub.take() {
             s.close();
-            self.sub_out = Some(s);
+            self.sub_out.retain(|o| !o.gone());
+            self.sub_out.push(s);
         }
     }
 
@@ -1876,7 +1877,7 @@ impl<A: Copy> Menu<A> {
 
     /// Done closing: nothing left to draw.
     pub fn gone(&self) -> bool {
-        self.closing.is_some_and(|(at, _)| motion::popup(at) >= 1.0) && self.sub_out.as_ref().is_none_or(|s| s.gone())
+        self.closing.is_some_and(|(at, _)| motion::popup(at) >= 1.0) && self.sub_out.iter().all(|s| s.gone())
     }
 
     /// How open it is, 0 to 1: opening, or closing back down.
@@ -1947,13 +1948,24 @@ impl<A: Copy> Menu<A> {
         rect(self.x, self.y, self.width, self.height())
     }
 
+    /// Everything of it that's drawn: the menu, its open submenu and those still fading out.
+    pub fn drawn_bounds(&self) -> D2D_RECT_F {
+        let subs = self.sub.iter().map(|(_, s)| s).chain(self.sub_out.iter().filter(|s| !s.gone()));
+        subs.map(|s| s.drawn_bounds()).fold(self.bounds(), |a, b| D2D_RECT_F {
+            left: a.left.min(b.left),
+            top: a.top.min(b.top),
+            right: a.right.max(b.right),
+            bottom: a.bottom.max(b.bottom),
+        })
+    }
+
     /// Still opening or closing (or a submenu is): draw again next frame.
     pub fn moving(&self) -> bool {
         let own = match self.closing {
             Some((at, _)) => motion::popup(at) < 1.0,
             None => motion::popup(self.opened) < 1.0,
         };
-        own || self.scroll_moving() || self.entries.iter().any(|e| matches!(e, Entry::Loading)) || self.sub.as_ref().is_some_and(|(_, s)| s.moving()) || self.sub_out.as_ref().is_some_and(|s| s.moving())
+        own || self.scroll_moving() || self.entries.iter().any(|e| matches!(e, Entry::Loading)) || self.sub.as_ref().is_some_and(|(_, s)| s.moving()) || self.sub_out.iter().any(|s| s.moving())
     }
 
     /// Item rects, by entry index.
@@ -2090,7 +2102,7 @@ impl<A: Copy> Menu<A> {
 
     /// `draw`, with `field` drawing a search box row's text (its rect given), inside the menu's fade.
     pub fn draw_with(&self, g: &Gfx, hover: Option<usize>, swatch: Option<(usize, usize)>, field: &dyn Fn(&Gfx, D2D_RECT_F)) {
-        if let Some(s) = self.sub_out.as_ref().filter(|s| !s.gone()) {
+        for s in self.sub_out.iter().filter(|s| !s.gone()) {
             s.draw(g, None, None);
         }
         let e = self.openness();

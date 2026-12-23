@@ -1870,7 +1870,9 @@ impl App {
         self.switch(g, r, Setting::CleanClick, self.settings.click_hides_ui, open);
         if self.settings.click_hides_ui {
             rows.keys("window buttons minimize maximize title bar interface click photo");
+            rows.inset = SUB_INSET;
             let r = rows.switch_row(g, "Also hide minimise, maximise and close", "");
+            rows.inset = 0.0;
             self.switch(g, r, Setting::CleanCaptions, self.settings.clean_hides_captions, open);
         }
         rows.keys("slideshow seconds interval delay");

@@ -1976,13 +1976,10 @@ impl App {
         };
         let mut area = None;
         for m in &self.menus_out {
-            area = union(area, m.bounds());
+            area = union(area, m.drawn_bounds());
         }
         if let Some((_, m)) = &self.menu {
-            area = union(area, m.bounds());
-            if let Some((_, s)) = &m.sub {
-                area = union(area, s.bounds());
-            }
+            area = union(area, m.drawn_bounds());
         }
         let hover = hovered.filter(|&i| i < ui::MENU_SUB);
         let sub_hover = hovered.filter(|&i| i >= ui::MENU_SUB).map(|i| i - ui::MENU_SUB);

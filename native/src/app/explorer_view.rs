@@ -226,6 +226,14 @@ pub(super) const NAME_MIN: f32 = 160.0;
 /// their glyph, the tooltip says what).
 pub(super) const COMMANDS: [(u16, &str); 7] = [(0xE710, "New"), (0xE8C6, ""), (0xE8C8, ""), (0xE77F, ""), (0xE8AC, ""), (0xE72D, ""), (0xE74D, "")];
 
+/// The room at a labelled command's right for its arrow.
+const CMD_ARROW: f32 = 24.0;
+
+/// How wide a command's button is: a labelled one (New) has its label from 28 in, then the arrow.
+fn cmd_w(g: &Gfx, label: &str) -> f32 {
+    if label.is_empty() { NAV } else { 28.0 + g.measure(&wide(label), &g.fonts.body).ceil() + CMD_ARROW }
+}
+
 impl App {
     /// Every column, in the user's order, Name taking what the others leave. Once that would leave Name under
     /// `NAME_MIN`, all of them (Name at `NAME_MIN`) scale down together to fit `avail`, however narrow: none is
@@ -675,8 +683,7 @@ impl App {
         // `FILTER_MIN`, then shrinks into a square with the magnifier alone, eased both ways (`Hit::FilterOpen`);
         // in use there, it opens leftwards over the command bar, which fades under it.
         let right_buttons = if self.view_only { 2.0 } else { 3.0 };
-        let cmd_w = |label: &str| if label.is_empty() { NAV } else { 22.0 + g.measure(&wide(label), &g.fonts.body) + 24.0 };
-        let all_cmds: f32 = COMMANDS.iter().map(|&(_, l)| cmd_w(l) + 2.0).sum::<f32>() + 8.0;
+        let all_cmds: f32 = COMMANDS.iter().map(|&(_, l)| cmd_w(g, l) + 2.0).sum::<f32>() + 8.0;
         let bar_natural = BAR_PAD + all_cmds + 8.0 + (NAV + 2.0) * right_buttons - 2.0 + BAR_PAD;
         let room = row_r - (row_l + bar_natural) - FILTER_GAP;
         let in_use = self.explorer.field == Some(EField::Filter) || !self.explorer.filter.edit.units().is_empty();
@@ -736,7 +743,7 @@ impl App {
         g.push_clip(cmd_bar);
         for (i, &(glyph, label)) in COMMANDS.iter().enumerate() {
             let i = i as u8;
-            let w = if label.is_empty() { NAV } else { 22.0 + g.measure(&wide(label), &g.fonts.body) + 24.0 };
+            let w = cmd_w(g, label);
             if cx + w > limit {
                 break;
             }
@@ -750,8 +757,9 @@ impl App {
                 let st = self.state(id, enabled);
                 let fg = ui::button_frame(g, r, if new_open { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
                 g.text(&[glyph], &g.fonts.body_icons, rect(r.left + 6.0, r.top, 18.0, NAV), fg, Align::Center);
-                g.text(&wide(label), &g.fonts.body, rect(r.left + 28.0, r.top, w - 28.0 - 18.0, NAV), fg, Align::Left);
-                g.text(&[0xE70D], &g.fonts.caption_icons, rect(r.right - 18.0, r.top, 14.0, NAV), fg, Align::Center);
+                g.text(&wide(label), &g.fonts.body, rect(r.left + 28.0, r.top, w - 28.0 - CMD_ARROW, NAV), fg, Align::Left);
+                // As far from the label as the plus is, and from the button's right edge as the plus is from its left.
+                g.text(&[0xE70D], &g.fonts.caption_icons, rect(r.right - 20.0, r.top, 14.0, NAV), fg, Align::Center);
             }
             cx += w + 2.0;
             // A divider after New, as Explorer's.
