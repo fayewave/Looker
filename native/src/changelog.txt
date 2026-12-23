@@ -1,3 +1,11 @@
+4.0.29.0 2026-12-23
+- The search box now fills the rest of the command bar.
+- The New button has its name and arrow back.
+- When the Inspector is on the left or right, its background and edge fade out below the command bar.
+- In Details view you can close the Name column, and its heading now lines up with the file icons.
+- Right-click menus resize from the end furthest from where you clicked.
+- Various bug fixes.
+
 4.0.28.0 2026-12-23
 - The folder options button is gone, and what was in it is now in Sort and View.
 - Sort has folders first, files first or both mixed, and Group by.

@@ -841,9 +841,10 @@ impl App {
         (crate::explorer::norm(&s.path) != crate::explorer::norm(&key)).then(|| crate::explorer::Place::Folder(s.path.clone()).name())
     }
 
-    /// The place showing has a view of its own (or a parent's) that isn't the default: View's dot.
+    /// The place showing has a view of its own (or a parent's) that looks different from the default: View's dot.
     pub(super) fn own_view(&self) -> bool {
-        self.view_entry().is_some_and(|i| self.settings.views[i].view != self.settings.default_view())
+        let Some(place) = self.view_place() else { return false };
+        self.view_entry().is_some_and(|i| !self.settings.views[i].view.looks_like(&self.default_view_for(&place)))
     }
 
     /// View's tooltip: the view, and why this folder's isn't like the rest.
@@ -915,8 +916,6 @@ impl App {
         e.push(Entry::Separator);
         let (label, glyph) = Layout::Columns.label();
         e.push(ticked(Action::Layout(Layout::Columns), glyph, label, l == Layout::Columns));
-        e.push(Entry::Separator);
-        e.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::Layout(l), glyph: None, label: "Ctrl+wheel: smaller or bigger".into(), accel: None, check: None, enabled: false, current: false }));
         e.push(Entry::Separator);
         e.push(Entry::Heading("Show".into()));
         let v = &self.explorer.look;
@@ -1013,7 +1012,7 @@ impl App {
             item(Action::ColShift(false), 0xE76B, "Shift column left", None, idx > 0),
             item(Action::ColShift(true), 0xE76C, "Shift column right", None, idx + 1 < cols.len()),
             item(Action::ColFit, 0xF808, "Size column to fit", Some("Double-click edge"), c != ColKind::Name),
-            item(Action::ColClose, 0xE711, "Close column", Some("Middle-click"), c != ColKind::Name),
+            item(Action::ColClose, 0xE711, "Close column", Some("Middle-click"), cols.len() > 1),
             Entry::Separator,
             item(Action::ColFitAll, 0xF808, "Size all columns to fit", None, true),
             item(Action::ColRestore, 0xE7A7, "Restore default columns", None, true),
@@ -1025,7 +1024,7 @@ impl App {
             for &k in kinds {
                 let shown = cols.iter().any(|(s, _)| *s == k);
                 any |= shown;
-                sub.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::ColToggle(k), glyph: None, label: k.label().into(), accel: None, check: Some(shown), enabled: k != ColKind::Name, current: false }));
+                sub.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::ColToggle(k), glyph: None, label: k.label().into(), accel: None, check: Some(shown), enabled: !shown || cols.len() > 1, current: false }));
             }
             let e_sub = &mut sub;
             // VEIL Transient's Date and Time options, under its columns: how the dates read.

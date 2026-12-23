@@ -2379,20 +2379,23 @@ impl App {
     pub(super) fn view_for(&self, place: &Place) -> explorer::View {
         match explorer::saved_for(&self.settings.views, &explorer::view_key(place)) {
             Some(i) => self.settings.views[i].view.clone(),
-            None => {
-                let mut v = self.settings.default_view();
-                // Search results show the folder each is in.
-                if matches!(place, Place::Search(..)) && !v.columns.iter().any(|(c, _)| *c == ColKind::Parent) {
-                    v.columns.insert(1.min(v.columns.len()), (ColKind::Parent, 160.0));
-                }
-                // The Recycle Bin shows where each item came from (its Original location), as Explorer's does.
-                if *place == Place::RecycleBin && !v.columns.iter().any(|(c, _)| *c == ColKind::Parent) {
-                    let at = v.columns.iter().position(|(c, _)| *c == ColKind::Modified).map_or(v.columns.len(), |i| i + 1);
-                    v.columns.insert(at, (ColKind::Parent, 200.0));
-                }
-                v
-            }
+            None => self.default_view_for(place),
         }
+    }
+
+    /// The view a place without one of its own shows: the default, with a column more where the place needs it.
+    pub(super) fn default_view_for(&self, place: &Place) -> explorer::View {
+        let mut v = self.settings.default_view();
+        // Search results show the folder each is in.
+        if matches!(place, Place::Search(..)) && !v.columns.iter().any(|(c, _)| *c == ColKind::Parent) {
+            v.columns.insert(1.min(v.columns.len()), (ColKind::Parent, 160.0));
+        }
+        // The Recycle Bin shows where each item came from (its Original location), as Explorer's does.
+        if *place == Place::RecycleBin && !v.columns.iter().any(|(c, _)| *c == ColKind::Parent) {
+            let at = v.columns.iter().position(|(c, _)| *c == ColKind::Modified).map_or(v.columns.len(), |i| i + 1);
+            v.columns.insert(at, (ColKind::Parent, 200.0));
+        }
+        v
     }
 
     /// Takes on a view for the place about to list (a column sort on a column it doesn't show goes).
@@ -2430,7 +2433,19 @@ impl App {
     pub(super) fn save_view_for(&mut self, place: &Place, v: explorer::View) {
         let key = explorer::view_key(place);
         let k = explorer::norm(&key);
+        let default = self.default_view_for(place);
         let views = &mut self.settings.views;
+        // Changed back to the default by hand: it needs no view of its own any more, unless a parent's would cover it then.
+        if v.looks_like(&default) && v.same_widths(&default) {
+            if let Some(i) = views.iter().position(|s| explorer::norm(&s.path) == k && s.scope == explorer::Scope::Folder) {
+                let own = views.remove(i);
+                if explorer::saved_for(views, &key).is_none() {
+                    settings::save(&self.settings);
+                    return;
+                }
+                views.insert(i, own);
+            }
+        }
         match views.iter().position(|s| explorer::norm(&s.path) == k) {
             Some(i) if views[i].scope != explorer::Scope::Off => views[i].view = v,
             Some(i) => views[i] = explorer::SavedView { path: key, scope: explorer::Scope::Folder, view: v },
@@ -4640,8 +4655,9 @@ impl App {
         }
     }
 
+    /// Any column but the only one left (its header has the menu that brings the others back).
     pub(super) fn col_close(&mut self, idx: usize) {
-        if self.explorer.look.columns.get(idx).is_some_and(|(c, _)| *c != ColKind::Name) {
+        if self.explorer.look.columns.len() > 1 && idx < self.explorer.look.columns.len() {
             let (c, _) = self.explorer.look.columns.remove(idx);
             self.animate_columns();
             if self.explorer.look.xsort.is_some_and(|(k, _)| k == c) {
@@ -4671,12 +4687,13 @@ impl App {
         self.save_columns();
     }
 
-    /// A column ticked in the header menu: shown at the end, or taken off.
+    /// A column ticked in the header menu: shown at the end (Name at the front), or taken off.
     pub(super) fn col_toggle(&mut self, c: ColKind) {
         match self.explorer.look.columns.iter().position(|(k, _)| *k == c) {
             Some(i) => self.col_close(i),
             None => {
-                self.explorer.look.columns.push((c, c.default_width()));
+                let at = if c == ColKind::Name { 0 } else { self.explorer.look.columns.len() };
+                self.explorer.look.columns.insert(at, (c, c.default_width()));
                 self.animate_columns();
                 self.save_columns();
                 // A date column comes in fitted to its format and the folder.

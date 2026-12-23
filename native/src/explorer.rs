@@ -715,7 +715,7 @@ impl ColKind {
         cols.iter().map(|(c, w)| format!("{}:{}", c.key(), w.round())).collect::<Vec<_>>().join(",")
     }
 
-    /// The settings' column list; Name is put back at the front if it went missing.
+    /// The settings' column list (Name can be left out); just Name if there's nothing in it.
     pub fn parse_list(s: &str) -> Vec<(ColKind, f32)> {
         let mut out: Vec<(ColKind, f32)> = Vec::new();
         for part in s.split(',') {
@@ -727,8 +727,8 @@ impl ColKind {
                 }
             }
         }
-        if out.iter().all(|(c, _)| *c != ColKind::Name) {
-            out.insert(0, (ColKind::Name, 0.0));
+        if out.is_empty() {
+            out.push((ColKind::Name, 0.0));
         }
         out
     }
@@ -955,6 +955,30 @@ pub struct View {
     pub column_w: f32,
     /// The floating counts bar at the list's foot (the folder's, as the rest; it was every folder's).
     pub status_bar: bool,
+}
+
+impl View {
+    /// Shows a folder just as `o` does: how wide the columns are aside, and the sort under a column's own (`xsort`).
+    pub fn looks_like(&self, o: &View) -> bool {
+        let kinds = |v: &View| v.columns.iter().map(|c| c.0).collect::<Vec<_>>();
+        self.group == o.group
+            && self.subfolders == o.subfolders
+            && self.other_files == o.other_files
+            && self.height == o.height
+            && kinds(self) == kinds(o)
+            && self.xsort == o.xsort
+            && (self.xsort.is_some() || self.sort == o.sort)
+            && self.by == o.by
+            && self.layout == o.layout
+            && self.status_bar == o.status_bar
+    }
+
+    /// Its columns are as wide as `o`'s too. A date column at the stock width is as wide as its date format needs once a
+    /// folder opens (app/explorer.rs `adopt_view`), so it counts as that.
+    pub fn same_widths(&self, o: &View) -> bool {
+        let w = |&(c, w): &(ColKind, f32)| if c.is_date() && w == DATE_W_STOCK { date_width() } else { w };
+        self.column_w == o.column_w && self.columns.len() == o.columns.len() && self.columns.iter().zip(&o.columns).all(|(a, b)| (w(a) - w(b)).abs() < 0.5)
+    }
 }
 
 pub const HEIGHT_MAX: u8 = 4;
@@ -2468,6 +2492,27 @@ fn changed_folders(buf: &[u64], got: usize) -> Vec<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn back_to_the_default_look() {
+        let d = View::default();
+        let mut v = d.clone();
+        assert!(v.looks_like(&d) && v.same_widths(&d));
+        // Wider columns alone don't make it another view.
+        v.columns.last_mut().unwrap().1 += 40.0;
+        assert!(v.looks_like(&d) && !v.same_widths(&d));
+        v.layout = Layout::Tiles;
+        assert!(!v.looks_like(&d));
+        v.layout = d.layout;
+        assert!(v.looks_like(&d));
+        v.sort.descending = !v.sort.descending;
+        assert!(!v.looks_like(&d));
+        // Both sorted by a column of the list's own: the sort under it doesn't show.
+        v.xsort = Some((ColKind::Type, false));
+        let mut o = d.clone();
+        o.xsort = v.xsort;
+        assert!(v.looks_like(&o) && !v.looks_like(&d));
+    }
+
     /// "a" at depth 0, " b" at depth 1 (a space each), folders ending in "/".
     fn nested(rows: &[&str]) -> Vec<Row> {
         rows.iter()
@@ -2768,7 +2813,8 @@ mod tests {
     fn columns_round_trip() {
         let cols = vec![(ColKind::Size, 90.0), (ColKind::Name, 0.0), (ColKind::Taken, 140.0)];
         assert_eq!(ColKind::parse_list(&ColKind::format(&cols)), cols);
-        assert_eq!(ColKind::parse_list("size:90,bogus:5,size:4"), vec![(ColKind::Name, 0.0), (ColKind::Size, 90.0)]);
+        assert_eq!(ColKind::parse_list("size:90,bogus:5,size:4"), vec![(ColKind::Size, 90.0)]);
+        assert_eq!(ColKind::parse_list("bogus:5"), vec![(ColKind::Name, 0.0)]);
         assert_eq!(ColKind::parse_list(&ColKind::format(&ColKind::defaults())), ColKind::defaults());
     }
 

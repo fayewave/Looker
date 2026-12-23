@@ -3096,6 +3096,38 @@ impl Gfx {
         }
     }
 
+    /// Draws what follows fading in from nothing at `r`'s top to all there `h` down. Pair with `pop_top_fade` when true.
+    pub fn push_top_fade(&self, r: D2D_RECT_F, h: f32) -> bool {
+        unsafe {
+            let stops: Vec<D2D1_GRADIENT_STOP> = [0.0f32, 0.25, 0.5, 0.75, 1.0].iter().map(|&k| D2D1_GRADIENT_STOP { position: k, color: rgba(0, k * k * (3.0 - 2.0 * k)) }).collect();
+            let Some(coll) = self.gradient(&stops) else { return false };
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: windows_numerics::Vector2 { X: r.left, Y: r.top },
+                endPoint: windows_numerics::Vector2 { X: r.left, Y: r.top + h },
+            };
+            let Ok(b) = self.dev.dc.CreateLinearGradientBrush(&props, None, &coll) else { return false };
+            let Ok(b) = b.cast::<ID2D1Brush>() else { return false };
+            let mut params = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: r,
+                geometricMask: std::mem::ManuallyDrop::new(None),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: windows_numerics::Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: std::mem::ManuallyDrop::new(Some(b)),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            self.dev.dc.PushLayer(&params, None);
+            std::mem::ManuallyDrop::drop(&mut params.opacityBrush);
+            self.layers.set(self.layers.get() + 1);
+        }
+        true
+    }
+
+    pub fn pop_top_fade(&self) {
+        unsafe { self.dev.dc.PopLayer() };
+        self.layers.set(self.layers.get().saturating_sub(1));
+    }
+
     pub fn pop_fade(&self) {
         let Some(Some(prev)) = self.fade_stack.borrow_mut().pop() else { return };
         unsafe {

@@ -1604,6 +1604,9 @@ pub struct Menu<A> {
     span: (f32, f32),
     /// Its top and bottom edges drag: a right-click menu and its submenus, never a drop-down.
     sizable: bool,
+    /// Which of them does: the one away from where the menu was opened, its top (true) when it goes up from there, else its
+    /// bottom.
+    top_drags: bool,
     /// How lit its bottom and top edges are drawn (`Fades::hover`'s, from the owner; by `top as usize`).
     pub edge_lit: [f32; 2],
     /// All its rows, for a right-click menu with a search box (app/menusearch.rs): `entries` are the box and what it finds.
@@ -1687,7 +1690,7 @@ impl<A: Copy> Menu<A> {
     }
 
     fn make(entries: Vec<Entry<A>>, x: f32, y: f32, width: f32, origin: (f32, f32)) -> Menu<A> {
-        Menu { entries, x, y, width, cursor: None, origin, opened: Instant::now(), sub: None, closing: None, sub_out: Vec::new(), max_h: None, most: f32::INFINITY, resize: None, edge_at: None, settle: None, arrived: None, span: (0.0, 0.0), sizable: true, edge_lit: [0.0; 2], all: None, still: None, scroll: 0.0, scroll_from: 0.0, scroll_at: None, grab: None, bar_lit: 0.0 }
+        Menu { entries, x, y, width, cursor: None, origin, opened: Instant::now(), sub: None, closing: None, sub_out: Vec::new(), max_h: None, most: f32::INFINITY, resize: None, edge_at: None, settle: None, arrived: None, span: (0.0, 0.0), sizable: true, top_drags: false, edge_lit: [0.0; 2], all: None, still: None, scroll: 0.0, scroll_from: 0.0, scroll_at: None, grab: None, bar_lit: 0.0 }
     }
 
     /// Caps it at `room` (scrolling the rest).
@@ -1695,7 +1698,12 @@ impl<A: Copy> Menu<A> {
         self.most = room.most;
         self.max_h = (Self::height_of(&self.entries) > room.height()).then_some(room.height());
         self.scroll = self.scroll.clamp(0.0, self.max_scroll());
+        self.pick_edge();
         self
+    }
+
+    fn pick_edge(&mut self) {
+        self.top_drags = self.origin.1 - self.y > self.full_bottom() - self.origin.1;
     }
 
     fn max_scroll(&self) -> f32 {
@@ -1775,11 +1783,11 @@ impl<A: Copy> Menu<A> {
         self.bar_held() || self.edge_held() || self.sub.as_ref().is_some_and(|(_, s)| s.held())
     }
 
-    /// Where its top or bottom edge takes the pointer, to be dragged; None for a drop-down, or a menu too short to be made
-    /// shorter.
+    /// Where its top or bottom edge takes the pointer, to be dragged; None for a drop-down, the edge by where it was
+    /// opened, or a menu too short to be made shorter.
     pub fn edge_rect(&self, top: bool) -> Option<D2D_RECT_F> {
         let b = self.bounds();
-        (self.sizable && Self::height_of(&self.entries) > menu_least()).then_some(if top {
+        (self.sizable && top == self.top_drags && Self::height_of(&self.entries) > menu_least()).then_some(if top {
             D2D_RECT_F { top: b.top - MENU_EDGE_OUT, bottom: b.top + MENU_EDGE_IN[0], ..b }
         } else {
             D2D_RECT_F { top: b.bottom - MENU_EDGE_IN[1], bottom: b.bottom + MENU_EDGE_OUT, ..b }
@@ -2033,6 +2041,9 @@ impl<A: Copy> Menu<A> {
         } else {
             self.set_height(want);
             self.y = (bounds.bottom - 4.0 - want).max(bounds.top + 4.0);
+        }
+        if !self.edge_held() {
+            self.pick_edge();
         }
         self.cursor = self.cursor.filter(|&c| c < self.entries.len());
     }
@@ -2732,6 +2743,10 @@ mod tests {
         // A drop-down has no edges to drag, and isn't as tall as the right-click menus were made.
         let (mut m, room) = menu_of(60, 300.0);
         assert!(m.edge_rect(false).is_some() && m.room(room).height() == 300.0);
+        assert!(m.edge_rect(true).is_none(), "it goes down from the click: only its bottom drags");
+        let rows = (0..60).map(|i| Entry::Item(MenuItem { action: i as u8, glyph: None, label: "Row".into(), accel: None, check: None, enabled: true, current: false, tint: None, icon: None })).collect();
+        let up = Menu::open(rows, 10.0, 990.0, room);
+        assert!(up.edge_rect(true).is_some() && up.edge_rect(false).is_none(), "and up from it, only its top");
         m.sizable = false;
         assert!(m.edge_rect(false).is_none() && m.edge_rect(true).is_none() && m.room(room).height() == menu_h());
     }

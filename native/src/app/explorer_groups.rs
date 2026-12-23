@@ -163,10 +163,9 @@ impl App {
 
     /// The top of the list's own menu, as File Explorer's (the command palette lists them too).
     pub(super) fn arrange_entries(&self) -> Vec<Entry<Action>> {
-        // The View button's, without its heading and its hint.
+        // The View button's, without its heading.
         let mut views = self.layout_entries();
         views.remove(0);
-        views.retain(|e| !matches!(e, Entry::Item(i) if !i.enabled && matches!(i.action, Action::Layout(_))));
         let mut e = vec![
             Entry::Sub(Some(self.explorer.look.layout.label().1), "View".into(), views),
             Entry::Sub(Some(0xE8CB), "Sort by".into(), self.list_sort_entries()),

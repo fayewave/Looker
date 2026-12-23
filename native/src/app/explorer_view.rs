@@ -50,8 +50,9 @@ pub(super) const FILTER_H: f32 = 28.0;
 pub(super) const FILTER_TEXT_X: f32 = 25.0;
 /// The filter box at the command row's right: its width, its narrowest before it shrinks to the magnifier's
 /// square, and the gap between it and the command bar.
-const FILTER_W: f32 = 260.0;
 const FILTER_MIN: f32 = 140.0;
+/// How far down its side the Inspector's edge fades in from the command bar.
+pub(super) const EDGE_FADE: f32 = 72.0;
 const FILTER_GAP: f32 = 8.0;
 
 /// How dark the command row's shadow is (the command bar and the filter box): fainter on the light themes, Paper and
@@ -235,7 +236,7 @@ struct ColDraw {
 pub(super) const NAME_MIN: f32 = 160.0;
 
 /// The command row's buttons (`Hit::ExplorerCommand` by place): New (opens a menu), Cut, Copy, Paste, Rename, Share,
-/// Delete. Icons alone, the tooltip says what (New too, without its name, arrow and divider).
+/// Delete. New has its name and an arrow, the rest are icons alone, the tooltip says what.
 pub(super) const COMMANDS: [u16; 7] = [0xE710, 0xE8C6, 0xE8C8, 0xE77F, 0xE8AC, 0xE72D, 0xE74D];
 
 /// The room at a labelled command's right for its arrow.
@@ -417,16 +418,26 @@ impl App {
                 ui::glass_card(g, frame);
                 g.pop_clip();
             }
-            // Each band's outline: along its top, and its edge by the list (its other sides are the sidebar's edge,
-            // the splitter or the window's).
+            // Each band's outline: its edge by the list, and above or below it along its top (its other sides are the
+            // sidebar's edge, the splitter or the window's). Beside the list it has no line under the command bar, and its
+            // edge fades out on the way up to it.
             let t = theme::t();
             for (side, b) in &bands {
-                crate::ui::hairline_h(g, b.left, b.top - g.px(), b.right - b.left, t.divider);
                 match side {
-                    InspectorSide::Auto | InspectorSide::Bottom => {}
-                    InspectorSide::Top => crate::ui::hairline_h(g, b.left, b.bottom, b.right - b.left, t.divider),
-                    InspectorSide::Left => crate::ui::hairline(g, rect(b.right, b.top, g.px(), b.bottom - b.top), t.divider),
-                    InspectorSide::Right => crate::ui::hairline(g, rect(b.left - g.px(), b.top, g.px(), b.bottom - b.top), t.divider),
+                    InspectorSide::Auto | InspectorSide::Bottom => crate::ui::hairline_h(g, b.left, b.top - g.px(), b.right - b.left, t.divider),
+                    InspectorSide::Top => {
+                        crate::ui::hairline_h(g, b.left, b.top - g.px(), b.right - b.left, t.divider);
+                        crate::ui::hairline_h(g, b.left, b.bottom, b.right - b.left, t.divider);
+                    }
+                    InspectorSide::Left | InspectorSide::Right => {
+                        let x = if *side == InspectorSide::Left { b.right } else { b.left - g.px() };
+                        let line = rect(x, b.top, g.px(), b.bottom - b.top);
+                        let mid = (b.top + EDGE_FADE).min(b.bottom);
+                        // From the list's own surface, so it's see-through over Acrylic all the way as that is.
+                        let from = if theme::glass() { crate::gfx::rgba(t.pane, theme::glass_pane()) } else { rgb(t.pane) };
+                        g.copy_blend(|| g.fill_vgradient(D2D_RECT_F { bottom: mid, ..line }, &[(0.0, from), (1.0, ui::glass_line(t.divider))]));
+                        crate::ui::hairline(g, D2D_RECT_F { top: mid, ..line }, t.divider);
+                    }
                 }
             }
         }
@@ -798,8 +809,9 @@ impl App {
         // with the bar, the text box being the whole box. The command bar keeps its room first, Sort's and View's names
         // too (they went before the box had narrowed at all): the box narrows to `FILTER_MIN`, then
         // shrinks into a square with the magnifier alone, eased both ways (`Hit::FilterOpen`), and only then does the
-        // bar give anything up; in use there, it opens leftwards over the command bar, which fades under it.
-        let all_cmds: f32 = COMMANDS.len() as f32 * (NAV + 2.0);
+        // bar give anything up; in use there, it opens leftwards over the command bar, which fades under it. With room to
+        // spare the box has all of it, the bars being no wider than their buttons.
+        let all_cmds: f32 = cmd_w(g, "New") + 2.0 + (COMMANDS.len() - 1) as f32 * (NAV + 2.0);
         let named = cmd_w(g, self.list_sort_label()) + cmd_w(g, "View");
         let bar_natural = (2.0 * BAR_PAD + all_cmds - 2.0 + FILTER_GAP + 2.0 * BAR_PAD + named + 2.0).ceil();
         let room = row_r - (row_l + bar_natural) - FILTER_GAP;
@@ -808,7 +820,7 @@ impl App {
         let open = self.fades.get(Hit::FilterOpen, !narrow || in_use);
         // Shrinking, from the width it was open at (it would jump down to what's left beside the bar).
         let open_w = if !narrow {
-            room.min(FILTER_W)
+            room
         } else if in_use {
             row_r - row_l
         } else {
@@ -857,26 +869,35 @@ impl App {
         } else {
             (DROP_W, DROP_W)
         };
+        // Then New's, so the other commands keep their places longest.
+        let new_named = cmd_w(g, "New");
+        let new_w = if spare >= 2.0 * DROP_W { new_named } else { DROP_W };
         // Beside one command at least; a very narrow pane's gives up Sort.
-        let most = room - (2.0 * BAR_PAD + NAV) - FILTER_GAP;
+        let most = room - (2.0 * BAR_PAD + new_w) - FILTER_GAP;
         let sort = 2.0 * BAR_PAD + sort_w + 2.0 + view_w <= most;
         let view_bar_w = 2.0 * BAR_PAD + view_w + if sort { sort_w + 2.0 } else { 0.0 };
         let view_bar = D2D_RECT_F { left: cmd_bar.right - view_bar_w, ..cmd_bar };
         let files_bar = D2D_RECT_F { right: view_bar.left - FILTER_GAP, ..cmd_bar };
-        if files_bar.right - files_bar.left >= 2.0 * BAR_PAD + NAV {
+        if files_bar.right - files_bar.left >= 2.0 * BAR_PAD + new_w {
             self.command_surface(g, files_bar);
             // New (a drop-down), then Cut, Copy, Paste, Rename, Share, Delete, as Explorer's command bar.
             let limit = files_bar.right - BAR_PAD;
             let mut cx = files_bar.left + BAR_PAD;
             let new_open = matches!(self.menu, Some((menus::MenuKind::NewItem, _))) && !self.drawing_other;
             for (i, &glyph) in COMMANDS.iter().enumerate() {
-                if cx + NAV > limit + 0.5 {
+                let w = if i == 0 { new_w } else { NAV };
+                if cx + w > limit + 0.5 {
                     break;
                 }
                 let i = i as u8;
                 let enabled = self.explorer_command_enabled(i);
-                self.nav_button(g, rect(cx, y, NAV, NAV), Hit::ExplorerCommand(i), glyph, enabled, i == 0 && new_open);
-                cx += NAV + 2.0;
+                let (r, id) = (rect(cx, y, w, NAV), Hit::ExplorerCommand(i));
+                if i == 0 {
+                    self.drop_button(g, r, id, glyph, if w > DROP_W { "New" } else { "" }, enabled, new_open);
+                } else {
+                    self.nav_button(g, r, id, glyph, enabled, false);
+                }
+                cx += w + 2.0;
             }
         }
         if view_bar.left < cmd_bar.left {
@@ -981,6 +1002,18 @@ impl App {
         }
     }
 
+    /// The name being changed, in `fr`: no box, the name's own row or cell with the selection and caret in it.
+    fn draw_rename_field(&mut self, g: &Gfx, fr: D2D_RECT_F) {
+        self.hits.add(Hit::ExplorerRename, fr);
+        let focused = self.explorer.field == Some(EField::Rename);
+        if let Some((_, f)) = self.explorer.rename.as_mut() {
+            let caret = f.draw_text(g, fr, theme::t(), focused, None);
+            if focused {
+                self.caret_rect = caret;
+            }
+        }
+    }
+
     /// The headers, the rows and the footer. True while the list scrolls.
     pub(super) fn draw_list(&mut self, g: &Gfx, body: D2D_RECT_F) -> bool {
         let t = theme::t();
@@ -1016,13 +1049,23 @@ impl App {
         // left, the sort arrow at the column's right edge.
         let hover_tint = ui::hover_tint();
         let header_dragging = self.explorer.header_drag.as_ref().is_some_and(|d| d.active);
+        let rh = row_h() * self.explorer.look.height as f32;
+        let (icon_w, icon_h) = if self.explorer.look.height == 1 { (ICON_W, ICON_H) } else { ((rh - 8.0) * 4.0 / 3.0, rh - 8.0) };
+        let tree = self.explorer.tree_on();
         for c in &cols {
             let r = rect(c.x, hy, c.w, HEADER);
             let id = Hit::ColHeader(c.idx as u8);
             if !c.dragged {
                 self.hits.add(id, r);
             }
-            let hb = D2D_RECT_F { left: r.left + 4.0, right: r.right - 4.0, top: r.top + 3.0, bottom: r.bottom - 3.0 };
+            // Name's title starts where the icons of the rows furthest out do, past the room for folders' arrows.
+            let title_x = if c.kind == ColKind::Name {
+                let step = if tree { ARROW_ROOM.min((c.w - icon_w - 50.0).max(0.0)) } else { 0.0 };
+                c.x + 6.0 + step + if self.explorer.look.height == 1 { (icon_w - SHELL_ICON) / 2.0 } else { 0.0 }
+            } else {
+                c.x + 8.0
+            };
+            let hb = D2D_RECT_F { left: title_x - 4.0, right: r.right - 4.0, top: r.top + 3.0, bottom: r.bottom - 3.0 };
             let lit = matches!(self.menu, Some((menus::MenuKind::Columns(i), _)) if i == c.idx);
             let hovered = !c.dragged && !header_dragging && self.hover == Some(id);
             let pressed = !c.dragged && !header_dragging && ((self.pressed == Some(id) && hovered) || lit);
@@ -1050,7 +1093,7 @@ impl App {
                 t.placeholder
             });
             let arrow = if sorted.is_some() { 14.0 } else { 0.0 };
-            let lr = rect(c.x + 8.0, hy, (c.w - 12.0 - arrow).max(0.0), HEADER);
+            let lr = rect(title_x, hy, (c.x + c.w - 4.0 - arrow - title_x).max(0.0), HEADER);
             // The Recycle Bin's columns are named as Explorer's are there.
             let label = match (c.kind, self.explorer.place == Some(Place::RecycleBin)) {
                 (ColKind::Parent, true) => "Original location",
@@ -1076,8 +1119,6 @@ impl App {
         }
 
         // Rows: `rh` tall (the view's Height, in rows), the thumbnail growing with it.
-        let rh = row_h() * self.explorer.look.height as f32;
-        let (icon_w, icon_h) = if self.explorer.look.height == 1 { (ICON_W, ICON_H) } else { ((rh - 8.0) * 4.0 / 3.0, rh - 8.0) };
         // The rows stop 4 short of the scrollbar (it starts 12 in from the card's edge): a picked row's outline ran
         // under it.
         // The rows run on under the floating bar; scrolling counts only what's above it, so the
@@ -1151,13 +1192,13 @@ impl App {
                 cut = Some((bottom, top, if f.closing { None } else { Some(top + f.rows) }));
             }
         }
-        let tree = self.explorer.tree_on();
         // The furthest in any row is: in a narrow Name column every level goes in less, so they still tell apart.
         let deepest = self.explorer.depths.iter().copied().chain(fold.iter().flat_map(|(f, _)| f.ghosts.iter().map(|g| g.1))).max().unwrap_or(0);
         let want = ((icon_w * self.scale() / 64.0).ceil() as u32 * 64).clamp(64, 256);
         // The keyboard's fade: the selection in the accent and the cursor shown only with it (dimmer and hidden without).
         let keys = self.fades.get(Hit::Tab(u8::MAX), self.explorer.focused);
         let target = self.explorer.row_drag.as_ref().filter(|d| d.active).and_then(|d| d.target.clone());
+        let named = cols.iter().any(|c| c.kind == ColKind::Name);
         let lazy_shown = cols.iter().any(|c| c.kind.lazy());
         let mut lazy_wanted = Vec::new();
 
@@ -1336,15 +1377,7 @@ impl App {
                     // As tall as the row, its text exactly where the name was (it jumped right).
                     let left = tx - crate::ui::FIELD_PAD;
                     let fr = rect(left, row.top, (x + w - 4.0 - left).max(40.0), rh);
-                    self.hits.add(Hit::ExplorerRename, fr);
-                    let focused_field = self.explorer.field == Some(EField::Rename);
-                    if let Some((_, f)) = self.explorer.rename.as_mut() {
-                        // No box: the name's own row or cell, with the selection and caret in it.
-                        let caret = f.draw_text(g, fr, theme::t(), focused_field, None);
-                        if focused_field {
-                            self.caret_rect = caret;
-                        }
-                    }
+                    self.draw_rename_field(g, fr);
                 } else {
                     g.text(&wide(&r.name), &g.fonts.body, rect(tx, row.top, (name_right - tx).max(0.0), rh), ink(t.text), Align::Left);
                     // The name's tooltip whether it's cut off or not, the same for every file.
@@ -1352,6 +1385,14 @@ impl App {
                         self.explorer.cell_tips.push((rect(x, row.top, w, rh), r.name.clone()));
                     }
                 }
+            }
+            // Without the Name column: a rename still has its box, over the row, and pointing at a row says its name.
+            if !named && renaming {
+                let fr = rect(row.left + 2.0, row.top, (row.right - row.left - 4.0).min(420.0), rh);
+                ui::surface(g, fr, ui::R_SMALL, rgb(raised.popup), 1.0);
+                self.draw_rename_field(g, fr);
+            } else if !named && hovered {
+                self.explorer.cell_tips.push((row, r.name.clone()));
             }
             if covered.is_some() {
                 g.pop_clip();
