@@ -408,6 +408,7 @@ impl App {
             | Hit::CrumbArea
             | Hit::CrumbPopup
             | Hit::CrumbPopupThumb
+            | Hit::FilterPop
             | Hit::ColEdge(_)
             | Hit::ColumnPane(_)
             | Hit::ColumnEdge(_)
@@ -544,6 +545,7 @@ impl App {
                 }
             }
             Hit::FindOpen(_) => Info::button(inside()),
+            Hit::FilterPopForget(_) => Info::button("Remove from search history"),
             Hit::PageMapPage(i) => Info::button(format!("Page {}", i + 1)),
             Hit::PageLink(_) | Hit::PickerDone | Hit::PickerCancel | Hit::HomeFile | Hit::HomeFolder | Hit::RecentClear | Hit::DefaultHint | Hit::GetExtension | Hit::ArchiveBack | Hit::ArchiveForward | Hit::ArchiveUp | Hit::ArchiveExtractAll | Hit::ArchiveExtractTo | Hit::ArchiveCancel | Hit::AudioClear | Hit::RipCancel | Hit::ExtractCancel | Hit::PasteCancel | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::PathClear | Hit::ExplorerFilterClear | Hit::DialogFieldClear => {
                 let fallback = match h {
@@ -672,7 +674,7 @@ impl App {
                 let detail = inside();
                 Info::item(UIA_ListItemControlTypeId, row.name.clone(), selected).help(detail)
             }
-            Hit::ColumnRow(..) | Hit::ArchiveRow(_) | Hit::CrumbPopupRow(_) => Info::item(UIA_ListItemControlTypeId, inside(), false),
+            Hit::ColumnRow(..) | Hit::ArchiveRow(_) | Hit::CrumbPopupRow(_) | Hit::FilterPopRow(_) => Info::item(UIA_ListItemControlTypeId, inside(), false),
             Hit::Crumb(_) | Hit::ArchiveCrumb(_) => {
                 let t = inside();
                 Info::button(if t.is_empty() { tip(self).map(|t| t.0).unwrap_or_default() } else { t })

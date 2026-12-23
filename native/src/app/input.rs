@@ -832,6 +832,8 @@ impl App {
                             | Hit::CrumbPopupRow(_)
                             | Hit::CrumbPopupUp
                             | Hit::CrumbPopupClose
+                            | Hit::FilterPopRow(_)
+                            | Hit::FilterPopForget(_)
                             | Hit::PathClear,
                         ) => IDC_HAND,
                         _ => IDC_ARROW,
@@ -1164,7 +1166,10 @@ impl App {
                                 }
                             }
                             Some(Hit::ColHeader(c)) => self.header_click(c as usize),
+                            Some(Hit::FilterPopRow(i)) => self.filter_pop_pick(i),
+                            Some(Hit::FilterPopForget(i)) => self.filter_pop_forget(i),
                             Some(Hit::ExplorerFilterClear) => {
+                                self.remember_filter();
                                 self.explorer.filter.edit.clear();
                                 self.explorer_filter_changed();
                             }
@@ -1703,6 +1708,9 @@ impl App {
                     }
                     if matches!(self.hit(x, y), Some(Hit::CrumbPopup | Hit::CrumbPopupRow(_) | Hit::CrumbPopupThumb | Hit::ExplorerPath)) {
                         self.scroll_popup(roll);
+                        return Some(LRESULT(0));
+                    }
+                    if matches!(self.hit(x, y), Some(Hit::FilterPop | Hit::FilterPopRow(_) | Hit::FilterPopForget(_))) {
                         return Some(LRESULT(0));
                     }
                     if matches!(self.hit(x, y), Some(Hit::Sidebar | Hit::SideRow(_) | Hit::SideChevron(_) | Hit::SideHeader(_))) {

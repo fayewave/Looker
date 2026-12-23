@@ -3029,6 +3029,9 @@ impl App {
         if f != EField::Path && self.explorer.fade_path_edit() {
             self.invalidate();
         }
+        if f == EField::Filter {
+            self.filter_pop_reset();
+        }
         self.explorer.field = Some(f);
         self.explorer.focused = true;
         self.set_ime(true);
@@ -3049,7 +3052,10 @@ impl App {
 
     /// The text box lets go of the keys (a rename commits, the path edit closes).
     pub(super) fn explorer_blur_field(&mut self) {
-        if self.explorer.field.take().is_some() {
+        if let Some(f) = self.explorer.field.take() {
+            if f == EField::Filter {
+                self.remember_filter();
+            }
             self.set_ime(false);
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_CARET);
@@ -3073,6 +3079,7 @@ impl App {
 
     /// The filter's text changed: the rows it lets through.
     pub(super) fn explorer_filter_changed(&mut self) {
+        self.filter_pop_reset();
         self.explorer.refilter();
         self.explorer.scroll = 0.0;
         self.explorer.anim = None;
@@ -3302,11 +3309,15 @@ impl App {
     /// Keys while one of the explorer's boxes has them. True when used.
     pub(super) fn explorer_field_key(&mut self, vk: VIRTUAL_KEY, shift: bool, ctrl: bool) -> bool {
         let Some(f) = self.explorer.field else { return false };
+        if f == EField::Filter && self.filter_pop_key(vk) {
+            return true;
+        }
         match (f, vk) {
             (EField::Filter, VK_ESCAPE) => {
                 if self.explorer.filter.edit.units().is_empty() {
                     self.explorer_blur_field();
                 } else {
+                    self.remember_filter();
                     self.explorer.filter.edit.clear();
                     self.explorer_filter_changed();
                 }
@@ -6252,6 +6263,9 @@ impl App {
                     | Hit::ExplorerFilter
                     | Hit::ExplorerFilterClear
                     | Hit::ExplorerFilterMenu
+                    | Hit::FilterPop
+                    | Hit::FilterPopRow(_)
+                    | Hit::FilterPopForget(_)
                     | Hit::ExplorerRename
                     | Hit::Sidebar
                     | Hit::SideRow(_)
@@ -6271,7 +6285,7 @@ impl App {
             _ => None,
         };
         let keep = match self.explorer.field {
-            Some(EField::Filter) => matches!(h, Some(Hit::ExplorerFilter | Hit::ExplorerFilterClear | Hit::ExplorerFilterMenu)),
+            Some(EField::Filter) => matches!(h, Some(Hit::ExplorerFilter | Hit::ExplorerFilterClear | Hit::ExplorerFilterMenu | Hit::FilterPop | Hit::FilterPopRow(_) | Hit::FilterPopForget(_))),
             Some(EField::Rename) => h == Some(Hit::ExplorerRename),
             Some(EField::Path) => matches!(h, Some(Hit::ExplorerPath | Hit::CrumbPopup | Hit::CrumbPopupRow(_) | Hit::CrumbPopupThumb | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::PathClear)),
             None => true,

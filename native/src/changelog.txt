@@ -1,3 +1,8 @@
+4.0.10.0 2026-12-23
+- Clicking a folder's search box shows what you've searched for before, in any folder. Click one to use it again, or its X to remove it from the list.
+- "Clear all search history" in Settings > General clears these searches too.
+- Closing a preview that has another pane below it no longer slides its buttons over that pane's tabs.
+
 4.0.9.0 2026-12-23
 - "Open files in the preview" is gone from Settings. Double-clicking a photo or video in the explorer opens it in a window of its own, unless Default apps says otherwise.
 - Drop-downs set to Looker in Default apps look like the others now.

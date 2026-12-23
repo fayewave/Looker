@@ -1755,7 +1755,7 @@ impl App {
 
     /// Asks before `clear_history`.
     pub(super) fn ask_clear_history(&mut self) {
-        let body = "Clear the folders you've visited, your recent files and your recent command palette picks? This can't be undone.";
+        let body = "Clear your past searches, the folders you've visited, your recent files and your recent command palette picks? This can't be undone.";
         let buttons = vec![ui::DialogButton::serious("Clear", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
         self.open_dialog_ui(actions::DialogKind::ClearHistory, ui::Dialog::new("Clear history".into(), body.into(), buttons, 1, true));
     }
@@ -1771,6 +1771,7 @@ impl App {
     pub(super) fn clear_history(&mut self) {
         self.settings.visited.clear();
         super::palette::clear_recent();
+        super::filterhistory::clear();
         self.clear_recents();
         self.show_toast("History cleared", false);
     }

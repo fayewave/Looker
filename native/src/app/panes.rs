@@ -543,6 +543,7 @@ impl App {
         // The pane losing the keys lets its search box go: it stayed lit (and kept the caret) while another pane
         // had the keys. Its text, and so the filter, stays.
         if self.explorer.field == Some(super::explorer::EField::Filter) {
+            self.remember_filter();
             self.explorer.field = None;
         }
         let Some(mut d) = self.dual.take() else { return };

@@ -39,6 +39,7 @@ mod input;
 mod keybinds;
 mod revert;
 mod filetypes_page;
+mod filterhistory;
 mod menus;
 mod menupopup;
 pub(crate) mod multi;
@@ -415,6 +416,10 @@ enum Hit {
     CrumbPopupThumb,
     CrumbPopupUp,
     CrumbPopupClose,
+    /// The filter box's past searches (app/filterhistory.rs): the list, a search, its X.
+    FilterPop,
+    FilterPopRow(usize),
+    FilterPopForget(usize),
     PathClear,
     /// A column's header and its right edge, by index in `Settings::explorer_columns`; the list's scrollbar.
     ColHeader(u8),
@@ -1242,6 +1247,7 @@ pub struct App {
     /// (`explorer::TYPES_STEP` at a time, Show more for the rest). Both start afresh as it opens.
     /// Boxed: the caret's effects are keyed by the box's address, which must hold while it's taken out to draw.
     filter_field: Option<Box<crate::ui::TextField>>,
+    filter_pop: filterhistory::FilterPop,
     filter_types_shown: usize,
     drag: Option<(f32, f32)>,
     /// A right-button press on a 3D model: where the pointer was, and whether it has moved far enough to be a
@@ -2421,6 +2427,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             title_shown: String::new(),
             status_fit: Default::default(),
             filter_field: None,
+            filter_pop: Default::default(),
             filter_types_shown: 0,
             drag: None,
             pan_drag: None,

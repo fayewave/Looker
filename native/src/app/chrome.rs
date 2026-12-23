@@ -144,6 +144,22 @@ impl App {
         if self.preview_below() { self.preview_band_top() } else { TITLE_H }
     }
 
+    /// The preview under the list while it slides open or shut: its band, which what's drawn on it is kept inside
+    /// (with another pane below, the buttons ran down over that pane's tabs). None at rest.
+    fn band_clip(&self) -> Option<D2D_RECT_F> {
+        if !self.preview_below() || self.preview_gone() <= 0.0 {
+            return None;
+        }
+        let (l, r) = self.band_span();
+        let (top, bottom) = (self.preview_band_top(), self.band_room().1);
+        Some(rect(l, top, (r - l).max(0.0), (bottom - top).max(0.0)))
+    }
+
+    /// How much of the toolbar shows as that band slides: gone before the band is too low to hold it.
+    fn toolbar_k(&self) -> f32 {
+        self.band_clip().map_or(1.0, |b| ((b.bottom - b.top - (TOOLBAR_GAP + BUTTON_H + 8.0)) / 60.0).clamp(0.0, 1.0))
+    }
+
     /// The toolbar's buttons' top edge: inside the preview, the cards' margin under its top.
     pub(super) fn toolbar_y(&self) -> f32 {
         self.preview_top() + TOOLBAR_GAP
@@ -839,18 +855,22 @@ impl App {
         self.toolbar_frost.clear();
         self.draw_other_bands(|a| {
             if a.chrome() && a.clean_k > 0.0 {
-                a.frost_toolbar(&g, a.clean_k);
+                a.frost_toolbar(&g, a.clean_k * a.toolbar_k());
             }
             false
         });
         if self.chrome() && ui_on && self.edit.is_none() && !hidden {
-            self.frost_toolbar(&g, ui_k);
+            self.frost_toolbar(&g, ui_k * self.toolbar_k());
         }
         lap("photo");
         // The UI layer starts here, once (under HDR, the 8-bit layer over the photo layer): without it the UI went
         // into the photo layer, washed out, and frames failed to present (3.0.14.0's frozen window). With no photo
         // anywhere it's opaque in the page's colour.
         g.begin_ui(if photo || other_photo { None } else { Some(self.theme().content) });
+        let clip = self.band_clip();
+        if let Some(c) = clip {
+            g.push_clip(c);
+        }
         if !hidden {
             self.draw_viewport_ui(&mut g, ui_k);
         }
@@ -859,6 +879,9 @@ impl App {
         // explorer window's explorer isn't the preview's: it stays as it is (`around_k`).
         let panel_hits = self.hits.len();
         let info_moving = !editing && !hidden && self.draw_info(&g);
+        if clip.is_some() {
+            g.pop_clip();
+        }
         lap("viewport ui + info");
         if !ui_on {
             self.hits.truncate(panel_hits);
@@ -874,7 +897,13 @@ impl App {
         }
         let strip_hits = self.hits.len();
         g.push_fade(ui_k, 1.0, 0.0, 0.0);
+        if let Some(c) = clip {
+            g.push_clip(c);
+        }
         let strip_moving = !editing && !hidden && self.draw_strip(&g);
+        if clip.is_some() {
+            g.pop_clip();
+        }
         g.pop_fade();
         if !ui_on {
             self.hits.truncate(strip_hits);
@@ -883,6 +912,10 @@ impl App {
         let mut other_moving = self.draw_other_bands(|a| {
                 // Its own clean view, stepped with its photo above.
                 let (ui_k, ui_on) = (a.clean_k, a.clean_k > 0.0);
+                let clip = a.band_clip();
+                if let Some(c) = clip {
+                    g.push_clip(c);
+                }
                 a.draw_viewport_ui(&mut g, ui_k);
                 let panel_hits = a.hits.len();
                 g.push_fade(ui_k, 1.0, 0.0, 0.0);
@@ -909,6 +942,9 @@ impl App {
                     a.draw_status(&g);
                 }
                 g.pop_fade();
+                if clip.is_some() {
+                    g.pop_clip();
+                }
                 // Its hover washes fading too (its own fades, swapped in).
                 // A playing video: frames only as its pictures are due (`video_frame_can_wait`).
                 other_playing |= a.video_playing_frames();
@@ -917,6 +953,9 @@ impl App {
         // The other preview's top edge resizes it too, lit and with its cursor (over the band, whose hits fold into
         // `Hit::OtherPane`): a press there gives that pane the keys and goes on as a drag of its own grip.
         other_moving |= self.draw_other_preview_grip(&g);
+        if let Some(c) = clip {
+            g.push_clip(c);
+        }
         g.push_fade(ui_k, 1.0, 0.0, 0.0);
         if editing {
             self.draw_edit_panel(&g);
@@ -943,6 +982,9 @@ impl App {
             self.draw_fullscreen_exit(&g);
         }
         g.pop_fade();
+        if clip.is_some() {
+            g.pop_clip();
+        }
         g.push_fade(around_k, 1.0, 0.0, 0.0);
         if !editing && gone > 0.0 {
             let (w, h) = self.size_dip();
@@ -1319,6 +1361,16 @@ impl App {
     }
 
     pub(super) fn draw_toolbar(&mut self, g: &Gfx) {
+        let k = self.toolbar_k();
+        if k <= 0.01 {
+            return;
+        }
+        g.push_fade(k, 1.0, 0.0, 0.0);
+        self.draw_toolbar_row(g);
+        g.pop_fade();
+    }
+
+    fn draw_toolbar_row(&mut self, g: &Gfx) {
         let t = theme::t();
         let tools = self.tool_rects();
         // The buttons float on the photo, see-through over `frost_toolbar`'s blur of it; where there's no blur, over
@@ -1817,6 +1869,7 @@ impl App {
         let mut moving = false;
         if self.explorer_shown() {
             moving |= self.draw_crumb_popup(g);
+            moving |= self.draw_filter_pop(g);
         }
         moving |= self.draw_drag_label(g);
         if let Some(t) = &self.toast {
