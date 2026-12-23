@@ -147,7 +147,10 @@ impl App {
         // The strip sits under the photo's column only: the cards run down past it.
         let status = if self.chrome() { status_h() } else { 0.0 };
         let bottom = (v.bottom - status - pad - self.bottom_inset()).max(top + 1.0);
-        D2D_RECT_F { left, top, right: (v.right - self.right_inset()).max(left + 1.0), bottom }
+        // An Inspector at the window's right edge keeps it there too, as beside another pane (the photo
+        // jumped to the edge as a dropped tab's pane settled there). The info card brings its own margins.
+        let edge = if self.preview_below() && self.band_right_gap() <= 0.0 { pad * (1.0 - self.slides.info.value()).clamp(0.0, 1.0) } else { 0.0 };
+        D2D_RECT_F { left, top, right: (v.right - self.right_inset() - edge).max(left + 1.0), bottom }
     }
 
     pub(super) fn caption_rect(&self, c: Caption) -> D2D_RECT_F {

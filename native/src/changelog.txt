@@ -1,3 +1,7 @@
+4.0.43.0 2026-12-23
+- When you drop a tab onto a pane, the tab that was showing there fades out fully, even if the new one takes a moment to load.
+- Various bug fixes.
+
 4.0.42.0 2026-12-23
 - The search box's filter menu opens its submenus to the right when there's room.
 

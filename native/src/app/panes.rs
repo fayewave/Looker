@@ -456,6 +456,8 @@ pub(super) struct TabDropUi {
     fading: Option<(Ease<4>, Spring)>,
     /// The pane a tab was just dropped on, and when.
     pop: Option<(u64, Instant)>,
+    /// The last frame drawn since (`paced`).
+    pop_seen: Option<Instant>,
     /// That pane as it was, its room then: a picture (`Gfx::keep_frame`, as `UNDER`) the tab fades in over.
     under: Option<(u64, D2D_RECT_F)>,
     /// The list side, whole, as last laid out.
@@ -474,8 +476,19 @@ pub(super) struct TabDropUi {
 const POP_SECS: f32 = 0.5;
 
 /// How long a dropped tab takes to fade in over what its pane showed, and that picture's key.
-const UNDER_SECS: f32 = 0.3;
+const UNDER_SECS: f32 = 0.45;
 const UNDER: u64 = u64::MAX;
+
+/// When a drop that started at `start` counts from in a frame drawn `now`, the one before it drawn at `seen`: from its first
+/// frame, and a slow frame counts as a 30th of a second. The tab's folder and photo load as it's dropped, and that took
+/// most of the time the old tab had to fade out in: it just vanished.
+fn paced(start: Instant, seen: Option<Instant>, now: Instant) -> Instant {
+    const MOST: std::time::Duration = std::time::Duration::from_millis(33);
+    match seen {
+        Some(s) => start + now.saturating_duration_since(s).saturating_sub(MOST),
+        None => now,
+    }
+}
 
 /// The scale of a pane a tab was dropped on `t` seconds ago: it comes up a little smaller than its place and grows to
 /// fill it, setting off gently and never past its size (from above it, it snapped). It isn't faded itself: that
@@ -531,6 +544,7 @@ impl Default for TabDropUi {
             landed: None,
             fading: None,
             pop: None,
+            pop_seen: None,
             under: None,
             side: D2D_RECT_F::default(),
             settled: Vec::new(),
@@ -865,6 +879,11 @@ impl App {
     pub(super) fn advance_panes(&mut self) {
         let now = Instant::now();
         self.tab_drop.clock = Some(now);
+        let ui = &mut self.tab_drop;
+        if let Some(p) = ui.pop.as_mut().filter(|p| now.saturating_duration_since(p.1).as_secs_f32() < POP_SECS || ui.pop_seen.is_none() || ui.under.is_some()) {
+            p.1 = paced(p.1, ui.pop_seen, now);
+            ui.pop_seen = Some(now);
+        }
         let side = self.tab_drop.side;
         let Some(d) = self.dual.as_mut().filter(|_| r_w(&side) > 0.0) else { return };
         if !d.tree.animating(now) {
@@ -1614,7 +1633,7 @@ impl App {
             let ui = &mut self.tab_drop;
             if ui.target.is_some() || ui.tint.is_some() || ui.lift.is_some() {
                 let was = std::mem::take(ui);
-                *ui = TabDropUi { main: was.main, side: was.side, settled: was.settled, pictures: was.pictures, taken: was.taken, opening: was.opening, clock: was.clock, landed: was.landed, fading: was.fading, pop: was.pop, under: was.under, ..TabDropUi::default() };
+                *ui = TabDropUi { main: was.main, side: was.side, settled: was.settled, pictures: was.pictures, taken: was.taken, opening: was.opening, clock: was.clock, landed: was.landed, fading: was.fading, pop: was.pop, pop_seen: was.pop_seen, under: was.under, ..TabDropUi::default() };
             }
             return self.draw_landing(g);
         };
@@ -1816,6 +1835,7 @@ impl App {
         // Dropped on its tabs too.
         if (!to_strip || self.explorer.pane_key() != was) && crate::motion::enabled() {
             self.tab_drop.pop = Some((self.explorer.pane_key(), Instant::now()));
+            self.tab_drop.pop_seen = None;
         }
         // The place's tint goes with it, to where the pane ends up.
         if let Some(mut at) = tint {
@@ -1909,4 +1929,20 @@ fn drop_tile(g: &Gfx, r: D2D_RECT_F, kind: Tile, hot: f32) {
         Tile::Side(Side::Bottom) => 0xE70D,
     };
     g.text(&[glyph], &g.fonts.small_icons, mine, rgb(a.on_accent), Align::Center);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A drop counts from its first frame, and a slow frame takes no more of it than a 30th of a second.
+    #[test]
+    fn a_slow_frame_takes_little_of_a_drop() {
+        let ms = std::time::Duration::from_millis;
+        let t0 = Instant::now();
+        let first = t0 + ms(400);
+        assert_eq!(paced(t0, None, first), first);
+        assert_eq!(paced(first, Some(first), first + ms(10)), first);
+        assert_eq!(paced(first, Some(first), first + ms(233)), first + ms(200));
+    }
 }
