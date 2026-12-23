@@ -1619,7 +1619,7 @@ pub struct Menu<A> {
     span: (f32, f32),
     /// Its top and bottom edges drag: a right-click menu and its submenus, never a drop-down.
     sizable: bool,
-    /// Hung by its right edge (`below_end`): it grows, and its submenus open, to the left.
+    /// Hung by its right edge (`below_end`): it grows to the left.
     leftward: bool,
     /// Which of them does: the one away from where the menu was opened, its top (true) when it goes up from there, else its
     /// bottom.
@@ -1995,7 +1995,8 @@ impl<A: Copy> Menu<A> {
         let h = Self::height_of(&entries).min(room.height());
         let panel = self.bounds();
         let (mut x, mut ox) = (panel.right - 2.0, panel.right - 2.0);
-        if x + width > bounds.right - 4.0 || (self.leftward && panel.left + 2.0 - width >= bounds.left + 4.0) {
+        // To the right wherever there's room, a menu hung by its right edge's too.
+        if x + width > bounds.right - 4.0 {
             x = (panel.left + 2.0 - width).max(bounds.left + 4.0);
             ox = x + width;
         }
@@ -2004,7 +2005,6 @@ impl<A: Copy> Menu<A> {
         self.close_sub();
         let mut sub = Self::make(entries, x, y, width, (ox, oy)).capped(room);
         sub.sizable = self.sizable;
-        sub.leftward = self.leftward;
         self.sub = Some((i, Box::new(sub)));
     }
 
