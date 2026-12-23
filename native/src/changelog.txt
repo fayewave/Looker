@@ -1,3 +1,6 @@
+4.0.8.0 2026-12-23
+- The scrolling settings in Settings > General are now called Mouse wheel scroll speed and Touchpad scroll speed.
+
 4.0.7.0 2026-12-23
 - Right-clicking a photo has Hide UI, which does the same as clicking the photo. Untick it to bring everything back.
 - When the interface comes back after being hidden, the file explorer, thumbnail strip and Info panel you had open come back with it.

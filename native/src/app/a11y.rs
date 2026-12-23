@@ -571,7 +571,7 @@ impl App {
                 match k {
                     0 => Info::button(format!("Slower {name}")),
                     1 => Info::button(format!("Faster {name}")),
-                    _ => Info { value: Some(inside()), ..Info::new(UIA_TextControlTypeId, (if w == 0 { "Mouse wheel speed" } else { "Touchpad speed" }).to_string()) },
+                    _ => Info { value: Some(inside()), ..Info::new(UIA_TextControlTypeId, (if w == 0 { "Mouse wheel scroll speed" } else { "Touchpad scroll speed" }).to_string()) },
                 }
             }
             Hit::PresetRow(list, i) => Info::item(UIA_ListItemControlTypeId, self.preset_name(list, i as usize).unwrap_or_else(inside), matches!(marks.get(&h), Some(Mark::Selected(true)))),

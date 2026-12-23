@@ -1726,7 +1726,7 @@ impl App {
         let r = rows.switch_row(g, "Remember window size and position", "");
         self.switch(g, r, Setting::Window, self.settings.remember_window, open);
         rows.heading(g, "Scrolling");
-        for (which, label) in [(0, "Mouse wheel speed"), (1, "Touchpad speed")] {
+        for (which, label) in [(0, "Mouse wheel scroll speed"), (1, "Touchpad scroll speed")] {
             rows.keys("scroll sensitivity faster slower trackpad mouse wheel");
             let r = rows.row_room(g, label, "", 144.0 + REVERT_ROOM, 0.0);
             self.scroll_stepper(g, right_part(r, 120.0, 30.0), which, open);
