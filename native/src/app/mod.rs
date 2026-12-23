@@ -472,6 +472,8 @@ enum Hit {
     FilterFocus,
     /// Not a hit: the filter box's outline staying lit while it has text but not the keys.
     FilterActive,
+    /// Not a hit: the filter box's funnel coming in while the box is in use.
+    FilterFunnel,
     SideRow(usize),
     /// The explorer's tabs: one, its close button, and the + after them.
     Tab(u8),

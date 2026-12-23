@@ -426,6 +426,7 @@ impl App {
             | Hit::FilterOpen
             | Hit::FilterFocus
             | Hit::FilterActive
+            | Hit::FilterFunnel
             | Hit::InfoCard
             | Hit::InfoGrip
             | Hit::VideoBar

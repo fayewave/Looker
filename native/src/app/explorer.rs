@@ -767,10 +767,6 @@ pub(super) struct Explorer {
     /// The selection rectangle being dragged, and where the list was drawn last (its rect, row height and Name
     /// column's span), for it.
     pub(super) marquee: Option<Marquee>,
-    /// The selection rectangle as last drawn, and, let go, it fading out from when (`App::draw_marquee`).
-    pub(super) marquee_shown: Option<D2D_RECT_F>,
-    /// Let go: the rectangle, when, and its corner nearest the pointer, where the fade starts.
-    pub(super) marquee_fade: Option<(D2D_RECT_F, std::time::Instant, (f32, f32))>,
     pub(super) list_geom: Option<(D2D_RECT_F, f32, (f32, f32))>,
     /// The list's groups and their headings, in order (`listgroups.rs`; none when it isn't grouped), and what `view` was
     /// put in order for.
@@ -995,8 +991,6 @@ impl Explorer {
             rail_pos: HashMap::new(),
             side_row_drag: None,
             marquee: None,
-            marquee_shown: None,
-            marquee_fade: None,
             list_geom: None,
             sections: Vec::new(),
             grouped: None,
@@ -1453,7 +1447,14 @@ impl App {
         }
         let (w, _) = self.size_dip();
         let r = self.band().right;
-        if r < w - 0.5 { w - r + MARGIN } else { 0.0 }
+        if r < w - 0.5 {
+            w - r + MARGIN
+        } else if r > w + 1.5 {
+            // Its pane sliding in from the window's edge: the band runs on past it.
+            w - r
+        } else {
+            0.0
+        }
     }
 
     /// Which side of its list the Inspector is on, where Auto has it (`step_auto_sides`).
@@ -3403,8 +3404,19 @@ impl App {
         self.invalidate();
     }
 
-    /// The filter box's funnel: type, size and date modified to pick from, each writing its word into the filter.
+    /// The filter box's own menu: under the box, its right edge the box's, so it comes out to the left.
+    pub(super) fn box_filter_menu(&mut self) {
+        if let Some(r) = self.hits.rect_of(Hit::ExplorerFilter) {
+            self.open_filter_menu(r, true);
+        }
+    }
+
+    /// The filter menu under a button: type, size and date modified to pick from, each writing its word into the filter.
     pub(super) fn filter_menu(&mut self, anchor: D2D_RECT_F) {
+        self.open_filter_menu(anchor, false);
+    }
+
+    fn open_filter_menu(&mut self, anchor: D2D_RECT_F, leftward: bool) {
         if matches!(self.menu, Some((super::menus::MenuKind::FilterMenu, _))) {
             self.close_menu();
             return;
@@ -3414,7 +3426,9 @@ impl App {
         crate::shellverbs::warm_type_names(self.folder_types().into_iter().map(|t| t.0).collect());
         let e = self.filter_menu_entries();
         let Some(g) = &self.gfx else { return };
-        self.menu = Some((super::menus::MenuKind::FilterMenu, crate::ui::Menu::below(g, e, anchor, self.menu_bounds())));
+        let room = self.menu_bounds();
+        let menu = if leftward { crate::ui::Menu::below_end(g, e, anchor, room) } else { crate::ui::Menu::below(g, e, anchor, room) };
+        self.menu = Some((super::menus::MenuKind::FilterMenu, menu));
         // Its search box has the keys: the caret's ticks (`blink_caret` draws while it's open).
         self.restart_caret();
         self.hide_tooltip();
@@ -6073,17 +6087,8 @@ impl App {
 
     /// Let go of the rectangle: true when it selected (not a click, which picks or clears as before).
     pub(super) fn marquee_release(&mut self) -> bool {
-        let m = self.explorer.marquee.take();
-        let active = m.as_ref().is_some_and(|m| m.active);
+        let active = self.explorer.marquee.take().is_some_and(|m| m.active);
         if active {
-            // It fades out where it was last drawn (`draw_marquee`), from the corner the pointer let go of to the
-            // one across from it.
-            let (px, py) = m.map_or((0.0, 0.0), |m| m.pointer);
-            self.explorer.marquee_fade = self.explorer.marquee_shown.take().map(|r| {
-                let x = if (px - r.left).abs() < (px - r.right).abs() { r.left } else { r.right };
-                let y = if (py - r.top).abs() < (py - r.bottom).abs() { r.top } else { r.bottom };
-                (r, std::time::Instant::now(), (x, y))
-            });
             self.invalidate();
         }
         active
@@ -6973,8 +6978,6 @@ pub(super) fn swap_pane(a: &mut Explorer, b: &mut Explorer) {
     std::mem::swap(&mut a.thumb_drag, &mut b.thumb_drag);
     std::mem::swap(&mut a.look, &mut b.look);
     std::mem::swap(&mut a.marquee, &mut b.marquee);
-    std::mem::swap(&mut a.marquee_shown, &mut b.marquee_shown);
-    std::mem::swap(&mut a.marquee_fade, &mut b.marquee_fade);
     std::mem::swap(&mut a.list_geom, &mut b.list_geom);
     std::mem::swap(&mut a.sections, &mut b.sections);
     std::mem::swap(&mut a.grouped, &mut b.grouped);

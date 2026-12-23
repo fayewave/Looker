@@ -1619,6 +1619,8 @@ pub struct Menu<A> {
     span: (f32, f32),
     /// Its top and bottom edges drag: a right-click menu and its submenus, never a drop-down.
     sizable: bool,
+    /// Hung by its right edge (`below_end`): it grows, and its submenus open, to the left.
+    leftward: bool,
     /// Which of them does: the one away from where the menu was opened, its top (true) when it goes up from there, else its
     /// bottom.
     top_drags: bool,
@@ -1705,7 +1707,7 @@ impl<A: Copy> Menu<A> {
     }
 
     fn make(entries: Vec<Entry<A>>, x: f32, y: f32, width: f32, origin: (f32, f32)) -> Menu<A> {
-        Menu { entries, x, y, width, cursor: None, origin, opened: Instant::now(), sub: None, closing: None, sub_out: Vec::new(), max_h: None, most: f32::INFINITY, resize: None, edge_at: None, settle: None, arrived: None, span: (0.0, 0.0), sizable: true, top_drags: false, edge_lit: [0.0; 2], all: None, still: None, scroll: 0.0, scroll_from: 0.0, scroll_at: None, grab: None, bar_lit: 0.0 }
+        Menu { entries, x, y, width, cursor: None, origin, opened: Instant::now(), sub: None, closing: None, sub_out: Vec::new(), max_h: None, most: f32::INFINITY, resize: None, edge_at: None, settle: None, arrived: None, span: (0.0, 0.0), sizable: true, leftward: false, top_drags: false, edge_lit: [0.0; 2], all: None, still: None, scroll: 0.0, scroll_from: 0.0, scroll_at: None, grab: None, bar_lit: 0.0 }
     }
 
     /// Caps it at `room` (scrolling the rest).
@@ -1993,7 +1995,7 @@ impl<A: Copy> Menu<A> {
         let h = Self::height_of(&entries).min(room.height());
         let panel = self.bounds();
         let (mut x, mut ox) = (panel.right - 2.0, panel.right - 2.0);
-        if x + width > bounds.right - 4.0 {
+        if x + width > bounds.right - 4.0 || (self.leftward && panel.left + 2.0 - width >= bounds.left + 4.0) {
             x = (panel.left + 2.0 - width).max(bounds.left + 4.0);
             ox = x + width;
         }
@@ -2002,6 +2004,7 @@ impl<A: Copy> Menu<A> {
         self.close_sub();
         let mut sub = Self::make(entries, x, y, width, (ox, oy)).capped(room);
         sub.sizable = self.sizable;
+        sub.leftward = self.leftward;
         self.sub = Some((i, Box::new(sub)));
     }
 
@@ -2033,6 +2036,9 @@ impl<A: Copy> Menu<A> {
         let bounds = room.bounds;
         self.close_sub();
         let width = Self::natural_width(g, &entries, room.height()).max(self.width);
+        if self.leftward {
+            self.x = (self.x + self.width - width).max(bounds.left + 4.0);
+        }
         if self.x + width > bounds.right - 4.0 {
             self.x = (bounds.right - 4.0 - width).max(bounds.left + 4.0);
         }
@@ -2097,12 +2103,21 @@ impl<A: Copy> Menu<A> {
     /// A menu hanging 4 DIPs below `anchor` (a drop-down, the sort button), at least as wide as it; above it
     /// when there's no room below.
     pub fn below(g: &Gfx, entries: Vec<Entry<A>>, anchor: D2D_RECT_F, room: MenuRoom) -> Menu<A> {
+        Self::hung(g, entries, anchor, room, false)
+    }
+
+    /// `below`, its right edge at the anchor's: it comes out to the left.
+    pub fn below_end(g: &Gfx, entries: Vec<Entry<A>>, anchor: D2D_RECT_F, room: MenuRoom) -> Menu<A> {
+        Self::hung(g, entries, anchor, room, true)
+    }
+
+    fn hung(g: &Gfx, entries: Vec<Entry<A>>, anchor: D2D_RECT_F, room: MenuRoom, end: bool) -> Menu<A> {
         let room = room.plain();
         let bounds = room.bounds;
         let width = Self::natural_width(g, &entries, room.height()).max((anchor.right - anchor.left).ceil());
         let h = Self::height_of(&entries).min(room.height());
         let (mut x, mut ox) = (anchor.left, anchor.left);
-        if x + width > bounds.right - 4.0 {
+        if end || x + width > bounds.right - 4.0 {
             x = (anchor.right - width).max(bounds.left + 4.0);
             ox = x + width;
         }
@@ -2114,6 +2129,7 @@ impl<A: Copy> Menu<A> {
         let y = y.min(bounds.bottom - 4.0 - h).max(bounds.top + 4.0);
         let mut m = Self::make(entries, x, y, width, (ox, oy.clamp(y, y + h))).capped(room);
         m.sizable = false;
+        m.leftward = end;
         m
     }
 

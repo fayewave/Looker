@@ -439,8 +439,16 @@ impl App {
                     // It fades ahead of its width, from how it last looked.
                     let k = it.shown * it.share * it.share;
                     g.push_clip(body);
+                    if it.front && glassy {
+                        // As see-through as it was, into the strip's own (a faded one piles onto it).
+                        let (from, to) = (rgb(t.pane), theme::mix(t.sidebar, t.accent, WASH));
+                        let at = |a: f32, b: f32| a + (b - a) * k;
+                        g.fill_tab_copy(body, TAB_R, 0.0, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { r: at(from.r, to.r), g: at(from.g, to.g), b: at(from.b, to.b), a: at(theme::glass_pane(), theme::glass_card()) });
+                    }
                     g.push_fade(k, 1.0, 0.0, 0.0);
-                    if it.front {
+                    if it.front && glassy {
+                        g.stroke_tab(body, TAB_R, 0.0, rgb(t.divider));
+                    } else if it.front {
                         g.fill_tab(body, TAB_R, 0.0, theme::mix(t.sidebar, t.accent, if kind == StripKind::Explorer { WASH } else { 0.0 }));
                         g.stroke_tab(body, TAB_R, 0.0, rgb(t.divider));
                     } else {

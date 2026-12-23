@@ -1,3 +1,10 @@
+4.0.38.0 2026-12-23
+- A tab dropped onto a pane or its tabs settles into place without bouncing, and its Inspector moves with it.
+- Panes keep their see-through background while they move. It used to appear only once the animation had finished.
+- The search box shows its filter button once you click into the box, and the filter menu opens to the left.
+- The selection rectangle disappears as soon as you let go of the mouse.
+- Various bug fixes.
+
 4.0.37.0 2026-12-23
 - Switching tabs shows the folder's files straight away. The list used to go blank for a moment first.
 - A tab dropped onto a pane now lands on it with a small pop.

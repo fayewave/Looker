@@ -238,7 +238,8 @@ impl App {
         // (the card opening pushed the buttons aside).
         if self.preview_below() {
             let left = self.left_inset().max(SIDE_PAD);
-            return (left, (w - self.band_right_gap().max(SIDE_PAD)).max(left));
+            let gap = self.band_right_gap();
+            return (left, (w - if gap < 0.0 { gap + SIDE_PAD } else { gap.max(SIDE_PAD) }).max(left));
         }
         self.column_span()
     }
@@ -864,7 +865,7 @@ impl App {
         let hole = (theme::glass() && self.edit.is_none() && around_k >= 1.0).then(|| self.explorer_glass_rect()).flatten().map(|r| (r, 10.0));
         let mut keep = Vec::new();
         if hole.is_some() && self.preview_below() {
-            keep.push(self.band());
+            keep.push(self.band_showing());
             keep.extend(self.band_rects());
         }
         g.begin(self.theme().content, theme::page_alpha(), hole, &keep);
@@ -894,7 +895,15 @@ impl App {
             a.prepare_subtitles(&g);
             a.draw_viewport_photo(&mut g)
         });
+        // A tab just dropped on this pane: its Inspector settles with it (`Pop`).
+        let pop = self.pop().filter(|_| self.preview_below() && !hidden);
+        if let Some(p) = &pop {
+            p.begin(&g);
+        }
         let photo = !hidden && self.draw_viewport_photo(&mut g);
+        if let Some(p) = &pop {
+            p.end(&g);
+        }
         // The toolbars' acrylic, each band's and this one's: the photo blurred under their buttons, while the photo
         // layer is still the target (`frost_toolbar`).
         self.toolbar_frost.clear();
@@ -905,7 +914,14 @@ impl App {
             false
         });
         if self.chrome() && ui_on && self.edit.is_none() && !hidden {
-            self.frost_toolbar(&g, ui_k * self.toolbar_k());
+            let k = ui_k * self.toolbar_k();
+            if let Some(p) = &pop {
+                p.begin(&g);
+            }
+            self.frost_toolbar(&g, k);
+            if let Some(p) = &pop {
+                p.end(&g);
+            }
         }
         lap("photo");
         // The UI layer starts here, once (under HDR, the 8-bit layer over the photo layer): without it the UI went
@@ -913,6 +929,9 @@ impl App {
         // anywhere it's opaque in the page's colour.
         g.begin_ui(if photo || other_photo { None } else { Some(self.theme().content) });
         let clip = self.band_clip();
+        if let Some(p) = &pop {
+            p.begin(&g);
+        }
         if let Some(c) = clip {
             g.push_clip(c);
         }
@@ -926,6 +945,9 @@ impl App {
         let info_moving = !editing && !hidden && self.draw_info(&g);
         if clip.is_some() {
             g.pop_clip();
+        }
+        if let Some(p) = &pop {
+            p.end(&g);
         }
         lap("viewport ui + info");
         if !ui_on {
@@ -941,6 +963,9 @@ impl App {
             self.hits.truncate(panel_hits);
         }
         let strip_hits = self.hits.len();
+        if let Some(p) = &pop {
+            p.begin(&g);
+        }
         g.push_fade(ui_k, 1.0, 0.0, 0.0);
         if let Some(c) = clip {
             g.push_clip(c);
@@ -950,6 +975,9 @@ impl App {
             g.pop_clip();
         }
         g.pop_fade();
+        if let Some(p) = &pop {
+            p.end(&g);
+        }
         if !ui_on {
             self.hits.truncate(strip_hits);
         }
@@ -998,6 +1026,9 @@ impl App {
         // The other preview's top edge resizes it too, lit and with its cursor (over the band, whose hits fold into
         // `Hit::OtherPane`): a press there gives that pane the keys and goes on as a drag of its own grip.
         other_moving |= self.draw_other_preview_grip(&g);
+        if let Some(p) = &pop {
+            p.begin(&g);
+        }
         if let Some(c) = clip {
             g.push_clip(c);
         }
@@ -1029,6 +1060,9 @@ impl App {
         g.pop_fade();
         if clip.is_some() {
             g.pop_clip();
+        }
+        if let Some(p) = &pop {
+            p.end(&g);
         }
         g.push_fade(around_k, 1.0, 0.0, 0.0);
         if !editing && gone > 0.0 {

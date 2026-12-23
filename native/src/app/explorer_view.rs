@@ -19,9 +19,6 @@ use crate::shell_icons;
 
 pub(super) fn row_h() -> f32 { crate::gfx::row(26.0) }
 const NAV: f32 = 28.0;
-/// How long a let-go selection rectangle takes to fade out.
-/// takes to sweep away (a touch longer than the plain fade it was, 0.18 s, so the sweep reads).
-const MARQUEE_FADE: f32 = 0.28;
 /// The filter box's outline flying in when typing starts the filter: how long (seconds), and how much bigger it
 /// starts on each side (DIPs across, down).
 const FILTER_FLY: f32 = 0.4;
@@ -387,7 +384,7 @@ impl App {
         let main_full = D2D_RECT_F { left: side.right + 1.0, top: inner.top + bar_h, ..inner };
         let rooms = self.pane_rooms(main_full);
         // A band at the list side's right edge runs on to the card's (the window's).
-        let to_edge = |(l, r): (f32, f32)| (l, if r >= main_full.right - 0.5 { card.right } else { r });
+        let to_edge = |(l, r): (f32, f32)| (l, if (r - main_full.right).abs() <= 0.5 { card.right } else { r });
         let live = self.explorer.pane_key();
         let mut bands = Vec::new();
         let mut cuts = Vec::new();
@@ -399,7 +396,7 @@ impl App {
                 let room = Some(D2D_RECT_F { left: span.0, right: span.1, ..r });
                 rooms_moved |= room != self.explorer.band_room;
                 self.explorer.band_room = room;
-                let b = self.band();
+                let b = self.band_showing();
                 if below && b.top < b.bottom && b.left < b.right {
                     let side = self.inspector_side();
                     bands.push((side, b));
@@ -496,6 +493,12 @@ impl App {
             g.pop_clip();
         }
         crate::ui::hairline(g, rect(side.right, main_full.top, g.px(), inner.bottom - main_full.top), theme::t().divider);
+        if bar_h > 0.0 {
+            // Up into the separate title bar it fades out (it stopped dead at the tabs).
+            let t = theme::t();
+            let from = gfx::rgba(t.pane, if theme::glass() { theme::glass_pane() } else { 1.0 });
+            g.copy_blend(|| g.fill_vgradient(rect(side.right, inner.top, g.px(), main_full.top - inner.top), &[(0.0, from), (1.0, ui::glass_line(t.divider))]));
+        }
         // Its edge resizes it: a line in the accent while held, the ink on hover.
         // (Its hit goes in after the list's, which would otherwise take the half over it.)
         let side_grip = resizable.then(|| rect(side.right - ui::GRIP / 2.0, main_full.top, ui::GRIP, inner.bottom - main_full.top));
@@ -557,40 +560,16 @@ impl App {
             let k = self.fades.hover(Hit::PreviewGrip, self.hover == Some(Hit::PreviewGrip) || dragging);
             ui::grip_line(g, line, k, dragging);
         }
-        moving |= self.explorer.marquee_fade.is_some();
         moving |= self.auto_side_due();
         moving
     }
 
-    /// The selection rectangle: `live` while it's dragged; let go, the last one fades out over `MARQUEE_FADE`
-    /// (it vanished at once).
-    pub(super) fn draw_marquee(&mut self, g: &Gfx, live: Option<D2D_RECT_F>) {
-        let paint = |r: D2D_RECT_F, k: f32| {
-            if r.right > r.left && r.bottom > r.top && k > 0.0 {
-                let t = theme::t();
-                g.fill(r, gfx::rgba(t.accent, 0.14 * k));
-                g.outline_round(r, 0.0, gfx::rgba(t.accent, k), g.px());
-            }
-        };
-        if let Some(r) = live {
-            self.explorer.marquee_shown = Some(r);
-            self.explorer.marquee_fade = None;
-            paint(r, 1.0);
-        } else if let Some((r, at, from)) = self.explorer.marquee_fade {
-            let p = at.elapsed().as_secs_f32() / MARQUEE_FADE;
-            if p >= 1.0 {
-                self.explorer.marquee_fade = None;
-            } else {
-                // A soft edge sweeps from the corner let go of to the one across, wiping the rectangle away behind it
-                // (as though it's let go of).
-                const SOFT: f32 = 0.5;
-                let to = (r.left + r.right - from.0, r.top + r.bottom - from.1);
-                let front = -SOFT + (1.0 + SOFT) * crate::motion::ease_out(p);
-                let bounds = D2D_RECT_F { left: r.left - 2.0, top: r.top - 2.0, right: r.right + 2.0, bottom: r.bottom + 2.0 };
-                g.push_sweep_layer(bounds, from, to, front, SOFT);
-                paint(r, 1.0);
-                g.pop_layer();
-            }
+    /// The selection rectangle while it's dragged; let go, it's gone at once.
+    pub(super) fn draw_marquee(&self, g: &Gfx, live: Option<D2D_RECT_F>) {
+        if let Some(r) = live.filter(|r| r.right > r.left && r.bottom > r.top) {
+            let t = theme::t();
+            g.fill(r, gfx::rgba(t.accent, 0.14));
+            g.outline_round(r, 0.0, rgb(t.accent), g.px());
         }
     }
 
@@ -679,9 +658,9 @@ impl App {
         }
         self.floating_bar(g, bar);
         let y = bar.top + BAR_PAD;
-        // Lit while it shows for this pane; its icon is a panel on the side it's on.
+        // Lit while it shows for this pane.
         let shown = !self.preview_closed() && self.band_under_drawing_pane();
-        let glyph = self.inspector_side().label().1;
+        let glyph = 0xF81D;
         let r = rect(bar.left + BAR_PAD, y, button_w, NAV);
         if button_w > NAV {
             self.hits.add(Hit::ExplorerPreview, r);
@@ -1713,7 +1692,7 @@ impl App {
 
     /// The filter box `fr` at the command row's right end, a floating box of its own as the command bar is: its
     /// edge is the text box's, lit with the hover and the focus (no box inside a bar). The search
-    /// glyph at its left, the text or a placeholder, a clear button, the funnel at its right. `k`: how far it's open
+    /// glyph at its left, the text or a placeholder, a clear button, the funnel at its right once it has the keys. `k`: how far it's open
     /// (0: shrunk to the magnifier's square), its contents fading and its outline taking the bar's grey with it.
     fn draw_filter_box(&mut self, g: &Gfx, fr: D2D_RECT_F, k: f32) {
         let t = theme::t();
@@ -1781,12 +1760,17 @@ impl App {
             // The command row's buttons' size (it was shorter).
             let funnel = rect(fr.right - BAR_PAD - NAV, fr.top + BAR_PAD, NAV, NAV);
             let open_enough = k > 0.5;
-            if open_enough {
+            // Only while the box is in use, or its menu is open; the text has its room otherwise.
+            let open = matches!(self.menu, Some((super::menus::MenuKind::FilterMenu, _)));
+            let in_use = open || self.explorer.field == Some(EField::Filter);
+            let funnel_k = self.fades.get(Hit::FilterFunnel, in_use);
+            if open_enough && in_use {
                 self.hits.add(Hit::ExplorerFilterMenu, funnel);
             }
             let filtering = explorer::filter_terms(&self.explorer.filter.edit.text()).iter().any(|t| matches!(t, explorer::Term::Field(f, _) if f.of_row()));
             let fst = self.state(Hit::ExplorerFilterMenu, true);
-            let text_r = filter_text_rect(fr);
+            let mut text_r = filter_text_rect(fr);
+            text_r.right += NAV * (1.0 - funnel_k);
             let empty = self.explorer.filter.edit.units().is_empty();
             let clear = (!empty).then(|| {
                 let cr = ui::TextField::clear_rect(text_r);
@@ -1801,12 +1785,12 @@ impl App {
                 // Enter searches under the place showing (`explorer_search`); the longest that fits.
                 let room = text_r.right - text_r.left - 12.0;
                 let find = accel(Cmd::Find).map(|k| format!("   {k}")).unwrap_or_default();
-                let long = self.searchable_root().is_some().then(|| format!("Filter {what}, Enter searches subfolders{find}"));
+                let long = self.searchable_root().is_some().then(|| format!("Search {what}, Enter includes subfolders{find}"));
                 let ph = long
                     .into_iter()
-                    .chain([format!("Filter {what}\u{2026}{find}"), format!("Filter {what}\u{2026}")])
+                    .chain([format!("Search {what}\u{2026}{find}"), format!("Search {what}\u{2026}")])
                     .find(|p| g.measure(&wide(p), &g.fonts.body) <= room)
-                    .unwrap_or_else(|| format!("Filter {what}\u{2026}"));
+                    .unwrap_or_else(|| format!("Search {what}\u{2026}"));
                 // A step dimmer than other placeholders: toward the surface's own colour.
                 g.text(&wide(&ph), &g.fonts.body, rect(text_r.left + 9.0, fr.top, room, h), theme::mix(t.placeholder, t.sidebar, 0.3), Align::Left);
             } else {
@@ -1815,12 +1799,15 @@ impl App {
                     self.caret_rect = caret;
                 }
             }
-            let open = matches!(self.menu, Some((super::menus::MenuKind::FilterMenu, _)));
-            // On while one of its filters is, as the toolbar's lit Filter.
-            let kind = if filtering { ui::Kind::Toggle(true) } else { ui::Kind::Subtle };
-            let ffg = ui::bar_button(g, funnel, kind, &ui::State { pressed: open || fst.pressed, ..fst });
-            let fcol = if filtering || fst.hover > 0.0 { ffg } else { rgb(t.label) };
-            g.text(&[0xE71C], &g.fonts.body_icons, funnel, fcol, Align::Center);
+            if funnel_k > 0.0 {
+                g.push_fade(funnel_k, 1.0, 0.0, 0.0);
+                // On while one of its filters is, as the toolbar's lit Filter.
+                let kind = if filtering { ui::Kind::Toggle(true) } else { ui::Kind::Subtle };
+                let ffg = ui::bar_button(g, funnel, kind, &ui::State { pressed: open || fst.pressed, ..fst });
+                let fcol = if filtering || fst.hover > 0.0 { ffg } else { rgb(t.label) };
+                g.text(&[0xE71C], &g.fonts.body_icons, funnel, fcol, Align::Center);
+                g.pop_fade();
+            }
             g.pop_clip();
             g.pop_fade();
         }

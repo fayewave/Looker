@@ -1183,9 +1183,7 @@ impl App {
                                 self.explorer_filter_changed();
                             }
                             Some(Hit::ExplorerFilterMenu) => {
-                                if let Some(r) = self.hits.rect_of(Hit::ExplorerFilterMenu) {
-                                    self.filter_menu(r);
-                                }
+                                self.box_filter_menu();
                             }
                             Some(Hit::ExplorerList) => {
                                 self.explorer.selected.clear();
@@ -1405,9 +1403,7 @@ impl App {
                         // Anywhere else on the filter box opens the funnel's menu.
                         Some(Hit::ExplorerFilter) => {
                             self.close_menu();
-                            if let Some(r) = self.hits.rect_of(Hit::ExplorerFilterMenu).or_else(|| self.hits.rect_of(Hit::ExplorerFilter)) {
-                                self.filter_menu(r);
-                            }
+                            self.box_filter_menu();
                         }
                         Some(Hit::TextView) => {
                             self.close_menu();

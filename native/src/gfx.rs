@@ -374,7 +374,7 @@ pub struct Gfx {
     /// The axis-aligned clips pushed (`push_clip`), in untransformed DIPs, each the intersection with the one below.
     clip_stack: std::cell::RefCell<Vec<D2D_RECT_F>>,
     /// One per `push_fade`: the transform to put back, if it pushed a layer.
-    fade_stack: std::cell::RefCell<Vec<Option<windows_numerics::Matrix3x2>>>,
+    fade_stack: std::cell::RefCell<Vec<Option<(windows_numerics::Matrix3x2, bool)>>>,
     /// Where a format's first baseline sits in a box of a given height (by format and height): text is
     /// placed so it lands on a whole device pixel (`snap_text`).
     baselines: std::cell::RefCell<std::collections::HashMap<(usize, u32), f32>>,
@@ -3062,38 +3062,6 @@ impl Gfx {
         }
     }
 
-    /// A layer over `r` whose content is wiped away along the line from `from` to `to` (each a point): gone up to
-    /// `front` of the way (0..1), coming back in over `soft` beyond it. `front` from `-soft` to 1 sweeps it all
-    /// away, ending at `to`. Ends with `pop_layer`.
-    pub fn push_sweep_layer(&self, r: D2D_RECT_F, from: (f32, f32), to: (f32, f32), front: f32, soft: f32) {
-        unsafe {
-            let soft = soft.max(1e-3);
-            let a = |p: f32| ((p - front) / soft).clamp(0.0, 1.0);
-            let (p1, p2) = (front.clamp(0.0, 1.0), (front + soft).clamp(0.0, 1.0));
-            let stop = |position: f32| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: a(position) } };
-            let stops = [stop(0.0), stop(p1), stop(p2), stop(1.0)];
-            let brush = self.gradient(&stops).and_then(|coll| {
-                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                    startPoint: windows_numerics::Vector2 { X: from.0, Y: from.1 },
-                    endPoint: windows_numerics::Vector2 { X: to.0, Y: to.1 },
-                };
-                self.dev.dc.CreateLinearGradientBrush(&props, None, &coll).ok()
-            });
-            let mut params = D2D1_LAYER_PARAMETERS1 {
-                contentBounds: r,
-                geometricMask: std::mem::ManuallyDrop::new(None),
-                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                maskTransform: windows_numerics::Matrix3x2::identity(),
-                opacity: 1.0,
-                opacityBrush: std::mem::ManuallyDrop::new(brush.map(|b| b.cast().unwrap())),
-                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-            };
-            self.dev.dc.PushLayer(&params, None);
-            self.layers.set(self.layers.get() + 1);
-            std::mem::ManuallyDrop::drop(&mut params.opacityBrush);
-        }
-    }
-
     pub fn pop_layer(&self) {
         unsafe { self.dev.dc.PopLayer() };
         self.layers.set(self.layers.get().saturating_sub(1));
@@ -3150,7 +3118,8 @@ impl Gfx {
     }
 
     /// Draws what follows at `opacity`, scaled by `scale` about (ox, oy) in DIPs: a menu, dialog or card
-    /// opening (VEIL's screenshot app's fade-and-grow). Pair with `pop_fade`. Once fully shown no layer is pushed.
+    /// opening (VEIL's screenshot app's fade-and-grow). Pair with `pop_fade`. Fully shown no layer is pushed, only scaled: in a layer
+    /// see-through surfaces pile onto what's under them and `frost` can't blur.
     pub fn push_fade(&self, opacity: f32, scale: f32, ox: f32, oy: f32) {
         let mut stack = self.fade_stack.borrow_mut();
         if opacity >= 1.0 && scale == 1.0 {
@@ -3161,18 +3130,21 @@ impl Gfx {
             let dc = &self.dev.dc;
             let mut prev = windows_numerics::Matrix3x2::identity();
             dc.GetTransform(&mut prev);
-            stack.push(Some(prev));
-            let params = D2D1_LAYER_PARAMETERS1 {
-                contentBounds: D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 },
-                geometricMask: std::mem::ManuallyDrop::new(None),
-                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                maskTransform: windows_numerics::Matrix3x2::identity(),
-                opacity: opacity.clamp(0.0, 1.0),
-                opacityBrush: std::mem::ManuallyDrop::new(None),
-                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-            };
-            dc.PushLayer(&params, None);
-            self.layers.set(self.layers.get() + 1);
+            let layer = opacity < 1.0;
+            stack.push(Some((prev, layer)));
+            if layer {
+                let params = D2D1_LAYER_PARAMETERS1 {
+                    contentBounds: D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 },
+                    geometricMask: std::mem::ManuallyDrop::new(None),
+                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: windows_numerics::Matrix3x2::identity(),
+                    opacity: opacity.clamp(0.0, 1.0),
+                    opacityBrush: std::mem::ManuallyDrop::new(None),
+                    layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                };
+                dc.PushLayer(&params, None);
+                self.layers.set(self.layers.get() + 1);
+            }
             // Scaled about (ox, oy), then by whatever an outer fade is doing.
             let (tx, ty) = (ox * (1.0 - scale), oy * (1.0 - scale));
             let p = prev;
@@ -3220,11 +3192,13 @@ impl Gfx {
     }
 
     pub fn pop_fade(&self) {
-        let Some(Some(prev)) = self.fade_stack.borrow_mut().pop() else { return };
+        let Some(Some((prev, layer))) = self.fade_stack.borrow_mut().pop() else { return };
         unsafe {
             self.dev.dc.SetTransform(&prev);
-            self.dev.dc.PopLayer();
-            self.layers.set(self.layers.get().saturating_sub(1));
+            if layer {
+                self.dev.dc.PopLayer();
+                self.layers.set(self.layers.get().saturating_sub(1));
+            }
         }
     }
 
