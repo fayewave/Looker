@@ -1197,7 +1197,10 @@ impl App {
         // folded, and in the title bar's height. It's a button, Looker's menu, with a hover
         // highlight centred on it, held lit while its menu is open.
         let s = super::TITLE_ICON;
-        let (cx, cy) = (super::explorer_view::RAIL_W / 2.0, TITLE_H / 2.0);
+        // Beside the tabs its middle is a tab's (it sat 3 higher, in the title bar's).
+        let beside_tabs = !self.view_only && self.title_bar_h() == 0.0;
+        let middle = if beside_tabs { (super::explorer_view::TAB_TOP + super::tabstrip::STRIP_H) / 2.0 } else { TITLE_H / 2.0 };
+        let (cx, cy) = (super::explorer_view::RAIL_W / 2.0, middle);
         let b = super::TITLE_ICON_BUTTON;
         let icon_button = rect(cx - b / 2.0, cy - b / 2.0, b, b);
         // The wordmark beside it in an explorer window, over the open sidebar's corner: its cap

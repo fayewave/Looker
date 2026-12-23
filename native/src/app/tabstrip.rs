@@ -15,7 +15,7 @@ use crate::shell_icons;
 
 /// The tab strip's height (its tabs 4 less: 31 since 3.0.57.0, the author "a tad taller"; it was 32, the title bar's).
 pub(super) const STRIP_H: f32 = 35.0;
-/// A tab's top corners (were 7).
+/// A tab's top corners (were 7), and the flares at its foot (were 4).
 const TAB_R: f32 = 9.0;
 /// The explorer's tab in front: a wash of the accent from its top, fading out down through the buttons and crumbs
 /// under it (2026-11-16; 0.10 until 2026-11-17, "a bit brighter", then 0.16 until 3.0.54.0, "a tad brighter"),
@@ -510,27 +510,27 @@ impl App {
             let hot = !dragging && (self.hover == Some(id) || close_hot);
             if on {
                 if glassy {
-                    g.fill_tab_copy(body, TAB_R, 4.0, gfx::rgba(t.sidebar, theme::glass_card()));
+                    g.fill_tab_copy(body, TAB_R, TAB_R, gfx::rgba(t.sidebar, theme::glass_card()));
                 } else {
-                    g.fill_tab(body, TAB_R, 4.0, rgb(t.sidebar));
+                    g.fill_tab(body, TAB_R, TAB_R, rgb(t.sidebar));
                 }
                 let wash = if kind == StripKind::Explorer { WASH * self.tab_wash() } else { 0.0 };
                 // The wash's share at the strip's foot: the rest fades out in the rows under it (`draw_pane`).
                 let h = (body.bottom - body.top).max(1.0);
                 let foot = wash * WASH_BELOW / (h + WASH_BELOW);
                 if wash > 0.0 {
-                    g.fill_tab_vgradient(body, TAB_R, 4.0, gfx::rgba(t.accent, wash), gfx::rgba(t.accent, foot));
+                    g.fill_tab_vgradient(body, TAB_R, TAB_R, gfx::rgba(t.accent, wash), gfx::rgba(t.accent, foot));
                 }
                 // The outline, after the wash, blends over the tab (replacing, as the explorer's other lines do, it
                 // wiped the wash off its pixels) and takes the wash's tint at the flares, where it meets the card: the
                 // light theme's plain divider is lighter than the tinted tab and card.
                 let line = theme::mix(t.divider, t.accent, foot);
                 let a = if theme::glass() { theme::glass_card() } else { 1.0 };
-                g.stroke_tab(body, TAB_R, 4.0, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a, ..line });
+                g.stroke_tab(body, TAB_R, TAB_R, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a, ..line });
                 // Lit, the accent over the top, easing down its sides and round the flares a little way into
                 // the card (2026-11-16; it stopped above the flares since 2026-11-12).
                 if lit > 0.0 {
-                    g.stroke_tab_accent(body, TAB_R, 4.0, gfx::rgba(t.accent, lit * ui::FOCUS_STRENGTH), 0.2, 0.45, 8.0);
+                    g.stroke_tab_accent(body, TAB_R, TAB_R, gfx::rgba(t.accent, lit * ui::FOCUS_STRENGTH), 0.2, 0.45, 8.0);
                 }
             } else if hot || is_dragged {
                 if is_dragged {

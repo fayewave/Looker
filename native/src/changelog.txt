@@ -1,3 +1,8 @@
+4.0.40.0 2026-12-23
+- A tab dropped onto a pane now grows smoothly to fill it.
+- Tabs curve into the bar below them as roundly as they curve at the top.
+- Various bug fixes.
+
 4.0.39.0 2026-12-23
 - Folding or opening the sidebar no longer plays again when you click into another pane.
 - Various bug fixes.

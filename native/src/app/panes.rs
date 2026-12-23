@@ -468,13 +468,15 @@ pub(super) struct TabDropUi {
     clock: Option<Instant>,
 }
 
-/// How long a pane takes to settle after a tab is dropped on it.
-const POP_SECS: f32 = 0.32;
+/// How long a pane takes to fill its place after a tab is dropped on it.
+const POP_SECS: f32 = 0.5;
 
-/// The scale of a pane a tab was dropped on `t` seconds ago: it comes down from just above and settles, never past its
-/// size (no bounce). No fade: that takes a layer, and its acrylic only came in once that was over.
+/// The scale of a pane a tab was dropped on `t` seconds ago: it comes up a little smaller than its place and grows to
+/// fill it, setting off gently and never past its size (from above it, it snapped). No fade: that takes
+/// a layer, and its acrylic only came in once that was over.
 fn popped(t: f32) -> f32 {
-    1.0 + 0.045 * (1.0 - crate::motion::ease_out(t / POP_SECS))
+    let w = 13.0 * t;
+    1.0 - 0.06 * (1.0 + w) * (-w).exp()
 }
 
 /// The pane with the keys as it settles under a tab just dropped on it: its scale and about where.

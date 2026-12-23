@@ -2640,29 +2640,25 @@ impl Gfx {
             let geo = self.dev.dc.GetFactory().ok()?.CreatePathGeometry().ok()?;
             let sink = geo.Open().ok()?;
             let p = |x: f32, y: f32| windows_numerics::Vector2 { X: x, Y: y };
-            let arc = |to, radius: f32, dir| D2D1_ARC_SEGMENT {
-                point: to,
-                size: D2D_SIZE_F { width: radius, height: radius },
-                rotationAngle: 0.0,
-                sweepDirection: dir,
-                arcSize: D2D1_ARC_SIZE_SMALL,
-            };
             let (l, t, rt, b) = (r.left, r.top, r.right, r.bottom);
-            // The top corners, continuous: they have the tab's whole height. The flares into the card stay round.
-            let (top, k) = crate::squircle::fit(&D2D_RECT_F { bottom: t + 2.0 * (b - flare - t), ..r }, top);
+            // The top corners, continuous: with no flares they have the tab's whole height.
+            let (top, k) = crate::squircle::fit(&D2D_RECT_F { bottom: if flare > 0.0 { b } else { t + 2.0 * (b - t) }, ..r }, top);
             let curve = crate::squircle::corner(top, k);
             let e = curve[0].0;
-            sink.BeginFigure(p(l - flare, b), if closed { D2D1_FIGURE_BEGIN_FILLED } else { D2D1_FIGURE_BEGIN_HOLLOW });
+            // The flares into the card, the same curve turned over (they were small and round).
+            let foot = flare_curve(&r, flare, inset);
+            let fe = foot[0].0;
+            sink.BeginFigure(p(l - fe, b), if closed { D2D1_FIGURE_BEGIN_FILLED } else { D2D1_FIGURE_BEGIN_HOLLOW });
             if flare > 0.0 {
-                sink.AddArc(&arc(p(l, b - flare), flare, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE));
+                crate::squircle::add(&sink, &foot, |a, d| (l - a, b - d));
             }
             sink.AddLine(p(l, t + e));
             crate::squircle::add(&sink, &curve, |a, d| (l + d, t + a));
             sink.AddLine(p(rt - e, t));
             crate::squircle::add(&sink, &curve, |a, d| (rt - a, t + d));
-            sink.AddLine(p(rt, b - flare));
+            sink.AddLine(p(rt, b - fe));
             if flare > 0.0 {
-                sink.AddArc(&arc(p(rt + flare, b), flare, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE));
+                crate::squircle::add(&sink, &foot, |a, d| (rt + d, b - a));
             }
             sink.EndFigure(if closed { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN });
             sink.Close().ok()?;
@@ -2739,31 +2735,27 @@ impl Gfx {
                     .collect()
             };
             // The top and the sides, down to where the flares start.
-            let Some(body) = self.tab_path(D2D_RECT_F { bottom: r.bottom - flare, ..r }, top, 0.0, false, h) else { return };
+            let foot = flare_curve(&r, flare, h);
+            let fe = foot[0].0;
+            let Some(body) = self.tab_path(D2D_RECT_F { bottom: r.bottom - fe, ..r }, top, 0.0, false, h) else { return };
             let solid = solid.clamp(0.0, 0.99);
-            stroke(&body, p(r.left, r.top), p(r.left, r.bottom - flare), &fade(1.0, mid, solid, 1.0));
+            stroke(&body, p(r.left, r.top), p(r.left, r.bottom - fe), &fade(1.0, mid, solid, 1.0));
             // Each flare and its tail, fading outwards: the same concave curves as `tab_path`'s, traced from the side
             // outwards (swept the other way, they bulged across the flare's pocket and drew a little
             // loop at each bottom corner of the lit tab, plainest in the light theme).
-            for (edge, dir, sweep) in [(r.left, -1.0f32, D2D1_SWEEP_DIRECTION_CLOCKWISE), (r.right, 1.0, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE)] {
+            for (edge, dir) in [(r.left, -1.0f32), (r.right, 1.0)] {
                 let Ok(geo) = factory.CreatePathGeometry() else { return };
                 let Ok(sink) = geo.Open() else { return };
-                sink.BeginFigure(p(edge, r.bottom - flare), D2D1_FIGURE_BEGIN_HOLLOW);
+                sink.BeginFigure(p(edge, r.bottom - fe), D2D1_FIGURE_BEGIN_HOLLOW);
                 if flare > 0.0 {
-                    sink.AddArc(&D2D1_ARC_SEGMENT {
-                        point: p(edge + dir * flare, r.bottom),
-                        size: D2D_SIZE_F { width: flare, height: flare },
-                        rotationAngle: 0.0,
-                        sweepDirection: sweep,
-                        arcSize: D2D1_ARC_SIZE_SMALL,
-                    });
+                    crate::squircle::add(&sink, &foot, |a, d| (edge + dir * d, r.bottom - a));
                 }
-                sink.AddLine(p(edge + dir * (flare + tail), r.bottom));
+                sink.AddLine(p(edge + dir * (fe + tail), r.bottom));
                 sink.EndFigure(D2D1_FIGURE_END_OPEN);
                 if sink.Close().is_err() {
                     return;
                 }
-                stroke(&geo, p(edge, r.bottom), p(edge + dir * (flare + tail), r.bottom), &fade(mid, 0.0, 0.0, 1.0));
+                stroke(&geo, p(edge, r.bottom), p(edge + dir * (fe + tail), r.bottom), &fade(mid, 0.0, 0.0, 1.0));
             }
         }
     }
@@ -4141,6 +4133,13 @@ mod tests {
         assert!(p[0][0] > 2.0 && p[0][1] < 0.0 && p[0][2] < 0.0);
         assert!(p[0][0] - p[1][0] > 0.1);
     }
+}
+
+/// The curve of a tab's flares into the line it sits on (`Gfx::tab_path`), for the tab `r`: `inset` is its outline's
+/// half width, which runs inside the fill's edge and so round a little more here.
+fn flare_curve(r: &D2D_RECT_F, flare: f32, inset: f32) -> [(f32, f32); 10] {
+    let (radius, k) = crate::squircle::fit(r, if flare > 0.0 { flare + inset } else { 0.0 });
+    crate::squircle::corner(radius, k)
 }
 
 /// A fill that replaced what was under it in the UI layer (`Gfx::mark_copy`).

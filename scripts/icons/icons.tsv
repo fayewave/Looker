@@ -144,7 +144,7 @@ F80A	case-sensitive	l	Match case
 F80B	step-forward	l	Next frame
 F80C	step-back	l	Previous frame
 F80D	file-cog	l	Settings' File types
-F81D	file-search-corner	l	The Inspector
+F81D	glasses	l	The Inspector
 svg	image	l	The welcome's
 svg	film	l
 svg	sun	l
