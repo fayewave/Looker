@@ -191,7 +191,7 @@ impl TabStrip {
 const ANIM: Duration = Duration::from_millis(800);
 
 /// A tab's icon and title on its `body` (nothing under them). Returns the title's room.
-pub(super) fn tab_face(g: &Gfx, tab: &TabSpec, body: D2D_RECT_F, closable: bool) -> f32 {
+pub(super) fn tab_face(g: &Gfx, tab: &TabSpec, body: D2D_RECT_F, closable: bool, text: u32) -> f32 {
     let ir = rect(body.left + 12.0, body.top, 16.0, body.bottom - body.top);
     match &tab.icon {
         TabIcon::Shell(k, glyph, tint) => {
@@ -204,7 +204,7 @@ pub(super) fn tab_face(g: &Gfx, tab: &TabSpec, body: D2D_RECT_F, closable: bool)
     }
     let tx = body.left + 34.0;
     let room = ((if closable { body.right - 30.0 } else { body.right - 10.0 }) - tx).max(0.0);
-    g.text(&wide(&tab.title), &g.fonts.body, rect(tx, body.top, room, body.bottom - body.top), rgb(theme::t().text), Align::Left);
+    g.text(&wide(&tab.title), &g.fonts.body, rect(tx, body.top, room, body.bottom - body.top), rgb(text), Align::Left);
     room
 }
 
@@ -416,7 +416,7 @@ impl App {
                     g.fill_tab(D2D_RECT_F { bottom: body.bottom - 1.0, ..body }, TAB_R, 0.0, gfx::rgba(t.ink, 0.05 * it.share));
                     g.push_clip(body);
                     g.push_fade(it.share, 1.0, 0.0, 0.0);
-                    tab_face(g, spec, D2D_RECT_F { right: body.left + tw - 7.0, ..body }, closable);
+                    tab_face(g, spec, D2D_RECT_F { right: body.left + tw - 7.0, ..body }, closable, t.text);
                     if closable {
                         g.text(&[0xE8BB], &g.fonts.caption_icons, close_box(body.left + tw - 7.0, body).1, rgb(t.label), Align::Center);
                     }
@@ -498,9 +498,11 @@ impl App {
             } else if hot || is_dragged {
                 if is_dragged {
                     ui::shadow(g, body, TAB_R);
+                    // The drag card's colour, so it's the same tab off the strip and on it.
                     g.fill_tab(body, TAB_R, 0.0, rgb(theme::raised().popup));
+                } else {
+                    g.fill_tab(D2D_RECT_F { bottom: body.bottom - 1.0, ..body }, TAB_R, 0.0, gfx::rgba(t.ink, 0.05));
                 }
-                g.fill_tab(D2D_RECT_F { bottom: body.bottom - 1.0, ..body }, TAB_R, 0.0, gfx::rgba(t.ink, 0.05));
             }
             // A line between tabs that aren't in front (none beside the one in front, a hovered one or a slot).
             let next = want.iter().position(|w| *w == tab.id).and_then(|p| want.get(p + 1)).copied();
@@ -514,7 +516,7 @@ impl App {
                 g.push_clip(body);
                 g.push_fade(solid, 1.0, 0.0, 0.0);
             }
-            let room = tab_face(g, tab, full, closable);
+            let room = tab_face(g, tab, full, closable, t.text);
             // A title cut off: its full text for a tooltip.
             if self.hover == Some(id) && g.measure(&wide(&tab.title), &g.fonts.body) > room + 0.5 {
                 st.tips.push((k, tab.title.clone()));

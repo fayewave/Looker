@@ -1,3 +1,7 @@
+4.0.34.0 2026-12-23
+- Tabs and panes move a little faster when you open, close or drop them.
+- The card that follows the pointer when you drag a tab now has the same border and text colours as the right-click menus.
+
 4.0.33.0 2026-12-23
 - Tabs and panes move more smoothly. A tab you close is squeezed out by the ones beside it, and a new one pushes them along as it opens.
 - A tab you drop glides from the pointer to its new place, and goes back to its old one if you let go anywhere else.

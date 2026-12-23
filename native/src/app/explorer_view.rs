@@ -2687,9 +2687,7 @@ impl App {
         let (mx, my) = self.mouse;
         let fr = rect(g.snap(mx + 6.0), g.snap(my + 12.0), w, h);
         g.push_fade(k, 0.94 + 0.06 * k, mx, my);
-        ui::shadow(g, fr, ui::CONTROL_R);
-        g.fill_round(fr, ui::CONTROL_R, rgb(raised.popup));
-        ui::stroke(g, fr, ui::CONTROL_R, rgb(raised.divider));
+        ui::drag_card(g, fr);
         let ir = rect(fr.left + 10.0, fr.top + 7.0, 16.0, 16.0);
         if one_dir {
             if !shell_icon(g, &shell_icons::Kind::Folder, ir, 1.0, None) {

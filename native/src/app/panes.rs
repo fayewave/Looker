@@ -1630,7 +1630,7 @@ impl App {
         if let Some(mut at) = tint {
             let now = Instant::now();
             if let Some(r) = self.settled_room(self.explorer.pane_key()) {
-                at = Ease::at(at.value(now)).over(0.35);
+                at = Ease::at(at.value(now)).over(0.28);
                 at.set([r.left, r.top, r.right, r.bottom], now);
             }
             let mut shade = Spring::at(1.0, PANE_SPRING);
@@ -1657,11 +1657,9 @@ fn draw_card(g: &Gfx, r: D2D_RECT_F, spec: &TabSpec, opacity: f32) {
         return;
     }
     g.push_fade(opacity, 1.0, 0.0, 0.0);
-    ui::shadow(g, r, ui::CONTROL_R);
-    g.fill_round(r, ui::CONTROL_R, rgb(theme::raised().popup));
-    g.outline_round(r, ui::CONTROL_R, rgb(theme::t().divider), 1.0);
+    ui::drag_card(g, r);
     g.push_clip(r);
-    tab_face(g, spec, r, false);
+    tab_face(g, spec, r, false, theme::raised().text);
     g.pop_clip();
     g.pop_fade();
 }

@@ -664,6 +664,14 @@ pub fn card(g: &Gfx, r: D2D_RECT_F) {
     stroke(g, r, 10.0, rgb(t.divider));
 }
 
+/// What follows the pointer in a drag (a tab off its strip, files): a right-click menu's surface, small.
+pub fn drag_card(g: &Gfx, r: D2D_RECT_F) {
+    let raised = theme::raised();
+    shadow(g, r, CONTROL_R);
+    g.fill_round(r, CONTROL_R, rgb(raised.popup));
+    stroke(g, r, CONTROL_R, rgb(raised.divider));
+}
+
 /// The explorer's card: `card`, or with Mica see-through (`theme::glass_card()`) over Windows' backdrop.
 pub fn glass_card(g: &Gfx, r: D2D_RECT_F) {
     if !theme::glass() {
