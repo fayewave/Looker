@@ -731,15 +731,6 @@ impl App {
         g.text(&[0xE70D], &g.fonts.caption_icons, rect(r.right - 20.0, r.top, 14.0, NAV), fg, Align::Center);
     }
 
-    /// The Folders and files button: a folder with a gear at its bottom right.
-    fn folder_settings_button(&mut self, g: &Gfx, r: D2D_RECT_F, on: bool) {
-        let id = Hit::ExplorerGroup;
-        self.hits.add(id, r);
-        let st = self.state(id, true);
-        let fg = ui::button_frame(g, r, if on { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
-        g.text(&[0xF801], &g.fonts.icons, r, fg, Align::Center);
-    }
-
     /// The breadcrumb rows: the buttons, then the crumbs under them. Returns where they end.
     /// The tab strip along the top (tabstrip.rs, shared with the text editor). Returns the strip's bottom, and
     /// whether the tabs are still moving.
@@ -810,7 +801,7 @@ impl App {
         // bar give anything up; in use there, it opens leftwards over the command bar, which fades under it.
         let all_cmds: f32 = COMMANDS.len() as f32 * (NAV + 2.0);
         let named = cmd_w(g, self.list_sort_label()) + cmd_w(g, "View");
-        let bar_natural = (2.0 * BAR_PAD + all_cmds - 2.0 + FILTER_GAP + 2.0 * BAR_PAD + named + 4.0 + NAV).ceil();
+        let bar_natural = (2.0 * BAR_PAD + all_cmds - 2.0 + FILTER_GAP + 2.0 * BAR_PAD + named + 2.0).ceil();
         let room = row_r - (row_l + bar_natural) - FILTER_GAP;
         let in_use = self.explorer.field == Some(EField::Filter) || !self.explorer.filter.edit.units().is_empty();
         let narrow = room < FILTER_MIN;
@@ -850,7 +841,7 @@ impl App {
     }
 
     /// The command bar's room (its buttons' row at `y`): the file commands in a bar of their own, as many as fit, then
-    /// Sort, View and the folder settings button in another at its right, by the filter box.
+    /// Sort and View in another at its right, by the filter box.
     fn draw_cmd_bar(&mut self, g: &Gfx, cmd_bar: D2D_RECT_F, y: f32, all_cmds: f32) {
         // Sort named after what it's sorted by, as the viewer's; View always View, its icon the view showing; while there's
         // room for that beside all the commands (Sort's name stays the longer).
@@ -858,7 +849,7 @@ impl App {
         let sort_label = self.list_sort_label();
         let (sort_named, view_named) = (cmd_w(g, sort_label), cmd_w(g, view_label));
         let room = cmd_bar.right - cmd_bar.left;
-        let spare = room - (2.0 * BAR_PAD + all_cmds - 2.0) - FILTER_GAP - (2.0 * BAR_PAD + 4.0 + NAV);
+        let spare = room - (2.0 * BAR_PAD + all_cmds - 2.0) - FILTER_GAP - (2.0 * BAR_PAD + 2.0);
         let (sort_w, view_w) = if sort_named + view_named <= spare {
             (sort_named, view_named)
         } else if sort_named + DROP_W <= spare {
@@ -866,15 +857,10 @@ impl App {
         } else {
             (DROP_W, DROP_W)
         };
-        // Beside one command at least; a very narrow pane's gives up Sort, then View.
+        // Beside one command at least; a very narrow pane's gives up Sort.
         let most = room - (2.0 * BAR_PAD + NAV) - FILTER_GAP;
-        let width = |drops: &[f32]| 2.0 * BAR_PAD + NAV + drops.iter().map(|w| w + 2.0).sum::<f32>();
-        let (sort, view) = if width(&[sort_w, view_w]) <= most {
-            (true, true)
-        } else {
-            (false, width(&[view_w]) <= most)
-        };
-        let view_bar_w = 2.0 * BAR_PAD + NAV + if sort { sort_w + 2.0 } else { 0.0 } + if view { view_w + 2.0 } else { 0.0 };
+        let sort = 2.0 * BAR_PAD + sort_w + 2.0 + view_w <= most;
+        let view_bar_w = 2.0 * BAR_PAD + view_w + if sort { sort_w + 2.0 } else { 0.0 };
         let view_bar = D2D_RECT_F { left: cmd_bar.right - view_bar_w, ..cmd_bar };
         let files_bar = D2D_RECT_F { right: view_bar.left - FILTER_GAP, ..cmd_bar };
         if files_bar.right - files_bar.left >= 2.0 * BAR_PAD + NAV {
@@ -903,13 +889,13 @@ impl App {
             self.drop_button(g, rect(x, y, sort_w, NAV), Hit::ExplorerSort, 0xE8CB, if sort_w > DROP_W { sort_label } else { "" }, true, open);
             x += sort_w + 2.0;
         }
-        if view {
-            let open = matches!(self.menu, Some((menus::MenuKind::Layout, _))) && !self.drawing_other;
-            self.drop_button(g, rect(x, y, view_w, NAV), Hit::ExplorerLayout, view_glyph, if view_w > DROP_W { view_label } else { "" }, true, open);
-            x += view_w + 2.0;
+        let open = matches!(self.menu, Some((menus::MenuKind::Layout, _))) && !self.drawing_other;
+        self.drop_button(g, rect(x, y, view_w, NAV), Hit::ExplorerLayout, view_glyph, if view_w > DROP_W { view_label } else { "" }, true, open);
+        // A dot on its icon's corner while this folder isn't shown as the rest are (its tooltip says why).
+        if self.own_view() {
+            let c = if open { ui::on_ink(theme::t()) } else { rgb(theme::t().accent) };
+            g.fill_round(rect(x + 21.0, y + 4.0, 5.0, 5.0), 2.5, c);
         }
-        let group_open = matches!(self.menu, Some((menus::MenuKind::Group, _)));
-        self.folder_settings_button(g, rect(x, y, NAV, NAV), group_open);
     }
 
     /// A bar of the command row: the pane's surface, its shadow and edge, as the filter box beside it.

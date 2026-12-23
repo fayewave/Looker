@@ -471,7 +471,6 @@ impl App {
             | Hit::ExplorerUp
             | Hit::ExplorerRefresh
             | Hit::ExplorerHistory
-            | Hit::ExplorerGroup
             | Hit::ExplorerLayout
             | Hit::ExplorerSort
             | Hit::ExplorerPreview

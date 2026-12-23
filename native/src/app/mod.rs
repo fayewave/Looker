@@ -395,7 +395,6 @@ enum Hit {
     /// The nav row's Refresh, beside Up: lists the tab's folder again (F5).
     ExplorerRefresh,
     ExplorerHistory,
-    ExplorerGroup,
     /// The Layout button: List or Columns, for the tab in front.
     ExplorerLayout,
     /// The command bar's Sort button.

@@ -130,6 +130,21 @@ impl App {
         e.push(Entry::Separator);
         e.push(ticked(Action::ListSortDesc(false), "Ascending", !desc, true));
         e.push(ticked(Action::ListSortDesc(true), "Descending", desc, true));
+        // Where the folders go among the files (the Folders and files button's until 4.0.28.0).
+        e.push(Entry::Separator);
+        let group = self.explorer.look.group;
+        e.extend(explorer::Group::ALL.map(|g| ticked(Action::Group(g), g.label(), g == group, true)));
+        e
+    }
+
+    /// The Sort button's menu: the order, then the headings.
+    pub(super) fn sort_menu_entries(&self) -> Vec<Entry<Action>> {
+        let mut e = self.list_sort_entries();
+        // Column view lists each folder plain.
+        if self.explorer.look.layout != Layout::Columns {
+            e.push(Entry::Separator);
+            e.push(Entry::Sub(Some(0xF818), "Group by".into(), self.group_by_entries()));
+        }
         e
     }
 
@@ -148,12 +163,10 @@ impl App {
 
     /// The top of the list's own menu, as File Explorer's (the command palette lists them too).
     pub(super) fn arrange_entries(&self) -> Vec<Entry<Action>> {
-        // The Layout button's, without its heading and its hint.
+        // The View button's, without its heading and its hint.
         let mut views = self.layout_entries();
-        views.retain(|e| !matches!(e, Entry::Heading(_)) && !matches!(e, Entry::Item(i) if !i.enabled));
-        while matches!(views.last(), Some(Entry::Separator)) {
-            views.pop();
-        }
+        views.remove(0);
+        views.retain(|e| !matches!(e, Entry::Item(i) if !i.enabled && matches!(i.action, Action::Layout(_))));
         let mut e = vec![
             Entry::Sub(Some(self.explorer.look.layout.label().1), "View".into(), views),
             Entry::Sub(Some(0xE8CB), "Sort by".into(), self.list_sort_entries()),
@@ -167,7 +180,7 @@ impl App {
 
     /// The command bar's Sort button.
     pub(super) fn explorer_sort_menu(&mut self, anchor: D2D_RECT_F) {
-        let e = self.list_sort_entries();
+        let e = self.sort_menu_entries();
         self.show_menu_below(MenuKind::ListSort, e, anchor);
     }
 

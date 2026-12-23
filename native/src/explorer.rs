@@ -751,7 +751,7 @@ impl Group {
         match self {
             Group::FoldersFirst => "Folders first",
             Group::FilesFirst => "Files first",
-            Group::Mixed => "Mixed, by the sort",
+            Group::Mixed => "Folders and files mixed",
         }
     }
 
@@ -930,10 +930,10 @@ impl SideSection {
     }
 }
 
-/// How the explorer shows a folder (VEIL Transient's Folders and files menu): where the folders go, whether the
+/// How the explorer shows a folder (the Sort and View menus): where the folders go, whether the
 /// subfolders' files are listed too, whether files Looker can't open show, how tall the rows are, the columns,
 /// and the sort. The default is the settings'; any change in a folder is kept for that folder (`SavedView`),
-/// and only Save as default changes the default.
+/// and only "Apply this view to: All folders" changes the default.
 #[derive(Clone, PartialEq, Debug)]
 pub struct View {
     pub group: Group,

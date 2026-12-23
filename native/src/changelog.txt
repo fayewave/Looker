@@ -1,3 +1,10 @@
+4.0.28.0 2026-12-23
+- The folder options button is gone, and what was in it is now in Sort and View.
+- Sort has folders first, files first or both mixed, and Group by.
+- View has switches for files in subfolders, hidden files, folder sizes and the status bar.
+- Use "Apply this view to" in the View menu to choose whether a view is for one folder, its subfolders too, or every folder.
+- A dot on the View button means the folder has a view of its own. Point at the button to see where it was set.
+
 4.0.27.0 2026-12-23
 - You can sort by date created from the Sort button, both above a folder's files and in the viewer.
 - Sort, View and the folder options button are now in a bar of their own, between the file commands and the filter box.

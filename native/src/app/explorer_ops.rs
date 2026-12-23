@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use super::explorer::{EField, SideTarget};
 use super::menus::{Action, MenuKind};
 use super::*;
-use crate::explorer::{self, ColKind, Group, Kind, Layout, Place, Scope};
+use crate::explorer::{self, ColKind, Kind, Layout, Place, Scope};
 use crate::fileops::{self, Done, Origin, Transfer};
 use crate::textedit::TextEdit;
 use crate::ui::{Entry, Menu, MenuItem, TextField};
@@ -46,15 +46,6 @@ impl Step {
 
 fn items(n: usize) -> String {
     if n == 1 { "1 item".into() } else { format!("{n} items") }
-}
-
-/// The Folders and files button's glyph for a grouping (the menu's items show it too).
-pub(super) fn group_glyph(g: Group) -> u16 {
-    match g {
-        Group::FoldersFirst => 0xE8B7,
-        Group::FilesFirst => 0xE7C3,
-        Group::Mixed => 0xE8FD,
-    }
 }
 
 pub(super) fn item(action: Action, glyph: u16, label: &str, accel: Option<&'static str>, enabled: bool) -> Entry<Action> {
@@ -810,59 +801,59 @@ impl App {
         self.show_menu_below(MenuKind::History, e, anchor);
     }
 
-    /// The Folders and files button's menu, after VEIL Transient's: where folders go, what's listed, the rows'
-    /// height, and the folder's saved view.
-    pub(super) fn group_entries(&self) -> Vec<Entry<Action>> {
-        let v = &self.explorer.look;
-        let folder = self.explorer.folder().is_some();
-        let ticked = |action, glyph, label: &str, on: bool, enabled: bool| {
-            Entry::Item(MenuItem { icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel: None, check: Some(on), enabled, current: false })
+    /// "Apply this view to": where the way this place is shown goes. Any change to it is kept for the place alone ("Only this
+    /// folder"); All folders is the only way to change what every folder shows. The Folders and files
+    /// button's until 4.0.28.0, when Sort and View took over its menu.
+    pub(super) fn apply_view_entries(&self) -> Vec<Entry<Action>> {
+        let ticked = |action, label: &str, on: bool, enabled: bool| {
+            Entry::Item(MenuItem { icon: None, tint: None, action, glyph: None, label: label.into(), accel: None, check: Some(on), enabled, current: false })
         };
-        let mut e = vec![Entry::Heading("Folders and files".into())];
-        for g in Group::ALL {
-            e.push(ticked(Action::Group(g), group_glyph(g), g.label(), v.group == g, true));
-        }
-        e.push(Entry::Separator);
-        // Column view lists each folder alone.
-        e.push(ticked(Action::ToggleSubfolders, 0xE8B7, "Include subfolders", v.subfolders, folder && v.layout != Layout::Columns));
-        // Every folder's, not the view's (as Explorer's): AppData, .git and the like.
-        e.push(ticked(Action::ToggleHidden, 0xE890, "Hidden files", self.settings.explorer_hidden, true));
-        // The floating counts bar at the list's bottom right: the view's, as the rest.
-        e.push(ticked(Action::ToggleStatusBar, 0xF807, "Status bar", v.status_bar, true));
-        // Every folder's: the Size column adds up what's in each folder.
-        e.push(ticked(Action::ToggleFolderSizes, 0xEDA2, "Folder sizes", self.settings.explorer_folder_sizes, true));
-        // No Height stepper since 3.1.74.0: rows are one row tall (settings.rs resets old views);
-        // Ctrl+wheel's Details steps still make them taller.
-        e.push(Entry::Separator);
-        // Any change above is kept for this place alone ("This folder"); Save as default is the only way to change
-        // what every folder shows.
-        e.push(Entry::Heading("Saved view".into()));
+        let plain = |action, label: String, enabled: bool| Entry::Item(MenuItem { icon: None, tint: None, action, glyph: None, label, accel: None, check: None, enabled, current: false });
+        let folder = self.explorer.folder().is_some();
         let view_place = self.view_place();
         let place = view_place.as_ref();
-        let key = place.map(crate::explorer::view_key);
-        let entry = self.view_entry().map(|i| &self.settings.views[i]);
-        // A parent's "and subfolders" covering this folder: said so, nothing of this folder's own ticked.
-        let inherited = entry.filter(|s| key.as_ref().is_some_and(|k| crate::explorer::norm(&s.path) != crate::explorer::norm(k)));
-        let scope = entry.filter(|_| inherited.is_none()).map(|s| s.scope);
         let any = place.is_some();
-        e.push(ticked(Action::SavedView(None), 0xE785, "Use default", scope.is_none() && inherited.is_none(), any));
-        e.push(ticked(Action::SavedView(Some(Scope::Folder)), 0xE72E, "This folder", scope == Some(Scope::Folder), any));
-        e.push(ticked(Action::SavedView(Some(Scope::Tree)), 0xE72E, "This folder and subfolders", scope == Some(Scope::Tree), folder));
-        if let Some(s) = inherited {
-            let name = crate::explorer::Place::Folder(s.path.clone()).name();
-            e.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::Crumb(usize::MAX), glyph: None, label: format!("Following \u{201C}{name}\u{201D}"), accel: None, check: None, enabled: false, current: false }));
+        let entry = self.view_entry().map(|i| &self.settings.views[i]);
+        let inherited = self.view_from();
+        let scope = entry.filter(|_| inherited.is_none()).map(|s| s.scope);
+        let default = scope.is_none() && inherited.is_none();
+        let mut e = Vec::new();
+        // A parent's covering this folder: said so, nothing of this folder's own ticked.
+        if let Some(name) = &inherited {
+            e.push(plain(Action::Crumb(usize::MAX), format!("Using the view set for \u{201C}{name}\u{201D}"), false));
+            e.push(Entry::Separator);
         }
-        e.push(Entry::Separator);
-        // Save as default also clears every saved view, so it's worth it while any exist even if this one matches.
-        let shown = place.map_or_else(|| v.clone(), |p| self.look_to_keep(p));
+        e.push(ticked(Action::SavedView(Some(Scope::Folder)), "Only this folder", scope == Some(Scope::Folder), any));
+        e.push(ticked(Action::SavedView(Some(Scope::Tree)), "This folder and its subfolders", scope == Some(Scope::Tree), folder));
+        // It also clears every saved view, so it's worth it while any exist even if this one matches.
+        let shown = place.map_or_else(|| self.explorer.look.clone(), |p| self.look_to_keep(p));
         let can = shown != self.settings.default_view() || self.settings.views.iter().any(|s| s.scope != Scope::Off);
-        e.push(item(Action::SetDefaultView, 0xE7F4, if can { "Save as default\u{2026}" } else { "Already the default" }, None, can));
+        e.push(ticked(Action::SetDefaultView, "All folders\u{2026}", default, can));
+        e.push(Entry::Separator);
+        e.push(plain(Action::SavedView(None), "Reset to default".into(), any && !default));
         e
     }
 
-    pub(super) fn explorer_group_menu(&mut self, anchor: D2D_RECT_F) {
-        let e = self.group_entries();
-        self.show_menu_below(MenuKind::Group, e, anchor);
+    /// The parent folder whose "and its subfolders" view this folder is shown in, by name.
+    fn view_from(&self) -> Option<String> {
+        let key = crate::explorer::view_key(self.view_place().as_ref()?);
+        let s = &self.settings.views[self.view_entry()?];
+        (crate::explorer::norm(&s.path) != crate::explorer::norm(&key)).then(|| crate::explorer::Place::Folder(s.path.clone()).name())
+    }
+
+    /// The place showing has a view of its own (or a parent's) that isn't the default: View's dot.
+    pub(super) fn own_view(&self) -> bool {
+        self.view_entry().is_some_and(|i| self.settings.views[i].view != self.settings.default_view())
+    }
+
+    /// View's tooltip: the view, and why this folder's isn't like the rest.
+    pub(super) fn view_tooltip(&self) -> String {
+        let view = format!("View: {}", self.explorer.look.layout.label().0);
+        match self.view_from() {
+            _ if !self.own_view() => view,
+            Some(name) => format!("{view}\nThis folder uses the view set for \u{201C}{name}\u{201D}"),
+            None => format!("{view}\nThis folder has its own view"),
+        }
     }
 
     /// The View button's menu: List or Columns, for this tab (no longer kept per folder).
@@ -871,8 +862,16 @@ impl App {
             self.close_menu();
             return;
         }
-        let e = self.layout_entries();
+        let e = self.view_menu_entries();
         self.show_menu_below(MenuKind::Layout, e, anchor);
+    }
+
+    /// The View button's: how files are laid out, what's shown, and which folders it goes for.
+    pub(super) fn view_menu_entries(&self) -> Vec<Entry<Action>> {
+        let mut e = self.layout_entries();
+        e.push(Entry::Separator);
+        e.push(Entry::Sub(Some(0xF801), "Apply this view to".into(), self.apply_view_entries()));
+        e
     }
 
     /// The arrow beside the Inspector's button: which side of the list it's on.
@@ -918,6 +917,20 @@ impl App {
         e.push(ticked(Action::Layout(Layout::Columns), glyph, label, l == Layout::Columns));
         e.push(Entry::Separator);
         e.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::Layout(l), glyph: None, label: "Ctrl+wheel: smaller or bigger".into(), accel: None, check: None, enabled: false, current: false }));
+        e.push(Entry::Separator);
+        e.push(Entry::Heading("Show".into()));
+        let v = &self.explorer.look;
+        // Column view lists each folder alone.
+        if let Entry::Item(mut i) = ticked(Action::ToggleSubfolders, 0xE8B7, "Files in subfolders", v.subfolders) {
+            i.enabled = self.explorer.folder().is_some() && v.layout != Layout::Columns;
+            e.push(Entry::Item(i));
+        }
+        // Every folder's, not the view's (as Explorer's): AppData, .git and the like.
+        e.push(ticked(Action::ToggleHidden, 0xE890, "Hidden files", self.settings.explorer_hidden));
+        // Every folder's: the Size column adds up what's in each folder.
+        e.push(ticked(Action::ToggleFolderSizes, 0xEDA2, "Folder sizes", self.settings.explorer_folder_sizes));
+        // The floating counts bar at the list's bottom right: the view's.
+        e.push(ticked(Action::ToggleStatusBar, 0xF807, "Status bar", v.status_bar));
         e
     }
 
@@ -1206,7 +1219,7 @@ impl App {
                 self.invalidate();
             }
             (Action::ToggleStatusBar, _) => {
-                // Kept for the place showing, as every view change (Save as default makes it every folder's).
+                // Kept for the place showing, as every view change (Apply this view to all folders makes it every folder's).
                 self.explorer.look.status_bar = !self.explorer.look.status_bar;
                 self.store_view();
                 self.invalidate();

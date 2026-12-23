@@ -23,7 +23,6 @@ E72A	arrow-right	l	Forward
 E72B	arrow-left	l	Back
 E72C	refresh-cw	l	Refresh, reset
 E72D	share	l
-E72E	lock	l	Saved view
 E734	star	l	Favourites
 E735	star	f	A favourite
 E737	app-window	l	An app without an icon
@@ -46,7 +45,6 @@ E76B	chevron-left	l
 E76C	chevron-right	l
 E77F	clipboard-paste	l	Paste
 E783	circle-x	l	Error
-E785	lock-open	l	Use default view
 E786	image-play	l	Slideshow
 E787	calendar	l	Date modified
 E78B	app-window	l	New window
@@ -132,7 +130,7 @@ F012	file-archive	l
 F0E2	grid-3x3	l	Checkerboard
 F158	box	l	3D models
 F800	rotate-ccw	l	Rotate left, play again
-F801	folder-cog	l	Folders and files
+F801	folder-cog	l	Apply this view to
 F818	group	l	Group by
 F802	audio-lines	l	A sound file
 F803	clipboard-list	l	Copy all details

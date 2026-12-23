@@ -693,12 +693,20 @@ impl App {
             self.invalidate();
             return;
         }
-        // So does the explorer's Folders and files, as its Height stepper always did.
-        if matches!(self.menu, Some((MenuKind::Group, _))) {
-            self.run_explorer_action(action, MenuKind::Group);
-            if matches!(self.menu, Some((MenuKind::Group, _))) {
-                let entries = self.group_entries();
+        // So do the Sort and View buttons' switches (what's shown, where folders go, which folders it's for), as the Folders
+        // and files button's did; a sort or a layout picked closes them.
+        let switch = matches!(action, Action::Group(_) | Action::ToggleSubfolders | Action::ToggleHidden | Action::ToggleFolderSizes | Action::ToggleStatusBar | Action::SavedView(_));
+        if let (Some((kind @ (MenuKind::Layout | MenuKind::ListSort), _)), true) = (&self.menu, switch) {
+            let kind = kind.clone();
+            self.run_explorer_action(action, kind.clone());
+            if self.menu.is_some() {
+                let entries = if matches!(kind, MenuKind::Layout) { self.view_menu_entries() } else { self.sort_menu_entries() };
                 if let Some((_, m)) = self.menu.as_mut() {
+                    if let Some((i, sub)) = m.sub.as_mut() {
+                        if let Some(Entry::Sub(_, _, rows)) = entries.get(*i) {
+                            sub.entries = rows.clone();
+                        }
+                    }
                     m.entries = entries;
                 }
             }
@@ -766,7 +774,7 @@ impl App {
     /// What a menu's pick does, by the kind of menu it was in (a menu's, or the command palette's).
     pub(super) fn dispatch_action(&mut self, kind: Option<MenuKind>, action: Action) {
         match kind {
-            Some(k @ (MenuKind::Layout | MenuKind::ListSort | MenuKind::Rows(_) | MenuKind::ExplorerBg | MenuKind::NewItem | MenuKind::Side(_) | MenuKind::SideHeader(_) | MenuKind::FilterMenu | MenuKind::History | MenuKind::Group | MenuKind::Columns(_) | MenuKind::ColumnEdge(_) | MenuKind::Tab(_))) => {
+            Some(k @ (MenuKind::Layout | MenuKind::ListSort | MenuKind::Rows(_) | MenuKind::ExplorerBg | MenuKind::NewItem | MenuKind::Side(_) | MenuKind::SideHeader(_) | MenuKind::FilterMenu | MenuKind::History | MenuKind::Columns(_) | MenuKind::ColumnEdge(_) | MenuKind::Tab(_))) => {
                 self.run_explorer_action(action, k)
             }
             Some(MenuKind::InspectorSide) => {
@@ -830,7 +838,6 @@ impl App {
             let Some(kind) = self.menu.as_ref().map(|(k, _)| k.clone()) else { return };
             self.run_explorer_action(action, kind.clone());
             let entries = match kind {
-                MenuKind::Group => Some(self.group_entries()),
                 MenuKind::SideHeader(sec) => Some(self.section_entries(sec)),
                 _ => None,
             };
@@ -976,7 +983,6 @@ pub(super) enum MenuKind {
     /// The filter box's funnel.
     FilterMenu,
     History,
-    Group,
     /// A column header's menu, for the column at this index.
     Columns(usize),
     /// Column view's edge menu, for the column at this index.
@@ -1021,7 +1027,7 @@ pub(super) enum MenuKind {
 /// text editor's File/Edit/View did; every row of drop-downs should).
 fn menu_bar_of(h: Hit) -> Option<u8> {
     match h {
-        Hit::ExplorerHistory | Hit::ExplorerGroup | Hit::ExplorerLayout | Hit::ExplorerSort => Some(0),
+        Hit::ExplorerHistory | Hit::ExplorerLayout | Hit::ExplorerSort => Some(0),
         Hit::CrumbMore | Hit::CrumbChevron(_) => Some(1),
         Hit::VideoSettings | Hit::VideoTime => Some(2),
         Hit::TextMenuBar(_) => Some(3),
@@ -1036,7 +1042,6 @@ impl App {
         if let Some((kind, _)) = &self.menu {
             return match kind {
                 MenuKind::History => Some(Hit::ExplorerHistory),
-                MenuKind::Group => Some(Hit::ExplorerGroup),
                 MenuKind::Layout => Some(Hit::ExplorerLayout),
                 MenuKind::ListSort => Some(Hit::ExplorerSort),
                 MenuKind::InspectorSide => Some(Hit::InspectorSide),
@@ -1065,7 +1070,6 @@ impl App {
         let Some(r) = self.hits.rect_of(h) else { return };
         match h {
             Hit::ExplorerHistory => self.explorer_history_menu(r),
-            Hit::ExplorerGroup => self.explorer_group_menu(r),
             Hit::ExplorerLayout => self.explorer_layout_menu(r),
             Hit::ExplorerSort => self.explorer_sort_menu(r),
             Hit::CrumbMore => {

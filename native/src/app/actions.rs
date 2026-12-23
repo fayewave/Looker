@@ -45,7 +45,7 @@ pub(super) enum DialogKind {
     KeyTaken(Cmd, keys::Keys),
     KeysReset,
     TypesReset,
-    /// Save as default in the Folders and files menu (it replaces every saved view).
+    /// View > Apply this view to > All folders (it replaces every saved view).
     DefaultView,
     /// Rip DVD's dialog, and a message with only OK.
     Rip(Box<super::rip::RipSetup>),

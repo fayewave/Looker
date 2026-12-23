@@ -816,7 +816,6 @@ impl App {
                             | Hit::ExplorerUp
                             | Hit::ExplorerRefresh
                             | Hit::ExplorerHistory
-                            | Hit::ExplorerGroup
                             | Hit::ExplorerLayout
                             | Hit::ExplorerSort
                             | Hit::ExplorerPreview
@@ -1143,7 +1142,6 @@ impl App {
                             Some(Hit::ExplorerUp) => self.explorer_up(),
                             Some(Hit::ExplorerRefresh) => self.explorer_refresh_all(),
                             Some(Hit::ExplorerHistory) => self.explorer_history_menu(r.unwrap_or_default()),
-                            Some(Hit::ExplorerGroup) => self.explorer_group_menu(r.unwrap_or_default()),
                             Some(Hit::ExplorerLayout) => self.explorer_layout_menu(r.unwrap_or_default()),
                             Some(Hit::ExplorerSort) => self.explorer_sort_menu(r.unwrap_or_default()),
                             Some(Hit::ExplorerPreview) => self.toggle_preview(),

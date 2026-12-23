@@ -3,7 +3,7 @@
 //! (`crate::palette::score`).
 //!
 //! Its commands are the menus' own, read from them as they'd open now (the viewer's right-click menu, the
-//! explorer's for the picked rows, the list's, the Layout and Folders and files menus, the front tab's, Sort,
+//! explorer's for the picked rows, the list's, the Sort and View menus, the front tab's, Sort,
 //! Looker's menu), so names, icons, keys, and ticks always agree with the menus, and a pick runs
 //! exactly what the same pick in its menu does (`dispatch_action`). Greyed-out items aren't listed. A few that only
 //! have keys or toolbar buttons are added (`Extra`). Picked commands come first next time, across launches too
@@ -705,7 +705,7 @@ impl App {
             let i = self.explorer.active_tab;
             flatten(&mut out, self.tab_entries(i), &MenuKind::Tab(i), "Tab");
             flatten(&mut out, self.arrange_entries(), &MenuKind::Layout, "View");
-            flatten(&mut out, self.group_entries(), &MenuKind::Group, "View");
+            flatten(&mut out, vec![Entry::Sub(Some(0xF801), "Apply this view to".into(), self.apply_view_entries())], &MenuKind::Layout, "View");
             if !self.view_only {
                 flatten(&mut out, self.inspector_side_entries(), &MenuKind::InspectorSide, "View");
             }

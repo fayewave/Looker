@@ -2366,7 +2366,7 @@ impl App {
         Some(parts.join("   ·   "))
     }
 
-    // --- The view (the Folders and files menu) -------------------------------------------------------
+    // --- The view (the Sort and View menus) -------------------------------------------------------
 
     /// The saved view covering the place showing (its own, or a parent folder's "and subfolders"), by index in
     /// `Settings::views`.
@@ -2426,7 +2426,7 @@ impl App {
 
     /// `v` becomes `place`'s view (any change to how a place looks is kept for it alone): into
     /// its own saved view, else one made for it, "This folder". Inside a parent's "and subfolders" the change
-    /// is this folder's own; the parent's stays as it was. The default only changes through Save as default.
+    /// is this folder's own; the parent's stays as it was. The default only changes through Apply this view to: All folders.
     pub(super) fn save_view_for(&mut self, place: &Place, v: explorer::View) {
         let key = explorer::view_key(place);
         let k = explorer::norm(&key);
@@ -2793,7 +2793,7 @@ impl App {
         }
     }
 
-    /// Saved view: Use default, This folder, or This folder and subfolders. Saving keeps the view as it is; Use
+    /// Apply this view to: Reset to default, Only this folder, or This folder and its subfolders. Saving keeps the view as it is; Use
     /// default drops the place's own (and turns away a parent's "and subfolders" with an `Off` entry).
     pub(super) fn set_saved_view(&mut self, scope: Option<explorer::Scope>) {
         let Some(place) = self.view_place() else { return };
@@ -2862,22 +2862,22 @@ impl App {
         self.sync_viewer_sort();
     }
 
-    /// Save as default asks first: it replaces every place's saved view.
+    /// Apply this view to all folders asks first: it replaces every place's saved view.
     pub(super) fn confirm_default_view(&mut self) {
         let n = self.settings.views.iter().filter(|v| v.scope != explorer::Scope::Off).count();
         let body = if n == 0 {
-            "Every folder without a view of its own shows this one: its layout, columns, sort, groups, row height and where the folders go.".to_string()
+            "Every folder will show this layout, with the same columns, sorting, grouping and row height.".to_string()
         } else {
             format!(
-                "Every folder shows this view: its layout, columns, sort, groups, row height and where the folders go. The {n} saved {} replaced, so every folder uses the new default.",
-                if n == 1 { "view is" } else { "views are" }
+                "Every folder will show this layout, with the same columns, sorting, grouping and row height. {} will lose it.",
+                if n == 1 { "The 1 folder that has its own view".to_string() } else { format!("The {n} folders that have their own view") }
             )
         };
-        let buttons = vec![ui::DialogButton::new("Save as default", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
-        self.open_dialog_ui(actions::DialogKind::DefaultView, ui::Dialog::new("Save as the default view?".into(), body, buttons, 1, false));
+        let buttons = vec![ui::DialogButton::new("Apply to all", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
+        self.open_dialog_ui(actions::DialogKind::DefaultView, ui::Dialog::new("Apply this view to all folders?".into(), body, buttons, 1, false));
     }
 
-    /// Save as default, confirmed: the view showing becomes the default and every saved view goes.
+    /// All folders, confirmed: the view showing becomes the default and every saved view goes.
     pub(super) fn set_default_view(&mut self) {
         let v = match self.view_place() {
             Some(p) => self.look_to_keep(&p),
@@ -2889,7 +2889,7 @@ impl App {
         if let Some(place) = self.view_place() {
             self.readopt_view(&place);
         }
-        self.show_toast("Saved as the default view", false);
+        self.show_toast("All folders now use this view", false);
         self.invalidate();
     }
 
@@ -6362,8 +6362,7 @@ impl App {
             Hit::ExplorerUp => Some(tip("Up", Cmd::Up)),
             Hit::ExplorerRefresh => Some(tip("Refresh", Cmd::Refresh)),
             Hit::ExplorerHistory => Some("Recent folders".into()),
-            Hit::ExplorerGroup => Some("Folders and files".into()),
-            Hit::ExplorerLayout => Some(format!("View: {}", self.explorer.look.layout.label().0)),
+            Hit::ExplorerLayout => Some(self.view_tooltip()),
             Hit::ExplorerSort => Some(self.list_sort_tooltip()),
             Hit::ExplorerCommand(i) => Some(
                 match i {
@@ -6474,7 +6473,6 @@ impl App {
                     | Hit::ExplorerUp
                     | Hit::ExplorerRefresh
                     | Hit::ExplorerHistory
-                    | Hit::ExplorerGroup
                     | Hit::ExplorerLayout
                     | Hit::ExplorerSort
                     | Hit::ExplorerPreview
