@@ -1685,8 +1685,8 @@ impl App {
         let v = self.viewport();
         self.hits.add(Hit::Viewport, if self.preview_below() { self.photo_layer() } else { v });
         let bg = self.photo_layer();
-        // The Inspector beside the list: its background fades out up to the command bar, into the list's own surface, as its
-        // edge does.
+        // The Inspector beside the list: its background and what's on it fade out up to the command bar, into the list's own
+        // surface, as its edge does.
         let beside = self.beside_list() && bg.right > bg.left;
         if beside {
             let t = theme::t();
@@ -1712,9 +1712,6 @@ impl App {
             g.checkerboard(bg);
         } else {
             g.fill(bg, g.photo_rgb(gfx::checker_plain()));
-        }
-        if fading {
-            g.pop_top_fade();
         }
         self.last_drawn = None;
         let doc = self.viewer.shown.clone().filter(|e| e.layout.is_some() && self.turns == 0);
@@ -1809,6 +1806,9 @@ impl App {
         }
         if self.placeholder.is_none() {
             self.draw_fade(g, bg);
+        }
+        if fading {
+            g.pop_top_fade();
         }
         true
     }
@@ -1958,7 +1958,7 @@ impl App {
                 let b = self.band();
                 (self.toolbar_y() + (BUTTON_H - ui::Toast::H) / 2.0, (b.left + b.right) / 2.0)
             } else if self.chrome() {
-                (TITLE_H + 4.0, w / 2.0)
+                (TITLE_H + self.title_bar_h() + 4.0, w / 2.0)
             } else {
                 (16.0, w / 2.0)
             };

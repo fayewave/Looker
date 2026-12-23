@@ -17,7 +17,7 @@ use crate::settings::InspectorSide;
 use crate::explorer::{self, ColKind, Kind, Place};
 use crate::shell_icons;
 
-pub(super) fn row_h() -> f32 { crate::gfx::tsr(26.0) }
+pub(super) fn row_h() -> f32 { crate::gfx::row(26.0) }
 const NAV: f32 = 28.0;
 /// How long a let-go selection rectangle takes to fade out.
 /// takes to sweep away (a touch longer than the plain fade it was, 0.18 s, so the sweep reads).
@@ -110,7 +110,7 @@ fn side_settings_rect(side: D2D_RECT_F, open: f32) -> D2D_RECT_F {
 }
 pub(super) const ICON_W: f32 = 24.0;
 /// The crumb popup's rows, and how many show before it scrolls.
-pub(super) fn popup_row() -> f32 { crate::gfx::tsr(25.0) }
+pub(super) fn popup_row() -> f32 { crate::gfx::row(25.0) }
 pub(super) const POPUP_ROWS: usize = 12;
 /// The room its scrollbar takes at the rows' right, when they don't all fit.
 pub(super) const POPUP_GUTTER: f32 = 14.0;
@@ -237,8 +237,10 @@ struct ColDraw {
 pub(super) const NAME_MIN: f32 = 160.0;
 
 /// The command row's buttons (`Hit::ExplorerCommand` by place): New (opens a menu), Cut, Copy, Paste, Rename, Share,
-/// Delete. New has its name and an arrow, the rest are icons alone, the tooltip says what.
+/// Delete. New has an arrow; all have their names (`CMD_NAMES`) while there's room, else they're icons.
 pub(super) const COMMANDS: [u16; 7] = [0xE710, 0xE8C6, 0xE8C8, 0xE77F, 0xE8AC, 0xE72D, 0xE74D];
+
+const CMD_NAMES: [&str; 7] = ["New", "Cut", "Copy", "Paste", "Rename", "Share", "Delete"];
 
 /// The room at a labelled command's right for its arrow.
 const CMD_ARROW: f32 = 24.0;
@@ -257,6 +259,11 @@ fn section_icon(g: &Gfx, glyph: u16, tint: Option<u32>, font: &windows::Win32::G
 /// How wide a labelled button is: its label from 28 in, then the arrow.
 fn cmd_w(g: &Gfx, label: &str) -> f32 {
     28.0 + g.measure(&wide(label), &g.fonts.body).ceil() + CMD_ARROW
+}
+
+/// How wide command `i` is with its name.
+fn named_w(g: &Gfx, i: usize) -> f32 {
+    cmd_w(g, CMD_NAMES[i]) - if i == 0 { 0.0 } else { CMD_ARROW - 8.0 }
 }
 
 impl App {
@@ -373,7 +380,9 @@ impl App {
         self.explorer.side_edge = Some(side.right + 1.0);
         // The list side, and the previews' bands: each pane's cut out of its own bottom (any pane
         // opens a preview of its own), the one with the keys' in `App`'s own fields (app/previews.rs).
-        let main_full = D2D_RECT_F { left: side.right + 1.0, ..inner };
+        // Under the title bar of their own, with Appearance's "Separate title bar".
+        let bar_h = self.title_bar_h();
+        let main_full = D2D_RECT_F { left: side.right + 1.0, top: inner.top + bar_h, ..inner };
         let rooms = self.pane_rooms(main_full);
         // A band at the list side's right edge runs on to the card's (the window's).
         let to_edge = |(l, r): (f32, f32)| (l, if r >= main_full.right - 0.5 { card.right } else { r });
@@ -480,14 +489,20 @@ impl App {
             self.draw_side_settings(g, bar, open);
         }
         g.pop_clip();
-        crate::ui::hairline(g, rect(side.right, inner.top, g.px(), inner.bottom - inner.top), theme::t().divider);
+        if bar_h > 0.0 {
+            let bar = D2D_RECT_F { left: side.right, bottom: main_full.top, ..inner };
+            g.push_clip(D2D_RECT_F { right: card.right, ..bar });
+            ui::surface(g, frame_inner, 9.0, rgb(theme::t().pane), theme::glass_pane());
+            g.pop_clip();
+        }
+        crate::ui::hairline(g, rect(side.right, main_full.top, g.px(), inner.bottom - main_full.top), theme::t().divider);
         // Its edge resizes it: a line in the accent while held, the ink on hover.
         // (Its hit goes in after the list's, which would otherwise take the half over it.)
-        let side_grip = resizable.then(|| rect(side.right - ui::GRIP / 2.0, inner.top, ui::GRIP, inner.bottom - inner.top));
+        let side_grip = resizable.then(|| rect(side.right - ui::GRIP / 2.0, main_full.top, ui::GRIP, inner.bottom - main_full.top));
         if side_grip.is_some() {
             let dragging = self.explorer.side_drag.is_some();
             let k = self.fades.hover(Hit::SidebarGrip, self.hover == Some(Hit::SidebarGrip) || dragging);
-            ui::grip_line(g, rect(side.right - 1.0, inner.top + 10.0, 2.0, inner.bottom - inner.top - 20.0), k, dragging);
+            ui::grip_line(g, rect(side.right - 1.0, main_full.top + 10.0, 2.0, inner.bottom - main_full.top - 20.0), k, dragging);
         }
         // One pane, or several (app/panes.rs): each stops above the band under it.
         moving |= self.draw_panes(g, main_full, frame_inner, &cuts);
@@ -501,7 +516,7 @@ impl App {
             // Its own width (wider than the sidebar by default, and its edge resizes it).
             let fw = g.snap(self.fly_w().clamp(FLY_MIN, FLY_MAX).min(w - side_w - 16.0).max(SIDEBAR_MIN.min(w - side_w)));
             let dx = g.snap(-12.0 * (1.0 - fly));
-            let fr = D2D_RECT_F { left: side.right + 1.0 + dx, right: side.right + 1.0 + dx + fw, ..inner };
+            let fr = D2D_RECT_F { left: side.right + 1.0 + dx, right: side.right + 1.0 + dx + fw, ..main_full };
             g.push_fade(fly, 1.0, 0.0, 0.0);
             ui::shadow(g, fr, 0.0);
             ui::surface(g, fr, 0.0, rgb(theme::t().pane), theme::glass_pane());
@@ -819,9 +834,15 @@ impl App {
         // shrinks into a square with the magnifier alone, eased both ways (`Hit::FilterOpen`), and only then does the
         // bar give anything up; in use there, it opens leftwards over the command bar, which fades under it. Room to
         // spare is left empty between the file commands and Sort and View, each bar as wide as its buttons.
-        let all_cmds: f32 = cmd_w(g, "New") + 2.0 + (COMMANDS.len() - 1) as f32 * (NAV + 2.0);
+        // The file commands have their names while the box has its narrowest beside them, else New alone.
         let named = cmd_w(g, self.list_sort_label()) + cmd_w(g, "View");
-        let bar_natural = (2.0 * BAR_PAD + all_cmds - 2.0 + FILTER_GAP + 2.0 * BAR_PAD + named + 2.0).ceil();
+        let natural = |cmds: f32| (2.0 * BAR_PAD + cmds - 2.0 + FILTER_GAP + 2.0 * BAR_PAD + named + 2.0).ceil();
+        let mut all_cmds: f32 = (0..COMMANDS.len()).map(|i| named_w(g, i) + 2.0).sum();
+        let names = row_l + natural(all_cmds) + FILTER_GAP + FILTER_MIN <= row_r;
+        if !names {
+            all_cmds = named_w(g, 0) + 2.0 + (COMMANDS.len() - 1) as f32 * (NAV + 2.0);
+        }
+        let bar_natural = natural(all_cmds);
         let room = row_r - (row_l + bar_natural) - FILTER_GAP;
         let in_use = self.explorer.field == Some(EField::Filter) || !self.explorer.filter.edit.units().is_empty();
         let narrow = room < FILTER_MIN;
@@ -848,7 +869,7 @@ impl App {
             if bar_k < 1.0 {
                 g.push_fade(bar_k, 1.0, 0.0, 0.0);
             }
-            self.draw_cmd_bar(g, cmd_bar, y, all_cmds);
+            self.draw_cmd_bar(g, cmd_bar, y, all_cmds, names);
             if bar_k < 1.0 {
                 g.pop_fade();
                 // While the box moves over it the bar takes no clicks.
@@ -862,7 +883,7 @@ impl App {
 
     /// The command bar's room (its buttons' row at `y`): the file commands in a bar of their own, as many as fit, then
     /// Sort and View in another at its right, by the filter box.
-    fn draw_cmd_bar(&mut self, g: &Gfx, cmd_bar: D2D_RECT_F, y: f32, all_cmds: f32) {
+    fn draw_cmd_bar(&mut self, g: &Gfx, cmd_bar: D2D_RECT_F, y: f32, all_cmds: f32, names: bool) {
         // Sort named after what it's sorted by, as the viewer's; View always View, its icon the view showing; while there's
         // room for that beside all the commands (Sort's name stays the longer).
         let (view_label, view_glyph) = ("View", self.explorer.look.layout.label().1);
@@ -886,7 +907,7 @@ impl App {
         let view_bar_w = 2.0 * BAR_PAD + view_w + if sort { sort_w + 2.0 } else { 0.0 };
         let view_bar = D2D_RECT_F { left: cmd_bar.right - view_bar_w, ..cmd_bar };
         // No wider than its buttons: what's left over is empty, between the two bars.
-        let files_w = 2.0 * BAR_PAD + new_w + (COMMANDS.len() - 1) as f32 * (NAV + 2.0);
+        let files_w = 2.0 * BAR_PAD + if names { all_cmds - 2.0 } else { new_w + (COMMANDS.len() - 1) as f32 * (NAV + 2.0) };
         let files_bar = D2D_RECT_F { right: (view_bar.left - FILTER_GAP).min(cmd_bar.left + files_w), ..cmd_bar };
         if files_bar.right - files_bar.left >= 2.0 * BAR_PAD + new_w {
             self.command_surface(g, files_bar);
@@ -895,15 +916,20 @@ impl App {
             let mut cx = files_bar.left + BAR_PAD;
             let new_open = matches!(self.menu, Some((menus::MenuKind::NewItem, _))) && !self.drawing_other;
             for (i, &glyph) in COMMANDS.iter().enumerate() {
-                let w = if i == 0 { new_w } else { NAV };
+                let w = if i == 0 { new_w } else if names { named_w(g, i) } else { NAV };
                 if cx + w > limit + 0.5 {
                     break;
                 }
-                let i = i as u8;
-                let enabled = self.explorer_command_enabled(i);
-                let (r, id) = (rect(cx, y, w, NAV), Hit::ExplorerCommand(i));
+                let enabled = self.explorer_command_enabled(i as u8);
+                let (r, id) = (rect(cx, y, w, NAV), Hit::ExplorerCommand(i as u8));
                 if i == 0 {
                     self.drop_button(g, r, id, glyph, if w > DROP_W { "New" } else { "" }, enabled, new_open);
+                } else if names {
+                    self.hits.add(id, r);
+                    let st = self.state(id, enabled);
+                    let fg = ui::button_frame(g, r, ui::Kind::Subtle, &st);
+                    g.text(&[glyph], &g.fonts.body_icons, rect(r.left + 6.0, r.top, 18.0, NAV), fg, Align::Center);
+                    g.text(&wide(CMD_NAMES[i]), &g.fonts.body, rect(r.left + 28.0, r.top, w - 28.0, NAV), fg, Align::Left);
                 } else {
                     self.nav_button(g, r, id, glyph, enabled, false);
                 }
@@ -1964,9 +1990,11 @@ impl App {
         ds.set([want], now);
         let drive_moving = ds.moving(now);
         let drive_k = ds.value(now)[0].clamp(0.0, 1.0);
+        // A section's heading, with the gap over it.
+        let head_h = 8.0 + row_h();
         let item_h = |it: &super::explorer::SideItem| {
             if matches!(it.target, SideTarget::Header(_)) {
-                34.0
+                head_h
             } else if drive_k > 0.0 && drive_bar(it).is_some() {
                 row_h() + DRIVE_BAR_ROOM * drive_k
             } else {
@@ -2015,7 +2043,7 @@ impl App {
             e.set([want], now);
             folding |= e.moving(now);
             opens[k] = e.value(now)[0].clamp(0.0, 1.0);
-            b.3 = 34.0 + (b.3 - 34.0) * opens[k];
+            b.3 = head_h + (b.3 - head_h) * opens[k];
         }
         let content_h = blocks.iter().map(|b| b.3).sum::<f32>() + 16.0 + foot;
         self.explorer.side_max = (content_h - (r.bottom - r.top)).max(0.0);
@@ -2037,7 +2065,7 @@ impl App {
         if let (Some(di), Some((_, head_y))) = (dragged, drag) {
             let others: Vec<usize> = (0..blocks.len()).filter(|&k| k != di).collect();
             // Its heading's middle, against the others' middles as they'd sit without it.
-            let mid = head_y + 21.0 - origin;
+            let mid = head_y + 8.0 + row_h() / 2.0 - origin;
             let mut y = 0.0;
             let mut insert = 0;
             for &k in &others {
@@ -2186,7 +2214,11 @@ impl App {
             g.fill_round(sr, 4.0, gfx::rgba(t.accent, 0.10));
             ui::stroke(g, sr, 4.0, rgb(t.accent));
         }
+        // Alternating row colours, counted from each section's heading.
+        let mut nth = 0;
         for (i, it) in items.iter().enumerate() {
+            nth = if matches!(it.target, SideTarget::Header(_)) { 0 } else { nth + 1 };
+            let striped = nth > 0 && nth % 2 == 0 && self.settings.sidebar_stripes;
             let Some(y) = ys[i] else { continue };
             // A row of a section folding away: gone past its bottom, cut off where it crosses it.
             let header = matches!(it.target, SideTarget::Header(_));
@@ -2258,13 +2290,17 @@ impl App {
                     let is_target = false;
                     let on_arrow = real.is_some_and(|i| self.hover == Some(Hit::SideChevron(i))) && target.is_none();
                     let hover = real.map_or(0.0, |i| self.fades.hover(Hit::SideRow(i), on_arrow || (self.hover == Some(Hit::SideRow(i)) && target.is_none())));
+                    let base = if striped { theme::pane_stripe() } else { t.pane };
+                    if striped {
+                        ui::surface(g, row, ui::R_SMALL, rgb(base), theme::glass_pane());
+                    }
                     if current || is_target {
                         ui::surface(g, row, ui::R_SMALL, ui::selected_fill(1.0, hover), theme::glass_pane());
                         if is_target {
                             ui::stroke(g, row, ui::R_SMALL, rgb(t.accent));
                         }
                     } else if hover > 0.0 {
-                        ui::surface_over(g, row, ui::R_SMALL, t.pane, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_pane());
+                        ui::surface_over(g, row, ui::R_SMALL, base, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_pane());
                     }
                     let x = row.left + 4.0 + (it.depth.saturating_sub(1)) as f32 * INDENT;
                     if let Some(node) = &it.node {

@@ -1,3 +1,13 @@
+4.0.32.0 2026-12-23
+- The colour tags are together again in the sidebar, under Colour tags. Click a colour to see everything with that tag, or expand it to see its folders.
+- "Open in Looker" in File Explorer's right-click menu now opens Looker for files, folders and drives, and it's listed with your other apps.
+- Settings > Appearance has a Spacing option that changes the room between rows in lists, menus and the sidebar.
+- Alternating row colours are easier to see, and the sidebar has them too. Both can be turned off in Settings > Appearance.
+- Settings > Appearance can add a separate title bar above the tabs, so there's more room to drag the window by.
+- The Inspector stays open when you move its tab to another pane or window.
+- Cut, Copy, Paste, Rename, Share and Delete show their names in the command bar when there's room.
+- An Inspector beside the list fades out its photo towards the command bar.
+
 4.0.31.0 2026-12-23
 - A photo open in the Inspector stays fitted and centred when you split, move or resize panes, and zooms and pans properly afterwards.
 - Right-click the search box to open the filter menu.

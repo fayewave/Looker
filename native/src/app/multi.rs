@@ -197,6 +197,8 @@ pub(super) enum After {
     Edit,
     /// The folder's photos (`open_folder`).
     OpenFolder(PathBuf),
+    /// The Inspector a tab moved to it had open.
+    Inspect(super::tabmove::Inspected),
 }
 
 /// Posted by a window to itself: show the Looker View window made hidden for its row (`show_prepared`).
@@ -310,6 +312,7 @@ pub(super) fn open(req: Box<NewWindow>, asker: HWND) -> bool {
                 After::Nothing => {}
                 After::Edit => (*a).edit_pending = edit_file.map(|f| (f, std::time::Instant::now())),
                 After::OpenFolder(f) => (*a).open_folder(f),
+                After::Inspect(i) => (*a).inspect_again(i, false),
             }
         }
     }
@@ -373,6 +376,11 @@ impl App {
     /// A new window with the explorer at `place`; by default where this one's explorer is (as Explorer's Ctrl+N),
     /// else the photo's folder, else This PC.
     pub(super) fn new_window(&mut self, place: Option<Place>) {
+        self.new_window_with(place, None);
+    }
+
+    /// `new_window`, with the Inspector a tab moved to it had open.
+    fn new_window_with(&mut self, place: Option<Place>, inspected: Option<super::tabmove::Inspected>) {
         // Looker started with only a photo's window open, for the first time: the two panes a new user starts with.
         if place.is_none() && self.view_only {
             let mut settings = self.explorer_settings();
@@ -398,12 +406,12 @@ impl App {
         settings.split = 0;
         let r = placement.rect;
         settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
-        self.ask_window(NewWindow { settings, placement, place: Some(place), file: None, viewer: false, after: After::Nothing, rename: None });
+        self.ask_window(NewWindow { settings, placement, place: Some(place), file: None, viewer: false, after: inspected.map_or(After::Nothing, After::Inspect), rename: None });
     }
 
     /// A new explorer window at `place` with its top left at screen point `at` (a tab dragged out to there), this
     /// window's size, kept on the monitor's work area.
-    pub(super) fn new_window_at(&mut self, place: Place, at: POINT) {
+    pub(super) fn new_window_at(&mut self, place: Place, at: POINT, inspected: Option<super::tabmove::Inspected>) {
         let mut placement = self.cascade();
         unsafe {
             let monitor = MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST);
@@ -424,7 +432,8 @@ impl App {
         settings.tabs2.clear();
         settings.split = 0;
         settings.window = Some(SavedWindow { left, top, right: left + w, bottom: top + h, maximized: false });
-        self.ask_window(NewWindow { settings, placement, place: Some(place), file: None, viewer: false, after: After::Nothing, rename: None });
+        settings.preview_closed = inspected.is_none();
+        self.ask_window(NewWindow { settings, placement, place: Some(place), file: None, viewer: false, after: inspected.map_or(After::Nothing, After::Inspect), rename: None });
     }
 
     /// The settings an explorer window opened from this one starts with: a viewer window's own placement and panels
@@ -597,8 +606,9 @@ impl App {
             return;
         }
         let place = self.tab_place(i);
+        let inspected = self.inspected(i);
         self.close_tab(i);
-        self.new_window(Some(place.unwrap_or(Place::Computer)));
+        self.new_window_with(Some(place.unwrap_or(Place::Computer)), inspected);
     }
 
     /// Another window saved the settings: the shared ones are taken, and what they change is put in use here.

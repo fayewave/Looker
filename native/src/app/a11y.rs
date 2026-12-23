@@ -568,6 +568,8 @@ impl App {
             Hit::TextSizeStep(k) => Info::button(if k == 0 { "Smaller text" } else { "Larger text" }),
             Hit::UiScaleStep(2) => Info { value: Some(inside()), ..Info::new(UIA_TextControlTypeId, "Interface size".to_string()) },
             Hit::UiScaleStep(k) => Info::button(if k == 0 { "Smaller interface" } else { "Larger interface" }),
+            Hit::SpacingStep(2) => Info { value: Some(inside()), ..Info::new(UIA_TextControlTypeId, "Spacing".to_string()) },
+            Hit::SpacingStep(k) => Info::button(if k == 0 { "Less spacing" } else { "More spacing" }),
             Hit::SlideStep(2) => Info { value: Some(inside()), ..Info::new(UIA_TextControlTypeId, "Slideshow speed".to_string()) },
             Hit::SlideStep(k) => Info::button(if k == 0 { "Shorter slideshow time" } else { "Longer slideshow time" }),
             Hit::VolumeStep(2) => Info { value: Some(inside()), ..Info::new(UIA_TextControlTypeId, "Volume change when scrolling over a video".to_string()) },

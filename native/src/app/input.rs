@@ -603,6 +603,9 @@ impl App {
                     if self.pressed == Some(Hit::UiScaleStep(2)) {
                         self.ui_scale_drag_to(x);
                     }
+                    if self.pressed == Some(Hit::SpacingStep(2)) {
+                        self.spacing_drag_to(x);
+                    }
                     if matches!(self.pressed, Some(Hit::StyleStep(_, 2))) {
                         self.style_drag_to(x);
                     }
@@ -740,9 +743,9 @@ impl App {
                         Some(Hit::SideHeader(_)) => IDC_SIZEALL,
                         Some(Hit::DialogField | Hit::BatchField(_) | Hit::PaletteField | Hit::MenuField | Hit::FindBox | Hit::KeyFind | Hit::FileTypeBox | Hit::ExplorerFilter | Hit::ExplorerRename | Hit::ExplorerPath | Hit::TextView | Hit::TextField(_) | Hit::InfoField) => IDC_IBEAM,
                         Some(Hit::Tool(t)) if self.tool_enabled(t) => IDC_HAND,
-                        _ if self.text_size_drag.is_some() || self.ui_scale_drag.is_some() || self.slide_drag.is_some() || self.volume_step_drag.is_some() || self.scroll_step_drag.is_some() => IDC_SIZEWE,
-                        Some(Hit::TextSizeStep(2) | Hit::UiScaleStep(2) | Hit::SlideStep(2) | Hit::VolumeStep(2) | Hit::ScrollStep(_, 2) | Hit::StyleStep(_, 2)) => IDC_SIZEWE,
-                        Some(Hit::TextSizeStep(_) | Hit::UiScaleStep(_) | Hit::SlideStep(_) | Hit::VolumeStep(_) | Hit::ScrollStep(..)) => IDC_HAND,
+                        _ if self.text_size_drag.is_some() || self.ui_scale_drag.is_some() || self.spacing_drag.is_some() || self.slide_drag.is_some() || self.volume_step_drag.is_some() || self.scroll_step_drag.is_some() => IDC_SIZEWE,
+                        Some(Hit::TextSizeStep(2) | Hit::UiScaleStep(2) | Hit::SpacingStep(2) | Hit::SlideStep(2) | Hit::VolumeStep(2) | Hit::ScrollStep(_, 2) | Hit::StyleStep(_, 2)) => IDC_SIZEWE,
+                        Some(Hit::TextSizeStep(_) | Hit::UiScaleStep(_) | Hit::SpacingStep(_) | Hit::SlideStep(_) | Hit::VolumeStep(_) | Hit::ScrollStep(..)) => IDC_HAND,
                         // The explorer's tabs keep the arrow; their close and + buttons take the hand.
                         Some(
                             Hit::Reveal
@@ -999,6 +1002,7 @@ impl App {
                         Some(Hit::VideoSeek) => self.scrub_start(x),
                         Some(Hit::VideoVolume) => self.volume_at(x),
                         Some(Hit::TextSizeStep(2)) => self.text_size_drag = Some((x, self.settings.text_size)),
+                        Some(Hit::SpacingStep(2)) => self.spacing_drag = Some((x, self.settings.spacing)),
                         Some(Hit::UiScaleStep(2)) => self.ui_scale_drag = Some((x * self.scale(), self.settings.ui_scale)),
                         Some(Hit::SlideStep(2)) => self.slide_drag = Some((x, self.settings.slideshow_seconds.clamp(1, 120))),
                         Some(Hit::VolumeStep(2)) => self.volume_step_drag = Some((x, self.settings.wheel_volume)),
@@ -1094,6 +1098,9 @@ impl App {
                         settings::save(&self.settings);
                     }
                     if self.ui_scale_drag.take().is_some() {
+                        settings::save(&self.settings);
+                    }
+                    if self.spacing_drag.take().is_some() {
                         settings::save(&self.settings);
                     }
                     if self.text_size_drag.take().is_some() {
@@ -1193,6 +1200,7 @@ impl App {
                             Some(Hit::MenuSwatch(i, k)) => self.activate_swatch(i, k),
                             Some(Hit::Tool(t)) => self.act(t),
                             Some(Hit::TextSizeStep(k @ (0 | 1))) => self.text_size_step(k),
+                            Some(Hit::SpacingStep(k @ (0 | 1))) => self.spacing_step(k),
                             Some(Hit::UiScaleStep(k @ (0 | 1))) => self.ui_scale_step(k),
                             Some(Hit::SlideStep(k @ (0 | 1))) => self.slideshow_step(k),
                             Some(Hit::VolumeStep(k @ (0 | 1))) => self.volume_step(k),
@@ -1715,6 +1723,8 @@ impl App {
                         self.text_size_step(if delta > 0.0 { 1 } else { 0 });
                     } else if self.page_open() && matches!(self.hit(x, y), Some(Hit::UiScaleStep(_))) {
                         self.ui_scale_step(if delta > 0.0 { 1 } else { 0 });
+                    } else if self.page_open() && matches!(self.hit(x, y), Some(Hit::SpacingStep(_))) {
+                        self.spacing_step(if delta > 0.0 { 1 } else { 0 });
                     } else if self.page_open() && matches!(self.hit(x, y), Some(Hit::SlideStep(_))) {
                         self.slideshow_step(if delta > 0.0 { 1 } else { 0 });
                     } else if self.page_open() && matches!(self.hit(x, y), Some(Hit::VolumeStep(_))) {
@@ -2392,8 +2402,8 @@ impl App {
                     Some(LRESULT(0))
                 }
                 super::tabmove::WM_TAB_ADOPT => {
-                    let place = Box::from_raw(lp.0 as *mut crate::explorer::Place);
-                    self.on_tab_adopt(*place);
+                    let (place, inspected) = *Box::from_raw(lp.0 as *mut super::tabmove::MovedTab);
+                    self.on_tab_adopt(place, inspected);
                     Some(LRESULT(0))
                 }
                 crate::foldersize::WM_FOLDER_SIZES => {

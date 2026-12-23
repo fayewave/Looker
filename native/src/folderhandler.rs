@@ -1,8 +1,11 @@
 //! "Open folders in Looker" (Settings > Explorer): folders double-clicked in Windows (the desktop, Explorer, other
 //! apps' "open folder"), drives, and Win+E open in Looker's explorer instead of File Explorer:
 //!
-//! - `HKCU\Software\Classes\Directory\shell` and `Drive\shell` get a verb `looker` (`"Looker.exe" --folder "%1"`)
-//!   made their default; what was the default before is kept in the verb's `LookerPrevious` value.
+//! - `HKCU\Software\Classes\Directory\shell` and `Drive\shell` get a command (`"Looker.exe" --folder "%1"`) for Windows'
+//!   own verb `open`, made their default; what was there before is kept in the verb's `LookerPrevious` and
+//!   `LookerPreviousCommand` values. (Until 4.0.32.0 a verb of its own, `looker`, "Open in Looker": File Explorer listed it
+//!   above its Open, and picked there it did nothing to see, as folders opened inside File Explorer stay in it.
+//!   `refresh` moves it over. File Explorer's "Open in Looker" is the package's: `shellext`.)
 //! - Win+E runs the File Explorer item's `opennewwindow` verb (`CLSID\{52205fd8-...}`), given `"Looker.exe"
 //!   --explorer` with an empty `DelegateExecute` so the command is used.
 //!
@@ -24,7 +27,9 @@ const DIR: &str = r"Software\Classes\Directory\shell";
 const DRIVE: &str = r"Software\Classes\Drive\shell";
 /// File Explorer's own item (what Win+E opens).
 const EXPLORER: &str = r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
-const VERB: &str = "looker";
+const VERB: &str = "open";
+/// The verb it had before 4.0.32.0.
+const OLD_VERB: &str = "looker";
 
 /// The Looker to run: the package's execution alias (a path that stays the same across updates), else this exe
 /// (a dev build).
@@ -72,15 +77,16 @@ fn helper() -> Option<PathBuf> {
     to.exists().then_some(to)
 }
 
-/// Each packaged start, off the UI thread: while it's on, the helper copied out again and keys written before it
-/// (naming Looker's alias directly) moved to it.
+/// Each packaged start, off the UI thread: while it's on, the helper copied out again, and keys written by an older
+/// Looker (naming its alias directly, or with a verb of their own) written anew.
 pub fn refresh() {
     if !crate::store::packaged() || !enabled() {
         return;
     }
     let Some(h) = helper() else { return };
     let command = read(&format!(r"{DIR}\{VERB}\command"), None).unwrap_or_default();
-    if !command.to_lowercase().contains(&h.to_string_lossy().to_lowercase()) {
+    let old = [DIR, DRIVE].iter().any(|b| exists(&format!(r"{b}\{OLD_VERB}")));
+    if old || !command.to_lowercase().contains(&h.to_string_lossy().to_lowercase()) {
         let _ = enable();
     }
 }
@@ -138,9 +144,14 @@ fn hkcu(key: &str) -> String {
     format!(r"HKCU\{key}")
 }
 
-/// Folders open in Looker now (its verb is the default for folders).
+/// Whether `base`'s Open runs Looker: the command is ours.
+fn ours(base: &str) -> bool {
+    read(&format!(r"{base}\{VERB}\command"), None).is_some_and(|c| c.contains("--folder") && c.to_lowercase().contains("looker"))
+}
+
+/// Folders open in Looker now (its command is the default for folders).
 pub fn enabled() -> bool {
-    read(DIR, None).is_some_and(|v| v.eq_ignore_ascii_case(VERB))
+    read(DIR, None).is_some_and(|v| v.eq_ignore_ascii_case(OLD_VERB) || (v.eq_ignore_ascii_case(VERB) && ours(DIR)))
 }
 
 /// Turns it on or off. Blocks for the `reg.exe` runs (~0.3 s): call it off the UI thread.
@@ -157,25 +168,33 @@ fn enable() -> Result<(), String> {
         None => format!("\"{exe}\""),
     };
     let open = format!("{run} --folder \"%1\"");
-    let icon = format!("{exe},0");
     let mut ok = true;
+    // Whether File Explorer's key was there before Looker's (the old verb kept that too).
+    let explorer_key = [VERB, OLD_VERB].iter().find_map(|v| read(&format!(r"{DIR}\{v}"), Some("LookerExplorerKey")));
     for base in [DIR, DRIVE] {
         let verb = format!(r"{base}\{VERB}");
+        let old = format!(r"{base}\{OLD_VERB}");
+        let mine = ours(base);
         // What was the default, to put back (not over a previous switch-on of Looker's own).
-        let before = read(base, None).filter(|v| !v.eq_ignore_ascii_case(VERB));
-        let kept = read(&verb, Some("LookerPrevious"));
+        let before = read(base, None).filter(|v| !v.eq_ignore_ascii_case(OLD_VERB) && !(mine && v.eq_ignore_ascii_case(VERB)));
+        let kept = read(&verb, Some("LookerPrevious")).or_else(|| read(&old, Some("LookerPrevious")));
         let previous = before.or(kept).unwrap_or_default();
-        ok &= reg(&["add", &hkcu(&verb), "/ve", "/d", "Open in Looker", "/f"]);
-        ok &= reg(&["add", &hkcu(&verb), "/v", "Icon", "/d", &icon, "/f"]);
+        // Another app's command for Open, put back too.
+        if let Some(c) = read(&format!(r"{verb}\command"), None).filter(|c| !mine && !c.is_empty()) {
+            ok &= reg(&["add", &hkcu(&verb), "/v", "LookerPreviousCommand", "/d", &c, "/f"]);
+        }
         ok &= reg(&["add", &hkcu(&verb), "/v", "LookerPrevious", "/d", &previous, "/f"]);
         ok &= reg(&["add", &hkcu(&format!(r"{verb}\command")), "/ve", "/d", &open, "/f"]);
         ok &= reg(&["add", &hkcu(base), "/ve", "/d", VERB, "/f"]);
+        if exists(&old) {
+            ok &= reg(&["delete", &hkcu(&old), "/f"]);
+        }
     }
     // Win+E. Whether File Explorer's key was there before, so switching off removes only what Looker added.
     let verb = format!(r"{DIR}\{VERB}");
     if read(&verb, Some("LookerExplorerKey")).is_none() {
-        let was = if exists(EXPLORER) { "kept" } else { "made" };
-        ok &= reg(&["add", &hkcu(&verb), "/v", "LookerExplorerKey", "/d", was, "/f"]);
+        let was = explorer_key.unwrap_or_else(|| if exists(EXPLORER) { "kept" } else { "made" }.to_string());
+        ok &= reg(&["add", &hkcu(&verb), "/v", "LookerExplorerKey", "/d", &was, "/f"]);
     }
     let command = hkcu(&format!(r"{EXPLORER}\shell\opennewwindow\command"));
     ok &= reg(&["add", &command, "/ve", "/d", &format!("{run} --explorer"), "/f"]);
@@ -189,10 +208,15 @@ fn enable() -> Result<(), String> {
 
 fn disable() -> Result<(), String> {
     let mut ok = true;
-    let explorer_key = read(&format!(r"{DIR}\{VERB}"), Some("LookerExplorerKey"));
-    for base in [DIR, DRIVE] {
-        let verb = format!(r"{base}\{VERB}");
-        if read(base, None).is_some_and(|v| v.eq_ignore_ascii_case(VERB)) {
+    let explorer_key = [VERB, OLD_VERB].iter().find_map(|v| read(&format!(r"{DIR}\{v}"), Some("LookerExplorerKey")));
+    for (base, name) in [DIR, DRIVE].into_iter().flat_map(|b| [(b, VERB), (b, OLD_VERB)]) {
+        let verb = format!(r"{base}\{name}");
+        // (Open is only Looker's to take away while its command is.)
+        if name == VERB && !ours(base) {
+            continue;
+        }
+        let command = read(&verb, Some("LookerPreviousCommand")).filter(|c| !c.is_empty());
+        if read(base, None).is_some_and(|v| v.eq_ignore_ascii_case(name)) {
             match read(&verb, Some("LookerPrevious")).filter(|p| !p.is_empty()) {
                 Some(p) => ok &= reg(&["add", &hkcu(base), "/ve", "/d", &p, "/f"]),
                 None => ok &= reg(&["delete", &hkcu(base), "/ve", "/f"]),
@@ -200,6 +224,9 @@ fn disable() -> Result<(), String> {
         }
         if exists(&verb) {
             ok &= reg(&["delete", &hkcu(&verb), "/f"]);
+        }
+        if let Some(c) = command {
+            ok &= reg(&["add", &hkcu(&format!(r"{verb}\command")), "/ve", "/d", &c, "/f"]);
         }
     }
     let own = read(&format!(r"{EXPLORER}\shell\opennewwindow\command"), None).is_some_and(|c| c.contains("--explorer"));

@@ -305,6 +305,8 @@ enum Hit {
     TextSizeStep(u8),
     /// Its interface size stepper: − (0), + (1), the number (2).
     UiScaleStep(u8),
+    /// Its spacing stepper: − (0), + (1), the number (2).
+    SpacingStep(u8),
     /// Viewer's slideshow speed stepper: − (0), + (1), the number (2).
     SlideStep(u8),
     /// Video and audio's "Scrolling over a video changes the volume by" stepper: − (0), + (1), the number (2).
@@ -1169,8 +1171,8 @@ pub struct App {
     /// Clean view (`clean.rs`): a click on the photo put the UI away; and the UI's opacity easing to match.
     clean_view: bool,
     clean_fade: crate::motion::Ease<1>,
-    /// The text size as drawn, easing to the setting (`step_text_scale`).
-    text_ease: crate::motion::Ease<1>,
+    /// The text size and the spacing as drawn, easing to the setting (`step_text_scale`).
+    text_ease: crate::motion::Ease<2>,
     /// This frame's value of `clean_fade`: 1 the UI shown, 0 gone.
     clean_k: f32,
     /// For the file that failed to display: the Windows extension it needs, if that is why (worked out once).
@@ -1270,6 +1272,8 @@ pub struct App {
     text_size_drag: Option<(f32, f32)>,
     /// The interface size stepper's number held: where (device pixels) and the size then.
     ui_scale_drag: Option<(f32, f32)>,
+    /// The spacing's number dragged: where the press began, and the spacing then.
+    spacing_drag: Option<(f32, f32)>,
     /// Sort's and Filter's words' widths, measured at the start of each frame (`drop_w`).
     drop_text_w: [f32; 2],
     /// The slideshow stepper's number held: where, and the seconds then.
@@ -2391,7 +2395,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             slides: Slides { info: ui::Slide::new(false), explorer: ui::Slide::new(false), strip: ui::Slide::new(false), status: ui::Slide::new(false) },
             clean_view: false,
             clean_fade: crate::motion::Ease::at([1.0]),
-            text_ease: crate::motion::Ease::at([crate::gfx::ts()]),
+            text_ease: crate::motion::Ease::at([crate::gfx::ts(), 1.0 + crate::gfx::row_extra() / crate::gfx::ROW_AIR]),
             clean_k: 1.0,
             update: Default::default(),
             missing_extension: None,
@@ -2444,6 +2448,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             zoom_scrub: None,
             text_size_drag: None,
             ui_scale_drag: None,
+            spacing_drag: None,
             slide_drag: None,
             volume_step_drag: None,
             scroll_step_drag: None,

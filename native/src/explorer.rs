@@ -772,11 +772,12 @@ impl Group {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum SideSection {
     Bookmarks,
-    /// Favourites and each colour tag, sections of their own since 4.0.25.0 (2026-12-23; they were rows of one
-    /// section, Collections): everything in it as a list, then its folders, opening into trees.
+    /// A section of its own since 4.0.25.0 (2026-12-23; it was a row of Collections): everything in it as a list,
+    /// then its folders, opening into trees.
     Favourites,
-    /// An index into `COLOURS`.
-    Colour(u8),
+    /// The colour tags: a row for each colour in use, opening its list, its folders under it (a section for each colour
+    /// from 4.0.25.0 to 4.0.31.0).
+    Colours,
     /// The cloud services' folders (OneDrive, Dropbox...: Explorer's pinned namespace entries), out of Places
     /// since 3.1.7.0.
     Cloud,
@@ -792,16 +793,10 @@ pub enum SideSection {
 impl SideSection {
     /// History last; Network after Places, as Explorer's (2026-11-10); Cloud above Places,
     /// where Explorer has them (2026-11-19).
-    pub const DEFAULT: [SideSection; 14] = [
+    pub const DEFAULT: [SideSection; 8] = [
         SideSection::Bookmarks,
         SideSection::Favourites,
-        SideSection::Colour(0),
-        SideSection::Colour(1),
-        SideSection::Colour(2),
-        SideSection::Colour(3),
-        SideSection::Colour(4),
-        SideSection::Colour(5),
-        SideSection::Colour(6),
+        SideSection::Colours,
         SideSection::Cloud,
         SideSection::Places,
         SideSection::Storage,
@@ -809,46 +804,17 @@ impl SideSection {
         SideSection::History,
     ];
 
-    /// The favourites' and colour tags' sections (Collections, before 4.0.25.0), in its old rows' own order.
-    pub fn tags() -> impl Iterator<Item = SideSection> {
-        SideSection::DEFAULT.into_iter().filter(|s| s.collection().is_some())
-    }
-
-    /// What a favourites or colour section lists.
-    pub fn collection(self) -> Option<Collection> {
-        match self {
-            SideSection::Favourites => Some(Collection::Favourites),
-            SideSection::Colour(i) => Some(Collection::Colour(i)),
-            _ => None,
-        }
-    }
-
-    /// Its place among `tags()` (`Settings::tag_orders`).
+    /// Its place in `Settings::tag_orders`: what was Collections before 4.0.25.0.
     pub fn tag_index(self) -> Option<usize> {
         match self {
             SideSection::Favourites => Some(0),
-            SideSection::Colour(i) => Some(1 + i as usize),
+            SideSection::Colours => Some(1),
             _ => None,
         }
     }
 
     pub fn from_key(k: &str) -> Option<SideSection> {
         SideSection::DEFAULT.into_iter().find(|x| x.key() == k)
-    }
-
-    /// Puts the tag sections of `list` in the order Collections' rows were dragged into (0 Favourites, 1 + a colour),
-    /// in the places they have among the others.
-    pub fn order_tags(list: &mut [SideSection], old: &[u8]) {
-        let rank = |s: &SideSection| {
-            let i = s.tag_index().unwrap_or(0);
-            old.iter().position(|&k| k as usize == i).unwrap_or(old.len() + i)
-        };
-        let at: Vec<usize> = (0..list.len()).filter(|&i| list[i].tag_index().is_some()).collect();
-        let mut tags: Vec<SideSection> = at.iter().map(|&i| list[i]).collect();
-        tags.sort_by_key(rank);
-        for (i, s) in at.into_iter().zip(tags) {
-            list[i] = s;
-        }
     }
 
     /// Sections of Looker's own rows, any of which can be hidden ("Hide from sidebar").
@@ -877,7 +843,7 @@ impl SideSection {
         match self {
             SideSection::Bookmarks => "bookmarks",
             SideSection::Favourites => "favourites",
-            SideSection::Colour(i) => ["red", "orange", "yellow", "green", "blue", "purple", "grey"].get(i as usize).copied().unwrap_or("colour"),
+            SideSection::Colours => "colours",
             SideSection::Cloud => "cloud",
             SideSection::Places => "places",
             SideSection::Storage => "storage",
@@ -889,8 +855,10 @@ impl SideSection {
     /// The settings' list: the known sections in its order, once each. Any missing (one added since the list was
     /// saved) goes in after the section it follows by default, so Network lands under Places, not at the end;
     /// Cloud (its folders were Places' first rows) goes in right above Places.
+    /// The colours' own sections (4.0.25.0 to 4.0.31.0) are Colours, where the first of them was.
     pub fn parse_list(s: &str) -> Vec<SideSection> {
-        let mut out = SideSection::parse_set(s);
+        let colour = |k: &str| COLOURS.iter().any(|c| c.0.eq_ignore_ascii_case(k.trim()));
+        let mut out = SideSection::parse_set(&s.split(',').map(|k| if colour(k) { "colours" } else { k }).collect::<Vec<_>>().join(","));
         for (i, x) in SideSection::DEFAULT.into_iter().enumerate() {
             if !out.contains(&x) {
                 if x == SideSection::Cloud {
@@ -907,7 +875,7 @@ impl SideSection {
     }
 
     /// A set of sections (the folded ones): the known keys, once each, nothing added. Collections, from before 4.0.25.0,
-    /// is every section it became.
+    /// is both sections it became.
     pub fn parse_set(s: &str) -> Vec<SideSection> {
         let mut out: Vec<SideSection> = Vec::new();
         let mut add = |x: SideSection| {
@@ -917,7 +885,7 @@ impl SideSection {
         };
         for k in s.split(',').map(str::trim) {
             if k == "collections" {
-                SideSection::tags().for_each(&mut add);
+                [SideSection::Favourites, SideSection::Colours].into_iter().for_each(&mut add);
             } else if let Some(x) = SideSection::from_key(k) {
                 add(x);
             }
@@ -2700,7 +2668,7 @@ mod tests {
         // Saved before Network existed: it goes under Places, wherever Places was dragged.
         // Saved before Cloud: it goes right above Places. Before Storage: right under Places.
         // The tag sections come in together, where Collections was.
-        let with_tags = |before: &[SideSection], after: &[SideSection]| -> Vec<SideSection> { before.iter().copied().chain(SideSection::tags()).chain(after.iter().copied()).collect() };
+        let with_tags = |before: &[SideSection], after: &[SideSection]| -> Vec<SideSection> { before.iter().copied().chain([Favourites, Colours]).chain(after.iter().copied()).collect() };
         let default = with_tags(&[Bookmarks], &[Cloud, Places, Storage, Network, History]);
         assert_eq!(SideSection::DEFAULT.to_vec(), default);
         assert_eq!(SideSection::parse_list("bookmarks,collections,places,history"), default);
@@ -2708,11 +2676,10 @@ mod tests {
         assert_eq!(SideSection::parse_list("bookmarks,places,network,collections,history"), with_tags(&[Bookmarks, Cloud, Places, Storage, Network], &[History]));
         assert_eq!(SideSection::parse_list(""), default);
         assert_eq!(SideSection::parse_list("history"), default);
-        assert_eq!(SideSection::parse_set("collections,places").len(), 9);
-        // Collections' rows as they were dragged: blue, Favourites, then the rest in their own order.
-        let mut l = SideSection::parse_list("collections,history");
-        SideSection::order_tags(&mut l, &[5, 0]);
-        assert_eq!(l.iter().copied().filter(|s| s.tag_index().is_some()).take(4).collect::<Vec<_>>(), vec![Colour(4), Favourites, Colour(0), Colour(1)]);
+        assert_eq!(SideSection::parse_set("collections,places").len(), 3);
+        // A section for each colour, before they were one: it's where the first of them was; one folded alone folds nothing.
+        assert_eq!(SideSection::parse_list("storage,bookmarks,history,cloud,network,places,blue,favourites,red,orange"), vec![Storage, Bookmarks, History, Cloud, Network, Places, Colours, Favourites]);
+        assert!(SideSection::parse_set("red").is_empty());
         // Every section's key reads back as itself.
         assert_eq!(SideSection::parse_set(&SideSection::format(&SideSection::DEFAULT)), default);
     }

@@ -3214,6 +3214,25 @@ pub fn tsr(v: f32) -> f32 {
     (v * ts()).round()
 }
 
+/// The spacing (Settings > Appearance), as a scale of the default, easing to a new setting as the text size does.
+static SPACING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3F80_0000); // 1.0
+/// The room round a row's text that the spacing scales, at the default text size (DIPs).
+pub const ROW_AIR: f32 = 10.0;
+
+pub fn set_spacing(k: f32) {
+    SPACING.store(k.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// What the spacing adds to every row of text (less than nothing under 100 %), in DIPs.
+pub fn row_extra() -> f32 {
+    ROW_AIR * (f32::from_bits(SPACING.load(std::sync::atomic::Ordering::Relaxed)) - 1.0)
+}
+
+/// The height of a row of text that's `v` DIPs at the default text size and spacing, to a whole DIP.
+pub fn row(v: f32) -> f32 {
+    ((v + row_extra()) * ts()).round()
+}
+
 fn make_fonts(core: &Text, scale: f32) -> Result<Fonts> {
     unsafe {
         let dw = &core.dwrite;

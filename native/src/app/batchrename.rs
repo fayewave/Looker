@@ -28,7 +28,9 @@ use crate::theme::mix;
 use crate::ui::{Kind, State, TextField};
 
 const HEAD: f32 = 24.0;
-const ROW_H: f32 = 26.0;
+fn row_h() -> f32 {
+    26.0 + crate::gfx::row_extra().round()
+}
 const TOGGLE_H: f32 = 30.0;
 const BUTTON_H: f32 = 30.0;
 
@@ -410,7 +412,7 @@ impl App {
     pub(super) fn batch_wheel(&mut self, notches: f32) {
         let Some(b) = &mut self.batch else { return };
         let max = b.max_scroll;
-        motion::glide_by(&mut b.glide, &mut b.scroll, notches * ROW_H * explorer::WHEEL_ITEMS, max);
+        motion::glide_by(&mut b.glide, &mut b.scroll, notches * row_h() * explorer::WHEEL_ITEMS, max);
         self.invalidate();
     }
 
@@ -655,7 +657,7 @@ impl App {
         cy += TOGGLE_H + 16.0;
         let status_r = rect(x, cy, w, HEAD - 8.0);
         cy += HEAD;
-        let list = rect(x, cy, w, (body.bottom - cy).max(ROW_H * 3.0 + 2.0));
+        let list = rect(x, cy, w, (body.bottom - cy).max(row_h() * 3.0 + 2.0));
 
         if open {
             self.hits.add(Hit::BatchList, list);
@@ -709,7 +711,7 @@ impl App {
 
         // The list: old name, an arrow, the new one; it glides on the wheel.
         let view = list.bottom - list.top - 2.0;
-        b.max_scroll = (b.items.len() as f32 * ROW_H - view).max(0.0);
+        b.max_scroll = (b.items.len() as f32 * row_h() - view).max(0.0);
         if let Some(gl) = &mut b.glide {
             gl.to = gl.to.min(b.max_scroll);
         }
@@ -718,11 +720,11 @@ impl App {
         g.fill_round(list, ui::CONTROL_R, rgb(t.field));
         ui::stroke(g, list, ui::CONTROL_R, rgb(t.divider));
         g.push_clip(rect(list.left + 1.0, list.top + 1.0, list.right - list.left - 2.0, view));
-        let first = (b.scroll / ROW_H).floor() as usize;
-        let shown = (view / ROW_H).ceil() as usize + 1;
+        let first = (b.scroll / row_h()).floor() as usize;
+        let shown = (view / row_h()).ceil() as usize + 1;
         let half = (list.right - list.left - 40.0) / 2.0;
         for i in first..(first + shown).min(b.items.len()) {
-            let top = list.top + 1.0 + i as f32 * ROW_H - b.scroll;
+            let top = list.top + 1.0 + i as f32 * row_h() - b.scroll;
             let old = b.items[i].name();
             let (new, problem) = match &b.plan {
                 Ok(p) => p.get(i).map_or((old.clone(), None), |p| (p.new.clone(), p.problem)),
@@ -730,16 +732,16 @@ impl App {
             };
             let changed = new != old;
             if i % 2 == 1 {
-                g.fill(rect(list.left + 1.0, top, list.right - list.left - 2.0, ROW_H), gfx::rgba(t.ink, 0.03));
+                g.fill(rect(list.left + 1.0, top, list.right - list.left - 2.0, row_h()), gfx::rgba(t.ink, 0.03));
             }
-            ui::label(g, &old, &g.fonts.body, rect(list.left + 12.0, top, half - 12.0, ROW_H), rgb(if changed { t.label } else { t.text }), Align::Left);
-            g.text(&[0xE72A], &g.fonts.small_icons, rect(list.left + half, top, 40.0, ROW_H), rgb(t.label), Align::Center);
+            ui::label(g, &old, &g.fonts.body, rect(list.left + 12.0, top, half - 12.0, row_h()), rgb(if changed { t.label } else { t.text }), Align::Left);
+            g.text(&[0xE72A], &g.fonts.small_icons, rect(list.left + half, top, 40.0, row_h()), rgb(t.label), Align::Center);
             let fg = if problem.is_some() { rgb(t.warn) } else if changed { rgb(t.text) } else { mix(t.label, t.field, 0.4) };
-            ui::label(g, if changed || problem.is_some() { &new } else { "\u{2014}" }, &g.fonts.body, rect(list.left + half + 40.0, top, half - 12.0, ROW_H), fg, Align::Left);
+            ui::label(g, if changed || problem.is_some() { &new } else { "\u{2014}" }, &g.fonts.body, rect(list.left + half + 40.0, top, half - 12.0, row_h()), fg, Align::Left);
         }
         g.pop_clip();
         if b.max_scroll > 0.0 {
-            let total = b.items.len() as f32 * ROW_H;
+            let total = b.items.len() as f32 * row_h();
             let th = (view * view / total).max(24.0);
             let ty = list.top + 1.0 + b.scroll / b.max_scroll * (view - th);
             ui::scroll_thumb(g, rect(list.right - 3.0 - ui::SCROLL_W, ty, ui::SCROLL_W, th), 0.0);

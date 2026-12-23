@@ -233,7 +233,7 @@ impl App {
             e.expanded.insert(key.clone());
             e.side_opening = Some(key.clone());
             // (Else once it's read: `on_subfolders`.)
-            if e.children.contains_key(&key) {
+            if e.children.contains_key(&key) || (key.starts_with(super::explorer::COLOUR_NODE) && !key.contains(':')) {
                 self.side_opened(&key);
             }
         }

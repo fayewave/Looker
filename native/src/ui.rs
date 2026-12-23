@@ -1470,7 +1470,7 @@ impl Toast {
 
 // --- Menus -------------------------------------------------------------------------------------------
 
-pub fn menu_row() -> f32 { crate::gfx::tsr(25.0) }
+pub fn menu_row() -> f32 { crate::gfx::row(25.0) }
 const MENU_SEP: f32 = 11.0;
 const MENU_PAD_TOP: f32 = 4.0;
 const MENU_PAD_BOTTOM: f32 = 6.0;

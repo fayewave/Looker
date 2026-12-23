@@ -22,6 +22,7 @@ pub(super) enum Revert {
     Switch(Setting),
     TextSize,
     UiScale,
+    Spacing,
     Slideshow,
     Volume,
     /// The mouse wheel's speed (0) or the touchpad's (1).
@@ -49,6 +50,7 @@ fn switch_on(s: &Settings, which: Setting) -> Option<bool> {
         Setting::VideoResume => s.video_resume,
         Setting::AudioGraph => s.audio_graph,
         Setting::TitleWordmark => s.title_wordmark,
+        Setting::TitleBar => s.title_bar,
         Setting::CleanClick => s.click_hides_ui,
         Setting::CleanInspector => s.click_hides_inspector,
         Setting::CleanCaptions => s.clean_hides_captions,
@@ -59,6 +61,7 @@ fn switch_on(s: &Settings, which: Setting) -> Option<bool> {
         Setting::SizesHdd => s.folder_size_drives.hdd,
         Setting::SizesNetwork => s.folder_size_drives.network,
         Setting::Stripes => s.explorer_stripes,
+        Setting::SidebarStripes => s.sidebar_stripes,
         Setting::ShellItems => s.shell_menu_items,
         Setting::Spring => s.spring_folders,
         Setting::EnterSearch => s.enter_searches,
@@ -89,6 +92,7 @@ fn changed(s: &Settings, what: Revert) -> bool {
         Revert::Switch(w) => switch_on(s, w) != switch_on(d, w),
         Revert::TextSize => s.text_size != d.text_size,
         Revert::UiScale => (s.ui_scale - d.ui_scale).abs() > 1e-3,
+        Revert::Spacing => (s.spacing - d.spacing).abs() > 1e-3,
         Revert::Slideshow => s.slideshow_seconds != d.slideshow_seconds,
         Revert::Volume => s.wheel_volume != d.wheel_volume,
         Revert::Scroll(0) => s.scroll_mouse != d.scroll_mouse,
@@ -140,6 +144,7 @@ impl App {
             Revert::Switch(w) => if switch_on(d, w) == Some(true) { "on" } else { "off" }.to_string(),
             Revert::TextSize => format!("{} px", d.text_size),
             Revert::UiScale => format!("{:.0}%", d.ui_scale * 100.0),
+            Revert::Spacing => format!("{:.0}%", d.spacing * 100.0),
             Revert::Slideshow => format!("{} s", d.slideshow_seconds),
             Revert::Volume => format!("{}%", d.wheel_volume),
             Revert::Scroll(w) => format!("{}%", if w == 0 { d.scroll_mouse } else { d.scroll_touchpad }),
@@ -166,6 +171,7 @@ impl App {
                 return;
             }
             Revert::UiScale => self.set_ui_scale(d.ui_scale),
+            Revert::Spacing => self.settings.spacing = d.spacing,
             Revert::TextSize => self.settings.text_size = d.text_size,
             Revert::Slideshow => self.settings.slideshow_seconds = d.slideshow_seconds,
             Revert::Volume => self.settings.wheel_volume = d.wheel_volume,
@@ -184,7 +190,7 @@ mod tests {
     #[test]
     fn a_new_looker_has_nothing_to_revert() {
         let mut s = Settings::default();
-        let all = [Revert::TextSize, Revert::UiScale, Revert::Slideshow, Revert::Volume, Revert::Scroll(0), Revert::Scroll(1), Revert::Choice(Setting::StartAt), Revert::Choice(Setting::Cache), Revert::Choice(Setting::VideoLoop), Revert::Switch(Setting::SearchIndex), Revert::Theme(0), Revert::Theme(CHIPS_VIEWER | CHIPS_DARK)];
+        let all = [Revert::TextSize, Revert::UiScale, Revert::Spacing, Revert::Slideshow, Revert::Volume, Revert::Scroll(0), Revert::Scroll(1), Revert::Choice(Setting::StartAt), Revert::Choice(Setting::Cache), Revert::Choice(Setting::VideoLoop), Revert::Switch(Setting::SearchIndex), Revert::Theme(0), Revert::Theme(CHIPS_VIEWER | CHIPS_DARK)];
         assert!(all.iter().all(|&w| !changed(&s, w)));
         // A folder chosen once but not in use is no change.
         s.start_folder = Some(PathBuf::from(r"D:\Photos"));

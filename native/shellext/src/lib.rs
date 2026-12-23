@@ -1,0 +1,182 @@
+//! "Open in Looker" in File Explorer's right-click menu, for files, folders and drives, among the other apps' rows.
+//!  The package's manifest names this DLL's class (`windows.fileExplorerContextMenus`), and Windows
+//! loads it in a `dllhost.exe` of its own, never in File Explorer.
+//!
+//! It always opens Looker: the folder handler's verb (`src/folderhandler.rs`) hands a folder opened from inside a File
+//! Explorer window back to that window, so its "Open in Looker" row looked as if it did nothing.
+
+use std::ffi::{OsString, c_void};
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::process::Command;
+
+use windows::Win32::Foundation::{CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_NOTIMPL, E_POINTER, HMODULE, S_FALSE};
+use windows::Win32::System::Com::{CoTaskMemFree, IBindCtx, IClassFactory, IClassFactory_Impl};
+use windows::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW};
+use windows::Win32::UI::Shell::{ECF_DEFAULT, ECS_ENABLED, IEnumExplorerCommand, IExplorerCommand, IExplorerCommand_Impl, IShellItemArray, SHStrDupW, SIGDN_FILESYSPATH};
+use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+use windows::core::{BOOL, GUID, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, PWSTR, Ref, Result, implement};
+
+/// The class in the manifest.
+const CLSID: GUID = GUID::from_u128(0x6f0c4f5e_3d5b_4c0e_9a57_2b8d1e7c4a93);
+/// More picked than this and the rest aren't opened: each is a window or a tab.
+const MOST: u32 = 20;
+
+/// The package's folder, which this DLL is in.
+fn folder() -> Option<PathBuf> {
+    unsafe {
+        let mut module = HMODULE::default();
+        let here = folder as fn() -> Option<PathBuf> as *const c_void;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, PCWSTR(here as _), &mut module).ok()?;
+        let mut buf = [0u16; 1024];
+        let n = GetModuleFileNameW(Some(module), &mut buf) as usize;
+        PathBuf::from(OsString::from_wide(&buf[..n])).parent().map(PathBuf::from)
+    }
+}
+
+/// The package family a folder of installed packages is named for (`Name_1.2.3.4_x64__hash` is `Name_hash`).
+fn family(folder: &str) -> Option<String> {
+    let (name, rest) = folder.split_once('_')?;
+    let hash = rest.rsplit_once("__")?.1;
+    Some(format!("{name}_{hash}"))
+}
+
+/// Looker's alias, which starts it as the installed app; else the exe beside this DLL.
+fn looker() -> Option<PathBuf> {
+    let dir = folder()?;
+    let alias = dir.file_name().and_then(|n| family(&n.to_string_lossy())).and_then(|f| {
+        let apps = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"Microsoft\WindowsApps");
+        Some(apps.join(f).join("Looker.exe"))
+    });
+    // (A reparse point that can't be followed as a file: asked about itself.)
+    alias.filter(|a| std::fs::symlink_metadata(a).is_ok()).or_else(|| Some(dir.join("Looker.exe")))
+}
+
+fn text(s: &str) -> Result<PWSTR> {
+    unsafe { SHStrDupW(&HSTRING::from(s)) }
+}
+
+#[implement(IExplorerCommand)]
+struct Open;
+
+impl IExplorerCommand_Impl for Open_Impl {
+    fn GetTitle(&self, _: Ref<IShellItemArray>) -> Result<PWSTR> {
+        text("Open in Looker")
+    }
+
+    fn GetIcon(&self, _: Ref<IShellItemArray>) -> Result<PWSTR> {
+        let exe = folder().ok_or(E_NOTIMPL)?.join("Looker.exe");
+        text(&format!("{},0", exe.display()))
+    }
+
+    fn GetToolTip(&self, _: Ref<IShellItemArray>) -> Result<PWSTR> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn GetCanonicalName(&self) -> Result<GUID> {
+        Ok(CLSID)
+    }
+
+    fn GetState(&self, _: Ref<IShellItemArray>, _: BOOL) -> Result<u32> {
+        Ok(ECS_ENABLED.0 as u32)
+    }
+
+    fn Invoke(&self, items: Ref<IShellItemArray>, _: Ref<IBindCtx>) -> Result<()> {
+        let items = items.ok()?;
+        let exe = looker().ok_or(E_NOTIMPL)?;
+        unsafe {
+            for i in 0..items.GetCount()?.min(MOST) {
+                // (A phone's file or a library has no path: nothing to hand over.)
+                let Ok(p) = items.GetItemAt(i).and_then(|it| it.GetDisplayName(SIGDN_FILESYSPATH)) else { continue };
+                let path = PathBuf::from(OsString::from_wide(p.as_wide()));
+                CoTaskMemFree(Some(p.0 as _));
+                let mut run = Command::new(&exe);
+                if path.is_dir() {
+                    run.arg("--folder");
+                }
+                // Looker may come to the front, as this process was asked by the one that is.
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+                run.arg(&path).creation_flags(0).spawn().map_err(|_| E_NOTIMPL)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn GetFlags(&self) -> Result<u32> {
+        Ok(ECF_DEFAULT.0 as u32)
+    }
+
+    fn EnumSubCommands(&self) -> Result<IEnumExplorerCommand> {
+        Err(E_NOTIMPL.into())
+    }
+}
+
+#[implement(IClassFactory)]
+struct Factory;
+
+impl IClassFactory_Impl for Factory_Impl {
+    fn CreateInstance(&self, outer: Ref<IUnknown>, iid: *const GUID, out: *mut *mut c_void) -> Result<()> {
+        if out.is_null() {
+            return Err(E_POINTER.into());
+        }
+        unsafe { *out = std::ptr::null_mut() };
+        if outer.is_some() {
+            return Err(CLASS_E_NOAGGREGATION.into());
+        }
+        let c: IExplorerCommand = Open.into();
+        unsafe { c.query(iid, out).ok() }
+    }
+
+    fn LockServer(&self, _: BOOL) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn DllGetClassObject(clsid: *const GUID, iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
+    if clsid.is_null() || iid.is_null() || out.is_null() {
+        return E_POINTER;
+    }
+    unsafe {
+        *out = std::ptr::null_mut();
+        if *clsid != CLSID {
+            return CLASS_E_CLASSNOTAVAILABLE;
+        }
+        let f: IClassFactory = Factory.into();
+        f.query(iid, out)
+    }
+}
+
+/// Kept loaded: its host process ends by itself.
+#[unsafe(no_mangle)]
+extern "system" fn DllCanUnloadNow() -> HRESULT {
+    S_FALSE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn family_from_folder() {
+        assert_eq!(family("fayewave.Looker-PhotoViewer_4.0.32.0_x64__tp8spdf6gttjc").as_deref(), Some("fayewave.Looker-PhotoViewer_tp8spdf6gttjc"));
+        assert_eq!(family("package-a"), None);
+    }
+
+    #[test]
+    fn makes_the_command() {
+        unsafe {
+            let mut f = std::ptr::null_mut();
+            assert!(DllGetClassObject(&CLSID, &IClassFactory::IID, &mut f).is_ok());
+            let f = IClassFactory::from_raw(f);
+            let c: IExplorerCommand = f.CreateInstance(None).unwrap();
+            let title = c.GetTitle(None).unwrap();
+            assert_eq!(title.to_string().unwrap(), "Open in Looker");
+            CoTaskMemFree(Some(title.0 as _));
+            assert!(c.GetIcon(None).unwrap().to_string().unwrap().ends_with("Looker.exe,0"));
+            let mut none = std::ptr::null_mut();
+            assert_eq!(DllGetClassObject(&GUID::zeroed(), &IClassFactory::IID, &mut none), CLASS_E_CLASSNOTAVAILABLE);
+        }
+    }
+}

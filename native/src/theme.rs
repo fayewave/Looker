@@ -226,7 +226,7 @@ pub const BLACK: Theme = Theme {
     ink: 0xFFFFFF,
     sidebar: 0x0A0A0A,
     content: 0x000000,
-    stripe: 0x151515,
+    stripe: 0x1B1B1B,
     divider: 0x262626,
     track: 0x2E2E2E,
     text: 0xF2F2F2,
@@ -257,7 +257,7 @@ pub const DARK: Theme = Theme {
     ink: 0xFFFFFF,
     sidebar: 0x222222,
     content: 0x1C1313,
-    stripe: 0x2A2A2A,
+    stripe: 0x303030,
     divider: 0x3A3A3A,
     track: 0x444444,
     text: 0xEAEAEA,
@@ -288,7 +288,7 @@ pub const LIGHT: Theme = Theme {
     ink: 0x000000,
     sidebar: 0xF3F3F3,
     content: 0xFBF4F4,
-    stripe: 0xEAEAEA,
+    stripe: 0xE4E4E4,
     divider: 0xD9D9D9,
     track: 0xD4D4D4,
     text: 0x1F1F1F,
@@ -323,7 +323,7 @@ pub const PAPER: Theme = Theme {
     content: 0xF1ECE1,
     // A step under the card's `sidebar`, as Black's and Light's are (0xEAE4D7 sat a hair above it,
     // and the rows read the same); 0xDFD8CA read too dark.
-    stripe: 0xE3DCCF,
+    stripe: 0xDDD5C5,
     divider: 0xD3CBBA,
     track: 0xCCC3B1,
     text: 0x2B2620,
@@ -358,7 +358,7 @@ pub const DARKROOM: Theme = Theme {
     ink: 0xFFFFFF,
     sidebar: 0x242424,
     content: 0x313131,
-    stripe: 0x2B2B2B,
+    stripe: 0x313131,
     divider: 0x3C3C3C,
     track: 0x464646,
     text: 0xEDEDED,
@@ -391,7 +391,7 @@ pub const MIDNIGHT: Theme = Theme {
     ink: 0xFFFFFF,
     sidebar: 0x0D1320,
     content: 0x070B17,
-    stripe: 0x131A2B,
+    stripe: 0x182137,
     divider: 0x212A40,
     track: 0x29324C,
     text: 0xE9EDF6,
@@ -589,6 +589,15 @@ const GLASS_DARKEN: f32 = 0.4;
 
 /// `t` for drawing over Acrylic: in the dark themes the background fills (the page, cards, sidebar, strip, stripes and bars) darker by
 /// `GLASS_DARKEN`, at their hue; the light themes as they are.
+/// The sidebar's alternate rows: as far from its own fill (`pane`) as the list's are from the list's.
+pub fn pane_stripe() -> u32 {
+    let t = t();
+    [16, 8, 0].into_iter().fold(0, |out, s| {
+        let at = |c: u32| (c >> s & 0xFF) as i32;
+        out | ((at(t.pane) + at(t.stripe) - at(t.sidebar)).clamp(0, 255) as u32) << s
+    })
+}
+
 /// How far the glass variant darkened the dark themes' backgrounds this frame (`GLASS_DARKEN`), else 1: what's
 /// mixed onto them (the rows' hover and selection) is scaled by it too, or it reads light grey against them
 /// ("very glassy but also grey" while the window was active).

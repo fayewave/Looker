@@ -13,7 +13,7 @@ use super::*;
 pub(super) const WM_RECENTS: u32 = WM_APP + 10;
 const COLUMN_W: f32 = 480.0;
 fn row_h() -> f32 {
-    crate::gfx::tsr(42.0)
+    crate::gfx::row(42.0)
 }
 const THUMB_W: f32 = 48.0;
 const THUMB_H: f32 = 36.0;

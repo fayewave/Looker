@@ -10,8 +10,18 @@ use crate::explorer::Place;
 
 /// Posted to a window a dragged tab is over (wparam 1) or has left (0).
 pub(super) const WM_TAB_HOVER: u32 = WM_APP + 49;
-/// Posted to the window a tab was dropped on, with a boxed `Place` in lparam.
+/// Posted to the window a tab was dropped on, with a boxed `MovedTab` in lparam.
 pub(super) const WM_TAB_ADOPT: u32 = WM_APP + 50;
+
+/// What `WM_TAB_ADOPT` carries: the tab's place, and the Inspector it had open.
+pub(super) type MovedTab = (Place, Option<Inspected>);
+
+/// The Inspector as a tab leaves with it open (it was closed where the tab landed): its panels, and
+/// the file or folder it shows (true: a placeholder's, with no picture of its own).
+pub(super) struct Inspected {
+    panels: crate::settings::Panels,
+    file: Option<(PathBuf, bool)>,
+}
 
 /// The pointer's screen position for client DIPs `(x, y)` (a posted move's own coordinates, not the real cursor's,
 /// so headless tests drive it too).
@@ -49,6 +59,39 @@ fn window_at(me: HWND, p: POINT) -> Option<HWND> {
 }
 
 impl App {
+    /// The Inspector tab `from` takes with it as it moves (None: it's closed). What it shows is the front tab's.
+    pub(super) fn inspected(&self, from: usize) -> Option<Inspected> {
+        if self.view_only || self.preview_closed() {
+            return None;
+        }
+        let shown = || match &self.placeholder {
+            Some(p) => Some((p.path.clone(), true)),
+            None => self.current_path().map(|p| (p.to_path_buf(), false)),
+        };
+        Some(Inspected { panels: crate::settings::Panels::of(&self.settings), file: if from == self.explorer.active_tab { shown() } else { None } })
+    }
+
+    /// The Inspector open where its tab landed: at once, with what it showed (`shows`: it has it already). One that was
+    /// open there keeps its own size and side.
+    pub(super) fn inspect_again(&mut self, mut i: Inspected, shows: bool) {
+        if self.preview_closed() {
+            i.panels.swap_with(&mut self.settings);
+            self.slides.info.snap(self.settings.info_visible);
+            self.slides.strip.snap(self.settings.strip_visible);
+            self.settings.preview_closed = false;
+            self.explorer.full.jump([0.0]);
+            self.layout_changed();
+        }
+        match i.file {
+            Some((p, true)) if !shows => self.show_placeholder(p),
+            Some((p, false)) if !shows => self.open_file(p),
+            _ => {}
+        }
+        self.explorer.focused = true;
+        settings::save(&self.settings);
+        self.invalidate();
+    }
+
     /// Whether client DIPs `(x, y)` are outside this window.
     fn outside(&self, x: f32, y: f32) -> bool {
         let (w, h) = self.size_dip();
@@ -88,6 +131,7 @@ impl App {
         }
         let target = window_at(self.hwnd, p);
         let place = self.tab_place(idx).unwrap_or(Place::Computer);
+        let inspected = self.inspected(idx);
         let last = self.explorer.tabs.len() < 2 && self.dual.is_none();
         // The strip's own drag ends here (nothing moves within it).
         self.explorer.strip.drag = None;
@@ -95,7 +139,7 @@ impl App {
         self.explorer.strip.animate();
         match target {
             Some(h) => {
-                let boxed = Box::into_raw(Box::new(place));
+                let boxed = Box::into_raw(Box::<MovedTab>::new((place, inspected)));
                 unsafe {
                     if PostMessageW(Some(h), WM_TAB_ADOPT, WPARAM(0), LPARAM(boxed as isize)).is_err() {
                         drop(Box::from_raw(boxed));
@@ -115,7 +159,7 @@ impl App {
                 self.close_tab(idx);
                 let s = self.scale();
                 let at = POINT { x: p.x - (grab * s).round() as i32 - (super::explorer_view::RAIL_W * s) as i32, y: p.y - (TITLE_H * s / 2.0) as i32 };
-                self.new_window_at(place, at);
+                self.new_window_at(place, at, inspected);
             }
             None => {}
         }
@@ -131,11 +175,14 @@ impl App {
     }
 
     /// `WM_TAB_ADOPT`: a tab dropped here from another window opens as a tab of this one, in front.
-    pub(super) fn on_tab_adopt(&mut self, place: Place) {
+    pub(super) fn on_tab_adopt(&mut self, place: Place, inspected: Option<Inspected>) {
         if self.view_only {
             return self.new_window(Some(place));
         }
         self.new_tab(Some(place));
+        if let Some(i) = inspected {
+            self.inspect_again(i, false);
+        }
         if !multi::test_run() {
             unsafe {
                 let _ = SetForegroundWindow(self.hwnd);

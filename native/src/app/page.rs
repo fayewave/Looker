@@ -81,6 +81,8 @@ pub(super) enum Setting {
     AudioGraph,
     /// Appearance's Looker name beside the icon in an explorer window (`Settings::title_wordmark`).
     TitleWordmark,
+    /// Its "Separate title bar" (`Settings::title_bar`).
+    TitleBar,
     /// Viewer's double-click on a photo (or any file but a video) and on a video: zoom or full screen.
     DblPhoto,
     DblVideo,
@@ -103,6 +105,7 @@ pub(super) enum Setting {
     SizesNetwork,
     /// Alternating row colours.
     Stripes,
+    SidebarStripes,
     ShellItems,
     Spring,
     EnterSearch,
@@ -1241,6 +1244,7 @@ impl App {
                 return;
             }
             Setting::Stripes => s.explorer_stripes = !s.explorer_stripes,
+            Setting::SidebarStripes => s.sidebar_stripes = !s.sidebar_stripes,
             Setting::ShellItems => s.shell_menu_items = !s.shell_menu_items,
             Setting::Spring => s.spring_folders = !s.spring_folders,
             Setting::EnterSearch => s.enter_searches = !s.enter_searches,
@@ -1249,6 +1253,10 @@ impl App {
             Setting::VideoResume => s.video_resume = !s.video_resume,
             Setting::AudioGraph => s.audio_graph = !s.audio_graph,
             Setting::TitleWordmark => s.title_wordmark = !s.title_wordmark,
+            Setting::TitleBar => {
+                s.title_bar = !s.title_bar;
+                self.layout_changed();
+            }
             _ => {}
         }
         settings::save(&self.settings);
@@ -1828,9 +1836,6 @@ impl App {
                 rows.inset = 0.0;
             }
         }
-        let on = self.settings.explorer_stripes;
-        rows.keys("striped stripes rows colors zebra");
-        self.switch_setting(g, rows, "Alternating row colours", "", Setting::Stripes, on, open);
         let on = self.settings.spring_folders;
         self.switch_setting(g, rows, "Spring-loaded folders", "Hold a drag over a folder and it opens, so you can drop deeper inside", Setting::Spring, on, open);
         // Explorer's since 3.1.238.0 (2026-12-16; it was Viewer's).
@@ -1959,10 +1964,25 @@ impl App {
         rows.keys("bigger smaller larger zoom scale dpi");
         let r = rows.row_room(g, "Interface size", "", 144.0 + REVERT_ROOM, 0.0);
         self.ui_scale_stepper(g, right_part(r, 120.0, 30.0), open);
+        rows.keys("row height padding density compact comfortable line gap");
+        let r = rows.row_room(g, "Spacing", "The room between rows in lists, menus and the sidebar", 144.0 + REVERT_ROOM, 0.0);
+        self.spacing_stepper(g, right_part(r, 120.0, 30.0), open);
         // A switch since 3.1.41.0: Acrylic was the drop-down's only choice besides Off.
         rows.keys("transparency transparent blur backdrop mica");
         let r = rows.switch_row(g, "Acrylic background", "");
         self.switch(g, r, Setting::Backdrop, self.settings.backdrop == settings::Backdrop::Acrylic, open);
+        // (Explorer's until 4.0.32.0.)
+        rows.heading(g, "Alternating row colours");
+        let on = self.settings.explorer_stripes;
+        rows.keys("alternating row colours striped stripes rows colors zebra list details");
+        self.switch_setting(g, rows, "Files and folders", "", Setting::Stripes, on, open);
+        let on = self.settings.sidebar_stripes;
+        rows.keys("alternating row colours striped stripes rows colors zebra browse pane");
+        self.switch_setting(g, rows, "Sidebar", "", Setting::SidebarStripes, on, open);
+        rows.heading(g, "Title bar");
+        let on = self.settings.title_bar;
+        rows.keys("title bar window drag move grab top tabs");
+        self.switch_setting(g, rows, "Separate title bar", "Puts an empty bar above the tabs that you can drag the window by", Setting::TitleBar, on, open);
         // Off by default: the icon alone at an explorer window's top left.
         rows.keys("wordmark logo name title bar");
         let r = rows.switch_row(g, "Show the Looker name in the title bar", "");
@@ -2352,6 +2372,50 @@ impl App {
     pub(super) fn scroll_drag_to(&mut self, x: f32) {
         let Some((which, x0, v0)) = self.scroll_step_drag else { return };
         self.set_scroll_speed(which, v0 as i32 + ((x - x0) / 6.0).round() as i32 * settings::SCROLL_SPEEDS.2 as i32);
+    }
+
+    /// The spacing: − 100% +, in 10 % steps, as the text size's stepper.
+    fn spacing_stepper(&mut self, g: &Gfx, b: D2D_RECT_F, open: bool) {
+        let (lo, hi, _) = settings::SPACINGS;
+        let v = self.settings.spacing;
+        let can = [v > lo + 1e-3, v < hi - 1e-3];
+        let (minus, plus) = ui::stepper_buttons(b);
+        if open {
+            self.hits.add(Hit::SpacingStep(2), D2D_RECT_F { left: minus.right, right: plus.left, ..b });
+        }
+        let mut hot = [0.0; 2];
+        for (k, r) in [(0usize, minus), (1, plus)] {
+            let id = Hit::SpacingStep(k as u8);
+            if open && can[k] {
+                self.hits.add(id, r);
+            }
+            hot[k] = self.state(id, open && can[k]).hover;
+        }
+        ui::stepper(g, b, &format!("{:.0}%", v * 100.0), can, hot);
+        self.revert_button(g, b, Revert::Spacing, open);
+    }
+
+    /// The spacing set: the rows ease to it (`step_text_scale`).
+    fn set_spacing(&mut self, v: f32) {
+        let (lo, hi, _) = settings::SPACINGS;
+        let v = (v.clamp(lo, hi) * 100.0).round() / 100.0;
+        if v != self.settings.spacing {
+            self.settings.spacing = v;
+            self.invalidate();
+        }
+    }
+
+    /// The stepper's − (0) or +.
+    pub(super) fn spacing_step(&mut self, k: u8) {
+        let step = settings::SPACINGS.2;
+        self.set_spacing(self.settings.spacing + if k == 0 { -step } else { step });
+        settings::save(&self.settings);
+    }
+
+    /// The number dragged to `x`: a step for every 6 DIPs from where the press began.
+    pub(super) fn spacing_drag_to(&mut self, x: f32) {
+        let Some((x0, v0)) = self.spacing_drag else { return };
+        self.set_spacing(v0 + ((x - x0) / 6.0).round() * settings::SPACINGS.2);
     }
 
     /// The interface size: − 100% +, in 5 % steps, as the text size's stepper.

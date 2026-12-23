@@ -707,6 +707,8 @@ const OWN_VERBS: &[&str] = &[
     // Explorer's Home favourites, beside Looker's own "Add to favourites" (a different list).
     "pintohomefile",
 ];
+/// The package's row in File Explorer's menu (`shellext`): no use inside Looker.
+const OWN_LABEL: &str = "Open in Looker";
 /// Submenus Looker has its own of, by label (a submenu has no verb).
 const OWN_SUBS: &[&str] = &["open with", "share"];
 
@@ -853,7 +855,7 @@ impl Walker<'_> {
                 let verb = self.verb(mii.wID - FIRST);
                 let icon = self.icon(&mii);
                 let lower = verb.to_lowercase();
-                if OWN_VERBS.contains(&lower.as_str()) || self.skip.iter().any(|s| s.eq_ignore_ascii_case(&lower)) {
+                if OWN_VERBS.contains(&lower.as_str()) || label.replace('&', "") == OWN_LABEL || self.skip.iter().any(|s| s.eq_ignore_ascii_case(&lower)) {
                     continue;
                 }
                 // The same item registered twice (PowerToys' File Locksmith, old and new style): once.

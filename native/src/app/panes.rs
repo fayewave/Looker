@@ -935,6 +935,7 @@ impl App {
             return;
         }
         let emptied = lone && target != live;
+        let inspected = self.inspected(from);
         let t = if !lone {
             if from == self.explorer.active_tab {
                 self.park_tab();
@@ -959,10 +960,23 @@ impl App {
             d.parked.push(Parked::new(other));
         });
         self.focus_key(key);
+        // Its Inspector goes with it: the same one when the pane it left goes, else another of the same file.
+        let whole = inspected.is_some() && emptied;
+        if whole
+            && let Some(mut d) = self.dual.take()
+        {
+            if let Some(j) = d.band_of(live) {
+                d.bands[j].preview.swap(self);
+            }
+            self.dual = Some(d);
+        }
         if emptied {
             self.fold_pane(live);
         }
         self.unpark_tab(0);
+        if let Some(i) = inspected {
+            self.inspect_again(i, whole);
+        }
         self.explorer.strip.animate();
         self.save_tabs();
     }
@@ -977,6 +991,7 @@ impl App {
         if from == self.explorer.active_tab {
             self.park_tab();
         }
+        let inspected = self.inspected(from);
         let alone = self.explorer.tabs.len() == 1;
         let old = self.explorer.pane_key();
         let t = if alone {
@@ -996,6 +1011,9 @@ impl App {
         self.explorer.tabs.insert(at, TabState { id, ..t });
         self.explorer.strip.animate();
         self.unpark_tab(at);
+        if let Some(i) = inspected {
+            self.inspect_again(i, false);
+        }
     }
 
     /// The tab menu's Move to other pane: the next one.

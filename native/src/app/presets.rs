@@ -62,7 +62,7 @@ pub(super) struct PresetDrag {
 impl PresetDrag {
     /// The place in the list it would go to now, of `n`.
     fn target(&self, n: usize) -> usize {
-        let step = crate::gfx::tsr(34.0);
+        let step = crate::gfx::row(34.0);
         ((self.from as f32 + (self.y - self.y0) / step).round().max(0.0) as usize).min(n.saturating_sub(1))
     }
 }
@@ -594,7 +594,7 @@ impl App {
         let t = theme::raised();
         g.fill(rect(side.right, side.top + 1.0, g.px(), side.bottom - side.top - 2.0), rgb(t.divider));
         g.text(&wide(Self::preset_title(list)), &g.fonts.page_title, rect(side.left + 22.0, side.top + 18.0, SIDEBAR_W - 34.0, 28.0), rgb(t.text), Align::Left);
-        let item_h = crate::gfx::tsr(34.0);
+        let item_h = crate::gfx::row(34.0);
         let top = side.top + 64.0;
         let current = self.preset_current(list);
         let n = self.preset_len(list);

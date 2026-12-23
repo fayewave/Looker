@@ -43,7 +43,9 @@ const DEFAULT_W: f32 = 640.0;
 const MIN_W: f32 = 360.0;
 /// Room round the box and the rows inside the card (the box is a row's width and height).
 const INSET: f32 = 6.0;
-const ROW_H: f32 = 34.0;
+fn row_h() -> f32 {
+    34.0 + crate::gfx::row_extra().round()
+}
 /// The search row across the card's top: taller than a row (44 as the filter menu's, 2026-12-14; 50).
 const FIELD_H: f32 = 50.0;
 /// The text box inside it: the other boxes' height (`FILTER_H`), so its caret is theirs.
@@ -421,17 +423,17 @@ impl Palette {
 
     /// The most the results area can take in a window `wh` tall (16 DIPs kept under the card).
     fn most_list_h(wh: f32) -> f32 {
-        (wh - Self::top(wh) - FIELD_H - INSET * 2.0 - 16.0).max(ROW_H * 3.0)
+        (wh - Self::top(wh) - FIELD_H - INSET * 2.0 - 16.0).max(row_h() * 3.0)
     }
 
     /// The results area's height to be: dragged, else as many rows as there are results up to `MAX_ROWS`.
     fn target_list_h(&self, wh: f32) -> f32 {
         let most = Self::most_list_h(wh);
         if self.height > 0.0 {
-            self.height.clamp((ROW_H * 3.0).min(most), most)
+            self.height.clamp((row_h() * 3.0).min(most), most)
         } else {
-            let rows = self.rows().min((((wh - 120.0) / ROW_H).floor() as usize).max(3));
-            (rows as f32 * ROW_H).min(most)
+            let rows = self.rows().min((((wh - 120.0) / row_h()).floor() as usize).max(3));
+            (rows as f32 * row_h()).min(most)
         }
     }
 
@@ -493,7 +495,7 @@ impl Palette {
     }
 
     fn max_scroll(&self, list: D2D_RECT_F) -> f32 {
-        (self.shown.len() as f32 * ROW_H - (list.bottom - list.top)).max(0.0)
+        (self.shown.len() as f32 * row_h() - (list.bottom - list.top)).max(0.0)
     }
 }
 
@@ -1110,12 +1112,12 @@ impl App {
         }
         // The keys moved the cursor: its row glides into view.
         if std::mem::take(&mut p.reveal) {
-            let top = p.cursor as f32 * ROW_H;
+            let top = p.cursor as f32 * row_h();
             let mut to = p.scroll;
             if top < to {
                 to = top;
-            } else if top + ROW_H > to + view {
-                to = top + ROW_H - view;
+            } else if top + row_h() > to + view {
+                to = top + row_h() - view;
             }
             p.ease_scroll(to.clamp(0.0, max));
         }
@@ -1233,18 +1235,18 @@ impl App {
         }
         g.push_clip(area);
         if p.shown.is_empty() {
-            ui::label(g, "No command matches", &g.fonts.body, rect(list.left + 12.0, list.top, list.right - list.left - 24.0, ROW_H), rgb(raised.label), Align::Left);
+            ui::label(g, "No command matches", &g.fonts.body, rect(list.left + 12.0, list.top, list.right - list.left - 24.0, row_h()), rgb(raised.label), Align::Left);
         }
-        let first = ((scroll - INSET).max(0.0) / ROW_H).floor() as usize;
-        let count = ((view + 2.0 * INSET) / ROW_H).ceil() as usize + 2;
+        let first = ((scroll - INSET).max(0.0) / row_h()).floor() as usize;
+        let count = ((view + 2.0 * INSET) / row_h()).ceil() as usize + 2;
         let mut rows = Vec::new();
         // File rows get Windows' icons (as the list's), drawn once the borrow of the palette is over.
         let mut icons: Vec<(PathBuf, usize, D2D_RECT_F, bool)> = Vec::new();
         let mut disk_icons: Vec<(crate::explorer::Row, D2D_RECT_F, bool)> = Vec::new();
         for vi in first..(first + count).min(p.shown.len()) {
             let c = &p.commands[p.shown[vi]];
-            let y = list.top + vi as f32 * ROW_H - scroll;
-            let row = rect(list.left, y, row_w, ROW_H);
+            let y = list.top + vi as f32 * row_h() - scroll;
+            let row = rect(list.left, y, row_w, row_h());
             rows.push((vi, row));
             let hot = vi == p.cursor;
             // The keys' row: a menu's ghost wash (the controls audit, 2026-12-14: no solid accent rows).
@@ -1254,20 +1256,20 @@ impl App {
             let on_accent = false;
             let fg = if on_accent { rgb(raised.on_accent) } else { rgb(raised.text) };
             let soft = if on_accent { gfx::rgba(raised.on_accent, 0.8) } else { rgb(raised.label) };
-            let icon = rect(row.left + 10.0, y, 18.0, ROW_H);
+            let icon = rect(row.left + 10.0, y, 18.0, row_h());
             if let Run::Row(path, at) = &c.run {
-                icons.push((path.clone(), *at, rect(icon.left + 1.0, y + (ROW_H - 16.0) / 2.0, 16.0, 16.0), on_accent));
+                icons.push((path.clone(), *at, rect(icon.left + 1.0, y + (row_h() - 16.0) / 2.0, 16.0, 16.0), on_accent));
             } else if let Run::Disk(r) = &c.run {
-                disk_icons.push(((**r).clone(), rect(icon.left + 1.0, y + (ROW_H - 16.0) / 2.0, 16.0, 16.0), on_accent));
+                disk_icons.push(((**r).clone(), rect(icon.left + 1.0, y + (row_h() - 16.0) / 2.0, 16.0, 16.0), on_accent));
             } else if let Some(colour) = c.swatch {
-                g.fill_round(rect(icon.left + 2.0, y + (ROW_H - 14.0) / 2.0, 14.0, 14.0), 7.0, rgb(colour));
+                g.fill_round(rect(icon.left + 2.0, y + (row_h() - 14.0) / 2.0, 14.0, 14.0), 7.0, rgb(colour));
             } else if let Some(glyph) = c.glyph {
                 g.text(&[glyph], &g.fonts.body_icons, icon, if on_accent { fg } else { rgb(c.tint.unwrap_or(raised.icon)) }, Align::Center);
             }
             // Right: the key, then a tick for what's on; the group beside the name.
             let mut right = row.right - 12.0;
             if let Some(on) = c.check {
-                let b = rect(right - 16.0, y + (ROW_H - 16.0) / 2.0, 16.0, 16.0);
+                let b = rect(right - 16.0, y + (row_h() - 16.0) / 2.0, 16.0, 16.0);
                 if on {
                     g.fill_round(b, ui::R_TICK, rgb(raised.accent));
                     g.polyline(&[(b.left + 4.2, b.top + 8.3), (b.left + 6.9, b.top + 11.0), (b.left + 11.9, b.top + 5.6)], rgb(raised.on_accent), 1.9);
@@ -1280,16 +1282,16 @@ impl App {
             let hint = (hot && matches!(c.run, Run::Disk(_))).then_some("Shift+Enter opens its folder");
             if let Some(a) = c.accel.as_deref().or(hint) {
                 let aw = g.measure(&wide(a), &g.fonts.caption).ceil();
-                ui::label(g, a, &g.fonts.caption, rect(right - aw, y, aw, ROW_H), soft, Align::Right);
+                ui::label(g, a, &g.fonts.caption, rect(right - aw, y, aw, row_h()), soft, Align::Right);
                 right -= aw + 14.0;
             }
             let lx = icon.right + 10.0;
             let lw = g.measure(&wide(&c.label), &g.fonts.body).ceil().min((right - lx).max(0.0));
-            ui::label(g, &c.label, &g.fonts.body, rect(lx, y, lw, ROW_H), fg, Align::Left);
+            ui::label(g, &c.label, &g.fonts.body, rect(lx, y, lw, row_h()), fg, Align::Left);
             let gx = lx + lw + 10.0;
             if right - gx > 30.0 {
                 let side = c.detail.as_deref().unwrap_or(c.group);
-                ui::label(g, side, &g.fonts.caption, rect(gx, y, right - gx, ROW_H), soft, Align::Left);
+                ui::label(g, side, &g.fonts.caption, rect(gx, y, right - gx, row_h()), soft, Align::Left);
             }
         }
         g.pop_clip();
@@ -1333,7 +1335,7 @@ impl App {
     /// The scrollbar's track (the gutter right of the rows, the list's height) and its thumb's top and height.
     fn palette_thumb_at(list: D2D_RECT_F, view: f32, max: f32, scroll: f32, n: usize) -> (D2D_RECT_F, f32, f32) {
         let track = D2D_RECT_F { left: list.right - SCROLL_GUTTER + 2.0, right: list.right + 2.0, ..list };
-        let th = (view * view / (n as f32 * ROW_H)).max(24.0).min(view);
+        let th = (view * view / (n as f32 * row_h())).max(24.0).min(view);
         (track, list.top + scroll / max * (view - th), th)
     }
 
@@ -1390,7 +1392,7 @@ impl App {
         // Not before it moves that way: a click, or a corner dragged only sideways, leaves the height the results'.
         if bottom && (y != r.from.1 || p.height > 0.0) {
             let most = Palette::most_list_h(h);
-            p.height = (r.list_h + y - r.from.1).clamp((ROW_H * 3.0).min(most), most);
+            p.height = (r.list_h + y - r.from.1).clamp((row_h() * 3.0).min(most), most);
         }
         if (left || right) && (x != r.from.0 || p.width > 0.0) {
             // Centred, an edge moving by d makes the card 2d wider.

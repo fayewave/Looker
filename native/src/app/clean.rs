@@ -60,16 +60,18 @@ impl App {
         if self.settings.clean_hides_captions { self.around_k() } else { 1.0 }
     }
 
-    /// The text size eases to the setting (Settings > Appearance): the fonts are remade every frame of it, and
+    /// The text size and the spacing ease to their settings (Settings > Appearance): the fonts are remade every frame of it, and
     /// everything that holds text is laid out afresh (VEIL Transient's). True while it moves.
     pub(super) fn step_text_scale(&mut self, g: &mut Gfx) -> bool {
         let now = Instant::now();
-        self.text_ease.set([self.settings.text_scale()], now);
+        self.text_ease.set([self.settings.text_scale(), self.settings.spacing], now);
         let moving = self.text_ease.moving(now);
         let landed = self.text_ease.settle(now);
-        let before = crate::gfx::ts();
-        g.set_text_scale(self.text_ease.value(now)[0]);
-        if crate::gfx::ts() != before || landed {
+        let before = (crate::gfx::ts(), crate::gfx::row_extra());
+        let [text, spacing] = self.text_ease.value(now);
+        g.set_text_scale(text);
+        crate::gfx::set_spacing(spacing);
+        if (crate::gfx::ts(), crate::gfx::row_extra()) != before || landed {
             self.layout_changed();
         }
         moving

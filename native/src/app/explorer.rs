@@ -1514,7 +1514,7 @@ impl App {
         // A pane lower than the window keeps its strip, buttons and a row or so of list above its band; the whole
         // window's height, the title bar and `LIST_ABOVE_MIN`.
         let (_, wh) = self.size_dip();
-        let keep = if h < wh - 1.0 { PANE_LIST_MIN } else { TITLE_H + LIST_ABOVE_MIN };
+        let keep = if h < wh - self.title_bar_h() - 1.0 { PANE_LIST_MIN } else { TITLE_H + LIST_ABOVE_MIN };
         let max = (h - keep).max(PREVIEW_BAND_MIN);
         // (A pane too low for the least band leaves its strip showing.)
         (h * share).clamp(PREVIEW_BAND_MIN, max).min((h - super::tabstrip::STRIP_H).max(0.0)).round()
@@ -1663,6 +1663,12 @@ impl App {
             self.explorer_pick(vi);
         }
         self.toggle_preview();
+    }
+
+    /// The title bar of its own over an explorer window's tabs (Settings > Appearance), as tall as Windows' buttons in
+    /// it; 0 without one.
+    pub(super) fn title_bar_h(&self) -> f32 {
+        if self.settings.title_bar && !self.view_only && self.chrome() { TITLE_H } else { 0.0 }
     }
 
     /// Slid out to the left by however much of it is hidden.
@@ -3959,34 +3965,45 @@ impl App {
                         }
                     }
                 }
-                SideSection::Favourites | SideSection::Colour(_) => {
-                    let Some(c) = sec.collection() else { continue };
+                SideSection::Favourites => {
                     self.read_tagged();
-                    let tagged = self.explorer.tags.in_collection(c);
-                    let (head_glyph, glyph, tint, all) = match c {
-                        Collection::Favourites => (0xE734, 0xE735, 0xF2C94C, "All favourites".to_string()),
-                        Collection::Colour(i) => (0xEA3B, 0xEA3B, explorer::COLOURS[i as usize].1, format!("All {} items", c.name().to_lowercase())),
-                    };
-                    // A colour nothing has shows no heading (as History).
-                    if tagged.is_empty() && c != Collection::Favourites {
-                        continue;
-                    }
-                    out.push(SideItem { tint: (c != Collection::Favourites).then_some(tint), ..heading(sec, sec_name(sec), head_glyph) });
+                    let tagged = self.explorer.tags.in_collection(Collection::Favourites);
+                    out.push(heading(sec, sec_name(sec), 0xE734));
                     if tagged.is_empty() {
                         out.push(SideItem { depth: 1, glyph: 0, tint: None, label: "Nothing in your favourites yet".into(), target: SideTarget::Hint, node: None, expanded: false });
                         continue;
                     }
                     // Everything in it, files too, as a list; then its folders, opening into trees.
                     let from = out.len();
-                    out.push(SideItem { depth: 1, glyph, tint: Some(tint), label: all, target: SideTarget::Place(Place::Collection(c)), node: None, expanded: false });
-                    let mut folders: Vec<(String, PathBuf)> = tagged.into_iter().filter(|p| self.explorer.tagged_folders.contains(&explorer::norm(p))).map(|p| (explorer::folder_name(&p), p)).collect();
-                    folders.sort_by_cached_key(|(n, p)| (n.to_lowercase(), p.clone()));
-                    for (name, p) in folders {
+                    out.push(SideItem { depth: 1, glyph: 0xE735, tint: Some(0xF2C94C), label: "All favourites".into(), target: SideTarget::Place(Place::Collection(Collection::Favourites)), node: None, expanded: false });
+                    for (name, p) in self.tagged_folders(tagged) {
                         self.push_tree(&mut out, sec.key(), &p, name, 0xE8B7, 1);
                     }
-                    if let Some(order) = sec.tag_index().map(|i| &self.settings.tag_orders[i]) {
-                        order_entries(&mut out, from, order);
+                    order_entries(&mut out, from, &self.settings.tag_orders[0]);
+                }
+                // A row for each colour in use: its list, and under it its folders, as a folder's.
+                SideSection::Colours => {
+                    self.read_tagged();
+                    let mut head = Some(heading(sec, sec_name(sec), 0xE8EC));
+                    let from = out.len() + 1;
+                    for (i, (name, tint)) in explorer::COLOURS.into_iter().enumerate() {
+                        let c = Collection::Colour(i as u8);
+                        let tagged = self.explorer.tags.in_collection(c);
+                        if tagged.is_empty() {
+                            continue;
+                        }
+                        out.extend(head.take());
+                        let folders = self.tagged_folders(tagged);
+                        let key = format!("{COLOUR_NODE}{i}");
+                        let expanded = !folders.is_empty() && self.explorer.expanded.contains(&key);
+                        out.push(SideItem { depth: 1, glyph: 0xEA3B, tint: Some(tint), label: name.into(), target: SideTarget::Place(Place::Collection(c)), node: (!folders.is_empty()).then(|| key.clone()), expanded });
+                        if expanded {
+                            for (name, p) in folders {
+                                self.push_tree(&mut out, &key, &p, name, 0xE8B7, 2);
+                            }
+                        }
                     }
+                    order_entries(&mut out, from, &self.settings.tag_orders[1]);
                 }
                 SideSection::History => {
                     if !self.settings.visited.is_empty() {
@@ -4261,6 +4278,13 @@ impl App {
             })
             .ok();
         std::thread::Builder::new().name("network-wnet".into()).spawn(move || post(explorer::browser_computers(), true)).ok();
+    }
+
+    /// The folders among `tagged`, by name.
+    fn tagged_folders(&self, tagged: Vec<PathBuf>) -> Vec<(String, PathBuf)> {
+        let mut folders: Vec<(String, PathBuf)> = tagged.into_iter().filter(|p| self.explorer.tagged_folders.contains(&explorer::norm(p))).map(|p| (explorer::folder_name(&p), p)).collect();
+        folders.sort_by_cached_key(|(n, p)| (n.to_lowercase(), p.clone()));
+        folders
     }
 
     /// A tree node and, while it's open, its listed children under it (listing them if they aren't).
@@ -6691,11 +6715,14 @@ fn space_text(b: u64) -> String {
     }
 }
 
+/// What a colour's node in the sidebar starts with, then its place in `COLOURS` (what's in it is always known).
+pub(super) const COLOUR_NODE: &str = "tag";
+
 pub(super) fn sec_name(sec: SideSection) -> &'static str {
     match sec {
         SideSection::Bookmarks => "Bookmarks",
         SideSection::Favourites => "Favourites",
-        SideSection::Colour(i) => explorer::COLOURS.get(i as usize).map_or("Colour", |c| c.0),
+        SideSection::Colours => "Colour tags",
         SideSection::Cloud => "Cloud",
         SideSection::Places => "Places",
         SideSection::Storage => "Storage",

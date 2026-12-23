@@ -53,6 +53,11 @@ function New-NativeLayout([string]$Root, [string]$OutDir, [int]$Revision = -1, [
     try {
         & cargo build --profile $CargoProfile 2>&1 | Out-Host   # not into the function's output (the version)
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
+        # "Open in Looker" in File Explorer's menu: a small DLL of its own, always built for release.
+        Push-Location shellext
+        try { & cargo build --release 2>&1 | Out-Host }
+        finally { Pop-Location }
+        if ($LASTEXITCODE -ne 0) { throw "cargo build of shellext failed ($LASTEXITCODE)" }
     }
     finally {
         Pop-Location
@@ -67,6 +72,7 @@ function New-NativeLayout([string]$Root, [string]$OutDir, [int]$Revision = -1, [
     $helper = Join-Path (Split-Path $exe) 'looker-folder.exe'
     if (-not (Test-Path $helper)) { throw "looker-folder.exe missing: run cargo build --profile $CargoProfile" }
     Copy-Item $helper (Join-Path $OutDir 'looker-folder.exe')
+    Copy-Item (Join-Path $env:LOCALAPPDATA 'Looker\native-target\release\looker_shell.dll') (Join-Path $OutDir 'looker-shell.dll')
     Copy-Item (Join-Path $Root 'native\assets\*.png') (Join-Path $OutDir 'Assets')
     # Per-extension file type icons (scripts/New-FileIcons.ps1).
     Copy-Item (Join-Path $Root 'native\assets\FileIcons') (Join-Path $OutDir 'Assets\FileIcons') -Recurse
