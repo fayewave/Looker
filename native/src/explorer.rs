@@ -694,6 +694,7 @@ impl ColKind {
         match self {
             ColKind::Name => Some(SortField::Name),
             ColKind::Modified => Some(SortField::Date),
+            ColKind::Created => Some(SortField::Created),
             ColKind::Size => Some(SortField::Size),
             _ => None,
         }
@@ -1275,6 +1276,7 @@ fn compare(a: &Row, b: &Row, sort: Sort, group: Group) -> Ordering {
     let size = |r: &Row| if r.is_folder() { r.dir_size.unwrap_or(0) } else { r.size };
     let c = match sort.field {
         SortField::Date => a.stamp.cmp(&b.stamp),
+        SortField::Created => a.created.cmp(&b.created),
         SortField::Size => size(a).cmp(&size(b)),
         SortField::Name => Ordering::Equal,
     }
@@ -2893,7 +2895,7 @@ mod tests {
             Row::test("b", Kind::Folder, 5, 0),
             Row::test("c.txt", Kind::Other, 4, 2),
         ];
-        for field in [SortField::Name, SortField::Date, SortField::Size] {
+        for field in [SortField::Name, SortField::Date, SortField::Created, SortField::Size] {
             for descending in [false, true] {
                 for group in Group::ALL {
                     let sort = Sort { field, descending };

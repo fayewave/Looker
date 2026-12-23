@@ -360,6 +360,7 @@ impl App {
         vec![
             check(Action::SortField(SortField::Name), "Name", s.field == SortField::Name),
             check(Action::SortField(SortField::Date), "Date modified", s.field == SortField::Date),
+            check(Action::SortField(SortField::Created), "Date created", s.field == SortField::Created),
             check(Action::SortField(SortField::Size), "Size", s.field == SortField::Size),
             Entry::Separator,
             check(Action::SortDescending(false), "Ascending", !s.descending),

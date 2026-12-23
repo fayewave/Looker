@@ -12,6 +12,8 @@ pub(super) fn sort_words(s: crate::folder::Sort) -> String {
         (SortField::Name, true) => ("name", "Z to A"),
         (SortField::Date, false) => ("date modified", "oldest first"),
         (SortField::Date, true) => ("date modified", "newest first"),
+        (SortField::Created, false) => ("date created", "oldest first"),
+        (SortField::Created, true) => ("date created", "newest first"),
         (SortField::Size, false) => ("size", "smallest first"),
         (SortField::Size, true) => ("size", "largest first"),
     };
@@ -1330,6 +1332,7 @@ impl App {
         match self.viewer_sort().field {
             crate::folder::SortField::Name => "Name",
             crate::folder::SortField::Date => "Date",
+            crate::folder::SortField::Created => "Created",
             crate::folder::SortField::Size => "Size",
         }
     }
@@ -1912,6 +1915,8 @@ impl App {
             moving |= self.draw_crumb_popup(g);
             moving |= self.draw_filter_pop(g);
         }
+        // A tab dragged: its drop targets and itself, over the Inspectors too (app/panes.rs).
+        moving |= self.draw_tab_drop(g);
         moving |= self.draw_drag_label(g);
         if let Some(t) = &self.toast {
             // Top middle of the whole window, in the toolbar's row (fullscreen: 16 in from the top); a player's

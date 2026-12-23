@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 /// The sort's columns every layout offers; Details' headers have the rest.
-const SORTS: [ColKind; 4] = [ColKind::Name, ColKind::Modified, ColKind::Type, ColKind::Size];
+const SORTS: [ColKind; 5] = [ColKind::Name, ColKind::Modified, ColKind::Created, ColKind::Type, ColKind::Size];
 
 /// Rows of a collapsing group kept to draw as it folds away: more than any window's icons.
 const GHOSTS: usize = 1200;
@@ -107,6 +107,7 @@ impl App {
     pub(super) fn list_sort_label(&self) -> &'static str {
         match self.explorer.sorted_by().0 {
             ColKind::Modified => "Date",
+            ColKind::Created => "Created",
             c => c.label(),
         }
     }

@@ -2505,6 +2505,7 @@ impl App {
         let field = match sort.field {
             crate::folder::SortField::Name => "Name",
             crate::folder::SortField::Date => "Date modified",
+            crate::folder::SortField::Created => "Date created",
             crate::folder::SortField::Size => "Size",
         };
         self.show_toast(format!("Sort: {field} {}", if sort.descending { "\u{2193}" } else { "\u{2191}" }), false);

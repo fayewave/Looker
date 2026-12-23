@@ -1224,19 +1224,37 @@ impl App {
         self.explorer.strip.drag.as_ref().filter(|d| d.active).map(|d| (d.x, d.y, d.grab))
     }
 
-    /// Each pane's rect as last drawn (one pane: the list side).
+    /// Each pane's rect as last drawn (one pane: the list side), its Inspector's with it: a tab dropped there splits or
+    /// joins the whole of it (the highlight stopped above the Inspector).
     fn pane_rects(&self) -> Vec<(u64, D2D_RECT_F)> {
-        match self.dual.as_ref() {
+        let live = self.explorer.pane_key();
+        let mut rects = match self.dual.as_ref() {
             Some(d) => d.rects.clone(),
-            None => vec![(self.explorer.pane_key(), self.tab_drop.main)],
+            None => vec![(live, self.tab_drop.main)],
+        };
+        let mut bands: Vec<(u64, D2D_RECT_F)> = Vec::new();
+        if self.preview_below() {
+            bands.push((live, self.band()));
         }
+        if let Some(d) = self.dual.as_ref() {
+            for j in 0..d.bands.len() {
+                if let (Some(i), Some(b)) = (d.band_pane(j), self.band_rect(j)) {
+                    bands.push((d.parked[i].ex.pane_key(), b));
+                }
+            }
+        }
+        for (k, r) in &mut rects {
+            for (_, b) in bands.iter().filter(|(p, b)| p == k && b.right > b.left && b.bottom > b.top) {
+                *r = D2D_RECT_F { left: r.left.min(b.left), top: r.top.min(b.top), right: r.right.max(b.right), bottom: r.bottom.max(b.bottom) };
+            }
+        }
+        rects
     }
 
     /// The drop tiles of the pane under the pointer, if any: (that pane and its body, its tiles).
     fn drop_tiles(&self, m: (f32, f32)) -> (Option<(u64, D2D_RECT_F)>, Vec<(Tile, D2D_RECT_F, Drop)>) {
         let mut tiles = Vec::new();
-        // The pane under the pointer, below its strip (over its list only: the preview's band under it isn't the
-        // pane's to split, and the rects stop above it).
+        // The pane under the pointer, below its strip.
         let under = self.pane_rects().into_iter().map(|(k, r)| (k, D2D_RECT_F { top: r.top + STRIP_H, ..r })).find(|(_, b)| contains(b, m.0, m.1));
         let Some((pane, body)) = under else { return (None, tiles) };
         let b = body;

@@ -1480,7 +1480,7 @@ const MENU_MIN_W: f32 = 200.0;
 /// How wide right-click menus are, and the widest any menu gets: a longer label ends in an ellipsis.
 fn menu_w() -> f32 { crate::gfx::tsr(260.0) }
 /// How tall menus get before they scroll, until one's bottom edge is dragged; and the shortest that makes them.
-fn menu_h() -> f32 { menu_row() * 23.0 }
+fn menu_h() -> f32 { menu_row() * 26.0 }
 fn menu_least() -> f32 { menu_row() * 6.0 }
 /// How much of a menu's top and bottom edges drags inside it (its padding, clear of the rows), and outside.
 const MENU_EDGE_IN: [f32; 2] = [MENU_PAD_TOP, MENU_PAD_BOTTOM];

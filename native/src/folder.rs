@@ -20,6 +20,8 @@ pub enum SortField {
     Name,
     /// Date modified.
     Date,
+    /// Date created.
+    Created,
     Size,
 }
 
@@ -41,6 +43,7 @@ impl Sort {
         let field = match it.next()? {
             "name" => SortField::Name,
             "date" => SortField::Date,
+            "created" => SortField::Created,
             "size" => SortField::Size,
             _ => return None,
         };
@@ -52,6 +55,7 @@ impl Sort {
         let f = match self.field {
             SortField::Name => "name",
             SortField::Date => "date",
+            SortField::Created => "created",
             SortField::Size => "size",
         };
         format!("{f} {}", if self.descending { "desc" } else { "asc" })
@@ -104,6 +108,7 @@ fn compare(a: &File, b: &File, sort: Sort) -> Ordering {
     let o = match sort.field {
         SortField::Name => natural(&a.name, &b.name),
         SortField::Date => a.stamp.cmp(&b.stamp).then_with(|| natural(&a.name, &b.name)),
+        SortField::Created => a.created.cmp(&b.created).then_with(|| natural(&a.name, &b.name)),
         SortField::Size => a.size.cmp(&b.size).then_with(|| natural(&a.name, &b.name)),
     };
     if sort.descending { o.reverse() } else { o }
@@ -264,7 +269,7 @@ mod tests {
 
     #[test]
     fn sort_setting_round_trips() {
-        for s in [Sort::default(), Sort { field: SortField::Size, descending: true }] {
+        for s in [Sort::default(), Sort { field: SortField::Size, descending: true }, Sort { field: SortField::Created, descending: true }] {
             assert_eq!(Sort::parse(&s.to_setting()), Some(s));
         }
     }

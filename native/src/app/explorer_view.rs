@@ -523,8 +523,6 @@ impl App {
             let k = self.fades.hover(Hit::PreviewGrip, self.hover == Some(Hit::PreviewGrip) || dragging);
             ui::grip_line(g, line, k, dragging);
         }
-        // A tab dragged: its drop targets and itself, over everything in the card (app/panes.rs).
-        moving |= self.draw_tab_drop(g);
         moving |= self.explorer.marquee_fade.is_some();
         moving |= self.auto_side_due();
         moving
@@ -812,7 +810,7 @@ impl App {
         // bar give anything up; in use there, it opens leftwards over the command bar, which fades under it.
         let all_cmds: f32 = COMMANDS.len() as f32 * (NAV + 2.0);
         let named = cmd_w(g, self.list_sort_label()) + cmd_w(g, "View");
-        let bar_natural = (BAR_PAD + all_cmds + 8.0 + named + 4.0 + NAV + BAR_PAD).ceil();
+        let bar_natural = (2.0 * BAR_PAD + all_cmds - 2.0 + FILTER_GAP + 2.0 * BAR_PAD + named + 4.0 + NAV).ceil();
         let room = row_r - (row_l + bar_natural) - FILTER_GAP;
         let in_use = self.explorer.field == Some(EField::Filter) || !self.explorer.filter.edit.units().is_empty();
         let narrow = room < FILTER_MIN;
@@ -851,27 +849,16 @@ impl App {
         cmd_bar.bottom + 4.0
     }
 
-    /// The command bar `bar` (its buttons' row at `y`): the file commands along its left, as many as fit, then
-    /// Sort, View and the folder settings button at its right.
+    /// The command bar's room (its buttons' row at `y`): the file commands in a bar of their own, as many as fit, then
+    /// Sort, View and the folder settings button in another at its right, by the filter box.
     fn draw_cmd_bar(&mut self, g: &Gfx, cmd_bar: D2D_RECT_F, y: f32, all_cmds: f32) {
-        let t = theme::t();
-        {
-            self.hits.add(Hit::ExplorerCard, cmd_bar);
-            ui::shadow_faded(g, cmd_bar, 9.0, cmd_row_shadow());
-            ui::surface(g, cmd_bar, 9.0, rgb(t.pane), theme::glass_pane());
-            g.copy_blend(|| ui::stroke(g, cmd_bar, 9.0, ui::glass_line(t.divider)));
-        }
-        let rx = cmd_bar.right - BAR_PAD - NAV;
-        // Along its left, the file commands, as Explorer's command bar: New (a drop-down), then
-        // Cut, Copy, Paste, Rename, Share, Delete; as many as fit before the buttons at the right.
-        let buttons_left = rx;
-        // Sort and View before them: Sort named after what it's sorted by, as the viewer's; View always
-        // View, its icon the view showing; while there's room for that beside all the commands (Sort's name stays the longer).
+        // Sort named after what it's sorted by, as the viewer's; View always View, its icon the view showing; while there's
+        // room for that beside all the commands (Sort's name stays the longer).
         let (view_label, view_glyph) = ("View", self.explorer.look.layout.label().1);
         let sort_label = self.list_sort_label();
-        let first = cmd_bar.left + BAR_PAD;
         let (sort_named, view_named) = (cmd_w(g, sort_label), cmd_w(g, view_label));
-        let spare = buttons_left - first - all_cmds - 8.0 - 4.0;
+        let room = cmd_bar.right - cmd_bar.left;
+        let spare = room - (2.0 * BAR_PAD + all_cmds - 2.0) - FILTER_GAP - (2.0 * BAR_PAD + 4.0 + NAV);
         let (sort_w, view_w) = if sort_named + view_named <= spare {
             (sort_named, view_named)
         } else if sort_named + DROP_W <= spare {
@@ -879,37 +866,59 @@ impl App {
         } else {
             (DROP_W, DROP_W)
         };
-        let buttons_at = buttons_left;
-        let view_left = Some(buttons_at - 2.0 - view_w).filter(|&l| l >= first);
-        let sort_left = view_left.map(|l| l - 2.0 - sort_w).filter(|&l| l >= first);
-        let buttons_left = sort_left.or(view_left).unwrap_or(buttons_at);
-        let limit = buttons_left - 8.0;
-        let mut cx = cmd_bar.left + BAR_PAD;
-        let new_open = matches!(self.menu, Some((menus::MenuKind::NewItem, _))) && !self.drawing_other;
-        g.push_clip(cmd_bar);
-        for (i, &glyph) in COMMANDS.iter().enumerate() {
-            if cx + NAV > limit {
-                break;
+        // Beside one command at least; a very narrow pane's gives up Sort, then View.
+        let most = room - (2.0 * BAR_PAD + NAV) - FILTER_GAP;
+        let width = |drops: &[f32]| 2.0 * BAR_PAD + NAV + drops.iter().map(|w| w + 2.0).sum::<f32>();
+        let (sort, view) = if width(&[sort_w, view_w]) <= most {
+            (true, true)
+        } else {
+            (false, width(&[view_w]) <= most)
+        };
+        let view_bar_w = 2.0 * BAR_PAD + NAV + if sort { sort_w + 2.0 } else { 0.0 } + if view { view_w + 2.0 } else { 0.0 };
+        let view_bar = D2D_RECT_F { left: cmd_bar.right - view_bar_w, ..cmd_bar };
+        let files_bar = D2D_RECT_F { right: view_bar.left - FILTER_GAP, ..cmd_bar };
+        if files_bar.right - files_bar.left >= 2.0 * BAR_PAD + NAV {
+            self.command_surface(g, files_bar);
+            // New (a drop-down), then Cut, Copy, Paste, Rename, Share, Delete, as Explorer's command bar.
+            let limit = files_bar.right - BAR_PAD;
+            let mut cx = files_bar.left + BAR_PAD;
+            let new_open = matches!(self.menu, Some((menus::MenuKind::NewItem, _))) && !self.drawing_other;
+            for (i, &glyph) in COMMANDS.iter().enumerate() {
+                if cx + NAV > limit + 0.5 {
+                    break;
+                }
+                let i = i as u8;
+                let enabled = self.explorer_command_enabled(i);
+                self.nav_button(g, rect(cx, y, NAV, NAV), Hit::ExplorerCommand(i), glyph, enabled, i == 0 && new_open);
+                cx += NAV + 2.0;
             }
-            let i = i as u8;
-            let enabled = self.explorer_command_enabled(i);
-            self.nav_button(g, rect(cx, y, NAV, NAV), Hit::ExplorerCommand(i), glyph, enabled, i == 0 && new_open);
-            cx += NAV + 2.0;
         }
-        // The buttons at the right, if the bar has room for them (a very narrow card's has not).
-        if let Some(l) = sort_left {
+        if view_bar.left < cmd_bar.left {
+            return;
+        }
+        self.command_surface(g, view_bar);
+        let mut x = view_bar.left + BAR_PAD;
+        if sort {
             let open = matches!(self.menu, Some((menus::MenuKind::ListSort, _))) && !self.drawing_other;
-            self.drop_button(g, rect(l, y, sort_w, NAV), Hit::ExplorerSort, 0xE8CB, if sort_w > DROP_W { sort_label } else { "" }, true, open);
+            self.drop_button(g, rect(x, y, sort_w, NAV), Hit::ExplorerSort, 0xE8CB, if sort_w > DROP_W { sort_label } else { "" }, true, open);
+            x += sort_w + 2.0;
         }
-        if let Some(l) = view_left {
+        if view {
             let open = matches!(self.menu, Some((menus::MenuKind::Layout, _))) && !self.drawing_other;
-            self.drop_button(g, rect(l, y, view_w, NAV), Hit::ExplorerLayout, view_glyph, if view_w > DROP_W { view_label } else { "" }, true, open);
+            self.drop_button(g, rect(x, y, view_w, NAV), Hit::ExplorerLayout, view_glyph, if view_w > DROP_W { view_label } else { "" }, true, open);
+            x += view_w + 2.0;
         }
-        if buttons_at >= first {
-            let group_open = matches!(self.menu, Some((menus::MenuKind::Group, _)));
-            self.folder_settings_button(g, rect(rx, y, NAV, NAV), group_open);
-        }
-        g.pop_clip();
+        let group_open = matches!(self.menu, Some((menus::MenuKind::Group, _)));
+        self.folder_settings_button(g, rect(x, y, NAV, NAV), group_open);
+    }
+
+    /// A bar of the command row: the pane's surface, its shadow and edge, as the filter box beside it.
+    fn command_surface(&mut self, g: &Gfx, bar: D2D_RECT_F) {
+        let t = theme::t();
+        self.hits.add(Hit::ExplorerCard, bar);
+        ui::shadow_faded(g, bar, 9.0, cmd_row_shadow());
+        ui::surface(g, bar, 9.0, rgb(t.pane), theme::glass_pane());
+        g.copy_blend(|| ui::stroke(g, bar, 9.0, ui::glass_line(t.divider)));
     }
 
     /// Crumbs from `x0` to `x1`: ancestors are links, the last one (where you are) is plain; clicking it edits
