@@ -1057,13 +1057,14 @@ impl App {
             });
             let e = &mut self.explorer;
             let Some(pp) = e.path_edit.as_mut() else { return moving };
-            let (tx, _) = pp.field.place_text(g, fr, clear.is_some());
+            let (tx, _) = pp.field.place_text(g, area, clear.is_some());
             let (a, z) = pp.field.edit.selection();
             e.crumb_box.dx = tx - area.left;
             e.crumb_box.selected = a != z && z - a == pp.field.edit.units().len();
             e.crumb_box.text = pp.field.edit.units().to_vec();
             if !moving || typing {
-                let caret = pp.field.draw_text(g, fr, t, focused, clear);
+                // In the row's 28, as the search box and the popup's path box: the selection and caret are their height.
+                let caret = pp.field.draw_text(g, area, t, focused, clear);
                 if focused {
                     self.caret_rect = caret;
                 }
@@ -1157,7 +1158,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
                 let right = lerp(start(last), at(la)) + at(units.len()) - at(la);
                 let left = lerp(start(i), at(a));
                 let area_k = k * k * if t.dark { 0.75 } else { 0.35 };
-                g.fill(D2D_RECT_F { left, right, top: fr.top + 3.0 * k, bottom: fr.bottom - 3.0 * k }, gfx::rgba(t.accent, area_k));
+                g.fill(D2D_RECT_F { left, right, top: area.top + 3.0, bottom: area.bottom - 3.0 }, gfx::rgba(t.accent, area_k));
             }
         }
         // How far the first name in the path has gone: what isn't in it leaves along with it.
