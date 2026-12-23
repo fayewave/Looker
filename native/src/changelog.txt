@@ -1,3 +1,7 @@
+4.0.41.0 2026-12-23
+- A tab dropped onto a pane now fades in over the tab that was showing there.
+- Various bug fixes.
+
 4.0.40.0 2026-12-23
 - A tab dropped onto a pane now grows smoothly to fill it.
 - Tabs curve into the bar below them as roundly as they curve at the top.

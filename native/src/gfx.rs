@@ -397,7 +397,7 @@ pub struct Gfx {
     /// this frame lays them (`lay_kept`).
     kept: std::cell::RefCell<Vec<(u64, (ID3D11Texture2D, ID2D1Bitmap1, (u32, u32, i32, u32)))>>,
     keep_request: std::cell::Cell<Option<u64>>,
-    laid: std::cell::RefCell<Vec<(u64, D2D_RECT_F, (f32, f32), D2D_RECT_F, f32)>>,
+    laid: std::cell::RefCell<Vec<(u64, D2D_RECT_F, D2D_RECT_F, D2D_RECT_F, f32)>>,
     /// `frost`'s copy of what's under a floating bar (grown as larger ones are asked for), and whether it failed.
     frost_copy: std::cell::RefCell<Option<FrostCopy>>,
     frost_failed: std::cell::Cell<bool>,
@@ -1196,9 +1196,9 @@ impl Gfx {
         self.keep_request.set(Some(key));
     }
 
-    /// This frame shows `from` of picture `key` with its corner at `to`, inside `clip` only, in place of what's there: all of it
+    /// This frame shows `from` of picture `key` at `to` (drawn out if that's bigger), inside `clip` only, in place of what's there: all of it
     /// at `fade` 1, less and less of it down to 0.
-    pub fn lay_kept(&self, key: u64, from: D2D_RECT_F, to: (f32, f32), clip: D2D_RECT_F, fade: f32) {
+    pub fn lay_kept(&self, key: u64, from: D2D_RECT_F, to: D2D_RECT_F, clip: D2D_RECT_F, fade: f32) {
         self.laid.borrow_mut().push((key, from, to, clip, fade));
     }
 
@@ -1219,11 +1219,13 @@ impl Gfx {
                 if (dims.0, dims.1, dims.3) != (self.size.0, self.size.1, self.dpi.to_bits()) || clip.right <= clip.left || clip.bottom <= clip.top {
                     continue;
                 }
-                let at = windows_numerics::Vector2 { X: self.snap(to.0), Y: self.snap(to.1) };
+                let at = windows_numerics::Vector2 { X: self.snap(to.left), Y: self.snap(to.top) };
+                let (w, h) = (to.right - to.left, to.bottom - to.top);
+                let same = (w - (from.right - from.left)).abs() < 0.01 && (h - (from.bottom - from.top)).abs() < 0.01;
                 dc.PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
                 // Replacing: it has the frame's own see-through in it. Part faded: that share of what's there taken away,
                 // see-through and all, and the same share of it added.
-                let thin = (*fade < 1.0).then(|| {
+                let thin = (*fade < 1.0 || !same).then(|| {
                     let flood = dc.CreateEffect(&CLSID_D2D1Flood)?;
                     let v: Vec<u8> = [0.0, 0.0, 0.0, fade.max(0.0)].iter().flat_map(|f: &f32| f.to_le_bytes()).collect();
                     flood.SetValue(D2D1_FLOOD_PROP_COLOR.0 as u32, D2D1_PROPERTY_TYPE_VECTOR4, &v)?;
@@ -1231,7 +1233,7 @@ impl Gfx {
                 });
                 if let Some(Ok(thin)) = thin {
                     dc.DrawImage(&thin, None, None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_DESTINATION_OUT);
-                    let dest = D2D_RECT_F { left: at.X, top: at.Y, right: at.X + from.right - from.left, bottom: at.Y + from.bottom - from.top };
+                    let dest = D2D_RECT_F { left: at.X, top: at.Y, right: at.X + w, bottom: at.Y + h };
                     dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
                     dc.DrawBitmap(bmp, Some(&dest), fade.max(0.0), D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, Some(from), None);
                     dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
@@ -2694,6 +2696,26 @@ impl Gfx {
         self.paint(color, |b| unsafe { self.dev.dc.FillGeometry(&geo, b, None) });
     }
 
+    /// The front tab's outline (`stroke_tab`): `color`, turning into `line`, the line it sits on, along its flares (`room`: how far they may run
+    /// out either side before the strip's end).
+    pub fn stroke_tab_into(&self, r: D2D_RECT_F, top: f32, flare: f32, color: D2D1_COLOR_F, line: D2D1_COLOR_F, room: (f32, f32)) {
+        let h = self.px() / 2.0;
+        let r = self.snap_rect(r);
+        let r = D2D_RECT_F { left: r.left + h, top: r.top + h, right: r.right - h, bottom: r.bottom - h };
+        let Some(geo) = self.tab_path(r, top, flare, false, h) else { return };
+        let reach = flare_curve(&r, flare, h)[0].0;
+        let (from, to) = (r.left - reach.min(room.0), r.right + reach.min(room.1));
+        let at = |x: f32| ((x - from) / (to - from).max(1.0)).clamp(0.0, 1.0);
+        let stops = [(0.0, line), (at(r.left), color), (at(r.right), color), (1.0, line)].map(|(position, color)| D2D1_GRADIENT_STOP { position, color });
+        unsafe {
+            let Some(coll) = self.gradient(&stops) else { return };
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: windows_numerics::Vector2 { X: from, Y: r.top }, endPoint: windows_numerics::Vector2 { X: to, Y: r.top } };
+            if let Ok(b) = self.dev.dc.CreateLinearGradientBrush(&props, None, &coll) {
+                self.dev.dc.DrawGeometry(&geo, &b, self.px(), None);
+            }
+        }
+    }
+
     /// The tab's outline (sides, top and flares; open along the bottom), a hairline. The tab's edges are snapped
     /// to device pixels first: tabs sit at half pixels and slide by fractions, and a hairline on a pixel edge
     /// spreads over two columns at half strength, so the sides came out a dim two pixels under a crisp one-pixel
@@ -2709,8 +2731,9 @@ impl Gfx {
 
     /// The tab in front's accent (it stopped short of the flares; they wanted it round the corner
     /// into the card): `color` over the top, easing down the sides to `mid` of its strength where the flares start,
-    /// then round each flare and `tail` DIPs out along the bottom, fading to nothing.
-    pub fn stroke_tab_accent(&self, r: D2D_RECT_F, top: f32, flare: f32, color: D2D1_COLOR_F, solid: f32, mid: f32, tail: f32) {
+    /// then round each flare and `tail` DIPs out along the bottom, fading to nothing, by the strip's end (`room` off) at
+    /// the latest: the first tab's was cut off lit at the sidebar.
+    pub fn stroke_tab_accent(&self, r: D2D_RECT_F, top: f32, flare: f32, color: D2D1_COLOR_F, solid: f32, mid: f32, tail: f32, room: (f32, f32)) {
         let h = self.px() / 2.0;
         let r = self.snap_rect(r);
         let r = D2D_RECT_F { left: r.left + h, top: r.top + h, right: r.right - h, bottom: r.bottom - h };
@@ -2743,7 +2766,7 @@ impl Gfx {
             // Each flare and its tail, fading outwards: the same concave curves as `tab_path`'s, traced from the side
             // outwards (swept the other way, they bulged across the flare's pocket and drew a little
             // loop at each bottom corner of the lit tab, plainest in the light theme).
-            for (edge, dir) in [(r.left, -1.0f32), (r.right, 1.0)] {
+            for (edge, dir, room) in [(r.left, -1.0f32, room.0), (r.right, 1.0, room.1)] {
                 let Ok(geo) = factory.CreatePathGeometry() else { return };
                 let Ok(sink) = geo.Open() else { return };
                 sink.BeginFigure(p(edge, r.bottom - fe), D2D1_FIGURE_BEGIN_HOLLOW);
@@ -2755,7 +2778,7 @@ impl Gfx {
                 if sink.Close().is_err() {
                     return;
                 }
-                stroke(&geo, p(edge, r.bottom), p(edge + dir * (fe + tail), r.bottom), &fade(mid, 0.0, 0.0, 1.0));
+                stroke(&geo, p(edge, r.bottom), p(edge + dir * (fe + tail).min(room.max(1.0)), r.bottom), &fade(mid, 0.0, 0.0, 1.0));
             }
         }
     }

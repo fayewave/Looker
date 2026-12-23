@@ -5297,6 +5297,12 @@ impl App {
         if self.tab_out_release(x, y) {
             return true;
         }
+        // Onto a pane that's there: the tab fades in over what it shows.
+        if let Some(super::panes::Drop::Join { pane } | super::panes::Drop::Strip { pane, .. }) = self.tab_drop.target
+            && self.explorer.strip.drag.as_ref().is_some_and(|d| d.active && !d.in_band)
+        {
+            self.picture_under(pane);
+        }
         let target = self.tab_drop.target.take();
         let card = self.tab_drop.card.take();
         let in_own = self.explorer.strip.drag.as_ref().is_some_and(|d| d.in_band);

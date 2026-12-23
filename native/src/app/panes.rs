@@ -456,6 +456,8 @@ pub(super) struct TabDropUi {
     fading: Option<(Ease<4>, Spring)>,
     /// The pane a tab was just dropped on, and when.
     pop: Option<(u64, Instant)>,
+    /// That pane as it was, its room then: a picture (`Gfx::keep_frame`, as `UNDER`) the tab fades in over.
+    under: Option<(u64, D2D_RECT_F)>,
     /// The list side, whole, as last laid out.
     side: D2D_RECT_F,
     /// Where each pane's room ends up, while any opens or closes.
@@ -471,9 +473,13 @@ pub(super) struct TabDropUi {
 /// How long a pane takes to fill its place after a tab is dropped on it.
 const POP_SECS: f32 = 0.5;
 
+/// How long a dropped tab takes to fade in over what its pane showed, and that picture's key.
+const UNDER_SECS: f32 = 0.3;
+const UNDER: u64 = u64::MAX;
+
 /// The scale of a pane a tab was dropped on `t` seconds ago: it comes up a little smaller than its place and grows to
-/// fill it, setting off gently and never past its size (from above it, it snapped). No fade: that takes
-/// a layer, and its acrylic only came in once that was over.
+/// fill it, setting off gently and never past its size (from above it, it snapped). It isn't faded itself: that
+/// takes a layer, and its acrylic only came in once that was over. What was there fades out over it (`lay_under`).
 fn popped(t: f32) -> f32 {
     let w = 13.0 * t;
     1.0 - 0.06 * (1.0 + w) * (-w).exp()
@@ -525,6 +531,7 @@ impl Default for TabDropUi {
             landed: None,
             fading: None,
             pop: None,
+            under: None,
             side: D2D_RECT_F::default(),
             settled: Vec::new(),
             pictures: Vec::new(),
@@ -915,6 +922,74 @@ impl App {
         self.tab_drop.pictures.push((key, room));
     }
 
+    /// Pictures pane `key` just before a tab is let go over it, highlight and all: the tab fades in over that.
+    pub(super) fn picture_under(&mut self, key: u64) {
+        self.tab_drop.under = None;
+        if !crate::motion::enabled() || key == self.explorer.pane_key() || r_w(&self.tab_drop.side) <= 0.0 {
+            return;
+        }
+        let side = self.tab_drop.side;
+        let Some(d) = self.dual.as_mut() else { return };
+        let mut lays = Vec::new();
+        lay_out(&mut d.tree, side, &|_| f32::INFINITY, Some(Instant::now()), &mut 0, &mut lays, &mut Vec::new(), &mut Vec::new());
+        let Some(room) = lays.iter().find(|l| l.key == key).map(|l| l.shown) else { return };
+        let Some(g) = self.gfx.as_ref() else { return };
+        g.keep_frame(UNDER);
+        self.render();
+        self.tab_drop.under = Some((key, room));
+    }
+
+    /// Pane `key`'s whole room as it shows this frame, its Inspector's band in it.
+    fn pane_whole(&mut self, key: u64) -> Option<D2D_RECT_F> {
+        let (side, now) = (self.tab_drop.side, self.tab_drop.clock.unwrap_or_else(Instant::now));
+        let d = self.dual.as_mut()?;
+        let mut lays = Vec::new();
+        lay_out(&mut d.tree, side, &|_| f32::INFINITY, Some(now), &mut 0, &mut lays, &mut Vec::new(), &mut Vec::new());
+        lays.iter().find(|l| l.key == key).map(|l| l.shown)
+    }
+
+    /// Lays `picture_under`'s picture over the frame, less of it each time, its pane at `shown` now. True while there's
+    /// some left.
+    fn lay_under(&mut self, g: &Gfx, now: Instant, shown: D2D_RECT_F) -> bool {
+        let Some((key, room)) = self.tab_drop.under else { return false };
+        let t = self.tab_drop.pop.filter(|p| p.0 == key).map_or(0.0, |p| now.saturating_duration_since(p.1).as_secs_f32());
+        if t >= UNDER_SECS {
+            self.tab_drop.under = None;
+            return false;
+        }
+        let fade = 1.0 - crate::motion::smooth(t / UNDER_SECS);
+        self.lay_picture(g, UNDER, room, room, room, fade);
+        // The pane grows as the one the tab came from closes: over what it gains goes a line of the picture's ground from
+        // just inside that edge, drawn out, or the tab showed there at full strength at once. Inside the highlight's
+        // outline, and on the right between the scrollbar and the drop tile.
+        let (inset, past_bar) = (7.0, 12.0);
+        let (l, r) = (rect(room.left + inset, room.top, 1.0, r_h(&room)), rect(room.right - past_bar - 1.0, room.top, 1.0, r_h(&room)));
+        let (u, d) = (rect(room.left, room.top + inset, r_w(&room), 1.0), rect(room.left, room.bottom - inset - 1.0, r_w(&room), 1.0));
+        for (from, to) in [
+            (l, D2D_RECT_F { left: shown.left, right: room.left, ..room }),
+            (r, D2D_RECT_F { left: room.right, right: shown.right, ..room }),
+            (u, D2D_RECT_F { top: shown.top, bottom: room.top, ..room }),
+            (d, D2D_RECT_F { top: room.bottom, bottom: shown.bottom, ..room }),
+        ] {
+            if r_w(&to) > 0.5 && r_h(&to) > 0.5 {
+                self.lay_picture(g, UNDER, from, to, to, fade);
+            }
+        }
+        true
+    }
+
+    /// `Gfx::lay_kept`, but for Windows' buttons.
+    fn lay_picture(&self, g: &Gfx, key: u64, from: D2D_RECT_F, to: D2D_RECT_F, shown: D2D_RECT_F, fade: f32) {
+        let caps = self.size_dip().0 - 3.0 * CAPTION_W - 8.0;
+        if self.chrome() && shown.top < TITLE_H && shown.right > caps {
+            let row = TITLE_H.min(shown.bottom);
+            g.lay_kept(key, from, to, D2D_RECT_F { bottom: row, right: caps, ..shown }, fade);
+            g.lay_kept(key, from, to, D2D_RECT_F { top: row, ..shown }, fade);
+        } else {
+            g.lay_kept(key, from, to, shown, fade);
+        }
+    }
+
     /// The pane with the keys settling under a dropped tab. Its Inspector goes with it, so both grow from the edge
     /// between them: that stays put, and no gap opens there.
     pub(super) fn pop(&self) -> Option<Pop> {
@@ -947,10 +1022,11 @@ impl App {
         let cut = |k: u64| cuts.iter().find(|(p, _)| *p == k).map_or(f32::INFINITY, |(_, t)| t - 1.0);
         let now = self.tab_drop.clock.unwrap_or_else(Instant::now);
         let Some(mut d) = self.dual.take() else {
+            let fading = self.lay_under(g, now, self.tab_drop.side);
             let r = D2D_RECT_F { bottom: cuts.first().map_or(f32::INFINITY, |(_, t)| t - 1.0).min(main.bottom).max(main.top), ..main };
             self.tab_drop.main = r;
             self.tab_drop.pictures.clear();
-            return self.draw_pane(g, r, frame_inner);
+            return self.draw_pane(g, r, frame_inner) | fading;
         };
         self.tab_drop.main = main;
         let (mut lays, mut lines, mut folds) = (Vec::new(), Vec::new(), Vec::new());
@@ -958,19 +1034,17 @@ impl App {
         d.rects = lays.iter().map(|l| (l.key, l.shown)).collect();
         let mut moving = d.tree.animating(now);
         self.dual = Some(d);
+        if let Some((key, room)) = self.tab_drop.under {
+            let shown = lays.iter().find(|l| l.key == key).map_or(room, |l| l.shown);
+            // (Its Inspector's band too, cut off `lays`.)
+            let shown = self.pane_whole(key).unwrap_or(shown);
+            moving |= self.lay_under(g, now, shown);
+        }
         // The panes folding away, pushed out by the ones beside them (not over Windows' buttons).
         self.tab_drop.pictures.retain(|p| folds.iter().any(|f| f.key == p.0));
-        let caps = self.size_dip().0 - 3.0 * CAPTION_W - 8.0;
         for f in &folds {
             let Some(room) = self.tab_drop.pictures.iter().find(|p| p.0 == f.key).map(|p| p.1) else { continue };
-            let to = (f.at.left, f.at.top);
-            if self.chrome() && f.shown.top < TITLE_H && f.shown.right > caps {
-                let row = TITLE_H.min(f.shown.bottom);
-                g.lay_kept(f.key, room, to, D2D_RECT_F { bottom: row, right: caps, ..f.shown }, f.fade);
-                g.lay_kept(f.key, room, to, D2D_RECT_F { top: row, ..f.shown }, f.fade);
-            } else {
-                g.lay_kept(f.key, room, to, f.shown, f.fade);
-            }
+            self.lay_picture(g, f.key, room, rect(f.at.left, f.at.top, r_w(&room), r_h(&room)), f.shown, f.fade);
         }
         let live_key = self.explorer.pane_key();
         // A tab dragged in the pane with the keys: the others' strips open a slot for it while it's over them.
@@ -1540,7 +1614,7 @@ impl App {
             let ui = &mut self.tab_drop;
             if ui.target.is_some() || ui.tint.is_some() || ui.lift.is_some() {
                 let was = std::mem::take(ui);
-                *ui = TabDropUi { main: was.main, side: was.side, settled: was.settled, pictures: was.pictures, taken: was.taken, opening: was.opening, clock: was.clock, landed: was.landed, fading: was.fading, pop: was.pop, ..TabDropUi::default() };
+                *ui = TabDropUi { main: was.main, side: was.side, settled: was.settled, pictures: was.pictures, taken: was.taken, opening: was.opening, clock: was.clock, landed: was.landed, fading: was.fading, pop: was.pop, under: was.under, ..TabDropUi::default() };
             }
             return self.draw_landing(g);
         };

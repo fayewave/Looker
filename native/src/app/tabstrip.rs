@@ -526,11 +526,13 @@ impl App {
                 // light theme's plain divider is lighter than the tinted tab and card.
                 let line = theme::mix(t.divider, t.accent, foot);
                 let a = if theme::glass() { theme::glass_card() } else { 1.0 };
-                g.stroke_tab(body, TAB_R, TAB_R, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a, ..line });
+                let see = |c| windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a, ..c };
+                let room = (body.left - strip.left, strip.right - body.right);
+                g.stroke_tab_into(body, TAB_R, TAB_R, see(line), see(rgb(t.divider)), room);
                 // Lit, the accent over the top, easing down its sides and round the flares a little way into
                 // the card (2026-11-16; it stopped above the flares since 2026-11-12).
                 if lit > 0.0 {
-                    g.stroke_tab_accent(body, TAB_R, TAB_R, gfx::rgba(t.accent, lit * ui::FOCUS_STRENGTH), 0.2, 0.45, 8.0);
+                    g.stroke_tab_accent(body, TAB_R, TAB_R, gfx::rgba(t.accent, lit * ui::FOCUS_STRENGTH), 0.2, 0.45, 8.0, room);
                 }
             } else if hot || is_dragged {
                 if is_dragged {
