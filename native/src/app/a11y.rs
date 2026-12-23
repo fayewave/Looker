@@ -396,7 +396,7 @@ impl App {
             | Hit::PickerCard
             | Hit::MenuSurface
             | Hit::MenuThumb(_)
-            | Hit::MenuEdge(_)
+            | Hit::MenuEdge(..)
             | Hit::Strip
             | Hit::StripGrip
             | Hit::StripFadeLeft
@@ -456,7 +456,10 @@ impl App {
             | Hit::TextView => return None,
 
             Hit::PaletteField => Info::edit("Command palette", self.palette_a11y(h).unwrap_or_default()),
-            Hit::MenuField => Info::edit("Search types, sizes and dates", self.filter_menu_text()),
+            Hit::MenuField => {
+                let says = self.menu.as_ref().and_then(|(_, m)| m.entries.iter().find_map(|e| if let ui::Entry::Field(_, p) = e { Some(p.clone()) } else { None }));
+                Info::edit(&says.unwrap_or_default(), self.filter_menu_text())
+            }
             Hit::DocFindField => Info::edit("Find in document", self.doc_find.as_ref().map(|f| f.field.edit.text()).unwrap_or_default()),
             Hit::DocFindButton(_) => named(self, "Button"),
             Hit::SheetTab(_) => named(self, "Button"),

@@ -27,7 +27,7 @@ fn looker_icon() -> Option<crate::shell_icons::Kind> {
 }
 
 /// A text kept for good, for a menu row's right-hand note (`MenuItem::accel` is a `&'static str`): each made once.
-fn kept(text: &str) -> &'static str {
+pub(super) fn kept(text: &str) -> &'static str {
     use std::sync::{Mutex, OnceLock};
     static TEXTS: OnceLock<Mutex<std::collections::HashSet<&'static str>>> = OnceLock::new();
     let mut m = TEXTS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());

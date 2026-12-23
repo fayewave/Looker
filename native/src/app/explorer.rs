@@ -6341,7 +6341,7 @@ impl App {
                     | Hit::SideChevron(_)
             )
         );
-        if matches!(h, Some(Hit::MenuItem(_) | Hit::MenuSurface | Hit::MenuThumb(_) | Hit::MenuEdge(_) | Hit::MenuSwatch(..) | Hit::DialogSurface | Hit::DialogOutside | Hit::DialogButton(_) | Hit::DialogField | Hit::DialogFieldClear)) {
+        if matches!(h, Some(Hit::MenuItem(_) | Hit::MenuSurface | Hit::MenuThumb(_) | Hit::MenuEdge(..) | Hit::MenuSwatch(..) | Hit::DialogSurface | Hit::DialogOutside | Hit::DialogButton(_) | Hit::DialogField | Hit::DialogFieldClear)) {
             return;
         }
         // A press on the crumb (its chevron, the crumbs' empty end) whose popup is open closes it below, and the click
@@ -6725,7 +6725,11 @@ impl App {
         if !self.filter_menu_open() {
             return;
         }
-        let entries = if matches!(self.menu, Some((super::menus::MenuKind::AppPicker(_), _))) { self.app_picker_entries() } else { self.filter_menu_entries() };
+        let entries = match &self.menu {
+            Some((super::menus::MenuKind::AppPicker(_), _)) => self.app_picker_entries(),
+            Some((super::menus::MenuKind::FilterMenu, _)) => self.filter_menu_entries(),
+            _ => self.searched_menu_rows().unwrap_or_default(),
+        };
         let bounds = self.menu_bounds();
         let query = !self.filter_menu_text().trim().is_empty();
         let Some(g) = self.gfx.as_ref() else { return };
@@ -6754,7 +6758,7 @@ impl App {
                 }
             }
             if searched {
-                m.cursor = if query { m.entries.iter().position(|e| matches!(e, crate::ui::Entry::Item(it) if it.enabled)) } else { None };
+                m.cursor = if query { m.first_pick() } else { None };
                 // The top, where the box is and the first thing found with it.
                 m.reveal(0);
             }
@@ -6762,9 +6766,10 @@ impl App {
         self.invalidate();
     }
 
-    /// A menu with a search box at its top is open: the filter menu, or File types' list of apps.
+    /// A menu with a search box at its top is open: the filter menu, File types' list of apps, or a right-click menu
+    /// (app/menusearch.rs).
     pub(super) fn filter_menu_open(&self) -> bool {
-        matches!(self.menu, Some((super::menus::MenuKind::FilterMenu | super::menus::MenuKind::AppPicker(_), _)))
+        matches!(self.menu, Some((super::menus::MenuKind::FilterMenu | super::menus::MenuKind::AppPicker(_), _))) || self.menu_searchable()
     }
 
     /// What's typed in the filter menu's search box.
@@ -6779,7 +6784,7 @@ impl App {
 
     /// Where its text box is drawn (`active_field_rect`).
     pub(super) fn filter_menu_field_rect(&self) -> Option<D2D_RECT_F> {
-        self.menu.as_ref().filter(|(k, _)| matches!(k, super::menus::MenuKind::FilterMenu | super::menus::MenuKind::AppPicker(_))).and_then(|(_, m)| m.field_rects()).map(|(_, r)| r)
+        self.menu.as_ref().filter(|_| self.filter_menu_open()).and_then(|(_, m)| m.field_rects()).map(|(_, r)| r)
     }
 
     /// A character typed while the filter menu is open: into its search box. True when the menu took it.
@@ -6792,6 +6797,7 @@ impl App {
             if let Some(f) = self.filter_field.as_deref_mut() {
                 f.edit.type_unit(u);
             }
+            self.menu_keys_used();
             self.remake_filter_menu(true);
             self.restart_caret();
         }

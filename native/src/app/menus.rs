@@ -359,7 +359,7 @@ impl App {
     }
 
     pub(super) fn open_context_menu(&mut self, x: f32, y: f32) {
-        self.menu = Some((MenuKind::Context, Menu::open(self.context_entries(), x, y, self.menu_bounds())));
+        self.show_menu(MenuKind::Context, self.context_entries(), x, y);
         self.hide_tooltip();
         self.invalidate();
     }
@@ -418,7 +418,7 @@ impl App {
         if sub { m.sub.as_mut().map(|(_, s)| &mut **s) } else { Some(m) }
     }
 
-    /// A press on a menu's scrollbar or its bottom edge, which then follow the pointer; false for anything else.
+    /// A press on a menu's scrollbar or its top or bottom edge, which then follow the pointer; false for anything else.
     pub(super) fn menu_drag_press(&mut self, h: Option<Hit>, y: f32) -> bool {
         let bounds = self.menu_bounds().bounds;
         match h {
@@ -427,9 +427,9 @@ impl App {
                     m.bar_press(y);
                 }
             }
-            Some(Hit::MenuEdge(sub)) => {
-                if self.menu_part(sub).is_some_and(|m| m.edge_press(y, bounds)) {
-                    self.menu_edge_reset(sub);
+            Some(Hit::MenuEdge(sub, top)) => {
+                if self.menu_part(sub).is_some_and(|m| m.edge_press(top, y, bounds)) {
+                    self.menu_edge_reset(sub, top);
                 }
             }
             _ => return false,
@@ -468,15 +468,15 @@ impl App {
         self.invalidate();
     }
 
-    /// A double-click on a menu's bottom edge: menus are as tall as they started again, this one gliding there.
-    pub(super) fn menu_edge_reset(&mut self, sub: bool) {
+    /// A double-click on a menu's top or bottom edge: menus are as tall as they started again, this one gliding there.
+    pub(super) fn menu_edge_reset(&mut self, sub: bool, top: bool) {
         if self.settings.menu_height != 0.0 {
             self.settings.menu_height = 0.0;
             crate::settings::save(&self.settings);
         }
         let room = self.menu_bounds();
         if let Some(m) = self.menu_part(sub) {
-            m.edge_reset(room);
+            m.edge_reset(top, room);
         }
         self.invalidate();
     }
@@ -498,7 +498,7 @@ impl App {
             Entry::Separator,
             check(Action::ToggleStripFill, "Fill thumbnails", self.settings.strip_fill),
         ];
-        self.menu = Some((MenuKind::Context, Menu::open(entries, x, y, self.menu_bounds())));
+        self.show_menu(MenuKind::Context, entries, x, y);
         self.hide_tooltip();
         self.invalidate();
     }
@@ -508,8 +508,7 @@ impl App {
     pub(super) fn open_recent_menu(&mut self, i: usize, x: f32, y: f32) {
         let Some(path) = self.recent_path(i) else { return };
         let entries = vec![item(Action::RemoveRecent, 0xE711, "Remove from recent", None, true)];
-        let bounds = self.menu_bounds();
-        self.menu = Some((MenuKind::Recent(path), Menu::open(entries, x, y, bounds)));
+        self.show_menu(MenuKind::Recent(path), entries, x, y);
         self.hide_tooltip();
         self.invalidate();
     }
@@ -535,7 +534,7 @@ impl App {
             entries.push(Entry::Separator);
         }
         entries.push(item(Action::InfoCopyAll, 0xF803, "Copy all details", None, true));
-        self.menu = Some((MenuKind::Info(i), Menu::open(entries, x, y, self.menu_bounds())));
+        self.show_menu(MenuKind::Info(i), entries, x, y);
         self.hide_tooltip();
         self.invalidate();
     }
@@ -601,11 +600,16 @@ impl App {
                 }
             };
             tick(&mut m.entries);
+            if let Some(all) = &mut m.all {
+                tick(all);
+            }
             if let Some((_, sub)) = m.sub.as_mut() {
                 tick(&mut sub.entries);
             }
             return;
         }
+        let entries = self.menu_rows(entries);
+        let Some((_, m)) = self.menu.as_mut() else { return };
         if let Some((i, sub)) = m.sub.as_mut() {
             if let Some(Entry::Sub(_, _, rows)) = entries.get(*i) {
                 sub.entries = rows.clone();
@@ -725,6 +729,7 @@ impl App {
             let idx = *idx;
             self.run_explorer_action(action, MenuKind::Columns(idx));
             if let Some(entries) = self.column_entries(idx) {
+                let entries = self.menu_rows(entries);
                 if let Some((_, m)) = self.menu.as_mut() {
                     if let Some((i, sub)) = m.sub.as_mut() {
                         if let Some(Entry::Sub(_, _, rows)) = entries.get(*i) {

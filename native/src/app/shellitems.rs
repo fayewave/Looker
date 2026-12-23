@@ -263,9 +263,15 @@ impl App {
         }
         self.shell.shown = fresh;
         let entries = self.shell_entries();
+        let entries = self.menu_rows(entries);
         let bounds = self.menu_bounds();
+        let typed = self.menu_searchable() && !self.filter_menu_text().trim().is_empty();
         if let (Some(g), Some((_, m))) = (&self.gfx, self.menu.as_mut()) {
             m.regrow(g, entries, bounds);
+            // What was typed found nothing until now.
+            if typed && m.cursor.is_none() {
+                m.cursor = m.first_pick();
+            }
         }
         self.invalidate();
     }

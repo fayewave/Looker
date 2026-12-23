@@ -59,6 +59,7 @@ impl App {
 
     /// Keys while a menu is open: it has them all (arrows, Enter, Escape), like a WinUI flyout.
     fn menu_key(&mut self, vk: VIRTUAL_KEY) {
+        self.menu_keys_used();
         if self.filter_menu_key(vk) {
             return;
         }
@@ -507,6 +508,7 @@ impl App {
                     }
                     self.palette_thumb_move(y);
                     self.popup_thumb_move(y);
+                    self.menu_pointer_moved(x, y);
                     self.menu_drag_move(y);
                     if self.info_card.drag.is_some() {
                         self.info_grip_drag(x);
@@ -726,7 +728,8 @@ impl App {
                         Some(Hit::InfoGrip | Hit::ExplorerGrip | Hit::ColEdge(_) | Hit::ColumnEdge(_) | Hit::SidebarGrip | Hit::FlyoutGrip) => IDC_SIZEWE,
                         Some(Hit::PaneSplitter(i)) => if self.splitter_across(i) { IDC_SIZEWE } else { IDC_SIZENS },
                         Some(Hit::PreviewGrip | Hit::OtherPreviewGrip(_)) => IDC_SIZENS,
-                        Some(Hit::StripGrip | Hit::MenuEdge(_)) => IDC_SIZENS,
+                        Some(Hit::MenuEdge(..)) if self.menu_pointer_still() => IDC_ARROW,
+                        Some(Hit::StripGrip | Hit::MenuEdge(..)) => IDC_SIZENS,
                         Some(Hit::EditCrop(0)) => IDC_SIZEALL,
                         Some(Hit::EditCrop(1 | 5)) => IDC_SIZENWSE,
                         Some(Hit::EditCrop(3 | 7)) => IDC_SIZENESW,
@@ -854,7 +857,7 @@ impl App {
                         return Some(LRESULT(0));
                     }
                     // Light dismiss: a press outside an open menu only closes it.
-                    if self.menu.is_some() && !matches!(h, Some(Hit::MenuItem(_) | Hit::MenuSurface | Hit::MenuField | Hit::MenuThumb(_) | Hit::MenuEdge(_) | Hit::MenuSwatch(..))) {
+                    if self.menu.is_some() && !matches!(h, Some(Hit::MenuItem(_) | Hit::MenuSurface | Hit::MenuField | Hit::MenuThumb(_) | Hit::MenuEdge(..) | Hit::MenuSwatch(..))) {
                         // On the card, a press elsewhere on it closes the menu and carries on (another drop-down).
                         let on_card = self.page_open() && h.is_some_and(|h| h != Hit::PageSurface);
                         // A toolbar drop-down pressed: its own menu just closes; another menu closes and it opens.
@@ -1450,7 +1453,7 @@ impl App {
                             let r = self.hits.rect_of(Hit::Crumb(i)).unwrap_or_default();
                             self.crumb_popup(i, r);
                         }
-                        Some(Hit::Viewport) | Some(Hit::MenuSurface) | Some(Hit::MenuItem(_)) if self.viewer.current.is_some() || self.placeholder.is_some() => {
+                        Some(Hit::Viewport | Hit::MenuSurface | Hit::MenuItem(_) | Hit::MenuField | Hit::MenuEdge(..)) if self.viewer.current.is_some() || self.placeholder.is_some() => {
                             self.open_context_menu(x, y);
                         }
                         _ => self.close_menu(),
@@ -1468,8 +1471,8 @@ impl App {
                             self.menu_drag_press(h, y);
                             return Some(LRESULT(0));
                         }
-                        Some(Hit::MenuEdge(sub)) => {
-                            self.menu_edge_reset(sub);
+                        Some(Hit::MenuEdge(sub, top)) => {
+                            self.menu_edge_reset(sub, top);
                             return Some(LRESULT(0));
                         }
                         _ => {}
@@ -1670,7 +1673,7 @@ impl App {
                     }
                     // Over an open menu taller than the window: the wheel scrolls it (its submenu if over that).
                     let (mx, my) = self.screen_to_dip(lp);
-                    if matches!(self.hit(mx, my), Some(Hit::MenuSurface | Hit::MenuItem(_) | Hit::MenuField | Hit::MenuThumb(_) | Hit::MenuEdge(_) | Hit::MenuSwatch(..))) {
+                    if matches!(self.hit(mx, my), Some(Hit::MenuSurface | Hit::MenuItem(_) | Hit::MenuField | Hit::MenuThumb(_) | Hit::MenuEdge(..) | Hit::MenuSwatch(..))) {
                         let dy = -roll / 120.0 * ui::MENU_SCROLL_STEP;
                         if let Some((_, m)) = self.menu.as_mut() {
                             let in_sub = m.sub.as_ref().is_some_and(|(_, s)| ui::contains(&s.bounds(), mx, my));

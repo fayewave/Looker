@@ -43,6 +43,7 @@ mod filetypes_page;
 mod filterhistory;
 mod menus;
 mod menupopup;
+mod menusearch;
 pub(crate) mod multi;
 mod model;
 mod motionphoto;
@@ -361,8 +362,9 @@ enum Hit {
     MenuField,
     /// A scrolling menu's scrollbar (`true`: its submenu's).
     MenuThumb(bool),
-    /// A menu's bottom edge, dragged to make menus taller or shorter (`true`: its submenu's).
-    MenuEdge(bool),
+    /// A menu's bottom or top (the second `true`) edge, dragged to make menus taller or shorter (the first `true`: its
+    /// submenu's).
+    MenuEdge(bool, bool),
     /// A dialog's button, by index.
     DialogButton(usize),
     /// The thumbnail strip: its surface (the wheel scrolls it), a cell by image index, the resize grip, and

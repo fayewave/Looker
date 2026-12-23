@@ -1,3 +1,8 @@
+4.0.22.0 2026-12-23
+- Right-click menus have a search box at the top. Start typing as soon as the menu opens to find any item in it, including items inside its submenus, and press Enter to pick the first one.
+- You can drag the top edge of a menu to resize it too.
+- Various bug fixes.
+
 4.0.21.0 2026-12-23
 - Double-clicking a menu's bottom edge now sets menus back to their default height, which is slightly taller than before.
 - Windows' items in right-click menus fade in when they finish loading.

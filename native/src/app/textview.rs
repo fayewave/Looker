@@ -2234,7 +2234,7 @@ impl App {
             Entry::Item(ui::MenuItem { icon: None, tint: None, action: menus::Action::Text(TextAct::Wrap), glyph: Some(0xE7FD), label: "Word wrap".into(), accel: None, check: Some(wrap), enabled: true, current: false }),
             item(TextAct::SaveAs, 0xE792, "Save as", accel(Cmd::SaveAs), true),
         ]);
-        self.menu = Some((menus::MenuKind::Text, ui::Menu::open(e, x, y, self.menu_bounds())));
+        self.show_menu(menus::MenuKind::Text, e, x, y);
         self.hide_tooltip();
         self.invalidate();
     }
