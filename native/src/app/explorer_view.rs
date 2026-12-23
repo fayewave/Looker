@@ -53,7 +53,7 @@ pub(super) const FILTER_TEXT_X: f32 = 25.0;
 /// The filter box at the command row's right: its width, its narrowest before it shrinks to the magnifier's
 /// square, and the gap between it and the command bar.
 const FILTER_W: f32 = 220.0;
-const FILTER_MIN: f32 = 140.0;
+const FILTER_MIN: f32 = 84.0;
 /// How far down its side the Inspector's edge fades in from the command bar.
 pub(super) const EDGE_FADE: f32 = 72.0;
 const FILTER_GAP: f32 = 8.0;
@@ -786,7 +786,7 @@ impl App {
             g.pop_clip();
             crate::ui::hairline_h(g, gap.left, gap.bottom - g.px(), gap.right - gap.left, t.divider);
         }
-        self.draw_tab_strip(g, StripKind::Explorer, strip, inner, 9.0, &specs, front, focused, n > 1 || self.dual_on())
+        self.draw_tab_strip(g, StripKind::Explorer, strip, inner, 9.0, &specs, front, focused, n > 1 || self.dual_on() || !self.view_only)
     }
 
     /// The buttons above the list, and the crumbs: back, forward, up, refresh, history, then the crumbs along the top row;

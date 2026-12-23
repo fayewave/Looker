@@ -227,10 +227,10 @@ impl App {
         if let Some(t) = self.thumbs.get(&path, stamp) {
             return Some(t);
         }
-        // An online-only file isn't read for a thumbnail (that downloads it); one not listed yet may be one.
+        // (Online-only, the one its cloud app has; one not listed yet may be such a file.)
         let listed = self.viewer.listing.as_ref().and_then(|l| self.viewer.index.and_then(|i| l.images.get(i))).filter(|e| e.path == path);
-        if listed.is_some_and(|e| !e.cloud) {
-            self.thumbs.want(&path, stamp, STAND_IN_PX, false, true);
+        if let Some(cloud) = listed.map(|e| e.cloud) {
+            self.thumbs.want(&path, stamp, STAND_IN_PX, cloud, true);
         }
         None
     }

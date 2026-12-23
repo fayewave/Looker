@@ -16,11 +16,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{FILETIME, HWND};
+use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
-use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+use windows::Win32::UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer};
 
 use crate::decode::{Decoded, Job, Pool, Priority};
 use crate::engine::{self, FULL, Key, LOW_DIM, Lru, Tier};
@@ -211,6 +212,77 @@ pub enum Removed {
     Emptied,
 }
 
+/// An online-only cloud file (OneDrive, Dropbox) being downloaded so it can be shown.
+struct Fetch {
+    state: AtomicU32,
+    percent: AtomicU32,
+}
+
+const FETCHING: u32 = 0;
+const FETCHED: u32 = 1;
+const FETCH_FAILED: u32 = 2;
+/// Read off a video, sound or archive's start and end before it opens; the rest comes down as it's played or read.
+const FETCH_ENDS: u64 = 4 << 20;
+
+impl Fetch {
+    /// Reads `path`, which has its cloud app download it, after `wait`; stops when nobody's waiting for it any more.
+    /// Says how it's going with WM_DECODED.
+    fn start(path: PathBuf, hwnd: HWND, wait: Duration) -> Arc<Fetch> {
+        let fetch = Arc::new(Fetch { state: AtomicU32::new(FETCHING), percent: AtomicU32::new(0) });
+        let (f, h) = (fetch.clone(), hwnd.0 as isize);
+        let spawned = std::thread::Builder::new().name("cloud-fetch".into()).spawn(move || {
+            std::thread::sleep(wait);
+            let say = || unsafe {
+                let _ = PostMessageW(Some(HWND(h as _)), crate::decode::WM_DECODED, WPARAM(0), LPARAM(0));
+            };
+            let wanted = || Arc::strong_count(&f) > 1;
+            let ok = Self::read(&path, &wanted, &|p| {
+                if f.percent.swap(p, Ordering::AcqRel) != p {
+                    say();
+                }
+            });
+            f.state.store(if ok { FETCHED } else { FETCH_FAILED }, Ordering::Release);
+            if wanted() {
+                say();
+            }
+        });
+        if spawned.is_err() {
+            fetch.state.store(FETCH_FAILED, Ordering::Release);
+        }
+        fetch
+    }
+
+    fn read(path: &Path, wanted: &dyn Fn() -> bool, percent: &dyn Fn(u32)) -> bool {
+        use crate::format::Format;
+        use std::io::{Read, Seek, SeekFrom};
+        if !wanted() {
+            return true;
+        }
+        let Ok(mut file) = std::fs::File::open(path) else { return false };
+        let size = file.metadata().map_or(0, |m| m.len());
+        let ends = matches!(crate::format::of_path(path), Format::Video | Format::Audio | Format::Archive) && size > 2 * FETCH_ENDS;
+        let mut buf = vec![0u8; 256 << 10];
+        let mut at = 0u64;
+        while at < size && wanted() {
+            if ends && at >= FETCH_ENDS && at < size - FETCH_ENDS {
+                at = size - FETCH_ENDS;
+                if file.seek(SeekFrom::Start(at)).is_err() {
+                    return false;
+                }
+            }
+            match file.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => at += n as u64,
+                Err(_) => return false,
+            }
+            if !ends {
+                percent((at * 100 / size) as u32);
+            }
+        }
+        true
+    }
+}
+
 pub struct Viewer {
     hwnd: HWND,
     pub pool: Arc<Pool>,
@@ -230,6 +302,8 @@ pub struct Viewer {
     pub index: Option<usize>,
     /// The image the user is on (path, last-write stamp).
     pub current: Option<(PathBuf, u64)>,
+    /// The current image is an online-only cloud file on its way down (`Fetch`): nothing opens it until it's here.
+    fetch: Option<Arc<Fetch>>,
     /// What is drawn: the current image, or the previous one until the current one's first frame lands.
     pub shown: Option<Rc<Entry>>,
     pub error: Option<String>,
@@ -263,6 +337,7 @@ impl Viewer {
             listing: None,
             index: None,
             current: None,
+            fetch: None,
             shown: None,
             error: None,
             anim_frame: 0,
@@ -354,6 +429,7 @@ impl Viewer {
         let burst = self.last_nav.is_some_and(|t| now - t < BURST_WINDOW);
         self.last_nav = Some(now);
         self.current = Some((path.clone(), stamp));
+        self.fetch = None;
         self.error = self.failed.get(&(path.clone(), stamp)).cloned();
         if self.error.is_some() {
             self.shown = None; // "Can't display", not the previous photo
@@ -371,6 +447,11 @@ impl Viewer {
             if !self.covers(&best) && !(best.animated() && !engine::is_low(best.key.bucket)) {
                 self.request(Key::new(&path, stamp, self.sharp), if burst { SHARP_SETTLE } else { Duration::ZERO });
             }
+        } else if self.error.is_none() && self.online_only(&path) {
+            // Not on this PC yet: the last file goes at once, and it's downloaded first, on a thread of its own
+            // (the last file stayed up as if nothing had happened, and a text file held the window up).
+            self.shown = None;
+            self.fetch = Some(Fetch::start(path.clone(), self.hwnd, if burst { SHARP_SETTLE } else { Duration::ZERO }));
         } else if self.error.is_none() {
             if Self::uses_low_tier(self.sharp) && engine::low_tier_pays(&path) {
                 self.request(Key::new(&path, stamp, engine::low_for(self.sharp)), if burst { LOW_SETTLE } else { Duration::ZERO });
@@ -403,6 +484,23 @@ impl Viewer {
         false
     }
 
+    /// Whether `path` is an online-only cloud file: as the folder's listing has it, looked at again when that says so (it
+    /// may have come down since).
+    fn online_only(&self, path: &Path) -> bool {
+        let listed = self.listing.as_ref().zip(self.index).and_then(|(l, i)| l.images.get(i)).filter(|e| e.path == path);
+        listed.is_none_or(|e| e.cloud) && crate::folder::online_only(path)
+    }
+
+    /// The current file isn't on this PC yet (or couldn't be downloaded): nothing may open it.
+    pub fn held(&self) -> bool {
+        self.fetch.is_some()
+    }
+
+    /// How much of the current file has been downloaded, in percent, while it's on its way.
+    pub fn downloading(&self) -> Option<u32> {
+        self.fetch.as_ref().filter(|f| f.state.load(Ordering::Acquire) == FETCHING).map(|f| f.percent.load(Ordering::Acquire))
+    }
+
     /// The current file is still decoding, nothing of it up yet ("Loading…").
     pub fn loading(&self) -> bool {
         self.current.is_some() && self.shown.is_none() && self.error.is_none()
@@ -412,6 +510,7 @@ impl Viewer {
         self.listing = None;
         self.index = None;
         self.current = None;
+        self.fetch = None;
         self.shown = None;
         self.error = None;
         self.deferred.clear();
@@ -579,6 +678,9 @@ impl Viewer {
     // --- Requests -----------------------------------------------------------------------------------
 
     fn request(&mut self, key: Key, settle: Duration) {
+        if self.held() && self.current.as_ref().is_some_and(|(p, _)| *p == key.path) {
+            return; // asked for once it's downloaded
+        }
         if self.cache.contains(&key) {
             return;
         }
@@ -712,7 +814,17 @@ impl Viewer {
     // --- Results ------------------------------------------------------------------------------------
 
     pub fn on_results(&mut self, gfx: Option<&Gfx>) -> Outcome {
-        let mut out = Outcome::default();
+        let mut out = Outcome { redraw: self.held(), ..Default::default() };
+        match self.fetch.as_ref().map(|f| f.state.load(Ordering::Acquire)) {
+            Some(FETCHED) => {
+                self.fetch = None;
+                if let Some((path, stamp)) = self.current.clone() {
+                    self.request(Key::new(&path, stamp, self.sharp), Duration::ZERO);
+                }
+            }
+            Some(FETCH_FAILED) if self.error.is_none() => self.error = Some("Couldn't download this file".into()),
+            _ => {}
+        }
         // The current photo's results first; preloads only within `UPLOAD_BUDGET` per message, the rest go back for
         // the next one (eight preloads landing together were one 20 ms frame).
         let current = |d: &crate::decode::Done| self.current.as_ref().is_some_and(|(p, s)| *p == d.key.path && *s == d.key.stamp);

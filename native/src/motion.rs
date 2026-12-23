@@ -253,7 +253,7 @@ impl<const N: usize> Ease<N> {
 /// How tabs and panes move: quick springs, no bounce. They start from rest instead of with a jolt, and
 /// one sent somewhere else on its way carries on at the speed it had. (Nine tenths of the way in about 3.9 / this
 /// seconds.)
-pub const TAB_SPRING: f32 = 20.0;
+pub const TAB_SPRING: f32 = 26.0;
 /// Panes, which are larger, take a little longer.
 pub const PANE_SPRING: f32 = 16.5;
 

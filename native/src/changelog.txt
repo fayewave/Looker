@@ -1,3 +1,12 @@
+4.0.50.0 2026-12-24
+- Opening a OneDrive or Dropbox file that isn't on your PC yet shows it downloading, instead of leaving the last file up.
+- Browsing a cloud folder no longer downloads its files to make thumbnails.
+- The last tab in a window has a close button too, which closes the window.
+- Tabs can be wider, and they open and close a little faster.
+- The search box can get narrower before it turns into an icon.
+- Folders say "Open folder in Looker" in File Explorer's right-click menu.
+- Various bug fixes.
+
 4.0.49.0 2026-12-24
 - Every option in the Sort menus has an icon.
 - Refreshing a tab shows a "Tab refreshed" message.

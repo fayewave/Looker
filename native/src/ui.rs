@@ -31,6 +31,9 @@ pub fn contains(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
 }
 
 /// `c` at `a` times its own opacity.
+/// How much of a menu row that can't be used shows.
+const DISABLED_INK: f32 = 0.4;
+
 fn faded(c: D2D1_COLOR_F, a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { a: c.a * a, ..c }
 }
@@ -2493,12 +2496,13 @@ impl<A: Copy> Menu<A> {
             } else if it.enabled {
                 rgb(raised.text)
             } else {
-                rgb(raised.placeholder)
+                // The icon, the name and the shortcut alike (the name alone looked dimmed).
+                faded(rgb(raised.text), DISABLED_INK)
             };
             let ir = rect(panel.left + MENU_ICON_X, y, 16.0, menu_row());
             let shell = it.icon.as_ref().map(|k| crate::shell_icons::get(k, (16.0 * g.dpi / 96.0).round() as u32));
             if let (Some(crate::shell_icons::Lookup::Ready(icon)), Some(kind)) = (&shell, &it.icon) {
-                g.draw_icon(icon, ir, 16.0, if it.enabled { 1.0 } else { 0.45 } * crate::shell_icons::fade(kind), it.tint);
+                g.draw_icon(icon, ir, 16.0, if it.enabled { 1.0 } else { DISABLED_INK } * crate::shell_icons::fade(kind), it.tint);
             } else if matches!(shell, Some(crate::shell_icons::Lookup::Pending)) {
                 // Loading: nothing yet (it redraws when it arrives).
             } else if let Some(glyph) = it.glyph {
@@ -2531,7 +2535,7 @@ impl<A: Copy> Menu<A> {
                 }
             }
             if let Some(a) = it.accel {
-                let hc = rgb(raised.label);
+                let hc = if it.enabled { rgb(raised.label) } else { fg };
                 label(g, a, &g.fonts.caption, rect(right - 200.0, y, 200.0, menu_row()), hc, Align::Right);
                 right -= g.measure(&wide(a), &g.fonts.caption) + 10.0;
             }

@@ -288,7 +288,7 @@ impl App {
     /// Before each frame: an archive on screen gets its view (and its listing, read on a thread); what the threads
     /// have made comes in.
     pub(super) fn prepare_archive(&mut self, g: &Gfx) {
-        let want = self.current_path().filter(|p| format::of_path(p) == format::Format::Archive && self.placeholder.is_none()).map(Path::to_path_buf);
+        let want = self.current_path().filter(|_| !self.viewer.held()).filter(|p| format::of_path(p) == format::Format::Archive && self.placeholder.is_none()).map(Path::to_path_buf);
         if self.archive.as_ref().map(|a| &a.path) != want.as_ref() {
             let focused = !self.explorer_shown();
             self.archive = want.map(|path| {

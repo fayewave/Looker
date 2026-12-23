@@ -22,8 +22,8 @@ const TAB_R: f32 = 9.0;
 /// this strong at the top, gone `WASH_BELOW` DIPs under the strip.
 pub(super) const WASH: f32 = 0.20;
 pub(super) const WASH_BELOW: f32 = 72.0;
-/// A tab's widest (they narrow to fit the strip): 180 since 3.0.70.0 ("a tad wider"; was 155).
-const TAB_W: f32 = 180.0;
+/// A tab's widest (they narrow to fit the strip): 240 since 4.0.50.0 (wider where there's room; was 180).
+const TAB_W: f32 = 240.0;
 /// How far the pointer moves from the press, either way, before a press on a tab becomes a drag of it
 /// (4 started the drag at the slightest nudge; a tab is pressed far more often than it's moved).
 const DRAG_START: f32 = 10.0;
@@ -111,7 +111,7 @@ impl Default for TabStrip {
             incoming: None,
             incoming_slot: None,
             incoming_was: false,
-            pin: Spring::at(0.0, TAB_SPRING * 1.5),
+            pin: Spring::at(0.0, 30.0),
             held: None,
             ghost: None,
             landing: None,
@@ -454,7 +454,7 @@ impl App {
                     }
                     tab_face(g, spec, D2D_RECT_F { right: body.left + tw - 7.0, ..body }, closable, t.text);
                     if closable {
-                        g.text(&[0xE8BB], &g.fonts.caption_icons, close_box(body.left + tw - 7.0, body).1, rgb(t.label), Align::Center);
+                        g.text(&[0xE8BB], &g.fonts.small_icons, close_box(body.left + tw - 7.0, body).1, rgb(t.label), Align::Center);
                     }
                     g.pop_fade();
                     g.pop_clip();
@@ -567,7 +567,7 @@ impl App {
                     // The subtle buttons' wash, eased in (the nav and command buttons').
                     ui::button_frame(g, cr, ui::Kind::Subtle, &st);
                     let fg = theme::mix(t.label, t.text, st.hover);
-                    g.text(&[0xE8BB], &g.fonts.caption_icons, cr, fg, Align::Center);
+                    g.text(&[0xE8BB], &g.fonts.small_icons, cr, fg, Align::Center);
                 }
             }
             if part {

@@ -264,7 +264,7 @@ const RECHECK: std::time::Duration = std::time::Duration::from_secs(1);
 impl App {
     /// Each frame: the workbook showing gets its view (read on a thread the first time).
     pub(super) fn prepare_sheet(&mut self) {
-        let want = self.current_path().filter(|_| self.placeholder.is_none()).filter(|p| format::of_path(p) == format::Format::Sheet).map(Path::to_path_buf);
+        let want = self.current_path().filter(|_| !self.viewer.held()).filter(|_| self.placeholder.is_none()).filter(|p| format::of_path(p) == format::Format::Sheet).map(Path::to_path_buf);
         let Some(path) = want else {
             if self.sheet.take().is_some_and(|s| s.focused) {
                 self.set_ime(false);

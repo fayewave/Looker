@@ -136,8 +136,9 @@ pub(crate) fn load(wic: Option<&IWICImagingFactory>, job: &Job) -> Option<(u32, 
         let d = crate::imaging::decode(wic?, &job.path, job.size, job.size, true).ok()?;
         Some((d.width, d.height, d.frames.into_iter().next()?.pixels))
     };
-    let format = format::sniff_file(&job.path);
-    if matches!(format, Format::Svg | Format::Pdf | Format::Docx | Format::Slides | Format::Sheet | Format::Text | Format::Mtl | Format::Model) {
+    // An online-only file goes by its name: reading its first bytes would download it.
+    let format = if job.cloud { format::of_path(&job.path) } else { format::sniff_file(&job.path) };
+    if !job.cloud && matches!(format, Format::Svg | Format::Pdf | Format::Docx | Format::Slides | Format::Sheet | Format::Text | Format::Mtl | Format::Model) {
         return ours();
     }
     // The cache answers with the nearest size it holds *below* the one asked for (96 x 64 for 256: the big icon

@@ -186,7 +186,7 @@ impl App {
             self.text.restored = true;
             self.restore_session();
         }
-        let want = self.current_path().filter(|p| self.placeholder.is_none() && text_ext(p)).map(Path::to_path_buf);
+        let want = self.current_path().filter(|_| !self.viewer.held()).filter(|p| self.placeholder.is_none() && text_ext(p)).map(Path::to_path_buf);
         let was_shown = self.text.shown;
         self.text.shown = want.is_some();
         if want != self.text.viewer {

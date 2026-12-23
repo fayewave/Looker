@@ -20,6 +20,7 @@ use windows::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRE
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows::Win32::UI::Shell::{ECF_DEFAULT, ECS_ENABLED, IEnumExplorerCommand, IExplorerCommand, IExplorerCommand_Impl, IShellItemArray, SHStrDupW, SIGDN_FILESYSPATH};
+use windows::Win32::System::SystemServices::{SFGAO_FILESYSTEM, SFGAO_FOLDER, SFGAO_STREAM};
 use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 use windows::core::{BOOL, GUID, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, PWSTR, Ref, Result, implement};
 
@@ -142,13 +143,33 @@ fn text(s: &str) -> Result<PWSTR> {
     unsafe { SHStrDupW(&HSTRING::from(s)) }
 }
 
+/// What the row says for `items`: folders are named as such (drives, files and mixed selections aren't). Asked of the
+/// shell, which knows without opening them. (A .zip is a folder to it too, but one with a stream.)
+fn title(items: &IShellItemArray) -> &'static str {
+    unsafe {
+        let n = items.GetCount().unwrap_or(0);
+        let folder = |i| {
+            let Ok(item) = items.GetItemAt(i) else { return false };
+            let Ok(a) = item.GetAttributes(SFGAO_FOLDER | SFGAO_STREAM) else { return false };
+            a.contains(SFGAO_FOLDER) && !a.contains(SFGAO_STREAM) && item.GetParent().and_then(|p| p.GetAttributes(SFGAO_FILESYSTEM)).is_ok_and(|a| a.contains(SFGAO_FILESYSTEM))
+        };
+        if n == 0 || !(0..n.min(MOST)).all(folder) {
+            "Open in Looker"
+        } else if n == 1 {
+            "Open folder in Looker"
+        } else {
+            "Open folders in Looker"
+        }
+    }
+}
+
 #[implement(IExplorerCommand)]
 struct Open(#[allow(dead_code)] Held);
 
 impl IExplorerCommand_Impl for Open_Impl {
-    fn GetTitle(&self, _: Ref<IShellItemArray>) -> Result<PWSTR> {
+    fn GetTitle(&self, items: Ref<IShellItemArray>) -> Result<PWSTR> {
         let _call = Call::new();
-        text("Open in Looker")
+        text(items.as_ref().map_or("Open in Looker", title))
     }
 
     fn GetIcon(&self, _: Ref<IShellItemArray>) -> Result<PWSTR> {
@@ -264,6 +285,23 @@ mod tests {
         assert!(idle(1000 + long, 1000, 0));
         assert!(!idle(1000 + long, 1000, 1));
         assert!(!idle(1000, 2000, 0));
+    }
+
+    #[test]
+    fn names_folders() {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+        use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromParsingName, SHCreateShellItemArrayFromShellItem};
+        let says = |p: &std::path::Path| unsafe {
+            let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(p.as_os_str()), None).unwrap();
+            title(&SHCreateShellItemArrayFromShellItem::<_, IShellItemArray>(&item).unwrap())
+        };
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert_eq!(says(&here.canonicalize().map(|p| PathBuf::from(p.to_string_lossy().trim_start_matches(r"\\?\"))).unwrap()), "Open folder in Looker");
+        assert_eq!(says(&here.join("Cargo.toml")), "Open in Looker");
+        assert_eq!(says(std::path::Path::new(r"C:\")), "Open in Looker");
     }
 
     #[test]

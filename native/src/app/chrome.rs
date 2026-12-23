@@ -1895,7 +1895,9 @@ impl App {
         }
         // Still decoding past the moment the last file's picture stays up (`Viewer::on_stale_timer`). Not for what
         // draws its own view over the photo (a video's player, a document, an archive, text, a model).
-        if self.viewer.loading() && self.placeholder.is_none() && self.decoding_stand_in().is_none() && !self.archive_shown() && !self.video_shown() && !self.text_shown() && !self.sheet_shown() && self.model.is_none() {
+        if self.viewer.downloading().is_some() {
+            self.draw_downloading(g);
+        } else if self.viewer.loading() && self.placeholder.is_none() && self.decoding_stand_in().is_none() && !self.archive_shown() && !self.video_shown() && !self.text_shown() && !self.sheet_shown() && self.model.is_none() {
             g.text(&wide("Loading\u{2026}"), &g.fonts.body, self.image_area(), rgb(theme::t().label), Align::Center);
         }
         self.draw_placeholder(g);
@@ -1946,10 +1948,45 @@ impl App {
         }
     }
 
+    /// The current file is online-only and on its way down: a download icon over its name, or where its
+    /// cloud app has a thumbnail of it, that (`draw_stand_in`) with a small label at the foot.
+    fn draw_downloading(&mut self, g: &Gfx) {
+        if self.placeholder.is_some() {
+            return;
+        }
+        let Some(percent) = self.viewer.downloading() else { return };
+        let Some(name) = self.current_path().map(file_name) else { return };
+        let says = if (1..100).contains(&percent) { format!("Downloading\u{2026} {percent}%") } else { "Downloading\u{2026}".to_string() };
+        let a = self.image_area();
+        let (cx, cy) = ((a.left + a.right) / 2.0, (a.top + a.bottom) / 2.0);
+        if self.decoding_stand_in().is_some() {
+            let raised = theme::raised();
+            // As wide as its widest, so it doesn't twitch as the number changes.
+            let w = (g.measure(&wide("Downloading\u{2026} 100%"), &g.fonts.body) + 46.0).ceil();
+            let r = rect(g.snap(cx - w / 2.0), g.snap(a.bottom - 48.0), w, 32.0);
+            ui::drag_card(g, r);
+            g.text(&[0xF811], &g.fonts.body_icons, rect(r.left + 10.0, r.top, 16.0, 32.0), rgb(raised.icon), Align::Center);
+            ui::label(g, &says, &g.fonts.body, rect(r.left + 34.0, r.top, w - 42.0, 32.0), rgb(raised.text), Align::Left);
+            return;
+        }
+        let t = theme::t();
+        let w = (a.right - a.left - 32.0).clamp(1.0, 520.0);
+        g.text(&[0xF811], &g.fonts.hero_icons, rect(cx - 80.0, cy - 88.0, 160.0, 112.0), rgb(t.icon), Align::Center);
+        ui::label(g, &name, &g.fonts.title, rect(cx - w / 2.0, cy + 32.0, w, 22.0), rgb(t.text), Align::Center);
+        g.text(&wide(&says), &g.fonts.body, rect(cx - w / 2.0, cy + 60.0, w, 20.0), rgb(t.label), Align::Center);
+    }
+
     /// "Can't display this file", and when the reason is a Windows extension that isn't installed, which one and
     /// a button to its Store page (as the Photos app does).
     fn draw_cant_display(&mut self, g: &Gfx) {
         let a = self.image_area();
+        if self.viewer.held() {
+            let (cx, cy) = ((a.left + a.right) / 2.0, (a.top + a.bottom) / 2.0);
+            let w = (a.right - a.left - 32.0).clamp(1.0, 480.0);
+            g.text(&wide("Couldn't download this file"), &g.fonts.title, rect(cx - w / 2.0, cy - 24.0, w, 22.0), rgb(theme::t().text), Align::Center);
+            g.text(&wide("Check that you're online and your cloud storage app is running"), &g.fonts.body, rect(cx - w / 2.0, cy + 6.0, w, 20.0), rgb(theme::t().label), Align::Center);
+            return;
+        }
         let Some(path) = self.current_path().map(Path::to_path_buf) else { return };
         if self.missing_extension.as_ref().is_none_or(|(p, _)| *p != path) {
             let ext = crate::store::missing_extension(format::sniff_file(&path));

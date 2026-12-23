@@ -30,7 +30,7 @@ use super::explorer::{EDGE_SECS, Explorer, TabState};
 use super::tabstrip::{LIFTED, STRIP_H, TabSpec, tab_face};
 use super::*;
 use std::time::Instant;
-use crate::motion::{Ease, PANE_SPRING, Spring, TAB_SPRING};
+use crate::motion::{Ease, PANE_SPRING, Spring};
 
 /// The narrowest a pane is let go (across), and the lowest (stacked), while the room allows.
 const PANE_MIN_W: f32 = 260.0;
@@ -1748,7 +1748,7 @@ impl App {
         // Lifted off its strip: from its place there to the pointer (it faded in there).
         let under = card_at(m);
         let (from, k) = ui.lift.get_or_insert_with(|| {
-            let mut k = Spring::at(0.0, TAB_SPRING * 1.4);
+            let mut k = Spring::at(0.0, 28.0);
             k.set(1.0, now);
             (self.explorer.strip.drag_rect.unwrap_or(under), k)
         });

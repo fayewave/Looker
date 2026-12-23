@@ -2230,6 +2230,10 @@ pub fn submit_launch(pool: &Pool, settings: &Settings, placement: &Placement, p:
         (if settings.info_visible { settings.info_width } else { 0.0 }) + if settings.explorer_visible { settings.explorer_width } else { 0.0 },
         if settings.strip_visible { settings.strip_height } else { 0.0 },
     );
+    // (An online-only file is downloaded first: `Viewer::show`.)
+    if crate::folder::online_only(p) {
+        return Vec::new();
+    }
     let sharp = Viewer::sharp_bucket_for(bw, bh);
     let stamp = crate::engine::stamp(p);
     let mut keys = Vec::new();

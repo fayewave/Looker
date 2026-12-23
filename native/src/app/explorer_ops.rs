@@ -952,7 +952,7 @@ impl App {
         let n = self.explorer.tabs.len();
         let mut e = vec![
             item(Action::NewTab, 0xE710, "New tab", accel(Cmd::NewTab), true),
-            item(Action::CloseTab, 0xE711, "Close tab", accel(Cmd::CloseTab), n > 1 || self.dual_on()),
+            item(Action::CloseTab, 0xE711, "Close tab", accel(Cmd::CloseTab), n > 1 || self.dual_on() || !self.view_only),
             item(Action::CloseOtherTabs, 0xE711, "Close other tabs", None, n > 1),
             item(Action::ReopenClosedTab, 0xE7A7, "Reopen closed tab", accel(Cmd::ReopenTab), !self.explorer.closed_tabs.is_empty()),
             item(Action::MoveTabToWindow, 0xE78B, "Move to new window", None, n > 1),

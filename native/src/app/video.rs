@@ -452,7 +452,7 @@ impl App {
             return;
         }
         let kind = |p: &Path| format::of_path(p);
-        let want = self.current_path().filter(|p| matches!(kind(p), format::Format::Video | format::Format::Audio)).map(Path::to_path_buf);
+        let want = self.current_path().filter(|_| !self.viewer.held()).filter(|p| matches!(kind(p), format::Format::Video | format::Format::Audio)).map(Path::to_path_buf);
         if self.video.as_ref().is_some_and(|v| Some(&v.path) == want.as_ref()) {
             return;
         }

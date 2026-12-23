@@ -559,6 +559,16 @@ pub(super) struct TabState {
     pub rows: Option<(Place, Vec<Row>)>,
 }
 
+/// This PC's rows as last listed, for a new tab's first frame: reading them again takes a tenth of a second with network
+/// drives about.
+static PC_ROWS: std::sync::Mutex<Option<Vec<Row>>> = std::sync::Mutex::new(None);
+
+fn keep_pc_rows(rows: &[Row]) {
+    if let Ok(mut r) = PC_ROWS.lock() {
+        *r = Some(rows.to_vec());
+    }
+}
+
 /// How long a tab coming to the front for the first time waits for its list before it's drawn without.
 const FIRST_LIST: std::time::Duration = std::time::Duration::from_millis(60);
 
@@ -2010,6 +2020,12 @@ impl App {
 
     /// Lists a place (a new one goes into the history unless Back/Forward are walking it).
     pub(super) fn explorer_go(&mut self, place: Place, record: bool) {
+        self.explorer_go_with(place, record, false);
+    }
+
+    /// `at_once`: a tab just opened, whose first frame already has its files (it was drawn empty for a frame or two):
+    /// those of another tab at the same place, else the folder read there and then if it's quick.
+    fn explorer_go_with(&mut self, place: Place, record: bool, at_once: bool) {
         self.load_tabs();
         // Column view: a column showing it, or one above it, takes the keys.
         if self.columns_go(&place, record) {
@@ -2048,7 +2064,24 @@ impl App {
         let v = self.view_for(&place);
         self.adopt_view(v);
         self.columns_reset(false);
-        self.explorer_list(place, false);
+        let pc = (at_once && matches!(place, Place::Computer)).then(|| PC_ROWS.lock().ok().and_then(|r| r.clone())).flatten();
+        let lent = at_once.then(|| self.explorer.tabs.iter().filter_map(|t| t.rows.as_ref()).find(|(p, _)| p.same(&place)).map(|(_, r)| r.clone())).flatten();
+        if let Some(rows) = lent.or(pc).filter(|_| self.explorer.look.layout != explorer::Layout::Columns) {
+            let (sort, group) = (self.explorer.look.sort, self.explorer.look.group);
+            let e = &mut self.explorer;
+            e.loading = None;
+            e.error = None;
+            e.rows = rows.into_iter().filter(|r| r.depth == 0).collect();
+            e.resort(sort, group);
+            e.filter_view();
+            e.cols.active_listed = true;
+            e.kept_rows = true;
+            self.explorer_list(place, true);
+        } else if at_once {
+            self.list_waiting(place, false, FIRST_LIST);
+        } else {
+            self.explorer_list(place, false);
+        }
         self.save_tabs();
         self.invalidate();
     }
@@ -2057,13 +2090,13 @@ impl App {
         self.start_list(place, refresh, None);
     }
 
-    /// Lists `place` again (a refresh), waiting up to `wait` for it: most folders are read well inside a frame or two.
-    fn list_waiting(&mut self, place: Place, wait: std::time::Duration) {
+    /// Lists `place` (again: a refresh), waiting up to `wait` for it: most folders are read well inside a frame or two.
+    fn list_waiting(&mut self, place: Place, refresh: bool, wait: std::time::Duration) {
         if wait.is_zero() {
-            return self.explorer_list(place, true);
+            return self.explorer_list(place, refresh);
         }
         let hand = Arc::new((std::sync::Mutex::new(Handover::default()), std::sync::Condvar::new()));
-        self.start_list(place, true, Some(hand.clone()));
+        self.start_list(place, refresh, Some(hand.clone()));
         let held = hand.0.lock().unwrap_or_else(|e| e.into_inner());
         let (mut held, _) = hand.1.wait_timeout_while(held, wait, |h| h.listed.is_none()).unwrap_or_else(|e| e.into_inner());
         held.given_up = true;
@@ -2107,6 +2140,9 @@ impl App {
             .name("explorer".into())
             .spawn(move || {
                 let (rows, error) = explorer::list_checked(&place, sort, group, &tagged, deep);
+                if matches!(place, Place::Computer) {
+                    keep_pc_rows(&rows);
+                }
                 let rows = explorer::with_open(rows, &open, sort, group);
                 let ptr = Box::into_raw(Box::new(Listed { serial, place, rows, refresh, pane: None, error, branch: false, open }));
                 if let Some(hand) = hand {
@@ -4249,6 +4285,9 @@ impl App {
                         drop(Box::from_raw(ptr));
                     }
                 }
+                if PC_ROWS.lock().is_ok_and(|r| r.is_none()) {
+                    keep_pc_rows(&explorer::list_checked(&Place::Computer, Default::default(), Default::default(), &[], false).0);
+                }
             })
             .is_ok();
         let (drives, known, cloud) = match found {
@@ -5125,7 +5164,7 @@ impl App {
                         self.explorer_list(p, true);
                     }
                     // Not at launch, where the window comes first.
-                    None => self.list_waiting(p, if self.gfx.is_some() && !self.other_band { FIRST_LIST } else { std::time::Duration::ZERO }),
+                    None => self.list_waiting(p, true, if self.gfx.is_some() && !self.other_band { FIRST_LIST } else { std::time::Duration::ZERO }),
                 }
             }
             None => self.explorer_go(Place::Computer, true),
@@ -5163,7 +5202,7 @@ impl App {
         e.cursor = None;
         e.anchor = None;
         e.place = None;
-        self.explorer_go(place, true);
+        self.explorer_go_with(place, true, true);
     }
 
     pub(super) fn close_tab(&mut self, i: usize) {
@@ -5171,6 +5210,13 @@ impl App {
         // A pane's last tab closes the pane (two showing).
         if n == 1 && i == 0 && self.dual_on() {
             self.close_live_pane();
+            return;
+        }
+        if n == 1 && i == 0 && !self.view_only {
+            // The window's last tab takes the window with it.
+            unsafe {
+                let _ = PostMessageW(Some(self.hwnd), windows::Win32::UI::WindowsAndMessaging::WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
             return;
         }
         if n <= 1 || i >= n {
@@ -6731,7 +6777,7 @@ impl App {
                 self.reopen_closed_tabs();
                 return Some(LRESULT(0));
             }
-            _ if k.is(Cmd::CloseTab) && self.explorer_shown() && (self.explorer.tabs.len() > 1 || self.dual_on()) => {
+            _ if k.is(Cmd::CloseTab) && self.explorer_shown() && (self.explorer.tabs.len() > 1 || self.dual_on() || !self.view_only) => {
                 let i = self.explorer.active_tab;
                 self.close_tab(i);
                 return Some(LRESULT(0));

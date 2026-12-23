@@ -88,6 +88,11 @@ pub struct Entry {
     pub cloud: bool,
 }
 
+/// Whether `path` is an online-only cloud file (OneDrive, Dropbox): reading any of it downloads it.
+pub fn online_only(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.file_attributes() & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) != 0)
+}
+
 pub struct Listing {
     pub folder: PathBuf,
     /// Every visible file, sorted.

@@ -26,15 +26,9 @@ fn may_have_motion(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "jpe" | "heic" | "heif" | "hif"))
 }
 
-fn online_only(path: &Path) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    // FILE_ATTRIBUTE_OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS.
-    std::fs::metadata(path).is_ok_and(|m| m.file_attributes() & (0x1000 | 0x40000 | 0x400000) != 0)
-}
-
 /// The motion part of `path`, if it has one.
 pub fn find(path: &Path) -> Option<Source> {
-    if !may_have_motion(path) || online_only(path) {
+    if !may_have_motion(path) || crate::folder::online_only(path) {
         return None;
     }
     if let Some(s) = embedded(path) {
