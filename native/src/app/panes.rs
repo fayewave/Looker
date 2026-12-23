@@ -476,7 +476,7 @@ pub(super) struct TabDropUi {
 const POP_SECS: f32 = 0.35;
 
 /// How long a dropped tab takes to fade in over what its pane showed, and that picture's key.
-const UNDER_SECS: f32 = 0.33;
+const UNDER_SECS: f32 = 0.2;
 const UNDER: u64 = u64::MAX;
 
 /// When a drop that started at `start` counts from in a frame drawn `now`, the one before it drawn at `seen`: from its first
