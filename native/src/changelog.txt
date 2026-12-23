@@ -1,3 +1,6 @@
+4.0.53.0 2026-12-24
+- The highlight on the breadcrumbs is the same size as the path box it turns into.
+
 4.0.52.0 2026-12-24
 - Click the current folder in the breadcrumbs, or the empty space after it, to type a path. Clicking a parent folder opens it again.
 - The path box also lists what's in the folder, in the same popup as a right-click and as wide as the breadcrumbs.

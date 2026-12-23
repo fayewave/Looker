@@ -975,7 +975,8 @@ impl App {
         };
         let t = theme::t();
         let (x0, x1, y, h) = (area.left, area.right, area.top, area.bottom - area.top);
-        let fr = D2D_RECT_F { top: area.top + 2.0, bottom: area.bottom - 2.0, ..area };
+        // The highlight and the text box are one size.
+        let fr = D2D_RECT_F { top: area.top - CRUMB_BOX_GROW, bottom: area.bottom + CRUMB_BOX_GROW, ..area };
         let all = explorer::crumbs(&place);
         const PAD: f32 = 6.0;
         const CHEVRON: f32 = 16.0;
@@ -1017,30 +1018,27 @@ impl App {
         let k = b.k.value(now).clamp(0.0, 1.0);
         let moving = b.k.moving(now);
 
-        // The box: the highlight under the pointer grows into it.
-        let boxed = D2D_RECT_F { top: area.top - CRUMB_BOX_GROW, bottom: area.bottom + CRUMB_BOX_GROW, ..area };
-        let frame = D2D_RECT_F { top: fr.top + (boxed.top - fr.top) * k, bottom: fr.bottom + (boxed.bottom - fr.bottom) * k, ..area };
-        let radius = ui::R_SMALL + (ui::CONTROL_R - ui::R_SMALL) * k;
-        self.hits.add(Hit::CrumbArea, area);
+        // The box: the highlight under the pointer becomes it.
+        self.hits.add(Hit::CrumbArea, fr);
         let over = !open && (self.hover == Some(Hit::CrumbArea) || self.hover == Some(Hit::Crumb(all.len() - 1)));
         let lit = self.fades.hover(Hit::CrumbArea, over);
-        ui::crumb_area_frame(g, frame, lit * (1.0 - k));
+        ui::crumb_area_frame(g, fr, lit * (1.0 - k));
         if k > 0.0 {
             let fill = ui::field_fill(t, 0.0);
-            g.fill_round(frame, radius, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: fill.a * k, ..fill });
-            g.outline_round(frame, radius, gfx::rgba(t.accent, k), 1.25);
+            g.fill_round(fr, ui::CONTROL_R, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: fill.a * k, ..fill });
+            g.outline_round(fr, ui::CONTROL_R, gfx::rgba(t.accent, k), 1.25);
         }
         if open {
-            self.hits.add(Hit::ExplorerPath, boxed);
+            self.hits.add(Hit::ExplorerPath, fr);
             if let Some(pp) = &mut self.explorer.path_edit {
-                pp.anchor = boxed;
+                pp.anchor = fr;
             }
         } else {
             if from > 0 {
-                self.hits.add(Hit::CrumbMore, rect(x0, y, more_w, h));
+                self.hits.add(Hit::CrumbMore, D2D_RECT_F { right: x0 + more_w, ..fr });
             }
             for (j, (r, _)) in laid.iter().enumerate() {
-                self.hits.add(Hit::Crumb(from + j), *r);
+                self.hits.add(Hit::Crumb(from + j), D2D_RECT_F { top: fr.top, bottom: fr.bottom, ..*r });
                 if from + j + 1 < all.len() {
                     self.hits.add(Hit::CrumbChevron(from + j), rect(r.right, y + 4.0, CHEVRON, h - 8.0));
                 }
@@ -1053,19 +1051,19 @@ impl App {
             let focused = self.explorer.field == Some(EField::Path);
             let empty = self.explorer.path_edit.as_ref().is_none_or(|p| p.field.edit.units().is_empty());
             let clear = (!empty).then(|| {
-                let cr = ui::TextField::clear_rect(boxed);
+                let cr = ui::TextField::clear_rect(fr);
                 self.hits.add(Hit::PathClear, cr);
                 (cr, self.state(Hit::PathClear, true))
             });
             let e = &mut self.explorer;
             let Some(pp) = e.path_edit.as_mut() else { return moving };
-            let (tx, _) = pp.field.place_text(g, boxed, clear.is_some());
+            let (tx, _) = pp.field.place_text(g, fr, clear.is_some());
             let (a, z) = pp.field.edit.selection();
             e.crumb_box.dx = tx - area.left;
             e.crumb_box.selected = a != z && z - a == pp.field.edit.units().len();
             e.crumb_box.text = pp.field.edit.units().to_vec();
             if !moving || typing {
-                let caret = pp.field.draw_text(g, boxed, t, focused, clear);
+                let caret = pp.field.draw_text(g, fr, t, focused, clear);
                 if focused {
                     self.caret_rect = caret;
                 }
@@ -1116,8 +1114,8 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         let ink = |c: u32, a: f32| gfx::rgba(c, a.clamp(0.0, 1.0));
         let lerp = |a: f32, b: f32| a + (b - a) * k;
         let Some(full) = g.layout(&units, &g.fonts.body, h) else { return moving };
-        let clip = D2D_RECT_F { left: lerp(area.left, area.left + ui::FIELD_PAD), right: lerp(area.right, area.right - 28.0), ..frame };
-        let clear = ui::TextField::clear_rect(boxed);
+        let clip = D2D_RECT_F { left: lerp(area.left, area.left + ui::FIELD_PAD), right: lerp(area.right, area.right - 28.0), ..fr };
+        let clear = ui::TextField::clear_rect(fr);
         g.text(&[0xE894], &g.fonts.small_icons, clear, ink(t.label, k * k), Align::Center);
         g.push_clip(clip);
         let parts = if same { explorer::box_parts(&place, &all) } else { vec![None; all.len()] };
@@ -1159,7 +1157,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
                 let right = lerp(start(last), at(la)) + at(units.len()) - at(la);
                 let left = lerp(start(i), at(a));
                 let area_k = k * k * if t.dark { 0.75 } else { 0.35 };
-                g.fill(D2D_RECT_F { left, right, top: frame.top + 3.0 * k, bottom: frame.bottom - 3.0 * k }, gfx::rgba(t.accent, area_k));
+                g.fill(D2D_RECT_F { left, right, top: fr.top + 3.0 * k, bottom: fr.bottom - 3.0 * k }, gfx::rgba(t.accent, area_k));
             }
         }
         // How far the first name in the path has gone: what isn't in it leaves along with it.

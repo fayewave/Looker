@@ -535,7 +535,7 @@ pub fn link_fill(g: &Gfx, r: D2D_RECT_F, hover: f32, pressed: bool) {
 /// than a crumb's hover. The last crumb lights with it, drawn over this.
 pub fn crumb_area_frame(g: &Gfx, r: D2D_RECT_F, h: f32) {
     if h > 0.0 {
-        g.fill_round(r, R_SMALL, ghost_fill(theme::t(), 0.5 * h));
+        g.fill_round(r, CONTROL_R, ghost_fill(theme::t(), 0.5 * h));
     }
 }
 
@@ -543,13 +543,15 @@ pub fn crumb_area_frame(g: &Gfx, r: D2D_RECT_F, h: f32) {
 /// the text colour.
 pub fn crumb_frame(g: &Gfx, r: D2D_RECT_F, s: &State, on: bool, idle_text: D2D1_COLOR_F) -> D2D1_COLOR_F {
     let t = theme::t();
+    // (A chevron's is small: at the crumbs' radius it was a circle.)
+    let radius = if r.right - r.left <= 16.0 { R_SMALL } else { CONTROL_R };
     if on {
-        g.fill_round(r, R_SMALL, on_fill(t));
+        g.fill_round(r, radius, on_fill(t));
         return on_ink(t);
     }
     let step = if s.pressed { 2.0 } else { s.hover };
     if step > 0.0 {
-        g.fill_round(r, R_SMALL, ghost_fill(t, step));
+        g.fill_round(r, radius, ghost_fill(t, step));
     }
     let k = s.hover.max(if s.pressed { 1.0 } else { 0.0 });
     let to = rgb(t.text);
