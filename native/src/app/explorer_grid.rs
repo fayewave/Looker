@@ -178,9 +178,10 @@ impl App {
             _ => (1.0, 1.0),
         };
         let under = pos.and_then(|(x, y)| match self.hits.at(x, y) {
-            Some(Hit::ExplorerRow(vi)) => Some((vi, x, y)),
+            Some(Hit::ExplorerRow(vi) | Hit::RowArrow(vi)) => Some((vi, x, y)),
             _ => None,
         });
+        let under_path = under.and_then(|(vi, ..)| self.explorer.row(vi)).map(|r| r.path.clone());
         match explorer::ZOOM[to] {
             Zoom::Details(h) => {
                 self.set_layout(Layout::List);
@@ -188,6 +189,8 @@ impl App {
             }
             Zoom::View(l) => self.set_layout(l),
         }
+        // (Its place now: folders open in Details close for the other views. One that was in such a folder is gone.)
+        let under = under.and_then(|(_, x, y)| Some((self.explorer.index_of(under_path.as_deref()?)?, x, y)));
         // The row under the pointer stays under it; else the cursor's row stays in sight in its new shape.
         self.explorer.zoom_anchor = under;
         self.explorer.reveal = if under.is_some() { None } else { self.explorer.cursor.as_deref().and_then(|c| self.explorer.index_of(c)) };
@@ -278,7 +281,7 @@ impl App {
     pub(super) fn grid_marquee_press(&mut self, g: Grid, x: f32, y: f32) {
         let (scroll, _) = self.explorer.scroll_now();
         let add = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 };
-        let before = if add { self.explorer.targets().iter().map(|p| crate::explorer::norm(p)).collect() } else { Default::default() };
+        let before = if add { self.explorer.all_targets().iter().map(|p| crate::explorer::norm(p)).collect() } else { Default::default() };
         self.explorer.marquee = Some(super::explorer::Marquee { start: g.content_point(x, y, scroll), pointer: (x, y), active: false, before, rows: None });
     }
 

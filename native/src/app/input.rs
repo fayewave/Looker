@@ -828,6 +828,7 @@ impl App {
                             | Hit::ExplorerFilterMenu
                             | Hit::SideRow(_)
                             | Hit::SideChevron(_)
+                            | Hit::RowArrow(_)
                             | Hit::RailIcon(_)
                             | Hit::CrumbPopupRow(_)
                             | Hit::CrumbPopupUp
@@ -1215,6 +1216,7 @@ impl App {
                             Some(Hit::InfoDiscard) => self.ask_info_discard(),
                             Some(Hit::StripCell(i)) => self.open_strip_item(i),
                             Some(Hit::ExplorerRow(i)) => self.explorer_click(i),
+                            Some(Hit::RowArrow(i)) => self.toggle_folder(i),
                             Some(Hit::ExplorerBack) => self.explorer_back(),
                             Some(Hit::ExplorerSignIn) => self.explorer_sign_in(),
                             Some(Hit::ExplorerForward) => self.explorer_forward(),
@@ -1280,7 +1282,7 @@ impl App {
                     self.pane_press_focus(x, y);
                     // A right press on a row may become a right-drag (its drop asks what to do).
                     if self.dialog.is_none() && self.menu.is_none() && !self.page_open() && self.explorer.row_drag.is_none() {
-                        if let Some(Hit::ExplorerRow(vi)) = self.hit(x, y) {
+                        if let Some(Hit::ExplorerRow(vi) | Hit::RowArrow(vi)) = self.hit(x, y) {
                             self.explorer_row_press(vi, x, y);
                             if let Some(d) = self.explorer.row_drag.as_mut() {
                                 d.right = true;
@@ -1305,7 +1307,7 @@ impl App {
                         // Middle-click: a tab closes; a folder opens in a new tab.
                         Some(Hit::Tab(i) | Hit::TabClose(i)) => self.close_tab(i as usize),
                         Some(Hit::TextTab(i) | Hit::TextTabClose(i)) => self.text_close_tab(i as usize),
-                        Some(Hit::ExplorerRow(i)) => {
+                        Some(Hit::ExplorerRow(i) | Hit::RowArrow(i)) => {
                             if let Some(r) = self.explorer.row(i).filter(|r| r.is_folder()).cloned() {
                                 let place = self.row_place(&r);
                                 self.new_tab(Some(place));
@@ -1381,7 +1383,7 @@ impl App {
                             }
                             self.invalidate();
                         }
-                        Some(Hit::ExplorerRow(i)) => {
+                        Some(Hit::ExplorerRow(i) | Hit::RowArrow(i)) => {
                             self.close_menu();
                             self.explorer_menu(i, x, y);
                         }
@@ -1537,6 +1539,10 @@ impl App {
                     if self.hit(x, y) == Some(Hit::PreviewGrip) {
                         self.preview_grip_reset();
                         return Some(LRESULT(0));
+                    }
+                    if matches!(self.hit(x, y), Some(Hit::RowArrow(_))) {
+                        // Two presses, not a double-click on the row.
+                        return self.handle(WM_LBUTTONDOWN, wp, lp);
                     }
                     if let Some(Hit::ExplorerRow(i)) = self.hit(x, y) {
                         if self.menu.is_none() && self.dialog.is_none() {
@@ -1722,7 +1728,7 @@ impl App {
                     if (wp.0 & 0x8 != 0 || GetKeyState(VK_CONTROL.0 as i32) < 0)
                         && matches!(
                             self.hit(x, y),
-                            Some(Hit::ExplorerList | Hit::ExplorerRow(_) | Hit::ColumnRow(..) | Hit::ColumnPane(_) | Hit::ColHeader(_) | Hit::ExplorerCard)
+                            Some(Hit::ExplorerList | Hit::ExplorerRow(_) | Hit::RowArrow(_) | Hit::ColumnRow(..) | Hit::ColumnPane(_) | Hit::ColHeader(_) | Hit::ExplorerCard)
                         )
                     {
                         self.explorer_zoom_wheel(delta as f32, x, y);
@@ -1752,6 +1758,7 @@ impl App {
                             Hit::ExplorerCard
                                 | Hit::ExplorerList
                                 | Hit::ExplorerRow(_)
+                                | Hit::RowArrow(_)
                                 | Hit::ExplorerGrip
                                 | Hit::ColHeader(_)
                                 | Hit::ExplorerFilter

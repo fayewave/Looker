@@ -29,6 +29,7 @@ mod explorer_columns;
 mod explorer_ops;
 mod explorer_view;
 mod explorer_grid;
+mod explorer_tree;
 mod info;
 mod info_edit;
 mod info_many;
@@ -376,6 +377,8 @@ enum Hit {
     ExplorerCard,
     ExplorerList,
     ExplorerRow(usize),
+    /// A folder's arrow in Details: opens it in the list, or closes it.
+    RowArrow(usize),
     /// The empty list's "Sign in…" under a share's credential error.
     ExplorerSignIn,
     ExplorerGrip,

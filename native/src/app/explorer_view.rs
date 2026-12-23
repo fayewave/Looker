@@ -9,6 +9,7 @@
 use std::time::Instant;
 
 use super::explorer::{EField, FOLDER_TINT, Meta, SideTarget};
+use super::explorer_tree::{ARROW_ROOM, INDENT};
 use super::*;
 use super::explorer::LOADING_MS;
 use super::foldersizes::Blank;
@@ -974,7 +975,11 @@ impl App {
         let view_h = (list.bottom - footer_h - list.top).max(1.0);
         let drawn_h = (list.bottom - list.top).max(1.0);
         let n = self.explorer.view.len();
-        let content_h = n as f32 * rh;
+        // A folder opening or closing in the list: how much of what's under it shows, and how far the rows below it are
+        // from their places.
+        let fold = self.explorer.fold.take().and_then(|f| f.shown().map(|k| (f, k)));
+        let slide = fold.as_ref().map_or(0.0, |(f, k)| f.rows as f32 * rh * if f.closing { *k } else { k - 1.0 });
+        let content_h = n as f32 * rh + slide;
         self.explorer.max_scroll = (content_h - view_h).max(0.0);
         if let Some((i, _, ay)) = self.explorer.zoom_anchor.take() {
             // The view changed under the pointer: the row that was there stays there.
@@ -991,8 +996,35 @@ impl App {
         }
         let (scroll, moving) = self.explorer.scroll_now();
         let scroll = scroll.clamp(0.0, self.explorer.max_scroll);
-        let first = (scroll / rh).floor() as usize;
-        let last = (((scroll + drawn_h) / rh).ceil() as usize + 1).min(n);
+        // The rows in sight: each one's index in the view (None: a closing folder's, gone from it), its place counted in
+        // rows, and how far it is from there.
+        let mut in_sight: Vec<(Option<usize>, usize, f32)> = Vec::new();
+        let mut run = |from: usize, to: usize, off: f32, ghosts: bool| {
+            let first = (((scroll - off) / rh).floor().max(0.0) as usize).max(from);
+            let last = ((((scroll + drawn_h - off) / rh).ceil().max(0.0) as usize) + 1).min(to);
+            in_sight.extend((first..last).map(|i| ((!ghosts).then_some(i), i, off)));
+        };
+        // Where what's under the folder is cut off, and the first and last places there.
+        let mut cut = None;
+        match &fold {
+            None => run(0, n, 0.0, false),
+            Some((f, k)) => {
+                let top = (f.at + 1).min(n);
+                run(0, top, 0.0, false);
+                if f.closing {
+                    run(top, top + f.ghosts.len(), 0.0, true);
+                    run(top, n, slide, false);
+                } else {
+                    run(top, (top + f.rows).min(n), 0.0, false);
+                    run((top + f.rows).min(n), n, slide, false);
+                }
+                let bottom = g.snap(list.top + (top as f32 + f.rows as f32 * k) * rh - scroll);
+                cut = Some((bottom, top, if f.closing { None } else { Some(top + f.rows) }));
+            }
+        }
+        let tree = self.explorer.tree_on();
+        // The furthest in any row is: in a narrow Name column every level goes in less, so they still tell apart.
+        let deepest = self.explorer.depths.iter().copied().chain(fold.iter().flat_map(|(f, _)| f.ghosts.iter().map(|g| g.1))).max().unwrap_or(0);
         let want = ((icon_w * self.scale() / 64.0).ceil() as u32 * 64).clamp(64, 256);
         // The keyboard's fade: the selection in the accent and the cursor shown only with it (dimmer and hidden without).
         let keys = self.fades.get(Hit::Tab(u8::MAX), self.explorer.focused);
@@ -1005,26 +1037,48 @@ impl App {
             self.draw_empty(g, list);
         }
         let mut burst = None;
-        for vi in first..last {
-            let Some(r) = self.explorer.row(vi).cloned() else { break };
-            let row = rect(list.left, g.snap(list.top + vi as f32 * rh - scroll), list.right - list.left, rh);
-            let visible = D2D_RECT_F { top: row.top.max(list.top), bottom: row.bottom.min(list.bottom), ..row };
-            if visible.bottom > visible.top {
+        for (vi, place, off) in in_sight {
+            let (r, depth) = match (vi, &fold) {
+                (Some(vi), _) => match self.explorer.row(vi) {
+                    Some(r) => (r.clone(), self.explorer.depth_at(vi)),
+                    None => break,
+                },
+                (None, Some((f, _))) => match f.ghosts.get(place - f.at - 1) {
+                    Some(g) => g.clone(),
+                    None => continue,
+                },
+                _ => continue,
+            };
+            let row = rect(list.left, g.snap(list.top + place as f32 * rh + off - scroll), list.right - list.left, rh);
+            // Under a folder opening or closing: covered from the bottom up.
+            let cover = cut.filter(|&(_, from, to)| vi.is_none() || to.is_some_and(|to| place >= from && place < to)).map(|c| c.0);
+            if cover.is_some_and(|b| row.top >= b) {
+                continue;
+            }
+            let covered = cover.filter(|&b| row.bottom > b);
+            if let Some(b) = covered {
+                g.push_clip(D2D_RECT_F { bottom: b, ..row });
+            }
+            let visible = D2D_RECT_F { top: row.top.max(list.top), bottom: row.bottom.min(list.bottom).min(covered.unwrap_or(f32::MAX)), ..row };
+            if let Some(vi) = vi.filter(|_| visible.bottom > visible.top) {
                 self.hits.add(Hit::ExplorerRow(vi), visible);
             }
+            // (No row has this number: a closing folder's rows take no hover or press.)
+            let vi = vi.unwrap_or(usize::MAX);
             let selected = self.explorer.is_selected(&r.path);
             let cursor = self.explorer.cursor.as_deref().is_some_and(|c| explorer::same_path(c, &r.path));
             let is_target = false;
             let renaming = self.explorer.rename.as_ref().is_some_and(|(p, _)| explorer::same_path(p, &r.path));
             // Row states (the controls audit): picked, the accent tint (one or several alike);
             // hovered, a neutral lift; pressed, a wash over either; the keyboard's cursor outlined.
-            let hovered = self.hover == Some(Hit::ExplorerRow(vi)) && target.is_none();
+            let on_arrow = self.hover == Some(Hit::RowArrow(vi));
+            let hovered = (on_arrow || self.hover == Some(Hit::ExplorerRow(vi))) && target.is_none();
             let hover = self.fades.hover(Hit::ExplorerRow(vi), hovered);
             let lit = hovered && self.pressed == Some(Hit::ExplorerRow(vi)) && !self.explorer.row_drag.as_ref().is_some_and(|d| d.active);
             if self.launching(&r.path) {
                 burst = Some(row);
             }
-            let striped = vi % 2 == 1 && self.settings.explorer_stripes;
+            let striped = place % 2 == 1 && self.settings.explorer_stripes;
             let base = if striped { t.stripe } else { t.sidebar };
             if striped {
                 ui::surface(g, row, ui::R_SMALL, rgb(t.stripe), theme::glass_card());
@@ -1091,10 +1145,32 @@ impl App {
                     }
                     continue;
                 }
-                // Name: the thumbnail or glyph, the name, its tags.
-                let ib = rect(x + 6.0, row.top + (rh - icon_h) / 2.0, icon_w, icon_h);
+                // Name: a folder's arrow, the thumbnail or glyph, the name, its tags; further in under a folder open in
+                // the list (as far as leaves the name some room).
+                let room = (w - icon_w - 50.0).max(0.0);
+                let level = ((room - ARROW_ROOM) / deepest.max(1) as f32).clamp(5.0, INDENT);
+                let step = if tree { (ARROW_ROOM + depth as f32 * level).min(room) } else { 0.0 };
+                let ib = rect(x + 6.0 + step, row.top + (rh - icon_h) / 2.0, icon_w, icon_h);
                 // Squeezed narrower than its picture (every column shrinks): kept inside the cell.
-                let squeezed = w < icon_w + 6.0;
+                let squeezed = w < icon_w + 6.0 + step;
+                if step >= ARROW_ROOM && r.opens_in_place() {
+                    // Just left of the folder's icon (16 wide, in the middle of its box).
+                    let mid = ib.left + (icon_w - SHELL_ICON) / 2.0 - 9.0;
+                    let ab = rect(mid - 9.0, row.top, 18.0, rh);
+                    if vi != usize::MAX && !c.dragged && visible.bottom > visible.top {
+                        self.hits.add(Hit::RowArrow(vi), D2D_RECT_F { top: visible.top, bottom: visible.bottom, ..ab });
+                    }
+                    let colour = ink(if on_arrow && hovered { t.text } else { t.placeholder });
+                    let open = self.explorer.is_open(&r.path);
+                    match fold.as_ref().filter(|(f, _)| f.at == vi) {
+                        // Turning over with it.
+                        Some((_, k)) => {
+                            let (cx, cy) = ((ab.left + ab.right) / 2.0, (ab.top + ab.bottom) / 2.0);
+                            g.turned(90.0 * k, cx, cy, || g.text(&[0xE76C], &g.fonts.caption_icons, ab, colour, Align::Center));
+                        }
+                        None => g.text(&[if open { 0xE70D } else { 0xE76C }], &g.fonts.caption_icons, ab, colour, Align::Center),
+                    }
+                }
                 if squeezed {
                     g.push_clip(rect(x, row.top, w.max(0.0), rh));
                 }
@@ -1102,7 +1178,7 @@ impl App {
                 if squeezed {
                     g.pop_clip();
                 }
-                let tx = x + icon_w + 14.0;
+                let tx = x + step + icon_w + 14.0;
                 let mut name_right = x + w - 6.0;
                 if tag.favourite {
                     g.text(&[0xE735], &g.fonts.small_icons, rect(name_right - 14.0, row.top, 14.0, rh), rgb(0xF2C94C), Align::Center);
@@ -1134,7 +1210,13 @@ impl App {
                     }
                 }
             }
+            if covered.is_some() {
+                g.pop_clip();
+            }
         }
+        // It goes on until it has settled (unless the rows change, which ends it).
+        let folding = fold.is_some();
+        self.explorer.fold = fold.map(|(f, _)| f);
         let bursting = self.draw_burst(g, burst, 4.0);
         g.pop_clip();
         if !lazy_wanted.is_empty() {
@@ -1172,7 +1254,7 @@ impl App {
         if sizes_unasked {
             self.request_folder_sizes();
         }
-        moving || cols_moving || bursting || popping || sizes_unasked
+        moving || cols_moving || bursting || popping || sizes_unasked || folding
     }
 
     /// The list's empty space: why it's empty (loading, an error, nothing matching), and Sign in for a share.

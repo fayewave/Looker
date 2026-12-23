@@ -334,7 +334,7 @@ impl App {
             .name("explorer-column".into())
             .spawn(move || {
                 let rows = explorer::list(&place, sort, group, &tagged, false);
-                let ptr = Box::into_raw(Box::new(Listed { serial, place, rows, refresh: false, pane: Some(id), error: None }));
+                let ptr = Box::into_raw(Box::new(Listed { serial, place, rows, refresh: false, pane: Some(id), error: None, branch: false, open: Default::default() }));
                 unsafe {
                     if PostMessageW(Some(HWND(hwnd as _)), explorer::WM_EXPLORER_LISTED, WPARAM(0), LPARAM(ptr as isize)).is_err() {
                         drop(Box::from_raw(ptr));
@@ -549,6 +549,8 @@ impl App {
         }
         // Leaving column view: the column with the keys then lists as it was.
         self.explorer.look.layout = layout;
+        // Only Details has folders open in the list: they close for another view, and open again coming back.
+        self.tree_refit();
         match layout {
             Layout::Columns => {
                 // Column view lists each folder alone.

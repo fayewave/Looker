@@ -6,15 +6,20 @@
 //! [`list`], [`subfolders`], [`dimensions`] and the [`Watcher`]; the rest is pure and unit tested.
 
 use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Storage::FileSystem::{
-    FILE_NOTIFY_CHANGE, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
+    CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE, FILE_NOTIFY_CHANGE_DIR_NAME,
+    FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+    OPEN_EXISTING, ReadDirectoryChangesW,
 };
-use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
+use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows::Win32::System::Threading::{CreateEventW, INFINITE, ResetEvent, SetEvent, WaitForMultipleObjects};
 use windows::Win32::UI::Shell::StrCmpLogicalW;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows::core::{HSTRING, PCWSTR};
@@ -326,6 +331,8 @@ pub struct Row {
     pub shell: Option<Box<ShellRow>>,
     /// A folder's size once `foldersize` has added it up (the Size column for folders).
     pub dir_size: Option<u64>,
+    /// How many folders opened in the list (Details' arrows) it's under: 0 for the place's own rows.
+    pub depth: u8,
 }
 
 /// What the shell says of a row that isn't a plain file.
@@ -340,7 +347,7 @@ pub struct ShellRow {
 impl Row {
     /// A row the shell listed (`shellplace.rs`).
     pub fn shell(path: PathBuf, name: String, kind: Kind, stamp: u64, created: u64, size: u64, shell: ShellRow) -> Row {
-        Row { name_h: HSTRING::from(name.as_str()), name, path, kind, stamp, created, size, cloud: false, custom_icon: false, hidden: false, shell: Some(Box::new(shell)), dir_size: None }
+        Row { name_h: HSTRING::from(name.as_str()), name, path, kind, stamp, created, size, cloud: false, custom_icon: false, hidden: false, shell: Some(Box::new(shell)), dir_size: None, depth: 0 }
     }
 
     /// A phone's or camera's item: no file, its path is the shell's name for it (opened by copying it first).
@@ -375,7 +382,7 @@ impl Row {
 
     #[cfg(test)]
     fn test(name: &str, kind: Kind, stamp: u64, size: u64) -> Row {
-        Row { path: PathBuf::from(name), name: name.into(), name_h: HSTRING::from(name), kind, stamp, created: 0, size, cloud: false, custom_icon: false, hidden: false, shell: None, dir_size: None }
+        Row { path: PathBuf::from(name), name: name.into(), name_h: HSTRING::from(name), kind, stamp, created: 0, size, cloud: false, custom_icon: false, hidden: false, shell: None, dir_size: None, depth: 0 }
     }
 }
 
@@ -1510,6 +1517,7 @@ pub(crate) fn row_from(path: PathBuf, dir: bool, attrs: u32, size: u64, stamp: u
         hidden: attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0,
         shell: None,
         dir_size: None,
+        depth: 0,
         path,
     }
 }
@@ -1657,10 +1665,118 @@ fn list_folder(dir: &Path, deep: bool, error: &mut Option<String>) -> Vec<Row> {
     rows
 }
 
+// --- Folders opened in the list (Details' arrows) --------------------------------------------------------
+
+/// Folders open inside each other stop here (a row's `depth` is a byte).
+const TREE_DEEPEST: u8 = 200;
+
+/// `rows` with what's in every folder of `open` (`norm` keys) right after it, one `depth` further in, each folder's
+/// own rows sorted as the list's. Reads the disk.
+pub fn with_open(rows: Vec<Row>, open: &HashSet<String>, sort: Sort, group: Group) -> Vec<Row> {
+    fn add(rows: Vec<Row>, depth: u8, open: &HashSet<String>, sort: Sort, group: Group, out: &mut Vec<Row>) {
+        for mut r in rows {
+            r.depth = depth;
+            let inside = (depth < TREE_DEEPEST && r.kind == Kind::Folder && with_norm(&r.path, |k| open.contains(k))).then(|| r.path.clone());
+            out.push(r);
+            if let Some(dir) = inside {
+                let mut kids = list_folder(&dir, false, &mut None);
+                sort_rows(&mut kids, sort, group);
+                add(kids, depth + 1, open, sort, group, out);
+            }
+        }
+    }
+    if open.is_empty() {
+        return rows;
+    }
+    let mut out = Vec::with_capacity(rows.len());
+    add(rows, 0, open, sort, group, &mut out);
+    out
+}
+
+/// The end of what's under row `at` (the first row after it that isn't inside it).
+pub fn under_end(rows: &[Row], at: usize) -> usize {
+    let d = rows[at].depth;
+    at + 1 + rows[at + 1..].iter().take_while(|r| r.depth > d).count()
+}
+
+/// `sort` on each folder's own rows, what's under an open folder moving with it.
+pub fn sort_nested(rows: &mut Vec<Row>, sort: &mut dyn FnMut(&mut Vec<Row>)) {
+    fn level(rows: Vec<Row>, sort: &mut dyn FnMut(&mut Vec<Row>), out: &mut Vec<Row>) {
+        let Some(depth) = rows.first().map(|r| r.depth) else { return };
+        let mut heads: Vec<Row> = Vec::new();
+        let mut under: HashMap<PathBuf, Vec<Row>> = HashMap::new();
+        let mut kids: Vec<Row> = Vec::new();
+        for r in rows {
+            if r.depth <= depth {
+                if let Some(h) = heads.last().filter(|_| !kids.is_empty()) {
+                    under.insert(h.path.clone(), std::mem::take(&mut kids));
+                }
+                heads.push(r);
+            } else {
+                kids.push(r);
+            }
+        }
+        if let Some(h) = heads.last().filter(|_| !kids.is_empty()) {
+            under.insert(h.path.clone(), kids);
+        }
+        sort(&mut heads);
+        for h in heads {
+            let kids = under.remove(&h.path);
+            out.push(h);
+            if let Some(kids) = kids {
+                level(kids, sort, out);
+            }
+        }
+    }
+    if rows.iter().all(|r| r.depth == 0) {
+        sort(rows);
+        return;
+    }
+    let mut out = Vec::with_capacity(rows.len());
+    level(std::mem::take(rows), sort, &mut out);
+    *rows = out;
+}
+
+/// How far in each row of `view` (indexes into `rows`, in order) is drawn: under the open folders that show too, so
+/// a filter that hides a folder doesn't leave its files hanging out to the right. Empty when nothing is nested.
+pub fn shown_depths(rows: &[Row], view: &[usize]) -> Vec<u8> {
+    if rows.iter().all(|r| r.depth == 0) {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(view.len());
+    let mut next = view.iter().copied().peekable();
+    // The open folders the row is in: each one's depth, and how far in what's under it is drawn.
+    let mut above: Vec<(u8, u8)> = Vec::new();
+    for (i, r) in rows.iter().enumerate() {
+        while above.last().is_some_and(|a| a.0 >= r.depth) {
+            above.pop();
+        }
+        let at = above.last().map_or(0, |a| a.1);
+        let shows = next.next_if_eq(&i).is_some();
+        if shows {
+            out.push(at);
+        }
+        if r.is_folder() {
+            above.push((r.depth, at + shows as u8));
+        }
+    }
+    out
+}
+
+/// `paths` without what's inside another of them: a folder picked with its own files is moved, copied or deleted
+/// once, whole.
+pub fn outermost(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    if paths.len() < 2 {
+        return paths;
+    }
+    let all: HashSet<String> = paths.iter().map(|p| norm(p)).collect();
+    paths.into_iter().filter(|p| !p.ancestors().skip(1).any(|a| with_norm(a, |k| all.contains(k)))).collect()
+}
+
 /// A computer's share as a folder row (nothing read from it: it may be slow or need signing in to).
 fn share_row(path: PathBuf) -> Row {
     let name = folder_name(&path);
-    Row { name_h: HSTRING::from(name.as_str()), name, path, kind: Kind::Folder, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false, shell: None, dir_size: None }
+    Row { name_h: HSTRING::from(name.as_str()), name, path, kind: Kind::Folder, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false, shell: None, dir_size: None, depth: 0 }
 }
 
 /// A folder's visible subfolders, in natural order (a tree's children, a crumb's menu); a computer's shares.
@@ -1742,7 +1858,7 @@ pub fn drives_labelled(labels: bool) -> Vec<Row> {
                 },
                 None => format!("Network Drive ({letter}:)"),
             };
-            rows.push(Row { name_h: HSTRING::from(name.as_str()), name, path: PathBuf::from(root), kind: Kind::Drive, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false, shell: None, dir_size: None });
+            rows.push(Row { name_h: HSTRING::from(name.as_str()), name, path: PathBuf::from(root), kind: Kind::Drive, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false, shell: None, dir_size: None, depth: 0 });
             continue;
         }
         let mut label = [0u16; 261];
@@ -1750,7 +1866,7 @@ pub fn drives_labelled(labels: bool) -> Vec<Row> {
         let label = if ok { String::from_utf16_lossy(&label[..label.iter().position(|&c| c == 0).unwrap_or(0)]) } else { String::new() };
         let label = if label.is_empty() { if kind == DRIVE_REMOVABLE { "Removable Disk".into() } else { "Local Disk".into() } } else { label };
         let name = format!("{label} ({letter}:)");
-        rows.push(Row { name_h: HSTRING::from(name.as_str()), name, path: PathBuf::from(root), kind: Kind::Drive, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false, shell: None, dir_size: None });
+        rows.push(Row { name_h: HSTRING::from(name.as_str()), name, path: PathBuf::from(root), kind: Kind::Drive, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false, shell: None, dir_size: None, depth: 0 });
     }
     rows
 }
@@ -2095,6 +2211,8 @@ pub fn dimensions(f: &windows::Win32::Graphics::Imaging::IWICImagingFactory, pat
 /// Posts `msg` whenever anything in one folder changes: files
 /// or folders appearing, vanishing, renamed, rewritten. Not recursive. Stops when dropped.
 pub struct Watcher {
+    /// The folders `start_tree` reports changes in (`norm` keys): the list's own and those open in it.
+    pub scope: Option<Arc<Mutex<HashSet<String>>>>,
     stop: HANDLE,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -2161,7 +2279,73 @@ impl Watcher {
                 }
             })
             .ok()?;
-        Some(Watcher { stop, thread: Some(thread) })
+        Some(Watcher { scope: None, stop, thread: Some(thread) })
+    }
+
+    /// Watches `root` for changes in the folders of `scope` (`root` itself, and folders under it that are open in
+    /// the list), which can change while it runs. One handle on `root` for all of them: a handle on an open folder
+    /// would stop Windows renaming or moving the folder it's in. None when `root` can't be watched so.
+    pub fn start_tree(root: &Path, scope: HashSet<String>, hwnd: HWND, msg: u32, tag: usize) -> Option<Watcher> {
+        // (A network share's notifications go up to 64 KB at a time.)
+        const BUFFER: usize = 64 * 1024;
+        let dir = unsafe {
+            CreateFileW(
+                &HSTRING::from(root.as_os_str()),
+                FILE_LIST_DIRECTORY.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
+                None,
+            )
+        }
+        .ok()?;
+        let event = || unsafe { CreateEventW(None, true, false, PCWSTR::null()) };
+        let (Ok(stop), Ok(ready)) = (event(), event()) else {
+            unsafe {
+                let _ = CloseHandle(dir);
+            }
+            return None;
+        };
+        let scope = Arc::new(Mutex::new(scope));
+        let (root, seen) = (root.to_path_buf(), scope.clone());
+        let (dir_raw, stop_raw, ready_raw, hwnd_raw) = (dir.0 as isize, stop.0 as isize, ready.0 as isize, hwnd.0 as isize);
+        let thread = std::thread::Builder::new()
+            .name("watch-tree".into())
+            .spawn(move || unsafe {
+                let (dir, stop, ready) = (HANDLE(dir_raw as _), HANDLE(stop_raw as _), HANDLE(ready_raw as _));
+                let what = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE;
+                // Written into until the read completes or is cancelled, so neither moves.
+                let mut buf = vec![0u64; BUFFER / 8].into_boxed_slice();
+                let mut ov = Box::new(OVERLAPPED { hEvent: ready, ..Default::default() });
+                loop {
+                    let _ = ResetEvent(ready);
+                    if ReadDirectoryChangesW(dir, buf.as_mut_ptr() as *mut _, BUFFER as u32, true, what, None, Some(&mut *ov), None).is_err() {
+                        break;
+                    }
+                    let mut got = 0u32;
+                    if WaitForMultipleObjects(&[stop, ready], false, INFINITE).0 != WAIT_OBJECT_0.0 + 1 {
+                        let _ = CancelIoEx(dir, Some(&*ov));
+                        let _ = GetOverlappedResult(dir, &*ov, &mut got, true);
+                        break;
+                    }
+                    if GetOverlappedResult(dir, &*ov, &mut got, false).is_err() {
+                        break; // the folder went, or the drive did
+                    }
+                    // (Nothing in the buffer: more changed than fits in it.)
+                    let hit = got == 0 || {
+                        let open = seen.lock().unwrap_or_else(|e| e.into_inner());
+                        changed_folders(&buf, got as usize).iter().any(|d| open.contains(&norm(&root.join(d))))
+                    };
+                    if hit {
+                        let _ = PostMessageW(Some(HWND(hwnd_raw as _)), msg, WPARAM(tag), LPARAM(0));
+                    }
+                }
+                let _ = CloseHandle(dir);
+                let _ = CloseHandle(ready);
+            })
+            .ok()?;
+        Some(Watcher { scope: Some(scope), stop, thread: Some(thread) })
     }
 }
 
@@ -2179,9 +2363,121 @@ impl Drop for Watcher {
     }
 }
 
+/// The folder of each path in a filled notification buffer (`FILE_NOTIFY_INFORMATION`s, relative to the folder
+/// watched: "" for that folder itself), each once.
+fn changed_folders(buf: &[u64], got: usize) -> Vec<String> {
+    let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, got.min(buf.len() * 8)) };
+    let mut out: Vec<String> = Vec::new();
+    let mut at = 0usize;
+    while at + 12 <= bytes.len() {
+        let next = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        let len = u32::from_le_bytes(bytes[at + 8..at + 12].try_into().unwrap()) as usize;
+        let Some(raw) = bytes.get(at + 12..at + 12 + len) else { break };
+        let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let end = units.iter().rposition(|&c| c == b'\\' as u16).unwrap_or(0);
+        let dir = String::from_utf16_lossy(&units[..end]);
+        if !out.contains(&dir) {
+            out.push(dir);
+        }
+        if next == 0 {
+            break;
+        }
+        at += next;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "a" at depth 0, " b" at depth 1 (a space each), folders ending in "/".
+    fn nested(rows: &[&str]) -> Vec<Row> {
+        rows.iter()
+            .map(|s| {
+                let name = s.trim_start();
+                let kind = if name.ends_with('/') { Kind::Folder } else { Kind::Image };
+                Row { depth: (s.len() - name.len()) as u8, ..Row::test(name.trim_end_matches('/'), kind, 0, 0) }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn sorting_keeps_open_folders_together() {
+        let mut rows = nested(&["a/", " c", " b/", "  y", "  x", " a", "d/", " z", "e"]);
+        let sort = Sort { field: SortField::Name, descending: true };
+        sort_nested(&mut rows, &mut |r| sort_rows(r, sort, Group::FoldersFirst));
+        assert_eq!(names(&rows), ["d", "z", "a", "b", "y", "x", "c", "a", "e"]);
+        assert_eq!(rows.iter().map(|r| r.depth).collect::<Vec<_>>(), [0, 1, 0, 1, 2, 2, 1, 1, 0]);
+        assert_eq!(under_end(&rows, 2), 8);
+        assert_eq!(under_end(&rows, 8), 9);
+    }
+
+    #[test]
+    fn filtered_rows_indent_under_what_shows() {
+        let rows = nested(&["a/", " b/", "  x", " c", "d"]);
+        assert_eq!(shown_depths(&rows, &[0, 1, 2, 3, 4]), [0, 1, 2, 1, 0]);
+        // "b" hidden: its file sits under "a"; "a" hidden too: at the edge.
+        assert_eq!(shown_depths(&rows, &[0, 2, 4]), [0, 1, 0]);
+        assert_eq!(shown_depths(&rows, &[2, 3]), [0, 0]);
+        assert!(shown_depths(&nested(&["a/", "d"]), &[0, 1]).is_empty());
+    }
+
+    #[test]
+    fn a_folder_stands_for_what_is_in_it() {
+        let p = |s: &str| PathBuf::from(s);
+        let got = outermost(vec![p("C:\\a"), p("C:\\A\\b"), p("C:\\a\\c\\d"), p("C:\\ab"), p("C:\\x\\y")]);
+        assert_eq!(got, [p("C:\\a"), p("C:\\ab"), p("C:\\x\\y")]);
+    }
+
+    #[test]
+    fn open_folders_list_in_place() {
+        let dir = std::env::temp_dir().join(format!("looker-tree-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("one\\deep")).unwrap();
+        std::fs::create_dir_all(dir.join("two")).unwrap();
+        for f in ["one\\1.txt", "one\\deep\\2.txt", "two\\3.txt", "4.txt"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        let sort = Sort { field: SortField::Name, descending: false };
+        let open: HashSet<String> = [norm(&dir.join("one")), norm(&dir.join("one\\deep"))].into();
+        let rows = with_open(list(&Place::Folder(dir.clone()), sort, Group::FoldersFirst, &[], false), &open, sort, Group::FoldersFirst);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(names(&rows), ["one", "deep", "2.txt", "1.txt", "two", "4.txt"]);
+        assert_eq!(rows.iter().map(|r| r.depth).collect::<Vec<_>>(), [0, 1, 2, 1, 0, 0]);
+    }
+
+    /// Reads as changed only for the folders in its scope, and leaves the folders under it free to be renamed.
+    #[test]
+    fn tree_watcher_reports_open_folders() {
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE, MSG, PM_REMOVE, PeekMessageW, WINDOW_EX_STYLE, WINDOW_STYLE};
+        let dir = std::env::temp_dir().join(format!("looker-watch-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("open\\in")).unwrap();
+        std::fs::create_dir_all(dir.join("shut\\in")).unwrap();
+        let hwnd = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), windows::core::w!("STATIC"), PCWSTR::null(), WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None) }.unwrap();
+        let posted = || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let (mut n, mut m) = (0, MSG::default());
+            while unsafe { PeekMessageW(&mut m, Some(hwnd), WM_EXPLORER_CHANGED, WM_EXPLORER_CHANGED, PM_REMOVE) }.as_bool() {
+                n += 1;
+            }
+            n
+        };
+        let scope: HashSet<String> = [norm(&dir), norm(&dir.join("open")), norm(&dir.join("open\\in"))].into();
+        let w = Watcher::start_tree(&dir, scope, hwnd, WM_EXPLORER_CHANGED, 0).unwrap();
+        posted();
+        std::fs::write(dir.join("shut\\in\\a.txt"), "x").unwrap();
+        assert_eq!(posted(), 0, "a folder that isn't open");
+        std::fs::write(dir.join("open\\in\\a.txt"), "x").unwrap();
+        assert!(posted() > 0, "a folder open in another");
+        std::fs::rename(dir.join("open"), dir.join("renamed")).unwrap();
+        assert!(posted() > 0, "the folder itself");
+        drop(w);
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 
     #[test]
     fn with_norm_is_norm() {

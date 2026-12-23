@@ -674,6 +674,10 @@ impl App {
                 let detail = inside();
                 Info::item(UIA_ListItemControlTypeId, row.name.clone(), selected).help(detail)
             }
+            Hit::RowArrow(i) => {
+                let row = self.explorer.row(i)?;
+                Info::button(format!("{} {}", if self.explorer.is_open(&row.path) { "Collapse" } else { "Expand" }, row.name))
+            }
             Hit::ColumnRow(..) | Hit::ArchiveRow(_) | Hit::CrumbPopupRow(_) | Hit::FilterPopRow(_) => Info::item(UIA_ListItemControlTypeId, inside(), false),
             Hit::Crumb(_) | Hit::ArchiveCrumb(_) => {
                 let t = inside();

@@ -384,7 +384,7 @@ impl App {
 
     /// Ctrl+D: stars the selection (or takes the star off, if they all have it).
     pub(super) fn explorer_favourite(&mut self) {
-        let paths = self.explorer.targets();
+        let paths = self.explorer.all_targets();
         self.favourite_paths(paths);
     }
 
@@ -400,7 +400,7 @@ impl App {
 
     /// Alt+1..7 (Alt+0 clears): a colour tag on the selection; the colour they all have already comes off.
     pub(super) fn explorer_colour(&mut self, c: Option<u8>) {
-        let paths = self.explorer.targets();
+        let paths = self.explorer.all_targets();
         self.colour_paths(paths, c);
     }
 

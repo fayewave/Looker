@@ -654,7 +654,14 @@ impl App {
         let folder = |r: &crate::explorer::Row| r.is_folder().then(|| r.path.clone());
         let inner = self.other_pane_hit(x, y);
         let found = match inner {
-            Some(h @ Hit::ExplorerRow(vi)) => ex.row(vi).and_then(folder).map(|f| (f, h)),
+            Some(Hit::ExplorerRow(vi) | Hit::RowArrow(vi)) => match ex.row(vi).and_then(folder) {
+                Some(f) => Some((f, Hit::ExplorerRow(vi))),
+                // A file in a folder open in that list: the folder.
+                None => match ex.tree_drop(vi) {
+                    super::explorer_tree::TreeDrop::Into(dir, _) => Some((dir, Hit::ExplorerRow(vi))),
+                    _ => None,
+                },
+            },
             Some(h @ Hit::ColumnRow(c, j)) => ex.cols.panes.get(c as usize).and_then(|c| c.rows.get(j)).and_then(folder).map(|f| (f, h)),
             Some(h @ Hit::Crumb(j)) => {
                 ex.place.as_ref().and_then(|pl| crate::explorer::crumbs(pl).get(j).and_then(|c| c.folder()).map(|f| (f.to_path_buf(), h)))

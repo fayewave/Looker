@@ -1,3 +1,8 @@
+4.0.16.0 2026-12-23
+- Folders in Details view have an arrow beside them. Click it to open the folder in the list, with its files indented underneath, and click it again to close it.
+- With a folder selected in Details view, the Right arrow key opens it in the list and the Left arrow key closes it.
+- Going back to a folder selects the one you just left, even when it's inside another folder that's open in the list.
+
 4.0.15.0 2026-12-23
 - Submenus fade out fully when they close. They used to be cut off partway.
 - Various bug fixes.
