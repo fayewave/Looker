@@ -10,11 +10,15 @@ use std::os::windows::ffi::OsStringExt;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::Once;
+use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
+use std::time::Duration;
 
 use windows::Win32::Foundation::{CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_NOTIMPL, E_POINTER, HMODULE, S_FALSE, S_OK};
 use windows::Win32::System::Com::{CoTaskMemFree, IBindCtx, IClassFactory, IClassFactory_Impl};
-use windows::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW};
+use windows::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW};
+use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows::Win32::UI::Shell::{ECF_DEFAULT, ECS_ENABLED, IEnumExplorerCommand, IExplorerCommand, IExplorerCommand_Impl, IShellItemArray, SHStrDupW, SIGDN_FILESYSPATH};
 use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 use windows::core::{BOOL, GUID, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, PWSTR, Ref, Result, implement};
@@ -42,6 +46,66 @@ impl Drop for Held {
     fn drop(&mut self) {
         IN_USE.fetch_sub(1, Ordering::SeqCst);
     }
+}
+
+/// File Explorer keeps the command long after its menu has closed, and an update waits for as long as it does. So the
+/// `dllhost.exe` ends once nothing has asked for this long; the next menu starts another. (Longer than a menu is
+/// left open: a row clicked after it would do nothing.)
+const IDLE: Duration = Duration::from_secs(180);
+
+/// When something was last asked (`GetTickCount64`), and how many calls are being answered.
+static LAST: AtomicU64 = AtomicU64::new(0);
+static CALLS: AtomicIsize = AtomicIsize::new(0);
+
+/// A call being answered.
+struct Call;
+
+impl Call {
+    fn new() -> Call {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        LAST.store(unsafe { GetTickCount64() }, Ordering::SeqCst);
+        Call
+    }
+}
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        LAST.store(unsafe { GetTickCount64() }, Ordering::SeqCst);
+        CALLS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn idle(now: u64, last: u64, calls: isize) -> bool {
+    calls == 0 && now.saturating_sub(last) >= IDLE.as_millis() as u64
+}
+
+/// Ends this process when it has been idle, only ever the `dllhost.exe` that is this DLL's own.
+fn end_when_idle() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let hosted = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.eq_ignore_ascii_case("dllhost.exe"))).unwrap_or(false);
+        if !hosted {
+            return;
+        }
+        unsafe {
+            // The DLL stays loaded for the thread.
+            let mut module = HMODULE::default();
+            let here = end_when_idle as fn() as *const c_void;
+            if GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, PCWSTR(here as _), &mut module).is_err() {
+                return;
+            }
+        }
+        let _ = std::thread::Builder::new().spawn(|| {
+            loop {
+                std::thread::sleep(Duration::from_secs(10));
+                unsafe {
+                    if idle(GetTickCount64(), LAST.load(Ordering::SeqCst), CALLS.load(Ordering::SeqCst)) {
+                        let _ = TerminateProcess(GetCurrentProcess(), 0);
+                    }
+                }
+            }
+        });
+    });
 }
 
 /// The package's folder, which this DLL is in.
@@ -83,10 +147,12 @@ struct Open(#[allow(dead_code)] Held);
 
 impl IExplorerCommand_Impl for Open_Impl {
     fn GetTitle(&self, _: Ref<IShellItemArray>) -> Result<PWSTR> {
+        let _call = Call::new();
         text("Open in Looker")
     }
 
     fn GetIcon(&self, _: Ref<IShellItemArray>) -> Result<PWSTR> {
+        let _call = Call::new();
         let exe = folder().ok_or(E_NOTIMPL)?.join("Looker.exe");
         text(&format!("{},0", exe.display()))
     }
@@ -100,10 +166,12 @@ impl IExplorerCommand_Impl for Open_Impl {
     }
 
     fn GetState(&self, _: Ref<IShellItemArray>, _: BOOL) -> Result<u32> {
+        let _call = Call::new();
         Ok(ECS_ENABLED.0 as u32)
     }
 
     fn Invoke(&self, items: Ref<IShellItemArray>, _: Ref<IBindCtx>) -> Result<()> {
+        let _call = Call::new();
         let items = items.ok()?;
         let exe = looker().ok_or(E_NOTIMPL)?;
         unsafe {
@@ -125,6 +193,7 @@ impl IExplorerCommand_Impl for Open_Impl {
     }
 
     fn GetFlags(&self) -> Result<u32> {
+        let _call = Call::new();
         Ok(ECF_DEFAULT.0 as u32)
     }
 
@@ -138,6 +207,7 @@ struct Factory(#[allow(dead_code)] Held);
 
 impl IClassFactory_Impl for Factory_Impl {
     fn CreateInstance(&self, outer: Ref<IUnknown>, iid: *const GUID, out: *mut *mut c_void) -> Result<()> {
+        let _call = Call::new();
         if out.is_null() {
             return Err(E_POINTER.into());
         }
@@ -160,6 +230,8 @@ extern "system" fn DllGetClassObject(clsid: *const GUID, iid: *const GUID, out: 
     if clsid.is_null() || iid.is_null() || out.is_null() {
         return E_POINTER;
     }
+    let _call = Call::new();
+    end_when_idle();
     unsafe {
         *out = std::ptr::null_mut();
         if *clsid != CLSID {
@@ -183,6 +255,15 @@ mod tests {
     fn family_from_folder() {
         assert_eq!(family("fayewave.Looker-PhotoViewer_4.0.32.0_x64__tp8spdf6gttjc").as_deref(), Some("fayewave.Looker-PhotoViewer_tp8spdf6gttjc"));
         assert_eq!(family("package-a"), None);
+    }
+
+    #[test]
+    fn ends_only_when_nothing_has_asked_for_a_while() {
+        let long = IDLE.as_millis() as u64;
+        assert!(!idle(1000 + long - 1, 1000, 0));
+        assert!(idle(1000 + long, 1000, 0));
+        assert!(!idle(1000 + long, 1000, 1));
+        assert!(!idle(1000, 2000, 0));
     }
 
     #[test]

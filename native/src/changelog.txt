@@ -1,3 +1,6 @@
+4.0.46.0 2026-12-24
+- Using "Open in Looker" in File Explorer's right-click menu no longer holds up Looker's updates.
+
 4.0.45.0 2026-12-23
 - A tab you drop onto a pane shows fully before it finishes growing into place.
 
