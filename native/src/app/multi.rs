@@ -608,6 +608,9 @@ impl App {
         let place = self.tab_place(i);
         let inspected = self.inspected(i);
         self.close_tab(i);
+        if inspected.is_some() {
+            self.leave_inspector();
+        }
         self.new_window_with(Some(place.unwrap_or(Place::Computer)), inspected);
     }
 

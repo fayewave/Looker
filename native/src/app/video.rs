@@ -283,6 +283,11 @@ impl VideoView {
     }
 }
 
+/// A button of the bar: no box until the pointer is on it or it's on (`ui::bar_button`).
+fn quiet(g: &Gfx, r: D2D_RECT_F, kind: ui::Kind, s: &ui::State) -> windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+    ui::bar_button(g, r, if matches!(kind, ui::Kind::Standard | ui::Kind::Toggle(false)) { ui::Kind::Subtle } else { kind }, s)
+}
+
 /// The bar's margin, height and button size for a photo area `area_w` wide: a small one (browse mode's preview)
 /// gets a compact bar on tighter margins. 12: the cards' margin, so the bar's bottom lines up with theirs.
 fn bar_metrics(area_w: f32) -> (f32, f32, f32) {
@@ -1221,7 +1226,7 @@ impl App {
         let cy = y + btn / 2.0;
         let track = rect(tl, cy - SLIDER_H / 2.0, (tr - tl).max(1.0), SLIDER_H);
         let seek = rect(tl - 6.0, bar.top, (tr - tl).max(1.0) + 12.0, h);
-        Some(BarLayout { bar, radius: (h / 2.0).min(10.0), play, times, track, seek, mute, volume, settings, full, stop, motion })
+        Some(BarLayout { bar, radius: ui::R_SMALL + pad, play, times, track, seek, mute, volume, settings, full, stop, motion })
     }
 
     /// Stop: paused, back at the start.
@@ -1301,7 +1306,7 @@ impl App {
                 app.hits.add(id, r);
             }
             let st = app.state(id, true);
-            ui::quiet_frame(g, r, kind, &st)
+            quiet(g, r, kind, &st)
         };
         if let Some(r) = l.motion {
             let fg = button(self, Hit::MotionBadge, r, ui::Kind::Toggle(true));
@@ -1330,7 +1335,7 @@ impl App {
             }
             let open = matches!(self.menu, Some((menus::MenuKind::VideoTime, _)));
             let st = self.state(Hit::VideoTime, true);
-            ui::quiet_frame(g, group, ui::Kind::Toggle(open), &st);
+            quiet(g, group, ui::Kind::Toggle(open), &st);
             g.text_tabular(&wide(&self.time_text(pos)), &g.fonts.caption, elapsed, rgb(raised.text), Align::Right);
             g.text(&wide("/"), &g.fonts.caption, slash, rgb(raised.label), Align::Center);
             g.text_tabular(&wide(&total_text), &g.fonts.caption, total, rgb(raised.label), Align::Left);

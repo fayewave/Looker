@@ -389,7 +389,7 @@ impl App {
             let enabled = i == 2 || n > 0;
             self.hits.add(id, b);
             let st = self.state(id, enabled);
-            let fg = ui::button_frame(g, b, ui::Kind::Subtle, &st);
+            let fg = ui::bar_button(g, b, ui::Kind::Subtle, &st);
             g.text(&[glyph], &g.fonts.icons, b, fg, Align::Center);
         }
         self.hits.add(Hit::DocFindField, field);
@@ -397,7 +397,12 @@ impl App {
         if let Some(f) = self.doc_find.as_mut() {
             f.rect = field;
             let focused = f.focused;
-            f.field.draw(g, field, &raised, focused, hover, None);
+            // The buttons' corner, as they sit in the bar alike.
+            g.fill_round(field, ui::R_SMALL, ui::field_fill(&raised, if focused { 0.0 } else { hover }));
+            if focused {
+                ui::field_line(g, field, ui::R_SMALL);
+            }
+            f.field.draw_text(g, field, &raised, focused, None);
             if f.field.edit.units().is_empty() {
                 let hint = D2D_RECT_F { left: field.left + ui::FIELD_PAD, ..field };
                 g.text(&wide(if sheet { "Find in workbook" } else { "Find in document" }), &g.fonts.body, hint, rgb(raised.label), Align::Left);

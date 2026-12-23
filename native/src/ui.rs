@@ -352,6 +352,12 @@ pub fn button_frame(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLOR
     frame(g, r, CONTROL_R, kind, s)
 }
 
+/// `button_frame` for a button inside a bar of its own: a corner of `R_SMALL`, and the bar's is that plus the room round
+/// its buttons, so the two curves run side by side.
+pub fn bar_button(g: &Gfx, r: D2D_RECT_F, kind: Kind, s: &State) -> D2D1_COLOR_F {
+    frame(g, r, R_SMALL, kind, s)
+}
+
 /// `r` on whole device pixels, so a control's edge stays crisp (a switch at a half pixel blurred over two).
 fn snapped(g: &Gfx, r: D2D_RECT_F) -> D2D_RECT_F {
     let (l, t) = (g.snap(r.left), g.snap(r.top));
@@ -474,7 +480,8 @@ pub fn segment(g: &Gfx, b: D2D_RECT_F, r: D2D_RECT_F, on: bool, s: &State, _acry
     let step = if s.pressed { 2.0 } else { s.hover };
     let i = SEGMENT_INSET;
     let f = D2D_RECT_F { left: r.left, top: b.top + i, right: r.right, bottom: b.bottom - i };
-    let radius = R_SMALL;
+    // The box's corner less the room round the button, so the two curves run side by side.
+    let radius = CONTROL_R - SEGMENT_INSET;
     if on {
         g.fill_round(f, radius, on_fill(t));
     }

@@ -54,6 +54,9 @@ struct Item {
     id: u64,
     /// As it last looked, for closing.
     spec: Option<TabSpec>,
+    /// How much of it showed then, and whether it was the one in front.
+    shown: f32,
+    front: bool,
     /// Its width as a share of a tab's: 0 to 1 opening, back to 0 closing.
     w: Spring,
     /// How far it still is from its place in the row (moved to another slot, or let go of).
@@ -85,6 +88,9 @@ pub(super) struct TabStrip {
     /// How far the dragged tab has caught up with the pointer (0..1), and where it was held last frame.
     pin: Spring,
     held: Option<(u64, f32)>,
+    /// The outline where a dragged tab would land, as last drawn (which, its left edge and share of a tab), and since
+    /// when it's fading out: the tab was let go of or taken off the strip.
+    ghost: Option<(u64, f32, f32, Option<Instant>)>,
     /// A tab just dropped, and how much of it shows yet (`App::land_tab`).
     pub landing: Option<(u64, f32)>,
     /// The dragged tab as last drawn here (its place, while it's off the strip).
@@ -107,6 +113,7 @@ impl Default for TabStrip {
             incoming_was: false,
             pin: Spring::at(0.0, TAB_SPRING * 1.5),
             held: None,
+            ghost: None,
             landing: None,
             drag_rect: None,
             area: None,
@@ -158,7 +165,7 @@ impl TabStrip {
                 }
                 let mut w = Spring::at(if animate { 0.0 } else { 1.0 }, TAB_SPRING);
                 w.set(1.0, now);
-                Item { id, spec: None, w, off: Spring::at(0.0, TAB_SPRING), gone: false, x: f32::NAN, share: 0.0 }
+                Item { id, spec: None, shown: 1.0, front: false, w, off: Spring::at(0.0, TAB_SPRING), gone: false, x: f32::NAN, share: 0.0 }
             })
             .collect();
         if animate {
@@ -185,6 +192,8 @@ impl TabStrip {
     }
 }
 
+/// How long the outline of where a dragged tab would land takes to fade out.
+const GHOST_SECS: f32 = 0.24;
 /// How much of a dragged tab's own place shows while it's off the strip.
 pub(super) const LIFTED: f32 = 0.35;
 /// How long after a change a strip's tabs move to their places; then they're put there.
@@ -398,23 +407,45 @@ impl App {
         let dragging = st.drag.as_ref().is_some_and(|d| d.active);
         // Off the strip, a dragged tab is under the pointer: the one here is only its place, faint.
         let lifted = st.drag.as_ref().filter(|d| d.active && !d.in_band && d.idx < n).map(|d| tabs[d.idx].id);
-        let outline = |g: &Gfx, x: f32, share: f32| {
+        let outline = |g: &Gfx, x: f32, share: f32, k: f32| {
             let gb = rect(x0 + x + 3.5, strip.top + 4.0, tw * share - 7.0, STRIP_H - 4.0);
             if gb.right > gb.left + 2.0 {
-                g.fill_tab(gb, TAB_R, 0.0, gfx::rgba(t.accent, 0.10 * share));
-                g.stroke_tab(D2D_RECT_F { bottom: gb.bottom - 1.0, ..gb }, TAB_R, 0.0, gfx::rgba(t.accent, share));
+                g.fill_tab(gb, TAB_R, 0.0, gfx::rgba(t.accent, 0.10 * k));
+                g.stroke_tab(D2D_RECT_F { bottom: gb.bottom - 1.0, ..gb }, TAB_R, 0.0, gfx::rgba(t.accent, k));
             }
         };
+        // Let go of, the outline fades out where it was (it went at once). A slot nothing dropped into
+        // closes instead (its item's `gone`).
+        let slot_id = dragged_id.or(incoming.map(|_| INCOMING));
+        if let Some(it) = slot_id.and_then(|id| st.items.iter().find(|it| it.id == id)) {
+            st.ghost = Some((it.id, it.x, it.share, None));
+        } else if let Some((id, x, share, since)) = st.ghost {
+            let since = since.unwrap_or(now);
+            let k = 1.0 - now.duration_since(since).as_secs_f32() / GHOST_SECS;
+            let closing = id == INCOMING && st.items.iter().any(|it| it.id == INCOMING);
+            st.ghost = (k > 0.0 && !closing && crate::motion::enabled()).then_some((id, x, share, Some(since)));
+            if st.ghost.is_some() {
+                outline(g, x, share, share * k);
+                moving = true;
+            }
+        }
         // Under the rest: the tabs closing, squeezed away by their neighbours, and the slots a dragged one would take.
         for it in &st.items {
             if it.id == INCOMING || Some(it.id) == dragged_id {
-                outline(g, it.x, it.share);
+                outline(g, it.x, it.share, it.share);
             } else if it.gone && let Some(spec) = &it.spec {
                 let body = rect(x0 + it.x + 3.5, strip.top + 4.0, tw * it.share - 7.0, STRIP_H - 4.0);
                 if body.right > body.left + 2.0 {
-                    g.fill_tab(D2D_RECT_F { bottom: body.bottom - 1.0, ..body }, TAB_R, 0.0, gfx::rgba(t.ink, 0.05 * it.share));
+                    // It fades ahead of its width, from how it last looked.
+                    let k = it.shown * it.share * it.share;
                     g.push_clip(body);
-                    g.push_fade(it.share, 1.0, 0.0, 0.0);
+                    g.push_fade(k, 1.0, 0.0, 0.0);
+                    if it.front {
+                        g.fill_tab(body, TAB_R, 0.0, theme::mix(t.sidebar, t.accent, if kind == StripKind::Explorer { WASH } else { 0.0 }));
+                        g.stroke_tab(body, TAB_R, 0.0, rgb(t.divider));
+                    } else {
+                        g.fill_tab(D2D_RECT_F { bottom: body.bottom - 1.0, ..body }, TAB_R, 0.0, gfx::rgba(t.ink, 0.05));
+                    }
                     tab_face(g, spec, D2D_RECT_F { right: body.left + tw - 7.0, ..body }, closable, t.text);
                     if closable {
                         g.text(&[0xE8BB], &g.fonts.caption_icons, close_box(body.left + tw - 7.0, body).1, rgb(t.label), Align::Center);
@@ -539,8 +570,10 @@ impl App {
         g.pop_clip();
         // How each looked, for when it closes.
         for it in &mut st.items {
-            if let Some(spec) = tabs.iter().find(|s| s.id == it.id) {
-                it.spec = Some(spec.clone());
+            if let Some(k) = tabs.iter().position(|s| s.id == it.id) {
+                it.spec = Some(tabs[k].clone());
+                it.shown = if lifted == Some(it.id) { LIFTED } else { 1.0 };
+                it.front = k == front;
             }
         }
         // The +, after the last tab (easing along as tabs come and go).

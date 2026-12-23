@@ -1251,7 +1251,8 @@ impl App {
             let hot = vi == p.cursor;
             // The keys' row: a menu's ghost wash (the controls audit, 2026-12-14: no solid accent rows).
             if hot {
-                g.fill_round(row, ui::CONTROL_R, ui::ghost_fill(raised, 1.0));
+                // The card's corner less the room round the rows.
+                g.fill_round(row, ui::MODAL_R - INSET, ui::ghost_fill(raised, 1.0));
             }
             let on_accent = false;
             let fg = if on_accent { rgb(raised.on_accent) } else { rgb(raised.text) };

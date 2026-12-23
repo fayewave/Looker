@@ -397,7 +397,7 @@ pub struct Gfx {
     /// this frame lays them (`lay_kept`).
     kept: std::cell::RefCell<Vec<(u64, (ID3D11Texture2D, ID2D1Bitmap1, (u32, u32, i32, u32)))>>,
     keep_request: std::cell::Cell<Option<u64>>,
-    laid: std::cell::RefCell<Vec<(u64, D2D_RECT_F, (f32, f32), D2D_RECT_F)>>,
+    laid: std::cell::RefCell<Vec<(u64, D2D_RECT_F, (f32, f32), D2D_RECT_F, f32)>>,
     /// `frost`'s copy of what's under a floating bar (grown as larger ones are asked for), and whether it failed.
     frost_copy: std::cell::RefCell<Option<FrostCopy>>,
     frost_failed: std::cell::Cell<bool>,
@@ -1196,9 +1196,10 @@ impl Gfx {
         self.keep_request.set(Some(key));
     }
 
-    /// This frame shows `from` of picture `key` with its corner at `to`, inside `clip` only, in place of what's there.
-    pub fn lay_kept(&self, key: u64, from: D2D_RECT_F, to: (f32, f32), clip: D2D_RECT_F) {
-        self.laid.borrow_mut().push((key, from, to, clip));
+    /// This frame shows `from` of picture `key` with its corner at `to`, inside `clip` only, in place of what's there: all of it
+    /// at `fade` 1, less and less of it down to 0.
+    pub fn lay_kept(&self, key: u64, from: D2D_RECT_F, to: (f32, f32), clip: D2D_RECT_F, fade: f32) {
+        self.laid.borrow_mut().push((key, from, to, clip, fade));
     }
 
     /// At the end of a frame, once it's all in the swap chain's buffer.
@@ -1213,15 +1214,30 @@ impl Gfx {
             let mut prev = windows_numerics::Matrix3x2::identity();
             dc.GetTransform(&mut prev);
             dc.SetTransform(&windows_numerics::Matrix3x2::identity());
-            for (key, from, to, clip) in &laid {
+            for (key, from, to, clip, fade) in &laid {
                 let Some((_, (_, bmp, dims))) = kept.iter().find(|k| k.0 == *key) else { continue };
                 if (dims.0, dims.1, dims.3) != (self.size.0, self.size.1, self.dpi.to_bits()) || clip.right <= clip.left || clip.bottom <= clip.top {
                     continue;
                 }
                 let at = windows_numerics::Vector2 { X: self.snap(to.0), Y: self.snap(to.1) };
                 dc.PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
-                // Replacing: it has the frame's own see-through in it.
-                dc.DrawImage(bmp, Some(&at), Some(from), D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_BOUNDED_SOURCE_COPY);
+                // Replacing: it has the frame's own see-through in it. Part faded: that share of what's there taken away,
+                // see-through and all, and the same share of it added.
+                let thin = (*fade < 1.0).then(|| {
+                    let flood = dc.CreateEffect(&CLSID_D2D1Flood)?;
+                    let v: Vec<u8> = [0.0, 0.0, 0.0, fade.max(0.0)].iter().flat_map(|f: &f32| f.to_le_bytes()).collect();
+                    flood.SetValue(D2D1_FLOOD_PROP_COLOR.0 as u32, D2D1_PROPERTY_TYPE_VECTOR4, &v)?;
+                    flood.GetOutput()
+                });
+                if let Some(Ok(thin)) = thin {
+                    dc.DrawImage(&thin, None, None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_DESTINATION_OUT);
+                    let dest = D2D_RECT_F { left: at.X, top: at.Y, right: at.X + from.right - from.left, bottom: at.Y + from.bottom - from.top };
+                    dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
+                    dc.DrawBitmap(bmp, Some(&dest), fade.max(0.0), D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, Some(from), None);
+                    dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+                } else {
+                    dc.DrawImage(bmp, Some(&at), Some(from), D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_BOUNDED_SOURCE_COPY);
+                }
                 dc.PopAxisAlignedClip();
             }
             dc.SetTransform(&prev);

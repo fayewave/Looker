@@ -327,6 +327,8 @@ struct Fold {
     key: u64,
     at: D2D_RECT_F,
     shown: D2D_RECT_F,
+    /// How much of it shows through: it fades as it goes.
+    fade: f32,
 }
 
 /// Lays `node` out in `r`. `cut(pane)`: how far down that pane's list may go (its preview's band under it). `now`: None
@@ -372,7 +374,7 @@ fn lay_out(node: &mut Node, r: D2D_RECT_F, cut: &dyn Fn(u64) -> f32, now: Option
                     if closing {
                         // Emptied, folding away: the picture of it as it was.
                         if let Node::Leaf(key) = child {
-                            folds.push(Fold { key: *key, at: full[i], shown: shown[i] });
+                            folds.push(Fold { key: *key, at: full[i], shown: shown[i], fade: k });
                         }
                         continue;
                     }
@@ -889,10 +891,10 @@ impl App {
             let to = (f.at.left, f.at.top);
             if self.chrome() && f.shown.top < TITLE_H && f.shown.right > caps {
                 let row = TITLE_H.min(f.shown.bottom);
-                g.lay_kept(f.key, room, to, D2D_RECT_F { bottom: row, right: caps, ..f.shown });
-                g.lay_kept(f.key, room, to, D2D_RECT_F { top: row, ..f.shown });
+                g.lay_kept(f.key, room, to, D2D_RECT_F { bottom: row, right: caps, ..f.shown }, f.fade);
+                g.lay_kept(f.key, room, to, D2D_RECT_F { top: row, ..f.shown }, f.fade);
             } else {
-                g.lay_kept(f.key, room, to, f.shown);
+                g.lay_kept(f.key, room, to, f.shown, f.fade);
             }
         }
         let live_key = self.explorer.pane_key();
@@ -1071,7 +1073,11 @@ impl App {
             if from == self.explorer.active_tab {
                 self.park_tab();
             }
-            self.take_tab(from)
+            let t = self.take_tab(from);
+            if inspected.is_some() {
+                self.leave_inspector();
+            }
+            t
         } else if target == live {
             TabState { place: self.tab_place(from), layout: self.explorer.look.layout, ..TabState::default() }
         } else {
@@ -1133,7 +1139,11 @@ impl App {
             self.explorer.active_tab = 0;
             self.explorer.tabs.remove(0)
         } else {
-            self.take_tab(from)
+            let t = self.take_tab(from);
+            if inspected.is_some() {
+                self.leave_inspector();
+            }
+            t
         };
         self.focus_key(key);
         if alone {

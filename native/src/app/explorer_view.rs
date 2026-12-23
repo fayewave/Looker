@@ -76,6 +76,8 @@ pub(super) fn filter_text_rect(fr: D2D_RECT_F) -> D2D_RECT_F {
 /// The floating bar under the list (it was a strip joined to the list's bottom): the filter
 /// box and the counts in a rounded bar of their own, `BAR_PAD` round the box, `BAR_MARGIN` off the card's edges.
 pub(super) const BAR_PAD: f32 = 5.0;
+/// Their corners: their buttons' own and the room round those, so the two curves run side by side.
+const BAR_R: f32 = ui::R_SMALL + BAR_PAD;
 const BAR_MARGIN: f32 = 8.0;
 const BAR_H: f32 = FILTER_H + 2.0 * BAR_PAD;
 /// The Inspector's floating bar beside the counts': its button, and the arrow that picks its side.
@@ -686,7 +688,7 @@ impl App {
         if button_w > NAV {
             self.hits.add(Hit::ExplorerPreview, r);
             let st = self.state(Hit::ExplorerPreview, true);
-            let fg = ui::button_frame(g, r, if shown { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
+            let fg = ui::bar_button(g, r, if shown { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
             g.text(&[glyph], &g.fonts.body_icons, rect(r.left + 6.0, y, 18.0, NAV), fg, Align::Center);
             g.text(&wide("Inspector"), &g.fonts.body, rect(r.left + 28.0, y, r.right - r.left - 28.0, NAV), fg, Align::Left);
         } else {
@@ -696,7 +698,7 @@ impl App {
         self.hits.add(Hit::InspectorSide, r);
         let st = self.state(Hit::InspectorSide, true);
         let open = matches!(self.menu, Some((menus::MenuKind::InspectorSide, _))) && !self.drawing_other;
-        let fg = ui::button_frame(g, r, if open { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
+        let fg = ui::bar_button(g, r, if open { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
         g.text(&[0xE70E], &g.fonts.caption_icons, r, fg, Align::Center);
     }
 
@@ -707,15 +709,15 @@ impl App {
         let t = theme::t();
         self.hits.add(Hit::ExplorerCard, bar);
         let frost = g.frost(bar, FROST_BLUR);
-        ui::shadow(g, bar, 9.0);
+        ui::shadow(g, bar, BAR_R);
         match &frost {
             Some(b) => {
-                g.fill_round_brush_copy(bar, 9.0, b);
-                g.fill_round(bar, 9.0, gfx::rgba(t.pane, FROST_TINT));
+                g.fill_round_brush_copy(bar, BAR_R, b);
+                g.fill_round(bar, BAR_R, gfx::rgba(t.pane, FROST_TINT));
             }
-            None => ui::surface(g, bar, 9.0, rgb(t.pane), theme::glass_pane()),
+            None => ui::surface(g, bar, BAR_R, rgb(t.pane), theme::glass_pane()),
         }
-        g.copy_blend(|| ui::stroke(g, bar, 9.0, ui::glass_line(t.divider)));
+        g.copy_blend(|| ui::stroke(g, bar, BAR_R, ui::glass_line(t.divider)));
     }
 
     /// Tab `k`'s title and icon (its strip, and the tab dragged).
@@ -740,7 +742,7 @@ impl App {
     pub(super) fn nav_button(&mut self, g: &Gfx, r: D2D_RECT_F, id: Hit, glyph: u16, enabled: bool, on: bool) {
         self.hits.add(id, r);
         let st = self.state(id, enabled);
-        let fg = ui::button_frame(g, r, if on { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
+        let fg = ui::bar_button(g, r, if on { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
         // The breadcrumb row's look one size: Lucide's refresh fills its box more than its arrows do, so
         // at one font size it's a quarter larger (at 14, 13.4 DIPs across against 10.7). A step up from 16 and 12 (the author, later that
         // day: "a tad larger").
@@ -756,7 +758,7 @@ impl App {
     fn drop_button(&mut self, g: &Gfx, r: D2D_RECT_F, id: Hit, glyph: u16, label: &str, enabled: bool, open: bool) {
         self.hits.add(id, r);
         let st = self.state(id, enabled);
-        let fg = ui::button_frame(g, r, if open { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
+        let fg = ui::bar_button(g, r, if open { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
         g.text(&[glyph], &g.fonts.body_icons, rect(r.left + 6.0, r.top, 18.0, NAV), fg, Align::Center);
         if !label.is_empty() {
             g.text(&wide(label), &g.fonts.body, rect(r.left + 28.0, r.top, r.right - r.left - 28.0 - CMD_ARROW, NAV), fg, Align::Left);
@@ -927,7 +929,7 @@ impl App {
                 } else if names {
                     self.hits.add(id, r);
                     let st = self.state(id, enabled);
-                    let fg = ui::button_frame(g, r, ui::Kind::Subtle, &st);
+                    let fg = ui::bar_button(g, r, ui::Kind::Subtle, &st);
                     g.text(&[glyph], &g.fonts.body_icons, rect(r.left + 6.0, r.top, 18.0, NAV), fg, Align::Center);
                     g.text(&wide(CMD_NAMES[i]), &g.fonts.body, rect(r.left + 28.0, r.top, w - 28.0, NAV), fg, Align::Left);
                 } else {
@@ -959,9 +961,9 @@ impl App {
     fn command_surface(&mut self, g: &Gfx, bar: D2D_RECT_F) {
         let t = theme::t();
         self.hits.add(Hit::ExplorerCard, bar);
-        ui::shadow_faded(g, bar, 9.0, cmd_row_shadow());
-        ui::surface(g, bar, 9.0, rgb(t.pane), theme::glass_pane());
-        g.copy_blend(|| ui::stroke(g, bar, 9.0, ui::glass_line(t.divider)));
+        ui::shadow_faded(g, bar, BAR_R, cmd_row_shadow());
+        ui::surface(g, bar, BAR_R, rgb(t.pane), theme::glass_pane());
+        g.copy_blend(|| ui::stroke(g, bar, BAR_R, ui::glass_line(t.divider)));
     }
 
     /// Crumbs from `x0` to `x1`: ancestors are links, the last one (where you are) is plain; clicking it edits
@@ -1674,7 +1676,7 @@ impl App {
     /// the logo when no button shows). Folded, it's one of the strip's icons at its foot, with no box.
     fn draw_side_settings(&mut self, g: &Gfx, bar: D2D_RECT_F, open: f32) {
         let t = theme::t();
-        let radius = ui::CONTROL_R + (9.0 - ui::CONTROL_R) * open;
+        let radius = ui::CONTROL_R + (BAR_R - ui::CONTROL_R) * open;
         self.hits.add(Hit::SideSettings, bar);
         if open >= 1.0 {
             let frost = g.frost(bar, FROST_BLUR);
@@ -1728,12 +1730,12 @@ impl App {
         let active = self.fades.get(Hit::FilterActive, has_text && !focused);
         // The command bar's own surface, shadow and edge beside it; the accent ring with the keys,
         // fainter while it filters without them, and a ghost wash under the pointer.
-        ui::shadow_faded(g, fr, 9.0, cmd_row_shadow());
-        ui::surface(g, fr, 9.0, rgb(t.pane), theme::glass_pane());
-        g.copy_blend(|| ui::stroke(g, fr, 9.0, ui::glass_line(t.divider)));
+        ui::shadow_faded(g, fr, BAR_R, cmd_row_shadow());
+        ui::surface(g, fr, BAR_R, rgb(t.pane), theme::glass_pane());
+        g.copy_blend(|| ui::stroke(g, fr, BAR_R, ui::glass_line(t.divider)));
         let wash = hover * (1.0 - lit) * 0.5;
         if wash > 0.0 {
-            g.fill_round(fr, 9.0, ui::ghost_fill(t, wash));
+            g.fill_round(fr, BAR_R, ui::ghost_fill(t, wash));
         }
         // Typing in the list started it: the ring flies in from bigger instead of fading in where it is, leading the
         // eye to the box. Always centred on the box: it's drawn with the overlays in a window of its
@@ -1756,7 +1758,7 @@ impl App {
                 let k = 1.0 - crate::motion::ease_out_soft(p);
                 let (gx, gy) = (FILTER_FLY_GROW.0 * k, FILTER_FLY_GROW.1 * k);
                 // Its corners rounder as it grows.
-                (D2D_RECT_F { left: fr.left - gx, top: fr.top - gy, right: fr.right + gx, bottom: fr.bottom + gy }, 9.0 + gy * 0.5)
+                (D2D_RECT_F { left: fr.left - gx, top: fr.top - gy, right: fr.right + gx, bottom: fr.bottom + gy }, BAR_R + gy * 0.5)
             };
             let (ring, radius) = at(p);
             let (tail, tail_radius) = at(tail_p);
@@ -1769,9 +1771,9 @@ impl App {
             let q = ((s - from) / (FILTER_FLY + FILTER_TRAIL_LAG - from)).clamp(0.0, 1.0);
             let settle = 1.0 - q * q * (3.0 - 2.0 * q);
             self.filter_ring = Some(super::FilterRing { ring, lit: (p / 0.08).min(1.0) * settle, radius, start, tail, tail_radius });
-            ui::field_ring(g, fr, 9.0, lit.max(active * 0.6));
+            ui::field_ring(g, fr, BAR_R, lit.max(active * 0.6));
         } else {
-            ui::field_ring(g, fr, 9.0, lit.max(active * 0.6));
+            ui::field_ring(g, fr, BAR_R, lit.max(active * 0.6));
         }
         let h = fr.bottom - fr.top;
         if k > 0.005 {
@@ -1818,7 +1820,7 @@ impl App {
             let open = matches!(self.menu, Some((super::menus::MenuKind::FilterMenu, _)));
             // On while one of its filters is, as the toolbar's lit Filter.
             let kind = if filtering { ui::Kind::Toggle(true) } else { ui::Kind::Subtle };
-            let ffg = ui::button_frame(g, funnel, kind, &ui::State { pressed: open || fst.pressed, ..fst });
+            let ffg = ui::bar_button(g, funnel, kind, &ui::State { pressed: open || fst.pressed, ..fst });
             let fcol = if filtering || fst.hover > 0.0 { ffg } else { rgb(t.label) };
             g.text(&[0xE71C], &g.fonts.body_icons, funnel, fcol, Align::Center);
             g.pop_clip();

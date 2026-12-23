@@ -1,3 +1,9 @@
+4.0.36.0 2026-12-23
+- A tab or pane fades out as it closes or moves away.
+- When you drag a tab along the tab bar, the outline of where it will land fades out after you let go.
+- Moving a tab that has the Inspector open takes the Inspector with it, so the tabs you leave behind no longer show one.
+- The highlight on a button now follows the rounded corners of the bar it sits in.
+
 4.0.35.0 2026-12-23
 - Press Esc while dragging a tab to cancel. The tab goes back to where it was.
 - A tab you let go of appears in its new place straight away, and the card under the pointer fades out instead of flying there.

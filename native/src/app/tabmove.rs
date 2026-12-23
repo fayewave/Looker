@@ -59,16 +59,23 @@ fn window_at(me: HWND, p: POINT) -> Option<HWND> {
 }
 
 impl App {
-    /// The Inspector tab `from` takes with it as it moves (None: it's closed). What it shows is the front tab's.
+    /// The Inspector tab `from` takes with it as it moves (None: it's closed, or another tab's in front: it's that one's).
     pub(super) fn inspected(&self, from: usize) -> Option<Inspected> {
-        if self.view_only || self.preview_closed() {
+        if self.view_only || self.preview_closed() || from != self.explorer.active_tab {
             return None;
         }
         let shown = || match &self.placeholder {
             Some(p) => Some((p.path.clone(), true)),
             None => self.current_path().map(|p| (p.to_path_buf(), false)),
         };
-        Some(Inspected { panels: crate::settings::Panels::of(&self.settings), file: if from == self.explorer.active_tab { shown() } else { None } })
+        Some(Inspected { panels: crate::settings::Panels::of(&self.settings), file: shown() })
+    }
+
+    /// A tab left with the Inspector: it closes here, for the tabs that stay (they had it too).
+    pub(super) fn leave_inspector(&mut self) {
+        if !self.preview_closed() {
+            self.toggle_preview();
+        }
     }
 
     /// The Inspector open where its tab landed: at once, with what it showed (`shows`: it has it already). One that was
@@ -138,6 +145,8 @@ impl App {
         let place = self.tab_place(idx).unwrap_or(Place::Computer);
         let inspected = self.inspected(idx);
         let last = self.explorer.tabs.len() < 2 && self.dual.is_none();
+        // (A pane its only tab leaves goes with its Inspector.)
+        let left = self.explorer.tabs.len() > 1 && inspected.is_some();
         // The strip's own drag ends here (nothing moves within it).
         self.explorer.strip.drag = None;
         self.tab_drop.target = None;
@@ -158,11 +167,17 @@ impl App {
                     }
                 } else {
                     self.close_tab(idx);
+                    if left {
+                        self.leave_inspector();
+                    }
                 }
             }
             // Its own window, unless it's the only tab (then the window stays where it is: drag it by the strip).
             None if !last => {
                 self.close_tab(idx);
+                if left {
+                    self.leave_inspector();
+                }
                 let s = self.scale();
                 let at = POINT { x: p.x - (grab * s).round() as i32 - (super::explorer_view::RAIL_W * s) as i32, y: p.y - (TITLE_H * s / 2.0) as i32 };
                 self.new_window_at(place, at, inspected);
