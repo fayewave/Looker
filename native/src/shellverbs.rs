@@ -163,6 +163,69 @@ fn icon_kind(location: &str, index: i32) -> Option<crate::shell_icons::Kind> {
     Some(Kind::Location(location.to_string(), index))
 }
 
+/// The icon `exe` (or a packaged app's id) gives files of this type, as registered: what Windows shows for them when the
+/// app is the type's default. None when it registered none, or isn't registered for the type.
+pub fn type_icon(ext: &str, exe: &str) -> Option<crate::shell_icons::Kind> {
+    use windows::Win32::UI::Shell::{ASSOCSTR_APPID, ASSOCSTR_DEFAULTICON, ASSOCSTR_EXECUTABLE};
+    let packaged = is_package_id(exe);
+    let progid = progids(ext).into_iter().find(|p| {
+        assoc_string(if packaged { ASSOCSTR_APPID } else { ASSOCSTR_EXECUTABLE }, p).is_some_and(|found| found.eq_ignore_ascii_case(exe))
+    })?;
+    let at = assoc_string(ASSOCSTR_DEFAULTICON, &progid)?;
+    if at.starts_with('@') {
+        return icon_kind(&at, 0);
+    }
+    let (file, index) = split_icon(&at);
+    // "%1": each file's own.
+    if file.is_empty() || file.contains('%') { None } else { icon_kind(file, index) }
+}
+
+/// `"C:\App\app.exe",-3` as its file and index.
+fn split_icon(at: &str) -> (&str, i32) {
+    let (file, index) = at.rsplit_once(',').and_then(|(f, i)| Some((f, i.trim().parse().ok()?))).unwrap_or((at, 0));
+    (file.trim().trim_matches('"'), index)
+}
+
+fn assoc_string(what: windows::Win32::UI::Shell::ASSOCSTR, of: &str) -> Option<String> {
+    use windows::Win32::UI::Shell::{ASSOCF_INIT_IGNOREUNKNOWN, ASSOCF_NOTRUNCATE, AssocQueryStringW};
+    let mut buf = [0u16; 1024];
+    let mut n = buf.len() as u32;
+    unsafe { AssocQueryStringW(ASSOCF_INIT_IGNOREUNKNOWN | ASSOCF_NOTRUNCATE, what, &HSTRING::from(of), PCWSTR::null(), Some(PWSTR(buf.as_mut_ptr())), &mut n) }.ok().ok()?;
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..len])).filter(|s| !s.trim().is_empty())
+}
+
+/// The names apps registered a type under (`VLC.mp3`), for everyone and for this user.
+fn progids(ext: &str) -> Vec<String> {
+    use windows::Win32::System::Registry::{HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, KEY_READ, RegCloseKey, RegEnumValueW, RegOpenKeyExW};
+    let mut out: Vec<String> = Vec::new();
+    let keys = [
+        (HKEY_CLASSES_ROOT, format!(".{ext}\\OpenWithProgids")),
+        (HKEY_CURRENT_USER, format!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.{ext}\\OpenWithProgids")),
+    ];
+    for (root, path) in keys {
+        let mut key = HKEY::default();
+        unsafe {
+            if RegOpenKeyExW(root, &HSTRING::from(path), Some(0), KEY_READ, &mut key).is_err() {
+                continue;
+            }
+            for i in 0.. {
+                let mut name = [0u16; 512];
+                let mut len = name.len() as u32;
+                if RegEnumValueW(key, i, Some(PWSTR(name.as_mut_ptr())), &mut len, None, None, None, None).is_err() {
+                    break;
+                }
+                let name = String::from_utf16_lossy(&name[..len as usize]);
+                if !name.is_empty() && !out.contains(&name) {
+                    out.push(name);
+                }
+            }
+            let _ = RegCloseKey(key);
+        }
+    }
+    out
+}
+
 /// Looker itself, packaged (its family name in the handler's name) or a dev build's exe.
 fn is_looker(exe: &str, name: &str) -> bool {
     let exe = exe.to_lowercase();
@@ -247,12 +310,7 @@ pub fn apps_known(ext: &str) -> Option<Arc<Vec<App>>> {
 
 /// The app Windows opens a type with, by name; None when it has none.
 pub fn windows_app(ext: &str) -> Option<String> {
-    use windows::Win32::UI::Shell::{ASSOCF_INIT_IGNOREUNKNOWN, ASSOCF_NOTRUNCATE, ASSOCSTR_FRIENDLYAPPNAME, AssocQueryStringW};
-    let mut buf = [0u16; 1024];
-    let mut n = buf.len() as u32;
-    unsafe { AssocQueryStringW(ASSOCF_INIT_IGNOREUNKNOWN | ASSOCF_NOTRUNCATE, ASSOCSTR_FRIENDLYAPPNAME, &HSTRING::from(format!(".{ext}")), PCWSTR::null(), Some(PWSTR(buf.as_mut_ptr())), &mut n) }.ok().ok()?;
-    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    Some(String::from_utf16_lossy(&buf[..len])).filter(|s| !s.trim().is_empty())
+    assoc_string(windows::Win32::UI::Shell::ASSOCSTR_FRIENDLYAPPNAME, &format!(".{ext}"))
 }
 
 static INSTALLED: Mutex<Option<(Instant, Arc<Vec<App>>)>> = Mutex::new(None);
@@ -469,6 +527,13 @@ mod tests {
     use super::*;
 
     /// Which types a double-click would open in Looker (read-only: asks Windows' associations).
+    #[test]
+    fn splits_icon_locations() {
+        assert_eq!(split_icon(r#""C:\A b\v.exe",0"#), (r"C:\A b\v.exe", 0));
+        assert_eq!(split_icon(r"C:\a,b\v.dll,-12"), (r"C:\a,b\v.dll", -12));
+        assert_eq!(split_icon(r"C:\v.ico"), (r"C:\v.ico", 0));
+    }
+
     #[test]
     #[ignore]
     fn reports_default_apps() {

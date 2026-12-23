@@ -136,14 +136,17 @@ pub(super) fn file_icon(r: &explorer::Row) -> shell_icons::Kind {
 }
 
 /// `file_icon` for a path: its own icon if its type carries one and it can be read (`far`: in the cloud only, or on
-/// a phone), else its type's. Every archive but comic books takes Windows' zip icon, the zipped folder
+/// a phone), else its type's: from what Settings > Default apps opens the type with, or Windows'. On
+/// Windows' default, every archive but comic books takes Windows' zip icon, the zipped folder
 /// (7z, RAR and the rest too, whose own icon is often a blank page).
 pub(super) fn file_icon_of(path: &Path, far: bool) -> shell_icons::Kind {
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    if plain_archive(path) {
-        shell_icons::Kind::Extension("zip".into())
-    } else if OWN_ICON.contains(&ext.as_str()) && !far {
+    if OWN_ICON.contains(&ext.as_str()) && !far {
         shell_icons::Kind::Path(path.to_path_buf())
+    } else if let Some(k) = crate::filetypes::icon(&ext) {
+        k
+    } else if plain_archive(path) {
+        shell_icons::Kind::Extension("zip".into())
     } else {
         shell_icons::Kind::Extension(ext)
     }

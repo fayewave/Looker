@@ -1,3 +1,6 @@
+4.0.12.0 2026-12-23
+- Files in the explorer show the icon of the app you've chosen for them in Settings > Default apps, and it changes as soon as you pick another app.
+
 4.0.11.0 2026-12-23
 - Hiding the interface shows a short message that says how to bring it back.
 - The icons along the top of photo and video windows look the same size as each other now.

@@ -1367,6 +1367,7 @@ pub fn last_saved() -> Option<Settings> {
 pub fn load() -> Settings {
     let s = load_file();
     crate::keys::set(&s.keybinds);
+    crate::filetypes::publish(&s.open_with);
     if let Ok(mut l) = LAST.lock() {
         *l = Some(s.clone());
     }
@@ -1505,6 +1506,7 @@ pub fn save(s: &Settings) {
         *l = Some(out.clone());
     }
     crate::keys::set(&out.keybinds);
+    crate::filetypes::publish(&out.open_with);
     if let Some(f) = file() {
         write_soon(f, out.clone());
     }

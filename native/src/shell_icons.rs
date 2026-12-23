@@ -50,8 +50,22 @@ pub enum Kind {
     Location(String, i32),
     /// A picture file (a packaged app's PNG logo), read through WIC and scaled to fit.
     Picture(PathBuf),
+    /// A type set to open in Looker (Settings > Default apps), by extension: Looker's own icon for it.
+    LookerType(String),
+    /// A type set to open in an app (Settings > Default apps): the app's icon for it, as Windows shows once the app is
+    /// the type's default, else the app's own.
+    AppType(Arc<AppType>),
     /// An icon handed over ready-made (a shell menu item's bitmap, `give`), by a hash of its pixels.
     Given(u64),
+}
+
+#[derive(PartialEq, Eq, Hash, Debug)]
+pub struct AppType {
+    /// Lower case, no dot.
+    pub ext: String,
+    /// The app's exe, or a packaged app's id.
+    pub exe: String,
+    pub icon: Option<Kind>,
 }
 
 pub struct Icon {
@@ -251,8 +265,7 @@ fn worker() {
                 st = sh.cv.wait(st).unwrap();
             }
         };
-        // In the icon host (other apps' icon handlers load there: decodehost.rs), here when there's none.
-        let icon = crate::decodehost::icon(&key.0, key.1).unwrap_or_else(|| fetch_here(&key.0, key.1)).map(|i| {
+        let icon = fetch(&key.0, key.1).map(|i| {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             (i.w, i.h, &i.bgra).hash(&mut h);
@@ -297,6 +310,22 @@ fn worker() {
     }
 }
 
+/// The worker's lookup: in the icon host (other apps' icon handlers load there: decodehost.rs), here when there's none.
+fn fetch(kind: &Kind, px: u32) -> Option<Icon> {
+    let ask = |k: &Kind| crate::decodehost::icon(k, px).unwrap_or_else(|| fetch_here(k, px));
+    match kind {
+        Kind::LookerType(ext) => match crate::file_icons::icon(ext, px) {
+            Some(i) => Some(Icon { w: i.w, h: i.h, bgra: i.bgra.clone() }),
+            None => ask(&Kind::Extension(ext.clone())),
+        },
+        Kind::AppType(a) => crate::shellverbs::type_icon(&a.ext, &a.exe)
+            .and_then(|k| ask(&k))
+            .or_else(|| a.icon.as_ref().and_then(&ask))
+            .or_else(|| ask(&Kind::Extension(a.ext.clone()))),
+        _ => ask(kind),
+    }
+}
+
 thread_local! {
     static LISTS: std::cell::OnceCell<Lists> = const { std::cell::OnceCell::new() };
     /// Each image list index extracted once per list, whatever asked for it.
@@ -307,9 +336,9 @@ thread_local! {
 /// work, or the worker's when there's no host.
 pub fn fetch_here(kind: &Kind, px: u32) -> Option<Icon> {
     if let Kind::Picture(p) = kind {
-        return unsafe { picture(p, px) };
+        return unsafe { picture(drawn_for(p, px).as_deref().unwrap_or(p), px) };
     }
-    if matches!(kind, Kind::Given(_)) {
+    if matches!(kind, Kind::Given(_) | Kind::LookerType(_) | Kind::AppType(_)) {
         return None;
     }
     LISTS.with(|lists| {
@@ -365,10 +394,23 @@ fn icon_index(kind: &Kind) -> Option<i32> {
                 let i = Shell_GetCachedImageIndexW(&windows::core::HSTRING::from(file.as_str()), *index, 0);
                 return (i >= 0).then_some(i);
             }
-            Kind::Picture(_) | Kind::Given(_) => return None,
+            Kind::Picture(_) | Kind::Given(_) | Kind::LookerType(_) | Kind::AppType(_) => return None,
         };
         (ok != 0).then_some(sfi.iIcon)
     }
+}
+
+/// A packaged app's logo comes as one of several drawings (`txtfile.targetsize-256.png`): the one made for `px`, or the
+/// next larger, as fine lines are lost when the largest is scaled down.
+fn drawn_for(path: &std::path::Path, px: u32) -> Option<PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    let at = name.find(".targetsize-")? + ".targetsize-".len();
+    let rest = name[at..].trim_start_matches(|c: char| c.is_ascii_digit());
+    [16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256]
+        .into_iter()
+        .filter(|&s| s >= px)
+        .map(|s| path.with_file_name(format!("{}{s}{rest}", &name[..at])))
+        .find(|p| p.is_file())
 }
 
 /// A picture file as an icon at most `px` across, aspect kept, premultiplied BGRA.
@@ -514,6 +556,22 @@ mod tests {
         // A shell item by parsing name (This PC's CLSID) has its own icon.
         let pc = icon_index(&Kind::Shell("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}".into()));
         assert!(pc.is_some() && pc != icon_index(&Kind::Folder));
+    }
+
+    #[test]
+    fn picks_the_drawing_for_the_size() {
+        let dir = std::env::temp_dir().join(format!("looker-drawn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for s in [16, 32, 256] {
+            std::fs::write(dir.join(format!("a.targetsize-{s}_altform-unplated.png")), "").unwrap();
+        }
+        let big = dir.join("a.targetsize-256_altform-unplated.png");
+        let pick = |px| drawn_for(&big, px).map(|p| p.file_name().unwrap().to_string_lossy().into_owned());
+        assert_eq!(pick(16).as_deref(), Some("a.targetsize-16_altform-unplated.png"));
+        assert_eq!(pick(20).as_deref(), Some("a.targetsize-32_altform-unplated.png"));
+        assert_eq!(pick(300), None);
+        assert_eq!(drawn_for(&dir.join("a.png"), 16), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -554,8 +554,7 @@ impl App {
             } else if e.dir {
                 super::explorer_view::shell_icon(g, &crate::shell_icons::Kind::Folder, ib, 1.0, lit.then_some(t.on_accent));
             } else {
-                let ext = Path::new(e.name()).extension().and_then(|x| x.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
-                if !super::explorer_view::shell_icon_at(g, &crate::shell_icons::Kind::Extension(ext), ib, dip, fade.max(0.8), lit.then_some(t.on_accent)) {
+                if !super::explorer_view::shell_icon_at(g, &super::explorer_view::file_icon_of(Path::new(e.name()), true), ib, dip, fade.max(0.8), lit.then_some(t.on_accent)) {
                     g.text(&[0xE7C3], &g.fonts.body_icons, ib, ink(t.icon), Align::Center);
                 }
             }

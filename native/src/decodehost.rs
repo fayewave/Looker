@@ -1449,7 +1449,8 @@ pub(crate) mod wire {
                     self.u8(6);
                     self.path(p);
                 }
-                K::Given(_) => self.u8(7),
+                // Never asked of the host.
+                K::Given(_) | K::LookerType(_) | K::AppType(_) => self.u8(7),
             }
         }
         fn colour(&mut self, c: &Colour) {

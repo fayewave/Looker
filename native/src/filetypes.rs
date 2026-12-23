@@ -2,8 +2,12 @@
 //! app, or an app of the user's choosing. By kind (Images, Audio...), any type set apart from its kind, and types Looker
 //! can't show that were added by hand. Only files opened from Looker are affected.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use crate::format::{EXTENSIONS, Format, from_extension};
-use crate::shell_icons::Kind as Icon;
+use crate::shell_icons::{AppType, Kind as Icon};
 use crate::shellverbs::App;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -228,6 +232,37 @@ impl Choices {
     }
 }
 
+thread_local! {
+    /// The choices the explorer's icons follow, and the icon of each type asked for (every window is on one thread).
+    static ICONS: RefCell<(Choices, HashMap<String, Option<Icon>>)> = RefCell::new((Choices::existing(), HashMap::new()));
+}
+
+/// The settings were read or saved: icons follow these choices from now on.
+pub fn publish(c: &Choices) {
+    ICONS.with_borrow_mut(|i| {
+        if i.0 != *c {
+            *i = (c.clone(), HashMap::new());
+        }
+    });
+}
+
+/// The icon a type (lower case, no dot) takes from what it's set to open with. None on Windows' default app: Windows'
+/// icon for it.
+pub fn icon(ext: &str) -> Option<Icon> {
+    ICONS.with_borrow_mut(|(choices, icons)| {
+        if let Some(i) = icons.get(ext) {
+            return i.clone();
+        }
+        let i = match choices.of(ext) {
+            Opener::Windows => None,
+            Opener::Looker => Some(Icon::LookerType(ext.to_string())),
+            Opener::App(a) => Some(Icon::AppType(Arc::new(AppType { ext: ext.to_string(), exe: a.exe.clone(), icon: a.icon.clone() }))),
+        };
+        icons.insert(ext.to_string(), i.clone());
+        i
+    })
+}
+
 /// A typed extension as it's kept: lower case, without its dot. None when it isn't one.
 pub fn clean(typed: &str) -> Option<String> {
     let t = typed.trim().trim_start_matches('*').trim_start_matches('.').to_lowercase();
@@ -328,6 +363,21 @@ mod tests {
         c.follow(i("wav"));
         assert_eq!(*c.of("wav"), Opener::Looker);
         assert!(c.types.is_empty());
+    }
+
+    #[test]
+    fn icons_follow_the_choices() {
+        let mut c = Choices::existing();
+        publish(&c);
+        assert_eq!(icon("mp3"), None);
+        c.set(Slot::Kind(Kind::Audio as u8), app());
+        c.set(Slot::Type(EXTENSIONS.iter().position(|e| *e == "wav").unwrap() as u16), Opener::Looker);
+        publish(&c);
+        assert!(matches!(icon("mp3"), Some(Icon::AppType(a)) if a.ext == "mp3" && a.exe == r"C:\Apps\Tool.exe"));
+        assert_eq!(icon("wav"), Some(Icon::LookerType("wav".into())));
+        assert_eq!(icon("jpg"), None);
+        publish(&Choices::existing());
+        assert_eq!(icon("mp3"), None);
     }
 
     #[test]
