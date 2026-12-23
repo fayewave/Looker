@@ -962,7 +962,7 @@ impl App {
 
     /// A file or folder from anywhere, opened as a double-click on its row would: a folder in the explorer (a new
     /// explorer window from a Looker View window), a file Looker shows in a Looker View window (in this one, from a
-    /// Looker View window or with Open files in the preview), anything else with its app.
+    /// Looker View window), anything else with its app.
     fn open_found(&mut self, r: crate::explorer::Row) {
         let path = r.path.clone();
         if r.is_folder() {
@@ -984,7 +984,7 @@ impl App {
             }
         } else if self.view_only {
             self.open(path);
-        } else if !self.settings.open_in_preview && self.explorer_shown() {
+        } else if self.explorer_shown() {
             self.open_viewer_window(path);
         } else {
             self.reopen_preview();

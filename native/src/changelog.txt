@@ -1,3 +1,8 @@
+4.0.9.0 2026-12-23
+- "Open files in the preview" is gone from Settings. Double-clicking a photo or video in the explorer opens it in a window of its own, unless Default apps says otherwise.
+- Drop-downs set to Looker in Default apps look like the others now.
+- In Settings > Video and audio, two settings have new names: "Always loop videos shorter than" and "Always show waveform for audio files".
+
 4.0.8.0 2026-12-23
 - The scrolling settings in Settings > General are now called Mouse wheel scroll speed and Touchpad scroll speed.
 
@@ -33,7 +38,7 @@
 - Everything that was in Looker Pro is now part of Looker and free for everyone, including the full file explorer, search across every drive and all the themes.
 - Settings > General has separate speeds for scrolling with a mouse wheel and with a touchpad.
 - File types in Settings is now called Default apps, and has a button that opens Windows' own default apps page.
-- Categories in Default apps slide open and closed, and the ones that open in Looker are blue.
+- Categories in Default apps slide open and closed.
 - Settings, Subtitle styles and Batch rename have the same background colour as Looker's other popups.
 
 3.1.318.0 2026-12-22

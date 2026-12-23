@@ -277,12 +277,7 @@ impl App {
         let menu_open = matches!(&self.menu, Some((MenuKind::Opener(s) | MenuKind::AppPicker(s), _)) if *s == slot);
         let step = if st.pressed { 2.0 } else if menu_open { 1.0 } else { st.hover };
         let t = theme::t();
-        // One that opens in Looker is tinted blue, as a button that's on (the full accent was too strong).
-        let ours = !quiet && matches!(self.settings.open_with.get(slot), Opener::Looker);
-        if ours {
-            let c = ui::on_fill(t);
-            g.fill_round(b, ui::CONTROL_R, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: c.a + 0.1 * step.min(1.0), ..c });
-        } else if quiet {
+        if quiet {
             if step > 0.0 {
                 g.fill_round(b, ui::CONTROL_R, ui::ghost_fill(t, step.min(1.0)));
             }

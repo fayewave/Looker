@@ -40,7 +40,6 @@ fn switch_on(s: &Settings, which: Setting) -> Option<bool> {
         Setting::Window => s.remember_window,
         Setting::Recents => s.recents_enabled,
         Setting::TaskbarIcon => s.taskbar_folder_icon,
-        Setting::OpenInPreview => s.open_in_preview,
         Setting::Checkerboard => s.checkerboard,
         Setting::CheckerboardVideo => s.checkerboard_video,
         Setting::Backdrop => s.backdrop == settings::Backdrop::Acrylic,

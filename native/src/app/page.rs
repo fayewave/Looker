@@ -69,8 +69,6 @@ pub(super) enum Setting {
     /// Looker View's home page lists recent files (off clears the list).
     Recents,
     TaskbarIcon,
-    /// Open files in the preview (explorer windows only).
-    OpenInPreview,
     Checkerboard,
     CheckerboardVideo,
     Backdrop,
@@ -1155,7 +1153,6 @@ impl App {
                 self.home.stale();
             }
             Setting::TaskbarIcon => s.taskbar_folder_icon = !s.taskbar_folder_icon,
-            Setting::OpenInPreview => s.open_in_preview = !s.open_in_preview,
             Setting::Window => {
                 s.remember_window = !s.remember_window;
                 if !s.remember_window {
@@ -1785,8 +1782,6 @@ impl App {
         let folders = "Folders, drives and Win+E open in Looker's explorer instead of File Explorer.";
         let on = self.open_folders_on();
         self.switch_setting(g, rows, "Open folders in Looker", folders, Setting::OpenFolders, on, open);
-        let on = self.settings.open_in_preview;
-        self.switch_setting(g, rows, "Open files in the preview", "Double-clicking a photo or video opens it in the preview pane instead of a new window", Setting::OpenInPreview, on, open);
         // Explorer windows only (taskicon.rs).
         let on = self.settings.taskbar_folder_icon;
         self.switch_setting(g, rows, "Folder icon on the taskbar", "", Setting::TaskbarIcon, on, open);
@@ -1849,7 +1844,7 @@ impl App {
 
     fn page_video(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
         rows.heading(g, "Playback");
-        let r = rows.row(g, "Loop videos shorter than", "");
+        let r = rows.row(g, "Always loop videos shorter than", "");
         self.combo(g, right_part(r, 200.0, 30.0), Setting::VideoLoop, open);
         let r = rows.switch_row(g, "Start videos muted", "");
         self.switch(g, r, Setting::VideoMuted, self.settings.video_start_muted, open);
@@ -1859,7 +1854,7 @@ impl App {
         let r = rows.row_room(g, "Scrolling over a video changes the volume by", "", 144.0 + REVERT_ROOM, 0.0);
         self.volume_stepper(g, right_part(r, 120.0, 30.0), open);
         rows.keys("waveform spectrogram audio music sound graph");
-        let r = rows.switch_row(g, "Show the waveform for audio files", "");
+        let r = rows.switch_row(g, "Always show waveform for audio files", "");
         self.switch(g, r, Setting::AudioGraph, self.settings.audio_graph, open);
         rows.heading(g, "Subtitles");
         let r = rows.row(g, "Default subtitle style", "");
