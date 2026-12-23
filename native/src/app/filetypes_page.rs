@@ -5,7 +5,7 @@
 use super::menus::{Action, MenuKind};
 use super::page::{Rows, Section, link, right_part};
 use super::*;
-use crate::filetypes::{Kind, Opener, Slot, clean};
+use crate::filetypes::{Choices, Kind, Opener, Slot, clean};
 use crate::format::EXTENSIONS;
 use crate::shellverbs::{self, App as Program};
 use crate::ui::{Entry, MenuItem};
@@ -103,14 +103,13 @@ impl App {
             let exts = Kind::ALL.iter().flat_map(|k| k.typical()).map(|e| e.to_string()).collect();
             shellverbs::warm_file_types(EXTENSIONS.iter().map(|e| e.to_string()).collect(), exts);
         }
-        self.section_find_box(g, rows, "Search by type, such as .wav", open);
         let typed = self.page.as_ref().map(|p| p.key_find.edit.text().trim().to_lowercase()).unwrap_or_default();
         if !typed.is_empty() {
             return self.filetypes_found(g, rows, &typed, view, open);
         }
         let head = rows.heading(g, "Files Looker can show");
-        if self.settings.open_with.any_apart() {
-            self.heading_link(g, head, "Reset all", Hit::PageLink(link::TYPES_RESET), open);
+        if self.settings.open_with != Choices::default() {
+            self.heading_link(g, head, "Reset to defaults", Hit::PageLink(link::TYPES_RESET), open);
         }
         let now = Instant::now();
         for k in Kind::ALL {
@@ -452,13 +451,13 @@ impl App {
     }
 
     pub(super) fn confirm_types_reset(&mut self) {
-        let body = "The types you've set separately go back to opening the same way as the rest of their kind.";
+        let body = "Office files, text and code, and archives go back to the Windows default, and everything else Looker can show opens in Looker. Types you've added are removed.";
         let buttons = vec![ui::DialogButton::serious("Reset", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
-        self.open_dialog_ui(actions::DialogKind::TypesReset, ui::Dialog::new("Reset file types?".into(), body.into(), buttons, 1, false));
+        self.open_dialog_ui(actions::DialogKind::TypesReset, ui::Dialog::new("Reset default apps?".into(), body.into(), buttons, 1, false));
     }
 
     pub(super) fn types_reset(&mut self) {
-        self.settings.open_with.follow_all();
+        self.settings.open_with = Choices::default();
         settings::save(&self.settings);
         self.invalidate();
     }

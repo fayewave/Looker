@@ -1621,7 +1621,19 @@ impl App {
         let fg = ui::button_frame(g, close, ui::Kind::Subtle, &st);
         g.text(&[0xE8BB], &g.fonts.small_icons, close, fg, Align::Center);
 
-        let view = D2D_RECT_F { left: pane.left, top: pane.top + if query.is_none() && section.blurb().is_empty() { PANE_HEAD_BARE } else { PANE_HEAD }, right: pane.right, bottom: pane.bottom - 12.0 };
+        let mut view = D2D_RECT_F { left: pane.left, top: pane.top + if query.is_none() && section.blurb().is_empty() { PANE_HEAD_BARE } else { PANE_HEAD }, right: pane.right, bottom: pane.bottom - 12.0 };
+        // Keybinds' and Default apps' own search box stays put over the rows as they scroll.
+        let hint = match section {
+            Section::Keybinds if query.is_none() => Some("Search by command or key"),
+            Section::FileTypes if query.is_none() => Some("Search by type, such as .wav"),
+            _ => None,
+        };
+        if let Some(hint) = hint {
+            g.push_fade(e, 1.0, 0.0, 0.0);
+            self.section_find_box(g, x, view.top, w, hint, open);
+            g.pop_fade();
+            view.top += super::keybinds::SECTION_FIND_H;
+        }
         let room = 0.0;
         // The rows run on to the card's bottom edge as they scroll (cut off 12 above it, they ended
         // in a hard line); the scroll range and scrollbar keep `view`, so the last row still ends clear of the edge.
@@ -1630,6 +1642,9 @@ impl App {
         g.push_fade(e, 1.0, 0.0, 0.0);
         let mut rows = self.settings_rows(x, w, view.top - off, D2D_RECT_F { top: view.top, ..shown }, open);
         rows.section = section;
+        if hint.is_some() {
+            rows.top = f32::MIN; // the first heading keeps its room under the box
+        }
         let hits_at = self.hits.len();
         if let Some(q) = &query {
             rows.find = Some(Find::new(q));

@@ -10,6 +10,8 @@ const BOX_W: f32 = 142.0;
 const BOX_GAP: f32 = 8.0;
 /// The button back to the defaults, left of the boxes.
 const RESET_W: f32 = 28.0;
+/// The search box of Keybinds and Default apps.
+pub(super) const SECTION_FIND_H: f32 = 32.0;
 
 /// Every word typed in Keybinds' search box is in the command's name, its search words or one of its keys.
 fn keybind_matches(cmd: Cmd, words: &[String]) -> bool {
@@ -23,11 +25,10 @@ fn keybind_matches(cmd: Cmd, words: &[String]) -> bool {
 
 impl App {
     pub(super) fn page_keybinds(&mut self, g: &Gfx, rows: &mut Rows, view: D2D_RECT_F, open: bool) {
-        // Its own search box at the top, not in a search through every section.
+        // Its own search box above the rows (`section_find_box`), not in a search through every section.
         let words: Vec<String> = if rows.searching() {
             Vec::new()
         } else {
-            self.section_find_box(g, rows, "Search by command or key", open);
             self.page.as_ref().map(|p| p.key_find.edit.text().to_lowercase().split_whitespace().map(str::to_string).collect()).unwrap_or_default()
         };
         let mut first = true;
@@ -52,10 +53,9 @@ impl App {
 
     /// The search box over the rows: a well with the magnifier, the accent ring while it has the keys, a clear button
     /// once it has words (as the sidebar's). File types has one too, with its own `hint`.
-    pub(super) fn section_find_box(&mut self, g: &Gfx, rows: &mut Rows, hint: &str, open: bool) {
+    pub(super) fn section_find_box(&mut self, g: &Gfx, x: f32, y: f32, w: f32, hint: &str, open: bool) {
         let t = theme::raised();
-        let bx = rect(rows.x, g.snap(rows.y), rows.w, 32.0);
-        rows.y = bx.bottom;
+        let bx = rect(x, g.snap(y), w, SECTION_FIND_H);
         let focused = self.find_focused() && self.page.as_ref().is_some_and(|p| p.on_keys);
         if open {
             self.hits.add(Hit::KeyFind, bx);

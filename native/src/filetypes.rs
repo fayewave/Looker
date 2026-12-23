@@ -196,14 +196,6 @@ impl Choices {
         self.types.iter().filter(|(e, _)| Kind::of(e) == Some(kind)).count()
     }
 
-    pub fn any_apart(&self) -> bool {
-        !self.types.is_empty()
-    }
-
-    pub fn follow_all(&mut self) {
-        self.types.clear();
-    }
-
     /// The settings file's lines.
     pub fn lines(&self) -> String {
         let mut out = String::new();
@@ -335,7 +327,7 @@ mod tests {
         assert_eq!(back(&Choices::existing()), Choices::existing());
         c.follow(i("wav"));
         assert_eq!(*c.of("wav"), Opener::Looker);
-        assert!(!c.any_apart());
+        assert!(c.types.is_empty());
     }
 
     #[test]

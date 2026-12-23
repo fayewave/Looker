@@ -1,3 +1,7 @@
+4.0.5.0 2026-12-23
+- Settings > Default apps has a Reset to defaults button, which puts every type of file back to how Looker first came.
+- The search box in Default apps and Keybinds stays at the top while you scroll.
+
 4.0.4.0 2026-12-23
 - Choosing Photos for a type of file in Settings > Default apps now opens Windows' Photos app.
 - Various bug fixes.
