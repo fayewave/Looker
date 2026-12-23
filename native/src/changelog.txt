@@ -1,3 +1,7 @@
+4.0.30.0 2026-12-23
+- The search box is back to its usual width, and Sort and View sit beside it at the right of the command bar.
+- The top of the Inspector blends into the file list when it's on the left or right.
+
 4.0.29.0 2026-12-23
 - The search box now fills the rest of the command bar.
 - The New button has its name and arrow back.

@@ -50,6 +50,7 @@ pub(super) const FILTER_H: f32 = 28.0;
 pub(super) const FILTER_TEXT_X: f32 = 25.0;
 /// The filter box at the command row's right: its width, its narrowest before it shrinks to the magnifier's
 /// square, and the gap between it and the command bar.
+const FILTER_W: f32 = 260.0;
 const FILTER_MIN: f32 = 140.0;
 /// How far down its side the Inspector's edge fades in from the command bar.
 pub(super) const EDGE_FADE: f32 = 72.0;
@@ -433,8 +434,8 @@ impl App {
                         let x = if *side == InspectorSide::Left { b.right } else { b.left - g.px() };
                         let line = rect(x, b.top, g.px(), b.bottom - b.top);
                         let mid = (b.top + EDGE_FADE).min(b.bottom);
-                        // From the list's own surface, so it's see-through over Acrylic all the way as that is.
-                        let from = if theme::glass() { crate::gfx::rgba(t.pane, theme::glass_pane()) } else { rgb(t.pane) };
+                        // From the list's own surface (the card's, `ui::glass_card`), as see-through over Acrylic as that is.
+                        let from = if theme::glass() { crate::gfx::rgba(t.sidebar, theme::glass_card()) } else { rgb(t.sidebar) };
                         g.copy_blend(|| g.fill_vgradient(D2D_RECT_F { bottom: mid, ..line }, &[(0.0, from), (1.0, ui::glass_line(t.divider))]));
                         crate::ui::hairline(g, D2D_RECT_F { top: mid, ..line }, t.divider);
                     }
@@ -809,8 +810,8 @@ impl App {
         // with the bar, the text box being the whole box. The command bar keeps its room first, Sort's and View's names
         // too (they went before the box had narrowed at all): the box narrows to `FILTER_MIN`, then
         // shrinks into a square with the magnifier alone, eased both ways (`Hit::FilterOpen`), and only then does the
-        // bar give anything up; in use there, it opens leftwards over the command bar, which fades under it. With room to
-        // spare the box has all of it, the bars being no wider than their buttons.
+        // bar give anything up; in use there, it opens leftwards over the command bar, which fades under it. Room to
+        // spare is left empty between the file commands and Sort and View, each bar as wide as its buttons.
         let all_cmds: f32 = cmd_w(g, "New") + 2.0 + (COMMANDS.len() - 1) as f32 * (NAV + 2.0);
         let named = cmd_w(g, self.list_sort_label()) + cmd_w(g, "View");
         let bar_natural = (2.0 * BAR_PAD + all_cmds - 2.0 + FILTER_GAP + 2.0 * BAR_PAD + named + 2.0).ceil();
@@ -820,7 +821,7 @@ impl App {
         let open = self.fades.get(Hit::FilterOpen, !narrow || in_use);
         // Shrinking, from the width it was open at (it would jump down to what's left beside the bar).
         let open_w = if !narrow {
-            room
+            room.min(FILTER_W)
         } else if in_use {
             row_r - row_l
         } else {
@@ -877,7 +878,9 @@ impl App {
         let sort = 2.0 * BAR_PAD + sort_w + 2.0 + view_w <= most;
         let view_bar_w = 2.0 * BAR_PAD + view_w + if sort { sort_w + 2.0 } else { 0.0 };
         let view_bar = D2D_RECT_F { left: cmd_bar.right - view_bar_w, ..cmd_bar };
-        let files_bar = D2D_RECT_F { right: view_bar.left - FILTER_GAP, ..cmd_bar };
+        // No wider than its buttons: what's left over is empty, between the two bars.
+        let files_w = 2.0 * BAR_PAD + new_w + (COMMANDS.len() - 1) as f32 * (NAV + 2.0);
+        let files_bar = D2D_RECT_F { right: (view_bar.left - FILTER_GAP).min(cmd_bar.left + files_w), ..cmd_bar };
         if files_bar.right - files_bar.left >= 2.0 * BAR_PAD + new_w {
             self.command_surface(g, files_bar);
             // New (a drop-down), then Cut, Copy, Paste, Rename, Share, Delete, as Explorer's command bar.

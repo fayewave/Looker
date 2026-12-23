@@ -1687,7 +1687,7 @@ impl App {
         if beside {
             let t = theme::t();
             let head = D2D_RECT_F { bottom: (bg.top + super::explorer_view::EDGE_FADE).min(bg.bottom), ..bg };
-            let from = windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: if theme::glass() { theme::glass_pane() } else { 1.0 }, ..g.photo_rgb(t.pane) };
+            let from = windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: if theme::glass() { theme::glass_card() } else { 1.0 }, ..g.photo_rgb(t.sidebar) };
             g.fill_copy(head, from);
         }
         if self.viewer.current.is_none() {
