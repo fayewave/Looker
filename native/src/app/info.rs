@@ -728,17 +728,11 @@ impl App {
                         }
                     }
                 }
-                // A faint hairline between the properties of a group and under the name, halfway down the gap
-                // (VEIL Transient's).
+                // A faint hairline between the properties of a group, halfway down the gap (VEIL Transient's);
+                // none under the name.
                 let next = blocks.get(i + 1);
-                let line = match (b, next) {
-                    (Block::Row { .. }, Some(Block::Row { .. })) => true,
-                    (Block::Heading(..), Some(_)) => true,
-                    _ => false,
-                };
-                if line {
-                    let gap = if matches!(next, Some(Block::Title(_))) { GROUP_GAP } else { ROW_GAP };
-                    g.hline(x, g.snap(y + h + gap / 2.0), w, gfx::rgba(th.divider, 0.6));
+                if matches!((b, next), (Block::Row { .. }, Some(Block::Row { .. }))) {
+                    g.hline(x, g.snap(y + h + ROW_GAP / 2.0), w, gfx::rgba(th.divider, 0.6));
                 }
             }
             y += h;

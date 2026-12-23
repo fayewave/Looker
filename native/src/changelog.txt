@@ -1,3 +1,8 @@
+4.0.11.0 2026-12-23
+- Hiding the interface shows a short message that says how to bring it back.
+- The icons along the top of photo and video windows look the same size as each other now.
+- Various bug fixes.
+
 4.0.10.0 2026-12-23
 - Clicking a folder's search box shows what you've searched for before, in any folder. Click one to use it again, or its X to remove it from the list.
 - "Clear all search history" in Settings > General clears these searches too.

@@ -1360,6 +1360,19 @@ impl App {
         }
     }
 
+    /// The icon font each of the toolbar's glyphs is drawn from, so they look one size, as the
+    /// breadcrumb row's do (`nav_button`). Lucide's fill their 24 units differently: at 16 the pencil spans 15.7 DIPs, the
+    /// plus 11.4 and a chevron 10 tall. These bring the full ones to 14.7 and the slight ones to 12 or 13.
+    fn tool_font(g: &Gfx, glyph: u16) -> &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat {
+        match glyph {
+            // House, pencil, bin, funnel, folder, strip, info, gear.
+            0xE80F | 0xE70F | 0xE74D | 0xE71C | 0xE8B7 | 0xE90E | 0xE946 | 0xE713 => &g.fonts.body_icons,
+            // Chevrons, minus, plus, X.
+            0xE76B | 0xE76C | 0xE70E | 0xE70D | 0xE738 | 0xE710 | 0xE711 => &g.fonts.large_icons,
+            _ => &g.fonts.icons,
+        }
+    }
+
     pub(super) fn draw_toolbar(&mut self, g: &Gfx) {
         let k = self.toolbar_k();
         if k <= 0.01 {
@@ -1442,7 +1455,7 @@ impl App {
                 } else if tool == Tool::Filter {
                     self.draw_drop_label(g, r, Tool::Filter, glyph, fg);
                 } else {
-                    g.text(&[glyph], &g.fonts.icons, r, fg, Align::Center);
+                    g.text(&[glyph], Self::tool_font(g, glyph), r, fg, Align::Center);
                 }
                 continue;
             }
@@ -1469,7 +1482,7 @@ impl App {
             } else if tool == Tool::Filter {
                 self.draw_drop_label(g, r, Tool::Filter, glyph, fg);
             } else {
-                g.text(&[glyph], &g.fonts.icons, r, fg, Align::Center);
+                g.text(&[glyph], Self::tool_font(g, glyph), r, fg, Align::Center);
             }
         }
         // The joined boxes' outlines and the hairlines between their segments, over the segments' fills.
@@ -1490,10 +1503,10 @@ impl App {
         if tool == Tool::Sort { self.sort_label() } else { "Filter" }
     }
 
-    /// How far a 16 px icon's ink sits in from each side of its cell, as drawn (measured 2026-12-15: the funnel
-    /// all but fills it, arrow-up-down not quite).
+    /// How far the icon's ink sits in from each side of its 16 DIP cell, as `tool_font` draws it (the funnel
+    /// at 14, arrow-up-down at 16).
     fn icon_inset(glyph: u16) -> f32 {
-        if glyph == 0xE71C { 0.2 } else { 0.9 }
+        if glyph == 0xE71C { 0.7 } else { 0.9 }
     }
 
     /// Sort's or Filter's width: `DROP_PAD` to the icon's ink, `DROP_GAP` to the label (when `label`) and again to the
@@ -1514,7 +1527,7 @@ impl App {
         let content = 16.0 - 2.0 * inset + DROP_GAP + text_w + CHEVRON_INK;
         // The ink's left edge, the room either side alike.
         let x = r.left + ((r.right - r.left) - content) / 2.0;
-        g.text(&[glyph], &g.fonts.icons, rect(x - inset, r.top, 16.0, BUTTON_H), fg, Align::Center);
+        g.text(&[glyph], Self::tool_font(g, glyph), rect(x - inset, r.top, 16.0, BUTTON_H), fg, Align::Center);
         let mut ink = x + 16.0 - 2.0 * inset + DROP_GAP;
         if label {
             g.text(&text, &g.fonts.body, rect(ink, r.top, text_w, BUTTON_H), fg, Align::Left);

@@ -15,6 +15,9 @@ use super::*;
 
 pub(super) const TIMER_CLEAN: usize = 16;
 
+/// The start of the toast that says the UI went.
+const HIDDEN: &str = "Controls hidden.";
+
 impl App {
     /// What clean view applies to: a still photo (or a PDF) on screen, no Settings over it. A video's click plays
     /// and pauses, a model's drag orbits, and the text, archive and audio views are UI themselves.
@@ -116,6 +119,14 @@ impl App {
             }
         }
         self.clean_view = on;
+        // What happened and the way back, gone at once when the UI is.
+        if on {
+            let what = if self.page_count() > 0 { "page" } else { "photo" };
+            let back = if self.settings.click_hides_ui { format!("Click the {what}") } else { "Press Esc".to_string() };
+            self.show_toast(format!("{HIDDEN} {back} to show them."), false);
+        } else if self.toast.as_ref().is_some_and(|t| t.text.starts_with(HIDDEN)) {
+            self.toast = None;
+        }
         self.animate_panels();
     }
 
