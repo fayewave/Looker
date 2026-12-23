@@ -136,6 +136,7 @@ impl App {
         // The strip's own drag ends here (nothing moves within it).
         self.explorer.strip.drag = None;
         self.tab_drop.target = None;
+        let card = self.tab_drop.card.take();
         self.explorer.strip.animate();
         match target {
             Some(h) => {
@@ -161,7 +162,11 @@ impl App {
                 let at = POINT { x: p.x - (grab * s).round() as i32 - (super::explorer_view::RAIL_W * s) as i32, y: p.y - (TITLE_H * s / 2.0) as i32 };
                 self.new_window_at(place, at, inspected);
             }
-            None => {}
+            None => {
+                let spec = self.tab_spec(idx);
+                let id = spec.id;
+                self.fly_tab(card, spec, id);
+            }
         }
         self.invalidate();
         true
@@ -174,12 +179,37 @@ impl App {
         }
     }
 
-    /// `WM_TAB_ADOPT`: a tab dropped here from another window opens as a tab of this one, in front.
+    /// `WM_TAB_ADOPT`: a tab dropped here from another window opens as a tab of this one, in front: of the pane it was let
+    /// go over, where on its strip it was if that's where, flying there from the pointer.
     pub(super) fn on_tab_adopt(&mut self, place: Place, inspected: Option<Inspected>) {
         if self.view_only {
             return self.new_window(Some(place));
         }
+        let mut p = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+            let _ = ScreenToClient(self.hwnd, &mut p);
+        }
+        let s = self.scale();
+        let at = (p.x as f32 / s, p.y as f32 / s);
+        let inside = !self.outside(at.0, at.1);
+        if inside && let Some(k) = self.pane_at(at.0, at.1) {
+            self.focus_key(k);
+        }
+        let slot = self.explorer.strip.slot_at(at.0, at.1).filter(|_| inside);
         self.new_tab(Some(place));
+        let e = &mut self.explorer;
+        if let Some(slot) = slot {
+            let t = e.tabs.remove(e.active_tab);
+            e.active_tab = slot.min(e.tabs.len());
+            e.tabs.insert(e.active_tab, t);
+            self.save_tabs();
+        }
+        if inside {
+            let spec = self.tab_spec(self.explorer.active_tab);
+            let id = spec.id;
+            self.fly_tab(Some(super::panes::card_at(at)), spec, id);
+        }
         if let Some(i) = inspected {
             self.inspect_again(i, false);
         }

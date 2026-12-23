@@ -812,6 +812,7 @@ impl App {
             Done::EditsPasted(r) => self.on_edits_pasted(r),
             Done::SignedIn(r) => self.on_signed_in(r),
             Done::TaggedFolders(f) => self.on_tagged_folders(f),
+            Done::FolderFacts => self.invalidate(),
             Done::QuickAccess(pins) => self.on_quick_access(pins),
             Done::BinDone { what, result } => self.on_bin_done(what, result),
             Done::Fetched(r) => self.on_fetched(r),

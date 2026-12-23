@@ -1449,17 +1449,19 @@ impl App {
         settings::Panels { side: self.inspector_side(), ..settings::Panels::of(&self.settings) }
     }
 
-    /// Auto's side for each pane's Inspector, from the room its pane had last frame: settled before anything of a frame
+    /// Auto's side for each pane's Inspector, from the room its pane had last frame (while panes open or close, the one it
+    /// will have): settled before anything of a frame
     /// is laid out, so the list and the Inspector always go by the same one.
     pub(super) fn step_auto_sides(&mut self) {
         if self.view_only {
             return;
         }
-        let side = self.explorer.auto_side.auto_in(self.band_room());
+        let side = self.explorer.auto_side.auto_in(self.settled_room(self.explorer.pane_key()).unwrap_or(self.band_room()));
         let mut moved = side != self.explorer.auto_side && self.settings.inspector_side == InspectorSide::Auto;
         self.explorer.auto_side = side;
+        let settled = self.tab_drop.settled.clone();
         for b in self.dual.iter_mut().flat_map(|d| d.bands.iter_mut()) {
-            let Some(room) = b.band_room else { continue };
+            let Some(room) = settled.iter().find(|s| s.0 == b.col).map(|s| s.1).or(b.band_room) else { continue };
             let side = b.auto_side.auto_in(room);
             moved |= side != b.auto_side && b.panels.side == InspectorSide::Auto;
             b.auto_side = side;
@@ -1474,8 +1476,8 @@ impl App {
     /// A pane's room has changed so that Auto's side for it will: another frame is wanted.
     pub(super) fn auto_side_due(&self) -> bool {
         !self.view_only
-            && (self.explorer.auto_side.auto_in(self.band_room()) != self.explorer.auto_side
-                || self.dual.iter().flat_map(|d| d.bands.iter()).any(|b| b.band_room.is_some_and(|r| b.auto_side.auto_in(r) != b.auto_side)))
+            && (self.explorer.auto_side.auto_in(self.settled_room(self.explorer.pane_key()).unwrap_or(self.band_room())) != self.explorer.auto_side
+                || self.dual.iter().flat_map(|d| d.bands.iter()).any(|b| self.settled_room(b.col).or(b.band_room).is_some_and(|r| b.auto_side.auto_in(r) != b.auto_side)))
     }
 
     /// The pane the Inspector's band is cut out of: each pane has its own; one pane, the whole
@@ -2354,7 +2356,8 @@ impl App {
             self.explorer.reveal = Some(i);
         }
         let folder = md.as_ref().is_some_and(|m| m.is_dir());
-        self.placeholder = Some(Placeholder { size: md.filter(|m| !m.is_dir()).map(|m| m.len()), modified, path, stamp, cloud, folder });
+        let facts = folder.then(|| super::folderinfo::look_into(self.hwnd, &path));
+        self.placeholder = Some(Placeholder { size: md.filter(|m| !m.is_dir()).map(|m| m.len()), modified, path, stamp, cloud, folder, facts });
         self.invalidate();
     }
 
@@ -4933,7 +4936,6 @@ impl App {
         let e = &mut self.explorer;
         e.strip.animate();
         let t = e.tabs.remove(i);
-        e.strip.pos.remove(&t.id);
         if i == e.active_tab {
             let heir = i.min(e.tabs.len() - 1);
             self.unpark_tab(heir);
@@ -5068,8 +5070,6 @@ impl App {
         }
         let e = &mut self.explorer;
         e.strip.animate();
-        let id = e.tabs[i].id;
-        e.strip.pos.remove(&id);
         let gone = e.tabs.remove(i);
         e.remember_closed(vec![(i, gone)]);
         if i == e.active_tab {
@@ -5102,7 +5102,7 @@ impl App {
         }).collect();
         e.remember_closed(gone);
         e.active_tab = 0;
-        e.strip.pos.retain(|k, _| *k == id);
+        e.strip.animate();
         self.save_tabs();
         self.invalidate();
     }
@@ -5198,11 +5198,18 @@ impl App {
             return true;
         }
         let target = self.tab_drop.target.take();
+        let card = self.tab_drop.card.take();
         let in_own = self.explorer.strip.drag.as_ref().is_some_and(|d| d.in_band);
         let Some((from, to)) = self.strip_release(super::tabstrip::StripKind::Explorer) else { return false };
         if !in_own {
-            if let Some(drop) = target {
-                self.drop_tab(from, drop);
+            match target {
+                Some(drop) => self.drop_tab(from, drop, card),
+                // Nowhere: it flies back to its place.
+                None => {
+                    let spec = self.tab_spec(from);
+                    let id = spec.id;
+                    self.fly_tab(card, spec, id);
+                }
             }
             self.invalidate();
             return true;

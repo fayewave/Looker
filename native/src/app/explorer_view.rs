@@ -2409,7 +2409,12 @@ impl App {
             self.thumbs.get(&path, stamp)
         };
         let icon_h = if thumb.is_some() { bh } else { 120.0 };
-        let top = ((a.top + a.bottom) - (icon_h + 20.0 + name_h)) / 2.0;
+        // A folder's details under its name, as many as there's room for; the Info panel has them too.
+        const ROW: f32 = 22.0;
+        let mut facts = if self.settings.info_visible { Vec::new() } else { self.folder_card_rows() };
+        facts.truncate(((a.bottom - a.top - icon_h - name_h - 52.0) / ROW).max(0.0) as usize);
+        let facts_h = if facts.is_empty() { 0.0 } else { 16.0 + ROW * facts.len() as f32 };
+        let top = ((a.top + a.bottom) - (icon_h + 20.0 + name_h + facts_h)) / 2.0;
         match thumb {
             Some(t) => t.draw_fit(g, rect(cx - bw / 2.0, top, bw, bh)),
             None => {
@@ -2422,6 +2427,21 @@ impl App {
             }
         }
         g.text(&name, &g.fonts.subtitle_wrap, rect(cx - w / 2.0, top + icon_h + 20.0, w, name_h + 4.0), rgb(theme::t().text), Align::Center);
+        if !facts.is_empty() {
+            let t = theme::t();
+            let texts: Vec<_> = facts.iter().map(|(l, v)| (wide(l), wide(v))).collect();
+            let label_w = texts.iter().map(|(l, _)| g.measure(l, &g.fonts.body)).fold(0.0, f32::max).ceil();
+            let value_w = texts.iter().map(|(_, v)| g.measure(v, &g.fonts.body)).fold(0.0, f32::max).ceil() + 1.0;
+            let gap = 20.0;
+            let value_w = value_w.min((a.right - a.left - 32.0 - label_w - gap).max(1.0));
+            let left = g.snap(cx - (label_w + gap + value_w) / 2.0);
+            let mut y = g.snap(top + icon_h + 20.0 + name_h + 16.0);
+            for (l, v) in &texts {
+                g.text(l, &g.fonts.body, rect(left, y, label_w + 1.0, ROW), rgb(t.label), Align::Left);
+                g.text(v, &g.fonts.body, rect(left + label_w + gap, y, value_w, ROW), rgb(t.text), Align::Left);
+                y += ROW;
+            }
+        }
     }
 
     /// VEIL Transient's crumb popup (explorer.rs has what it does): the path box with Up and close, the folder's

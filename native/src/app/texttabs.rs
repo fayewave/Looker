@@ -460,8 +460,7 @@ impl App {
     }
 
     fn text_remove_tab(&mut self, i: usize) {
-        let gone = self.text.docs.remove(i);
-        self.text.strip.pos.remove(&gone.id);
+        self.text.docs.remove(i);
         self.text.strip.animate();
         if self.text.active > i || self.text.active >= self.text.docs.len() {
             self.text.active = self.text.active.saturating_sub(1);

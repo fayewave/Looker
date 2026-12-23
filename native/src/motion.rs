@@ -250,9 +250,118 @@ impl<const N: usize> Ease<N> {
     }
 }
 
+/// How tabs and panes move: quick springs, no bounce. They start from rest instead of with a jolt, and
+/// one sent somewhere else on its way carries on at the speed it had. (Nine tenths of the way in about 3.9 / this
+/// seconds.)
+pub const TAB_SPRING: f32 = 16.0;
+/// Panes, which are larger, take a little longer.
+pub const PANE_SPRING: f32 = 13.0;
+
+/// A value on a critically damped spring.
+#[derive(Clone, Copy, Debug)]
+pub struct Spring {
+    from: f32,
+    to: f32,
+    /// Its speed at `start`, a second.
+    speed: f32,
+    start: Option<Instant>,
+    /// The frame before (`step`).
+    last: Instant,
+    pull: f32,
+}
+
+impl Spring {
+    pub fn at(v: f32, pull: f32) -> Spring {
+        Spring { from: v, to: v, speed: 0.0, start: None, last: Instant::now(), pull }
+    }
+
+    fn time(&self, now: Instant) -> Option<f32> {
+        let t = now.saturating_duration_since(self.start?).as_secs_f32();
+        (t * self.pull < 12.0).then_some(t)
+    }
+
+    pub fn value(&self, now: Instant) -> f32 {
+        let Some(t) = self.time(now) else { return self.to };
+        let d = self.from - self.to;
+        self.to + (d + (self.speed + self.pull * d) * t) * (-self.pull * t).exp()
+    }
+
+    fn velocity(&self, now: Instant) -> f32 {
+        let Some(t) = self.time(now) else { return 0.0 };
+        let d = self.from - self.to;
+        let b = self.speed + self.pull * d;
+        (b - self.pull * (d + b * t)) * (-self.pull * t).exp()
+    }
+
+    pub fn target(&self) -> f32 {
+        self.to
+    }
+
+    pub fn jump(&mut self, v: f32) {
+        *self = Spring::at(v, self.pull);
+    }
+
+    /// Off to `to` from wherever it is, at the speed it has.
+    pub fn set(&mut self, to: f32, now: Instant) {
+        if to == self.to {
+            return;
+        }
+        if !enabled() {
+            return self.jump(to);
+        }
+        (self.from, self.speed) = (self.value(now), self.velocity(now));
+        self.to = to;
+        (self.start, self.last) = (Some(now), now);
+    }
+
+    /// Put `by` further along, still on its way to the same place.
+    pub fn shift(&mut self, by: f32, now: Instant) {
+        if !enabled() {
+            return;
+        }
+        (self.from, self.speed) = (self.value(now) + by, self.velocity(now));
+        (self.start, self.last) = (Some(now), now);
+    }
+
+    /// A frame is being drawn at `now`: one that comes late moves it on by a single frame, as `Ease::frame`.
+    pub fn step(&mut self, now: Instant) {
+        let Some(start) = self.start else { return };
+        let gap = now.saturating_duration_since(self.last);
+        if gap.as_secs_f32() > LATE {
+            self.start = Some(start + (gap - Duration::from_secs_f32(FRAME)));
+        }
+        self.last = now;
+    }
+
+    pub fn moving(&self, now: Instant) -> bool {
+        self.time(now).is_some()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn springs_without_a_jump() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut s = Spring::at(0.0, TAB_SPRING);
+        s.set(100.0, t0);
+        let mut was = 0.0;
+        for i in 1..=60 {
+            let v = s.value(ms(i * 10));
+            assert!(v >= was && v <= 100.0);
+            was = v;
+        }
+        assert!(was > 99.0);
+        // Sent back on its way: it goes on from where it was, at the speed it had.
+        let (v, dv) = (s.value(ms(100)), s.velocity(ms(100)));
+        s.set(0.0, ms(100));
+        assert!((s.value(ms(100)) - v).abs() < 0.01 && (s.velocity(ms(100)) - dv).abs() < 0.5);
+        assert_eq!(s.value(ms(5000)), 0.0);
+        assert!(!s.moving(ms(5000)));
+    }
 
     #[test]
     fn eases_to_its_target() {

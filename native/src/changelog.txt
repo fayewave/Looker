@@ -1,3 +1,10 @@
+4.0.33.0 2026-12-23
+- Tabs and panes move more smoothly. A tab you close is squeezed out by the ones beside it, and a new one pushes them along as it opens.
+- A tab you drop glides from the pointer to its new place, and goes back to its old one if you let go anywhere else.
+- A pane you close is pushed off by the one beside it, with its files still showing.
+- The Inspector shows a folder's details: how many files and folders it contains, its size, its dates and its location.
+- Alternating row colours in the sidebar are now off by default. You can turn them on in Settings > Appearance.
+
 4.0.32.0 2026-12-23
 - The colour tags are together again in the sidebar, under Colour tags. Click a colour to see everything with that tag, or expand it to see its folders.
 - "Open in Looker" in File Explorer's right-click menu now opens Looker for files, folders and drives, and it's listed with your other apps.

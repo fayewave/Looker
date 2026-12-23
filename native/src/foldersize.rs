@@ -593,11 +593,24 @@ fn changed_names(buf: &[u64], got: usize) -> Vec<String> {
     names
 }
 
+/// What's in a folder, everything under it included.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Tally {
+    pub bytes: u64,
+    pub files: u64,
+    pub folders: u64,
+}
+
 /// The bytes in `root` and everything under it, links not followed; None if stopped.
 pub fn walk(root: &Path, stop: &AtomicBool) -> Option<u64> {
+    tally(root, stop).map(|t| t.bytes)
+}
+
+/// `walk`, counting the files and folders too.
+pub fn tally(root: &Path, stop: &AtomicBool) -> Option<Tally> {
     const MOUNT_POINT: u32 = 0xA000_0003;
     const SYMLINK: u32 = 0xA000_000C;
-    let mut total = 0u64;
+    let mut total = Tally::default();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         if stop.load(Ordering::Relaxed) {
@@ -616,11 +629,16 @@ pub fn walk(root: &Path, stop: &AtomicBool) -> Option<u64> {
                 let attrs = fd.dwFileAttributes;
                 let link = attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 && matches!(fd.dwReserved0, MOUNT_POINT | SYMLINK);
                 if attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0 {
+                    total.folders += 1;
                     if !link {
                         stack.push(dir.join(String::from_utf16_lossy(name)));
                     }
-                } else if !link {
-                    total += ((fd.nFileSizeHigh as u64) << 32) | fd.nFileSizeLow as u64;
+                } else {
+                    total.files += 1;
+                    // (A link's target isn't in this folder.)
+                    if !link {
+                        total.bytes += ((fd.nFileSizeHigh as u64) << 32) | fd.nFileSizeLow as u64;
+                    }
                 }
             }
             if unsafe { FindNextFileW(h, &mut fd) }.is_err() {
@@ -647,6 +665,7 @@ mod tests {
         std::fs::write(dir.join("a").join("b").join("three.bin"), vec![0u8; 5]).unwrap();
         assert_eq!(walk(&dir, &AtomicBool::new(false)), Some(1239));
         assert_eq!(walk(&dir.join("a"), &AtomicBool::new(false)), Some(239));
+        assert_eq!(tally(&dir, &AtomicBool::new(false)), Some(Tally { bytes: 1239, files: 3, folders: 2 }));
         assert_eq!(walk(&dir, &AtomicBool::new(true)), None);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -818,6 +818,7 @@ impl App {
             return;
         }
         crate::motion::ensure_read();
+        self.advance_panes();
         self.step_auto_sides();
         // `LOOKER_PERF_LOG`: a slow frame's parts (a new window's first frame took ~90 ms).
         let rt0 = std::time::Instant::now();

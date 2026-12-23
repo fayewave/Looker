@@ -18,17 +18,18 @@
 //! pane itself, but for a Looker View window's panes, which all show the window's one photo.)
 //!
 //! A new pane slides in from its side while the one it split narrows (`Split::open`); a pane whose last tab leaves
-//! folds away the same way. Each split's line resizes it (double-click: halves). Saved with the tabs (`tab2=`,
+//! folds away the same way, a picture of it as it was pushed out by the pane beside it (`picture_pane`,
+//! 2026-12-23: it emptied at once). A tab let go of flies from the pointer to its place (`Flight`). Each split's line resizes it (double-click: halves). Saved with the tabs (`tab2=`,
 //! `tab3=`... lines, `pane_tree`).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::explorer::{EDGE_SECS, Explorer, TabState};
-use super::tabstrip::{STRIP_H, TabIcon};
+use super::tabstrip::{STRIP_H, TabSpec, tab_face};
 use super::*;
 use std::time::Instant;
-use crate::motion::Ease;
+use crate::motion::{Ease, PANE_SPRING, Spring, TAB_SPRING};
 
 /// The narrowest a pane is let go (across), and the lowest (stacked), while the room allows.
 const PANE_MIN_W: f32 = 260.0;
@@ -95,7 +96,7 @@ struct Split {
     /// The share easing back to half (its line double-clicked): from the share as it showed.
     settle: Option<crate::motion::Settle>,
     /// 0..1: a new pane sliding in, or (`closing`) an emptied one folding away. Either is always a pane.
-    open: Ease<1>,
+    open: Spring,
     /// Which part slides: the first.
     slide_first: bool,
     closing: bool,
@@ -130,8 +131,8 @@ impl Node {
     fn split_leaf(&mut self, target: u64, new: u64, side: Side) -> bool {
         match self {
             Node::Leaf(k) if *k == target => {
-                let mut open = Ease::at([0.0]).over(EDGE_SECS);
-                open.set([1.0], Instant::now());
+                let mut open = Spring::at(0.0, PANE_SPRING);
+                open.set(1.0, Instant::now());
                 let (a, b) = if side.first() { (Node::Leaf(new), Node::Leaf(target)) } else { (Node::Leaf(target), Node::Leaf(new)) };
                 *self = Node::Split(Box::new(Split {
                     across: side.across(),
@@ -217,7 +218,7 @@ impl Node {
     /// Panes whose folding away has run its course.
     fn folded(&self, now: Instant, out: &mut Vec<u64>) {
         if let Node::Split(s) = self {
-            if s.closing && s.open.value(now)[0] <= 0.0 && !s.open.moving(now) {
+            if s.closing && !s.open.moving(now) {
                 if let Node::Leaf(k) = if s.slide_first { &s.a } else { &s.b } {
                     out.push(*k);
                 }
@@ -230,8 +231,17 @@ impl Node {
     /// Anything sliding or settling (a settled share's ease is dropped).
     fn animating(&mut self, now: Instant) -> bool {
         let Node::Split(s) = self else { return false };
-        let m = s.open.moving(now) | s.open.settle(now) | s.settle.take_if(|x| !x.moving()).is_some() | s.settle.is_some();
+        let m = s.open.moving(now) | s.settle.take_if(|x| !x.moving()).is_some() | s.settle.is_some();
         m | s.a.animating(now) | s.b.animating(now)
+    }
+
+    /// A frame begins at `now`: a late one doesn't lose the slide its time.
+    fn step(&mut self, now: Instant) {
+        if let Node::Split(s) = self {
+            s.open.step(now);
+            s.a.step(now);
+            s.b.step(now);
+        }
     }
 
     /// Saved as `pane_tree`: `*` a pane (in reading order), `H<share>(a,b)` side by side, `V<share>(a,b)` stacked.
@@ -275,7 +285,7 @@ impl Node {
                         across: c == b'H',
                         share: share.clamp(0.1, 0.9),
                         settle: None,
-                        open: Ease::at([1.0]).over(EDGE_SECS),
+                        open: Spring::at(1.0, PANE_SPRING),
                         slide_first: false,
                         closing: false,
                         a,
@@ -309,8 +319,17 @@ struct Line {
     closing: bool,
 }
 
-/// Lays `node` out in `r`. `cut(pane)`: how far down that pane's list may go (its preview's band under it).
-fn lay_out(node: &mut Node, r: D2D_RECT_F, cut: &dyn Fn(u64) -> f32, now: Instant, idx: &mut usize, lays: &mut Vec<Lay>, lines: &mut Vec<Line>) {
+/// A pane folding away: its whole room, sliding, and the part of it still showing.
+struct Fold {
+    key: u64,
+    at: D2D_RECT_F,
+    shown: D2D_RECT_F,
+}
+
+/// Lays `node` out in `r`. `cut(pane)`: how far down that pane's list may go (its preview's band under it). `now`: None
+/// for where everything ends up.
+#[allow(clippy::too_many_arguments)]
+fn lay_out(node: &mut Node, r: D2D_RECT_F, cut: &dyn Fn(u64) -> f32, now: Option<Instant>, idx: &mut usize, lays: &mut Vec<Lay>, lines: &mut Vec<Line>, folds: &mut Vec<Fold>) {
     let cut_r = |k: u64, r: D2D_RECT_F| D2D_RECT_F { bottom: cut(k).min(r.bottom).max(r.top), ..r };
     match node {
         Node::Leaf(k) => {
@@ -324,11 +343,11 @@ fn lay_out(node: &mut Node, r: D2D_RECT_F, cut: &dyn Fn(u64) -> f32, now: Instan
             let total = if across { r_w(&r) } else { r_h(&r) } - 1.0;
             let min = if across { PANE_MIN_W } else { PANE_MIN_H };
             let target = match s.settle {
-                Some(st) if st.moving() => st.value(s.share),
+                Some(st) if st.moving() && now.is_some() => st.value(s.share),
                 _ => s.share,
             };
             let share = if total > 2.0 * min { target.clamp(min / total, 1.0 - min / total) } else { 0.5 };
-            let k = s.open.value(now)[0];
+            let k = now.map_or(s.open.target(), |n| s.open.value(n)).clamp(0.0, 1.0);
             let full_first = (total * share).round();
             let full_second = total - full_first;
             let first = if s.slide_first { (full_first * k).round() } else { total - (full_second * k).round() };
@@ -338,22 +357,28 @@ fn lay_out(node: &mut Node, r: D2D_RECT_F, cut: &dyn Fn(u64) -> f32, now: Instan
             // The sliding pane at its full size, its inner edge on the line.
             let full = [mk(start + first - full_first, start + first), mk(start + first + 1.0, start + first + 1.0 + full_second)];
             let line = mk(start + first, start + first + 1.0);
-            s.line = line;
-            s.room = r;
+            if now.is_some() {
+                s.line = line;
+                s.room = r;
+            }
             lines.push(Line { idx: me, r: line, across, closing: s.closing });
             let sliding = k < 1.0 || s.closing;
             let (slide_first, closing) = (s.slide_first, s.closing);
             for (i, child) in [&mut s.a, &mut s.b].into_iter().enumerate() {
                 if sliding && (i == 0) == slide_first {
                     if closing {
-                        continue; // emptied, folding away: nothing to draw
+                        // Emptied, folding away: the picture of it as it was.
+                        if let Node::Leaf(key) = child {
+                            folds.push(Fold { key: *key, at: full[i], shown: shown[i] });
+                        }
+                        continue;
                     }
                     if let Node::Leaf(key) = child {
                         lays.push(Lay { key: *key, lay: cut_r(*key, full[i]), shown: cut_r(*key, shown[i]), fade: k });
                         continue;
                     }
                 }
-                lay_out(child, shown[i], cut, now, idx, lays, lines);
+                lay_out(child, shown[i], cut, now, idx, lays, lines, folds);
             }
         }
     }
@@ -414,11 +439,33 @@ pub(super) struct TabDropUi {
     /// The tinted place: its rect gliding, its strength.
     tint: Option<Ease<4>>,
     shade: Ease<1>,
-    /// When the floating card appeared (it fades and grows in).
-    card_since: Option<Instant>,
-    /// The pane a dropped tab just landed in, and when: it pops (VEIL Transient's: fades up from half and grows from 97 %
-    /// about its middle).
-    landed: Option<(u64, Instant)>,
+    /// The tab lifted off its strip: from where it was there to under the pointer.
+    lift: Option<(D2D_RECT_F, Spring)>,
+    /// The floating tab, as last drawn.
+    pub card: Option<D2D_RECT_F>,
+    /// A tab let go of, on its way to its place.
+    flight: Option<Flight>,
+    /// The place a dropped tab took: its tint fades out over the pane as that comes in.
+    fading: Option<(Ease<4>, Spring)>,
+    /// The list side, whole, as last laid out.
+    side: D2D_RECT_F,
+    /// Where each pane's room ends up, while any opens or closes.
+    pub settled: Vec<(u64, D2D_RECT_F)>,
+    /// Panes folding away: the room each had, as its picture shows it (`Gfx::keep_frame`).
+    pictures: Vec<(u64, D2D_RECT_F)>,
+    /// The frame being drawn is such a picture, of a pane whose tab has been taken.
+    taken: bool,
+    /// When the frame being drawn began: its panes are all laid out for then.
+    clock: Option<Instant>,
+}
+
+/// A tab let go of: from the pointer to its place on a pane's strip.
+struct Flight {
+    from: D2D_RECT_F,
+    spec: TabSpec,
+    pane: u64,
+    id: u64,
+    k: Spring,
 }
 
 impl Default for TabDropUi {
@@ -431,8 +478,15 @@ impl Default for TabDropUi {
             hot: HashMap::new(),
             tint: None,
             shade: Ease::at([0.0]),
-            card_since: None,
-            landed: None,
+            lift: None,
+            card: None,
+            flight: None,
+            fading: None,
+            side: D2D_RECT_F::default(),
+            settled: Vec::new(),
+            pictures: Vec::new(),
+            taken: false,
+            clock: None,
         }
     }
 }
@@ -732,10 +786,76 @@ impl App {
     /// Each pane's rect in `main` (before its band is cut out of it); one pane: the whole of it.
     pub(super) fn pane_rooms(&mut self, main: D2D_RECT_F) -> Vec<(u64, D2D_RECT_F)> {
         let live = self.explorer.pane_key();
+        self.tab_drop.side = main;
+        self.settle_rooms();
+        let now = self.tab_drop.clock.unwrap_or_else(Instant::now);
         let Some(d) = self.dual.as_mut() else { return vec![(live, main)] };
-        let (mut lays, mut lines) = (Vec::new(), Vec::new());
-        lay_out(&mut d.tree, main, &|_| f32::INFINITY, Instant::now(), &mut 0, &mut lays, &mut lines);
+        d.tree.step(now);
+        let mut lays = Vec::new();
+        lay_out(&mut d.tree, main, &|_| f32::INFINITY, Some(now), &mut 0, &mut lays, &mut Vec::new(), &mut Vec::new());
         lays.into_iter().map(|l| (l.key, l.shown)).collect()
+    }
+
+    /// A frame begins: while panes open or close, each Inspector's room is this frame's before its photo is drawn (that
+    /// comes before the panes do; a frame behind, it left a gap beside the line).
+    pub(super) fn advance_panes(&mut self) {
+        let now = Instant::now();
+        self.tab_drop.clock = Some(now);
+        let side = self.tab_drop.side;
+        let Some(d) = self.dual.as_mut().filter(|_| r_w(&side) > 0.0) else { return };
+        if !d.tree.animating(now) {
+            return;
+        }
+        let live = self.explorer.pane_key();
+        for (k, r) in self.pane_rooms(side) {
+            // At the list side's right edge it runs on to the card's, as `draw_explorer` has it.
+            let r = Some(D2D_RECT_F { right: if r.right >= side.right - 0.5 { side.right + 1.0 } else { r.right }, ..r });
+            if k == live {
+                self.explorer.band_room = r;
+            } else if let Some(d) = self.dual.as_mut()
+                && let Some(j) = d.band_of(k)
+            {
+                d.bands[j].band_room = r;
+            }
+        }
+    }
+
+    /// Works out where the panes' rooms end up, while any opens or closes.
+    fn settle_rooms(&mut self) {
+        self.tab_drop.settled.clear();
+        let side = self.tab_drop.side;
+        let Some(d) = self.dual.as_mut().filter(|_| r_w(&side) > 0.0) else { return };
+        if !d.tree.animating(Instant::now()) {
+            return;
+        }
+        let mut lays = Vec::new();
+        lay_out(&mut d.tree, side, &|_| f32::INFINITY, None, &mut 0, &mut lays, &mut Vec::new(), &mut Vec::new());
+        self.tab_drop.settled = lays.into_iter().map(|l| (l.key, l.shown)).collect();
+    }
+
+    /// The room pane `key` ends up with, while any pane opens or closes.
+    pub(super) fn settled_room(&self, key: u64) -> Option<D2D_RECT_F> {
+        self.tab_drop.settled.iter().find(|s| s.0 == key).map(|s| s.1)
+    }
+
+    /// Keeps a picture of pane `key`, about to lose its last tab: it's what folds away. `taken`: the tab went elsewhere, so
+    /// the picture hasn't got it.
+    fn picture_pane(&mut self, key: u64, taken: bool) {
+        let side = self.tab_drop.side;
+        if !crate::motion::enabled() || r_w(&side) <= 0.0 || unsafe { IsIconic(self.hwnd).as_bool() } {
+            return;
+        }
+        let Some(d) = self.dual.as_mut() else { return };
+        let mut lays = Vec::new();
+        lay_out(&mut d.tree, side, &|_| f32::INFINITY, Some(Instant::now()), &mut 0, &mut lays, &mut Vec::new(), &mut Vec::new());
+        let Some(room) = lays.iter().find(|l| l.key == key).map(|l| l.shown) else { return };
+        let Some(g) = self.gfx.as_ref() else { return };
+        g.keep_frame(key);
+        self.tab_drop.taken = taken;
+        self.render();
+        self.tab_drop.taken = false;
+        self.tab_drop.pictures.retain(|p| p.0 != key);
+        self.tab_drop.pictures.push((key, room));
     }
 
     /// The list side of the explorer card: one pane, or several, each stopping above its own band (`cuts`: the
@@ -743,27 +863,35 @@ impl App {
     pub(super) fn draw_panes(&mut self, g: &Gfx, main: D2D_RECT_F, frame_inner: D2D_RECT_F, cuts: &[(u64, f32)]) -> bool {
         // The pane with the keys has no tab coming in (it may have been a parked pane last frame).
         self.explorer.strip.incoming = None;
+        self.aim_flight();
         let cut = |k: u64| cuts.iter().find(|(p, _)| *p == k).map_or(f32::INFINITY, |(_, t)| t - 1.0);
-        let now = Instant::now();
+        let now = self.tab_drop.clock.unwrap_or_else(Instant::now);
         let Some(mut d) = self.dual.take() else {
             let r = D2D_RECT_F { bottom: cuts.first().map_or(f32::INFINITY, |(_, t)| t - 1.0).min(main.bottom).max(main.top), ..main };
             self.tab_drop.main = r;
-            let pop = self.landed_pop(self.explorer.pane_key());
-            if let Some((o, sc)) = pop {
-                g.push_fade(o, sc, (r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
-            }
-            let moving = self.draw_pane(g, r, frame_inner);
-            if pop.is_some() {
-                g.pop_fade();
-            }
-            return moving || pop.is_some();
+            self.tab_drop.pictures.clear();
+            return self.draw_pane(g, r, frame_inner);
         };
         self.tab_drop.main = main;
-        let (mut lays, mut lines) = (Vec::new(), Vec::new());
-        lay_out(&mut d.tree, main, &cut, now, &mut 0, &mut lays, &mut lines);
+        let (mut lays, mut lines, mut folds) = (Vec::new(), Vec::new(), Vec::new());
+        lay_out(&mut d.tree, main, &cut, Some(now), &mut 0, &mut lays, &mut lines, &mut folds);
         d.rects = lays.iter().map(|l| (l.key, l.shown)).collect();
         let mut moving = d.tree.animating(now);
         self.dual = Some(d);
+        // The panes folding away, pushed out by the ones beside them (not over Windows' buttons).
+        self.tab_drop.pictures.retain(|p| folds.iter().any(|f| f.key == p.0));
+        let caps = self.size_dip().0 - 3.0 * CAPTION_W - 8.0;
+        for f in &folds {
+            let Some(room) = self.tab_drop.pictures.iter().find(|p| p.0 == f.key).map(|p| p.1) else { continue };
+            let to = (f.at.left, f.at.top);
+            if self.chrome() && f.shown.top < TITLE_H && f.shown.right > caps {
+                let row = TITLE_H.min(f.shown.bottom);
+                g.lay_kept(f.key, room, to, D2D_RECT_F { bottom: row, right: caps, ..f.shown });
+                g.lay_kept(f.key, room, to, D2D_RECT_F { top: row, ..f.shown });
+            } else {
+                g.lay_kept(f.key, room, to, f.shown);
+            }
+        }
         let live_key = self.explorer.pane_key();
         // A tab dragged in the pane with the keys: the others' strips open a slot for it while it's over them.
         let incoming = self.tab_drag_pointer();
@@ -774,10 +902,7 @@ impl App {
         }
         if let Some(l) = lays.iter().find(|l| l.key == live_key) {
             g.push_clip(l.shown);
-            let (o, sc) = self.landed_pop(live_key).unwrap_or((1.0, 1.0));
-            moving |= sc < 1.0;
-            let (cx, cy) = ((l.shown.left + l.shown.right) / 2.0, (l.shown.top + l.shown.bottom) / 2.0);
-            g.push_fade(l.fade * o, sc, cx, cy);
+            g.push_fade(l.fade, 1.0, 0.0, 0.0);
             moving |= self.draw_pane(g, l.lay, frame_inner);
             g.pop_fade();
             g.pop_clip();
@@ -935,6 +1060,10 @@ impl App {
             return;
         }
         let emptied = lone && target != live;
+        let (at, spec) = (self.hits.rect_of(Hit::Tab(from as u8)).filter(|_| !lone), self.tab_spec(from));
+        if emptied {
+            self.picture_pane(live, true);
+        }
         let inspected = self.inspected(from);
         let t = if !lone {
             if from == self.explorer.active_tab {
@@ -977,7 +1106,8 @@ impl App {
         if let Some(i) = inspected {
             self.inspect_again(i, whole);
         }
-        self.explorer.strip.animate();
+        self.settle_rooms();
+        self.fly_tab(at, spec, 0);
         self.save_tabs();
     }
 
@@ -994,6 +1124,9 @@ impl App {
         let inspected = self.inspected(from);
         let alone = self.explorer.tabs.len() == 1;
         let old = self.explorer.pane_key();
+        if alone {
+            self.picture_pane(old, true);
+        }
         let t = if alone {
             self.explorer.watcher = None;
             self.explorer.active_tab = 0;
@@ -1018,8 +1151,10 @@ impl App {
 
     /// The tab menu's Move to other pane: the next one.
     pub(super) fn move_to_other(&mut self, from: usize) {
-        if let Some(k) = self.next_pane() {
+        if let Some(k) = self.next_pane().filter(|_| from < self.explorer.tabs.len()) {
+            let (at, spec) = (self.hits.rect_of(Hit::Tab(from as u8)), self.tab_spec(from));
             self.move_to_pane(k, from, None);
+            self.fly_tab(at, spec, self.explorer.tabs[self.explorer.active_tab].id);
         }
     }
 
@@ -1036,6 +1171,7 @@ impl App {
             v.first().copied()
         });
         let Some(heir) = heir.or_else(|| self.next_pane()) else { return };
+        self.picture_pane(me, false);
         self.explorer.watcher = None;
         crate::foldersize::request(crate::foldersize::Owner { hwnd: self.hwnd.0 as isize, pane: me }, Vec::new());
         self.size_fx.forget_pane(me);
@@ -1053,12 +1189,13 @@ impl App {
             let now = Instant::now();
             let Some((s, first)) = d.tree.parent_mut(key) else { return };
             // It folds from however far it had slid in (all the way, unless it was still sliding in).
-            let from = if s.slide_first == first && !s.closing { s.open.value(now)[0] } else { 1.0 };
+            let from = if s.slide_first == first && !s.closing { s.open.value(now) } else { 1.0 };
             s.slide_first = first;
-            s.open = Ease::at([from]).over(EDGE_SECS);
-            s.open.set([0.0], now);
+            s.open = Spring::at(from, PANE_SPRING);
+            s.open.set(0.0, now);
             s.closing = true;
         });
+        self.settle_rooms();
         self.invalidate();
     }
 
@@ -1223,7 +1360,7 @@ impl App {
         let total = if s.across { r_w(&s.room) } else { r_h(&s.room) } - 1.0;
         let first = if s.across { s.line.left - s.room.left } else { s.line.top - s.room.top };
         let shown = if total > 0.0 { (first / total).clamp(0.0, 1.0) } else { s.share };
-        s.settle = Some(crate::motion::Settle::over(shown, EDGE_SECS));
+        s.settle = Some(crate::motion::Settle::over(shown, 0.4));
         s.share = 0.5;
         self.save_tabs();
         self.invalidate();
@@ -1269,6 +1406,11 @@ impl App {
         rects
     }
 
+    /// The pane at (x, y), its Inspector and all.
+    pub(super) fn pane_at(&self, x: f32, y: f32) -> Option<u64> {
+        self.pane_rects().iter().find(|(_, r)| contains(r, x, y)).map(|r| r.0)
+    }
+
     /// The drop tiles of the pane under the pointer, if any: (that pane and its body, its tiles).
     fn drop_tiles(&self, m: (f32, f32)) -> (Option<(u64, D2D_RECT_F)>, Vec<(Tile, D2D_RECT_F, Drop)>) {
         let mut tiles = Vec::new();
@@ -1311,10 +1453,12 @@ impl App {
     pub(super) fn draw_tab_drop(&mut self, g: &Gfx) -> bool {
         let now = Instant::now();
         let Some(dr) = self.explorer.strip.drag.as_ref().filter(|d| d.active) else {
-            if self.tab_drop.target.is_some() || self.tab_drop.tint.is_some() || self.tab_drop.card_since.is_some() {
-                self.tab_drop = TabDropUi::default();
+            let ui = &mut self.tab_drop;
+            if ui.target.is_some() || ui.tint.is_some() || ui.lift.is_some() {
+                let was = std::mem::take(ui);
+                *ui = TabDropUi { main: was.main, side: was.side, settled: was.settled, pictures: was.pictures, taken: was.taken, clock: was.clock, flight: was.flight, fading: was.fading, ..TabDropUi::default() };
             }
-            return false;
+            return self.draw_flight(g);
         };
         let (m, in_own, own_slot, idx) = ((dr.x, dr.y), dr.in_band, dr.insert, dr.idx);
         let live = self.explorer.pane_key();
@@ -1329,7 +1473,6 @@ impl App {
             over_tile.map(|(_, d)| d)
         };
         self.tab_drop.target = target;
-        let t = theme::t();
         let mut moving = true;
 
         // The place it would take, tinted (24 % accent); over a pane with targets but none of them, that
@@ -1365,10 +1508,7 @@ impl App {
             }
         }
         if let Some(e) = ui.tint.as_ref() {
-            let v = e.value(now);
-            let r = D2D_RECT_F { left: v[0] + 4.0, top: v[1] + 4.0, right: v[2] - 4.0, bottom: v[3] - 4.0 };
-            g.fill_round(r, 8.0, gfx::rgba(t.accent, 0.16 * shade));
-            g.outline_round(r, 8.0, gfx::rgba(t.accent, 0.9 * shade), 1.5);
+            draw_tint(g, e.value(now), shade);
             if shade <= 0.0 && tint.is_none() {
                 ui.tint = None;
             }
@@ -1395,58 +1535,143 @@ impl App {
         // The tab itself just below and right of the pointer, fading and growing in, unless it's
         // sliding along its own strip.
         if in_own {
-            ui.card_since = None;
+            ui.lift = None;
+            ui.card = None;
         } else {
-            let since = *ui.card_since.get_or_insert(now);
-            let e = crate::motion::ease_out(((since.elapsed().as_secs_f32() + 1.0 / 60.0) / crate::motion::EASE).min(1.0));
-            g.push_fade(e, 0.94 + 0.06 * e, m.0, m.1);
-            let fr = rect((m.0 + 4.0).round(), (m.1 + 9.0).round(), 148.0, 28.0);
-            ui::shadow(g, fr, ui::CONTROL_R);
-            let rt = theme::raised();
-            g.fill_round(fr, ui::CONTROL_R, rgb(rt.popup));
-            g.outline_round(fr, ui::CONTROL_R, rgb(t.divider), 1.0);
+            // Lifted off its strip: from its place there to the pointer (it faded in there).
+            let under = card_at(m);
+            let (from, k) = ui.lift.get_or_insert_with(|| {
+                let mut k = Spring::at(0.0, TAB_SPRING * 1.4);
+                k.set(1.0, now);
+                (self.explorer.strip.drag_rect.unwrap_or(under), k)
+            });
+            k.step(now);
+            let fr = between(*from, under, k.value(now));
+            ui.card = Some(fr);
             let spec = self.tab_spec(idx);
-            let ir = rect(fr.left + 12.0, fr.top, 16.0, 28.0);
-            match &spec.icon {
-                TabIcon::Shell(k, glyph, tint) => {
-                    if !super::explorer_view::shell_icon(g, k, ir, 1.0, None) {
-                        g.text(&[*glyph], &g.fonts.body_icons, ir, rgb(*tint), Align::Center);
-                    }
-                }
-                TabIcon::Glyph(glyph, tint) => g.text(&[*glyph], &g.fonts.small_icons, ir, rgb(*tint), Align::Center),
-                TabIcon::Dot(c) => g.fill_round(rect(ir.left + 4.0, ir.top + 10.0, 8.0, 8.0), 4.0, rgb(*c)),
-            }
-            g.text(&wide(&spec.title), &g.fonts.body, rect(fr.left + 34.0, fr.top, 148.0 - 44.0, 28.0), rgb(t.text), Align::Left);
-            g.pop_fade();
+            draw_card(g, fr, &spec, 1.0);
         }
         moving |= appear < 1.0;
         moving
     }
 
+    /// Tab `id` of the pane with the keys was let go of at `from` (as `spec`): it flies to its place.
+    pub(super) fn fly_tab(&mut self, from: Option<D2D_RECT_F>, spec: TabSpec, id: u64) {
+        let Some(from) = from.filter(|_| crate::motion::enabled()) else { return };
+        let mut k = Spring::at(0.0, TAB_SPRING);
+        k.set(1.0, Instant::now());
+        self.tab_drop.flight = Some(Flight { from, spec, pane: self.explorer.pane_key(), id, k });
+        self.invalidate();
+    }
+
+    /// Before the strips draw: the one a tab is flying to keeps its place clear until it's there.
+    fn aim_flight(&mut self) {
+        let now = Instant::now();
+        if let Some(f) = self.tab_drop.flight.as_mut() {
+            f.k.step(now);
+            if !f.k.moving(now) {
+                self.tab_drop.flight = None;
+            }
+        }
+        let aim = self.tab_drop.flight.as_ref().map(|f| (f.pane, (f.id, ((f.k.value(now) - 0.9) / 0.08).clamp(0.0, 1.0))));
+        let live = self.explorer.pane_key();
+        let aim = if self.tab_drop.taken { self.explorer.tabs.first().map(|t| (live, (t.id, 0.0))) } else { aim };
+        self.explorer.strip.landing = aim.filter(|a| a.0 == live).map(|a| a.1);
+        for p in self.dual.iter_mut().flat_map(|d| d.parked.iter_mut()) {
+            p.ex.strip.landing = aim.filter(|a| a.0 == p.ex.pane_key()).map(|a| a.1);
+        }
+    }
+
+    /// The tab let go of on its way, and the tint of the place it took fading out. True while either moves.
+    fn draw_flight(&mut self, g: &Gfx) -> bool {
+        let now = Instant::now();
+        let mut moving = false;
+        if let Some((at, shade)) = self.tab_drop.fading.as_mut() {
+            shade.step(now);
+            draw_tint(g, at.value(now), shade.value(now));
+            moving = shade.moving(now);
+            if !moving {
+                self.tab_drop.fading = None;
+            }
+        }
+        let Some(f) = self.tab_drop.flight.as_ref() else { return moving };
+        let strip = if f.pane == self.explorer.pane_key() {
+            Some(&self.explorer.strip)
+        } else {
+            self.dual.as_ref().and_then(|d| d.index_of(f.pane).map(|i| &d.parked[i].ex.strip))
+        };
+        let Some(to) = strip.and_then(|s| s.land_rect) else {
+            self.tab_drop.flight = None;
+            return moving;
+        };
+        let k = f.k.value(now);
+        draw_card(g, between(f.from, to, k), &f.spec, 1.0 - ((k - 0.94) / 0.06).clamp(0.0, 1.0));
+        true
+    }
+
     /// Let go of a dragged tab somewhere other than its own strip.
-    pub(super) fn drop_tab(&mut self, from: usize, drop: Drop) {
+    pub(super) fn drop_tab(&mut self, from: usize, drop: Drop, card: Option<D2D_RECT_F>) {
+        let spec = self.tab_spec(from);
+        let tint = self.tab_drop.tint.take();
+        let copied = matches!(drop, Drop::Split { pane, .. } if pane == self.explorer.pane_key()) && self.explorer.tabs.len() == 1;
+        let panes = self.pane_count();
         match drop {
             Drop::Split { pane, side } => self.split_with(pane, from, side),
             Drop::Join { pane } => self.move_to_pane(pane, from, None),
             Drop::Strip { pane, slot } => self.move_to_pane(pane, from, Some(slot)),
         }
-        // Wherever it went, that pane has the keys now: it pops.
-        self.tab_drop.landed = Some((self.explorer.pane_key(), Instant::now()));
+        // Wherever it went, that pane has the keys now, and the tab is in front there (a copy split off into a pane too,
+        // but for a pane that couldn't be made).
+        if !copied || self.pane_count() > panes {
+            let id = self.explorer.tabs.get(self.explorer.active_tab).map_or(0, |t| t.id);
+            self.fly_tab(card, spec, id);
+        }
+        // The place's tint goes with it, to where the pane ends up.
+        if let Some(mut at) = tint {
+            let now = Instant::now();
+            if let Some(r) = self.settled_room(self.explorer.pane_key()) {
+                at = Ease::at(at.value(now)).over(0.35);
+                at.set([r.left, r.top, r.right, r.bottom], now);
+            }
+            let mut shade = Spring::at(1.0, PANE_SPRING);
+            shade.set(0.0, now);
+            self.tab_drop.fading = Some((at, shade));
+        }
         self.invalidate();
     }
+}
 
-    /// The landing pop for pane `key` (opacity, scale), while it lasts.
-    fn landed_pop(&mut self, key: u64) -> Option<(f32, f32)> {
-        let (k, at) = self.tab_drop.landed?;
-        if at.elapsed().as_secs_f32() >= crate::motion::EASE + 0.05 {
-            self.tab_drop.landed = None;
-            return None;
-        }
-        (k == key).then(|| {
-            let e = crate::motion::progress(at);
-            (0.5 + 0.5 * e, 0.97 + 0.03 * e)
-        })
+/// The floating tab under the pointer at `m`: just below and right of it.
+pub(super) fn card_at(m: (f32, f32)) -> D2D_RECT_F {
+    rect((m.0 + 4.0).round(), (m.1 + 9.0).round(), 148.0, 28.0)
+}
+
+fn between(a: D2D_RECT_F, b: D2D_RECT_F, k: f32) -> D2D_RECT_F {
+    let mix = |a: f32, b: f32| a + (b - a) * k;
+    D2D_RECT_F { left: mix(a.left, b.left), top: mix(a.top, b.top), right: mix(a.right, b.right), bottom: mix(a.bottom, b.bottom) }
+}
+
+/// A tab off its strip, in `r`.
+fn draw_card(g: &Gfx, r: D2D_RECT_F, spec: &TabSpec, opacity: f32) {
+    if opacity <= 0.0 {
+        return;
     }
+    g.push_fade(opacity, 1.0, 0.0, 0.0);
+    ui::shadow(g, r, ui::CONTROL_R);
+    g.fill_round(r, ui::CONTROL_R, rgb(theme::raised().popup));
+    g.outline_round(r, ui::CONTROL_R, rgb(theme::t().divider), 1.0);
+    g.push_clip(r);
+    tab_face(g, spec, r, false);
+    g.pop_clip();
+    g.pop_fade();
+}
+
+/// The place a dropped tab would take, tinted.
+fn draw_tint(g: &Gfx, v: [f32; 4], shade: f32) {
+    let t = theme::t();
+    let r = D2D_RECT_F { left: v[0] + 4.0, top: v[1] + 4.0, right: v[2] - 4.0, bottom: v[3] - 4.0 };
+    g.fill_round(r, 8.0, gfx::rgba(t.accent, 0.16 * shade));
+    g.outline_round(r, 8.0, gfx::rgba(t.accent, 0.9 * shade), 1.5);
 }
 
 /// A drop tile: a raised card holding a small picture of the pane after the drop: the part the tab would take in the

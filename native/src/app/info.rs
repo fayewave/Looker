@@ -134,7 +134,7 @@ pub(super) fn size_text(b: u64) -> String {
     if b < 1024 { format_bytes(b) } else { format!("{} ({} bytes)", format_bytes(b), grouped(b)) }
 }
 
-fn ft_set(t: FILETIME) -> bool {
+pub(super) fn ft_set(t: FILETIME) -> bool {
     t.dwLowDateTime != 0 || t.dwHighDateTime != 0
 }
 
@@ -470,6 +470,9 @@ impl App {
             out.push(row("Type", if p.folder { "Folder".to_string() } else if ext.is_empty() { "File".to_string() } else { format!("{ext} file") }));
             if let Some(s) = p.size {
                 out.push(row("Size", size_text(s)));
+            }
+            for (label, value) in self.folder_rows(true) {
+                out.push(row(label, value));
             }
             if let Some(t) = p.modified {
                 out.push(row("Modified", format_time(t)));

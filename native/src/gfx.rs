@@ -393,6 +393,11 @@ pub struct Gfx {
     /// Where this frame lays the kept copy over (`set_crossfade_clip`, in untransformed DIPs; taken each frame):
     /// a page switch fades out only the page's column. None: the whole frame.
     crossfade_clip: std::cell::Cell<Option<D2D_RECT_F>>,
+    /// Pictures of whole frames kept for panes closing (`keep_frame`), by the pane's key; the one asked for, and where
+    /// this frame lays them (`lay_kept`).
+    kept: std::cell::RefCell<Vec<(u64, (ID3D11Texture2D, ID2D1Bitmap1, (u32, u32, i32, u32)))>>,
+    keep_request: std::cell::Cell<Option<u64>>,
+    laid: std::cell::RefCell<Vec<(u64, D2D_RECT_F, (f32, f32), D2D_RECT_F)>>,
     /// `frost`'s copy of what's under a floating bar (grown as larger ones are asked for), and whether it failed.
     frost_copy: std::cell::RefCell<Option<FrostCopy>>,
     frost_failed: std::cell::Cell<bool>,
@@ -627,6 +632,9 @@ impl Gfx {
                 snapshot: std::cell::RefCell::new(None),
                 crossfade: std::cell::Cell::new(0.0),
                 crossfade_clip: std::cell::Cell::new(None),
+                kept: Default::default(),
+                keep_request: Default::default(),
+                laid: Default::default(),
                 frost_copy: Default::default(),
                 frost_failed: Default::default(),
                 layers: Default::default(),
@@ -1157,6 +1165,20 @@ impl Gfx {
             {
                 crate::trace::mark(format!("UI layer not laid over: {e}"));
             }
+            if let Some(key) = self.keep_request.take() {
+                // Only for its picture: never presented.
+                self.laid.borrow_mut().clear();
+                match self.copy_frame() {
+                    Ok(c) => {
+                        let mut kept = self.kept.borrow_mut();
+                        kept.retain(|k| k.0 != key);
+                        kept.push((key, c));
+                    }
+                    Err(e) => crate::trace::mark(format!("no picture of a closing pane: {e}")),
+                }
+                return self.dev.dc.EndDraw(None, None);
+            }
+            self.lay_kept_frames();
             if let Err(e) = self.crossfade_frame() {
                 crate::trace::mark(format!("theme crossfade failed: {e}"));
                 *self.snapshot.borrow_mut() = None;
@@ -1165,6 +1187,80 @@ impl Gfx {
             self.dump_frame();
             self.dump_every_frame();
             self.swap.Present(1, DXGI_PRESENT(0)).ok()
+        }
+    }
+
+    /// The next frame is drawn only to keep a picture of it, as `key`: it isn't presented. The picture stays for as long
+    /// as each frame after lays it (`lay_kept`).
+    pub fn keep_frame(&self, key: u64) {
+        self.keep_request.set(Some(key));
+    }
+
+    /// This frame shows `from` of picture `key` with its corner at `to`, inside `clip` only, in place of what's there.
+    pub fn lay_kept(&self, key: u64, from: D2D_RECT_F, to: (f32, f32), clip: D2D_RECT_F) {
+        self.laid.borrow_mut().push((key, from, to, clip));
+    }
+
+    /// At the end of a frame, once it's all in the swap chain's buffer.
+    unsafe fn lay_kept_frames(&self) {
+        let laid = std::mem::take(&mut *self.laid.borrow_mut());
+        let mut kept = self.kept.borrow_mut();
+        kept.retain(|k| laid.iter().any(|l| l.0 == k.0));
+        let Some(target) = self.target.as_ref().filter(|_| !kept.is_empty()) else { return };
+        unsafe {
+            let dc = &self.dev.dc;
+            dc.SetTarget(target);
+            let mut prev = windows_numerics::Matrix3x2::identity();
+            dc.GetTransform(&mut prev);
+            dc.SetTransform(&windows_numerics::Matrix3x2::identity());
+            for (key, from, to, clip) in &laid {
+                let Some((_, (_, bmp, dims))) = kept.iter().find(|k| k.0 == *key) else { continue };
+                if (dims.0, dims.1, dims.3) != (self.size.0, self.size.1, self.dpi.to_bits()) || clip.right <= clip.left || clip.bottom <= clip.top {
+                    continue;
+                }
+                let at = windows_numerics::Vector2 { X: self.snap(to.0), Y: self.snap(to.1) };
+                dc.PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
+                // Replacing: it has the frame's own see-through in it.
+                dc.DrawImage(bmp, Some(&at), Some(from), D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_BOUNDED_SOURCE_COPY);
+                dc.PopAxisAlignedClip();
+            }
+            dc.SetTransform(&prev);
+        }
+    }
+
+    /// A copy of the frame in the swap chain's buffer (the UI laid over it by now).
+    unsafe fn copy_frame(&self) -> Result<(ID3D11Texture2D, ID2D1Bitmap1, (u32, u32, i32, u32))> {
+        unsafe {
+            let dc = &self.dev.dc;
+            let back: ID3D11Texture2D = self.swap.GetBuffer(0)?;
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            back.GetDesc(&mut desc);
+            dc.Flush(None, None)?;
+            let copy = D3D11_TEXTURE2D_DESC {
+                Width: desc.Width,
+                Height: desc.Height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: desc.Format,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let mut tex = None;
+            self.dev.d3d.CreateTexture2D(&copy, None, Some(&mut tex))?;
+            let tex = tex.ok_or(windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: desc.Format, alphaMode: self.alpha_mode() },
+                dpiX: self.dpi,
+                dpiY: self.dpi,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                colorContext: std::mem::ManuallyDrop::new(None),
+            };
+            let bmp = dc.CreateBitmapFromDxgiSurface(&tex.cast::<IDXGISurface>()?, Some(&props))?;
+            self.dev.d3d.GetImmediateContext()?.CopyResource(&tex, &back);
+            Ok((tex, bmp, (desc.Width, desc.Height, desc.Format.0, self.dpi.to_bits())))
         }
     }
 
@@ -1225,32 +1321,7 @@ impl Gfx {
             back.GetDesc(&mut desc);
             let key = (desc.Width, desc.Height, desc.Format.0, self.dpi.to_bits());
             if take {
-                dc.Flush(None, None)?;
-                let copy = D3D11_TEXTURE2D_DESC {
-                    Width: desc.Width,
-                    Height: desc.Height,
-                    MipLevels: 1,
-                    ArraySize: 1,
-                    Format: desc.Format,
-                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                    Usage: D3D11_USAGE_DEFAULT,
-                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-                    CPUAccessFlags: 0,
-                    MiscFlags: 0,
-                };
-                let mut tex = None;
-                self.dev.d3d.CreateTexture2D(&copy, None, Some(&mut tex))?;
-                let tex = tex.ok_or(windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
-                let props = D2D1_BITMAP_PROPERTIES1 {
-                    pixelFormat: D2D1_PIXEL_FORMAT { format: desc.Format, alphaMode: self.alpha_mode() },
-                    dpiX: self.dpi,
-                    dpiY: self.dpi,
-                    bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
-                    colorContext: std::mem::ManuallyDrop::new(None),
-                };
-                let bmp = dc.CreateBitmapFromDxgiSurface(&tex.cast::<IDXGISurface>()?, Some(&props))?;
-                self.dev.d3d.GetImmediateContext()?.CopyResource(&tex, &back);
-                *self.snapshot.borrow_mut() = Some((tex, bmp, key));
+                *self.snapshot.borrow_mut() = Some(self.copy_frame()?);
             } else {
                 let fits = self.snapshot.borrow().as_ref().is_some_and(|s| s.2 == key);
                 if !fits {
@@ -1272,7 +1343,8 @@ impl Gfx {
 
     /// Test hook: `LOOKER_TEST_FRAMES=<folder>` writes each of the first 150 frames as presented, as an RGBA PNG
     /// named by frame number and ms since the process started (scRGB divided by SDR white and sRGB-encoded, so the UI
-    /// reads as it does on screen; alpha = how solid over the backdrop), for flicker hunts (2026-11-21).
+    /// reads as it does on screen; alpha = how solid over the backdrop), for flicker hunts (2026-11-21). While the folder
+    /// holds a file named `wait`, none are written or counted.
     fn dump_every_frame(&self) {
         use std::sync::OnceLock;
         use std::sync::atomic::{AtomicU32, Ordering};
@@ -1280,6 +1352,9 @@ impl Gfx {
         static DIR: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
         static N: AtomicU32 = AtomicU32::new(0);
         let Some(dir) = DIR.get_or_init(|| std::env::var_os("LOOKER_TEST_FRAMES").map(std::path::PathBuf::from)) else { return };
+        if dir.join("wait").exists() {
+            return;
+        }
         let n = N.fetch_add(1, Ordering::Relaxed);
         if n >= 150 {
             return;

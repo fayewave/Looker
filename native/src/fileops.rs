@@ -62,6 +62,8 @@ pub enum Done {
     FolderRemoved { path: PathBuf, ok: bool, origin: Origin, file: bool },
     /// Which tagged paths are folders, for the sidebar (`App::read_tagged`).
     TaggedFolders(std::collections::HashSet<String>),
+    /// More is known about a folder an Inspector shows (app/folderinfo.rs): draw it.
+    FolderFacts,
     /// Rip DVD: the disc read (or why it can't be ripped), and a finished rip.
     DvdOpened { path: PathBuf, result: Result<Box<crate::dvd::Disc>, String> },
     Ripped { out: PathBuf, result: Result<(), String> },

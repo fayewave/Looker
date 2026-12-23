@@ -18,6 +18,7 @@ mod document;
 mod pagemap;
 mod dropin;
 mod edit;
+mod folderinfo;
 mod folders;
 mod foldersizes;
 mod explorer;
@@ -662,6 +663,8 @@ pub(super) struct Placeholder {
     cloud: bool,
     /// A folder the explorer picked: the folder glyph, never a thumbnail.
     folder: bool,
+    /// And what's in it, as it's found out.
+    facts: Option<folderinfo::Watching>,
 }
 
 struct FileInfo {
