@@ -546,6 +546,10 @@ impl App {
             self.remember_filter();
             self.explorer.field = None;
         }
+        // What was said over the other Inspector isn't about this one.
+        if self.toast.as_ref().is_some_and(|t| t.inspector) {
+            self.toast = None;
+        }
         let Some(mut d) = self.dual.take() else { return };
         self.swap_in_pane(&mut d, i);
         std::mem::swap(&mut self.fades, &mut d.parked[i].fades);

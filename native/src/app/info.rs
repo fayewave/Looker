@@ -166,7 +166,7 @@ impl App {
 
     /// The card's widest: in an Inspector beside the list, narrower than the card's own limit, it leaves the photo some.
     fn info_cap(&self) -> f32 {
-        if self.preview_below() && self.settings.inspector_side.beside() { (self.band_size() - 120.0).max(200.0) } else { f32::INFINITY }
+        if self.preview_below() && self.inspector_side().beside() { (self.band_size() - 120.0).max(200.0) } else { f32::INFINITY }
     }
 
     fn info_stretch(&self) -> f32 {

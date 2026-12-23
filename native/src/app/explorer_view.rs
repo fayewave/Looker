@@ -78,7 +78,12 @@ const BAR_MARGIN: f32 = 8.0;
 const BAR_H: f32 = FILTER_H + 2.0 * BAR_PAD;
 /// The Inspector's floating bar beside the counts': its button, and the arrow that picks its side.
 const INSPECTOR_ARROW_W: f32 = 18.0;
-const INSPECTOR_BAR_W: f32 = 2.0 * BAR_PAD + NAV + 2.0 + INSPECTOR_ARROW_W;
+/// The least the files' room is for its button to have its name.
+const INSPECTOR_NAMED: f32 = 340.0;
+/// The rows' blur under a bar floating over them, and how much of the pane's colour lies over it (0.45 until
+/// 2026-12-23: too see-through).
+const FROST_BLUR: f32 = 6.0;
+const FROST_TINT: f32 = 0.85;
 /// The room under the list for the bar (the list stops above it).
 pub(super) const FOOTER_H: f32 = BAR_H + 2.0 * BAR_MARGIN;
 /// A pane's top, above its files: its tab strip, its buttons and crumbs, the command bar (`draw_nav`).
@@ -379,7 +384,7 @@ impl App {
                 self.explorer.band_room = Some(D2D_RECT_F { left: span.0, right: span.1, ..r });
                 let b = self.band();
                 if below && b.top < b.bottom && b.left < b.right {
-                    let side = self.settings.inspector_side;
+                    let side = self.inspector_side();
                     bands.push((side, b));
                     if side == InspectorSide::Bottom {
                         cuts.push((k, b.top));
@@ -390,7 +395,7 @@ impl App {
                 if let Some(b) = self.dual.as_mut().map(|d| &mut d.bands[j]) {
                     b.band_room = Some(D2D_RECT_F { left: span.0, right: span.1, ..r });
                 }
-                let side = self.dual.as_ref().map_or(InspectorSide::Bottom, |d| d.bands[j].panels.side);
+                let side = self.dual.as_ref().map_or(InspectorSide::Bottom, |d| d.bands[j].side());
                 if let Some(b) = self.band_rect(j).filter(|b| b.top < b.bottom && b.left < b.right) {
                     bands.push((side, b));
                     if side == InspectorSide::Bottom {
@@ -418,7 +423,7 @@ impl App {
             for (side, b) in &bands {
                 crate::ui::hairline_h(g, b.left, b.top - g.px(), b.right - b.left, t.divider);
                 match side {
-                    InspectorSide::Bottom => {}
+                    InspectorSide::Auto | InspectorSide::Bottom => {}
                     InspectorSide::Top => crate::ui::hairline_h(g, b.left, b.bottom, b.right - b.left, t.divider),
                     InspectorSide::Left => crate::ui::hairline(g, rect(b.right, b.top, g.px(), b.bottom - b.top), t.divider),
                     InspectorSide::Right => crate::ui::hairline(g, rect(b.left - g.px(), b.top, g.px(), b.bottom - b.top), t.divider),
@@ -521,6 +526,7 @@ impl App {
         // A tab dragged: its drop targets and itself, over everything in the card (app/panes.rs).
         moving |= self.draw_tab_drop(g);
         moving |= self.explorer.marquee_fade.is_some();
+        moving |= self.auto_side_due();
         moving
     }
 
@@ -613,18 +619,29 @@ impl App {
             return body;
         }
         let b = self.band();
-        match self.settings.inspector_side {
-            InspectorSide::Bottom => body,
+        match self.inspector_side() {
+            InspectorSide::Auto | InspectorSide::Bottom => body,
             InspectorSide::Top => D2D_RECT_F { top: (b.bottom + 1.0).clamp(body.top, body.bottom), ..body },
             InspectorSide::Left => D2D_RECT_F { left: (b.right + 1.0).clamp(body.left, body.right), ..body },
             InspectorSide::Right => D2D_RECT_F { right: (b.left - 1.0).clamp(body.left, body.right), ..body },
         }
     }
 
+    /// How wide the Inspector's button is in the files' room `body`: its icon, and its name where there's room.
+    fn inspector_button_w(g: &Gfx, body: D2D_RECT_F) -> f32 {
+        if body.right - body.left < INSPECTOR_NAMED { NAV } else { 28.0 + g.measure(&wide("Inspector"), &g.fonts.body).ceil() + 8.0 }
+    }
+
+    /// Its bar: the button and the arrow.
+    fn inspector_bar_w(g: &Gfx, body: D2D_RECT_F) -> f32 {
+        2.0 * BAR_PAD + Self::inspector_button_w(g, body) + 2.0 + INSPECTOR_ARROW_W
+    }
+
     /// The Inspector's button, and the arrow that picks its side: a floating bar of their own at the files' bottom right,
     /// beside the counts' (`draw_footer`).
     fn draw_inspector_bar(&mut self, g: &Gfx, body: D2D_RECT_F) {
-        let bar = rect(body.right - BAR_MARGIN - INSPECTOR_BAR_W, body.bottom - BAR_MARGIN - BAR_H, INSPECTOR_BAR_W, BAR_H);
+        let (button_w, bar_w) = (Self::inspector_button_w(g, body), Self::inspector_bar_w(g, body));
+        let bar = rect(body.right - BAR_MARGIN - bar_w, body.bottom - BAR_MARGIN - BAR_H, bar_w, BAR_H);
         if bar.left < body.left || bar.top < body.top {
             return;
         }
@@ -632,9 +649,18 @@ impl App {
         let y = bar.top + BAR_PAD;
         // Lit while it shows for this pane; its icon is a panel on the side it's on.
         let shown = !self.preview_closed() && self.band_under_drawing_pane();
-        let glyph = self.settings.inspector_side.label().1;
-        self.nav_button(g, rect(bar.left + BAR_PAD, y, NAV, NAV), Hit::ExplorerPreview, glyph, true, shown);
-        let r = rect(bar.left + BAR_PAD + NAV + 2.0, y, INSPECTOR_ARROW_W, NAV);
+        let glyph = self.inspector_side().label().1;
+        let r = rect(bar.left + BAR_PAD, y, button_w, NAV);
+        if button_w > NAV {
+            self.hits.add(Hit::ExplorerPreview, r);
+            let st = self.state(Hit::ExplorerPreview, true);
+            let fg = ui::button_frame(g, r, if shown { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
+            g.text(&[glyph], &g.fonts.body_icons, rect(r.left + 6.0, y, 18.0, NAV), fg, Align::Center);
+            g.text(&wide("Inspector"), &g.fonts.body, rect(r.left + 28.0, y, r.right - r.left - 28.0, NAV), fg, Align::Left);
+        } else {
+            self.nav_button(g, r, Hit::ExplorerPreview, glyph, true, shown);
+        }
+        let r = rect(r.right + 2.0, y, INSPECTOR_ARROW_W, NAV);
         self.hits.add(Hit::InspectorSide, r);
         let st = self.state(Hit::InspectorSide, true);
         let open = matches!(self.menu, Some((menus::MenuKind::InspectorSide, _))) && !self.drawing_other;
@@ -646,9 +672,6 @@ impl App {
     /// show through softly. A plain surface when it can't be (mid-animation). Its own hit, so a press on it never lands
     /// on a row under it.
     fn floating_bar(&mut self, g: &Gfx, bar: D2D_RECT_F) {
-        /// The rows' blur under the bar, and how much of the pane's colour lies over it.
-        const FROST_BLUR: f32 = 6.0;
-        const FROST_TINT: f32 = 0.45;
         let t = theme::t();
         self.hits.add(Hit::ExplorerCard, bar);
         let frost = g.frost(bar, FROST_BLUR);
@@ -788,7 +811,7 @@ impl App {
         // shrinks into a square with the magnifier alone, eased both ways (`Hit::FilterOpen`), and only then does the
         // bar give anything up; in use there, it opens leftwards over the command bar, which fades under it.
         let all_cmds: f32 = COMMANDS.len() as f32 * (NAV + 2.0);
-        let named = cmd_w(g, self.list_sort_label()) + cmd_w(g, self.explorer.look.layout.label().0);
+        let named = cmd_w(g, self.list_sort_label()) + cmd_w(g, "View");
         let bar_natural = (BAR_PAD + all_cmds + 8.0 + named + 4.0 + NAV + BAR_PAD).ceil();
         let room = row_r - (row_l + bar_natural) - FILTER_GAP;
         let in_use = self.explorer.field == Some(EField::Filter) || !self.explorer.filter.edit.units().is_empty();
@@ -842,9 +865,9 @@ impl App {
         // Along its left, the file commands, as Explorer's command bar: New (a drop-down), then
         // Cut, Copy, Paste, Rename, Share, Delete; as many as fit before the buttons at the right.
         let buttons_left = rx;
-        // Sort and View before them: named after what it's sorted by and the view showing, as the
-        // viewer's Sort, while there's room for that beside all the commands (Sort's name stays the longer).
-        let (view_label, view_glyph) = self.explorer.look.layout.label();
+        // Sort and View before them: Sort named after what it's sorted by, as the viewer's; View always
+        // View, its icon the view showing; while there's room for that beside all the commands (Sort's name stays the longer).
+        let (view_label, view_glyph) = ("View", self.explorer.look.layout.label().1);
         let sort_label = self.list_sort_label();
         let first = cmd_bar.left + BAR_PAD;
         let (sort_named, view_named) = (cmd_w(g, sort_label), cmd_w(g, view_label));
@@ -1546,8 +1569,9 @@ impl App {
         // The counts in a bar floating over the rows' bottom right, as wide as they are (the filter went up to the
         // command row). The explorer's own surface, its shadow under it, its own hit so a press on
         // it never lands on a row under it.
-        // 17 from an icon to its text, 10 between parts (tight, so the size isn't cut off).
-        const ICON_GAP: f32 = 17.0;
+        // 19 from an icon to its text, 10 between parts (tight, so the size isn't cut off). The command
+        // bar's icons and ink.
+        const ICON_GAP: f32 = 19.0;
         const PART_GAP: f32 = 10.0;
         /// The counts' bar: its text this far from its ends.
         const COUNT_PAD: f32 = 12.0;
@@ -1557,7 +1581,7 @@ impl App {
         let widths: Vec<f32> = status.iter().map(|(glyph, text)| if glyph.is_some() { ICON_GAP } else { 0.0 } + g.measure_tabular(&wide(text), &g.fonts.body).ceil() + 1.0).collect();
         let total = widths.iter().sum::<f32>() + PART_GAP * widths.len().saturating_sub(1) as f32;
         // Beside the Inspector's button at the corner (an explorer window's).
-        let taken = if self.view_only { 0.0 } else { INSPECTOR_BAR_W + BAR_MARGIN };
+        let taken = if self.view_only { 0.0 } else { Self::inspector_bar_w(g, body) + BAR_MARGIN };
         let (left, right) = (body.left + BAR_MARGIN, body.right - BAR_MARGIN - taken);
         let y = body.bottom - BAR_MARGIN - BAR_H;
         let l = (right - total - 2.0 * COUNT_PAD).max(left);
@@ -1573,10 +1597,10 @@ impl App {
         for ((glyph, text), w) in status.iter().zip(widths) {
             let mut tx = x;
             if let Some(gl) = glyph {
-                g.text(&[*gl], &g.fonts.small_icons, rect(x, sr.top, 14.0, sr.bottom - sr.top), rgb(t.placeholder), Align::Center);
+                g.text(&[*gl], &g.fonts.body_icons, rect(x, sr.top, 14.0, sr.bottom - sr.top), rgb(t.text), Align::Center);
                 tx += ICON_GAP;
             }
-            g.text_tabular(&wide(text), &g.fonts.body, rect(tx, sr.top, x + w - tx + 40.0, sr.bottom - sr.top), rgb(t.label), Align::Left);
+            g.text_tabular(&wide(text), &g.fonts.body, rect(tx, sr.top, x + w - tx + 40.0, sr.bottom - sr.top), rgb(t.text), Align::Left);
             x += w + PART_GAP;
         }
         g.pop_clip();
@@ -1590,12 +1614,12 @@ impl App {
         let radius = ui::CONTROL_R + (9.0 - ui::CONTROL_R) * open;
         self.hits.add(Hit::SideSettings, bar);
         if open >= 1.0 {
-            let frost = g.frost(bar, 6.0);
+            let frost = g.frost(bar, FROST_BLUR);
             ui::shadow(g, bar, radius);
             match &frost {
                 Some(b) => {
                     g.fill_round_brush_copy(bar, radius, b);
-                    g.fill_round(bar, radius, gfx::rgba(t.pane, 0.45));
+                    g.fill_round(bar, radius, gfx::rgba(t.pane, FROST_TINT));
                 }
                 None => ui::surface(g, bar, radius, rgb(t.pane), theme::glass_pane()),
             }

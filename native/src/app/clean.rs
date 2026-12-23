@@ -79,10 +79,15 @@ impl App {
         self.clean_fade.moving(Instant::now())
     }
 
+    /// Whether a single click hides the UI here: the Inspector has a switch of its own, off by default.
+    fn click_hides(&self) -> bool {
+        if self.preview_below() { self.settings.click_hides_inspector } else { self.settings.click_hides_ui }
+    }
+
     /// A single click on the photo (not a pan): toggles once the double-click time has passed without a second.
     pub(super) fn clean_click(&mut self) {
-        // Only with Settings > Photos' switch on (on by default since 2026-12-15, the author; off before).
-        if !self.settings.click_hides_ui || !self.clean_possible() {
+        // Only with Settings > Viewer's switch on (on by default since 2026-12-15, the author; off before).
+        if !self.click_hides() || !self.clean_possible() {
             return;
         }
         unsafe {
@@ -122,8 +127,12 @@ impl App {
         // What happened and the way back, gone at once when the UI is.
         if on {
             let what = if self.page_count() > 0 { "page" } else { "photo" };
-            let back = if self.settings.click_hides_ui { format!("Click the {what}") } else { "Press Esc".to_string() };
+            let back = if self.click_hides() { format!("Click the {what}") } else { "Press Esc".to_string() };
             self.show_toast(format!("{HIDDEN} {back} to show them."), false);
+            let inspector = self.preview_below();
+            if let Some(t) = &mut self.toast {
+                t.inspector = inspector;
+            }
         } else if self.toast.as_ref().is_some_and(|t| t.text.starts_with(HIDDEN)) {
             self.toast = None;
         }

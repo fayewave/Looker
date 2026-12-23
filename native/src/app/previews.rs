@@ -201,6 +201,7 @@ pub(super) struct Band {
     slides: (ui::Slide, ui::Slide),
     pub full: crate::motion::Ease<1>,
     pub band_room: Option<D2D_RECT_F>,
+    pub auto_side: crate::settings::InspectorSide,
     preview_drag: Option<(f32, f32)>,
     preview_settle: Option<crate::motion::Settle>,
 }
@@ -216,6 +217,7 @@ impl Band {
             slides: (ui::Slide::new(app.settings.info_visible), ui::Slide::new(app.settings.strip_visible)),
             full: crate::motion::Ease::at([1.0]).over(super::explorer::EDGE_SECS),
             band_room: None,
+            auto_side: crate::settings::InspectorSide::Bottom,
             preview_drag: None,
             preview_settle: None,
         }
@@ -227,6 +229,11 @@ impl Band {
         self.panels = panels;
         self.full = crate::motion::Ease::at([if closed { 1.0 } else { 0.0 }]).over(super::explorer::EDGE_SECS);
         self.slides = (ui::Slide::new(panels.info_visible), ui::Slide::new(panels.strip_visible));
+    }
+
+    /// Which side of its list its Inspector is on.
+    pub(super) fn side(&self) -> crate::settings::InspectorSide {
+        self.panels.side.or(self.auto_side)
     }
 
     /// Its info card and strip move on a frame. True while one is moving.
@@ -246,6 +253,7 @@ impl Band {
         use std::mem::swap;
         swap(&mut app.explorer.full, &mut self.full);
         swap(&mut app.explorer.band_room, &mut self.band_room);
+        swap(&mut app.explorer.auto_side, &mut self.auto_side);
         swap(&mut app.explorer.preview_drag, &mut self.preview_drag);
         swap(&mut app.explorer.preview_settle, &mut self.preview_settle);
         swap(&mut app.settings.preview_closed, &mut self.closed);
@@ -271,7 +279,8 @@ impl App {
         let b = self.dual.as_ref()?.bands.get(j)?;
         let room = b.band_room?;
         let gone = b.full.value(Instant::now())[0];
-        Some(super::explorer::band_at(b.panels.side, room, self.band_size_in(&b.panels, room), 1.0 - gone))
+        let panels = crate::settings::Panels { side: b.side(), ..b.panels };
+        Some(super::explorer::band_at(panels.side, room, self.band_size_in(&panels, room), 1.0 - gone))
     }
 
     /// Every other column's band shown, as last laid out.

@@ -104,6 +104,7 @@ E90D	panel-bottom	l	Inspector, at the bottom
 F819	panel-top	l	Inspector, at the top
 F81A	panel-left	l	Inspector, on the left
 F81B	panel-right	l	Inspector, on the right
+F81C	scaling	l	Inspector, where it fits
 E90E	layout-panel-top	l	Thumbnail strip
 E91B	image	l	Pictures
 E930	circle-check	l

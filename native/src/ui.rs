@@ -1376,6 +1376,8 @@ pub struct Toast {
     top: bool,
     /// A player's readout (volume, speed, loop...): over the seek bar, not at the top of the window.
     pub seek: bool,
+    /// About the Inspector: at its top middle, not the window's.
+    pub inspector: bool,
 }
 
 /// How long a video toast takes to fade in.
@@ -1400,7 +1402,7 @@ impl Toast {
         // every fade out 0.3 s).
         let hold_ms = if quick { 500.0 } else { TOAST_HOLD_MS };
         // Every toast at the top middle of the preview, as the video's are.
-        Toast { text, start: Instant::now(), from, hold_ms, fade_out_ms: TOAST_OUT_MS, top: true, seek: false }
+        Toast { text, start: Instant::now(), from, hold_ms, fade_out_ms: TOAST_OUT_MS, top: true, seek: false, inspector: false }
     }
 
     /// The same, shown fully for `hold_ms` at the top middle (the video's readouts: 2026-11-10, and up top).
@@ -1445,15 +1447,16 @@ impl Toast {
     /// How tall it draws.
     pub const H: f32 = 38.0;
 
-    /// Centred on `cx` with its top at `top`, in larger text, fading in as it settles from a touch larger: no slide.
-    pub fn draw(&self, g: &Gfx, cx: f32, top: f32, opacity: f32) {
+    /// Centred on `cx` with its top at `top` (moved in where it would run past the window's sides, `across` wide), in larger text, fading in as it settles from a touch larger: no slide.
+    pub fn draw(&self, g: &Gfx, cx: f32, top: f32, across: f32, opacity: f32) {
         // Filled with the accent and set in its on-accent text, as an accent button.
         let t = theme::t();
         let font = &g.fonts.body_large;
         let (w, h) = ((g.measure(&wide(&self.text), font) + 36.0).ceil(), Self::H);
         // Moving into place as it comes in, not as it goes.
         let coming = self.start.elapsed().as_secs_f32() * 1000.0 < self.fade_in_ms();
-        let r = rect(g.snap(cx - w / 2.0), g.snap(top), w, h);
+        let left = (cx - w / 2.0).min(across - w - 8.0).max(8.0);
+        let r = rect(g.snap(left), g.snap(top), w, h);
         let scale = if coming { 1.0 + 0.08 * (1.0 - opacity) } else { 1.0 };
         let (ox, oy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
         g.push_fade(opacity, scale, ox, oy);
@@ -1482,8 +1485,6 @@ fn menu_least() -> f32 { menu_row() * 6.0 }
 /// How much of a menu's top and bottom edges drags inside it (its padding, clear of the rows), and outside.
 const MENU_EDGE_IN: [f32; 2] = [MENU_PAD_TOP, MENU_PAD_BOTTOM];
 const MENU_EDGE_OUT: f32 = 8.0;
-/// Between a drop-down and what it hangs from: all its edge there drags outside it.
-const MENU_GAP: f32 = 4.0;
 /// Where labels start, without and with an icon column; and where the icons start.
 const MENU_LABEL_X: f32 = 14.0;
 const MENU_LABEL_X_ICONS: f32 = 35.0;
@@ -1601,8 +1602,8 @@ pub struct Menu<A> {
     /// While it's resized or settling, the top and bottom it may reach: its window keeps that room, so its region holds
     /// still.
     span: (f32, f32),
-    /// How far outside it its top and bottom edges drag.
-    edge_out: [f32; 2],
+    /// Its top and bottom edges drag: a right-click menu and its submenus, never a drop-down.
+    sizable: bool,
     /// How lit its bottom and top edges are drawn (`Fades::hover`'s, from the owner; by `top as usize`).
     pub edge_lit: [f32; 2],
     /// All its rows, for a right-click menu with a search box (app/menusearch.rs): `entries` are the box and what it finds.
@@ -1639,6 +1640,11 @@ impl MenuRoom {
     /// `height`: what a menu's bottom edge was last dragged to (`Settings::menu_height`, 0 = the default).
     pub fn new(bounds: D2D_RECT_F, height: f32) -> MenuRoom {
         MenuRoom { bounds, most: if height > 0.0 { height.max(menu_least()) } else { menu_h() } }
+    }
+
+    /// The same place at the default height: a drop-down's, which the height right-click menus were dragged to isn't for.
+    fn plain(self) -> MenuRoom {
+        MenuRoom { most: menu_h(), ..self }
     }
 
     fn height(&self) -> f32 {
@@ -1681,7 +1687,7 @@ impl<A: Copy> Menu<A> {
     }
 
     fn make(entries: Vec<Entry<A>>, x: f32, y: f32, width: f32, origin: (f32, f32)) -> Menu<A> {
-        Menu { entries, x, y, width, cursor: None, origin, opened: Instant::now(), sub: None, closing: None, sub_out: Vec::new(), max_h: None, most: f32::INFINITY, resize: None, edge_at: None, settle: None, arrived: None, span: (0.0, 0.0), edge_out: [MENU_EDGE_OUT; 2], edge_lit: [0.0; 2], all: None, still: None, scroll: 0.0, scroll_from: 0.0, scroll_at: None, grab: None, bar_lit: 0.0 }
+        Menu { entries, x, y, width, cursor: None, origin, opened: Instant::now(), sub: None, closing: None, sub_out: Vec::new(), max_h: None, most: f32::INFINITY, resize: None, edge_at: None, settle: None, arrived: None, span: (0.0, 0.0), sizable: true, edge_lit: [0.0; 2], all: None, still: None, scroll: 0.0, scroll_from: 0.0, scroll_at: None, grab: None, bar_lit: 0.0 }
     }
 
     /// Caps it at `room` (scrolling the rest).
@@ -1769,14 +1775,14 @@ impl<A: Copy> Menu<A> {
         self.bar_held() || self.edge_held() || self.sub.as_ref().is_some_and(|(_, s)| s.held())
     }
 
-    /// Where its top or bottom edge takes the pointer, to be dragged; None for a menu too short to be made shorter.
+    /// Where its top or bottom edge takes the pointer, to be dragged; None for a drop-down, or a menu too short to be made
+    /// shorter.
     pub fn edge_rect(&self, top: bool) -> Option<D2D_RECT_F> {
         let b = self.bounds();
-        let out = self.edge_out;
-        (Self::height_of(&self.entries) > menu_least()).then_some(if top {
-            D2D_RECT_F { top: b.top - out[0], bottom: b.top + MENU_EDGE_IN[0], ..b }
+        (self.sizable && Self::height_of(&self.entries) > menu_least()).then_some(if top {
+            D2D_RECT_F { top: b.top - MENU_EDGE_OUT, bottom: b.top + MENU_EDGE_IN[0], ..b }
         } else {
-            D2D_RECT_F { top: b.bottom - MENU_EDGE_IN[1], bottom: b.bottom + out[1], ..b }
+            D2D_RECT_F { top: b.bottom - MENU_EDGE_IN[1], bottom: b.bottom + MENU_EDGE_OUT, ..b }
         })
     }
 
@@ -1948,8 +1954,14 @@ impl<A: Copy> Menu<A> {
         matches!(self.entries.get(i), Some(Entry::Sub(..)))
     }
 
+    /// `room` as this menu goes by it.
+    fn room(&self, room: MenuRoom) -> MenuRoom {
+        if self.sizable { room } else { room.plain() }
+    }
+
     /// Opens entry `i`'s submenu beside its row (to the right, else the left), inside `room`.
     pub fn open_sub(&mut self, g: &Gfx, i: usize, room: MenuRoom) {
+        let room = self.room(room);
         let bounds = room.bounds;
         let Some(Entry::Sub(_, _, entries)) = self.entries.get(i) else { return };
         let Some((_, row)) = self.item_rects().into_iter().find(|(k, _)| *k == i) else { return };
@@ -1965,7 +1977,9 @@ impl<A: Copy> Menu<A> {
         let y = (row.top - MENU_PAD_TOP).min(bounds.bottom - 4.0 - h).max(bounds.top + 4.0);
         let oy = (row.top - MENU_PAD_TOP).clamp(y, y + h);
         self.close_sub();
-        self.sub = Some((i, Box::new(Self::make(entries, x, y, width, (ox, oy)).capped(room))));
+        let mut sub = Self::make(entries, x, y, width, (ox, oy)).capped(room);
+        sub.sizable = self.sizable;
+        self.sub = Some((i, Box::new(sub)));
     }
 
     /// Closes the submenu, which then plays its opening backwards.
@@ -1992,6 +2006,7 @@ impl<A: Copy> Menu<A> {
         if self.closing.is_some() {
             return;
         }
+        let room = self.room(room);
         let bounds = room.bounds;
         self.close_sub();
         let width = Self::natural_width(g, &entries, room.height()).max(self.width);
@@ -2056,6 +2071,7 @@ impl<A: Copy> Menu<A> {
     /// A menu hanging 4 DIPs below `anchor` (a drop-down, the sort button), at least as wide as it; above it
     /// when there's no room below.
     pub fn below(g: &Gfx, entries: Vec<Entry<A>>, anchor: D2D_RECT_F, room: MenuRoom) -> Menu<A> {
+        let room = room.plain();
         let bounds = room.bounds;
         let width = Self::natural_width(g, &entries, room.height()).max((anchor.right - anchor.left).ceil());
         let h = Self::height_of(&entries).min(room.height());
@@ -2071,7 +2087,7 @@ impl<A: Copy> Menu<A> {
         };
         let y = y.min(bounds.bottom - 4.0 - h).max(bounds.top + 4.0);
         let mut m = Self::make(entries, x, y, width, (ox, oy.clamp(y, y + h))).capped(room);
-        m.edge_out[(y < anchor.bottom) as usize] = MENU_GAP;
+        m.sizable = false;
         m
     }
 
@@ -2488,13 +2504,13 @@ impl<A: Copy> Menu<A> {
         if let Some((track, top, h)) = self.bar() {
             scroll_thumb(g, rect(track.left, top, SCROLL_W, h), self.bar_lit);
         }
-        // The edge under the pointer glows, to show it drags, in the accent while it's held: the straight of it, short of
-        // the corners.
+        // The edge under the pointer lights, to show it drags, in the accent while it's held: a line along the straight of
+        // it, short of the corners, with no glow round it.
         for top in [false, true] {
             let lit = self.edge_lit[top as usize];
             if lit > 0.0 {
                 let (c, a) = if self.held_edge() == Some(top) { (raised.accent, 0.9) } else { (raised.ink, 0.5) };
-                g.glow_line(panel, R_SURFACE, top, c, a * lit);
+                g.edge_line(panel, R_SURFACE, top, c, a * lit);
             }
         }
         g.pop_fade();
@@ -2713,6 +2729,11 @@ mod tests {
         assert_eq!(m.bounds().bottom, b);
         assert_eq!(m.edge_release(), None);
         assert!(menu_of(3, 0.0).0.edge_rect(false).is_none(), "too short to be made shorter");
+        // A drop-down has no edges to drag, and isn't as tall as the right-click menus were made.
+        let (mut m, room) = menu_of(60, 300.0);
+        assert!(m.edge_rect(false).is_some() && m.room(room).height() == 300.0);
+        m.sizable = false;
+        assert!(m.edge_rect(false).is_none() && m.edge_rect(true).is_none() && m.room(room).height() == menu_h());
     }
 
     #[test]

@@ -121,7 +121,7 @@ pub(super) fn band_at(side: InspectorSide, room: D2D_RECT_F, size: f32, open: f3
     let under = (room.top + super::explorer_view::PANE_HEAD).min(room.bottom);
     let out = size * open;
     match side {
-        InspectorSide::Bottom => D2D_RECT_F { top: (room.bottom - out).round(), ..room },
+        InspectorSide::Auto | InspectorSide::Bottom => D2D_RECT_F { top: (room.bottom - out).round(), ..room },
         InspectorSide::Top => D2D_RECT_F { top: under, bottom: (under + out).round().min(room.bottom), ..room },
         InspectorSide::Left => D2D_RECT_F { top: under, right: (room.left + out).round().min(room.right), ..room },
         InspectorSide::Right => D2D_RECT_F { top: under, left: (room.right - out).round().max(room.left), ..room },
@@ -784,6 +784,8 @@ pub(super) struct Explorer {
     pub(super) launch_shape: Option<(D2D_RECT_F, f32)>,
     /// The pane the Inspector's band is cut out of, as last laid out (app/panes.rs; None: the whole list side).
     pub(super) band_room: Option<D2D_RECT_F>,
+    /// The side Auto has its Inspector on (`App::step_auto_sides`).
+    pub(super) auto_side: InspectorSide,
     /// The Inspector's edge held (browse mode): the pointer then, along the way it resizes, and its share then.
     pub(super) preview_drag: Option<(f32, f32)>,
     /// The Inspector's size easing back to its default (its edge double-clicked).
@@ -991,6 +993,7 @@ impl Explorer {
             launch: None,
             launch_shape: None,
             band_room: None,
+            auto_side: InspectorSide::Bottom,
             preview_drag: None,
             preview_settle: None,
             zoom_fade: None,
@@ -1423,7 +1426,7 @@ impl App {
 
     /// The Inspector's band, as much of it as has slid out: on its side of the pane with the keys.
     pub(super) fn band(&self) -> D2D_RECT_F {
-        band_at(self.settings.inspector_side, self.band_room(), self.band_size(), 1.0 - self.preview_gone())
+        band_at(self.inspector_side(), self.band_room(), self.band_size(), 1.0 - self.preview_gone())
     }
 
     /// Off the window's right, what the band leaves to the other pane (with a margin), while it's under the left one.
@@ -1434,6 +1437,45 @@ impl App {
         let (w, _) = self.size_dip();
         let r = self.band().right;
         if r < w - 0.5 { w - r + MARGIN } else { 0.0 }
+    }
+
+    /// Which side of its list the Inspector is on, where Auto has it (`step_auto_sides`).
+    pub(super) fn inspector_side(&self) -> InspectorSide {
+        self.settings.inspector_side.or(self.explorer.auto_side)
+    }
+
+    /// The Inspector's panels, on the side it's on.
+    fn panels_now(&self) -> settings::Panels {
+        settings::Panels { side: self.inspector_side(), ..settings::Panels::of(&self.settings) }
+    }
+
+    /// Auto's side for each pane's Inspector, from the room its pane had last frame: settled before anything of a frame
+    /// is laid out, so the list and the Inspector always go by the same one.
+    pub(super) fn step_auto_sides(&mut self) {
+        if self.view_only {
+            return;
+        }
+        let side = self.explorer.auto_side.auto_in(self.band_room());
+        let mut moved = side != self.explorer.auto_side && self.settings.inspector_side == InspectorSide::Auto;
+        self.explorer.auto_side = side;
+        for b in self.dual.iter_mut().flat_map(|d| d.bands.iter_mut()) {
+            let Some(room) = b.band_room else { continue };
+            let side = b.auto_side.auto_in(room);
+            moved |= side != b.auto_side && b.panels.side == InspectorSide::Auto;
+            b.auto_side = side;
+        }
+        if moved {
+            self.explorer.preview_settle = None;
+            self.explorer.preview_drag = None;
+            self.layout_changed();
+        }
+    }
+
+    /// A pane's room has changed so that Auto's side for it will: another frame is wanted.
+    pub(super) fn auto_side_due(&self) -> bool {
+        !self.view_only
+            && (self.explorer.auto_side.auto_in(self.band_room()) != self.explorer.auto_side
+                || self.dual.iter().flat_map(|d| d.bands.iter()).any(|b| b.band_room.is_some_and(|r| b.auto_side.auto_in(r) != b.auto_side)))
     }
 
     /// The pane the Inspector's band is cut out of: each pane has its own; one pane, the whole
@@ -1448,7 +1490,7 @@ impl App {
     /// How deep the Inspector is when it's all the way out: its height, or its width beside the list (its share of its
     /// pane, kept clear of both ends).
     pub(super) fn band_size(&self) -> f32 {
-        let s = self.band_size_in(&settings::Panels::of(&self.settings), self.band_room());
+        let s = self.band_size_in(&self.panels_now(), self.band_room());
         match self.explorer.preview_settle {
             Some(t) if t.moving() => t.value(s).round(),
             _ => s,
@@ -1483,14 +1525,14 @@ impl App {
         if !self.preview_below() || self.preview_closed() {
             return None;
         }
-        Some(band_grip(self.settings.inspector_side, self.band()))
+        Some(band_grip(self.inspector_side(), self.band()))
     }
 
     /// The Inspector under the pointer's grip (`Hit::PreviewGrip`, or another pane's) resizes across, not up and down.
     pub(super) fn grip_across(&self, other: Option<u8>) -> bool {
-        let Some(i) = other else { return self.settings.inspector_side.beside() };
+        let Some(i) = other else { return self.inspector_side().beside() };
         let Some(d) = self.dual.as_ref() else { return false };
-        (0..d.bands.len()).find(|&j| d.band_pane(j) == Some(i as usize)).is_some_and(|j| d.bands[j].panels.side.beside())
+        (0..d.bands.len()).find(|&j| d.band_pane(j) == Some(i as usize)).is_some_and(|j| d.bands[j].side().beside())
     }
 
     /// The Inspector moves to another side of its pane's list, sliding in there (opening if it was closed).
@@ -1498,9 +1540,11 @@ impl App {
         if self.view_only {
             return;
         }
-        let moved = self.settings.inspector_side != side;
+        let (was, before) = (self.inspector_side(), self.settings.inspector_side);
+        self.settings.inspector_side = side;
+        // (Auto may leave it where it is: nothing slides.)
+        let moved = self.inspector_side() != was;
         if moved {
-            self.settings.inspector_side = side;
             self.explorer.preview_settle = None;
             self.explorer.preview_drag = None;
         }
@@ -1508,8 +1552,10 @@ impl App {
             self.toggle_preview(); // (saves)
             return;
         }
-        if moved {
+        if before != side {
             settings::save(&self.settings);
+        }
+        if moved {
             self.explorer.full.jump([1.0]);
             self.explorer.full.set([0.0], Instant::now());
             self.layout_changed();
@@ -1524,7 +1570,7 @@ impl App {
             let open = self.dual.as_ref().is_some_and(|d| !d.bands[j].closed);
             let Some(band) = self.band_rect(j).filter(|_| open && self.edit.is_none()) else { continue };
             let Some(i) = self.dual.as_ref().and_then(|d| d.band_pane(j)) else { continue };
-            let side = self.dual.as_ref().map_or(InspectorSide::Bottom, |d| d.bands[j].panels.side);
+            let side = self.dual.as_ref().map_or(InspectorSide::Bottom, |d| d.bands[j].side());
             let (grip, line) = band_grip(side, band);
             let hit = Hit::OtherPreviewGrip(i as u8);
             self.hits.add(hit, grip);
@@ -1545,7 +1591,7 @@ impl App {
     /// The Inspector's edge pressed: it follows the pointer until let go.
     pub(super) fn preview_grip_down(&mut self, x: f32, y: f32) {
         self.explorer.preview_settle = None;
-        let side = self.settings.inspector_side;
+        let side = self.inspector_side();
         // From the size showing, which the pane's room can hold under its share.
         let room = self.band_room();
         let whole = if side.beside() { room.right - room.left } else { room.bottom - room.top };
@@ -1554,7 +1600,7 @@ impl App {
 
     pub(super) fn preview_grip_move(&mut self, x: f32, y: f32) {
         let Some((from, share0)) = self.explorer.preview_drag else { return };
-        let side = self.settings.inspector_side;
+        let side = self.inspector_side();
         let room = self.band_room();
         let whole = if side.beside() { room.right - room.left } else { room.bottom - room.top };
         if whole <= 0.0 {
@@ -1563,7 +1609,7 @@ impl App {
         // Away from the side it's on makes it bigger.
         let by = if side.beside() { x } else { y } - from;
         let by = if matches!(side, InspectorSide::Bottom | InspectorSide::Right) { -by } else { by };
-        let mut p = settings::Panels::of(&self.settings);
+        let mut p = self.panels_now();
         let share = |p: &mut settings::Panels, v: f32| *(if side.beside() { &mut p.preview_w } else { &mut p.preview_h }) = v;
         share(&mut p, share0 + by / whole);
         // (Clamped as `band_size_in` clamps it, so the share can't run past where the band stops.)
@@ -1586,7 +1632,7 @@ impl App {
         // It eases from where it is to its default, as the cards' edges do.
         self.explorer.preview_drag = None;
         self.explorer.preview_settle = Some(crate::motion::Settle::over(self.band_size(), EDGE_SECS));
-        if self.settings.inspector_side.beside() {
+        if self.inspector_side().beside() {
             self.settings.preview_w = crate::settings::PREVIEW_W;
         } else {
             self.settings.preview_h = crate::settings::PREVIEW_H;
@@ -6316,7 +6362,7 @@ impl App {
             Hit::ExplorerRefresh => Some(tip("Refresh", Cmd::Refresh)),
             Hit::ExplorerHistory => Some("Recent folders".into()),
             Hit::ExplorerGroup => Some("Folders and files".into()),
-            Hit::ExplorerLayout => Some("View".into()),
+            Hit::ExplorerLayout => Some(format!("View: {}", self.explorer.look.layout.label().0)),
             Hit::ExplorerSort => Some(self.list_sort_tooltip()),
             Hit::ExplorerCommand(i) => Some(
                 match i {

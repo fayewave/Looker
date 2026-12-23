@@ -1,3 +1,12 @@
+4.0.26.0 2026-12-23
+- The Inspector has an Auto position, which is now the default. It sits on the right when the pane is wide and at the bottom when it's narrow, and moves as you resize. You can still pick a fixed side from the arrow next to its button.
+- The Inspector's button now has its name on it.
+- Clicking a photo in the Inspector no longer hides its controls. To bring that back, turn on "Hide the Inspector's controls when you click a photo" in Settings > Viewer.
+- When the Inspector's controls are hidden, the message about it shows over the Inspector instead of at the top of the window.
+- The View button always says View, and its icon shows the current view.
+- The status bar, the Inspector's button and the Settings button are less see-through, and the status bar's text matches the buttons around it.
+- Only right-click menus can be resized now, and their edges no longer glow when you point at them.
+
 4.0.25.0 2026-12-23
 - The preview pane is now called the Inspector. Its button is in a bar of its own beside the status bar.
 - Click the arrow next to the Inspector's button to put it at the bottom, top, left or right of the file list. Each pane keeps its own position.

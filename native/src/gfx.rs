@@ -2792,20 +2792,16 @@ impl Gfx {
         self.pop_layer();
     }
 
-    /// `glow_edge` along the straight of a card's top or bottom edge alone, fading away before its corners.
-    pub fn glow_line(&self, r: D2D_RECT_F, radius: f32, top: bool, color: u32, amount: f32) {
+    /// A line along the straight of a card's top or bottom edge, fading away before its corners.
+    pub fn edge_line(&self, r: D2D_RECT_F, radius: f32, top: bool, color: u32, amount: f32) {
         let y = if top { r.top } else { r.bottom };
         let inset = radius * crate::squircle::REACH;
         let (left, w) = (r.left + inset, r.right - r.left - inset * 2.0);
         if w <= 0.0 {
             return;
         }
-        let line = |h: f32, a: f32| self.fill(rect(left, y - h / 2.0, w, h), rgba(color, a * amount));
-        self.push_hfade_layer(rect(left, y - 8.0, w, 16.0), 32.0, 1.0, 1.0);
-        for i in 1..=5 {
-            line(i as f32 * 2.0, 0.03);
-        }
-        line(1.5, 1.0);
+        self.push_hfade_layer(rect(left, y - 2.0, w, 4.0), 32.0, 1.0, 1.0);
+        self.fill(rect(left, y - 0.75, w, 1.5), rgba(color, amount));
         self.pop_layer();
     }
 

@@ -176,7 +176,7 @@ impl App {
     /// How much of the toolbar shows as that band slides: gone before the band is too low to hold it.
     fn toolbar_k(&self) -> f32 {
         // Beside the list: once most of its width is out (its buttons are the ones it ends with: `tool_rects`).
-        if self.settings.inspector_side.beside() && self.preview_below() {
+        if self.inspector_side().beside() && self.preview_below() {
             return 1.0 - (self.band_to_come() / (0.3 * self.band_size()).max(1.0)).clamp(0.0, 1.0);
         }
         self.band_clip().map_or(1.0, |b| ((b.bottom - b.top - (TOOLBAR_GAP + BUTTON_H + 8.0)) / 60.0).clamp(0.0, 1.0))
@@ -184,7 +184,7 @@ impl App {
 
     /// The width still to slide out while the Inspector opens beside the list.
     fn band_to_come(&self) -> f32 {
-        if !self.preview_below() || !self.settings.inspector_side.beside() {
+        if !self.preview_below() || !self.inspector_side().beside() {
             return 0.0;
         }
         let b = self.band();
@@ -817,6 +817,7 @@ impl App {
             return;
         }
         crate::motion::ensure_read();
+        self.step_auto_sides();
         // `LOOKER_PERF_LOG`: a slow frame's parts (a new window's first frame took ~90 ms).
         let rt0 = std::time::Instant::now();
         let mut laps: Vec<(&str, f64)> = Vec::new();
@@ -1916,11 +1917,14 @@ impl App {
             // Top middle of the whole window, in the toolbar's row (fullscreen: 16 in from the top); a player's
             // readout centred just above its seek bar.
             // Since 3.0.20.0: the window's top middle, just under the title bar's row; a video's toasts stay
-            // in its toolbar's row, over the preview.
+            // in its toolbar's row, over the preview. One about the Inspector is over it too.
             let (w, _) = self.size_dip();
             let (top, mid) = if self.chrome() && self.video_shown() {
                 let (l, r) = self.column_span();
                 (self.toolbar_y() + (BUTTON_H - ui::Toast::H) / 2.0, (l + r) / 2.0)
+            } else if t.inspector && self.preview_below() {
+                let b = self.band();
+                (self.toolbar_y() + (BUTTON_H - ui::Toast::H) / 2.0, (b.left + b.right) / 2.0)
             } else if self.chrome() {
                 (TITLE_H + 4.0, w / 2.0)
             } else {
@@ -1935,11 +1939,11 @@ impl App {
             }
             match t.phase() {
                 ui::ToastPhase::Fading(a) => {
-                    t.draw(g, at.0, at.1, a);
+                    t.draw(g, at.0, at.1, w, a);
                     moving = true;
                 }
                 ui::ToastPhase::Holding(ms) => {
-                    t.draw(g, at.0, at.1, 1.0);
+                    t.draw(g, at.0, at.1, w, 1.0);
                     unsafe {
                         SetTimer(Some(self.hwnd), TIMER_TOAST, ms, None);
                     }
