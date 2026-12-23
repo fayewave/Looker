@@ -1197,13 +1197,7 @@ impl App {
                 self.apply_theme();
                 return;
             }
-            Setting::CleanClick => {
-                s.click_hides_ui = !s.click_hides_ui;
-                // Off brings the UI back if it's away.
-                if !s.click_hides_ui {
-                    self.clean_view = false;
-                }
-            }
+            Setting::CleanClick => s.click_hides_ui = !s.click_hides_ui,
             Setting::CleanCaptions => s.clean_hides_captions = !s.clean_hides_captions,
             Setting::Passthrough => {
                 self.toggle_passthrough();

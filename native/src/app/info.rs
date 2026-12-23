@@ -146,7 +146,7 @@ pub(super) fn format_exif_time(t: ExifTime) -> String {
 
 impl App {
     pub(super) fn info_shown(&self) -> bool {
-        self.settings.info_visible && self.panels_allowed()
+        self.settings.info_visible && self.panels_allowed() && !self.clean_view
     }
 
     /// What the card takes from the right of the viewport (its width, margins included).
@@ -205,6 +205,9 @@ impl App {
 
     pub(super) fn toggle_info(&mut self) {
         if self.viewer.current.is_none() {
+            return;
+        }
+        if self.clean_toggle(self.settings.info_visible) {
             return;
         }
         self.settings.info_visible = !self.settings.info_visible;

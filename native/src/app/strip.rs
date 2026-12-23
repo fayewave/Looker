@@ -415,6 +415,9 @@ impl App {
         if self.viewer.current.is_none() {
             return;
         }
+        if self.clean_toggle(self.settings.strip_visible) {
+            return;
+        }
         self.settings.strip_visible = !self.settings.strip_visible;
         self.strip.centered = None;
         settings::save(&self.settings);

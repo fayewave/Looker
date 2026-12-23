@@ -1189,7 +1189,8 @@ fn sort_by_column<'m>(rows: &mut Vec<Row>, c: ColKind, desc: bool, group: Group,
 
 impl App {
     pub(super) fn explorer_shown(&self) -> bool {
-        self.settings.explorer_visible && (self.panels_allowed() || self.home_explorer())
+        // Clean view slides a Looker View window's card away.
+        self.settings.explorer_visible && (self.panels_allowed() || self.home_explorer()) && !(self.view_only && self.clean_view)
     }
 
     /// The home page takes the explorer too, pushing its block aside; not in fullscreen.
@@ -1606,6 +1607,9 @@ impl App {
         }
         // With nothing open the explorer is all there is (no home page since 3.0.18.0): it stays.
         if self.viewer.current.is_none() && self.settings.explorer_visible && !self.view_only {
+            return;
+        }
+        if self.view_only && self.clean_toggle(self.settings.explorer_visible) {
             return;
         }
         self.settings.explorer_visible = !self.settings.explorer_visible;

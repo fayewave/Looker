@@ -43,6 +43,8 @@ pub(super) enum Action {
     ToggleExplorer,
     ToggleStrip,
     ToggleInfo,
+    /// Clean view (app/clean.rs), as a click on the photo does.
+    HideUi,
     ToggleCheckerboard,
     /// The thumbnail strip's menu: thumbnails fill their cells (cropped) or show whole.
     ToggleStripFill,
@@ -328,9 +330,14 @@ impl App {
             e.push(toggle(Action::ToggleExplorer, 0xE8B7, "File explorer", accel(Cmd::Explorer), has || self.home_explorer(), self.explorer_shown()));
         }
         e.extend([
-            toggle(Action::ToggleStrip, 0xE90E, "Thumbnail strip", accel(Cmd::Strip), has, self.strip_shown()),
+            toggle(Action::ToggleStrip, 0xE90E, "Thumbnail strip", accel(Cmd::Strip), has, self.strip_shown() && !self.clean()),
             toggle(Action::ToggleInfo, 0xE946, "Info panel", accel(Cmd::Info), has, self.info_shown()),
         ]);
+        // What a click on the photo does, for those with that off too.
+        if self.clean_possible() {
+            e.push(Entry::Separator);
+            e.push(toggle(Action::HideUi, 0xED1A, "Hide UI", None, true, self.clean()));
+        }
         e
     }
 
@@ -805,6 +812,7 @@ impl App {
             Action::SortDescending(d) => self.set_sort(Sort { descending: d, ..self.viewer_sort() }),
             Action::Rename => self.begin_rename(false),
             Action::ToggleInfo => self.toggle_info(),
+            Action::HideUi => self.set_clean(!self.clean_view),
             Action::ToggleExplorer => self.toggle_explorer(),
             Action::ToggleCheckerboard => {
                 let video = self.video_shown();
