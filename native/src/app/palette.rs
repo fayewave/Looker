@@ -247,14 +247,15 @@ fn remember(key: String) {
 /// The folder showing's rows whose names match `q`, best first, as commands.
 fn files_for(e: &Explorer, q: &str) -> Vec<Command> {
     let words = crate::palette::words(q);
-    let mut found: Vec<(i32, usize)> = Vec::new();
-    for (vi, &ri) in e.view.iter().enumerate() {
+    // (Those in collapsed groups too: picking one expands its group.)
+    let mut found: Vec<(i32, usize, usize)> = Vec::new();
+    for (vi, ri) in e.found().enumerate() {
         let Some(r) = e.rows.get(ri) else { continue };
         if !crate::palette::in_order(&words, &r.name) {
             continue;
         }
         if let Some((s, _)) = crate::palette::score(q, &r.name) {
-            found.push((s, vi));
+            found.push((s, vi, ri));
         }
         if found.len() >= FILE_SCAN {
             break;
@@ -264,8 +265,8 @@ fn files_for(e: &Explorer, q: &str) -> Vec<Command> {
     found.truncate(MAX_FILES);
     found
         .into_iter()
-        .filter_map(|(_, vi)| {
-            let r = e.row(vi)?;
+        .filter_map(|(_, vi, ri)| {
+            let r = e.rows.get(ri)?;
             let mut c = Command::new(r.name.clone(), if r.is_folder() { "Folder here" } else { "File here" }, None, Run::Row(r.path.clone(), vi));
             c.bias = FILE_BIAS;
             Some(c)
@@ -923,6 +924,7 @@ impl App {
                 self.explorer_crumb(p);
             }
             Run::Row(path, vi) => {
+                self.explorer.uncover(&path);
                 // Where the row is now (the list may have changed since), then Enter on it.
                 let vi = if self.explorer.row(vi).is_some_and(|r| crate::explorer::same_path(&r.path, &path)) { Some(vi) } else { self.explorer.index_of(&path) };
                 if let Some(vi) = vi {

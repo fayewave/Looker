@@ -223,19 +223,19 @@ struct ColDraw {
 /// let Name go to 120, so a drag past 160 made the last column vanish).
 pub(super) const NAME_MIN: f32 = 160.0;
 
-/// The command row's buttons (`Hit::ExplorerCommand` by place): glyph, and a label (New only; the rest show
-/// their glyph, the tooltip says what).
-pub(super) const COMMANDS: [(u16, &str); 7] = [(0xE710, "New"), (0xE8C6, ""), (0xE8C8, ""), (0xE77F, ""), (0xE8AC, ""), (0xE72D, ""), (0xE74D, "")];
+/// The command row's buttons (`Hit::ExplorerCommand` by place): New (opens a menu), Cut, Copy, Paste, Rename, Share,
+/// Delete. Icons alone, the tooltip says what (New too, without its name, arrow and divider).
+pub(super) const COMMANDS: [u16; 7] = [0xE710, 0xE8C6, 0xE8C8, 0xE77F, 0xE8AC, 0xE72D, 0xE74D];
 
 /// The room at a labelled command's right for its arrow.
 const CMD_ARROW: f32 = 24.0;
 
-/// The Sort button without its label: the icon and the arrow.
-const SORT_W: f32 = 44.0;
+/// The Sort and View buttons without their labels: the icon and the arrow.
+const DROP_W: f32 = 44.0;
 
-/// How wide a command's button is: a labelled one (New) has its label from 28 in, then the arrow.
+/// How wide a labelled button is: its label from 28 in, then the arrow.
 fn cmd_w(g: &Gfx, label: &str) -> f32 {
-    if label.is_empty() { NAV } else { 28.0 + g.measure(&wide(label), &g.fonts.body).ceil() + CMD_ARROW }
+    28.0 + g.measure(&wide(label), &g.fonts.body).ceil() + CMD_ARROW
 }
 
 impl App {
@@ -700,9 +700,9 @@ impl App {
         // with the bar, the text box being the whole box. The commands keep their room first: the box narrows to
         // `FILTER_MIN`, then shrinks into a square with the magnifier alone, eased both ways (`Hit::FilterOpen`);
         // in use there, it opens leftwards over the command bar, which fades under it.
-        let right_buttons = if self.view_only { 2.0 } else { 3.0 };
-        let all_cmds: f32 = COMMANDS.iter().map(|&(_, l)| cmd_w(g, l) + 2.0).sum::<f32>() + 8.0;
-        let bar_natural = BAR_PAD + all_cmds + 8.0 + SORT_W + 2.0 + (NAV + 2.0) * right_buttons - 2.0 + BAR_PAD;
+        let right_buttons = if self.view_only { 1.0 } else { 2.0 };
+        let all_cmds: f32 = COMMANDS.len() as f32 * (NAV + 2.0);
+        let bar_natural = BAR_PAD + all_cmds + 8.0 + 2.0 * (DROP_W + 2.0) + (NAV + 2.0) * right_buttons - 2.0 + BAR_PAD;
         let room = row_r - (row_l + bar_natural) - FILTER_GAP;
         let in_use = self.explorer.field == Some(EField::Filter) || !self.explorer.filter.edit.units().is_empty();
         let narrow = room < FILTER_MIN;
@@ -742,7 +742,7 @@ impl App {
     }
 
     /// The command bar `bar` (its buttons' row at `y`): the file commands along its left, as many as fit, then
-    /// Sort, the preview, layout and folder settings buttons at its right.
+    /// Sort, View, the preview and folder settings buttons at its right.
     fn draw_cmd_bar(&mut self, g: &Gfx, cmd_bar: D2D_RECT_F, y: f32, right_buttons: f32, all_cmds: f32) {
         let t = theme::t();
         {
@@ -755,51 +755,49 @@ impl App {
         // Along its left, the file commands, as Explorer's command bar: New (a drop-down), then
         // Cut, Copy, Paste, Rename, Share, Delete; as many as fit before the buttons at the right.
         let buttons_left = rx - (NAV + 2.0) * (right_buttons - 1.0);
-        // Sort before them, in every layout: named after what it's sorted by, as the viewer's, while
-        // there's room for that beside all the commands.
+        // Sort and View before them: named after what it's sorted by and the view showing, as the
+        // viewer's Sort, while there's room for that beside all the commands (Sort's name stays the longer).
+        let (view_label, view_glyph) = self.explorer.look.layout.label();
         let sort_label = self.list_sort_label();
         let first = cmd_bar.left + BAR_PAD;
-        let sort_w = Some(cmd_w(g, sort_label)).filter(|w| first + all_cmds + w + 2.0 <= buttons_left).unwrap_or(SORT_W);
-        let sort_left = Some(buttons_left - 2.0 - sort_w).filter(|&l| l >= first);
-        let (buttons_at, buttons_left) = (buttons_left, sort_left.unwrap_or(buttons_left));
+        let (sort_named, view_named) = (cmd_w(g, sort_label), cmd_w(g, view_label));
+        let spare = buttons_left - first - all_cmds - 8.0 - 4.0;
+        let (sort_w, view_w) = if sort_named + view_named <= spare {
+            (sort_named, view_named)
+        } else if sort_named + DROP_W <= spare {
+            (sort_named, DROP_W)
+        } else {
+            (DROP_W, DROP_W)
+        };
+        let buttons_at = buttons_left;
+        let view_left = Some(buttons_at - 2.0 - view_w).filter(|&l| l >= first);
+        let sort_left = view_left.map(|l| l - 2.0 - sort_w).filter(|&l| l >= first);
+        let buttons_left = sort_left.or(view_left).unwrap_or(buttons_at);
         let limit = buttons_left - 8.0;
         let mut cx = cmd_bar.left + BAR_PAD;
         let new_open = matches!(self.menu, Some((menus::MenuKind::NewItem, _))) && !self.drawing_other;
         g.push_clip(cmd_bar);
-        for (i, &(glyph, label)) in COMMANDS.iter().enumerate() {
-            let i = i as u8;
-            let w = cmd_w(g, label);
-            if cx + w > limit {
+        for (i, &glyph) in COMMANDS.iter().enumerate() {
+            if cx + NAV > limit {
                 break;
             }
-            let r = rect(cx, y, w, NAV);
-            let id = Hit::ExplorerCommand(i);
+            let i = i as u8;
             let enabled = self.explorer_command_enabled(i);
-            if label.is_empty() {
-                self.nav_button(g, r, id, glyph, enabled, false);
-            } else {
-                self.drop_button(g, r, id, glyph, label, enabled, new_open);
-            }
-            cx += w + 2.0;
-            // A divider after New, as Explorer's.
-            if i == 0 {
-                crate::ui::hairline(g, rect(g.snap(cx + 3.0), y + 7.0, g.px(), NAV - 14.0), t.divider);
-                cx += 8.0;
-            }
+            self.nav_button(g, rect(cx, y, NAV, NAV), Hit::ExplorerCommand(i), glyph, enabled, i == 0 && new_open);
+            cx += NAV + 2.0;
         }
         // The buttons at the right, if the bar has room for them (a very narrow card's has not).
         if let Some(l) = sort_left {
             let open = matches!(self.menu, Some((menus::MenuKind::ListSort, _))) && !self.drawing_other;
-            self.drop_button(g, rect(l, y, sort_w, NAV), Hit::ExplorerSort, 0xE8CB, if sort_w > SORT_W { sort_label } else { "" }, true, open);
+            self.drop_button(g, rect(l, y, sort_w, NAV), Hit::ExplorerSort, 0xE8CB, if sort_w > DROP_W { sort_label } else { "" }, true, open);
+        }
+        if let Some(l) = view_left {
+            let open = matches!(self.menu, Some((menus::MenuKind::Layout, _))) && !self.drawing_other;
+            self.drop_button(g, rect(l, y, view_w, NAV), Hit::ExplorerLayout, view_glyph, if view_w > DROP_W { view_label } else { "" }, true, open);
         }
         if buttons_at >= first {
             let group_open = matches!(self.menu, Some((menus::MenuKind::Group, _)));
             self.folder_settings_button(g, rect(rx, y, NAV, NAV), group_open);
-            // Layout, beside it: its glyph is the layout showing.
-            rx -= NAV + 2.0;
-            let layout_open = matches!(self.menu, Some((menus::MenuKind::Layout, _)));
-            let glyph = self.explorer.look.layout.label().1;
-            self.nav_button(g, rect(rx, y, NAV, NAV), Hit::ExplorerLayout, glyph, true, layout_open);
             // The preview: lit while it shows under this pane; a click closes it (the explorer takes the window), opens
             // it again, or (two panes side by side, it under the other) brings it under this one.
             // (Not in a Looker View window's card: its photo is the window's.)
@@ -1004,6 +1002,14 @@ impl App {
         let slide = fold.as_ref().map_or(0.0, |(f, k)| f.rows as f32 * rh * if f.closing { *k } else { k - 1.0 });
         let spots = self.explorer.spots(rh);
         let content_h = spots.len(n) + slide;
+        // The first row under the folder or heading that's folding, and where it is.
+        let (fold_top, fold_y) = match &fold {
+            Some((f, _)) => match f.group {
+                Some(k) => (f.at, spots.head_y(k) + spots.head),
+                None => ((f.at + 1).min(n), spots.y(f.at) + rh),
+            },
+            None => (0, 0.0),
+        };
         self.explorer.max_scroll = (content_h - view_h).max(0.0);
         if let Some((i, _, ay)) = self.explorer.zoom_anchor.take() {
             // The view changed under the pointer: the row that was there stays there.
@@ -1034,11 +1040,10 @@ impl App {
         match &fold {
             None => run(0, n, 0.0, &mut in_sight),
             Some((f, k)) => {
-                let top = (f.at + 1).min(n);
-                let under = spots.y(f.at) + rh;
+                let (top, under) = (fold_top, fold_y);
                 run(0, top, 0.0, &mut in_sight);
                 if f.closing {
-                    let ghosts = (0..f.ghosts.len()).map(|j| (None, f.at + 1 + j, under + j as f32 * rh));
+                    let ghosts = (0..f.ghosts.len()).map(|j| (None, top + j, under + j as f32 * rh));
                     in_sight.extend(ghosts.filter(|&(_, _, y)| y + rh > scroll && y < scroll + drawn_h));
                     run(top, n, slide, &mut in_sight);
                 } else {
@@ -1060,14 +1065,14 @@ impl App {
         let mut lazy_wanted = Vec::new();
 
         g.push_clip(D2D_RECT_F { left: body.left, right: body.right, ..list });
-        if n == 0 {
+        if n == 0 && self.explorer.sections.is_empty() {
             self.draw_empty(g, list);
         }
-        for s in &self.explorer.sections {
-            let off = if fold.as_ref().is_some_and(|(f, _)| s.start > f.at) { slide } else { 0.0 };
-            let top = list.top + spots.y_with_head(s.start) + off - scroll;
+        for (k, &start) in spots.starts.iter().enumerate() {
+            let off = if fold.as_ref().is_some_and(|(f, _)| f.group.map_or(start > f.at, |at| k > at)) { slide } else { 0.0 };
+            let top = list.top + spots.head_y(k) + off - scroll;
             if top < list.bottom && top + spots.head > list.top {
-                self.draw_group_head(g, rect(list.left, g.snap(top), list.right - list.left, spots.head), s);
+                self.draw_group_head(g, rect(list.left, g.snap(top), list.right - list.left, spots.head), k, list, turn.as_ref());
             }
         }
         let mut burst = None;
@@ -1077,7 +1082,7 @@ impl App {
                     Some(r) => (r.clone(), self.explorer.depth_at(vi)),
                     None => break,
                 },
-                (None, Some((f, _))) => match f.ghosts.get(place - f.at - 1) {
+                (None, Some((f, _))) => match f.ghosts.get(place - fold_top) {
                     Some(g) => g.clone(),
                     None => continue,
                 },
@@ -1113,7 +1118,10 @@ impl App {
                 burst = Some(row);
             }
             // (Counted from the group's first row.)
-            let from = spots.start_of(if vi == usize::MAX { fold.as_ref().map_or(0, |(f, _)| f.at) } else { place });
+            let from = match &fold {
+                Some((f, _)) if vi == usize::MAX => if f.group.is_some() { fold_top } else { spots.start_of(f.at) },
+                _ => spots.start_of(place),
+            };
             let striped = (place - from) % 2 == 1 && self.settings.explorer_stripes;
             let base = if striped { t.stripe } else { t.sidebar };
             if striped {
@@ -1674,7 +1682,8 @@ impl App {
         let e = &self.explorer;
         // Drawn every frame: no lists of rows, and the selection looked at only when there's more than one (it ran
         // every row through `is_selected` each frame, 7 ms in a 100,000-file folder).
-        let rows = || e.view.iter().map(|&i| &e.rows[i]);
+        // (Collapsed groups' rows count.)
+        let rows = || e.found().map(|i| &e.rows[i]);
         let picked = || rows().filter(|r| e.is_selected(&r.path));
         let several = e.selected.len() > 1 && picked().nth(1).is_some();
         let mut out = Vec::new();
@@ -1683,8 +1692,9 @@ impl App {
             out.push((Some(0xE73Au16), format!("{} selected", tally.0 + tally.1)));
             tally
         } else {
-            if e.view.len() < e.rows.len() {
-                out.push((Some(0xE71Cu16), format!("{} of {}", e.view.len(), e.rows.len())));
+            let found = e.found_len();
+            if found < e.rows.len() {
+                out.push((Some(0xE71Cu16), format!("{found} of {}", e.rows.len())));
             }
             // A search still walking (`search.rs`), or stopped at its cap.
             if let Some(s) = e.search.as_ref().filter(|_| matches!(e.place, Some(Place::Search(..)))) {

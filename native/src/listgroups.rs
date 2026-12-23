@@ -57,12 +57,15 @@ pub fn parse(s: &str) -> By {
 }
 
 /// A group in the list: the first of its rows (an index in the view), how many items it has (not counting what's in open
-/// folders) and its heading.
+/// folders) and its heading. Collapsed (`shut`), its rows (`tucked`, indexes of `rows`) aren't in the view, and `start` is
+/// where they would be.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Section {
     pub start: usize,
     pub count: usize,
     pub label: String,
+    pub shut: bool,
+    pub tucked: Vec<usize>,
 }
 
 /// Which group a row goes in: where that stands whichever way round the groups run (folders apart from files by type and
@@ -123,8 +126,8 @@ fn date_group(d: i64, (y, m, day): (i32, u32, u32)) -> (i64, &'static str) {
 }
 
 /// `view` (indexes of `rows`, in the sort's order, with each one's step in: `depths`, empty when none has any) split into
-/// groups: the view and the steps in their new order, and the groups.
-pub fn arrange(rows: &[Row], view: &[usize], depths: &[u8], by: GroupBy, desc: bool, folders: Group) -> (Vec<usize>, Vec<u8>, Vec<Section>) {
+/// groups: the view and the steps in their new order, and the groups. Those `shut` says so of (by heading) are collapsed.
+pub fn arrange(rows: &[Row], view: &[usize], depths: &[u8], by: GroupBy, desc: bool, folders: Group, shut: impl Fn(&str) -> bool) -> (Vec<usize>, Vec<u8>, Vec<Section>) {
     let today = rowfilter::today();
     // Each group's runs of the view: an item and whatever is under it.
     let mut at: HashMap<Key, usize> = HashMap::new();
@@ -151,8 +154,10 @@ pub fn arrange(rows: &[Row], view: &[usize], depths: &[u8], by: GroupBy, desc: b
     let mut steps = Vec::with_capacity(depths.len());
     let mut sections = Vec::with_capacity(groups.len());
     for ((_, _, label), runs) in groups {
-        sections.push(Section { start: out.len(), count: runs.len(), label: label.into_owned() });
-        for r in runs {
+        let shut = shut(&label);
+        let tucked = if shut { runs.iter().flat_map(|r| view[r.clone()].iter().copied()).collect() } else { Vec::new() };
+        sections.push(Section { start: out.len(), count: runs.len(), label: label.into_owned(), shut, tucked });
+        for r in runs.into_iter().filter(|_| !shut) {
             out.extend_from_slice(&view[r.clone()]);
             if !depths.is_empty() {
                 steps.extend_from_slice(&depths[r]);
@@ -163,7 +168,7 @@ pub fn arrange(rows: &[Row], view: &[usize], depths: &[u8], by: GroupBy, desc: b
 }
 
 /// Where Details' rows are, down the list's content: each `rh` tall, with a heading `head` tall over the first of each
-/// group (`starts`, in order; none without groups).
+/// group (`starts`, in order; none without groups; a collapsed group's is the next one's too).
 #[derive(Clone, Debug)]
 pub struct Spots {
     pub starts: Vec<usize>,
@@ -175,6 +180,11 @@ impl Spots {
     /// Row `i`'s top.
     pub fn y(&self, i: usize) -> f32 {
         i as f32 * self.rh + self.starts.partition_point(|&s| s <= i) as f32 * self.head
+    }
+
+    /// Heading `k`'s top.
+    pub fn head_y(&self, k: usize) -> f32 {
+        self.starts[k] as f32 * self.rh + k as f32 * self.head
     }
 
     /// Row `i`'s top, or its heading's when it's the first under one.
@@ -238,7 +248,7 @@ mod tests {
 
     fn grouped(by: GroupBy, desc: bool, folders: Group) -> Vec<(String, usize, usize)> {
         let r = rows();
-        let (view, depths, s) = arrange(&r, &[0, 1, 2, 3], &[], by, desc, folders);
+        let (view, depths, s) = arrange(&r, &[0, 1, 2, 3], &[], by, desc, folders, |_| false);
         assert_eq!((view.len(), depths.len()), (4, 0));
         s.into_iter().map(|s| (s.label, s.start, s.count)).collect()
     }
@@ -259,10 +269,26 @@ mod tests {
         let mut r = rows();
         r.insert(1, Row::test("in it.png", Kind::Image, 0, 1));
         r[1].depth = 1;
-        let (view, depths, s) = arrange(&r, &[0, 1, 2, 3, 4], &[0, 1, 0, 0, 0], GroupBy::Type, false, Group::FilesFirst);
+        let (view, depths, s) = arrange(&r, &[0, 1, 2, 3, 4], &[0, 1, 0, 0, 0], GroupBy::Type, false, Group::FilesFirst, |_| false);
         assert_eq!(view, [2, 4, 3, 0, 1]);
         assert_eq!(depths, [0, 0, 0, 0, 1]);
         assert_eq!(s.iter().map(|s| (s.start, s.count)).collect::<Vec<_>>(), [(0, 2), (2, 1), (3, 1)]);
+    }
+
+    #[test]
+    fn collapsed_groups_leave_the_view() {
+        let mut r = rows();
+        r.insert(1, Row::test("in it.png", Kind::Image, 0, 1));
+        r[1].depth = 1;
+        let (view, depths, s) = arrange(&r, &[0, 1, 2, 3, 4], &[0, 1, 0, 0, 0], GroupBy::Type, false, Group::FoldersFirst, |l| l != "JPG file");
+        assert_eq!((view, depths), (vec![2, 4], vec![0, 0]));
+        assert_eq!(s.iter().map(|s| (s.start, s.count, s.shut)).collect::<Vec<_>>(), [(0, 1, true), (0, 2, false), (2, 1, true)]);
+        assert_eq!((&s[0].tucked[..], &s[1].tucked[..], &s[2].tucked[..]), (&[0, 1][..], &[][..], &[3][..]));
+        // The headings with nothing under them, one after another.
+        let p = Spots { starts: s.iter().map(|s| s.start).collect(), rh: 10.0, head: 20.0 };
+        assert_eq!([p.head_y(0), p.head_y(1), p.y(0), p.y(1), p.head_y(2), p.len(2)], [0.0, 20.0, 40.0, 50.0, 60.0, 80.0]);
+        assert_eq!((p.at(5.0), p.at(45.0), p.start_of(1)), (0, 0, 0));
+        assert_eq!((p.between(0.0, 30.0, 2), p.between(0.0, 75.0, 2), p.between(65.0, 75.0, 2)), (0..0, 0..2, 2..2));
     }
 
     #[test]

@@ -384,6 +384,8 @@ enum Hit {
     ExplorerRow(usize),
     /// A folder's arrow in Details: opens it in the list, or closes it.
     RowArrow(usize),
+    /// A group's heading, by its place among them: collapses the group, or expands it.
+    GroupHead(usize),
     /// The empty list's "Sign in…" under a share's credential error.
     ExplorerSignIn,
     ExplorerGrip,

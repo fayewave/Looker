@@ -1,3 +1,8 @@
+4.0.24.0 2026-12-23
+- Click a group's heading to collapse it, and click it again to expand it.
+- The Layout button is now called View. It sits next to Sort and shows the name of the current view.
+- The New button in the command bar is now just a plus icon.
+
 4.0.23.0 2026-12-23
 - Right-click an empty part of a folder to find View, Sort by and Group by at the top of the menu.
 - Group by splits a folder under headings by name, date modified, type or size. It works in every layout except Columns, and Looker remembers it for each folder.

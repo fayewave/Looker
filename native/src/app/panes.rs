@@ -680,7 +680,7 @@ impl App {
         }
         // Over its list (a file's row, the empty space, the card round it): its folder, the list lit whole, as in
         // the pane with the keys (it outlined the whole pane, tabs and buttons too).
-        if !matches!(inner, Some(Hit::ExplorerList | Hit::ExplorerCard | Hit::ExplorerRow(_))) {
+        if !matches!(inner, Some(Hit::ExplorerList | Hit::ExplorerCard | Hit::ExplorerRow(_) | Hit::GroupHead(_))) {
             return None;
         }
         match ex.place.clone()? {

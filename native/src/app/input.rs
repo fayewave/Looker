@@ -831,6 +831,7 @@ impl App {
                             | Hit::SideRow(_)
                             | Hit::SideChevron(_)
                             | Hit::RowArrow(_)
+                            | Hit::GroupHead(_)
                             | Hit::RailIcon(_)
                             | Hit::CrumbPopupRow(_)
                             | Hit::CrumbPopupUp
@@ -1217,6 +1218,7 @@ impl App {
                             Some(Hit::StripCell(i)) => self.open_strip_item(i),
                             Some(Hit::ExplorerRow(i)) => self.explorer_click(i),
                             Some(Hit::RowArrow(i)) => self.toggle_folder(i),
+                            Some(Hit::GroupHead(k)) => self.toggle_group(k),
                             Some(Hit::ExplorerBack) => self.explorer_back(),
                             Some(Hit::ExplorerSignIn) => self.explorer_sign_in(),
                             Some(Hit::ExplorerForward) => self.explorer_forward(),
@@ -1413,7 +1415,7 @@ impl App {
                             self.close_menu();
                             self.open_strip_menu(x, y);
                         }
-                        Some(Hit::ExplorerCard | Hit::ExplorerList) => {
+                        Some(Hit::ExplorerCard | Hit::ExplorerList | Hit::GroupHead(_)) => {
                             self.close_menu();
                             self.explorer_bg_menu(x, y);
                         }
@@ -1547,7 +1549,7 @@ impl App {
                         self.preview_grip_reset();
                         return Some(LRESULT(0));
                     }
-                    if matches!(self.hit(x, y), Some(Hit::RowArrow(_))) {
+                    if matches!(self.hit(x, y), Some(Hit::RowArrow(_) | Hit::GroupHead(_))) {
                         // Two presses, not a double-click on the row.
                         return self.handle(WM_LBUTTONDOWN, wp, lp);
                     }
@@ -1736,7 +1738,7 @@ impl App {
                     if (wp.0 & 0x8 != 0 || GetKeyState(VK_CONTROL.0 as i32) < 0)
                         && matches!(
                             self.hit(x, y),
-                            Some(Hit::ExplorerList | Hit::ExplorerRow(_) | Hit::RowArrow(_) | Hit::ColumnRow(..) | Hit::ColumnPane(_) | Hit::ColHeader(_) | Hit::ExplorerCard)
+                            Some(Hit::ExplorerList | Hit::ExplorerRow(_) | Hit::RowArrow(_) | Hit::GroupHead(_) | Hit::ColumnRow(..) | Hit::ColumnPane(_) | Hit::ColHeader(_) | Hit::ExplorerCard)
                         )
                     {
                         self.explorer_zoom_wheel(delta as f32, x, y);
@@ -1767,6 +1769,7 @@ impl App {
                                 | Hit::ExplorerList
                                 | Hit::ExplorerRow(_)
                                 | Hit::RowArrow(_)
+                                | Hit::GroupHead(_)
                                 | Hit::ExplorerGrip
                                 | Hit::ColHeader(_)
                                 | Hit::ExplorerFilter

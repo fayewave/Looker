@@ -907,7 +907,7 @@ impl App {
         self.show_menu_below(MenuKind::Group, e, anchor);
     }
 
-    /// The Layout button's menu: List or Columns, for this tab (no longer kept per folder).
+    /// The View button's menu: List or Columns, for this tab (no longer kept per folder).
     pub(super) fn explorer_layout_menu(&mut self, anchor: D2D_RECT_F) {
         if matches!(self.menu, Some((MenuKind::Layout, _))) {
             self.close_menu();
@@ -917,7 +917,7 @@ impl App {
         self.show_menu_below(MenuKind::Layout, e, anchor);
     }
 
-    /// The Layout button's menu's entries (the command palette lists them too).
+    /// The View button's menu's entries (the command palette lists them too).
     pub(super) fn layout_entries(&self) -> Vec<Entry<Action>> {
         let l = self.explorer.look.layout;
         let ticked = |action, glyph, label: &str, on: bool| {

@@ -5,12 +5,23 @@
 use super::explorer_view::row_h;
 use super::menus::{Action, MenuKind};
 use super::*;
-use crate::explorer::{ColKind, Layout, Place};
-use crate::listgroups::{self, By, GroupBy, Section, Spots};
+use crate::explorer::{self, ColKind, Layout, Place};
+use crate::listgroups::{self, By, GroupBy, Spots};
 use crate::ui::{Entry, MenuItem};
+use super::explorer_tree::{Fold, Turn};
+use std::collections::HashSet;
+use std::time::Instant;
 
 /// The sort's columns every layout offers; Details' headers have the rest.
 const SORTS: [ColKind; 4] = [ColKind::Name, ColKind::Modified, ColKind::Type, ColKind::Size];
+
+/// Rows of a collapsing group kept to draw as it folds away: more than any window's icons.
+const GHOSTS: usize = 1200;
+
+/// A group's `Turn::key`.
+fn turn_key(label: &str) -> String {
+    format!("group|{label}")
+}
 
 /// A group's heading, with the room over it.
 pub(super) fn head_h() -> f32 {
@@ -37,8 +48,43 @@ impl super::explorer::Explorer {
     pub(super) fn arrange_groups(&mut self) {
         self.grouped = self.by_shown();
         self.sections.clear();
-        if let Some((by, desc)) = self.grouped {
-            (self.view, self.depths, self.sections) = listgroups::arrange(&self.rows, &self.view, &self.depths, by, desc, self.look.group);
+        let Some((by, desc)) = self.grouped else { return };
+        let shut = |label: &str| !self.shut_groups.is_empty() && self.group_key(by, label).is_some_and(|k| self.shut_groups.contains(&k));
+        let (view, depths, sections) = listgroups::arrange(&self.rows, &self.view, &self.depths, by, desc, self.look.group, shut);
+        (self.view, self.depths, self.sections) = (view, depths, sections);
+        // What's in a collapsed group isn't selected: Delete, Copy and the rest only take what can be seen.
+        if self.sections.iter().all(|s| s.tucked.is_empty()) || (self.selected.is_empty() && self.cursor.is_none() && self.anchor.is_none()) {
+            return;
+        }
+        let hidden: HashSet<String> = self.sections.iter().flat_map(|s| &s.tucked).map(|&i| explorer::norm(&self.rows[i].path)).collect();
+        self.selected.retain(|k| !hidden.contains(k));
+        for at in [&mut self.cursor, &mut self.anchor] {
+            if at.as_deref().is_some_and(|p| explorer::with_norm(p, |k| hidden.contains(k))) {
+                *at = None;
+            }
+        }
+    }
+
+    /// What `shut_groups` has a group of the place showing by.
+    fn group_key(&self, by: GroupBy, label: &str) -> Option<String> {
+        Some(format!("{}|{}|{label}", explorer::norm(&explorer::view_key(self.place.as_ref()?)), by.label()))
+    }
+
+    /// The rows the filter lets through (indexes of `rows`): the view's, and those in collapsed groups.
+    pub(super) fn found(&self) -> impl Iterator<Item = usize> + '_ {
+        self.view.iter().chain(self.sections.iter().flat_map(|s| &s.tucked)).copied()
+    }
+
+    pub(super) fn found_len(&self) -> usize {
+        self.view.len() + self.sections.iter().map(|s| s.tucked.len()).sum::<usize>()
+    }
+
+    /// Expands the group `path` is in, if that's collapsed: it's about to be shown.
+    pub(super) fn uncover(&mut self, path: &Path) {
+        let Some(s) = self.sections.iter().find(|s| s.tucked.iter().any(|&i| explorer::same_path(&self.rows[i].path, path))) else { return };
+        if let Some(k) = self.grouped.and_then(|(by, _)| self.group_key(by, &s.label)) {
+            self.shut_groups.remove(&k);
+            self.filter_view();
         }
     }
 
@@ -169,15 +215,73 @@ impl App {
         self.invalidate();
     }
 
-    /// A group's heading in `r`: its name, how many items it has, and a line on to the end.
-    pub(super) fn draw_group_head(&self, g: &Gfx, r: D2D_RECT_F, s: &Section) {
+    /// A group's heading clicked (its place among them): it collapses, or expands again. Kept until Looker closes, for
+    /// this place grouped this way.
+    pub(super) fn toggle_group(&mut self, k: usize) {
+        let Some(label) = self.explorer.sections.get(k).map(|s| s.label.clone()) else { return };
+        self.explorer.focused = true;
+        self.explorer_commit_fields();
+        let e = &mut self.explorer;
+        let Some(k) = e.sections.iter().position(|s| s.label == label) else { return };
+        let Some(key) = e.grouped.and_then(|(by, _)| e.group_key(by, &label)) else { return };
+        let under = |e: &super::explorer::Explorer| e.sections[k].start..e.sections.get(k + 1).map_or(e.view.len(), |s| s.start);
+        let closing = !e.sections[k].shut;
+        let mut rows = under(e).len();
+        let mut ghosts = Vec::new();
+        if closing {
+            ghosts = under(e).take(GHOSTS).filter_map(|v| Some((e.row(v)?.clone(), e.depth_at(v)))).collect();
+            e.shut_groups.insert(key);
+        } else {
+            e.shut_groups.remove(&key);
+        }
+        e.filter_view();
+        if !closing {
+            rows = under(e).len();
+        }
+        e.reveal = None;
+        e.turn = Some(Turn::new(turn_key(&label), closing));
+        if rows > 0 {
+            e.fold = Some(Fold { at: e.sections[k].start, group: Some(k), rows, ghosts, closing, start: Instant::now() });
+        }
+        self.invalidate();
+    }
+
+    /// Group `k`'s heading in `r`, as much of it as `list` shows: an arrow as the list's folders have, its name, how many
+    /// items it has, and a line on to the end. A click anywhere on it collapses or expands the group. `turn`: arrows
+    /// turning over now.
+    pub(super) fn draw_group_head(&mut self, g: &Gfx, r: D2D_RECT_F, k: usize, list: D2D_RECT_F, turn: Option<&(Turn, f32)>) {
         let t = theme::t();
-        let line = D2D_RECT_F { left: r.left + 8.0, right: r.right - 4.0, top: r.top + 6.0, bottom: r.bottom };
+        let Some((label, count, shut)) = self.explorer.sections.get(k).map(|s| (s.label.clone(), s.count, s.shut)) else { return };
+        // A row's height, under the room over it.
+        let row = D2D_RECT_F { top: r.top + 7.0, bottom: r.bottom - 1.0, ..r };
+        let id = Hit::GroupHead(k);
+        let visible = D2D_RECT_F { left: row.left.max(list.left), top: row.top.max(list.top), right: row.right.min(list.right), bottom: row.bottom.min(list.bottom) };
+        if visible.right > visible.left && visible.bottom > visible.top {
+            self.hits.add(id, visible);
+        }
+        let dragging = self.explorer.row_drag.as_ref().is_some_and(|d| d.active);
+        let hovered = self.hover == Some(id) && !dragging;
+        let hover = self.fades.hover(id, hovered);
+        if hover > 0.0 {
+            let tint = windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..ui::hover_tint() };
+            ui::surface_over(g, row, ui::R_SMALL, t.sidebar, tint, theme::glass_card());
+        }
+        if hovered && self.pressed == Some(id) {
+            g.fill_round(row, ui::R_SMALL, ui::pressed_fill());
+        }
+        // In line with the arrows of the folders in Details, and the name with their icons.
+        let ab = rect(r.left + 6.0, row.top + 0.5, 18.0, row.bottom - row.top);
+        let ink = rgb(if hovered { t.text } else { t.placeholder });
+        match turn.filter(|(t, _)| t.key == turn_key(&label)) {
+            Some((_, k)) => g.turned(90.0 * k, (ab.left + ab.right) / 2.0, (ab.top + ab.bottom) / 2.0, || g.text(&[0xE76C], &g.fonts.small_icons, ab, ink, Align::Center)),
+            None => g.text(&[if shut { 0xE76C } else { 0xE70D }], &g.fonts.small_icons, ab, ink, Align::Center),
+        }
+        let line = D2D_RECT_F { left: r.left + 28.0, right: r.right - 8.0, ..row };
         let room = (line.right - line.left).max(0.0);
-        let name = wide(&s.label);
+        let name = wide(&label);
         let name_w = g.measure(&name, &g.fonts.body).ceil().min(room);
-        g.text(&name, &g.fonts.body, D2D_RECT_F { right: line.left + name_w, ..line }, rgb(t.label), Align::Left);
-        let count = wide(&s.count.to_string());
+        g.text(&name, &g.fonts.body, D2D_RECT_F { right: line.left + name_w, ..line }, rgb(if hovered { t.text } else { t.label }), Align::Left);
+        let count = wide(&count.to_string());
         let count_w = g.measure(&count, &g.fonts.body).ceil();
         let mut x = line.left + name_w + 8.0;
         if x + count_w <= line.right {

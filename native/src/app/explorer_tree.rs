@@ -31,6 +31,8 @@ const GHOSTS: usize = 300;
 pub(super) struct Fold {
     /// The folder's view row, and how many rows were under it.
     pub at: usize,
+    /// A group's instead (its place among them), its heading clicked.
+    pub group: Option<usize>,
     pub rows: usize,
     /// Closing: its rows, gone from the list already, and how far in each was.
     pub ghosts: Vec<(Row, u8)>,
@@ -64,7 +66,7 @@ pub(super) struct Turn {
 }
 
 impl Turn {
-    fn new(key: String, closing: bool) -> Turn {
+    pub(super) fn new(key: String, closing: bool) -> Turn {
         Turn { key, closing, start: Instant::now() }
     }
 
@@ -276,7 +278,7 @@ impl App {
         e.leave_closed(Some(&path));
         e.filter_view();
         if under > 0 {
-            e.fold = Some(Fold { at: vi, rows: under, ghosts, closing: true, start: Instant::now() });
+            e.fold = Some(Fold { at: vi, group: None, rows: under, ghosts, closing: true, start: Instant::now() });
         }
         self.tree_watch();
         // (Sizes being added up for its folders aren't wanted any more.)
@@ -353,7 +355,7 @@ impl App {
             let end = explorer::under_end(&e.rows, at);
             let under = e.view[vi + 1..].iter().take_while(|&&i| i > at && i < end).count();
             if under > 0 {
-                e.fold = Some(Fold { at: vi, rows: under, ghosts: Vec::new(), closing: false, start: Instant::now() });
+                e.fold = Some(Fold { at: vi, group: None, rows: under, ghosts: Vec::new(), closing: false, start: Instant::now() });
             }
         }
         self.tree_missing(&l.open);

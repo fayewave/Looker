@@ -730,6 +730,8 @@ pub(super) struct Explorer {
     /// put in order for.
     pub(super) sections: Vec<crate::listgroups::Section>,
     pub(super) grouped: crate::listgroups::By,
+    /// The groups collapsed (`group_key`: a place's, grouped one way).
+    pub(super) shut_groups: HashSet<String>,
     /// The list's visible area as last drawn (above the floating bar): a drag over it drops into the folder showing,
     /// and it's what lights up then, as VEIL Transient's list does.
     pub(super) drop_area: Option<D2D_RECT_F>,
@@ -949,6 +951,7 @@ impl Explorer {
             list_geom: None,
             sections: Vec::new(),
             grouped: None,
+            shut_groups: HashSet::new(),
             drop_area: None,
             popup_toggled: None,
             grid: None,
@@ -1992,6 +1995,10 @@ impl App {
             crate::search::start(self.hwnd, e.serial as u64, roots, crate::search::Query::parse(q));
         } else if !searching {
             e.search = None;
+        }
+        // About to be named or shown: its group expands if it's collapsed.
+        for p in [e.pending_rename.clone(), e.reveal_next.clone()].into_iter().flatten() {
+            e.uncover(&p);
         }
         if let Some(p) = e.pending_rename.take() {
             if let Some(i) = e.index_of(&p) {
@@ -4640,6 +4647,7 @@ impl App {
         self.bring_folder_forward(&dir);
         let here = self.explorer.folder().is_some_and(|f| explorer::same_path(&f, &dir));
         if here {
+            self.explorer.uncover(&file);
             if let Some(i) = self.explorer.index_of(&file) {
                 let e = &mut self.explorer;
                 e.cursor = Some(file.clone());
@@ -5839,7 +5847,7 @@ impl App {
         // another app, or rows dragged into a folder that sprang open).
         if self.explorer.row_drag.as_ref().is_some_and(|d| d.target.is_none() && d.archive.is_none()) {
             let over = self.hit(x, y);
-            let over_list = matches!(over, Some(Hit::ExplorerList | Hit::ExplorerCard | Hit::ExplorerRow(_) | Hit::RowArrow(_)));
+            let over_list = matches!(over, Some(Hit::ExplorerList | Hit::ExplorerCard | Hit::ExplorerRow(_) | Hit::RowArrow(_) | Hit::GroupHead(_)));
             // Over what's in a folder open in the list: that folder (without this, letting go of a file on its own row
             // moved it out to the folder showing).
             let inner = match over {
@@ -6199,7 +6207,7 @@ impl App {
             Hit::ExplorerBookmarks => Some("Bookmarks".into()),
             Hit::ExplorerCollections => Some("Collections".into()),
             Hit::ExplorerGroup => Some("Folders and files".into()),
-            Hit::ExplorerLayout => Some("Layout".into()),
+            Hit::ExplorerLayout => Some("View".into()),
             Hit::ExplorerSort => Some(self.list_sort_tooltip()),
             Hit::ExplorerCommand(i) => Some(
                 match i {
@@ -6302,6 +6310,7 @@ impl App {
                     | Hit::ExplorerList
                     | Hit::ExplorerRow(_)
                     | Hit::RowArrow(_)
+                    | Hit::GroupHead(_)
                     | Hit::ExplorerSignIn
                     | Hit::ExplorerBack
                     | Hit::ExplorerForward
@@ -6684,6 +6693,7 @@ pub(super) fn swap_pane(a: &mut Explorer, b: &mut Explorer) {
     std::mem::swap(&mut a.list_geom, &mut b.list_geom);
     std::mem::swap(&mut a.sections, &mut b.sections);
     std::mem::swap(&mut a.grouped, &mut b.grouped);
+    std::mem::swap(&mut a.shut_groups, &mut b.shut_groups);
     std::mem::swap(&mut a.drop_area, &mut b.drop_area);
     std::mem::swap(&mut a.grid, &mut b.grid);
     std::mem::swap(&mut a.zoom_fade, &mut b.zoom_fade);

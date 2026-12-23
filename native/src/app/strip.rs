@@ -326,14 +326,14 @@ impl App {
         let on = !text.trim().is_empty() && same_folder;
         let key = on.then(|| {
             let l = self.viewer.listing.as_ref().map_or((0, 0), |l| (l.files().as_ptr() as usize, l.files().len()));
-            (text.clone(), self.explorer.serial, self.explorer.view.len(), l.0, l.1)
+            (text.clone(), self.explorer.serial, self.explorer.found_len(), l.0, l.1)
         });
         if key == self.strip.map_key {
             return;
         }
         self.strip.map = key.as_ref().and_then(|_| {
             let l = self.viewer.listing.as_ref()?;
-            let keep: HashSet<String> = self.explorer.view.iter().filter_map(|&i| self.explorer.rows.get(i)).map(|r| crate::explorer::norm(&r.path)).collect();
+            let keep: HashSet<String> = self.explorer.found().filter_map(|i| self.explorer.rows.get(i)).map(|r| crate::explorer::norm(&r.path)).collect();
             Some(l.files().iter().enumerate().filter(|(_, f)| keep.contains(&crate::explorer::norm(&f.path))).map(|(i, _)| i).collect())
         });
         self.strip.map_key = key;
