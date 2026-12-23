@@ -1019,12 +1019,11 @@ impl App {
         // (Kept lit under the box rising over it, or the row dims first.)
         let over = open || self.hover == Some(Hit::CrumbArea) || self.hover == Some(Hit::Crumb(all.len() - 1));
         let lit = self.fades.hover(Hit::CrumbArea, over);
-        // From the current folder to the row's end, the box growing out of it over the rest.
+        // From the current folder to the row's end; the box is the whole row from the start.
         let near = laid.last().map_or(fr.left, |(r, _)| r.left);
-        let grown = D2D_RECT_F { left: near + (fr.left - near) * k, ..fr };
-        ui::crumb_area_frame(g, grown, lit * (1.0 - k));
+        ui::crumb_area_frame(g, D2D_RECT_F { left: near, ..fr }, lit * (1.0 - k));
         if k > 0.0 {
-            ui::lift(g, grown, ui::CONTROL_R, t, k);
+            ui::lift(g, fr, ui::CONTROL_R, t, k);
         }
         if open {
             self.hits.add(Hit::ExplorerPath, fr);
@@ -1155,8 +1154,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
             if let (Some(i), Some((a, _)), Some((la, _))) = (first, first.and_then(|i| parts[i]), parts.last().copied().flatten()) {
                 let last = parts.len() - 1;
                 let right = lerp(start(last), at(la)) + at(units.len()) - at(la);
-                // Inside the box, as far in from its side as it ends up, while that grows over the names.
-                let left = lerp(start(i), at(a)).max(grown.left + at(a) - fr.left).min(right);
+                let left = lerp(start(i), at(a));
                 let area_k = k * k * if t.dark { 0.75 } else { 0.35 };
                 g.fill_round(D2D_RECT_F { left, right, top: area.top + 3.0, bottom: area.bottom - 3.0 }, ui::SELECT_R, gfx::rgba(t.accent, area_k));
             }
@@ -2751,7 +2749,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         let y = g.snap((anchor.bottom + 4.0).min(wh - h - 8.0).max(8.0));
         let panel = rect(x, y, w, h);
         self.hits.add(Hit::CrumbPopup, panel);
-        g.push_fade(e, 0.94 + 0.06 * e, x, y);
+        g.push_drop(e);
         ui::shadow(g, panel, ui::R_SURFACE);
         g.fill_round(panel, ui::R_SURFACE, rgb(raised.popup));
         ui::stroke(g, panel, ui::R_SURFACE, rgb(raised.divider));

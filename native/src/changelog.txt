@@ -1,3 +1,8 @@
+4.0.58.0 2026-12-24
+- The breadcrumbs' popup and the search history slide straight down when they open.
+- The messages after undoing or redoing something now just say "Undo" or "Redo".
+- The breadcrumbs' text box opens across the whole row at once.
+
 4.0.57.0 2026-12-24
 - Drag the bottom edge of the breadcrumbs' popup to make it taller or shorter. Double-click the edge to go back to the default height.
 - The popup's list fades out at the top and bottom as you scroll.

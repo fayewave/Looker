@@ -224,7 +224,7 @@ pub(super) struct CrumbPopup {
     /// The most rows' area there's room for, as last drawn; and going back to the default height: since when, from what.
     pub fit: f32,
     pub grow: Option<(Instant, f32)>,
-    /// When it opened: it fades in growing from 94 % about its top-left corner, as menus do.
+    /// When it opened: it fades in sliding down (`Gfx::push_drop`).
     pub opened: Instant,
     /// The crumb it's for (shown outlined while it's open).
     pub crumb: Option<usize>,
@@ -6603,7 +6603,7 @@ impl App {
             self.record_step(super::explorer_ops::Step::Shortcuts(made), origin);
         }
         if origin == Origin::Redo && failed.is_empty() {
-            self.show_toast("Redid the shortcuts", false);
+            self.show_toast("Redo", false);
             self.explorer_refresh();
             return;
         }

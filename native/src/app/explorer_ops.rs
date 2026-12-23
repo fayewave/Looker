@@ -109,8 +109,8 @@ impl App {
             _ if t.stopped => format!("Stopped after {} {}", if t.copy { "copying" } else { "moving" }, items(n)),
             Origin::User if t.copy => format!("Copied {} to {dest}", items(n)),
             Origin::User => format!("Moved {} to {dest}", items(n)),
-            Origin::Undo => format!("Undid the {verb}"),
-            Origin::Redo => format!("Redid the {verb}"),
+            Origin::Undo => "Undo".to_string(),
+            Origin::Redo => "Redo".to_string(),
         };
         // Cut files that have been pasted: the clipboard empties, as after Explorer's paste.
         if !t.copy && t.origin == Origin::User {
@@ -214,11 +214,11 @@ impl App {
         match undo {
             Some((pairs, origin, true)) => {
                 self.record(Step::Shortcuts(pairs), origin);
-                self.show_toast("Undid the shortcuts", false);
+                self.show_toast("Undo", false);
             }
             Some((pairs, origin, false)) => {
                 self.record(Step::Copy(pairs), origin);
-                self.show_toast("Undid the copy", false);
+                self.show_toast("Undo", false);
             }
             None if gone > 0 => self.show_toast(format!("Deleted {}", items(gone)), false),
             None => self.show_toast("Couldn't delete", false),
@@ -362,7 +362,7 @@ impl App {
                     self.record(Step::Rename(from, to), origin);
                 }
                 if origin != Origin::User {
-                    self.show_toast(if origin == Origin::Undo { "Undid the rename" } else { "Redid the rename" }, false);
+                    self.show_toast(if origin == Origin::Undo { "Undo" } else { "Redo" }, false);
                 }
                 self.explorer_refresh();
                 self.explorer_tags_changed();

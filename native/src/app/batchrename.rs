@@ -470,8 +470,8 @@ impl App {
         let what = |n: usize| if n == 1 { "1 item".to_string() } else { format!("{n} items") };
         let msg = match origin {
             Origin::User => format!("Renamed {}", what(n)),
-            Origin::Undo => "Undid the rename".to_string(),
-            Origin::Redo => "Redid the rename".to_string(),
+            Origin::Undo => "Undo".to_string(),
+            Origin::Redo => "Redo".to_string(),
         };
         if n > 0 {
             self.record_step(super::explorer_ops::Step::RenameMany(pairs), origin);

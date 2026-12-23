@@ -3155,8 +3155,19 @@ impl Gfx {
     /// opening (VEIL's screenshot app's fade-and-grow). Pair with `pop_fade`. Fully shown no layer is pushed, only scaled: in a layer
     /// see-through surfaces pile onto what's under them and `frost` can't blur.
     pub fn push_fade(&self, opacity: f32, scale: f32, ox: f32, oy: f32) {
+        self.push_posed(opacity, scale, ox * (1.0 - scale), oy * (1.0 - scale));
+    }
+
+    /// A list dropping down from the box it belongs to, open by `k`: it fades in sliding straight down into place
+    /// (growing from its corner, it came in diagonally). Pair with `pop_fade`.
+    pub fn push_drop(&self, k: f32) {
+        const DROP: f32 = 10.0;
+        self.push_posed(k, 1.0, 0.0, -DROP * (1.0 - k));
+    }
+
+    fn push_posed(&self, opacity: f32, scale: f32, tx: f32, ty: f32) {
         let mut stack = self.fade_stack.borrow_mut();
-        if opacity >= 1.0 && scale == 1.0 {
+        if opacity >= 1.0 && scale == 1.0 && tx == 0.0 && ty == 0.0 {
             stack.push(None);
             return;
         }
@@ -3179,8 +3190,7 @@ impl Gfx {
                 dc.PushLayer(&params, None);
                 self.layers.set(self.layers.get() + 1);
             }
-            // Scaled about (ox, oy), then by whatever an outer fade is doing.
-            let (tx, ty) = (ox * (1.0 - scale), oy * (1.0 - scale));
+            // Then by whatever an outer fade is doing.
             let p = prev;
             dc.SetTransform(&windows_numerics::Matrix3x2 {
                 M11: scale * p.M11,

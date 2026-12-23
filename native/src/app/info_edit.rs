@@ -89,12 +89,6 @@ fn add_keywords(own: Option<&str>, add: &str) -> Option<String> {
     (!k.is_empty()).then(|| k.join(", "))
 }
 
-/// "Undid the keywords edit" (", in 6 files").
-fn step_text(verb: &str, s: &Step) -> String {
-    let what = format!("{verb} the {} edit", s.field.label().to_lowercase());
-    if s.changes.len() > 1 { format!("{what} in {} files", grouped(s.changes.len() as u64)) } else { what }
-}
-
 impl App {
     /// The photo the card can edit now: one file shown (not a selection's summary or a file Looker can't open),
     /// in a format Looker writes, its metadata read.
@@ -408,7 +402,7 @@ impl App {
         for (p, before, _) in &s.changes {
             self.put_step_state(p, s.field, before.clone());
         }
-        self.show_toast(step_text("Undid", &s), false);
+        self.show_toast("Undo", false);
         self.info_card.edits.redo.push(s);
         true
     }
@@ -422,7 +416,7 @@ impl App {
         for (p, _, after) in &s.changes {
             self.put_step_state(p, s.field, after.clone());
         }
-        self.show_toast(step_text("Redid", &s), false);
+        self.show_toast("Redo", false);
         self.info_card.edits.undo.push(s);
         true
     }

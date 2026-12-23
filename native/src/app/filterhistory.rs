@@ -185,8 +185,7 @@ impl App {
         if live {
             self.hits.add(Hit::FilterPop, panel);
         }
-        // From the box's corner, as a menu grows from what opened it.
-        g.push_fade(k, 0.94 + 0.06 * k, panel.right, panel.top);
+        g.push_drop(k);
         ui::shadow(g, panel, ui::R_SURFACE);
         g.fill_round(panel, ui::R_SURFACE, rgb(t.popup));
         ui::stroke(g, panel, ui::R_SURFACE, rgb(t.divider));
