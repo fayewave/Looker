@@ -978,6 +978,7 @@ impl App {
         // A folder opening or closing in the list: how much of what's under it shows, and how far the rows below it are
         // from their places.
         let fold = self.explorer.fold.take().and_then(|f| f.shown().map(|k| (f, k)));
+        let turn = self.explorer.turn.take().and_then(|t| t.shown().map(|k| (t, k)));
         let slide = fold.as_ref().map_or(0.0, |(f, k)| f.rows as f32 * rh * if f.closing { *k } else { k - 1.0 });
         let content_h = n as f32 * rh + slide;
         self.explorer.max_scroll = (content_h - view_h).max(0.0);
@@ -1155,20 +1156,22 @@ impl App {
                 let squeezed = w < icon_w + 6.0 + step;
                 if step >= ARROW_ROOM && r.opens_in_place() {
                     // Just left of the folder's icon (16 wide, in the middle of its box).
-                    let mid = ib.left + (icon_w - SHELL_ICON) / 2.0 - 9.0;
-                    let ab = rect(mid - 9.0, row.top, 18.0, rh);
+                    let mid = ib.left + (icon_w - SHELL_ICON) / 2.0 - 13.0;
+                    // (Half a DIP down: the glyph sits high in its line.)
+                    let ab = rect(mid - 9.0, row.top + 0.5, 18.0, rh);
                     if vi != usize::MAX && !c.dragged && visible.bottom > visible.top {
-                        self.hits.add(Hit::RowArrow(vi), D2D_RECT_F { top: visible.top, bottom: visible.bottom, ..ab });
+                        // Everything left of it too, out to the row's edge (or the column's, when Name isn't the first).
+                        let left = if cols.iter().any(|o| o.x < x) { x } else { row.left };
+                        self.hits.add(Hit::RowArrow(vi), D2D_RECT_F { left, top: visible.top, right: ab.right, bottom: visible.bottom });
                     }
                     let colour = ink(if on_arrow && hovered { t.text } else { t.placeholder });
                     let open = self.explorer.is_open(&r.path);
-                    match fold.as_ref().filter(|(f, _)| f.at == vi) {
-                        // Turning over with it.
+                    match turn.as_ref().filter(|(t, _)| explorer::with_norm(&r.path, |k| k == t.key)) {
                         Some((_, k)) => {
                             let (cx, cy) = ((ab.left + ab.right) / 2.0, (ab.top + ab.bottom) / 2.0);
-                            g.turned(90.0 * k, cx, cy, || g.text(&[0xE76C], &g.fonts.caption_icons, ab, colour, Align::Center));
+                            g.turned(90.0 * k, cx, cy, || g.text(&[0xE76C], &g.fonts.small_icons, ab, colour, Align::Center));
                         }
-                        None => g.text(&[if open { 0xE70D } else { 0xE76C }], &g.fonts.caption_icons, ab, colour, Align::Center),
+                        None => g.text(&[if open { 0xE70D } else { 0xE76C }], &g.fonts.small_icons, ab, colour, Align::Center),
                     }
                 }
                 if squeezed {
@@ -1215,8 +1218,9 @@ impl App {
             }
         }
         // It goes on until it has settled (unless the rows change, which ends it).
-        let folding = fold.is_some();
+        let folding = fold.is_some() || turn.is_some();
         self.explorer.fold = fold.map(|(f, _)| f);
+        self.explorer.turn = turn.map(|(t, _)| t);
         let bursting = self.draw_burst(g, burst, 4.0);
         g.pop_clip();
         if !lazy_wanted.is_empty() {
@@ -1762,7 +1766,25 @@ impl App {
         let t = theme::t();
         self.hits.add(Hit::Sidebar, r);
         let hits_from = self.hits.len();
-        let items = self.sidebar_items();
+        let mut items = self.sidebar_items();
+        // A folder of the trees opening or closing (explorer_tree.rs): a closing one's items, gone from the sidebar, are
+        // put back to be covered. `real` is each item's place in `sidebar_items` (None: one of those).
+        let fold = self.explorer.side_fold.take().and_then(|f| f.shown().map(|k| (f, k)));
+        let turn = self.explorer.side_turn.take().and_then(|t| t.shown().map(|k| (t, k)));
+        let mut real: Vec<Option<usize>> = (0..items.len()).map(Some).collect();
+        if let Some((f, _)) = fold.as_ref().filter(|(f, _)| f.closing) {
+            let mut all = Vec::with_capacity(items.len() + f.ghosts.len());
+            real.clear();
+            for (i, it) in items.iter().enumerate() {
+                all.push(it.clone());
+                real.push(Some(i));
+                if it.node.as_deref() == Some(&f.key) && !it.expanded {
+                    all.extend(f.ghosts.iter().map(|g| super::explorer::SideItem { depth: (g.depth + it.depth).saturating_sub(f.depth), ..g.clone() }));
+                    real.resize(all.len(), None);
+                }
+            }
+            items = std::rc::Rc::new(all);
+        }
         // The drives' space bars, shown or folding away (the Storage heading's menu).
         let now = Instant::now();
         let want = if self.settings.sidebar_drive_space { 1.0 } else { 0.0 };
@@ -1779,6 +1801,19 @@ impl App {
                 row_h()
             }
         };
+        // How much of each item shows: all of it, but for those in the folder opening or closing, covered from the bottom.
+        let mut tall: Vec<f32> = items.iter().map(item_h).collect();
+        if let Some((f, k)) = &fold {
+            for at in (0..items.len()).filter(|&i| items[i].node.as_deref() == Some(&f.key)) {
+                let under = &mut tall[at + 1..=at + super::explorer_tree::side_under(&items, at)];
+                let mut left = g.snap(under.iter().sum::<f32>() * k);
+                for h in under {
+                    let full = *h;
+                    *h = full.min(left.max(0.0));
+                    left -= full;
+                }
+            }
+        }
         let target = self.explorer.row_drag.as_ref().filter(|d| d.active).and_then(|d| d.target.clone());
         let place = self.explorer.place.clone();
 
@@ -1792,7 +1827,7 @@ impl App {
             }
             if let Some(b) = blocks.last_mut() {
                 b.2 = i + 1;
-                b.3 += item_h(it);
+                b.3 += tall[i];
             }
         }
         if let Some(sec) = only {
@@ -1862,7 +1897,7 @@ impl App {
             }
         }
         let animate = drag.is_some() || now < self.explorer.section_anim_until;
-        let mut moving = drag.is_some() || folding || scrolling || drive_moving;
+        let mut moving = drag.is_some() || folding || scrolling || drive_moving || fold.is_some() || turn.is_some();
         let mut ys: Vec<Option<f32>> = vec![None; items.len()];
         let mut bottoms: Vec<f32> = vec![f32::MAX; items.len()];
         // Where a dragged bookmark or collection would land: its slot's top and height.
@@ -1891,14 +1926,14 @@ impl App {
             for i in b.1..b.2 {
                 let it = &items[i];
                 if it.depth == 1 && matches!(it.target, SideTarget::Place(_)) {
-                    groups.push((i, i + 1, item_h(it), format!("{:?}|{}", b.0, it.node.clone().unwrap_or_else(|| it.label.clone()))));
+                    groups.push((i, i + 1, tall[i], format!("{:?}|{}", b.0, it.node.clone().unwrap_or_else(|| it.label.clone()))));
                 } else if let Some(gr) = groups.last_mut().filter(|_| it.depth > 1) {
                     gr.1 = i + 1;
-                    gr.2 += item_h(it);
+                    gr.2 += tall[i];
                 } else {
                     ys[i] = Some(top + head_h);
                     bottoms[i] = bottom;
-                    head_h += item_h(it);
+                    head_h += tall[i];
                 }
             }
             let row_drag = self.explorer.side_row_drag.as_ref().filter(|d| d.active && d.sec == b.0).map(|d| (d.from, d.y - d.grab));
@@ -1956,7 +1991,10 @@ impl App {
                     ys[i] = Some(y);
                     // The dragged row isn't cut off by its section's bottom while it's held.
                     bottoms[i] = if dragged_row { f32::MAX } else { bottom };
-                    y += item_h(&items[i]);
+                    if tall[i] < item_h(&items[i]) {
+                        bottoms[i] = bottoms[i].min(y + tall[i]);
+                    }
+                    y += tall[i];
                 }
             }
             if let (Some(sy), Some((from, _))) = (row_slot, row_drag) {
@@ -2039,12 +2077,14 @@ impl App {
                     // As the bars fold away the name eases down to the row's middle, the bar under it fading.
                     let line = if bar_root.is_some() { mid - drive_k * (DRIVE_BAR_GAP + DRIVE_BAR_H) / 2.0 - row_h() / 2.0 } else { y };
                     let bar_top = line + row_h() / 2.0 + DRIVE_CAP_H / 2.0 + DRIVE_BAR_GAP;
-                    if row.bottom > r.top && row.top < r.bottom {
+                    // (A closing folder's rows take no hover or press.)
+                    let real = real[i];
+                    if let Some(i) = real.filter(|_| row.bottom > r.top && row.top < r.bottom) {
                         self.hits.add(Hit::SideRow(i), row);
                     }
                     let current = place.as_ref().is_some_and(|c| c.same(p)) && it.depth >= 1;
                     let is_target = false;
-                    let hover = self.fades.hover(Hit::SideRow(i), self.hover == Some(Hit::SideRow(i)) && target.is_none());
+                    let hover = real.map_or(0.0, |i| self.fades.hover(Hit::SideRow(i), self.hover == Some(Hit::SideRow(i)) && target.is_none()));
                     if current || is_target {
                         ui::surface(g, row, ui::R_SMALL, ui::selected_fill(1.0, hover), theme::glass_pane());
                         if is_target {
@@ -2056,9 +2096,16 @@ impl App {
                     let x = row.left + 4.0 + (it.depth.saturating_sub(1)) as f32 * 14.0;
                     if let Some(node) = &it.node {
                         let cr = rect(x, icon_line, 16.0, row_h());
-                        self.hits.add(Hit::SideChevron(i), cr);
-                        let _ = node;
-                        g.text(&[if it.expanded { 0xE70D } else { 0xE76C }], &g.fonts.caption_icons, cr, rgb(t.placeholder), Align::Center);
+                        if let Some(i) = real {
+                            self.hits.add(Hit::SideChevron(i), cr);
+                        }
+                        match turn.as_ref().filter(|(t, _)| t.key == *node) {
+                            Some((_, k)) => {
+                                let (cx, cy) = ((cr.left + cr.right) / 2.0, (cr.top + cr.bottom) / 2.0);
+                                g.turned(90.0 * k, cx, cy, || g.text(&[0xE76C], &g.fonts.caption_icons, cr, rgb(t.placeholder), Align::Center));
+                            }
+                            None => g.text(&[if it.expanded { 0xE70D } else { 0xE76C }], &g.fonts.caption_icons, cr, rgb(t.placeholder), Align::Center),
+                        }
                     }
                     let ix = x + 18.0;
                     // Windows' icons for places, drives, bookmarks and history (by path: Downloads' arrow, a
@@ -2092,6 +2139,9 @@ impl App {
                 g.pop_clip();
             }
         }
+        // They go on until they've settled.
+        self.explorer.side_fold = fold.map(|(f, _)| f);
+        self.explorer.side_turn = turn.map(|(t, _)| t);
         // The dragged heading, lifted over the rest where the pointer holds it.
         if let (Some(di), Some((_, head_y))) = (dragged, drag) {
             let raised = theme::raised();

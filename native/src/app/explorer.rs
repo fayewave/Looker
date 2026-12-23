@@ -607,6 +607,11 @@ pub(super) struct Explorer {
     pub(super) depths: Vec<u8>,
     /// A folder of the list opening or closing.
     pub(super) fold: Option<super::explorer_tree::Fold>,
+    pub(super) turn: Option<super::explorer_tree::Turn>,
+    /// The same for the sidebar's trees, and the folder there opened but not read yet.
+    pub(super) side_fold: Option<super::explorer_tree::SideFold>,
+    pub(super) side_turn: Option<super::explorer_tree::Turn>,
+    pub(super) side_opening: Option<String>,
     pub(super) serial: usize,
     pub(super) history: History,
     /// The open photo's folder the card last followed.
@@ -868,6 +873,10 @@ impl Explorer {
             open: HashSet::new(),
             depths: Vec::new(),
             fold: None,
+            turn: None,
+            side_fold: None,
+            side_turn: None,
+            side_opening: None,
             serial: 0,
             history: History::default(),
             photo_folder: None,
@@ -4080,14 +4089,6 @@ impl App {
         }
     }
 
-    pub(super) fn toggle_node(&mut self, key: String) {
-        if !self.explorer.expanded.remove(&key) {
-            self.explorer.expanded.insert(key);
-        }
-        self.explorer.side_gen += 1;
-        self.invalidate();
-    }
-
     /// A folder's subfolders, listed off the UI thread (a tree node opening, a crumb's menu).
     pub(super) fn list_subfolders(&self, dir: PathBuf, of: SubFor) {
         let hwnd = self.hwnd.0 as isize;
@@ -4109,6 +4110,7 @@ impl App {
         match s.of {
             SubFor::Tree(key) => {
                 self.explorer.tree_pending.remove(&key);
+                self.side_opened(&key);
                 self.explorer.children.insert(key, s.children);
                 self.explorer.side_gen += 1;
                 self.invalidate();
@@ -6639,6 +6641,7 @@ pub(super) fn swap_pane(a: &mut Explorer, b: &mut Explorer) {
     std::mem::swap(&mut a.open, &mut b.open);
     std::mem::swap(&mut a.depths, &mut b.depths);
     std::mem::swap(&mut a.fold, &mut b.fold);
+    std::mem::swap(&mut a.turn, &mut b.turn);
     std::mem::swap(&mut a.serial, &mut b.serial);
     std::mem::swap(&mut a.history, &mut b.history);
     std::mem::swap(&mut a.cursor, &mut b.cursor);

@@ -1,3 +1,9 @@
+4.0.17.0 2026-12-23
+- In Details view, clicking anywhere to the left of a folder's arrow opens or closes it too, so you don't have to hit the arrow itself.
+- Folders in the sidebar open and close with the same animation as folders in Details view.
+- A new Looker starts with text at 12 px. If you have used Looker before, your text size stays as it is.
+- Various bug fixes.
+
 4.0.16.0 2026-12-23
 - Folders in Details view have an arrow beside them. Click it to open the folder in the list, with its files indented underneath, and click it again to close it.
 - With a folder selected in Details view, the Right arrow key opens it in the list and the Left arrow key closes it.

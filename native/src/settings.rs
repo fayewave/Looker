@@ -364,7 +364,7 @@ pub struct Settings {
     /// Where the batch rename window was last left (it's a window of its own beside the explorer, 3.1.145.0).
     pub rename_window: Option<SavedWindow>,
     /// The UI's main text size in px (Settings > Appearance, TEXT_SIZES): the fonts grow and so do the rows that
-    /// hold them; icons keep their size. 12.5 since 4.0.3.0 (2026-12-23; 13 in 4.0.2.0, a percentage of 12 before).
+    /// hold them; icons keep their size. 12 since 4.0.17.0 (2026-12-23; 12.5 in 4.0.3.0, 13 in 4.0.2.0, a percentage of 12 before).
     pub text_size: f32,
     /// The whole interface's size (Settings > Appearance, UI_SCALES): everything drawn at this times the
     /// monitor's DPI, text, icons and panels alike; a photo at 100 % stays one pixel per pixel.
@@ -392,7 +392,7 @@ pub struct Settings {
 
 /// The text size stepper's smallest, largest and step in px, and the size a new Looker has.
 pub const TEXT_SIZES: (f32, f32, f32) = (11.0, 16.0, 0.5);
-pub const TEXT_SIZE: f32 = 12.5;
+pub const TEXT_SIZE: f32 = 12.0;
 /// The size the interface was laid out at: `gfx::ts()` is the text size over this.
 const TEXT_BASE: f32 = 12.0;
 /// The interface size stepper's range and step.
@@ -1648,7 +1648,7 @@ mod tests {
     /// The text size was a percentage of 12 px until 4.0.2.0; 100 % takes the new default.
     #[test]
     fn text_size_from_the_old_scale() {
-        for (line, px) in [("", 12.5), ("text_scale=1.00\n", 12.5), ("text_scale=1.15\n", 14.0), ("text_scale=0.80\n", 11.0), ("text_scale=1.30\n", 15.5), ("text_size=12\n", 12.0), ("text_size=13.5\n", 13.5), ("text_size=99\n", 16.0)] {
+        for (line, px) in [("", 12.0), ("text_scale=1.00\n", 12.0), ("text_scale=1.15\n", 14.0), ("text_scale=0.80\n", 11.0), ("text_scale=1.30\n", 15.5), ("text_size=12\n", 12.0), ("text_size=13.5\n", 13.5), ("text_size=99\n", 16.0)] {
             assert_eq!(parse(line).text_size, px, "{line}");
         }
     }

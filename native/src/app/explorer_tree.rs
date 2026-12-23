@@ -20,7 +20,7 @@ use crate::explorer::{self, Kind, Layout, Place, Row, Watcher};
 /// How much further in what's in a folder is than the folder itself.
 pub(super) const INDENT: f32 = 16.0;
 /// The room the arrows take before the first icon.
-pub(super) const ARROW_ROOM: f32 = 14.0;
+pub(super) const ARROW_ROOM: f32 = 18.0;
 /// Rows of a closing folder kept to draw as it folds away: more than any window shows.
 const GHOSTS: usize = 300;
 
@@ -39,13 +39,58 @@ pub(super) struct Fold {
 impl Fold {
     /// How much of it shows now, 0 to 1; None once it has settled.
     pub fn shown(&self) -> Option<f32> {
-        let t = self.start.elapsed().as_secs_f32() / crate::motion::EASE;
-        if t >= 1.0 || !crate::motion::enabled() {
-            return None;
-        }
-        let k = crate::motion::ease_out(t);
-        Some(if self.closing { 1.0 - k } else { k })
+        opened(self.start, self.closing)
     }
+}
+
+/// How open a folder is, 0 to 1, that began opening or closing at `start`; None once it has settled.
+fn opened(start: Instant, closing: bool) -> Option<f32> {
+    let t = start.elapsed().as_secs_f32() / crate::motion::EASE;
+    if t >= 1.0 || !crate::motion::enabled() {
+        return None;
+    }
+    let k = crate::motion::ease_out(t);
+    Some(if closing { 1.0 - k } else { k })
+}
+
+/// An arrow turning over, from the press (what's in its folder may come a little later, once it's read). `key` is the
+/// folder's `explorer::norm` in the list, its node in the sidebar.
+pub(super) struct Turn {
+    pub key: String,
+    closing: bool,
+    start: Instant,
+}
+
+impl Turn {
+    fn new(key: String, closing: bool) -> Turn {
+        Turn { key, closing, start: Instant::now() }
+    }
+
+    /// How far over it is: 0 closed, 1 open.
+    pub fn shown(&self) -> Option<f32> {
+        opened(self.start, self.closing)
+    }
+}
+
+/// `Fold` for a folder of the sidebar's trees.
+pub(super) struct SideFold {
+    pub key: String,
+    /// Closing: the items under it, gone from the sidebar already, and how far in the folder was.
+    pub ghosts: Vec<super::explorer::SideItem>,
+    pub depth: u8,
+    pub closing: bool,
+    start: Instant,
+}
+
+impl SideFold {
+    pub fn shown(&self) -> Option<f32> {
+        opened(self.start, self.closing)
+    }
+}
+
+/// How many of `items` right after `at` are in it.
+pub(super) fn side_under(items: &[super::explorer::SideItem], at: usize) -> usize {
+    items[at + 1..].iter().take_while(|it| it.depth > items[at].depth).count()
 }
 
 /// Where a drop on a row goes, when it isn't the row itself.
@@ -165,12 +210,52 @@ impl App {
         if self.explorer.is_open(&path) { self.close_folder(vi) } else { self.open_in_list(&path) }
     }
 
+    /// The arrow of a folder in the sidebar's trees: it opens, or closes, as the list's do.
+    pub(super) fn toggle_node(&mut self, key: String) {
+        let items = self.sidebar_items();
+        let e = &mut self.explorer;
+        let closing = e.expanded.remove(&key);
+        e.side_fold = None;
+        e.side_opening = None;
+        if closing {
+            if let Some(at) = items.iter().position(|it| it.node.as_deref() == Some(&key)) {
+                let under = side_under(&items, at);
+                if under > 0 {
+                    let ghosts = items[at + 1..=at + under].to_vec();
+                    e.side_fold = Some(SideFold { key: key.clone(), ghosts, depth: items[at].depth, closing: true, start: Instant::now() });
+                }
+            }
+        } else {
+            e.expanded.insert(key.clone());
+            e.side_opening = Some(key.clone());
+            // (Else once it's read: `on_subfolders`.)
+            if e.children.contains_key(&key) {
+                self.side_opened(&key);
+            }
+        }
+        let e = &mut self.explorer;
+        e.side_turn = Some(Turn::new(key, closing));
+        e.side_gen += 1;
+        self.invalidate();
+    }
+
+    /// What's in a folder of the sidebar just opened is known: it's uncovered. (Not when its folders are only read
+    /// again.)
+    pub(super) fn side_opened(&mut self, key: &str) {
+        let e = &mut self.explorer;
+        if e.side_opening.as_deref() == Some(key) {
+            e.side_opening = None;
+            e.side_fold = Some(SideFold { key: key.into(), ghosts: Vec::new(), depth: 0, closing: false, start: Instant::now() });
+        }
+    }
+
     /// Opens a folder in the list: read off this thread, its rows come in with `on_branch_listed`.
     fn open_in_list(&mut self, path: &Path) {
         if !self.explorer.tree_on() {
             return;
         }
         self.explorer.open.insert(explorer::norm(path));
+        self.explorer.turn = Some(Turn::new(explorer::norm(path), false));
         self.list_branch(path.to_path_buf());
         self.invalidate();
     }
@@ -180,6 +265,7 @@ impl App {
         let Some(&at) = e.view.get(vi) else { return };
         let path = e.rows[at].path.clone();
         e.open.remove(&explorer::norm(&path));
+        e.turn = Some(Turn::new(explorer::norm(&path), true));
         // Its rows as they're drawn, to fold away.
         let end = explorer::under_end(&e.rows, at);
         let under = e.view[vi + 1..].iter().take_while(|&&i| i < end).count();
@@ -232,6 +318,7 @@ impl App {
         if let Some(why) = l.error {
             // (No permission, gone, offline: it stays closed.)
             e.open.remove(&explorer::norm(dir));
+            e.turn = Some(Turn::new(explorer::norm(dir), true));
             self.show_toast(why, false);
             self.invalidate();
             return;

@@ -2196,7 +2196,7 @@ impl App {
         rows.end_group();
     }
 
-    /// The text size: VEIL Transient's stepper, − 12.5 px +, half a px a step (2026-12-23; a percentage before).
+    /// The text size: VEIL Transient's stepper, − 12 px +, half a px a step (2026-12-23; a percentage before).
     fn text_size_stepper(&mut self, g: &Gfx, b: D2D_RECT_F, open: bool) {
         let (lo, hi, _) = settings::TEXT_SIZES;
         let v = self.settings.text_size;
