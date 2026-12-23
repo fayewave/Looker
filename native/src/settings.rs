@@ -363,7 +363,7 @@ pub struct Settings {
     /// Where the batch rename window was last left (it's a window of its own beside the explorer, 3.1.145.0).
     pub rename_window: Option<SavedWindow>,
     /// The UI's main text size in px (Settings > Appearance, TEXT_SIZES): the fonts grow and so do the rows that
-    /// hold them; icons keep their size. 13 since 4.0.2.0 (2026-12-23; a percentage of 12 before).
+    /// hold them; icons keep their size. 12.5 since 4.0.3.0 (2026-12-23; 13 in 4.0.2.0, a percentage of 12 before).
     pub text_size: f32,
     /// The whole interface's size (Settings > Appearance, UI_SCALES): everything drawn at this times the
     /// monitor's DPI, text, icons and panels alike; a photo at 100 % stays one pixel per pixel.
@@ -387,9 +387,9 @@ pub struct Settings {
     pub viewer: ViewerSide,
 }
 
-/// The text size stepper's smallest and largest, in whole px, and the size a new Looker has.
-pub const TEXT_SIZES: (f32, f32) = (11.0, 16.0);
-pub const TEXT_SIZE: f32 = 13.0;
+/// The text size stepper's smallest, largest and step in px, and the size a new Looker has.
+pub const TEXT_SIZES: (f32, f32, f32) = (11.0, 16.0, 0.5);
+pub const TEXT_SIZE: f32 = 12.5;
 /// The size the interface was laid out at: `gfx::ts()` is the text size over this.
 const TEXT_BASE: f32 = 12.0;
 /// The interface size stepper's range and step.
@@ -399,6 +399,12 @@ impl Settings {
     /// What the fonts, and the rows that hold them, are drawn at (`gfx::ts`).
     pub fn text_scale(&self) -> f32 {
         self.text_size / TEXT_BASE
+    }
+
+    /// The nearest text size there is to `px`.
+    pub fn text_size_near(px: f32) -> f32 {
+        let (lo, hi, step) = TEXT_SIZES;
+        ((px / step).round() * step).clamp(lo, hi)
     }
 
     /// The subtitle style in use.
@@ -908,9 +914,9 @@ pub fn parse(text: &str) -> Settings {
                 }
             }
             "ui_scale" => s.ui_scale = v.parse::<f32>().ok().filter(|x| x.is_finite()).map_or(1.0, |x| x.clamp(UI_SCALES.0, UI_SCALES.1)),
-            "text_size" => s.text_size = v.parse::<f32>().ok().filter(|x| x.is_finite()).map_or(TEXT_SIZE, |x| x.round().clamp(TEXT_SIZES.0, TEXT_SIZES.1)),
+            "text_size" => s.text_size = v.parse::<f32>().ok().filter(|x| x.is_finite()).map_or(TEXT_SIZE, Settings::text_size_near),
             // Before 4.0.2.0: a scale of 12 px. Left at 100 %, it takes the new default.
-            "text_scale" => s.text_size = v.parse::<f32>().ok().filter(|x| x.is_finite() && (x - 1.0).abs() > 0.001).map_or(TEXT_SIZE, |x| (x * TEXT_BASE).round().clamp(TEXT_SIZES.0, TEXT_SIZES.1)),
+            "text_scale" => s.text_size = v.parse::<f32>().ok().filter(|x| x.is_finite() && (x - 1.0).abs() > 0.001).map_or(TEXT_SIZE, |x| Settings::text_size_near(x * TEXT_BASE)),
             "theme" => s.theme = crate::theme::ThemeId::parse(v).unwrap_or(crate::theme::ThemeId::Black),
             "theme_follow" => s.theme_follow = v != "0",
             "theme_dark" => s.theme_dark = crate::theme::ThemeId::parse(v).filter(|t| t.theme().dark).unwrap_or(crate::theme::ThemeId::Black),
@@ -1192,7 +1198,7 @@ pub fn format(s: &Settings) -> String {
     if let Some(w) = s.rename_window {
         out.push_str(&format!("rename_window={} {} {} {}\n", w.left, w.top, w.right, w.bottom));
     }
-    out.push_str(&format!("text_size={:.0}\n", s.text_size));
+    out.push_str(&format!("text_size={}\n", s.text_size));
     out.push_str(&format!("ui_scale={:.2}\n", s.ui_scale));
     out.push_str(&format!("click_hides_ui={}\n", s.click_hides_ui as u8));
     out.push_str(&format!("start_at={}\n", s.start_at.key()));
@@ -1626,7 +1632,7 @@ mod tests {
     /// The text size was a percentage of 12 px until 4.0.2.0; 100 % takes the new default.
     #[test]
     fn text_size_from_the_old_scale() {
-        for (line, px) in [("", 13.0), ("text_scale=1.00\n", 13.0), ("text_scale=1.15\n", 14.0), ("text_scale=0.80\n", 11.0), ("text_scale=1.30\n", 16.0), ("text_size=12\n", 12.0), ("text_size=99\n", 16.0)] {
+        for (line, px) in [("", 12.5), ("text_scale=1.00\n", 12.5), ("text_scale=1.15\n", 14.0), ("text_scale=0.80\n", 11.0), ("text_scale=1.30\n", 15.5), ("text_size=12\n", 12.0), ("text_size=13.5\n", 13.5), ("text_size=99\n", 16.0)] {
             assert_eq!(parse(line).text_size, px, "{line}");
         }
     }
@@ -1904,7 +1910,7 @@ accent_custom=123456
             rename_preset: 3,
             rename_last: Some(crate::renamer::Options { replace: "{nn} {name}".into(), extension: true, ..Default::default() }),
             rename_window: Some(SavedWindow { left: 100, top: 80, right: 1100, bottom: 800, maximized: false }),
-            text_size: 15.0,
+            text_size: 14.5,
             ui_scale: 1.25,
             click_hides_ui: true,
             start_at: StartAt::ThisPc,

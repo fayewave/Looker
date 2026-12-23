@@ -241,6 +241,8 @@ pub(super) struct Page {
     pub(super) on_add: bool,
     pub(super) add_note: Option<&'static str>,
     pub(super) kind_folds: [Ease<1>; crate::filetypes::Kind::ALL.len()],
+    /// The text scale it opened at: its size follows that, so the text size's buttons stay put as they're pressed.
+    card_ts: f32,
     pub(super) apps: Vec<crate::shellverbs::App>,
     pub(super) types_warmed: bool,
     pub(super) mode: Mode,
@@ -324,6 +326,7 @@ impl Page {
             on_add: false,
             add_note: None,
             kind_folds: [Ease::at([0.0]).over(FOLD); crate::filetypes::Kind::ALL.len()],
+            card_ts: gfx::ts(),
             apps: Vec::new(),
             types_warmed: false,
         }
@@ -1442,14 +1445,14 @@ impl App {
         }
         moving |= p.step_scroll();
         moving |= p.kind_folds.iter().any(|e| e.moving(now));
-        let open = p.open;
+        let (open, card_ts) = (p.open, p.card_ts);
         let (w, h) = self.size_dip();
         let window = rect(0.0, 0.0, w, h);
         g.lay_backdrop();
         self.draw_page_dim(g);
         let body = rect(0.0, TITLE_H, w, h - TITLE_H);
-        // Wider and taller with bigger text, so as much fits on it (13 px became the default, 2026-12-23).
-        let ts = gfx::ts().max(1.0);
+        // Wider and taller with bigger text, so as much fits on it (it grew by default, 2026-12-23).
+        let ts = card_ts.max(1.0);
         let cw = ((body.right - body.left) * CARD_SHARE_W).clamp(CARD_W * ts, CARD_MAX_W * ts).min(body.right - body.left - 32.0).max(480.0);
         let ch = ((body.bottom - body.top) * CARD_SHARE_H).clamp(CARD_H * ts, CARD_MAX_H * ts).min(body.bottom - body.top - 64.0).max(240.0);
         let card = rect(g.snap((w - cw) / 2.0), g.snap(body.top + ((body.bottom - body.top - ch) / 2.0).max(8.0)), cw, ch);
@@ -2133,9 +2136,9 @@ impl App {
         rows.end_group();
     }
 
-    /// The text size: VEIL Transient's stepper, − 13 px +, a px a step (2026-12-23; a percentage before).
+    /// The text size: VEIL Transient's stepper, − 12.5 px +, half a px a step (2026-12-23; a percentage before).
     fn text_size_stepper(&mut self, g: &Gfx, b: D2D_RECT_F, open: bool) {
-        let (lo, hi) = settings::TEXT_SIZES;
+        let (lo, hi, _) = settings::TEXT_SIZES;
         let v = self.settings.text_size;
         let can = [v > lo + 1e-3, v < hi - 1e-3];
         let (minus, plus) = ui::stepper_buttons(b);
@@ -2152,7 +2155,7 @@ impl App {
             }
             hot[k] = self.state(id, open && can[k]).hover;
         }
-        ui::stepper(g, b, &format!("{v:.0} px"), can, hot);
+        ui::stepper(g, b, &format!("{v} px"), can, hot);
     }
 
     /// The slideshow's seconds: − 5 s +, along `SLIDESHOW_STEPS`, as the text size's stepper.
@@ -2334,12 +2337,10 @@ impl App {
         self.set_ui_scale(v0 + ((px - x0) / (6.0 * monitor)).round() * step);
     }
 
-    /// The stepper's number dragged to `x`: a px for every 16 DIPs from where the press began.
+    /// The stepper's number dragged to `x`: half a px for every 8 DIPs from where the press began.
     pub(super) fn text_size_drag_to(&mut self, x: f32) {
         let Some((x0, v0)) = self.text_size_drag else { return };
-        let (lo, hi) = settings::TEXT_SIZES;
-        // 16 DIPs a px: at the other steppers' 6 the six sizes went by in a flick.
-        let v = (v0 + ((x - x0) / 16.0).round()).clamp(lo, hi);
+        let v = settings::Settings::text_size_near(v0 + ((x - x0) / 8.0).round() * settings::TEXT_SIZES.2);
         if v != self.settings.text_size {
             self.settings.text_size = v;
             self.invalidate();
@@ -2348,8 +2349,8 @@ impl App {
 
     /// The stepper's − (0) or +: a step smaller or bigger. The fonts ease to it.
     pub(super) fn text_size_step(&mut self, k: u8) {
-        let (lo, hi) = settings::TEXT_SIZES;
-        self.settings.text_size = (self.settings.text_size + if k == 0 { -1.0 } else { 1.0 }).clamp(lo, hi);
+        let step = settings::TEXT_SIZES.2;
+        self.settings.text_size = settings::Settings::text_size_near(self.settings.text_size + if k == 0 { -step } else { step });
         settings::save(&self.settings);
         self.invalidate();
     }
