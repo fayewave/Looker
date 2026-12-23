@@ -2084,7 +2084,8 @@ impl App {
                     }
                     let current = place.as_ref().is_some_and(|c| c.same(p)) && it.depth >= 1;
                     let is_target = false;
-                    let hover = real.map_or(0.0, |i| self.fades.hover(Hit::SideRow(i), self.hover == Some(Hit::SideRow(i)) && target.is_none()));
+                    let on_arrow = real.is_some_and(|i| self.hover == Some(Hit::SideChevron(i))) && target.is_none();
+                    let hover = real.map_or(0.0, |i| self.fades.hover(Hit::SideRow(i), on_arrow || (self.hover == Some(Hit::SideRow(i)) && target.is_none())));
                     if current || is_target {
                         ui::surface(g, row, ui::R_SMALL, ui::selected_fill(1.0, hover), theme::glass_pane());
                         if is_target {
@@ -2098,14 +2099,16 @@ impl App {
                         // (Half a DIP down, as the list's.)
                         let cr = rect(x, icon_line + 0.5, 16.0, row_h());
                         if let Some(i) = real {
-                            self.hits.add(Hit::SideChevron(i), cr);
+                            // Everything left of it too, out to the row's edge, as in the list.
+                            self.hits.add(Hit::SideChevron(i), D2D_RECT_F { right: cr.right + 1.0, ..row });
                         }
+                        let colour = rgb(if on_arrow { t.text } else { t.placeholder });
                         match turn.as_ref().filter(|(t, _)| t.key == *node) {
                             Some((_, k)) => {
                                 let (cx, cy) = ((cr.left + cr.right) / 2.0, (cr.top + cr.bottom) / 2.0);
-                                g.turned(90.0 * k, cx, cy, || g.text(&[0xE76C], &g.fonts.small_icons, cr, rgb(t.placeholder), Align::Center));
+                                g.turned(90.0 * k, cx, cy, || g.text(&[0xE76C], &g.fonts.small_icons, cr, colour, Align::Center));
                             }
-                            None => g.text(&[if it.expanded { 0xE70D } else { 0xE76C }], &g.fonts.small_icons, cr, rgb(t.placeholder), Align::Center),
+                            None => g.text(&[if it.expanded { 0xE70D } else { 0xE76C }], &g.fonts.small_icons, cr, colour, Align::Center),
                         }
                     }
                     let ix = x + 8.0 + ARROW_GAP;

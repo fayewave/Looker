@@ -1421,7 +1421,7 @@ impl App {
                             self.close_menu();
                             self.archive_menu(x, y, h);
                         }
-                        Some(Hit::SideRow(i)) => {
+                        Some(Hit::SideRow(i) | Hit::SideChevron(i)) => {
                             self.close_menu();
                             self.sidebar_menu(i, x, y);
                         }

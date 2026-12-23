@@ -1,3 +1,7 @@
+4.0.19.0 2026-12-23
+- Small icons and List views have alternating row colours too. The switch for them is in Settings > Explorer.
+- In the sidebar, clicking anywhere to the left of a folder's arrow opens or closes it, as in Details view.
+
 4.0.18.0 2026-12-23
 - Various bug fixes.
 

@@ -391,6 +391,22 @@ impl App {
         if n == 0 {
             self.draw_empty(g, list);
         }
+        // Every other row a shade apart, as Details', in the views whose cells are one line of text:
+        // one band under all of a row's cells.
+        let stripes = self.settings.explorer_stripes && matches!(layout, Layout::SmallIcons | Layout::Compact);
+        let row_of = |i: usize| if across { i % per } else { i / per };
+        if stripes && n > 0 {
+            let rows = if across { 0..per.min(n) } else { first / per..last.div_ceil(per) };
+            for row in rows.filter(|r| r % 2 == 1) {
+                // The first and last cells in it.
+                let (a, b) = if across { (row, row + (n - 1 - row) / per * per) } else { (row * per, ((row + 1) * per).min(n) - 1) };
+                let (a, b) = (grid.cell(a, scroll), grid.cell(b, scroll));
+                let (left, right) = ((a.left + 2.0).max(body.left - 20.0), (b.right - 2.0).min(body.right + 20.0));
+                if right > left {
+                    ui::surface(g, rect(left, g.snap(a.top) + 1.0, right - left, ch - 2.0), ui::CONTROL_R, rgb(t.stripe), theme::glass_card());
+                }
+            }
+        }
         let mut burst = None;
         for vi in first..last {
             let Some(r) = self.explorer.row(vi).cloned() else { break };
@@ -419,7 +435,7 @@ impl App {
             if selected || is_target {
                 ui::surface(g, shape, ui::CONTROL_R, if is_target { rgb(theme::dim(t.selected, theme::glass_dim())) } else if renaming { ui::renaming_fill() } else { ui::selected_fill(keys, hover) }, theme::glass_card());
             } else if hover > 0.0 {
-                ui::surface_over(g, shape, ui::CONTROL_R, t.sidebar, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_card());
+                ui::surface_over(g, shape, ui::CONTROL_R, if stripes && row_of(vi) % 2 == 1 { t.stripe } else { t.sidebar }, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_card());
             }
             if pressed {
                 g.fill_round(shape, ui::CONTROL_R, ui::pressed_fill());

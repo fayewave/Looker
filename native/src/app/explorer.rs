@@ -5996,6 +5996,7 @@ impl App {
         let hit = match hit {
             Hit::TabClose(i) => Hit::Tab(i),
             Hit::RowArrow(vi) => Hit::ExplorerRow(vi),
+            Hit::SideChevron(i) => Hit::SideRow(i),
             h => h,
         };
         // Another pane: what's under the pointer there (app/panes.rs).
