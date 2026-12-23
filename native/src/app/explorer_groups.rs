@@ -33,6 +33,27 @@ fn ticked(action: Action, label: &str, on: bool, enabled: bool) -> Entry<Action>
     Entry::Item(MenuItem { icon: None, tint: None, action, glyph: None, label: label.into(), accel: None, check: Some(on), enabled, current: false })
 }
 
+/// A Sort menu's row: `ticked` with its icon.
+fn sorting(action: Action, glyph: u16, label: &str, on: bool, enabled: bool) -> Entry<Action> {
+    let mut e = ticked(action, label, on, enabled);
+    if let Entry::Item(i) = &mut e {
+        i.glyph = Some(glyph);
+    }
+    e
+}
+
+/// A column's icon in the Sort menus.
+pub(super) fn sort_glyph(c: ColKind) -> u16 {
+    match c {
+        ColKind::Name => 0xF80E,
+        ColKind::Modified => 0xE787,
+        ColKind::Created => 0xF80F,
+        ColKind::Type => 0xF810,
+        ColKind::Size => 0xE9D9,
+        _ => 0xE8CB,
+    }
+}
+
 impl super::explorer::Explorer {
     /// What the list is grouped by as it shows: column view lists each folder plain.
     pub(super) fn by_shown(&self) -> By {
@@ -122,18 +143,25 @@ impl App {
     /// Sort by's rows: the submenu's and the Sort button's.
     pub(super) fn list_sort_entries(&self) -> Vec<Entry<Action>> {
         let (now, desc) = self.explorer.sorted_by();
-        let mut e: Vec<Entry<Action>> = SORTS.iter().map(|&c| ticked(Action::ListSort(c), self.sort_name(c), c == now, true)).collect();
+        let mut e: Vec<Entry<Action>> = SORTS.iter().map(|&c| sorting(Action::ListSort(c), sort_glyph(c), self.sort_name(c), c == now, true)).collect();
         // Sorted by another column's header: that one too, so what's ticked is what it's sorted by.
         if !SORTS.contains(&now) {
-            e.push(ticked(Action::ListSort(now), now.label(), true, true));
+            e.push(sorting(Action::ListSort(now), sort_glyph(now), now.label(), true, true));
         }
         e.push(Entry::Separator);
-        e.push(ticked(Action::ListSortDesc(false), "Ascending", !desc, true));
-        e.push(ticked(Action::ListSortDesc(true), "Descending", desc, true));
+        e.push(sorting(Action::ListSortDesc(false), 0xE74A, "Ascending", !desc, true));
+        e.push(sorting(Action::ListSortDesc(true), 0xE74B, "Descending", desc, true));
         // Where the folders go among the files (the Folders and files button's until 4.0.28.0).
         e.push(Entry::Separator);
         let group = self.explorer.look.group;
-        e.extend(explorer::Group::ALL.map(|g| ticked(Action::Group(g), g.label(), g == group, true)));
+        e.extend(explorer::Group::ALL.map(|g| {
+            let glyph = match g {
+                explorer::Group::FoldersFirst => 0xE8B7,
+                explorer::Group::FilesFirst => 0xE7C3,
+                explorer::Group::Mixed => 0xF809,
+            };
+            sorting(Action::Group(g), glyph, g.label(), g == group, true)
+        }));
         e
     }
 
@@ -153,11 +181,17 @@ impl App {
         let mut e = vec![ticked(Action::GroupBy(None), "None", by.is_none(), true)];
         for g in GroupBy::ALL {
             let label = if g == GroupBy::Modified { self.sort_name(ColKind::Modified) } else { g.label() };
-            e.push(ticked(Action::GroupBy(Some(g)), label, by.is_some_and(|b| b.0 == g), true));
+            let glyph = sort_glyph(match g {
+                GroupBy::Name => ColKind::Name,
+                GroupBy::Modified => ColKind::Modified,
+                GroupBy::Type => ColKind::Type,
+                GroupBy::Size => ColKind::Size,
+            });
+            e.push(sorting(Action::GroupBy(Some(g)), glyph, label, by.is_some_and(|b| b.0 == g), true));
         }
         e.push(Entry::Separator);
-        e.push(ticked(Action::GroupByDesc(false), "Ascending", by.is_some_and(|b| !b.1), by.is_some()));
-        e.push(ticked(Action::GroupByDesc(true), "Descending", by.is_some_and(|b| b.1), by.is_some()));
+        e.push(sorting(Action::GroupByDesc(false), 0xE74A, "Ascending", by.is_some_and(|b| !b.1), by.is_some()));
+        e.push(sorting(Action::GroupByDesc(true), 0xE74B, "Descending", by.is_some_and(|b| b.1), by.is_some()));
         e
     }
 

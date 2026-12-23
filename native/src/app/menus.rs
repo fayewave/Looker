@@ -356,15 +356,18 @@ impl App {
     }
 
     pub(super) fn sort_entries(&self) -> Vec<Entry<Action>> {
+        use super::explorer_groups::sort_glyph;
+        use crate::explorer::ColKind;
         let s = self.viewer_sort();
+        let by = |f: SortField, c: ColKind, label: &str| toggle(Action::SortField(f), sort_glyph(c), label, None, true, s.field == f);
         vec![
-            check(Action::SortField(SortField::Name), "Name", s.field == SortField::Name),
-            check(Action::SortField(SortField::Date), "Date modified", s.field == SortField::Date),
-            check(Action::SortField(SortField::Created), "Date created", s.field == SortField::Created),
-            check(Action::SortField(SortField::Size), "Size", s.field == SortField::Size),
+            by(SortField::Name, ColKind::Name, "Name"),
+            by(SortField::Date, ColKind::Modified, "Date modified"),
+            by(SortField::Created, ColKind::Created, "Date created"),
+            by(SortField::Size, ColKind::Size, "Size"),
             Entry::Separator,
-            check(Action::SortDescending(false), "Ascending", !s.descending),
-            check(Action::SortDescending(true), "Descending", s.descending),
+            toggle(Action::SortDescending(false), 0xE74A, "Ascending", None, true, !s.descending),
+            toggle(Action::SortDescending(true), 0xE74B, "Descending", None, true, s.descending),
         ]
     }
 

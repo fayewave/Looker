@@ -570,6 +570,14 @@ struct Handover {
     listed: Option<isize>,
 }
 
+/// Whose landing outline it is: the open sidebar's sections, its rows, or the icon strip's icons.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum SlotOf {
+    Section,
+    Row,
+    Rail,
+}
+
 /// A sidebar section dragged by its heading, as VEIL Transient's: the heading follows the pointer, the others make
 /// room, an outlined slot shows where it lands.
 pub(super) struct SectionDrag {
@@ -757,6 +765,9 @@ pub(super) struct Explorer {
     /// A sidebar section being dragged by its heading, each section's eased top, and how long they ease
     /// after a drop.
     pub(super) section_drag: Option<SectionDrag>,
+    /// The outline of where something dragged in the sidebar would land, and since when it has been let go of
+    /// (`App::drop_slot`).
+    pub(super) side_slot: Option<(SlotOf, D2D_RECT_F, Option<Instant>)>,
     pub(super) section_pos: HashMap<SideSection, Ease<1>>,
     /// The icon strip's icons' eased tops (dragged into another order as the sections are).
     pub(super) rail_pos: HashMap<SideSection, Ease<1>>,
@@ -990,6 +1001,7 @@ impl Explorer {
             thumb_drag: None,
             look: explorer::View::default(),
             section_drag: None,
+            side_slot: None,
             section_pos: HashMap::new(),
             section_anim_until: Instant::now(),
             rail_pos: HashMap::new(),
@@ -4114,7 +4126,7 @@ impl App {
                     }
                 }
                 SideSection::Places => {
-                    out.push(heading(sec, "Places", 0xE8B7));
+                    out.push(heading(sec, "Places", 0xE707));
                     let from = out.len();
                     self.read_places();
                     let (known, _) = self.explorer.places.clone().unwrap_or_default();

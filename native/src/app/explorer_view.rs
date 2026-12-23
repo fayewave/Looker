@@ -12,6 +12,7 @@ use super::explorer::{EField, FOLDER_TINT, Meta, SideTarget};
 use super::explorer_tree::{ARROW_GAP, ARROW_ROOM, INDENT};
 use super::*;
 use super::explorer::LOADING_MS;
+use super::explorer::SlotOf;
 use super::foldersizes::Blank;
 use crate::settings::InspectorSide;
 use crate::explorer::{self, ColKind, Kind, Place};
@@ -27,7 +28,10 @@ const FILTER_FLY_GROW: (f32, f32) = (40.0, 22.0);
 /// How far (s) the fly-in's trail runs behind its ring.
 const FILTER_TRAIL_LAG: f32 = 0.16;
 /// The nav rows' height under a pane's tab strip: the crumbs' row and the floating command bar (`draw_nav`).
-pub(super) const NAV_ROWS: f32 = 6.0 + NAV + 4.0 + BAR_H;
+pub(super) const NAV_ROWS: f32 = CRUMB_TOP + NAV + CRUMB_FOOT + BAR_H;
+/// The room over and under the crumbs' row (were 6 and 4, "a tad larger").
+const CRUMB_TOP: f32 = 9.0;
+const CRUMB_FOOT: f32 = 7.0;
 /// The tab strip's height (VEIL Transient's).
 const STRIP_H: f32 = super::tabstrip::STRIP_H;
 /// The sidebar column's width range (its width is the user's, `Settings::sidebar_width`).
@@ -790,7 +794,7 @@ impl App {
     /// Inspector's button is by the counts bar (`draw_inspector_bar`). As tall as `PANE_HEAD` says, with the tabs.
     fn draw_nav(&mut self, g: &Gfx, main: D2D_RECT_F) -> f32 {
         let t = theme::t();
-        let y = main.top + 6.0;
+        let y = main.top + CRUMB_TOP;
         let can_up = self.explorer.place.as_ref().and_then(Place::parent).is_some();
         let mut x = main.left + 6.0;
         for (id, glyph, enabled) in [
@@ -822,7 +826,7 @@ impl App {
         // switch.)
         // The row is a floating bar like the counts' under the list: rounded, its shadow under it,
         // the pane's surface, inset from the card's edges, no divider under it; its buttons `BAR_PAD` inside it.
-        let y = y + NAV + 4.0 + BAR_PAD;
+        let y = y + NAV + CRUMB_FOOT + BAR_PAD;
         let (row_l, row_r) = (main.left + BAR_MARGIN, main.right - BAR_MARGIN);
         // The filter is a box of its own at the row's right end (out of the command bar), level
         // with the bar, the text box being the whole box. The command bar keeps its room first, Sort's and View's names
@@ -1887,6 +1891,33 @@ impl App {
         out
     }
 
+    /// The outline of where something dragged in the sidebar would land (`live`); let go of, it fades out where it was,
+    /// as the tab strip's does. True while it fades.
+    fn drop_slot(&mut self, g: &Gfx, of: SlotOf, live: Option<D2D_RECT_F>, radius: f32) -> bool {
+        let slot = &mut self.explorer.side_slot;
+        let (r, k) = match live {
+            Some(r) => {
+                *slot = Some((of, r, None));
+                (r, 1.0)
+            }
+            None => {
+                let Some((_, r, since)) = slot.filter(|s| s.0 == of) else { return false };
+                let since = since.unwrap_or_else(Instant::now);
+                let k = 1.0 - since.elapsed().as_secs_f32() / super::tabstrip::GHOST_SECS;
+                if k <= 0.0 || !crate::motion::enabled() {
+                    *slot = None;
+                    return false;
+                }
+                *slot = Some((of, r, Some(since)));
+                (r, k)
+            }
+        };
+        let accent = theme::t().accent;
+        g.fill_round(r, radius, gfx::rgba(accent, 0.10 * k));
+        ui::stroke(g, r, radius, gfx::rgba(accent, k));
+        true
+    }
+
     /// The icon strip (the sidebar folded): a button per section down its middle, each opening its flyout. `hits`:
     /// clickable (not while it fades out).
     /// Dragged up or down, an icon follows the pointer and the others make room where it would land (the sections'
@@ -1925,12 +1956,11 @@ impl App {
             ys[k] = top + e.value(now)[0];
         }
         // Where it would land: an accent outline in its slot.
-        if let (Some(di), Some(_)) = (dragged, drag) {
+        let slot = dragged.map(|di| {
             let slot = order.iter().position(|&k| k == di).unwrap_or(0);
-            let sr = rect(r.left + (RAIL_W - 32.0) / 2.0, top + slot as f32 * PITCH, 32.0, 32.0);
-            g.fill_round(sr, ui::CONTROL_R, gfx::rgba(theme::t().accent, 0.10));
-            ui::stroke(g, sr, ui::CONTROL_R, rgb(theme::t().accent));
-        }
+            rect(r.left + (RAIL_W - 32.0) / 2.0, top + slot as f32 * PITCH, 32.0, 32.0)
+        });
+        moving |= self.drop_slot(g, SlotOf::Rail, slot, ui::CONTROL_R);
         for &k in order.iter().filter(|&&k| Some(k) != dragged).chain(dragged.iter()) {
             let (sec, glyph, tint) = secs[k];
             let b = rect(r.left + (RAIL_W - 32.0) / 2.0, ys[k], 32.0, 32.0);
@@ -1938,11 +1968,8 @@ impl App {
             let on = self.explorer.rail_fly == Some(sec);
             if Some(k) == dragged {
                 // Lifted where the pointer holds it.
-                let raised = theme::raised();
-                ui::shadow(g, b, ui::CONTROL_R);
-                g.fill_round(b, ui::CONTROL_R, rgb(raised.popup));
-                ui::stroke(g, b, ui::CONTROL_R, rgb(raised.divider));
-                section_icon(g, glyph, tint, &g.fonts.icons, b, rgb(raised.text));
+                ui::drag_card(g, b);
+                section_icon(g, glyph, tint, &g.fonts.icons, b, rgb(theme::raised().text));
                 continue;
             }
             let st = if hits && drag.is_none() {
@@ -2208,16 +2235,10 @@ impl App {
 
         let hover_tint = ui::hover_tint();
         g.push_clip(r);
-        if let (Some(di), Some(sy)) = (dragged, slot) {
-            let sr = rect(r.left + 6.0, origin + sy + 4.0, r.right - r.left - 12.0, blocks[di].3 - 6.0);
-            g.fill_round(sr, 4.0, gfx::rgba(t.accent, 0.10));
-            ui::stroke(g, sr, 4.0, rgb(t.accent));
-        }
-        for &(sy, sh) in &row_slots {
-            let sr = rect(r.left + 6.0, sy, r.right - r.left - 12.0, sh);
-            g.fill_round(sr, 4.0, gfx::rgba(t.accent, 0.10));
-            ui::stroke(g, sr, 4.0, rgb(t.accent));
-        }
+        let slot = dragged.zip(slot).map(|(di, sy)| rect(r.left + 6.0, origin + sy + 6.0, r.right - r.left - 12.0, blocks[di].3 - 8.0));
+        moving |= self.drop_slot(g, SlotOf::Section, slot, ui::CONTROL_R);
+        let slot = row_slots.first().map(|&(sy, sh)| rect(r.left + 6.0, sy, r.right - r.left - 12.0, sh));
+        moving |= self.drop_slot(g, SlotOf::Row, slot, ui::R_SMALL);
         // Alternating row colours, counted from each section's heading.
         let mut nth = 0;
         for (i, it) in items.iter().enumerate() {
@@ -2292,8 +2313,8 @@ impl App {
                     }
                     let current = place.as_ref().is_some_and(|c| c.same(p)) && it.depth >= 1;
                     let is_target = false;
-                    let on_arrow = real.is_some_and(|i| self.hover == Some(Hit::SideChevron(i))) && target.is_none();
-                    let hover = real.map_or(0.0, |i| self.fades.hover(Hit::SideRow(i), on_arrow || (self.hover == Some(Hit::SideRow(i)) && target.is_none())));
+                    let on_arrow = real.is_some_and(|i| self.hover == Some(Hit::SideChevron(i))) && target.is_none() && drag.is_none();
+                    let hover = real.map_or(0.0, |i| self.fades.hover(Hit::SideRow(i), on_arrow || (self.hover == Some(Hit::SideRow(i)) && target.is_none() && drag.is_none())));
                     let base = if striped { theme::pane_stripe() } else { t.pane };
                     if striped {
                         ui::surface(g, row, ui::R_SMALL, rgb(base), theme::glass_pane());
@@ -2363,11 +2384,10 @@ impl App {
             let raised = theme::raised();
             let it = &items[blocks[di].1];
             let hr = rect(r.left + 6.0, head_y + 8.0, r.right - r.left - 12.0, row_h());
-            ui::shadow(g, hr, ui::R_SMALL);
-            g.fill_round(hr, ui::R_SMALL, rgb(raised.popup));
-            ui::stroke(g, hr, ui::R_SMALL, rgb(raised.divider));
-            section_icon(g, it.glyph, it.tint, &g.fonts.small_icons, rect(hr.left + 4.0, hr.top, 16.0, row_h()), rgb(raised.text));
-            g.text(&wide(&it.label), &g.fonts.body, rect(hr.left + 28.0, hr.top, hr.right - hr.left - 32.0, row_h()), rgb(raised.text), Align::Left);
+            // The other drags' card, its icon and name as the heading's own, so it lifts without a jump.
+            ui::drag_card(g, hr);
+            section_icon(g, it.glyph, it.tint, &g.fonts.body_icons, rect(hr.left + 4.0, hr.top, 16.0, row_h()), rgb(raised.text));
+            g.text(&wide(&it.label), &g.fonts.overline, rect(hr.left + 28.0, hr.top, hr.right - hr.left - 32.0, row_h()), rgb(raised.text), Align::Left);
         }
         // Shading where rows run on past the top or the bottom, fading in over the first steps of a
         // scroll; the same height at both ends (the bottom's ran up past the Settings bar's room too).

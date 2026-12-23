@@ -1,3 +1,10 @@
+4.0.49.0 2026-12-24
+- Every option in the Sort menus has an icon.
+- Refreshing a tab shows a "Tab refreshed" message.
+- A sidebar category you drag lifts off as a card, the way tabs do.
+- There's a little more room above and below the address bar.
+- Various bug fixes.
+
 4.0.48.0 2026-12-24
 - Files can open in the Viewer window you already have open, instead of a new one each time. Turn it on in Settings > Viewer.
 - Viewer windows can show the file's full path in the title bar, also in Settings > Viewer.

@@ -430,6 +430,7 @@ impl App {
             crate::foldersize::refresh_under(&f);
         }
         self.explorer_refresh();
+        self.show_toast("Tab refreshed", false);
     }
 
     fn resort_if_by_size(&mut self) {

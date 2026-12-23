@@ -3,7 +3,7 @@
 # The E7..F1 code points are Segoe Fluent's, from when Looker drew with it; F8xx ones are Looker's own.
 # "svg" rows have no code point: their drawings go to native/src/lucide.rs, for the icons drawn as pictures.
 # Don't draw an icon by hand: pick another Lucide name. Then run the script.
-E707	map-pin	l	Show on a map
+E707	map-pin	l	Show on a map, Places
 E70D	chevron-down	l
 E70E	chevron-up	l
 E70F	pencil	l	Edit
@@ -144,6 +144,9 @@ F80A	case-sensitive	l	Match case
 F80B	step-forward	l	Next frame
 F80C	step-back	l	Previous frame
 F80D	file-cog	l	Settings' File types
+F80E	arrow-down-a-z	l	Sort by name
+F80F	calendar-plus	l	Date created
+F810	shapes	l	Type
 F81D	glasses	l	The Inspector
 svg	image	l	The welcome's
 svg	film	l

@@ -187,7 +187,7 @@ impl TabStrip {
 }
 
 /// How long the outline of where a dragged tab would land takes to fade out.
-const GHOST_SECS: f32 = 0.24;
+pub(super) const GHOST_SECS: f32 = 0.24;
 /// How much of a dragged tab's own place shows while it's off the strip.
 pub(super) const LIFTED: f32 = 0.35;
 /// How long after a change a strip's tabs move to their places; then they're put there.
@@ -295,7 +295,11 @@ impl App {
 
     fn draw_tab_strip_with(&mut self, g: &Gfx, kind: StripKind, st: &mut TabStrip, strip: D2D_RECT_F, inner: D2D_RECT_F, radius: f32, tabs: &[TabSpec], front: usize, focused: bool, closable: bool) -> (f32, bool) {
         let t = theme::t();
-        let strip = D2D_RECT_F { bottom: strip.top + STRIP_H, ..strip };
+        // On whole device pixels: at sizes other than 100 % its foot fell inside one, and the row where the tab's wash
+        // meets the pane's under it showed as a line.
+        let top = g.snap(strip.top);
+        let strip = D2D_RECT_F { top, bottom: g.snap(top + STRIP_H), ..strip };
+        let tab_h = strip.bottom - strip.top - 4.0;
         let n = tabs.len();
         let now = Instant::now();
         let lit = self.fades.get(kind.lit(), focused);
@@ -402,7 +406,7 @@ impl App {
         // Off the strip, a dragged tab is under the pointer: the one here is only its place, faint.
         let lifted = st.drag.as_ref().filter(|d| d.active && !d.in_band && d.idx < n).map(|d| tabs[d.idx].id);
         let outline = |g: &Gfx, x: f32, share: f32, k: f32| {
-            let gb = rect(x0 + x + 3.5, strip.top + 4.0, tw * share - 7.0, STRIP_H - 4.0);
+            let gb = rect(x0 + x + 3.5, strip.top + 4.0, tw * share - 7.0, tab_h);
             if gb.right > gb.left + 2.0 {
                 g.fill_tab(gb, TAB_R, 0.0, gfx::rgba(t.accent, 0.10 * k));
                 g.stroke_tab(D2D_RECT_F { bottom: gb.bottom - 1.0, ..gb }, TAB_R, 0.0, gfx::rgba(t.accent, k));
@@ -428,7 +432,7 @@ impl App {
             if it.id == INCOMING || Some(it.id) == dragged_id {
                 outline(g, it.x, it.share, it.share);
             } else if it.gone && let Some(spec) = &it.spec {
-                let body = rect(x0 + it.x + 3.5, strip.top + 4.0, tw * it.share - 7.0, STRIP_H - 4.0);
+                let body = rect(x0 + it.x + 3.5, strip.top + 4.0, tw * it.share - 7.0, tab_h);
                 if body.right > body.left + 2.0 {
                     // It fades ahead of its width, from how it last looked.
                     let k = it.shown * it.share * it.share;
@@ -474,7 +478,7 @@ impl App {
         for &(k, x, share) in &shown {
             let tab = &tabs[k];
             let is_dragged = dragged_id == Some(tab.id);
-            let body = rect(x + 3.5, strip.top + 4.0, tw * share - 7.0, STRIP_H - 4.0);
+            let body = rect(x + 3.5, strip.top + 4.0, tw * share - 7.0, tab_h);
             // As it is at its full width: one opening shows more and more of it.
             let full = D2D_RECT_F { right: body.left + tw - 7.0, ..body };
             let mut solid = if lifted == Some(tab.id) { LIFTED } else { share };
