@@ -290,6 +290,15 @@ fn list_installed() -> windows::core::Result<Vec<App>> {
             let name = item.GetDisplayName(SIGDN_NORMALDISPLAY).map(|p| take(p)).unwrap_or_default();
             let id = item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING).map(|p| take(p)).unwrap_or_default();
             let icon = Some(crate::shell_icons::Kind::Shell(format!("{APPS_FOLDER}{id}")));
+            // "Photos" is OneDrive's here, which does nothing with a file it's given; Windows' own (kept out of the
+            // Start menu and called "Photo Viewer" beside it) takes its place, under the name people look for.
+            if id.starts_with("Microsoft.OneDrive.Photos_") {
+                if let Some((mut own, _)) = enumerate(".jpg").into_iter().find(|(a, _)| a.exe.starts_with("Microsoft.Windows.Photos_")) {
+                    lasting_icon(&mut own);
+                    out.push(App { name, ..own });
+                }
+                continue;
+            }
             let exe = if is_package_id(&id) {
                 id
             } else {

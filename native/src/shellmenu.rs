@@ -701,6 +701,7 @@ impl Drop for ShellMenu {
 /// Verbs Looker's own menu already has (its own versions, which go on its undo stack, open in Looker, or are
 /// styled as Looker's): left out of the shell's rows.
 const OWN_VERBS: &[&str] = &[
+    "looker", // "Open folders in Looker"'s own verb: no use inside Looker
     "open", "opennewwindow", "opennewprocess", "opennewtab", "explore", "openas", "cut", "copy", "paste", "delete", "rename", "properties",
     "copyaspath", "windows.modernshare", "windows.share", "refresh", "undo", "redo",
     // Explorer's Home favourites, beside Looker's own "Add to favourites" (a different list).
