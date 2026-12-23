@@ -88,6 +88,8 @@ pub(super) enum Setting {
     DblVideo,
     CleanClick,
     CleanInspector,
+    ViewerPathTitle,
+    ViewerOneWindow,
     CleanCaptions,
     Passthrough,
     /// Video and audio's Default subtitle style (`Settings::subtitle_style_default`).
@@ -1211,6 +1213,8 @@ impl App {
             }
             Setting::CleanClick => s.click_hides_ui = !s.click_hides_ui,
             Setting::CleanInspector => s.click_hides_inspector = !s.click_hides_inspector,
+            Setting::ViewerPathTitle => s.viewer_path_title = !s.viewer_path_title,
+            Setting::ViewerOneWindow => s.viewer_one_window = !s.viewer_one_window,
             Setting::CleanCaptions => s.clean_hides_captions = !s.clean_hides_captions,
             Setting::Passthrough => {
                 self.toggle_passthrough();
@@ -1859,6 +1863,13 @@ impl App {
     /// How any file shows (Photos until 3.1.10.0, 2026-11-20: its rows were never photos' alone), the
     /// checkerboards with it (they were Appearance's since 2026-11-13).
     fn page_viewer(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
+        rows.heading(g, "Viewer windows");
+        rows.keys("new window single one reuse replace open files");
+        let on = self.settings.viewer_one_window;
+        self.switch_setting(g, rows, "Open files in the same Viewer window", "Files open in the Viewer window you already have open, instead of a new one each time", Setting::ViewerOneWindow, on, open);
+        rows.keys("title bar full file path folder location name");
+        let on = self.settings.viewer_path_title;
+        self.switch_setting(g, rows, "Show the file path in the title bar", "", Setting::ViewerPathTitle, on, open);
         rows.heading(g, "Mouse and zoom");
         rows.keys("scroll ctrl");
         let r = rows.row(g, "Mouse wheel", "");

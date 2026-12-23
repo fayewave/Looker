@@ -1069,6 +1069,8 @@ pub struct App {
     edit: Option<edit::Edit>,
     /// The explorer's Edit on a file not yet up: edit mode starts once it's decoded (`edit_when_up`).
     edit_pending: Option<(PathBuf, std::time::Instant)>,
+    /// The file a Looker View window's title names (`file_title`).
+    title_path: PathBuf,
     /// Copy edits' tone and colour (also the last edit saved), for Paste edits.
     edit_clipboard: Option<crate::photoedit::Params>,
     /// Edits being pasted onto photos and saved (app/batchedit.rs).
@@ -1684,8 +1686,10 @@ impl App {
     /// The window's title (and so the taskbar's) names the file a Looker View window shows. An explorer window's
     /// names its folder instead (`sync_title`), not the file its preview shows (both windows read
     /// "Render v1.mp4 - Looker" on the taskbar).
-    pub(super) fn file_title(&self, path: &Path) {
+    /// The bar itself can show the whole path (`draw_title`); the taskbar keeps the name, which it would cut off.
+    pub(super) fn file_title(&mut self, path: &Path) {
         if self.view_only {
+            self.title_path = path.to_path_buf();
             unsafe {
                 let _ = SetWindowTextW(self.hwnd, &HSTRING::from(format!("{} - Looker", file_name(path))));
             }
@@ -1712,7 +1716,7 @@ impl App {
     }
 
     /// A file is about to open from outside the viewer: menus, the Settings page and a slideshow give way.
-    fn make_way(&mut self) {
+    pub(super) fn make_way(&mut self) {
         self.close_menu();
         self.close_page_now();
         self.stop_slideshow();
@@ -2346,6 +2350,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             a11y_at: None,
             edit: None,
             edit_pending: None,
+            title_path: PathBuf::new(),
             edit_clipboard: None,
             pasting: None,
             a11y_hits: Vec::new(),

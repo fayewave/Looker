@@ -1,3 +1,7 @@
+4.0.48.0 2026-12-24
+- Files can open in the Viewer window you already have open, instead of a new one each time. Turn it on in Settings > Viewer.
+- Viewer windows can show the file's full path in the title bar, also in Settings > Viewer.
+
 4.0.47.0 2026-12-24
 - A tab you drag out of its window now stays under the pointer, and says what happens when you let go: open a new window, or move to the Looker window it's over.
 - Drag a tab over another Looker window to see the same drop points there, so you can open it in a new pane or put it where you want on the tab bar.

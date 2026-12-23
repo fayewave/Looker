@@ -1272,6 +1272,7 @@ impl App {
         if self.view_only {
             let name = self.window_file_name();
             if !name.is_empty() {
+                let name = if self.settings.viewer_path_title { self.title_path_text(g) } else { name };
                 self.draw_title_text(g, &name, t.text, t.placeholder, 1.0);
             }
         }
@@ -1317,13 +1318,23 @@ impl App {
         if k <= 0.0 {
             return;
         }
-        let (w, _) = self.size_dip();
-        let left = super::explorer_view::RAIL_W / 2.0 + super::TITLE_ICON_BUTTON / 2.0 + 6.0;
-        let right = w - 3.0 * CAPTION_W - 8.0;
+        let (left, right) = self.title_text_span();
         if right - left > 40.0 {
             let c = gfx::rgba(if self.active { fg } else { dim }, k);
             g.text(&wide(text), &g.fonts.body, rect(left, 0.0, right - left, TITLE_H), c, Align::Left);
         }
+    }
+
+    /// Where the title bar's text goes: from the corner's icon to Windows' buttons.
+    fn title_text_span(&self) -> (f32, f32) {
+        let left = super::explorer_view::RAIL_W / 2.0 + super::TITLE_ICON_BUTTON / 2.0 + 6.0;
+        (left, self.size_dip().0 - 3.0 * CAPTION_W - 8.0)
+    }
+
+    /// The window's file by its path, as much of it as the bar has room for.
+    fn title_path_text(&self, g: &Gfx) -> String {
+        let (left, right) = self.title_text_span();
+        fit_path(&self.title_path, |s| g.measure(&wide(s), &g.fonts.body) <= right - left)
     }
 
     fn window_file_name(&self) -> String {
@@ -2317,4 +2328,43 @@ pub(super) fn tinted_icon(g: &Gfx, i: &crate::imaging::Decoded, colour: u32) -> 
         p[3] = alpha as u8;
     }
     g.bitmap(i.width, i.height, &px).ok()
+}
+
+/// `path` in as much room as `fits` says there is: whole, else with folders after the drive left out ("F:\\…\\Day 1\\a.jpg"),
+/// as few as will do, else the file's name alone (which the caller trims at its end).
+fn fit_path(path: &Path, fits: impl Fn(&str) -> bool) -> String {
+    let whole = path.display().to_string();
+    if fits(&whole) {
+        return whole;
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let root: PathBuf = path.components().take_while(|c| matches!(c, std::path::Component::Prefix(_) | std::path::Component::RootDir)).collect();
+    let folders: Vec<_> = path.parent().into_iter().flat_map(|p| p.components()).filter(|c| matches!(c, std::path::Component::Normal(_))).collect();
+    for skip in 1..=folders.len() {
+        let mut p = root.join("\u{2026}");
+        p.extend(&folders[skip..]);
+        let s = p.join(&name).display().to_string();
+        if fits(&s) {
+            return s;
+        }
+    }
+    name
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn a_long_path_loses_its_first_folders_and_keeps_the_name() {
+        let p = Path::new("F:\\Photos\\2026\\Day 1\\a.jpg");
+        let fit = |p: &Path, n: usize| fit_path(p, |s| s.chars().count() <= n);
+        assert_eq!(fit(p, 99), "F:\\Photos\\2026\\Day 1\\a.jpg");
+        assert_eq!(fit(p, 24), "F:\\\u{2026}\\2026\\Day 1\\a.jpg");
+        assert_eq!(fit(p, 17), "F:\\\u{2026}\\Day 1\\a.jpg");
+        assert_eq!(fit(p, 10), "F:\\\u{2026}\\a.jpg");
+        assert_eq!(fit(p, 4), "a.jpg");
+        assert_eq!(fit(Path::new("F:\\a.jpg"), 4), "a.jpg");
+        assert_eq!(fit(Path::new("\\\\nas\\media\\one\\two\\a.jpg"), 23), "\\\\nas\\media\\\u{2026}\\two\\a.jpg");
+    }
 }
