@@ -44,6 +44,16 @@ if ($Cert) {
     }
 }
 
+# "Open in Looker" in File Explorer's menu runs in a dllhost.exe of Looker's own (native/shellext, by its class). File
+# Explorer keeps it after showing the menu, and the install fails (0x80073D02) while it has the package's files open.
+Get-CimInstance Win32_Process -Filter "Name='dllhost.exe'" |
+    Where-Object { $_.CommandLine -like '*{6F0C4F5E-3D5B-4C0E-9A57-2B8D1E7C4A93}*' } |
+    ForEach-Object {
+        Write-Host "Ending Looker's File Explorer menu helper ($($_.ProcessId))"
+        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+        Wait-Process -Id $_.ProcessId -Timeout 5 -ErrorAction SilentlyContinue
+    }
+
 Write-Host "Installing $Msix ..."
 Add-AppxPackage -Path $Msix -ForceUpdateFromAnyVersion
 $pkg = Get-AppxPackage -Name 'fayewave.Looker-PhotoViewer'
