@@ -10,8 +10,9 @@ use std::os::windows::ffi::OsStringExt;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicIsize, Ordering};
 
-use windows::Win32::Foundation::{CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_NOTIMPL, E_POINTER, HMODULE, S_FALSE};
+use windows::Win32::Foundation::{CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_NOTIMPL, E_POINTER, HMODULE, S_FALSE, S_OK};
 use windows::Win32::System::Com::{CoTaskMemFree, IBindCtx, IClassFactory, IClassFactory_Impl};
 use windows::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW};
 use windows::Win32::UI::Shell::{ECF_DEFAULT, ECS_ENABLED, IEnumExplorerCommand, IExplorerCommand, IExplorerCommand_Impl, IShellItemArray, SHStrDupW, SIGDN_FILESYSPATH};
@@ -22,6 +23,26 @@ use windows::core::{BOOL, GUID, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, P
 const CLSID: GUID = GUID::from_u128(0x6f0c4f5e_3d5b_4c0e_9a57_2b8d1e7c4a93);
 /// More picked than this and the rest aren't opened: each is a window or a tab.
 const MOST: u32 = 20;
+
+/// Objects and locks in use. At none the DLL may go, and its `dllhost.exe` with it: one that stays holds the package's
+/// files open, and no update of Looker installs while it does (4.0.32.0's did).
+static IN_USE: AtomicIsize = AtomicIsize::new(0);
+
+/// Counts its owner in `IN_USE` for as long as it lives.
+struct Held;
+
+impl Held {
+    fn new() -> Held {
+        IN_USE.fetch_add(1, Ordering::SeqCst);
+        Held
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        IN_USE.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// The package's folder, which this DLL is in.
 fn folder() -> Option<PathBuf> {
@@ -58,7 +79,7 @@ fn text(s: &str) -> Result<PWSTR> {
 }
 
 #[implement(IExplorerCommand)]
-struct Open;
+struct Open(#[allow(dead_code)] Held);
 
 impl IExplorerCommand_Impl for Open_Impl {
     fn GetTitle(&self, _: Ref<IShellItemArray>) -> Result<PWSTR> {
@@ -113,7 +134,7 @@ impl IExplorerCommand_Impl for Open_Impl {
 }
 
 #[implement(IClassFactory)]
-struct Factory;
+struct Factory(#[allow(dead_code)] Held);
 
 impl IClassFactory_Impl for Factory_Impl {
     fn CreateInstance(&self, outer: Ref<IUnknown>, iid: *const GUID, out: *mut *mut c_void) -> Result<()> {
@@ -124,11 +145,12 @@ impl IClassFactory_Impl for Factory_Impl {
         if outer.is_some() {
             return Err(CLASS_E_NOAGGREGATION.into());
         }
-        let c: IExplorerCommand = Open.into();
+        let c: IExplorerCommand = Open(Held::new()).into();
         unsafe { c.query(iid, out).ok() }
     }
 
-    fn LockServer(&self, _: BOOL) -> Result<()> {
+    fn LockServer(&self, lock: BOOL) -> Result<()> {
+        IN_USE.fetch_add(if lock.as_bool() { 1 } else { -1 }, Ordering::SeqCst);
         Ok(())
     }
 }
@@ -143,15 +165,14 @@ extern "system" fn DllGetClassObject(clsid: *const GUID, iid: *const GUID, out: 
         if *clsid != CLSID {
             return CLASS_E_CLASSNOTAVAILABLE;
         }
-        let f: IClassFactory = Factory.into();
+        let f: IClassFactory = Factory(Held::new()).into();
         f.query(iid, out)
     }
 }
 
-/// Kept loaded: its host process ends by itself.
 #[unsafe(no_mangle)]
 extern "system" fn DllCanUnloadNow() -> HRESULT {
-    S_FALSE
+    if IN_USE.load(Ordering::SeqCst) == 0 { S_OK } else { S_FALSE }
 }
 
 #[cfg(test)]
@@ -177,6 +198,9 @@ mod tests {
             assert!(c.GetIcon(None).unwrap().to_string().unwrap().ends_with("Looker.exe,0"));
             let mut none = std::ptr::null_mut();
             assert_eq!(DllGetClassObject(&GUID::zeroed(), &IClassFactory::IID, &mut none), CLASS_E_CLASSNOTAVAILABLE);
+            assert_eq!(DllCanUnloadNow(), S_FALSE);
+            drop((c, f));
+            assert_eq!(DllCanUnloadNow(), S_OK);
         }
     }
 }
