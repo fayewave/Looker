@@ -1477,7 +1477,7 @@ const MENU_MIN_W: f32 = 200.0;
 /// How wide right-click menus are, and the widest any menu gets: a longer label ends in an ellipsis.
 fn menu_w() -> f32 { crate::gfx::tsr(260.0) }
 /// How tall menus get before they scroll, until one's bottom edge is dragged; and the shortest that makes them.
-fn menu_h() -> f32 { menu_row() * 20.0 }
+fn menu_h() -> f32 { menu_row() * 23.0 }
 fn menu_least() -> f32 { menu_row() * 6.0 }
 /// How much of a menu's bottom edge drags inside it (its bottom padding, clear of the last row) and outside.
 const MENU_EDGE: (f32, f32) = (6.0, 8.0);
@@ -1588,8 +1588,13 @@ pub struct Menu<A> {
     most: f32,
     /// Its bottom edge held: where on it the press was, and `most` then.
     resize: Option<(f32, f32)>,
+    /// When and where its bottom edge was last pressed: a second press there soon after is a double-click (the menus'
+    /// own window gets two presses, never a WM_LBUTTONDBLCLK).
+    edge_at: Option<(Instant, f32)>,
     /// Its height easing back to the default (its bottom edge double-clicked).
     settle: Option<motion::Settle>,
+    /// Its loading rows' real ones just came: when, and the first of them. They fade in over the placeholders.
+    arrived: Option<(Instant, usize)>,
     /// While it's resized or settling, how far down it may reach: its window keeps that room, so its region holds still.
     span: f32,
     /// How lit its bottom edge is drawn (`Fades::hover`'s, from the owner).
@@ -1665,7 +1670,7 @@ impl<A: Copy> Menu<A> {
     }
 
     fn make(entries: Vec<Entry<A>>, x: f32, y: f32, width: f32, origin: (f32, f32)) -> Menu<A> {
-        Menu { entries, x, y, width, cursor: None, origin, opened: Instant::now(), sub: None, closing: None, sub_out: Vec::new(), max_h: None, most: f32::INFINITY, resize: None, settle: None, span: 0.0, edge_lit: 0.0, scroll: 0.0, scroll_from: 0.0, scroll_at: None, grab: None, bar_lit: 0.0 }
+        Menu { entries, x, y, width, cursor: None, origin, opened: Instant::now(), sub: None, closing: None, sub_out: Vec::new(), max_h: None, most: f32::INFINITY, resize: None, edge_at: None, settle: None, arrived: None, span: 0.0, edge_lit: 0.0, scroll: 0.0, scroll_from: 0.0, scroll_at: None, grab: None, bar_lit: 0.0 }
     }
 
     /// Caps it at `room` (scrolling the rest).
@@ -1768,12 +1773,19 @@ impl<A: Copy> Menu<A> {
         Self::height_of(&self.entries).min((bounds.bottom - 4.0 - self.y).max(menu_least()))
     }
 
-    /// A press on its bottom edge, which then follows the pointer (`edge_move`).
-    pub fn edge_press(&mut self, y: f32, bounds: D2D_RECT_F) {
+    /// A press on its bottom edge, which then follows the pointer (`edge_move`); true, and not held, when it's the second
+    /// of a double-click.
+    pub fn edge_press(&mut self, y: f32, bounds: D2D_RECT_F) -> bool {
+        let soon = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() } as u128;
+        if self.edge_at.take().is_some_and(|(at, was)| at.elapsed().as_millis() < soon && (y - was).abs() < 4.0) {
+            return true;
+        }
+        self.edge_at = Some((Instant::now(), y));
         self.close_sub();
         self.resize = Some((y - self.bounds().bottom, self.most));
         self.settle = None;
         self.span = self.tallest(bounds);
+        false
     }
 
     /// The held edge follows the pointer; false when it isn't held. Showing all there is of a short menu says nothing
@@ -1811,6 +1823,11 @@ impl<A: Copy> Menu<A> {
         self.max_h = (h < Self::height_of(&self.entries)).then_some(h);
         self.scroll = self.scroll.clamp(0.0, self.max_scroll());
         self.scroll_at = None;
+    }
+
+    /// How far its late rows have faded in, and the first of them; None once they're all there.
+    fn arriving(&self) -> Option<(usize, f32)> {
+        self.arrived.map(|(at, i)| (i, motion::progress(at))).filter(|(_, k)| *k < 1.0)
     }
 
     fn settling(&self) -> bool {
@@ -1932,6 +1949,8 @@ impl<A: Copy> Menu<A> {
             self.x = (bounds.right - 4.0 - width).max(bounds.left + 4.0);
         }
         self.width = width;
+        let loading = |rows: &[Entry<A>]| rows.iter().position(|e| matches!(e, Entry::Loading));
+        self.arrived = loading(&self.entries).filter(|_| loading(&entries).is_none()).map(|i| (Instant::now(), i));
         self.entries = entries;
         // Held by its bottom edge, it's as tall as it's being made.
         if !self.edge_held() {
@@ -2038,7 +2057,7 @@ impl<A: Copy> Menu<A> {
             Some((at, _)) => motion::popup(at) < 1.0,
             None => motion::popup(self.opened) < 1.0,
         };
-        own || self.scroll_moving() || self.settling() || self.entries.iter().any(|e| matches!(e, Entry::Loading)) || self.sub.as_ref().is_some_and(|(_, s)| s.moving()) || self.sub_out.iter().any(|s| s.moving())
+        own || self.scroll_moving() || self.settling() || self.arriving().is_some() || self.entries.iter().any(|e| matches!(e, Entry::Loading)) || self.sub.as_ref().is_some_and(|(_, s)| s.moving()) || self.sub_out.iter().any(|s| s.moving())
     }
 
     /// Item rects, by entry index.
@@ -2210,8 +2229,44 @@ impl<A: Copy> Menu<A> {
             }
             g.pop_clip();
         };
+        // A row still loading: a turning arc in the icon's place, and a bar of a label's length (varied by row), as
+        // faint as each other.
+        let placeholder = |i: usize, y: f32, k: f32| {
+            let faint = faded(rgb(raised.placeholder), 0.28 * k);
+            let (cx, cy) = (panel.left + MENU_ICON_X + 8.0, y + menu_row() / 2.0);
+            let turn = self.opened.elapsed().as_secs_f32() * std::f32::consts::TAU * 1.1;
+            let pts: Vec<(f32, f32)> = (0..=18).map(|k| {
+                let a = turn + k as f32 / 18.0 * std::f32::consts::PI * 1.5;
+                (cx + 5.0 * a.cos(), cy + 5.0 * a.sin())
+            }).collect();
+            g.polyline(&pts, faint, 1.6);
+            let share = [0.55, 0.4, 0.65, 0.45, 0.5, 0.35][i % 6];
+            let bw = ((self.row_w() - label_x - 8.0) * share).max(24.0);
+            g.fill_round(rect(panel.left + label_x, cy - 4.0, bw, 8.0), 4.0, faint);
+        };
+        // From side to side, or up to the scrollbar.
+        let divider = |y: f32| {
+            let w = if barred { MENU_INSET + self.row_w() } else { self.width - 1.0 } - 1.0;
+            g.hline(panel.left + 1.0, g.snap((y + MENU_SEP / 2.0).floor()), w, rgb(raised.divider));
+        };
         open_view();
+        let arriving = self.arriving();
+        let mut fading = false;
         for (i, en) in self.entries.iter().enumerate() {
+            if let Some((_, k)) = arriving.filter(|a| a.0 == i) {
+                // The late rows fade in together while the placeholders they replace fade out; the dividers stay.
+                let mut y = y;
+                for (i, e) in self.entries.iter().enumerate().skip(i) {
+                    if matches!(e, Entry::Separator) {
+                        divider(y);
+                    } else {
+                        placeholder(i, y, 1.0 - k);
+                    }
+                    y += entry_h(e);
+                }
+                g.push_fade(k, 1.0, 0.0, 0.0);
+                fading = true;
+            }
             let it = match en {
                 Entry::Sub(glyph, text, _) => {
                     // Lit while the pointer's on it or its submenu is open; a chevron at the right.
@@ -2231,7 +2286,7 @@ impl<A: Copy> Menu<A> {
                     continue;
                 }
                 Entry::Separator => {
-                    g.hline(panel.left + 1.0, g.snap((y + MENU_SEP / 2.0).floor()), self.width - 2.0, rgb(raised.divider));
+                    divider(y);
                     y += MENU_SEP;
                     continue;
                 }
@@ -2270,19 +2325,7 @@ impl<A: Copy> Menu<A> {
                     continue;
                 }
                 Entry::Loading => {
-                    // A turning arc in the icon's place, and a bar of a label's length (varied by row), as faint as
-                    // each other.
-                    let faint = faded(rgb(raised.placeholder), 0.28);
-                    let (cx, cy) = (panel.left + MENU_ICON_X + 8.0, y + menu_row() / 2.0);
-                    let turn = self.opened.elapsed().as_secs_f32() * std::f32::consts::TAU * 1.1;
-                    let pts: Vec<(f32, f32)> = (0..=18).map(|k| {
-                        let a = turn + k as f32 / 18.0 * std::f32::consts::PI * 1.5;
-                        (cx + 5.0 * a.cos(), cy + 5.0 * a.sin())
-                    }).collect();
-                    g.polyline(&pts, faint, 1.6);
-                    let share = [0.55, 0.4, 0.65, 0.45, 0.5, 0.35][i % 6];
-                    let bw = ((self.row_w() - label_x - 8.0) * share).max(24.0);
-                    g.fill_round(rect(panel.left + label_x, cy - 4.0, bw, 8.0), 4.0, faint);
+                    placeholder(i, y, 1.0);
                     y += menu_row();
                     continue;
                 }
@@ -2366,14 +2409,18 @@ impl<A: Copy> Menu<A> {
             label(g, &it.label, &g.fonts.body, rect(panel.left + label_x, y, (right - panel.left - label_x).max(0.0), menu_row()), fg, Align::Left);
             y += menu_row();
         }
+        if fading {
+            g.pop_fade();
+        }
         close_view();
         if let Some((track, top, h)) = self.bar() {
             scroll_thumb(g, rect(track.left, top, SCROLL_W, h), self.bar_lit);
         }
-        // The bottom edge glows under the pointer, to show it drags, in the accent while it's held (the palette's).
+        // The bottom edge glows under the pointer, to show it drags, in the accent while it's held: the straight of it,
+        // short of the corners.
         if self.edge_lit > 0.0 {
             let (c, a) = if self.edge_held() { (raised.accent, 0.9) } else { (raised.ink, 0.5) };
-            g.glow_edge(panel, R_SURFACE, 2, c, a * self.edge_lit);
+            g.glow_foot(panel, R_SURFACE, c, a * self.edge_lit);
         }
         g.pop_fade();
     }
@@ -2541,12 +2588,13 @@ mod tests {
         let b = m.bounds().bottom;
         m.edge_press(b + 2.0, room.bounds);
         assert_eq!(m.edge_release(), None, "a click changes nothing");
-        m.edge_press(b + 2.0, room.bounds);
+        assert!(m.edge_press(b + 3.0, room.bounds) && !m.edge_held(), "a second one is a double-click");
+        assert!(!m.edge_press(b + 2.0, room.bounds), "a third starts again");
         m.edge_move(b - 98.0, room.bounds);
         assert_eq!(m.height(), menu_h() - 100.0);
         assert_eq!(m.edge_release(), Some(menu_h() - 100.0));
         // No shorter than a few rows, and no further than the screen.
-        m.edge_press(m.bounds().bottom, room.bounds);
+        assert!(!m.edge_press(m.bounds().bottom, room.bounds), "pressed again where it was dragged to: held");
         m.edge_move(-500.0, room.bounds);
         assert_eq!(m.height(), menu_least());
         m.edge_move(5000.0, room.bounds);

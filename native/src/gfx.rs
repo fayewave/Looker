@@ -2792,6 +2792,22 @@ impl Gfx {
         self.pop_layer();
     }
 
+    /// `glow_edge` along the straight of a card's bottom edge alone, fading away before its corners.
+    pub fn glow_foot(&self, r: D2D_RECT_F, radius: f32, color: u32, amount: f32) {
+        let inset = radius * crate::squircle::REACH;
+        let (left, w) = (r.left + inset, r.right - r.left - inset * 2.0);
+        if w <= 0.0 {
+            return;
+        }
+        let line = |h: f32, a: f32| self.fill(rect(left, r.bottom - h / 2.0, w, h), rgba(color, a * amount));
+        self.push_hfade_layer(rect(left, r.bottom - 8.0, w, 16.0), 32.0, 1.0, 1.0);
+        for i in 1..=5 {
+            line(i as f32 * 2.0, 0.03);
+        }
+        line(1.5, 1.0);
+        self.pop_layer();
+    }
+
     fn path(&self, points: &[(f32, f32)], closed: bool) -> Option<ID2D1PathGeometry> {
         let (&first, rest) = points.split_first()?;
         unsafe {

@@ -232,7 +232,7 @@ pub struct Settings {
     /// tall as its results, up to ten rows).
     pub palette_height: f32,
     /// How tall menus get before they scroll, as the bottom edge of one was last dragged to, in DIPs (`menu_height=`,
-    /// 0 = the default, twenty rows).
+    /// 0 = the default, `ui::menu_h`).
     pub menu_height: f32,
     /// Settings > Explorer: an explorer window's taskbar button (and Alt+Tab) shows its folder's icon (app/taskicon.rs);
     /// off, always Looker's.

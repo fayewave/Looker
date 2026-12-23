@@ -428,8 +428,8 @@ impl App {
                 }
             }
             Some(Hit::MenuEdge(sub)) => {
-                if let Some(m) = self.menu_part(sub) {
-                    m.edge_press(y, bounds);
+                if self.menu_part(sub).is_some_and(|m| m.edge_press(y, bounds)) {
+                    self.menu_edge_reset(sub);
                 }
             }
             _ => return false,
