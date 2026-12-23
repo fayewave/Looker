@@ -64,6 +64,7 @@ mod audio;
 mod subtitles;
 mod substyle;
 mod tabstrip;
+mod dragghost;
 mod tabmove;
 mod taskicon;
 mod textprint;
@@ -1104,6 +1105,10 @@ pub struct App {
     lens_failed: bool,
     /// The other window a tab dragged out of this one is over (app/tabmove.rs).
     tab_out_target: Option<isize>,
+    /// A tab dragged here from another window: the pointer (client DIPs) and how far into the tab it holds it.
+    tab_guest: Option<(f32, f32, f32)>,
+    /// A dragged tab's card outside this window (app/dragghost.rs).
+    drag_ghost: Option<dragghost::DragGhost>,
     /// Clockwise quarter turns of the unsaved rotation preview.
     turns: u8,
     saving_rotation: bool,
@@ -2361,6 +2366,8 @@ fn open_window(o: Opening) -> Option<*mut App> {
             lens: None,
             lens_failed: false,
             tab_out_target: None,
+            tab_guest: None,
+            drag_ghost: None,
             turns: 0,
             saving_rotation: false,
             rotation_saved: false,

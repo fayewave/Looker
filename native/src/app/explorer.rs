@@ -4814,7 +4814,7 @@ impl App {
 
     /// The tabs as the settings last had them (once, before the first listing): the one in front then takes
     /// the photo's folder.
-    fn load_tabs(&mut self) {
+    pub(super) fn load_tabs(&mut self) {
         if self.explorer.tabs_loaded {
             return;
         }

@@ -1,20 +1,35 @@
 //! Tabs dragged out of their window: let go over another explorer window, the tab moves into that
-//! window's strip (and that window comes forward); let go anywhere else outside the window, it opens in a new
-//! window there, its tab strip under the pointer. While the tab is over another Looker window, that window says so
-//! (a toast: "Let go to move the tab here"). A window's last tab moved into another closes the window it left.
+//! window (and that window comes forward); let go anywhere else outside the window, it opens in a new window there, its
+//! tab strip under the pointer. While the tab is over another Looker window, that window shows the drop points it would
+//! for a tab of its own (`App::tab_guest`; 2026-12-24, it was a toast), and the card under the pointer says what
+//! letting go does (app/dragghost.rs). A window's last tab moved into another closes the window it left.
 //!
 //! Windows of one process on one thread: the tab's place goes over in a posted message (`WM_TAB_ADOPT`, boxed).
 
 use super::*;
 use crate::explorer::Place;
 
-/// Posted to a window a dragged tab is over (wparam 1) or has left (0).
+/// Posted to a window a dragged tab is over, each time it moves (wparam: 1 + how far into the tab it's held, lparam: the
+/// screen point), and once it has left (0).
 pub(super) const WM_TAB_HOVER: u32 = WM_APP + 49;
 /// Posted to the window a tab was dropped on, with a boxed `MovedTab` in lparam.
 pub(super) const WM_TAB_ADOPT: u32 = WM_APP + 50;
 
-/// What `WM_TAB_ADOPT` carries: the tab's place, and the Inspector it had open.
-pub(super) type MovedTab = (Place, Option<Inspected>);
+/// What `WM_TAB_ADOPT` carries: the tab's place, the Inspector it had open, and where it was let go of (a screen point, and
+/// how far into the tab it was held).
+pub(super) struct MovedTab {
+    place: Place,
+    inspected: Option<Inspected>,
+    at: POINT,
+    grab: f32,
+}
+
+/// The window a tab is over would open a new pane for it, not add it to one: the card says so.
+static GUEST_SPLITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn guest_splits(yes: bool) {
+    GUEST_SPLITS.store(yes, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// The Inspector as a tab leaves with it open (it was closed where the tab landed): its panels, and
 /// the file or folder it shows (true: a placeholder's, with no picture of its own).
@@ -34,22 +49,36 @@ fn screen_point(app: &App, x: f32, y: f32) -> POINT {
     p
 }
 
+/// Whether window `h` shows at screen point `p`.
+fn under(h: HWND, p: POINT) -> bool {
+    unsafe {
+        let mut r = RECT::default();
+        IsWindowVisible(h).as_bool() && GetWindowRect(h, &mut r).is_ok() && p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom
+    }
+}
+
 /// The other explorer window (not a Looker View window) under screen point `p`, if one is there.
-fn window_at(me: HWND, p: POINT) -> Option<HWND> {
+fn window_at(me: HWND, p: POINT, ghost: Option<HWND>) -> Option<HWND> {
     let looker: Vec<isize> = multi::explorer_windows().into_iter().filter(|&h| h != me.0 as isize).collect();
     if looker.is_empty() {
         return None;
     }
     unsafe {
-        let top = GetAncestor(WindowFromPoint(p), GA_ROOT);
+        let mut top = GetAncestor(WindowFromPoint(p), GA_ROOT);
+        // (The card's own window lets the pointer through; should Windows name it all the same, what's under it.)
+        while ghost == Some(top) || (ghost.is_some() && !under(top, p)) {
+            match GetWindow(top, GW_HWNDNEXT) {
+                Ok(next) => top = next,
+                Err(_) => return None,
+            }
+        }
         if looker.contains(&(top.0 as isize)) {
             return Some(top);
         }
         // Test runs keep their windows at the bottom, under everything: by rectangle there.
         if multi::test_run() {
             for h in looker {
-                let mut r = RECT::default();
-                if GetWindowRect(HWND(h as _), &mut r).is_ok() && p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom {
+                if under(HWND(h as _), p) {
                     return Some(HWND(h as _));
                 }
             }
@@ -100,27 +129,39 @@ impl App {
     }
 
     /// Whether client DIPs `(x, y)` are outside this window.
-    fn outside(&self, x: f32, y: f32) -> bool {
+    pub(super) fn outside(&self, x: f32, y: f32) -> bool {
         let (w, h) = self.size_dip();
         x < 0.0 || y < 0.0 || x >= w || y >= h
     }
 
-    /// A tab drag moved: outside the window, the window under the pointer hears it's a target.
+    /// The card's window, if it's been made.
+    fn ghost(&self) -> Option<HWND> {
+        self.drag_ghost.as_ref().map(|d| d.hwnd)
+    }
+
+    /// A tab drag moved: outside the window, the window under the pointer hears where the tab is.
     pub(super) fn tab_out_move(&mut self, x: f32, y: f32) {
-        let active = self.explorer.strip.drag.as_ref().is_some_and(|d| d.active);
-        let target = if active && self.outside(x, y) { window_at(self.hwnd, screen_point(self, x, y)) } else { None };
-        let was = self.tab_out_target.take();
-        if was != target.map(|h| h.0 as isize) {
+        let grab = self.explorer.strip.drag.as_ref().filter(|d| d.active).map(|d| d.grab);
+        let p = screen_point(self, x, y);
+        let target = if grab.is_some() && self.outside(x, y) { window_at(self.hwnd, p, self.ghost()) } else { None };
+        if self.tab_out_target != target.map(|h| h.0 as isize) {
+            self.tab_out_forget();
+            guest_splits(false);
+        }
+        if let (Some(h), Some(grab)) = (target, grab) {
             unsafe {
-                if let Some(h) = was {
-                    let _ = PostMessageW(Some(HWND(h as _)), WM_TAB_HOVER, WPARAM(0), LPARAM(0));
-                }
-                if let Some(h) = target {
-                    let _ = PostMessageW(Some(h), WM_TAB_HOVER, WPARAM(1), LPARAM(0));
-                }
+                let _ = PostMessageW(Some(h), WM_TAB_HOVER, WPARAM(1 + grab.max(0.0) as usize), LPARAM((((p.y as u16 as u32) << 16) | p.x as u16 as u32) as isize));
             }
         }
         self.tab_out_target = target.map(|h| h.0 as isize);
+    }
+
+    /// What letting go of the tab outside the window does, for its card.
+    pub(super) fn tab_out_says(&self) -> &'static str {
+        if self.tab_out_target.is_some() {
+            return if GUEST_SPLITS.load(std::sync::atomic::Ordering::Relaxed) { "Release to open in a new pane" } else { "Release to move to this window" };
+        }
+        if self.explorer.tabs.len() < 2 && self.dual.is_none() { "Release to put it back" } else { "Release to open a new window" }
     }
 
     /// The window a dragged tab was over hears it's not coming.
@@ -140,8 +181,12 @@ impl App {
         }
         let (idx, grab) = (d.idx, d.grab);
         let p = screen_point(self, x, y);
-        self.tab_out_forget();
-        let target = window_at(self.hwnd, p);
+        let target = window_at(self.hwnd, p, self.ghost());
+        // (The one it goes to keeps its drop points up until the tab's there.)
+        if self.tab_out_target.take_if(|h| target.is_some_and(|t| t.0 as isize == *h)).is_none() {
+            self.tab_out_forget();
+        }
+        self.hide_ghost();
         let place = self.tab_place(idx).unwrap_or(Place::Computer);
         let inspected = self.inspected(idx);
         let last = self.explorer.tabs.len() < 2 && self.dual.is_none();
@@ -154,7 +199,7 @@ impl App {
         self.explorer.strip.animate();
         match target {
             Some(h) => {
-                let boxed = Box::into_raw(Box::<MovedTab>::new((place, inspected)));
+                let boxed = Box::into_raw(Box::new(MovedTab { place, inspected, at: p, grab }));
                 unsafe {
                     if PostMessageW(Some(h), WM_TAB_ADOPT, WPARAM(0), LPARAM(boxed as isize)).is_err() {
                         drop(Box::from_raw(boxed));
@@ -192,44 +237,75 @@ impl App {
         true
     }
 
-    /// `WM_TAB_HOVER`: a tab from another window is over this one (or has gone).
-    pub(super) fn on_tab_hover(&mut self, over: bool) {
-        if over && !self.view_only {
-            self.show_toast("Let go to move the tab here", false);
-        }
-    }
-
-    /// `WM_TAB_ADOPT`: a tab dropped here from another window opens as a tab of this one, in front: of the pane it was let
-    /// go over, where on its strip it was if that's where.
-    pub(super) fn on_tab_adopt(&mut self, place: Place, inspected: Option<Inspected>) {
-        if self.view_only {
-            return self.new_window(Some(place));
-        }
-        let mut p = POINT::default();
+    /// Screen point `p` in client DIPs.
+    fn client_point(&self, mut p: POINT) -> (f32, f32) {
         unsafe {
-            let _ = GetCursorPos(&mut p);
             let _ = ScreenToClient(self.hwnd, &mut p);
         }
         let s = self.scale();
-        let at = (p.x as f32 / s, p.y as f32 / s);
-        let inside = !self.outside(at.0, at.1);
-        if inside && let Some(k) = self.pane_at(at.0, at.1) {
-            self.focus_key(k);
+        (p.x as f32 / s, p.y as f32 / s)
+    }
+
+    /// `WM_TAB_HOVER`: a tab from another window is over this one (or has gone).
+    pub(super) fn on_tab_hover(&mut self, held: usize, at: isize) {
+        if held == 0 || self.view_only {
+            if self.tab_guest.take().is_some() {
+                self.tab_drop.target = None;
+                self.fade_tint();
+            }
+        } else {
+            let p = POINT { x: at as u16 as i16 as i32, y: (at >> 16) as u16 as i16 as i32 };
+            let (x, y) = self.client_point(p);
+            self.tab_guest = Some((x, y, (held - 1) as f32));
         }
-        let slot = self.explorer.strip.slot_at(at.0, at.1).filter(|_| inside);
-        self.new_tab(Some(place));
-        let e = &mut self.explorer;
-        if let Some(slot) = slot {
-            let t = e.tabs.remove(e.active_tab);
-            e.active_tab = slot.min(e.tabs.len());
-            e.tabs.insert(e.active_tab, t);
-            self.save_tabs();
+        self.invalidate();
+    }
+
+    /// `WM_TAB_ADOPT`: a tab dropped here from another window goes where this one's drop points said: into the pane it was
+    /// let go over, where on its strip it was if that's where, or a new pane. Off the panes, into the one with the keys.
+    pub(super) fn on_tab_adopt(&mut self, moved: MovedTab) {
+        use super::panes::Drop;
+        let MovedTab { place, inspected, at, grab } = moved;
+        if self.view_only {
+            return self.new_window(Some(place));
         }
-        if inside {
-            let spec = self.tab_spec(self.explorer.active_tab);
-            let id = spec.id;
-            self.land_tab(Some(super::panes::card_at(at)), spec, id);
+        let at = self.client_point(at);
+        // The drop points as of where it was let go.
+        if self.tab_guest.replace((at.0, at.1, grab)).is_none_or(|g| (g.0, g.1) != at) || self.tab_drop.target.is_none() {
+            self.render();
         }
+        if let Some(Drop::Join { pane } | Drop::Strip { pane, .. }) = self.tab_drop.target {
+            self.picture_under(pane);
+        }
+        self.tab_guest = None;
+        match self.tab_drop.target.take() {
+            Some(Drop::Split { pane, side }) => self.split_new(pane, side, place),
+            drop => {
+                let slot = match drop {
+                    Some(Drop::Strip { pane, slot }) => {
+                        self.focus_key(pane);
+                        Some(slot)
+                    }
+                    Some(Drop::Join { pane }) => {
+                        self.focus_key(pane);
+                        None
+                    }
+                    _ => None,
+                };
+                self.new_tab(Some(place));
+                if let Some(slot) = slot {
+                    let e = &mut self.explorer;
+                    let t = e.tabs.remove(e.active_tab);
+                    e.active_tab = slot.min(e.tabs.len());
+                    e.tabs.insert(e.active_tab, t);
+                    self.save_tabs();
+                }
+            }
+        }
+        let spec = self.tab_spec(self.explorer.active_tab);
+        let id = spec.id;
+        self.land_tab(Some(super::panes::card_at(at)), spec, id);
+        self.settle_drop(true);
         if let Some(i) = inspected {
             self.inspect_again(i, false);
         }

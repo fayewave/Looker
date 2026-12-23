@@ -450,6 +450,8 @@ pub(super) struct TabDropUi {
     lift: Option<(D2D_RECT_F, Spring)>,
     /// The floating tab, as last drawn.
     pub card: Option<D2D_RECT_F>,
+    /// Its size, as what it says comes and goes.
+    card_size: Option<Ease<2>>,
     /// A tab just let go of.
     landed: Option<Landed>,
     /// The place a dropped tab took: its tint fades out over the pane as that comes in.
@@ -541,6 +543,7 @@ impl Default for TabDropUi {
             shade: Ease::at([0.0]),
             lift: None,
             card: None,
+            card_size: None,
             landed: None,
             fading: None,
             pop: None,
@@ -944,14 +947,16 @@ impl App {
     /// Pictures pane `key` just before a tab is let go over it, highlight and all: the tab fades in over that.
     pub(super) fn picture_under(&mut self, key: u64) {
         self.tab_drop.under = None;
-        if !crate::motion::enabled() || key == self.explorer.pane_key() || r_w(&self.tab_drop.side) <= 0.0 {
+        if !crate::motion::enabled() || r_w(&self.tab_drop.side) <= 0.0 {
             return;
         }
         let side = self.tab_drop.side;
-        let Some(d) = self.dual.as_mut() else { return };
         let mut lays = Vec::new();
-        lay_out(&mut d.tree, side, &|_| f32::INFINITY, Some(Instant::now()), &mut 0, &mut lays, &mut Vec::new(), &mut Vec::new());
-        let Some(room) = lays.iter().find(|l| l.key == key).map(|l| l.shown) else { return };
+        if let Some(d) = self.dual.as_mut() {
+            lay_out(&mut d.tree, side, &|_| f32::INFINITY, Some(Instant::now()), &mut 0, &mut lays, &mut Vec::new(), &mut Vec::new());
+        }
+        // (The only pane: all of it.)
+        let Some(room) = lays.iter().find(|l| l.key == key).map(|l| l.shown).or(self.dual.is_none().then_some(side)) else { return };
         let Some(g) = self.gfx.as_ref() else { return };
         g.keep_frame(UNDER);
         self.render();
@@ -1035,8 +1040,8 @@ impl App {
     /// The list side of the explorer card: one pane, or several, each stopping above its own band (`cuts`: the
     /// band's top, by pane).
     pub(super) fn draw_panes(&mut self, g: &Gfx, main: D2D_RECT_F, frame_inner: D2D_RECT_F, cuts: &[(u64, f32)]) -> bool {
-        // The pane with the keys has no tab coming in (it may have been a parked pane last frame).
-        self.explorer.strip.incoming = None;
+        // The pane with the keys has no tab coming in (it may have been a parked pane last frame), but from another window.
+        self.explorer.strip.incoming = self.tab_guest;
         self.aim_landing();
         let cut = |k: u64| cuts.iter().find(|(p, _)| *p == k).map_or(f32::INFINITY, |(_, t)| t - 1.0);
         let now = self.tab_drop.clock.unwrap_or_else(Instant::now);
@@ -1256,16 +1261,7 @@ impl App {
             self.explorer.active_tab = 0;
             self.explorer.tabs.remove(0)
         };
-        let key = NEXT_KEY.fetch_add(1, Ordering::Relaxed);
-        let mut other = Box::new(Explorer::new_pane(key));
-        other.tabs = vec![TabState { id: 0, ..t }];
-        other.set_next_tab_id(1);
-        self.ensure_dual();
-        self.change_tree(|d| {
-            d.tree.split_leaf(target, key, side);
-            d.parked.push(Parked::new(other));
-        });
-        self.focus_key(key);
+        self.add_pane(target, side, t);
         // Its Inspector goes with it: the same one when the pane it left goes, else another of the same file.
         let whole = inspected.is_some() && emptied;
         if whole
@@ -1283,6 +1279,29 @@ impl App {
         if let Some(i) = inspected {
             self.inspect_again(i, whole);
         }
+        self.settle_rooms();
+        self.save_tabs();
+    }
+
+    /// A new pane with tab `t` on `side` of pane `target`, sliding in, with the keys.
+    fn add_pane(&mut self, target: u64, side: Side, t: TabState) {
+        let key = NEXT_KEY.fetch_add(1, Ordering::Relaxed);
+        let mut other = Box::new(Explorer::new_pane(key));
+        other.tabs = vec![TabState { id: 0, ..t }];
+        other.set_next_tab_id(1);
+        self.ensure_dual();
+        self.change_tree(|d| {
+            d.tree.split_leaf(target, key, side);
+            d.parked.push(Parked::new(other));
+        });
+        self.focus_key(key);
+    }
+
+    /// A tab from another window, at `place`, in a new pane on `side` of pane `target`.
+    pub(super) fn split_new(&mut self, target: u64, side: Side, place: crate::explorer::Place) {
+        self.load_tabs();
+        self.add_pane(target, side, TabState { place: Some(place), layout: self.settings.explorer_layout, ..TabState::default() });
+        self.unpark_tab(0);
         self.settle_rooms();
         self.save_tabs();
     }
@@ -1555,7 +1574,7 @@ impl App {
     /// Each frame the panes draw: the other panes' strips are told where the dragged tab is (so their tabs can open
     /// a gap for it).
     pub(super) fn tab_drag_pointer(&self) -> Option<(f32, f32, f32)> {
-        self.explorer.strip.drag.as_ref().filter(|d| d.active).map(|d| (d.x, d.y, d.grab))
+        self.explorer.strip.drag.as_ref().filter(|d| d.active).map(|d| (d.x, d.y, d.grab)).or(self.tab_guest)
     }
 
     /// Each pane's rect as last drawn (one pane: the list side), its Inspector's with it: a tab dropped there splits or
@@ -1585,11 +1604,6 @@ impl App {
         rects
     }
 
-    /// The pane at (x, y), its Inspector and all.
-    pub(super) fn pane_at(&self, x: f32, y: f32) -> Option<u64> {
-        self.pane_rects().iter().find(|(_, r)| contains(r, x, y)).map(|r| r.0)
-    }
-
     /// The drop tiles of the pane under the pointer, if any: (that pane and its body, its tiles).
     fn drop_tiles(&self, m: (f32, f32)) -> (Option<(u64, D2D_RECT_F)>, Vec<(Tile, D2D_RECT_F, Drop)>) {
         let mut tiles = Vec::new();
@@ -1597,13 +1611,15 @@ impl App {
         let under = self.pane_rects().into_iter().map(|(k, r)| (k, D2D_RECT_F { top: r.top + STRIP_H, ..r })).find(|(_, b)| contains(b, m.0, m.1));
         let Some((pane, body)) = under else { return (None, tiles) };
         let b = body;
-        let live = pane == self.explorer.pane_key();
+        // (A tab from another window comes from none of these panes.)
+        let guest = self.tab_guest.is_some();
+        let live = pane == self.explorer.pane_key() && !guest;
         // More panes while there are fewer than four: any pane splits (four quadrants). From its
         // own pane a tab splits it if it isn't the only tab there, or if this is the only pane (a copy: with one
         // tab no targets showed, so a pane couldn't be split at all).
         // At four, a pane's only tab still goes anywhere: its pane folds away, so there are still four
         // (with four showing, only the centre tile came up).
-        let lone = self.explorer.tabs.len() == 1;
+        let lone = self.explorer.tabs.len() == 1 && !guest;
         let room = self.pane_count() < MAX_PANES || (lone && !live && self.dual_on());
         let sides = room && (!live || !lone || !self.dual_on());
         // Each side's tile as far in from that edge of the pane (its top: under the tabs; 2026-12-23, it sat under
@@ -1629,7 +1645,13 @@ impl App {
     /// card). Works out `tab_drop.target`, where a release puts it.
     pub(super) fn draw_tab_drop(&mut self, g: &Gfx) -> bool {
         let now = Instant::now();
-        let Some(dr) = self.explorer.strip.drag.as_ref().filter(|d| d.active) else {
+        let own = self.explorer.strip.drag.as_ref().filter(|d| d.active).map(|d| ((d.x, d.y), d.in_band, d.insert, Some(d.idx)));
+        if own.is_none() {
+            self.tab_out_forget();
+            self.hide_ghost();
+        }
+        // Its own tab, or one another window's drag holds over this one (its card is that window's).
+        let Some((m, in_own, own_slot, idx)) = own.or(self.tab_guest.map(|t| ((t.0, t.1), false, 0, None))) else {
             let ui = &mut self.tab_drop;
             if ui.target.is_some() || ui.tint.is_some() || ui.lift.is_some() {
                 let was = std::mem::take(ui);
@@ -1637,11 +1659,13 @@ impl App {
             }
             return self.draw_landing(g);
         };
-        let (m, in_own, own_slot, idx) = ((dr.x, dr.y), dr.in_band, dr.insert, dr.idx);
         let live = self.explorer.pane_key();
         let other_slot = self.dual.as_ref().and_then(|d| d.parked.iter().filter(|p| d.has(p.ex.pane_key())).find_map(|p| p.ex.strip.incoming_slot.map(|s| (p.ex.pane_key(), s))));
+        let other_slot = other_slot.or(self.explorer.strip.incoming_slot.filter(|_| idx.is_none()).map(|s| (live, s)));
         let (under, tiles) = if in_own || other_slot.is_some() { (None, Vec::new()) } else { self.drop_tiles(m) };
         let over_tile = tiles.iter().find(|(_, r, _)| contains(r, m.0, m.1)).map(|&(k, _, d)| (k, d));
+        // From another window it goes into the pane wherever it's let go.
+        let over_tile = over_tile.or(under.filter(|_| idx.is_none()).map(|(pane, _)| (Tile::Centre, Drop::Join { pane })));
         let target = if in_own {
             Some(Drop::Strip { pane: live, slot: own_slot })
         } else if let Some((pane, slot)) = other_slot {
@@ -1650,6 +1674,9 @@ impl App {
             over_tile.map(|(_, d)| d)
         };
         self.tab_drop.target = target;
+        if idx.is_none() {
+            super::tabmove::guest_splits(matches!(target, Some(Drop::Split { .. })));
+        }
         let mut moving = true;
 
         // The place it would take, tinted (24 % accent); over a pane with targets but none of them, that
@@ -1711,22 +1738,42 @@ impl App {
 
         // The tab itself just below and right of the pointer, fading and growing in, unless it's
         // sliding along its own strip.
-        if in_own {
+        let Some(idx) = idx.filter(|_| !in_own) else {
             ui.lift = None;
             ui.card = None;
-        } else {
-            // Lifted off its strip: from its place there to the pointer (it faded in there).
-            let under = card_at(m);
-            let (from, k) = ui.lift.get_or_insert_with(|| {
-                let mut k = Spring::at(0.0, TAB_SPRING * 1.4);
-                k.set(1.0, now);
-                (self.explorer.strip.drag_rect.unwrap_or(under), k)
-            });
-            k.step(now);
-            let fr = between(*from, under, k.value(now));
-            ui.card = Some(fr);
-            let spec = self.tab_spec(idx);
-            draw_card(g, fr, &spec, 1.0);
+            ui.card_size = None;
+            self.hide_ghost();
+            return moving | (appear < 1.0);
+        };
+        // Lifted off its strip: from its place there to the pointer (it faded in there).
+        let under = card_at(m);
+        let (from, k) = ui.lift.get_or_insert_with(|| {
+            let mut k = Spring::at(0.0, TAB_SPRING * 1.4);
+            k.set(1.0, now);
+            (self.explorer.strip.drag_rect.unwrap_or(under), k)
+        });
+        k.step(now);
+        let fr = between(*from, under, k.value(now));
+        ui.card = Some(fr);
+        let spec = self.tab_spec(idx);
+        // Past the window's edge it says what letting go does, as a card of files does.
+        let says = self.outside(m.0, m.1).then(|| self.tab_out_says());
+        let want = says.map_or([r_w(&fr), r_h(&fr)], |a| {
+            let text = g.measure(&wide(a), &g.fonts.body).max(g.measure(&wide(&spec.title), &g.fonts.body));
+            [(text + 46.0).clamp(148.0, 340.0).ceil(), 46.0]
+        });
+        let size = self.tab_drop.card_size.get_or_insert_with(|| Ease::at(want));
+        size.set(want, now);
+        let v = size.value(now);
+        let card = rect(fr.left, fr.top, v[0], v[1]);
+        let (w, h) = self.size_dip();
+        // In a window of its own once any of it is past this one's edge.
+        let past = card.left < 0.0 || card.top < 0.0 || card.right > w || card.bottom > h;
+        if !past || !self.draw_ghost(g, card, |r| draw_card(g, r, &spec, says, 1.0)) {
+            draw_card(g, card, &spec, says, 1.0);
+        }
+        if !past {
+            self.hide_ghost();
         }
         moving |= appear < 1.0;
         moving
@@ -1772,7 +1819,7 @@ impl App {
             let k = l.k.value(now)[0];
             let onto = self.tab_drop.pop.is_some_and(|p| p.0 == l.pane && now.saturating_duration_since(p.1).as_secs_f32() < POP_SECS);
             g.push_fade(1.0, if onto { 1.0 - 0.18 * k } else { 1.0 }, (l.card.left + l.card.right) / 2.0, (l.card.top + l.card.bottom) / 2.0);
-            draw_card(g, l.card, &l.spec, 1.0 - k);
+            draw_card(g, l.card, &l.spec, None, 1.0 - k);
             g.pop_fade();
             moving = true;
         }
@@ -1783,20 +1830,16 @@ impl App {
     /// False when none was being dragged.
     pub(super) fn cancel_tab_drag(&mut self) -> bool {
         use super::tabstrip::StripKind;
-        let (card, tint, in_own) = (self.tab_drop.card.take(), self.tab_drop.tint.take(), self.explorer.strip.drag.as_ref().is_some_and(|d| d.in_band));
+        let (card, in_own) = (self.tab_drop.card.take(), self.explorer.strip.drag.as_ref().is_some_and(|d| d.in_band));
         let explorer = self.strip_release(StripKind::Explorer);
         if explorer.is_none() && self.strip_release(StripKind::Text).is_none() {
             return false;
         }
         if let Some((from, _)) = explorer {
             self.tab_out_forget();
+            self.hide_ghost();
             self.tab_drop.target = None;
-            let now = Instant::now();
-            if let Some(at) = tint {
-                let mut shade = Spring::at(self.tab_drop.shade.value(now)[0], PANE_SPRING);
-                shade.set(0.0, now);
-                self.tab_drop.fading = Some((at, shade));
-            }
+            self.fade_tint();
             if !in_own {
                 let spec = self.tab_spec(from);
                 let id = spec.id;
@@ -1812,10 +1855,19 @@ impl App {
         true
     }
 
+    /// The tab isn't going there: the tint of the place it was over fades out.
+    pub(super) fn fade_tint(&mut self) {
+        let now = Instant::now();
+        if let Some(at) = self.tab_drop.tint.take() {
+            let mut shade = Spring::at(self.tab_drop.shade.value(now)[0], PANE_SPRING);
+            shade.set(0.0, now);
+            self.tab_drop.fading = Some((at, shade));
+        }
+    }
+
     /// Let go of a dragged tab somewhere other than its own strip.
     pub(super) fn drop_tab(&mut self, from: usize, drop: Drop, card: Option<D2D_RECT_F>) {
         let spec = self.tab_spec(from);
-        let tint = self.tab_drop.tint.take();
         let was = self.explorer.pane_key();
         let to_strip = matches!(drop, Drop::Strip { .. });
         let copied = matches!(drop, Drop::Split { pane, .. } if pane == self.explorer.pane_key()) && self.explorer.tabs.len() == 1;
@@ -1831,14 +1883,17 @@ impl App {
             let id = self.explorer.tabs.get(self.explorer.active_tab).map_or(0, |t| t.id);
             self.land_tab(card, spec, id);
         }
-        // It drops onto the pane, which settles under it.
-        // Dropped on its tabs too.
-        if (!to_strip || self.explorer.pane_key() != was) && crate::motion::enabled() {
+        self.settle_drop(!to_strip || self.explorer.pane_key() != was);
+    }
+
+    /// A tab has just been dropped on the pane with the keys, or its tabs: the pane settles under it (`pop`).
+    pub(super) fn settle_drop(&mut self, pop: bool) {
+        if pop && crate::motion::enabled() {
             self.tab_drop.pop = Some((self.explorer.pane_key(), Instant::now()));
             self.tab_drop.pop_seen = None;
         }
         // The place's tint goes with it, to where the pane ends up.
-        if let Some(mut at) = tint {
+        if let Some(mut at) = self.tab_drop.tint.take() {
             let now = Instant::now();
             if let Some(r) = self.settled_room(self.explorer.pane_key()) {
                 at = Ease::at(at.value(now)).over(0.28);
@@ -1862,15 +1917,19 @@ fn between(a: D2D_RECT_F, b: D2D_RECT_F, k: f32) -> D2D_RECT_F {
     D2D_RECT_F { left: mix(a.left, b.left), top: mix(a.top, b.top), right: mix(a.right, b.right), bottom: mix(a.bottom, b.bottom) }
 }
 
-/// A tab off its strip, in `r`.
-fn draw_card(g: &Gfx, r: D2D_RECT_F, spec: &TabSpec, opacity: f32) {
+/// A tab off its strip, in `r`; under its name, what letting go does (`says`).
+fn draw_card(g: &Gfx, r: D2D_RECT_F, spec: &TabSpec, says: Option<&str>, opacity: f32) {
     if opacity <= 0.0 {
         return;
     }
     g.push_fade(opacity, 1.0, 0.0, 0.0);
     ui::drag_card(g, r);
     g.push_clip(r);
-    tab_face(g, spec, r, false, theme::raised().text);
+    let raised = theme::raised();
+    tab_face(g, spec, D2D_RECT_F { bottom: r.top + 28.0, ..r }, false, raised.text);
+    if let Some(a) = says {
+        g.text(&wide(a), &g.fonts.body, rect(r.left + 34.0, r.top + 24.0, r_w(&r) - 44.0, 15.0), rgb(raised.signal), Align::Left);
+    }
     g.pop_clip();
     g.pop_fade();
 }

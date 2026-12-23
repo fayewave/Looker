@@ -564,7 +564,7 @@ fn build(a: Accent, h: &Hue) -> [[Theme; COUNT]; 4] {
         [BLACK, DARK, LIGHT, PAPER, DARKROOM, MIDNIGHT],
         [BLACK_RAISED, DARK_RAISED, LIGHT_RAISED, PAPER_RAISED, DARKROOM_RAISED, MIDNIGHT_RAISED],
     ];
-    let [plain, raised] = bases.map(|row| {
+    let [plain, raised]: [[Theme; COUNT]; 2] = bases.map(|row| {
         std::array::from_fn(|i| {
             let id = ThemeId::from_u8(i as u8);
             let mut t = derive(&row[i], id, a, h);
@@ -580,6 +580,20 @@ fn build(a: Accent, h: &Hue) -> [[Theme; COUNT]; 4] {
     let ids: [ThemeId; COUNT] = std::array::from_fn(|i| ThemeId::from_u8(i as u8));
     let glass = std::array::from_fn(|i| glass_variant(&plain[i], ids[i]));
     let inactive = std::array::from_fn(|i| glass_inactive_variant(&plain[i], ids[i]));
+    // Without the backdrop the dark themes' stripes are as far from the list as they come to over it
+    // (they stood out about twice as much there, and over Acrylic is how they should look).
+    let softer = |t: &Theme, over: &Theme| {
+        let mut t = *t;
+        if t.dark {
+            t.stripe = [16, 8, 0].into_iter().fold(0, |out, s| {
+                let at = |c: u32| (c >> s & 0xFF) as i32;
+                out | ((at(t.sidebar) + at(over.stripe) - at(over.sidebar)).clamp(0, 255) as u32) << s
+            });
+        }
+        t
+    };
+    let plain = std::array::from_fn(|i| softer(&plain[i], &inactive[i]));
+    let raised = std::array::from_fn(|i| softer(&raised[i], &inactive[i]));
     [plain, raised, glass, inactive]
 }
 
@@ -1038,6 +1052,18 @@ mod tests {
             if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
         };
         0.2126 * ch((c >> 16) & 255) + 0.7152 * ch((c >> 8) & 255) + 0.0722 * ch(c & 255)
+    }
+
+    #[test]
+    fn stripes_stand_out_as_much_without_the_backdrop() {
+        let step = |t: &Theme| (channels(t.stripe)[1] - channels(t.sidebar)[1]) * 255.0;
+        let all = themes(Accent::Blue);
+        for i in 0..COUNT {
+            if all[0][i].dark {
+                let (solid, over) = (step(&all[0][i]), step(&all[3][i]));
+                assert!(solid > 3.0 && (solid - over).abs() < 1.5, "{i}: {solid} against {over}");
+            }
+        }
     }
 
     fn contrast(a: u32, b: u32) -> f64 {

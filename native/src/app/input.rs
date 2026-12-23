@@ -2400,12 +2400,12 @@ impl App {
                     Some(LRESULT(0))
                 }
                 super::tabmove::WM_TAB_HOVER => {
-                    self.on_tab_hover(wp.0 == 1);
+                    self.on_tab_hover(wp.0, lp.0);
                     Some(LRESULT(0))
                 }
                 super::tabmove::WM_TAB_ADOPT => {
-                    let (place, inspected) = *Box::from_raw(lp.0 as *mut super::tabmove::MovedTab);
-                    self.on_tab_adopt(place, inspected);
+                    let moved = *Box::from_raw(lp.0 as *mut super::tabmove::MovedTab);
+                    self.on_tab_adopt(moved);
                     Some(LRESULT(0))
                 }
                 crate::foldersize::WM_FOLDER_SIZES => {

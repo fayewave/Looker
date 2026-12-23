@@ -1,3 +1,8 @@
+4.0.47.0 2026-12-24
+- A tab you drag out of its window now stays under the pointer, and says what happens when you let go: open a new window, or move to the Looker window it's over.
+- Drag a tab over another Looker window to see the same drop points there, so you can open it in a new pane or put it where you want on the tab bar.
+- Alternating rows look the same with the Acrylic background on or off.
+
 4.0.46.0 2026-12-24
 - Using "Open in Looker" in File Explorer's right-click menu no longer holds up Looker's updates.
 

@@ -1133,6 +1133,7 @@ impl App {
             crate::trace::mark(format!("present failed: {e}"));
         }
         self.present_menu_popup(&g);
+        self.present_ghost(&g);
         lap("ended");
         if crate::trace::watching() || (crate::trace::perf_on() && std::env::var_os("LOOKER_PERF_FRAMES").is_some()) {
             crate::trace::perf(format!("frame {:?} {} active={} {:.2} ms", self.hwnd.0, if self.view_only { "viewer" } else { "explorer" }, self.active, draw_ms));

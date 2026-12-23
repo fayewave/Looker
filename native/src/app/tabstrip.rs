@@ -127,12 +127,6 @@ impl TabStrip {
         self.anim_until = Instant::now() + ANIM;
     }
 
-    /// The slot a tab let go of at (`x`, `y`) lands in, if that's on this strip.
-    pub(super) fn slot_at(&self, x: f32, y: f32) -> Option<usize> {
-        let (s, tw) = self.area?;
-        (x >= s.left && x < s.right && y >= s.top && y < s.bottom).then(|| ((x - s.left - 6.0) / tw.max(1.0)).max(0.0) as usize)
-    }
-
     /// The row made to hold `want`, left to right. Those that left stay where they were, closing; those that moved
     /// start from where they are; new ones open. The tab `landing` takes over the slot that was open for it. Without
     /// `animate`, all at once. `tw`: a tab's width now.
