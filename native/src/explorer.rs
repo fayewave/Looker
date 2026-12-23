@@ -715,7 +715,7 @@ impl ColKind {
         cols.iter().map(|(c, w)| format!("{}:{}", c.key(), w.round())).collect::<Vec<_>>().join(",")
     }
 
-    /// The settings' column list (Name can be left out); just Name if there's nothing in it.
+    /// The settings' column list; Name is put back at the front if it went missing.
     pub fn parse_list(s: &str) -> Vec<(ColKind, f32)> {
         let mut out: Vec<(ColKind, f32)> = Vec::new();
         for part in s.split(',') {
@@ -727,8 +727,8 @@ impl ColKind {
                 }
             }
         }
-        if out.is_empty() {
-            out.push((ColKind::Name, 0.0));
+        if out.iter().all(|(c, _)| *c != ColKind::Name) {
+            out.insert(0, (ColKind::Name, 0.0));
         }
         out
     }
@@ -2813,7 +2813,7 @@ mod tests {
     fn columns_round_trip() {
         let cols = vec![(ColKind::Size, 90.0), (ColKind::Name, 0.0), (ColKind::Taken, 140.0)];
         assert_eq!(ColKind::parse_list(&ColKind::format(&cols)), cols);
-        assert_eq!(ColKind::parse_list("size:90,bogus:5,size:4"), vec![(ColKind::Size, 90.0)]);
+        assert_eq!(ColKind::parse_list("size:90,bogus:5,size:4"), vec![(ColKind::Name, 0.0), (ColKind::Size, 90.0)]);
         assert_eq!(ColKind::parse_list("bogus:5"), vec![(ColKind::Name, 0.0)]);
         assert_eq!(ColKind::parse_list(&ColKind::format(&ColKind::defaults())), ColKind::defaults());
     }

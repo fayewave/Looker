@@ -4655,9 +4655,9 @@ impl App {
         }
     }
 
-    /// Any column but the only one left (its header has the menu that brings the others back).
+    /// Any column but Name, which always shows.
     pub(super) fn col_close(&mut self, idx: usize) {
-        if self.explorer.look.columns.len() > 1 && idx < self.explorer.look.columns.len() {
+        if self.explorer.look.columns.get(idx).is_some_and(|(c, _)| *c != ColKind::Name) {
             let (c, _) = self.explorer.look.columns.remove(idx);
             self.animate_columns();
             if self.explorer.look.xsort.is_some_and(|(k, _)| k == c) {
@@ -4687,13 +4687,12 @@ impl App {
         self.save_columns();
     }
 
-    /// A column ticked in the header menu: shown at the end (Name at the front), or taken off.
+    /// A column ticked in the header menu: shown at the end, or taken off.
     pub(super) fn col_toggle(&mut self, c: ColKind) {
         match self.explorer.look.columns.iter().position(|(k, _)| *k == c) {
             Some(i) => self.col_close(i),
             None => {
-                let at = if c == ColKind::Name { 0 } else { self.explorer.look.columns.len() };
-                self.explorer.look.columns.insert(at, (c, c.default_width()));
+                self.explorer.look.columns.push((c, c.default_width()));
                 self.animate_columns();
                 self.save_columns();
                 // A date column comes in fitted to its format and the folder.

@@ -1012,7 +1012,7 @@ impl App {
             item(Action::ColShift(false), 0xE76B, "Shift column left", None, idx > 0),
             item(Action::ColShift(true), 0xE76C, "Shift column right", None, idx + 1 < cols.len()),
             item(Action::ColFit, 0xF808, "Size column to fit", Some("Double-click edge"), c != ColKind::Name),
-            item(Action::ColClose, 0xE711, "Close column", Some("Middle-click"), cols.len() > 1),
+            item(Action::ColClose, 0xE711, "Close column", Some("Middle-click"), c != ColKind::Name),
             Entry::Separator,
             item(Action::ColFitAll, 0xF808, "Size all columns to fit", None, true),
             item(Action::ColRestore, 0xE7A7, "Restore default columns", None, true),
@@ -1024,7 +1024,7 @@ impl App {
             for &k in kinds {
                 let shown = cols.iter().any(|(s, _)| *s == k);
                 any |= shown;
-                sub.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::ColToggle(k), glyph: None, label: k.label().into(), accel: None, check: Some(shown), enabled: !shown || cols.len() > 1, current: false }));
+                sub.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::ColToggle(k), glyph: None, label: k.label().into(), accel: None, check: Some(shown), enabled: k != ColKind::Name, current: false }));
             }
             let e_sub = &mut sub;
             // VEIL Transient's Date and Time options, under its columns: how the dates read.

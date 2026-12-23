@@ -1,3 +1,10 @@
+4.0.31.0 2026-12-23
+- A photo open in the Inspector stays fitted and centred when you split, move or resize panes, and zooms and pans properly afterwards.
+- Right-click the search box to open the filter menu.
+- The search box is a little narrower.
+- The Name column always shows in Details view again.
+- Changing the sort order with a video open shows its message at the top of the window, not over the video.
+
 4.0.30.0 2026-12-23
 - The search box is back to its usual width, and Sort and View sit beside it at the right of the command bar.
 - The top of the Inspector blends into the file list when it's on the left or right.

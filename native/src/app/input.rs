@@ -1391,6 +1391,13 @@ impl App {
                             self.close_menu();
                             self.clear_filter_with_toast();
                         }
+                        // Anywhere else on the filter box opens the funnel's menu.
+                        Some(Hit::ExplorerFilter) => {
+                            self.close_menu();
+                            if let Some(r) = self.hits.rect_of(Hit::ExplorerFilterMenu).or_else(|| self.hits.rect_of(Hit::ExplorerFilter)) {
+                                self.filter_menu(r);
+                            }
+                        }
                         Some(Hit::TextView) => {
                             self.close_menu();
                             self.text_menu(x, y);

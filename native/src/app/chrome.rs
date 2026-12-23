@@ -878,7 +878,11 @@ impl App {
         let hidden = self.preview_hidden();
         // Two panes side by side, the other's preview open too (app/previews.rs): its photo goes into the photo layer
         // first, then this one's.
+        if !hidden {
+            self.follow_room();
+        }
         let other_photo = self.draw_other_bands(|a| {
+            a.follow_room();
             a.step_clean();
             a.prepare_model(&g);
             a.prepare_video(&g);
@@ -1944,9 +1948,10 @@ impl App {
             // Top middle of the whole window, in the toolbar's row (fullscreen: 16 in from the top); a player's
             // readout centred just above its seek bar.
             // Since 3.0.20.0: the window's top middle, just under the title bar's row; a video's toasts stay
-            // in its toolbar's row, over the preview. One about the Inspector is over it too.
+            // in its toolbar's row, over the preview. One about the Inspector is over it too, but with a
+            // video in there only its own readouts are: the list's (its sort) are the window's.
             let (w, _) = self.size_dip();
-            let (top, mid) = if self.chrome() && self.video_shown() {
+            let (top, mid) = if self.chrome() && self.video_shown() && (t.seek || !self.preview_below()) {
                 let (l, r) = self.column_span();
                 (self.toolbar_y() + (BUTTON_H - ui::Toast::H) / 2.0, (l + r) / 2.0)
             } else if t.inspector && self.preview_below() {

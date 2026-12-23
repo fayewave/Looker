@@ -223,6 +223,11 @@ impl View {
         self.anim_start = None;
     }
 
+    /// The viewport it was last given is this one.
+    pub fn laid_out_for(&self, vw: f64, vh: f64, raster: f64) -> bool {
+        (self.vw - vw).abs() < 0.01 && (self.vh - vh).abs() < 0.01 && (self.raster - raster).abs() < 1e-6
+    }
+
     fn begin_anim(&mut self) {
         self.from = self.current_pose();
         self.anim_start = Some(Instant::now());

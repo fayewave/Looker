@@ -50,7 +50,7 @@ pub(super) const FILTER_H: f32 = 28.0;
 pub(super) const FILTER_TEXT_X: f32 = 25.0;
 /// The filter box at the command row's right: its width, its narrowest before it shrinks to the magnifier's
 /// square, and the gap between it and the command bar.
-const FILTER_W: f32 = 260.0;
+const FILTER_W: f32 = 220.0;
 const FILTER_MIN: f32 = 140.0;
 /// How far down its side the Inspector's edge fades in from the command bar.
 pub(super) const EDGE_FADE: f32 = 72.0;
@@ -380,10 +380,14 @@ impl App {
         let live = self.explorer.pane_key();
         let mut bands = Vec::new();
         let mut cuts = Vec::new();
+        // The photos are drawn before this, in the rooms of the frame before: one that moved wants another frame.
+        let mut rooms_moved = false;
         for &(k, r) in &rooms {
             let span = to_edge((r.left, r.right));
             if k == live || self.dual.is_none() {
-                self.explorer.band_room = Some(D2D_RECT_F { left: span.0, right: span.1, ..r });
+                let room = Some(D2D_RECT_F { left: span.0, right: span.1, ..r });
+                rooms_moved |= room != self.explorer.band_room;
+                self.explorer.band_room = room;
                 let b = self.band();
                 if below && b.top < b.bottom && b.left < b.right {
                     let side = self.inspector_side();
@@ -395,7 +399,9 @@ impl App {
             } else if let Some(j) = self.dual.as_ref().and_then(|d| d.band_of(k)) {
                 // Kept even while closed (it's where its band slides up from).
                 if let Some(b) = self.dual.as_mut().map(|d| &mut d.bands[j]) {
-                    b.band_room = Some(D2D_RECT_F { left: span.0, right: span.1, ..r });
+                    let room = Some(D2D_RECT_F { left: span.0, right: span.1, ..r });
+                    rooms_moved |= room != b.band_room;
+                    b.band_room = room;
                 }
                 let side = self.dual.as_ref().map_or(InspectorSide::Bottom, |d| d.bands[j].side());
                 if let Some(b) = self.band_rect(j).filter(|b| b.top < b.bottom && b.left < b.right) {
@@ -406,6 +412,7 @@ impl App {
                 }
             }
         }
+        moving |= rooms_moved;
         // The card (and its hit) everywhere but the bands: above them, and beside them.
         let parts = card_parts(frame, &bands.iter().map(|b| b.1).collect::<Vec<_>>());
         for p in &parts {
@@ -1201,7 +1208,6 @@ impl App {
         // The keyboard's fade: the selection in the accent and the cursor shown only with it (dimmer and hidden without).
         let keys = self.fades.get(Hit::Tab(u8::MAX), self.explorer.focused);
         let target = self.explorer.row_drag.as_ref().filter(|d| d.active).and_then(|d| d.target.clone());
-        let named = cols.iter().any(|c| c.kind == ColKind::Name);
         let lazy_shown = cols.iter().any(|c| c.kind.lazy());
         let mut lazy_wanted = Vec::new();
 
@@ -1388,14 +1394,6 @@ impl App {
                         self.explorer.cell_tips.push((rect(x, row.top, w, rh), r.name.clone()));
                     }
                 }
-            }
-            // Without the Name column: a rename still has its box, over the row, and pointing at a row says its name.
-            if !named && renaming {
-                let fr = rect(row.left + 2.0, row.top, (row.right - row.left - 4.0).min(420.0), rh);
-                ui::surface(g, fr, ui::R_SMALL, rgb(raised.popup), 1.0);
-                self.draw_rename_field(g, fr);
-            } else if !named && hovered {
-                self.explorer.cell_tips.push((row, r.name.clone()));
             }
             if covered.is_some() {
                 g.pop_clip();

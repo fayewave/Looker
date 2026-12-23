@@ -229,6 +229,15 @@ impl App {
         }
     }
 
+    /// Before an Inspector is drawn: its photo is laid out for the room it has now. Panes splitting, moving, folding away
+    /// and resizing all change that (the photo stayed as it was, and zoomed and panned in its old room).
+    pub(super) fn follow_room(&mut self) {
+        let (vw, vh) = self.view_size();
+        if self.preview_below() && !self.view.laid_out_for(vw, vh, self.scale() as f64) {
+            self.layout_preview();
+        }
+    }
+
     /// The preview swapped in fits its photo to its room.
     fn layout_preview(&mut self) {
         let (vw, vh) = self.view_size();
