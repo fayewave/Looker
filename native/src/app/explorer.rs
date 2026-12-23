@@ -3922,6 +3922,7 @@ impl App {
         }
         PLACES_READ.with(|p| *p.borrow_mut() = None);
         crate::drivespace::refresh();
+        crate::foldersize::forget_drives();
         let hwnd = self.hwnd.0 as isize;
         std::thread::Builder::new()
             .name("drives".into())

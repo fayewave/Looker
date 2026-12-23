@@ -96,6 +96,12 @@ pub(super) enum Setting {
     /// Explorer's switches: Folder sizes, Windows' right-click items, spring-loaded folders,
     /// Enter searching every folder inside, Space previewing the file under the pointer.
     FolderSizes,
+    /// Under Folder sizes: the kinds of drive they're for (`foldersize::Drives`).
+    SizesSsd,
+    SizesHdd,
+    SizesNetwork,
+    /// Alternating row colours.
+    Stripes,
     ShellItems,
     Spring,
     EnterSearch,
@@ -453,6 +459,8 @@ pub(super) struct Rows {
     pub(super) lit: Vec<f32>,
     /// The row above, when the next one joins it in a group: where its band ends and its fill (`Rows::band`).
     pub(super) prev: Option<(f32, D2D1_COLOR_F)>,
+    /// How far in the next rows' text starts (`SUB_INSET` for rows that belong to the switch above them).
+    pub(super) inset: f32,
     /// Where the rows began (a heading there has no room above it).
     pub(super) top: f32,
     /// The section whose rows these are (a search's results run through several).
@@ -474,6 +482,9 @@ pub(super) struct Find {
     pub(super) heads: Vec<(Section, D2D_RECT_F)>,
     pub(super) found: usize,
 }
+
+/// How far in a row's text sits when it belongs to the switch above it.
+const SUB_INSET: f32 = 20.0;
 
 /// Where a row that doesn't match a search is put: far above anything shown.
 const LIMBO: f32 = -1.0e6;
@@ -601,7 +612,7 @@ impl Rows {
         let inner_w = self.w - ROW_CARD_PAD * 2.0;
         // The label and hint run up to the control's room; a long hint wraps and the row grows (they were cut
         // short with an ellipsis at half the width).
-        let tw = (inner_w - room).max(160.0);
+        let tw = (inner_w - self.inset - room).max(160.0);
         let hint_h = if hint.is_empty() { 0.0 } else { g.measure_height(&wide(hint), &g.fonts.caption_wrap, tw).ceil() };
         // The label's line, and the row, grow with the text size.
         let (row_h, line) = (crate::gfx::tsr(ROW_H), crate::gfx::tsr(19.0));
@@ -614,7 +625,7 @@ impl Rows {
         let lit = self.lit.get(self.cards.len()).copied().unwrap_or(0.0);
         let card = self.band(g, card_h, lit);
         self.cards.push(card);
-        let r = rect(self.x + ROW_CARD_PAD, card.top, inner_w, h);
+        let r = rect(self.x + ROW_CARD_PAD + self.inset, card.top, inner_w - self.inset, h);
         if hint.is_empty() {
             g.text(&wide(label), &g.fonts.body, rect(r.left, r.top, tw, h), rgb(t.text), Align::Left);
         } else {
@@ -731,7 +742,7 @@ impl App {
         let cards = self.page.as_ref().map(|p| p.cards.clone()).unwrap_or_default();
         let over = if open && self.menu.is_none() && inside(&view) { cards.iter().position(inside) } else { None };
         let lit = (0..cards.len().min(1024)).map(|i| self.fades.hover(Hit::SettingCard(i as u16), over == Some(i))).collect();
-        Rows { x, w, y, cards: Vec::new(), lit, prev: None, top: y, section: Section::General, find: None }
+        Rows { x, w, y, cards: Vec::new(), lit, prev: None, inset: 0.0, top: y, section: Section::General, find: None }
     }
 
     /// After the rows drew: their cards kept for the next frame, and each a hit under the rows' own (added since
@@ -1215,6 +1226,19 @@ impl App {
                 self.toggle_folder_sizes();
                 return;
             }
+            Setting::SizesSsd | Setting::SizesHdd | Setting::SizesNetwork => {
+                let d = &mut s.folder_size_drives;
+                let on = match which {
+                    Setting::SizesSsd => &mut d.ssd,
+                    Setting::SizesHdd => &mut d.hdd,
+                    _ => &mut d.network,
+                };
+                *on = !*on;
+                settings::save(&self.settings);
+                self.folder_sizes_changed();
+                return;
+            }
+            Setting::Stripes => s.explorer_stripes = !s.explorer_stripes,
             Setting::ShellItems => s.shell_menu_items = !s.shell_menu_items,
             Setting::Spring => s.spring_folders = !s.spring_folders,
             Setting::EnterSearch => s.enter_searches = !s.enter_searches,
@@ -1788,7 +1812,23 @@ impl App {
         self.switch_setting(g, rows, "Folder icon on the taskbar", "", Setting::TaskbarIcon, on, open);
         rows.heading(g, "File list");
         let on = self.settings.explorer_folder_sizes;
-        self.switch_setting(g, rows, "Folder sizes", "", Setting::FolderSizes, on, open);
+        self.switch_setting(g, rows, "Folder sizes", "Show the size of each folder in the Size column", Setting::FolderSizes, on, open);
+        if on {
+            let d = self.settings.folder_size_drives;
+            for (label, hint, keys, which, on) in [
+                ("SSDs", "Includes USB sticks and memory cards", "folder sizes solid state drives", Setting::SizesSsd, d.ssd),
+                ("Hard drives", "", "folder sizes hdds", Setting::SizesHdd, d.hdd),
+                ("Network drives", "Large folders can take several minutes to calculate", "folder sizes nas shared", Setting::SizesNetwork, d.network),
+            ] {
+                rows.keys(keys);
+                rows.inset = SUB_INSET;
+                self.switch_setting(g, rows, label, hint, which, on, open);
+                rows.inset = 0.0;
+            }
+        }
+        let on = self.settings.explorer_stripes;
+        rows.keys("striped stripes rows colors zebra");
+        self.switch_setting(g, rows, "Alternating row colours", "", Setting::Stripes, on, open);
         let on = self.settings.spring_folders;
         self.switch_setting(g, rows, "Spring-loaded folders", "Hold a drag over a folder and it opens, so you can drop deeper inside", Setting::Spring, on, open);
         // Explorer's since 3.1.238.0 (2026-12-16; it was Viewer's).

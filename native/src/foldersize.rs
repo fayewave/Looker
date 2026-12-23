@@ -1,8 +1,9 @@
 //! Folder sizes for the explorer's Size column (3.1.14.0): each folder listed is walked on a
 //! background thread (low CPU and I/O priority) and its files' sizes added up, everything inside included, hidden
 //! and system files too (what the folder takes); junctions and symbolic links aren't followed (cloud folders are
-//! reparse points too, and are walked: only names and sizes are read, nothing downloads). Local drives only: a
-//! network folder would mean minutes of SMB round trips.
+//! reparse points too, and are walked: only names and sizes are read, nothing downloads). Which kinds of drive are
+//! walked is the user's (`Drives`, Settings > Explorer): network ones start off, since a big folder there means minutes
+//! of SMB round trips.
 //!
 //! Results are kept for a while (`FRESH`), so going back to a folder shows them at once, and handed to the window
 //! that asked in batches (`WM_FOLDER_SIZES`, then `take`). An explorer pane asking again (another listing) drops
@@ -18,13 +19,14 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Storage::FileSystem::*;
-use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows::Win32::System::IO::{CancelIoEx, DeviceIoControl, GetOverlappedResult, OVERLAPPED};
+use windows::Win32::System::Ioctl::*;
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentThread, ResetEvent, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, WaitForMultipleObjects,
 };
@@ -50,6 +52,39 @@ const MAX_PARENTS: usize = 8;
 /// How often a watch thread looks at what's due, with no change arriving.
 const TICK_MS: u32 = 200;
 const WATCH_BUFFER: usize = 64 * 1024;
+
+/// The kinds of drive folders are added up on (Settings > Explorer, under Folder sizes).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Drives {
+    /// SSDs, USB sticks and memory cards.
+    pub ssd: bool,
+    pub hdd: bool,
+    /// Mapped drives and `\\server\share` folders.
+    pub network: bool,
+}
+
+impl Drives {
+    pub const DEFAULT: Drives = Drives { ssd: true, hdd: true, network: false };
+
+    const fn bits(self) -> u8 {
+        self.ssd as u8 * Kind::Ssd as u8 | self.hdd as u8 * Kind::Hdd as u8 | self.network as u8 * Kind::Network as u8
+    }
+}
+
+/// A drive's kind, as its bit in `WALKED`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Ssd = 1,
+    Hdd = 2,
+    Network = 4,
+}
+
+static WALKED: AtomicU8 = AtomicU8::new(Drives::DEFAULT.bits());
+
+/// The kinds walked from now on (settings loaded or saved). Windows showing sizes ask again themselves.
+pub fn set_drives(d: Drives) {
+    WALKED.store(d.bits(), Ordering::Relaxed);
+}
 
 /// Who asked: an explorer pane of a window (panes list on their own: one pane's listing mustn't drop another's).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -98,8 +133,8 @@ struct State {
     workers: usize,
     /// Finished sizes per window, not yet taken, and whether a message is on its way.
     ready: HashMap<isize, (Vec<(PathBuf, u64)>, bool)>,
-    /// Drive roots' types ("C:" -> local or not), looked up once.
-    local: HashMap<String, bool>,
+    /// Drives' kinds by letter ("C:"; None: a disc or no drive), looked up once (`forget_drives`).
+    kinds: HashMap<String, Option<Kind>>,
     watches: Vec<Watch>,
     dirty: HashMap<String, Dirty>,
 }
@@ -122,19 +157,60 @@ pub fn cached(folder: &Path) -> Option<u64> {
     with(|s| s.cache.get(&key(folder)).map(|c| c.bytes))
 }
 
-/// Whether `folder` is on a local drive (fixed or removable), the only kind walked.
-fn is_local(s: &mut State, folder: &Path) -> bool {
+/// The kind of drive `folder` is on; None for what's never walked (discs, `\\?\...`, shell names).
+fn kind_of(s: &mut State, folder: &Path) -> Option<Kind> {
     let text = folder.to_string_lossy();
+    if text.starts_with(r"\\") {
+        return (!text.starts_with(r"\\?\") && !text.starts_with(r"\\.\")).then_some(Kind::Network);
+    }
     let b = text.as_bytes();
     if b.len() < 2 || b[1] != b':' {
-        return false; // \\server\share, \\?\..., shell names
+        return None;
     }
     let root = text[..2].to_ascii_uppercase();
-    *s.local.entry(root.clone()).or_insert_with(|| {
-        let w: Vec<u16> = format!("{root}\\").encode_utf16().chain([0]).collect();
-        let t = unsafe { GetDriveTypeW(PCWSTR(w.as_ptr())) };
-        t == 2 || t == 3 // DRIVE_REMOVABLE, DRIVE_FIXED
-    })
+    *s.kinds.entry(root.clone()).or_insert_with(|| drive_kind(&root))
+}
+
+/// Whether `folder` is on a kind of drive that's walked.
+fn walked(s: &mut State, folder: &Path) -> bool {
+    kind_of(s, folder).is_some_and(|k| WALKED.load(Ordering::Relaxed) & k as u8 != 0)
+}
+
+/// What drive `root` ("C:") is. A fixed drive that won't say (some USB enclosures, virtual drives) counts as a hard
+/// drive.
+fn drive_kind(root: &str) -> Option<Kind> {
+    match unsafe { GetDriveTypeW(&HSTRING::from(format!("{root}\\"))) } {
+        2 => Some(Kind::Ssd), // DRIVE_REMOVABLE: USB sticks and cards, all flash
+        3 => Some(if spins(root) { Kind::Hdd } else { Kind::Ssd }), // DRIVE_FIXED
+        4 => Some(Kind::Network), // DRIVE_REMOTE
+        _ => None,
+    }
+}
+
+/// Whether fixed drive `root` is a spinning one: it has a seek penalty, or, when it doesn't say, takes no TRIM.
+fn spins(root: &str) -> bool {
+    // No access asked for: enough for these queries, and needs no administrator.
+    let h = unsafe { CreateFileW(&HSTRING::from(format!(r"\\.\{root}")), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) };
+    let Ok(h) = h else { return true };
+    let mut seek = DEVICE_SEEK_PENALTY_DESCRIPTOR::default();
+    let mut trim = DEVICE_TRIM_DESCRIPTOR::default();
+    let spins = if query(h, StorageDeviceSeekPenaltyProperty, &mut seek) {
+        seek.IncursSeekPenalty
+    } else {
+        !(query(h, StorageDeviceTrimProperty, &mut trim) && trim.TrimEnabled)
+    };
+    unsafe {
+        let _ = CloseHandle(h);
+    }
+    spins
+}
+
+/// Asks the drive behind `h` for property `id`, into `out` (its descriptor); false if it doesn't say.
+fn query<T>(h: HANDLE, id: STORAGE_PROPERTY_ID, out: &mut T) -> bool {
+    let q = STORAGE_PROPERTY_QUERY { PropertyId: id, QueryType: PropertyStandardQuery, ..Default::default() };
+    let (size, mut got) = (size_of::<T>() as u32, 0u32);
+    let ok = unsafe { DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, Some(&q as *const _ as _), size_of_val(&q) as u32, Some(out as *mut T as _), size, Some(&mut got), None) };
+    ok.is_ok() && got >= size
 }
 
 /// `owner` wants these folders' sizes (a listing's folders, in order): those not known fresh are queued, replacing
@@ -143,15 +219,15 @@ fn is_local(s: &mut State, folder: &Path) -> bool {
 pub fn request(owner: Owner, folders: Vec<PathBuf>) {
     with(|s| {
         s.queue.retain(|j| j.owner != owner);
-        let local: Vec<PathBuf> = folders.into_iter().filter(|f| is_local(s, f)).collect();
-        let wanted: HashSet<String> = local.iter().map(|f| key(f)).collect();
+        let folders: Vec<PathBuf> = folders.into_iter().filter(|f| walked(s, f)).collect();
+        let wanted: HashSet<String> = folders.iter().map(|f| key(f)).collect();
         for (o, k, stop) in &s.running {
             if *o == owner && !wanted.contains(k) {
                 stop.store(true, Ordering::Relaxed);
             }
         }
-        set_watch(s, owner, &local);
-        for f in local {
+        set_watch(s, owner, &folders);
+        for f in folders {
             let k = key(&f);
             let fresh = s.cache.get(&k).is_some_and(|c| !c.stale && c.at.elapsed() < FRESH);
             // (Not one told to stop: gone from the folder and back before it noticed, nothing would walk it.)
@@ -237,9 +313,14 @@ pub fn busy(hwnd: isize) -> HashSet<String> {
     })
 }
 
-/// Whether `folder`'s size would be worked out if asked for (it's on a local drive).
+/// Whether `folder`'s size would be worked out if asked for (it's on a kind of drive that's walked).
 pub fn walks(folder: &Path) -> bool {
-    with(|s| is_local(s, folder))
+    with(|s| walked(s, folder))
+}
+
+/// A drive came or went: a letter may be another drive's now.
+pub fn forget_drives() {
+    with(|s| s.kinds.clear());
 }
 
 /// A folder as `busy` names it.
@@ -568,6 +649,24 @@ mod tests {
         assert_eq!(walk(&dir.join("a"), &AtomicBool::new(false)), Some(239));
         assert_eq!(walk(&dir, &AtomicBool::new(true)), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tells_drives_apart() {
+        let mut s = State::default();
+        for (letter, kind) in [("Q:", Some(Kind::Ssd)), ("R:", Some(Kind::Hdd)), ("S:", Some(Kind::Network)), ("T:", None)] {
+            s.kinds.insert(letter.into(), kind);
+        }
+        let mut kind = |p: &str| kind_of(&mut s, Path::new(p));
+        assert_eq!(kind(r"q:\a"), Some(Kind::Ssd));
+        assert_eq!(kind(r"R:\a\b"), Some(Kind::Hdd));
+        assert_eq!(kind(r"S:\"), Some(Kind::Network));
+        assert_eq!(kind(r"T:\"), None);
+        assert_eq!(kind(r"\\nas\films"), Some(Kind::Network));
+        assert_eq!(kind(r"\\?\C:\a"), None);
+        assert_eq!(kind("shell:Downloads"), None);
+        let only_hdd = Drives { ssd: false, hdd: true, network: false }.bits();
+        assert_eq!([Kind::Ssd, Kind::Hdd, Kind::Network].map(|k| only_hdd & k as u8 != 0), [false, true, false]);
     }
 
     #[test]

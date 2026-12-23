@@ -1016,8 +1016,9 @@ impl App {
             if self.launching(&r.path) {
                 burst = Some(row);
             }
-            let base = if vi % 2 == 1 { t.stripe } else { t.sidebar };
-            if vi % 2 == 1 {
+            let striped = vi % 2 == 1 && self.settings.explorer_stripes;
+            let base = if striped { t.stripe } else { t.sidebar };
+            if striped {
                 ui::surface(g, row, ui::R_SMALL, rgb(t.stripe), theme::glass_card());
             }
             if selected || is_target {

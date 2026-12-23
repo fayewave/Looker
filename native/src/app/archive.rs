@@ -522,7 +522,7 @@ impl App {
             let hovered = self.hover == Some(Hit::ArchiveRow(vi as u32)) && !dragging;
             let hover = self.fades.hover(Hit::ArchiveRow(vi as u32), hovered);
             let lit = hovered && self.pressed == Some(Hit::ArchiveRow(vi as u32)) && self.archive.as_ref().is_some_and(|a| a.rubber.is_none());
-            if vi % 2 == 1 {
+            if vi % 2 == 1 && self.settings.explorer_stripes {
                 g.fill_round(row_r, ui::R_SMALL, rgb(t.stripe));
             }
             if selected || is_target {

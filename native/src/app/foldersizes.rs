@@ -107,7 +107,7 @@ pub(super) enum Blank {
     Waiting(Instant),
     /// Nobody asked (the column was added, or the view changed to Details, after it was listed).
     Unasked,
-    /// None is coming: folder sizes are off, or it's on a network drive, a phone...
+    /// None is coming: folder sizes are off, or off for its kind of drive, or it's on a phone...
     Nothing,
 }
 
@@ -140,9 +140,11 @@ impl App {
         let before = self.size_fx.waiting.remove(&self.explorer.pane_key()).unwrap_or_default();
         let mut waiting = HashMap::new();
         for r in rows.iter_mut().filter(|r| r.kind == crate::explorer::Kind::Folder && r.shell.is_none()) {
-            r.dir_size = crate::foldersize::cached(&r.path);
+            // One known from before its kind of drive was turned off isn't shown.
+            let walks = crate::foldersize::walks(&r.path);
+            r.dir_size = if walks { crate::foldersize::cached(&r.path) } else { None };
             filled |= r.dir_size.is_some();
-            if r.dir_size.is_none() && crate::foldersize::walks(&r.path) {
+            if r.dir_size.is_none() && walks {
                 let k = crate::foldersize::key_of(&r.path);
                 let since = before.get(&k).copied().unwrap_or(now);
                 waiting.insert(k, since);
@@ -158,12 +160,16 @@ impl App {
     pub(super) fn toggle_folder_sizes(&mut self) {
         self.settings.explorer_folder_sizes = !self.settings.explorer_folder_sizes;
         crate::settings::save(&self.settings);
-        if self.settings.explorer_folder_sizes {
-            self.request_folder_sizes();
-        } else {
-            crate::foldersize::forget_window(self.hwnd.0 as isize);
-            self.clear_folder_sizes();
-        }
+        self.folder_sizes_changed();
+    }
+
+    /// Folder sizes, or the drives they're for, changed (here or in another window): every pane starts over. This
+    /// one asks now, the others as they're next drawn (`Blank::Unasked`); sizes already known show at once.
+    pub(super) fn folder_sizes_changed(&mut self) {
+        crate::foldersize::forget_window(self.hwnd.0 as isize);
+        self.clear_folder_sizes();
+        self.request_folder_sizes();
+        self.resort_if_by_size();
         self.invalidate();
     }
 
@@ -348,7 +354,7 @@ impl App {
         false
     }
 
-    /// Folder sizes turned off: the column's folders go blank.
+    /// Folder sizes changed (`folder_sizes_changed`): the column's folders go blank.
     pub(super) fn clear_folder_sizes(&mut self) {
         self.size_fx.shine.clear();
         self.size_fx.pops.clear();
@@ -371,7 +377,7 @@ impl App {
         if got.is_empty() || !self.settings.explorer_folder_sizes {
             return;
         }
-        let sizes: std::collections::HashMap<String, u64> = got.into_iter().map(|(p, n)| (crate::explorer::norm(&p), n)).collect();
+        let sizes: std::collections::HashMap<String, u64> = got.into_iter().filter(|(p, _)| crate::foldersize::walks(p)).map(|(p, n)| (crate::explorer::norm(&p), n)).collect();
         // Sizes that change what the cell says pop (a first one fades in).
         let now = Instant::now();
         let animate = crate::motion::enabled();

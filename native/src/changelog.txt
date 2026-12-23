@@ -1,3 +1,7 @@
+4.0.13.0 2026-12-23
+- You can choose whether Looker shows folder sizes on SSDs, hard drives and network drives in Settings > Explorer. Network drives are off by default, because large folders can take several minutes to calculate.
+- Settings > Explorer has a new switch for alternating row colours in the file list.
+
 4.0.12.0 2026-12-23
 - Files in the explorer show the icon of the app you've chosen for them in Settings > Default apps, and it changes as soon as you pick another app.
 

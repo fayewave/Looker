@@ -615,6 +615,7 @@ impl App {
         let new = &self.settings;
         let mica = old.backdrop != new.backdrop;
         let v = self.view_only;
+        let sizes = (old.explorer_folder_sizes, old.folder_size_drives) != (new.explorer_folder_sizes, new.folder_size_drives);
         let (theme, colours, hidden, cache) = (
             old.window_theme(v) != new.window_theme(v),
             (old.window_theme(v), old.accent, old.accent_custom) != (new.window_theme(v), new.accent, new.accent_custom),
@@ -629,6 +630,9 @@ impl App {
         }
         if hidden {
             self.hidden_changed();
+        }
+        if sizes {
+            self.folder_sizes_changed();
         }
         if cache {
             self.viewer.set_budget((self.settings.cache_mb as usize) << 20);
