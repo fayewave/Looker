@@ -359,8 +359,7 @@ impl App {
     }
 
     pub(super) fn open_context_menu(&mut self, x: f32, y: f32) {
-        let Some(g) = &self.gfx else { return };
-        self.menu = Some((MenuKind::Context, Menu::open(g, self.context_entries(), x, y, self.menu_bounds())));
+        self.menu = Some((MenuKind::Context, Menu::open(self.context_entries(), x, y, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -413,6 +412,75 @@ impl App {
         }
     }
 
+    /// The open menu, or its submenu.
+    fn menu_part(&mut self, sub: bool) -> Option<&mut Menu<Action>> {
+        let (_, m) = self.menu.as_mut()?;
+        if sub { m.sub.as_mut().map(|(_, s)| &mut **s) } else { Some(m) }
+    }
+
+    /// A press on a menu's scrollbar or its bottom edge, which then follow the pointer; false for anything else.
+    pub(super) fn menu_drag_press(&mut self, h: Option<Hit>, y: f32) -> bool {
+        let bounds = self.menu_bounds().bounds;
+        match h {
+            Some(Hit::MenuThumb(sub)) => {
+                if let Some(m) = self.menu_part(sub) {
+                    m.bar_press(y);
+                }
+            }
+            Some(Hit::MenuEdge(sub)) => {
+                if let Some(m) = self.menu_part(sub) {
+                    m.edge_press(y, bounds);
+                }
+            }
+            _ => return false,
+        }
+        self.invalidate();
+        true
+    }
+
+    pub(super) fn menu_drag_move(&mut self, y: f32) {
+        if !self.menu.as_ref().is_some_and(|(_, m)| m.held()) {
+            return;
+        }
+        let bounds = self.menu_bounds().bounds;
+        for sub in [false, true] {
+            if let Some(m) = self.menu_part(sub) {
+                m.bar_move(y);
+                m.edge_move(y, bounds);
+            }
+        }
+        self.invalidate();
+    }
+
+    /// The scrollbar or the edge let go: the height it was dragged to is every menu's from now on.
+    pub(super) fn menu_drag_release(&mut self) {
+        if !self.menu.as_ref().is_some_and(|(_, m)| m.held()) {
+            return;
+        }
+        for sub in [false, true] {
+            let Some(m) = self.menu_part(sub) else { continue };
+            m.bar_release();
+            if let Some(h) = m.edge_release() {
+                self.settings.menu_height = h.round();
+                crate::settings::save(&self.settings);
+            }
+        }
+        self.invalidate();
+    }
+
+    /// A double-click on a menu's bottom edge: menus are as tall as they started again, this one gliding there.
+    pub(super) fn menu_edge_reset(&mut self, sub: bool) {
+        if self.settings.menu_height != 0.0 {
+            self.settings.menu_height = 0.0;
+            crate::settings::save(&self.settings);
+        }
+        let room = self.menu_bounds();
+        if let Some(m) = self.menu_part(sub) {
+            m.edge_reset(room);
+        }
+        self.invalidate();
+    }
+
     /// Takes the open menu away, leaving it to play its opening backwards (`menus_out`); its kind.
     pub(super) fn retire_menu(&mut self) -> Option<MenuKind> {
         let (kind, mut m) = self.menu.take()?;
@@ -430,8 +498,7 @@ impl App {
             Entry::Separator,
             check(Action::ToggleStripFill, "Fill thumbnails", self.settings.strip_fill),
         ];
-        let Some(g) = &self.gfx else { return };
-        self.menu = Some((MenuKind::Context, Menu::open(g, entries, x, y, self.menu_bounds())));
+        self.menu = Some((MenuKind::Context, Menu::open(entries, x, y, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -441,9 +508,8 @@ impl App {
     pub(super) fn open_recent_menu(&mut self, i: usize, x: f32, y: f32) {
         let Some(path) = self.recent_path(i) else { return };
         let entries = vec![item(Action::RemoveRecent, 0xE711, "Remove from recent", None, true)];
-        let Some(g) = &self.gfx else { return };
         let bounds = self.menu_bounds();
-        self.menu = Some((MenuKind::Recent(path), Menu::open(g, entries, x, y, bounds)));
+        self.menu = Some((MenuKind::Recent(path), Menu::open(entries, x, y, bounds)));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -469,8 +535,7 @@ impl App {
             entries.push(Entry::Separator);
         }
         entries.push(item(Action::InfoCopyAll, 0xF803, "Copy all details", None, true));
-        let Some(g) = &self.gfx else { return };
-        self.menu = Some((MenuKind::Info(i), Menu::open(g, entries, x, y, self.menu_bounds())));
+        self.menu = Some((MenuKind::Info(i), Menu::open(entries, x, y, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }

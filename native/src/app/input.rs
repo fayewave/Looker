@@ -507,9 +507,7 @@ impl App {
                     }
                     self.palette_thumb_move(y);
                     self.popup_thumb_move(y);
-                    if self.menu.as_mut().is_some_and(|(_, m)| m.bar_move(y)) {
-                        self.invalidate();
-                    }
+                    self.menu_drag_move(y);
                     if self.info_card.drag.is_some() {
                         self.info_grip_drag(x);
                     }
@@ -728,7 +726,7 @@ impl App {
                         Some(Hit::InfoGrip | Hit::ExplorerGrip | Hit::ColEdge(_) | Hit::ColumnEdge(_) | Hit::SidebarGrip | Hit::FlyoutGrip) => IDC_SIZEWE,
                         Some(Hit::PaneSplitter(i)) => if self.splitter_across(i) { IDC_SIZEWE } else { IDC_SIZENS },
                         Some(Hit::PreviewGrip | Hit::OtherPreviewGrip(_)) => IDC_SIZENS,
-                        Some(Hit::StripGrip) => IDC_SIZENS,
+                        Some(Hit::StripGrip | Hit::MenuEdge(_)) => IDC_SIZENS,
                         Some(Hit::EditCrop(0)) => IDC_SIZEALL,
                         Some(Hit::EditCrop(1 | 5)) => IDC_SIZENWSE,
                         Some(Hit::EditCrop(3 | 7)) => IDC_SIZENESW,
@@ -856,7 +854,7 @@ impl App {
                         return Some(LRESULT(0));
                     }
                     // Light dismiss: a press outside an open menu only closes it.
-                    if self.menu.is_some() && !matches!(h, Some(Hit::MenuItem(_) | Hit::MenuSurface | Hit::MenuField | Hit::MenuThumb | Hit::MenuSwatch(..))) {
+                    if self.menu.is_some() && !matches!(h, Some(Hit::MenuItem(_) | Hit::MenuSurface | Hit::MenuField | Hit::MenuThumb(_) | Hit::MenuEdge(_) | Hit::MenuSwatch(..))) {
                         // On the card, a press elsewhere on it closes the menu and carries on (another drop-down).
                         let on_card = self.page_open() && h.is_some_and(|h| h != Hit::PageSurface);
                         // A toolbar drop-down pressed: its own menu just closes; another menu closes and it opens.
@@ -885,8 +883,7 @@ impl App {
                     }
                     SetCapture(self.hwnd);
                     self.pressed = h;
-                    if h == Some(Hit::MenuThumb) {
-                        self.menu_bar_press(y);
+                    if self.menu_drag_press(h, y) {
                         return Some(LRESULT(0));
                     }
                     // The filter menu's search box: the caret goes where it's pressed, a drag selects.
@@ -1068,9 +1065,7 @@ impl App {
                     self.palette_edge_up();
                     self.palette_thumb_up();
                     self.popup_thumb_up();
-                    if self.menu.as_mut().is_some_and(|(_, m)| m.bar_release()) {
-                        self.invalidate();
-                    }
+                    self.menu_drag_release();
                     self.info_grip_release();
                     self.strip_grip_release();
                     self.explorer_grip_release();
@@ -1465,12 +1460,19 @@ impl App {
                 WM_LBUTTONDBLCLK => {
                     self.clean_cancel();
                     let (x, y) = self.dip_from_lparam(lp);
-                    // A menu's scrollbar pressed twice quickly: a press like the first.
-                    if self.hit(x, y) == Some(Hit::MenuThumb) {
-                        self.pressed = Some(Hit::MenuThumb);
-                        SetCapture(self.hwnd);
-                        self.menu_bar_press(y);
-                        return Some(LRESULT(0));
+                    match self.hit(x, y) {
+                        // A menu's scrollbar pressed twice quickly: a press like the first.
+                        h @ Some(Hit::MenuThumb(_)) => {
+                            self.pressed = h;
+                            SetCapture(self.hwnd);
+                            self.menu_drag_press(h, y);
+                            return Some(LRESULT(0));
+                        }
+                        Some(Hit::MenuEdge(sub)) => {
+                            self.menu_edge_reset(sub);
+                            return Some(LRESULT(0));
+                        }
+                        _ => {}
                     }
                     // The filter menu's search box: a word picked.
                     if self.menu.is_some() && self.hit(x, y) == Some(Hit::MenuField) {
@@ -1637,6 +1639,7 @@ impl App {
                     self.strip_grip_release();
                     self.explorer_grip_release();
                     self.page_thumb_release();
+                    self.menu_drag_release();
                     None
                 }
                 // A sideways wheel (or a touchpad's sideways swipe) over a text file scrolls it sideways.
@@ -1667,7 +1670,7 @@ impl App {
                     }
                     // Over an open menu taller than the window: the wheel scrolls it (its submenu if over that).
                     let (mx, my) = self.screen_to_dip(lp);
-                    if matches!(self.hit(mx, my), Some(Hit::MenuSurface | Hit::MenuItem(_) | Hit::MenuField | Hit::MenuThumb | Hit::MenuSwatch(..))) {
+                    if matches!(self.hit(mx, my), Some(Hit::MenuSurface | Hit::MenuItem(_) | Hit::MenuField | Hit::MenuThumb(_) | Hit::MenuEdge(_) | Hit::MenuSwatch(..))) {
                         let dy = -roll / 120.0 * ui::MENU_SCROLL_STEP;
                         if let Some((_, m)) = self.menu.as_mut() {
                             let in_sub = m.sub.as_ref().is_some_and(|(_, s)| ui::contains(&s.bounds(), mx, my));

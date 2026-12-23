@@ -395,7 +395,8 @@ impl App {
             | Hit::PickerOutside
             | Hit::PickerCard
             | Hit::MenuSurface
-            | Hit::MenuThumb
+            | Hit::MenuThumb(_)
+            | Hit::MenuEdge(_)
             | Hit::Strip
             | Hit::StripGrip
             | Hit::StripFadeLeft

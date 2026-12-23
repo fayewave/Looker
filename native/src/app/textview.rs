@@ -2180,8 +2180,7 @@ impl App {
                 } else {
                     Eol::ALL.iter().enumerate().map(|(k, e)| menus::check(menus::Action::Text(TextAct::Eol(k as u8)), e.label(), *e == tv.eol)).collect()
                 };
-                let Some(g) = &self.gfx else { return };
-                let menu = ui::Menu::open(g, e, r.left, r.top, self.menu_bounds());
+                let menu = ui::Menu::open(e, r.left, r.top, self.menu_bounds());
                 // Upwards from the button: the foot is at the bottom.
                 let mut menu = menu;
                 let mh = menu.height();
@@ -2235,8 +2234,7 @@ impl App {
             Entry::Item(ui::MenuItem { icon: None, tint: None, action: menus::Action::Text(TextAct::Wrap), glyph: Some(0xE7FD), label: "Word wrap".into(), accel: None, check: Some(wrap), enabled: true, current: false }),
             item(TextAct::SaveAs, 0xE792, "Save as", accel(Cmd::SaveAs), true),
         ]);
-        let Some(g) = &self.gfx else { return };
-        self.menu = Some((menus::MenuKind::Text, ui::Menu::open(g, e, x, y, self.menu_bounds())));
+        self.menu = Some((menus::MenuKind::Text, ui::Menu::open(e, x, y, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }

@@ -1928,10 +1928,18 @@ impl App {
             Some(Hit::MenuItem(i)) => Some(i),
             _ => None,
         };
-        let hovered = hovered.filter(|_| !self.menu.as_ref().is_some_and(|(_, m)| m.bar_held()));
+        let hovered = hovered.filter(|_| !self.menu.as_ref().is_some_and(|(_, m)| m.held()));
         let bounds = self.menu_bounds();
         if let Some((_, m)) = &mut self.menu {
-            m.bar_lit = self.fades.hover(Hit::MenuThumb, m.bar_held() || self.hover == Some(Hit::MenuThumb));
+            let mut lit = |m: &mut ui::Menu<menus::Action>, sub: bool| {
+                m.bar_lit = self.fades.hover(Hit::MenuThumb(sub), m.bar_held() || self.hover == Some(Hit::MenuThumb(sub)));
+                let edge = m.edge_held() || (self.pressed.is_none() && self.hover == Some(Hit::MenuEdge(sub)));
+                m.edge_lit = self.fades.hover(Hit::MenuEdge(sub), edge);
+            };
+            lit(m, false);
+            if let Some((_, s)) = &mut m.sub {
+                lit(s, true);
+            }
             match hovered {
                 Some(i) if i < ui::MENU_SUB && m.is_sub(i) => {
                     if m.sub.as_ref().map(|s| s.0) != Some(i) {
@@ -1954,15 +1962,24 @@ impl App {
                 self.hits.add(Hit::MenuItem(i), r);
             }
             if let Some(r) = m.bar_rect() {
-                self.hits.add(Hit::MenuThumb, r);
+                self.hits.add(Hit::MenuThumb(false), r);
             }
             for (i, k, r) in m.swatch_rects() {
                 self.hits.add(Hit::MenuSwatch(i, k), r);
+            }
+            if let Some(r) = m.edge_rect() {
+                self.hits.add(Hit::MenuEdge(false), r);
             }
             if let Some((_, s)) = &m.sub {
                 self.hits.add(Hit::MenuSurface, s.bounds());
                 for (i, r) in s.item_rects() {
                     self.hits.add(Hit::MenuItem(ui::MENU_SUB + i), r);
+                }
+                if let Some(r) = s.bar_rect() {
+                    self.hits.add(Hit::MenuThumb(true), r);
+                }
+                if let Some(r) = s.edge_rect() {
+                    self.hits.add(Hit::MenuEdge(true), r);
                 }
             }
             moving |= m.moving() || m.sub.as_ref().is_some_and(|(_, s)| s.moving());

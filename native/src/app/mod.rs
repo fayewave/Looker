@@ -359,8 +359,10 @@ enum Hit {
     MenuSurface,
     /// A menu's search box row (`ui::Entry::Field`: the filter menu's).
     MenuField,
-    /// A capped menu's scrollbar (File types' list of apps).
-    MenuThumb,
+    /// A scrolling menu's scrollbar (`true`: its submenu's).
+    MenuThumb(bool),
+    /// A menu's bottom edge, dragged to make menus taller or shorter (`true`: its submenu's).
+    MenuEdge(bool),
     /// A dialog's button, by index.
     DialogButton(usize),
     /// The thumbnail strip: its surface (the wheel scrolls it), a cell by image index, the resize grip, and

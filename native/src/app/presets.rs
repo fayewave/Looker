@@ -354,9 +354,8 @@ impl App {
             entries.push(ui::Entry::Separator);
             entries.push(menus::check(Action::PresetAct(act::DEFAULT), "Use as default", i == self.settings.subtitle_style_default));
         }
-        let Some(g) = &self.gfx else { return };
         let bounds = self.menu_bounds();
-        self.menu = Some((menus::MenuKind::PresetRow(list, i), ui::Menu::open(g, entries, x, y, bounds)));
+        self.menu = Some((menus::MenuKind::PresetRow(list, i), ui::Menu::open(entries, x, y, bounds)));
         self.hide_tooltip();
         self.invalidate();
     }

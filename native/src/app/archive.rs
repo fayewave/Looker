@@ -1025,8 +1025,7 @@ impl App {
         let copy = if n > 1 { format!("Copy {n} items") } else { "Copy".to_string() };
         e.push(menus::item(menus::Action::ArchiveCopy, 0xE8C8, &copy, accel(Cmd::Copy), !all));
         e.push(menus::item(menus::Action::ArchiveSelectAll, 0xE8B3, "Select all", accel(Cmd::SelectAll), true));
-        let Some(g) = &self.gfx else { return };
-        self.menu = Some((menus::MenuKind::Archive, ui::Menu::open(g, e, x, y, self.menu_bounds())));
+        self.menu = Some((menus::MenuKind::Archive, ui::Menu::open(e, x, y, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }

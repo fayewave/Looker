@@ -522,8 +522,7 @@ impl App {
     // --- Menus --------------------------------------------------------------------------------------
 
     pub(super) fn show_menu(&mut self, kind: MenuKind, entries: Vec<Entry<Action>>, x: f32, y: f32) {
-        let Some(g) = &self.gfx else { return };
-        self.menu = Some((kind, Menu::open(g, entries, x, y, self.menu_bounds())));
+        self.menu = Some((kind, Menu::open(entries, x, y, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }

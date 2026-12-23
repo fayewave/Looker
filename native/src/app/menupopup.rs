@@ -130,8 +130,12 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
 
 impl App {
     /// Where menus may go, in client DIPs: the monitor's work area (the popup draws them past the window's edges),
-    /// or the window if they can't leave it.
-    pub(super) fn menu_bounds(&self) -> D2D_RECT_F {
+    /// or the window if they can't leave it; and how tall they get there (`Settings::menu_height`).
+    pub(super) fn menu_bounds(&self) -> crate::ui::MenuRoom {
+        crate::ui::MenuRoom::new(self.menu_area(), self.settings.menu_height)
+    }
+
+    fn menu_area(&self) -> D2D_RECT_F {
         let (w, h) = self.size_dip();
         let window = gfx::rect(0.0, 0.0, w, h);
         if self.menu_popup_failed {

@@ -3666,14 +3666,6 @@ impl App {
         self.popup_set_text("");
     }
 
-    /// A press on the open menu's scrollbar.
-    pub(super) fn menu_bar_press(&mut self, y: f32) {
-        if let Some((_, m)) = &mut self.menu {
-            m.bar_press(y);
-        }
-        self.invalidate();
-    }
-
     /// A press on the popup's scrollbar: on the thumb it holds where it was taken, elsewhere the thumb's middle jumps
     /// there; then it follows the pointer.
     pub(super) fn popup_thumb_press(&mut self, y: f32) {
@@ -6349,7 +6341,7 @@ impl App {
                     | Hit::SideChevron(_)
             )
         );
-        if matches!(h, Some(Hit::MenuItem(_) | Hit::MenuSurface | Hit::MenuThumb | Hit::MenuSwatch(..) | Hit::DialogSurface | Hit::DialogOutside | Hit::DialogButton(_) | Hit::DialogField | Hit::DialogFieldClear)) {
+        if matches!(h, Some(Hit::MenuItem(_) | Hit::MenuSurface | Hit::MenuThumb(_) | Hit::MenuEdge(_) | Hit::MenuSwatch(..) | Hit::DialogSurface | Hit::DialogOutside | Hit::DialogButton(_) | Hit::DialogField | Hit::DialogFieldClear)) {
             return;
         }
         // A press on the crumb (its chevron, the crumbs' empty end) whose popup is open closes it below, and the click

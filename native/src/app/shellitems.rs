@@ -6,7 +6,7 @@
 //! row picked before then runs once they do, matched by its labels and verb.
 //!
 //! Otherwise their room is kept from the start (the menu grew when they came): as many rows and
-//! separators as Windows gave the same kind of item last time (anywhere), as wide, drawn as spinner rows
+//! separators as Windows gave the same kind of item last time (anywhere), drawn as spinner rows
 //! (`Entry::Loading`) that the real rows replace in place. Those shapes are saved (`menu-shapes.txt` in the data
 //! folder) so the first menu after a launch is the right size too.
 
@@ -49,12 +49,12 @@ pub(super) struct ShellRows {
     cache: HashMap<String, Vec<Row>>,
     /// The open menu shows spinner rows for Windows' (none cached for this folder yet).
     loading: bool,
-    /// Per kind of item (`kind_key`), the shape Windows' rows had last time ('i' a row, '-' a separator) and the
-    /// whole menu's width; read from the data folder on first use.
-    shapes: Option<HashMap<String, (String, f32)>>,
+    /// Per kind of item (`kind_key`), the shape Windows' rows had last time ('i' a row, '-' a separator); read
+    /// from the data folder on first use.
+    shapes: Option<HashMap<String, String>>,
 }
 
-/// Before any is known: six rows, Looker's own width; for files more (Windows gives them many: "Edit with...",
+/// Before any is known: six rows; for files more (Windows gives them many: "Edit with...",
 /// "Open with", "Send to"...).
 const SHAPE_GUESS: &str = "iiiiii";
 const FILE_GUESS: &str = "iiiiiiiiii-iiii-iii";
@@ -70,42 +70,34 @@ fn generic_key(kind_key: &str) -> Option<String> {
     Some(format!("<file>|{count}"))
 }
 
-/// The shape and width the spinner rows take for `kind_key`: its own, else any file's, else a guess.
-fn shape_for(shapes: &HashMap<String, (String, f32)>, kind_key: &str) -> (String, f32) {
-    if let Some(v) = shapes.get(kind_key) {
-        return v.clone();
-    }
-    match generic_key(kind_key) {
-        // As wide as the widest file menu of any type (so a type met for the first time doesn't widen).
-        Some(g) => {
-            let shape = shapes.get(&g).map_or(FILE_GUESS.to_string(), |v| v.0.clone());
-            let width = shapes.iter().filter(|(k, _)| generic_key(k).as_deref() == Some(g.as_str())).map(|(_, v)| v.1).fold(0.0, f32::max);
-            (shape, width)
-        }
-        None => (SHAPE_GUESS.to_string(), 0.0),
-    }
+/// The shape the spinner rows take for `kind_key`: its own, else any file's, else a guess.
+fn shape_for(shapes: &HashMap<String, String>, kind_key: &str) -> String {
+    let generic = generic_key(kind_key);
+    let guess = if generic.is_some() { FILE_GUESS } else { SHAPE_GUESS };
+    shapes.get(kind_key).or_else(|| shapes.get(&generic?)).map_or(guess, |s| s).to_string()
 }
 
 fn shapes_file() -> Option<std::path::PathBuf> {
     crate::settings::data_dir().map(|d| d.join("menu-shapes.txt"))
 }
 
-fn read_shapes() -> HashMap<String, (String, f32)> {
+fn read_shapes() -> HashMap<String, String> {
     let Some(text) = shapes_file().and_then(|f| std::fs::read_to_string(f).ok()) else { return HashMap::new() };
     text.lines()
         .filter_map(|l| {
+            // Before 4.0.20.0 a third field had the menu's width: menus are all as wide now.
             let mut p = l.split('\t');
-            let (k, shape, w) = (p.next()?, p.next()?, p.next()?.parse().ok()?);
-            shape.chars().all(|c| c == 'i' || c == '-').then(|| (k.to_string(), (shape.to_string(), w)))
+            let (k, shape) = (p.next()?, p.next()?);
+            shape.chars().all(|c| c == 'i' || c == '-').then(|| (k.to_string(), shape.to_string()))
         })
         .collect()
 }
 
-fn write_shapes(shapes: &HashMap<String, (String, f32)>) {
+fn write_shapes(shapes: &HashMap<String, String>) {
     let Some(f) = shapes_file() else { return };
     let mut keys: Vec<&String> = shapes.keys().collect();
     keys.sort();
-    let text: String = keys.into_iter().map(|k| format!("{k}\t{}\t{:.0}\n", shapes[k].0, shapes[k].1)).collect();
+    let text: String = keys.into_iter().map(|k| format!("{k}\t{}\n", shapes[k])).collect();
     let _ = std::fs::write(f, text);
 }
 
@@ -204,16 +196,11 @@ impl App {
         };
         s.shown = s.cache.get(&s.key).cloned().unwrap_or_default();
         s.own = own.clone();
-        // None cached for this folder: spinner rows in the shape this kind of item had (anywhere), as wide.
+        // None cached for this folder: spinner rows in the shape this kind of item had (anywhere).
         s.loading = !s.cache.contains_key(&s.key);
         s.kind_key = kind_key;
-        let width = if s.loading { shape_for(s.shapes.get_or_insert_with(read_shapes), &s.kind_key).1 } else { 0.0 };
         let entries = self.shell_entries();
         self.show_menu(kind.clone(), entries, x, y);
-        let (w, h) = self.size_dip();
-        if let Some((_, m)) = self.menu.as_mut() {
-            m.widen(width, rect(0.0, 0.0, w, h));
-        }
         self.shell.showing = Some((self.shell.req, kind));
         shellmenu::request(self.hwnd, self.shell.req, target, extended);
     }
@@ -224,7 +211,7 @@ impl App {
         let mut e = s.own.clone();
         s.keys.clear();
         if s.loading {
-            let shape = shape_for(s.shapes.get_or_insert_with(read_shapes), &s.kind_key).0;
+            let shape = shape_for(s.shapes.get_or_insert_with(read_shapes), &s.kind_key);
             if !shape.is_empty() {
                 e.push(Entry::Separator);
                 e.extend(shape.chars().map(|c| if c == '-' { Entry::Separator } else { Entry::Loading }));
@@ -257,30 +244,19 @@ impl App {
         let open = self.menu.as_ref().map(|(k, _)| k);
         let showing = self.shell.showing.as_ref().is_some_and(|(r, k)| *r == b.req && open == Some(k));
         let was_loading = std::mem::take(&mut self.shell.loading);
-        // This kind of item's shape and the whole menu's width, for the next one's spinner rows.
+        // This kind of item's shape (and any file's), for the next one's spinner rows.
         let shape = shape_of(&fresh);
-        let mut all = self.shell.own.clone();
-        if !fresh.is_empty() {
-            all.push(Entry::Separator);
-            all.extend(entries(&fresh, &mut Vec::new()));
+        let kind_key = self.shell.kind_key.clone();
+        let shapes = self.shell.shapes.get_or_insert_with(read_shapes);
+        let mut changed = false;
+        for k in std::iter::once(kind_key.clone()).chain(generic_key(&kind_key)) {
+            if shapes.get(&k) != Some(&shape) {
+                shapes.insert(k, shape.clone());
+                changed = true;
+            }
         }
-        if let Some(g) = &self.gfx {
-            let width = ui::Menu::natural_width(g, &all);
-            let kind_key = self.shell.kind_key.clone();
-            let shapes = self.shell.shapes.get_or_insert_with(read_shapes);
-            let mut changed = false;
-            // The width only grows (it still popped wider): the widest this kind's menu has been,
-            // anywhere (some folders add longer rows), and for any file the widest of every type's.
-            for k in std::iter::once(kind_key.clone()).chain(generic_key(&kind_key)) {
-                let width = shapes.get(&k).map_or(width, |v| v.1.max(width));
-                if shapes.get(&k).is_none_or(|(s, w)| *s != shape || (w - width).abs() > 0.5) {
-                    shapes.insert(k, (shape.clone(), width));
-                    changed = true;
-                }
-            }
-            if changed {
-                write_shapes(shapes);
-            }
+        if changed {
+            write_shapes(shapes);
         }
         if !showing || (self.shell.shown == fresh && !was_loading) {
             return;
