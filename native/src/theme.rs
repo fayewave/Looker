@@ -32,18 +32,33 @@ pub enum ThemeId {
     Darkroom,
     /// Deep navy, Looker's blue.
     Midnight,
+    // The tinted themes (2026-12-24, picked from mockups), each with an accent of its own (`own_hue`).
+    Plum,
+    Ultraviolet,
+    Lagoon,
+    Slate,
+    Mist,
+    Sage,
+    Lilac,
+    Blossom,
 }
 
 /// How many themes there are (the tables' width).
-const COUNT: usize = 6;
+const COUNT: usize = 14;
 
 impl ThemeId {
     /// Every theme, in `ThemeId` order.
-    pub const ALL: [ThemeId; COUNT] = [ThemeId::Black, ThemeId::Dark, ThemeId::Light, ThemeId::Paper, ThemeId::Darkroom, ThemeId::Midnight];
-    /// The ones Settings offers, darkest to lightest, Darkroom and Midnight beside Dark: no Dark grey since
+    pub const ALL: [ThemeId; COUNT] = [
+        ThemeId::Black, ThemeId::Dark, ThemeId::Light, ThemeId::Paper, ThemeId::Darkroom, ThemeId::Midnight,
+        ThemeId::Plum, ThemeId::Ultraviolet, ThemeId::Lagoon, ThemeId::Slate, ThemeId::Mist, ThemeId::Sage, ThemeId::Lilac, ThemeId::Blossom,
+    ];
+    /// The ones Settings offers, the dark ones first (at most 16: `Hit::ThemeChip` keeps the place in 4 bits): no Dark grey since
     /// 2026-11-17 (Black is the dark theme). Dark stays in `ALL` and the tables, which its place indexes; a
     /// setting of it reads as Black (`parse`).
-    pub const PICKER: [ThemeId; 5] = [ThemeId::Black, ThemeId::Midnight, ThemeId::Darkroom, ThemeId::Paper, ThemeId::Light];
+    pub const PICKER: [ThemeId; 13] = [
+        ThemeId::Black, ThemeId::Midnight, ThemeId::Darkroom, ThemeId::Plum, ThemeId::Ultraviolet, ThemeId::Lagoon, ThemeId::Slate,
+        ThemeId::Paper, ThemeId::Light, ThemeId::Mist, ThemeId::Sage, ThemeId::Lilac, ThemeId::Blossom,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -53,6 +68,14 @@ impl ThemeId {
             ThemeId::Paper => "Paper",
             ThemeId::Darkroom => "Darkroom",
             ThemeId::Midnight => "Midnight",
+            ThemeId::Plum => "Plum",
+            ThemeId::Ultraviolet => "Ultraviolet",
+            ThemeId::Lagoon => "Lagoon",
+            ThemeId::Slate => "Slate",
+            ThemeId::Mist => "Mist",
+            ThemeId::Sage => "Sage",
+            ThemeId::Lilac => "Lilac",
+            ThemeId::Blossom => "Blossom",
         }
     }
 
@@ -67,13 +90,36 @@ impl ThemeId {
     }
 
     pub fn from_u8(v: u8) -> ThemeId {
-        match v {
-            1 => ThemeId::Dark,
-            2 => ThemeId::Light,
-            3 => ThemeId::Paper,
-            4 => ThemeId::Darkroom,
-            5 => ThemeId::Midnight,
-            _ => ThemeId::Black,
+        ThemeId::ALL.get(v as usize).copied().unwrap_or(ThemeId::Black)
+    }
+
+    /// The colour of a tinted theme's own accent, which it has where the others have Blue; None for the others.
+    /// Plum's is Orchid (`own_hue`).
+    fn own_accent(self) -> Option<u32> {
+        Some(match self {
+            ThemeId::Plum => HUES[Accent::Orchid as usize].dark[0],
+            ThemeId::Ultraviolet => 0xBC93FF,
+            ThemeId::Lagoon => 0x6CCDEB,
+            // Sky, stronger: as soft as Sky is, a picked row was no more colourful than a hovered one.
+            ThemeId::Slate => 0x8ABAF7,
+            ThemeId::Mist => 0x1F6C94,
+            ThemeId::Sage => 0x3E7743,
+            ThemeId::Lilac => 0x6F45B8,
+            ThemeId::Blossom => 0xB5346E,
+            _ => return None,
+        })
+    }
+
+    /// One of the tinted themes, coloured all through with an accent to match.
+    pub fn tinted(self) -> bool {
+        self.own_accent().is_some()
+    }
+
+    /// Its accent's colours, for a tinted theme.
+    fn own_hue(self) -> Option<Hue> {
+        match self {
+            ThemeId::Plum => Some(HUES[Accent::Orchid as usize]),
+            _ => self.own_accent().map(custom_hue),
         }
     }
 
@@ -416,10 +462,263 @@ pub const MIDNIGHT: Theme = Theme {
 };
 pub const MIDNIGHT_RAISED: Theme = Theme { divider: 0x2E3A58, track: 0x35405E, field: 0x11172A, button: 0x1F2842, hover_fill: 0x26304C, row_select: 0x2E3A58, ..MIDNIGHT };
 
+// The tinted themes: each a hue all through, as Midnight and Paper are, checkerboard included. Worked out
+// in OKLCH: every token at the same lightness in each of them (Slate lighter, Ultraviolet and Lagoon between), in the
+// theme's hue. Their accents are their own (`ThemeId::own_accent`), not Blue, which fought them.
+
+/// Near-black purple (its accent Orchid).
+pub const PLUM: Theme = Theme {
+    dark: true,
+    ink: 0xF4E2FF,
+    sidebar: 0x1B1022,
+    content: 0x110717,
+    stripe: 0x25182C,
+    divider: 0x33243B,
+    track: 0x3D2D46,
+    text: 0xF1EAF5,
+    label: 0xBEB7C2,
+    placeholder: 0x9E99A3,
+    icon: 0xADA7B1,
+    accent: 0xF52524,
+    on_accent: 0xFFFFFF,
+    accent_fill: 0x6A3030,
+    hover_fill: 0x2E2037,
+    row_select: 0x382A41,
+    warn: 0xF0A040,
+    signal: 0xFF6B6A,
+    close_hover: 0xC42B1C,
+    popup: 0x26192E,
+    field: 0x1A0E21,
+    button: 0x24172B,
+    selected: 0x602C2C,
+    checker: [0x100814, 0x140C18],
+    bar: 0x170B1D,
+    pane: 0x13081A,
+};
+pub const PLUM_RAISED: Theme = Theme { divider: 0x413249, track: 0x4A3A54, field: 0x201327, button: 0x322439, hover_fill: 0x3B2C44, row_select: 0x45364F, ..PLUM };
+
+/// Deep, saturated violet.
+pub const ULTRAVIOLET: Theme = Theme {
+    dark: true,
+    ink: 0xE8E5FF,
+    sidebar: 0x211347,
+    content: 0x19093A,
+    stripe: 0x2A1C53,
+    divider: 0x382A67,
+    track: 0x413273,
+    text: 0xEDEBFC,
+    label: 0xBDBCCB,
+    placeholder: 0xA19FAF,
+    icon: 0xADABBB,
+    accent: 0xF52524,
+    on_accent: 0xFFFFFF,
+    accent_fill: 0x6A3030,
+    hover_fill: 0x332460,
+    row_select: 0x3D306D,
+    warn: 0xF0A040,
+    signal: 0xFF6B6A,
+    close_hover: 0xC42B1C,
+    popup: 0x2C1E56,
+    field: 0x201044,
+    button: 0x2A1B53,
+    selected: 0x602C2C,
+    checker: [0x160E2F, 0x1A1233],
+    bar: 0x1E0F41,
+    pane: 0x1B0B3D,
+};
+pub const ULTRAVIOLET_RAISED: Theme = Theme { divider: 0x473B79, track: 0x4F4083, field: 0x27184C, button: 0x382A64, hover_fill: 0x413371, row_select: 0x4B3D7C, ..ULTRAVIOLET };
+
+/// Deep blue-teal.
+pub const LAGOON: Theme = Theme {
+    dark: true,
+    ink: 0xCAEDFE,
+    sidebar: 0x00202D,
+    content: 0x001721,
+    stripe: 0x002A39,
+    divider: 0x06394A,
+    track: 0x104255,
+    text: 0xE3EFF4,
+    label: 0xB4BEC4,
+    placeholder: 0x98A2A8,
+    icon: 0xA4AFB4,
+    accent: 0xF52524,
+    on_accent: 0xFFFFFF,
+    accent_fill: 0x6A3030,
+    hover_fill: 0x023345,
+    row_select: 0x0D3C4E,
+    warn: 0xF0A040,
+    signal: 0xFF6B6A,
+    close_hover: 0xC42B1C,
+    popup: 0x002C3B,
+    field: 0x001E2A,
+    button: 0x002938,
+    selected: 0x602C2C,
+    checker: [0x011620, 0x031A24],
+    bar: 0x001C28,
+    pane: 0x001824,
+};
+pub const LAGOON_RAISED: Theme = Theme { divider: 0x164657, track: 0x1E4D61, field: 0x03222F, button: 0x0E3545, hover_fill: 0x103D50, row_select: 0x1C495C, ..LAGOON };
+
+/// Blue-grey, about as light as Darkroom but coloured (its accent near Sky).
+pub const SLATE: Theme = Theme {
+    dark: true,
+    ink: 0xD7EBFE,
+    sidebar: 0x1F2A35,
+    content: 0x17222B,
+    stripe: 0x27323E,
+    divider: 0x35414E,
+    track: 0x3E4B59,
+    text: 0xE8EDF3,
+    label: 0xBCC2C7,
+    placeholder: 0xA4A9AF,
+    icon: 0xADB2B8,
+    accent: 0xF52524,
+    on_accent: 0xFFFFFF,
+    accent_fill: 0x6A3030,
+    hover_fill: 0x313D4A,
+    row_select: 0x3A4654,
+    warn: 0xF0A040,
+    signal: 0xFF6B6A,
+    close_hover: 0xC42B1C,
+    popup: 0x2A3541,
+    field: 0x1B2530,
+    button: 0x2A3541,
+    selected: 0x602C2C,
+    checker: [0x1A2127, 0x1E252B],
+    bar: 0x1B2530,
+    pane: 0x19232D,
+};
+pub const SLATE_RAISED: Theme = Theme { divider: 0x424E5C, track: 0x4A5866, field: 0x1F2A35, button: 0x37424F, hover_fill: 0x3C4956, row_select: 0x475461, ..SLATE };
+
+/// Pale cool blue.
+pub const MIST: Theme = Theme {
+    dark: false,
+    ink: 0x081D29,
+    sidebar: 0xDDE7EE,
+    content: 0xE5EFF6,
+    stripe: 0xD3DDE4,
+    divider: 0xC6D1D7,
+    track: 0xBFC9CF,
+    text: 0x1D272D,
+    label: 0x465258,
+    placeholder: 0x535E65,
+    icon: 0x4D595F,
+    accent: 0xD21E1E,
+    on_accent: 0xFFFFFF,
+    accent_fill: 0xEDC6BC,
+    hover_fill: 0xD0DBE1,
+    row_select: 0xC6D0D6,
+    warn: 0xB35C00,
+    signal: 0xD21E1E,
+    close_hover: 0xC42B1C,
+    popup: 0xF4FAFE,
+    field: 0xF2FAFE,
+    button: 0xD6E0E7,
+    selected: 0xEFCDC3,
+    checker: [0xE0E8EC, 0xE7EFF3],
+    bar: 0xDDE7EE,
+    pane: 0xE9F3FA,
+};
+pub const MIST_RAISED: Theme = Theme { divider: 0xCCD7DD, track: 0xC3CDD4, field: 0xE5EBEF, ..MIST };
+
+/// Pale soft green.
+pub const SAGE: Theme = Theme {
+    dark: false,
+    ink: 0x121E0E,
+    sidebar: 0xE1E9DE,
+    content: 0xE9F0E6,
+    stripe: 0xD7DFD4,
+    divider: 0xCAD2C7,
+    track: 0xC2C9C0,
+    text: 0x20271E,
+    label: 0x4A5348,
+    placeholder: 0x575F55,
+    icon: 0x51594F,
+    accent: 0xD21E1E,
+    on_accent: 0xFFFFFF,
+    accent_fill: 0xEDC6BC,
+    hover_fill: 0xD4DBD1,
+    row_select: 0xCAD1C8,
+    warn: 0xB35C00,
+    signal: 0xD21E1E,
+    close_hover: 0xC42B1C,
+    popup: 0xF4FBF1,
+    field: 0xF3FBF0,
+    button: 0xDAE1D7,
+    selected: 0xEFCDC3,
+    checker: [0xE2E7E0, 0xE9EFE7],
+    bar: 0xE1E9DE,
+    pane: 0xEDF4EA,
+};
+pub const SAGE_RAISED: Theme = Theme { divider: 0xCFD7CC, track: 0xC6CDC4, field: 0xE5EBE2, ..SAGE };
+
+/// Pale lavender: Plum's light partner.
+pub const LILAC: Theme = Theme {
+    dark: false,
+    ink: 0x201729,
+    sidebar: 0xEAE3F4,
+    content: 0xF3EBFC,
+    stripe: 0xE1D9EA,
+    divider: 0xD4CCDD,
+    track: 0xCCC4D5,
+    text: 0x292330,
+    label: 0x544E5D,
+    placeholder: 0x615B6A,
+    icon: 0x5B5464,
+    accent: 0xD21E1E,
+    on_accent: 0xFFFFFF,
+    accent_fill: 0xEDC6BC,
+    hover_fill: 0xDDD6E7,
+    row_select: 0xD4CEDE,
+    warn: 0xB35C00,
+    signal: 0xD21E1E,
+    close_hover: 0xC42B1C,
+    popup: 0xFBF8FF,
+    field: 0xFAF7FE,
+    button: 0xE3DCED,
+    selected: 0xEFCDC3,
+    checker: [0xEAE4F0, 0xF0EBF7],
+    bar: 0xEAE3F4,
+    pane: 0xF6EFFF,
+};
+pub const LILAC_RAISED: Theme = Theme { divider: 0xDBD2E4, track: 0xD2CADB, field: 0xEBE9EF, ..LILAC };
+
+/// Pale pink.
+pub const BLOSSOM: Theme = Theme {
+    dark: false,
+    ink: 0x29151C,
+    sidebar: 0xF4E2E8,
+    content: 0xFCEAF0,
+    stripe: 0xEAD8DD,
+    divider: 0xDDCAD0,
+    track: 0xD5C2C8,
+    text: 0x2F2126,
+    label: 0x5C4B51,
+    placeholder: 0x6A585E,
+    icon: 0x635358,
+    accent: 0xD21E1E,
+    on_accent: 0xFFFFFF,
+    accent_fill: 0xEDC6BC,
+    hover_fill: 0xE7D5DA,
+    row_select: 0xDDCCD0,
+    warn: 0xB35C00,
+    signal: 0xD21E1E,
+    close_hover: 0xC42B1C,
+    popup: 0xFFF7FA,
+    field: 0xFFF6F9,
+    button: 0xEDDAE1,
+    selected: 0xEFCDC3,
+    checker: [0xF0E3E7, 0xF7E9EE],
+    bar: 0xF4E2E8,
+    pane: 0xFFEDF3,
+};
+pub const BLOSSOM_RAISED: Theme = Theme { divider: 0xE5D1D8, track: 0xDBC8CE, field: 0xF0E8EB, ..BLOSSOM };
+
 
 // --- Accents (VEIL's screenshot app's, worked out Looker's way) -------------------------------------------------------------
 
 /// An accent's own colours (VEIL's screenshot app's `HUES`): everything in a theme that follows the accent comes from these.
+#[derive(Clone, Copy)]
 struct Hue {
     /// In the dark themes: the accent, the stronger ink for washes (unused here: Looker's washes stay neutral),
     /// the brighter signal, and the text that goes on the accent.
@@ -462,10 +761,10 @@ fn derive(base: &Theme, id: ThemeId, a: Accent, h: &Hue) -> Theme {
     let solid = |c: u32| if h.exact { c } else { soften(c) };
     if t.dark {
         (t.accent, t.signal, t.on_accent) = (solid(h.dark[0]), solid(h.dark[2]), h.dark[3]);
-        // Darkroom's grey page is lighter than any other dark theme's: the accent comes up until it reads at 3:1 on it,
+        // On a page lighter than most dark themes' (Darkroom's, Slate's) the accent comes up until it reads at 3:1 on it,
         // or as far as white text on it allows.
         let least = (3.05 * (luminance(base.content) + 0.05) - 0.05).min(0.178);
-        if id == ThemeId::Darkroom && luminance(t.accent) < least {
+        if luminance(t.accent) < least {
             (t.accent, t.on_accent) = readable(relight(t.accent, least), true);
         }
     } else {
@@ -561,13 +860,18 @@ fn custom_themes(c: u32) -> &'static [[Theme; COUNT]; 4] {
 /// Every theme, plain, raised and over Acrylic (`glass_variant`), in `ThemeId` order, in `h`.
 fn build(a: Accent, h: &Hue) -> [[Theme; COUNT]; 4] {
     let bases = [
-        [BLACK, DARK, LIGHT, PAPER, DARKROOM, MIDNIGHT],
-        [BLACK_RAISED, DARK_RAISED, LIGHT_RAISED, PAPER_RAISED, DARKROOM_RAISED, MIDNIGHT_RAISED],
+        [BLACK, DARK, LIGHT, PAPER, DARKROOM, MIDNIGHT, PLUM, ULTRAVIOLET, LAGOON, SLATE, MIST, SAGE, LILAC, BLOSSOM],
+        [
+            BLACK_RAISED, DARK_RAISED, LIGHT_RAISED, PAPER_RAISED, DARKROOM_RAISED, MIDNIGHT_RAISED,
+            PLUM_RAISED, ULTRAVIOLET_RAISED, LAGOON_RAISED, SLATE_RAISED, MIST_RAISED, SAGE_RAISED, LILAC_RAISED, BLOSSOM_RAISED,
+        ],
     ];
     let [plain, raised]: [[Theme; COUNT]; 2] = bases.map(|row| {
         std::array::from_fn(|i| {
             let id = ThemeId::from_u8(i as u8);
-            let mut t = derive(&row[i], id, a, h);
+            // A tinted theme has its own accent where the others have Blue, the only one Looker offers.
+            let own = if a == Accent::Blue { id.own_hue() } else { None };
+            let mut t = derive(&row[i], id, a, own.as_ref().unwrap_or(h));
             // Darkroom's page stays the neutral grey it's for.
             let page = t.content;
             tint_neutrals(&mut t);
@@ -600,6 +904,13 @@ fn build(a: Accent, h: &Hue) -> [[Theme; COUNT]; 4] {
 /// How light the dark themes' background fills are over Acrylic, as a share of their luminance: the blur showing
 /// through lifts the whole window, so they start darker.
 const GLASS_DARKEN: f32 = 0.4;
+/// The tinted themes' share: at 0.4 the active window lost their colour to near black; at this it comes to about
+/// what the theme is without the backdrop.
+const GLASS_DARKEN_TINTED: f32 = 0.8;
+
+fn glass_darken(id: ThemeId) -> f32 {
+    if id.tinted() { GLASS_DARKEN_TINTED } else { GLASS_DARKEN }
+}
 
 /// `t` for drawing over Acrylic: in the dark themes the background fills (the page, cards, sidebar, strip, stripes and bars) darker by
 /// `GLASS_DARKEN`, at their hue; the light themes as they are.
@@ -616,7 +927,7 @@ pub fn pane_stripe() -> u32 {
 /// mixed onto them (the rows' hover and selection) is scaled by it too, or it reads light grey against them
 /// ("very glassy but also grey" while the window was active).
 pub fn glass_dim() -> f32 {
-    if (glass() || glass_inactive()) && t().dark { GLASS_DARKEN } else { 1.0 }
+    if (glass() || glass_inactive()) && t().dark { glass_darken(id()) } else { 1.0 }
 }
 
 /// A selected row's fill in a list without the keyboard (another pane's, an unfocused tab's): `ink` over the card.
@@ -634,7 +945,8 @@ pub fn unfocused_select() -> u32 {
 fn on_card(mix: impl Fn(&Theme, f32) -> u32) -> u32 {
     let t = t();
     if glass() || glass_inactive() || !t.dark {
-        return mix(&t, glass_dim());
+        // `GLASS_DARKEN` in the tinted themes too: it's how far the fill lifts, not how dark the card is.
+        return mix(&t, if t.dark { GLASS_DARKEN } else { 1.0 });
     }
     through_glass(mix(&themes(accent())[2][id() as usize], GLASS_DARKEN))
 }
@@ -730,7 +1042,7 @@ fn glass_variant(t: &Theme, id: ThemeId) -> Theme {
         // Darkroom's page keeps its grey: darkened, it would be Black's.
         let page = g.content;
         for c in [&mut g.content, &mut g.sidebar, &mut g.stripe, &mut g.pane, &mut g.bar] {
-            *c = relight(*c, luminance(*c) * GLASS_DARKEN);
+            *c = relight(*c, luminance(*c) * glass_darken(id));
         }
         if id == ThemeId::Darkroom {
             g.content = page;

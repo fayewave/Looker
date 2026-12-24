@@ -1998,7 +1998,8 @@ impl App {
         let (side, viewer) = (code & !CHIPS_VIEWER, code & CHIPS_VIEWER != 0);
         // A small picture of the window in the theme (the settings redesign, stage 4, 2026-12-15; square tiles
         // of its colour before): two lines of text at the top left, its name at the bottom left in its own text colour
-        // (no sidebar strip). Up to 124 DIPs wide, smaller (to 90) so a side's tiles fit one line, wrapping past that.
+        // (no sidebar strip). Up to 124 DIPs wide, smaller (to 90) so a side's tiles fit one line; past that
+        // they wrap, as many to a line as fit and as wide as fills it.
         const GAP: f32 = 10.0;
         let tiles: Vec<(usize, ThemeId)> = ThemeId::PICKER
             .into_iter()
@@ -2006,10 +2007,9 @@ impl App {
             .filter(|(_, id)| !((side == CHIPS_DARK && !id.theme().dark) || (side == CHIPS_LIGHT && id.theme().dark)))
             .collect();
         let inner_w = rows.w - ROW_CARD_PAD * 2.0;
-        let n = tiles.len().max(1) as f32;
-        let w = ((inner_w - GAP * (n - 1.0)) / n).floor().clamp(90.0, 124.0);
+        let per = (((inner_w + GAP) / (90.0 + GAP)).floor() as usize).min(tiles.len()).max(1);
+        let w = ((inner_w - GAP * (per as f32 - 1.0)) / per as f32).floor().clamp(90.0, 124.0);
         let th = (w * 0.68).round();
-        let per = (((inner_w + GAP) / (w + GAP)).floor() as usize).max(1);
         let lines = tiles.len().div_ceil(per).max(1);
         // In a search the tiles are found by the themes' names, under a label saying which windows they're for (the
         // headings that say it are left out of a search's results).
@@ -2020,7 +2020,7 @@ impl App {
             _ => format!("{which} {}", label.to_lowercase().replacen("windows", "Windows", 1)),
         };
         let label = label.as_str();
-        rows.keys("theme dark light midnight grey gray darkroom paper colours");
+        rows.keys("theme dark light midnight grey gray darkroom paper plum ultraviolet lagoon slate mist sage lilac blossom purple violet blue teal green pink colours colors");
         let r = rows.row_with(g, label, "", lines as f32 * (th + GAP) - GAP);
         self.revert_theme(g, if label.is_empty() { head } else { r }, label.is_empty(), code, open);
         let (s, vt) = (&self.settings, &self.settings.viewer_theme);
@@ -2055,7 +2055,8 @@ impl App {
             let bar = theme::mix(own.content, own.text, if own.dark { 0.2 } else { 0.14 });
             let bx = c.left + 10.0;
             g.fill_round(rect(bx, inner.top + 12.0, (w * 0.48).round(), 6.0), 3.0, bar);
-            g.fill_round(rect(bx, inner.top + 24.0, (w * 0.34).round(), 6.0), 3.0, bar);
+            // The second in the accent of a theme with its own.
+            g.fill_round(rect(bx, inner.top + 24.0, (w * 0.34).round(), 6.0), 3.0, if id.tinted() { rgb(own.accent) } else { bar });
             // Hovered: a wash of the theme's own text colour over the tile, so it shows on dark and light tiles alike.
             if st.hover > 0.0 {
                 g.fill_round(inner, radius, gfx::rgba(own.text, 0.1 * st.hover));
