@@ -716,14 +716,6 @@ impl ColKind {
         [ColKind::Name, ColKind::Modified, ColKind::Size, ColKind::Type].into_iter().map(|c| (c, c.default_width())).collect()
     }
 
-    /// The Status column put in where File Explorer has it, after the name.
-    pub fn add_status(cols: &mut Vec<(ColKind, f32)>) {
-        if cols.iter().all(|(c, _)| *c != ColKind::Status) {
-            let at = cols.iter().position(|(c, _)| *c == ColKind::Name).map_or(0, |i| i + 1);
-            cols.insert(at, (ColKind::Status, ColKind::Status.default_width()));
-        }
-    }
-
     /// "name:0,modified:132,…" for the settings file.
     pub fn format(cols: &[(ColKind, f32)]) -> String {
         cols.iter().map(|(c, w)| format!("{}:{}", c.key(), w.round())).collect::<Vec<_>>().join(",")

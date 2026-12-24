@@ -2585,10 +2585,6 @@ impl App {
             let at = v.columns.iter().position(|(c, _)| *c == ColKind::Modified).map_or(v.columns.len(), |i| i + 1);
             v.columns.insert(at, (ColKind::Parent, 200.0));
         }
-        // A cloud folder's items say whether they're on this PC, as in File Explorer.
-        if self.settings.cloud_status && matches!(place, Place::Folder(p) if crate::syncstatus::synced(p)) {
-            ColKind::add_status(&mut v.columns);
-        }
         v
     }
 
@@ -3092,12 +3088,6 @@ impl App {
             Some(p) => self.look_to_keep(&p),
             None => self.explorer.look.clone(),
         };
-        // A cloud folder's Status column goes for the cloud folders, not for every folder.
-        let mut v = v;
-        if matches!(self.view_place(), Some(Place::Folder(p)) if crate::syncstatus::synced(&p)) {
-            self.settings.cloud_status = v.columns.iter().any(|(c, _)| *c == ColKind::Status);
-            v.columns.retain(|(c, _)| *c != ColKind::Status);
-        }
         self.settings.set_default_view(&v);
         self.settings.views.clear();
         settings::save(&self.settings);
@@ -5006,9 +4996,6 @@ impl App {
 
     pub(super) fn col_restore(&mut self) {
         self.explorer.look.columns = ColKind::defaults();
-        if matches!(&self.explorer.place, Some(Place::Folder(p)) if crate::syncstatus::synced(p)) {
-            ColKind::add_status(&mut self.explorer.look.columns);
-        }
         self.animate_columns();
         if self.explorer.look.xsort.take().is_some() {
             self.explorer.resort(self.explorer.look.sort, self.explorer.look.group);

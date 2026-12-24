@@ -292,8 +292,6 @@ pub struct Settings {
     pub folder_size_drives: crate::foldersize::Drives,
     /// Every other row of the file list a little lighter or darker.
     pub explorer_stripes: bool,
-    /// Folders a cloud app syncs show the Status column unless their own view says otherwise.
-    pub cloud_status: bool,
     /// A cloud item's status icon beside its name, where there's no Status column.
     pub cloud_icons: bool,
     /// The same in the sidebar.
@@ -740,7 +738,7 @@ impl Backdrop {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, dblclick_photo_fullscreen: false, dblclick_video_zoom: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, viewer_theme: ViewerTheme::default(), bars_opaque: false, title_wordmark: false, title_bar: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_fill: false, page_map: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), history_len: HISTORY_LEN, explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, preview_w: PREVIEW_W, inspector_side: InspectorSide::Auto, panels2: Panels { side: InspectorSide::Auto, preview_h: PREVIEW_H, preview_w: PREVIEW_W, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, fly_width: FLY_WIDTH, explorer_subfolders: false, explorer_hidden: false, explorer_status_bar: true, explorer_folder_sizes: true, folder_size_drives: crate::foldersize::Drives::DEFAULT, explorer_stripes: true, cloud_status: true, cloud_icons: true, sidebar_stripes: false, sidebar_drive_space: true, histogram_folded: false, status_open: false, palette_width: 0.0, palette_height: 0.0, menu_height: 0.0, popup_height: 0.0, taskbar_folder_icon: true, shell_menu_items: true, spring_folders: true, enter_searches: true, space_previews: true, welcome_seen: 0, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_group_by: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, explorer_view_layout: crate::explorer::Layout::List, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), tag_orders: Default::default(), cloud_order: Vec::new(), places_order: Vec::new(), storage_order: Vec::new(), network_order: Vec::new(), sidebar_hidden: Vec::new(), sidebar_added: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: true, date_pad: true, date_align: true, date_24h: false, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, wheel_volume: WHEEL_VOLUME, scroll_mouse: 100, scroll_touchpad: 100, audio_graph: false, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, subtitle_style_default: 0, rename_presets: crate::renamer::presets(), rename_preset: 0, rename_last: None, rename_window: None, text_size: TEXT_SIZE, ui_scale: 1.0, spacing: 1.0, click_hides_ui: true, click_hides_inspector: false, viewer_path_title: false, viewer_one_window: false, clean_hides_captions: false, start_at: StartAt::Last, start_folder: None, restore_tabs: true, confirm_recycle: true, keybinds: Vec::new(), open_with: crate::filetypes::Choices::default(), viewer: ViewerSide::default() }
+        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, dblclick_photo_fullscreen: false, dblclick_video_zoom: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, viewer_theme: ViewerTheme::default(), bars_opaque: false, title_wordmark: false, title_bar: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_fill: false, page_map: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), history_len: HISTORY_LEN, explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, preview_w: PREVIEW_W, inspector_side: InspectorSide::Auto, panels2: Panels { side: InspectorSide::Auto, preview_h: PREVIEW_H, preview_w: PREVIEW_W, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, fly_width: FLY_WIDTH, explorer_subfolders: false, explorer_hidden: false, explorer_status_bar: true, explorer_folder_sizes: true, folder_size_drives: crate::foldersize::Drives::DEFAULT, explorer_stripes: true, cloud_icons: true, sidebar_stripes: false, sidebar_drive_space: true, histogram_folded: false, status_open: false, palette_width: 0.0, palette_height: 0.0, menu_height: 0.0, popup_height: 0.0, taskbar_folder_icon: true, shell_menu_items: true, spring_folders: true, enter_searches: true, space_previews: true, welcome_seen: 0, search_index: true, explorer_height: 1, explorer_xsort: None, explorer_group_by: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, explorer_view_layout: crate::explorer::Layout::List, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), tag_orders: Default::default(), cloud_order: Vec::new(), places_order: Vec::new(), storage_order: Vec::new(), network_order: Vec::new(), sidebar_hidden: Vec::new(), sidebar_added: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: true, date_pad: true, date_align: true, date_24h: false, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, wheel_volume: WHEEL_VOLUME, scroll_mouse: 100, scroll_touchpad: 100, audio_graph: false, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, subtitle_style_default: 0, rename_presets: crate::renamer::presets(), rename_preset: 0, rename_last: None, rename_window: None, text_size: TEXT_SIZE, ui_scale: 1.0, spacing: 1.0, click_hides_ui: true, click_hides_inspector: false, viewer_path_title: false, viewer_one_window: false, clean_hides_captions: false, start_at: StartAt::Last, start_folder: None, restore_tabs: true, confirm_recycle: true, keybinds: Vec::new(), open_with: crate::filetypes::Choices::default(), viewer: ViewerSide::default() }
     }
 }
 
@@ -943,8 +941,8 @@ pub fn parse(text: &str) -> Settings {
     let mut panels2_read = false;
     // A file from before viewer windows had their own sidebar: theirs starts as the explorer windows'.
     let mut viewer_sidebar_read = false;
-    // A file from before the Status column: cloud folders' own views get it too.
-    let mut status_col_read = false;
+    // A file from 4.0.59.0 to 4.0.62.0, which put the Status column in cloud folders by themselves.
+    let mut status_col_auto = false;
     for line in text.lines() {
         let Some((k, v)) = line.split_once('=') else { continue };
         let v = v.trim();
@@ -1131,10 +1129,8 @@ pub fn parse(text: &str) -> Settings {
             "folder_sizes_network" => s.folder_size_drives.network = v == "1",
             "explorer_stripes" => s.explorer_stripes = v != "0",
             "cloud_icons" => s.cloud_icons = v != "0",
-            "cloud_status" => {
-                s.cloud_status = v != "0";
-                status_col_read = true;
-            }
+            // (No longer written, so this happens once.)
+            "cloud_status" => status_col_auto = true,
             // (Its own key since 4.0.33.0: 4.0.32.0 saved it on, its default then, for everyone.)
             "sidebar_row_stripes" => s.sidebar_stripes = v != "0",
             "sidebar_drive_space" => s.sidebar_drive_space = v != "0",
@@ -1267,9 +1263,9 @@ pub fn parse(text: &str) -> Settings {
     // read and written, for the viewer's settings).
     let _ = accent_v;
     s.accent = crate::theme::Accent::DEFAULT;
-    if !status_col_read {
+    if status_col_auto {
         for v in s.views.iter_mut().filter(|v| crate::syncstatus::synced(&v.path)) {
-            crate::explorer::ColKind::add_status(&mut v.view.columns);
+            v.view.columns.retain(|(c, _)| *c != crate::explorer::ColKind::Status);
         }
     }
     if !panels2_read {
@@ -1468,7 +1464,6 @@ pub fn format(s: &Settings) -> String {
     out.push_str(&format!("folder_sizes_hdds={}\n", s.folder_size_drives.hdd as i32));
     out.push_str(&format!("folder_sizes_network={}\n", s.folder_size_drives.network as i32));
     out.push_str(&format!("explorer_stripes={}\n", s.explorer_stripes as i32));
-    out.push_str(&format!("cloud_status={}\n", s.cloud_status as i32));
     out.push_str(&format!("cloud_icons={}\n", s.cloud_icons as i32));
     out.push_str(&format!("sidebar_row_stripes={}\n", s.sidebar_stripes as i32));
     out.push_str(&format!("sidebar_drive_space={}\n", s.sidebar_drive_space as i32));
@@ -2024,7 +2019,6 @@ accent_custom=123456
             explorer_folder_sizes: false,
             folder_size_drives: crate::foldersize::Drives { ssd: false, hdd: true, network: true },
             explorer_stripes: false,
-            cloud_status: false,
             cloud_icons: false,
             sidebar_stripes: true,
             sidebar_drive_space: false,
