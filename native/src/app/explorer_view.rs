@@ -282,18 +282,17 @@ pub(super) fn draw_sync_status(g: &Gfx, r: D2D_RECT_F, s: crate::syncstatus::Sho
     draw_sync_icon(g, r, s.status, alpha * k);
 }
 
-/// A status's icon, in the middle of `r`: File Explorer's meanings in Looker's icons: a cloud, a tick, and a brighter tick for an item always
-/// kept here.
+/// A status's icon, in the middle of `r`: File Explorer's meanings (a cloud, a tick, a solid tick) in Looker's icons.
 fn draw_sync_icon(g: &Gfx, r: D2D_RECT_F, s: crate::syncstatus::Status, alpha: f32) {
     use crate::syncstatus::Status;
     let t = theme::t();
-    let (green, dark_green, blue, red, amber) = if t.dark { (0x4CC38A, 0x2B7A55, 0x6CB2FF, 0xFF6B6B, 0xF2C94C) } else { (0x1E8E5A, 0x11573A, 0x1F6FD0, 0xC93636, 0xA87400) };
+    let (green, blue, red, amber) = if t.dark { (0x4CC38A, 0x6CB2FF, 0xFF6B6B, 0xF2C94C) } else { (0x1E8E5A, 0x1F6FD0, 0xC93636, 0xA87400) };
     let (glyph, colour) = match s {
         Status::Error => (0xF823, red),
         Status::Warning => (0xF824, amber),
         Status::Syncing | Status::Pending => (0xE72C, blue),
         Status::Online => (0xE753, blue),
-        Status::Local => (0xF822, dark_green),
+        Status::Local => (0xF821, green),
         Status::Excluded => (0xF81E, t.placeholder),
         Status::Loading => return,
         Status::Kept => (0xF822, green),

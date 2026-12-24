@@ -151,7 +151,8 @@ F811	tabler:cloud-download	l	A file being downloaded from the cloud
 F81D	glasses	l	The Inspector
 F81E	tabler:cloud-off	l	A cloud item the sync app leaves alone
 F820	circle	l	A cloud item whose status is being read
-F822	status:circle-check	l	A cloud item that's on this PC, or always kept on it
+F821	status:circle-check-line	l	A cloud item that's on this PC
+F822	status:circle-check	l	A cloud item always kept on this PC
 F823	status:circle-x	l	A cloud item with a sync error
 F824	status:triangle-alert	l	A cloud item with a sync warning
 svg	image	l	The welcome's

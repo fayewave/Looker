@@ -114,10 +114,13 @@ def outline(markup, filled, line):
 
 
 def solid(icon, line):
-    """A status icon (status.json) as shapes: its shape filled in with the mark cut out of it."""
+    """A status icon (status.json) as shapes: its shape filled in with the mark cut out of it, or the mark in its ring."""
     mark = pathops.Path()
     outline(icon["mark"], False, icon["line"])(mark.getPen())
     mark.simplify()
+    if not icon["solid"]:
+        outline(icon["ring"], False, icon["ring_line"])(mark.getPen())
+        return mark.draw
     shape = pathops.Path()
     outline(icon["solid"], True, line)(shape.getPen())
     return pathops.op(shape, mark, pathops.PathOp.DIFFERENCE).draw
@@ -217,8 +220,8 @@ def check(rows, icons, built):
                    f'stroke-linejoin="round">{icons[name]}</svg>')
             if isinstance(icons[name], dict):
                 i = icons[name]
-                cut = f'<g fill="none" stroke-width="{i["line"]}" stroke="#000">{i["mark"]}</g>'
-                body = f'<mask id="m" maskUnits="userSpaceOnUse" x="-9" y="-9" width="42" height="42"><rect x="-9" y="-9" width="42" height="42" fill="#fff" stroke="none"/>{cut}</mask><g fill="#fff" mask="url(#m)">{i["solid"]}</g>'
+                cut = f'<g fill="none" stroke-width="{i["line"]}" stroke="{"#000" if i["solid"] else "#fff"}">{i["mark"]}</g>'
+                body = f'<mask id="m" maskUnits="userSpaceOnUse" x="-9" y="-9" width="42" height="42"><rect x="-9" y="-9" width="42" height="42" fill="#fff" stroke="none"/>{cut}</mask><g fill="#fff" mask="url(#m)">{i["solid"]}</g>' if i["solid"] else cut + f'<g fill="none" stroke-width="{i["ring_line"]}">{i["ring"]}</g>'
                 svg = svg.replace(f"{icons[name]}</svg>", f"{body}</svg>")
             real = Image.open(io.BytesIO(bytes(resvg_py.svg_to_bytes(svg_string=svg)))).convert("RGBA").getchannel("A")
             worst.append((ImageStat.Stat(ImageChops.difference(mine, real)).mean[0] / 255, f"{code:04X} {name} at {size}"))
