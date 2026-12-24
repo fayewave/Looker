@@ -51,8 +51,8 @@ impl App {
         rows.heading(g, "Theme");
         self.theme_row(g, rows, false, open);
         self.theme_row(g, rows, true, open);
-        rows.keys("theme dark mode light mode follow system");
-        self.switch_setting(g, rows, "Match Windows", "", Setting::ThemeFollow, self.settings.themes_follow(), open);
+        rows.keys("theme dark mode light mode follow system match windows");
+        self.switch_setting(g, rows, "Sync with Windows theme", "", Setting::ThemeFollow, self.settings.themes_follow(), open);
 
         rows.heading(g, "Size");
         rows.keys("font bigger smaller larger zoom scale");

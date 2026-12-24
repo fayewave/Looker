@@ -31,7 +31,7 @@ const CARD_MAX_W: f32 = 1000.0;
 const CARD_MAX_H: f32 = 900.0;
 const CARD_SHARE_W: f32 = 0.72;
 const CARD_SHARE_H: f32 = 0.85;
-/// Which theme a chip picks (its `Hit::ThemeChip` code's high bits): the one in use, or with Match Windows on, the
+/// Which theme a chip picks (its `Hit::ThemeChip` code's high bits): the one in use, or with Sync with Windows theme on, the
 /// one for when Windows is dark or light.
 pub(super) const CHIPS_ANY: u8 = 0x00;
 pub(super) const CHIPS_DARK: u8 = 0x10;
@@ -76,7 +76,7 @@ pub(super) enum Setting {
     Checkerboard,
     CheckerboardVideo,
     Backdrop,
-    /// Match Windows: both kinds of window's themes.
+    /// Sync with Windows theme: both kinds of window's themes.
     ThemeFollow,
     VideoLoop,
     VideoMuted,
@@ -736,12 +736,14 @@ impl Rows {
 
 impl App {
     /// Rows down a settings pane from (`x`, `y`), `w` wide, their cards lit by the pointer as they were last drawn
-    /// (anywhere over a card, its controls too; not while a menu is open or outside `view`).
+    /// (anywhere over a card, its controls too; not outside `view`, nor while a menu, the theme list, the colour picker or a
+    /// dialog is over them).
     pub(super) fn settings_rows(&mut self, x: f32, w: f32, y: f32, view: D2D_RECT_F, open: bool) -> Rows {
         let (mx, my) = self.mouse;
         let inside = |r: &D2D_RECT_F| mx >= r.left && mx < r.right && my >= r.top && my < r.bottom;
         let cards = self.page.as_ref().map(|p| p.cards.clone()).unwrap_or_default();
-        let over = if open && self.menu.is_none() && inside(&view) { cards.iter().position(inside) } else { None };
+        let covered = self.menu.is_some() || self.dialog.is_some() || self.theme_list_live() || self.picker_live();
+        let over = if open && !covered && inside(&view) { cards.iter().position(inside) } else { None };
         let lit = (0..cards.len().min(1024)).map(|i| self.fades.hover(Hit::SettingCard(i as u16), over == Some(i))).collect();
         let k = crate::gfx::ts().max(1.0);
         let names = if w >= NAMES_LEAST * k { (NAMES_W * k).round() } else { 0.0 };
@@ -1505,7 +1507,7 @@ impl App {
 
     fn draw_page_sidebar(&mut self, g: &Gfx, side: D2D_RECT_F, open: bool) {
         let t = theme::raised();
-        g.text(&wide("Settings"), &g.fonts.page_title, rect(side.left + 22.0, side.top + HEAD_TOP, SIDEBAR_W - 34.0, HEAD_H), rgb(t.text), Align::Left);
+        g.text(&wide("Settings"), &g.fonts.section_title, rect(side.left + 22.0, side.top + HEAD_TOP, SIDEBAR_W - 34.0, HEAD_H), rgb(t.text), Align::Left);
         // The search box under the title (the settings redesign, stage 3): a well with the magnifier
         // in it, the accent ring while it has the keys, a clear button once it has words.
         {

@@ -2383,7 +2383,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
         )
         .ok()?;
         let mut settings = settings;
-        settings.follow_windows(); // Match Windows: the dark or light pick, as Windows is now
+        settings.follow_windows(); // Sync with Windows theme: the dark or light pick, as Windows is now
         theme::set_accent(settings.accent);
         theme::set_custom(settings.accent_custom);
         // A batch rename window is its explorer window's: the main theme.

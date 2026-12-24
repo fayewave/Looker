@@ -202,7 +202,7 @@ pub struct Settings {
     /// The theme in use: Black (default), Dark, Paper or Light (theme.rs). While `theme_follow`, whichever of
     /// `theme_dark` and `theme_light` matches Windows' app mode (`follow_windows`).
     pub theme: crate::theme::ThemeId,
-    /// Match Windows: dark or light as Windows' app mode is, in the themes picked for each (VEIL's screenshot app's).
+    /// Sync with Windows theme: dark or light as Windows' app mode is, in the themes picked for each (VEIL's screenshot app's).
     pub theme_follow: bool,
     pub theme_dark: crate::theme::ThemeId,
     pub theme_light: crate::theme::ThemeId,
