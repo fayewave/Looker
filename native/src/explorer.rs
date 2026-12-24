@@ -1578,6 +1578,40 @@ impl History {
     }
 }
 
+/// Renames done together, in an order in which each can be followed on its own: one whose new name is another's old
+/// one (names shifting along) comes after that other, and names going round in a circle go through one nothing has.
+pub fn in_order(pairs: &[(PathBuf, PathBuf)]) -> Vec<(PathBuf, PathBuf)> {
+    let by_old: HashMap<String, usize> = pairs.iter().enumerate().map(|(i, (f, _))| (norm(f), i)).collect();
+    let mut seen = vec![false; pairs.len()];
+    let mut out = Vec::with_capacity(pairs.len());
+    for first in 0..pairs.len() {
+        if seen[first] {
+            continue;
+        }
+        seen[first] = true;
+        let mut chain = vec![first];
+        let mut circle = false;
+        while let Some(&next) = by_old.get(&norm(&pairs[*chain.last().unwrap()].1)) {
+            if seen[next] {
+                circle = next == first && chain.len() > 1;
+                break;
+            }
+            seen[next] = true;
+            chain.push(next);
+        }
+        if circle {
+            let (from, to) = &pairs[first];
+            let aside = from.with_file_name(".looker-rename-aside");
+            out.push((from.clone(), aside.clone()));
+            out.extend(chain[1..].iter().rev().map(|&i| pairs[i].clone()));
+            out.push((aside, to.clone()));
+        } else {
+            out.extend(chain.iter().rev().map(|&i| pairs[i].clone()));
+        }
+    }
+    out
+}
+
 /// `p` with its `from` prefix swapped for `to`, when `p` is `from` or under it.
 pub fn rebase(p: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
     if !within(p, from) {

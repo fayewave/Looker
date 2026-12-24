@@ -38,6 +38,8 @@ struct Stash {
     encoding: usize,
     eol: usize,
     caret: usize,
+    /// The file the edits were made on (`TextView::edited_from`); None in a session an older version wrote.
+    disk: Option<(u64, u64)>,
 }
 
 impl Stash {
@@ -60,6 +62,9 @@ impl Stash {
             d.eol = *e;
         }
         d.set_caret(self.caret);
+        if let Some(stamp) = self.disk {
+            d.set_edited_from(stamp);
+        }
         d
     }
 }
@@ -78,7 +83,8 @@ fn with_stash<R>(f: impl FnOnce(&mut Vec<Stash>) -> R) -> R {
     f(s.get_or_insert_with(|| session_dir().map(|d| read_stash(&d)).unwrap_or_default()))
 }
 
-/// `session.txt`: a `tab=` line per document (path, untitled, buffer file, encoding, line endings, caret). Older
+/// `session.txt`: a `tab=` line per document (path, untitled, buffer file, encoding, line endings, caret, and the
+/// file's write time and length when the edits were made). Older
 /// versions listed tabs without edits too (no buffer): skipped.
 fn read_stash(dir: &Path) -> Vec<Stash> {
     let Ok(s) = std::fs::read_to_string(dir.join("session.txt")) else { return Vec::new() };
@@ -102,6 +108,7 @@ fn read_stash(dir: &Path) -> Vec<Stash> {
             encoding: f[3].parse().unwrap_or(0),
             eol: f[4].parse().unwrap_or(0),
             caret: f[5].parse().unwrap_or(0),
+            disk: f.get(6).zip(f.get(7)).and_then(|(t, n)| Some((t.parse().ok()?, n.parse().ok()?))),
         });
     }
     out
@@ -113,17 +120,34 @@ fn write_stash(dir: &Path, all: &[Stash], seq: u64) {
         return;
     }
     *written = seq;
+    write_stash_files(dir, all);
+}
+
+/// Each buffer whole beside its last copy, then in its place, and the list of them last: what can't be written (a full
+/// disk) leaves the copy before it.
+fn write_stash_files(dir: &Path, all: &[Stash]) {
+    let put = |name: &str, bytes: &[u8]| -> bool {
+        let tmp = dir.join(format!("{name}.tmp"));
+        let ok = std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, dir.join(name)).is_ok();
+        if !ok {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        ok
+    };
     let _ = std::fs::create_dir_all(dir);
     let mut out = String::new();
     let mut keep = Vec::new();
     for s in all {
         let name = format!("buffer-{}.txt", s.id);
-        if std::fs::write(dir.join(&name), String::from_utf16_lossy(&s.text)).is_ok() {
-            out.push_str(&format!("tab={}\t{}\t{name}\t{}\t{}\t{}\n", s.path.display(), s.untitled, s.encoding, s.eol, s.caret));
+        if put(&name, String::from_utf16_lossy(&s.text).as_bytes()) || dir.join(&name).is_file() {
+            let stamp = s.disk.map(|(t, n)| format!("\t{t}\t{n}")).unwrap_or_default();
+            out.push_str(&format!("tab={}\t{}\t{name}\t{}\t{}\t{}{stamp}\n", s.path.display(), s.untitled, s.encoding, s.eol, s.caret));
             keep.push(name);
         }
     }
-    let _ = std::fs::write(dir.join("session.txt"), out);
+    if !put("session.txt", out.as_bytes()) {
+        return; // the list as it was still names the old buffers
+    }
     // Buffers no document names any more.
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
@@ -335,6 +359,7 @@ impl App {
                 encoding: Encoding::ALL.iter().position(|e| *e == d.encoding).unwrap_or(0),
                 eol: Eol::ALL.iter().position(|e| *e == d.eol).unwrap_or(0),
                 caret: d.edit_caret(),
+                disk: Some(d.edited_from()),
             })
             .collect();
         // (Numbered while the stash is held, so a later number always has the later contents.)
@@ -584,7 +609,7 @@ impl App {
                 e.extend([
                     Entry::Separator,
                     item(TextAct::Save, 0xE74E, "Save", accel(Cmd::Save), !ro),
-                    item(TextAct::SaveAs, 0xE792, "Save as", accel(Cmd::SaveAs), true),
+                    item(TextAct::SaveAs, 0xE792, "Save as", accel(Cmd::SaveAs), !ro),
                     item(TextAct::SaveAll, 0xEA35, "Save all", accel(Cmd::SaveAll), !unsaved.is_empty() || (tv.dirty() && !ro)),
                     Entry::Separator,
                     item(TextAct::PageSetup, 0xE7C3, "Page setup", None, true),
@@ -699,7 +724,7 @@ mod tests {
     use super::*;
 
     fn stash(id: u64, path: &str, untitled: u32, text: &str) -> Stash {
-        Stash { owner: 7, id, path: path.into(), untitled, text: Arc::new(text.encode_utf16().collect()), encoding: 1, eol: 0, caret: 3 }
+        Stash { owner: 7, id, path: path.into(), untitled, text: Arc::new(text.encode_utf16().collect()), encoding: 1, eol: 0, caret: 3, disk: None }
     }
 
     #[test]
@@ -718,5 +743,42 @@ mod tests {
         assert_eq!(read_stash(&dir).len(), 1);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn font() -> FontSpec {
+        FontSpec { family: "Consolas".into(), weight: 400, italic: false, px: 14.0 }
+    }
+
+    /// Edits kept over a restart, the file changed by something else meanwhile: Ctrl+S warns first.
+    #[test]
+    fn kept_edits_know_the_file_changed() {
+        let dir = std::env::temp_dir().join(format!("looker-stash-disk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("notes.txt");
+        std::fs::write(&file, "old").unwrap();
+        let mut s = stash(903, &file.display().to_string(), 0, "my edits");
+        s.disk = Some(TextView::open(file.clone(), 1, &font()).edited_from());
+        write_stash_files(&dir, &[s]);
+        assert!(!read_stash(&dir)[0].open(1, &font()).disk_changed);
+        std::fs::write(&file, "changed elsewhere").unwrap();
+        let back = read_stash(&dir)[0].open(1, &font());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(back.disk_changed);
+    }
+
+    /// A buffer that can't be written now (a full disk) keeps its last good copy, and its line.
+    #[test]
+    fn a_failed_write_keeps_the_last_copy() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("looker-stash-full-{}", std::process::id()));
+        write_stash_files(&dir, &[stash(904, "", 1, "first")]);
+        // Shared for reading only: writing it fails, as on a full disk.
+        let hold = std::fs::OpenOptions::new().read(true).share_mode(1).open(dir.join("buffer-904.txt")).unwrap();
+        write_stash_files(&dir, &[stash(904, "", 1, "first and more")]);
+        drop(hold);
+        let back = read_stash(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(back.len(), 1);
+        assert_eq!(String::from_utf16_lossy(&back[0].text), "first");
     }
 }

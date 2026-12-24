@@ -17,7 +17,7 @@ use windows::Storage::Streams::FileRandomAccessStream;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory2, IWICImagingFactory};
-use windows::Win32::Storage::FileSystem::{REPLACE_FILE_FLAGS, ReplaceFileW};
+use windows::Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW, REPLACE_FILE_FLAGS, ReplaceFileW};
 use windows::Win32::System::Com::{
     CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, COINIT_MULTITHREADED, CoCreateInstance,
     CoInitializeEx,
@@ -50,7 +50,8 @@ pub enum Done {
     /// clipboard, just without a bitmap).
     Copied { path: PathBuf, image: Option<Image> },
     /// The explorer's rename (inline), so it can be undone.
-    RenamedItem { from: PathBuf, to: Result<PathBuf, String>, origin: Origin },
+    /// `want`: the name an undo or redo was after, so one that failed can be tried again.
+    RenamedItem { from: PathBuf, to: Result<PathBuf, String>, want: Option<PathBuf>, origin: Origin },
     /// The explorer's moves and copies (drag and drop, paste), and their undos.
     Transferred(Transfer),
     /// The explorer's delete of a selection: each path and whether it went. `undo`: these were what a copy (or
@@ -58,7 +59,7 @@ pub enum Done {
     RecycledMany { paths: Vec<(PathBuf, bool)>, undo: Option<(Vec<(PathBuf, PathBuf)>, Origin, bool)> },
     /// "New folder", and its undo (`removed`).
     /// A new folder, or (`file`) a new empty file (the command row's New ▸ Text document).
-    NewFolder { path: Result<PathBuf, String>, origin: Origin, file: bool },
+    NewFolder { path: Result<PathBuf, String>, want: Option<PathBuf>, origin: Origin, file: bool },
     FolderRemoved { path: PathBuf, ok: bool, origin: Origin, file: bool },
     /// Which tagged paths are folders, for the sidebar (`App::read_tagged`).
     TaggedFolders(std::collections::HashSet<String>),
@@ -70,7 +71,8 @@ pub enum Done {
     /// Archives extracted from the explorer's menu (app/extract.rs).
     Extracted(crate::app::ExtractResult),
     /// Rename with several picked (app/batchrename.rs), and its undo: the renames done and those that failed.
-    RenamedMany { pairs: Vec<(PathBuf, PathBuf)>, failed: Vec<(PathBuf, String)>, origin: Origin },
+    /// `left`: those an undo or redo couldn't do but could another time.
+    RenamedMany { pairs: Vec<(PathBuf, PathBuf)>, failed: Vec<(PathBuf, String)>, left: Vec<(PathBuf, PathBuf)>, origin: Origin },
     /// Compress to: the archive written (or why not) and how many files went in (app/extract.rs).
     Compressed { dest: PathBuf, result: Result<usize, String> },
     /// Convert to: the files written, the pictures that couldn't be converted and why, whether it was stopped.
@@ -126,22 +128,68 @@ fn err(e: windows::core::Error) -> String {
 
 // --- Renaming many ----------------------------------------------------------------------------------
 
-/// Renames each `(from, to)` (same folder, new names checked already). When a new name is another's old one (a
-/// swap, or names shifting along), everything goes through a temporary name first so none is in the way. Returns
-/// the pairs done and those that failed (a failure part way leaves the others done, each pair on its own).
-pub fn rename_many(pairs: &[(PathBuf, PathBuf)]) -> (Vec<(PathBuf, PathBuf)>, Vec<(PathBuf, String)>) {
+/// Renames `from` to `to` unless something else has that name (`std::fs::rename` replaces it). A change of case only
+/// is a rename like any other.
+fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain(Some(0)).collect() };
+    let (f, t) = (wide(from), wide(to));
+    // The error is Win32's own number, for the caller's message (and `ErrorKind::AlreadyExists`).
+    unsafe { MoveFileExW(PCWSTR(f.as_ptr()), PCWSTR(t.as_ptr()), MOVE_FILE_FLAGS(0)) }.map_err(|e| {
+        let code = e.code().0 as u32;
+        if code >> 16 == 0x8007 { std::io::Error::from_raw_os_error((code & 0xFFFF) as i32) } else { std::io::Error::other(e.message()) }
+    })
+}
+
+fn taken(to: &Path) -> String {
+    format!("There's already something called \u{201C}{}\u{201D}", crate::explorer::folder_name(to))
+}
+
+fn why_not(e: std::io::Error, to: &Path) -> String {
+    if e.kind() == std::io::ErrorKind::AlreadyExists { taken(to) } else { e.to_string() }
+}
+
+/// The pairs of an undo or redo worth trying again: the item is still there and nothing else has the name it's to
+/// get. (One that can never work would block everything before it on the undo list.)
+pub fn could_retry(pairs: &[(PathBuf, PathBuf)]) -> Vec<(PathBuf, PathBuf)> {
+    pairs
+        .iter()
+        .filter(|(f, t)| std::fs::symlink_metadata(f).is_ok() && (crate::explorer::same_path(f, t) || std::fs::symlink_metadata(t).is_err()))
+        .cloned()
+        .collect()
+}
+
+/// Renames each `(from, to)` (same folder). When a new name is another's old one (a swap, or names shifting along),
+/// everything goes through a temporary name first so none is in the way. A name another file has by now is left to
+/// it. Returns the pairs done and those that failed (a failure part way leaves the others done, each pair on its own).
+pub fn rename_many(all: &[(PathBuf, PathBuf)]) -> (Vec<(PathBuf, PathBuf)>, Vec<(PathBuf, String)>) {
+    let mut done = Vec::new();
+    let mut failed = Vec::new();
+    // The names another file has: that item keeps its old name, which may be in the way of the next one in turn.
+    let mut pairs = all.to_vec();
+    loop {
+        let olds: HashSet<String> = pairs.iter().map(|(f, _)| f.to_string_lossy().to_lowercase()).collect();
+        let before = pairs.len();
+        pairs.retain(|(f, t)| {
+            let blocked = !olds.contains(&t.to_string_lossy().to_lowercase()) && std::fs::symlink_metadata(t).is_ok();
+            if blocked {
+                failed.push((f.clone(), taken(t)));
+            }
+            !blocked
+        });
+        if pairs.len() == before {
+            break;
+        }
+    }
     let olds: HashSet<String> = pairs.iter().map(|(f, _)| f.to_string_lossy().to_lowercase()).collect();
     let crossing = pairs.iter().any(|(f, t)| {
         let tl = t.to_string_lossy().to_lowercase();
         tl != f.to_string_lossy().to_lowercase() && olds.contains(&tl)
     });
-    let mut done = Vec::new();
-    let mut failed = Vec::new();
     if !crossing {
-        for (f, t) in pairs {
-            match std::fs::rename(f, t) {
+        for (f, t) in &pairs {
+            match rename_new(f, t) {
                 Ok(()) => done.push((f.clone(), t.clone())),
-                Err(e) => failed.push((f.clone(), e.to_string())),
+                Err(e) => failed.push((f.clone(), why_not(e, t))),
             }
         }
         return (done, failed);
@@ -150,18 +198,18 @@ pub fn rename_many(pairs: &[(PathBuf, PathBuf)]) -> (Vec<(PathBuf, PathBuf)>, Ve
     let mut parked = Vec::new();
     for (i, (f, t)) in pairs.iter().enumerate() {
         let tmp = f.with_file_name(format!(".looker-rename-{stamp}-{i}"));
-        match std::fs::rename(f, &tmp) {
+        match rename_new(f, &tmp) {
             Ok(()) => parked.push((f.clone(), tmp, t.clone())),
             Err(e) => failed.push((f.clone(), e.to_string())),
         }
     }
     for (f, tmp, t) in parked {
-        match std::fs::rename(&tmp, &t) {
+        match rename_new(&tmp, &t) {
             Ok(()) => done.push((f, t)),
             Err(e) => {
                 // Back to its old name if it can be; else it keeps the temporary one and says so.
-                let why = e.to_string();
-                if std::fs::rename(&tmp, &f).is_err() {
+                let why = why_not(e, &t);
+                if rename_new(&tmp, &f).is_err() {
                     failed.push((f, format!("{why} (it's now {})", tmp.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())));
                 } else {
                     failed.push((f, why));
@@ -231,11 +279,17 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, String> {
     if !same_file && std::fs::symlink_metadata(&to).is_ok() {
         return Err(format!("There's already a file called \u{201C}{}\u{201D}", to.file_name().unwrap_or_default().to_string_lossy()));
     }
-    std::fs::rename(path, &to).map_err(|e| format!("Couldn't rename: {e}"))?;
+    rename_new(path, &to).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { taken(&to) } else { format!("Couldn't rename: {e}") })?;
     Ok(to)
 }
 
-/// Renames a file or folder. A folder's name is taken as typed (no extension carried over).
+/// Undo and redo's rename: back to exactly `to` (no extension carried over, as a typed name has), never over
+/// another file.
+pub fn rename_exact(path: &Path, to: &Path) -> Result<PathBuf, String> {
+    rename_new(path, to).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { taken(to) } else { format!("Couldn't rename: {e}") })?;
+    Ok(to.to_path_buf())
+}
+
 /// A path that's the shell's name for an item with no file (a phone's), not a file path.
 pub fn is_shell_name(p: &Path) -> bool {
     p.to_string_lossy().starts_with("::")
@@ -283,6 +337,7 @@ fn new_folder_shell(dir: &Path) -> Result<PathBuf, String> {
     made.ok_or_else(|| "Couldn't make a folder here".into())
 }
 
+/// Renames a file or folder. A folder's name is taken as typed (no extension carried over).
 pub fn rename_item(path: &Path, new_name: &str) -> Result<PathBuf, String> {
     if is_shell_name(path) {
         return rename_shell(path, new_name);
@@ -300,7 +355,7 @@ pub fn rename_item(path: &Path, new_name: &str) -> Result<PathBuf, String> {
     if !same && std::fs::symlink_metadata(&to).is_ok() {
         return Err(format!("There's already something called \u{201C}{name}\u{201D}"));
     }
-    std::fs::rename(path, &to).map_err(|e| format!("Couldn't rename: {e}"))?;
+    rename_new(path, &to).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { taken(&to) } else { format!("Couldn't rename: {e}") })?;
     Ok(to)
 }
 
@@ -321,6 +376,8 @@ pub struct Transfer {
     pub pairs: Vec<(PathBuf, PathBuf)>,
     pub failed: Vec<(PathBuf, String)>,
     pub origin: Origin,
+    /// What an undo or redo couldn't do but could another time, as its step had it: `(from, to)`.
+    pub left: Vec<(PathBuf, PathBuf)>,
     /// Cancelled partway (Windows' progress window): `pairs` is what went before.
     pub stopped: bool,
 }
@@ -527,7 +584,7 @@ fn copy_name(folder: &Path, name: &str) -> String {
 /// itself. The pairs are what undo needs: the items themselves, but inside a merged folder its contents
 /// (undoing it must not recycle or move what was there before).
 pub fn transfer(items: &[PathBuf], dest: &Path, copy: bool, origin: Origin, owner: Option<isize>) -> Transfer {
-    let mut out = Transfer { copy, pairs: Vec::new(), failed: Vec::new(), origin, stopped: false };
+    let mut out = Transfer { copy, pairs: Vec::new(), failed: Vec::new(), origin, left: Vec::new(), stopped: false };
     let mut jobs = Vec::new();
     let mut merged = HashSet::new();
     for from in items {
@@ -564,7 +621,7 @@ pub fn transfer(items: &[PathBuf], dest: &Path, copy: bool, origin: Origin, owne
 /// name beside it should that be taken now, its folder made again if it's gone (a merge moved the contents
 /// and removed it).
 pub fn transfer_back(pairs: &[(PathBuf, PathBuf)], origin: Origin, owner: Option<isize>) -> Transfer {
-    let mut out = Transfer { copy: false, pairs: Vec::new(), failed: Vec::new(), origin, stopped: false };
+    let mut out = Transfer { copy: false, pairs: Vec::new(), failed: Vec::new(), origin, left: Vec::new(), stopped: false };
     let mut jobs = Vec::new();
     for (from, to) in pairs {
         let Some(dir) = from.parent() else { continue };
@@ -578,6 +635,36 @@ pub fn transfer_back(pairs: &[(PathBuf, PathBuf)], origin: Origin, owner: Option
     let tops: HashSet<String> = jobs.iter().map(|j| crate::explorer::norm(&j.0)).collect();
     let r = perform(&jobs, false, owner);
     collect(&mut out, &jobs, r, |from, _| tops.contains(&crate::explorer::norm(from)));
+    let back: HashSet<String> = out.pairs.iter().map(|(from, _)| crate::explorer::norm(from)).collect();
+    out.left = pairs.iter().filter(|(_, to)| !back.contains(&crate::explorer::norm(to)) && std::fs::symlink_metadata(to).is_ok()).cloned().collect();
+    out
+}
+
+/// Makes a copy step's copies again (redoing it), each in the folder it was in: a copy that merged into folders has
+/// its files in several (its folder made again if it's gone).
+pub fn copy_again(pairs: &[(PathBuf, PathBuf)], owner: Option<isize>) -> Transfer {
+    let mut out = Transfer { copy: true, pairs: Vec::new(), failed: Vec::new(), origin: Origin::Redo, left: Vec::new(), stopped: false };
+    let mut groups: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+    for (from, to) in pairs {
+        let Some(dir) = to.parent() else { continue };
+        match groups.iter_mut().find(|(d, _)| crate::explorer::same_path(d, dir)) {
+            Some((_, items)) => items.push(from.clone()),
+            None => groups.push((dir.to_path_buf(), vec![from.clone()])),
+        }
+    }
+    for (dir, items) in groups {
+        let _ = std::fs::create_dir_all(&dir);
+        let t = transfer(&items, &dir, true, Origin::Redo, owner);
+        out.pairs.extend(t.pairs);
+        out.failed.extend(t.failed);
+        if t.stopped {
+            out.stopped = true;
+            break;
+        }
+    }
+    if out.pairs.is_empty() {
+        out.left = pairs.iter().filter(|(from, _)| std::fs::symlink_metadata(from).is_ok()).cloned().collect();
+    }
     out
 }
 
@@ -776,17 +863,58 @@ pub fn rotate_bgra(src: &[u8], w: u32, h: u32, delta: i32) -> (Vec<u8>, u32, u32
     }
 }
 
-/// Swaps `temp` in for `dest`, keeping dest's attributes; an overwrite copy where the filesystem can't
-/// (some network shares, FAT).
+/// Swaps `temp` in for `dest`, keeping dest's attributes; a plain rename over it where the filesystem can't (some
+/// network shares, FAT), and an overwrite copy where neither works (dest open in an app that lets it be written but
+/// not replaced). Should that copy fail part way, `temp` stays beside it under a name of its own, which the error says.
 pub(crate) fn replace_file(temp: &Path, dest: &Path) -> Result<(), String> {
-    let ok = unsafe {
-        ReplaceFileW(&HSTRING::from(dest.as_os_str()), &HSTRING::from(temp.as_os_str()), PCWSTR::null(), REPLACE_FILE_FLAGS(0), None, None)
-            .is_ok()
-    };
-    if ok {
+    for tries in 0..5 {
+        let r = unsafe {
+            ReplaceFileW(&HSTRING::from(dest.as_os_str()), &HSTRING::from(temp.as_os_str()), PCWSTR::null(), REPLACE_FILE_FLAGS(0), None, None)
+        };
+        match r {
+            Ok(()) => return Ok(()),
+            // Held for a moment (Defender, a sync app): ERROR_SHARING_VIOLATION, ERROR_ACCESS_DENIED.
+            Err(e) if tries < 4 && matches!(e.code().0 as u32, 0x8007_0020 | 0x8007_0005) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Err(_) => break,
+        }
+    }
+    if std::fs::rename(temp, dest).is_ok() {
         return Ok(());
     }
-    std::fs::copy(temp, dest).map(|_| ()).map_err(|e| e.to_string())
+    // Opened before anything is cut: a dest that can't be written at all is left as it was.
+    std::fs::OpenOptions::new().write(true).open(dest).map_err(|e| e.to_string())?;
+    std::fs::copy(temp, dest).map(|_| ()).map_err(|e| {
+        let kept = crate::explorer::free_name(dest.parent().unwrap_or(Path::new("")), &crate::explorer::folder_name(dest));
+        match std::fs::rename(temp, &kept) {
+            Ok(()) => format!("{e}. The new version is in {}", crate::explorer::folder_name(&kept)),
+            Err(_) => e.to_string(),
+        }
+    })
+}
+
+/// Writes `bytes` as the file `dest`: whole into a temporary file beside it, then swapped in, so a full disk or a
+/// share that goes away half way leaves the old contents. In a folder where no file can be made, straight over it.
+pub(crate) fn write_whole(dest: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    // Through a link, to the file it stands for.
+    let real = match std::fs::symlink_metadata(dest) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(dest).map_err(|e| e.to_string())?,
+        _ => dest.to_path_buf(),
+    };
+    let name = real.file_name().ok_or("no file name")?.to_string_lossy().into_owned();
+    let temp = real.with_file_name(format!(".{name}.looker.tmp"));
+    let mut f = match std::fs::File::create(&temp) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return std::fs::write(&real, bytes).map_err(|e| e.to_string()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let r = f.write_all(bytes).and_then(|_| f.sync_all());
+    drop(f);
+    let r = r.map_err(|e| e.to_string()).and_then(|_| if real.exists() { replace_file(&temp, &real) } else { std::fs::rename(&temp, &real).map_err(|e| e.to_string()) });
+    if r.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    r
 }
 
 // --- Pixels for the clipboard and the wallpaper -----------------------------------------------------
@@ -1072,6 +1200,77 @@ mod tests {
         rename_shell(&b, "Holiday").unwrap();
         assert!(root.join("Holiday").is_dir() && !b.exists());
         assert!(rename_shell(&a, "  ").is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        }
+        let root = std::env::temp_dir().join(format!("looker-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    /// A name taken since (undoing a batch rename after a new file got the old name) stays the other file's.
+    #[test]
+    fn rename_many_never_replaces_a_file() {
+        let root = scratch("many");
+        let (a, b) = (root.join("a.txt"), root.join("b.txt"));
+        std::fs::write(&a, b"new").unwrap();
+        std::fs::write(&b, b"renamed").unwrap();
+        let (done, failed) = rename_many(&[(b.clone(), a.clone())]);
+        assert_eq!(std::fs::read(&a).unwrap(), b"new");
+        assert_eq!(std::fs::read(&b).unwrap(), b"renamed");
+        assert!(done.is_empty() && failed.len() == 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Names shifting along (a to b, b to c) with c another file's: all three files are still there.
+    #[test]
+    fn rename_many_shifting_never_replaces_a_file() {
+        let root = scratch("shift");
+        let (a, b, c) = (root.join("a.txt"), root.join("b.txt"), root.join("c.txt"));
+        for (p, t) in [(&a, "one"), (&b, "two"), (&c, "other")] {
+            std::fs::write(p, t).unwrap();
+        }
+        let (_, failed) = rename_many(&[(a, b.clone()), (b, c.clone())]);
+        assert_eq!(std::fs::read(&c).unwrap(), b"other");
+        assert!(!failed.is_empty());
+        let mut all: Vec<String> = std::fs::read_dir(&root).unwrap().flatten().map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
+        all.sort();
+        assert_eq!(all, ["one", "other", "two"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn undo_takes_an_added_extension_off() {
+        let root = scratch("ext");
+        let a = root.join("LICENSE");
+        std::fs::write(&a, b"x").unwrap();
+        let to = rename_item(&a, "LICENSE.txt").unwrap();
+        let back = rename_exact(&to, &a).unwrap();
+        assert_eq!(back, a);
+        assert!(a.exists() && !to.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn redoing_a_merged_copy_keeps_its_folders() {
+        let root = scratch("redo");
+        let (src, dest) = (root.join("src"), root.join("dest"));
+        std::fs::create_dir_all(src.join("F")).unwrap();
+        std::fs::create_dir_all(dest.join("F")).unwrap();
+        std::fs::write(src.join("a.txt"), b"x").unwrap();
+        std::fs::write(src.join("F").join("x.txt"), b"x").unwrap();
+        let t = transfer(&[src.join("a.txt"), src.join("F")], &dest, true, Origin::User, None);
+        for (_, c) in &t.pairs {
+            std::fs::remove_file(c).unwrap();
+        }
+        let again = copy_again(&t.pairs, None);
+        assert_eq!(again.pairs.len(), 2, "{:?}", again.failed);
+        assert!(dest.join("a.txt").exists() && dest.join("F").join("x.txt").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

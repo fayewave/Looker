@@ -78,6 +78,15 @@ impl App {
         }
     }
 
+    /// An undo or redo that failed goes back where it was, to be tried again.
+    pub(super) fn put_back(&mut self, step: Step, origin: Origin) {
+        match origin {
+            Origin::User => {}
+            Origin::Undo => self.explorer.undo.push(step),
+            Origin::Redo => self.explorer.redo.push(step),
+        }
+    }
+
     // --- Moves and copies ---------------------------------------------------------------------------
 
     pub(super) fn explorer_transfer(&mut self, paths: Vec<PathBuf>, dest: PathBuf, copy: bool) {
@@ -123,6 +132,9 @@ impl App {
         if n > 0 {
             let step = if t.copy { Step::Copy(t.pairs) } else { Step::Move(t.pairs) };
             self.record(step, t.origin);
+        }
+        if !t.left.is_empty() {
+            self.put_back(if t.copy { Step::Copy(t.left) } else { Step::Move(t.left) }, t.origin);
         }
         match t.failed.first() {
             Some((p, why)) if n == 0 => self.show_tab_toast(format!("Couldn't {verb} {}: {why}", explorer::folder_name(p)), false),
@@ -212,13 +224,18 @@ impl App {
             }
         }
         match undo {
-            Some((pairs, origin, true)) => {
-                self.record(Step::Shortcuts(pairs), origin);
-                self.show_tab_toast("Undo", false);
-            }
-            Some((pairs, origin, false)) => {
-                self.record(Step::Copy(pairs), origin);
-                self.show_tab_toast("Undo", false);
+            Some((pairs, origin, links)) => {
+                let step = if links { Step::Shortcuts } else { Step::Copy };
+                // Those still there (open in an app) can be undone another time.
+                let (left, went): (Vec<_>, Vec<_>) = pairs.into_iter().partition(|(_, c)| std::fs::symlink_metadata(c).is_ok());
+                let n = left.len();
+                if !went.is_empty() {
+                    self.record(step(went), origin);
+                }
+                if n > 0 {
+                    self.put_back(step(left), origin);
+                }
+                self.show_tab_toast(if n == 0 { "Undo".to_string() } else { format!("Couldn't delete {}", items(n)) }, false);
             }
             None if gone > 0 => self.show_tab_toast(format!("Deleted {}", items(gone)), false),
             None => self.show_tab_toast("Couldn't delete", false),
@@ -234,7 +251,7 @@ impl App {
             self.show_tab_toast("Open a folder to make one in", false);
             return;
         };
-        fileops::spawn(self.hwnd, false, move || Done::NewFolder { path: fileops::new_folder(&dir), origin: Origin::User, file: false });
+        fileops::spawn(self.hwnd, false, move || Done::NewFolder { path: fileops::new_folder(&dir), want: None, origin: Origin::User, file: false });
     }
 
     /// The command row's New ▸ Text document: "New Text Document.txt" in the folder showing, its name ready to type.
@@ -243,7 +260,7 @@ impl App {
             self.show_tab_toast("Open a folder to make one in", false);
             return;
         };
-        fileops::spawn(self.hwnd, false, move || Done::NewFolder { path: fileops::new_text_file(&dir), origin: Origin::User, file: true });
+        fileops::spawn(self.hwnd, false, move || Done::NewFolder { path: fileops::new_text_file(&dir), want: None, origin: Origin::User, file: true });
     }
 
     /// The command row's New: a folder or a text document.
@@ -340,11 +357,11 @@ impl App {
         }
         fileops::spawn(self.hwnd, false, move || {
             let to = fileops::rename_item(&path, &name);
-            Done::RenamedItem { from: path, to, origin: Origin::User }
+            Done::RenamedItem { from: path, to, want: None, origin: Origin::User }
         });
     }
 
-    fn on_renamed_item(&mut self, from: PathBuf, to: Result<PathBuf, String>, origin: Origin) {
+    fn on_renamed_item(&mut self, from: PathBuf, to: Result<PathBuf, String>, want: Option<PathBuf>, origin: Origin) {
         match to {
             Ok(to) => {
                 self.explorer.tags.moved(&from, &to);
@@ -367,7 +384,14 @@ impl App {
                 self.explorer_refresh();
                 self.explorer_tags_changed();
             }
-            Err(e) => self.show_tab_toast(e, false),
+            Err(e) => {
+                if let Some(want) = want {
+                    for (now, name) in fileops::could_retry(&[(from, want)]) {
+                        self.put_back(Step::Rename(name, now), origin);
+                    }
+                }
+                self.show_tab_toast(e, false);
+            }
         }
     }
 
@@ -431,9 +455,7 @@ impl App {
                 self.recycle_many(copies, Some((pairs, origin, false)));
             }
             Step::Copy(pairs) => {
-                let Some(dest) = pairs.first().and_then(|(_, c)| c.parent()).map(Path::to_path_buf) else { return };
-                let srcs: Vec<PathBuf> = pairs.into_iter().map(|(s, _)| s).collect();
-                fileops::spawn(self.hwnd, true, move || Done::Transferred(fileops::transfer(&srcs, &dest, true, origin, owner)));
+                fileops::spawn(self.hwnd, true, move || Done::Transferred(fileops::copy_again(&pairs, owner)));
             }
             Step::Shortcuts(pairs) if origin == Origin::Undo => {
                 let links = pairs.iter().map(|(_, l)| l.clone()).collect();
@@ -452,26 +474,28 @@ impl App {
             }
             Step::NewFolder(p, file) => {
                 fileops::spawn(self.hwnd, false, move || {
+                    let want = Some(p.clone());
                     let path = if file {
                         fileops::make_empty_file(&p)
                     } else {
                         std::fs::create_dir(&p).map(|_| p).map_err(|e| format!("Couldn't make the folder again: {e}"))
                     };
-                    Done::NewFolder { path, origin, file }
+                    Done::NewFolder { path, want, origin, file }
                 });
             }
             Step::RenameMany(pairs) => {
                 let back: Vec<(PathBuf, PathBuf)> = pairs.into_iter().map(|(f, t)| (t, f)).collect();
                 fileops::spawn(self.hwnd, false, move || {
                     let (done, failed) = fileops::rename_many(&back);
-                    Done::RenamedMany { pairs: done, failed, origin }
+                    let stuck: Vec<_> = back.into_iter().filter(|(f, _)| failed.iter().any(|(p, _)| p == f)).collect();
+                    let left = fileops::could_retry(&stuck).into_iter().map(|(now, name)| (name, now)).collect();
+                    Done::RenamedMany { pairs: done, failed, left, origin }
                 });
             }
             Step::Rename(from, to) => {
-                let name = explorer::folder_name(&from);
                 fileops::spawn(self.hwnd, false, move || {
-                    let back = fileops::rename_item(&to, &name);
-                    Done::RenamedItem { from: to, to: back, origin }
+                    let back = fileops::rename_exact(&to, &from);
+                    Done::RenamedItem { from: to, to: back, want: Some(from), origin }
                 });
             }
         }
@@ -481,9 +505,9 @@ impl App {
     pub(super) fn on_explorer_file_op(&mut self, done: Done) {
         match done {
             Done::Transferred(t) => self.on_transferred(t),
-            Done::RenamedItem { from, to, origin } => self.on_renamed_item(from, to, origin),
+            Done::RenamedItem { from, to, want, origin } => self.on_renamed_item(from, to, want, origin),
             Done::RecycledMany { paths, undo } => self.on_recycled_many(paths, undo),
-            Done::NewFolder { path: Ok(p), origin, file } => {
+            Done::NewFolder { path: Ok(p), origin, file, .. } => {
                 if !fileops::is_shell_name(&p) {
                     self.record(Step::NewFolder(p.clone(), file), origin);
                 }
@@ -494,7 +518,13 @@ impl App {
                 }
                 self.explorer_refresh();
             }
-            Done::NewFolder { path: Err(e), .. } => self.show_tab_toast(e, false),
+            Done::NewFolder { path: Err(e), want, origin, file } => {
+                // (Not when something has its name now: that would block what's before it.)
+                if let Some(p) = want.filter(|p| std::fs::symlink_metadata(p).is_err()) {
+                    self.put_back(Step::NewFolder(p, file), origin);
+                }
+                self.show_tab_toast(e, false);
+            }
             Done::FolderRemoved { path, ok, origin, file } => {
                 if ok {
                     self.record(Step::NewFolder(path, file), origin);

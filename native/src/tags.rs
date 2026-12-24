@@ -30,7 +30,8 @@ pub struct Tags {
 }
 
 fn file() -> Option<PathBuf> {
-    crate::settings::data_dir().map(|d| d.join("tags.txt"))
+    // Tests never touch the real one.
+    if cfg!(test) { None } else { crate::settings::data_dir().map(|d| d.join("tags.txt")) }
 }
 
 impl Tags {
@@ -159,5 +160,30 @@ mod tests {
         assert!(hits.contains(&PathBuf::from(r"D:\b\x.png")));
         assert_eq!(t.paths().len(), 3);
         assert_eq!(t.in_collection(Collection::Favourites).len(), 2);
+    }
+
+    /// A batch rename shifting names along: each tag stays with its own file.
+    #[test]
+    fn tags_follow_names_that_shift_along() {
+        let p = |n: u32| PathBuf::from(format!(r"C:\a\IMG_{n}.jpg"));
+        let mut t = Tags::default();
+        t.set(&p(1), Tag { favourite: true, colour: None });
+        t.set(&p(2), Tag { favourite: false, colour: Some(3) });
+        for (f, to) in explorer::in_order(&[(p(1), p(2)), (p(2), p(3))]) {
+            t.moved(&f, &to);
+        }
+        assert_eq!(t.get(&p(2)), Tag { favourite: true, colour: None });
+        assert_eq!(t.get(&p(3)), Tag { favourite: false, colour: Some(3) });
+        // And back, then the two swapped.
+        for (f, to) in explorer::in_order(&[(p(2), p(1)), (p(3), p(2))]) {
+            t.moved(&f, &to);
+        }
+        assert_eq!((t.get(&p(1)).favourite, t.get(&p(2)).colour, t.map.len()), (true, Some(3), 2));
+        for (f, to) in explorer::in_order(&[(p(1), p(2)), (p(2), p(1))]) {
+            t.moved(&f, &to);
+        }
+        assert_eq!((t.get(&p(2)).favourite, t.get(&p(1)).colour, t.map.len()), (true, Some(3), 2));
+        // A change of case only is no circle.
+        assert_eq!(explorer::in_order(&[(p(1), PathBuf::from(r"C:\a\img_1.JPG"))]).len(), 1);
     }
 }

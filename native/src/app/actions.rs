@@ -818,7 +818,7 @@ impl App {
             Done::Extracted(r) => self.on_extracted(r),
             Done::Compressed { dest, result } => self.on_compressed(dest, result),
             Done::Converted { target, written, failed, cancelled } => self.on_converted(target, written, failed, cancelled),
-            Done::RenamedMany { pairs, failed, origin } => self.on_renamed_many(pairs, failed, origin),
+            Done::RenamedMany { pairs, failed, left, origin } => self.on_renamed_many(pairs, failed, left, origin),
             Done::EditsPasted(r) => self.on_edits_pasted(r),
             Done::SignedIn(r) => self.on_signed_in(r),
             Done::TaggedFolders(f) => self.on_tagged_folders(f),

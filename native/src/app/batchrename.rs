@@ -279,7 +279,7 @@ impl App {
         let pairs = *unsafe { Box::from_raw(lp.0 as *mut Vec<(PathBuf, PathBuf)>) };
         fileops::spawn(self.hwnd, false, move || {
             let (done, failed) = fileops::rename_many(&pairs);
-            Done::RenamedMany { pairs: done, failed, origin: Origin::User }
+            Done::RenamedMany { pairs: done, failed, left: Vec::new(), origin: Origin::User }
         });
     }
 
@@ -443,8 +443,10 @@ impl App {
     }
 
     /// Back from the file-op thread: tags, history and tabs follow, the renamed rows stay picked, one undo step.
-    pub(super) fn on_renamed_many(&mut self, pairs: Vec<(PathBuf, PathBuf)>, failed: Vec<(PathBuf, String)>, origin: Origin) {
-        for (from, to) in &pairs {
+    pub(super) fn on_renamed_many(&mut self, pairs: Vec<(PathBuf, PathBuf)>, failed: Vec<(PathBuf, String)>, left: Vec<(PathBuf, PathBuf)>, origin: Origin) {
+        // In an order each can be followed in: with IMG_1 now IMG_2 and IMG_2 now IMG_3, IMG_1's star isn't
+        // carried on to IMG_3.
+        for (from, to) in &crate::explorer::in_order(&pairs) {
             self.explorer.tags.moved(from, to);
             self.explorer.history.moved(from, to);
             self.tabs_moved(from, to);
@@ -475,6 +477,9 @@ impl App {
         };
         if n > 0 {
             self.record_step(super::explorer_ops::Step::RenameMany(pairs), origin);
+        }
+        if !left.is_empty() {
+            self.put_back(super::explorer_ops::Step::RenameMany(left), origin);
         }
         match failed.first() {
             Some((p, why)) if n == 0 => self.show_tab_toast(format!("Couldn't rename {}: {why}", file_name(p)), false),

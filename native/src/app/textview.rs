@@ -271,7 +271,7 @@ pub(super) struct TextView {
     /// The file on disk as last read or written (write time, length); whether it has changed since under edits,
     /// and whether Ctrl+S has warned about it once.
     disk: (u64, u64),
-    disk_changed: bool,
+    pub(super) disk_changed: bool,
     overwrite_armed: bool,
     /// Enter was used by the find bar: the WM_CHAR that follows it isn't typed (Go to line closing the bar
     /// put a line break into the text).
@@ -366,7 +366,8 @@ fn fit_text(g: &Gfx, s: &str, fmt: &IDWriteTextFormat, w: f32) -> String {
     chars[..lo].iter().collect::<String>().trim_end().to_string() + "\u{2026}"
 }
 
-fn decode_text(b: &[u8]) -> (String, Encoding) {
+/// `cut`: only the start of a longer file, which may end inside a character.
+fn decode_text(b: &[u8], cut: bool) -> (String, Encoding) {
     if let Some(rest) = b.strip_prefix(&[0xFF, 0xFE]) {
         return (String::from_utf16_lossy(&rest.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()), Encoding::Utf16Le);
     }
@@ -378,7 +379,7 @@ fn decode_text(b: &[u8]) -> (String, Encoding) {
     }
     match std::str::from_utf8(b) {
         Ok(s) => (s.to_string(), Encoding::Utf8),
-        Err(e) if e.error_len().is_none() && b.len() > 4 => (String::from_utf8_lossy(b).into_owned(), Encoding::Utf8),
+        Err(e) if cut && e.error_len().is_none() => (String::from_utf8_lossy(b).into_owned(), Encoding::Utf8),
         Err(_) => (crate::imaging::text_ansi(b), Encoding::Ansi),
     }
 }
@@ -435,7 +436,7 @@ impl TextView {
         let (text, encoding, eol, read_only, error) = match std::fs::read(&path) {
             Ok(b) => {
                 let big = b.len() > EDIT_MAX_BYTES;
-                let (s, e) = decode_text(&b[..b.len().min(EDIT_MAX_BYTES)]);
+                let (s, e) = decode_text(&b[..b.len().min(EDIT_MAX_BYTES)], big);
                 let eol = if s.contains("\r\n") {
                     Eol::CrLf
                 } else if s.contains('\n') {
@@ -559,6 +560,16 @@ impl TextView {
         self.edit.select(0, 0);
         self.changed();
         self.reveal = false;
+    }
+
+    /// The file on disk the edits were made on (write time, length); (0, 0) when it's known to have changed since.
+    pub(super) fn edited_from(&self) -> (u64, u64) {
+        if self.disk_changed { (0, 0) } else { self.disk }
+    }
+
+    /// Edits put back over the file as it is now, made on it as it was at `stamp`: Ctrl+S warns first if it changed.
+    pub(super) fn set_edited_from(&mut self, stamp: (u64, u64)) {
+        self.disk_changed = self.untitled == 0 && stamp != self.disk;
     }
 
     pub(super) fn set_caret(&mut self, pos: usize) {
@@ -942,11 +953,15 @@ impl TextView {
 
     /// Writes the file in its encoding and line endings (to `to`, or its own path).
     fn save_to(&mut self, to: &Path) -> Result<(), String> {
+        // Only its first part was read (or none of it): the rest would be lost.
+        if self.read_only {
+            return Err("it's read only here".into());
+        }
         let mut s = self.edit.text();
         if self.eol != Eol::Lf {
             s = s.replace('\n', self.eol.text());
         }
-        std::fs::write(to, encode_text(&s, self.encoding)).map_err(|e| e.to_string())?;
+        crate::fileops::write_whole(to, &encode_text(&s, self.encoding))?;
         if to == self.path {
             self.saved_hash = self.hash;
             self.meta_dirty = false;
@@ -2230,7 +2245,7 @@ impl App {
             item(TextAct::GoTo, 0xE8FD, "Go to line", accel(Cmd::GoToLine), true),
             Entry::Separator,
             Entry::Item(ui::MenuItem { icon: None, tint: None, action: menus::Action::Text(TextAct::Wrap), glyph: Some(0xE7FD), label: "Word wrap".into(), accel: None, check: Some(wrap), enabled: true, current: false }),
-            item(TextAct::SaveAs, 0xE792, "Save as", accel(Cmd::SaveAs), true),
+            item(TextAct::SaveAs, 0xE792, "Save as", accel(Cmd::SaveAs), !ro),
         ]);
         self.show_menu(menus::MenuKind::Text, e, x, y);
         self.hide_tooltip();
@@ -2515,6 +2530,10 @@ impl App {
     /// file Looker shows from then on.
     fn text_save_as(&mut self) -> bool {
         let Some(tv) = self.text.cur() else { return false };
+        if tv.read_only {
+            self.show_toast(format!("{} is read only: too large to edit", tv.title()), true);
+            return false;
+        }
         let (enc, eol) = (tv.encoding, tv.eol);
         // An untitled document starts in the viewer's folder, as "Untitled.txt".
         let path = if tv.untitled > 0 {
@@ -2974,7 +2993,7 @@ mod tests {
             (vec![0xFE, 0xFF, 0, b'h', 0, 0xE9], Encoding::Utf16Be),
             (b"caf\xE9 \x93q\x94".to_vec(), Encoding::Ansi),
         ] {
-            let (s, got) = decode_text(&bytes);
+            let (s, got) = decode_text(&bytes, false);
             assert!(got == e, "{}", e.label());
             assert_eq!(encode_text(&s, got), bytes, "{}", e.label());
         }
@@ -3032,6 +3051,59 @@ mod tests {
         let a: Vec<u16> = "Café ÉTÉ".encode_utf16().map(fold).collect();
         let b: Vec<u16> = "café été".encode_utf16().collect();
         assert_eq!(a, b);
+    }
+
+    /// An ANSI file whose last byte is its only accent isn't UTF-8 cut short.
+    #[test]
+    fn a_last_accent_is_read_as_ansi() {
+        let (s, e) = decode_text(b"Meet at the caf\xE9", false);
+        assert_eq!(s, "Meet at the caf\u{E9}");
+        assert!(e == Encoding::Ansi);
+        // A long UTF-8 file's start, ending inside a character.
+        assert!(decode_text(b"Meet at the caf\xC3", true).1 == Encoding::Utf8);
+    }
+
+    fn scratch_file(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("looker-{name}-{}.txt", std::process::id()))
+    }
+
+    fn font() -> super::super::texttabs::FontSpec {
+        super::super::texttabs::FontSpec { family: "Consolas".into(), weight: 400, italic: false, px: 14.0 }
+    }
+
+    /// A file too large to edit is only read in part: it's never written from that part.
+    #[test]
+    fn a_part_read_file_is_never_written() {
+        let path = scratch_file("big");
+        let line = [b'x'; 1024];
+        let bytes: Vec<u8> = line.iter().copied().cycle().take(EDIT_MAX_BYTES + 4096).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        let mut tv = TextView::open(path.clone(), 1, &font());
+        assert!(tv.read_only);
+        let r = tv.save_to(&path);
+        let len = std::fs::metadata(&path).unwrap().len();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(len, bytes.len() as u64);
+        assert!(r.is_err());
+    }
+
+    /// A save that fails part way (here: the file's first bytes are locked) leaves the old contents.
+    #[test]
+    fn a_failed_save_keeps_the_old_text() {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Storage::FileSystem::{LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx};
+        let path = scratch_file("locked");
+        std::fs::write(&path, "the old text").unwrap();
+        let mut tv = TextView::open(path.clone(), 1, &font());
+        tv.set_text("the new text");
+        let hold = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let mut ov = windows::Win32::System::IO::OVERLAPPED::default();
+        unsafe { LockFileEx(windows::Win32::Foundation::HANDLE(hold.as_raw_handle()), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, None, 64, 0, &mut ov) }.unwrap();
+        let r = tv.save_to(&path);
+        drop(hold);
+        let now = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(now, if r.is_ok() { "the new text" } else { "the old text" });
     }
 }
 
