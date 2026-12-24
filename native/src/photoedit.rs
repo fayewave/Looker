@@ -574,7 +574,7 @@ pub fn save(path: &Path, p: &Params, copy: bool, owner: isize) -> Result<PathBuf
             std::fs::write(&temp, with).map_err(|e| e.to_string())?;
         }
         if encoder_id == jpeg {
-            if let Some(whole) = f.as_ref().and_then(|f| with_gain_map(f, path, &temp, &p, full_w, full_h)) {
+            if let Some(whole) = f.as_ref().and_then(|f| with_extras(f, path, &temp, &p, full_w, full_h)) {
                 std::fs::write(&temp, whole).map_err(|e| e.to_string())?;
             }
         }
@@ -620,11 +620,15 @@ fn into_place(temp: &Path, out: &Path) -> Result<(), String> {
     }
 }
 
-/// The edited photo in `temp` with its Ultra HDR gain map, when `original` has one: turned, straightened and cropped as
-/// the photo was (which is `w` x `h` before that). The map says how much brighter each part is, so changes of tone
-/// leave it be. (A motion photo's video isn't carried: it no longer matches.)
-fn with_gain_map(f: &windows::Win32::Graphics::Imaging::IWICImagingFactory, original: &Path, temp: &Path, p: &Params, w: u32, h: u32) -> Option<Vec<u8>> {
-    let bytes = std::fs::read(original).ok().filter(|b| b.starts_with(&[0xFF, 0xD8]) && crate::imaging::jpeg::has_tail(b))?;
+/// The edited photo in `temp` with what else `original` has, when it has any: an HDR gain map (Ultra HDR's, or an
+/// iPhone's), turned, straightened and cropped as the photo was (which is `w` x `h` before that), and a motion photo's
+/// video, as it was. The map says how much brighter each part is, so changes of tone leave it be.
+fn with_extras(f: &windows::Win32::Graphics::Imaging::IWICImagingFactory, original: &Path, temp: &Path, p: &Params, w: u32, h: u32) -> Option<Vec<u8>> {
+    let motion = match crate::motionphoto::find(original) {
+        Some(crate::motionphoto::Source::Embedded { offset, len }) => Some((offset as usize, len as usize)),
+        _ => None,
+    };
+    let bytes = std::fs::read(original).ok().filter(|b| b.get(4..8) == Some(b"ftyp") || b.starts_with(&[0xFF, 0xD8]) && crate::imaging::jpeg::has_tail(b))?;
     let written = std::fs::read(temp).ok()?;
     let edit = |px: &[u8], mw: u32, mh: u32| {
         let (kx, ky) = (mw as f32 / w as f32, mh as f32 / h as f32);
@@ -644,7 +648,7 @@ fn with_gain_map(f: &windows::Win32::Graphics::Imaging::IWICImagingFactory, orig
         r.ok()?;
         std::fs::read(&part).ok()
     };
-    let r = crate::imaging::carry_gain_map(f, &bytes, &written, edit, encode);
+    let r = crate::imaging::carry_extras(f, &bytes, &written, motion, edit, encode);
     let _ = std::fs::remove_file(&part);
     r
 }
@@ -1243,6 +1247,40 @@ mod tests {
         // Looker reads it as HDR again, and its details are still there.
         let e = crate::metadata::read(&out).unwrap();
         assert!(e.make.is_some() && crate::imaging::wic::orientation(&f, &out) == 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An edited motion photo still has its video: Google's, one that is an HDR photo too, and Samsung's with its trailer.
+    #[test]
+    fn an_edit_keeps_the_video() {
+        use crate::motionphoto::{Source, find};
+        let f = crate::imaging::wic::tests::factory();
+        let dir = crate::imaging::wic::tests::folder("motion-edit");
+        let photo = dir.join("p.jpg");
+        crate::fileops::tests::tagged_jpeg(&photo, 1);
+        let plain = std::fs::read(&photo).unwrap();
+        let mp4: Vec<u8> = [&[0, 0, 0, 16][..], b"ftypisom", &[0; 4], &[0, 0, 0, 12], b"mdat", b"abcd"].concat();
+        let xmp = |b: &[u8]| {
+            let x = format!("http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:GCamera=\"http://ns.google.com/photos/1.0/camera/\" GCamera:MicroVideo=\"1\" GCamera:MicroVideoOffset=\"{}\" GCamera:MicroVideoPresentationTimestampUs=\"4321\"/></rdf:RDF></x:xmpmeta>", mp4.len());
+            [&b[..2], &crate::imaging::jpeg::segment(0xE1, x.as_bytes()), &b[2..]].concat()
+        };
+        let trailer = [&b"\0\0\x30\x0a\x10\0\0\0MotionPhoto_Data"[..], &mp4, b"SEFH\x6a\0\0\0SEFT"].concat();
+        let hdr = crate::imaging::jpeg::tests::ultra_hdr(&plain, &plain);
+        for (name, bytes, tail) in [("google", [&xmp(&plain)[..], &mp4].concat(), &mp4), ("samsung", [&plain[..], &trailer].concat(), &trailer), ("samsung hdr", [&hdr[..], &trailer].concat(), &trailer)] {
+            let photo = dir.join(format!("{name}.jpg"));
+            std::fs::write(&photo, &bytes).unwrap();
+            assert!(find(&photo).is_some(), "{name}");
+            let out = save(&photo, &Params { crop: [-16.0, -16.0, 16.0, 16.0], ..Params::default() }, true, 0).unwrap();
+            let now = std::fs::read(&out).unwrap();
+            assert!(now.ends_with(tail), "{name}: the end isn't as it was");
+            let Some(Source::Embedded { offset, .. }) = find(&out) else { panic!("{name}: no video") };
+            assert!(now[offset as usize..].starts_with(&mp4), "{name}");
+            assert_eq!(crate::imaging::gain_map(&now).is_some(), name.ends_with("hdr"), "{name}");
+            let img = crate::imaging::wic::decode(&f, crate::imaging::wic::Source::Memory(&now), 0, 0).unwrap();
+            assert_eq!((img.width, img.height), (32, 32));
+            let text = String::from_utf8_lossy(&now);
+            assert!(text.contains(if name == "google" { "PresentationTimestampUs=\"4321\"" } else { "PresentationTimestampUs=\"-1\"" }));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -11,6 +11,7 @@ pub(crate) mod hdr;
 pub mod heif;
 pub mod jpeg;
 pub mod mtl;
+mod nclx;
 pub mod vtf;
 pub mod pdf;
 pub mod docx;
@@ -22,7 +23,7 @@ pub mod raw;
 pub mod svg;
 mod text;
 pub use text::{ansi as text_ansi, to_ansi};
-pub use gainmap::carry as carry_gain_map;
+pub use gainmap::carry as carry_extras;
 pub mod archive;
 pub mod audio;
 pub mod video;
@@ -186,7 +187,7 @@ enum Step {
     Avif,
     /// LibRaw (bundled), when Windows lacks the Raw Image Extension.
     LibRaw,
-    /// A JPEG's HDR gain map, on an HDR display; declines otherwise.
+    /// A JPEG's or HEIC's HDR gain map, on an HDR display; declines otherwise.
     GainMap,
     /// A video's first picture through FFmpeg (bundled).
     Video,
@@ -209,10 +210,12 @@ fn plan(f: Format) -> &'static [Step] {
         // The Raw Image Extension, else the bundled LibRaw; WIC's own pick last (the inbox DNG decoder: only the
         // embedded preview).
         Format::Raw => &[WicRaw, LibRaw, Wic],
-        // WIC needs the HEVC (paid) or AV1 Video Extension; the bundled libheif catches the rest. An animated AVIF
-        // goes to libavif, which reads only the first bytes of a still one before declining it.
-        Format::Heif => &[Wic, Heif],
-        Format::Avif => &[Avif, Wic, Heif],
+        // WIC needs the HEVC Video Extension (paid); the bundled libheif catches the rest. An animated AVIF goes to
+        // libavif, which reads only the first bytes of a still one before declining it, and a still one to libheif:
+        // Windows' AV1 codec takes every file for Rec. 709, and nearly all are Rec. 601 (reds and skin came out too
+        // light). They're as quick as each other.
+        Format::Heif => &[GainMap, Wic, Heif],
+        Format::Avif => &[Avif, Heif, Wic],
         Format::Cur => &[WicCursor],
         Format::Svg => &[Svg],
         Format::Psd => &[Wic, Psd],
@@ -365,7 +368,7 @@ pub fn decode(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32, still
     Err(errors.join("; "))
 }
 
-/// An Ultra HDR photo's gain map: the JPEG its index points at.
+/// An Ultra HDR photo's gain map: the first JPEG its index points at.
 #[cfg(test)]
 pub(crate) fn gain_map(jpeg: &[u8]) -> Option<&[u8]> {
     gainmap::second(jpeg)
@@ -403,8 +406,26 @@ mod tests {
                 println!("  libheif:   {}", say(fallback::heif(&f, p, 800, 800)));
             }
             TARGET.with(|t| *t.borrow_mut() = Space::Icc(std::sync::Arc::new(Vec::new())));
+            TARGET.with(|t| *t.borrow_mut() = Space::Scrgb { hdr: true, white_nits: 80.0 });
+            println!("  HDR:       {}", say(decode(&f, p, 800, 800, false)));
+            TARGET.with(|t| *t.borrow_mut() = Space::Icc(std::sync::Arc::new(Vec::new())));
             println!("  wide:      {}", say(decode(&f, p, 800, 800, false)));
             TARGET.with(|t| *t.borrow_mut() = Space::Srgb);
+        }
+    }
+
+    /// How long Windows and the bundled decoder take over `LOOKER_PROBE`'s HEICs and AVIFs, fitted to a screen.
+    #[test]
+    #[ignore]
+    fn times_heif_decoders() {
+        let f = wic::tests::factory();
+        for p in std::env::var("LOOKER_PROBE").unwrap().split(';').map(Path::new) {
+            let best = |go: &dyn Fn() -> Result<Decoded, String>| (0..5).map(|_| {
+                let t = std::time::Instant::now();
+                let r = go();
+                (t.elapsed().as_millis(), r.map(|d| (d.native_width, d.native_height)))
+            }).min_by_key(|(t, _)| *t);
+            println!("{}: Windows {:?}, bundled {:?}", p.file_name().unwrap().to_string_lossy(), best(&|| wic::decode(&f, wic::Source::File(p), 1600, 1200).map_err(|e| e.message().to_string())), best(&|| fallback::heif(&f, p, 1600, 1200)));
         }
     }
 
@@ -611,6 +632,7 @@ mod tests {
     #[test]
     fn raw_asks_for_the_raw_extension_first() {
         assert_eq!(plan(Format::Raw)[0], Step::WicRaw);
+        assert_eq!(plan(Format::Avif), &[Step::Avif, Step::Heif, Step::Wic]);
     }
 
     #[test]

@@ -543,6 +543,7 @@ name = "looker"
 version = "3.1.197"
 dependencies = [
  "base64",
+ "brotli-decompressor",
  "flate2",
  "hayro-jpeg2000",
  "image",

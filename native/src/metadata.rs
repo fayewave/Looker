@@ -412,13 +412,17 @@ mod tests {
         let mut main = tiff[..22].to_vec();
         main[8] = 1;
         main.extend([0; 4]);
-        let cases: [(&str, Vec<u8>); 7] = [
+        // A Brotli stream with its one piece stored as it is: that piece's length less one, then the bytes, then the end.
+        let plain = [&[0; 4], &tiff[..]].concat();
+        let squeezed = [&(((plain.len() as u32 - 1) << 4) | 1 << 20).to_le_bytes()[..3], &plain, &[3]].concat();
+        let cases: [(&str, Vec<u8>); 8] = [
             ("a.orf", block(*b"RO")),
             ("b.rw2", block([0x55, 0])),
             ("c.raf", raf),
             ("d.mrw", [b"\0MRM", &(8 + tiff.len() as u32).to_be_bytes()[..], b"\0TTW", &(tiff.len() as u32).to_be_bytes(), &tiff].concat()),
             ("e.cr3", [boxed(b"ftyp", b"crx \0\0\0\x01"), boxed(b"moov", &[boxed(b"CMT1", &tiff[..]), boxed(b"CMT2", &sub)].concat())].concat()),
             ("f.jxl", [boxed(b"JXL ", &[0x0D, 0x0A, 0x87, 0x0A]), boxed(b"ftyp", b"jxl \0\0\0\0jxl "), boxed(b"Exif", &[&[0; 4], &tiff[..]].concat())].concat()),
+            ("h.jxl", [boxed(b"JXL ", &[0x0D, 0x0A, 0x87, 0x0A]), boxed(b"ftyp", b"jxl \0\0\0\0jxl "), boxed(b"brob", &[b"Exif", &squeezed[..]].concat())].concat()),
             ("g.cr3", [boxed(b"ftyp", b"crx \0\0\0\x01"), boxed(b"moov", &[boxed(b"CMT1", &main), boxed(b"CMT2", &sub)].concat())].concat()),
         ];
         for (name, b) in cases {

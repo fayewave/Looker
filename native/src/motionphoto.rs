@@ -147,6 +147,11 @@ fn parse_xmp(head: &[u8]) -> Option<Xmp> {
     field(&xmp, "MicroVideoOffset").and_then(|v| v.parse().ok()).map(Xmp::FromEnd)
 }
 
+/// Where in the video the photo was taken, in microseconds, as the photo's XMP says it.
+pub fn moment(xmp: &str) -> Option<i64> {
+    field(xmp, "MotionPhotoPresentationTimestampUs").or_else(|| field(xmp, "MicroVideoPresentationTimestampUs"))?.parse().ok()
+}
+
 /// An XMP property's value by its local name (any prefix), as an attribute (`p:Name="v"`) or an element
 /// (`<p:Name>v</p:Name>`).
 fn field(xmp: &str, name: &str) -> Option<String> {

@@ -47,6 +47,11 @@ struct Lib {
     handle_release: unsafe extern "C" fn(*const Handle),
     profile_size: unsafe extern "C" fn(*const Handle) -> usize,
     profile: unsafe extern "C" fn(*const Handle, *mut u8) -> HeifError,
+    aux_count: unsafe extern "C" fn(*const Handle, c_int) -> c_int,
+    aux_ids: unsafe extern "C" fn(*const Handle, c_int, *mut u32, c_int) -> c_int,
+    aux_type: unsafe extern "C" fn(*const Handle, *mut *const c_char) -> HeifError,
+    aux_type_free: unsafe extern "C" fn(*const Handle, *mut *const c_char),
+    aux_handle: unsafe extern "C" fn(*const Handle, u32, *mut *mut Handle) -> HeifError,
     decode_image: unsafe extern "C" fn(*const Handle, *mut *mut Image, c_int, c_int, *const c_void) -> HeifError,
     image_get_width: unsafe extern "C" fn(*const Image, c_int) -> c_int,
     image_get_height: unsafe extern "C" fn(*const Image, c_int) -> c_int,
@@ -88,6 +93,11 @@ fn load() -> Result<Lib, String> {
             handle_release: sym!("heif_image_handle_release"),
             profile_size: sym!("heif_image_handle_get_raw_color_profile_size"),
             profile: sym!("heif_image_handle_get_raw_color_profile"),
+            aux_count: sym!("heif_image_handle_get_number_of_auxiliary_images"),
+            aux_ids: sym!("heif_image_handle_get_list_of_auxiliary_image_IDs"),
+            aux_type: sym!("heif_image_handle_get_auxiliary_type"),
+            aux_type_free: sym!("heif_image_handle_release_auxiliary_type"),
+            aux_handle: sym!("heif_image_handle_get_auxiliary_image_handle"),
             decode_image: sym!("heif_decode_image"),
             image_get_width: sym!("heif_image_get_width"),
             image_get_height: sym!("heif_image_get_height"),
@@ -117,8 +127,19 @@ pub fn available() -> bool {
 /// A decoded picture: its size, straight RGBA and ICC profile.
 pub type Picture = (u32, u32, Vec<u8>, Option<Vec<u8>>);
 
-/// The primary image, upright, as straight RGBA in the space of its ICC profile (when it has one: libheif converts none).
+/// The primary image, upright, as straight RGBA in the space of its profile (libheif converts none): the ICC profile it
+/// carries, or one for the space it names by number.
 pub fn decode(bytes: &[u8]) -> Result<Picture, String> {
+    picture(bytes, None)
+}
+
+/// Apple's HDR gain map in an iPhone's HEIC, upright.
+pub fn gain_map(bytes: &[u8]) -> Result<Picture, String> {
+    picture(bytes, Some(c"urn:com:apple:photo:2020:aux:hdrgainmap"))
+}
+
+/// The primary image, or its auxiliary one of type `aux`.
+fn picture(bytes: &[u8], aux: Option<&CStr>) -> Result<Picture, String> {
     let l = lib()?;
     unsafe {
         let ctx = (l.context_alloc)();
@@ -148,8 +169,34 @@ pub fn decode(bytes: &[u8]) -> Result<Picture, String> {
         let mut g = Guard { l, ctx, handle: std::ptr::null_mut(), image: std::ptr::null_mut() };
         (l.read_from_memory_without_copy)(ctx, bytes.as_ptr() as _, bytes.len(), std::ptr::null()).check()?;
         (l.get_primary_image_handle)(ctx, &mut g.handle).check()?;
+        if let Some(aux) = aux {
+            let mut ids = vec![0u32; (l.aux_count)(g.handle, 0).clamp(0, 64) as usize];
+            let n = (l.aux_ids)(g.handle, 0, ids.as_mut_ptr(), ids.len() as c_int);
+            let primary = std::mem::replace(&mut g.handle, std::ptr::null_mut());
+            for &id in ids.iter().take(n.max(0) as usize) {
+                let mut h = std::ptr::null_mut();
+                if (l.aux_handle)(primary, id, &mut h).check().is_err() {
+                    continue;
+                }
+                let mut kind = std::ptr::null();
+                let is = (l.aux_type)(h, &mut kind).check().is_ok() && !kind.is_null() && CStr::from_ptr(kind) == aux;
+                if !kind.is_null() {
+                    (l.aux_type_free)(h, &mut kind);
+                }
+                if is {
+                    g.handle = h;
+                    break;
+                }
+                (l.handle_release)(h);
+            }
+            (l.handle_release)(primary);
+            if g.handle.is_null() {
+                return Err("libheif: no such auxiliary image".into());
+            }
+        }
         let mut icc = vec![0u8; (l.profile_size)(g.handle).min(16 << 20)];
         let icc = (!icc.is_empty() && (l.profile)(g.handle, icc.as_mut_ptr()).check().is_ok()).then_some(icc);
+        let icc = icc.or_else(|| super::nclx::of(std::io::Cursor::new(bytes)).filter(|_| aux.is_none()));
         (l.decode_image)(g.handle, &mut g.image, COLORSPACE_RGB, CHROMA_INTERLEAVED_RGBA, std::ptr::null()).check()?;
         let w = (l.image_get_width)(g.image, CHANNEL_INTERLEAVED);
         let h = (l.image_get_height)(g.image, CHANNEL_INTERLEAVED);

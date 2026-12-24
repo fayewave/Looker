@@ -7,6 +7,7 @@ description = "Looker, a fast photo viewer for Windows (native rebuild)"
 [dependencies]
 base64 = "0.22"
 flate2 = "1"
+brotli-decompressor = "5"
 hayro-jpeg2000 = "0.4.0"
 image = { version = "0.25.10", default-features = false, features = ["gif", "png", "webp", "tga", "pnm", "qoi", "ico", "dds", "exr", "hdr"] }
 jxl-oxide = { version = "0.12.6", features = ["moxcms"] }

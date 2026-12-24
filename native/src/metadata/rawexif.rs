@@ -61,10 +61,19 @@ pub fn read(b: &[u8]) -> (Option<Block>, Option<Block>, Option<Block>) {
         // Its boxes one by one (the name can turn up in the picture's data); the block after a 4-byte offset.
         let mut at = 0;
         while let Some(size) = be32(b, at) {
-            if b.get(at + 4..at + 8) == Some(b"Exif") {
-                let end = if size == 0 { b.len() } else { (at + size).min(b.len()) };
-                let skip = be32(b, at + 8).unwrap_or(0).saturating_add(at + 12);
-                return one(b.get(skip..end).and_then(tiff));
+            let (head, size) = if size == 1 { (16, be32(b, at + 12).unwrap_or(0)) } else { (8, size) };
+            let end = if size == 0 { b.len() } else { at.saturating_add(size).min(b.len()) };
+            let body = b.get(at + head..end).unwrap_or(&[]);
+            let block = |b: &[u8]| tiff(b.get(be32(b, 0)?.saturating_add(4)..)?);
+            match b.get(at + 4..at + 8) {
+                Some(b"Exif") => return one(block(body)),
+                // The same squeezed with Brotli, as cjxl writes it unless told not to.
+                Some(b"brob") if body.starts_with(b"Exif") => {
+                    let mut out = Vec::new();
+                    let _ = std::io::Read::read_to_end(&mut std::io::Read::take(brotli_decompressor::Decompressor::new(&body[4..], 4096), 16 << 20), &mut out);
+                    return one(block(&out));
+                }
+                _ => {}
             }
             if size < 8 {
                 break;

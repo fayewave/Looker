@@ -632,6 +632,11 @@ pub fn orientation_of(f: &IWICImagingFactory, src: &Source) -> u16 {
     }
 }
 
+/// When the photo was taken, where Windows opens the file.
+pub(super) fn taken_of(f: &IWICImagingFactory, path: &Path) -> Option<FILETIME> {
+    unsafe { read_taken(&open(f, &Source::File(path)).ok()?.GetFrame(0).ok()?.GetMetadataQueryReader().ok()?) }
+}
+
 /// The file's EXIF orientation (1 = upright, also when it has none).
 pub fn orientation(f: &IWICImagingFactory, path: &Path) -> u16 {
     unsafe {

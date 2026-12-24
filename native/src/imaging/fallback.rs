@@ -101,7 +101,9 @@ pub fn float_image(_f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32)
 pub fn heif(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32) -> Result<Decoded, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let (w, h, rgba, icc) = super::heif::decode(&bytes)?;
-    finish(f, &rgba, icc.as_deref(), w, h, box_w, box_h)
+    let mut d = finish(f, &rgba, icc.as_deref(), w, h, box_w, box_h)?;
+    d.taken = wic::taken_of(f, path);
+    Ok(d)
 }
 
 /// Camera RAW through the bundled LibRaw; the native size is the RAW's full size even when it decoded at half.

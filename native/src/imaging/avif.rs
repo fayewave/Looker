@@ -284,6 +284,7 @@ pub fn decode(f: &IWICImagingFactory, path: &std::path::Path, box_w: u32, box_h:
         let turns = img.transforms();
         let (box_w, box_h) = if matches!(turns.0, 6 | 8) { (box_h, box_w) } else { (box_w, box_h) };
         let icc = (!img.icc_data.is_null()).then(|| std::slice::from_raw_parts(img.icc_data, img.icc_size).to_vec()).filter(|p| p.get(16..20) == Some(b"RGB ") && !super::hdr::icc_is_srgb(p));
+        let icc = icc.or_else(|| super::nclx::profile(img.color_primaries, img.transfer_characteristics).filter(|_| img.icc_data.is_null()));
         let mut out: Vec<Frame> = Vec::new();
         let (mut w, mut h, mut nw, mut nh) = (0, 0, 0, 0);
         let mut used = 0usize;
