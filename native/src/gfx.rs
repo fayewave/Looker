@@ -316,6 +316,8 @@ pub struct Fonts {
     pub overline: IDWriteTextFormat,
     /// 14 px semibold: the Settings card's headings.
     pub page_title: IDWriteTextFormat,
+    /// A Settings section's title (20).
+    pub section_title: IDWriteTextFormat,
     /// 14 px medium, one line: the video's toasts.
     pub body_large: IDWriteTextFormat,
     /// 16 px regular, one line: the command palette's search (larger than other boxes).
@@ -2468,16 +2470,6 @@ impl Gfx {
         self.paint(color, |b| shape.fill(&self.dev.dc, b));
     }
 
-    /// Squares off the bottom corners of `r`, filled rounded before: only the slivers its curves left out.
-    pub fn square_bottom(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F) {
-        let Ok(factory) = (unsafe { self.dev.dc.GetFactory() }) else { return };
-        for right in [false, true] {
-            if let Ok(p) = crate::squircle::outside_bottom(&factory, &r, radius, 1.0, right) {
-                self.paint(color, |b| unsafe { self.dev.dc.FillGeometry(&p, b, None) });
-            }
-        }
-    }
-
     /// How far the middle of `s`'s ink is under the middle of a line of `fmt`: what to raise it by to centre what shows.
     pub fn ink_drop(&self, s: &[u16], fmt: &IDWriteTextFormat) -> f32 {
         let Some((l, _)) = self.cached_layout(s, fmt, 100.0, 100.0, DWRITE_TEXT_ALIGNMENT_LEADING, LayoutKind::Plain) else { return 0.0 };
@@ -3508,6 +3500,7 @@ fn make_fonts(core: &Text, scale: f32) -> Result<Fonts> {
         caption_wrap.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 17.0 * scale, 13.0 * scale)?;
         let overline = inter(12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
         let page_title = inter(14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+        let section_title = inter(20.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
         let body_large = inter(14.0, DWRITE_FONT_WEIGHT_MEDIUM)?;
         let search = inter(16.0, DWRITE_FONT_WEIGHT_NORMAL)?;
         let subtitle_wrap = inter(14.0, DWRITE_FONT_WEIGHT_MEDIUM)?;
@@ -3546,7 +3539,7 @@ fn make_fonts(core: &Text, scale: f32) -> Result<Fonts> {
         };
         let tabular = dw.CreateTypography()?;
         tabular.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 })?;
-        Ok(Fonts { caption, body, body_wrap, title_wrap, title, caption_wrap, overline, page_title, body_large, search, icons: icon(16.0)?, caption_icons: icon(10.0)?, window_buttons, small_icons: icon(12.0)?, body_icons: icon(14.0)?, large_icons: icon(18.0)?, hero_icons: icon(96.0)?, subtitle_wrap, heading_wrap, tabular, _ellipsis: ellipsis })
+        Ok(Fonts { caption, body, body_wrap, title_wrap, title, caption_wrap, overline, page_title, section_title, body_large, search, icons: icon(16.0)?, caption_icons: icon(10.0)?, window_buttons, small_icons: icon(12.0)?, body_icons: icon(14.0)?, large_icons: icon(18.0)?, hero_icons: icon(96.0)?, subtitle_wrap, heading_wrap, tabular, _ellipsis: ellipsis })
     }
 }
 

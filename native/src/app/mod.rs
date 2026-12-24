@@ -4,6 +4,7 @@
 
 mod a11y;
 mod accent;
+mod appearance;
 mod archive;
 mod actions;
 mod batchedit;
@@ -336,7 +337,10 @@ enum Hit {
     ToggleAnim(page::Setting),
     /// A switch's press, eased (its knob stretching): a fade's key, never a hit.
     TogglePress(page::Setting),
+    /// A theme's circle in Appearance: its side (`page::CHIPS_*`) and its place in `ThemeId::PICKER`.
     ThemeChip(u8),
+    /// Whose theme Appearance shows: explorer windows' (0) or viewer windows' (1).
+    ThemeWindows(u8),
     /// The Custom accent's colour picker (accent.rs): everything outside it, the card, the saturation and
     /// brightness square, the hue strip, the hex box, a ready-made colour, Done and Cancel.
     PickerOutside,
@@ -2047,6 +2051,7 @@ impl App {
             if let Some(p) = &mut self.page {
                 p.preview = None;
                 p.scenes = Default::default();
+                p.theme_photos = Default::default();
             }
         }
         self.render();

@@ -619,7 +619,9 @@ impl App {
                 let label = label_left_of(texts, r).unwrap_or_else(|| "Choice".into());
                 Info { value: Some(inside()), focusable: true, ..Info::new(UIA_ComboBoxControlTypeId, label) }
             }
-            Hit::ThemeChip(_) | Hit::PickerPreset(_) => {
+            Hit::ThemeChip(c) => Info::item(UIA_RadioButtonControlTypeId, theme::ThemeId::PICKER.get(c as usize & 0x0F)?.label(), false),
+            Hit::ThemeWindows(_) => Info::item(UIA_RadioButtonControlTypeId, inside(), false),
+            Hit::PickerPreset(_) => {
                 let t = inside();
                 let name = if t.is_empty() { "Colour".to_string() } else { t };
                 Info::item(UIA_RadioButtonControlTypeId, name, false)

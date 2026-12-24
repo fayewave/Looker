@@ -9,8 +9,8 @@
 
 use std::sync::OnceLock;
 
-use super::page::{Mode, Rows, Setting, right_part};
-use super::presets::{FOOTER_H, PANE_LEFT, PANE_RIGHT, PresetList};
+use super::page::{Mode, PANE_LEFT, PANE_RIGHT, Rows, Setting, right_part};
+use super::presets::{FOOTER_H, PresetList};
 use super::*;
 use crate::motion;
 use crate::subs::Run;
@@ -308,14 +308,14 @@ impl App {
         let dirty = self.style_dirty();
 
         // The head: the name, Rename, Duplicate, Delete, and Close.
-        self.draw_preset_head(g, PresetList::SubStyles, rect(x, pane.top + 18.0, w, 28.0), open);
+        self.draw_preset_head(g, PresetList::SubStyles, rect(x, pane.top + 24.0, w, 28.0), open);
 
         // The preview: 16:9 across the pane, no taller than 42 % of the card.
         let mut pw = w;
         let mut ph = (pw * 9.0 / 16.0).min((pane.bottom - pane.top) * 0.42);
         pw = pw.min(ph * 16.0 / 9.0);
         ph = ph.min(pw * 9.0 / 16.0);
-        let preview = rect(g.snap(x + (w - pw) / 2.0), g.snap(pane.top + 58.0), pw.round(), ph.round());
+        let preview = rect(g.snap(x + (w - pw) / 2.0), g.snap(pane.top + 64.0), pw.round(), ph.round());
         let video = self.video_bitmap();
         let scene = match picked_scene {
             Some(SCENE_VIDEO) if video.is_none() => SCENE_NIGHT,
@@ -418,10 +418,10 @@ impl App {
             let shade = |a: f32| gfx::rgba(t.popup, a * 0.92);
             g.push_clip(view);
             if above > 0.0 {
-                g.fill_vgradient(rect(view.left, view.top, view.right - view.left, SHADE_H), &[(0.0, shade(above)), (1.0, shade(0.0))]);
+                g.fill_vgradient(rect(view.left, view.top, view.right - view.left - 10.0, SHADE_H), &[(0.0, shade(above)), (1.0, shade(0.0))]);
             }
             if below > 0.0 {
-                g.fill_vgradient(rect(view.left, view.bottom - SHADE_H, view.right - view.left, SHADE_H), &[(0.0, shade(0.0)), (1.0, shade(below))]);
+                g.fill_vgradient(rect(view.left, view.bottom - SHADE_H, view.right - view.left - 10.0, SHADE_H), &[(0.0, shade(0.0)), (1.0, shade(below))]);
             }
             g.pop_clip();
         }

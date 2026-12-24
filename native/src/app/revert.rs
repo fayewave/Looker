@@ -5,7 +5,7 @@
 
 use std::sync::LazyLock;
 
-use super::page::{CHIPS_DARK, CHIPS_LIGHT, CHIPS_VIEWER, ROW_CARD_PAD, Setting, choices, right_part};
+use super::page::{CHIPS_DARK, CHIPS_LIGHT, CHIPS_VIEWER, Setting, choices};
 use super::*;
 use crate::theme::ThemeId;
 
@@ -110,14 +110,13 @@ impl App {
         self.revert_at(g, rect(control.left - REVERT_ROOM, mid - REVERT_W / 2.0, REVERT_W, REVERT_W), what, open);
     }
 
-    /// The button for a row of theme chips: at the right of `line` (its label's, or its group's heading).
-    pub(super) fn revert_theme(&mut self, g: &Gfx, line: D2D_RECT_F, pad: bool, side: u8, open: bool) {
-        const H: f32 = 24.0;
-        let right = line.right - if pad { ROW_CARD_PAD } else { 0.0 };
-        self.revert_at(g, right_part(D2D_RECT_F { right, ..line }, H, H), Revert::Theme(side), open);
+    /// Whether it isn't at its default.
+    pub(super) fn can_revert(&self, what: Revert) -> bool {
+        changed(&self.settings, what)
     }
 
-    fn revert_at(&mut self, g: &Gfx, b: D2D_RECT_F, what: Revert, open: bool) {
+    /// The button for `what` at `b`.
+    pub(super) fn revert_at(&mut self, g: &Gfx, b: D2D_RECT_F, what: Revert, open: bool) {
         let on = changed(&self.settings, what);
         let k = self.fades.get(Hit::RevertShow(what), on);
         if k <= 0.0 {

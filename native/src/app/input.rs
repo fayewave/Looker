@@ -773,6 +773,7 @@ impl App {
                             | Hit::Combo(_)
                             | Hit::Toggle(_)
                             | Hit::ThemeChip(_)
+                            | Hit::ThemeWindows(_)
                             | Hit::PageLink(_)
                             | Hit::KeyBox(..)
                             | Hit::KeyOff(..)
@@ -1233,6 +1234,7 @@ impl App {
                             Some(Hit::FindOpen(i)) => self.find_open(i as usize),
                             Some(Hit::NoteFold(i)) => self.note_fold(i as usize),
                             Some(Hit::ThemeChip(i)) => self.pick_theme(i as usize),
+                            Some(Hit::ThemeWindows(i)) => self.show_theme_windows(i == 1),
                             Some(Hit::Combo(s)) => self.open_combo(s),
                             Some(Hit::Toggle(s)) => self.toggle_setting(s),
                             Some(Hit::Revert(w)) => self.revert(w),

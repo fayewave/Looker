@@ -310,6 +310,12 @@ pub fn on_fill(t: &Theme) -> D2D1_COLOR_F {
     rgba(t.accent, if t.dark { ON_DARK } else { ON_LIGHT })
 }
 
+/// Where you are in a list of pages (Settings' sections, a preset, a segment of two): the ink, firmer than a hover, so
+/// the accent is left for what's switched on.
+pub fn current_fill(t: &Theme) -> D2D1_COLOR_F {
+    rgba(control_ink(t), if t.dark { 0.17 } else { 0.13 })
+}
+
 /// The text and icons on `on_fill`: the accent, lighter on the dark themes, deeper on the light ones.
 pub fn on_ink(t: &Theme) -> D2D1_COLOR_F {
     rgb(on_ink_u32(t))
@@ -539,11 +545,10 @@ pub fn stepper_buttons(b: D2D_RECT_F) -> (D2D_RECT_F, D2D_RECT_F) {
     (rect(b.left + 2.0, b.top + 2.0, s, s), rect(b.right - 2.0 - s, b.top + 2.0, s, s))
 }
 
-/// A stepper (VEIL Transient's): a tonal box with − at the left, + at the right and `value` between them. `on` says
+/// A stepper (VEIL Transient's, without its box since 2026-12-24): − at the left, + at the right and `value` between them. `on` says
 /// which buttons can be pressed (the other greyed), `hot` each one's hover wash (0..1).
 pub fn stepper(g: &Gfx, b: D2D_RECT_F, value: &str, on: [bool; 2], hot: [f32; 2]) {
     let t = theme::t();
-    g.fill_round(b, CONTROL_R, control_fill_at(t, 0.0));
     let (minus, plus) = stepper_buttons(b);
     for (k, r, glyph) in [(0, minus, 0xE738u16), (1, plus, 0xE710)] {
         if on[k] && hot[k] > 0.0 {
@@ -2860,9 +2865,19 @@ impl<A: Copy> Menu<A> {
 pub fn dropdown(g: &Gfx, r: D2D_RECT_F, value: &str, s: &State, open: bool) {
     let t = theme::t();
     let step = if s.pressed { 2.0 } else if open { 1.0 } else { s.hover };
-    g.fill_round(r, CONTROL_R, control_fill_at(t, step));
-    label(g, value, &g.fonts.body, rect(r.left + 10.0, r.top, (r.right - r.left - 34.0).max(0.0), r.bottom - r.top), rgb(t.text), Align::Left);
-    g.text(&[0xE70D], &g.fonts.caption_icons, rect(r.right - 28.0, r.top, 20.0, r.bottom - r.top), rgb(t.text), Align::Center);
+    if step > 0.0 {
+        g.fill_round(r, CONTROL_R, ghost_fill(t, step));
+    }
+    label(g, value, &g.fonts.body, rect(r.left + 10.0, r.top, (r.right - r.left - DROPDOWN_ROOM).max(0.0), r.bottom - r.top), rgb(t.text), Align::Left);
+    g.text(&[0xE70D], &g.fonts.caption_icons, rect(r.right - 24.0, r.top, 20.0, r.bottom - r.top), rgb(t.text), Align::Center);
+}
+
+/// What a drop-down has beside its value: its padding and the chevron.
+const DROPDOWN_ROOM: f32 = 36.0;
+
+/// How wide a drop-down is with `value` in it.
+pub fn dropdown_width(g: &Gfx, value: &str) -> f32 {
+    (g.measure(&wide(value), &g.fonts.body) + 1.0 + DROPDOWN_ROOM).ceil()
 }
 
 pub const SWITCH_W: f32 = 36.0;

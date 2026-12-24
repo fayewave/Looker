@@ -328,11 +328,11 @@ impl Page {
     }
 }
 
+/// The three photos, as `COAST`, `ROCKS` and `TREE` count them (Appearance's preview shows them too).
+pub(super) static PHOTOS: [&[u8]; 3] = [include_bytes!("../../assets/Welcome/photo1.jpg"), include_bytes!("../../assets/Welcome/photo2.jpg"), include_bytes!("../../assets/Welcome/photo3.jpg")];
+
 /// The three photos, decoded on a thread of their own `box_w` pixels wide (at most their own 2400).
 fn decode_photos(box_w: u32) -> Arc<Mutex<Vec<Option<crate::imaging::Decoded>>>> {
-    static P1: &[u8] = include_bytes!("../../assets/Welcome/photo1.jpg");
-    static P2: &[u8] = include_bytes!("../../assets/Welcome/photo2.jpg");
-    static P3: &[u8] = include_bytes!("../../assets/Welcome/photo3.jpg");
     let out = Arc::new(Mutex::new(vec![None, None, None]));
     let to = out.clone();
     let w = box_w.clamp(800, 2400);
@@ -343,8 +343,7 @@ fn decode_photos(box_w: u32) -> Arc<Mutex<Vec<Option<crate::imaging::Decoded>>>>
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
         let Ok(f) = (unsafe { CoCreateInstance::<_, IWICImagingFactory>(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER) }) else { return };
-        // As `COAST`, `ROCKS` and `TREE` count them.
-        for (i, bytes) in [P1, P2, P3].into_iter().enumerate() {
+        for (i, bytes) in PHOTOS.into_iter().enumerate() {
             match crate::imaging::decode_memory_srgb(&f, bytes, w, w * 3 / 4) {
                 Ok(d) => {
                     if let Ok(mut o) = to.lock() {

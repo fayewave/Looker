@@ -1,5 +1,6 @@
-4.0.84.0 2026-12-24
+4.0.85.0 2026-12-24
 - Settings > Appearance has eight new themes, each with its own accent colour: Plum, Ultraviolet, Lagoon and Slate are dark, and Mist, Sage, Lilac and Blossom are light.
+- Settings has a cleaner look, and Appearance shows a preview of your explorer and viewer windows in the theme you pick.
 - You can undo a delete with Ctrl+Z, which takes the files back out of the Recycle Bin.
 - The messages that pop up have a new look with an icon, and an Undo button after you delete, copy or move files.
 - iPhone photos show their extra HDR brightness on an HDR screen, as HDR photos from Android phones already did.

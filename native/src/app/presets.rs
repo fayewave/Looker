@@ -592,8 +592,12 @@ impl App {
 
     pub(super) fn draw_preset_sidebar(&mut self, g: &Gfx, list: PresetList, side: D2D_RECT_F, open: bool) {
         let t = theme::raised();
-        g.fill(rect(side.right, side.top + 1.0, g.px(), side.bottom - side.top - 2.0), rgb(t.divider));
-        g.text(&wide(Self::preset_title(list)), &g.fonts.page_title, rect(side.left + 22.0, side.top + 18.0, SIDEBAR_W - 34.0, 28.0), rgb(t.text), Align::Left);
+        // (On Settings' card the sidebar has a shade of its own instead.)
+        if list != PresetList::SubStyles {
+            g.fill(rect(side.right, side.top + 1.0, g.px(), side.bottom - side.top - 2.0), rgb(t.divider));
+        }
+        let down = if list == PresetList::SubStyles { 24.0 } else { 18.0 };
+        g.text(&wide(Self::preset_title(list)), &g.fonts.page_title, rect(side.left + 22.0, side.top + down, SIDEBAR_W - 34.0, 28.0), rgb(t.text), Align::Left);
         let item_h = crate::gfx::row(34.0);
         let top = side.top + 64.0;
         let current = self.preset_current(list);
@@ -653,7 +657,7 @@ impl App {
             g.fill_round(r, ui::CONTROL_R, ui::ghost_fill(t, hov * (1.0 - on)));
         }
         if on > 0.0 {
-            let c = ui::on_fill(t);
+            let c = ui::current_fill(t);
             g.fill_round(r, ui::CONTROL_R, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: c.a * on, ..c });
         }
         let fg = theme::mix(t.label, t.text, on.max(hov));

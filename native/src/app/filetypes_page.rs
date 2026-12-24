@@ -265,7 +265,7 @@ impl App {
     }
 
     /// The drop-down at the right of row `r`: the app's icon and name. `quiet`: a type that follows its kind, greyed
-    /// and without a box until it's pointed at.
+    /// until it's pointed at.
     fn opener_box(&mut self, g: &Gfx, r: D2D_RECT_F, slot: Slot, quiet: bool, open: bool) -> D2D_RECT_F {
         let b = right_part(r, PICK_W, PICK_H);
         let b = rect(g.snap(b.left), g.snap(b.top), PICK_W, PICK_H);
@@ -277,12 +277,8 @@ impl App {
         let menu_open = matches!(&self.menu, Some((MenuKind::Opener(s) | MenuKind::AppPicker(s), _)) if *s == slot);
         let step = if st.pressed { 2.0 } else if menu_open { 1.0 } else { st.hover };
         let t = theme::t();
-        if quiet {
-            if step > 0.0 {
-                g.fill_round(b, ui::CONTROL_R, ui::ghost_fill(t, step.min(1.0)));
-            }
-        } else {
-            g.fill_round(b, ui::CONTROL_R, ui::control_fill_at(t, step));
+        if step > 0.0 {
+            g.fill_round(b, ui::CONTROL_R, ui::ghost_fill(t, step));
         }
         let mut tint = None;
         let (name, icon) = match self.settings.open_with.get(slot) {
@@ -311,7 +307,6 @@ impl App {
 
     /// The box a type Looker can't show is added in, its button, and why the last one typed was no good.
     fn add_row(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
-        rows.end_group();
         let t = theme::raised();
         let bw = 80.0;
         let y = g.snap(rows.y + if self.settings.open_with.extras.is_empty() { 0.0 } else { 10.0 });
