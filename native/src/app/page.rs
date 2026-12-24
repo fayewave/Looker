@@ -24,10 +24,10 @@ const SIDEBAR_W: f32 = 210.0;
 fn item_h() -> f32 { crate::gfx::tsr(34.0) }
 /// The gap between the sidebar's sections.
 const ITEM_GAP: f32 = 2.0;
-pub(super) const ROW_H: f32 = 42.0;
-const CARD_W: f32 = 880.0;
+pub(super) const ROW_H: f32 = 36.0;
+const CARD_W: f32 = 960.0;
 const CARD_H: f32 = 640.0;
-const CARD_MAX_W: f32 = 960.0;
+const CARD_MAX_W: f32 = 1000.0;
 const CARD_MAX_H: f32 = 900.0;
 const CARD_SHARE_W: f32 = 0.72;
 const CARD_SHARE_H: f32 = 0.85;
@@ -54,8 +54,6 @@ const NAV_TOP: f32 = 108.0;
 const ABOUT_RELEASES: usize = 1;
 /// The sections a search looks through, in the sidebar's order.
 const SEARCHED: [Section; 8] = Section::ALL;
-/// A row's label and hint stop this far short of the right edge: the room for its control (a drop-down is 200).
-const CONTROL_ROOM: f32 = 224.0 + REVERT_ROOM;
 /// The slideshow stepper's values, in seconds (a stepper, a drop-down before). A value set
 /// otherwise steps to its neighbours here.
 const SLIDESHOW_STEPS: [u32; 19] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30, 45, 60, 90, 120];
@@ -78,9 +76,8 @@ pub(super) enum Setting {
     Checkerboard,
     CheckerboardVideo,
     Backdrop,
+    /// Match Windows: both kinds of window's themes.
     ThemeFollow,
-    /// Appearance's Viewer windows' Match Windows (`Settings::viewer_theme`).
-    ViewerThemeFollow,
     VideoLoop,
     VideoMuted,
     VideoResume,
@@ -260,11 +257,9 @@ pub(super) struct Page {
     pub(super) preview: Option<super::substyle::Preview>,
     /// The style being changed, not saved yet (the style in use's).
     pub(super) draft: Option<crate::substyle::SubStyle>,
-    /// Appearance: whose theme is shown (viewer windows', else explorer windows'), the theme picked last while it matches
-    /// Windows (the preview shows it), and the preview's photos.
-    pub(super) theme_viewer: bool,
-    pub(super) theme_seen: Option<ThemeId>,
-    pub(super) theme_photos: super::appearance::Photos,
+    /// Appearance: the theme list while it's open, and where the explorer windows' and viewer windows' drop-downs are.
+    pub(super) theme_list: Option<super::appearance::ThemeList>,
+    pub(super) theme_boxes: [D2D_RECT_F; 2],
     /// Where each row was drawn last frame (`Rows::cards`): the one under the pointer lights up.
     pub(super) cards: Vec<D2D_RECT_F>,
     /// What's New's measured cards, for the width and text size they were measured at.
@@ -318,9 +313,8 @@ impl Page {
             preview_rect: None,
             preview: None,
             draft: None,
-            theme_viewer: false,
-            theme_seen: None,
-            theme_photos: Default::default(),
+            theme_list: None,
+            theme_boxes: Default::default(),
             cards: Vec::new(),
             recording: None,
             key_note: None,
@@ -359,11 +353,6 @@ impl Page {
 
     pub(super) fn on_file_types(&self) -> bool {
         self.section == Section::FileTypes
-    }
-
-    /// Settings shows `section`, not a search.
-    pub(super) fn shows(&self, section: Section) -> bool {
-        self.mode == Mode::Settings && self.section == section && !self.searching()
     }
 
     /// Settings shows a search's results (the sidebar's box has words in it).
@@ -464,6 +453,13 @@ pub(super) struct Rows {
     pub(super) x: f32,
     pub(super) w: f32,
     pub(super) y: f32,
+    /// The pane's left edge and width. The rows (`x`, `w`) sit right of a column of the groups' names, `names` wide
+    /// (0 in a narrow pane: a name is over its rows).
+    left: f32,
+    full: f32,
+    names: f32,
+    /// The least the next group's top can be: a link under a group's name needs the room.
+    floor: f32,
     /// Each row as drawn, in order, and how lit each is (its hover fade, by the same order last frame).
     pub(super) cards: Vec<D2D_RECT_F>,
     pub(super) lit: Vec<f32>,
@@ -487,7 +483,7 @@ pub(super) struct Find {
     pub(super) keys: &'static str,
     /// The section's name is still to be drawn above its first match.
     pub(super) head_due: bool,
-    pub(super) heads: Vec<(Section, D2D_RECT_F)>,
+    pub(super) heads: Vec<(Section, Head)>,
     pub(super) found: usize,
 }
 
@@ -513,6 +509,11 @@ impl Rows {
     /// Searching: only matches are laid out.
     pub(super) fn searching(&self) -> bool {
         self.find.is_some()
+    }
+
+    /// A narrower column of names, for a page whose rows need the room (Keybinds: long commands and two boxes).
+    pub(super) fn short_names(&mut self) {
+        self.names = (self.names * 0.6).round();
     }
 
     /// More words the next row is found by in a search (Interface size by "zoom", say).
@@ -542,12 +543,13 @@ impl Rows {
         f.found += 1;
         if std::mem::take(&mut f.head_due) {
             let sec = self.section;
-            self.y += if self.y - self.top < 0.5 { 0.0 } else { GROUP_GAP };
-            let r = rect(self.x, g.snap(self.y), self.w, crate::gfx::tsr(20.0));
-            if let Some(f) = &mut self.find {
-                f.heads.push((sec, r));
+            let head = self.group(g);
+            if head.beside {
+                self.floor = head.r.bottom + LINK_H;
             }
-            self.y += crate::gfx::tsr(24.0);
+            if let Some(f) = &mut self.find {
+                f.heads.push((sec, head));
+            }
         }
         true
     }
@@ -570,11 +572,6 @@ impl Rows {
         band
     }
 
-    /// A row with `label` (and a hint under it, if any); returns the row rect.
-    pub(super) fn row(&mut self, g: &Gfx, label: &str, hint: &str) -> D2D_RECT_F {
-        self.row_room(g, label, hint, CONTROL_ROOM, 0.0)
-    }
-
     /// A row whose control is a switch: its text runs nearly to the edge.
     pub(super) fn switch_row(&mut self, g: &Gfx, label: &str, hint: &str) -> D2D_RECT_F {
         self.row_room(g, label, hint, ui::SWITCH_W + 32.0 + REVERT_ROOM, 0.0)
@@ -585,13 +582,8 @@ impl Rows {
         self.row_room(g, label, hint, 168.0, 0.0)
     }
 
-    /// A row with `extra` room under its label for more controls. Returns the
-    /// label part, as `row` does.
-    pub(super) fn row_with(&mut self, g: &Gfx, label: &str, hint: &str, extra: f32) -> D2D_RECT_F {
-        self.row_room(g, label, hint, CONTROL_ROOM, extra)
-    }
-
-    /// A row with `room` for its control at the right and `extra` under its label.
+    /// A row with `label` (and a hint under it, if any), `room` for its control at the right and `extra` under its label.
+    /// Returns the label part.
     pub(super) fn row_room(&mut self, g: &Gfx, label: &str, hint: &str, room: f32, extra: f32) -> D2D_RECT_F {
         if !self.admit(g, label, hint) {
             return self.limbo(crate::gfx::tsr(ROW_H));
@@ -611,12 +603,12 @@ impl Rows {
         self.cards.push(card);
         let r = rect(self.x + self.inset, card.top, self.w - self.inset, h);
         if hint.is_empty() {
-            g.text(&wide(label), &g.fonts.body, rect(r.left, r.top, tw, h), rgb(t.text), Align::Left);
+            g.text(&wide(label), &g.fonts.body, rect(r.left, r.top, tw, h), row_ink(t), Align::Left);
         } else {
             // The label and hint centred in the row, a DIP high: the room above the label's capitals then matches
             // the room under the hint's baseline (they sat 6 from the top and 13 from the bottom).
             let top = r.top + ((h - block) / 2.0 - 1.0).round();
-            g.text(&wide(label), &g.fonts.body, rect(r.left, top, tw, line + 1.0), rgb(t.text), Align::Left);
+            g.text(&wide(label), &g.fonts.body, rect(r.left, top, tw, line + 1.0), row_ink(t), Align::Left);
             g.text(&wide(hint), &g.fonts.caption_wrap, rect(r.left, top + line, tw, hint_h), rgb(t.label), Align::Left);
         }
         r
@@ -634,18 +626,36 @@ impl Rows {
         card
     }
 
-    /// A group's heading over its rows. Returns its line (for a link at its right).
-    pub(super) fn heading(&mut self, g: &Gfx, text: &str) -> D2D_RECT_F {
+    /// The next group: a line across the pane, then the place for its name, beside its first row (over it in a narrow
+    /// pane, with no line).
+    fn group(&mut self, g: &Gfx) -> Head {
+        // Room above it, but not at the top of the page.
+        let first = self.y - self.top < 0.5;
+        if self.names <= 0.0 {
+            self.y += if first { 0.0 } else { GROUP_GAP };
+            let r = rect(self.left, g.snap(self.y), self.full, crate::gfx::tsr(20.0));
+            self.y += crate::gfx::tsr(24.0);
+            return Head { r, beside: false };
+        }
+        if !first {
+            self.y = self.y.max(self.floor) + GROUP_PAD;
+        }
+        self.y = g.snap(self.y);
+        g.hline(self.left, self.y, self.full, rgb(theme::raised().divider));
+        self.y = g.snap(self.y + GROUP_PAD);
+        (self.x, self.w) = (self.left + self.names, self.full - self.names);
+        Head { r: rect(self.left, self.y, self.names - 16.0, g.snap(crate::gfx::tsr(ROW_H))), beside: true }
+    }
+
+    /// A group's name. Returns where it is (for a link by it).
+    pub(super) fn heading(&mut self, g: &Gfx, text: &str) -> Head {
         // A search's results are headed by their sections' names instead (`admit`).
         if self.searching() {
-            return self.limbo(20.0);
+            return Head { r: self.limbo(20.0), beside: false };
         }
-        // Room above it, but not at the top of the page.
-        self.y += if self.y - self.top < 0.5 { 0.0 } else { GROUP_GAP };
-        let r = rect(self.x, self.y, self.w, crate::gfx::tsr(20.0));
-        group_name(g, text, r);
-        self.y += crate::gfx::tsr(24.0);
-        r
+        let head = self.group(g);
+        group_name(g, text, head);
+        head
     }
 
     /// Wrapped small text in the label colour, under the rows.
@@ -659,14 +669,33 @@ impl Rows {
     }
 }
 
-/// The room between two groups.
+/// Where a group's name is: beside its first row, or on a line over its rows.
+#[derive(Clone, Copy)]
+pub(super) struct Head {
+    r: D2D_RECT_F,
+    beside: bool,
+}
+
+/// The room between two groups in a narrow pane, and over and under the line between them otherwise.
 const GROUP_GAP: f32 = 20.0;
+const GROUP_PAD: f32 = 11.0;
+/// The column of the groups' names, and the least room for one (else each is over its rows).
+const NAMES_W: f32 = 190.0;
+const NAMES_LEAST: f32 = 600.0;
+/// A link by a group's name.
+const LINK_H: f32 = 24.0;
 /// How far a row's wash reaches past its text on either side.
 const WASH: f32 = 10.0;
 
-/// A group's name over its rows, along `r`.
-fn group_name(g: &Gfx, text: &str, r: D2D_RECT_F) {
-    g.text(&wide(text), &g.fonts.overline, r, rgb(theme::raised().label), Align::Left);
+/// A group's name at `head`.
+fn group_name(g: &Gfx, text: &str, head: Head) {
+    let t = theme::raised();
+    g.text(&wide(text), &g.fonts.overline, head.r, rgb(if head.beside { t.text } else { t.label }), Align::Left);
+}
+
+/// A row's label: a little softer than its group's name and its value.
+pub(super) fn row_ink(t: &theme::Theme) -> D2D1_COLOR_F {
+    theme::mix(t.label, t.text, 0.6)
 }
 
 /// A fold's run (Default apps' kinds), in seconds.
@@ -714,12 +743,15 @@ impl App {
         let cards = self.page.as_ref().map(|p| p.cards.clone()).unwrap_or_default();
         let over = if open && self.menu.is_none() && inside(&view) { cards.iter().position(inside) } else { None };
         let lit = (0..cards.len().min(1024)).map(|i| self.fades.hover(Hit::SettingCard(i as u16), over == Some(i))).collect();
-        Rows { x, w, y, cards: Vec::new(), lit, inset: 0.0, top: y, section: Section::General, find: None }
+        let k = crate::gfx::ts().max(1.0);
+        let names = if w >= NAMES_LEAST * k { (NAMES_W * k).round() } else { 0.0 };
+        Rows { x, w, y, left: x, full: w, names, floor: f32::MIN, cards: Vec::new(), lit, inset: 0.0, top: y, section: Section::General, find: None }
     }
 
     /// After the rows drew: their cards kept for the next frame, and each a hit under the rows' own (added since
     /// `hits_at`), so moving onto or off one redraws.
     pub(super) fn keep_cards(&mut self, rows: &mut Rows, hits_at: usize, open: bool) {
+        rows.y = rows.y.max(rows.floor);
         if open {
             for (i, c) in rows.cards.iter().enumerate().take(1024).rev() {
                 self.hits.insert(hits_at, Hit::SettingCard(i as u16), *c);
@@ -784,8 +816,7 @@ impl App {
                     p.pos = 0.0;
                 }
             }
-            // Appearance shows this window's kind of theme first.
-            None => self.page = Some(Page { theme_viewer: self.view_only, ..Page::new(section) }),
+            None => self.page = Some(Page::new(section)),
         }
         self.invalidate();
     }
@@ -817,6 +848,7 @@ impl App {
                 p.key_note = None;
                 p.thumb_drag = None;
                 p.shown.set([0.0], Instant::now());
+                self.close_theme_list();
                 self.close_menu();
                 self.hide_tooltip();
                 self.invalidate();
@@ -836,7 +868,7 @@ impl App {
             Section::Explorer => self.page_explorer(g, rows, open),
             Section::Viewer => self.page_viewer(g, rows, open),
             Section::Video => self.page_video(g, rows, open),
-            Section::Appearance => self.page_appearance(g, rows, shown, open),
+            Section::Appearance => self.page_appearance(g, rows, open),
             Section::Keybinds => self.page_keybinds(g, rows, shown, open),
             Section::FileTypes => self.page_filetypes(g, rows, shown, open),
             Section::About => self.page_about(g, rows, shown, open),
@@ -1031,6 +1063,7 @@ impl App {
     }
 
     pub(super) fn scroll_page(&mut self, delta: f32) {
+        self.close_theme_list();
         if let Some(p) = &mut self.page {
             p.target = (p.target - delta / 120.0 * WHEEL_STEP).clamp(0.0, p.max_scroll());
             self.invalidate();
@@ -1147,38 +1180,7 @@ impl App {
             Setting::Checkerboard => s.checkerboard = !s.checkerboard,
             Setting::CheckerboardVideo => s.checkerboard_video = !s.checkerboard_video,
             Setting::ThemeFollow => {
-                if let Some(p) = &mut self.page {
-                    p.theme_seen = None;
-                }
-                s.theme_follow = !s.theme_follow;
-                // The theme in use becomes the pick for its side, so nothing changes until Windows does (VEIL's screenshot app's).
-                if s.theme_follow {
-                    if s.theme.theme().dark {
-                        s.theme_dark = s.theme;
-                    } else {
-                        s.theme_light = s.theme;
-                    }
-                    s.follow_windows();
-                }
-                settings::save(&self.settings);
-                self.apply_theme();
-                return;
-            }
-            Setting::ViewerThemeFollow => {
-                if let Some(p) = &mut self.page {
-                    p.theme_seen = None;
-                }
-                let vt = &mut s.viewer_theme;
-                vt.follow = !vt.follow;
-                // As Match Windows does: the theme in use becomes the pick for its side.
-                if vt.follow {
-                    if vt.theme.theme().dark {
-                        vt.dark = vt.theme;
-                    } else {
-                        vt.light = vt.theme;
-                    }
-                    s.follow_windows();
-                }
+                s.match_windows(!s.themes_follow());
                 settings::save(&self.settings);
                 self.apply_theme();
                 return;
@@ -1243,15 +1245,6 @@ impl App {
     pub(super) fn pick_theme(&mut self, code: usize) {
         let (side, i) = (code as u8 & 0xF0, code & 0x0F);
         let Some(id) = ThemeId::PICKER.get(i).copied() else { return };
-        // This window's own theme fades by itself (`apply_theme`); when it's another's that changes, the preview does.
-        let this = side & CHIPS_VIEWER != 0 && self.view_only || side & CHIPS_VIEWER == 0 && !self.view_only;
-        let used = side & !CHIPS_VIEWER == CHIPS_ANY || (side & !CHIPS_VIEWER == CHIPS_LIGHT) == theme::windows_light();
-        if self.page_open() && !(this && used) {
-            self.begin_switch_fade();
-        }
-        if let Some(p) = &mut self.page {
-            p.theme_seen = Some(id);
-        }
         let s = &mut self.settings;
         let vt = &mut s.viewer_theme;
         match side {
@@ -1504,6 +1497,7 @@ impl App {
                 p.switch_card = false;
             }
         }
+        moving |= self.draw_theme_list(g, card, open);
         moving |= self.draw_accent_picker(g, card);
         g.pop_fade();
         moving
@@ -1644,6 +1638,7 @@ impl App {
         rows.section = section;
         if hint.is_some() {
             rows.top = f32::MIN; // the first heading keeps its room under the box
+            rows.y += 5.0;
         }
         let hits_at = self.hits.len();
         if let Some(q) = &query {
@@ -1710,7 +1705,7 @@ impl App {
             let lit = self.fades.hover(Hit::PageThumb, held || (open && self.hover == Some(Hit::PageThumb)));
             ui::scroll_thumb(g, rect(view.right - 2.0 - ui::SCROLL_W, ty, ui::SCROLL_W, thumb_h), lit);
         }
-        e < 1.0 || self.theme_photos_due()
+        e < 1.0
     }
 
     fn page_general(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
@@ -1718,20 +1713,19 @@ impl App {
         rows.heading(g, "Windows and tabs");
         let folder = self.settings.start_folder.as_ref().filter(|_| self.settings.start_at == settings::StartAt::Folder).map(|f| f.display().to_string());
         rows.keys("start startup launch home this pc win+e new tab folder");
-        let r = rows.row(g, "New windows and tabs open to", folder.as_deref().unwrap_or(""));
-        self.combo(g, right_part(r, 220.0, 30.0), Setting::StartAt, open);
+        self.combo_row(g, rows, "New windows and tabs open to", folder.as_deref().unwrap_or(""), Setting::StartAt, open);
         rows.keys("restore session tabs panes");
         let r = rows.switch_row(g, "Reopen last used tabs", "");
         self.switch(g, r, Setting::RestoreTabs, self.settings.restore_tabs, open);
         let r = rows.switch_row(g, "Remember window size and position", "");
         self.switch(g, r, Setting::Window, self.settings.remember_window, open);
         rows.heading(g, "Scrolling");
-        for (which, label) in [(0, "Mouse wheel scroll speed"), (1, "Touchpad scroll speed")] {
+        for (which, label) in [(0, "Mouse wheel speed"), (1, "Touchpad speed")] {
             rows.keys("scroll sensitivity faster slower trackpad mouse wheel");
             let r = rows.row_room(g, label, "", 144.0 + REVERT_ROOM, 0.0);
             self.scroll_stepper(g, right_part(r, 120.0, 30.0), which, open);
         }
-        rows.heading(g, "Home and history");
+        rows.heading(g, "History");
         let r = rows.switch_row(g, "Show recent files on Home", "");
         self.switch(g, r, Setting::Recents, self.settings.recents_enabled, open);
         rows.keys("clear history recent visited forget privacy");
@@ -1837,18 +1831,14 @@ impl App {
         self.switch_setting(g, rows, "Show the file path in the title bar", "", Setting::ViewerPathTitle, on, open);
         rows.heading(g, "Mouse and zoom");
         rows.keys("scroll ctrl");
-        let r = rows.row(g, "Mouse wheel", "");
-        self.combo(g, right_part(r, 200.0, 30.0), Setting::Wheel, open);
+        self.combo_row(g, rows, "Mouse wheel", "", Setting::Wheel, open);
         rows.keys("zoom anchor pointer middle centre center double click wheel");
-        let r = rows.row(g, "Zoom towards", "");
-        self.combo(g, right_part(r, 200.0, 30.0), Setting::Zoom, open);
+        self.combo_row(g, rows, "Zoom towards", "", Setting::Zoom, open);
         // What a double-click does, photos and videos apart.
         rows.keys("double click fullscreen full screen fit actual size photo document");
-        let r = rows.row(g, "Double-click photos and other files", "");
-        self.combo(g, right_part(r, 200.0, 30.0), Setting::DblPhoto, open);
+        self.combo_row(g, rows, "Double-click photos and other files", "", Setting::DblPhoto, open);
         rows.keys("double click fullscreen full screen fit actual size");
-        let r = rows.row(g, "Double-click videos", "");
-        self.combo(g, right_part(r, 200.0, 30.0), Setting::DblVideo, open);
+        self.combo_row(g, rows, "Double-click videos", "", Setting::DblVideo, open);
         rows.heading(g, "Viewing");
         let r = rows.switch_row(g, "Hide the interface when you click a photo", "");
         self.switch(g, r, Setting::CleanClick, self.settings.click_hides_ui, open);
@@ -1874,8 +1864,7 @@ impl App {
 
     fn page_video(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
         rows.heading(g, "Playback");
-        let r = rows.row(g, "Always loop videos shorter than", "");
-        self.combo(g, right_part(r, 200.0, 30.0), Setting::VideoLoop, open);
+        self.combo_row(g, rows, "Always loop videos shorter than", "", Setting::VideoLoop, open);
         let r = rows.switch_row(g, "Start videos muted", "");
         self.switch(g, r, Setting::VideoMuted, self.settings.video_start_muted, open);
         let r = rows.switch_row(g, "Resume long videos", "Videos over 5 minutes open where you stopped watching");
@@ -1887,8 +1876,7 @@ impl App {
         let r = rows.switch_row(g, "Always show waveform for audio files", "");
         self.switch(g, r, Setting::AudioGraph, self.settings.audio_graph, open);
         rows.heading(g, "Subtitles");
-        let r = rows.row(g, "Default subtitle style", "");
-        self.combo(g, right_part(r, 200.0, 30.0), Setting::SubDefault, open);
+        self.combo_row(g, rows, "Default subtitle style", "", Setting::SubDefault, open);
         let r = rows.button_row(g, "Subtitle styles", "");
         self.text_button(g, r, "Customise\u{2026}", Hit::PageLink(link::SUB_STYLES), ui::Kind::Standard, open);
         rows.heading(g, "Sound and discs");
@@ -1916,8 +1904,9 @@ impl App {
             UpdateStatus::Failed => "Couldn't install the update",
             UpdateStatus::Unknown => "Couldn't check for updates",
         };
+        rows.heading(g, "Updates");
         rows.keys("updates");
-        let r = rows.row(g, &format!("Version {} \u{00B7} {}", env!("LOOKER_VERSION"), std::env::consts::ARCH), status);
+        let r = rows.button_row(g, &format!("Version {} \u{00B7} {}", env!("LOOKER_VERSION"), std::env::consts::ARCH), status);
         let idle = !matches!(self.update, UpdateStatus::Checking | UpdateStatus::Installing);
         // The page's main button.
         self.text_button(g, r, "Check now", Hit::PageLink(link::CHECK), ui::Kind::Accent, open && idle);
@@ -1958,8 +1947,7 @@ impl App {
         // Advanced's rows (a section of its own until the redesign; General's, then About's).
         rows.heading(g, "Memory and troubleshooting");
         rows.keys("cache ram");
-        let r = rows.row(g, "Memory for photos", "Keeps photos you've opened ready, so going back is instant");
-        self.combo(g, right_part(r, 200.0, 30.0), Setting::Cache, open);
+        self.combo_row(g, rows, "Memory for photos", "Keeps photos you've opened ready, so going back is instant", Setting::Cache, open);
         let r = rows.button_row(g, "Logs", "Helpful when reporting a problem. For support, email hello@veil.page");
         self.text_button(g, r, "Open folder", Hit::PageLink(link::LOGS), ui::Kind::Standard, open);
         // On the next launch (to test a first launch), as on a first one; once set, the button restarts Looker to show it now
@@ -1993,11 +1981,12 @@ impl App {
         rows.y += super::landing::VEIL_H + 24.0;
     }
 
-    /// A small text button at the right of a group's heading line (`Rows::heading`).
-    pub(super) fn heading_link(&mut self, g: &Gfx, head: D2D_RECT_F, label: &str, id: Hit, open: bool) {
-        let h = 24.0;
+    /// A small text button by a group's name (`Rows::heading`): under it, or at the right of its line.
+    pub(super) fn heading_link(&mut self, g: &Gfx, head: Head, label: &str, id: Hit, open: bool) {
         let bw = (g.measure(&wide(label), &g.fonts.body) + 20.0).ceil();
-        let b = rect(g.snap(head.right - bw), g.snap((head.top + head.bottom - h) / 2.0), bw, h);
+        let Head { r, beside } = head;
+        let (x, y) = if beside { (r.left - 10.0, r.bottom - 5.0) } else { (r.right - bw, (r.top + r.bottom - LINK_H) / 2.0) };
+        let b = rect(g.snap(x), g.snap(y), bw, LINK_H);
         if open {
             self.hits.add(id, b);
         }
@@ -2396,6 +2385,16 @@ impl App {
         let menu_open = matches!(&self.menu, Some((menus::MenuKind::Combo(c), _)) if *c == which);
         ui::dropdown(g, r, value, &st, menu_open);
         self.revert_button(g, r, Revert::Choice(which), open);
+    }
+
+    /// A row and its drop-down, as wide as its value (at most `COMBO_MAX`): the label has the rest.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn combo_row(&mut self, g: &Gfx, rows: &mut Rows, label: &str, hint: &str, which: Setting, open: bool) {
+        const COMBO_MAX: f32 = 220.0;
+        let (items, sel) = self.choices_for(which);
+        let w = ui::dropdown_width(g, items.get(sel).map_or("", String::as_str)).min(COMBO_MAX);
+        let r = rows.row_room(g, label, hint, w + REVERT_ROOM + 12.0, 0.0);
+        self.combo(g, right_part(r, w, 30.0), which, open);
     }
 
     /// A switch at the right of row `r`; the whole row toggles it.

@@ -822,6 +822,24 @@ impl Settings {
         before != (self.theme, self.viewer_theme.theme)
     }
 
+    /// Both kinds of window's themes match Windows.
+    pub fn themes_follow(&self) -> bool {
+        self.theme_follow && self.viewer_theme.follow
+    }
+
+    /// Has both kinds of window's themes match Windows, or neither. The theme in use becomes the pick for its side, so
+    /// nothing changes until Windows does (VEIL's screenshot app's).
+    pub fn match_windows(&mut self, on: bool) {
+        let vt = &mut self.viewer_theme;
+        for (follow, now, dark, light) in [(&mut self.theme_follow, self.theme, &mut self.theme_dark, &mut self.theme_light), (&mut vt.follow, vt.theme, &mut vt.dark, &mut vt.light)] {
+            if on && !*follow {
+                *(if now.theme().dark { dark } else { light }) = now;
+            }
+            *follow = on;
+        }
+        self.follow_windows();
+    }
+
     /// The theme a window draws in: a Looker View window (`viewer`) its own while viewer windows have one, every
     /// other window the main theme.
     pub fn window_theme(&self, viewer: bool) -> crate::theme::ThemeId {

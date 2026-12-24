@@ -65,7 +65,7 @@ impl Group {
             Group::Files => "Files and folders",
             Group::Tabs => "Tabs and panes",
             Group::Labels => "Colour labels",
-            Group::Viewer => "Photos and other files",
+            Group::Viewer => "Photos and files",
             Group::Video => "Video and audio",
             Group::Editing => "Editing a photo",
             Group::Text => "Text files",
@@ -146,7 +146,7 @@ commands! {
         Up "up" "Up a folder" k(VK_BACK), [a(VK_UP)], LIST, "parent";
         GoTo "go_to" "Go to a folder" c(VK_L), [], LIST, "address path";
         Refresh "refresh" "Refresh" k(VK_F5), [], LIST, "reload";
-        QuickPreview "quick_preview" "Show the file under the pointer in the Inspector" k(VK_SPACE), [], LIST, "quick look preview";
+        QuickPreview "quick_preview" "Show the hovered file in the Inspector" k(VK_SPACE), [], LIST, "quick look preview";
         SelectAll "select_all" "Select all" c(VK_A), [], LIST | VIEW, "";
         Cut "cut" "Cut" c(VK_X), [], LIST, "clipboard move";
         Copy "copy" "Copy" c(VK_C), [], LIST | VIEW | VIDEO, "clipboard files picture text";

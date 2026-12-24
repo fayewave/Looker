@@ -267,8 +267,19 @@ impl App {
     /// The drop-down at the right of row `r`: the app's icon and name. `quiet`: a type that follows its kind, greyed
     /// until it's pointed at.
     fn opener_box(&mut self, g: &Gfx, r: D2D_RECT_F, slot: Slot, quiet: bool, open: bool) -> D2D_RECT_F {
-        let b = right_part(r, PICK_W, PICK_H);
-        let b = rect(g.snap(b.left), g.snap(b.top), PICK_W, PICK_H);
+        let mut tint = None;
+        let (name, icon) = match self.settings.open_with.get(slot) {
+            Opener::Looker => {
+                tint = Some(theme::t().text);
+                ("Looker".to_string(), looker_icon())
+            }
+            Opener::Windows => ("Windows default".to_string(), None),
+            Opener::App(a) => (a.name.clone(), a.icon.clone()),
+        };
+        // As wide as what it says, as Settings' other drop-downs.
+        let w = (ui::dropdown_width(g, &name) + if icon.is_some() { 24.0 } else { 0.0 }).min(PICK_W);
+        let b = right_part(r, w, PICK_H);
+        let b = rect(g.snap(b.left), g.snap(b.top), w, PICK_H);
         let id = Hit::FileOpener(slot);
         if open {
             self.hits.add(id, b);
@@ -280,15 +291,6 @@ impl App {
         if step > 0.0 {
             g.fill_round(b, ui::CONTROL_R, ui::ghost_fill(t, step));
         }
-        let mut tint = None;
-        let (name, icon) = match self.settings.open_with.get(slot) {
-            Opener::Looker => {
-                tint = Some(t.text);
-                ("Looker".to_string(), looker_icon())
-            }
-            Opener::Windows => ("Windows default".to_string(), None),
-            Opener::App(a) => (a.name.clone(), a.icon.clone()),
-        };
         let ink = if quiet { theme::mix(t.label, t.text, step.min(1.0)) } else { rgb(t.text) };
         let mut x = b.left + 10.0;
         if let Some(kind) = &icon {
@@ -300,8 +302,8 @@ impl App {
             }
             x += 24.0;
         }
-        ui::label(g, &name, &g.fonts.body, rect(x, b.top, (b.right - 30.0 - x).max(0.0), PICK_H), ink, Align::Left);
-        g.text(&[0xE70D], &g.fonts.caption_icons, rect(b.right - 28.0, b.top, 20.0, PICK_H), ink, Align::Center);
+        ui::label(g, &name, &g.fonts.body, rect(x, b.top, (b.right - 26.0 - x).max(0.0), PICK_H), ink, Align::Left);
+        g.text(&[0xE70D], &g.fonts.caption_icons, rect(b.right - 24.0, b.top, 20.0, PICK_H), ink, Align::Center);
         b
     }
 
@@ -309,7 +311,7 @@ impl App {
     fn add_row(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
         let t = theme::raised();
         let bw = 80.0;
-        let y = g.snap(rows.y + if self.settings.open_with.extras.is_empty() { 0.0 } else { 10.0 });
+        let y = g.snap(rows.y + if self.settings.open_with.extras.is_empty() { 2.0 } else { 8.0 });
         let bx = rect(rows.x, y, rows.w - bw - 8.0, 32.0);
         rows.y = bx.bottom;
         let focused = self.find_focused() && self.page.as_ref().is_some_and(|p| p.on_add);

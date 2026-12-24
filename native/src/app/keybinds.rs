@@ -31,6 +31,9 @@ impl App {
         } else {
             self.page.as_ref().map(|p| p.key_find.edit.text().to_lowercase().split_whitespace().map(str::to_string).collect()).unwrap_or_default()
         };
+        if !rows.searching() {
+            rows.short_names();
+        }
         let mut first = true;
         for group in Group::ALL {
             let cmds: Vec<Cmd> = ALL.iter().filter(|d| d.group == group && keybind_matches(d.cmd, &words)).map(|d| d.cmd).collect();

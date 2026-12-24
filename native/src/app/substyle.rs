@@ -443,10 +443,8 @@ impl App {
 
     fn style_rows(&mut self, g: &Gfx, rows: &mut Rows, st: &SubStyle, open: bool) {
         rows.heading(g, "Text");
-        let r = rows.row(g, "Font", "");
-        self.combo(g, right_part(r, 200.0, 30.0), Setting::SubFont, open);
-        let r = rows.row(g, "Weight", "");
-        self.combo(g, right_part(r, 200.0, 30.0), Setting::SubWeight, open);
+        self.combo_row(g, rows, "Font", "", Setting::SubFont, open);
+        self.combo_row(g, rows, "Weight", "", Setting::SubWeight, open);
         let r = rows.switch_row(g, "Italic", "");
         self.switch(g, r, Setting::SubItalic, st.italic, open);
         let r = rows.row_room(g, "Size", "Follows the video's height", STEPPER_W + 24.0, 0.0);
@@ -477,8 +475,7 @@ impl App {
         }
 
         rows.heading(g, "Background");
-        let r = rows.row(g, "Box", "A box behind the text, as TV captions have");
-        self.combo(g, right_part(r, 200.0, 30.0), Setting::SubBackdrop, open);
+        self.combo_row(g, rows, "Box", "A box behind the text, as TV captions have", Setting::SubBackdrop, open);
         if st.backdrop != Backdrop::None {
             let r = rows.row_room(g, "Colour", "", 144.0, 0.0);
             self.style_swatch(g, r, Paint::Backdrop, st, open);

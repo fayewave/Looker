@@ -121,6 +121,12 @@ impl App {
             self.picker_key(vk, shift, ctrl);
             return Some(LRESULT(0));
         }
+        if self.theme_list_live() {
+            if matches!(vk, VK_ESCAPE | VK_RETURN) {
+                self.close_theme_list();
+            }
+            return Some(LRESULT(0));
+        }
         if self.dialog.is_some() {
             self.dialog_key(vk, shift, ctrl);
             return Some(LRESULT(0));
@@ -773,7 +779,7 @@ impl App {
                             | Hit::Combo(_)
                             | Hit::Toggle(_)
                             | Hit::ThemeChip(_)
-                            | Hit::ThemeWindows(_)
+                            | Hit::ThemeBox(_)
                             | Hit::PageLink(_)
                             | Hit::KeyBox(..)
                             | Hit::KeyOff(..)
@@ -860,6 +866,13 @@ impl App {
                     // The Custom accent's picker has every press while it's open.
                     if self.picker_live() {
                         self.picker_press(h, x, y);
+                        return Some(LRESULT(0));
+                    }
+                    // The theme list stays open as themes are picked; a press outside it only closes it.
+                    if self.theme_list_live() && !matches!(h, Some(Hit::ThemeChip(_))) {
+                        if h != Some(Hit::PickerCard) {
+                            self.close_theme_list();
+                        }
                         return Some(LRESULT(0));
                     }
                     // Light dismiss: a press outside an open menu only closes it.
@@ -1234,7 +1247,7 @@ impl App {
                             Some(Hit::FindOpen(i)) => self.find_open(i as usize),
                             Some(Hit::NoteFold(i)) => self.note_fold(i as usize),
                             Some(Hit::ThemeChip(i)) => self.pick_theme(i as usize),
-                            Some(Hit::ThemeWindows(i)) => self.show_theme_windows(i == 1),
+                            Some(Hit::ThemeBox(i)) => self.open_theme_list(i == 1),
                             Some(Hit::Combo(s)) => self.open_combo(s),
                             Some(Hit::Toggle(s)) => self.toggle_setting(s),
                             Some(Hit::Revert(w)) => self.revert(w),
@@ -2028,6 +2041,8 @@ impl App {
                 WM_CHAR => {
                     if self.picker_live() {
                         self.picker_char(wp.0 as u16);
+                    } else if self.theme_list_live() {
+                        // Nothing's typed into it.
                     } else if self.dialog.is_some() {
                         self.dialog_char(wp.0 as u16);
                     } else if self.palette.is_some() {

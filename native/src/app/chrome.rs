@@ -487,7 +487,6 @@ impl App {
             Hit::KeyBox(..) | Hit::KeyOff(..) | Hit::KeyReset(_) => Self::keybind_tooltip(h),
             Hit::FileTypeBack(_) | Hit::FileTypeRemove(_) => self.filetypes_tooltip(h),
             Hit::Revert(w) => Some(self.revert_words(w)),
-            Hit::ThemeChip(c) => theme::ThemeId::PICKER.get(c as usize & 0x0F).map(|id| id.label().to_string()),
             Hit::VideoFullscreen => Some(accel(Cmd::Fullscreen).map_or("Fullscreen (double-click)".into(), |k| format!("Fullscreen ({k}, double-click)"))),
             Hit::VideoVolume => {
                 let keys: String = [Cmd::VolumeUp, Cmd::VolumeDown].into_iter().filter_map(accel).map(|k| format!("{k} ")).collect();
@@ -854,7 +853,6 @@ impl App {
         self.prepare_sheet();
         self.prepare_subtitles(&g);
         self.prepare_style_preview(&g);
-        self.prepare_theme_photos(&g);
         lap("prepared");
         // Acrylic: the page see-through over Windows' backdrop, clear under the explorer's card (its own see-through
         // fill goes there). Not while the window is inactive: Windows swaps the blur for a flat light grey then, so

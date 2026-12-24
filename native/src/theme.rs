@@ -916,11 +916,7 @@ fn glass_darken(id: ThemeId) -> f32 {
 /// `GLASS_DARKEN`, at their hue; the light themes as they are.
 /// The sidebar's alternate rows: as far from its own fill (`pane`) as the list's are from the list's.
 pub fn pane_stripe() -> u32 {
-    pane_stripe_of(&t())
-}
-
-/// The same for theme `t`.
-pub fn pane_stripe_of(t: &Theme) -> u32 {
+    let t = t();
     [16, 8, 0].into_iter().fold(0, |out, s| {
         let at = |c: u32| (c >> s & 0xFF) as i32;
         out | ((at(t.pane) + at(t.stripe) - at(t.sidebar)).clamp(0, 255) as u32) << s
@@ -1013,11 +1009,6 @@ fn hover_mix(t: &Theme, dim: f32) -> u32 {
 pub fn picked() -> u32 {
     let t = t();
     accent_kept(on_card(hover_mix), |hover| picked_of(&t, hover))
-}
-
-/// [`picked`] in theme `t`, whichever is in use, without the backdrop (Appearance's preview).
-pub fn picked_in(t: &Theme) -> u32 {
-    picked_of(t, hover_mix(t, 1.0))
 }
 
 /// The least contrast of a row's dimmer text (its date, size and type) on the picked fill.
