@@ -697,6 +697,10 @@ impl App {
                 if p.looping() != want {
                     p.set_looping(want);
                 }
+                if p.no_picture() {
+                    v.failed = true; // it opened, but nothing in it can be shown
+                    return;
+                }
             }
         }
         let ended = slideshow && self.slideshow.video_wait && v.player.as_ref().is_some_and(|p| p.at_end());
@@ -1871,6 +1875,10 @@ macro_rules! both {
 impl Engine {
     pub(super) fn crashed(&self) -> bool {
         both!(self, p => p.crashed())
+    }
+
+    pub(super) fn no_picture(&self) -> bool {
+        matches!(self, Engine::Video(p) if p.no_picture())
     }
 
     pub(super) fn is_audio(&self) -> bool {

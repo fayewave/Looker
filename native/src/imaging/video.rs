@@ -776,6 +776,7 @@ impl Picture {
             unsafe { (l.frame_free)(&mut self.0) };
         }
         self.0.data = [std::ptr::null(); 4];
+        self.1 = None; // (a host's: the shared memory they were in)
     }
 
     /// A CPU picture (not a texture) fitted into `box_w × box_h`, square-pixelled and turned `rotation` degrees,
@@ -1770,5 +1771,14 @@ mod tests {
             // Less what the filter still holds (a window a stage: up to ~0.2 s of input).
             assert!(got <= want + 1.0 && got > want - AUDIO_RATE as f64 * 0.25 / tempo, "{tempo}x: {got} vs {want}");
         }
+    }
+
+    /// A picture put on the GPU lets go of the shared memory its planes were in.
+    #[test]
+    fn a_released_picture_keeps_nothing() {
+        let held = std::sync::Arc::new(());
+        let mut p = Picture::kept(unsafe { std::mem::zeroed() }, Box::new(held.clone()));
+        p.release();
+        assert_eq!(std::sync::Arc::strong_count(&held), 1);
     }
 }

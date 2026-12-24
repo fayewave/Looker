@@ -464,12 +464,118 @@ fn decode_thread(shared: Arc<Shared>, path: &Path, stream: Option<i32>, opened: 
     }
 }
 
+/// This thread at Windows' audio priority until dropped (it holds a handle, which outlives the thread otherwise).
+pub(crate) struct AudioPriority(windows::Win32::Foundation::HANDLE);
+
+impl AudioPriority {
+    pub(crate) fn new(task: windows::core::PCWSTR) -> Option<AudioPriority> {
+        let mut index = 0u32;
+        unsafe { windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW(task, &mut index) }.ok().map(AudioPriority)
+    }
+}
+
+impl Drop for AudioPriority {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::System::Threading::AvRevertMmThreadCharacteristics(self.0);
+        }
+    }
+}
+
+/// Whether `e` means the output device went (unplugged, switched off, its service restarting, none at all): another may
+/// be there now, or later.
+pub(crate) fn device_gone(e: &windows::core::Error) -> bool {
+    use windows::Win32::Media::Audio::*;
+    [AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_RESOURCES_INVALIDATED, AUDCLNT_E_SERVICE_NOT_RUNNING, AUDCLNT_E_ENDPOINT_CREATE_FAILED, windows::Win32::Foundation::ERROR_NOT_FOUND.to_hresult()].contains(&e.code())
+}
+
+/// A test takes the output device away (once).
+#[cfg(test)]
+pub(crate) static LOSE_DEVICE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The default output device, and whether it still is: Windows leaves a stream on the device it was opened on when
+/// another is chosen (or plugged in).
+pub(crate) struct Output {
+    devices: windows::Win32::Media::Audio::IMMDeviceEnumerator,
+    id: String,
+    asked: Instant,
+}
+
+impl Output {
+    pub(crate) unsafe fn open() -> windows::core::Result<(Output, windows::Win32::Media::Audio::IMMDevice)> {
+        use windows::Win32::Media::Audio::*;
+        use windows::Win32::System::Com::*;
+        unsafe {
+            let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let device = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
+            let id = device_id(&device).unwrap_or_default();
+            Ok((Output { devices, id, asked: Instant::now() }, device))
+        }
+    }
+
+    /// An error (`device_gone`) once another device is the default. Looks once a second.
+    pub(crate) unsafe fn check(&mut self) -> windows::core::Result<()> {
+        use windows::Win32::Media::Audio::*;
+        #[cfg(test)]
+        if LOSE_DEVICE.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return Err(AUDCLNT_E_DEVICE_INVALIDATED.into());
+        }
+        if self.asked.elapsed() < Duration::from_secs(1) {
+            return Ok(());
+        }
+        self.asked = Instant::now();
+        let now = unsafe { self.devices.GetDefaultAudioEndpoint(eRender, eConsole).ok().and_then(|d| device_id(&d)) };
+        if now.is_some_and(|n| n != self.id) { Err(AUDCLNT_E_DEVICE_INVALIDATED.into()) } else { Ok(()) }
+    }
+}
+
+unsafe fn device_id(d: &windows::Win32::Media::Audio::IMMDevice) -> Option<String> {
+    unsafe {
+        let p = d.GetId().ok()?;
+        let s = p.to_string().ok();
+        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
+        s
+    }
+}
+
 fn render_thread(shared: Arc<Shared>, rate: u32, channels: u16) {
-    if let Err(e) = unsafe { run(&shared, rate, channels) } {
-        crate::trace::mark(format!("audio: no sound: {e}"));
+    let mut fails = 0;
+    loop {
+        let began = Instant::now();
+        let Err(e) = (unsafe { run(&shared, rate, channels) }) else { return };
+        if began.elapsed() > Duration::from_secs(2) {
+            fails = 0;
+        }
+        if fails == 0 {
+            crate::trace::mark(format!("audio: no sound: {e}"));
+        }
+        fails += 1;
+        let gone = device_gone(&e);
         let mut st = shared.lock();
-        st.error = Some(format!("No sound: {}", e.message()));
-        st.playing = false;
+        if gone && st.playing {
+            // The device went (or another was chosen): on from what was being heard, on what's the default now.
+            let at = st.position(Instant::now(), rate as f64);
+            st.clear();
+            st.epoch = st.epoch.wrapping_add(1);
+            st.seek = Some(at);
+            st.anchor = at;
+            shared.wake.notify_all();
+        }
+        if !gone || fails > 6 {
+            st.error = Some(format!("No sound: {}", e.message()));
+            st.playing = false;
+        }
+        if !gone {
+            return;
+        }
+        // Tried again in a moment, once it's to play.
+        let since = Instant::now();
+        while since.elapsed() < Duration::from_millis(400) || !st.playing {
+            if st.quit {
+                return;
+            }
+            st = shared.wake.wait_timeout(st, Duration::from_millis(100)).map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
+        }
     }
 }
 
@@ -484,10 +590,10 @@ unsafe fn run(shared: &Shared, rate: u32, channels: u16) -> windows::core::Resul
 
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let mut task = 0u32;
-        let _ = windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW(windows::core::w!("Audio"), &mut task);
-        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let device = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
+        let _priority = crate::audio::AudioPriority::new(windows::core::w!("Audio"));
+        let (mut output, device) = Output::open()?;
+        // (Before the client, so it's closed after it.)
+        let event = windows::core::Owned::new(CreateEventW(None, false, false, None)?);
         let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
         let ch = channels as usize;
         let block = 4 * channels;
@@ -514,8 +620,7 @@ unsafe fn run(shared: &Shared, rate: u32, channels: u16) -> windows::core::Resul
             &format.Format,
             None,
         )?;
-        let event = CreateEventW(None, false, false, None)?;
-        client.SetEventHandle(event)?;
+        client.SetEventHandle(*event)?;
         let size = client.GetBufferSize()? as usize;
         let render: IAudioRenderClient = client.GetService()?;
         let clock: IAudioClock = client.GetService()?;
@@ -537,7 +642,10 @@ unsafe fn run(shared: &Shared, rate: u32, channels: u16) -> windows::core::Resul
         let mut faded = 0usize;
         let mut started = false;
         loop {
-            WaitForSingleObject(event, 20);
+            WaitForSingleObject(*event, 20);
+            if started {
+                output.check()?;
+            }
             let mut st = shared.lock();
             if st.quit {
                 let _ = client.Stop();
@@ -699,5 +807,22 @@ mod tests {
         assert_eq!(st.position(now, 48000.0), 550);
         st.heard = Some((500.0, now));
         assert_eq!(st.position(now, 48000.0), 600);
+    }
+
+    /// The output device going away: it plays on from where it was, on what's the default then.
+    #[test]
+    #[ignore]
+    fn plays_on_after_its_device_goes() {
+        let p = std::path::PathBuf::from(std::env::var("LOOKER_TEST_VIDEOS").expect("set LOOKER_TEST_VIDEOS")).join("tone.wav");
+        let mut pl = AudioPlayer::open(&p, None, true, 0.0, true);
+        while pl.poll_open().is_none() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(1000));
+        LOSE_DEVICE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let before = pl.position();
+        std::thread::sleep(Duration::from_millis(1500));
+        let after = pl.position();
+        assert!(pl.playing() && after > before + 700_000 && after < before + 1_600_000, "{before} then {after}");
     }
 }

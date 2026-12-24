@@ -155,7 +155,12 @@ impl RemoteDecoder {
                     w.u32(l.LowPart);
                     w.i32(l.HighPart);
                 }
-                None => w.u8(0),
+                // (The host reads every field: left out, it couldn't tell what was asked, and never answered.)
+                None => {
+                    w.u8(0);
+                    w.u32(0);
+                    w.i32(0);
+                }
             }
             w.i32(flags);
             w.i32(video.unwrap_or(-1));

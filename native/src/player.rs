@@ -201,6 +201,13 @@ struct Chunk {
     read: usize,
 }
 
+/// Sound read ahead at most when no picture comes with it (sound longer than the pictures, a still with a soundtrack).
+const FAR_AUDIO: usize = AUDIO_RATE as usize * 30;
+/// Sound that starts this much later than what came before it (or than the pictures) has silence put before it.
+const GAP_US: i64 = 40_000;
+/// Sound left over after the last picture that's worth going on for: a loop doesn't wait for less.
+const TAIL_US: i64 = 250_000;
+
 struct State {
     pictures: VecDeque<Frame>,
     audio: VecDeque<Chunk>,
@@ -234,6 +241,14 @@ struct State {
     hold: Option<i64>,
     /// A frame step wants the next picture (the decoder leaves its hold for it).
     need_next: bool,
+    /// A frame step found no picture queued: the decoder reads on to one, however much sound is before it.
+    step_waits: bool,
+    /// Where this epoch's seek goes, when it's an exact one.
+    exact_to: Option<i64>,
+    /// A picture has been on screen.
+    seen: bool,
+    /// The seek found only sound (`FAR_AUDIO` of it): the picture on screen stays, and it has landed.
+    barren: bool,
     /// The audio thread should drop what the device holds (a seek).
     audio_reset: bool,
     /// No device or no stream: the wall clock it is.
@@ -296,6 +311,42 @@ impl State {
         !self.audio_dead && !self.audio_ended && !self.reverse && (self.speed == 1.0 || (!self.tempo_failed && (0.25..=2.0).contains(&self.speed)))
     }
 
+    /// When the sound read so far ends: what's queued, or what the device still plays.
+    fn sound_end(&self) -> Option<i64> {
+        if self.audio_dead {
+            return None;
+        }
+        match self.audio.back() {
+            Some(c) => Some(c.pts + (c.samples.len() / self.fpf) as i64 * 1_000_000 / self.rate as i64),
+            None => self.audio_clock.filter(|_| self.audio_live()).map(|(end, _, _)| end),
+        }
+    }
+
+    /// Whether there's sound to go on for past `t`.
+    fn sound_after(&self, t: i64) -> bool {
+        self.sound_end().is_some_and(|e| e > t + TAIL_US)
+    }
+
+    fn far_ahead(&self) -> bool {
+        self.audio_frames >= FAR_AUDIO / AUDIO_RATE as usize * self.rate as usize
+    }
+
+    /// Sound that isn't due yet at `at` (it starts late, or has a hole) gets silence before it, a quarter of a second at
+    /// a time: played at once it would take the clock with it, and the pictures up to it would be skipped. Not where
+    /// the pictures leave out as much (a file cut together from recordings).
+    fn fill_gap(&mut self, at: i64) {
+        let (fpf, rate) = (self.fpf, self.rate as i64);
+        let Some(c) = self.audio.front() else { return };
+        let start = c.pts + (c.read / fpf) as i64 * 1_000_000 / rate;
+        let gap = start - at;
+        if gap <= GAP_US || (gap > 10_000_000 && self.pictures.front().is_some_and(|p| p.pts_us >= start)) {
+            return;
+        }
+        let frames = (gap.min(250_000) * rate / 1_000_000) as usize;
+        self.audio.push_front(Chunk { pts: at, samples: vec![0.0; frames * fpf], read: 0 });
+        self.audio_frames += frames;
+    }
+
     /// Re-anchors the wall clock at `t` (keeps the audio clock out until sound plays from there).
     fn set_anchor(&mut self, t: i64, now: Instant) {
         self.anchor = t;
@@ -314,6 +365,9 @@ impl State {
         self.audio_ended = false;
         self.audio_exhausted = false;
         self.picture_up = false;
+        self.step_waits = false;
+        self.exact_to = None;
+        self.barren = false;
     }
 }
 
@@ -395,6 +449,8 @@ pub struct Player {
     dropped: u64,
     starved: u64,
     waiting: bool,
+    /// The tenth of a second `picture_due` last asked for a frame in, with only sound playing.
+    ticked: std::cell::Cell<i64>,
     opened: Arc<Mutex<Option<Result<Opened, String>>>>,
 }
 
@@ -433,6 +489,10 @@ impl Player {
                 picture_up: false,
                 hold: None,
                 need_next: false,
+                step_waits: false,
+                exact_to: None,
+                seen: false,
+                barren: false,
                 audio_reset: false,
                 audio_dead: false,
                 audio_ended: false,
@@ -460,7 +520,7 @@ impl Player {
                 decode_thread(s, &p, device.0, o, video, audio, passthrough)
             })
             .ok();
-        Player { shared, info: None, shown: None, target: None, jump: false, looping: false, steps: 0, frames: Vec::new(), tracks: Vec::new(), vtracks: Vec::new(), stracks: Vec::new(), start_us: 0, chapters: Vec::new(), shown_count: 0, dropped: 0, starved: 0, waiting: false, opened }
+        Player { shared, info: None, shown: None, target: None, jump: false, looping: false, steps: 0, frames: Vec::new(), tracks: Vec::new(), vtracks: Vec::new(), stracks: Vec::new(), start_us: 0, chapters: Vec::new(), shown_count: 0, dropped: 0, starved: 0, waiting: false, ticked: std::cell::Cell::new(-1), opened }
     }
 
     /// The stream's facts once the decoder is open (`Err` when it couldn't be).
@@ -518,12 +578,20 @@ impl Player {
                 pick = Some(p);
             } else if st.end && st.hold.is_none() {
                 self.steps = 0; // nothing after the last picture
+            } else if !st.step_waits {
+                st.step_waits = true;
+                self.shared.wake.notify_all();
             }
         } else if fresh {
             // The first picture after a seek (or the very first): shown at once, and the clock starts from it
             // (backwards: from its end, so it has its time too).
             if let Some(p) = st.pictures.pop_front() {
-                let at = if st.reverse { p.pts_us + p.duration_us.max(1) - 1 } else { p.pts_us };
+                // (An exact seek well into a long picture starts where it was asked to: the sound does.)
+                let at = match st.exact_to {
+                    _ if st.reverse => p.pts_us + p.duration_us.max(1) - 1,
+                    Some(t) if t - p.pts_us > 100_000 => t,
+                    _ => p.pts_us,
+                };
                 st.set_anchor(at, now);
                 st.picture_up = true;
                 self.target = None;
@@ -533,8 +601,13 @@ impl Player {
                 drop(st);
                 self.leave_reverse(false);
                 return None;
-            } else if st.end && st.seek.is_none() && st.hold.is_none() && self.shown.is_some() {
-                // A seek past the last picture that found none: what's on screen stays, and it has landed.
+            } else if (st.end || st.barren) && st.seek.is_none() && st.hold.is_none() && self.shown.is_some() {
+                // A seek past the last picture that found none: what's on screen stays, and it has landed (the sound
+                // may go on from there).
+                if let Some(t) = self.target {
+                    st.set_anchor(t, now);
+                }
+                st.picture_up = true;
                 if let Some(s) = self.shown.as_mut() {
                     s.0 = epoch;
                 }
@@ -595,7 +668,7 @@ impl Player {
 
             // At the end: loop, or stop on the last picture.
             if pick.is_none() && st.end && st.pictures.is_empty() && st.playing {
-                let last_end = self.shown.map_or(0, |(_, pts, dur)| pts + dur);
+                let last_end = self.end_at(&st);
                 if t >= last_end {
                     if self.looping {
                         drop(st);
@@ -608,6 +681,8 @@ impl Player {
             }
         }
         if pick.is_some() {
+            st.seen = true;
+            st.step_waits = false;
             self.shared.wake.notify_all();
         }
         drop(st);
@@ -621,13 +696,26 @@ impl Player {
         Some(Due { picture: p })
     }
 
+    /// Where playing stops once the decoder is done: after the last picture, and after the sound when that's longer.
+    fn end_at(&self, st: &State) -> i64 {
+        let pictures = self.shown.map_or(0, |(_, pts, dur)| pts + dur);
+        let sound = st.sound_end().unwrap_or(0);
+        if self.looping && sound < pictures + TAIL_US { pictures } else { pictures.max(sound) }
+    }
+
+    /// The file opened but has no picture to show (a download that stopped, say): there's nothing to wait for.
+    pub fn no_picture(&self) -> bool {
+        let st = self.shared.lock();
+        self.info.is_some() && self.shown.is_none() && st.end && st.seek.is_none() && st.hold.is_none() && st.pictures.is_empty() && !st.reverse
+    }
+
     /// Whether a frame shown at `at` would change anything [`Player::due`] decides: a new picture, the first one, a
     /// step or seek landing, the end (stop or loop), or the decoder falling behind. While playing, the window draws
     /// only then; the vsyncs between pictures are waited out without a frame (a 24 fps video on a 360 Hz screen
     /// drew 360 whole frames a second).
     pub fn picture_due(&self, at: Instant) -> bool {
         let st = self.shared.lock();
-        if !st.playing || self.jump || self.steps != 0 || st.end || self.shown.is_none_or(|(e, _, _)| e != st.epoch) {
+        if !st.playing || self.jump || self.steps != 0 || (st.end && st.reverse) || self.shown.is_none_or(|(e, _, _)| e != st.epoch) {
             return true;
         }
         let t = st.clock(at);
@@ -636,7 +724,11 @@ impl Player {
             (Some(p), _) => p.pts_us <= t,
             // Nothing decoded yet for the next vsync: once the shown picture's time is up, `due` counts the wait.
             (None, Some((_, pts, _))) if st.reverse => t < pts,
-            (None, Some((_, pts, dur))) => t >= pts + dur.max(1),
+            // (Sound alone from here: ten times a second, for the time.)
+            (None, Some((_, pts, dur))) => {
+                let over = if st.end { t >= self.end_at(&st) } else { !self.waiting };
+                t >= pts + dur.max(1) && (over || self.ticked.replace(t / 100_000) != t / 100_000)
+            }
             (None, None) => true,
         }
     }
@@ -645,6 +737,9 @@ impl Player {
     /// seek's, a frame step's (a step on from a picture stepped back to waits for the decoder, and no
     /// frame was asked for when it came, so the picture and the time stayed).
     pub fn animating(&self) -> bool {
+        if self.no_picture() {
+            return false;
+        }
         let st = self.shared.lock();
         st.playing || self.jump || self.steps != 0 || self.shown.is_none_or(|(e, _, _)| e != st.epoch)
     }
@@ -668,7 +763,7 @@ impl Player {
             return;
         }
         // Played to the end: playing again starts over.
-        if play && st.end && st.pictures.is_empty() {
+        if play && st.end && st.pictures.is_empty() && !st.sound_after(st.clock(now)) {
             drop(st);
             self.seek(0, false);
             self.shared.lock().playing = true;
@@ -680,9 +775,16 @@ impl Player {
         self.shared.wake.notify_all();
     }
 
-    /// Where a seek is going, else the time of the picture on screen.
+    /// Where a seek is going, else the time of the picture on screen (or of the sound, going on without pictures).
     pub fn position(&self) -> i64 {
-        self.target.unwrap_or_else(|| self.shown.map_or(0, |(_, pts, _)| pts))
+        if let Some(t) = self.target {
+            return t;
+        }
+        let Some((epoch, pts, dur)) = self.shown else { return 0 };
+        let st = self.shared.lock();
+        let t = st.clock(Instant::now());
+        let alone = !st.reverse && epoch == st.epoch && st.pictures.is_empty() && t > pts + dur && st.sound_end().is_some_and(|e| e > pts + dur + TAIL_US);
+        if alone { t } else { pts }
     }
 
     /// The picture at `us` counted from 1, and how many there are, from the container's index: exact whatever
@@ -783,6 +885,7 @@ impl Player {
         st.clear();
         st.epoch = st.epoch.wrapping_add(1);
         st.need_next = false;
+        st.exact_to = exact.then_some(us);
         st.set_anchor(us, now);
         // Paused and exact, and a copy of that picture is cached (scrubbing back): on screen at once, and the
         // decoder stays put until more pictures are wanted.
@@ -924,7 +1027,7 @@ impl Player {
 
     pub fn at_end(&self) -> bool {
         let st = self.shared.lock();
-        !st.playing && st.end && st.pictures.is_empty() && self.settled_locked(&st)
+        !st.playing && st.end && st.pictures.is_empty() && self.settled_locked(&st) && !st.sound_after(st.anchor)
     }
 
     fn settled_locked(&self, st: &State) -> bool {
@@ -1028,6 +1131,11 @@ fn decode_thread(shared: Arc<Shared>, path: &Path, d3d11: *mut std::ffi::c_void,
     // before).
     let floor = dec.frame_times().first().copied().unwrap_or(0).max(0);
     let mut lookback: i64 = 0;
+    // The first picture can come only after all the sound (a still with a soundtrack: its decoder gives it at the file's
+    // end). Sound past `FAR_AUDIO` isn't kept until then, but read again from here (epoch, time) afterwards.
+    let mut unkept: Option<(u32, i64)> = None;
+    // Sound before this has been queued already (epoch, time).
+    let mut kept_to: Option<(u32, i64)> = None;
     loop {
         // A seek or quit first; then wait while the queues are full (or at the end).
         let (pending, sound_only, paused, reverse, epoch_at) = {
@@ -1064,7 +1172,12 @@ fn decode_thread(shared: Arc<Shared>, path: &Path, d3d11: *mut std::ffi::c_void,
                 // hard cap), then reads ahead for the sound alone, so it doesn't run dry behind the pictures (some
                 // files store their sound a second or more after the pictures it goes with).
                 let starving = !st.audio_dead && !st.audio_ended && !st.audio_exhausted && st.audio_frames < st.rate as usize / 2;
-                if !st.end && !(audio_full && n > 0) {
+                // Only sound for a long way: enough of it is queued. (Before any picture at all, it reads on to one.)
+                let far = n == 0 && st.far_ahead() && !st.step_waits;
+                if far && !st.picture_up && st.seen {
+                    st.barren = true;
+                }
+                if !st.end && !(audio_full && n > 0) && !(far && (st.picture_up || st.barren)) {
                     if n < MAX_PICTURES || (starving && n < HARD_PICTURES) {
                         break;
                     }
@@ -1125,6 +1238,7 @@ fn decode_thread(shared: Arc<Shared>, path: &Path, d3d11: *mut std::ffi::c_void,
             }
             match item {
                 Ok(Some(Item::Audio(pts, samples))) if !samples.is_empty() => {
+                    st.audio_ended = false;
                     st.audio_frames += samples.len() / st.fpf;
                     st.audio.push_back(Chunk { pts, samples, read: 0 });
                 }
@@ -1168,10 +1282,28 @@ fn decode_thread(shared: Arc<Shared>, path: &Path, d3d11: *mut std::ffi::c_void,
         match item {
             Ok(Item::Picture(p)) => {
                 st.pictures.push_back(Frame::decoded(p, uploaded));
+                st.step_waits = false;
                 st.audio_exhausted = false; // a picture further on: the sound may be in reach again
+                if let Some((_, from)) = unkept.take().filter(|&(e, _)| e == epoch_at) {
+                    drop(st);
+                    kept_to = Some((epoch_at, from));
+                    dec_pos = None;
+                    if let Err(e) = dec.seek(from, false) {
+                        crate::trace::mark(format!("video: seek: {e}"));
+                    }
+                }
             }
             Ok(Item::Audio(pts, samples)) => {
-                if !st.audio_dead && !samples.is_empty() {
+                // (Well before where an exact seek goes, it's only on the way.)
+                let end = pts + (samples.len() / st.fpf) as i64 * 1_000_000 / st.rate as i64;
+                if !st.audio_dead && !samples.is_empty() && st.exact_to.is_none_or(|t| end > t - 1_000_000) && kept_to.is_none_or(|(e, t)| e != epoch_at || pts >= t) {
+                    if !st.seen && st.pictures.is_empty() && st.far_ahead() {
+                        if unkept.is_none_or(|(e, _)| e != epoch_at) {
+                            unkept = Some((epoch_at, pts));
+                        }
+                        continue;
+                    }
+                    st.audio_ended = false; // it had a long hole
                     st.audio_frames += samples.len() / st.fpf;
                     st.audio.push_back(Chunk { pts, samples, read: 0 });
                 }
@@ -1243,6 +1375,14 @@ fn exact_on_gpu(dec: &mut Decoder, shared: &Shared, us: i64, epoch: u32, dec_pos
                 if end > us && !st.audio_dead && !samples.is_empty() && st.epoch == epoch {
                     st.audio_frames += samples.len() / st.fpf;
                     st.audio.push_back(Chunk { pts, samples, read: 0 });
+                }
+                // Only sound for a long way past it: there's no later picture to wait for.
+                if st.epoch == epoch && st.far_ahead() && (best.is_some() || st.seen) {
+                    match best.take() {
+                        Some(b) => st.pictures.push_back(Frame::decoded(b, None)),
+                        None => st.barren = true,
+                    }
+                    return;
                 }
             }
             // On from the last picture there's nothing (the seek bar dragged to its end): from the keyframe instead, so
@@ -1496,22 +1636,13 @@ fn preview_thread(shared: &PreviewShared, path: &Path, rotation: i32, box_w: u32
                 st = shared.wake.wait(st).unwrap_or_else(|e| e.into_inner());
             }
         };
-        let mut found = None;
-        if dec.seek(us, false).is_ok() {
-            // The first picture after a keyframe seek is the keyframe (a few tries past stray audio-less items).
-            for _ in 0..64 {
-                match dec.next() {
-                    Ok(Item::Picture(p)) => {
-                        found = Some(p);
-                        break;
-                    }
-                    Ok(Item::Audio(..)) => {}
-                    _ => break,
-                }
-            }
-        }
-        let still = found.and_then(|p| {
-            let (w, h, mut px) = p.rgba(rotation, box_w, box_h).ok()?;
+        // The first picture after a keyframe seek is the keyframe (a few tries past stray audio-less items). Fitted by
+        // the decoder, wherever it runs: a picture that came from a host can't be here.
+        let found = dec.still_at(us, false, rotation, box_w, box_h, 64).unwrap_or_else(|e| {
+            crate::trace::mark(format!("video preview at {us}: {e}"));
+            None
+        });
+        let still = found.map(|(w, h, mut px)| {
             for c in px.chunks_exact_mut(4) {
                 let a = c[3] as u32;
                 let (r, g, b) = (c[0] as u32, c[1] as u32, c[2] as u32);
@@ -1519,7 +1650,7 @@ fn preview_thread(shared: &PreviewShared, path: &Path, rotation: i32, box_w: u32
                 c[1] = ((g * a + 127) / 255) as u8;
                 c[2] = ((r * a + 127) / 255) as u8;
             }
-            Some(Still { asked: us, width: w, height: h, bgra: px })
+            Still { asked: us, width: w, height: h, bgra: px }
         });
         let mut st = lock();
         if st.want == Some(us) {
@@ -1535,16 +1666,39 @@ fn preview_thread(shared: &PreviewShared, path: &Path, rotation: i32, box_w: u32
 
 fn audio_thread(shared: Arc<Shared>) {
     let pass = shared.lock().pass;
-    let r = match pass {
-        Some(p) => unsafe { run_passthrough(&shared, p) },
-        None => unsafe { run_audio(&shared) },
-    };
-    if let Err(e) = r {
-        crate::trace::mark(format!("video: no sound: {e}"));
+    let mut said = None;
+    loop {
+        let r = match pass {
+            Some(p) => unsafe { run_passthrough(&shared, p) },
+            None => unsafe { run_audio(&shared) },
+        };
+        let Err(e) = r else { return };
+        if said != Some(e.code()) {
+            crate::trace::mark(format!("video: no sound: {e}"));
+            said = Some(e.code());
+        }
         let mut st = shared.lock();
-        st.audio_dead = true;
-        st.audio.clear();
-        st.audio_frames = 0;
+        let now = Instant::now();
+        let t = st.clock(now);
+        st.set_anchor(t, now);
+        if !crate::audio::device_gone(&e) {
+            st.audio_dead = true;
+            st.audio.clear();
+            st.audio_frames = 0;
+            return;
+        }
+        // Unplugged, or another output was chosen: on to what's the default now. Meanwhile the pictures play on, and
+        // the sound that goes with them is let go.
+        while now.elapsed() < Duration::from_millis(400) {
+            if st.quit {
+                return;
+            }
+            if st.playing {
+                let t = st.clock(Instant::now());
+                drop_before(&mut st, t);
+            }
+            st = shared.wake.wait_timeout(st, Duration::from_millis(50)).map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
+        }
     }
 }
 
@@ -1560,10 +1714,10 @@ unsafe fn run_audio(shared: &Shared) -> windows::core::Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         // MMCSS, as players do: the sound keeps its timing while a CPU decoder (4K ProRes) has every core busy.
-        let mut task = 0u32;
-        let _ = windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW(windows::core::w!("Audio"), &mut task);
-        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let device = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
+        let _priority = crate::audio::AudioPriority::new(windows::core::w!("Audio"));
+        let (mut output, device) = crate::audio::Output::open()?;
+        // (Before the client, so it's closed after it.)
+        let event = windows::core::Owned::new(CreateEventW(None, false, false, None)?);
         let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
         let format = WAVEFORMATEXTENSIBLE {
             Format: WAVEFORMATEX {
@@ -1588,8 +1742,7 @@ unsafe fn run_audio(shared: &Shared) -> windows::core::Result<()> {
             &format.Format,
             None,
         )?;
-        let event = CreateEventW(None, false, false, None)?;
-        client.SetEventHandle(event)?;
+        client.SetEventHandle(*event)?;
         let size = client.GetBufferSize()? as usize;
         let render: IAudioRenderClient = client.GetService()?;
         let audio_clock: IAudioClock = client.GetService()?;
@@ -1613,6 +1766,8 @@ unsafe fn run_audio(shared: &Shared) -> windows::core::Result<()> {
             Some((dev_end - ((dev_written as f64 - played).max(0.0) * per_frame) as i64, at))
         };
         let mut started = false;
+        // The time after the last sample taken from the queue.
+        let mut next: Option<i64> = None;
         // Other speeds: the sound goes through atempo. `t0` is the time of the first sample fed to it since it was
         // (re)made, `out[out_read..]` what it gave that isn't written yet, `written` the frames that have been.
         let mut tempo: Option<(f64, Tempo)> = None;
@@ -1621,7 +1776,10 @@ unsafe fn run_audio(shared: &Shared) -> windows::core::Result<()> {
         let mut t0: Option<i64> = None;
         let mut written = 0i64;
         loop {
-            WaitForSingleObject(event, 20);
+            WaitForSingleObject(*event, 20);
+            if started {
+                output.check()?;
+            }
             let now = Instant::now();
             let mut st = shared.lock();
             if st.quit {
@@ -1633,6 +1791,7 @@ unsafe fn run_audio(shared: &Shared) -> windows::core::Result<()> {
                 let _ = client.Stop();
                 let _ = client.Reset();
                 dev_written = 0;
+                next = None;
                 started = false;
                 st.audio_clock = None;
                 tempo = None;
@@ -1652,10 +1811,11 @@ unsafe fn run_audio(shared: &Shared) -> windows::core::Result<()> {
                 continue;
             }
             // Starting (again): from where the pictures are.
+            let t = st.clock(now);
             if st.audio_clock.is_none() {
-                let t = st.clock(now);
                 drop_before(&mut st, t);
             }
+            st.fill_gap(next.map_or(t, |n| n.max(t)));
             let queued = client.GetCurrentPadding()? as usize;
             let room = size.saturating_sub(queued);
             let speed = st.speed;
@@ -1684,9 +1844,12 @@ unsafe fn run_audio(shared: &Shared) -> windows::core::Result<()> {
                     let r = tp.process(&c.samples[c.read..c.read + take * 2], &mut out);
                     c.read += take * 2;
                     let done = c.read >= c.samples.len();
+                    let end = c.pts + (c.read / 2) as i64 * 1_000_000 / AUDIO_RATE as i64;
+                    next = Some(end);
                     st.audio_frames -= take;
                     if done {
                         st.audio.pop_front();
+                        st.fill_gap(end);
                     }
                     if r.is_err() {
                         break;
@@ -1760,8 +1923,10 @@ unsafe fn run_audio(shared: &Shared) -> windows::core::Result<()> {
                     end = c.pts + (c.read / 2) as i64 * 1_000_000 / AUDIO_RATE as i64;
                     if c.read >= c.samples.len() {
                         st.audio.pop_front();
+                        st.fill_gap(end);
                     }
                 }
+                next = Some(end);
                 st.audio_frames -= written;
                 render.ReleaseBuffer(written as u32, 0)?;
                 dev_written += written as i64;
@@ -1876,11 +2041,12 @@ unsafe fn run_passthrough(shared: &Shared, pass: Pass) -> windows::core::Result<
 
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let mut task = 0u32;
-        let _ = windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW(windows::core::w!("Pro Audio"), &mut task);
+        let _priority = crate::audio::AudioPriority::new(windows::core::w!("Pro Audio"));
         let format = iec_format(pass.codec, pass.rate, pass.channels).ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG))?;
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let device = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
+        // (Before the client, so it's closed after it.)
+        let event = windows::core::Owned::new(CreateEventW(None, false, false, None)?);
         let mut client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
         let (mut period, mut min) = (0i64, 0i64);
         client.GetDevicePeriod(Some(&mut period), Some(&mut min))?;
@@ -1896,8 +2062,7 @@ unsafe fn run_passthrough(shared: &Shared, pass: Pass) -> windows::core::Result<
             client = device.Activate(CLSCTX_ALL, None)?;
             client.Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, aligned, aligned, &format.ext.Format, None)?;
         }
-        let event = CreateEventW(None, false, false, None)?;
-        client.SetEventHandle(event)?;
+        client.SetEventHandle(*event)?;
         let size = client.GetBufferSize()? as usize;
         let render: IAudioRenderClient = client.GetService()?;
         let audio_clock: IAudioClock = client.GetService()?;
@@ -1920,8 +2085,9 @@ unsafe fn run_passthrough(shared: &Shared, pass: Pass) -> windows::core::Result<
             Some((dev_end - ((dev_written as f64 - played).max(0.0) * per_frame) as i64, at))
         };
         let mut started = false;
+        let mut next: Option<i64> = None;
         loop {
-            WaitForSingleObject(event, 20);
+            WaitForSingleObject(*event, 20);
             let now = Instant::now();
             let mut st = shared.lock();
             if st.quit {
@@ -1933,6 +2099,7 @@ unsafe fn run_passthrough(shared: &Shared, pass: Pass) -> windows::core::Result<
                 let _ = client.Stop();
                 let _ = client.Reset();
                 dev_written = 0;
+                next = None;
                 started = false;
                 st.audio_clock = None;
             }
@@ -1947,10 +2114,11 @@ unsafe fn run_passthrough(shared: &Shared, pass: Pass) -> windows::core::Result<
                 }
                 continue;
             }
+            let t = st.clock(now);
             if st.audio_clock.is_none() {
-                let t = st.clock(now);
                 drop_before(&mut st, t);
             }
+            st.fill_gap(next.map_or(t, |n| n.max(t)));
             let queued = client.GetCurrentPadding()? as usize;
             let room = size.saturating_sub(queued);
             let have = st.audio_frames;
@@ -1972,8 +2140,10 @@ unsafe fn run_passthrough(shared: &Shared, pass: Pass) -> windows::core::Result<
                     end = c.pts + (c.read / fpf) as i64 * 1_000_000 / rate;
                     if c.read >= c.samples.len() {
                         st.audio.pop_front();
+                        st.fill_gap(end);
                     }
                 }
+                next = Some(end);
                 st.audio_frames -= written;
                 render.ReleaseBuffer(written as u32, 0)?;
                 dev_written += written as i64;
@@ -2530,5 +2700,175 @@ mod tests {
         }
         println!("forwards: at {prev} after 0.5 s");
         assert!(prev > 300_000 && prev < 700_000, "forwards at {prev}");
+    }
+
+    /// The files the tests below play (LOOKER_TEST_VIDEOS=<folder>), made with ffmpeg: see notes/code-review.md.
+    fn test_video(name: &str) -> std::path::PathBuf {
+        std::path::PathBuf::from(std::env::var("LOOKER_TEST_VIDEOS").expect("set LOOKER_TEST_VIDEOS")).join(name)
+    }
+
+    fn opened(name: &str, play: bool) -> Player {
+        // (Kept for the run: LOOKER_TEST_HW=1 plays on a hardware device, as the app does.)
+        static DEVICE: std::sync::OnceLock<Option<windows::Win32::Graphics::Direct3D11::ID3D11Device>> = std::sync::OnceLock::new();
+        let device = DEVICE.get_or_init(|| {
+            std::env::var_os("LOOKER_TEST_HW").map(|_| unsafe {
+                use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+                use windows::Win32::Graphics::Direct3D11::*;
+                use windows::core::Interface;
+                let mut d = None;
+                D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, Default::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut d), None, None).unwrap();
+                let d: ID3D11Device = d.unwrap();
+                let _ = d.cast::<ID3D11Multithread>().unwrap().SetMultithreadProtected(true);
+                d
+            })
+        });
+        let raw = device.as_ref().map_or(std::ptr::null_mut(), windows::core::Interface::as_raw);
+        let mut p = Player::open(&test_video(name), crate::gfx::Sendable(raw), play, 0.0, true);
+        let t = Instant::now();
+        while p.poll_open().is_none() {
+            assert!(t.elapsed() < Duration::from_secs(5), "never opened");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        p.set_looping(false);
+        p
+    }
+
+    /// Plays on for secs, as the window would: the time and place of each picture shown.
+    fn play_for(p: &mut Player, secs: f64) -> Vec<(f64, f64)> {
+        let t = Instant::now();
+        let mut seen = Vec::new();
+        while t.elapsed().as_secs_f64() < secs {
+            if let Some(d) = p.due(Instant::now()) {
+                seen.push((t.elapsed().as_secs_f64(), d.picture.pts_us as f64 / 1e6));
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        seen
+    }
+
+    /// Sound that starts five seconds in, or has a hole, doesn't take the pictures with it.
+    #[test]
+    #[ignore]
+    fn pictures_wait_for_late_sound() {
+        for name in ["late.mkv", "hole.mkv"] {
+            let mut p = opened(name, true);
+            let seen = play_for(&mut p, 7.0);
+            let start = seen[0].0;
+            for &(at, pts) in &seen {
+                assert!((pts - (at - start)).abs() < 0.3, "{name}: the picture at {pts:.2} s showed after {:.2} s", at - start);
+            }
+            assert!(seen.len() > 150, "{name}: {} pictures", seen.len());
+            let st = p.shared.lock();
+            assert!(st.audio_clock.is_some() && !st.audio_ended, "{name}: the sound came in");
+        }
+    }
+
+    /// Sound longer than the pictures plays to its end, can be paused there and sought into.
+    #[test]
+    #[ignore]
+    fn sound_outlasts_the_pictures() {
+        let mut p = opened("tail.mp4", true);
+        play_for(&mut p, 5.0);
+        assert!((8_900_000..9_100_000).contains(&p.duration()), "{} long", p.duration());
+        assert!(p.playing(), "stopped with the pictures");
+        assert!((4_000_000..5_200_000).contains(&p.position()), "at {}", p.position());
+        p.set_playing(false);
+        assert!(!p.at_end());
+        let at = p.position();
+        play_for(&mut p, 0.3);
+        assert_eq!(p.position(), at);
+        p.set_playing(true);
+        play_for(&mut p, 1.0);
+        assert!(p.playing() && p.position() > at + 700_000, "went on to {}", p.position());
+        play_for(&mut p, 4.5);
+        assert!(p.at_end(), "stops at the sound's end: {}", p.position());
+        // Into the part with sound alone.
+        p.seek(6_000_000, true);
+        play_for(&mut p, 0.8);
+        assert!(!p.animating(), "landed");
+        assert!((5_900_000..6_100_000).contains(&p.position()), "at {}", p.position());
+        p.set_playing(true);
+        play_for(&mut p, 1.5);
+        assert!(p.playing() && (6_900_000..7_700_000).contains(&p.position()), "at {}", p.position());
+        assert!(p.shared.lock().audio_clock.is_some(), "with its sound");
+    }
+
+    /// Ten minutes of sound under one picture aren't all decoded at once.
+    #[test]
+    #[ignore]
+    fn long_sound_is_read_a_little_at_a_time() {
+        let mut p = opened("still.mp4", false);
+        play_for(&mut p, 2.0);
+        let secs = |p: &Player| p.shared.lock().audio_frames / AUDIO_RATE as usize;
+        assert!(secs(&p) < 60, "{} s of sound in memory", secs(&p));
+        p.seek(300_000_000, true);
+        play_for(&mut p, 3.0);
+        assert!(secs(&p) < 60, "{} s of sound in memory after a seek", secs(&p));
+        assert!(!p.animating() && (p.position() - 300_000_000).abs() < 200_000, "landed at {}", p.position());
+        p.set_playing(true);
+        play_for(&mut p, 1.5);
+        assert!((300_900_000..301_800_000).contains(&p.position()), "at {}", p.position());
+    }
+
+    /// A file that opens but has no picture to show doesn't keep the window drawing.
+    #[test]
+    #[ignore]
+    fn no_picture_is_an_end() {
+        let mut p = opened("empty.mp4", true);
+        let seen = play_for(&mut p, 2.0);
+        assert!(seen.is_empty(), "it had {} pictures", seen.len());
+        assert!(!p.animating());
+    }
+
+    /// Each player's handles go with it.
+    #[test]
+    #[ignore]
+    fn closed_players_leave_no_handles() {
+        let count = || {
+            let mut n = 0u32;
+            unsafe { windows::Win32::System::Threading::GetProcessHandleCount(windows::Win32::System::Threading::GetCurrentProcess(), &mut n) }.unwrap();
+            n
+        };
+        let once = || {
+            let mut p = opened("plain.mp4", true);
+            play_for(&mut p, 0.25);
+            drop(p);
+            std::thread::sleep(Duration::from_millis(150));
+        };
+        (0..4).for_each(|_| once());
+        let before = count();
+        (0..20).for_each(|_| once());
+        let after = count();
+        assert!(after < before + 10, "{before} handles, then {after}");
+    }
+
+    /// Twelve open at once: none waits for another to close. (LOOKER_DECODE_HOST_EXE)
+    #[test]
+    #[ignore]
+    fn many_videos_open_at_once() {
+        let mut open = Vec::new();
+        for i in 0..12 {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(Decoder::open(&test_video("plain.mp4"), std::ptr::null_mut(), true).map(|(d, _)| d));
+            });
+            open.push(rx.recv_timeout(Duration::from_secs(8)).unwrap_or_else(|_| panic!("video {} never opened", i + 1)).expect("opens"));
+        }
+    }
+
+    /// The output device going away: the sound comes back on what's the default then.
+    #[test]
+    #[ignore]
+    fn sound_comes_back_after_its_device_goes() {
+        let mut p = opened("plain.mp4", true);
+        play_for(&mut p, 1.0);
+        assert!(p.shared.lock().audio_clock.is_some());
+        crate::audio::LOSE_DEVICE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let seen = play_for(&mut p, 2.0);
+        assert!(!crate::audio::LOSE_DEVICE.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(seen.len() > 40, "the pictures went on: {}", seen.len());
+        assert!((2_700_000..3_300_000).contains(&p.position()), "at {}", p.position());
+        let st = p.shared.lock();
+        assert!(!st.audio_dead && st.audio_clock.is_some(), "with sound again");
     }
 }

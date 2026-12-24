@@ -1,4 +1,4 @@
-4.0.74.0 2026-12-24
+4.0.75.0 2026-12-24
 - If you close Looker while it is copying, moving or extracting files, its window closes and the work finishes in the background.
 - Turning a photo keeps its details, such as the date taken, camera and location. Edited photos keep their location too.
 - Searching This PC also searches USB drives.
@@ -7,6 +7,9 @@
 - If an undo fails, for example because another app has the file open, you can try it again.
 - Looker uses much less memory when you move between 4K and 8K videos, or open folders of very large photos.
 - If your graphics card resets, for example when a game crashes or its driver updates, Looker carries on where it was. Before, its window froze and it kept using your processor until you restarted it.
+- Hovering over a video's seek bar shows the picture at that point again, not only the time.
+- If you unplug your headphones or switch to another sound output, videos and music carry on through the new one.
+- Videos whose sound goes on after the picture play to the end, and you can seek through that part.
 - Various bug fixes.
 
 4.0.71.0 2026-12-24

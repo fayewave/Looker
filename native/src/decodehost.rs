@@ -114,9 +114,9 @@ fn set(kind: Kind) -> &'static Set {
         Kind::Mta => (&MTA, std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1).clamp(2, 4)) + 1),
         Kind::Sta => (&STA, 3),
         Kind::Icons => (&ICONS, 1),
-        // A video, its subtitles and its seek bar's previews in each of two previews, an audio file's player and
-        // waveform.
-        Kind::Media => (&MEDIA, 8),
+        // Each is held for as long as its file is open (a video, its subtitles and its seek bar's previews are three),
+        // so nobody waits for one: past this many, files open in Looker itself (`checkout`).
+        Kind::Media => (&MEDIA, 32),
     };
     cell.get_or_init(|| Set { kind, max, hosts: Mutex::new(Hosts { idle: Vec::new(), alive: 0, urgent_waiting: 0 }), freed: Condvar::new() })
 }
@@ -810,6 +810,9 @@ fn checkout(set: &'static Set) -> Option<Host> {
                 set.freed.notify_all();
             }
             return host;
+        }
+        if set.kind == Kind::Media {
+            return None;
         }
         if urgent {
             h.urgent_waiting += 1;

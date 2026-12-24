@@ -305,7 +305,16 @@ static void fill_info(const AVFormatContext *fmt, const AVStream *st, const AVSt
     if (fmt->duration > 0)
         info->duration_us = fmt->duration;
     else if (st->duration > 0)
+    {
+        // Not probed: the streams' own lengths. Sound that goes on well after the pictures counts too.
         info->duration_us = av_rescale_q(st->duration, st->time_base, AV_TIME_BASE_Q);
+        if (audio != NULL && audio->duration > 0)
+        {
+            long long a = av_rescale_q(audio->duration, audio->time_base, AV_TIME_BASE_Q);
+            if (a > info->duration_us + 250000)
+                info->duration_us = a;
+        }
+    }
     AVRational fps = st->avg_frame_rate.num > 0 ? st->avg_frame_rate : st->r_frame_rate;
     // The DV demuxer reports its time base (60000/1) as the average rate: past 1000 fps, trust the real rate.
     if (fps.den > 0 && fps.num > 1000LL * fps.den && st->r_frame_rate.num > 0 && st->r_frame_rate.den > 0 &&
@@ -1839,7 +1848,9 @@ static void build_frame_table(LvPlayer *p, const LvInfo *info)
     int n = avformat_index_get_entries_count(vs);
     if (n <= 1)
         return;
-    double expected = info->fps_num > 0 && info->fps_den > 0 ? info->duration_us / 1e6 * info->fps_num / info->fps_den : 0;
+    // (The pictures' own length: the sound can go on after them.)
+    double us = vs->duration > 0 ? (double)av_rescale_q(vs->duration, vs->time_base, AV_TIME_BASE_Q) : (double)info->duration_us;
+    double expected = info->fps_num > 0 && info->fps_den > 0 ? us / 1e6 * info->fps_num / info->fps_den : 0;
     if (expected > 0 && n < expected / 2)
         return;
     long long *t = malloc((size_t)n * sizeof *t);
