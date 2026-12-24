@@ -1018,12 +1018,6 @@ impl App {
             item(Action::ColRestore, 0xE7A7, "Restore default columns", None, true),
         ];
         e.push(Entry::Separator);
-        // Name's own: the icons at the end of it, greyed while the Status column has them.
-        if c == ColKind::Name && crate::syncstatus::any() {
-            let col = cols.iter().any(|(s, _)| *s == ColKind::Status);
-            e.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::CloudIcons, glyph: None, label: "Cloud status icons".into(), accel: None, check: Some(self.settings.cloud_icons && !col), enabled: !col, current: false }));
-            e.push(Entry::Separator);
-        }
         for (name, kinds) in ColKind::GROUPS {
             let mut sub = Vec::new();
             let mut any = false;
@@ -1033,6 +1027,12 @@ impl App {
                 sub.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::ColToggle(k), glyph: None, label: k.label().into(), accel: None, check: Some(shown), enabled: k != ColKind::Name, current: false }));
             }
             let e_sub = &mut sub;
+            // The icons at the end of names, greyed while the Status column has them.
+            if kinds.contains(&ColKind::Status) && crate::syncstatus::any() {
+                let col = cols.iter().any(|(s, _)| *s == ColKind::Status);
+                e_sub.push(Entry::Separator);
+                e_sub.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::CloudIcons, glyph: None, label: "Cloud status icons".into(), accel: None, check: Some(self.settings.cloud_icons && !col), enabled: !col, current: false }));
+            }
             // VEIL Transient's Date and Time options, under its columns: how the dates read.
             if kinds.contains(&ColKind::Modified) {
                 e_sub.push(Entry::Separator);

@@ -150,7 +150,7 @@ pub(super) enum Action {
     DropHere(u8),
     /// The date columns' options: 0 the date, 1 the time, 2 a two-digit year.
     DateOption(u8),
-    /// The Name heading's "Cloud status icons": beside names, where there's no Status column.
+    /// The column menu's Standard > Cloud status icons: beside names, where there's no Status column.
     CloudIcons,
     NewTab,
     CloseTab,
