@@ -291,7 +291,19 @@ fn icon_directory_plausible(h: &[u8]) -> bool {
     count >= 1 && (h.len() < 10 || h[9] == 0)
 }
 
+/// Text that happens to start like a picture or a song ("BMW parts", "P1 is the plan", "ID3 tags", "MAC address"): named
+/// as text, and with no byte text wouldn't have. The real files have some in their first 64.
+fn plain_text(h: &[u8], ext: Option<&str>) -> bool {
+    from_extension(ext) == Format::Text && h.iter().all(|&c| c >= 0x20 || matches!(c, b'\t' | b'\n' | b'\r' | 0x0C))
+}
+
+/// The HEIF family's major brands (ISO/IEC 23008-12), AVIF's apart.
+const HEIF_BRANDS: [&str; 14] = ["heic", "heix", "heim", "heis", "hevc", "hevx", "hevm", "hevs", "heif", "mif1", "mif2", "msf1", "miaf", "1pic"];
+
 pub fn sniff(h: &[u8], ext: Option<&str>) -> Format {
+    if plain_text(h, ext) && ["BM", "ID3", "MAC ", "FLV", "P"].iter().any(|s| ascii(h, 0, s)) {
+        return Format::Text;
+    }
     if starts(h, &[0xFF, 0xD8, 0xFF]) {
         return Format::Jpeg;
     }
@@ -334,8 +346,15 @@ pub fn sniff(h: &[u8], ext: Option<&str>) -> Format {
         if ascii(h, 8, "avif") || ascii(h, 8, "avis") {
             return Format::Avif;
         }
-        if ["heic", "heix", "heif", "hevc", "mif1", "msf1"].iter().any(|b| ascii(h, 8, b)) {
-            return Format::Heif;
+        if HEIF_BRANDS.iter().any(|b| ascii(h, 8, b)) {
+            // The general brands say only "a picture": one that is AV1 says so among the compatible brands.
+            let end = (u32::from_be_bytes([h[0], h[1], h[2], h[3]]) as usize).clamp(16, h.len().max(16));
+            let av1 = !ascii(h, 8, "he") && h.get(16..end).is_some_and(|b| b.chunks_exact(4).any(|b| b == b"avif" || b == b"avis"));
+            return if av1 { Format::Avif } else { Format::Heif };
+        }
+        // A brand of a maker's own, in a file named as a picture.
+        if matches!(from_extension(ext), Format::Heif | Format::Avif) && !["isom", "mp4", "qt", "M4V", "3gp"].iter().any(|b| ascii(h, 8, b)) {
+            return from_extension(ext);
         }
         // Audio-only MP4: iTunes' brands, or a general one (isom, mp42) named .m4a.
         if ["M4A ", "M4B ", "M4P ", "F4A "].iter().any(|b| ascii(h, 8, b)) || from_extension(ext) == Format::Audio {
@@ -559,6 +578,20 @@ mod tests {
         for brand in [&b"isom"[..], b"mp42", b"qt  ", b"M4V ", b"3gp4"] {
             assert_eq!(sniff(&cat(&[&[0, 0, 0, 0x20], b"ftyp", brand]), None), Format::Video, "{brand:?}");
         }
+        for brand in [b"miaf", b"heis", b"heim", b"hevm", b"hevs", b"mif1", b"1pic"] {
+            assert_eq!(sniff(&cat(&[&[0, 0, 0, 0x18], b"ftyp", brand]), None), Format::Heif, "{brand:?}");
+        }
+        assert_eq!(sniff(&cat(&[&[0, 0, 0, 0x18], b"ftyp", b"mif1", &[0; 4], b"miafavif"]), None), Format::Avif);
+        assert_eq!(sniff(&cat(&[&[0, 0, 0, 0x18], b"ftyp", b"heic", &[0; 4], b"mif1heic"]), None), Format::Heif);
+        assert_eq!(sniff(&cat(&[&[0, 0, 0, 0x18], b"ftyp", b"abcd"]), Some("heic")), Format::Heif);
+        assert_eq!(sniff(&cat(&[&[0, 0, 0, 0x18], b"ftyp", b"isom"]), Some("heic")), Format::Video);
+        // Text that starts like something else, and the real things.
+        for t in ["BMW parts list", "P1 is the plan", "ID3 tags explained", "MAC address list", "FLV is a format", "P3 Notes"] {
+            assert_eq!(sniff(t.as_bytes(), Some("txt")), Format::Text, "{t}");
+        }
+        assert_eq!(sniff(&cat(&[b"BM", &[0x36, 0, 0, 0, 0, 0, 0, 0]]), Some("txt")), Format::Bmp);
+        assert_eq!(sniff(b"P3\n2 2\n255\n", Some("ppm")), Format::Pnm);
+        assert_eq!(sniff(&cat(&[b"ID3", &[3, 0, 0]]), None), Format::Audio);
         assert_eq!(sniff(&[0x1A, 0x45, 0xDF, 0xA3, 0x9F], None), Format::Video);
         assert_eq!(sniff(&cat(&[b"RIFF", &[0, 0, 0, 0], b"AVI LIST"]), None), Format::Video);
         assert_eq!(sniff(&[0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6], None), Format::Video);

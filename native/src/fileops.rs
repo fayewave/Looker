@@ -151,7 +151,7 @@ fn start(hwnd: HWND, sta: bool, working: Option<Working>, job: impl FnOnce() -> 
         .ok();
 }
 
-fn wic() -> Option<IWICImagingFactory> {
+pub(crate) fn wic() -> Option<IWICImagingFactory> {
     unsafe { CoCreateInstance(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER).ok() }
 }
 
@@ -793,6 +793,14 @@ pub fn rotate(path: &Path, degrees: i32) -> Result<(), String> {
     let temp = path.with_file_name(format!(".{name}.looker.tmp"));
     let f = wic().ok_or("WIC unavailable")?;
     let orientation = imaging::wic::orientation(&f, path);
+    // A photo with something after its picture (a motion photo's video, an HDR photo's gain map, which turns with
+    // it): its tag says the turn, and every byte of the rest stays.
+    if std::fs::read(path).is_ok_and(|b| imaging::jpeg::has_tail(&b)) {
+        crate::metawrite::write_set(path, &orientation_set(turned(orientation, delta))?)?;
+        touch(path);
+        return Ok(());
+    }
+    let encoder = crate::photoedit::encoder_of_content(path).unwrap_or(encoder);
     let result = (|| {
         let r = transcode_rotate(path, &temp, delta, orientation);
         if orientation == 1 {
@@ -805,11 +813,36 @@ pub fn rotate(path: &Path, degrees: i32) -> Result<(), String> {
     })();
     let _ = std::fs::remove_file(&temp);
     result?;
-    // A new cache key even if the swap preserved the write time.
+    touch(path);
+    Ok(())
+}
+
+/// A new cache key even if the write preserved the write time.
+fn touch(path: &Path) {
     if let Ok(file) = std::fs::File::options().write(true).open(path) {
         let _ = file.set_modified(std::time::SystemTime::now());
     }
-    Ok(())
+}
+
+/// The EXIF orientation of a picture that has orientation `o`, turned `delta` degrees clockwise.
+fn turned(o: u16, delta: i32) -> u16 {
+    (0..delta / 90).fold(o, |o, _| match o {
+        2 => 7,
+        3 => 8,
+        4 => 5,
+        5 => 2,
+        6 => 3,
+        7 => 4,
+        8 => 1,
+        _ => 6,
+    })
+}
+
+fn orientation_set(o: u16) -> Result<BitmapPropertySet, String> {
+    let set = BitmapPropertySet::new().map_err(err)?;
+    let v = BitmapTypedValue::Create(&PropertyValue::CreateUInt16(o).map_err(err)?, PropertyType::UInt16).map_err(err)?;
+    set.Insert(&HSTRING::from("System.Photo.Orientation"), &v).map_err(err)?;
+    Ok(set)
 }
 
 fn rotation(delta: i32) -> BitmapRotation {
@@ -852,10 +885,7 @@ fn transcode_rotate(path: &Path, temp: &Path, delta: i32, orientation: u16) -> R
     }
     t.SetRotation(rotation((delta + turn) % 360)).map_err(err)?;
     if orientation != 1 {
-        let set = BitmapPropertySet::new().map_err(err)?;
-        let upright = BitmapTypedValue::Create(&PropertyValue::CreateUInt16(1).map_err(err)?, PropertyType::UInt16).map_err(err)?;
-        set.Insert(&HSTRING::from("System.Photo.Orientation"), &upright).map_err(err)?;
-        encoder.BitmapProperties().map_err(err)?.SetPropertiesAsync(&set).and_then(|op| op.join()).map_err(err)?;
+        encoder.BitmapProperties().map_err(err)?.SetPropertiesAsync(&orientation_set(1)?).and_then(|op| op.join()).map_err(err)?;
     }
     encoder.FlushAsync().and_then(|op| op.join()).map_err(err)?;
     Ok(())
@@ -876,9 +906,8 @@ fn bake_rotate(f: &IWICImagingFactory, path: &Path, temp: &Path, encoder_id: win
     } else {
         BitmapEncoder::CreateAsync(encoder_id, &dst).and_then(|op| op.join()).map_err(err)?
     };
-    encoder
-        .SetPixelData(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Premultiplied, nw, nh, 96.0, 96.0, &pixels)
-        .map_err(err)?;
+    let (dx, dy) = crate::photoedit::resolution(path, delta % 180 != 0);
+    encoder.SetPixelData(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Premultiplied, nw, nh, dx, dy, &pixels).map_err(err)?;
     crate::photoedit::copy_metadata(path, &encoder);
     encoder.FlushAsync().and_then(|op| op.join()).map_err(err)?;
     Ok(())

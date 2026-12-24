@@ -45,6 +45,8 @@ struct Lib {
     read_from_memory_without_copy: unsafe extern "C" fn(*mut Ctx, *const c_void, usize, *const c_void) -> HeifError,
     get_primary_image_handle: unsafe extern "C" fn(*mut Ctx, *mut *mut Handle) -> HeifError,
     handle_release: unsafe extern "C" fn(*const Handle),
+    profile_size: unsafe extern "C" fn(*const Handle) -> usize,
+    profile: unsafe extern "C" fn(*const Handle, *mut u8) -> HeifError,
     decode_image: unsafe extern "C" fn(*const Handle, *mut *mut Image, c_int, c_int, *const c_void) -> HeifError,
     image_get_width: unsafe extern "C" fn(*const Image, c_int) -> c_int,
     image_get_height: unsafe extern "C" fn(*const Image, c_int) -> c_int,
@@ -84,6 +86,8 @@ fn load() -> Result<Lib, String> {
             read_from_memory_without_copy: sym!("heif_context_read_from_memory_without_copy"),
             get_primary_image_handle: sym!("heif_context_get_primary_image_handle"),
             handle_release: sym!("heif_image_handle_release"),
+            profile_size: sym!("heif_image_handle_get_raw_color_profile_size"),
+            profile: sym!("heif_image_handle_get_raw_color_profile"),
             decode_image: sym!("heif_decode_image"),
             image_get_width: sym!("heif_image_get_width"),
             image_get_height: sym!("heif_image_get_height"),
@@ -110,8 +114,11 @@ pub fn available() -> bool {
     lib().is_ok()
 }
 
-/// The primary image, upright, as straight RGBA.
-pub fn decode(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+/// A decoded picture: its size, straight RGBA and ICC profile.
+pub type Picture = (u32, u32, Vec<u8>, Option<Vec<u8>>);
+
+/// The primary image, upright, as straight RGBA in the space of its ICC profile (when it has one: libheif converts none).
+pub fn decode(bytes: &[u8]) -> Result<Picture, String> {
     let l = lib()?;
     unsafe {
         let ctx = (l.context_alloc)();
@@ -141,6 +148,8 @@ pub fn decode(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
         let mut g = Guard { l, ctx, handle: std::ptr::null_mut(), image: std::ptr::null_mut() };
         (l.read_from_memory_without_copy)(ctx, bytes.as_ptr() as _, bytes.len(), std::ptr::null()).check()?;
         (l.get_primary_image_handle)(ctx, &mut g.handle).check()?;
+        let mut icc = vec![0u8; (l.profile_size)(g.handle).min(16 << 20)];
+        let icc = (!icc.is_empty() && (l.profile)(g.handle, icc.as_mut_ptr()).check().is_ok()).then_some(icc);
         (l.decode_image)(g.handle, &mut g.image, COLORSPACE_RGB, CHROMA_INTERLEAVED_RGBA, std::ptr::null()).check()?;
         let w = (l.image_get_width)(g.image, CHANNEL_INTERLEAVED);
         let h = (l.image_get_height)(g.image, CHANNEL_INTERLEAVED);
@@ -154,7 +163,7 @@ pub fn decode(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
         for y in 0..h {
             rgba.extend_from_slice(std::slice::from_raw_parts(plane.add(y * stride), w * 4));
         }
-        Ok((w as u32, h as u32, rgba))
+        Ok((w as u32, h as u32, rgba, icc))
     }
 }
 
@@ -174,7 +183,7 @@ mod tests {
                 continue;
             }
             let t = std::time::Instant::now();
-            let (w, h, px) = super::decode(&std::fs::read(&p).unwrap()).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+            let (w, h, px, _) = super::decode(&std::fs::read(&p).unwrap()).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
             assert_eq!(px.len(), w as usize * h as usize * 4);
             println!("{}: {w}x{h} in {:.0} ms", p.file_name().unwrap().to_string_lossy(), t.elapsed().as_secs_f64() * 1000.0);
             seen += 1;

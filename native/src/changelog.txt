@@ -1,3 +1,13 @@
+4.0.79.0 2026-12-24
+- iPhone photos (HEIC) show their full Display P3 colours. Before, they looked duller than in other apps.
+- Adding a title or keywords to a photo, or turning it, keeps a motion photo's video and an HDR photo's extra brightness.
+- Edited photos keep their HDR brightness, 16-bit colour and print size, and an edited TIFF keeps its other pages.
+- Cropping a photo no longer softens it slightly.
+- Animations that are cut short play as far as they go, instead of showing only the first picture.
+- HDR skies up to 16K open.
+- The info card shows the camera, exposure and date for more RAW files, including Panasonic, Leica, Olympus, Fujifilm, Minolta and Canon's CR3 and CRW.
+- Various bug fixes.
+
 4.0.78.0 2026-12-24
 - If you close Looker while it is copying, moving or extracting files, its window closes and the work finishes in the background.
 - Turning a photo keeps its details, such as the date taken, camera and location. Edited photos keep their location too.

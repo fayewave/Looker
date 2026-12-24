@@ -53,8 +53,29 @@ pub(super) struct Edits {
     redo: Vec<Step>,
     pub editing: Option<Editing>,
     pub saving: bool,
+    /// Files renamed or moved while a save runs: it reports back under their old names.
+    moved: Vec<(PathBuf, PathBuf)>,
     /// Closing waits for the save it asked for.
     pub close_after: bool,
+}
+
+impl Edits {
+    /// A file (or a folder it's in) has a new name or place: its unsaved edits go with it.
+    fn moved(&mut self, from: &Path, to: &Path) {
+        let new = |p: &Path| crate::explorer::rebase(p, from, to);
+        let gone: Vec<PathBuf> = self.pending.keys().filter(|p| new(p).is_some()).cloned().collect();
+        let edits: Vec<_> = gone.iter().filter_map(|p| Some((new(p)?, self.pending.remove(p)?))).collect();
+        self.pending.extend(edits);
+        let steps = self.undo.iter_mut().chain(&mut self.redo).flat_map(|s| s.changes.iter_mut().map(|c| &mut c.0));
+        for p in steps.chain(self.editing.iter_mut().flat_map(|e| &mut e.paths)) {
+            if let Some(n) = new(p) {
+                *p = n;
+            }
+        }
+        if self.saving {
+            self.moved.push((from.to_path_buf(), to.to_path_buf()));
+        }
+    }
 }
 
 /// The Description group's rows in the card's order (`describe::Description::rows`): where a field goes in.
@@ -90,6 +111,11 @@ fn add_keywords(own: Option<&str>, add: &str) -> Option<String> {
 }
 
 impl App {
+    /// Called when `from` was renamed or moved to `to`.
+    pub(super) fn info_moved(&mut self, from: &Path, to: &Path) {
+        self.info_card.edits.moved(from, to);
+    }
+
     /// The photo the card can edit now: one file shown (not a selection's summary or a file Looker can't open),
     /// in a format Looker writes, its metadata read.
     pub(super) fn info_edit_path(&self) -> Option<PathBuf> {
@@ -511,7 +537,9 @@ impl App {
         let mut saved = 0;
         let mut failed: Vec<(PathBuf, String)> = Vec::new();
         let mut written_paths: Vec<PathBuf> = Vec::new();
+        let moved = std::mem::take(&mut self.info_card.edits.moved);
         for (path, written, r) in results {
+            let path = moved.iter().fold(path, |p, (from, to)| crate::explorer::rebase(&p, from, to).unwrap_or(p));
             match r {
                 Ok(()) => {
                     saved += 1;
@@ -641,6 +669,21 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsaved_edits_follow_a_rename() {
+        let p = PathBuf::from;
+        let change = || (None, Some("A".to_string()));
+        let mut e = Edits { saving: true, ..Default::default() };
+        e.pending.insert(p(r"C:\a\1.jpg"), [(Field::Title, change())].into());
+        e.pending.insert(p(r"C:\b\2.jpg"), [(Field::Title, change())].into());
+        e.undo.push(Step { field: Field::Title, changes: vec![(p(r"C:\a\1.jpg"), None, Some(change()))] });
+        e.moved(&p(r"C:\a\1.jpg"), &p(r"C:\a\x.jpg"));
+        e.moved(&p(r"C:\a"), &p(r"C:\c"));
+        assert!(e.pending.contains_key(&p(r"C:\c\x.jpg")) && e.pending.contains_key(&p(r"C:\b\2.jpg")) && e.pending.len() == 2);
+        assert_eq!(e.undo[0].changes[0].0, p(r"C:\c\x.jpg"));
+        assert_eq!(e.moved.len(), 2);
+    }
 
     #[test]
     fn typed_values_are_tidied() {

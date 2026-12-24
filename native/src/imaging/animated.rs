@@ -29,36 +29,51 @@ fn open(path: &Path) -> Result<BufReader<File>, String> {
 
 /// `Ok(None)` when the file is a still image (WIC then decodes it on the fast path).
 pub fn decode(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32) -> Result<Option<Decoded>, String> {
+    use image::ImageDecoder;
     let e = |e: image::ImageError| e.to_string();
+    let mut icc = None;
     let frames: image::Frames = match format::sniff_file(path) {
         Format::Gif => image::codecs::gif::GifDecoder::new(open(path)?).map_err(e)?.into_frames(),
         Format::Png => {
-            let dec = image::codecs::png::PngDecoder::new(open(path)?).map_err(e)?;
+            let mut dec = image::codecs::png::PngDecoder::new(open(path)?).map_err(e)?;
             if !dec.is_apng().map_err(e)? {
                 return Ok(None);
             }
+            icc = dec.icc_profile().ok().flatten();
             dec.apng().map_err(e)?.into_frames()
         }
         Format::Webp => {
-            let dec = image::codecs::webp::WebPDecoder::new(open(path)?).map_err(e)?;
+            let mut dec = image::codecs::webp::WebPDecoder::new(open(path)?).map_err(e)?;
             if !dec.has_animation() {
                 return Ok(None);
             }
+            icc = dec.icc_profile().ok().flatten();
             dec.into_frames()
         }
         _ => return Ok(None),
     };
+    // (An animation's frames are sRGB on every screen: converted here, one by one.)
+    let icc = icc.filter(|p| p.get(16..20) == Some(b"RGB ") && !super::hdr::icc_is_srgb(p));
     // Animations stay at the fit size even when asked for full resolution.
     let (box_w, box_h) = if box_w == 0 || box_h == 0 { (2048, 2048) } else { (box_w, box_h) };
     let mut out: Vec<Frame> = Vec::new();
     let (mut w, mut h, mut nw, mut nh) = (0, 0, 0, 0);
     let mut used = 0usize;
     for frame in frames {
-        let frame = frame.map_err(e)?;
+        let frame = match frame {
+            Ok(f) => f,
+            // A file cut short plays what it has.
+            Err(why) if !out.is_empty() => {
+                crate::trace::mark(format!("animation stopped at frame {}: {why}", out.len()));
+                break;
+            }
+            Err(why) => return Err(why.to_string()),
+        };
         let delay = delay_ms(frame.delay());
         let buf = frame.into_buffer();
         let (fw, fh) = buf.dimensions();
         let (dw, dh, px) = wic::from_rgba(f, buf.as_raw(), fw, fh, box_w, box_h).map_err(|e| e.message().to_string())?;
+        let px = if let Some(icc) = &icc { wic::to_srgb(f, px, dw, dh, icc) } else { px };
         if out.is_empty() {
             (w, h, nw, nh) = (dw, dh, fw, fh);
         } else if (dw, dh) != (w, h) {

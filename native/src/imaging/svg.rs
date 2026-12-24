@@ -32,7 +32,10 @@ pub(super) fn factory() -> Result<ID2D1Factory1, String> {
 /// A CSS length in px (absolute units converted at 96 dpi); `None` for percentages and junk.
 fn length(v: &str) -> Option<f64> {
     let v = v.trim();
-    let split = v.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E')).unwrap_or(v.len());
+    // The number, then its unit: an e is an exponent only before digits ("2e3", not "20em").
+    let b = v.as_bytes();
+    let exponent = |i: usize| matches!(b[i], b'e' | b'E') && b.get(i + if matches!(b.get(i + 1), Some(b'-' | b'+')) { 2 } else { 1 }).is_some_and(u8::is_ascii_digit);
+    let split = (0..b.len()).find(|&i| !(b[i].is_ascii_digit() || matches!(b[i], b'.' | b'-' | b'+') || exponent(i))).unwrap_or(v.len());
     let (num, unit) = v.split_at(split);
     let n: f64 = num.parse().ok()?;
     let k = match unit.trim() {
@@ -135,7 +138,16 @@ pub fn render(f: &IWICImagingFactory, bytes: &[u8], box_w: u32, box_h: u32) -> R
 
 #[cfg(test)]
 mod tests {
-    use super::intrinsic_size;
+    use super::{intrinsic_size, length};
+
+    #[test]
+    fn lengths_with_units_and_exponents() {
+        for (v, px) in [("20em", 320.0), ("2e3", 2000.0), ("1.5E+2px", 150.0), ("1in", 96.0), ("5e-1px", 0.5), ("40", 40.0)] {
+            assert_eq!(length(v), Some(px), "{v}");
+        }
+        assert_eq!(length("50%"), None);
+        assert_eq!(length("e"), None);
+    }
 
     #[test]
     fn svgz_decodes() {

@@ -244,17 +244,6 @@ pub fn saturation_matrix(p: &Params) -> [[f32; 3]; 3] {
 }
 
 /// Mirrors premultiplied BGRA `src` (`w` x `h`) left to right.
-fn mirror(src: &[u8], w: u32, h: u32) -> Vec<u8> {
-    let mut out = vec![0u8; src.len()];
-    let row = w as usize * 4;
-    for y in 0..h as usize {
-        for x in 0..w as usize {
-            let (a, b) = (y * row + x * 4, y * row + (w as usize - 1 - x) * 4);
-            out[b..b + 4].copy_from_slice(&src[a..a + 4]);
-        }
-    }
-    out
-}
 
 /// Exposure's gain on gamma-encoded values.
 pub fn gain(ev: f32) -> f32 {
@@ -291,24 +280,26 @@ pub fn is_identity(p: &Params, w: f32, h: f32) -> bool {
 
 /// Applies `p` to premultiplied BGRA `src` (`sw` x `sh`, upright: before `p.flip` and `p.turns`): the result and
 /// its size.
-pub fn apply(src: &[u8], sw: u32, sh: u32, p: &Params) -> (Vec<u8>, u32, u32) {
-    let mirrored;
-    let src = if p.flip {
-        mirrored = mirror(src, sw, sh);
-        &mirrored[..]
-    } else {
-        src
-    };
+pub fn apply<T: Sample>(src: &[T], sw: u32, sh: u32, p: &Params) -> (Vec<T>, u32, u32) {
+    // Mirrored first, then turned: the EXIF orientation that says the same.
+    let o = [[1, 6, 3, 8], [2, 7, 4, 5]][p.flip as usize][p.turns as usize % 4];
     let turned;
-    let (src, w, h) = if p.turns % 4 != 0 {
-        turned = crate::fileops::rotate_bgra(src, sw, sh, (p.turns % 4) as i32 * 90);
-        (&turned.0[..], turned.1, turned.2)
+    let (src, w, h) = if o != 1 {
+        turned = crate::imaging::orient(src.as_chunks::<4>().0, sw, sh, o);
+        (turned.0.as_flattened(), turned.1, turned.2)
     } else {
         (src, sw, sh)
     };
-    let [l, t, r, b] = p.crop;
+    let [mut l, mut t, r, b] = p.crop;
     let ow = ((r - l).round() as u32).max(1);
     let oh = ((b - t).round() as u32).max(1);
+    if p.angle == 0.0 {
+        // Onto whole pixels: a frame drawn by hand (or a square one on an odd size) starts between two, and every
+        // pixel of the photo came out as a blend of its neighbours.
+        let snap = |v: f32, half: f32, n: u32| (v + half).round().min((half * 2.0 - n as f32).max(0.0)).max(0.0) - half;
+        l = snap(l, w as f32 / 2.0, ow);
+        t = snap(t, h as f32 / 2.0, oh);
+    }
     let (sn, cs) = p.angle.to_radians().sin_cos();
     let (hw, hh) = (w as f32 / 2.0, h as f32 / 2.0);
     // The tone curves as tables over the 8-bit values (R, G, B), then the saturation matrix.
@@ -318,7 +309,7 @@ pub fn apply(src: &[u8], sw: u32, sh: u32, p: &Params) -> (Vec<u8>, u32, u32) {
     let sat = saturation_matrix(p);
     let saturate = p.saturation.abs() > 0.005;
     let vibrant = p.vibrance.abs() > 0.005;
-    let mut out = vec![0u8; ow as usize * oh as usize * 4];
+    let mut out = vec![T::default(); ow as usize * oh as usize * 4];
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16);
     let rows_per = (oh as usize).div_ceil(threads);
     std::thread::scope(|scope| {
@@ -338,7 +329,7 @@ pub fn apply(src: &[u8], sw: u32, sh: u32, p: &Params) -> (Vec<u8>, u32, u32) {
                         let a = px[3];
                         if neutral || a < 0.5 {
                             for k in 0..3 {
-                                d[k] = px[k].min(a).round().clamp(0.0, 255.0) as u8;
+                                d[k] = T::of(px[k].min(a));
                             }
                         } else {
                             // Straight colour (BGRA -> R, G, B), through the curves (interpolated between the
@@ -353,10 +344,10 @@ pub fn apply(src: &[u8], sw: u32, sh: u32, p: &Params) -> (Vec<u8>, u32, u32) {
                             let rgb = if saturate { std::array::from_fn(|j| (0..3).map(|i| rgb[i] * sat[i][j]).sum::<f32>().clamp(0.0, 1.0)) } else { rgb };
                             let rgb = if vibrant { vibrance(p.vibrance, rgb) } else { rgb };
                             for c in 0..3 {
-                                d[2 - c] = (rgb[c] * a).round().clamp(0.0, 255.0) as u8;
+                                d[2 - c] = T::of(rgb[c] * a);
                             }
                         }
-                        d[3] = a.round().clamp(0.0, 255.0) as u8;
+                        d[3] = T::of(a);
                     }
                 }
             });
@@ -365,8 +356,32 @@ pub fn apply(src: &[u8], sw: u32, sh: u32, p: &Params) -> (Vec<u8>, u32, u32) {
     (out, ow, oh)
 }
 
+/// One channel of a pixel: 8 bits, or 16 for a photo that has them. The maths is in 0..255 for both.
+pub trait Sample: Copy + Default + Send + Sync {
+    fn get(self) -> f32;
+    fn of(v: f32) -> Self;
+}
+
+impl Sample for u8 {
+    fn get(self) -> f32 {
+        self as f32
+    }
+    fn of(v: f32) -> u8 {
+        v.round().clamp(0.0, 255.0) as u8
+    }
+}
+
+impl Sample for u16 {
+    fn get(self) -> f32 {
+        self as f32 / 257.0
+    }
+    fn of(v: f32) -> u16 {
+        (v * 257.0).round().clamp(0.0, 65535.0) as u16
+    }
+}
+
 /// Bilinear sample of premultiplied BGRA at pixel centre coordinates `(x, y)`; outside is transparent.
-fn sample(src: &[u8], w: u32, h: u32, x: f32, y: f32) -> [f32; 4] {
+fn sample<T: Sample>(src: &[T], w: u32, h: u32, x: f32, y: f32) -> [f32; 4] {
     let (w, h) = (w as i32, h as i32);
     let (x0, y0) = (x.floor() as i32, y.floor() as i32);
     let (fx, fy) = (x - x0 as f32, y - y0 as f32);
@@ -374,7 +389,7 @@ fn sample(src: &[u8], w: u32, h: u32, x: f32, y: f32) -> [f32; 4] {
         // Edges are held (a crop that touches the image's border reads its last pixel, not black).
         let (xx, yy) = (xx.clamp(0, w - 1), yy.clamp(0, h - 1));
         let i = (yy as usize * w as usize + xx as usize) * 4;
-        [src[i] as f32, src[i + 1] as f32, src[i + 2] as f32, src[i + 3] as f32]
+        [src[i].get(), src[i + 1].get(), src[i + 2].get(), src[i + 3].get()]
     };
     if x < -1.0 || y < -1.0 || x > w as f32 || y > h as f32 {
         return [0.0; 4];
@@ -405,12 +420,27 @@ fn encoder_for(path: &Path) -> Option<windows::core::GUID> {
     }
 }
 
-/// Where a copy of `path` goes: "name (edited).ext" beside it, numbered when taken; a format that can't be
-/// written goes to JPEG (PNG with `alpha`).
+/// The encoder of what the file is, whatever it's named (a PNG called photo.jpg).
+pub(crate) fn encoder_of_content(path: &Path) -> Option<windows::core::GUID> {
+    use crate::format::Format;
+    match crate::format::sniff_file(path) {
+        Format::Jpeg => BitmapEncoder::JpegEncoderId().ok(),
+        Format::Png => BitmapEncoder::PngEncoderId().ok(),
+        Format::Tiff => BitmapEncoder::TiffEncoderId().ok(),
+        Format::Bmp => BitmapEncoder::BmpEncoderId().ok(),
+        _ => None,
+    }
+}
+
+/// Where a copy of `path` goes: "name (edited).ext" beside it, numbered when taken, `ext` that of what the file is; a
+/// format that can't be written goes to JPEG (PNG with `alpha`).
 pub fn copy_path(path: &Path, alpha: bool) -> PathBuf {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "photo".into());
-    let ext = if writable(path) {
+    let content = encoder_of_content(path);
+    let ext = if content.is_some() && content == encoder_for(path) {
         path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| "jpg".into())
+    } else if let Some(id) = content {
+        [("jpg", BitmapEncoder::JpegEncoderId()), ("tif", BitmapEncoder::TiffEncoderId()), ("bmp", BitmapEncoder::BmpEncoderId())].into_iter().find(|(_, i)| i.as_ref().ok() == Some(&id)).map_or("png", |(e, _)| e).into()
     } else if alpha {
         "png".into()
     } else {
@@ -483,35 +513,70 @@ pub fn save(path: &Path, p: &Params, copy: bool, owner: isize) -> Result<PathBuf
     }
     // In the photo's own space when it has a profile and the file written can carry it (round 3: a P3 photo
     // stays P3), else in sRGB.
-    let (mut img, mut icc) = crate::fileops::full_image_own_space(path).ok_or("couldn't read the photo")?;
-    let alpha = img.pixels.chunks_exact(4).any(|px| px[3] < 255);
+    // A photo with 16 bits a channel (PNG, TIFF) is edited and saved in them.
+    let f = crate::fileops::wic();
+    let deep = f.as_ref().filter(|_| encoder_of_content(path).is_some()).and_then(|f| crate::imaging::wic::decode_deep(f, path));
+    let (img, icc, deep) = match deep {
+        Some((px, w, h, icc)) => (crate::fileops::Image { width: w, height: h, pixels: Vec::new() }, icc, Some(px)),
+        None => {
+            let (img, icc) = crate::fileops::full_image_own_space(path).ok_or("couldn't read the photo")?;
+            (img, icc, None)
+        }
+    };
+    let alpha = match &deep {
+        Some(d) => d.chunks_exact(4).any(|px| px[3] < 65535),
+        None => img.pixels.chunks_exact(4).any(|px| px[3] < 255),
+    };
     let out = if copy { copy_path(path, alpha) } else { path.to_path_buf() };
-    if icc.is_some() && !carries_icc(&out) {
-        img = crate::fileops::full_image(path, 0).ok_or("couldn't read the photo")?;
-        icc = None;
-    }
+    let jpeg = BitmapEncoder::JpegEncoderId().map_err(err)?;
+    // Over the original, as what it is (its name can say another format), but never a JPEG when parts are clear.
+    let encoder_id = if copy { encoder_for(&out) } else { encoder_of_content(path).or_else(|| encoder_for(path)) }.ok_or("no encoder")?;
+    let encoder_id = if alpha && encoder_id == jpeg { BitmapEncoder::PngEncoderId().map_err(err)? } else { encoder_id };
+    let bmp = encoder_id == BitmapEncoder::BmpEncoderId().map_err(err)?;
+    let (img, icc) = if icc.is_some() && bmp { (crate::fileops::full_image(path, 0).ok_or("couldn't read the photo")?, None) } else { (img, icc) };
     let mut p = *p;
     if p.crop == [0.0; 4] {
         // A pasted edit: the whole photo (as turned).
         let (w, h) = if p.turns & 1 == 1 { (img.height, img.width) } else { (img.width, img.height) };
         p.crop = [-(w as f32) / 2.0, -(h as f32) / 2.0, w as f32 / 2.0, h as f32 / 2.0];
     }
-    let (pixels, w, h) = apply(&img.pixels, img.width, img.height, &p);
-    drop(img);
-    let encoder_id = match encoder_for(&out) {
-        Some(e) => e,
-        None => return Err("no encoder".into()),
+    let (full_w, full_h) = (img.width, img.height);
+    let (pixels, w, h) = match deep {
+        Some(d) => {
+            let (px, w, h) = apply(&d, img.width, img.height, &p);
+            (Pixels::Sixteen(px), w, h)
+        }
+        None => {
+            let (px, w, h) = apply(&img.pixels, img.width, img.height, &p);
+            (Pixels::Eight(px), w, h)
+        }
     };
+    drop(img);
     // Written to a sibling temp first: the original is only touched once the new file is whole.
     let name = out.file_name().ok_or("no file name")?.to_string_lossy().into_owned();
     let temp = out.with_file_name(format!(".{name}.looker.tmp"));
     let r = (|| {
         std::fs::File::create(&temp).map_err(|e| e.to_string())?;
-        encode(path, &temp, encoder_id, &pixels, w, h)?;
-        if let Some(icc) = &icc {
+        encode(path, &temp, encoder_id, &pixels, w, h, p.turns & 1 == 1)?;
+        if encoder_id == BitmapEncoder::TiffEncoderId().map_err(err)? {
+            // The document's other pages after the edited one, and the profile (Windows' encoder takes neither).
+            let f = f.as_ref().ok_or("Windows' picture codecs didn't start")?;
+            let others = encoder_of_content(path) == Some(encoder_id) && crate::imaging::wic::frame_count(f, path) > 1;
+            if others || icc.is_some() {
+                let whole = out.with_file_name(format!(".{name}.pages.looker.tmp"));
+                let r = crate::imaging::wic::assemble_tiff(f, &temp, others.then_some(path), icc.as_deref(), &whole).map_err(err).and_then(|()| std::fs::rename(&whole, &temp).map_err(|e| e.to_string()));
+                let _ = std::fs::remove_file(&whole);
+                r?;
+            }
+        } else if let Some(icc) = &icc {
             let bytes = std::fs::read(&temp).map_err(|e| e.to_string())?;
             let with = embed_icc(&bytes, icc).ok_or("couldn't embed the colour profile")?;
             std::fs::write(&temp, with).map_err(|e| e.to_string())?;
+        }
+        if encoder_id == jpeg {
+            if let Some(whole) = f.as_ref().and_then(|f| with_gain_map(f, path, &temp, &p, full_w, full_h)) {
+                std::fs::write(&temp, whole).map_err(|e| e.to_string())?;
+            }
         }
         if copy {
             std::fs::rename(&temp, &out).map_err(|e| e.to_string())
@@ -555,10 +620,33 @@ fn into_place(temp: &Path, out: &Path) -> Result<(), String> {
     }
 }
 
-/// Whether the file written to `path` can carry an ICC profile (`embed_icc`): JPEG and PNG.
-fn carries_icc(path: &Path) -> bool {
-    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    matches!(ext.as_str(), "jpg" | "jpeg" | "jpe" | "jfif" | "png")
+/// The edited photo in `temp` with its Ultra HDR gain map, when `original` has one: turned, straightened and cropped as
+/// the photo was (which is `w` x `h` before that). The map says how much brighter each part is, so changes of tone
+/// leave it be. (A motion photo's video isn't carried: it no longer matches.)
+fn with_gain_map(f: &windows::Win32::Graphics::Imaging::IWICImagingFactory, original: &Path, temp: &Path, p: &Params, w: u32, h: u32) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(original).ok().filter(|b| b.starts_with(&[0xFF, 0xD8]) && crate::imaging::jpeg::has_tail(b))?;
+    let written = std::fs::read(temp).ok()?;
+    let edit = |px: &[u8], mw: u32, mh: u32| {
+        let (kx, ky) = (mw as f32 / w as f32, mh as f32 / h as f32);
+        let (kx, ky) = if p.turns & 1 == 1 { (ky, kx) } else { (kx, ky) };
+        let crop = [p.crop[0] * kx, p.crop[1] * ky, p.crop[2] * kx, p.crop[3] * ky];
+        apply(px, mw, mh, &Params { crop, ..p.geometry_only() })
+    };
+    let part = temp.with_extension("gain.tmp");
+    let encode = |px: &[u8], w: u32, h: u32| {
+        std::fs::File::create(&part).ok()?;
+        let r = (|| -> windows::core::Result<()> {
+            let dst = crate::fileops::open_stream(&part, FileAccessMode::ReadWrite).map_err(|_| windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL))?;
+            let e = BitmapEncoder::CreateAsync(BitmapEncoder::JpegEncoderId()?, &dst)?.join()?;
+            e.SetPixelData(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Ignore, w, h, 96.0, 96.0, px)?;
+            e.FlushAsync()?.join()
+        })();
+        r.ok()?;
+        std::fs::read(&part).ok()
+    };
+    let r = crate::imaging::carry_gain_map(f, &bytes, &written, edit, encode);
+    let _ = std::fs::remove_file(&part);
+    r
 }
 
 /// `file` (a JPEG or PNG WIC wrote) with ICC profile `icc` in it: a JPEG's APP2 "ICC_PROFILE" segments after its
@@ -690,7 +778,19 @@ pub fn jpeg_quality(path: &Path) -> Option<f32> {
     None
 }
 
-pub(crate) fn encode(original: &Path, dst_path: &Path, encoder_id: windows::core::GUID, pixels: &[u8], w: u32, h: u32) -> Result<(), String> {
+/// Premultiplied BGRA to write, 8 or 16 bits a channel.
+pub(crate) enum Pixels {
+    Eight(Vec<u8>),
+    Sixteen(Vec<u16>),
+}
+
+/// The dots per inch `original` says, for the picture written from it (`turned` a quarter): 96 when it says none.
+pub(crate) fn resolution(original: &Path, turned: bool) -> (f64, f64) {
+    crate::fileops::wic().and_then(|f| crate::imaging::wic::resolution(&f, original)).map_or((96.0, 96.0), |(x, y)| if turned { (y, x) } else { (x, y) })
+}
+
+/// Writes `pixels`, made from `original` (turned a quarter when `turned`), with its print size and metadata.
+pub(crate) fn encode(original: &Path, dst_path: &Path, encoder_id: windows::core::GUID, pixels: &Pixels, w: u32, h: u32, turned: bool) -> Result<(), String> {
     let dst = crate::fileops::open_stream(dst_path, FileAccessMode::ReadWrite)?;
     let encoder = if encoder_id == BitmapEncoder::JpegEncoderId().map_err(err)? {
         let options = BitmapPropertySet::new().map_err(err)?;
@@ -703,8 +803,20 @@ pub(crate) fn encode(original: &Path, dst_path: &Path, encoder_id: windows::core
     } else {
         BitmapEncoder::CreateAsync(encoder_id, &dst).and_then(|op| op.join()).map_err(err)?
     };
-    let alpha = if pixels.chunks_exact(4).any(|px| px[3] < 255) { BitmapAlphaMode::Premultiplied } else { BitmapAlphaMode::Ignore };
-    encoder.SetPixelData(BitmapPixelFormat::Bgra8, alpha, w, h, 96.0, 96.0, pixels).map_err(err)?;
+    let (dx, dy) = resolution(original, turned);
+    match pixels {
+        Pixels::Eight(px) => {
+            let alpha = if px.chunks_exact(4).any(|px| px[3] < 255) { BitmapAlphaMode::Premultiplied } else { BitmapAlphaMode::Ignore };
+            encoder.SetPixelData(BitmapPixelFormat::Bgra8, alpha, w, h, dx, dy, px).map_err(err)?;
+        }
+        Pixels::Sixteen(px) => {
+            // The encoder's 16-bit layout is RGBA; straight, as the file holds it.
+            let clear = px.chunks_exact(4).any(|px| px[3] < 65535);
+            let straight = |v: u16, a: u16| if a == 0 { 0 } else { ((v as u32 * 65535 + a as u32 / 2) / a as u32).min(65535) as u16 };
+            let bytes: Vec<u8> = px.chunks_exact(4).flat_map(|p| [straight(p[2], p[3]), straight(p[1], p[3]), straight(p[0], p[3]), p[3]]).flat_map(u16::to_le_bytes).collect();
+            encoder.SetPixelData(BitmapPixelFormat::Rgba16, if clear { BitmapAlphaMode::Straight } else { BitmapAlphaMode::Ignore }, w, h, dx, dy, &bytes).map_err(err)?;
+        }
+    }
     copy_metadata(original, &encoder);
     encoder.FlushAsync().and_then(|op| op.join()).map_err(err)?;
     Ok(())
@@ -997,6 +1109,141 @@ mod tests {
         }
         assert_eq!(kinds, ["IHDR", "iCCP", "IDAT", "IEND"]);
         assert!(embed_icc(b"GIF89a", &icc).is_none());
+    }
+
+    /// A frame between two pixels lands on whole ones: nothing blends.
+    #[test]
+    fn a_crop_keeps_pixels_whole() {
+        let px: Vec<u8> = (0..301 * 400).flat_map(|i| if (i % 400 + i / 400) % 2 == 0 { [255, 255, 255, 255] } else { [0, 0, 0, 255] }).collect();
+        let (out, w, h) = apply(&px, 400, 301, &Params { crop: [-150.0, -150.0, 150.0, 150.0], ..Params::default() });
+        assert_eq!((w, h), (300, 300));
+        assert!(out.chunks_exact(4).all(|p| p[0] == 0 || p[0] == 255));
+        // The same in 16 bits, turned and mirrored.
+        let deep: Vec<u16> = px.iter().map(|&v| v as u16 * 257).collect();
+        let p = Params { crop: [-100.3, -120.2, 99.7, 119.8], turns: 3, flip: true, ..Params::default() };
+        let (a, ..) = apply(&px, 400, 301, &p);
+        let (b, ..) = apply(&deep, 400, 301, &p);
+        assert!(a.iter().zip(&b).all(|(&a, &b)| a as u16 * 257 == b));
+    }
+
+    fn gray16(v: u16, w: u32, h: u32, clear: bool) -> image::ImageBuffer<image::Rgba<u16>, Vec<u16>> {
+        image::ImageBuffer::from_fn(w, h, |x, _| image::Rgba([v + x as u16, v, v, if clear && x == 0 { 0 } else { 65535 }]))
+    }
+
+    /// An edit keeps the photo's depth, print size, other pages, and what it really is.
+    #[test]
+    fn an_edit_keeps_what_the_file_has() {
+        use crate::imaging::wic;
+        let f = wic::tests::factory();
+        let dir = wic::tests::folder("keeps");
+        let crop = Params { crop: [-8.0, -4.0, 8.0, 4.0], ..Params::default() };
+
+        let png = dir.join("deep.png");
+        gray16(1000, 32, 16, true).save(&png).unwrap();
+        let out = save(&png, &crop, true, 0).unwrap();
+        let back = image::open(&out).unwrap();
+        assert_eq!((back.width(), back.height()), (16, 8));
+        let back = back.into_rgba16();
+        assert_eq!(back.get_pixel(3, 3).0, [1011, 1000, 1000, 65535], "16 bits lost");
+
+        // A PNG with a clear part named .jpg stays a PNG, and its copy is named as one.
+        let named = dir.join("really a png.jpg");
+        std::fs::write(&named, std::fs::read(&png).unwrap()).unwrap();
+        let out = save(&named, &Params { crop: [-16.0, -8.0, 16.0, 8.0], ..Params::default() }, true, 0).unwrap();
+        assert_eq!(out.extension().unwrap(), "png");
+        assert_eq!(image::open(&out).unwrap().into_rgba8().get_pixel(0, 0).0[3], 0);
+
+        // Three pages at 300 dpi.
+        let page = |n: u16| {
+            let p = dir.join(format!("{n}.png"));
+            gray16(n * 1000, 32 + n as u32, 16, false).save(&p).unwrap();
+            p
+        };
+        let b = dir.join("pages.tif");
+        let pages = [page(1), page(2), page(3)];
+        join_tiffs(&f, &pages, &b);
+        assert_eq!(wic::frame_count(&f, &b), 3);
+        assert_eq!(wic::resolution(&f, &b), Some((300.0, 200.0)));
+        let out = save(&b, &Params { turns: 1, crop: [-4.0, -8.0, 4.0, 8.0], ..Params::default() }, true, 0).unwrap();
+        assert_eq!(wic::frame_count(&f, &out), 3, "pages lost");
+        let (x, y) = wic::resolution(&f, &out).unwrap();
+        assert!((x - 200.0).abs() < 0.1 && (y - 300.0).abs() < 0.1, "{x} {y}");
+        assert_eq!(wic::facts(&out).1, Some((8, 16)));
+        assert!(wic::decode_deep(&f, &out).is_some(), "16 bits lost");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Pages into one TIFF at 300 x 200 dpi.
+    fn join_tiffs(f: &windows::Win32::Graphics::Imaging::IWICImagingFactory, pages: &[PathBuf], out: &Path) {
+        use windows::Win32::Graphics::Imaging::*;
+        unsafe {
+            let s = f.CreateStream().unwrap();
+            s.InitializeFromFilename(&HSTRING::from(out.as_os_str()), windows::Win32::Foundation::GENERIC_WRITE.0).unwrap();
+            let enc = f.CreateEncoder(&GUID_ContainerFormatTiff, std::ptr::null()).unwrap();
+            enc.Initialize(&s, WICBitmapEncoderNoCache).unwrap();
+            for p in pages {
+                let dec = f.CreateDecoderFromFilename(&HSTRING::from(p.as_os_str()), None, windows::Win32::Foundation::GENERIC_READ, WICDecodeMetadataCacheOnDemand).unwrap();
+                let (mut to, mut o) = (None, None);
+                enc.CreateNewFrame(&mut to, &mut o).unwrap();
+                let to = to.unwrap();
+                to.Initialize(o.as_ref()).unwrap();
+                to.SetResolution(300.0, 200.0).unwrap();
+                to.WriteSource(&dec.GetFrame(0).unwrap(), std::ptr::null()).unwrap();
+                to.Commit().unwrap();
+            }
+            enc.Commit().unwrap();
+        }
+    }
+
+    /// Titles, turns and crops copies of `LOOKER_PROBE`'s photos (`;`-separated) into `LOOKER_OUT`, to look at with other
+    /// programs.
+    #[test]
+    #[ignore]
+    fn saves_real_photos() {
+        crate::imaging::wic::tests::factory();
+        let out = PathBuf::from(std::env::var("LOOKER_OUT").unwrap());
+        for (i, p) in std::env::var("LOOKER_PROBE").unwrap().split(';').map(Path::new).enumerate() {
+            let ext = p.extension().unwrap().to_string_lossy().into_owned();
+            let copy = |what: &str| {
+                let to = out.join(format!("{i} {what}.{ext}"));
+                std::fs::copy(p, &to).unwrap();
+                to
+            };
+            copy("original");
+            let long = "word ".repeat(2000);
+            println!("title {:?}", crate::metawrite::write(&copy("title"), &[(crate::metawrite::Field::Title, Some("A title".into())), (crate::metawrite::Field::Description, Some(long))]));
+            println!("turn {:?}", crate::fileops::rotate(&copy("turn"), 90));
+            let (w, h) = crate::imaging::wic::facts(p).1.unwrap();
+            let (w, h) = (w as f32 / 4.0, h as f32 / 4.0);
+            println!("crop {:?}", save(&copy("crop"), &Params { crop: [-w, -h, w, h], ev: 0.3, ..Params::default() }, true, 0));
+        }
+    }
+
+    /// A cropped HDR photo has its gain map, cropped the same.
+    #[test]
+    fn an_edit_keeps_the_gain_map() {
+        let f = crate::imaging::wic::tests::factory();
+        let dir = crate::imaging::wic::tests::folder("gain");
+        let photo = dir.join("p.jpg");
+        crate::fileops::tests::tagged_jpeg(&photo, 1);
+        let plain = std::fs::read(&photo).unwrap();
+        std::fs::write(&photo, crate::imaging::jpeg::tests::ultra_hdr(&plain, &plain)).unwrap();
+        // The left half (red over blue), turned.
+        let out = save(&photo, &Params { turns: 1, crop: [-16.0, -32.0, 16.0, 0.0], ..Params::default() }, true, 0).unwrap();
+        let bytes = std::fs::read(&out).unwrap();
+        let map = crate::imaging::gain_map(&bytes).expect("no gain map");
+        assert_eq!(crate::imaging::jpeg::end(map), Some(map.len()));
+        for b in [&bytes[..], map] {
+            let img = crate::imaging::wic::decode(&f, crate::imaging::wic::Source::Memory(b), 0, 0).unwrap();
+            assert_eq!((img.width, img.height), (32, 32));
+            let at = |x: usize| &img.frames[0].pixels[(16 * 32 + x) * 4..][..3];
+            let (l, r) = (at(4), at(28));
+            assert!(l[0] > 180 && l[2] < 60 && r[2] > 180 && r[0] < 60, "{l:?} {r:?}");
+        }
+        // Looker reads it as HDR again, and its details are still there.
+        let e = crate::metadata::read(&out).unwrap();
+        assert!(e.make.is_some() && crate::imaging::wic::orientation(&f, &out) == 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The original is in the Recycle Bin by now: the edited photo must get its name, or be kept under another.

@@ -154,23 +154,26 @@ pub fn write(path: &Path, edits: &[(Field, Option<String>)]) -> Result<(), Strin
     }
     edits.sort_by_key(|(f, _)| *f);
     // In place, when the metadata block has room; otherwise a transcode with the new properties, swapped in.
-    if write_in_place(path, &edits).is_ok() {
-        return Ok(());
-    }
-    write_by_transcode(path, &edits)
+    write_set(path, &properties(&edits)?)
+}
+
+/// Writes these properties into the file, in place or by rewriting it.
+pub(crate) fn write_set(path: &Path, set: &BitmapPropertySet) -> Result<(), String> {
+    write_in_place(path, set).or_else(|_| write_by_transcode(path, set))
 }
 
 /// Only the metadata block changes (when it has room).
-fn write_in_place(path: &Path, edits: &[(Field, Option<String>)]) -> Result<(), String> {
+fn write_in_place(path: &Path, set: &BitmapPropertySet) -> Result<(), String> {
     let stream = crate::fileops::open_stream(path, FileAccessMode::ReadWrite)?;
     let decoder = BitmapDecoder::CreateAsync(&stream).and_then(|op| op.join()).map_err(err)?;
     let encoder = BitmapEncoder::CreateForInPlacePropertyEncodingAsync(&decoder).and_then(|op| op.join()).map_err(err)?;
-    encoder.BitmapProperties().map_err(err)?.SetPropertiesAsync(&properties(edits)?).and_then(|op| op.join()).map_err(err)?;
+    encoder.BitmapProperties().map_err(err)?.SetPropertiesAsync(set).and_then(|op| op.join()).map_err(err)?;
     encoder.FlushAsync().and_then(|op| op.join()).map_err(err)
 }
 
-/// The file transcoded into a sibling temp file with the new properties, then swapped in.
-fn write_by_transcode(path: &Path, edits: &[(Field, Option<String>)]) -> Result<(), String> {
+/// The file transcoded into a sibling temp file with the new properties, then swapped in. A JPEG takes only the
+/// metadata from that: Windows leaves out what follows the picture (a motion photo's video, an HDR photo's gain map).
+fn write_by_transcode(path: &Path, set: &BitmapPropertySet) -> Result<(), String> {
     let name = path.file_name().ok_or("no file name")?.to_string_lossy().into_owned();
     let temp = path.with_file_name(format!(".{name}.looker.tmp"));
     let r = (|| -> Result<(), String> {
@@ -180,8 +183,16 @@ fn write_by_transcode(path: &Path, edits: &[(Field, Option<String>)]) -> Result<
             let dst = crate::fileops::open_stream(&temp, FileAccessMode::ReadWrite)?;
             let decoder = BitmapDecoder::CreateAsync(&src).and_then(|op| op.join()).map_err(err)?;
             let encoder = BitmapEncoder::CreateForTranscodingAsync(&dst, &decoder).and_then(|op| op.join()).map_err(err)?;
-            encoder.BitmapProperties().map_err(err)?.SetPropertiesAsync(&properties(edits)?).and_then(|op| op.join()).map_err(err)?;
+            encoder.BitmapProperties().map_err(err)?.SetPropertiesAsync(set).and_then(|op| op.join()).map_err(err)?;
             encoder.FlushAsync().and_then(|op| op.join()).map_err(err)?;
+        }
+        let original = std::fs::read(path).map_err(|e| e.to_string())?;
+        if original.starts_with(&[0xFF, 0xD8]) {
+            match crate::imaging::jpeg::with_metadata(&original, &std::fs::read(&temp).map_err(|e| e.to_string())?) {
+                Some(whole) => std::fs::write(&temp, whole).map_err(|e| e.to_string())?,
+                None if crate::imaging::jpeg::has_tail(&original) => return Err("the file is damaged".into()),
+                None => {}
+            }
         }
         crate::fileops::replace_file(&temp, path)
     })();
@@ -273,6 +284,42 @@ mod tests {
         let _ = std::fs::remove_file(&copy);
     }
 
+    /// Whether the picture ends in what followed it: a video, or an HDR photo's gain map where its index says.
+    #[test]
+    fn what_follows_the_picture_stays() {
+        let dir = std::env::temp_dir().join(format!("looker-tail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("p.jpg");
+        crate::fileops::tests::tagged_jpeg(&photo, 1);
+        let plain = std::fs::read(&photo).unwrap();
+        let hdr = crate::imaging::jpeg::tests::ultra_hdr(&plain, &plain);
+        let video = b"\0\0\0\x18ftypmp42 and the rest of a video";
+        for (name, whole) in [("motion", [&plain[..], video].concat()), ("hdr", hdr.clone()), ("both", [&hdr[..], video].concat())] {
+            for turn in [false, true] {
+                std::fs::write(&photo, &whole).unwrap();
+                if turn {
+                    crate::fileops::rotate(&photo, 90).unwrap();
+                    crate::fileops::rotate(&photo, 180).unwrap();
+                } else {
+                    let long = "word ".repeat(400);
+                    write(&photo, &[(Field::Title, Some("A title".into())), (Field::Description, Some(long))]).unwrap();
+                }
+                let now = std::fs::read(&photo).unwrap();
+                assert_eq!(now.ends_with(video), name != "hdr", "{name} {turn}");
+                let f = crate::imaging::wic::tests::factory();
+                if name != "motion" {
+                    let map = crate::imaging::gain_map(&now).expect("no gain map");
+                    assert!(crate::imaging::jpeg::end(map).is_some_and(|e| e == map.len()), "{name} {turn}: the index points elsewhere");
+                }
+                assert_eq!(crate::imaging::wic::orientation(&f, &photo), if turn { 8 } else { 1 }, "{name} {turn}");
+                if !turn {
+                    assert!(crate::metadata::read(&photo).unwrap().words.iter().any(|(k, v)| *k == "Title" && v == "A title"));
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Which way (in place, transcode) each of `LOOKER_PROBE`'s files (`;`-separated) takes the fields, what
     /// reads back, and whether the pixels survive. `cargo test --release -- --ignored --nocapture probe_formats`
     #[test]
@@ -290,12 +337,12 @@ mod tests {
         for src in std::env::var("LOOKER_PROBE").unwrap().split(';') {
             let src = Path::new(src);
             let ext = src.extension().unwrap().to_string_lossy().into_owned();
-            for (way, go) in [("in place", write_in_place as fn(&Path, &[(Field, Option<String>)]) -> Result<(), String>), ("transcode", write_by_transcode)] {
+            for (way, go) in [("in place", write_in_place as fn(&Path, &BitmapPropertySet) -> Result<(), String>), ("transcode", write_by_transcode)] {
                 let copy = std::env::temp_dir().join(format!("looker-probe.{ext}"));
                 std::fs::copy(src, &copy).unwrap();
                 let before = pixels(&copy);
                 let (len0, t) = (std::fs::metadata(&copy).unwrap().len(), std::time::Instant::now());
-                let r = go(&copy, &edits);
+                let r = go(&copy, &properties(&edits).unwrap());
                 let ms = t.elapsed().as_secs_f64() * 1000.0;
                 let len1 = std::fs::metadata(&copy).unwrap().len();
                 let same = before.is_some() && pixels(&copy) == before;

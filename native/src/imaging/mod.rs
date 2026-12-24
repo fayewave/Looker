@@ -9,6 +9,7 @@ mod fallback;
 mod gainmap;
 pub(crate) mod hdr;
 pub mod heif;
+pub mod jpeg;
 pub mod mtl;
 pub mod vtf;
 pub mod pdf;
@@ -21,6 +22,7 @@ pub mod raw;
 pub mod svg;
 mod text;
 pub use text::{ansi as text_ansi, to_ansi};
+pub use gainmap::carry as carry_gain_map;
 pub mod archive;
 pub mod audio;
 pub mod video;
@@ -107,6 +109,35 @@ impl Decoded {
             generation: 0,
         }
     }
+}
+
+/// `src` (`w` x `h`) put upright from EXIF orientation `o`: mirrored left to right first where it says so, then turned.
+pub fn orient<T: Copy>(src: &[T], w: u32, h: u32, o: u16) -> (Vec<T>, u32, u32) {
+    let (mirrored, turns) = match o {
+        2 => (true, 0),
+        3 => (false, 2),
+        4 => (true, 2),
+        5 => (true, 3),
+        6 => (false, 1),
+        7 => (true, 1),
+        8 => (false, 3),
+        _ => return (src.to_vec(), w, h),
+    };
+    let (sw, sh) = (w as usize, h as usize);
+    let (dw, dh) = if turns % 2 == 1 { (sh, sw) } else { (sw, sh) };
+    let mut out = Vec::with_capacity(src.len());
+    for y in 0..dh {
+        for x in 0..dw {
+            let (sx, sy) = match turns {
+                0 => (x, y),
+                1 => (y, sh - 1 - x),
+                2 => (sw - 1 - x, sh - 1 - y),
+                _ => (sw - 1 - y, x),
+            };
+            out.push(src[sy * sw + if mirrored { sw - 1 - sx } else { sx }]);
+        }
+    }
+    (out, dw as u32, dh as u32)
 }
 
 thread_local! {
@@ -334,9 +365,88 @@ pub fn decode(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32, still
     Err(errors.join("; "))
 }
 
+/// An Ultra HDR photo's gain map: the JPEG its index points at.
+#[cfg(test)]
+pub(crate) fn gain_map(jpeg: &[u8]) -> Option<&[u8]> {
+    gainmap::second(jpeg)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How `LOOKER_PROBE`'s files (`;`-separated) come out: by Windows and the bundled decoders for an sRGB screen (their
+    /// mean colours should agree), and what colours a wider screen is told.
+    #[test]
+    #[ignore]
+    fn shows_decoded_colours() {
+        let f = wic::tests::factory();
+        for p in std::env::var("LOOKER_PROBE").unwrap().split(';').map(Path::new) {
+            let say = |r: Result<Decoded, String>| match r {
+                Ok(d) => {
+                    let px = &d.frames[0].pixels;
+                    let mean = |c: usize| px.iter().skip(c).step_by(4).map(|&v| v as u64).sum::<u64>() as f64 / (px.len() / 4) as f64;
+                    let colour = match &d.colour {
+                        Colour::Icc(p) => format!("a {} byte profile", p.len()),
+                        Colour::Srgb => "sRGB".into(),
+                        Colour::Linear { peak, .. } => format!("HDR, peak {peak:.2}"),
+                        _ => "other".into(),
+                    };
+                    format!("{}x{}, {} frames, {colour}, mean {:.1} {:.1} {:.1}", d.width, d.height, d.frames.len(), mean(2), mean(1), mean(0))
+                }
+                Err(e) => e,
+            };
+            println!("{}", p.file_name().unwrap().to_string_lossy());
+            println!("  as opened: {}", say(decode(&f, p, 800, 800, false)));
+            println!("  Windows:   {}", say(wic::decode(&f, wic::Source::File(p), 800, 800).map_err(|e| e.message().to_string())));
+            if matches!(format::sniff_file(p), format::Format::Heif | format::Format::Avif) {
+                println!("  libheif:   {}", say(fallback::heif(&f, p, 800, 800)));
+            }
+            TARGET.with(|t| *t.borrow_mut() = Space::Icc(std::sync::Arc::new(Vec::new())));
+            println!("  wide:      {}", say(decode(&f, p, 800, 800, false)));
+            TARGET.with(|t| *t.borrow_mut() = Space::Srgb);
+        }
+    }
+
+    /// A cut animation plays what it has, and an animation's own colours are converted.
+    #[test]
+    fn animations_cut_short_and_with_a_profile() {
+        let f = wic::tests::factory();
+        let dir = wic::tests::folder("anim");
+        let p = dir.join("a.gif");
+        let mut b = Vec::new();
+        {
+            let mut e = image::codecs::gif::GifEncoder::new(&mut b);
+            for i in 0..6u8 {
+                e.encode_frame(image::Frame::new(image::RgbaImage::from_fn(64, 64, |x, y| image::Rgba([(x * 4) as u8, (y * 4) as u8, i * 40, 255])))).unwrap();
+            }
+        }
+        std::fs::write(&p, &b[..b.len() * 6 / 10]).unwrap();
+        let d = animated::decode(&f, &p, 64, 64).unwrap().unwrap();
+        assert!((2..6).contains(&d.frames.len()), "{}", d.frames.len());
+        // Adobe RGB's green is beyond sRGB's, and its mid colours are further from grey.
+        if let Ok(icc) = std::fs::read(r"C:\Windows\System32\spool\drivers\color\AdobeRGB1998.icc") {
+            let px = [100u8, 150, 100, 255].repeat(4);
+            let out = wic::to_srgb(&f, px.clone(), 2, 2, &icc);
+            assert!(out[1] >= 149 && out[2] < 90 && out[3] == 255, "{out:?}");
+            assert_eq!(wic::with_profile(&f, px.clone(), 2, 2, Some(&icc)).0, out);
+            // Clear and soft parts keep their alpha.
+            let soft = wic::to_srgb(&f, [50u8, 75, 50, 128, 0, 0, 0, 0].repeat(2), 2, 2, &icc);
+            assert!(soft[3] == 128 && soft[7] == 0 && soft[4..7] == [0; 3] && soft[1] <= 128 && soft[2] < 46, "{soft:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn orients_as_exif_says() {
+        // 1 2 3
+        // 4 5 6
+        let want: [(&[u8], u32); 8] =
+            [(&[1, 2, 3, 4, 5, 6], 3), (&[3, 2, 1, 6, 5, 4], 3), (&[6, 5, 4, 3, 2, 1], 3), (&[4, 5, 6, 1, 2, 3], 3), (&[1, 4, 2, 5, 3, 6], 2), (&[4, 1, 5, 2, 6, 3], 2), (&[6, 3, 5, 2, 4, 1], 2), (&[3, 6, 2, 5, 1, 4], 2)];
+        for (i, (px, w)) in want.into_iter().enumerate() {
+            assert_eq!(orient(&[1u8, 2, 3, 4, 5, 6], 3, 2, i as u16 + 1), (px.to_vec(), w, 6 / w), "{}", i + 1);
+        }
+    }
 
     #[test]
     fn every_supported_format_has_a_decoder() {

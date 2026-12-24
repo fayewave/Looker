@@ -67,17 +67,26 @@ unsafe fn read_taken(reader: &IWICMetadataQueryReader) -> Option<FILETIME> {
     ft
 }
 
+/// The frame's first colour context: its profile, or the colour space EXIF names. Asked with room for a few at once:
+/// asked how many there are, the HEIF, AVIF and WebP codecs say none (iPhone photos lost their Display P3).
+unsafe fn color_context(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode) -> Option<IWICColorContext> {
+    unsafe {
+        let mut count = 0u32;
+        let mut contexts: Vec<Option<IWICColorContext>> = (0..4).map(|_| f.CreateColorContext().ok()).collect();
+        if frame.GetColorContexts(&mut contexts, &mut count).is_err() {
+            // More than that, for a codec that minds.
+            frame.GetColorContexts(&mut [], &mut count).ok()?;
+            contexts = (0..count).map(|_| f.CreateColorContext().ok()).collect();
+            frame.GetColorContexts(&mut contexts, &mut count).ok()?;
+        }
+        contexts.into_iter().take(count as usize).flatten().next()
+    }
+}
+
 /// The frame's embedded colour profile, unless it has none or it says sRGB (nothing to convert then).
 unsafe fn color_profile(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode) -> Option<IWICColorContext> {
     unsafe {
-        let mut count = 0u32;
-        frame.GetColorContexts(&mut [], &mut count).ok()?;
-        if count == 0 {
-            return None;
-        }
-        let mut contexts: Vec<Option<IWICColorContext>> = (0..count).map(|_| f.CreateColorContext().ok()).collect();
-        frame.GetColorContexts(&mut contexts, &mut count).ok()?;
-        let ctx = contexts.into_iter().flatten().next()?;
+        let ctx = color_context(f, frame)?;
         if ctx.GetType().ok()? == WICColorContextExifColorSpace {
             return (ctx.GetExifColorSpace().ok()? != 1).then_some(ctx);
         }
@@ -208,6 +217,171 @@ unsafe fn finish_srgb(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, str
             p[3] = a as u8;
         }
         Ok((w, h, px))
+    }
+}
+
+/// Premultiplied BGRA (`w` x `h`) that `icc` describes, made ready for the space the thread decodes for, as `finish` does
+/// for WIC's own decodes: left as it is with its profile named, else converted to sRGB.
+pub(super) fn with_profile(f: &IWICImagingFactory, px: Vec<u8>, w: u32, h: u32, icc: Option<&[u8]>) -> (Vec<u8>, Colour) {
+    let Some(icc) = icc.filter(|p| p.get(16..20) == Some(b"RGB ") && !super::hdr::icc_is_srgb(p)) else { return (px, Colour::Srgb) };
+    if super::target() != crate::colour::Space::Srgb {
+        return (px, Colour::Icc(std::sync::Arc::new(icc.to_vec())));
+    }
+    (to_srgb(f, px, w, h, icc), Colour::Srgb)
+}
+
+/// Premultiplied BGRA from the space of RGB profile `icc` to sRGB (as it was, should Windows refuse the profile).
+pub(super) fn to_srgb(f: &IWICImagingFactory, mut px: Vec<u8>, w: u32, h: u32, icc: &[u8]) -> Vec<u8> {
+    let run = |px: &[u8]| -> Result<Vec<u8>> {
+        unsafe {
+            let from = f.CreateColorContext()?;
+            from.InitializeFromMemory(icc)?;
+            let srgb = f.CreateColorContext()?;
+            srgb.InitializeFromExifColorSpace(1)?;
+            let t = f.CreateColorTransformer()?;
+            t.Initialize(&f.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat32bppBGR, w * 4, px)?, &from, &srgb, &GUID_WICPixelFormat32bppBGR)?;
+            copy_all(&t.into()).map(|(_, _, p)| p)
+        }
+    };
+    let alpha: Option<Vec<u8>> = px.chunks_exact(4).any(|p| p[3] < 255).then(|| px.chunks_exact(4).map(|p| p[3]).collect());
+    if alpha.is_some() {
+        for p in px.chunks_exact_mut(4).filter(|p| p[3] > 0 && p[3] < 255) {
+            let a = p[3] as u32;
+            for c in &mut p[..3] {
+                *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+    let mut out = run(&px).unwrap_or(px);
+    for (i, p) in out.chunks_exact_mut(4).enumerate() {
+        let a = alpha.as_ref().map_or(255, |a| a[i]);
+        if a < 255 {
+            for c in &mut p[..3] {
+                *c = ((*c as u32 * a as u32 + 127) / 255) as u8;
+            }
+        }
+        p[3] = a;
+    }
+    out
+}
+
+/// A picture with more than 8 bits a channel (a 16-bit PNG or TIFF), whole and upright, as premultiplied BGRA of 16 bits,
+/// with its RGB profile; None for any other, or one whose colours only the 8-bit decode converts (CMYK, Adobe RGB
+/// named by EXIF alone).
+pub fn decode_deep(f: &IWICImagingFactory, path: &Path) -> Option<(Vec<u16>, u32, u32, Option<Vec<u8>>)> {
+    unsafe {
+        let dec = open(f, &Source::File(path)).ok()?;
+        let frame = dec.GetFrame(0).ok()?;
+        let fmt = frame.GetPixelFormat().ok()?;
+        if is_float(f, &frame) || is_cmyk(&fmt) || channel_depth(&f.CreateComponentInfo(&fmt).ok()?.cast().ok()?)? <= 8 {
+            return None;
+        }
+        let icc = match color_profile(f, &frame).map(|c| describe(&c)) {
+            None => None,
+            Some(Colour::Icc(b)) => Some(b.to_vec()),
+            Some(_) => return None,
+        };
+        let src = convert(f, &frame.clone().into(), &GUID_WICPixelFormat64bppRGBA).ok()?;
+        let (mut w, mut h) = (0u32, 0u32);
+        src.GetSize(&mut w, &mut h).ok()?;
+        if w > super::MAX_EDGE || h > super::MAX_EDGE {
+            return None;
+        }
+        // (By rows: a picture can be over the 4 GB one copy takes.)
+        let mut px = vec![[0u16; 4]; w as usize * h as usize];
+        for (y, row) in px.chunks_exact_mut(w as usize).enumerate() {
+            let r = WICRect { X: 0, Y: y as i32, Width: w as i32, Height: 1 };
+            src.CopyPixels(&r, w * 8, std::slice::from_raw_parts_mut(row.as_mut_ptr() as *mut u8, w as usize * 8)).ok()?;
+        }
+        for p in &mut px {
+            let a = p[3] as u32;
+            let m = |v: u16| ((v as u32 * a + 32767) / 65535) as u16;
+            *p = [m(p[2]), m(p[1]), m(p[0]), p[3]];
+        }
+        let o = frame.GetMetadataQueryReader().ok().map_or(1, |r| read_orientation(&r));
+        let (px, w, h) = if o == 1 { (px, w, h) } else { super::orient(&px, w, h, o) };
+        Some((px.into_flattened(), w, h, icc))
+    }
+}
+
+/// How many pictures (a TIFF's pages) the file holds.
+pub fn frame_count(f: &IWICImagingFactory, path: &Path) -> u32 {
+    unsafe { open(f, &Source::File(path)).and_then(|d| d.GetFrameCount()).unwrap_or(1) }
+}
+
+/// The stored size of the picture `src` reads.
+pub(super) fn size_of(f: &IWICImagingFactory, src: &Source) -> Option<(u32, u32)> {
+    unsafe {
+        let (mut w, mut h) = (0, 0);
+        open(f, src).ok()?.GetFrame(0).ok()?.GetSize(&mut w, &mut h).ok()?;
+        Some((w, h))
+    }
+}
+
+/// The file's dots per inch as the picture is shown (across, down).
+pub fn resolution(f: &IWICImagingFactory, path: &Path) -> Option<(f64, f64)> {
+    unsafe {
+        let frame = open(f, &Source::File(path)).ok()?.GetFrame(0).ok()?;
+        let (mut x, mut y) = (0.0, 0.0);
+        frame.GetResolution(&mut x, &mut y).ok()?;
+        let o = frame.GetMetadataQueryReader().ok().map_or(1, |r| read_orientation(&r));
+        (x >= 1.0 && y >= 1.0).then_some(if o >= 5 { (y, x) } else { (x, y) })
+    }
+}
+
+/// Writes the TIFF `out`: the picture in `first` with profile `icc`, then the pages of `others` after its first, each in
+/// its own pixel format with its own size, profile and metadata.
+pub fn assemble_tiff(f: &IWICImagingFactory, first: &Path, others: Option<&Path>, icc: Option<&[u8]>, out: &Path) -> Result<()> {
+    unsafe {
+        let stream = f.CreateStream()?;
+        stream.InitializeFromFilename(&HSTRING::from(out.as_os_str()), windows::Win32::Foundation::GENERIC_WRITE.0)?;
+        let enc = f.CreateEncoder(&GUID_ContainerFormatTiff, std::ptr::null())?;
+        enc.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        let add = |src: &IWICBitmapFrameDecode, context: Option<IWICColorContext>| -> Result<()> {
+            let (mut to, mut options) = (None, None);
+            enc.CreateNewFrame(&mut to, &mut options)?;
+            let to = to.ok_or_else(|| windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL))?;
+            to.Initialize(options.as_ref())?;
+            let (mut w, mut h) = (0, 0);
+            src.GetSize(&mut w, &mut h)?;
+            to.SetSize(w, h)?;
+            let mut fmt = src.GetPixelFormat()?;
+            to.SetPixelFormat(&mut fmt)?;
+            let (mut x, mut y) = (0.0, 0.0);
+            if src.GetResolution(&mut x, &mut y).is_ok() {
+                to.SetResolution(x, y)?;
+            }
+            let palette = f.CreatePalette()?;
+            if src.CopyPalette(&palette).is_ok() {
+                let _ = to.SetPalette(&palette);
+            }
+            if let (Ok(r), Ok(w)) = (src.cast::<IWICMetadataBlockReader>(), to.cast::<IWICMetadataBlockWriter>()) {
+                let _ = w.InitializeFromBlockReader(&r);
+            }
+            if let Some(c) = context {
+                to.SetColorContexts(&[Some(c)])?;
+            }
+            to.WriteSource(src, std::ptr::null())?;
+            to.Commit()
+        };
+        let context = match icc {
+            Some(b) => {
+                let c = f.CreateColorContext()?;
+                c.InitializeFromMemory(b)?;
+                Some(c)
+            }
+            None => None,
+        };
+        add(&open(f, &Source::File(first))?.GetFrame(0)?, context)?;
+        if let Some(p) = others {
+            let dec = open(f, &Source::File(p))?;
+            for i in 1..dec.GetFrameCount()? {
+                let page = dec.GetFrame(i)?;
+                let context = color_context(f, &page).filter(|c| c.GetType().is_ok_and(|t| t == WICColorContextProfile));
+                add(&page, context)?;
+            }
+        }
+        enc.Commit()
     }
 }
 
@@ -358,7 +532,7 @@ fn decode_with(f: &IWICImagingFactory, source: &Source, box_w: u32, box_h: u32, 
         // tone-mapped for any other (WIC's own conversion to 8 bits clips everything over 80 nits).
         if is_float(f, &frame) {
             let absolute = dec.GetContainerFormat().is_ok_and(|c| c == GUID_ContainerFormatWmp);
-            return decode_float(f, &frame, w, h, box_w, box_h, absolute).map(|mut d| {
+            return decode_float(f, &frame, w, h, orientation, box_w, box_h, absolute).map(|mut d| {
                 d.taken = taken;
                 (d, false)
             });
@@ -429,13 +603,21 @@ unsafe fn is_float(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode) -> boo
 
 /// A float frame as an HDR decode: linear, scRGB's primaries; `absolute` when 1.0 means 80 nits (JPEG XR's
 /// scRGB) rather than SDR white.
-unsafe fn decode_float(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, w: u32, h: u32, box_w: u32, box_h: u32, absolute: bool) -> Result<Decoded> {
+#[allow(clippy::too_many_arguments)]
+unsafe fn decode_float(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, w: u32, h: u32, orientation: u16, box_w: u32, box_h: u32, absolute: bool) -> Result<Decoded> {
     unsafe {
         let conv = convert(f, &frame.clone().into(), &GUID_WICPixelFormat128bppRGBAFloat)?;
         let mut buf = vec![0f32; (w * h * 4) as usize];
         conv.CopyPixels(std::ptr::null(), w * 16, std::slice::from_raw_parts_mut(buf.as_mut_ptr() as *mut u8, buf.len() * 4))?;
-        let rgb: Vec<[f32; 3]> = buf.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect();
-        let alpha: Vec<f32> = buf.chunks_exact(4).map(|p| p[3].clamp(0.0, 1.0)).collect();
+        let clean = |v: f32| if v.is_nan() { 0.0 } else { v };
+        let rgb: Vec<[f32; 3]> = buf.chunks_exact(4).map(|p| [clean(p[0]), clean(p[1]), clean(p[2])]).collect();
+        let alpha: Vec<f32> = buf.chunks_exact(4).map(|p| if p[3].is_nan() { 1.0 } else { p[3].clamp(0.0, 1.0) }).collect();
+        let (rgb, alpha, w, h) = if orientation == 1 {
+            (rgb, alpha, w, h)
+        } else {
+            let (rgb, ow, oh) = super::orient(&rgb, w, h, orientation);
+            (rgb, super::orient(&alpha, w, h, orientation).0, ow, oh)
+        };
         let opaque = alpha.iter().all(|&a| a >= 1.0);
         Ok(super::hdr::decoded(rgb, (!opaque).then_some(alpha), w, h, box_w, box_h, absolute, "float pixels"))
     }
@@ -470,7 +652,7 @@ pub fn facts(path: &Path) -> (Vec<(&'static str, String)>, Option<(u32, u32)>) {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let Ok(f) = CoCreateInstance::<_, IWICImagingFactory>(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER) else { return (out, dims) };
         let Ok(dec) = open(&f, &Source::File(path)) else { return (out, dims) };
-        let Ok(frame) = dec.GetFrame(0) else { return (out, dims) };
+        let Ok(frame) = main_frame(&dec) else { return (out, dims) };
         let (mut w, mut h) = (0u32, 0u32);
         if frame.GetSize(&mut w, &mut h).is_ok() && w > 0 && h > 0 {
             let o = frame.GetMetadataQueryReader().ok().map_or(1, |r| read_orientation(&r));
@@ -496,6 +678,18 @@ pub fn facts(path: &Path) -> (Vec<(&'static str, String)>, Option<(u32, u32)>) {
     (out, dims)
 }
 
+fn is_cmyk(fmt: &GUID) -> bool {
+    [GUID_WICPixelFormat32bppCMYK, GUID_WICPixelFormat64bppCMYK, GUID_WICPixelFormat40bppCMYKAlpha, GUID_WICPixelFormat80bppCMYKAlpha].contains(fmt)
+}
+
+/// The bits of a format's first channel (dividing the pixel's bits by its channels counts padding: 32-bit BGR, which
+/// HEIC and AVIF come as, said 10).
+unsafe fn channel_depth(info: &IWICPixelFormatInfo) -> Option<u32> {
+    let (mut mask, mut n) = ([0u8; 32], 0u32);
+    unsafe { info.GetChannelMask(0, &mut mask, &mut n) }.ok()?;
+    Some(mask[..(n as usize).min(mask.len())].iter().map(|b| b.count_ones()).sum()).filter(|d| *d > 0)
+}
+
 /// How the decoder's own pixels are laid out, worded.
 unsafe fn pixel_format(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode) -> Option<String> {
     unsafe {
@@ -509,9 +703,8 @@ unsafe fn pixel_format(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode) ->
         if indexed {
             return Some(format!("Indexed, {} colours{}", 1u32 << bpp.min(16), if alpha { ", with transparency" } else { "" }));
         }
-        let cmyk = [GUID_WICPixelFormat32bppCMYK, GUID_WICPixelFormat64bppCMYK, GUID_WICPixelFormat40bppCMYKAlpha, GUID_WICPixelFormat80bppCMYKAlpha].contains(&fmt);
-        let depth = bpp / channels;
-        let colour = match (cmyk, channels - alpha as u32) {
+        let depth = channel_depth(&info.cast().ok()?).unwrap_or(bpp / channels);
+        let colour = match (is_cmyk(&fmt), channels - alpha as u32) {
             (true, _) => "CMYK",
             (_, 1) => "greyscale",
             _ => "RGB",
@@ -524,14 +717,7 @@ unsafe fn pixel_format(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode) ->
 /// The frame's colour profile by the name it gives itself ("Display P3"), or the EXIF colour space it names.
 unsafe fn profile_name(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode) -> Option<String> {
     unsafe {
-        let mut count = 0u32;
-        frame.GetColorContexts(&mut [], &mut count).ok()?;
-        if count == 0 {
-            return None;
-        }
-        let mut contexts: Vec<Option<IWICColorContext>> = (0..count).map(|_| f.CreateColorContext().ok()).collect();
-        frame.GetColorContexts(&mut contexts, &mut count).ok()?;
-        let ctx = contexts.into_iter().flatten().next()?;
+        let ctx = color_context(f, frame)?;
         if ctx.GetType().ok()? == WICColorContextExifColorSpace {
             return match ctx.GetExifColorSpace().ok()? {
                 1 => Some("sRGB".into()),
@@ -614,6 +800,94 @@ mod icc_tests {
         v4.extend(28u32.to_be_bytes());
         v4.extend(&text);
         assert_eq!(icc_name(&profile(&v4)).as_deref(), Some("Display P3"));
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) fn factory() -> IWICImagingFactory {
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            CoCreateInstance(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER).unwrap()
+        }
+    }
+
+    /// The files here are in a folder of the test's own.
+    pub(crate) fn folder(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("looker-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A 4 x 2 float TIFF with orientation 6.
+    #[test]
+    fn float_pictures_come_upright() {
+        let mut b = b"II*\0\x08\0\0\0".to_vec();
+        let after = 8 + 2 + 11 * 12 + 4u32;
+        let entries: [(u16, u16, u32, u32); 11] = [
+            (256, 3, 1, 4),
+            (257, 3, 1, 2),
+            (258, 3, 3, after),
+            (259, 3, 1, 1),
+            (262, 3, 1, 2),
+            (273, 4, 1, after + 12),
+            (274, 3, 1, 6),
+            (277, 3, 1, 3),
+            (278, 3, 1, 2),
+            (279, 4, 1, 96),
+            (339, 3, 3, after + 6),
+        ];
+        b.extend((entries.len() as u16).to_le_bytes());
+        for (t, k, n, v) in entries {
+            b.extend(t.to_le_bytes());
+            b.extend(k.to_le_bytes());
+            b.extend(n.to_le_bytes());
+            b.extend(v.to_le_bytes());
+        }
+        b.extend([0; 4]);
+        for v in [32u16, 32, 32, 3, 3, 3] {
+            b.extend(v.to_le_bytes());
+        }
+        for i in 0..24 {
+            b.extend(if i < 3 { 1.0f32 } else { 0.0 }.to_le_bytes());
+        }
+        let d = folder("float");
+        let p = d.join("f.tif");
+        std::fs::write(&p, &b).unwrap();
+        let r = decode(&factory(), Source::File(&p), 0, 0).unwrap();
+        // The white pixel, first in the file, is top right.
+        assert_eq!((r.width, r.height), (2, 4));
+        assert_eq!((r.frames[0].pixels[0], r.frames[0].pixels[4]), (0, 255));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// 32-bit BGR has 8 bits a channel, and an icon is as big as its biggest size.
+    #[test]
+    fn the_card_says_what_the_picture_is() {
+        let d = folder("facts");
+        let mut b = b"BM".to_vec();
+        b.extend((54u32 + 64).to_le_bytes());
+        b.extend([0; 4]);
+        b.extend(54u32.to_le_bytes());
+        b.extend(40u32.to_le_bytes());
+        b.extend(4u32.to_le_bytes());
+        b.extend(4u32.to_le_bytes());
+        b.extend(1u16.to_le_bytes());
+        b.extend(32u16.to_le_bytes());
+        b.extend([0; 24]);
+        b.extend([90u8; 64]);
+        let p = d.join("x.bmp");
+        std::fs::write(&p, &b).unwrap();
+        assert_eq!(facts(&p).0[0], ("Pixel format", "8-bit RGB".to_string()));
+        let png = d.join("s.png");
+        image::RgbaImage::from_pixel(256, 256, image::Rgba([200, 10, 10, 255])).save(&png).unwrap();
+        factory();
+        let ico = crate::convert::convert(&png, crate::convert::Target::Ico).unwrap();
+        assert_eq!(facts(&ico).1, Some((256, 256)));
+        let _ = std::fs::remove_dir_all(d);
     }
 }
 

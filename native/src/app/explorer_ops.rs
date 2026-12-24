@@ -104,6 +104,7 @@ impl App {
                 self.explorer.tags.moved(from, to);
                 self.explorer.history.moved(from, to);
                 self.video_moved_to(from, to);
+                self.info_moved(from, to);
                 self.tabs_moved(from, to);
                 if self.settings.folder_moved(from, to) {
                     settings::save(&self.settings);

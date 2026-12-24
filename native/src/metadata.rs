@@ -7,7 +7,9 @@
 
 use std::path::Path;
 
-use exif::{In, Tag, Value};
+use exif::{Context, In, Tag, Value};
+
+mod rawexif;
 
 /// An EXIF date/time as written (local wall-clock time, no zone).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -70,15 +72,32 @@ pub fn read(path: &Path) -> Option<Exif> {
     let format = crate::format::sniff_file(path);
     let bytes = head_and_tail(path);
     let exif = exif::Reader::new().read_from_container(&mut std::io::BufReader::new(std::fs::File::open(path).ok()?)).ok();
+    // (CR3 splits its block in three: the main one, the exposure's and the place's.)
+    let (exif, exposure, gps) = match exif {
+        Some(e) => (Some(e), None, None),
+        None => rawexif::read(&bytes),
+    };
     let words = crate::describe::read(&bytes, exif.as_ref());
     // Formats WIC itself reads (camera RAW's inbox decoder would describe only its embedded preview).
     use crate::format::Format as F;
     let (image, dims) = if matches!(format, F::Jpeg | F::Png | F::Bmp | F::Gif | F::Tiff | F::Webp | F::Ico | F::JpegXr | F::Heif | F::Avif) { crate::imaging::wic::facts(path) } else { (Vec::new(), None) };
     let mut e = Exif { image, dims, words: words.rows(), place: words.place_rows(), ..Default::default() };
+    if bytes.get(6..14) == Some(b"HEAPCCDR") {
+        rawexif::crw(&std::fs::read(path).ok()?, &mut e);
+        return Some(e);
+    }
     let Some(exif) = exif else {
         return (!e.image.is_empty() || !e.words.is_empty() || !e.place.is_empty()).then_some(e);
     };
-    let get = |t: Tag| exif.get_field(t, In::PRIMARY).map(|f| &f.value);
+    let get = |t: Tag| {
+        let part = match t.0 {
+            Context::Exif => exposure.as_ref(),
+            Context::Gps => gps.as_ref(),
+            _ => None,
+        };
+        // (A part's own directory is all it has, so its tags count as the main one's.)
+        exif.get_field(t, In::PRIMARY).or_else(|| part?.get_field(Tag(Context::Tiff, t.1), In::PRIMARY)).map(|f| &f.value)
+    };
     e = Exif {
         make: get(Tag::Make).and_then(ascii),
         model: get(Tag::Model).and_then(ascii),
@@ -242,6 +261,15 @@ fn parse_time(s: &str) -> Option<ExifTime> {
 
 /// Unix seconds (UTC) as local wall-clock time, the way EXIF dates are written.
 pub fn local_time(unix: i64) -> Option<ExifTime> {
+    clock_time(unix, true)
+}
+
+/// The date and time of seconds that count a camera's own clock.
+fn unix_time(unix: u32) -> Option<ExifTime> {
+    clock_time(unix as i64, false)
+}
+
+fn clock_time(unix: i64, zone: bool) -> Option<ExifTime> {
     use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
     use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
     if unix <= 0 {
@@ -252,7 +280,11 @@ pub fn local_time(unix: i64) -> Option<ExifTime> {
     let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
     unsafe {
         FileTimeToSystemTime(&ft, &mut utc).ok()?;
-        SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).ok()?;
+        if zone {
+            SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).ok()?;
+        } else {
+            local = utc;
+        }
     }
     Some(ExifTime { year: local.wYear, month: local.wMonth, day: local.wDay, hour: local.wHour, minute: local.wMinute, second: local.wSecond })
 }
@@ -343,6 +375,66 @@ impl Histogram {
 mod tests {
     use super::*;
 
+    /// An EXIF block: Canon, Test, and 1/250 at ISO 200, `le` or big-endian, `magic` for its second word.
+    fn block(magic: [u8; 2]) -> Vec<u8> {
+        let mut b = [b"II", &magic[..], &8u32.to_le_bytes()].concat();
+        let entry = |t: u16, k: u16, n: u32, v: u32| [&t.to_le_bytes()[..], &k.to_le_bytes(), &n.to_le_bytes(), &v.to_le_bytes()].concat();
+        b.extend(2u16.to_le_bytes());
+        b.extend(entry(0x010F, 2, 4, u32::from_le_bytes(*b"Can\0")));
+        b.extend(entry(0x8769, 4, 1, 38));
+        b.extend([0; 4]);
+        assert_eq!(b.len(), 38);
+        b.extend(2u16.to_le_bytes());
+        b.extend(entry(0x829A, 5, 1, 68));
+        b.extend(entry(0x8827, 3, 1, 200));
+        b.extend([0; 4]);
+        b.extend(1u32.to_le_bytes());
+        b.extend(250u32.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn reads_what_cameras_wrap_differently() {
+        let dir = crate::imaging::wic::tests::folder("rawexif");
+        let tiff = block([0x2A, 0]);
+        let boxed = |kind: &[u8; 4], data: &[u8]| [&(data.len() as u32 + 8).to_be_bytes()[..], kind, data].concat();
+        let jpeg = [&[0xFF, 0xD8][..], &crate::imaging::jpeg::segment(0xE1, &[b"Exif\0\0", &tiff[..]].concat())].concat();
+        let mut raf = b"FUJIFILMCCD-RAW ".to_vec();
+        raf.resize(148, 0);
+        raf[84..88].copy_from_slice(&148u32.to_be_bytes());
+        raf.extend(&jpeg);
+        // The exposure's part as CR3 has it: its tags in the block's first directory.
+        let mut sub = b"II*\0\x08\0\0\0".to_vec();
+        sub.extend(&tiff[38..68]);
+        sub[10 + 8..10 + 12].copy_from_slice(&38u32.to_le_bytes());
+        sub.extend(&tiff[68..]);
+        // And its main one, with the make alone.
+        let mut main = tiff[..22].to_vec();
+        main[8] = 1;
+        main.extend([0; 4]);
+        let cases: [(&str, Vec<u8>); 7] = [
+            ("a.orf", block(*b"RO")),
+            ("b.rw2", block([0x55, 0])),
+            ("c.raf", raf),
+            ("d.mrw", [b"\0MRM", &(8 + tiff.len() as u32).to_be_bytes()[..], b"\0TTW", &(tiff.len() as u32).to_be_bytes(), &tiff].concat()),
+            ("e.cr3", [boxed(b"ftyp", b"crx \0\0\0\x01"), boxed(b"moov", &[boxed(b"CMT1", &tiff[..]), boxed(b"CMT2", &sub)].concat())].concat()),
+            ("f.jxl", [boxed(b"JXL ", &[0x0D, 0x0A, 0x87, 0x0A]), boxed(b"ftyp", b"jxl \0\0\0\0jxl "), boxed(b"Exif", &[&[0; 4], &tiff[..]].concat())].concat()),
+            ("g.cr3", [boxed(b"ftyp", b"crx \0\0\0\x01"), boxed(b"moov", &[boxed(b"CMT1", &main), boxed(b"CMT2", &sub)].concat())].concat()),
+        ];
+        for (name, b) in cases {
+            let p = dir.join(name);
+            std::fs::write(&p, &b).unwrap();
+            let e = read(&p).unwrap_or_else(|| panic!("{name}: nothing read"));
+            assert_eq!((e.make.as_deref(), e.exposure.as_deref(), e.iso.as_deref()), (Some("Can"), Some("1/250 sec"), Some("200")), "{name}");
+        }
+        // Damaged ones give nothing, and don't crash.
+        for b in [&b"\0MRM\0\0\0\x08\0TTW\xFF\xFF\xFF\xFF"[..], b"II\x1A\0\0\0HEAPCCDR\xFF\xFF\xFF\xFF", b"FUJIFILMCCD-RAW "] {
+            rawexif::read(b);
+            rawexif::crw(b, &mut Exif::default());
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn status_labels() {
         let e = Exif { make: Some("SONY".into()), model: Some("ILCE-7M4".into()), aperture: Some("f/2.8".into()), exposure: Some("1/250 sec".into()), iso: Some("400".into()), ..Default::default() };
@@ -400,8 +492,9 @@ mod tests {
         paths.sort();
         for p in &paths {
             let e = read(p);
+            let shot = e.as_ref().map(|e| format!("{:?} {:?} {:?} {:?} {:?} {:?} {:?}", e.make, e.model, e.exposure, e.aperture, e.iso, e.focal, e.taken)).unwrap_or_default();
             let rows: Vec<String> = e.iter().flat_map(|e| e.image.iter().chain(&e.words).chain(&e.place)).map(|(l, v)| format!("{l}: {v}")).collect();
-            println!("{:<44} {}", p.file_name().unwrap().to_string_lossy(), rows.join(" | "));
+            println!("{:<44} {} {shot}", p.file_name().unwrap().to_string_lossy(), rows.join(" | "));
         }
     }
 

@@ -308,6 +308,7 @@ impl App {
     pub(super) fn on_renamed(&mut self, from: PathBuf, to: Result<PathBuf, String>) {
         match to {
             Ok(to) if to != from => {
+                self.info_moved(&from, &to);
                 self.viewer.renamed(&from, &to);
                 self.video_renamed(&from, &to); // plays on under its new name, not from the start
                 // The covering file keeps covering under its new name.

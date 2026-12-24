@@ -45,6 +45,33 @@ struct ImagePrefix {
     color_primaries: u16,
     transfer_characteristics: u16,
     matrix_coefficients: u16,
+    /// maxCLL and maxPALL.
+    light_level: [u16; 2],
+    transform_flags: u32,
+    pixel_aspect: [u32; 2],
+    clean_aperture: [u32; 8],
+    /// Quarter turns anticlockwise.
+    irot: u8,
+    /// 0: top and bottom change places, 1: left and right.
+    imir: u8,
+}
+
+const TRANSFORM_IROT: u32 = 1 << 2;
+const TRANSFORM_IMIR: u32 = 1 << 3;
+
+impl ImagePrefix {
+    /// The turn and the mirroring (after it) the file asks for, which libavif leaves to its caller, as EXIF orientations.
+    fn transforms(&self) -> (u16, u16) {
+        let turn = if self.transform_flags & TRANSFORM_IROT != 0 { [1, 8, 3, 6][self.irot as usize & 3] } else { 1 };
+        let mirror = if self.transform_flags & TRANSFORM_IMIR != 0 { [4, 2][self.imir as usize & 1] } else { 1 };
+        (turn, mirror)
+    }
+}
+
+/// `src` turned and mirrored as `ImagePrefix::transforms` says.
+fn upright<T: Copy>(src: Vec<T>, w: u32, h: u32, (turn, mirror): (u16, u16)) -> (Vec<T>, u32, u32) {
+    let (src, w, h) = if turn == 1 { (src, w, h) } else { super::orient(&src, w, h, turn) };
+    if mirror == 1 { (src, w, h) } else { super::orient(&src, w, h, mirror) }
 }
 
 const PRIMARIES_BT2020: u16 = 9;
@@ -253,6 +280,10 @@ pub fn decode(f: &IWICImagingFactory, path: &std::path::Path, box_w: u32, box_h:
         }
         // Animations stay at the fit size even when asked for full resolution.
         let (box_w, box_h) = if box_w == 0 || box_h == 0 { (2048, 2048) } else { (box_w, box_h) };
+        let img = &*((*d).image as *const ImagePrefix);
+        let turns = img.transforms();
+        let (box_w, box_h) = if matches!(turns.0, 6 | 8) { (box_h, box_w) } else { (box_w, box_h) };
+        let icc = (!img.icc_data.is_null()).then(|| std::slice::from_raw_parts(img.icc_data, img.icc_size).to_vec()).filter(|p| p.get(16..20) == Some(b"RGB ") && !super::hdr::icc_is_srgb(p));
         let mut out: Vec<Frame> = Vec::new();
         let (mut w, mut h, mut nw, mut nh) = (0, 0, 0, 0);
         let mut used = 0usize;
@@ -288,6 +319,14 @@ pub fn decode(f: &IWICImagingFactory, path: &std::path::Path, box_w: u32, box_h:
             let mut t = Timing::default();
             let delay = if (l.decoder_nth_image_timing)(d, i, &mut t) == RESULT_OK { delay_ms(t.duration) } else { 100 };
             let (dw, dh, px) = wic::from_rgba(f, &rgba, fw, fh, box_w, box_h).map_err(|e| e.message().to_string())?;
+            let px = if let Some(icc) = &icc { wic::to_srgb(f, px, dw, dh, icc) } else { px };
+            let (px, dw, dh) = if turns == (1, 1) {
+                (px, dw, dh)
+            } else {
+                let (px, dw, dh) = upright(px.as_chunks::<4>().0.to_vec(), dw, dh, turns);
+                (px.into_flattened(), dw, dh)
+            };
+            let (fw, fh) = if matches!(turns.0, 6 | 8) { (fh, fw) } else { (fw, fh) };
             if out.is_empty() {
                 (w, h, nw, nh) = (dw, dh, fw, fh);
             } else if (dw, dh) != (w, h) {
@@ -348,6 +387,7 @@ fn hdr_still(path: &std::path::Path, box_w: u32, box_h: u32) -> Result<Option<De
             return Ok(None);
         }
         let primaries = (*img).color_primaries;
+        let turns = (*img).transforms();
         let r = (l.decoder_next_image)(d);
         if r != RESULT_OK {
             return Err(err("image", r));
@@ -387,6 +427,8 @@ fn hdr_still(path: &std::path::Path, box_w: u32, box_h: u32) -> Result<Option<De
             }
         }
         (l.rgb_free)(&mut rgb);
+        let (lin, ..) = upright(lin, w, h, turns);
+        let (alpha, w, h) = upright(alpha, w, h, turns);
         let opaque = alpha.iter().all(|&a| a >= 1.0);
         let what = if pq { "HDR AVIF (PQ)" } else { "HDR AVIF (HLG)" };
         Ok(Some(hdr::decoded(lin, (!opaque).then_some(alpha), w, h, box_w, box_h, false, what)))

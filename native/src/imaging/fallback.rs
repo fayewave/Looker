@@ -8,12 +8,36 @@ use windows::Win32::Graphics::Imaging::IWICImagingFactory;
 
 use super::{Decoded, wic};
 
-fn finish(f: &IWICImagingFactory, rgba: &[u8], w: u32, h: u32, box_w: u32, box_h: u32) -> Result<Decoded, String> {
+/// `icc`: the profile that says what the pixels' colours are, when the file has one.
+fn finish(f: &IWICImagingFactory, rgba: &[u8], icc: Option<&[u8]>, w: u32, h: u32, box_w: u32, box_h: u32) -> Result<Decoded, String> {
     if w == 0 || h == 0 || rgba.len() < (w as usize * h as usize * 4) {
         return Err("empty image".into());
     }
     let (dw, dh, px) = wic::from_rgba(f, rgba, w, h, box_w, box_h).map_err(|e| e.message().to_string())?;
-    Ok(Decoded::still(dw, dh, px, w, h, None))
+    let (px, colour) = wic::with_profile(f, px, dw, dh, icc);
+    let mut d = Decoded::still(dw, dh, px, w, h, None);
+    d.colour = colour;
+    Ok(d)
+}
+
+/// The most memory a picture the image crate reads may take: a 16K x 8K sky in floats is 1.6 GB (its own limit is
+/// 512 MB), while a damaged header asks for anything.
+const MAX_BYTES: u64 = 4 << 30;
+
+/// The file through the image crate, and its ICC profile.
+fn open(path: &Path) -> Result<(image::DynamicImage, Option<Vec<u8>>), String> {
+    use image::ImageDecoder;
+    let e = |e: image::ImageError| e.to_string();
+    let mut r = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(|e| e.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_BYTES);
+    r.limits(limits);
+    let mut dec = r.into_decoder().map_err(e)?;
+    if dec.total_bytes() > MAX_BYTES {
+        return Err("the picture is too big".into());
+    }
+    let icc = dec.icc_profile().ok().flatten();
+    image::DynamicImage::from_decoder(dec).map(|i| (i, icc)).map_err(e)
 }
 
 /// Interleaved samples with `channels` per pixel (gray, gray+alpha, RGB, RGBA, CMYK, CMYK+alpha) → RGBA.
@@ -42,34 +66,30 @@ fn to_rgba(samples: &[u8], w: u32, h: u32, channels: usize, cmyk: bool) -> Vec<u
 
 /// TGA, QOI, Netpbm, DDS, and the PNG/GIF/WebP decoders when WIC fails.
 pub fn image(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32) -> Result<Decoded, String> {
-    let img = image::ImageReader::open(path)
-        .map_err(|e| e.to_string())?
-        .with_guessed_format()
-        .map_err(|e| e.to_string())?
-        .decode()
-        .map_err(|e| e.to_string())?
-        .to_rgba8();
+    let (img, icc) = open(path)?;
+    let img = img.into_rgba8();
     let (w, h) = img.dimensions();
-    finish(f, img.as_raw(), w, h, box_w, box_h)
+    finish(f, img.as_raw(), icc.as_deref(), w, h, box_w, box_h)
 }
 
 /// OpenEXR and Radiance HDR: linear light, 1.0 taken as SDR white. On an HDR display an HDR decode (highlights
 /// kept, tone-mapped to the panel by gfx.rs); elsewhere their highlights rolled off into SDR white (hdr.rs).
 pub fn float_image(_f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32) -> Result<Decoded, String> {
-    let img = image::ImageReader::open(path)
-        .map_err(|e| e.to_string())?
-        .with_guessed_format()
-        .map_err(|e| e.to_string())?
-        .decode()
-        .map_err(|e| e.to_string())?
-        .into_rgba32f();
-    let (w, h) = img.dimensions();
+    let (img, _) = open(path)?;
+    let (w, h) = (img.width(), img.height());
     if w == 0 || h == 0 {
         return Err("empty image".into());
     }
-    let px = img.into_raw();
     // NaN and negative values (out-of-gamut EXR) would poison the averages: dark is the honest reading.
     let clean = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+    // Without transparency (every .hdr) as it is: a 16K one would take twice the memory with an alpha.
+    if let image::DynamicImage::ImageRgb32F(img) = img {
+        let mut px = img.into_raw();
+        px.iter_mut().for_each(|v| *v = clean(*v));
+        let (_, rgb, _) = unsafe { px.align_to::<[f32; 3]>() };
+        return Ok(super::hdr::decoded(rgb.to_vec(), None, w, h, box_w, box_h, false, "float image"));
+    }
+    let px = img.into_rgba32f().into_raw();
     let rgb: Vec<[f32; 3]> = px.chunks_exact(4).map(|p| [clean(p[0]), clean(p[1]), clean(p[2])]).collect();
     let alpha: Vec<f32> = px.chunks_exact(4).map(|p| if p[3].is_finite() { p[3].clamp(0.0, 1.0) } else { 1.0 }).collect();
     drop(px);
@@ -80,8 +100,8 @@ pub fn float_image(_f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32)
 /// HEIC/HEIF/AVIF through the bundled libheif (see `heif.rs`).
 pub fn heif(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32) -> Result<Decoded, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let (w, h, rgba) = super::heif::decode(&bytes)?;
-    finish(f, &rgba, w, h, box_w, box_h)
+    let (w, h, rgba, icc) = super::heif::decode(&bytes)?;
+    finish(f, &rgba, icc.as_deref(), w, h, box_w, box_h)
 }
 
 /// Camera RAW through the bundled LibRaw; the native size is the RAW's full size even when it decoded at half.
@@ -104,7 +124,7 @@ pub fn raw(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32) -> Resul
 pub fn psd(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32) -> Result<Decoded, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let (w, h, rgba) = super::raster::psd(&bytes)?;
-    finish(f, &rgba, w, h, box_w, box_h)
+    finish(f, &rgba, super::raster::psd_profile(&bytes), w, h, box_w, box_h)
 }
 
 pub fn jpeg_xl(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32) -> Result<Decoded, String> {
@@ -117,7 +137,7 @@ pub fn jpeg_xl(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32) -> R
     let (w, h, c) = (stream.width(), stream.height(), stream.channels() as usize);
     let mut samples = vec![0u8; w as usize * h as usize * c];
     stream.write_to_buffer(&mut samples);
-    finish(f, &to_rgba(&samples, w, h, c, false), w, h, box_w, box_h)
+    finish(f, &to_rgba(&samples, w, h, c, false), None, w, h, box_w, box_h)
 }
 
 pub fn jpeg_2000(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32) -> Result<Decoded, String> {
@@ -130,13 +150,17 @@ pub fn jpeg_2000(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32) ->
     let decoded = img.decode(&mut ctx).map_err(|e| format!("{e:?}"))?;
     let channels = decoded.components().len();
     let samples = decoded.data_u8();
-    finish(f, &to_rgba(&samples, w, h, channels, cmyk), w, h, box_w, box_h)
+    let icc = match img.color_space() {
+        ColorSpace::Icc { profile, num_channels: 3 } => Some(&profile[..]),
+        _ => None,
+    };
+    finish(f, &to_rgba(&samples, w, h, channels, cmyk), icc, w, h, box_w, box_h)
 }
 
 pub fn pcx(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32) -> Result<Decoded, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let (w, h, rgba) = super::raster::pcx(&bytes)?;
-    finish(f, &rgba, w, h, box_w, box_h)
+    finish(f, &rgba, None, w, h, box_w, box_h)
 }
 
 /// GIMP's own format: the visible layers composited bottom to top ("normal" mode, layer opacity, offsets).
@@ -194,7 +218,7 @@ pub fn xcf(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32) -> Resul
             [un(p[0]), un(p[1]), un(p[2]), (a * 255.0).round() as u8]
         })
         .collect();
-    finish(f, &rgba, w, h, box_w, box_h)
+    finish(f, &rgba, None, w, h, box_w, box_h)
 }
 
 #[cfg(test)]

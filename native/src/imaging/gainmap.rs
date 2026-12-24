@@ -72,7 +72,7 @@ fn segments(jpeg: &[u8]) -> Vec<(u8, &[u8])> {
     out
 }
 
-const XMP: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+pub(super) const XMP: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 
 /// How much of a JPEG `decode` reads to find its XMP: EXIF (with its thumbnail), ICC and XMP segments are 64 KB
 /// at most each and come before the scan.
@@ -227,6 +227,68 @@ pub fn decode(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32) -> Re
     base.frames[0].pixels = hdr::to_half(&rgb, None);
     base.colour = Colour::Linear { absolute: false, peak };
     Ok(Some(base))
+}
+
+#[cfg(test)]
+pub(super) fn second(jpeg: &[u8]) -> Option<&[u8]> {
+    let (at, len) = mpf_second(jpeg)?;
+    jpeg.get(at..at + len)
+}
+
+/// An edited Ultra HDR photo's file: `written` (its new picture as a plain JPEG) with `original`'s gain map after it, the
+/// map put through the same edit: `edit` is given the map upright (BGRA, its size) and gives it back cropped and turned,
+/// `encode` makes a JPEG of that. None when the original has no map Looker reads, or one described only in the picture.
+pub fn carry(
+    f: &IWICImagingFactory,
+    original: &[u8],
+    written: &[u8],
+    edit: impl FnOnce(&[u8], u32, u32) -> (Vec<u8>, u32, u32),
+    encode: impl FnOnce(&[u8], u32, u32) -> Option<Vec<u8>>,
+) -> Option<Vec<u8>> {
+    use super::jpeg;
+    if !xmp(original)?.contains("hdrgm") {
+        return None;
+    }
+    let (at, len) = mpf_second(original)?;
+    let map = original.get(at..at + len)?;
+    params(&xmp(map)?)?;
+    let orientation = wic::orientation_of(f, &wic::Source::Memory(original));
+    let (mw, mh) = wic::size_of(f, &wic::Source::Memory(map))?;
+    let (mw, mh) = if (5..=8).contains(&orientation) { (mh, mw) } else { (mw, mh) };
+    let (px, w, h) = edit(&gain_pixels(f, map, mw, mh, orientation).ok()?, mw, mh);
+    let plain = encode(&px, w, h)?;
+    // What says how to read it: the map's own XMP, and ISO 21496-1's segment in both pictures.
+    let iso = |b: &[u8]| segments(b).into_iter().filter(|(m, p)| *m == 0xE2 && p.starts_with(b"urn:iso:std:iso:ts:21496")).map(|(m, p)| jpeg::segment(m, p)).collect::<Vec<_>>().concat();
+    let says = segments(map).into_iter().filter(|(m, p)| *m == 0xE1 && p.starts_with(XMP)).map(|(m, p)| jpeg::segment(m, p)).collect::<Vec<_>>().concat();
+    let map = [&plain[..2], &says, &iso(map), &plain[2..]].concat();
+
+    // The picture's XMP says there is a map and how long it is, beside what it already says.
+    let entry = format!(
+        "<rdf:Description rdf:about=\"\" xmlns:hdrgm=\"http://ns.adobe.com/hdr-gain-map/1.0/\" xmlns:Container=\"http://ns.google.com/photos/1.0/container/\" xmlns:Item=\"http://ns.google.com/photos/1.0/container/item/\" hdrgm:Version=\"1.0\"><Container:Directory><rdf:Seq><rdf:li rdf:parseType=\"Resource\"><Container:Item Item:Semantic=\"Primary\" Item:Mime=\"image/jpeg\"/></rdf:li><rdf:li rdf:parseType=\"Resource\"><Container:Item Item:Semantic=\"GainMap\" Item:Mime=\"image/jpeg\" Item:Length=\"{}\"/></rdf:li></rdf:Seq></Container:Directory></rdf:Description>",
+        map.len()
+    );
+    let packet = match xmp(written) {
+        Some(x) => {
+            let i = x.rfind("</rdf:RDF>")?;
+            format!("{}{entry}{}", &x[..i], &x[i..])
+        }
+        None => format!("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">{entry}</rdf:RDF></x:xmpmeta>"),
+    };
+    if packet.len() > 65_000 {
+        return None;
+    }
+    let packet = jpeg::segment(0xE1, &[XMP, packet.as_bytes()].concat());
+    let (segs, scan) = jpeg::segments(written)?;
+    let mut head = written[..2].to_vec();
+    let is_xmp = |m: u8, r: &std::ops::Range<usize>| m == 0xE1 && written[r.start + 4..r.end].starts_with(XMP);
+    let lead = segs.iter().take_while(|(m, _)| matches!(m, 0xE0 | 0xE1)).count();
+    for (_, r) in segs[..lead].iter().filter(|(m, r)| !is_xmp(*m, r)) {
+        head.extend_from_slice(&written[r.clone()]);
+    }
+    head.extend(packet);
+    let rest = [&iso(original)[..], &segs[lead..].iter().map(|(_, r)| &written[r.clone()]).collect::<Vec<_>>().concat(), &written[scan..jpeg::end(written)?]].concat();
+    let first = head.len() + jpeg::MPF_LEN + rest.len();
+    Some([&head[..], &jpeg::mpf_segment(head.len(), first, map.len()), &rest, &map].concat())
 }
 
 /// The gain map at the base's decoded size `w x h` and orientation, as BGRA (a grey map in all three).

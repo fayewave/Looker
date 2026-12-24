@@ -26,10 +26,11 @@ pub fn pcx(b: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let h = (le16(b, 10).ok_or_else(bad)? as i32 - le16(b, 6).ok_or_else(bad)? as i32 + 1).max(0) as usize;
     let planes = b[65] as usize;
     let bpl = le16(b, 66).ok_or_else(bad)? as usize;
-    if w == 0 || h == 0 || planes == 0 || bpl == 0 || w > 65535 || h > 65535 {
+    // A row must hold its pixels, and the file enough to unpack to the picture (at best 63 bytes from 2).
+    let line = planes * bpl;
+    if w == 0 || h == 0 || !(1..=4).contains(&planes) || bpl < (w * bpp).div_ceil(8) || w * h > 1 << 28 || line * h > b.len().saturating_mul(64) {
         return Err(bad());
     }
-    let line = planes * bpl;
     // Decode the whole RLE stream: runs may cross plane and line boundaries.
     let mut data = Vec::with_capacity(line * h);
     let mut i = 128;
@@ -110,6 +111,26 @@ fn packbits(src: &[u8], out: &mut [u8]) {
     }
 }
 
+/// Resource `id` among a PSD's image resources ("8BIM", id, padded Pascal name, size, padded data).
+fn psd_resource(resources: &[u8], id: u16) -> Option<&[u8]> {
+    let mut at = 0;
+    while resources.get(at..at + 4) == Some(b"8BIM") {
+        let data = at + 6 + (*resources.get(at + 6)? as usize + 2) / 2 * 2;
+        let len = be32(resources, data)? as usize;
+        if be16(resources, at + 4)? == id && len > 0 {
+            return resources.get(data + 4..data + 4 + len);
+        }
+        at = data + 4 + len.next_multiple_of(2);
+    }
+    None
+}
+
+/// A PSD's embedded ICC profile.
+pub fn psd_profile(b: &[u8]) -> Option<&[u8]> {
+    let o = 30 + be32(b, 26)? as usize;
+    psd_resource(b.get(o + 4..o + 4 + be32(b, o)? as usize)?, 1039)
+}
+
 /// Whether the merged picture's first extra channel is its transparency, and not a saved selection or a spot colour: a
 /// negative layer count says so, or in 16 and 32 bits (whose layers are in a block of their own) an Mt16 or Mt32 block.
 /// With no layers at all, the channel's name does; a file without one isn't Photoshop's, and means transparency.
@@ -128,19 +149,7 @@ fn psd_transparent(resources: &[u8], layers: &[u8], psb: bool) -> bool {
         return false;
     }
     // Resource 1006: the extra channels' names, one after another, each with its length before it.
-    let mut at = 0;
-    while resources.get(at..at + 4) == Some(b"8BIM") {
-        let (Some(id), Some(&n)) = (be16(resources, at + 4), resources.get(at + 6)) else { break };
-        let data = at + 6 + (n as usize + 2) / 2 * 2;
-        let Some(len) = be32(resources, data) else { break };
-        let len = len as usize;
-        if id == 1006 && len > 0 {
-            let name = resources.get(data + 5..data + 5 + resources.get(data + 4).copied().unwrap_or(0) as usize).unwrap_or(&[]);
-            return name == b"Transparency";
-        }
-        at = data + 4 + len.next_multiple_of(2);
-    }
-    true
+    psd_resource(resources, 1006).is_none_or(|n| n.get(1..1 + n[0] as usize) == Some(b"Transparency"))
 }
 
 /// The merged composite of a PSD (version 1) or PSB (version 2): bitmap, grayscale, indexed, RGB and CMYK at
@@ -160,7 +169,7 @@ pub fn psd(b: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let w = be32(b, 18).ok_or_else(bad)? as usize;
     let depth = be16(b, 22).ok_or_else(bad)? as usize;
     let mode = be16(b, 24).ok_or_else(bad)?;
-    if w == 0 || h == 0 || channels == 0 || w * h > 1 << 30 {
+    if w == 0 || h == 0 || !(1..=56).contains(&channels) || w * h > 1 << 30 {
         return Err(bad());
     }
     let mut o = 26;
@@ -177,6 +186,10 @@ pub fn psd(b: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     o += 2;
 
     let row_bytes = (w * depth).div_ceil(8);
+    // More than the file can unpack to (at best 128 bytes from 2) is a damaged header.
+    if row_bytes * h * channels > b.len().saturating_sub(o).saturating_mul(if compression == 1 { 64 } else { 1 }) {
+        return Err(bad());
+    }
     let mut planes = vec![vec![0u8; row_bytes * h]; channels];
     match compression {
         0 => {
@@ -251,7 +264,25 @@ pub fn psd(b: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
         out[i * 4..i * 4 + 3].copy_from_slice(&rgb);
         out[i * 4 + 3] = if has_alpha { s(color) } else { 255 };
     }
+    if has_alpha && mode == 3 {
+        unblend_white(&mut out);
+    }
     Ok((w as u32, h as u32, out))
+}
+
+/// Photoshop stores a transparent picture blended with white, which showed as a white fringe round everything soft: takes
+/// the white out again. Other programs store the plain colours; a picture blended with white has no channel darker
+/// than the white showing through it, so one that has is left alone.
+fn unblend_white(rgba: &mut [u8]) {
+    if rgba.chunks_exact(4).any(|p| p[..3].iter().any(|&c| (c as u32 + p[3] as u32) < 253)) {
+        return;
+    }
+    for p in rgba.chunks_exact_mut(4).filter(|p| p[3] > 0 && p[3] < 255) {
+        let a = p[3] as i32;
+        for c in &mut p[..3] {
+            *c = (((*c as i32 - (255 - a)) * 255 + a / 2) / a).clamp(0, 255) as u8;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -341,6 +372,33 @@ mod tests {
 
     /// A saved selection (or a spot colour) is an extra channel too: only a merged picture that says it has transparency
     /// (a negative layer count, Photoshop's mark) is see-through.
+    #[test]
+    fn white_is_taken_out_of_soft_edges() {
+        // Black at half strength over white, a clear pixel (white) and a solid one.
+        let mut px = [127, 127, 127, 128, 255, 255, 255, 0, 10, 20, 30, 255];
+        unblend_white(&mut px);
+        assert_eq!(px, [0, 0, 0, 128, 255, 255, 255, 0, 10, 20, 30, 255]);
+        // Plain colours, as other programs store them.
+        let plain = [0, 0, 0, 128, 255, 255, 255, 0];
+        let mut px = plain;
+        unblend_white(&mut px);
+        assert_eq!(px, plain);
+    }
+
+    #[test]
+    fn damaged_headers_are_refused() {
+        // Rows shorter than the picture is wide, and a picture no file this size holds.
+        assert!(pcx(&pcx_header(200, 10, 8, 1, 100)).is_err());
+        assert!(pcx(&pcx_header(65535, 65535, 8, 4, 65535)).is_err());
+        let mut b = b"8BPS\0\x01\0\0\0\0\0\0\0\x38".to_vec();
+        b.extend(30000u32.to_be_bytes());
+        b.extend(30000u32.to_be_bytes());
+        b.extend([0, 8, 0, 3]);
+        b.extend([0; 12]);
+        b.extend([0, 1]);
+        assert!(psd(&b).is_err());
+    }
+
     #[test]
     fn psd_saved_selections_are_not_transparency() {
         let alpha = |b: &[u8]| psd(b).unwrap().2[3];

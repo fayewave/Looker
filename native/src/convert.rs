@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 
 use image::{ExtendedColorType, ImageEncoder};
 
+use crate::photoedit::Pixels;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Target {
     Jpeg,
@@ -129,13 +131,14 @@ pub fn convert(src: &Path, t: Target) -> Result<PathBuf, String> {
     if !t.has_alpha() {
         flatten_white(&mut px);
     }
+    let px = Pixels::Eight(px);
     let out = target_path(src, t);
     let name = out.file_name().ok_or("no file name")?.to_string_lossy().into_owned();
     let temp = out.with_file_name(format!(".{name}.looker.tmp"));
     let r = (|| -> Result<(), String> {
         std::fs::File::create(&temp).map_err(|e| e.to_string())?;
         if let Some(id) = wic_encoder(t) {
-            crate::photoedit::encode(src, &temp, id, &px, w, h)?;
+            crate::photoedit::encode(src, &temp, id, &px, w, h, false)?;
             if let Some(icc) = &icc {
                 let bytes = std::fs::read(&temp).map_err(|e| e.to_string())?;
                 // A profile that can't be embedded leaves the file as written (sRGB values from then on would be
@@ -148,12 +151,13 @@ pub fn convert(src: &Path, t: Target) -> Result<PathBuf, String> {
                         if !t.has_alpha() {
                             flatten_white(&mut px);
                         }
-                        crate::photoedit::encode(src, &temp, id, &px, img.width, img.height)?;
+                        crate::photoedit::encode(src, &temp, id, &Pixels::Eight(px), img.width, img.height, false)?;
                     }
                 }
             }
         } else {
-            let bytes = encode_other(src, t, &px, w, h)?;
+            let Pixels::Eight(px) = &px else { unreachable!() };
+            let bytes = encode_other(src, t, px, w, h)?;
             std::fs::write(&temp, bytes).map_err(|e| e.to_string())?;
         }
         std::fs::rename(&temp, &out).map_err(|e| e.to_string())
