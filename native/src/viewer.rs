@@ -690,7 +690,7 @@ impl Viewer {
         }
         if settle.is_zero() {
             self.pending.insert(key.clone());
-            self.pool.submit(Job { key, priority: Priority::Current });
+            self.pool.submit(Job::new(key, Priority::Current));
         } else {
             self.deferred.push((key, Instant::now() + settle));
             self.arm_settle();
@@ -732,6 +732,9 @@ impl Viewer {
                 if e.cloud || self.failed.contains_key(&(e.path.clone(), e.stamp)) {
                     continue; // reading even the header of an online-only file downloads it
                 }
+                if engine::large(&e.path, e.size) {
+                    continue; // gigabytes to decode: only once it's opened
+                }
                 let bucket = if tier == Tier::Low && low_tier && engine::low_tier_pays(&e.path) { engine::low_for(self.sharp) } else { self.sharp };
                 let k = Key::new(&e.path, e.stamp, bucket);
                 if !desired.contains(&k) {
@@ -755,7 +758,7 @@ impl Viewer {
                 .any(|c| c.key.path == k.path && c.key.stamp == k.stamp && (engine::holds(c.key.bucket, k.bucket) || (!engine::is_low(k.bucket) && self.covers(c))));
             if !covered && !self.pending.contains(k) {
                 self.pending.insert(k.clone());
-                self.pool.submit(Job { key: k.clone(), priority: Priority::Preload });
+                self.pool.submit(Job::new(k.clone(), Priority::Preload));
             }
         }
         self.window = set;

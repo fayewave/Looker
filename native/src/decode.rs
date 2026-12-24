@@ -29,11 +29,51 @@ pub enum Priority {
 pub struct Job {
     pub key: Key,
     pub priority: Priority,
+    /// `engine::large`: decoded one at a time.
+    large: bool,
+}
+
+impl Job {
+    pub fn new(key: Key, priority: Priority) -> Job {
+        let large = engine::large_file(&key.path);
+        Job { key, priority, large }
+    }
 }
 
 pub struct Done {
     pub key: Key,
     pub result: std::result::Result<Decoded, String>,
+}
+
+/// An `engine::large` file is being decoded, in any window: another waits for it.
+static LARGE_BUSY: AtomicBool = AtomicBool::new(false);
+/// The same for thumbnails, on their own so the photo that was opened never waits for one.
+pub static LARGE_THUMB_BUSY: AtomicBool = AtomicBool::new(false);
+
+/// `LARGE_BUSY` or `LARGE_THUMB_BUSY`, held for one decode.
+pub struct LargeTurn(&'static AtomicBool);
+
+impl LargeTurn {
+    pub fn take(busy: &'static AtomicBool) -> Option<LargeTurn> {
+        (!busy.swap(true, Ordering::AcqRel)).then(|| LargeTurn(busy))
+    }
+}
+
+impl Drop for LargeTurn {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// The first job that can start: a large file's is passed over while another is being decoded.
+fn next_job(q: &mut VecDeque<Job>) -> Option<(Job, Option<LargeTurn>)> {
+    for i in 0..q.len() {
+        let turn = if q[i].large { LargeTurn::take(&LARGE_BUSY) } else { None };
+        if turn.is_some() || !q[i].large {
+            return q.remove(i).map(|j| (j, turn));
+        }
+    }
+    None
 }
 
 pub struct Pool {
@@ -189,16 +229,17 @@ impl Pool {
         let factory: Option<IWICImagingFactory> =
             unsafe { CoCreateInstance(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER).ok() };
         loop {
-            let job = {
+            let (job, turn) = {
                 let mut q = self.queue.lock().unwrap();
                 loop {
                     if self.stopped.load(Ordering::Acquire) {
                         return;
                     }
-                    if let Some(j) = q.pop_front() {
+                    if let Some(j) = next_job(&mut q) {
                         break j;
                     }
-                    q = self.wake.wait(q).unwrap();
+                    // A large file waits for the one being decoded, maybe in another window's pool: looked at again soon.
+                    q = if q.is_empty() { self.wake.wait(q).unwrap() } else { self.wake.wait_timeout(q, std::time::Duration::from_millis(30)).unwrap().0 };
                 }
             };
             let theme = self.theme.load(Ordering::Relaxed);
@@ -223,6 +264,7 @@ impl Pool {
                 }
                 d
             });
+            drop(turn);
             match &result {
                 Ok(d) => crate::trace::mark(format!(
                     "decode done  {name} {}x{} (native {}x{})",
@@ -233,5 +275,26 @@ impl Pool {
             self.results.lock().unwrap().push(Done { key: job.key, result });
             self.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_files_decode_one_at_a_time() {
+        let job = |name: &str, large| Job { key: Key::new(Path::new(name), 0, 0), priority: Priority::Current, large };
+        let mut q: VecDeque<Job> = [job("a.psd", true), job("b.psd", true), job("c.jpg", false)].into();
+        let (a, turn) = next_job(&mut q).unwrap();
+        assert!(a.key.path.ends_with("a.psd") && turn.is_some());
+        // The other large one waits; what's behind it goes on.
+        assert!(next_job(&mut q).unwrap().0.key.path.ends_with("c.jpg"));
+        assert!(next_job(&mut q).is_none() && q.len() == 1);
+        drop(turn);
+        assert!(next_job(&mut q).unwrap().0.key.path.ends_with("b.psd"));
+        // Only pictures count, however big the file.
+        assert!(engine::large(Path::new("a.psd"), 700 << 20) && !engine::large(Path::new("a.psd"), 20 << 20));
+        assert!(!engine::large(Path::new("a.mkv"), 60 << 30));
     }
 }

@@ -75,6 +75,23 @@ pub fn low_tier_pays(path: &Path) -> bool {
     )
 }
 
+/// A picture file this big is `large`.
+const LARGE: u64 = 200 << 20;
+
+/// Whether a picture's file is so big that its decode takes gigabytes: most of these decoders hold the whole file and
+/// the picture unpacked, several times over (a 700 MB PSD took over 1 GB). They decode one at a time, and never ahead
+/// of being shown. Videos, documents and archives aren't: only a little of theirs is read.
+pub fn large(path: &Path, size: u64) -> bool {
+    use crate::format::Format::*;
+    size >= LARGE
+        && (!low_tier_pays(path) || matches!(crate::format::from_extension(path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref()), Jpeg | Gif | Webp | Heif | Raw))
+}
+
+/// `large` for a file whose size isn't at hand.
+pub fn large_file(path: &Path) -> bool {
+    large(path, u64::MAX) && std::fs::metadata(path).is_ok_and(|m| large(path, m.len()))
+}
+
 /// Whether a decode for bucket `a` is at least as big as one for `b` whatever the image's shape: its box holds
 /// `b`'s. Full resolution holds everything; anything holds the placeholder.
 pub fn holds(a: i32, b: i32) -> bool {

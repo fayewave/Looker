@@ -760,7 +760,7 @@ pub fn serve_video(r: &mut wire::R, input: &mut impl std::io::Read, event: u64) 
     // Pictures cross as shared textures; a device that can't share both of the decoder's formats decodes on the CPU.
     let dev = (has_luid != 0).then(|| device_on(LUID { LowPart: low, HighPart: high })).flatten().filter(can_share);
     let raw = dev.as_ref().map_or(std::ptr::null_mut(), |d| d.as_raw());
-    let opened = Decoder::open_here(&path, raw, flags, (video >= 0).then_some(video), (audio >= 0).then_some(audio));
+    let opened = Decoder::open_here(&path, raw, flags | crate::imaging::video::COPIED, (video >= 0).then_some(video), (audio >= 0).then_some(audio));
     let mut w = wire::answer();
     let mut dec = match opened {
         Ok((d, info)) => {
@@ -898,6 +898,21 @@ pub fn serve_video(r: &mut wire::R, input: &mut impl std::io::Read, event: u64) 
     }
     drop(watcher);
     drop(dec);
+    drop(ring);
+    if let Some(d) = &dev {
+        release(d);
+    }
+}
+
+/// Lets a closed session's surfaces go now. The device stays for the host's next session, and D3D11 only frees what
+/// was let go of when its context is next flushed: an idle host kept 3 GB of an 8K video's.
+fn release(dev: &ID3D11Device) {
+    unsafe {
+        if let Ok(ctx) = dev.GetImmediateContext() {
+            ctx.ClearState();
+            ctx.Flush();
+        }
+    }
 }
 
 /// `next`'s answer: the status, then the item.

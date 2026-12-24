@@ -832,6 +832,7 @@ enum
     LV_PASS_EAC3 = 16,
     LV_PASS_DTS = 32,
     LV_PASS_TRUEHD = 64,
+    LV_COPIED = 128, // lv_open: each GPU picture is copied out before the next is asked for, so few surfaces are held
 };
 // lv_open_streams' `audio_stream`: every audio stream at once, mixed into one (no passthrough).
 #define LV_ALL_AUDIO (-2)
@@ -1021,12 +1022,47 @@ static int gpu_decodes_av1(ID3D11Device *dev)
     return found;
 }
 
+// The most pictures an HEVC stream of this size and level may keep for reference (H.265 A.4.2, MaxDpbSize), or 16
+// when its level doesn't say.
+static int hevc_dpb(const AVCodecContext *c)
+{
+    long long size = (long long)c->coded_width * c->coded_height;
+    long long max = c->level >= 180 && c->level <= 186 ? 35651584 : c->level >= 150 && c->level <= 156 ? 8912896 : 0;
+    if (size <= 0 || size > max || size * 4 <= max)
+        return 16;
+    return size * 2 <= max ? 12 : size * 4 <= max * 3 ? 8 : 6;
+}
+
+// FFmpeg makes room for 16 reference pictures whatever the stream: at 8K 10-bit that and the spare ones came to 3 GB
+// of surfaces. HEVC says how many it can need, so its pool is made here with that many (and one over).
+static void fit_hevc_pool(AVCodecContext *c)
+{
+    int dpb = c->codec_id == AV_CODEC_ID_HEVC ? hevc_dpb(c) : 16;
+    if (dpb >= 15 || c->hw_device_ctx == NULL)
+        return;
+    AVBufferRef *ref = NULL;
+    if (avcodec_get_hw_frames_parameters(c, c->hw_device_ctx, AV_PIX_FMT_D3D11, &ref) < 0)
+        return;
+    AVHWFramesContext *f = (AVHWFramesContext *)ref->data;
+    // (+3: the working surfaces FFmpeg adds to a pool it makes itself.)
+    f->initial_pool_size += 3 - (15 - dpb);
+    if (av_hwframe_ctx_init(ref) < 0)
+    {
+        av_buffer_unref(&ref); // FFmpeg makes its own
+        return;
+    }
+    av_buffer_unref(&c->hw_frames_ctx);
+    c->hw_frames_ctx = ref;
+}
+
 static enum AVPixelFormat pick_format(AVCodecContext *c, const enum AVPixelFormat *fmts)
 {
-    (void)c;
     for (const enum AVPixelFormat *p = fmts; *p != AV_PIX_FMT_NONE; p++)
         if (*p == AV_PIX_FMT_D3D11)
+        {
+            fit_hevc_pool(c);
             return *p;
+        }
     for (const enum AVPixelFormat *p = fmts; *p != AV_PIX_FMT_NONE; p++)
     {
         const AVPixFmtDescriptor *d = av_pix_fmt_desc_get(*p);
@@ -1038,7 +1074,7 @@ static enum AVPixelFormat pick_format(AVCodecContext *c, const enum AVPixelForma
 
 // `keyframes`: only keyframes are decoded (the rest are dropped unread by the decoder), on slice threads so each
 // comes out as soon as it's decoded.
-static int open_decoder(AVStream *st, const AVCodec *codec, AVBufferRef *hw, int keyframes, AVCodecContext **out)
+static int open_decoder(AVStream *st, const AVCodec *codec, AVBufferRef *hw, int keyframes, int copied, AVCodecContext **out)
 {
     *out = NULL;
     AVCodecContext *c = avcodec_alloc_context3(codec);
@@ -1066,7 +1102,8 @@ static int open_decoder(AVStream *st, const AVCodec *codec, AVBufferRef *hw, int
         {
             c->hw_device_ctx = av_buffer_ref(hw);
             c->get_format = pick_format;
-            c->extra_hw_frames = 10; // Looker's queue and the picture on screen hold surfaces too
+            // Looker's queue and the picture on screen hold surfaces too, unless each is copied out at once.
+            c->extra_hw_frames = copied ? 3 : 10;
             c->thread_count = 1;     // frame threads and D3D11VA don't mix
         }
         r = avcodec_open2(c, codec, NULL);
@@ -1544,7 +1581,7 @@ static int mix_open(LvPlayer *p)
             continue;
         const AVCodec *c = avcodec_find_decoder(s->codecpar->codec_id);
         MixIn *m = &p->mix[p->n_mix];
-        if (c == NULL || open_decoder(s, c, NULL, 0, &m->dec) < 0)
+        if (c == NULL || open_decoder(s, c, NULL, 0, 0, &m->dec) < 0)
             continue;
         m->stream = (int)i;
         s->discard = AVDISCARD_DEFAULT;
@@ -1939,7 +1976,7 @@ EXPORT int lv_open_streams(const wchar_t *path, void *d3d11, int flags, int vide
             break;
         can_hw = (c->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) && c->device_type == AV_HWDEVICE_TYPE_D3D11VA;
     }
-    if ((r = open_decoder(vs, vc, can_hw ? hw : NULL, (flags & LV_KEYFRAMES) != 0, &p->vdec)) < 0)
+    if ((r = open_decoder(vs, vc, can_hw ? hw : NULL, (flags & LV_KEYFRAMES) != 0, (flags & LV_COPIED) != 0, &p->vdec)) < 0)
         goto fail;
     p->hw = can_hw;
     p->keyframes = (flags & LV_KEYFRAMES) != 0;
@@ -1951,7 +1988,7 @@ EXPORT int lv_open_streams(const wchar_t *path, void *d3d11, int flags, int vide
     {
         AVStream *as = fmt->streams[p->ai];
         const AVCodec *ac = avcodec_find_decoder(as->codecpar->codec_id);
-        if (ac && open_decoder(as, ac, NULL, 0, &p->adec) >= 0)
+        if (ac && open_decoder(as, ac, NULL, 0, 0, &p->adec) >= 0)
             as->discard = AVDISCARD_DEFAULT;
         else
             p->ai = -1; // plays silent rather than not at all

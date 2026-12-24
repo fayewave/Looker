@@ -533,6 +533,9 @@ pub const PASS_AC3: i32 = 8;
 pub const PASS_EAC3: i32 = 16;
 pub const PASS_DTS: i32 = 32;
 pub const PASS_TRUEHD: i32 = 64;
+/// `LV_COPIED`: each GPU picture is copied out before the next is asked for (a decode host's), so FFmpeg needs few
+/// spare surfaces.
+pub(crate) const COPIED: c_int = 128;
 
 /// Passthrough in use: which codec (`PASS_*`), and the IEC stream's rate and channel count (16-bit samples).
 #[derive(Clone, Copy, Debug, PartialEq)]

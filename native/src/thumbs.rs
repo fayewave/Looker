@@ -22,6 +22,7 @@ use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingN
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows::core::HSTRING;
 
+use crate::decode::{LARGE_THUMB_BUSY, LargeTurn};
 use crate::format::{self, Format};
 
 pub const WM_THUMBS: u32 = WM_APP + 6;
@@ -120,8 +121,20 @@ impl Pool {
                     q = self.wake.wait(q).unwrap();
                 }
             };
+            // Large files one at a time (`engine::large`): this one goes to the back while another is being read.
+            let turn = if crate::engine::large_file(&job.path) {
+                let Some(t) = LargeTurn::take(&LARGE_THUMB_BUSY) else {
+                    self.queue.lock().unwrap().push_back(job);
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                    continue;
+                };
+                Some(t)
+            } else {
+                None
+            };
             // In a decode host (decodehost.rs) unless none can be had.
             let image = crate::decodehost::thumb(&job).unwrap_or_else(|| load(wic.as_ref(), &job));
+            drop(turn);
             self.results.lock().unwrap().push(Done { job, image });
             let h = self.hwnd.load(Ordering::Acquire);
             unsafe {

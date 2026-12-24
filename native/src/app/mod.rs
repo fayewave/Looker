@@ -2227,7 +2227,7 @@ pub fn submit_launch(pool: &Pool, settings: &Settings, placement: &Placement, p:
     }
     keys.push(Key::new(p, stamp, sharp));
     for k in &keys {
-        pool.submit(crate::decode::Job { key: k.clone(), priority: crate::decode::Priority::Current });
+        pool.submit(crate::decode::Job::new(k.clone(), crate::decode::Priority::Current));
     }
     keys
 }

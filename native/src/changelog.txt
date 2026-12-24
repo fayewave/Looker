@@ -1,10 +1,11 @@
-4.0.72.0 2026-12-24
+4.0.73.0 2026-12-24
 - If you close Looker while it is copying, moving or extracting files, its window closes and the work finishes in the background.
 - Turning a photo keeps its details, such as the date taken, camera and location. Edited photos keep their location too.
 - Searching This PC also searches USB drives.
 - Large archives that take more than 30 seconds to read now open.
 - Favourites and colour tags stay with files you rename, and a tag you change in one window shows in the others.
 - If an undo fails, for example because another app has the file open, you can try it again.
+- Looker uses much less memory when you move between 4K and 8K videos, or open folders of very large photos.
 - Various bug fixes.
 
 4.0.71.0 2026-12-24
