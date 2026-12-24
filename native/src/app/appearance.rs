@@ -33,11 +33,19 @@ fn whose(viewer: bool) -> &'static str {
     if viewer { "Viewer windows" } else { "Explorer windows" }
 }
 
-/// Theme `id` as a circle `d` wide: in its list's colour (half was its accent until 4.0.88.0).
+/// Theme `id` as a circle `d` wide in its colour (`ThemeId::swatch`), with a ring only where the popup is nearly the same.
 fn theme_dot(g: &Gfx, left: f32, mid: f32, d: f32, id: ThemeId) {
-    let c = rect(g.snap(left), g.snap(mid - d / 2.0), d, d);
-    g.fill_round(c, d / 2.0, rgb(id.theme().sidebar));
-    ui::stroke(g, c, d / 2.0, crate::gfx::rgba(theme::raised().ink, 0.22));
+    const RING: f32 = 1.5;
+    let t = theme::raised();
+    let (x, y, r) = (g.snap(left) + d / 2.0, g.snap(mid - d / 2.0) + d / 2.0, d / 2.0);
+    let c = id.swatch();
+    if theme::contrast_of(c, t.popup) < 1.4 {
+        // The ring is a disc behind, solid: a see-through line over the circle's soft edge came out uneven.
+        g.fill_circle(x, y, r, rgb(theme::mix_u32(t.popup, t.ink, 0.4)));
+        g.fill_circle(x, y, r - RING, rgb(c));
+    } else {
+        g.fill_circle(x, y, r, rgb(c));
+    }
 }
 
 impl App {

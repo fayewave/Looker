@@ -115,6 +115,26 @@ impl ThemeId {
         self.own_accent().is_some()
     }
 
+    /// Its circle in Settings: its colour, much stronger than its surfaces are, so the dark ones tell apart.
+    pub fn swatch(self) -> u32 {
+        match self {
+            ThemeId::Black => 0x000000,
+            ThemeId::Dark => 0x404040,
+            ThemeId::Light => 0xFFFFFF,
+            ThemeId::Paper => 0xE3CF9F,
+            ThemeId::Darkroom => 0x6E6E6E,
+            ThemeId::Midnight => 0x24409C,
+            ThemeId::Plum => 0x8E3F9E,
+            ThemeId::Ultraviolet => 0x6A35E0,
+            ThemeId::Lagoon => 0x0E8FA8,
+            ThemeId::Slate => 0x55708C,
+            ThemeId::Mist => 0x9CCBE6,
+            ThemeId::Sage => 0x9CCB93,
+            ThemeId::Lilac => 0xC3A2F0,
+            ThemeId::Blossom => 0xF59ABB,
+        }
+    }
+
     /// Its accent's colours, for a tinted theme.
     fn own_hue(self) -> Option<Hue> {
         match self {
@@ -1021,7 +1041,7 @@ fn picked_of(t: &Theme, hover: u32) -> u32 {
 /// The least contrast of text on anything highlighted (WCAG AA): selected text, picked rows, a button that's on.
 const READS: f32 = 4.5;
 
-fn contrast_of(a: u32, b: u32) -> f32 {
+pub fn contrast_of(a: u32, b: u32) -> f32 {
     let (x, y) = (luminance(a), luminance(b));
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }

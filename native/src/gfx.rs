@@ -2470,6 +2470,15 @@ impl Gfx {
         self.paint(color, |b| shape.fill(&self.dev.dc, b));
     }
 
+    /// A circle, drawn once: `fill_round`'s second pass over the edges (`edge_pass`) squares off one this small.
+    pub fn fill_circle(&self, x: f32, y: f32, radius: f32, color: D2D1_COLOR_F) {
+        let e = D2D1_ELLIPSE { point: windows_numerics::Vector2 { X: x, Y: y }, radiusX: radius, radiusY: radius };
+        unsafe {
+            self.brush.SetColor(&color);
+            self.dev.dc.FillEllipse(&e, &self.brush);
+        }
+    }
+
     /// How far the middle of `s`'s ink is under the middle of a line of `fmt`: what to raise it by to centre what shows.
     pub fn ink_drop(&self, s: &[u16], fmt: &IDWriteTextFormat) -> f32 {
         let Some((l, _)) = self.cached_layout(s, fmt, 100.0, 100.0, DWRITE_TEXT_ALIGNMENT_LEADING, LayoutKind::Plain) else { return 0.0 };
