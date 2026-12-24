@@ -768,6 +768,7 @@ impl App {
                             | Hit::FindClear
                             | Hit::KeyFindClear
                             | Hit::FindOpen(_)
+                            | Hit::NoteFold(_)
                             | Hit::PageClose
                             | Hit::Combo(_)
                             | Hit::Toggle(_)
@@ -1228,6 +1229,7 @@ impl App {
                             Some(Hit::FindClear) => self.find_clear(),
                             Some(Hit::KeyFindClear) => self.key_find_clear(),
                             Some(Hit::FindOpen(i)) => self.find_open(i as usize),
+                            Some(Hit::NoteFold(i)) => self.note_fold(i as usize),
                             Some(Hit::ThemeChip(i)) => self.pick_theme(i as usize),
                             Some(Hit::Combo(s)) => self.open_combo(s),
                             Some(Hit::Toggle(s)) => self.toggle_setting(s),

@@ -286,17 +286,29 @@ pub(super) struct Page {
     pub(super) cards: Vec<D2D_RECT_F>,
     /// What's New's measured cards, for the width and text size they were measured at.
     notes: Option<Notes>,
+    /// The releases whose changes were opened, by version.
+    note_folds: std::collections::HashMap<&'static str, NoteFold>,
     /// Keybinds: the command (and which of its two) waiting for a key, and why the last key tried for one was no good.
     pub(super) recording: Option<(Cmd, u8)>,
     pub(super) key_note: Option<(Cmd, String)>,
 }
 
-/// What's New's layout: each release's card height and its changes' wrapped heights, measured once for a width,
-/// text size and DPI (several hundred releases: measuring them every frame would cost more than drawing).
+/// What's New's layout: each release's list height and its changes' wrapped heights, measured once for a width,
+/// text size and DPI (hundreds of changes: measuring them every frame would cost more than drawing).
 struct Notes {
     key: (f32, f32, f32, usize),
     cards: Vec<(f32, Vec<f32>)>,
 }
+
+/// A release's changes opened with Show more: how far (0..1), and its card's height as last drawn.
+struct NoteFold {
+    open: Ease<1>,
+    last_h: f32,
+}
+
+/// How much of a release's changes shows before Show more, and how long opening them takes (seconds).
+const NOTE_FOLDED: f32 = 168.0;
+const NOTE_FOLD: f32 = 0.32;
 
 impl Page {
     pub fn new(section: Section) -> Page {
@@ -327,6 +339,7 @@ impl Page {
             recording: None,
             key_note: None,
             notes: None,
+            note_folds: Default::default(),
             find: crate::ui::TextField::new(crate::textedit::TextEdit::new("")),
             find_focus: false,
             find_rect: D2D_RECT_F::default(),
@@ -872,8 +885,8 @@ impl App {
             Section::Appearance => self.page_appearance(g, rows, open),
             Section::Keybinds => self.page_keybinds(g, rows, shown, open),
             Section::FileTypes => self.page_filetypes(g, rows, shown, open),
-            Section::About => self.page_about(g, rows, open),
-            Section::WhatsNew => self.page_whats_new(g, rows, shown, usize::MAX),
+            Section::About => self.page_about(g, rows, shown, open),
+            Section::WhatsNew => self.page_whats_new(g, rows, shown, usize::MAX, open),
         }
     }
 
@@ -1479,7 +1492,7 @@ impl App {
             return false;
         }
         moving |= p.step_scroll();
-        moving |= p.kind_folds.iter().any(|e| e.moving(now));
+        moving |= p.kind_folds.iter().any(|e| e.moving(now)) || p.note_folds.values().any(|f| f.open.moving(now));
         let (open, card_ts) = (p.open, p.card_ts);
         let (w, h) = self.size_dip();
         let window = rect(0.0, 0.0, w, h);
@@ -1713,8 +1726,9 @@ impl App {
             );
             g.text(&wide(&line), &g.fonts.caption, rect(x, head.bottom + 2.0, w - 40.0, crate::gfx::tsr(18.0)), rgb(t.label), Align::Left);
         }
-        let used = rows.y + off - view.top + 16.0;
         let Some(p) = &mut self.page else { return false };
+        // (The scroll again: a What's New entry closing moves it.)
+        let used = rows.y + (p.pos / g.px()).round() * g.px() - view.top + 16.0;
         p.content_h = used;
         p.view_h = view.bottom - view.top;
         // Rows scrolled past the top or bottom fade into the card, as the explorer's sidebar's do,
@@ -2109,7 +2123,7 @@ impl App {
         rows.note(g, note);
     }
 
-    fn page_about(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
+    fn page_about(&mut self, g: &Gfx, rows: &mut Rows, view: D2D_RECT_F, open: bool) {
         // The wordmark is the head row's title (`draw_page_content`).
         self.page_updates(g, rows, open);
         // What's New's latest releases, every one a click away (it was a section of its own until the settings
@@ -2118,8 +2132,7 @@ impl App {
         if !rows.searching() {
             let head = rows.heading(g, "What's New");
             self.heading_link(g, head, "See every release", Hit::PageLink(link::WHATS_NEW), open);
-            let all = D2D_RECT_F { left: f32::MIN, top: f32::MIN, right: f32::MAX, bottom: f32::MAX };
-            self.page_whats_new(g, rows, all, ABOUT_RELEASES);
+            self.page_whats_new(g, rows, view, ABOUT_RELEASES, open);
         }
         rows.heading(g, "Help and links");
         let r = rows.button_row(g, "Support", "Questions, problems or ideas: email hello@veil.page");
@@ -2182,35 +2195,58 @@ impl App {
     }
 
     /// The newest `limit` releases' changes, one group, a band each: the version and its date on top, the changes
-    /// under it (every release on What's New, the latest few on About). Measured once (`Notes`); only the bands
+    /// under it (every release on What's New, the latest few on About). A long list shows its first `NOTE_FOLDED`,
+    /// fading out, over a Show more button that opens it. Measured once (`Notes`); only the bands
     /// inside `view` are drawn.
-    fn page_whats_new(&mut self, g: &Gfx, rows: &mut Rows, view: D2D_RECT_F, limit: usize) {
+    fn page_whats_new(&mut self, g: &Gfx, rows: &mut Rows, view: D2D_RECT_F, limit: usize, open: bool) {
         const PAD_Y: f32 = 13.0;
         const BULLET_W: f32 = 14.0;
         const CHANGE_GAP: f32 = 5.0;
+        const FADE: f32 = 64.0;
+        const BUTTON_H: f32 = 26.0;
         let t = theme::raised();
         let all = crate::changelog::releases();
         let releases = &all[..limit.min(all.len())];
         let inner = rows.w - ROW_CARD_PAD * 2.0;
         let text_w = (inner - BULLET_W).max(80.0);
         let head_h = crate::gfx::tsr(19.0);
+        let folded_h = crate::gfx::tsr(NOTE_FOLDED);
         let key = (rows.w, crate::gfx::tsr(100.0), g.dpi, releases.len());
+        let now = Instant::now();
         let Some(p) = &mut self.page else { return };
-        if p.notes.as_ref().is_none_or(|n| n.key != key) {
+        // Out of the page while it's drawn (the buttons need `self`).
+        let notes = p.notes.take().filter(|n| n.key == key).unwrap_or_else(|| {
             let cards = releases
                 .iter()
                 .map(|r| {
                     let lines: Vec<f32> = r.changes.iter().map(|c| g.measure_height_once(&wide(c), &g.fonts.caption_wrap, text_w).ceil()).collect();
-                    let h = PAD_Y * 2.0 + head_h + 4.0 + lines.iter().sum::<f32>() + CHANGE_GAP * lines.len().saturating_sub(1) as f32;
-                    (h, lines)
+                    (lines.iter().sum::<f32>() + CHANGE_GAP * lines.len().saturating_sub(1) as f32, lines)
                 })
                 .collect();
-            p.notes = Some(Notes { key, cards });
-        }
-        let Some(notes) = &p.notes else { return };
+            Notes { key, cards }
+        });
         rows.end_group();
-        for (r, (h, lines)) in releases.iter().zip(&notes.cards) {
-            let h = g.snap(*h);
+        for (i, (r, (full, lines))) in releases.iter().zip(&notes.cards).enumerate() {
+            // Not for the sake of a line or two.
+            let folds = *full > folded_h + 48.0;
+            let fold = self.page.as_ref().and_then(|p| p.note_folds.get(r.version));
+            let (v, more) = fold.map_or((0.0, true), |f| (f.open.value(now)[0], f.open.target()[0] == 0.0));
+            let list_h = if folds { folded_h + (full - folded_h) * v } else { *full };
+            let h = g.snap(PAD_Y * 2.0 + head_h + 4.0 + list_h + if folds { 6.0 + BUTTON_H - 5.0 } else { 0.0 });
+            // Closing with its top scrolled out of sight: the page scrolls back with it, so its foot (the button just
+            // pressed) and what's below stay put until its top is in view.
+            if let Some(p) = &mut self.page
+                && let Some(f) = p.note_folds.get_mut(r.version)
+            {
+                let less = f.last_h - h;
+                f.last_h = h;
+                if more && less > 0.0 && rows.y < view.top {
+                    let by = g.snap(less.min(view.top - rows.y)).min(p.pos);
+                    p.pos -= by;
+                    p.target = (p.target - by).max(0.0);
+                    rows.y += by;
+                }
+            }
             if rows.y + h < view.top || rows.y > view.bottom {
                 // Out of sight: its band isn't drawn, and the next one drawn starts its own (out of sight too).
                 rows.end_group();
@@ -2222,16 +2258,51 @@ impl App {
             let top = card.top + PAD_Y;
             g.text(&wide(r.version), &g.fonts.body, rect(x, top, inner * 0.5, head_h), rgb(t.text), Align::Left);
             g.text(&wide(&r.date), &g.fonts.caption, rect(x + inner * 0.5, top, inner * 0.5, head_h), rgb(t.label), Align::Right);
-            let mut ly = top + head_h + 4.0;
+            let list = rect(x, top + head_h + 4.0, inner, list_h);
+            // Cut short: the last of it fades out, less so as the end comes into sight.
+            let cut = folds && *full - list_h > 0.5;
+            if cut {
+                g.push_vfade_layer(list, 0.0, FADE.min(full - list_h));
+            }
+            let mut ly = list.top;
             for (c, lh) in r.changes.iter().zip(lines) {
-                if ly + lh >= view.top && ly <= view.bottom {
+                if ly + lh >= view.top && ly <= view.bottom.min(list.bottom) {
                     g.text(&[0x2022], &g.fonts.caption_wrap, rect(x + 2.0, ly, BULLET_W, *lh), rgb(t.label), Align::Left);
                     g.text(&wide(c), &g.fonts.caption_wrap, rect(x + BULLET_W, ly, text_w, *lh), rgb(t.text), Align::Left);
                 }
                 ly += lh + CHANGE_GAP;
             }
+            if cut {
+                g.pop_layer();
+            }
+            if folds {
+                let label = wide(if more { "Show more" } else { "Show less" });
+                let lw = g.measure(&label, &g.fonts.body).ceil();
+                let b = rect(g.snap(x - 10.0), g.snap(list.bottom + 6.0), lw + 40.0, BUTTON_H);
+                let id = Hit::NoteFold(i as u8);
+                if open {
+                    self.hits.add(id, b);
+                }
+                let st = self.state(id, open);
+                let fg = ui::button_frame(g, b, ui::Kind::Subtle, &st);
+                g.text(&label, &g.fonts.body, D2D_RECT_F { left: b.left + 10.0, ..b }, fg, Align::Left);
+                g.text(&[if more { 0xE70D } else { 0xE70E }], &g.fonts.small_icons, D2D_RECT_F { left: b.right - 27.0, right: b.right - 7.0, ..b }, fg, Align::Center);
+            }
         }
         rows.end_group();
+        if let Some(p) = &mut self.page {
+            p.notes = Some(notes);
+        }
+    }
+
+    /// Show more or Show less on a release's changes.
+    pub(super) fn note_fold(&mut self, i: usize) {
+        let Some(r) = crate::changelog::releases().get(i) else { return };
+        let Some(p) = &mut self.page else { return };
+        let f = p.note_folds.entry(r.version).or_insert_with(|| NoteFold { open: Ease::at([0.0]).over(NOTE_FOLD), last_h: 0.0 });
+        let to = 1.0 - f.open.target()[0];
+        f.open.set([to], Instant::now());
+        self.invalidate();
     }
 
     /// The text size: VEIL Transient's stepper, − 12 px +, half a px a step (2026-12-23; a percentage before).

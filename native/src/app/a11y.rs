@@ -548,7 +548,7 @@ impl App {
                     _ => Info::button(format!("{}: back to {}", cmd.label(), keys::list(cmd.default_keys().into_iter().flatten()))),
                 }
             }
-            Hit::FindOpen(_) => Info::button(inside()),
+            Hit::FindOpen(_) | Hit::NoteFold(_) => Info::button(inside()),
             Hit::FilterPopForget(_) => Info::button("Remove from search history"),
             Hit::PageMapPage(i) => Info::button(format!("Page {}", i + 1)),
             Hit::PageLink(_) | Hit::PickerDone | Hit::PickerCancel | Hit::HomeFile | Hit::HomeFolder | Hit::RecentClear | Hit::DefaultHint | Hit::GetExtension | Hit::ArchiveBack | Hit::ArchiveForward | Hit::ArchiveUp | Hit::ArchiveExtractAll | Hit::ArchiveExtractTo | Hit::ArchiveCancel | Hit::AudioClear | Hit::RipCancel | Hit::ExtractCancel | Hit::PasteCancel | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::PathClear | Hit::ExplorerFilterClear | Hit::DialogFieldClear => {

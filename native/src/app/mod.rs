@@ -294,6 +294,8 @@ enum Hit {
     FindBox,
     FindClear,
     FindOpen(u8),
+    /// Show more / Show less on a release in What's New.
+    NoteFold(u8),
     PageClose,
     PageThumb,
     /// A settings row's card (the nth drawn): only for its hover highlight, under the row's own controls.
