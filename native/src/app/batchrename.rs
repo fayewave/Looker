@@ -477,9 +477,9 @@ impl App {
             self.record_step(super::explorer_ops::Step::RenameMany(pairs), origin);
         }
         match failed.first() {
-            Some((p, why)) if n == 0 => self.show_toast(format!("Couldn't rename {}: {why}", file_name(p)), false),
-            Some(_) => self.show_toast(format!("{msg} ({} couldn't be)", failed.len()), false),
-            None => self.show_toast(msg, false),
+            Some((p, why)) if n == 0 => self.show_tab_toast(format!("Couldn't rename {}: {why}", file_name(p)), false),
+            Some(_) => self.show_tab_toast(format!("{msg} ({} couldn't be)", failed.len()), false),
+            None => self.show_tab_toast(msg, false),
         }
         self.explorer_refresh();
         self.explorer_tags_changed();

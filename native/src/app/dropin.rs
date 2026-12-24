@@ -385,9 +385,9 @@ impl App {
         let n = w.made.len();
         let items = if n == 1 { crate::explorer::folder_name(&w.made[0]) } else { format!("{n} items") };
         match w.failed.first() {
-            Some((name, why)) if n == 0 => self.show_toast(format!("Couldn't copy {name}: {why}"), false),
-            Some(_) => self.show_toast(format!("Copied {items} to {} ({} couldn't)", crate::explorer::folder_name(&w.dest), w.failed.len()), false),
-            None if n > 0 => self.show_toast(format!("Copied {items} to {}", crate::explorer::folder_name(&w.dest)), false),
+            Some((name, why)) if n == 0 => self.show_tab_toast(format!("Couldn't copy {name}: {why}"), false),
+            Some(_) => self.show_tab_toast(format!("Copied {items} to {} ({} couldn't)", crate::explorer::folder_name(&w.dest), w.failed.len()), false),
+            None if n > 0 => self.show_tab_toast(format!("Copied {items} to {}", crate::explorer::folder_name(&w.dest)), false),
             None => {}
         }
         self.explorer_refresh();

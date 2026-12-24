@@ -151,6 +151,7 @@ F811	tabler:cloud-download	l	A file being downloaded from the cloud
 F81D	glasses	l	The Inspector
 F81E	tabler:cloud-off	l	A cloud item the sync app leaves alone
 F81F	circle-alert	l	A cloud item with a sync problem
+F820	circle	l	A cloud item whose status is being read
 svg	image	l	The welcome's
 svg	film	l
 svg	sun	l

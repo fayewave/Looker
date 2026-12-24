@@ -258,6 +258,7 @@ pub(super) fn draw_sync_status(g: &Gfx, r: D2D_RECT_F, s: crate::syncstatus::Sta
         Status::Online => (0xE753, blue),
         Status::Local => (0xE930, green),
         Status::Excluded => (0xF81E, t.placeholder),
+        Status::Loading => (0xF820, t.placeholder),
         Status::Kept => {
             let (cx, cy) = (g.snap((r.left + r.right) / 2.0), g.snap((r.top + r.bottom) / 2.0));
             g.fill_round(rect(cx - 6.5, cy - 6.5, 13.0, 13.0), 6.5, gfx::rgba(green, alpha));
@@ -665,6 +666,7 @@ impl App {
         moving |= gliding;
         let body = self.beside_band(D2D_RECT_F { top, ..main });
         self.explorer.grid = None;
+        self.explorer.toast_room = Some((body, body.right));
         g.push_clip(body);
         moving |= self.draw_files_zooming(g, body);
         if !self.view_only {
@@ -699,6 +701,28 @@ impl App {
         2.0 * BAR_PAD + Self::inspector_button_w(g, body) + 2.0 + INSPECTOR_ARROW_W
     }
 
+    /// A floating bar at the files' bottom right starts at `x`: this pane's toasts keep clear of it.
+    fn toast_beside(&mut self, x: f32) {
+        if let Some((_, right)) = &mut self.explorer.toast_room {
+            *right = right.min(x);
+        }
+    }
+
+    /// Where a toast `w` wide about pane `key`'s tab goes: the middle of its files' bottom (not the sidebar or the
+    /// Inspector), in the floating bars' row, or above them where it would touch them. Its middle and top.
+    pub(super) fn tab_toast_at(&self, key: u64, w: f32) -> Option<(f32, f32)> {
+        if !self.explorer_shown() || self.view_only || self.page_open() {
+            return None;
+        }
+        let e = if self.explorer.pane_key() == key { &self.explorer } else { &*self.dual.as_ref()?.parked.iter().find(|p| p.ex.pane_key() == key)?.ex };
+        let (body, bars) = e.toast_room?;
+        let mid = (body.left + body.right) / 2.0;
+        let row = body.bottom - BAR_MARGIN - BAR_H;
+        let clear = mid + w / 2.0 + BAR_MARGIN <= bars;
+        let top = if clear { row + (BAR_H - ui::Toast::H) / 2.0 } else { row - BAR_MARGIN - ui::Toast::H };
+        Some((mid, top.max(body.top)))
+    }
+
     /// The Inspector's button, and the arrow that picks its side: a floating bar of their own at the files' bottom right,
     /// beside the counts' (`draw_footer`).
     fn draw_inspector_bar(&mut self, g: &Gfx, body: D2D_RECT_F) {
@@ -708,6 +732,7 @@ impl App {
             return;
         }
         self.floating_bar(g, bar);
+        self.toast_beside(bar.left);
         let y = bar.top + BAR_PAD;
         // Lit while it shows for this pane.
         let shown = !self.preview_closed() && self.band_under_drawing_pane();
@@ -1888,6 +1913,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
             return;
         }
         self.floating_bar(g, cbar);
+        self.toast_beside(cbar.left);
         let sr = rect(cbar.left + COUNT_PAD, y + BAR_PAD, (cbar.right - cbar.left - 2.0 * COUNT_PAD).max(0.0), FILTER_H);
         // Each part: an icon, then its text, right-aligned in its bar.
         let mut x = (sr.right - total).max(sr.left);

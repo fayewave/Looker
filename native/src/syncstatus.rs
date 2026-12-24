@@ -42,6 +42,8 @@ pub enum Status {
     Kept,
     /// The sync app leaves it alone.
     Excluded,
+    /// Not read yet: a grey ring holds the icon's place.
+    Loading,
 }
 
 impl Status {
@@ -70,6 +72,7 @@ impl Status {
             Status::Local => "Available on this device",
             Status::Kept => "Always available on this device",
             Status::Excluded => "Not synced",
+            Status::Loading => "Checking sync status",
         }
     }
 }
@@ -170,12 +173,12 @@ fn shared() -> &'static (Mutex<Shared>, Condvar) {
     })
 }
 
-/// What's known of an item now; `cloud`: its attributes already say it's online only.
+/// What's known of an item now (`Loading` until it's read); `cloud`: its attributes already say it's online only.
 pub fn of(p: &Path, cloud: bool) -> Option<Status> {
     let s = shared().0.lock().ok()?;
     match with_norm(p, |k| s.known.get(k).copied()) {
         Some(known) => known,
-        None => cloud.then_some(Status::Online),
+        None => Some(if cloud { Status::Online } else { Status::Loading }),
     }
 }
 

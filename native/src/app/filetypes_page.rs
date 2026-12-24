@@ -74,14 +74,14 @@ impl App {
     pub(super) fn open_in_app(&mut self, path: &Path, app: &Program) {
         match shellverbs::open_in(self.hwnd, path, app) {
             Ok(()) => {}
-            Err(shellverbs::Failed::Other(e)) => self.show_toast(e, false),
+            Err(shellverbs::Failed::Other(e)) => self.show_tab_toast(e, false),
             Err(shellverbs::Failed::Gone) => {
                 let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
                 if let Some(slot) = self.settings.open_with.source(&ext) {
                     self.settings.open_with.set(slot, Opener::Windows);
                     settings::save(&self.settings);
                 }
-                self.show_toast(format!("{} isn't installed any more, so this opened with Windows' default app", app.name), false);
+                self.show_tab_toast(format!("{} isn't installed any more, so this opened with Windows' default app", app.name), false);
                 shellverbs::open_default(self.hwnd, path);
             }
         }

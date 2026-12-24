@@ -492,7 +492,7 @@ impl App {
     pub(super) fn column_all_this(&mut self, i: usize) {
         let w = self.column_w(i);
         self.set_column_widths(w);
-        self.show_toast("Every column this width", false);
+        self.show_tab_toast("Every column this width", false);
     }
 
     /// Column `i` back to the view's width.
@@ -507,7 +507,7 @@ impl App {
     /// Every column back to the default width (and the view with it).
     pub(super) fn column_reset_all(&mut self) {
         self.set_column_widths(explorer::COLUMN_W);
-        self.show_toast("Columns back to the default width", false);
+        self.show_tab_toast("Columns back to the default width", false);
     }
 
     fn set_column_widths(&mut self, w: f32) {

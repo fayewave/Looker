@@ -2060,6 +2060,10 @@ impl App {
                     at = ((bar.left + bar.right) / 2.0, (bar.top - 10.0 - ui::Toast::H).max(floor));
                 }
             }
+            // About a tab: over its files.
+            if let Some(spot) = t.pane.and_then(|k| self.tab_toast_at(k, t.width(g))) {
+                at = spot;
+            }
             match t.phase() {
                 ui::ToastPhase::Fading(a) => {
                     t.draw(g, at.0, at.1, w, a);

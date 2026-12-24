@@ -1455,6 +1455,8 @@ pub struct Toast {
     pub seek: bool,
     /// About the Inspector: at its top middle, not the window's.
     pub inspector: bool,
+    /// About a tab: the pane it's in, at the bottom middle of its files.
+    pub pane: Option<u64>,
 }
 
 /// How long a video toast takes to fade in.
@@ -1479,7 +1481,7 @@ impl Toast {
         // every fade out 0.3 s).
         let hold_ms = if quick { 500.0 } else { TOAST_HOLD_MS };
         // Every toast at the top middle of the preview, as the video's are.
-        Toast { text, start: Instant::now(), from, hold_ms, fade_out_ms: TOAST_OUT_MS, top: true, seek: false, inspector: false }
+        Toast { text, start: Instant::now(), from, hold_ms, fade_out_ms: TOAST_OUT_MS, top: true, seek: false, inspector: false, pane: None }
     }
 
     /// The same, shown fully for `hold_ms` at the top middle (the video's readouts: 2026-11-10, and up top).
@@ -1524,12 +1526,16 @@ impl Toast {
     /// How tall it draws.
     pub const H: f32 = 38.0;
 
+    pub fn width(&self, g: &Gfx) -> f32 {
+        (g.measure(&wide(&self.text), &g.fonts.body_large) + 36.0).ceil()
+    }
+
     /// Centred on `cx` with its top at `top` (moved in where it would run past the window's sides, `across` wide), in larger text, fading in as it settles from a touch larger: no slide.
     pub fn draw(&self, g: &Gfx, cx: f32, top: f32, across: f32, opacity: f32) {
         // Filled with the accent and set in its on-accent text, as an accent button.
         let t = theme::t();
         let font = &g.fonts.body_large;
-        let (w, h) = ((g.measure(&wide(&self.text), font) + 36.0).ceil(), Self::H);
+        let (w, h) = (self.width(g), Self::H);
         // Moving into place as it comes in, not as it goes.
         let coming = self.start.elapsed().as_secs_f32() * 1000.0 < self.fade_in_ms();
         let left = (cx - w / 2.0).min(across - w - 8.0).max(8.0);

@@ -323,7 +323,7 @@ impl App {
             // (No permission, gone, offline: it stays closed.)
             e.open.remove(&explorer::norm(dir));
             e.turn = Some(Turn::new(explorer::norm(dir), true));
-            self.show_toast(why, false);
+            self.show_tab_toast(why, false);
             self.invalidate();
             return;
         }

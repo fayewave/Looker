@@ -1,3 +1,7 @@
+4.0.64.0 2026-12-24
+- While Looker checks whether a cloud file is on this PC, a grey circle shows where its status icon will appear.
+- Messages about a tab, such as "Tab refreshed", appear at the bottom of that tab's file list.
+
 4.0.63.0 2026-12-24
 - Folders synced by Dropbox, OneDrive and similar apps no longer add the Status column automatically. The status icons stay beside the names, and you can still add the column by right-clicking a column heading.
 

@@ -77,6 +77,16 @@ impl App {
         self.invalidate();
     }
 
+    /// One about the tab showing (a refresh, a sort, its files copied...): at the bottom middle of its files, in the pane
+    /// it's in (`tab_toast_at`).
+    pub(super) fn show_tab_toast(&mut self, text: impl Into<String>, quick: bool) {
+        self.show_toast(text, quick);
+        let key = self.explorer.pane_key();
+        if let Some(t) = &mut self.toast {
+            t.pane = Some(key);
+        }
+    }
+
     /// A video readout (volume, speed, frame step, loop): held as long as a normal toast (`TOAST_HOLD_MS`), at the
     /// top middle of the preview.
     pub(super) fn show_video_toast(&mut self, text: impl Into<String>) {
@@ -180,7 +190,7 @@ impl App {
 
     pub(super) fn copy_path_of(&mut self, path: &Path) {
         if clipboard::set_text(self.hwnd, &path.to_string_lossy()) {
-            self.show_toast("Copied path", false);
+            self.show_tab_toast("Copied path", false);
         }
     }
 
@@ -216,7 +226,7 @@ impl App {
 
     pub(super) fn open_with(&mut self, index: usize, paths: &[PathBuf]) {
         if let Err(e) = crate::shellverbs::open_with(index, paths) {
-            self.show_toast(e, false);
+            self.show_tab_toast(e, false);
         }
     }
 
@@ -226,14 +236,14 @@ impl App {
 
     pub(super) fn share(&mut self, paths: Vec<PathBuf>) {
         if let Err(e) = crate::shellverbs::share(self.hwnd, paths) {
-            self.show_toast(e, false);
+            self.show_tab_toast(e, false);
         }
     }
 
     /// Print: Windows' print dialog (print.rs) for photos and PDFs; the pages are decoded as it asks for them.
     pub(super) fn print(&mut self, paths: Vec<PathBuf>) {
         if let Err(e) = crate::print::print(self.hwnd, paths) {
-            self.show_toast(e, false);
+            self.show_tab_toast(e, false);
         }
     }
 
@@ -311,7 +321,7 @@ impl App {
                 self.invalidate();
             }
             Ok(_) => {}
-            Err(e) => self.show_toast(e, false),
+            Err(e) => self.show_tab_toast(e, false),
         }
     }
 

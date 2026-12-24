@@ -177,10 +177,10 @@ impl App {
                 if failed > 0 {
                     msg.push_str(&format!(", {failed} couldn't be written"));
                 }
-                self.show_toast(msg, false);
+                self.show_tab_toast(msg, false);
             }
-            Err(e) if e == "cancelled" => self.show_toast("Extraction cancelled", false),
-            Err(e) => self.show_toast(format!("Couldn't extract: {e}"), false),
+            Err(e) if e == "cancelled" => self.show_tab_toast("Extraction cancelled", false),
+            Err(e) => self.show_tab_toast(format!("Couldn't extract: {e}"), false),
         }
         self.invalidate();
     }
@@ -228,15 +228,15 @@ impl App {
         }
         match result {
             Ok(n) => {
-                self.show_toast(format!("Compressed {n} file{} into \u{201c}{}\u{201d}", if n == 1 { "" } else { "s" }, file_name(&dest)), false);
+                self.show_tab_toast(format!("Compressed {n} file{} into \u{201c}{}\u{201d}", if n == 1 { "" } else { "s" }, file_name(&dest)), false);
                 // Picked with its name ready to type once it's listed, as a new folder is.
                 if self.explorer.folder().is_some_and(|f| dest.parent().is_some_and(|p| crate::explorer::same_path(p, &f))) {
                     self.explorer.pending_rename = Some(dest);
                 }
                 self.explorer_refresh();
             }
-            Err(e) if e == "cancelled" => self.show_toast("Compressing cancelled", false),
-            Err(e) => self.show_toast(format!("Couldn't compress: {e}"), false),
+            Err(e) if e == "cancelled" => self.show_tab_toast("Compressing cancelled", false),
+            Err(e) => self.show_tab_toast(format!("Couldn't compress: {e}"), false),
         }
         self.invalidate();
     }
@@ -324,7 +324,7 @@ impl App {
             (n, f) => format!("Converted {n} pictures to {}, {f} couldn't be read", target.label()),
         };
         let msg = if cancelled { format!("Converting stopped. {msg}") } else { msg };
-        self.show_toast(msg, false);
+        self.show_tab_toast(msg, false);
         // One picture written into the folder showing: picked once it's listed.
         if let [one] = written.as_slice() {
             if self.explorer.folder().is_some_and(|f| one.parent().is_some_and(|p| crate::explorer::same_path(p, &f))) {

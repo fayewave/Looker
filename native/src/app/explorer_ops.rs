@@ -125,9 +125,9 @@ impl App {
             self.record(step, t.origin);
         }
         match t.failed.first() {
-            Some((p, why)) if n == 0 => self.show_toast(format!("Couldn't {verb} {}: {why}", explorer::folder_name(p)), false),
-            Some(_) => self.show_toast(format!("{msg} ({} couldn't)", t.failed.len()), false),
-            None if !msg.is_empty() => self.show_toast(msg, false),
+            Some((p, why)) if n == 0 => self.show_tab_toast(format!("Couldn't {verb} {}: {why}", explorer::folder_name(p)), false),
+            Some(_) => self.show_tab_toast(format!("{msg} ({} couldn't)", t.failed.len()), false),
+            None if !msg.is_empty() => self.show_tab_toast(msg, false),
             None => {}
         }
         self.explorer_refresh();
@@ -141,7 +141,7 @@ impl App {
     pub(super) fn explorer_clip(&mut self, cut: bool) {
         // Recycled items leave the bin by Restore (their files there have the bin's own names).
         if self.explorer.place == Some(Place::RecycleBin) {
-            self.show_toast("Restore items to use them again", false);
+            self.show_tab_toast("Restore items to use them again", false);
             return;
         }
         let paths = self.explorer.targets();
@@ -156,20 +156,20 @@ impl App {
         match set {
             Some(seq) => {
                 self.explorer.cut = cut.then(|| (paths.iter().map(|p| explorer::norm(p)).collect(), seq));
-                self.show_toast(format!("{} {}", if cut { "Cut" } else { "Copied" }, items(paths.len())), false);
+                self.show_tab_toast(format!("{} {}", if cut { "Cut" } else { "Copied" }, items(paths.len())), false);
             }
-            None => self.show_toast("Couldn't use the clipboard", false),
+            None => self.show_tab_toast("Couldn't use the clipboard", false),
         }
     }
 
     /// Ctrl+V: the clipboard's files into the folder showing (or `into`): a copy copies, a cut moves.
     pub(super) fn explorer_paste(&mut self, into: Option<PathBuf>) {
         let Some(dest) = into.or_else(|| self.write_dest()) else {
-            self.show_toast("Open a folder to paste into", false);
+            self.show_tab_toast("Open a folder to paste into", false);
             return;
         };
         let Some((paths, cut)) = clipboard::get_files(self.hwnd) else {
-            self.show_toast("No files on the clipboard", false);
+            self.show_tab_toast("No files on the clipboard", false);
             return;
         };
         self.explorer_transfer(paths, dest, !cut);
@@ -214,14 +214,14 @@ impl App {
         match undo {
             Some((pairs, origin, true)) => {
                 self.record(Step::Shortcuts(pairs), origin);
-                self.show_toast("Undo", false);
+                self.show_tab_toast("Undo", false);
             }
             Some((pairs, origin, false)) => {
                 self.record(Step::Copy(pairs), origin);
-                self.show_toast("Undo", false);
+                self.show_tab_toast("Undo", false);
             }
-            None if gone > 0 => self.show_toast(format!("Deleted {}", items(gone)), false),
-            None => self.show_toast("Couldn't delete", false),
+            None if gone > 0 => self.show_tab_toast(format!("Deleted {}", items(gone)), false),
+            None => self.show_tab_toast("Couldn't delete", false),
         }
         self.explorer_refresh();
     }
@@ -231,7 +231,7 @@ impl App {
     /// Ctrl+Shift+N: "New folder" in the folder showing, its name ready to type once it's listed.
     pub(super) fn explorer_new_folder(&mut self) {
         let Some(dir) = self.write_dest() else {
-            self.show_toast("Open a folder to make one in", false);
+            self.show_tab_toast("Open a folder to make one in", false);
             return;
         };
         fileops::spawn(self.hwnd, false, move || Done::NewFolder { path: fileops::new_folder(&dir), origin: Origin::User, file: false });
@@ -240,7 +240,7 @@ impl App {
     /// The command row's New ▸ Text document: "New Text Document.txt" in the folder showing, its name ready to type.
     pub(super) fn explorer_new_text_file(&mut self) {
         let Some(dir) = self.write_dest() else {
-            self.show_toast("Open a folder to make one in", false);
+            self.show_tab_toast("Open a folder to make one in", false);
             return;
         };
         fileops::spawn(self.hwnd, false, move || Done::NewFolder { path: fileops::new_text_file(&dir), origin: Origin::User, file: true });
@@ -271,7 +271,7 @@ impl App {
             5 => {
                 let files = self.explorer.files_among(&self.explorer.targets());
                 if files.is_empty() {
-                    self.show_toast("Pick files to share", false);
+                    self.show_tab_toast("Pick files to share", false);
                 } else {
                     self.share(files);
                 }
@@ -362,12 +362,12 @@ impl App {
                     self.record(Step::Rename(from, to), origin);
                 }
                 if origin != Origin::User {
-                    self.show_toast(if origin == Origin::Undo { "Undo" } else { "Redo" }, false);
+                    self.show_tab_toast(if origin == Origin::Undo { "Undo" } else { "Redo" }, false);
                 }
                 self.explorer_refresh();
                 self.explorer_tags_changed();
             }
-            Err(e) => self.show_toast(e, false),
+            Err(e) => self.show_tab_toast(e, false),
         }
     }
 
@@ -385,7 +385,7 @@ impl App {
             return;
         }
         let on = self.explorer.tags.toggle_favourite(&paths);
-        self.show_toast(if on { "Added to favourites" } else { "Removed from favourites" }, false);
+        self.show_tab_toast(if on { "Added to favourites" } else { "Removed from favourites" }, false);
         self.explorer_tags_changed();
     }
 
@@ -409,14 +409,14 @@ impl App {
     pub(super) fn explorer_undo(&mut self) {
         match self.explorer.undo.pop() {
             Some(s) => self.replay(s, Origin::Undo),
-            None => self.show_toast("Nothing to undo", false),
+            None => self.show_tab_toast("Nothing to undo", false),
         }
     }
 
     pub(super) fn explorer_redo(&mut self) {
         match self.explorer.redo.pop() {
             Some(s) => self.replay(s, Origin::Redo),
-            None => self.show_toast("Nothing to redo", false),
+            None => self.show_tab_toast("Nothing to redo", false),
         }
     }
 
@@ -489,20 +489,20 @@ impl App {
                 }
                 match origin {
                     Origin::User => self.explorer.pending_rename = Some(p),
-                    Origin::Redo => self.show_toast(if file { "Made the file again" } else { "Made the folder again" }, false),
+                    Origin::Redo => self.show_tab_toast(if file { "Made the file again" } else { "Made the folder again" }, false),
                     Origin::Undo => {}
                 }
                 self.explorer_refresh();
             }
-            Done::NewFolder { path: Err(e), .. } => self.show_toast(e, false),
+            Done::NewFolder { path: Err(e), .. } => self.show_tab_toast(e, false),
             Done::FolderRemoved { path, ok, origin, file } => {
                 if ok {
                     self.record(Step::NewFolder(path, file), origin);
-                    self.show_toast(if file { "Removed the new file" } else { "Removed the new folder" }, false);
+                    self.show_tab_toast(if file { "Removed the new file" } else { "Removed the new folder" }, false);
                 } else if file {
-                    self.show_toast("The file isn't empty any more, so it stays", false);
+                    self.show_tab_toast("The file isn't empty any more, so it stays", false);
                 } else {
-                    self.show_toast("The folder isn't empty any more, so it stays", false);
+                    self.show_tab_toast("The folder isn't empty any more, so it stays", false);
                 }
                 self.explorer_refresh();
             }
@@ -1058,7 +1058,7 @@ impl App {
         let Some(f) = folder.or_else(|| self.bookmarkable()) else { return };
         let on = self.settings.toggle_bookmark(&f);
         settings::save(&self.settings);
-        self.show_toast(if on { "Bookmarked" } else { "Bookmark removed" }, false);
+        self.show_tab_toast(if on { "Bookmarked" } else { "Bookmark removed" }, false);
     }
 
     /// What the place showing is bookmarked as: its folder, or the Recycle Bin's `BIN_TARGET`.

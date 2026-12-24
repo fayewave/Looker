@@ -234,7 +234,7 @@ impl App {
         self.store_view();
         self.explorer.resort(self.explorer.look.sort, self.explorer.look.group);
         self.columns_refresh();
-        self.show_toast(format!("Sort: {} {}", self.sort_name(c), if descending { "\u{2193}" } else { "\u{2191}" }), false);
+        self.show_tab_toast(format!("Sort: {} {}", self.sort_name(c), if descending { "\u{2193}" } else { "\u{2191}" }), false);
         self.invalidate();
     }
 

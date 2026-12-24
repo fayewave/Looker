@@ -863,6 +863,8 @@ pub(super) struct Explorer {
     /// The list's visible area as last drawn (above the floating bar): a drag over it drops into the folder showing,
     /// and it's what lights up then, as VEIL Transient's list does.
     pub(super) drop_area: Option<D2D_RECT_F>,
+    /// The files' area as last drawn, and where the floating bars at its bottom right start (`tab_toast_at`).
+    pub(super) toast_room: Option<(D2D_RECT_F, f32)>,
     /// A grid view's shape this frame (`explorer_grid.rs`); None in Details and the columns.
     pub(super) grid: Option<super::explorer_grid::Grid>,
     /// Where the sidebar ends this frame, while the explorer shows: the title bar's "Looker" sits in the sidebar's
@@ -1086,6 +1088,7 @@ impl Explorer {
             grouped: None,
             shut_groups: HashSet::new(),
             drop_area: None,
+            toast_room: None,
             grid: None,
             title_right: None,
             side_edge: None,
@@ -2713,7 +2716,7 @@ impl App {
             crate::folder::SortField::Created => "Date created",
             crate::folder::SortField::Size => "Size",
         };
-        self.show_toast(format!("Sort: {field} {}", if sort.descending { "\u{2193}" } else { "\u{2191}" }), false);
+        self.show_tab_toast(format!("Sort: {field} {}", if sort.descending { "\u{2193}" } else { "\u{2191}" }), false);
     }
 
     fn relist(&mut self) {
@@ -2745,7 +2748,7 @@ impl App {
                 }
             }
             Ok(false) => {}
-            Err(why) => self.show_toast(format!("Couldn't sign in: {why}"), false),
+            Err(why) => self.show_tab_toast(format!("Couldn't sign in: {why}"), false),
         }
     }
 
@@ -2779,7 +2782,7 @@ impl App {
                 // The next picture comes off the device ahead of ← / → (`device_step`).
                 self.device_prefetch(1);
             }
-            Err(why) => self.show_toast(format!("Couldn't copy it from the device: {why}"), false),
+            Err(why) => self.show_tab_toast(format!("Couldn't copy it from the device: {why}"), false),
         }
     }
 
@@ -2854,11 +2857,11 @@ impl App {
 
     pub(super) fn on_bin_done(&mut self, what: &'static str, result: Result<(), String>) {
         match (what, result) {
-            ("restore", Ok(())) => self.show_toast("Restored", false),
-            ("delete", Ok(())) => self.show_toast("Deleted for good", false),
-            ("empty", Ok(())) => self.show_toast("Emptied the Recycle Bin", false),
+            ("restore", Ok(())) => self.show_tab_toast("Restored", false),
+            ("delete", Ok(())) => self.show_tab_toast("Deleted for good", false),
+            ("empty", Ok(())) => self.show_tab_toast("Emptied the Recycle Bin", false),
             (_, Ok(())) => {}
-            (_, Err(why)) => self.show_toast(format!("Couldn't {what}: {why}"), false),
+            (_, Err(why)) => self.show_tab_toast(format!("Couldn't {what}: {why}"), false),
         }
         self.explorer_refresh();
     }
@@ -2882,7 +2885,7 @@ impl App {
             return;
         }
         if crate::search::Query::parse(&q).is_empty() {
-            self.show_toast("Type part of a name, ext:jpg or kind:picture to search for", false);
+            self.show_tab_toast("Type part of a name, ext:jpg or kind:picture to search for", false);
             return;
         }
         self.explorer_go(Place::Search(Box::new(root), q.clone()), true);
@@ -3028,7 +3031,7 @@ impl App {
         }
         settings::save(&self.settings);
         self.readopt_view(&place);
-        self.show_toast(
+        self.show_tab_toast(
             match scope {
                 Some(explorer::Scope::Folder) => "View kept for this folder",
                 Some(_) => "View kept for this folder and its subfolders",
@@ -3094,7 +3097,7 @@ impl App {
         if let Some(place) = self.view_place() {
             self.readopt_view(&place);
         }
-        self.show_toast("All folders now use this view", false);
+        self.show_tab_toast("All folders now use this view", false);
         self.invalidate();
     }
 
@@ -3143,7 +3146,7 @@ impl App {
             let name = r.name.clone();
             let cached = dir.join(&name).exists();
             if !cached {
-                self.show_toast(format!("Copying {name} from the device\u{2026}"), false);
+                self.show_tab_toast(format!("Copying {name} from the device\u{2026}"), false);
             }
             crate::fileops::spawn(self.hwnd, false, move || {
                 crate::fileops::Done::Fetched(crate::shellplace::fetch(&parsing, &name, &dir).map(|p| (PathBuf::from(parsing), p)))
@@ -3562,7 +3565,7 @@ impl App {
         }
         self.explorer.filter.edit.clear();
         self.explorer_filter_changed();
-        self.show_toast("Filter cleared", false);
+        self.show_tab_toast("Filter cleared", false);
     }
 
     /// Looker View's toolbar Filter: the same menu under its button, the file list open or not.
@@ -4148,7 +4151,7 @@ impl App {
         let text = self.explorer.path_edit.as_ref().map(|p| p.field.edit.text()).unwrap_or_default();
         let base = self.typed_base();
         let Some(target) = crate::address::resolve(&text, base.as_deref()) else {
-            return self.show_toast(&format!("Couldn't find \u{201c}{}\u{201d}", text.trim()), false);
+            return self.show_tab_toast(&format!("Couldn't find \u{201c}{}\u{201d}", text.trim()), false);
         };
         match target {
             Target::Path(p) if explorer::is_server(&p) => {
@@ -4171,7 +4174,7 @@ impl App {
             Target::Link(url) => {
                 self.close_popup();
                 if !super::page::shell_open(&url) {
-                    self.show_toast(&format!("No app could open \u{201c}{url}\u{201d}"), false);
+                    self.show_tab_toast(&format!("No app could open \u{201c}{url}\u{201d}"), false);
                 }
             }
             Target::Run(program, args) => {
@@ -6628,14 +6631,14 @@ impl App {
             self.record_step(super::explorer_ops::Step::Shortcuts(made), origin);
         }
         if origin == Origin::Redo && failed.is_empty() {
-            self.show_toast("Redo", false);
+            self.show_tab_toast("Redo", false);
             self.explorer_refresh();
             return;
         }
         match failed.first() {
-            Some((p, why)) if n == 0 => self.show_toast(format!("Couldn't make a shortcut to {}: {why}", explorer::folder_name(p)), false),
-            Some(_) => self.show_toast(format!("Made {what} in {} ({} couldn't)", explorer::folder_name(&dest), failed.len()), false),
-            None if n > 0 => self.show_toast(format!("Made {what} in {}", explorer::folder_name(&dest)), false),
+            Some((p, why)) if n == 0 => self.show_tab_toast(format!("Couldn't make a shortcut to {}: {why}", explorer::folder_name(p)), false),
+            Some(_) => self.show_tab_toast(format!("Made {what} in {} ({} couldn't)", explorer::folder_name(&dest), failed.len()), false),
+            None if n > 0 => self.show_tab_toast(format!("Made {what} in {}", explorer::folder_name(&dest)), false),
             None => {}
         }
         self.explorer_refresh();
@@ -7134,7 +7137,7 @@ fn sort_key(r: &Row, c: ColKind, m: Option<&Meta>) -> SortKey {
         ColKind::Path => text(r.shown_parent().map(|p| p.to_string_lossy().into_owned())),
         ColKind::Modified => SortKey::Num(r.stamp as f64),
         ColKind::Created => SortKey::Num(r.created as f64),
-        ColKind::Status => crate::syncstatus::of(&r.path, r.cloud).map_or(SortKey::None, |s| SortKey::Num(s as u8 as f64)),
+        ColKind::Status => crate::syncstatus::of(&r.path, r.cloud).filter(|s| *s != crate::syncstatus::Status::Loading).map_or(SortKey::None, |s| SortKey::Num(s as u8 as f64)),
         ColKind::Taken => m.and_then(|m| m.taken).map_or(SortKey::None, |t| {
             SortKey::Num(((((t.year as u64 * 13 + t.month as u64) * 32 + t.day as u64) * 24 + t.hour as u64) * 60 + t.minute as u64) as f64 * 60.0 + t.second as f64)
         }),
@@ -7209,6 +7212,7 @@ pub(super) fn swap_pane(a: &mut Explorer, b: &mut Explorer) {
     std::mem::swap(&mut a.grouped, &mut b.grouped);
     std::mem::swap(&mut a.shut_groups, &mut b.shut_groups);
     std::mem::swap(&mut a.drop_area, &mut b.drop_area);
+    std::mem::swap(&mut a.toast_room, &mut b.toast_room);
     std::mem::swap(&mut a.grid, &mut b.grid);
     std::mem::swap(&mut a.zoom_fade, &mut b.zoom_fade);
     std::mem::swap(&mut a.zoom_anchor, &mut b.zoom_anchor);
