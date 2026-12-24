@@ -43,7 +43,8 @@ pub struct Image {
 
 pub enum Done {
     Rotated { path: PathBuf, ok: bool },
-    Recycled { path: PathBuf, ok: bool },
+    /// `bin`: its file in the Recycle Bin (None when it was deleted for good), for undo.
+    Recycled { path: PathBuf, ok: bool, bin: Option<PathBuf> },
     Wallpaper { ok: bool },
     Renamed { from: PathBuf, to: Result<PathBuf, String> },
     /// The decode for "Copy image" (None when the file couldn't be decoded: the file still goes on the
@@ -54,9 +55,12 @@ pub enum Done {
     RenamedItem { from: PathBuf, to: Result<PathBuf, String>, want: Option<PathBuf>, origin: Origin },
     /// The explorer's moves and copies (drag and drop, paste), and their undos.
     Transferred(Transfer),
-    /// The explorer's delete of a selection: each path and whether it went. `undo`: these were what a copy (or
+    /// The explorer's delete of a selection: each path, whether it went and its file in the Recycle Bin. `undo`: these were what a copy (or
     /// shortcuts, `true`) made, recycled to undo it (their pairs, to redo).
-    RecycledMany { paths: Vec<(PathBuf, bool)>, undo: Option<(Vec<(PathBuf, PathBuf)>, Origin, bool)> },
+    /// `origin`: the user's delete, or a redo's.
+    RecycledMany { paths: Vec<(PathBuf, bool, Option<PathBuf>)>, undo: Option<(Vec<(PathBuf, PathBuf)>, Origin, bool)>, origin: Origin },
+    /// A delete undone: the items back in place, those still in the bin (each path and its file there), and why.
+    Undeleted { back: Vec<(PathBuf, PathBuf)>, left: Vec<(PathBuf, PathBuf)>, why: Option<String> },
     /// "New folder", and its undo (`removed`).
     /// A new folder, or (`file`) a new empty file (the command row's New ▸ Text document).
     NewFolder { path: Result<PathBuf, String>, want: Option<PathBuf>, origin: Origin, file: bool },
@@ -258,6 +262,12 @@ pub fn rename_many(all: &[(PathBuf, PathBuf)]) -> (Vec<(PathBuf, PathBuf)>, Vec<
 /// Moves the file to the Recycle Bin. A file that can't be recycled (a network share) is not deleted
 /// silently: the shell asks first (`FOF_WANTNUKEWARNING`), with the window as the owner.
 pub fn recycle(path: &Path, owner: isize) -> bool {
+    recycle_to(path, owner).0
+}
+
+/// `recycle`, and the item's file in the bin (None when Windows deleted it for good, after asking).
+pub fn recycle_to(path: &Path, owner: isize) -> (bool, Option<PathBuf>) {
+    let gone = Arc::new(Mutex::new(Vec::new()));
     let r = (|| -> windows::core::Result<bool> {
         unsafe {
             let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
@@ -266,18 +276,42 @@ pub fn recycle(path: &Path, owner: isize) -> bool {
             ))?;
             let _ = op.SetOwnerWindow(HWND(owner as _));
             let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None)?;
-            op.DeleteItem(&item, None)?;
+            let sink: IFileOperationProgressSink = Sink { done: gone.clone(), deletes: true }.into();
+            op.DeleteItem(&item, &sink)?;
             op.PerformOperations()?;
             Ok(!op.GetAnyOperationsAborted()?.as_bool())
         }
     })();
     match r {
-        Ok(done) => done && !path.exists(),
+        Ok(done) => {
+            let ok = done && !path.exists();
+            let bin = gone.lock().ok().and_then(|g: std::sync::MutexGuard<Vec<Finished>>| g.iter().find(|f| f.hr.is_ok() && crate::explorer::same_path(&f.from, path)).and_then(|f| f.to.clone()));
+            (ok, bin.filter(|_| ok))
+        }
         Err(e) => {
             crate::trace::mark(format!("recycle failed: {}", err(e)));
-            false
+            (false, None)
         }
     }
+}
+
+/// Undoes deletes: each `(path, its file in the bin)` back where it was. What came back, what's still in the bin with
+/// its place free (so it can be tried again), and why anything didn't. On an STA thread.
+pub fn undelete(pairs: Vec<(PathBuf, PathBuf)>, owner: isize) -> Done {
+    let there = |p: &Path| std::fs::symlink_metadata(p).is_ok();
+    // One with something else in its place by now stays in the bin: Windows would ask to replace it.
+    let (blocked, free): (Vec<_>, Vec<_>) = pairs.into_iter().partition(|(p, _)| there(p));
+    let files: Vec<PathBuf> = free.iter().map(|(_, b)| b.clone()).filter(|b| there(b)).collect();
+    let mut why = if files.is_empty() { None } else { crate::shellplace::restore(&files, owner).err() };
+    let (back, left): (Vec<_>, Vec<_>) = free.into_iter().partition(|(p, _)| there(p));
+    if why.is_none() {
+        if let Some((p, _)) = blocked.first() {
+            why = Some(taken(p));
+        } else if !left.is_empty() {
+            why = Some("it isn't in the Recycle Bin any more".into());
+        }
+    }
+    Done::Undeleted { back, left: left.into_iter().filter(|(_, b)| there(b)).collect(), why }
 }
 
 // --- Rename -----------------------------------------------------------------------------------------
@@ -356,7 +390,7 @@ fn new_folder_shell(dir: &Path) -> Result<PathBuf, String> {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
             op.SetOperationFlags(FILEOPERATION_FLAGS(FOF_NO_UI.0 | FOF_RENAMEONCOLLISION.0))?;
-            let sink: IFileOperationProgressSink = Sink { done: done.clone() }.into();
+            let sink: IFileOperationProgressSink = Sink { done: done.clone(), deletes: false }.into();
             let cookie = op.Advise(&sink)?;
             let folder: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(dir.as_os_str()), None)?;
             op.NewItem(&folder, 0x10, &HSTRING::from("New folder"), PCWSTR::null(), None)?;
@@ -435,6 +469,8 @@ struct Finished {
 #[implement(IFileOperationProgressSink)]
 struct Sink {
     done: Arc<Mutex<Vec<Finished>>>,
+    /// Deletes are noted too, with the item's file in the bin (not a move's between drives, which end in one).
+    deletes: bool,
 }
 
 fn item_path(item: Option<&IShellItem>) -> Option<PathBuf> {
@@ -487,7 +523,10 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
     fn PreDeleteItem(&self, _: u32, _: Ref<IShellItem>) -> windows::core::Result<()> {
         Ok(())
     }
-    fn PostDeleteItem(&self, _: u32, _: Ref<IShellItem>, _: HRESULT, _: Ref<IShellItem>) -> windows::core::Result<()> {
+    fn PostDeleteItem(&self, _: u32, item: Ref<IShellItem>, hr: HRESULT, made: Ref<IShellItem>) -> windows::core::Result<()> {
+        if self.deletes {
+            self.note(item, hr, made);
+        }
         Ok(())
     }
     fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> windows::core::Result<()> {
@@ -532,7 +571,7 @@ fn perform(jobs: &[Job], copy: bool, owner: Option<isize>) -> windows::core::Res
         if let Some(h) = owner {
             let _ = op.SetOwnerWindow(HWND(h as _));
         }
-        let sink: IFileOperationProgressSink = Sink { done: done.clone() }.into();
+        let sink: IFileOperationProgressSink = Sink { done: done.clone(), deletes: false }.into();
         let cookie = op.Advise(&sink)?;
         let mut queued = 0;
         for (from, dir, name) in jobs {
@@ -1217,6 +1256,33 @@ pub(crate) mod tests {
         // Something gone since: a failure, not a panic.
         let t = transfer(&[src.join("missing.txt")], &dest, true, Origin::User, None);
         assert!(t.pairs.is_empty() && t.failed.len() == 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Deletes scratch files of its own and undoes it: they come back whole, and one whose name is taken by then stays in
+    /// the bin (then is deleted there). Run: `cargo test --profile fast -- --ignored undoes_a_delete`.
+    #[test]
+    #[ignore]
+    fn undoes_a_delete() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        }
+        let root = std::env::temp_dir().join(format!("looker-undelete-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("looker-test-F").join("in")).unwrap();
+        let (a, f, c) = (root.join("looker-test-a.txt"), root.join("looker-test-F"), root.join("looker-test-c.txt"));
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(f.join("in").join("x.txt"), b"x").unwrap();
+        std::fs::write(&c, b"old").unwrap();
+        let pairs: Vec<_> = [&a, &f, &c].into_iter().map(|p| { let (ok, bin) = recycle_to(p, 0); assert!(ok && !p.exists()); (p.clone(), bin.expect("its file in the bin")) }).collect();
+        assert!(pairs.iter().all(|(_, b)| b.exists()), "{pairs:?}");
+        std::fs::write(&c, b"new").unwrap();
+        let Done::Undeleted { back, left, why } = undelete(pairs.clone(), 0) else { panic!() };
+        assert_eq!(back.len(), 2, "{why:?}");
+        assert!(left.is_empty() && why.is_some());
+        assert_eq!(std::fs::read(&a).unwrap(), b"a");
+        assert_eq!(std::fs::read(f.join("in").join("x.txt")).unwrap(), b"x");
+        assert_eq!(std::fs::read(&c).unwrap(), b"new");
+        crate::shellplace::delete_forever(std::slice::from_ref(&pairs[2].1), 0).unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }
 

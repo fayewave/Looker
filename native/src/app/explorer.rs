@@ -972,6 +972,8 @@ pub(super) struct Explorer {
     /// Undo and redo for file operations (explorer_ops.rs).
     pub(super) undo: Vec<super::explorer_ops::Step>,
     pub(super) redo: Vec<super::explorer_ops::Step>,
+    /// Counts every change to those two: a toast's Undo is for the step it was shown with.
+    pub(super) undo_at: u64,
     /// Column view's columns (explorer_columns.rs); empty while the list shows.
     pub(super) cols: super::explorer_columns::Columns,
     /// Its folder changed on disk and is due to list again (`TIMER_EXPLORER`; per pane, app/panes.rs): when the first
@@ -1144,6 +1146,7 @@ impl Explorer {
             side_cache: None,
             undo: Vec::new(),
             redo: Vec::new(),
+            undo_at: 0,
             cols: Default::default(),
             change_due: None,
         }
@@ -6639,6 +6642,7 @@ impl App {
         match failed.first() {
             Some((p, why)) if n == 0 => self.show_tab_toast(format!("Couldn't make a shortcut to {}: {why}", explorer::folder_name(p)), false),
             Some(_) => self.show_tab_toast(format!("Made {what} in {} ({} couldn't)", explorer::folder_name(&dest), failed.len()), false),
+            None if n > 0 && origin == Origin::User => self.show_undo_toast(format!("Made {what} in {}", explorer::folder_name(&dest))),
             None if n > 0 => self.show_tab_toast(format!("Made {what} in {}", explorer::folder_name(&dest)), false),
             None => {}
         }

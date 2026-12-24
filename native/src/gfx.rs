@@ -2468,6 +2468,22 @@ impl Gfx {
         self.paint(color, |b| shape.fill(&self.dev.dc, b));
     }
 
+    /// Squares off the bottom corners of `r`, filled rounded before: only the slivers its curves left out.
+    pub fn square_bottom(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F) {
+        let Ok(factory) = (unsafe { self.dev.dc.GetFactory() }) else { return };
+        for right in [false, true] {
+            if let Ok(p) = crate::squircle::outside_bottom(&factory, &r, radius, 1.0, right) {
+                self.paint(color, |b| unsafe { self.dev.dc.FillGeometry(&p, b, None) });
+            }
+        }
+    }
+
+    /// How far the middle of `s`'s ink is under the middle of a line of `fmt`: what to raise it by to centre what shows.
+    pub fn ink_drop(&self, s: &[u16], fmt: &IDWriteTextFormat) -> f32 {
+        let Some((l, _)) = self.cached_layout(s, fmt, 100.0, 100.0, DWRITE_TEXT_ALIGNMENT_LEADING, LayoutKind::Plain) else { return 0.0 };
+        unsafe { l.GetOverhangMetrics() }.map_or(0.0, |o| (o.bottom - o.top) / 2.0)
+    }
+
     /// A line `width` wide just inside `r`'s rounded edge. Its corners are concentric with the fill's
     /// (`radius` less half the width along the inset centre line): at the full radius the line's corners came out
     /// squarer than the fill's, which showed past them in a faint rim on each diagonal.
@@ -3277,10 +3293,10 @@ impl Gfx {
         self.push_posed(k, 1.0, 0.0, -DROP * (1.0 - k));
     }
 
-    /// A toast coming in by `k`: it fades in sliding up a little into place. Pair with `pop_fade`.
-    pub fn push_rise(&self, k: f32) {
-        const RISE: f32 = 12.0;
-        self.push_posed(k, 1.0, 0.0, RISE * (1.0 - k));
+    /// Draws what follows scaled about (ox, oy) and `dy` lower, with no layer (a toast, which fades its colours itself: in
+    /// a layer `frost` can't blur). Pair with `pop_fade`.
+    pub fn push_moved(&self, scale: f32, ox: f32, oy: f32, dy: f32) {
+        self.push_posed(1.0, scale, ox * (1.0 - scale), oy * (1.0 - scale) + dy);
     }
 
     fn push_posed(&self, opacity: f32, scale: f32, tx: f32, ty: f32) {

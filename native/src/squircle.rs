@@ -97,6 +97,27 @@ pub fn path(factory: &ID2D1Factory, r: &D2D_RECT_F, radius: f32) -> Result<ID2D1
     }
 }
 
+/// What `path` leaves out of `r`'s bottom left corner (or its right one), and `over` more past the curve so no trace of its
+/// edge shows: filled, the corner is square. Nothing further in is touched, so what's drawn there stays.
+pub fn outside_bottom(factory: &ID2D1Factory, r: &D2D_RECT_F, radius: f32, over: f32, right: bool) -> Result<ID2D1PathGeometry> {
+    let (radius, k) = fit(r, radius);
+    let c = corner(radius, k);
+    let e = c[0].0 + over;
+    let x = |v: f32| if right { r.right - v } else { r.left + v };
+    unsafe {
+        let geo = factory.CreatePathGeometry()?;
+        let sink = geo.Open()?;
+        sink.BeginFigure(at(x(e), r.bottom - over), D2D1_FIGURE_BEGIN_FILLED);
+        add(&sink, &c, |a, b| (x(a + over), r.bottom - b - over));
+        sink.AddLine(at(x(0.0), r.bottom - e));
+        sink.AddLine(at(x(0.0), r.bottom));
+        sink.AddLine(at(x(e), r.bottom));
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink.Close()?;
+        Ok(geo)
+    }
+}
+
 /// A box with this app's corners, ready to fill or stroke: Direct2D's own rounded rectangle where they're round (or too
 /// small to tell), a path where they're continuous. A path costs a microsecond more, made and drawn: no need to keep it.
 pub enum Shape {

@@ -484,6 +484,7 @@ impl App {
         match failed.first() {
             Some((p, why)) if n == 0 => self.show_tab_toast(format!("Couldn't rename {}: {why}", file_name(p)), false),
             Some(_) => self.show_tab_toast(format!("{msg} ({} couldn't be)", failed.len()), false),
+            None if n > 0 && origin == Origin::User => self.show_undo_toast(msg),
             None => self.show_tab_toast(msg, false),
         }
         self.explorer_refresh();

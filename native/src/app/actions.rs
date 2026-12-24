@@ -87,6 +87,15 @@ impl App {
         }
     }
 
+    /// `show_tab_toast` about something just put on the undo list: with a button that undoes it.
+    pub(super) fn show_undo_toast(&mut self, text: impl Into<String>) {
+        self.show_tab_toast(text, false);
+        let at = self.explorer.undo_at;
+        if let Some(t) = &mut self.toast {
+            t.with_undo(at);
+        }
+    }
+
     /// A video readout (volume, speed, frame step, loop): held as long as a normal toast (`TOAST_HOLD_MS`), at the
     /// top middle of the preview.
     pub(super) fn show_video_toast(&mut self, text: impl Into<String>) {
@@ -707,8 +716,8 @@ impl App {
     pub(super) fn recycle_now(&mut self, path: PathBuf) {
         let owner = self.hwnd.0 as isize;
         fileops::spawn(self.hwnd, true, move || {
-            let ok = fileops::recycle(&path, owner);
-            Done::Recycled { path, ok }
+            let (ok, bin) = fileops::recycle_to(&path, owner);
+            Done::Recycled { path, ok, bin }
         });
     }
 
@@ -799,8 +808,11 @@ impl App {
             Done::Rotated { path, ok } => self.on_rotated(path, ok),
             Done::MetaWritten { results } => self.on_meta_written(results),
             Done::Edited { path, out, copy } => self.on_edited(path, out, copy),
-            Done::Recycled { path, ok } => {
-                self.on_recycled(path, ok);
+            Done::Recycled { path, ok, bin } => {
+                self.on_recycled(path.clone(), ok);
+                if ok {
+                    self.deleted(vec![(path, bin)], fileops::Origin::User);
+                }
                 // The list shows it gone at once, as after deleting several (`on_recycled_many`): left to the
                 // folder watcher, places without one (search results, collections, This PC) kept the row.
                 if ok {

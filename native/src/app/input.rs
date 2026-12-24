@@ -826,6 +826,7 @@ impl App {
                             | Hit::InspectorSide
                             | Hit::ExplorerCommand(_)
                             | Hit::TitleLogo
+                            | Hit::ToastUndo
                             | Hit::SideSettings
                             | Hit::ColHeader(_)
                             | Hit::ExplorerFilterClear
@@ -1156,6 +1157,7 @@ impl App {
                             Some(Hit::InspectorSide) => self.inspector_side_menu(r.unwrap_or_default()),
                             Some(Hit::ExplorerCommand(i)) => self.explorer_command(i, r.unwrap_or_default()),
                             Some(Hit::TitleLogo) => self.logo_menu(r.unwrap_or_default()),
+                            Some(Hit::ToastUndo) => self.explorer_undo(),
                             Some(Hit::SideSettings) => self.run_action(menus::Action::OpenSettings),
                             Some(Hit::RailIcon(s)) => self.rail_click(s),
                             Some(Hit::CrumbPopupRow(i)) => self.popup_pick(i),

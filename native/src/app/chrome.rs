@@ -2033,6 +2033,16 @@ impl App {
         // A tab dragged: its drop targets and itself, over the Inspectors too (app/panes.rs).
         moving |= self.draw_tab_drop(g);
         moving |= self.draw_drag_label(g);
+        // Its Undo works until something else goes on the undo list, and it stays while the pointer is on it.
+        let undo = self.toast.as_ref().and_then(|t| t.undo).map(|at| {
+            let live = at == self.explorer.undo_at;
+            (live, self.state(Hit::ToastUndo, live))
+        });
+        if self.hover == Some(Hit::ToastUndo)
+            && let Some(t) = &mut self.toast
+        {
+            t.hold();
+        }
         if let Some(t) = &self.toast {
             // Top middle of the whole window, in the toolbar's row (fullscreen: 16 in from the top); a player's
             // readout centred just above its seek bar.
@@ -2063,12 +2073,18 @@ impl App {
                 at = spot;
             }
             match t.phase() {
-                ui::ToastPhase::Fading(a) => {
-                    t.draw(g, at.0, at.1, w, a);
+                ui::ToastPhase::Moving => {
+                    let b = t.draw(g, at.0, at.1, w, undo.as_ref().map(|u| &u.1));
+                    if let (Some(b), Some((true, _)), false) = (b, &undo, t.leaving()) {
+                        self.hits.add(Hit::ToastUndo, b);
+                    }
                     moving = true;
                 }
                 ui::ToastPhase::Holding(ms) => {
-                    t.draw(g, at.0, at.1, w, 1.0);
+                    let b = t.draw(g, at.0, at.1, w, undo.as_ref().map(|u| &u.1));
+                    if let (Some(b), Some((true, _))) = (b, &undo) {
+                        self.hits.add(Hit::ToastUndo, b);
+                    }
                     unsafe {
                         SetTimer(Some(self.hwnd), TIMER_TOAST, ms, None);
                     }

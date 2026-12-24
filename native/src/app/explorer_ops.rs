@@ -28,6 +28,8 @@ pub(super) enum Step {
     RenameMany(Vec<(PathBuf, PathBuf)>),
     /// Shortcuts made (Alt-drag, a right-drag's menu): each target and its `.lnk`.
     Shortcuts(Vec<(PathBuf, PathBuf)>),
+    /// Sent to the Recycle Bin: where each was and its file in the bin.
+    Delete(Vec<(PathBuf, PathBuf)>),
 }
 
 impl Step {
@@ -40,6 +42,7 @@ impl Step {
             Step::NewFolder(_, true) => "new file",
             Step::Rename(..) | Step::RenameMany(_) => "rename",
             Step::Shortcuts(_) => "shortcuts",
+            Step::Delete(_) => "delete",
         }
     }
 }
@@ -68,6 +71,7 @@ impl App {
 
     fn record(&mut self, step: Step, origin: Origin) {
         let e = &mut self.explorer;
+        e.undo_at += 1;
         match origin {
             Origin::User => {
                 e.undo.push(step);
@@ -80,6 +84,7 @@ impl App {
 
     /// An undo or redo that failed goes back where it was, to be tried again.
     pub(super) fn put_back(&mut self, step: Step, origin: Origin) {
+        self.explorer.undo_at += 1;
         match origin {
             Origin::User => {}
             Origin::Undo => self.explorer.undo.push(step),
@@ -141,6 +146,7 @@ impl App {
         match t.failed.first() {
             Some((p, why)) if n == 0 => self.show_tab_toast(format!("Couldn't {verb} {}: {why}", explorer::folder_name(p)), false),
             Some(_) => self.show_tab_toast(format!("{msg} ({} couldn't)", t.failed.len()), false),
+            None if n > 0 && t.origin == Origin::User => self.show_undo_toast(msg),
             None if !msg.is_empty() => self.show_tab_toast(msg, false),
             None => {}
         }
@@ -211,19 +217,55 @@ impl App {
     }
 
     pub(super) fn recycle_many(&mut self, paths: Vec<PathBuf>, undo: Option<(Vec<(PathBuf, PathBuf)>, Origin, bool)>) {
+        self.recycle_as(paths, undo, Origin::User);
+    }
+
+    fn recycle_as(&mut self, paths: Vec<PathBuf>, undo: Option<(Vec<(PathBuf, PathBuf)>, Origin, bool)>, origin: Origin) {
         let owner = self.hwnd.0 as isize;
         fileops::spawn(self.hwnd, true, move || {
-            let paths = paths.into_iter().map(|p| { let ok = fileops::recycle(&p, owner); (p, ok) }).collect();
-            Done::RecycledMany { paths, undo }
+            let paths = paths.into_iter().map(|p| { let (ok, bin) = fileops::recycle_to(&p, owner); (p, ok, bin) }).collect();
+            Done::RecycledMany { paths, undo, origin }
         });
     }
 
-    fn on_recycled_many(&mut self, paths: Vec<(PathBuf, bool)>, undo: Option<(Vec<(PathBuf, PathBuf)>, Origin, bool)>) {
-        let gone = paths.iter().filter(|(_, ok)| *ok).count();
-        for (p, ok) in paths {
-            if ok {
-                self.on_recycled(p, true);
-            }
+    /// Deleted (or deleted again, `origin` a redo): on the undo list, and said. Not one Windows deleted for good.
+    pub(super) fn deleted(&mut self, gone: Vec<(PathBuf, Option<PathBuf>)>, origin: Origin) {
+        let n = gone.len();
+        let pairs: Vec<(PathBuf, PathBuf)> = gone.into_iter().filter_map(|(p, bin)| Some((p, bin?))).collect();
+        let all = pairs.len() == n;
+        if !pairs.is_empty() {
+            self.record(Step::Delete(pairs), origin);
+        }
+        match origin {
+            Origin::Redo => self.show_tab_toast("Redo", false),
+            _ if all => self.show_undo_toast(format!("Deleted {}", items(n))),
+            _ => self.show_tab_toast(format!("Deleted {}", items(n)), false),
+        }
+    }
+
+    /// A delete undone.
+    fn on_undeleted(&mut self, back: Vec<(PathBuf, PathBuf)>, left: Vec<(PathBuf, PathBuf)>, why: Option<String>) {
+        let n = back.len();
+        if !back.is_empty() {
+            self.explorer.selected = back.iter().map(|(p, _)| explorer::norm(p)).collect();
+            self.explorer.cursor = back.first().map(|(p, _)| p.clone());
+            self.record(Step::Delete(back), Origin::Undo);
+        }
+        if !left.is_empty() {
+            self.put_back(Step::Delete(left), Origin::Undo);
+        }
+        match why {
+            None => self.show_tab_toast("Undo", false),
+            Some(why) if n == 0 => self.show_tab_toast(format!("Couldn't restore: {why}"), false),
+            Some(why) => self.show_tab_toast(format!("Restored {}, but couldn't restore the rest: {why}", items(n)), false),
+        }
+        self.explorer_refresh();
+    }
+
+    fn on_recycled_many(&mut self, paths: Vec<(PathBuf, bool, Option<PathBuf>)>, undo: Option<(Vec<(PathBuf, PathBuf)>, Origin, bool)>, origin: Origin) {
+        let gone: Vec<(PathBuf, Option<PathBuf>)> = paths.into_iter().filter(|(_, ok, _)| *ok).map(|(p, _, bin)| (p, bin)).collect();
+        for (p, _) in &gone {
+            self.on_recycled(p.clone(), true);
         }
         match undo {
             Some((pairs, origin, links)) => {
@@ -239,7 +281,7 @@ impl App {
                 }
                 self.show_tab_toast(if n == 0 { "Undo".to_string() } else { format!("Couldn't delete {}", items(n)) }, false);
             }
-            None if gone > 0 => self.show_tab_toast(format!("Deleted {}", items(gone)), false),
+            None if !gone.is_empty() => self.deleted(gone, origin),
             None => self.show_tab_toast("Couldn't delete", false),
         }
         self.explorer_refresh();
@@ -433,6 +475,7 @@ impl App {
     // --- Undo and redo ------------------------------------------------------------------------------
 
     pub(super) fn explorer_undo(&mut self) {
+        self.explorer.undo_at += 1;
         match self.explorer.undo.pop() {
             Some(s) => self.replay(s, Origin::Undo),
             None => self.show_tab_toast("Nothing to undo", false),
@@ -440,6 +483,7 @@ impl App {
     }
 
     pub(super) fn explorer_redo(&mut self) {
+        self.explorer.undo_at += 1;
         match self.explorer.redo.pop() {
             Some(s) => self.replay(s, Origin::Redo),
             None => self.show_tab_toast("Nothing to redo", false),
@@ -468,6 +512,11 @@ impl App {
                 let targets = pairs.into_iter().map(|(t, _)| t).collect();
                 self.make_shortcuts(targets, dest, origin);
             }
+            Step::Delete(pairs) if origin == Origin::Undo => {
+                let owner = self.hwnd.0 as isize;
+                fileops::spawn(self.hwnd, true, move || fileops::undelete(pairs, owner));
+            }
+            Step::Delete(pairs) => self.recycle_as(pairs.into_iter().map(|(p, _)| p).collect(), None, origin),
             Step::NewFolder(p, file) if origin == Origin::Undo => {
                 fileops::spawn(self.hwnd, false, move || {
                     let ok = if file { fileops::remove_empty_file(&p) } else { fileops::remove_empty_folder(&p) };
@@ -508,7 +557,8 @@ impl App {
         match done {
             Done::Transferred(t) => self.on_transferred(t),
             Done::RenamedItem { from, to, want, origin } => self.on_renamed_item(from, to, want, origin),
-            Done::RecycledMany { paths, undo } => self.on_recycled_many(paths, undo),
+            Done::RecycledMany { paths, undo, origin } => self.on_recycled_many(paths, undo, origin),
+            Done::Undeleted { back, left, why } => self.on_undeleted(back, left, why),
             Done::NewFolder { path: Ok(p), origin, file, .. } => {
                 if !fileops::is_shell_name(&p) {
                     self.record(Step::NewFolder(p.clone(), file), origin);

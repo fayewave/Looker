@@ -1440,113 +1440,329 @@ impl TextField {
 
 // --- Toasts ------------------------------------------------------------------------------------------
 
-/// The OSD toast: a pill that fades in sliding up a little, holds, and fades out where it is. Showing again
-/// while one is up replaces the text and restarts the hold from the current opacity, so a burst (wheel zoom)
-/// reads as one steady pill.
+/// The OSD toast (2026-12-24, their pick of four mockups; it was an accent pill): a frosted pill with an icon for what
+/// happened, and an Undo button where it can be undone. It rises into place with a slight settle, its icon popping in
+/// just after, holds, and sinks away. Showing another while one is up eases the pill to the new width and slides the new
+/// text in, and restarts the hold. A player's readouts (volume, speed...) only fade in, and change in place.
 pub struct Toast {
     pub text: String,
+    glyph: Option<u16>,
+    /// Something failed: its icon is red.
+    bad: bool,
     start: Instant,
+    /// How shown it was when this one took over from another.
     from: f32,
+    /// The pill's width then, when it was in sight and said something else.
+    from_w: Option<f32>,
+    /// Its width as last drawn.
+    drawn_w: std::cell::Cell<f32>,
     hold_ms: f32,
-    fade_out_ms: f32,
     /// A player's readout (volume, speed, loop...): over the seek bar, not at the top of the window.
     pub seek: bool,
     /// About the Inspector: at its top middle, not the window's.
     pub inspector: bool,
     /// About a tab: the pane it's in, at the bottom middle of its files.
     pub pane: Option<u64>,
+    /// It has an Undo button, for the undo list as it was then (`Explorer::undo_at`).
+    pub undo: Option<u64>,
 }
 
-/// How long a video toast takes to fade in.
+/// How long a video toast takes to fade in, and the others to rise.
 const VIDEO_TOAST_IN_MS: f32 = 120.0;
-/// How long a toast (and a video readout) is shown fully, and how long any toast takes to fade out.
+const TOAST_IN_MS: f32 = 280.0;
+/// The icon's pop: when it starts and how long it takes. Another toast's text over the last one's: the same time.
+const TOAST_ICON_AT_MS: f32 = 70.0;
+const TOAST_ICON_MS: f32 = 300.0;
+const TOAST_SWAP_MS: f32 = 250.0;
+/// How long a toast (and a video readout) is shown fully, one that can be undone, and how long any takes to go.
 pub const TOAST_HOLD_MS: f32 = 1500.0;
-const TOAST_OUT_MS: f32 = 300.0;
+const TOAST_UNDO_HOLD_MS: f32 = 4000.0;
+const TOAST_OUT_MS: f32 = 200.0;
+/// How far a toast rises as it comes and sinks as it goes.
+const TOAST_RISE: f32 = 16.0;
+const TOAST_SINK: f32 = 8.0;
+
+const TOAST_PAD: f32 = 14.0;
+const TOAST_ICON: f32 = 16.0;
+const TOAST_ICON_GAP: f32 = 9.0;
+/// The Undo button: its height, the room either side of its word, and before it.
+const TOAST_UNDO_H: f32 = 26.0;
+const TOAST_UNDO_PAD: f32 = 10.0;
+const TOAST_UNDO_GAP: f32 = 14.0;
 
 pub enum ToastPhase {
-    /// Moving: draw at this opacity and keep redrawing.
-    Fading(f32),
+    /// Moving: draw it and keep redrawing.
+    Moving,
     /// Fully shown; nothing changes for this many ms.
     Holding(u32),
     Done,
+}
+
+/// Ease-out that goes a little past its end and settles back.
+fn settle(t: f32) -> f32 {
+    const PAST: f32 = 1.2;
+    let u = t.clamp(0.0, 1.0) - 1.0;
+    1.0 + (PAST + 1.0) * u * u * u + PAST * u * u
+}
+
+/// A toast's icon by what it says, and whether it's bad news. None: a player's readout with no icon of its own.
+fn toast_icon(text: &str, seek: bool) -> (Option<u16>, bool) {
+    let low = text.to_lowercase();
+    if ["couldn't", "can't", "no app could"].iter().any(|w| low.contains(w)) {
+        return (Some(0xE7BA), true);
+    }
+    let starts: [(&[&str], u16); 22] = [
+        (&["volume"], 0xE995),
+        (&["muted"], 0xE74F),
+        (&["loop"], 0xE8EE),
+        (&["subtitle"], 0xE7F0),
+        (&["next frame"], 0xF80B),
+        (&["previous frame"], 0xF80C),
+        (&["cut "], 0xE8C6),
+        (&["copied", "copying", "edits copied"], 0xE8C8),
+        (&["moved"], 0xE8DE),
+        (&["renamed"], 0xE8AC),
+        (&["deleted", "emptied", "removed the new", "discarded"], 0xE74D),
+        (&["undo", "restored"], 0xE7A7),
+        (&["redo"], 0xE7A6),
+        (&["sort:"], 0xE8CB),
+        (&["filter cleared"], 0xE71C),
+        (&["tab refreshed", "reloaded"], 0xE72C),
+        (&["added to favourites", "removed from favourites"], 0xE734),
+        (&["bookmark"], 0xE718),
+        (&["saving", "saved", "preset saved", "rotation saved", "subtitle style saved"], 0xE74E),
+        (&["compressed", "extracted"], 0xF012),
+        (&["playing", "slideshow"], 0xE768),
+        (&["paused"], 0xE769),
+    ];
+    if let Some((_, g)) = starts.iter().rev().find(|(w, _)| w.iter().any(|w| low.starts_with(w))) {
+        return (Some(*g), false);
+    }
+    if low.contains("hidden") {
+        return (Some(0xED1A), false);
+    }
+    // Why nothing happened, or something to know.
+    let tell = ["no ", "nothing", "open a folder", "pick files", "restore items", "type ", "the ", "a dvd", "reading"];
+    if tell.iter().any(|w| low.starts_with(w)) || ["read only", "isn't", "changed on disk", "cancelled", "stopped"].iter().any(|w| low.contains(w)) {
+        return (Some(0xE946), false);
+    }
+    ((!seek).then_some(0xE930), false)
 }
 
 impl Toast {
     /// `quick`: a continuous readout (zoom %) that is only interesting while it changes.
     pub fn new(text: String, quick: bool, previous: Option<&Toast>) -> Toast {
         let from = previous.map_or(0.0, |p| p.opacity());
-        // Shown fully this long once faded in, then out over `TOAST_OUT_MS` (1.5 s, quick 0.5 s,
-        // every fade out 0.3 s).
+        // Shown fully this long once faded in (1.5 s, quick 0.5 s).
         let hold_ms = if quick { 500.0 } else { TOAST_HOLD_MS };
-        Toast { text, start: Instant::now(), from, hold_ms, fade_out_ms: TOAST_OUT_MS, seek: false, inspector: false, pane: None }
+        let from_w = previous.filter(|p| from > 0.0 && p.text != text).map(|p| p.drawn_w.get()).filter(|w| *w > 0.0);
+        let (glyph, bad) = toast_icon(&text, false);
+        Toast { text, glyph, bad, start: Instant::now(), from, from_w, drawn_w: Default::default(), hold_ms, seek: false, inspector: false, pane: None, undo: None }
     }
 
     /// The same, shown fully for `hold_ms` at the top middle (the video's readouts: 2026-11-10, and up top).
     pub fn video(mut self, hold_ms: f32) -> Toast {
         self.hold_ms = hold_ms;
         self.seek = true;
+        (self.glyph, self.bad) = toast_icon(&self.text, true);
+        // They change with every notch of the wheel: in place.
+        self.from_w = None;
         self
     }
 
+    /// With an Undo button, for the undo list as it is `at`; up long enough to reach it.
+    pub fn with_undo(&mut self, at: u64) {
+        self.undo = Some(at);
+        self.hold_ms = TOAST_UNDO_HOLD_MS;
+    }
+
+    fn ms(&self) -> f32 {
+        self.start.elapsed().as_secs_f32() * 1000.0
+    }
+
+    /// How long until it's in place and everything in it is still.
+    fn in_ms(&self) -> f32 {
+        if !motion::enabled() || (self.from >= 1.0 && (self.from_w.is_none() || self.seek)) {
+            0.0
+        } else if self.seek {
+            VIDEO_TOAST_IN_MS
+        } else if self.from_w.is_some() {
+            TOAST_IN_MS
+        } else {
+            TOAST_ICON_AT_MS + TOAST_ICON_MS
+        }
+    }
+
     pub fn phase(&self) -> ToastPhase {
-        let t = self.start.elapsed().as_secs_f32() * 1000.0;
-        let fade_in = self.fade_in_ms();
-        let animate = motion::enabled();
-        let fading_in = animate && self.from < 1.0;
+        let t = self.ms();
         // The hold counts from fully shown.
-        let held_until = if fading_in { fade_in } else { 0.0 } + self.hold_ms;
-        if t < fade_in && fading_in {
-            ToastPhase::Fading(self.from + (1.0 - self.from) * motion::ease_out(t / fade_in))
+        let held_until = self.in_ms() + self.hold_ms;
+        if t < self.in_ms() {
+            ToastPhase::Moving
         } else if t < held_until {
             ToastPhase::Holding((held_until - t).ceil().max(1.0) as u32)
-        } else if t < held_until + self.fade_out_ms && animate {
-            ToastPhase::Fading(1.0 - motion::ease_out((t - held_until) / self.fade_out_ms))
+        } else if t < held_until + TOAST_OUT_MS && motion::enabled() {
+            ToastPhase::Moving
         } else {
             ToastPhase::Done
         }
     }
 
-    /// The video's come in quicker than the rest.
-    fn fade_in_ms(&self) -> f32 {
-        if self.seek { VIDEO_TOAST_IN_MS } else { EASE * 1000.0 }
+    /// How far gone it is, on its way out (0..1).
+    fn going(&self) -> f32 {
+        motion::ease_out((self.ms() - self.in_ms() - self.hold_ms) / TOAST_OUT_MS)
+    }
+
+    pub fn leaving(&self) -> bool {
+        self.ms() > self.in_ms() + self.hold_ms
+    }
+
+    /// The pointer is on its button: it stays up, its time starting again.
+    pub fn hold(&mut self) {
+        let t = self.ms();
+        if t > self.in_ms() && !self.leaving() {
+            let back = std::time::Duration::from_secs_f32(self.in_ms() / 1000.0);
+            self.start = Instant::now().checked_sub(back).unwrap_or(self.start);
+        }
     }
 
     fn opacity(&self) -> f32 {
-        match self.phase() {
-            ToastPhase::Fading(a) => a,
-            ToastPhase::Holding(_) => 1.0,
-            ToastPhase::Done => 0.0,
+        if self.leaving() {
+            return 1.0 - self.going();
         }
+        let over = if self.seek { VIDEO_TOAST_IN_MS } else { EASE * 1000.0 };
+        let k = if motion::enabled() { motion::ease_out(self.ms() / over) } else { 1.0 };
+        self.from + (1.0 - self.from) * k
     }
 
     /// How tall it draws.
     pub const H: f32 = 38.0;
 
-    pub fn width(&self, g: &Gfx) -> f32 {
-        (g.measure(&wide(&self.text), &g.fonts.body_large) + 36.0).ceil()
+    fn undo_w(&self, g: &Gfx) -> f32 {
+        if self.undo.is_none() { 0.0 } else { (g.measure(&wide("Undo"), &g.fonts.body) + 2.0 * TOAST_UNDO_PAD).ceil() }
     }
 
-    /// Centred on `cx` with its top at `top` (moved in where it would run past the window's sides, `across` wide), in larger text, fading in as it slides
-    /// up a little (2026-12-24; it settled from a touch larger).
-    pub fn draw(&self, g: &Gfx, cx: f32, top: f32, across: f32, opacity: f32) {
-        // Filled with the accent and set in its on-accent text, as an accent button.
-        let t = theme::t();
-        let font = &g.fonts.body_large;
-        let (w, h) = (self.width(g), Self::H);
-        // Moving into place as it comes in, not as it goes.
-        let coming = self.start.elapsed().as_secs_f32() * 1000.0 < self.fade_in_ms();
+    fn text_x(&self) -> f32 {
+        if self.glyph.is_some() { TOAST_PAD + TOAST_ICON + TOAST_ICON_GAP } else { TOAST_PAD + 4.0 }
+    }
+
+    pub fn width(&self, g: &Gfx) -> f32 {
+        let end = if self.undo.is_some() { TOAST_UNDO_GAP + self.undo_w(g) + (Self::H - TOAST_UNDO_H) / 2.0 } else { TOAST_PAD + 4.0 };
+        (self.text_x() + g.measure(&wide(&self.text), &g.fonts.body_large).ceil() + end).ceil()
+    }
+
+    /// Centred on `cx` with its top at `top`, moved in where it would run past the window's sides (`across` wide).
+    /// `undo`: its button's state. Returns where that button is.
+    pub fn draw(&self, g: &Gfx, cx: f32, top: f32, across: f32, undo: Option<&State>) -> Option<D2D_RECT_F> {
+        let t = theme::raised();
+        let ms = self.ms();
+        let still = !motion::enabled() || ms >= self.in_ms();
+        let o = self.opacity();
+        let full = self.width(g).min(across - 16.0);
+        // Another toast's place taken: the pill eases from its width to this one's.
+        let swap = if still || self.seek { None } else { self.from_w };
+        let w = swap.map_or(full, |was| g.snap(was + (full - was) * motion::ease_out(ms / TOAST_SWAP_MS)));
+        self.drawn_w.set(w);
         let left = (cx - w / 2.0).min(across - w - 8.0).max(8.0);
-        let r = rect(g.snap(left), g.snap(top), w, h);
-        if coming {
-            g.push_rise(opacity);
+        let r = rect(g.snap(left), g.snap(top), w, Self::H);
+        let (mx, my) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+        // Up into place, just past it and back; down a little as it goes.
+        let (scale, dy) = if self.leaving() {
+            let k = self.going();
+            (1.0 - 0.02 * k, TOAST_SINK * k)
+        } else if still || self.seek {
+            (1.0, 0.0)
         } else {
-            g.push_fade(opacity, 1.0, 0.0, 0.0);
+            let k = (1.0 - self.from) * (1.0 - settle(ms / TOAST_IN_MS));
+            (1.0 - 0.04 * k, TOAST_RISE * k)
+        };
+        g.push_moved(scale, mx, my, dy);
+        let faded = |c: D2D1_COLOR_F| D2D1_COLOR_F { a: c.a * o, ..c };
+        // No layer round it (the frost needs what's under it), so each colour fades itself.
+        let frost = g.frost(r, TOAST_BLUR);
+        shadow_faded(g, r, R_SURFACE, o);
+        match &frost {
+            Some(b) => {
+                g.fill_round_brush(r, R_SURFACE, b, o);
+                g.fill_round(r, R_SURFACE, faded(rgba(t.popup, TOAST_TINT)));
+            }
+            None => g.fill_round(r, R_SURFACE, faded(rgb(t.popup))),
         }
-        shadow(g, r, R_SURFACE);
-        // Continuous corners, as Apple's.
-        g.fill_round(r, R_SURFACE, rgb(t.accent));
-        label(g, &self.text, font, r, rgb(t.on_accent), Align::Center);
+        stroke(g, r, R_SURFACE, faded(rgb(t.divider)));
+        g.push_clip(r);
+        // The middles of the icon's drawing and of the text's capitals on the pill's middle, whatever room their fonts
+        // leave over and under them.
+        let row = |s: &[u16], f: &IDWriteTextFormat, x: f32, w: f32| rect(x, r.top - g.snap(g.ink_drop(s, f)), w, Self::H);
+        if let Some(glyph) = self.glyph {
+            let ir = row(&[glyph], &g.fonts.icons, r.left + TOAST_PAD, TOAST_ICON);
+            let (k, k_o) = if still || self.seek {
+                (1.0, 1.0)
+            } else if swap.is_some() {
+                (0.7 + 0.3 * settle(ms / TOAST_SWAP_MS), 1.0)
+            } else {
+                let p = (ms - TOAST_ICON_AT_MS) / TOAST_ICON_MS;
+                (0.4 + 0.6 * settle(p), motion::ease_out(p))
+            };
+            let c = if self.bad { rgb(theme::danger().0) } else { mix(t.accent, t.text, 0.2) };
+            g.push_moved(k, (ir.left + ir.right) / 2.0, my, 0.0);
+            g.text(&[glyph], &g.fonts.icons, ir, faded(D2D1_COLOR_F { a: k_o, ..c }), Align::Center);
+            g.pop_fade();
+        }
+        let button_w = self.undo_w(g);
+        let button = self.undo.map(|_| {
+            let edge = (Self::H - TOAST_UNDO_H) / 2.0;
+            rect(r.right - edge - button_w, r.top + edge, button_w, TOAST_UNDO_H)
+        });
+        // The new text slides up into the last one's place.
+        let (text_o, text_dy) = if swap.is_some() { let k = motion::ease_out(ms / TOAST_SWAP_MS); (k, 10.0 * (1.0 - k)) } else { (1.0, 0.0) };
+        let tx = r.left + self.text_x();
+        let end = button.map_or(r.left + full - TOAST_PAD, |b| r.left + full - (r.right - b.left) - TOAST_UNDO_GAP);
+        let tr = row(&wide("H"), &g.fonts.body_large, tx, (end - tx).max(1.0) + 2.0);
+        g.push_moved(1.0, 0.0, 0.0, text_dy);
+        label(g, &self.text, &g.fonts.body_large, tr, faded(D2D1_COLOR_F { a: text_o, ..rgb(t.text) }), Align::Left);
         g.pop_fade();
+        if let (Some(b), Some(st)) = (button, undo) {
+            let step = if st.pressed { 1.6 } else { st.hover };
+            let live = if st.enabled { 1.0 } else { 0.45 };
+            g.fill_round(b, R_SMALL, faded(rgba(t.accent, (0.16 + 0.1 * step) * text_o * live)));
+            let br = D2D_RECT_F { left: b.left, right: b.right, ..row(&wide("U"), &g.fonts.body, b.left, button_w) };
+            label(g, "Undo", &g.fonts.body, br, faded(D2D1_COLOR_F { a: text_o * live, ..mix(t.accent, t.text, 0.6) }), Align::Center);
+        }
+        g.pop_clip();
+        g.pop_fade();
+        button
+    }
+}
+
+/// The blur under a toast and how much of its own colour is over it: firmer than the floating bars', as it can land on
+/// text.
+const TOAST_BLUR: f32 = 10.0;
+const TOAST_TINT: f32 = 0.86;
+
+#[cfg(test)]
+mod toast_tests {
+    use super::*;
+
+    #[test]
+    fn icons_say_what_happened() {
+        let icon = |s: &str| toast_icon(s, false);
+        assert_eq!(icon("Deleted 2 items"), (Some(0xE74D), false));
+        assert_eq!(icon("Copied 3 items to Photos"), (Some(0xE8C8), false));
+        assert_eq!(icon("Copied 3 items to Photos (1 couldn't)"), (Some(0xE7BA), true));
+        assert_eq!(icon("Couldn't rename a.txt: it's open"), (Some(0xE7BA), true));
+        assert_eq!(icon("Nothing to undo"), (Some(0xE946), false));
+        assert_eq!(icon("Subtitle style saved"), (Some(0xE74E), false));
+        assert_eq!(icon("Wallpaper set"), (Some(0xE930), false));
+        assert_eq!(toast_icon("Subtitles off", true), (Some(0xE7F0), false));
+        assert_eq!(toast_icon("1.5\u{d7} speed", true), (None, false));
+    }
+
+    /// Settles past its end, and ends on it.
+    #[test]
+    fn settles() {
+        assert!(settle(0.0).abs() < 1e-5 && (settle(1.0) - 1.0).abs() < 1e-5);
+        let top = (0..=100).map(|i| settle(i as f32 / 100.0)).fold(0.0, f32::max);
+        assert!(top > 1.01 && top < 1.08, "{top}");
     }
 }
 

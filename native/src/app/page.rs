@@ -44,8 +44,8 @@ const PANE_HEAD: f32 = 84.0;
 const PANE_HEAD_BARE: f32 = 64.0;
 /// Where the sidebar's sections start, under its title.
 const NAV_TOP: f32 = 100.0;
-/// How many releases About shows (its "See every release" opens them all).
-const ABOUT_RELEASES: usize = 3;
+/// How many releases About shows: the latest.
+const ABOUT_RELEASES: usize = 1;
 /// The sections a search looks through, in the sidebar's order.
 const SEARCHED: [Section; 8] = Section::ALL;
 /// A row's label and hint stop this far short of the right edge: the room for its control (a drop-down is 200).
@@ -139,11 +139,8 @@ pub(super) enum Section {
     Appearance,
     /// Every command's key, changeable (keybinds.rs).
     Keybinds,
-    /// The version, updates, the latest changes, links and licences (What's New's latest releases since the
-    /// redesign).
+    /// The version, updates, the latest release's changes, links and licences.
     About,
-    /// Every release's changes, newest first (`changelog.rs`): About's "See every release", not in the sidebar.
-    WhatsNew,
 }
 
 impl Section {
@@ -162,7 +159,6 @@ impl Section {
             Section::Appearance => "Appearance",
             Section::Keybinds => "Keybinds",
             Section::About => "About",
-            Section::WhatsNew => "What's New",
         }
     }
 
@@ -177,7 +173,6 @@ impl Section {
             Section::Appearance => "Pick a theme and set how large text and controls are.",
             Section::Keybinds => "Each command can have two keys. Click a box and press one, or clear it with the ×.",
             Section::About => "",
-            Section::WhatsNew => "Every release's changes, newest first.",
         }
     }
 
@@ -191,13 +186,7 @@ impl Section {
             Section::Appearance => 0xE790,
             Section::Keybinds => 0xE765,
             Section::About => 0xE946,
-            Section::WhatsNew => 0xE81C,
         }
-    }
-
-    /// The sidebar row lit for it: What's New is About's.
-    fn nav(self) -> Section {
-        if self == Section::WhatsNew { Section::About } else { self }
     }
 }
 
@@ -225,9 +214,6 @@ pub(super) mod link {
     pub const KEYS_RESET: u8 = 40;
     /// File types: every type set apart from its kind follows it again.
     pub const TYPES_RESET: u8 = 41;
-    /// About: every release (What's New), and from there back to About.
-    pub const WHATS_NEW: u8 = 22;
-    pub const BACK: u8 = 23;
     /// General: forget recent files, the folders visited (the sidebar's History) and the palette's picks.
     pub const CLEAR_HISTORY: u8 = 24;
 }
@@ -477,7 +463,7 @@ pub(super) struct Rows {
     pub(super) cards: Vec<D2D_RECT_F>,
     pub(super) lit: Vec<f32>,
     /// The row above, when the next one joins it in a group: where its band ends and its fill (`Rows::band`).
-    pub(super) prev: Option<(f32, D2D1_COLOR_F)>,
+    pub(super) prev: Option<(D2D_RECT_F, D2D1_COLOR_F)>,
     /// How far in the next rows' text starts (`SUB_INSET` for rows that belong to the switch above them).
     pub(super) inset: f32,
     /// Where the rows began (a heading there has no room above it).
@@ -582,15 +568,16 @@ impl Rows {
         let card = rect(self.x, top, self.w, h);
         let fill = row_fill(t, lit);
         g.fill_round(card, ROW_CARD_R, fill);
-        if let Some((bottom, above)) = self.prev.filter(|(b, _)| (*b - top).abs() < 0.5) {
+        if let Some((above, above_fill)) = self.prev.filter(|(r, _)| (r.bottom - top).abs() < 0.5) {
             // Past the end of a corner's curve (`squircle::REACH`).
             let r = (ROW_CARD_R * crate::squircle::REACH).ceil();
-            g.fill(rect(self.x, bottom - r, r, r), above);
-            g.fill(rect(self.x + self.w - r, bottom - r, r, r), above);
+            // Only what the band above's curves left out: squares there covered what it holds near its corners (Show
+            // more).
+            g.square_bottom(above, ROW_CARD_R, above_fill);
             g.fill(rect(self.x, top, self.w, r), fill);
             g.fill(rect(self.x, top, self.w, g.px()), row_seam(t));
         }
-        self.prev = Some((top + h, fill));
+        self.prev = Some((card, fill));
         self.y = top + h;
         card
     }
@@ -730,7 +717,12 @@ impl Rows {
             c.bottom = c.bottom.min(r.bottom);
         }
         self.y = r.bottom;
-        self.prev = Some((r.bottom, fill));
+        // Cut across a row's middle, the fold's foot is square already; at its last few DIPs the squares reached up over
+        // the lit row it folds into.
+        g.push_clip(r);
+        g.square_bottom(D2D_RECT_F { top: r.bottom - g.snap(crate::gfx::tsr(ROW_H)), ..r }, ROW_CARD_R, fill);
+        g.pop_clip();
+        self.prev = Some((D2D_RECT_F { top: r.bottom, ..r }, fill));
         r
     }
 }
@@ -791,7 +783,7 @@ impl App {
     /// The Settings card is up and taking input (not on its way out).
     /// The Settings section showing, by place in its sidebar.
     pub(super) fn page_section_shown(&self) -> Option<usize> {
-        self.page.as_ref().map(|p| Section::ALL.iter().position(|s| *s == p.section.nav()).unwrap_or(0))
+        self.page.as_ref().map(|p| Section::ALL.iter().position(|s| *s == p.section).unwrap_or(0))
     }
 
     pub(super) fn page_open(&self) -> bool {
@@ -886,7 +878,6 @@ impl App {
             Section::Keybinds => self.page_keybinds(g, rows, shown, open),
             Section::FileTypes => self.page_filetypes(g, rows, shown, open),
             Section::About => self.page_about(g, rows, shown, open),
-            Section::WhatsNew => self.page_whats_new(g, rows, shown, usize::MAX, open),
         }
     }
 
@@ -1411,8 +1402,6 @@ impl App {
                 shell_open(&std::env::temp_dir().to_string_lossy());
             }
             link::CLEAR_HISTORY => self.ask_clear_history(),
-            link::WHATS_NEW => self.show_section(Section::WhatsNew),
-            link::BACK => self.show_section(Section::About),
             link::WELCOME_NEXT => {
                 // Not seen: the next launch shows all of it, the folders switch as it is now.
                 self.settings.welcome_seen = welcome::AGAIN;
@@ -1581,7 +1570,7 @@ impl App {
             }
         }
         // No section is lit while a search shows results from all of them.
-        let current = self.page.as_ref().filter(|p| !p.searching()).map(|p| p.section.nav());
+        let current = self.page.as_ref().filter(|p| !p.searching()).map(|p| p.section);
         let mut y = side.top + NAV_TOP;
         for (i, sec) in Section::ALL.into_iter().enumerate() {
             let r = rect(side.left + 12.0, y, SIDEBAR_W - 24.0, item_h());
@@ -1640,20 +1629,7 @@ impl App {
             }
         } else {
             g.push_fade(e, 1.0, 0.0, 0.0);
-            let mut title = head;
-            // What's New is About's: a back arrow before its title.
-            if section == Section::WhatsNew {
-                let back = rect(head.left - 6.0, head.top, 28.0, 28.0);
-                let id = Hit::PageLink(link::BACK);
-                if open {
-                    self.hits.add(id, back);
-                }
-                let st = self.state(id, open);
-                let fg = ui::button_frame(g, back, ui::Kind::Subtle, &st);
-                g.text(&[0xE72B], &g.fonts.body_icons, back, fg, Align::Center);
-                title.left += 28.0;
-            }
-            g.text(&wide(section.label()), &g.fonts.page_title, title, rgb(t.text), Align::Left);
+            g.text(&wide(section.label()), &g.fonts.page_title, head, rgb(t.text), Align::Left);
             g.pop_fade();
         }
         let blurb = if query.is_some() { "" } else { section.blurb() };
@@ -2126,12 +2102,10 @@ impl App {
     fn page_about(&mut self, g: &Gfx, rows: &mut Rows, view: D2D_RECT_F, open: bool) {
         // The wordmark is the head row's title (`draw_page_content`).
         self.page_updates(g, rows, open);
-        // What's New's latest releases, every one a click away (it was a section of its own until the settings
-        // redesign).
+        // The latest release only (2026-12-24; the last three, and a page of every one, until then).
         // Not in a search (its rows are settings, not news).
         if !rows.searching() {
-            let head = rows.heading(g, "What's New");
-            self.heading_link(g, head, "See every release", Hit::PageLink(link::WHATS_NEW), open);
+            rows.heading(g, "What's New");
             self.page_whats_new(g, rows, view, ABOUT_RELEASES, open);
         }
         rows.heading(g, "Help and links");
@@ -2195,7 +2169,7 @@ impl App {
     }
 
     /// The newest `limit` releases' changes, one group, a band each: the version and its date on top, the changes
-    /// under it (every release on What's New, the latest few on About). A long list shows its first `NOTE_FOLDED`,
+    /// under it (About shows `ABOUT_RELEASES`). A long list shows its first `NOTE_FOLDED`,
     /// fading out, over a Show more button that opens it. Measured once (`Notes`); only the bands
     /// inside `view` are drawn.
     fn page_whats_new(&mut self, g: &Gfx, rows: &mut Rows, view: D2D_RECT_F, limit: usize, open: bool) {

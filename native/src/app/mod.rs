@@ -433,6 +433,8 @@ enum Hit {
     /// The explorer's command row (under the crumbs, as Explorer's): New, Cut, Copy, Paste, Rename, Share, Delete
     /// (`explorer_view::COMMANDS`, by place).
     ExplorerCommand(u8),
+    /// A toast's Undo.
+    ToastUndo,
     /// The title bar's icon and wordmark: Looker's menu.
     TitleLogo,
     /// The Settings bar pinned to the sidebar's foot (a gear alone on the folded strip).
