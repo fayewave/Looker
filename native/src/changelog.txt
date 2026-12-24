@@ -1,4 +1,4 @@
-4.0.67.0 2026-12-24
+4.0.68.0 2026-12-24
 - Click the current folder in the breadcrumbs, or the empty space after it, to type or copy a path. Matching folders and files are listed as you type.
 - Right-click a breadcrumb to look through that folder without leaving the one you're in. You can drag the bottom edge of its popup to make it taller or shorter.
 - Files in folders synced by Dropbox, OneDrive, iCloud Drive and similar apps have an icon beside their name that shows whether they're online only, on this PC or still syncing. To hide the icons, or to add a Status column, right-click a column heading.

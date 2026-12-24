@@ -40,6 +40,8 @@ STORE = HERE / "lucide.json"
 # The few from Tabler (tabler.io/icons, MIT) that the author picked over Lucide's: "tabler:<name>" in icons.tsv. The same
 # 24-unit box and lines, so they're drawn alike.
 TABLER = HERE / "tabler.json"
+# The cloud status icons, solid with their mark cut out: "status:<name>" in icons.tsv.
+STATUS = HERE / "status.json"
 
 
 def read_map():
@@ -111,6 +113,19 @@ def outline(markup, filled, line):
     return path.draw
 
 
+def solid(icon, line):
+    """A status icon (status.json) as shapes: its shape filled in with the mark cut out of it, or the mark in its ring."""
+    mark = pathops.Path()
+    outline(icon["mark"], False, icon["line"])(mark.getPen())
+    mark.simplify()
+    if not icon["solid"]:
+        outline(icon["ring"], False, icon["ring_line"])(mark.getPen())
+        return mark.draw
+    shape = pathops.Path()
+    outline(icon["solid"], True, line)(shape.getPen())
+    return pathops.op(shape, mark, pathops.PathOp.DIFFERENCE).draw
+
+
 def build(size, rows, icons):
     box, line = SIZES[size]
     glyphs = {".notdef": TTGlyphPen(None).glyph()}
@@ -122,7 +137,7 @@ def build(size, rows, icons):
         if code is None:
             continue
         pen = TTGlyphPen(None)
-        shape = outline(icons[name], style == "f", line * 24 / box)
+        shape = solid(icons[name], line * 24 / box) if isinstance(icons[name], dict) else outline(icons[name], style == "f", line * 24 / box)
         shape(Cu2QuPen(TransformPen(pen, (k / 100, 0, 0, -k / 100, at, EM - at)), 0.5))
         glyph = f"u{code:04X}"
         glyphs[glyph] = pen.glyph()
@@ -203,6 +218,11 @@ def check(rows, icons, built):
             svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{px}" height="{px}" viewBox="{-pad} {-pad} {24 + 2 * pad} {24 + 2 * pad}" '
                    f'fill="{"#fff" if style == "f" else "none"}" stroke="#fff" stroke-width="{line * 24 / box}" stroke-linecap="round" '
                    f'stroke-linejoin="round">{icons[name]}</svg>')
+            if isinstance(icons[name], dict):
+                i = icons[name]
+                cut = f'<g fill="none" stroke-width="{i["line"]}" stroke="{"#000" if i["solid"] else "#fff"}">{i["mark"]}</g>'
+                body = f'<mask id="m" maskUnits="userSpaceOnUse" x="-9" y="-9" width="42" height="42"><rect x="-9" y="-9" width="42" height="42" fill="#fff" stroke="none"/>{cut}</mask><g fill="#fff" mask="url(#m)">{i["solid"]}</g>' if i["solid"] else cut + f'<g fill="none" stroke-width="{i["ring_line"]}">{i["ring"]}</g>'
+                svg = svg.replace(f"{icons[name]}</svg>", f"{body}</svg>")
             real = Image.open(io.BytesIO(bytes(resvg_py.svg_to_bytes(svg_string=svg)))).convert("RGBA").getchannel("A")
             worst.append((ImageStat.Stat(ImageChops.difference(mine, real)).mean[0] / 255, f"{code:04X} {name} at {size}"))
     worst.sort(reverse=True)
@@ -220,12 +240,13 @@ def main():
     args = ap.parse_args()
     rows = read_map()
     if args.package:
-        pull(args.package, {name for _, name, _ in rows if not name.startswith("tabler:")})
+        pull(args.package, {name for _, name, _ in rows if ":" not in name})
     store = json.loads(STORE.read_text(encoding="utf-8"))
     store["icons"].update({f"tabler:{n}": d for n, d in json.loads(TABLER.read_text(encoding="utf-8"))["icons"].items()})
+    store["icons"].update({f"status:{n}": d for n, d in json.loads(STATUS.read_text(encoding="utf-8"))["icons"].items()})
     missing = {name for _, name, _ in rows} - set(store["icons"])
     if missing:
-        sys.exit(f"not in lucide.json (run with --from) or tabler.json: {', '.join(sorted(missing))}")
+        sys.exit(f"not in lucide.json (run with --from), tabler.json or status.json: {', '.join(sorted(missing))}")
     built = {size: build(size, rows, store["icons"]) for size in SIZES}
     rust(rows, store["icons"], store["version"])
     if args.check:

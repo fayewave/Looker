@@ -288,19 +288,14 @@ fn draw_sync_icon(g: &Gfx, r: D2D_RECT_F, s: crate::syncstatus::Status, alpha: f
     let t = theme::t();
     let (green, blue, red, amber) = if t.dark { (0x4CC38A, 0x6CB2FF, 0xFF6B6B, 0xF2C94C) } else { (0x1E8E5A, 0x1F6FD0, 0xC93636, 0xA87400) };
     let (glyph, colour) = match s {
-        Status::Error => (0xF81F, red),
-        Status::Warning => (0xF81F, amber),
+        Status::Error => (0xF823, red),
+        Status::Warning => (0xF824, amber),
         Status::Syncing | Status::Pending => (0xE72C, blue),
         Status::Online => (0xE753, blue),
-        Status::Local => (0xE930, green),
+        Status::Local => (0xF821, green),
         Status::Excluded => (0xF81E, t.placeholder),
         Status::Loading => return,
-        Status::Kept => {
-            let (cx, cy) = (g.snap((r.left + r.right) / 2.0), g.snap((r.top + r.bottom) / 2.0));
-            g.fill_round(rect(cx - 6.5, cy - 6.5, 13.0, 13.0), 6.5, gfx::rgba(green, alpha));
-            g.text(&[0xE73E], &g.fonts.caption_icons, rect(cx - 8.0, cy - 8.0, 16.0, 16.0), gfx::rgba(t.sidebar, alpha), Align::Center);
-            return;
-        }
+        Status::Kept => (0xF822, green),
     };
     g.text(&[glyph], &g.fonts.small_icons, r, gfx::rgba(colour, alpha), Align::Center);
 }
