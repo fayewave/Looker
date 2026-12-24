@@ -1,4 +1,4 @@
-4.0.77.0 2026-12-24
+4.0.78.0 2026-12-24
 - If you close Looker while it is copying, moving or extracting files, its window closes and the work finishes in the background.
 - Turning a photo keeps its details, such as the date taken, camera and location. Edited photos keep their location too.
 - Searching This PC also searches USB drives.

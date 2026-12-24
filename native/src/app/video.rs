@@ -86,6 +86,8 @@ pub(super) struct VideoView {
     resume: Option<Resume>,
     /// The speed to go back to once it has opened again (negative: backwards).
     speed: Option<f64>,
+    /// Its file was moved and its place kept under the new path: nothing is kept under the old one.
+    moved: bool,
     /// The volume and mute its player was last told.
     volume: (f32, bool),
     /// The audio stream picked from the context menu (a `Track::stream`), None: the file's best.
@@ -137,6 +139,7 @@ impl VideoView {
             failed: false,
             resume: Some(Resume { at: 0, play: true, speed: 1.0 }),
             speed: None,
+            moved: false,
             volume: (0.0, false),
             audio_track: None,
             video_track: None,
@@ -298,7 +301,7 @@ impl VideoView {
 
     /// A long video's place is kept (`resume.txt`), under `path` (its own, or where it's being moved to).
     pub(super) fn keep_place(&self, path: &Path) {
-        if self.motion {
+        if self.motion || self.moved {
             return;
         }
         let Some(p) = self.player.as_ref().filter(|p| p.info().is_some()) else { return };
@@ -539,6 +542,7 @@ impl App {
             failed: false,
             resume: None,
             speed: None,
+            moved: false,
             volume: (0.0, false),
             audio_track: None,
             video_track: None,
@@ -584,6 +588,7 @@ impl App {
             self.each_video(|v| {
                 if let Some(n) = crate::explorer::rebase(&v.path, from, to) {
                     v.keep_place(&n);
+                    v.moved = true;
                 }
             });
         }
