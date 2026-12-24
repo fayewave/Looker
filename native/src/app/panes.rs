@@ -1092,7 +1092,12 @@ impl App {
         let t = theme::t();
         let held = self.dual.as_ref().and_then(|d| d.splitter.map(|s| s.0));
         for ln in &lines {
-            crate::ui::hairline(g, ln.r, t.divider);
+            // Up to a title bar of its own, it fades out beside the tabs as the sidebar's does.
+            if ln.across && ln.r.top == main.top && self.title_bar_h() > 0.0 {
+                super::explorer_view::line_under_title(g, ln.r);
+            } else {
+                crate::ui::hairline(g, ln.r, t.divider);
+            }
             if ln.closing {
                 continue;
             }

@@ -1,4 +1,4 @@
-4.0.80.0 2026-12-24
+4.0.81.0 2026-12-24
 - iPhone photos show their extra HDR brightness on an HDR screen, as HDR photos from Android phones already did.
 - AVIF pictures show the right colours. Before, reds, oranges and skin came out too light.
 - iPhone photos (HEIC) show their full Display P3 colours. Before, they looked duller than in other apps.

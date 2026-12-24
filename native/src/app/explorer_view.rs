@@ -56,6 +56,17 @@ const FILTER_GAP: f32 = 8.0;
 /// From the top of the tabs' row to a tab's.
 pub(super) const TAB_TOP: f32 = 4.0;
 
+/// A divider running up beside the tabs under a title bar of its own (the sidebar's, a split's): it fades out there, gone
+/// by the tabs' tops.
+pub(super) fn line_under_title(g: &Gfx, line: D2D_RECT_F) {
+    let t = theme::t();
+    let from = gfx::rgba(t.pane, if theme::glass() { theme::glass_pane() } else { 1.0 });
+    let (top, foot) = (line.top + TAB_TOP, line.top + STRIP_H);
+    g.fill_copy(D2D_RECT_F { bottom: top, ..line }, from);
+    g.copy_blend(|| g.fill_vgradient(D2D_RECT_F { top, bottom: foot, ..line }, &[(0.0, from), (1.0, ui::glass_line(t.divider))]));
+    ui::hairline(g, D2D_RECT_F { top: foot, ..line }, t.divider);
+}
+
 /// A switch of the window's own eased (`Fades::get`, but the same whichever pane has the keys).
 fn eased(e: &mut Option<Ease<1>>, on: bool, moving: &mut bool) -> f32 {
     let (target, now) = ([on as u8 as f32], Instant::now());
@@ -573,13 +584,7 @@ impl App {
         }
         let line = rect(side.right, main_full.top, g.px(), inner.bottom - main_full.top);
         if bar_h > 0.0 {
-            // Under a title bar of its own it fades out beside the tabs, gone by their tops.
-            let t = theme::t();
-            let from = gfx::rgba(t.pane, if theme::glass() { theme::glass_pane() } else { 1.0 });
-            let (top, foot) = (line.top + TAB_TOP, line.top + super::tabstrip::STRIP_H);
-            g.fill_copy(D2D_RECT_F { bottom: top, ..line }, from);
-            g.copy_blend(|| g.fill_vgradient(D2D_RECT_F { top, bottom: foot, ..line }, &[(0.0, from), (1.0, ui::glass_line(t.divider))]));
-            crate::ui::hairline(g, D2D_RECT_F { top: foot, ..line }, t.divider);
+            line_under_title(g, line);
         } else {
             crate::ui::hairline(g, line, theme::t().divider);
         }

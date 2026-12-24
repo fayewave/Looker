@@ -1100,8 +1100,8 @@ impl App {
     /// Looker's menu's entries (the command palette lists them too).
     pub(super) fn logo_entries(&self) -> Vec<Entry<Action>> {
         vec![
-            item(Action::NewExplorerWindow, 0xEC50, "New Explorer window", accel(Cmd::NewWindow), true),
-            item(Action::NewViewerWindow, 0xE78B, "New Viewer window", None, true),
+            item(Action::NewExplorerWindow, 0xF81F, "New Explorer window", accel(Cmd::NewWindow), true),
+            item(Action::NewViewerWindow, 0xE91B, "New Viewer window", None, true),
             Entry::Separator,
             item(Action::CommandPalette, 0xE721, "Command palette", accel(Cmd::Palette), true),
             item(Action::OpenSettings, 0xE713, "Settings", accel(Cmd::Settings), true),
