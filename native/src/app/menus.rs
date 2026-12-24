@@ -801,12 +801,6 @@ impl App {
                     self.info_start_edit(f);
                 }
             }
-            Some(MenuKind::TextTab(i)) => match action {
-                Action::NewTab => self.text_new_tab(),
-                Action::CloseTab => self.text_close_tab(i),
-                Action::CloseOtherTabs => self.text_close_others(i),
-                _ => {}
-            },
             Some(MenuKind::Text | MenuKind::TextBar(_) | MenuKind::TextFoot(_)) => {
                 if let Action::Text(a) = action {
                     self.text_action(a);
@@ -1015,8 +1009,6 @@ pub(super) enum MenuKind {
     Text,
     /// The text editor's menu bar: File, Edit or View.
     TextBar(u8),
-    /// A text tab's menu (right-click), for the tab at this index: the explorer tab menu's entries.
-    TextTab(usize),
     /// The text editor's foot: its encodings (0) or line endings (1).
     TextFoot(u8),
     /// The info card's, for the property at this place in `info_blocks` (None: the card around them).

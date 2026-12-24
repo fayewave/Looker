@@ -646,6 +646,7 @@ impl App {
         }
         let synced = std::mem::take(&mut self.explorer.cols.synced);
         crate::syncstatus::show(self.hwnd.0 as isize, self.explorer.pane_key(), synced);
+        self.sync_icons_drawn();
         // The edges over every column (a column's rows mustn't take its left neighbour's edge).
         let resizing = self.explorer.cols.resize.map(|r| r.0);
         for (i, &ex) in edges.iter().enumerate() {

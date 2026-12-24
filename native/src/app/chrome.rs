@@ -456,9 +456,7 @@ impl App {
     pub(super) fn tooltip_for(&mut self, h: Hit) -> Option<String> {
         match h {
             Hit::StripCell(i) => self.strip_tooltip(i),
-            // A text tab: its file's path (an untitled one, its name).
             Hit::RecentRow(i) => self.recent_path(i).map(|p| p.to_string_lossy().into_owned()),
-            Hit::TextTab(i) => self.text.docs.get(i as usize).map(|d| if d.untitled > 0 { d.title() } else { d.path.to_string_lossy().into_owned() }),
             Hit::InfoRow(i) if self.info_row_field(i).is_some() => Some("Click to copy, double-click to edit".to_string()),
             Hit::Tool(Tool::Sort) => Some(self.sort_tooltip()),
             Hit::Tool(Tool::Filter) => Some(if self.viewer_filtered() {
@@ -527,8 +525,6 @@ impl App {
             Hit::TextButton(0) => Cmd::FindPrev,
             Hit::TextButton(1) => Cmd::FindNext,
             Hit::TextButton(7) => Cmd::Replace,
-            Hit::TextTabNew => Cmd::TextNew,
-            Hit::TextTabClose(_) => Cmd::CloseTab,
             Hit::VideoMute => Cmd::Mute,
             _ => return None,
         })
@@ -590,8 +586,6 @@ impl App {
             Hit::TextFoot(0) => "Encoding",
             Hit::TextFoot(1) => "Line endings",
             Hit::TextFoot(3) => "Go to the next problem",
-            Hit::TextTabNew => "New tab",
-            Hit::TextTabClose(_) => "Close tab",
             Hit::VideoMute => "Mute",
             Hit::VideoVolume => "Volume (scroll to change it)",
             Hit::VideoSettings => "Settings",

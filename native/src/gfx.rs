@@ -2526,6 +2526,26 @@ impl Gfx {
         self.shape(r, radius).fill(&self.dev.dc, &b);
     }
 
+    /// An icon, one half of it `colours.0` and the other fading to `colours.1`, that split turned `turn` of the way round
+    /// (the drawing itself stays put, so it's as crisp as ever). `radius`: the icon's.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_half_faded(&self, s: &[u16], fmt: &IDWriteTextFormat, r: D2D_RECT_F, colours: (D2D1_COLOR_F, D2D1_COLOR_F), turn: f32, radius: f32, opacity: f32) {
+        let Some((l, at, opt)) = self.place_cached(s, fmt, r, Align::Center, LayoutKind::Plain) else { return };
+        let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+        let (sin, cos) = (turn * std::f32::consts::TAU).sin_cos();
+        unsafe {
+            let stops = [D2D1_GRADIENT_STOP { position: 0.5, color: colours.0 }, D2D1_GRADIENT_STOP { position: 1.0, color: colours.1 }];
+            let Some(coll) = self.gradient(&stops) else { return };
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: windows_numerics::Vector2 { X: cx - cos * radius, Y: cy - sin * radius },
+                endPoint: windows_numerics::Vector2 { X: cx + cos * radius, Y: cy + sin * radius },
+            };
+            let Ok(b) = self.dev.dc.CreateLinearGradientBrush(&props, None, &coll) else { return };
+            b.SetOpacity(opacity.clamp(0.0, 1.0));
+            self.dev.dc.DrawTextLayout(at, &l, &b, opt);
+        }
+    }
+
     /// `color` with a band of `shine` at x = `centre`, gone `half` DIPs either side of it.
     fn shine_brush(&self, color: D2D1_COLOR_F, shine: D2D1_COLOR_F, centre: f32, half: f32) -> Option<ID2D1LinearGradientBrush> {
         unsafe {

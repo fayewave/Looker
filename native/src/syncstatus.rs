@@ -77,6 +77,21 @@ impl Status {
     }
 }
 
+/// An item's status as its row draws it.
+#[derive(Clone, Copy)]
+pub struct Shown {
+    pub status: Status,
+    /// When it was first read, taking the loading ring's place (None: the ring wasn't what showed before). A later
+    /// change of status keeps this, so only the ring fades into an icon.
+    pub since: Option<Instant>,
+}
+
+impl Shown {
+    pub fn label(&self) -> &'static str {
+        self.status.label()
+    }
+}
+
 /// The folders apps sync, normalised, and when they were read.
 fn roots<R>(f: impl FnOnce(&[String]) -> R) -> R {
     static ROOTS: RwLock<Option<(Instant, Vec<String>)>> = RwLock::new(None);
@@ -155,8 +170,8 @@ pub fn any() -> bool {
 
 #[derive(Default)]
 struct Shared {
-    /// None: asked, and it has none.
-    known: HashMap<String, Option<Status>>,
+    /// And when each was first read. None: asked, and it has none.
+    known: HashMap<String, (Option<Status>, Instant)>,
     /// The rows on screen, by window and pane.
     shown: HashMap<(isize, u64), Vec<PathBuf>>,
     /// The rows a sort by status needs, each read once.
@@ -174,11 +189,11 @@ fn shared() -> &'static (Mutex<Shared>, Condvar) {
 }
 
 /// What's known of an item now (`Loading` until it's read); `cloud`: its attributes already say it's online only.
-pub fn of(p: &Path, cloud: bool) -> Option<Status> {
+pub fn of(p: &Path, cloud: bool) -> Option<Shown> {
     let s = shared().0.lock().ok()?;
     match with_norm(p, |k| s.known.get(k).copied()) {
-        Some(known) => known,
-        None => Some(if cloud { Status::Online } else { Status::Loading }),
+        Some((status, since)) => status.map(|status| Shown { status, since: (!cloud).then_some(since) }),
+        None => Some(Shown { status: if cloud { Status::Online } else { Status::Loading }, since: None }),
     }
 }
 
@@ -252,9 +267,10 @@ fn work() {
         for chunk in batch.chunks(50) {
             let got: Vec<(String, Option<Status>)> = chunk.iter().map(|p| (norm(p), read(&mut folders, p))).collect();
             let Ok(mut s) = m.lock() else { return };
-            let mut changed = false;
+            let (mut changed, now) = (false, Instant::now());
             for (k, v) in got {
-                changed |= s.known.insert(k, v) != Some(v);
+                let at = s.known.get(&k).map_or(now, |old| old.1);
+                changed |= s.known.insert(k, (v, at)).is_none_or(|old| old.0 != v);
             }
             if changed {
                 let windows: HashSet<isize> = s.shown.keys().map(|k| k.0).collect();

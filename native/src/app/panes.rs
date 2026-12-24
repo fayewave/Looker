@@ -1827,13 +1827,12 @@ impl App {
         moving
     }
 
-    /// Esc during a tab drag, here or in the text editor's strip: the tab goes back to its place and the drop targets go.
+    /// Esc during a tab drag: the tab goes back to its place and the drop targets go.
     /// False when none was being dragged.
     pub(super) fn cancel_tab_drag(&mut self) -> bool {
-        use super::tabstrip::StripKind;
         let (card, in_own) = (self.tab_drop.card.take(), self.explorer.strip.drag.as_ref().is_some_and(|d| d.in_band));
-        let explorer = self.strip_release(StripKind::Explorer);
-        if explorer.is_none() && self.strip_release(StripKind::Text).is_none() {
+        let explorer = self.strip_release();
+        if explorer.is_none() {
             return false;
         }
         if let Some((from, _)) = explorer {

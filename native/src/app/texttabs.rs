@@ -1,81 +1,135 @@
-//! The text editor's documents and the rows above them, as Windows 11's Notepad has them: a
-//! tab per document (the viewer's text file, files opened, new untitled ones), and a menu bar (File, Edit, View)
-//! holding every command. Tabs and their unsaved edits outlive Looker: they're kept in a session (the data dir's
-//! `text-session`) and come back, edits and all, without anything being written to the files themselves.
+//! The text editor's documents and the menu bar above them (File, Edit, View), holding every command. One document
+//! shows at a time, the viewer's file (no tabs since 4.0.66.0) or a new untitled one in its place.
 //!
-//! The viewer's text file is a preview tab, as VS Code's: stepping through a folder of text files replaces it
-//! rather than piling up tabs; editing it (or opening it from File) keeps it.
+//! Unsaved edits outlive leaving the file, the window and Looker: they come back with the file, and File > Unsaved
+//! files lists them. They're kept in one stash for every window (`STASH`), written to the data dir's `text-session`;
+//! nothing is written to the files themselves.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use super::textview::{Eol, Encoding, TextAct, TextView};
 use super::*;
 use super::actions::{Choice, DialogKind};
-use crate::shell_icons;
 use crate::ui::{Entry, MenuItem};
 
 const MENUBAR_H: f32 = 30.0;
 
-/// The session's writes in order: each takes a number, and one that finds a later one already written skips.
-static SESSION_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static SESSION_WRITTEN: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+/// The stash's writes in order: each takes a number, and one that finds a later one already written skips.
+static SESSION_GEN: AtomicU64 = AtomicU64::new(0);
+static SESSION_WRITTEN: Mutex<u64> = Mutex::new(0);
+/// Documents' and `TextDocs`' ids, unlike in every window (a stash's buffer file is named after its document's).
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-/// A tab as the session keeps it; `buffer` its id and text when it has unsaved edits or no file.
-struct SessionTab {
+/// Every document with unsaved edits, whichever window has it (None: not read from disk yet).
+static STASH: Mutex<Option<Vec<Stash>>> = Mutex::new(None);
+
+/// One document's unsaved edits.
+#[derive(Clone)]
+struct Stash {
+    /// The `TextDocs` that has it open; 0 when none does.
+    owner: u64,
+    id: u64,
+    /// Empty for an untitled document.
     path: PathBuf,
     untitled: u32,
-    buffer: Option<(u64, Vec<u16>)>,
-    empty: bool,
+    text: Arc<Vec<u16>>,
     encoding: usize,
     eol: usize,
     caret: usize,
 }
 
-/// One save of the session, made on the UI thread and written wherever (`App::save_session`).
-struct SessionWrite {
-    dir: PathBuf,
-    active: usize,
-    tabs: Vec<SessionTab>,
-    seq: u64,
+impl Stash {
+    fn title(&self) -> String {
+        doc_title(&self.path, self.untitled)
+    }
+
+    /// The document again: its file with the edits over it, or an untitled one when the file has gone.
+    fn open(&self, untitled: u32, font: &FontSpec) -> TextView {
+        let mut d = if self.untitled == 0 && self.path.is_file() {
+            TextView::open(self.path.clone(), self.id, font)
+        } else {
+            TextView::untitled(if self.untitled > 0 { self.untitled } else { untitled }, self.id, font)
+        };
+        d.set_text(&String::from_utf16_lossy(&self.text));
+        if let Some(e) = Encoding::ALL.get(self.encoding) {
+            d.encoding = *e;
+        }
+        if let Some(e) = Eol::ALL.get(self.eol) {
+            d.eol = *e;
+        }
+        d.set_caret(self.caret);
+        d
+    }
 }
 
-impl SessionWrite {
-    fn write(self) {
-        let mut written = SESSION_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
-        if *written > self.seq {
-            return;
+pub(super) fn doc_title(path: &Path, untitled: u32) -> String {
+    match untitled {
+        0 => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        1 => "Untitled".into(),
+        n => format!("Untitled {n}"),
+    }
+}
+
+/// Runs `f` on the stash, read from disk the first time.
+fn with_stash<R>(f: impl FnOnce(&mut Vec<Stash>) -> R) -> R {
+    let mut s = STASH.lock().unwrap_or_else(|e| e.into_inner());
+    f(s.get_or_insert_with(|| session_dir().map(|d| read_stash(&d)).unwrap_or_default()))
+}
+
+/// `session.txt`: a `tab=` line per document (path, untitled, buffer file, encoding, line endings, caret). Older
+/// versions listed tabs without edits too (no buffer): skipped.
+fn read_stash(dir: &Path) -> Vec<Stash> {
+    let Ok(s) = std::fs::read_to_string(dir.join("session.txt")) else { return Vec::new() };
+    let mut out = Vec::new();
+    for rest in s.lines().filter_map(|l| l.strip_prefix("tab=")) {
+        let f: Vec<&str> = rest.split('\t').collect();
+        if f.len() < 6 || f[2].is_empty() {
+            continue;
         }
-        *written = self.seq;
-        let dir = &self.dir;
-        let _ = std::fs::create_dir_all(dir);
-        let mut out = format!("active={}\n", self.active);
-        let mut keep = Vec::new();
-        for t in &self.tabs {
-            let buffer = match &t.buffer {
-                Some((id, units)) => {
-                    let name = format!("buffer-{id}.txt");
-                    if std::fs::write(dir.join(&name), String::from_utf16_lossy(units)).is_ok() {
-                        keep.push(name.clone());
-                        name
-                    } else {
-                        String::new()
-                    }
-                }
-                None => String::new(),
-            };
-            if t.untitled > 0 && t.empty {
-                continue;
-            }
-            out.push_str(&format!("tab={}\t{}\t{}\t{}\t{}\t{}\n", t.path.display(), t.untitled, buffer, t.encoding, t.eol, t.caret));
+        let Ok(b) = std::fs::read(dir.join(f[2])) else { continue };
+        let untitled = f[1].parse().unwrap_or(0);
+        if untitled > 0 && b.is_empty() {
+            continue;
         }
-        let _ = std::fs::write(dir.join("session.txt"), out);
-        // Buffers no tab names any more.
-        if let Ok(rd) = std::fs::read_dir(dir) {
-            for e in rd.flatten() {
-                let n = e.file_name().to_string_lossy().into_owned();
-                if n.starts_with("buffer-") && !keep.contains(&n) {
-                    let _ = std::fs::remove_file(e.path());
-                }
+        out.push(Stash {
+            owner: 0,
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            path: PathBuf::from(f[0]),
+            untitled,
+            text: Arc::new(String::from_utf8_lossy(&b).encode_utf16().collect()),
+            encoding: f[3].parse().unwrap_or(0),
+            eol: f[4].parse().unwrap_or(0),
+            caret: f[5].parse().unwrap_or(0),
+        });
+    }
+    out
+}
+
+fn write_stash(dir: &Path, all: &[Stash], seq: u64) {
+    let mut written = SESSION_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    if *written > seq {
+        return;
+    }
+    *written = seq;
+    let _ = std::fs::create_dir_all(dir);
+    let mut out = String::new();
+    let mut keep = Vec::new();
+    for s in all {
+        let name = format!("buffer-{}.txt", s.id);
+        if std::fs::write(dir.join(&name), String::from_utf16_lossy(&s.text)).is_ok() {
+            out.push_str(&format!("tab={}\t{}\t{name}\t{}\t{}\t{}\n", s.path.display(), s.untitled, s.encoding, s.eol, s.caret));
+            keep.push(name);
+        }
+    }
+    let _ = std::fs::write(dir.join("session.txt"), out);
+    // Buffers no document names any more.
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.starts_with("buffer-") && !keep.contains(&n) {
+                let _ = std::fs::remove_file(e.path());
             }
         }
     }
@@ -114,31 +168,35 @@ const STYLES: [(&str, i32, bool); 6] = [("Light", 300, false), ("Regular", 400, 
 pub(super) const SIZES: [f32; 15] = [8.0, 9.0, 10.0, 10.5, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 36.0, 48.0, 72.0];
 
 pub(super) struct TextDocs {
+    /// This one's `Stash::owner`.
+    owner: u64,
+    /// The one showing, and any others with unsaved edits left here.
     pub(super) docs: Vec<TextView>,
     pub(super) active: usize,
     /// The viewer's text file as last seen.
     viewer: Option<PathBuf>,
     /// The viewer is on a text file: the editor is up.
     pub(super) shown: bool,
-    restored: bool,
-    /// The session as last written: each document's id and version.
+    /// The unsaved documents as last put in the stash: each one's id and version.
     session_mark: Vec<(u64, u64)>,
-    next_id: u64,
     /// Windows' spell checker, made the first time it's wanted (None inside: no checker for the language).
     pub(super) spell: Option<Option<crate::spell::Spell>>,
     /// The spell check of the lines on screen, on its own thread (started the first time it's wanted).
     pub(super) spell_worker: Option<crate::spell::Worker>,
     /// Code files' checks (syntax.rs), on their own thread (started the first time one is wanted).
     pub(super) checker: Option<crate::syntax::Checker>,
-    /// The tab strip's motion, drag and tooltips: the explorer's own (tabstrip.rs).
-    pub(super) strip: super::tabstrip::TabStrip,
-    /// Tabs still to close after "Close other tabs" (ids), one Save / Don't save / Cancel at a time.
-    close_queue: Vec<u64>,
+}
+
+impl Drop for TextDocs {
+    /// Its unsaved edits are free for another window to open.
+    fn drop(&mut self) {
+        self.release();
+    }
 }
 
 impl TextDocs {
     pub(super) fn new() -> TextDocs {
-        TextDocs { docs: Vec::new(), active: 0, viewer: None, shown: false, restored: false, session_mark: Vec::new(), next_id: 1, spell: None, spell_worker: None, checker: None, strip: Default::default(), close_queue: Vec::new() }
+        TextDocs { owner: NEXT_ID.fetch_add(1, Ordering::Relaxed), docs: Vec::new(), active: 0, viewer: None, shown: false, session_mark: Vec::new(), spell: None, spell_worker: None, checker: None }
     }
 
     pub(super) fn cur(&self) -> Option<&TextView> {
@@ -149,13 +207,39 @@ impl TextDocs {
         self.docs.get_mut(self.active)
     }
 
-    fn id(&mut self) -> u64 {
-        self.next_id += 1;
-        self.next_id
+    fn release(&self) {
+        // (Not read yet: nothing of this one's in it.)
+        if let Some(all) = STASH.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            all.iter_mut().filter(|s| s.owner == self.owner).for_each(|s| s.owner = 0);
+        }
     }
 
     fn next_untitled(&self) -> u32 {
-        (1..).find(|n| self.docs.iter().all(|d| d.untitled != *n)).unwrap_or(1)
+        let used: Vec<u32> = with_stash(|all| all.iter().map(|s| s.untitled).collect());
+        (1..).find(|n| !used.contains(n) && self.docs.iter().all(|d| d.untitled != *n)).unwrap_or(1)
+    }
+
+    /// The stashed edits `want` picks that no window has open, now this one's.
+    fn take(&self, want: impl Fn(&Stash) -> bool) -> Option<Stash> {
+        with_stash(|all| {
+            let s = all.iter_mut().find(|s| s.owner == 0 && want(s))?;
+            s.owner = self.owner;
+            Some(s.clone())
+        })
+    }
+
+    /// Shows the document with this id; those with nothing unsaved go (but the viewer's file's).
+    fn show(&mut self, id: u64) {
+        let viewer = self.viewer.clone();
+        self.docs.retain(|d| d.id == id || d.dirty() || (d.untitled == 0 && Some(&d.path) == viewer.as_ref()));
+        self.active = self.docs.iter().position(|d| d.id == id).unwrap_or(0);
+    }
+
+    /// The other documents with unsaved edits, here or left by a window that has closed: id and name.
+    fn unsaved(&self) -> Vec<(u64, String)> {
+        let mut out: Vec<(u64, String)> = self.docs.iter().enumerate().filter(|(i, d)| *i != self.active && d.dirty()).map(|(_, d)| (d.id, d.title())).collect();
+        with_stash(|all| out.extend(all.iter().filter(|s| s.owner == 0).map(|s| (s.id, s.title()))));
+        out
     }
 
     /// Bitmaps and brushes die with their device.
@@ -180,46 +264,21 @@ impl App {
         FontSpec { family: s.text_font.clone(), weight: s.text_font_weight, italic: s.text_font_italic, px: s.text_font_pt * 96.0 / 72.0 }
     }
 
-    /// After every navigation and before each frame: the viewer's text file has its tab (and is the one shown).
+    /// After every navigation and before each frame: the viewer's text file is the document shown, with the edits it
+    /// was left with.
     pub(super) fn prepare_text(&mut self) {
-        if !self.text.restored {
-            self.text.restored = true;
-            self.restore_session();
-        }
         let want = self.current_path().filter(|_| !self.viewer.held()).filter(|p| self.placeholder.is_none() && text_ext(p)).map(Path::to_path_buf);
         let was_shown = self.text.shown;
         self.text.shown = want.is_some();
         if want != self.text.viewer {
             self.text.viewer = want.clone();
             if let Some(p) = want {
-                let from = self.text.active;
-                match self.text.docs.iter().position(|d| d.path == p) {
-                    Some(i) => {
-                        self.text.active = i;
-                        self.text_carry_focus(from);
-                    }
-                    None => {
-                        let id = self.text.id();
-                        let doc = TextView::open(p, id, &self.font_spec());
-                        // The preview tab (unedited) gives way to it; else it's a tab of its own.
-                        match self.text.docs.iter().position(|d| d.preview && !d.dirty()) {
-                            Some(i) => {
-                                self.text.docs[i] = doc;
-                                self.text.active = i;
-                            }
-                            None => {
-                                self.text.docs.push(doc);
-                                self.text.active = self.text.docs.len() - 1;
-                            }
-                        }
-                    }
-                }
-                self.text_carry_focus(from);
+                let had = self.text_drop_focus();
+                let id = self.text_doc_for(&p);
+                self.text.show(id);
+                self.text_keep_focus(had);
                 self.text_check_disk();
             }
-        }
-        if self.text.shown && self.text.docs.is_empty() {
-            self.text_new_tab();
         }
         if self.text.shown != was_shown {
             unsafe {
@@ -235,257 +294,179 @@ impl App {
         }
     }
 
-    /// The window is closing: the tabs and their unsaved edits go into the session (nothing is written to the
-    /// files themselves, as Notepad does).
-    pub(super) fn close_text(&mut self) {
-        self.save_session(true);
+    /// This file's document, opened if it isn't yet (with the edits stashed for it): its id.
+    fn text_doc_for(&mut self, p: &Path) -> u64 {
+        if let Some(d) = self.text.docs.iter().find(|d| d.untitled == 0 && d.path == p) {
+            return d.id;
+        }
+        let font = self.font_spec();
+        let doc = match self.text.take(|s| s.untitled == 0 && s.path == p) {
+            Some(s) => s.open(1, &font),
+            None => TextView::open(p.to_path_buf(), NEXT_ID.fetch_add(1, Ordering::Relaxed), &font),
+        };
+        let id = doc.id;
+        self.text.docs.push(doc);
+        id
     }
 
-    // --- The session --------------------------------------------------------------------------------
+    /// The window is closing: unsaved edits go into the stash (nothing is written to the files themselves, as
+    /// Notepad does).
+    pub(super) fn close_text(&mut self) {
+        self.save_session(true);
+        self.text.release();
+    }
 
-    /// Writes the tabs, and the text of those with unsaved edits or no file, when anything changed since last time
-    /// (`force`: whatever).
+    /// Puts this window's unsaved edits in the stash and writes it, when they changed since last time (`force`:
+    /// whatever).
     pub(super) fn save_session(&mut self, force: bool) {
-        let mark: Vec<(u64, u64)> = self.text.docs.iter().map(|d| (d.id, d.session_version())).collect();
-        if !force && mark == self.text.session_mark {
+        let unsaved = || self.text.docs.iter().filter(|d| d.dirty() && !(d.untitled > 0 && d.is_empty()));
+        let mark: Vec<(u64, u64)> = unsaved().map(|d| (d.id, d.session_version())).collect();
+        if mark == self.text.session_mark && !(force && !mark.is_empty()) {
             return;
         }
         let Some(dir) = session_dir() else { return };
-        let tabs = self
-            .text
-            .docs
-            .iter()
-            .map(|d| SessionTab {
+        let mine: Vec<Stash> = unsaved()
+            .map(|d| Stash {
+                owner: self.text.owner,
+                id: d.id,
                 path: d.path.clone(),
                 untitled: d.untitled,
-                buffer: (d.untitled > 0 || d.dirty()).then(|| (d.id, d.units().to_vec())),
-                empty: d.is_empty(),
+                text: Arc::new(d.units().to_vec()),
                 encoding: Encoding::ALL.iter().position(|e| *e == d.encoding).unwrap_or(0),
                 eol: Eol::ALL.iter().position(|e| *e == d.eol).unwrap_or(0),
                 caret: d.edit_caret(),
             })
             .collect();
-        let job = SessionWrite { dir, active: self.text.active, tabs, seq: SESSION_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1 };
+        // (Numbered while the stash is held, so a later number always has the later contents.)
+        let (all, seq) = with_stash(|all| {
+            all.retain(|s| s.owner != self.text.owner);
+            all.extend(mine);
+            (all.clone(), SESSION_GEN.fetch_add(1, Ordering::Relaxed) + 1)
+        });
         // Writing a big buffer (a 30 MB log: ~75 ms) on its own thread, every second while typing; closing the
         // window writes at once, after any write still going.
         if force {
-            job.write();
+            write_stash(&dir, &all, seq);
         } else {
-            std::thread::spawn(move || job.write());
+            std::thread::spawn(move || write_stash(&dir, &all, seq));
         }
         self.text.session_mark = mark;
     }
 
-    fn restore_session(&mut self) {
-        let Some(dir) = session_dir() else { return };
-        let Ok(s) = std::fs::read_to_string(dir.join("session.txt")) else { return };
-        let font = self.font_spec();
-        let mut active = 0;
-        for line in s.lines() {
-            if let Some(a) = line.strip_prefix("active=") {
-                active = a.trim().parse().unwrap_or(0);
-                continue;
-            }
-            let Some(rest) = line.strip_prefix("tab=") else { continue };
-            let f: Vec<&str> = rest.split('\t').collect();
-            if f.len() < 6 {
-                continue;
-            }
-            let path = PathBuf::from(f[0]);
-            let untitled: u32 = f[1].parse().unwrap_or(0);
-            let buffer = (!f[2].is_empty()).then(|| std::fs::read(dir.join(f[2])).ok()).flatten().map(|b| String::from_utf8_lossy(&b).into_owned());
-            let id = self.text.id();
-            let mut doc = if untitled > 0 {
-                TextView::untitled(untitled, id, &font)
-            } else if path.is_file() {
-                TextView::open(path, id, &font)
-            } else if buffer.is_some() {
-                // Its file has gone: what was being written is kept, as a new document.
-                TextView::untitled(self.text.next_untitled(), id, &font)
-            } else {
-                continue;
-            };
-            if let Some(b) = buffer {
-                doc.set_text(&b);
-            }
-            if let Some(e) = f[3].parse::<usize>().ok().and_then(|k| Encoding::ALL.get(k)) {
-                doc.encoding = *e;
-            }
-            if let Some(e) = f[4].parse::<usize>().ok().and_then(|k| Eol::ALL.get(k)) {
-                doc.eol = *e;
-            }
-            doc.set_caret(f[5].parse().unwrap_or(0));
-            doc.preview = false;
-            self.text.docs.push(doc);
-        }
-        self.text.active = active.min(self.text.docs.len().saturating_sub(1));
-        self.text.session_mark = self.text.docs.iter().map(|d| (d.id, d.session_version())).collect();
+    // --- Documents ----------------------------------------------------------------------------------
+
+    /// The document showing gives up the keyboard, for another to take (`text_keep_focus`). True when it had it.
+    fn text_drop_focus(&mut self) -> bool {
+        let Some(d) = self.text.cur_mut() else { return false };
+        let had = d.has_focus();
+        d.drop_focus();
+        had
     }
 
-    // --- Tabs ---------------------------------------------------------------------------------------
-
-    pub(super) fn text_new_tab(&mut self) {
-        let n = self.text.next_untitled();
-        let id = self.text.id();
-        let font = self.font_spec();
-        let doc = TextView::untitled(n, id, &font);
-        self.text.docs.push(doc);
-        self.text.strip.animate();
-        self.text.active = self.text.docs.len() - 1;
-        if let Some(tv) = self.text.cur_mut() {
+    fn text_keep_focus(&mut self, had: bool) {
+        if let Some(tv) = self.text.cur_mut().filter(|_| had) {
             tv.take_focus();
         }
-        self.set_ime(true);
-        self.restart_caret();
-        self.invalidate();
     }
 
-    /// A press on a tab: to the front, and moving on drags it.
-    pub(super) fn text_tab_press(&mut self, i: usize, x: f32) {
-        self.text_select_tab(i);
-        // A press on a tab gives the editor the keyboard, as one on an explorer tab gives it the explorer's: the
-        // tab in front is outlined in the accent.
+    /// Shows a document over the viewer's file, with the keyboard.
+    fn text_show(&mut self, id: u64) {
+        self.text_drop_focus();
+        self.text.show(id);
         self.explorer.focused = false;
-        if let Some(tv) = self.text.cur_mut() {
-            tv.take_focus();
-        }
+        self.text_keep_focus(true);
         self.set_ime(true);
         self.restart_caret();
-        self.strip_press(super::tabstrip::StripKind::Text, i, x, None);
-    }
-
-    /// The document in front changed: the keyboard goes with it (it belongs to the editor, not to a tab).
-    fn text_carry_focus(&mut self, from: usize) {
-        let had = self.text.docs.get(from).is_some_and(|d| d.has_focus());
-        if from == self.text.active {
-            return;
-        }
-        if let Some(d) = self.text.docs.get_mut(from) {
-            d.drop_focus();
-        }
-        if had {
-            if let Some(tv) = self.text.cur_mut() {
-                tv.take_focus();
-            }
-        }
-    }
-
-    /// Let go of a dragged tab: it drops into its slot (the one in front stays in front). True when it was a drag.
-    pub(super) fn text_tab_release(&mut self) -> bool {
-        let Some((from, to)) = self.strip_release(super::tabstrip::StripKind::Text) else { return false };
-        if from < self.text.docs.len() {
-            let front = self.text.docs[self.text.active].id;
-            let d = self.text.docs.remove(from);
-            let to = to.min(self.text.docs.len());
-            self.text.docs.insert(to, d);
-            self.text.active = self.text.docs.iter().position(|d| d.id == front).unwrap_or(0);
-            self.save_session(false);
-        }
-        true
-    }
-
-    /// A tab clicked: its document up (a file's in the viewer too, so the folder, the strip and the info follow).
-    pub(super) fn text_select_tab(&mut self, i: usize) {
-        if i >= self.text.docs.len() || i == self.text.active {
-            return;
-        }
-        let from = self.text.active;
-        self.text.active = i;
-        self.text_carry_focus(from);
-        let path = self.text.docs[i].path.clone();
-        if self.text.docs[i].untitled == 0 && Some(&path) != self.text.viewer.as_ref() {
-            self.text.viewer = Some(path.clone());
-            self.open(path);
-        }
         self.text_check_disk();
         self.invalidate();
     }
 
-    /// A tab's close button (or Ctrl+W, or a middle-click): unsaved edits ask first.
-    pub(super) fn text_close_tab(&mut self, i: usize) {
-        let Some(d) = self.text.docs.get(i) else { return };
+    /// File > New: an untitled document in the file's place.
+    pub(super) fn text_new(&mut self) {
+        let doc = TextView::untitled(self.text.next_untitled(), NEXT_ID.fetch_add(1, Ordering::Relaxed), &self.font_spec());
+        let id = doc.id;
+        self.text.docs.push(doc);
+        self.text_show(id);
+    }
+
+    /// From an untitled document back to the viewer's file.
+    pub(super) fn text_back(&mut self) {
+        let Some(p) = self.text.viewer.clone() else { return };
+        let id = self.text_doc_for(&p);
+        self.text_show(id);
+    }
+
+    /// File > Unsaved files: a file opens in the viewer (its edits come with it), an untitled document over it.
+    pub(super) fn text_open_unsaved(&mut self, id: u64) {
+        let own = self.text.docs.iter().find(|d| d.id == id).map(|d| (d.path.clone(), d.untitled));
+        let Some((path, untitled)) = own.clone().or_else(|| with_stash(|all| all.iter().find(|s| s.id == id).map(|s| (s.path.clone(), s.untitled)))) else { return };
+        if untitled == 0 && path.is_file() {
+            if self.text.viewer.as_ref() == Some(&path) {
+                return self.text_back();
+            }
+            return self.open(path);
+        }
+        if own.is_none() {
+            let n = self.text.next_untitled();
+            let Some(s) = self.text.take(|s| s.id == id) else { return };
+            self.text.docs.push(s.open(n, &self.font_spec()));
+        }
+        self.text_show(id);
+    }
+
+    /// File > Close: unsaved edits ask first.
+    pub(super) fn text_close(&mut self) {
+        let Some(d) = self.text.cur() else { return };
+        let id = d.id;
         if d.dirty() && !d.read_only {
-            let name = d.title();
-            let id = d.id;
             let buttons = vec![
                 ui::DialogButton::new("Save", Choice::Confirm),
                 ui::DialogButton::new("Don't save", Choice::Discard),
                 ui::DialogButton::new("Cancel", Choice::Cancel),
             ];
-            let body = format!("Do you want to save the changes to {name}?");
+            let body = format!("Do you want to save the changes to {}?", d.title());
             self.open_dialog_ui(DialogKind::TextClose(id), ui::Dialog::new("Looker".into(), body, buttons, 0, false));
             return;
         }
-        self.text_remove_tab(i);
+        self.text_remove(id);
     }
 
-    /// "Close other tabs": every tab but this one, asking about each edited one in turn (Cancel stops).
-    pub(super) fn text_close_others(&mut self, i: usize) {
-        let Some(keep) = self.text.docs.get(i).map(|d| d.id) else { return };
-        self.text.close_queue = self.text.docs.iter().map(|d| d.id).filter(|&id| id != keep).collect();
-        self.text_close_next();
-    }
-
-    /// The next tab of the queue: closed when it has nothing to save, otherwise asked about (and the rest wait).
-    fn text_close_next(&mut self) {
-        while let Some(id) = self.text.close_queue.first().copied() {
-            self.text.close_queue.remove(0);
-            let Some(i) = self.text.docs.iter().position(|d| d.id == id) else { continue };
-            let asks = self.text.docs[i].dirty() && !self.text.docs[i].read_only;
-            self.text_close_tab(i);
-            if asks {
-                return;
-            }
-        }
-    }
-
-    /// The Save / Don't save / Cancel answer for the tab with this id.
+    /// The Save / Don't save / Cancel answer for the document with this id.
     pub(super) fn text_close_answer(&mut self, id: u64, choice: Choice) {
         let Some(i) = self.text.docs.iter().position(|d| d.id == id) else { return };
         match choice {
-            Choice::Cancel => self.text.close_queue.clear(),
-            Choice::Discard => self.text_remove_tab(i),
+            Choice::Cancel => {}
+            Choice::Discard => self.text_remove(id),
             Choice::Confirm => {
                 self.text.active = i;
                 if self.text_save() {
-                    if let Some(i) = self.text.docs.iter().position(|d| d.id == id) {
-                        self.text_remove_tab(i);
-                    }
-                } else {
-                    self.text.close_queue.clear();
+                    self.text_remove(id);
                 }
             }
         }
-        self.text_close_next();
     }
 
-    fn text_remove_tab(&mut self, i: usize) {
-        self.text.docs.remove(i);
-        self.text.strip.animate();
-        if self.text.active > i || self.text.active >= self.text.docs.len() {
-            self.text.active = self.text.active.saturating_sub(1);
-        }
-        // The last tab closes the editor: the viewer goes empty (2026-11-15; it used to open "Untitled").
-        if self.text.docs.is_empty() {
-            self.save_session(false);
-            if self.text.shown {
-                self.close_to_empty();
-            }
-            return;
-        }
-        // The tab now up: its file in the viewer.
-        let a = self.text.active;
-        let path = self.text.docs[a].path.clone();
-        if self.text.docs[a].untitled == 0 && Some(&path) != self.text.viewer.as_ref() {
-            self.text.viewer = Some(path.clone());
-            self.open(path);
-        }
+    /// An untitled document gives way to the viewer's file; the file itself closes in the viewer, which goes empty.
+    fn text_remove(&mut self, id: u64) {
+        let Some(i) = self.text.docs.iter().position(|d| d.id == id) else { return };
+        let untitled = self.text.docs.remove(i).untitled > 0;
+        self.text.active = 0;
         self.save_session(false);
+        if untitled {
+            self.text_back();
+        } else if self.text.shown {
+            self.close_to_empty();
+        }
         self.invalidate();
     }
 
     pub(super) fn text_save_all(&mut self) {
-        let keep = self.text.active;
+        let keep = self.text.cur().map(|d| d.id);
+        // Those left by windows that have closed too.
+        while let Some(s) = self.text.take(|_| true) {
+            let n = self.text.next_untitled();
+            self.text.docs.push(s.open(n, &self.font_spec()));
+        }
         let ids: Vec<u64> = self.text.docs.iter().filter(|d| d.dirty() && !d.read_only).map(|d| d.id).collect();
         for id in ids {
             if let Some(i) = self.text.docs.iter().position(|d| d.id == id) {
@@ -493,11 +474,11 @@ impl App {
                 self.text_save();
             }
         }
-        self.text.active = keep.min(self.text.docs.len().saturating_sub(1));
+        self.text.active = self.text.docs.iter().position(|d| Some(d.id) == keep).unwrap_or(0);
         self.invalidate();
     }
 
-    /// File > Open: a text file, opened in the viewer (its tab comes with it, kept).
+    /// File > Open: a text file, opened in the viewer.
     pub(super) fn text_open_dialog(&mut self) {
         let picked = unsafe {
             (|| -> Option<PathBuf> {
@@ -515,17 +496,6 @@ impl App {
             })()
         };
         let Some(path) = picked else { return };
-        // Opened on purpose: a tab that stays.
-        if let Some(d) = self.text.docs.iter_mut().find(|d| d.path == path) {
-            d.preview = false;
-        } else {
-            let id = self.text.id();
-            let mut doc = TextView::open(path.clone(), id, &self.font_spec());
-            doc.preview = false;
-            self.text.docs.push(doc);
-        }
-        self.text.active = self.text.docs.iter().position(|d| d.path == path).unwrap_or(0);
-        self.text.viewer = Some(path.clone());
         self.open(path);
     }
 
@@ -539,34 +509,18 @@ impl App {
         self.invalidate();
     }
 
-    // --- The tab strip and the menu bar -------------------------------------------------------------
+    // --- The menu bar -------------------------------------------------------------------------------
 
-    /// The rows above the text: the tabs, then the menu bar. Returns where they end.
+    /// The menu bar's height, above the text.
     pub(super) fn text_rows_height() -> f32 {
-        super::tabstrip::STRIP_H + MENUBAR_H
+        MENUBAR_H
     }
 
-    pub(super) fn draw_text_rows(&mut self, g: &Gfx, card: D2D_RECT_F) -> bool {
-        use super::tabstrip::{STRIP_H, StripKind, TabIcon, TabSpec};
+    pub(super) fn draw_text_rows(&mut self, g: &Gfx, card: D2D_RECT_F) {
         let t = theme::t();
-        let tabs = rect(card.left, card.top, card.right - card.left, STRIP_H);
-        let bar = rect(card.left, tabs.bottom, card.right - card.left, MENUBAR_H);
+        let bar = rect(card.left, card.top, card.right - card.left, MENUBAR_H);
         g.hline(card.left + 1.0, bar.bottom, card.right - card.left - 2.0, rgb(t.divider));
 
-        // The tabs: the explorer's strip, exactly. Each document's icon is Windows' for its type.
-        let specs: Vec<TabSpec> = self
-            .text
-            .docs
-            .iter()
-            .map(|d| {
-                let ext = d.path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_else(|| "txt".into());
-                TabSpec { id: d.id, title: d.title(), icon: TabIcon::Shell(shell_icons::Kind::Extension(ext), 0xE8A5, t.icon), dirty: d.dirty() }
-            })
-            .collect();
-        let focused = self.text_focused();
-        let (_, moving) = self.draw_tab_strip(g, StripKind::Text, tabs, card, 9.0, &specs, self.text.active, focused, true);
-
-        // The menu bar.
         let mut x = bar.left + 8.0;
         let open = match self.menu {
             Some((menus::MenuKind::TextBar(k), _)) => Some(k),
@@ -582,7 +536,10 @@ impl App {
             g.text(&wide(label), &g.fonts.body, r, fg, Align::Center);
             x += w + 2.0;
         }
-        moving
+        // An untitled document's name, at the right: the window and the strip name the viewer's file.
+        if let Some(name) = self.text.cur().filter(|d| d.untitled > 0).map(|d| d.title()) {
+            g.text(&wide(&name), &g.fonts.body, D2D_RECT_F { left: x + 8.0, right: bar.right - 14.0, ..bar }, rgb(t.label), Align::Right);
+        }
     }
 
     pub(super) fn text_menubar_click(&mut self, k: u8) {
@@ -614,19 +571,29 @@ impl App {
             Entry::Item(MenuItem { icon: None, tint: None, action: menus::Action::Text(a), glyph: None, label: label.into(), accel, check: Some(on), enabled, current: false })
         };
         match k {
-            0 => vec![
-                item(TextAct::NewTab, 0xE710, "New tab", accel(Cmd::TextNew), true),
-                item(TextAct::Open, 0xE8E5, "Open", accel(Cmd::OpenFile), true),
-                Entry::Separator,
-                item(TextAct::Save, 0xE74E, "Save", accel(Cmd::Save), !ro),
-                item(TextAct::SaveAs, 0xE792, "Save as", accel(Cmd::SaveAs), true),
-                item(TextAct::SaveAll, 0xEA35, "Save all", accel(Cmd::SaveAll), self.text.docs.iter().any(|d| d.dirty() && !d.read_only)),
-                Entry::Separator,
-                item(TextAct::PageSetup, 0xE7C3, "Page setup", None, true),
-                item(TextAct::Print, 0xE749, "Print", accel(Cmd::Print), true),
-                Entry::Separator,
-                item(TextAct::CloseTab, 0xE711, "Close tab", accel(Cmd::CloseTab), true),
-            ],
+            0 => {
+                let unsaved = self.text.unsaved();
+                let mut e = vec![item(TextAct::New, 0xE710, "New", accel(Cmd::TextNew), true), item(TextAct::Open, 0xE8E5, "Open", accel(Cmd::OpenFile), true)];
+                if let Some(p) = self.text.viewer.as_ref().filter(|_| tv.untitled > 0) {
+                    e.push(item(TextAct::Back, 0xE72B, &format!("Back to {}", doc_title(p, 0)), None, true));
+                }
+                if !unsaved.is_empty() {
+                    let list = unsaved.iter().map(|(id, name)| item(TextAct::Unsaved(*id), 0xE8A5, name, None, true)).collect();
+                    e.push(Entry::Sub(Some(0xE8A5), "Unsaved files".into(), list));
+                }
+                e.extend([
+                    Entry::Separator,
+                    item(TextAct::Save, 0xE74E, "Save", accel(Cmd::Save), !ro),
+                    item(TextAct::SaveAs, 0xE792, "Save as", accel(Cmd::SaveAs), true),
+                    item(TextAct::SaveAll, 0xEA35, "Save all", accel(Cmd::SaveAll), !unsaved.is_empty() || (tv.dirty() && !ro)),
+                    Entry::Separator,
+                    item(TextAct::PageSetup, 0xE7C3, "Page setup", None, true),
+                    item(TextAct::Print, 0xE749, "Print", accel(Cmd::Print), true),
+                    Entry::Separator,
+                    item(TextAct::Close, 0xE711, "Close", accel(Cmd::CloseTab), true),
+                ]);
+                e
+            }
             1 => {
                 let fonts = self.installed_families();
                 let font_entries: Vec<Entry<menus::Action>> =
@@ -724,5 +691,32 @@ impl App {
             _ => return,
         }
         self.text_font_changed();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stash(id: u64, path: &str, untitled: u32, text: &str) -> Stash {
+        Stash { owner: 7, id, path: path.into(), untitled, text: Arc::new(text.encode_utf16().collect()), encoding: 1, eol: 0, caret: 3 }
+    }
+
+    #[test]
+    fn unsaved_edits_survive_a_restart() {
+        let dir = std::env::temp_dir().join(format!("looker-stash-{}", std::process::id()));
+        write_stash(&dir, &[stash(901, "C:\\notes\\a.txt", 0, "one\ntwo \u{1F600}"), stash(902, "", 2, "loose")], 1);
+        // As older versions left it: a tab with no edits.
+        let f = dir.join("session.txt");
+        let old = std::fs::read_to_string(&f).unwrap();
+        std::fs::write(&f, format!("active=0\n{old}tab=C:\\notes\\b.txt\t0\t\t0\t0\t0\n")).unwrap();
+        let back = read_stash(&dir);
+        assert_eq!(back.iter().map(|s| (s.title(), s.owner, s.caret, s.encoding)).collect::<Vec<_>>(), vec![("a.txt".into(), 0, 3, 1), ("Untitled 2".into(), 0, 3, 1)]);
+        assert_eq!(String::from_utf16_lossy(&back[0].text), "one\ntwo \u{1F600}");
+        // Saved or closed: its buffer goes.
+        write_stash(&dir, &back[1..], u64::MAX - 1);
+        assert_eq!(read_stash(&dir).len(), 1);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

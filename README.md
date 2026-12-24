@@ -53,7 +53,7 @@ a new version comes out.
 
 ## Text and code
 
-- Text and Markdown files open in a tabbed editor with find and replace, spell check and printing.
+- Text and Markdown files open in an editor with find and replace, spell check and printing.
 - Code is coloured in more than 20 languages, and JSON, XML, YAML, TOML and CSV files are checked for mistakes as
   you type.
 

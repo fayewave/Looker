@@ -1,8 +1,8 @@
 //! Settings > What's New: every release's changes, newest first, read from `changelog.txt` (built into the exe).
 //!
 //! The file is blocks split by blank lines: a block's first line is the version and its date (`3.1.139.0
-//! 2026-12-03`), each line after it a change starting with "- ". Each release bumps `<Identity Version>` and adds
-//! its block at the top: a test checks the top block is the manifest's version.
+//! 2026-12-03`), each line after it a change starting with "- ". One block per PUBLIC release: builds
+//! in between retitle the top block and merge their changes into it. A test checks it's the manifest's version.
 
 use std::sync::OnceLock;
 
@@ -79,7 +79,7 @@ mod tests {
     #[test]
     fn newest_first_and_current() {
         let all = releases();
-        assert!(all.len() > 100);
+        assert!(all.len() > 40);
         assert_eq!(all[0].version, env!("LOOKER_VERSION"), "changelog.txt's top block must be this version");
         for w in all.windows(2) {
             assert!(parts(w[0].version) > parts(w[1].version), "{} before {}", w[0].version, w[1].version);

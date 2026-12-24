@@ -1,5 +1,4 @@
-//! One tab strip, drawn and dragged the same way wherever tabs are: the explorer's folders and the text editor's
-//! documents (the editor's tabs "exactly how the file explorer tabs look and feel"). As
+//! The explorer's tab strip, drawn and dragged. As
 //! VEIL Transient's: tabs 155 wide on a 32-tall strip, narrowing together to fit; the one in
 //! front in the card's colour, outlined, flowing into the card below (the outline in the accent while its card has
 //! the keyboard); the others a faint wash on hover, thin lines between them; a close button on each; a + after
@@ -217,41 +216,6 @@ fn close_box(right: f32, body: D2D_RECT_F) -> (f32, D2D_RECT_F) {
     (x, rect(x - 11.0, y - 11.0, 22.0, 22.0))
 }
 
-/// Which strip: its hits, and where its state lives.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum StripKind {
-    Explorer,
-    Text,
-}
-
-impl StripKind {
-    fn tab(self, i: usize) -> Hit {
-        match self {
-            StripKind::Explorer => Hit::Tab(i as u8),
-            StripKind::Text => Hit::TextTab(i as u16),
-        }
-    }
-    fn close(self, i: usize) -> Hit {
-        match self {
-            StripKind::Explorer => Hit::TabClose(i as u8),
-            StripKind::Text => Hit::TextTabClose(i as u16),
-        }
-    }
-    fn new_tab(self) -> Hit {
-        match self {
-            StripKind::Explorer => Hit::TabNew,
-            StripKind::Text => Hit::TextTabNew,
-        }
-    }
-    /// The fade that lights the front tab's outline while its card has the keyboard.
-    fn lit(self) -> Hit {
-        match self {
-            StripKind::Explorer => Hit::Tab(u8::MAX),
-            StripKind::Text => Hit::TextTab(u16::MAX),
-        }
-    }
-}
-
 #[derive(Clone)]
 pub(super) enum TabIcon {
     /// Windows' icon, else a glyph in a tint.
@@ -265,24 +229,15 @@ pub(super) struct TabSpec {
     pub id: u64,
     pub title: String,
     pub icon: TabIcon,
-    /// Unsaved edits: a dot where the close button is, until the pointer is on the tab.
-    pub dirty: bool,
 }
 
 impl App {
-    fn strip_mut(&mut self, k: StripKind) -> &mut TabStrip {
-        match k {
-            StripKind::Explorer => &mut self.explorer.strip,
-            StripKind::Text => &mut self.text.strip,
-        }
-    }
-
     /// Draws a strip of `tabs` along the top of a card (`inner` is the card, `radius` its corners), the one at
     /// `front` in front. Returns the strip's bottom, and whether the tabs are still moving.
-    pub(super) fn draw_tab_strip(&mut self, g: &Gfx, kind: StripKind, strip: D2D_RECT_F, inner: D2D_RECT_F, radius: f32, tabs: &[TabSpec], front: usize, focused: bool, closable: bool) -> (f32, bool) {
-        let mut st = std::mem::take(self.strip_mut(kind));
-        let out = self.draw_tab_strip_with(g, kind, &mut st, strip, inner, radius, tabs, front, focused, closable);
-        *self.strip_mut(kind) = st;
+    pub(super) fn draw_tab_strip(&mut self, g: &Gfx, strip: D2D_RECT_F, inner: D2D_RECT_F, radius: f32, tabs: &[TabSpec], front: usize, focused: bool, closable: bool) -> (f32, bool) {
+        let mut st = std::mem::take(&mut self.explorer.strip);
+        let out = self.draw_tab_strip_with(g, &mut st, strip, inner, radius, tabs, front, focused, closable);
+        self.explorer.strip = st;
         out
     }
 
@@ -293,7 +248,7 @@ impl App {
         self.fades.get(Hit::Tab(u8::MAX - 1), on)
     }
 
-    fn draw_tab_strip_with(&mut self, g: &Gfx, kind: StripKind, st: &mut TabStrip, strip: D2D_RECT_F, inner: D2D_RECT_F, radius: f32, tabs: &[TabSpec], front: usize, focused: bool, closable: bool) -> (f32, bool) {
+    fn draw_tab_strip_with(&mut self, g: &Gfx, st: &mut TabStrip, strip: D2D_RECT_F, inner: D2D_RECT_F, radius: f32, tabs: &[TabSpec], front: usize, focused: bool, closable: bool) -> (f32, bool) {
         let t = theme::t();
         // On whole device pixels: at sizes other than 100 % its foot fell inside one, and the row where the tab's wash
         // meets the pane's under it showed as a line.
@@ -302,11 +257,11 @@ impl App {
         let tab_h = strip.bottom - strip.top - 4.0;
         let n = tabs.len();
         let now = Instant::now();
-        let lit = self.fades.get(kind.lit(), focused);
+        let lit = self.fades.get(Hit::Tab(u8::MAX), focused);
         // The strip behind the tabs is the browse pane's colour, inactive tabs on it; the tab in front keeps the
         // card's, joining what's below. Inside the card's rounded corners.
         // With Mica, only the explorer's strip is see-through (the editor's card stays solid).
-        let glassy = kind == StripKind::Explorer && theme::glass();
+        let glassy = theme::glass();
         g.push_clip(strip);
         if glassy {
             g.fill_round_copy(inner, radius, gfx::rgba(t.pane, theme::glass_pane()));
@@ -447,7 +402,7 @@ impl App {
                     if it.front && glassy {
                         g.stroke_tab(body, TAB_R, 0.0, rgb(t.divider));
                     } else if it.front {
-                        g.fill_tab(body, TAB_R, 0.0, theme::mix(t.sidebar, t.accent, if kind == StripKind::Explorer { WASH } else { 0.0 }));
+                        g.fill_tab(body, TAB_R, 0.0, theme::mix(t.sidebar, t.accent, WASH));
                         g.stroke_tab(body, TAB_R, 0.0, rgb(t.divider));
                     } else {
                         g.fill_tab(D2D_RECT_F { bottom: body.bottom - 1.0, ..body }, TAB_R, 0.0, gfx::rgba(t.ink, 0.05));
@@ -492,15 +447,14 @@ impl App {
                 continue;
             }
             let on = k == front;
-            let id = kind.tab(k);
+            let id = Hit::Tab(k as u8);
             if !is_dragged {
                 self.hits.add(id, body);
             }
             // The close button: a 22 DIP box (its hover wash) on a hit 28 wide down the tab's height
             // (it was a 16 DIP target, hard to hit).
             let (ccx, cr) = close_box(full.right, body);
-            let ccy = (body.top + body.bottom) / 2.0;
-            let close_id = kind.close(k);
+            let close_id = Hit::TabClose(k as u8);
             if closable && ccx + 11.0 <= body.right {
                 self.hits.add(close_id, rect(ccx - 14.0, body.top + 1.0, 28.0, body.bottom - body.top - 2.0));
             }
@@ -512,7 +466,7 @@ impl App {
                 } else {
                     g.fill_tab(body, TAB_R, TAB_R, rgb(t.sidebar));
                 }
-                let wash = if kind == StripKind::Explorer { WASH * self.tab_wash() } else { 0.0 };
+                let wash = WASH * self.tab_wash();
                 // The wash's share at the strip's foot: the rest fades out in the rows under it (`draw_pane`).
                 let h = (body.bottom - body.top).max(1.0);
                 let foot = wash * WASH_BELOW / (h + WASH_BELOW);
@@ -560,15 +514,10 @@ impl App {
             }
             if closable {
                 let st = self.state(close_id, true);
-                if tab.dirty && !hot && st.hover <= 0.0 {
-                    // Unsaved edits: a dot until the pointer is on the tab, then the close button.
-                    g.fill_round(rect(ccx - 3.5, ccy - 3.5, 7.0, 7.0), 3.5, rgb(t.label));
-                } else {
-                    // The subtle buttons' wash, eased in (the nav and command buttons').
-                    ui::button_frame(g, cr, ui::Kind::Subtle, &st);
-                    let fg = theme::mix(t.label, t.text, st.hover);
-                    g.text(&[0xE8BB], &g.fonts.small_icons, cr, fg, Align::Center);
-                }
+                // The subtle buttons' wash, eased in (the nav and command buttons').
+                ui::button_frame(g, cr, ui::Kind::Subtle, &st);
+                let fg = theme::mix(t.label, t.text, st.hover);
+                g.text(&[0xE8BB], &g.fonts.small_icons, cr, fg, Align::Center);
             }
             if part {
                 g.pop_fade();
@@ -587,24 +536,20 @@ impl App {
         // The +, after the last tab (easing along as tabs come and go).
         let px = (x0 + end).min(strip.right - plus_w);
         st.area = Some((strip, tw_target));
-        self.nav_button(g, rect(px + 4.0, strip.top + 5.0, 26.0, STRIP_H - 9.0), kind.new_tab(), 0xE710, true, false);
+        self.nav_button(g, rect(px + 4.0, strip.top + 5.0, 26.0, STRIP_H - 9.0), Hit::TabNew, 0xE710, true, false);
         (strip.bottom, moving)
     }
 
-    /// A press on a tab at (x, y): moving on drags it. `y` None: the tab's middle (the text editor's strip, whose
-    /// tabs only move along it).
-    pub(super) fn strip_press(&mut self, kind: StripKind, i: usize, x: f32, y: Option<f32>) {
-        let r = self.hits.rect_of(kind.tab(i));
+    /// A press on a tab at (x, y): moving on drags it.
+    pub(super) fn strip_press(&mut self, i: usize, x: f32, y: f32) {
+        let r = self.hits.rect_of(Hit::Tab(i as u8));
         let left = r.map_or(x, |r| r.left);
-        // From where it was pressed, not the tab's middle: a press near its top or bottom edge started the drag at
-        // the first move (more than DRAG_START off the middle already).
-        let y = y.unwrap_or_else(|| r.map_or(0.0, |r| (r.top + r.bottom) / 2.0));
-        self.strip_mut(kind).drag = Some(TabDrag { idx: i, start_x: x, x, grab: x - left, active: false, insert: i, start_y: y, y, in_band: true });
+        self.explorer.strip.drag = Some(TabDrag { idx: i, start_x: x, x, grab: x - left, active: false, insert: i, start_y: y, y, in_band: true });
     }
 
     /// The explorer's tab dragged anywhere (app/panes.rs): up or down off the strip too.
-    pub(super) fn strip_drag_move_xy(&mut self, kind: StripKind, x: f32, y: f32) {
-        let Some(d) = self.strip_mut(kind).drag.as_mut() else { return };
+    pub(super) fn strip_drag_move_xy(&mut self, x: f32, y: f32) {
+        let Some(d) = self.explorer.strip.drag.as_mut() else { return };
         d.x = x;
         d.y = y;
         if !d.active && ((x - d.start_x).abs() > DRAG_START || (y - d.start_y).abs() > DRAG_START) {
@@ -615,20 +560,9 @@ impl App {
         }
     }
 
-    pub(super) fn strip_drag_move(&mut self, kind: StripKind, x: f32) {
-        let Some(d) = self.strip_mut(kind).drag.as_mut() else { return };
-        d.x = x;
-        if !d.active && (x - d.start_x).abs() > DRAG_START {
-            d.active = true;
-        }
-        if d.active {
-            self.invalidate();
-        }
-    }
-
     /// Let go: a dragged tab's move (from, to), or None when it wasn't a drag.
-    pub(super) fn strip_release(&mut self, kind: StripKind) -> Option<(usize, usize)> {
-        let st = self.strip_mut(kind);
+    pub(super) fn strip_release(&mut self) -> Option<(usize, usize)> {
+        let st = &mut self.explorer.strip;
         let d = st.drag.take()?;
         if !d.active {
             return None;
@@ -638,12 +572,8 @@ impl App {
         Some((d.idx, d.insert))
     }
 
-    pub(super) fn strip_tip(&self, kind: StripKind, i: usize) -> Option<String> {
-        let st = match kind {
-            StripKind::Explorer => &self.explorer.strip,
-            StripKind::Text => &self.text.strip,
-        };
-        st.tips.iter().find(|(k, _)| *k == i).map(|(_, t)| t.clone())
+    pub(super) fn strip_tip(&self, i: usize) -> Option<String> {
+        self.explorer.strip.tips.iter().find(|(k, _)| *k == i).map(|(_, t)| t.clone())
     }
 }
 

@@ -218,7 +218,7 @@ commands! {
         EditPaste "edit_paste" "Paste edits" cs(VK_V), [], EDIT | LETTERS, "light colour";
     }
     Text {
-        TextNew "text_new" "New document" c(VK_N), [], TEXT, "file tab";
+        TextNew "text_new" "New document" c(VK_N), [], TEXT, "file";
         SaveAs "text_save_as" "Save as" cs(VK_S), [], TEXT, "";
         SaveAll "text_save_all" "Save all" ca(VK_S), [], TEXT, "";
         Replace "text_replace" "Find and replace" c(VK_H), [], TEXT, "";

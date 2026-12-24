@@ -1,1319 +1,265 @@
-4.0.65.0 2026-12-24
-- Messages slide up a little as they appear.
-- The grey circle shown while a cloud file's status loads is dimmer.
-
-4.0.64.0 2026-12-24
-- While Looker checks whether a cloud file is on this PC, a grey circle shows where its status icon will appear.
-- Messages about a tab, such as "Tab refreshed", appear at the bottom of that tab's file list.
-
-4.0.63.0 2026-12-24
-- Folders synced by Dropbox, OneDrive and similar apps no longer add the Status column automatically. The status icons stay beside the names, and you can still add the column by right-clicking a column heading.
-
-4.0.62.0 2026-12-24
-- Right-click a column heading and open Standard to show or hide the cloud status icons beside file names.
-
-4.0.61.0 2026-12-24
-- Added an option to hide the cloud status icons beside file names.
-
-4.0.60.0 2026-12-24
-- Various bug fixes.
-
-4.0.59.0 2026-12-24
-- Folders synced by Dropbox, OneDrive, iCloud Drive and similar apps have a Status column. It shows which items are online only, which are on this PC, and which are still syncing.
-- If you close the Status column, or use another view, the status icon appears beside each name instead.
-- Various bug fixes.
-
-4.0.58.0 2026-12-24
-- The breadcrumbs' popup and the search history slide straight down when they open.
-- The messages after undoing or redoing something now just say "Undo" or "Redo".
-- The breadcrumbs' text box opens across the whole row at once.
-
-4.0.57.0 2026-12-24
-- Drag the bottom edge of the breadcrumbs' popup to make it taller or shorter. Double-click the edge to go back to the default height.
-- The popup's list fades out at the top and bottom as you scroll.
-- The search box matches the rest of the command bar again until you click into it.
-- Pointing at the current folder in the breadcrumbs highlights only that folder and the empty space after it.
-
-4.0.56.0 2026-12-24
-- Text boxes have a new look. They're flat until you click into one, then it lightens and lifts off the page.
-- The breadcrumbs turn into the path box a little faster.
-
-4.0.55.0 2026-12-24
-- Various bug fixes.
-
-4.0.54.0 2026-12-24
-- The search box no longer shows its keyboard shortcut.
-
-4.0.53.0 2026-12-24
-- The highlight on the breadcrumbs is the same size as the path box it turns into.
-
-4.0.52.0 2026-12-24
-- Click the current folder in the breadcrumbs, or the empty space after it, to type a path. Clicking a parent folder opens it again.
-- The path box also lists what's in the folder, in the same popup as a right-click and as wide as the breadcrumbs.
-
-4.0.51.0 2026-12-24
-- Click anywhere on the breadcrumbs to turn them into a text box with the folder's path, ready to copy or type over. Matching folders and files are listed as you type.
-- Right-click a breadcrumb to look through that folder without leaving the one you're in, or hold Ctrl and click it to go there.
-
-4.0.50.0 2026-12-24
-- Opening a OneDrive or Dropbox file that isn't on your PC yet shows it downloading, instead of leaving the last file up.
+4.0.66.0 2026-12-24
+- Click the current folder in the breadcrumbs, or the empty space after it, to type or copy a path. Matching folders and files are listed as you type.
+- Right-click a breadcrumb to look through that folder without leaving the one you're in. You can drag the bottom edge of its popup to make it taller or shorter.
+- Files in folders synced by Dropbox, OneDrive, iCloud Drive and similar apps have an icon beside their name that shows whether they're online only, on this PC or still syncing. To hide the icons, or to add a Status column, right-click a column heading.
+- Opening a cloud file that isn't on your PC yet shows it downloading, instead of leaving the last file up.
 - Browsing a cloud folder no longer downloads its files to make thumbnails.
+- Files can open in the Viewer window you already have open, instead of a new one each time. Turn it on in Settings > Viewer.
+- Viewer windows can show the file's full path in the title bar, also in Settings > Viewer.
+- The text editor no longer has tabs. It shows one file at a time, and edits you haven't saved are there when you open the file again. File > Unsaved files lists them all.
+- Text boxes have a new look. They're flat until you click into one, then it lightens and lifts off the page.
+- Messages about a tab, such as "Tab refreshed", appear at the bottom of that tab's file list, and every message slides up a little as it appears.
 - The last tab in a window has a close button too, which closes the window.
 - Tabs can be wider, and they open and close a little faster.
-- The search box can get narrower before it turns into an icon.
+- A sidebar category you drag lifts off as a card, the way tabs do.
+- Every option in the Sort menus has an icon.
 - Folders say "Open folder in Looker" in File Explorer's right-click menu.
 - Various bug fixes.
 
-4.0.49.0 2026-12-24
-- Every option in the Sort menus has an icon.
-- Refreshing a tab shows a "Tab refreshed" message.
-- A sidebar category you drag lifts off as a card, the way tabs do.
-- There's a little more room above and below the address bar.
-- Various bug fixes.
-
-4.0.48.0 2026-12-24
-- Files can open in the Viewer window you already have open, instead of a new one each time. Turn it on in Settings > Viewer.
-- Viewer windows can show the file's full path in the title bar, also in Settings > Viewer.
-
 4.0.47.0 2026-12-24
-- A tab you drag out of its window now stays under the pointer, and says what happens when you let go: open a new window, or move to the Looker window it's over.
-- Drag a tab over another Looker window to see the same drop points there, so you can open it in a new pane or put it where you want on the tab bar.
-- Alternating rows look the same with the Acrylic background on or off.
-
-4.0.46.0 2026-12-24
-- Using "Open in Looker" in File Explorer's right-click menu no longer holds up Looker's updates.
-
-4.0.45.0 2026-12-23
-- A tab you drop onto a pane shows fully before it finishes growing into place.
-
-4.0.44.0 2026-12-23
-- A folder's details in the Inspector are in one column that you can scroll. The Info panel and Thumbnails buttons are off while it shows a folder.
-- A tab you drop onto a pane grows into place faster.
-
-4.0.43.0 2026-12-23
-- When you drop a tab onto a pane, the tab that was showing there fades out fully, even if the new one takes a moment to load.
-- Various bug fixes.
-
-4.0.42.0 2026-12-23
-- The search box's filter menu opens its submenus to the right when there's room.
-
-4.0.41.0 2026-12-23
-- A tab dropped onto a pane now fades in over the tab that was showing there.
-- Various bug fixes.
-
-4.0.40.0 2026-12-23
-- A tab dropped onto a pane now grows smoothly to fill it.
-- Tabs curve into the bar below them as roundly as they curve at the top.
-- Various bug fixes.
-
-4.0.39.0 2026-12-23
-- Folding or opening the sidebar no longer plays again when you click into another pane.
-- Various bug fixes.
-
-4.0.38.0 2026-12-23
-- A tab dropped onto a pane or its tabs settles into place without bouncing, and its Inspector moves with it.
-- Panes keep their see-through background while they move. It used to appear only once the animation had finished.
-- The search box shows its filter button once you click into the box, and the filter menu opens to the left.
-- The selection rectangle disappears as soon as you let go of the mouse.
-- Various bug fixes.
-
-4.0.37.0 2026-12-23
-- Switching tabs shows the folder's files straight away. The list used to go blank for a moment first.
-- A tab dropped onto a pane now lands on it with a small pop.
-- The Inspector shows a folder's details at the top left, in the same places for every folder, so they stay still as you click from one to the next.
-- With the Inspector above the files, its top fades into the command bar, as it does on the left and right.
-
-4.0.36.0 2026-12-23
-- A tab or pane fades out as it closes or moves away.
-- When you drag a tab along the tab bar, the outline of where it will land fades out after you let go.
-- Moving a tab that has the Inspector open takes the Inspector with it, so the tabs you leave behind no longer show one.
-- The highlight on a button now follows the rounded corners of the bar it sits in.
-
-4.0.35.0 2026-12-23
-- Press Esc while dragging a tab to cancel. The tab goes back to where it was.
-- A tab you let go of appears in its new place straight away, and the card under the pointer fades out instead of flying there.
-- The top drop point is now as close to the top of the pane as the others are to their edges.
-
-4.0.34.0 2026-12-23
-- Tabs and panes move a little faster when you open, close or drop them.
-- The card that follows the pointer when you drag a tab now has the same border and text colours as the right-click menus.
-
-4.0.33.0 2026-12-23
-- Tabs and panes move more smoothly. A tab you close is squeezed out by the ones beside it, and a new one pushes them along as it opens.
-- A tab you drop glides from the pointer to its new place, and goes back to its old one if you let go anywhere else.
-- A pane you close is pushed off by the one beside it, with its files still showing.
-- The Inspector shows a folder's details: how many files and folders it contains, its size, its dates and its location.
-- Alternating row colours in the sidebar are now off by default. You can turn them on in Settings > Appearance.
-
-4.0.32.0 2026-12-23
-- The colour tags are together again in the sidebar, under Colour tags. Click a colour to see everything with that tag, or expand it to see its folders.
-- "Open in Looker" in File Explorer's right-click menu now opens Looker for files, folders and drives, and it's listed with your other apps.
-- Settings > Appearance has a Spacing option that changes the room between rows in lists, menus and the sidebar.
-- Alternating row colours are easier to see, and the sidebar has them too. Both can be turned off in Settings > Appearance.
-- Settings > Appearance can add a separate title bar above the tabs, so there's more room to drag the window by.
-- The Inspector stays open when you move its tab to another pane or window.
-- Cut, Copy, Paste, Rename, Share and Delete show their names in the command bar when there's room.
-- An Inspector beside the list fades out its photo towards the command bar.
-
-4.0.31.0 2026-12-23
-- A photo open in the Inspector stays fitted and centred when you split, move or resize panes, and zooms and pans properly afterwards.
-- Right-click the search box to open the filter menu.
-- The search box is a little narrower.
-- The Name column always shows in Details view again.
-- Changing the sort order with a video open shows its message at the top of the window, not over the video.
-
-4.0.30.0 2026-12-23
-- The search box is back to its usual width, and Sort and View sit beside it at the right of the command bar.
-- The top of the Inspector blends into the file list when it's on the left or right.
-
-4.0.29.0 2026-12-23
-- The search box now fills the rest of the command bar.
-- The New button has its name and arrow back.
-- When the Inspector is on the left or right, its background and edge fade out below the command bar.
-- In Details view you can close the Name column, and its heading now lines up with the file icons.
-- Right-click menus resize from the end furthest from where you clicked.
-- Various bug fixes.
-
-4.0.28.0 2026-12-23
-- The folder options button is gone, and what was in it is now in Sort and View.
-- Sort has folders first, files first or both mixed, and Group by.
-- View has switches for files in subfolders, hidden files, folder sizes and the status bar.
-- Use "Apply this view to" in the View menu to choose whether a view is for one folder, its subfolders too, or every folder.
-- A dot on the View button means the folder has a view of its own. Point at the button to see where it was set.
-
-4.0.27.0 2026-12-23
-- You can sort by date created from the Sort button, both above a folder's files and in the viewer.
-- Sort, View and the folder options button are now in a bar of their own, between the file commands and the filter box.
-- When you drag a tab onto a pane with the Inspector open, the highlight covers the Inspector too, and you can drop the tab there.
-- Right-click menus are a little taller by default.
-
-4.0.26.0 2026-12-23
-- The Inspector has an Auto position, which is now the default. It sits on the right when the pane is wide and at the bottom when it's narrow, and moves as you resize. You can still pick a fixed side from the arrow next to its button.
-- The Inspector's button now has its name on it.
-- Clicking a photo in the Inspector no longer hides its controls. To bring that back, turn on "Hide the Inspector's controls when you click a photo" in Settings > Viewer.
-- When the Inspector's controls are hidden, the message about it shows over the Inspector instead of at the top of the window.
-- The View button always says View, and its icon shows the current view.
-- The status bar, the Inspector's button and the Settings button are less see-through, and the status bar's text matches the buttons around it.
-- Only right-click menus can be resized now, and their edges no longer glow when you point at them.
-
-4.0.25.0 2026-12-23
-- The preview pane is now called the Inspector. Its button is in a bar of its own beside the status bar.
-- Click the arrow next to the Inspector's button to put it at the bottom, top, left or right of the file list. Each pane keeps its own position.
-- Favourites and each colour tag are now sections of their own in the sidebar, in place of Collections. Drag their headings into any order.
-- Folders in Favourites, the colour tags and History expand in the sidebar to show their subfolders.
-- Right-click History in the sidebar to choose how many folders it keeps, from 5 to 20.
-- The View menu lists the views in the order Ctrl+mouse wheel steps through them.
-- Scrolling is a little slower by default. The new 100% is the same speed as 80% was, and any other speed you had chosen stays the same.
-- When there's less room above the files, the filter box gets smaller before the buttons do.
-- Various bug fixes.
-
-4.0.24.0 2026-12-23
-- Click a group's heading to collapse it, and click it again to expand it.
-- The Layout button is now called View. It sits next to Sort and shows the name of the current view.
-- The New button in the command bar is now just a plus icon.
-
-4.0.23.0 2026-12-23
-- Right-click an empty part of a folder to find View, Sort by and Group by at the top of the menu.
-- Group by splits a folder under headings by name, date modified, type or size. It works in every layout except Columns, and Looker remembers it for each folder.
-- The command bar has a Sort button in every layout, so you can sort icons, tiles and columns without switching to Details.
-
-4.0.22.0 2026-12-23
-- Right-click menus have a search box at the top. Start typing as soon as the menu opens to find any item in it, including items inside its submenus, and press Enter to pick the first one.
-- You can drag the top edge of a menu to resize it too.
-- Various bug fixes.
-
-4.0.21.0 2026-12-23
-- Double-clicking a menu's bottom edge now sets menus back to their default height, which is slightly taller than before.
-- Windows' items in right-click menus fade in when they finish loading.
-- Various bug fixes.
-
-4.0.20.0 2026-12-23
-- Long menus stop partway down the screen and scroll. Drag a menu's bottom edge to make menus taller or shorter, and Looker remembers the height. Double-click the edge to go back to the default.
-- Right-click menus are slightly wider and always the same width. Items that don't fit end in an ellipsis.
-- Long menus fade out at the top and bottom and have a scrollbar, like the lists.
-
-4.0.19.0 2026-12-23
-- Small icons and List views have alternating row colours too. The switch for them is in Settings > Explorer.
-- In the sidebar, clicking anywhere to the left of a folder's arrow opens or closes it, as in Details view.
-
-4.0.18.0 2026-12-23
-- Various bug fixes.
-
-4.0.17.0 2026-12-23
-- In Details view, clicking anywhere to the left of a folder's arrow opens or closes it too, so you don't have to hit the arrow itself.
-- Folders in the sidebar open and close with the same animation as folders in Details view.
-- A new Looker starts with text at 12 px. If you have used Looker before, your text size stays as it is.
-- Various bug fixes.
-
-4.0.16.0 2026-12-23
-- Folders in Details view have an arrow beside them. Click it to open the folder in the list, with its files indented underneath, and click it again to close it.
-- With a folder selected in Details view, the Right arrow key opens it in the list and the Left arrow key closes it.
-- Going back to a folder selects the one you just left, even when it's inside another folder that's open in the list.
-
-4.0.15.0 2026-12-23
-- Submenus fade out fully when they close. They used to be cut off partway.
-- Various bug fixes.
-
-4.0.14.0 2026-12-23
-- Folder sizes are now off by default on HDDs. You can turn them on in Settings > Explorer.
-
-4.0.13.0 2026-12-23
-- You can choose whether Looker shows folder sizes on SSDs, hard drives and network drives in Settings > Explorer. Network drives are off by default, because large folders can take several minutes to calculate.
-- Settings > Explorer has a new switch for alternating row colours in the file list.
-
-4.0.12.0 2026-12-23
-- Files in the explorer show the icon of the app you've chosen for them in Settings > Default apps, and it changes as soon as you pick another app.
-
-4.0.11.0 2026-12-23
-- Hiding the interface shows a short message that says how to bring it back.
-- The icons along the top of photo and video windows look the same size as each other now.
-- Various bug fixes.
-
-4.0.10.0 2026-12-23
-- Clicking a folder's search box shows what you've searched for before, in any folder. Click one to use it again, or its X to remove it from the list.
-- "Clear all search history" in Settings > General clears these searches too.
-- Closing a preview that has another pane below it no longer slides its buttons over that pane's tabs.
-
-4.0.9.0 2026-12-23
-- "Open files in the preview" is gone from Settings. Double-clicking a photo or video in the explorer opens it in a window of its own, unless Default apps says otherwise.
-- Drop-downs set to Looker in Default apps look like the others now.
-- In Settings > Video and audio, two settings have new names: "Always loop videos shorter than" and "Always show waveform for audio files".
-
-4.0.8.0 2026-12-23
-- The scrolling settings in Settings > General are now called Mouse wheel scroll speed and Touchpad scroll speed.
-
-4.0.7.0 2026-12-23
-- Right-clicking a photo has Hide UI, which does the same as clicking the photo. Untick it to bring everything back.
-- When the interface comes back after being hidden, the file explorer, thumbnail strip and Info panel you had open come back with it.
-
-4.0.6.0 2026-12-23
-- Clicking a photo to hide the interface now leaves Minimise, Maximise and Close in the corner. If you'd rather they went too, turn on "Also hide minimise, maximise and close" in Settings > Viewer.
-- "New windows and tabs open to" in Settings > General always has a "Choose a folder…" option, so you can pick a different folder later.
-- Any setting you've changed in Settings has a small button beside it that puts it back to its default.
-
-4.0.5.0 2026-12-23
-- Settings > Default apps has a Reset to defaults button, which puts every type of file back to how Looker first came.
-- The search box in Default apps and Keybinds stays at the top while you scroll.
-
-4.0.4.0 2026-12-23
-- Choosing Photos for a type of file in Settings > Default apps now opens Windows' Photos app.
-- Various bug fixes.
-
-4.0.3.0 2026-12-23
-- Text size in Settings > Appearance moves in half pixels, and a new Looker starts at 12.5.
-
-4.0.2.0 2026-12-23
-- Looker's text is 13 px instead of 12, so it's a little easier to read.
-- Text size in Settings > Appearance is now shown in pixels, from 11 to 16.
-- With the sidebar folded, Settings is a plain icon like the ones above it.
-
-4.0.1.0 2026-12-23
-- Various bug fixes.
-
-4.0.0.0 2026-12-23
-- Everything that was in Looker Pro is now part of Looker and free for everyone, including the full file explorer, search across every drive and all the themes.
-- Settings > General has separate speeds for scrolling with a mouse wheel and with a touchpad.
-- File types in Settings is now called Default apps, and has a button that opens Windows' own default apps page.
-- Categories in Default apps slide open and closed.
-- Settings, Subtitle styles and Batch rename have the same background colour as Looker's other popups.
-
-3.1.318.0 2026-12-22
-- The list of apps in Settings > File types has a scroll bar, and its search box stays at the top as you scroll.
-
-3.1.317.0 2026-12-22
-- Various bug fixes.
-
-3.1.316.0 2026-12-22
-- Settings has a new File types section, where you choose what opens a file when you double-click it in Looker: Looker, the Windows default or any app on your PC. You can set a whole kind, such as audio, or a single type.
-- Right-click a file and pick Open with > Change what opens these files to go straight to its type.
-
-3.1.315.0 2026-12-22
-- The last page of the welcome mentions what you can change in Settings.
-
-3.1.314.0 2026-12-22
-- Someone new to Looker starts with two panes side by side, with This PC on the left and their Pictures folder on the right.
-- Various bug fixes.
-
-3.1.313.0 2026-12-22
-- In the welcome, clicking a feature opens its description smoothly while the last one closes, and Looker's logo is no longer at the top left of each page.
-- Various bug fixes.
-
-3.1.312.0 2026-12-22
-- The welcome's logo and its animation of files opening are smaller, and the pictures of Looker's features are whole windows instead of running off the page.
-
-3.1.311.0 2026-12-22
-- Everything in Looker Pro is now part of Looker for everyone, with no key to enter. That includes tabs and split panes, search on every drive, batch rename, folder sizes, and the Midnight and Grey themes.
+- Everything that was in Looker Pro is now part of Looker and free for everyone, with no key to enter. That includes the full file explorer, tabs and split panes, search on every drive, batch rename, folder sizes, and the Midnight and Grey themes.
 - Opening Looker from the Start menu now opens a file explorer window. Photos and other files you open from Windows still open in a viewer window.
-- The welcome has five new pages that show how browsing and viewing work together. Settings > About can show it again.
+- The welcome has new pages that show how browsing and viewing work together. Settings > About can show it again.
+- The preview pane is now called the Inspector. It can sit at the bottom, top, left or right of the file list, and by default it moves to suit the shape of the pane.
+- The Inspector shows a folder's details: how many files and folders it contains, its size, its dates and its location.
+- Folders in Details view have an arrow beside them that opens them in the list, with their files indented underneath. The Right and Left arrow keys open and close the selected folder.
+- Group by splits a folder under headings by name, date modified, type or size. Click a heading to collapse its group.
+- The command bar has Sort and View buttons in every layout, which replace the Layout and folder options buttons. "Apply this view to" in the View menu sets whether a view is for one folder, its subfolders too, or every folder.
+- Right-click menus have a search box at the top. Start typing as soon as the menu opens to find any item in it, including items inside its submenus.
+- Long right-click menus scroll instead of filling the screen. Drag a menu's edge to make menus taller or shorter.
+- Tabs and panes have new animations as you open, close, drag and drop them, and pressing Esc cancels a drag.
+- Drag a tab over another Looker window to open it in a new pane there, or put it where you want on the tab bar.
+- Settings has a new Default apps section, where you choose what opens a file when you double-click it: Looker, the Windows default or any app on your PC. Files in the explorer show the icon of the app you've chosen.
+- Any setting you've changed has a small button beside it that puts it back to its default.
+- Settings > Explorer lets you choose whether folder sizes show on SSDs, hard drives and network drives. Hard drives and network drives are off by default.
+- Settings > Appearance has a Spacing option for the room between rows, switches for alternating row colours in the file list and the sidebar, and a separate title bar above the tabs.
+- Text size is shown in pixels, from 11 to 16, and moves in half pixels.
+- Mouse wheel and touchpad scrolling have separate speeds in Settings > General.
+- Clicking a photo to hide the interface leaves Minimise, Maximise and Close in the corner, unless you choose to hide them too in Settings > Viewer. A short message says how to bring everything back, and the panels you had open come back with it. Hide UI is in a photo's right-click menu too.
+- Clicking a photo in the Inspector no longer hides its controls. You can bring that back in Settings > Viewer.
+- Clicking a folder's search box shows what you've searched for before, in any folder.
+- Favourites, Colour tags and History in the sidebar expand to show their folders. Right-click History to choose how many folders it keeps, from 5 to 20.
+- You can sort by date created.
+- "Open in Looker" in File Explorer's right-click menu opens Looker for files, folders and drives.
 - Various bug fixes.
 
 3.1.310.0 2026-12-22
-- The row of a file you're renaming turns darker (whiter in the light themes), so its name is easier to read as you type.
-
-3.1.309.0 2026-12-22
-- Text boxes are darker inside, so they stand out more from what's around them.
-- Renaming a file edits its name in place, without a box around it.
-- Various bug fixes.
-
-3.1.308.0 2026-12-22
 - The address box in the breadcrumbs takes what File Explorer's does: %appdata%, shell:startup, folder names like Downloads, web addresses, and programs such as cmd, which start in the folder you're in.
-- Various bug fixes.
-
-3.1.307.0 2026-12-22
-- The list of files and folders you get from the arrows in the breadcrumbs has a scrollbar.
-- Various bug fixes.
-
-3.1.306.0 2026-12-22
-- The address box you get from the arrows in the breadcrumbs is larger, and clicking or dragging in it lands on the letters under the pointer.
-
-3.1.305.0 2026-12-22
-- Various bug fixes.
-
-3.1.304.0 2026-12-22
-- Clicking a photo in the preview hides only the preview's own buttons and bars. It used to fade out the rest of the window too.
-
-3.1.303.0 2026-12-22
-- The edges of the command palette light up when you point at them, to show you can drag them.
-- Drag either bottom corner of the command palette to change its width and height together.
-- Various bug fixes.
-
-3.1.302.0 2026-12-22
-- Various bug fixes.
-
-3.1.301.0 2026-12-22
-- Various bug fixes.
-
-3.1.300.0 2026-12-22
-- Various bug fixes.
-
-3.1.299.0 2026-12-22
-- Various bug fixes.
-
-3.1.298.0 2026-12-22
-- Various bug fixes.
-
-3.1.297.0 2026-12-22
-- Various bug fixes.
-
-3.1.296.0 2026-12-22
-- Various bug fixes.
-
-3.1.295.0 2026-12-22
-- Various bug fixes.
-
-3.1.294.0 2026-12-22
-- Various bug fixes.
-
-3.1.293.0 2026-12-22
-- The command palette bends what's behind it and splits its colours as it opens and closes, like the welcome screen's wave, instead of the ring of colour and sparks.
-
-3.1.292.0 2026-12-22
-- The command palette opens and closes with a ring of colour and a few sparks, like the wave when you leave the welcome screen.
-
-3.1.291.0 2026-12-22
-- Various bug fixes.
-
-3.1.290.0 2026-12-22
+- Renaming a file edits its name in place, without a box around it, and its row changes shade so the name is easier to read as you type.
 - Keybinds has its own search box at the top. Type part of a command's name or a key, such as F11, to see only the matching rows.
+- The command palette bends what's behind it and splits its colours as it opens and closes, like the welcome screen's wave.
+- Drag either bottom corner of the command palette to change its width and height together.
+- Clicking a photo in the preview hides only the preview's own buttons and bars. It used to fade out the rest of the window too.
+- The list of files and folders you get from the arrows in the breadcrumbs has a scrollbar.
+- Text boxes are darker inside, so they stand out more from what's around them.
+- Various bug fixes.
 
 3.1.289.0 2026-12-21
-- Dialogs that ask you something are narrower still.
-
-3.1.288.0 2026-12-21
-- Dialogs that ask you something are a little narrower.
-- Searching Settings finds the keys in Keybinds too.
-
-3.1.287.0 2026-12-21
-- Looker asks before it clears your history or the recent files on Home.
-- Right-click History in the sidebar to clear it from there.
-- File and folder icons fade in as they load, instead of popping in.
-
-3.1.286.0 2026-12-21
-- Buttons, list rows, tabs and text boxes are a little rounder.
-
-3.1.285.0 2026-12-21
-- Buttons, highlights, menus, tabs, cards and boxes now have the same smooth corners as the pop-up windows.
-
-3.1.284.0 2026-12-21
-- Every command in Keybinds has room for two keys, side by side on its row.
-
-3.1.282.0 2026-12-21
-- Settings has a Keybinds section, where you can change the key for almost everything Looker does, or turn it off.
+- Settings has a Keybinds section, where you can change the keys for almost everything Looker does, or turn them off. Every command has room for two keys.
 - Ctrl+L goes to the address bar, so you can type or paste a folder.
-
-3.1.281.0 2026-12-21
-- Settings, dialogs and the colour picker have the same smooth, rounder corners as the command palette.
-
-3.1.280.0 2026-12-21
+- The command palette is made of glass now, and bends what's behind it as it opens.
+- Buttons, menus, tabs, cards and pop-up windows have smoother, rounder corners.
+- Settings, dialogs and the command palette all darken the window behind them by the same amount, and stand out more from it.
 - When Looker asks you to confirm deleting, discarding or resetting something, the button that does it is red.
-- The Darkroom theme is called Grey now.
-
-3.1.279.0 2026-12-21
-- The Darkroom theme is a little brighter.
-
-3.1.278.0 2026-12-21
-- The command palette no longer has a dark patch in its bottom right corner.
-
-3.1.275.0 2026-12-21
-- The command palette fades out in one piece when you close it. The middle used to vanish before the edge did.
-
-3.1.274.0 2026-12-21
-- The command palette's edge no longer gets too bright on HDR monitors as it closes.
-
-3.1.273.0 2026-12-21
-- The command palette is made of glass now: it springs open as a clear pane that bends what's behind it, then frosts over as the list comes into focus. Closing it melts it away.
-- The palette has smoother, rounder corners.
-
-3.1.272.0 2026-12-21
-- The shadow behind Settings, dialogs and the command palette is lighter on the light themes.
-
-3.1.271.0 2026-12-21
-- Settings, dialogs and the command palette have a stronger shadow, so they stand out more from the window behind them.
-
-3.1.270.0 2026-12-21
-- Right-click a video for Next frame and Previous frame. The menu stays open so you can keep stepping.
-- Going back a frame and then forward again always shows the new frame and its time.
-
-3.1.269.0 2026-12-21
-- Various bug fixes.
-
-3.1.268.0 2026-12-21
-- Settings, dialogs and the command palette all darken the window by the same amount now, title bar included, and a dialog opened over Settings no longer darkens it twice.
-- Dialogs fade out when you close them.
-
-3.1.267.0 2026-12-21
-- Settings only dims the window behind it now, instead of blurring it too.
-
-3.1.266.0 2026-12-21
-- Various bug fixes.
-
-3.1.265.0 2026-12-21
-- Various bug fixes.
-
-3.1.264.0 2026-12-21
+- Looker asks before it clears your history or the recent files on Home, and you can right-click History in the sidebar to clear it from there.
 - Settings > Video and audio lets you choose how much the volume changes when you scroll over a video, from 1% to 25%.
+- Right-click a video for Next frame and Previous frame. The menu stays open so you can keep stepping.
+- The Darkroom theme is called Grey now, and it's a little brighter.
+- File and folder icons fade in as they load, instead of popping in.
+- Various bug fixes.
 
 3.1.263.0 2026-12-21
-- A video playing behind Settings now moves smoothly instead of updating once a second.
-
-3.1.262.0 2026-12-21
-- Various bug fixes.
-
-3.1.261.0 2026-12-19
-- Folder windows appear a little sooner when Looker starts.
-
-3.1.260.0 2026-12-19
-- Moving between folders is a little quicker, because settings are now saved in the background.
-- Various bug fixes.
-
-3.1.259.0 2026-12-19
-- A slow or disconnected network drive no longer makes Looker stop responding when you open the Recycle Bin, drag files, right-click them or type a path.
-
-3.1.258.0 2026-12-19
+- Settings > Appearance has a theme for viewer windows and one for explorer windows. Choosing a separate theme for explorer windows needs Looker Pro.
+- Typing in a very large text file no longer lags, and Replace All with thousands of matches finishes at once.
 - Word documents and presentations no longer load again when you scroll after a pause of a few seconds.
 - Spreadsheets with many merged cells scroll more smoothly.
-
-3.1.257.0 2026-12-19
-- Typing in a very large text file no longer lags, and Replace All with thousands of matches finishes at once.
-
-3.1.256.0 2026-12-19
-- Settings > Appearance has a theme for viewer windows and one for explorer windows, so there's no switch to turn on first. Choosing a separate theme for explorer windows needs Looker Pro.
+- A slow or disconnected network drive no longer makes Looker stop responding when you open the Recycle Bin, drag files, right-click them or type a path.
+- Moving between folders is a little quicker, and folder windows appear a little sooner when Looker starts.
+- A video playing behind Settings now moves smoothly instead of updating once a second.
+- Various bug fixes.
 
 3.1.255.0 2026-12-18
-- Page thumbnails now show in fullscreen and for documents with only one page.
-
-3.1.254.0 2026-12-18
-- The page thumbnails beside a document have their own scrollbar.
-
-3.1.253.0 2026-12-18
-- The page thumbnails and their numbers have a soft shadow under them.
-
-3.1.252.0 2026-12-18
-- The page thumbnails beside a document fade out at the top and bottom when there are more pages to scroll to.
-
-3.1.251.0 2026-12-18
-- Various bug fixes.
-
-3.1.250.0 2026-12-18
 - PDFs, Word documents and presentations show their pages as small pictures down the left side. Click one to go to that page, or turn them off with "Page thumbnails" in the right-click menu.
-
-3.1.249.0 2026-12-18
-- PDFs and other documents have a scrollbar down the right side. Drag it to move through the pages quickly, or click the track to jump there.
-
-3.1.248.0 2026-12-18
-- Various bug fixes.
-
-3.1.247.0 2026-12-18
+- Documents have a scrollbar down the right side. Drag it to move through the pages quickly, or click the track to jump there.
+- Viewer windows can have a theme of their own, so you can keep them dark while explorer windows match Windows. It's in Settings > Appearance.
 - The short messages Looker shows, such as a new sort order or a finished copy, now use your accent colour.
-
-3.1.246.0 2026-12-18
 - Various bug fixes.
-
-3.1.245.0 2026-12-18
-- Viewer windows can have a theme of their own. Turn on "Use a different theme in viewer windows" in Settings > Appearance to keep them dark, for example, while explorer windows match Windows.
 
 3.1.244.0 2026-12-16
+- When you start typing in a folder, the filter box's outline flies in so you can see where your typing went.
+- Explorer windows show just the icon at the top left. To get the Looker name back beside it, turn on "Show the Looker name in the title bar" in Settings > Appearance.
+- Opening a file from the list shows a soft glow spreading out from its row.
 - Various bug fixes.
-
-3.1.243.0 2026-12-16
-- Various bug fixes.
-
-3.1.242.0 2026-12-16
-- Various bug fixes.
-
-3.1.241.0 2026-12-16
-- Various bug fixes.
-
-3.1.240.0 2026-12-16
-- Various bug fixes.
-
-3.1.239.0 2026-12-16
-- Opening a file from the list now shows a soft glow spreading out from its row.
-
-3.1.238.0 2026-12-16
-- Various bug fixes.
-
-3.1.237.0 2026-12-16
-- Various bug fixes.
-
-3.1.236.0 2026-12-16
-- Various bug fixes.
-
-3.1.235.0 2026-12-16
-- Explorer windows now show just the icon at the top left. To get the Looker name back beside it, turn on "Show the Looker name in the title bar" in Settings > Appearance.
-
-3.1.234.0 2026-12-16
-- Various bug fixes.
-
-3.1.233.0 2026-12-16
-- Various bug fixes.
-
-3.1.232.0 2026-12-16
-- Various bug fixes.
-
-3.1.231.0 2026-12-16
-- When you start typing in a folder, the filter box's outline now flies in from bigger so you can see where your typing went.
 
 3.1.230.0 2026-12-15
-- Audio files show just the cover now. To see the waveform or spectrogram, pick it in the player's settings menu, or turn on "Show the waveform for audio files" in Settings > Video and audio.
-
-3.1.229.0 2026-12-15
-- Audio files now play with the same controls bar as videos, along the bottom. The title, artist and format sit under the cover, and Loop is in the bar's settings menu.
-
-3.1.228.0 2026-12-15
-- Various bug fixes.
-
-3.1.227.0 2026-12-15
-- Various bug fixes.
-
-3.1.226.0 2026-12-15
+- Audio files play with the same controls bar as videos. The title, artist and format sit under the cover, and Loop is in the bar's settings menu.
+- Audio files show just their cover. To see the waveform or spectrogram, pick it in the player's settings menu, or turn on "Show the waveform for audio files" in Settings > Video and audio.
 - Right-click the thumbnail strip and pick Fill thumbnails to have each thumbnail fill its box, cropped, instead of showing the whole picture.
+- Various bug fixes.
 
 3.1.225.0 2026-12-15
-- Various bug fixes.
-
-3.1.224.0 2026-12-15
-- Various bug fixes.
-
-3.1.223.0 2026-12-15
-- Various bug fixes.
-
-3.1.222.0 2026-12-15
-- You can now choose what a double-click does in Settings > Viewer. Photos zoom to 100% and back unless you switch them to full screen, and videos go full screen unless you switch them to zoom.
-- Slideshow speed in Settings > Viewer is now a stepper: press − or + to change it, or drag the number sideways.
-
-3.1.221.0 2026-12-15
-- Photos wider or taller than 16,384 pixels, such as big panoramas, now zoom all the way to 100 % with every pixel sharp. Before, Looker shrank them to that size.
-
-3.1.220.0 2026-12-15
-- Various bug fixes.
-
-3.1.219.0 2026-12-15
-- Clicking a photo to hide the interface now also closes the Info and Explorer panes, and they slide away. Turn them back on from the toolbar when you want them.
-
-3.1.218.0 2026-12-15
-- Dragging a selection rectangle over a long list stays smooth, because each move now only changes the rows that came into it or left it.
-- Folders with many files scroll a little faster, as the date columns' text is kept instead of formatted again every frame.
-- Icons and thumbnails for what's on screen load first, and icons you haven't seen in a while no longer stay in memory.
-- Various bug fixes.
-
-3.1.217.0 2026-12-15
-- Settings uses much less processor time while it's open, because the blurred window behind it is kept instead of redrawn every frame.
-- Playing a sound file draws the window only as its playhead moves, which cuts the processor time it takes by about four fifths.
-- A video playing in a second preview draws only when its next picture is due, as one in the main preview already does.
-- Various bug fixes.
-
-3.1.216.0 2026-12-15
-- While a photo is still loading, its thumbnail fills the window in its place, so you see the right picture straight away instead of the last one or a "Loading…" message.
-- Zooming a large photo to full size no longer makes the window stutter: the full-size picture is handed to the graphics card in small pieces while the screen-size one stays up.
-- On a monitor with a colour profile, photos are converted to it by the graphics card. Each photo used to spend up to 40 ms more on the processor before it could be shown.
-- When several photos finish loading at once, the one you're looking at appears first.
-- Various bug fixes.
-
-3.1.215.0 2026-12-15
-- A photo whose shape doesn't match the window is now decoded to fit the window rather than a square as wide as it. On a landscape screen a portrait photo has about a third of the pixels to decode and keep, so more photos fit in memory ahead of you.
-- iPhone HEIC photos shown at more than half their size decode about twice as fast.
-- JPEGs that carry an sRGB colour profile, as most cameras and photo editors add, now open as fast as ones without. At full size that is up to five times faster.
-- PNG, TIFF, AVIF, JPEG XL and similar files are decoded once on the way in instead of twice, which leaves more of the processor for the photos after them.
-- After you zoom in to full size and back out, the photo is drawn from its screen-size copy again, and the memory used while decoding a photo is freed as soon as it's shown.
-
-3.1.214.0 2026-12-15
-- Ctrl+Shift+T reopens the tab you closed last, back where it was, as in a web browser. After Close other tabs it brings them all back, and the tab menu has a Reopen closed tab item too.
-- When you let go of a selection rectangle, it now fades away from the corner under the pointer to the corner across from it.
-- Various bug fixes.
-
-3.1.213.0 2026-12-15
-- Very large folders scroll and filter much faster: in a folder of 100,000 files, scrolling now keeps up with a 360 Hz screen, and each letter typed into the filter takes a few milliseconds.
-- When search results stream in, or a column read from the files (such as Date taken) sorts or filters a big folder, the list updates a few times a second instead of after every small batch, so the window stays responsive.
-
-3.1.212.0 2026-12-15
-- Looker uses far less power while a video plays: it now draws a new frame only when the next picture is due, not at every refresh of the screen.
-- The cursor in a text box stops blinking after a few seconds without typing, as in other Windows apps, and holds still while Looker is in the background.
-- Archive thumbnails, sound waveforms and subtitles that are still loading no longer keep Looker redrawing at full speed until they finish.
-
-3.1.211.0 2026-12-15
-- Various bug fixes.
-
-3.1.210.0 2026-12-15
-- Various bug fixes.
-
-3.1.209.0 2026-12-15
+- While a photo is still loading, its thumbnail fills the window in its place, so you see the right picture straight away.
+- Photos load faster. JPEGs with an sRGB colour profile open up to five times faster at full size, iPhone HEIC photos shown at more than half their size decode about twice as fast, and more photos fit in memory ahead of you.
+- Zooming a large photo to full size no longer makes the window stutter.
+- Photos wider or taller than 16,384 pixels, such as big panoramas, now zoom all the way to 100% with every pixel sharp.
+- Looker uses far less power while a video or sound plays, and while Settings is open.
+- Very large folders scroll and filter much faster, and stay responsive while search results stream in.
+- Icons and thumbnails for what's on screen load first.
+- Ctrl+Shift+T reopens the tab you closed last, back where it was, as in a web browser.
 - Settings > General lets you choose where new windows and tabs open: the last folder you were in, This PC, or a folder you pick.
 - You can turn off Reopen last used tabs to start each launch with a single tab.
 - Clear history in Settings > General forgets your recent files, the folders in the sidebar's History and the command palette's recent picks.
 - You can turn off the question before files go to the Recycle Bin. Deleting files for good still asks.
-- Viewer now comes after Explorer in the Settings sidebar.
+- You can choose what a double-click does to photos and videos in Settings > Viewer.
+- Clicking a photo to hide the interface now also closes the Info and Explorer panes.
+- The selection rectangle fades away from the corner under the pointer when you let go.
+- Various bug fixes.
 
 3.1.208.0 2026-12-15
-- Start typing in the file list and it filters the folder, with no need to press Ctrl+F first.
-
-3.1.207.0 2026-12-15
-- The thumbnail strip always lists every file in the folder, like the file list beside it. Type in the filter to narrow it down.
-- Various bug fixes.
-
-3.1.206.0 2026-12-15
-- Various bug fixes.
-
-3.1.205.0 2026-12-15
-- Various bug fixes.
-
-3.1.204.0 2026-12-15
-- Clicking a photo now hides the toolbar, panels and status bar by default, and another click brings them back. You can turn this off in Settings > Viewer.
-
-3.1.203.0 2026-12-15
-- With "Click a photo to hide everything else" on, the panels and bars fade out where they are, so the photo no longer moves.
-- Explorer is now second in the Settings sidebar, after General.
-- Memory for photos, Logs and Reset Looker moved from General to the bottom of About in Settings.
-- Appearance no longer has a preview at the top, and the theme tiles are simpler.
-- Various bug fixes.
-
-3.1.202.0 2026-12-15
-- Settings > Appearance shows a preview of an explorer window at the top. Point at a theme to see it there before you pick it, and the preview's text grows or shrinks with Text size and Interface size.
-- The theme tiles are small pictures of the window in each theme.
-
-3.1.201.0 2026-12-15
-- Settings has a search box at the top of its sidebar. Type what you're looking for and every matching setting shows with its control, so you can change it right there. Typing anywhere in Settings starts a search too.
-- Switching between sections in Settings is instant, without a fade.
-
-3.1.200.0 2026-12-15
-- Settings > Explorer has one Looker Pro badge beside its title instead of a star on every row. Click it to see what Looker Pro adds.
-- The Looker Pro features you don't switch on or off, such as split panes and batch rename, are now tiles at the bottom of Explorer.
-
-3.1.199.0 2026-12-15
-- Settings has a new layout. Related settings sit together in groups under a heading, and each page says what it covers.
-- Advanced's settings are now at the bottom of General, and General starts with the button to make Looker your default viewer.
+- Settings has a new layout, with related settings in groups under a heading, and a search box at the top of its sidebar. Type what you're looking for and every matching setting shows with its control.
 - About shows the latest changes, with a button for every release, so What's New is no longer a page of its own in the sidebar.
-- Looker Pro has a card at the foot of the Settings sidebar that says whether it's on.
-
-3.1.198.0 2026-12-14
+- Clicking a photo now hides the toolbar, panels and status bar by default, and another click brings them back. The photo stays where it is, and you can turn this off in Settings > Viewer.
+- Start typing in the file list and it filters the folder, with no need to press Ctrl+F first.
+- The thumbnail strip always lists every file in the folder, like the file list beside it, and the filter narrows both.
 - The column menu's Date and time options include 24-hour time, so 4:55 PM shows as 16:55.
+- Various bug fixes.
 
 3.1.197.0 2026-12-14
-- Various bug fixes.
-
-3.1.196.0 2026-12-14
-- The command palette's scrollbar can be dragged, or clicked to jump, and it no longer sits over the results.
-- The command palette's search text and its magnifier are larger.
-
-3.1.195.0 2026-12-14
-- Various bug fixes.
-
-3.1.194.0 2026-12-14
-- Various bug fixes.
-
-3.1.193.0 2026-12-14
-- Various bug fixes.
-
-3.1.192.0 2026-12-14
-- Drag the bottom edge of the command palette down to see more results at once. Double-click the edge to go back to the usual size.
-
-3.1.191.0 2026-12-14
-- The command palette's search runs across the whole top of the palette, like the filter menu's.
+- Buttons, drop-downs, steppers and switches have a simpler look in every theme: filled shapes with no outlines. Blue now only marks what's picked, on, or the main action.
+- The buttons over a photo sit in frosted capsules that blur the photo behind them.
+- The filter menu lists the types of file in the folder with how many of each. Tick one or more to show only those, or use the search box at its top to find a type, size or date.
+- The file list's filter box sits at the right of the command bar. When the window is too narrow for it, it shrinks into a search button.
+- In Looker View, Filter is its own button next to Sort.
+- Hovering the empty space after the breadcrumbs lights the path bar, since a click there edits the path.
+- Every archive, such as ZIP, 7z, RAR and tar files, shows the zipped folder icon instead of the first picture inside. Comic book archives still show their cover.
+- Drag the bottom edge of the command palette down to see more results at once. Its search box and text are larger, and its scrollbar can be dragged.
+- With the sidebar folded to its icons, the section that opens from an icon is wider, and you can drag its edge to resize it.
+- Grey text, such as the dates and sizes in Details, is a little brighter in the dark themes.
 - In the Paper theme, every other row in the file list is a lighter shade.
-
-3.1.190.0 2026-12-14
-- With the sidebar folded to its icons, the section that opens from an icon is wider. Drag its edge to resize it, or double-click the edge to put it back.
-
-3.1.189.0 2026-12-14
-- The highlight on the row under the pointer is easier to see in every theme.
-- In Looker View, Filter is its own button next to Sort, labelled with its name.
-- The filter menu's search box shows the text cursor when you point at it.
-
-3.1.188.0 2026-12-14
-- The selection rectangle fades out when you let go instead of vanishing.
-- The file list's search box sits on the same frosted bar as the commands beside it.
+- In the Looker Pro welcome, Open folders in Looker starts switched on.
 - Various bug fixes.
-
-3.1.187.0 2026-12-14
-- Buttons, drop-downs, steppers and switches have a new, simpler look in every theme: filled shapes with no outlines, a stronger shade when you point at them and again when you press them.
-- Blue now only marks what's picked, on, or the main action. Rows you point at get a neutral highlight instead of a blue outline, and several picked files are tinted the same way as one.
-- Text boxes are filled with no edge until you type in them, when a blue ring shows which one has the cursor.
-- Menus and the command palette highlight the row under the pointer in grey rather than solid blue.
-- Over a photo, the toolbar's buttons sit in frosted capsules, one per group, with Home on its own in Looker View.
-
-3.1.186.0 2026-12-14
-- The filter menu's search works like any other text box: click to place the cursor, drag or double-click to select, and use the usual editing keys.
-
-3.1.185.0 2026-12-14
-- Various bug fixes.
-
-3.1.184.0 2026-12-14
-- The filter menu's search fills the top of the menu and has a blinking cursor. While the menu is open, the search box in the file list no longer looks active.
-
-3.1.183.0 2026-12-14
-- Dialogs no longer open with a ring round a button. It shows once you move between buttons with Tab or the arrow keys, and it is thinner.
-- With two panes side by side, the search box in one stops looking active once you click into the other.
-
-3.1.182.0 2026-12-14
-- The filter menu has a search box at the top: type to find a file type, size or date.
-- The Type list shows the ten most common types in the folder, with Show more for the rest, and opens quickly in folders with many kinds of files.
-
-3.1.181.0 2026-12-14
-- The buttons over a photo are brighter, and hovering one lights it clearly with a solid outline. The explorer's preview uses the same buttons as the viewer.
-- In a narrow window, the search box opens across the whole command bar.
-- Hovering the empty space after the breadcrumbs lights the path bar and the current folder, since a click there edits the path.
-- Lists in the breadcrumb popup scroll smoothly.
-
-3.1.180.0 2026-12-14
-- The file list's filter box sits in its own box at the right of the command bar, and when the window is too narrow for it, it shrinks smoothly into a search button.
-
-3.1.179.0 2026-12-14
-- The filter menu, in the file list and on a photo's toolbar, lists the types of file in the folder with how many of each. Tick one or more to show only those.
-- The frosted buttons above a photo are brighter, so they stand out more from the photo behind them.
-
-3.1.178.0 2026-12-14
-- Various bug fixes.
-
-3.1.177.0 2026-12-14
-- Those frosted buttons are darker in the dark themes and lighter in the light ones, with darker outlines.
-
-3.1.176.0 2026-12-14
-- The outlines of those buttons let the photo show through as well.
-
-3.1.175.0 2026-12-13
-- The buttons along the top of a photo, in a viewer window and in the explorer's preview, now blur the photo behind them like frosted glass.
-
-3.1.174.0 2026-12-13
-- Every archive, such as 7z, RAR and tar files, now shows the zipped folder icon. Comic book archives still show their cover.
-- In the Looker Pro welcome, the page about opening folders no longer has a line under the switch.
-
-3.1.173.0 2026-12-13
-- Text boxes, drop-downs and steppers have the same rounder corners as buttons.
-- Zip files and other archives show Windows' icon for their type instead of the first picture inside. Comic book archives still show their cover.
-- When you preview an archive, the highlight under the pointer goes as soon as the pointer leaves, as it does in the file list.
-- Grey text, such as the dates and sizes in Details and the column names, is a little brighter in the dark themes.
-- In the Looker Pro welcome, Open folders in Looker starts switched on. You can turn it off on that page or later in Settings.
 
 3.1.172.0 2026-12-13
+- The row under a photo shows the file type, resolution and size. Click it, or the arrow beside it, to slide out the rest, such as the camera, exposure and date. Looker remembers which way you left it.
+- The row under the pointer, and files selected in a pane you aren't using, are tinted blue instead of grey.
+- A selected file always stands out more than the one under the pointer. With several selected, an outline shows which one the arrow keys will move from.
 - Buttons have slightly rounder corners.
-
-3.1.171.0 2026-12-13
-- Various bug fixes.
-
-3.1.170.0 2026-12-13
-- Various bug fixes.
-
-3.1.169.0 2026-12-13
-- Click anywhere on the file type, resolution and size under a photo to show the rest of the details or fold them away. The arrow beside them still does it too.
-- The explorer's preview folds the row under the photo in the same way as the viewer: it shows the file type, resolution and size, and the arrow beside them slides out the rest. Opening or folding it in one window does the same in the others.
-
-3.1.168.0 2026-12-13
-- In a viewer window, the row under the photo now shows the file type, resolution and size. Click the arrow beside them to slide out the rest, such as the camera, exposure and date, and click it again to fold them away. Looker remembers which way you left it.
-- Various bug fixes.
-
-3.1.167.0 2026-12-13
-- The row under the pointer, and files selected in a pane you aren't using, are now tinted blue instead of grey.
-- A selected file always stands out more than the one under the pointer, and its outline no longer dims when you point at it.
-- With several files selected, the one you point at or press lights up, and an outline shows which one the arrow keys will move from.
 - Various bug fixes.
 
 3.1.166.0 2026-12-13
-- Minimise, Maximise and Close use Windows' own icons again, so they match your other windows on Windows 10 and Windows 11.
-
-3.1.165.0 2026-12-13
-- Looker has new icons throughout: the toolbar, the menus, the sidebar, Settings and the welcome pages now use Lucide's line icons, and they look the same on Windows 10 and Windows 11.
-- On Windows 10, the Minimise button, the photo editor's Before button and the count of selected files showed a box instead of an icon. They show their icons now.
-
-3.1.164.0 2026-12-07
-- Drag a folder onto the sidebar's Bookmarks heading to bookmark it. Cloud, Places, Storage and Network take folders the same way.
-- Drag a folder between two rows of one of those sections to put it exactly there. A line shows where it will go, and the middle of a row still moves the folder into that one.
+- Looker has new icons throughout, from Lucide, and they look the same on Windows 10 and Windows 11.
+- Drag a folder onto the sidebar's Bookmarks heading to bookmark it. Cloud, Places, Storage and Network take folders the same way, and you can drop a folder between two rows to put it exactly there.
 - To take out a folder you added to Cloud, Places, Storage or Network, right-click it and pick Remove from sidebar.
-
-3.1.163.0 2026-12-07
-- While Looker works out a folder's size for the first time, the Size column shows a bar with a light moving across it, and the size fades in when it's ready.
-- Folder sizes now fill in straight away when you add the Size column or switch a folder to Details. They used to stay blank until the folder was refreshed.
+- While Looker works out a folder's size for the first time, the Size column shows a bar with a light moving across it.
+- Folder sizes fill in straight away when you add the Size column or switch a folder to Details.
+- On Windows 10, a few icons that showed as a box now show properly.
 
 3.1.162.0 2026-12-07
 - Files saved into an open folder, such as images downloaded from a browser, show up by themselves again. After a file was renamed quickly, the list could stop updating until you pressed Refresh.
+- A folder that is being written to all the time, such as during a long download, now updates about once a second.
 - Looker no longer keeps the processor busy after you type in a box and press Enter straight away.
-- A folder that is being written to all the time, such as during a long download, now updates about once a second. It used to wait until the writing stopped.
-
-3.1.161.0 2026-12-06
-- In a video, Shift with the left or right arrow key jumps back or forward 5 seconds again, and the arrow keys alone go to the previous or next file. The last update had these the other way round.
-
-3.1.160.0 2026-12-06
-- In a video, the left and right arrow keys now jump back or forward 5 seconds. Hold Shift with them to go to the previous or next file.
 
 3.1.159.0 2026-12-05
-- Icons show properly on Windows 10, where they used to draw as empty boxes. Looker now brings its own set for Windows 10, drawn in the same style as on Windows 11.
+- Icons show properly on Windows 10, where they used to draw as empty boxes.
 
 3.1.158.0 2026-12-05
 - A Refresh button sits next to Up at the top of the file list. It lists the tab's folder again, the same as pressing F5.
 
 3.1.157.0 2026-12-05
+- Alt+Space finds any file or folder on your local drives as you type, when Search index is on. Enter opens a result and Shift+Enter opens the folder it's in. (Looker Pro)
+- Right-click a picture and choose Convert to to save a copy in another format: JPG, PNG, WebP, AVIF, TIFF, GIF, BMP, icon, JPEG XR, TGA, QOI or PPM. You can convert many pictures at once.
+- Renaming several files at once opens in its own window, so you can see your files and the rename options side by side. You can save the options you use as presets.
+- Rip DVD can rip copy-protected discs once you give Looker your own copy of libdvdcss, the 64-bit libdvdcss-2.dll.
+- USB drives, discs, phones and cameras show up in the sidebar and This PC as soon as you plug them in, and disappear when you take them out.
+- Right-click the Bookmarks heading and pick Add File Explorer's pinned folders to bring in the folders you pinned to Quick access.
+- Right-click a row in the sidebar's Collections, Cloud, Places, Storage or Network section and pick Hide from sidebar to put it away. The section's heading brings it back.
+- Right-clicking a folder in the sidebar offers Add to favourites and the colour labels, and the Recycle Bin is now in Places.
 - Hover over a drive in the sidebar's Storage section to see how much space is used and how much is free.
-- Right-click menus now open out from where you clicked, even when a long menu has to sit against the top of the screen.
-
-3.1.156.0 2026-12-05
-- USB drives, discs, phones and cameras now show up in the sidebar as soon as you plug them in or put a disc in, and disappear when you take them out. This PC updates the same way.
-
-3.1.155.0 2026-12-05
-- Right-click a row in the sidebar's Collections, Cloud, Places, Storage or Network section and pick Hide from sidebar to put it away. To bring it back, right-click the section's heading and pick it under Show hidden items, or pick Reset to default to show everything in that section again.
-
-3.1.154.0 2026-12-05
-- Right-clicking a folder in the sidebar now offers Add to favourites and the colour labels beside Add bookmark, as it does in the file list and on tabs.
-
-3.1.153.0 2026-12-05
-- The Recycle Bin is now in the sidebar's Places section, after your known folders, instead of under Storage.
-
-3.1.152.0 2026-12-04
-- Rip DVD can now rip copy-protected discs once you give Looker your own copy of libdvdcss, the 64-bit libdvdcss-2.dll. When a protected disc comes up, Looker asks for the file and keeps a copy for next time; you can also add or remove it in Settings > Video and audio. Discs have to be ripped from the drive, since a folder copied off a protected disc can't be decrypted.
-
-3.1.151.0 2026-12-04
-- Right-click the Bookmarks heading and pick Add File Explorer's pinned folders to bring in the folders you pinned to Quick access, in the same order. Folders already in the sidebar aren't added twice.
-
-3.1.150.0 2026-12-04
-- In a folder's right-click menu, Add bookmark now sits with Add to favourites and the colour labels.
-
-3.1.149.0 2026-12-04
-- Subtitle styles opens as a panel over the window again, like Settings, instead of taking over the whole window. Its name is no longer in the title bar.
-
-3.1.148.0 2026-12-04
-- The subtitle styles page shows its name in the title bar too, with Looker's icon beside it.
-
-3.1.147.0 2026-12-04
-- The batch rename window has its name in its title bar, with Looker's icon beside it.
-
-3.1.146.0 2026-12-04
-- Moving between pages in Settings, subtitle styles and rename presets now fades quickly from one page to the next, instead of sliding the new page up.
-
-3.1.145.0 2026-12-04
-- Renaming several files at once now opens in its own window, so you can see your files and the rename options side by side.
-- The rename window follows what you pick in the file list: pick other files and it shows their new names straight away.
-- After you rename, the window stays open with the renamed files still picked, ready for another change. Undo works from the file list as before.
-
-3.1.144.0 2026-12-04
-- Right-click a picture and choose Convert to to save a copy in another format: JPG, PNG, WebP, AVIF, TIFF, GIF, BMP, icon, JPEG XR, TGA, QOI or PPM. The copy goes in the same folder and the original stays as it is.
-- You can convert many pictures at once, and a bar at the bottom shows how far it has got.
-- Icon files now open at their largest size instead of the smallest.
-
-3.1.143.0 2026-12-04
-- Renaming several files at once now opens a full page, with your rename presets down the left like the subtitle styles page.
-- You can make presets from the options you've set, rename them, delete them and drag them into the order you want.
-- The rename page opens with the options you used last time.
-
-3.1.142.0 2026-12-04
-- The text editor and the archive view now glide when you scroll with the mouse wheel, like the rest of Looker.
-
-3.1.141.0 2026-12-04
-- Scrolling with the mouse wheel starts more gently and glides a little longer, in the file list, sidebar, menus, command palette, documents, workbooks and Settings.
-
-3.1.140.0 2026-12-04
-- Settings has a What's New page that lists the changes in every Looker update, newest first.
-
-3.1.139.0 2026-12-03
-- The window behind the command palette is dimmed a little more, so the palette stands out.
-
-3.1.138.0 2026-12-03
-- Thumbnails in the Large and Extra large icon views are sharp now; some were drawn from a small cached copy before.
-- The command palette scrolls smoothly, a wheel notch moves four rows, and scrolling no longer jumps back to the selected row.
-
-3.1.137.0 2026-12-03
-- Alt+Space now finds any file or folder on your local drives as you type, when Search index is on; Enter opens a result and Shift+Enter opens the folder it's in. A last row shows every match on This PC in the explorer (Looker Pro).
-- In the command palette, files now rank above commands whose only match is the name of the menu they belong to.
+- Settings has a What's New page that lists the changes in every Looker update.
+- Scrolling with the mouse wheel starts more gently and glides a little longer, and the text editor and archive view glide too.
+- Moving between pages in Settings, subtitle styles and rename presets fades from one page to the next.
+- Thumbnails in the Large and Extra large icon views are sharp. Some were drawn from a small copy before.
+- Icon files open at their largest size instead of the smallest.
+- Right-click menus open out from where you clicked.
+- Various bug fixes.
 
 3.1.136.0 2026-12-03
-- When you open a file from Tiles or the icon views, the burst around it now grows evenly on all sides and keeps the cell's shape.
-
-3.1.135.0 2026-12-03
-- Thumbnails of transparent PNG, GIF and WebP files show their transparency instead of a black background.
-- Thumbnails in the explorer no longer sit on a grey plate.
-
-3.1.134.0 2026-12-03
-- The welcome pages use plainer wording, and the welcome's second page now says what Looker can do, including opening Office files.
+- Thumbnails of transparent PNG, GIF and WebP files show their transparency instead of a black background, and thumbnails in the explorer no longer sit on a grey plate.
+- The welcome pages use plainer wording, and the second page says what Looker can do, including opening Office files.
+- When you open a file from Tiles or the icon views, the burst around it grows evenly on all sides.
 
 3.1.133.0 2026-12-02
-- Right-click the Storage heading in the sidebar to turn Drive space on or off; turning it off folds the drives back to plain rows.
-
-3.1.132.0 2026-12-02
-- Drive rows in Storage are centred properly; their icon, name and space bar no longer sit low.
-
-3.1.131.0 2026-12-02
-- Drives in the sidebar's Storage section show a bar of used space under their names, which turns yellow under 20% free and red under 10%.
-- Dragging a tab needs a slightly longer move now, so a click near a tab's edge no longer starts a drag by accident.
-
-3.1.130.0 2026-12-02
-- In Tiles and the icon views, a wheel notch now scrolls about as far as in Details instead of jumping a long way at the larger sizes.
-
-3.1.129.0 2026-12-02
-- The accent outline on hovered rows and column headers is softer.
-
-3.1.128.0 2026-12-02
-- Hovered rows are brighter in the dark themes.
-
-3.1.127.0 2026-12-01
-- Hovered rows stand out more: they keep the accent outline and wash, with a fill that's lighter on dark themes and darker on light ones.
-
-3.1.126.0 2026-12-01
-- Hovered rows are back to the accent wash and outline.
-
-3.1.125.0 2026-12-01
-- Hovered rows now turn lighter on dark themes and darker on light ones, instead of showing an accent wash and outline.
+- Drives in the sidebar's Storage section show a bar of used space under their names, which turns yellow under 20% free and red under 10%. Right-click the Storage heading to turn it off.
+- Hovered rows stand out more, and are brighter in the dark themes.
+- In Tiles and the icon views, a wheel notch scrolls about as far as in Details instead of jumping a long way at the larger sizes.
+- Dragging a tab needs a slightly longer move, so a click near a tab's edge no longer starts a drag by accident.
 
 3.1.124.0 2026-11-30
-- Charts on PowerPoint slides are now drawn, including column, bar, line, area, pie, doughnut and scatter charts with their titles, legends, axes and labels.
-- You can select and find the text in chart labels.
-
-3.1.123.0 2026-11-30
-- PowerPoint presentations (.pptx, .pptm, .ppsx, .ppsm, .potx, .potm) open as pages, one slide each, with their shapes, text, tables, pictures and SmartArt. Selecting, finding, copying and printing work as in a PDF, and they're view-only.
-
-3.1.122.0 2026-11-30
-- Ctrl+F now searches Excel workbooks across every visible sheet, lighting up matching cells and going to each one in turn; the menu has Find in workbook.
-
-3.1.121.0 2026-11-30
-- Excel workbooks (.xlsx, .xlsm, .xltx, .xltm) open in a spreadsheet view that shows cells as Excel does, with number formats, merged cells, frozen panes, a formula bar and sheet tabs. You can scroll, zoom, pick cells and copy them, and the view is read-only.
-
-3.1.120.0 2026-11-30
-- The find bar fades and slides in and out, and each match you step to gets a short pop so it's easy to spot.
-- Clicking back into a text box shows its cursor right away.
-
-3.1.119.0 2026-11-30
-- Ctrl+F finds text in PDFs and Word documents: a find bar at the top right highlights every match, Enter and Shift+Enter (or F3) step through them, and Esc closes it. It's also in the menu as Find in document.
-- Fixed the page number box hiding what you type in documents with 10 or more pages.
-
-3.1.118.0 2026-11-30
-- Click the page count in the toolbar to type a page number, then press Enter to go there.
-- Documents scroll a bit further with each wheel notch.
-
-3.1.117.0 2026-11-30
-- A document's page count now sits in the toolbar beside zoom, with buttons for the previous and next page, instead of floating at the bottom.
-
-3.1.116.0 2026-11-30
-- Documents scroll smoothly with the wheel and move a shorter distance per notch.
-
-3.1.115.0 2026-11-30
-- In PDFs and Word documents you can select text by dragging, double-click to select a word, press Ctrl+A for everything and copy with Ctrl+C or Copy text in the menu. Ctrl+drag now pans.
-- Document pages run from top to bottom and the wheel scrolls through them.
-
-3.1.114.0 2026-11-30
-- Word documents can be printed with Ctrl+P or Print in the menus, through Windows' print dialog with page ranges, two-sided printing and fit or actual size.
-
-3.1.113.0 2026-11-30
-- Word documents (.docx, .docm, .dotx, .dotm) open as pages like a PDF, with their styles, lists, tables, pictures, headers, footers and page numbers. Looker lays them out itself, so you don't need Word, and they're view-only.
-
-3.1.112.0 2026-11-24
-- Pressing Enter in the delete dialog now moves the item to the Recycle Bin; deleting permanently still defaults to Cancel.
-- Clicking outside a delete dialog cancels it, and the dialog says "Delete file" for anything that isn't a photo.
-
-3.1.111.0 2026-11-24
-- Fixed the name nudging to the right when you start renaming; it now stays exactly where it was.
-
-3.1.110.0 2026-11-24
-- Selected text in text boxes is highlighted in bright accent blue, which is much easier to see while renaming, and the rename box fills its row's height.
-
-3.1.109.0 2026-11-24
-- The command palette now opens with Alt+Space (press it again to close it), and Alt+Space no longer opens Windows' window menu. Ctrl+Shift+P still works.
-
-3.1.108.0 2026-11-24
-- Explorer windows stay in the explorer layout and Looker View windows stay in the viewer, so Esc, Ctrl+B and Ctrl+E no longer switch an explorer window into the viewer.
-- Edit and Open in the viewer from an explorer window now open a Looker View window.
-- Esc no longer closes an explorer window.
-
-3.1.107.0 2026-11-24
-- The command palette fades out when it closes, and its search box lines up with the rows below it.
-- Drag either edge of the command palette to resize it; it stays centred and remembers the width, and a double-click on the edge resets it.
-- Fixed Esc in an explorer window with no file showing leaving you in an empty viewer.
-
-3.1.106.0 2026-11-24
-- The command palette also finds places from the sidebar ("Go to Downloads"), files and folders in the current folder once you type two letters, and recent files in Looker View windows.
-- The command palette can search the current folder and everything under it (Looker Pro).
-- The commands you picked last come first in the command palette, even after restarting Looker.
-
-3.1.105.0 2026-11-24
-- Looker has a command palette: press Ctrl+Shift+P or choose it from Looker's menu, then type to find anything the menus can do, plus commands that only have a shortcut. Enter runs it, and the ones you used recently come first.
-
-3.1.103.0 2026-11-23
-- Folder sizes that are being counted again dim while they shine, and the shine sweeps across more slowly.
-
-3.1.102.0 2026-11-23
-- When a folder size changes, the old figure fades out and the new one comes in white before settling to the column's grey, instead of swelling in blue.
-
-3.1.101.0 2026-11-23
-- Pressing F5 or Refresh keeps folder sizes on screen while they're counted again, with a band of light sweeping across each one; a size that changes pops, and a new one fades in.
-
-3.1.100.0 2026-11-23
-- Fixed a deleted item staying in search results, collections and similar places until you pressed F5.
-
-3.1.99.0 2026-11-23
-- Fixed a window moved to another monitor without dragging (Win+Shift+arrow or Snap) still drawing for the old screen, which clipped HDR highlights on an SDR monitor until you clicked the window.
-
-3.1.98.0 2026-11-23
-- HDR photos are tone-mapped on SDR screens, so HDR AVIF, EXR, Radiance and HDR JPEG XR or TIFF files (like Windows HDR screenshots) keep their highlights instead of looking flat or clipped.
+- Word documents (.docx, .docm, .dotx, .dotm) open as pages, with their styles, lists, tables, pictures, headers and footers. You don't need Word, and they're view-only.
+- Excel workbooks (.xlsx, .xlsm, .xltx, .xltm) open in a spreadsheet view with number formats, merged cells, frozen panes, a formula bar and sheet tabs. You can pick cells and copy them.
+- PowerPoint presentations (.pptx, .pptm, .ppsx, .ppsm, .potx, .potm) open as pages, one slide each, with their pictures, tables, SmartArt and charts.
+- In PDFs and Office documents you can select and copy text, find it with Ctrl+F, and print Word documents and presentations with Ctrl+P.
+- A document's page count sits in the toolbar beside zoom, with buttons for the previous and next page. Click it to type a page number.
+- Looker has a command palette: press Alt+Space or Ctrl+Shift+P, then type to find anything the menus can do, places from the sidebar, files in the current folder and recent files. With Looker Pro it searches everything under the folder too.
+- HDR photos are tone-mapped on SDR screens, so HDR AVIF, EXR, Radiance and HDR JPEG XR or TIFF files keep their highlights instead of looking flat or clipped.
+- Explorer windows stay in the explorer layout and Looker View windows stay in the viewer. Edit and Open in the viewer from an explorer window open a Looker View window, and Esc no longer closes an explorer window.
+- Folder sizes stay on screen while they're counted again, with a band of light sweeping across each one.
+- Pressing Enter in the delete dialog moves the item to the Recycle Bin. Deleting permanently still defaults to Cancel.
+- Selected text in text boxes is highlighted in bright blue, which is much easier to see while renaming.
+- Fixed a window moved to another monitor with Win+Shift+arrow or Snap still drawing for the old screen.
+- Fixed a deleted item staying in search results and collections until you pressed F5.
+- Various bug fixes.
 
 3.1.97.0 2026-11-23
-- Looker View's toolbar lines up with the outer edges of the file list and info card.
-
-3.1.96.0 2026-11-23
-- Date columns are sized to fit the date format you use, and fit themselves again when you change the date options or add a date column, unless you've resized them yourself.
-- Size to fit measures numbers as they're drawn, so columns fit them better.
-
-3.1.95.0 2026-11-23
-- Pop-up messages, video readouts included, now stay fully visible for a moment and then fade out quickly.
-
-3.1.94.0 2026-11-23
-- Right-click a filter button (Filter in Looker View's toolbar, or the funnel in the filter box) to clear the filter.
-
-3.1.93.0 2026-11-23
-- Looker View keeps the Sort button while the file list is open.
-- The funnel in the search box is outlined in the accent colour while one of its filters is on.
-
-3.1.92.0 2026-11-23
-- Looker View has a Filter button beside Sort that opens the filter menu without the file list, and it lights up while a filter is narrowing the folder. The menu can also clear typed words.
-
-3.1.91.0 2026-11-23
-- The explorer's filter menu stays open after you pick something, and picking more than one kind (say Pictures and Videos) shows files of either kind, in searches too.
-
-3.1.90.0 2026-11-23
+- Looker View has a Filter button beside Sort that opens the filter menu without the file list, and it lights up while a filter is narrowing the folder. Right-click it to clear the filter.
+- The filter menu stays open after you pick something, and picking more than one kind, such as Pictures and Videos, shows files of either kind.
+- Date columns are sized to fit the date format you use, unless you've resized them yourself.
+- Pop-up messages stay fully visible for a moment and then fade out quickly.
+- Looker View's status row runs across the whole window, and its toolbar lines up with the file list and info card.
 - In Settings > Appearance, Match Windows is now called Match Windows Theme.
-- In Looker View, the toolbar's Previous and Next buttons show as pressed when you use the arrow keys.
-- Looker View's status row runs across the whole window under the file list and info card.
-- The thumbnail strip keeps the explorer's filter when the file list is closed.
+- Various bug fixes.
 
-3.1.88.0 2026-11-22
-- "Show in folder" from other apps finds a folder open in any tab of any pane and brings that pane and tab forward with the file selected.
+3.1.89.0 2026-11-22
+- "Show in folder" from other apps finds a folder open in any tab of any pane and brings it forward with the file selected at once, instead of reopening the folder after a long wait.
 - Opening a folder that's already in a tab switches to that tab.
 - Fixed Looker turning its first tab into This PC when it was started by opening a folder.
 
-3.1.83.0 2026-11-22
-- "Show in folder" finds folders in every pane, not just the focused one, and selects the file in the pane showing it instead of reopening the folder after a long wait.
-
-3.1.82.0 2026-11-22
-- Fixed "Show in folder" stalling on a folder that had just been opened in Looker from Windows.
-
-3.1.81.0 2026-11-22
-- "Show in folder" in other apps now finds Looker's window and selects the file at once, instead of reopening the folder while the other app hung for a while.
-
 3.1.80.0 2026-11-22
-- Fixed a row's open animation freezing while a Looker View window opened.
-
-3.1.79.0 2026-11-22
-- Opening a file into a Looker View window no longer makes the row's open animation stall, and new windows open faster.
-
-3.1.78.0 2026-11-22
-- The Subtitle styles page grows in from the middle, its settings fade at the edges as they scroll, and you can drag styles to reorder them.
-- The subtitle style preview uses two real photos as backgrounds.
-- A row's open animation keeps moving while its Looker View window starts.
-
-3.1.77.0 2026-11-22
+- Folder sizes keep up with changes: when a file is written, copied or deleted anywhere inside a folder, its size is worked out again within a second or two. (Looker Pro)
+- Looker Pro adds two themes: Midnight in navy and Darkroom in neutral grey. The Black theme is now called Dark.
+- Themes in Settings > Appearance are tiles in their own colours, and switching themes fades from the old colours to the new ones.
+- Settings > Explorer is a new section with the explorer's Looker Pro switches, including new ones for folder sizes, spring-loaded folders and Windows' items in right-click menus.
 - Tabs can split left and up as well as right and down, and Ctrl+Alt+arrow keys split the front tab that way.
 - The drop targets shown while dragging a tab are bigger and brighter.
-- Fixed a row's open animation freezing when the opened app covered the window.
-- The Subtitle styles page slides in when it opens.
-
-3.1.76.0 2026-11-22
-- Settings > Video and audio has a Default subtitle style for every video, and the Subtitles menu can pick a different style for one video, remembered for that file.
-- Subtitle styles opens as a full-window page, and right-clicking a style offers Rename, Duplicate, Delete and Use as default.
-
-3.1.75.0 2026-11-22
-- Ctrl+wheel no longer makes rows taller, and views saved with taller rows go back to one-line rows.
-
-3.1.74.0 2026-11-22
-- The selection in an unfocused list looks the same with Acrylic background off as with it on.
-- A row opened into a Looker View window plays its open animation first.
+- Settings > Video and audio has a Default subtitle style for every video, and the Subtitles menu can pick a different style for one video.
+- Subtitle styles opens as a page of its own, where you can rename, duplicate, delete and reorder styles and see them over real photos.
+- The status bar is part of each folder's saved view, so you can show it in some folders and hide it in others.
+- A file Looker can't show has its own icon in the viewer, the preview and the thumbnail strip.
 - The Height option is gone from the view menu, and views with taller rows go back to one-line rows.
-- Switching themes now crossfades from the old colours to the new ones.
-
-3.1.73.0 2026-11-22
-- The Ambient theme is gone; Midnight and Darkroom sit beside Dark, and Midnight is a little darker.
-- The Looker Pro star is a brighter purple that's easy to see on every theme.
-- The Looker Pro page drops the title over its intro, and its feature cards all use the highlight colour.
-- Fixed the title bar not dragging the window while Settings is open.
-
-3.1.72.0 2026-11-22
-- Looker Pro adds three themes: Midnight in navy, Darkroom in neutral grey, and Ambient, which tints the page with a dark shade of the photo's main colour (Looker Pro).
-- The theme tiles in Settings > Appearance fit on one line.
-
-3.1.71.0 2026-11-22
-- Theme tiles in Settings > Appearance have smoother corners, a hover highlight and the theme's name at the bottom.
-- Settings' switches, buttons and drop-downs share the steppers' crisp edge.
-
-3.1.70.0 2026-11-22
-- Settings > Appearance shows themes as square tiles in their own colours, with the one in use ringed in the accent colour.
-
-3.1.69.0 2026-11-22
-- On light themes, Settings' buttons, steppers and switches that are off use the same fill as the drop-downs.
-- The theme chips in Settings > Appearance are taller and narrower, with bigger colour swatches.
-
-3.1.68.0 2026-11-22
-- Settings > About shows Looker's wordmark as its title, like the Looker Pro page.
-- Switch tracks match the buttons on every theme, and steppers are darker on dark themes.
-
-3.1.67.0 2026-11-22
-- Rows in Settings fade into the card as they scroll past the top or bottom.
-- Settings' buttons are darker on dark themes.
-- Looker Pro rows with nothing to switch show a white tick instead of the word "Included".
-- The Looker Pro stars no longer have a lit edge, and the Looker Pro page has a larger wordmark and a smaller headline.
-- The Black theme is now called Dark.
 - Two-digit years are on by default.
-
-3.1.66.0 2026-11-22
-- Settings > Viewer explains in plainer words that Space opens the Preview Pane.
-- In Settings, Looker Pro's wordmark is the page's title beside the close button.
-- Check now and Set as default are accent-coloured buttons.
-- The hover in Settings' sidebar is firmer on light themes, and drop-downs are darker on dark themes.
-
-3.1.65.0 2026-11-22
-- Rows in Settings now scroll all the way to the card's bottom edge instead of being cut off above it.
-
-3.1.64.0 2026-11-22
-- Settings has new switches for Folder sizes, Enter searching every folder inside, Windows' items in right-click menus, spring-loaded folders and Space previewing the file under the pointer (Looker Pro).
-- The checklist cards in Settings > Looker Pro are spaced evenly under the blue cards.
-
-3.1.63.0 2026-11-22
-- Settings > Explorer is a new section under General that holds the explorer's Looker Pro switches.
-- Looker Pro switches are now a near-solid violet.
-- The status bar is now part of each folder's saved view, so you can show it in some folders and hide it in others.
-- A file Looker can't show now gets its own icon, the program's or its file type's, in the viewer, the preview and the thumbnail strip.
-- The welcome pages were touched up: locked feature cards' badges are dimmed, the cards unlock more slowly, and the last Looker Pro page says Start using Looker Pro.
-
-3.1.62.0 2026-11-22
-- Looker Pro switches in Settings, Use Looker Pro included, now use the Pro button's pink-to-blue colours instead of the accent colour.
-- Each checklist item in Settings > Looker Pro now sits on a card of its own under the two blue cards.
-
-3.1.61.0 2026-11-21
-- Folder sizes now keep up with changes: when a file is written, copied or deleted anywhere inside a folder, its size is worked out again within a second or two. (Looker Pro)
+- New windows open faster.
+- Various bug fixes.
 
 3.1.60.0 2026-11-21
-- In the Looker Pro welcome, the feature cards' padlock badges stay grey until each one unlocks, then turn blue.
-- The welcome's Open folders page no longer shows an "Off for now" line; the green "Done" line still appears once it's on.
-
-3.1.59.0 2026-11-21
-- Rows in Settings light up under the pointer.
-- In the Looker Pro welcome, the cards unlock a little more slowly, their text is dimmer while locked, and the Open folders switch's pulse is white and reaches further.
-
-3.1.58.0 2026-11-21
-- Looker's menu now has New Explorer window (Looker Pro) and New Viewer window in place of New window.
-- A Looker View window shows the Looker wordmark beside the icon in its title bar while it's on its home page.
-- The Theme card in Settings has the same padding below its colour chips as above its label.
-
-3.1.56.0 2026-11-21
-- Fixed the Looker wordmark in Settings > About touching the version card below it.
-
-3.1.55.0 2026-11-21
-- Each row in Settings is now a card of its own instead of being separated by dividers.
-
-3.1.54.0 2026-11-21
-- The recent files on the home page now scroll all the way to the top and bottom of the window, fading out at the edges instead of being cut off.
-
-3.1.53.0 2026-11-21
-- Fixed a brief flash of an empty window when Looker opens on an HDR monitor.
-
-3.1.52.0 2026-11-21
-- The welcome's closing wave now plays even if you click through the pages while the opening wave is still running.
-
-3.1.51.0 2026-11-21
-- Fixed windows shifting as they open: the sidebar no longer starts folded and slides open, tabs appear at their full width straight away, and thumbnails that already loaded stay visible.
-
-3.1.50.0 2026-11-21
-- In the Looker Pro welcome, the second page's card text stays dim until each padlock opens, with a bigger pop when it does.
-- On the welcome's third page the switch icon starts grey and turns green once switched on, and the last page's welcome sits in a card.
-
-3.1.49.0 2026-11-21
-- The fade at the bottom of the sidebar when it scrolls is now the same height as the one at the top.
-
-3.1.48.0 2026-11-21
-- The panels in Looker View windows slide more slowly and softly.
-- The welcome button in Settings > Advanced shows Looker Pro's welcome if you have Pro, then offers Restart now.
-- The welcome's last page shows the whole Looker Pro wordmark.
-- The light on the cards starts as the pointer comes near them, not only once it's over them.
-
-3.1.47.0 2026-11-21
+- The home page is back in Looker View windows: opening Looker without a file shows it, with Open a file, Open a folder and your recent files as thumbnails. Closing the last file goes home instead of closing the window.
+- The sidebar's Places section lists only your known folders, and a new Storage section holds This PC, your drives and the Recycle Bin.
+- Looker's menu has New Explorer window (Looker Pro) and New Viewer window in place of New window.
+- Each row in Settings is a card of its own that lights up under the pointer.
 - A soft light follows the pointer over the cards in the welcome and in Settings > Looker Pro.
-- The welcome's "You're ready" card is brighter.
-- The sidebar's rows fade out where they scroll past its top or bottom.
-- Clicking a drop-down in Settings again while it's open now just closes it.
-
-3.1.46.0 2026-11-21
-- The sidebar's Places section now lists only your known folders, and a new Storage section holds This PC, your drives and the Recycle Bin.
-- Switches that are on show a firmer edge when you hover over them.
-- The Open folders in Looker hint is shorter.
-- Free Looker's welcome now ends on a clean home page.
-
-3.1.45.0 2026-11-21
-- The groups in Settings > General are separated by a single divider.
-- The Memory for photos hint is shorter.
-
-3.1.44.0 2026-11-21
-- The home page is back in Looker View windows: opening Looker without a file shows it, with Open a file, Open a folder and your recent files as thumbnails.
-- The toolbar's Home button goes back to the home page, and closing the last file goes home instead of closing the window.
-- Settings > General has a Show recent files on Home switch.
-
-3.1.43.0 2026-11-21
-- Settings > About has a Support row that emails hello@veil.page, and VEIL's logo at the bottom opens veil.page.
-
-3.1.42.0 2026-11-21
-- The Logs hint in Settings > Advanced now gives hello@veil.page as the address for support.
-
-3.1.41.0 2026-11-21
-- In Settings > General, the Pro rows sit under a divider below Default file viewer and Remember window.
-- Acrylic background in Settings > Appearance is now a switch instead of a drop-down.
-- Text size and Interface size no longer have hints under them.
+- The sidebar's rows and the home page's recent files fade out where they scroll past the edges.
+- Settings > About has a Support row that emails hello@veil.page.
+- Fixed windows shifting as they open, and a brief flash of an empty window when Looker opens on an HDR monitor.
+- Various bug fixes.
 
 3.1.38.0 2026-11-21
-- The file counter in the status row now counts only the files the explorer's filter lets through, whether the thumbnail strip is showing or not.
-
-3.1.37.0 2026-11-21
-- The histogram on the info card can be folded down to a single row and opened again.
-- The filter box stays highlighted while it's filtering the list.
-- The thumbnail strip now shows only the files the explorer's filter lets through.
-- Settings' navigation icons are larger, and the Looker Pro tick is white.
-- In Looker View windows, the File explorer toggle in the right-click menu now sits under Checkerboard.
-
-3.1.36.0 2026-11-21
-- The welcome's headline is now "The better way to open your files.", and titles that wrap break into even lines.
+- Settings is now a square gear button at the bottom of the sidebar, and at the right end of the toolbar in Looker View windows.
+- The thumbnail strip and the file counter include only the files the explorer's filter lets through, and the filter box stays highlighted while it's filtering.
+- The histogram on the info card can be folded down to a single row.
+- Looker View windows have an exit button in full screen.
 - In the Paper theme, striped rows are easier to tell apart.
-- Fixed sidebar rows that had scrolled out of view still catching clicks under the title bar.
-- Switches and toggle buttons that are on now react when you hover over them.
 - The Solid status bar option is gone.
-- Looker View windows have Settings at the right end of the toolbar, an exit button in full screen, and File explorer back in the right-click menu.
-
-3.1.35.0 2026-11-21
-- Settings is now a square gear button at the bottom of the sidebar.
-- The welcome no longer has a Skip button, though Esc still skips it.
-- On the welcome's last page, "You're ready" now sits in a card beside the Looker Pro card.
-
-3.1.34.0 2026-11-21
-- Settings moved to a floating bar at the bottom of the sidebar, level with the counts bar, and the update dot now sits on its gear.
+- Fixed sidebar rows that had scrolled out of view still catching clicks under the title bar.
+- Various bug fixes.
 
 3.1.33.0 2026-11-21
 - Fixed the thumbnail strip's Show other files switch turning itself back on after a restart.
@@ -1323,1196 +269,167 @@
 - Each folder keeps its own view again, layout included, and Columns is remembered per tab.
 
 3.1.31.0 2026-11-21
-- Settings > Advanced now has a single Welcome on next launch row.
-
-3.1.30.0 2026-11-20
-- The photo behind the welcome is dimmed more on every page after the first.
-
-3.1.29.0 2026-11-20
-- The Show welcome buttons in Settings > Advanced are gone; the Welcome on next launch options are still there.
-
-3.1.28.0 2026-11-20
-- Settings > About no longer has a Source code row.
-
-3.1.27.0 2026-11-20
-- With Looker Pro, Settings > Advanced can also set Looker's own welcome to show on the next launch, beside Looker Pro's.
-
-3.1.26.0 2026-11-20
-- Settings > Advanced has Welcome on next launch, which shows the welcome the next time Looker opens, as on a first launch.
-
-3.1.25.0 2026-11-20
-- In Settings > Advanced, Welcome always shows Looker's pages, and with Pro a separate Looker Pro welcome row shows Pro's.
-
-3.1.24.0 2026-11-20
-- Settings > Advanced > Show welcome plays the welcome again, with Looker Pro's pages if you have Pro.
-
-3.1.23.0 2026-11-20
-- Clicking Looker Pro in Settings no longer plays the wave.
-
-3.1.22.0 2026-11-20
-- The welcome now opens inside the Looker window instead of full screen, with Windows' buttons and a title bar you can drag.
-
-3.1.21.0 2026-11-20
-- A colourful wave now carries you between screens: the welcome comes in on a ring from its middle, its last button sweeps it away into Looker, and Settings' Looker Pro page washes in across the card.
-
-3.1.20.0 2026-11-20
-- The welcome now shows once to everyone, including people who used Looker before it existed, with Looker Pro's pages if you have Pro.
-
-3.1.19.0 2026-11-20
-- Looker has welcome pages on first launch that show what it is, the file types it opens, the keys to know and Looker Pro. When Looker Pro comes on, its own pages show what it adds, the Open folders in Looker switch and the keys for panes, search and views.
-
-3.1.18.0 2026-11-20
-- Fixed a typo in the description of Open files in the preview.
-
-3.1.17.0 2026-11-20
-- In Settings > Looker Pro, the light on the PRO letters now runs round the word's edge, and its glow is no longer cut off at the top.
-
-3.1.16.0 2026-11-20
-- When you drag a tab, the drop tiles now sit at the edges of each pane and show a small picture of the layout you'd get, and the tile under the pointer lifts.
-
-3.1.15.0 2026-11-20
-- You can drag the Cloud, Places and Network rows in the sidebar into any order, and a heading's right-click menu has Reset to default.
-- Tabs can be dragged into another Looker window, or out into a new window of their own.
-- Searches understand size:, modified: and kind: words, which you can also pick from a funnel button in the filter box, and search results update as you type.
-
-3.1.14.0 2026-11-20
+- Looker has welcome pages that show what it is, the file types it opens and the keys to know, with pages of their own for Looker Pro. A colourful wave carries you between screens.
 - Compress to ZIP or 7z is in a file's right-click menu. (Looker Pro)
-- Rename with several files picked opens a batch rename card with find and replace, numbering, dates, case changes and a preview of every new name, all undone in one step. (Looker Pro)
-- Folders show their size in the Size column, added up in the background; Folder sizes in the view menu turns it on or off. (Looker Pro)
-
-3.1.13.0 2026-11-20
-- Settings > General has Open files in the preview: when it's on, double-clicking or pressing Enter on a file previews it in the explorer window instead of opening a Looker View window. (Looker Pro)
-
-3.1.12.0 2026-11-20
-- Descriptions in Settings no longer explain what happens when a switch is off.
-
-3.1.11.0 2026-11-20
-- The PRO letters in Settings > Looker Pro are lit by a turning rainbow light with a soft glow under them.
-- Settings > General has Folder icon on the taskbar, on by default; turn it off to keep Looker's own icon.
-
-3.1.10.0 2026-11-20
-- The Photos section in Settings is now called Viewer, and the checkerboard options moved there from Appearance.
-- The Show recent files on Home switch, which no longer did anything, is gone.
-
-3.1.9.0 2026-11-19
-- The first launch with Looker Pro opens two panes, This PC and Desktop.
-- Clicking a row in another pane now selects it straight away, without a flash of the old selection.
-- Selected rows in panes without the focus are brighter.
-- Close other tabs uses the same icon as Close tab.
-
-3.1.8.0 2026-11-19
-- Explorer windows show the icon of the folder they're in on the taskbar and in Alt+Tab.
-- A tab dropped into another pane makes that pane pop briefly.
-- Tab close buttons are bigger, with a smoother hover.
-- Hovering over a tab shows its folder's path.
-- Looker Pro is now last in Settings, under a divider.
-- Status bar in the view menu now hides the counts bar.
-
-3.1.7.0 2026-11-19
-- The sidebar has a Cloud section for your cloud services' folders, above Places.
+- Rename with several files picked opens a batch rename with find and replace, numbering, dates, case changes and a preview of every new name, all undone in one step. (Looker Pro)
+- Folders show their size in the Size column. Folder sizes in the view menu turns it on or off. (Looker Pro)
+- Tabs can be dragged into another Looker window, or out into a new window of their own. The drop tiles show a small picture of the layout you'd get.
+- Searches understand size:, modified: and kind: words, which you can also pick from a funnel button in the filter box, and results update as you type.
+- The sidebar has a Cloud section for your cloud services' folders. You can drag the Cloud, Places and Network rows into any order.
+- Explorer windows show the icon of the folder they're in on the taskbar and in Alt+Tab. You can turn this off in Settings > General.
+- Settings > General has Open files in the preview, which previews a file in the explorer window instead of opening a Looker View window. (Looker Pro)
 - You can bookmark the Recycle Bin.
-- Fixed labels overlapping the icons in menus of Windows' icons, such as Send to.
+- Hovering over a tab shows its folder's path, and tab close buttons are bigger.
+- The Photos section in Settings is now called Viewer.
+- Status bar in the view menu hides the counts bar.
+- Various bug fixes.
 
 3.1.6.0 2026-11-18
+- The Looker Pro button in Settings has a rainbow light running round its edge.
+- Hovering over small buttons, such as the command row, navigation buttons and the path, shows a brighter highlight.
 - The wordmark in the title bar sits a little more precisely beside the icon.
 
-3.1.5.0 2026-11-18
-- Hovering over small buttons, such as the command row, navigation buttons and the path, now shows a brighter highlight.
-
-3.1.4.0 2026-11-18
-- The light running round the Looker Pro button in Settings turns more slowly.
-
-3.1.3.0 2026-11-18
-- The Looker Pro button in Settings has a rainbow light running round its edge.
-
 3.1.2.0 2026-11-18
-- Fixed square corners showing behind the floating file list card in Looker View windows when the window is active.
-
-3.1.1.0 2026-11-18
-- The Looker Pro wordmark now sits on the same baseline as Looker's.
-
-3.1.0.0 2026-11-18
-- Looker 3 brings Looker Pro, which turns Looker into a replacement for File Explorer.
-- Settings > Looker Pro explains what Pro adds, with its two main points (fast and light, and replacing File Explorer) on cards of their own and a checklist of the rest.
-
-3.0.95.0 2026-11-17
-- The Looker wordmark in Settings > About is a little bigger and sharper.
-
-3.0.94.0 2026-11-17
-- Clicking the wordmark in the title bar now opens Looker's menu, as the icon does, and the wordmark sits a pixel higher.
-
-3.0.93.0 2026-11-17
-- The wordmark in the title bar lines up better with the icon and has a little more space beside it.
-
-3.0.92.0 2026-11-17
-- Explorer windows show the Looker wordmark beside the icon in the title bar, and it fades out when the sidebar folds so the icon stands alone.
-
-3.0.91.0 2026-11-17
-- Looker has a new logo, two mirrored crescents, on its app icons (white, or black on a light taskbar and Start), and a new wordmark in Settings > About.
-
-3.0.90.0 2026-11-17
-- Looker uses much less memory: the search index is only kept in memory around searches, and Looker no longer rechecks every drive at startup.
-- Fixed the search index scanning the C: drive over and over.
-
-3.0.89.0 2026-11-17
-- Fixed a flicker when one menu replaced another.
-
-3.0.88.0 2026-11-17
-- Menus can now reach past the edges of the window, as far as the edges of your screen.
-
-3.0.87.0 2026-11-17
-- The search icon inside the filter box now uses the same colour as the magnifier button.
-
-3.0.86.0 2026-11-17
-- The filter's magnifier button now sits as close to its neighbours as the other buttons do.
-
-3.0.85.0 2026-11-17
-- The explorer's command row is now a floating bar with rounded corners and a shadow, like the bar at the bottom of the list.
-
-3.0.84.0 2026-11-17
-- Clicking a breadcrumb or its arrow a second time now closes the folder list it opened, instead of opening it again.
-
-3.0.83.0 2026-11-17
-- When the filter is folded into a magnifier, it now opens across the whole row, covering the preview, layout and folder settings buttons as well.
-
-3.0.82.0 2026-11-17
-- Text cursors have a new look: each character you type leaves a short blue streak that shrinks into the cursor, and the cursor stays solid while you type, then fades out and in. This works in every text box and in the text editor.
-
-3.0.81.0 2026-11-17
-- The explorer's filter box opens out of its magnifier and folds back into it, with the command buttons fading underneath.
-
-3.0.80.0 2026-11-17
-- The explorer's filter box has moved to the right end of the command row. When there isn't room it shrinks to a magnifier that opens it over the commands, and the bar under the list now shows only the counts.
-
-3.0.79.0 2026-11-17
-- The placeholder text in the explorer's filter box is a little dimmer.
-
-3.0.78.0 2026-11-17
-- The floating bars at the bottom of the explorer now blur the rows that scroll beneath them, like frosted glass.
-
-3.0.77.0 2026-11-17
-- The search icon in the explorer's filter is larger.
-
-3.0.76.0 2026-11-17
-- The explorer's filter bar is narrower.
-
-3.0.75.0 2026-11-17
-- The explorer's filter bar is now the text box itself, so a click anywhere on it lets you type, and its outline lights up on hover and while you type.
-
-3.0.74.0 2026-11-17
-- The explorer's filter and file counts now sit in two floating bars on one row, the filter on the left and the counts on the right.
-
-3.0.73.0 2026-11-17
-- When you drag files into the folder a list is showing, the whole list lights up as the drop target, and the highlight glides to a folder row, breadcrumb or tab as you move.
-
-3.0.72.0 2026-11-17
-- You can drag files from one pane into a folder, breadcrumb or tab in another pane. Holding them over a folder there opens it in that pane, and it goes back afterwards.
-
-3.0.71.0 2026-11-17
-- In the preview under the list, the toolbar runs across the top and the info card opens below it, as in a Looker View window.
-
-3.0.70.0 2026-11-17
-- Tabs can grow a little wider, so longer folder names fit.
-
-3.0.69.0 2026-11-17
-- With the Acrylic background on, an inactive window keeps the colours it has while active, so stripes and the selection no longer get brighter when it loses focus.
-
-3.0.68.0 2026-11-17
-- The folder list that opens from a breadcrumb now uses that folder's own sort and grouping and shows Windows' icons, like the main list.
-
-3.0.67.0 2026-11-17
-- Breadcrumbs now light up in the same tinted, see-through colour as the column headers when hovered or opened, instead of a solid grey.
-
-3.0.66.0 2026-11-17
-- The explorer has a row of command buttons: New (folder or text document), Cut, Copy, Paste, Rename, Share and Delete.
-
-3.0.65.0 2026-11-17
-- The breadcrumbs now sit beside the back, forward and up buttons, with the preview, layout and folder settings buttons on the row below.
-
-3.0.64.0 2026-11-17
-- You can now have up to twelve panes in a window, and each pane opens its own preview under its list.
-
-3.0.63.0 2026-11-17
-- With four panes open, you can still drag a pane's only tab to any drop target; its pane closes as the tab moves.
-
-3.0.62.0 2026-11-17
-- The explorer can show up to four panes, since any pane can be split again into quadrants. Drop targets appear over every pane when you drag a tab, and each column gets its own preview.
-
-3.0.61.0 2026-11-17
-- In a Looker View window, the file list card floats beside the photo like the info card.
-
-3.0.60.0 2026-11-17
-- Double-clicking a file opens it in its default app, unless that app is Looker.
-- A window's only tab can now be dragged to split the window.
-- Drop targets for a dragged tab now sit above the preview instead of over it.
-- Panes stacked one above the other share a single preview.
-
-3.0.59.0 2026-11-17
-- Fixed the corners of the highlighted tab, where the accent colour curved the wrong way.
-
-3.0.58.0 2026-11-17
-- In a Looker View window, the toolbar now runs across the window under the title bar, with the cards below it.
-
-3.0.57.0 2026-11-17
-- Joined toolbar buttons now highlight on hover like the others.
-- An X button closes the preview.
-- Tabs are taller, the sidebar's section icons are bigger, and the sidebar has a little more room at the top.
-- The status bar fades out along with the preview when you close it.
-
-3.0.56.0 2026-11-17
-- Videos and audio start playing on their own in Looker View windows.
-- When the file list in a Looker View window is split into two panes, both share the one preview.
-
-3.0.55.0 2026-11-17
-- In a Looker View window, the sidebar now lines up with the tab beside it.
-
-3.0.54.0 2026-11-17
-- The accent colour on the front explorer tab is a little brighter.
-
-3.0.53.0 2026-11-17
-- The preview opens a little smaller.
-- Double-clicking the edge of the preview, a pane divider, the thumbnail strip or a column now eases it back to its default size.
-- The buttons in the inactive pane's preview now highlight on hover.
-
-3.0.52.0 2026-11-17
-- The icon in the title bar is a little smaller.
-
-3.0.51.0 2026-11-17
-- Columns in Details view no longer disappear when the list gets narrow; once Name is at its narrowest, all the columns shrink together.
-
-3.0.50.0 2026-11-17
-- Looker View windows have a title bar row of their own, with the icon, the file name on the left and Windows' buttons.
-
-3.0.49.0 2026-11-17
-- Looker View windows show their file's name at the top, and explorer windows are named after the folder they show.
-- Looker View windows keep their own sidebar width, and their file list card can be made wider.
-
-3.0.48.0 2026-11-17
-- Double-clicking a photo in the explorer opens it in a new Looker View window made just for viewing. Files you open from Windows open there too.
-
-3.0.47.0 2026-11-17
-- Fixed folders opened inside File Explorer still switching over to Looker.
-
-3.0.46.0 2026-11-17
-- A folder you open inside File Explorer now stays in File Explorer, even when Looker opens your folders.
-
-3.0.45.0 2026-11-17
-- The pointer stays an arrow over tabs.
-- The breadcrumb folder list fades out when it closes.
-- Rows no longer light up under a tab you're dragging.
-
-3.0.44.0 2026-11-17
-- The burst when you open a file is now a single outline, drawn above everything else in the window.
-
-3.0.43.0 2026-11-17
-- When you open a file in another app from its row, the row's outline bursts outwards and fades, so you can see it was opened.
-
-3.0.42.0 2026-11-17
-- The floating bar under the list is now tinted glass like the rest of the explorer, and the rows scroll underneath it.
-
-3.0.41.0 2026-11-17
-- The filter and file counts under the list now sit in a floating bar.
-
-3.0.40.0 2026-11-17
-- The Dark theme is no longer one of the theme choices.
-- With two panes, the other preview's top edge highlights on hover and can be dragged to resize it.
-- Videos and audio open paused in the preview.
-- The info card stays inside its own preview while it closes.
-
-3.0.39.0 2026-11-17
-- Fixed selected rows looking half see-through under HDR.
-
-3.0.38.0 2026-11-17
-- Each preview in a two-pane window now keeps its own height, info card and thumbnail strip.
-- A new preview shows the folder's card straight away.
-- Rows no longer look grey over the glass background.
-- The accent colour on the front tab is brighter.
-- The preview's right-click menu no longer has a File explorer toggle.
-- The window can now be dragged by the area around the title bar icon and by the folded sidebar.
-
-3.0.37.0 2026-11-17
-- Looker now always uses its blue accent, and the accent colour choice has been removed.
-- The file name no longer shows under the preview's toolbar.
-- The title bar icon is drawn in the text colour.
-
-3.0.36.0 2026-11-17
-- The pointer turns into a hand over the explorer's tabs and their buttons, and over the other pane's controls.
-
-3.0.35.0 2026-11-17
-- Every file in the explorer can now be opened: rows are no longer faded for types Looker doesn't show, and double-click or Enter opens them in their Windows app. A shortcut to a folder takes you to that folder.
-
-3.0.34.0 2026-11-17
-- With two previews, GIFs animate in both, each has its own thumbnail strip and info card, and each pane's preview comes back the way you left it.
-- A file that takes a while to load now shows Loading instead of the previous file's picture, and the zoom level is hidden when no photo is showing.
-- Videos start playing right away, without waiting for a still frame first.
-
-3.0.32.0 2026-11-17
-- Fixed the explorer's glass looking solid beside a photo under HDR, and the glass now looks as see-through on an HDR screen as on an SDR one.
-
-3.0.31.0 2026-11-17
-- With two panes side by side, each pane now has its own preview.
-
-3.0.30.0 2026-11-16
-- With two panes, the preview button is lit only in the pane the preview is under, and pressing it in the other pane moves the preview there.
-
-3.0.29.0 2026-11-16
-- Every grey is now slightly tinted toward the accent colour, text in the dark themes is a touch off-white, and dividers are see-through over the Acrylic background.
-
-3.0.28.0 2026-11-16
-- The glass background turns solid while the window isn't active.
-- Under HDR, the glass background no longer looks much brighter than it does on an SDR screen.
-
-3.0.27.0 2026-11-16
-- The Mica background option has been removed.
-- The dark themes' backgrounds are darker over the Acrylic background.
-
-3.0.26.0 2026-11-16
-- Background colours lean slightly toward the accent colour.
-
-3.0.25.0 2026-11-16
-- The Acrylic background is darker still.
-
-3.0.24.0 2026-11-16
-- The Acrylic background is darker, so the explorer and page look more solid over the blur.
-
-3.0.23.0 2026-11-16
-- A new Window backdrop setting offers Off, Acrylic or Mica. Acrylic, which blurs whatever is behind the window, is the default.
-
-3.0.22.0 2026-11-16
-- Fixed the Mica background not showing.
-- The preview stays with its own pane.
-- The preview's toolbar no longer has a button to hide the explorer.
-
-3.0.21.0 2026-11-16
-- The window can show Windows' Mica material behind it.
-- With two panes, the preview opens under the focused pane only.
-- The accent colour on the front tab shows only on the focused pane, and only while the window is active.
-
-3.0.20.0 2026-11-16
-- The preview now slides up from the bottom of the window, under the file list.
-- The front tab gets a wash of the accent colour.
-- Notifications appear at the top middle of the window.
-
-3.0.19.0 2026-11-16
-- The title bar icon is larger and centred over the sidebar's icon strip.
-- The toolbar no longer has a Settings button.
-
-3.0.18.0 2026-11-16
-- There's no home page any more: Looker opens to the last folder you were in.
-- The pane without focus now highlights on hover.
-- The front tab is outlined in the accent colour.
-- The Sky accent colour has been removed.
-
-3.0.17.0 2026-11-16
-- The title bar shows just the icon in its corner.
-- The empty part of the other pane's tab strip now drags the window.
-
-3.0.16.0 2026-11-16
-- Fixed the window appearing frozen with the preview closed under HDR.
-
-3.0.15.0 2026-11-16
-- The explorer can show two panes side by side: drag a tab to one side of the window to split it.
-
-3.0.14.0 2026-11-16
-- You can close the preview and let the explorer fill the window.
-
-3.0.13.0 2026-11-16
-- Looker can now open more than one window.
-
-3.0.12.0 2026-11-16
-- The app icon is updated, with black shapes inside it.
-
-3.0.11.0 2026-11-16
-- Looker's blue is a step lighter.
-
-3.0.10.0 2026-11-16
-- The explorer shows Windows' own file icons.
-
-3.0.9.0 2026-11-16
-- The logo in the title bar no longer has white inside it.
-
-3.0.8.0 2026-11-16
-- Blue is the new default accent colour, with a matching logo and app icons.
-
-3.0.7.0 2026-11-16
-- The app icons are now in Sky blue.
-- Clicking the logo in the title bar opens Looker's menu.
-
-3.0.6.0 2026-11-16
-- Sky is the default accent colour, and the logo takes the accent colour.
-- The browse mode button has been removed.
-
-3.0.5.0 2026-11-16
-- The toolbar is back inside the preview.
-
-3.0.4.0 2026-11-16
-- When a folder changes on disk, only that folder is read again, which keeps the explorer quicker.
-
-3.0.3.0 2026-11-16
-- The Looker name in the title bar sits a little lower, better lined up with the icon.
-
-3.0.2.0 2026-11-16
-- The Looker name in the title bar is sized to match the icon and lined up with it more naturally.
-
-3.0.1.0 2026-11-16
-- The toolbar moves into the title bar's row.
-- The Looker name appears beside the title bar icon.
-
-3.0.0.0 2026-11-16
-- Looker 3.0: tabs now sit in the title bar row, and each notch of the mouse wheel scrolls four items.
-
-2.1.181.0 2026-11-16
-- The explorer now runs along the left and bottom edges of the window.
-
-2.1.180.0 2026-11-16
-- The file's name is shown under the toolbar, centred over the photo.
-
-2.1.179.0 2026-11-16
-- The title bar now spans only the photo's side of the window.
-
-2.1.178.0 2026-11-16
-- The status row sits under the photo's side of the window.
-- Right-click menus keep the widest size they've had, so they don't jump wider when they open.
-
-2.1.177.0 2026-11-16
-- The thumbnail strip sits under the photo's side of the window.
-- Menus for file types you haven't right-clicked before open at the right size.
-
-2.1.176.0 2026-11-16
-- Right-click menus open at their full size straight away, while Windows' own items load in.
-
-2.1.175.0 2026-11-16
-- Long menus scroll at the same pace as the file list.
-
-2.1.174.0 2026-11-16
-- Long menus scroll smoothly.
-
-2.1.173.0 2026-11-16
-- The toolbar sits over the photo's side of the window, level with the top of the cards.
-
-2.1.172.0 2026-11-16
-- Changing the explorer's view with Ctrl+wheel now animates, zooming around the pointer.
-
-2.1.171.0 2026-11-16
+- Looker has a new look, with a new logo and wordmark, a blue accent, Windows' own file icons, and an Acrylic background that blurs what's behind the window.
+- Looker Pro is an optional upgrade that turns Looker into a replacement for File Explorer. Settings > Looker Pro explains what it adds.
+- Double-clicking a photo in the explorer opens it in a Looker View window made just for viewing, and files you open from Windows open there too. You can have several windows open at once.
+- Tabs sit in the title bar row, and the sidebar and file list run along the edges of the window.
+- The explorer can show up to twelve panes. Drag a tab to any side of a pane to split it, and drag files from one pane into another.
+- The preview slides up from the bottom of the window, under the file list. Each pane has its own, and you can close it to let the explorer fill the window.
 - The explorer has File Explorer's views: List, Small icons, Tiles, and Medium, Large and Extra large icons. Ctrl+wheel steps through them.
+- A command bar has New (folder or text document), Cut, Copy, Paste, Rename, Share and Delete, with the filter box at its right end. The file counts float at the bottom of the list.
+- You can search a folder and everything inside it, or every drive at once. Looker keeps its own index of file names, so results come back quickly.
+- A setting in Settings > General lets Windows open folders in Looker, and other apps' Show in folder commands can open there too.
+- Copying and moving files goes through Windows' own copy engine, with its progress window and its Replace or Skip choices. Making shortcuts can be undone.
+- You can drop files from other apps into Looker, including from inside a zip folder. Holding a dragged file over a folder opens it, and dragging with the right mouse button asks what to do.
+- The explorer can open the Recycle Bin and connected phones, and you can copy files to a phone.
+- Right-click menus in the explorer include Windows' own items, and menus can reach past the edges of the window.
+- The explorer can show hidden files, very long file paths work, and network shares that need a password offer a Sign in button.
+- Every file in the explorer can be opened: types Looker doesn't show open in their Windows app, and a shortcut to a folder takes you to that folder.
+- The text editor colours source code and files such as JSON, XML, YAML and TOML, and points out mistakes in them. Code blocks in Markdown files are coloured too.
+- Very large folders list quickly, and a network folder that can't be reached says what went wrong.
+- Videos start playing right away, and a file that takes a while to load shows Loading instead of the previous file's picture.
+- Double-clicking the edge of the preview, a pane divider, the thumbnail strip or a column eases it back to its default size.
+- Text cursors leave a short blue streak as you type, then fade out and in.
+- Looker uses much less memory.
+- The choice of accent colours, the Dark theme, the home page and browse mode are gone.
+- Various bug fixes.
 
-2.1.170.0 2026-11-16
-- The search index takes less memory and is saved to disk, so it's ready right away the next time you start Looker.
-
-2.1.169.0 2026-11-16
-- Search now always uses Looker's own index, even when Everything is running.
-
-2.1.168.0 2026-11-16
-- Looker builds its own index of the file names on your drives, so searches come back much faster.
-
-2.1.167.0 2026-11-16
-- Search uses Everything to find files when it's running.
-
-2.1.166.0 2026-11-15
-- You can search a folder and everything inside it, or every drive at once.
-
-2.1.165.0 2026-11-15
-- The Recycle Bin updates as files are deleted, and you can drag files onto it to delete them.
-- You can copy files to a connected phone.
-
-2.1.164.0 2026-11-15
-- The explorer can open the Recycle Bin and connected phones.
-
-2.1.163.0 2026-11-15
-- Making shortcuts can be undone.
-
-2.1.161.0 2026-11-15
-- Files dragged from places like a zip folder in File Explorer can now be dropped into Looker.
-- Holding a dragged file over a folder opens that folder, so you can drop it further in.
-- Dragging with the right mouse button asks what to do when you drop.
-- Other apps' Show in folder commands can now open the folder in Looker.
-
-2.1.160.0 2026-11-15
-- The explorer can show hidden files.
-- Very long file paths work.
-- Network shares that need a password offer a Sign in button.
-
-2.1.159.0 2026-11-15
-- Copying and moving files goes through Windows' own copy engine, with its progress window and its Replace or Skip choices.
-
-2.1.158.0 2026-11-15
-- Very large folders list quickly, and a network folder that can't be reached shows Loading and then says what went wrong.
-
-2.1.157.0 2026-11-15
-- A new setting in Settings > General lets Windows open folders in Looker.
-
-2.1.156.0 2026-11-15
-- Right-click menus in the explorer include Windows' own items.
-- You can drop files from other apps into Looker.
-
-2.1.155.0 2026-11-15
-- The archive view no longer dims when it doesn't have the keyboard.
-
-2.1.154.0 2026-11-15
-- Closing the text editor's last tab closes the editor.
-
-2.1.153.0 2026-11-15
-- The text editor no longer dims when it doesn't have the keyboard.
-
-2.1.152.0 2026-11-15
-- Code blocks in Markdown files are coloured in their own language.
-
-2.1.151.0 2026-11-15
-- The text editor colours source code and points out brackets, strings and comments left open.
-
-2.1.150.0 2026-11-15
-- The text editor colours code files such as JSON, XML, YAML and TOML, and points out mistakes in them.
-
-2.1.148.0 2026-11-14
+2.1.149.0 2026-11-14
+- The right-click menus have Open with, Share and Print.
 - Printing uses Windows 11's print dialog, and PDFs can be printed too.
 
-2.1.147.0 2026-11-14
-- The right-click menus have Open with, Share and Print.
-
-2.1.145.0 2026-11-14
-- Copy on a video copies the picture on screen.
-
-2.1.144.0 2026-11-14
-- Toolbar buttons and menu items that don't apply to the current file are hidden.
-
-2.1.143.0 2026-11-14
-- Videos with more than one audio track can play every track at once.
-
-2.1.142.0 2026-11-14
-- Fixed the edit mode preview under HDR.
-
-2.1.141.0 2026-11-14
-- Edit mode adds vibrance and tone curves, and you can copy edits from one photo and paste them onto others. Photos with a wide-gamut colour profile are saved in their own colour space.
-
-2.1.140.0 2026-11-14
-- The explorer's sidebar shows cloud folders such as Dropbox, iCloud Drive and OneDrive at the top of Places.
-
-2.1.139.0 2026-11-14
-- Edit mode has more controls: tone and colour sliders, rotate and flip, undo and redo, and a before view. The panel scrolls, and JPEGs are saved at their original quality.
-
-2.1.138.0 2026-11-14
-- In edit mode, zooming with the wheel is smoother, and zooming out slides off the photo's edge instead of sticking.
-
-2.1.137.0 2026-11-14
-- In edit mode the wheel zooms, Original is the default aspect, the dimming covers the whole window, and a Free crop stops at the photo's edge on each side separately.
-- Edit is now in the right-click menus.
-
-2.1.136.0 2026-11-14
-- Settings has an Interface size control that scales the whole app.
-
-2.1.135.0 2026-11-14
-- Card edges start fading along the sides, before each corner.
-
-2.1.134.0 2026-11-14
-- The tab menu shows colour tags.
-- Card edges curve round their corners.
-
-2.1.133.0 2026-11-14
-- In subtitle styles, your edits are a draft you can Save or Discard, the presets are smaller, and the preview works under HDR.
-
-2.1.132.0 2026-11-14
-- A new subtitle styles card lets you make and choose how subtitles look.
-
-2.1.131.0 2026-11-14
-- Scrollbars light up when hovered.
-- Playback speed has its own submenu.
-- Muting shows a notification.
-- Subtitle timing can be moved in finer steps.
-
-2.1.130.0 2026-11-14
-- Cropping works as in Lightroom: the frame stays still while you pan and turn the photo underneath it.
-
-2.1.129.0 2026-11-14
-- Press J to play a video backwards.
+2.1.146.0 2026-11-14
+- A new edit mode lets you crop, straighten, rotate and flip a photo, and adjust its exposure, tone, colour, vibrance and tone curves, with undo and redo and a before view. You can copy edits from one photo and paste them onto others.
 - Screen readers can now read the whole app.
-- A new edit mode lets you crop, straighten and adjust exposure.
+- A new subtitle styles card lets you make and choose how subtitles look, and subtitle timing can be moved in finer steps.
+- Press J to play a video backwards.
+- Videos with more than one audio track can play every track at once.
+- Copy on a video copies the picture on screen.
+- The explorer's sidebar shows cloud folders such as Dropbox, iCloud Drive and OneDrive at the top of Places.
+- Settings has an Interface size control that scales the whole app.
+- Toolbar buttons and menu items that don't apply to the current file are hidden.
+- The tab menu shows colour tags, playback speed has its own submenu, and scrollbars light up when hovered.
 
 2.1.128.0 2026-11-13
-- The explorer card starts a little wider.
-
-2.1.127.0 2026-11-13
-- You can drag the sidebar's icon strip to reorder it, and it keeps one fixed width.
-
-2.1.126.0 2026-11-13
-- The explorer's sidebar is always there, folding to a strip of icons when narrow, and the dock across the top is gone.
-
-2.1.125.0 2026-11-13
-- Dock tabs have a plain grey hover that gives way to the highlight.
-
-2.1.124.0 2026-11-13
-- In browse mode, clicking the open dock tab folds it, the highlight moves smoothly, and the icons are larger.
-
-2.1.123.0 2026-11-13
-- The zoom notification and the zoom readout in the status row are gone.
-- A guide line marks where the explorer's edge snaps.
-
-2.1.122.0 2026-11-13
-- In browse mode, the explorer's sections are a dock across its top instead of a sidebar on the left.
-
-2.1.121.0 2026-11-13
-- Fixed the checkerboards in Settings > Appearance and the track lists in the player bar's settings.
-
-2.1.120.0 2026-11-13
-- Settings > Appearance has a Text size setting.
-- The "Can't display" message no longer appears over the explorer's cards.
-
-2.1.119.0 2026-11-13
+- The toolbar is regrouped, with a zoom control, a labelled Sort button, a More menu and joined panel buttons. Drag the zoom level right or left to zoom in or out.
+- The explorer's sidebar is always there, folding to a strip of icons when narrow. You can drag the icons to reorder them.
 - Settings is reorganised into General, Photos, Video and audio, Appearance, Advanced and About.
+- Settings > Appearance has a Text size setting.
+- A guide line marks where the explorer's edge snaps.
+- Various bug fixes.
 
-2.1.118.0 2026-11-13
-- Dragging the zoom level to the right zooms in, and to the left zooms out.
-
-2.1.117.0 2026-11-13
-- The toolbar is regrouped, with a zoom control, a labelled Sort button, a More menu and joined panel buttons.
-
-2.1.114.0 2026-11-13
+2.1.116.0 2026-11-13
 - Clean view: clicking a photo fades the controls away, and another click brings them back.
 
-2.1.112.0 2026-11-13
-- Pressing the explorer's resize edge gives it the keyboard.
-
-2.1.111.0 2026-11-13
-- Panels without the keyboard are dimmed a little less.
-
-2.1.110.0 2026-11-12
-- The highlighted tab's accent fades down its sides more gradually.
-
-2.1.109.0 2026-11-12
-- Panels without the keyboard are dimmed, with a grey selection, no cursor and no outline.
-
-2.1.108.0 2026-11-12
-- The highlighted tab shows the accent colour on its top half, fading down its sides.
-
-2.1.107.0 2026-11-12
-- The explorer's focus outline runs all the way round, over the tabs too.
-
-2.1.106.0 2026-11-12
-- The point where the explorer's edge snaps is always at the middle of the window.
-
-2.1.105.0 2026-11-12
-- The explorer is a little wider at its narrowest and when it first opens.
-
-2.1.104.0 2026-11-12
-- The explorer's widths are fixed sizes instead of changing with the size of the window.
-
-2.1.103.0 2026-11-12
-- The explorer's narrowest and default width is a fixed size instead of a quarter of the window.
-
-2.1.102.0 2026-11-12
-- The browse mode notification is gone.
-- The info card stretches and bounces back when dragged past its narrowest or widest.
-
-2.1.101.0 2026-11-12
-- Dragging the explorer's edge past its widest in browse mode stretches it and bounces back.
-
-2.1.100.0 2026-11-12
-- Under HDR, the interface now blends over photos the same way it does on an SDR screen.
-
-2.1.99.0 2026-11-12
-- Resize edges are easier to grab and reach into the gap beside a card.
-
-2.1.98.0 2026-11-12
-- Dragging the explorer's edge past the card's narrowest stretches it and bounces back.
-
-2.1.97.0 2026-11-12
-- The explorer's edge snaps at one point, in the middle.
-
-2.1.96.0 2026-11-12
-- The focus outline and the tab accent are softer.
-
-2.1.95.0 2026-11-12
+2.1.113.0 2026-11-13
+- Looker can open zip, 7z, RAR, tar and other archives. You can open the files inside, extract them, and drag files in and out.
 - You can extract archives from the explorer's right-click menu.
-- The panel with the keyboard has an accent outline.
-
-2.1.94.0 2026-11-12
+- The explorer has a Column view, and each tab keeps its own layout.
+- The panel with the keyboard has an accent outline, and the others are dimmed.
+- Resize edges are easier to grab, and stretch and bounce back when you drag past their limits.
+- The explorer's widths are fixed sizes instead of changing with the size of the window.
 - Corners and curves are smoother.
+- Under HDR, the interface blends over photos the same way it does on an SDR screen.
+- Various bug fixes.
 
-2.1.93.0 2026-11-12
-- Each tab keeps its own layout.
-- Column view starts from This PC and scrolls smoothly.
-- Archives show as icons on the thumbnail strip.
-
-2.1.92.0 2026-11-12
-- The arrow keys step past archives in the viewer.
-- Archives have a right-click menu.
-
-2.1.91.0 2026-11-12
-- The explorer has a Column view.
-
-2.1.90.0 2026-11-12
-- Archives list their contents in explorer-style rows, with box selection, the mouse's back and forward buttons, and dragging files in and out.
-
-2.1.89.0 2026-11-12
-- Looker can open zip, 7z, RAR, tar and other archives, open the files inside and extract them.
-
-2.1.88.0 2026-11-12
-- Fixed a brighter band running through the waveform in audio thumbnails.
-
-2.1.86.0 2026-11-12
-- The motion photo button is now called Live Photo and sits at the bottom left, opening to the right.
-
-2.1.85.0 2026-11-11
-- The Motion button changes shape faster, with a wash over it while it does.
-
-2.1.84.0 2026-11-11
-- The Motion button changes shape more slowly and smoothly, both ways.
-
-2.1.83.0 2026-11-11
-- Motion photos have a Motion button at the bottom that grows into the video bar.
-
-2.1.82.0 2026-11-11
-- Hold on a motion photo, or click its Motion badge, to play it.
-
-2.1.81.0 2026-11-11
-- Zooming to and from 100 % no longer jolts.
-
-2.1.80.0 2026-11-11
-- Videos get chapters, deinterlacing and sound passthrough, and Looker plays more formats: VVC, tracker music and MIDI, teletext and ARIB subtitles, game video and rare audio formats.
-
-2.1.79.0 2026-11-11
-- The info card can edit PNG and HEIC files too.
-
-2.1.78.0 2026-11-11
-- The info card can remove a field, from one file or a whole selection.
-- File times are up to date after you save.
-
-2.1.77.0 2026-11-11
-- The info card can edit a whole selection of files at once.
+2.1.87.0 2026-11-12
+- Looker plays about as many video and audio formats as VLC, including VVC, tracker music and MIDI, game video and rare audio formats.
+- Videos get chapters, deinterlacing, sound passthrough, and teletext and ARIB subtitles.
+- You can edit a photo's title, description, keywords, rating, author and copyright in the info card, for one file or a whole selection, and save or discard every change together. PNG and HEIC files work too.
+- The info card shows place names, can show where a photo was taken on a map, and copies a value when you click it. Selecting several files shows a summary of them.
 - The explorer's filter can search by field, such as keyword:beach, rating:4+ or camera:x100.
-
-2.1.76.0 2026-11-11
-- Unsaved rows in the info card are marked by a tint only, without the bar down the left.
-
-2.1.75.0 2026-11-11
-- The info card tints rows you've changed but not saved, and a footer lets you save or discard every edit.
-
-2.1.74.0 2026-11-11
-- You can edit a photo's title, description, keywords, rating, author and copyright in the info card.
-
-2.1.73.0 2026-11-11
-- Selecting several files in the explorer shows a summary of them in the info card.
-
-2.1.72.0 2026-11-11
+- Hold on a motion photo, or click its Live Photo button, to play it.
 - Notifications appear at the top middle of the window, and the player's readouts sit above the seek bar.
-- The info card has Image and Description groups, shows place names and can show where a photo was taken on a map.
+- Zooming to and from 100% no longer jolts.
 
-2.1.71.0 2026-11-11
-- The info card has fine lines between a group's properties and under the name.
-
-2.1.70.0 2026-11-11
-- Rows in the info card highlight on hover and copy their value when clicked, and there's a right-click menu and the file name as a heading.
-
-2.1.69.0 2026-11-11
-- Looker now plays about as many video and audio formats as VLC.
-
-2.1.67.0 2026-11-11
-- Spell check no longer marks words in .log files.
-
-2.1.66.0 2026-11-11
-- Looker now opens OpenEXR, Radiance HDR and SVGZ images, TS, FLV, OGV, M2V and VOB videos, and data and subtitle text files.
-- Long text files scroll smoothly, because spell check now runs in the background.
-- Explorer rows show Looker's red file type icon until their thumbnail has loaded.
-
-2.1.64.0 2026-11-11
-- The large document file icon now has three even lines, like the small one.
-
-2.1.63.0 2026-11-11
-- The large audio file icon now has the same five bars as the small one.
-
-2.1.62.0 2026-11-11
-- Fixed thin lines running through photos at 100 % zoom at some window sizes.
-- The audio file icon's waveform is now even and centred.
-
-2.1.61.0 2026-11-11
-- Panels now cast a soft, blurred shadow that is lighter round the corners.
-- The right-click menu stays open when you flip one of its toggles.
-- Files Looker can't open show a plain tooltip with their name.
-- Clicking the zoom figure in the status row switches between fit and 100 %.
-- The gaps between toolbar buttons are all the same small size.
-- The floor lines under 3D models match the theme.
-- Document file icons show their extension instead of the Looker mark.
-- The White accent colour has been removed.
-
-2.1.60.0 2026-11-11
-- Every change you make in the Folders and files menu, such as columns, sort, grouping, subfolders and row height, is kept for the folder you're in.
-- Save as default now asks first, and it replaces every view you saved for a folder.
-- The viewer steps through a folder in that folder's sort order, and the toolbar's Sort follows it too.
-- This PC and collections remember their views as well.
-
-2.1.59.0 2026-11-11
-- Long files in the text editor scroll without lagging.
-- The status row now offers Reveal in Explorer.
-- The floor under 3D models is lighter and shows from the first frame.
-
-2.1.58.0 2026-11-11
-- Videos have their own checkerboard setting, off by default, and the right-click menu has a toggle for it.
-- Panels, the video bar, toasts, menus and dialogs share one softer shadow.
-- Thumbnail strip cells show Looker's red file type icon at the bottom left, and the explorer now shows it for PDFs and audio files too.
-- 3D models sit on a wireframe floor with a smaller pivot cross, and panning shows a bounding box with a line down to the floor.
-- Recent files on the home page scroll smoothly, and the wordmark starts lower and rises as the list scrolls.
-
-2.1.57.0 2026-11-11
-- The mouse's Back and Forward buttons step through the files you've viewed, like pages in a browser.
-- Add bookmark is now the first item in the Bookmarks menu instead of a separate button.
-- After the explorer's edge jumps to a sticky width, it follows the pointer again once the jump has finished.
-
-2.1.56.0 2026-11-11
-- The home page keeps your last 50 recent files.
-- In every row of drop-down buttons, moving the pointer across switches menus, as in the text editor's menu bar.
-
-2.1.55.0 2026-11-11
-- You can zoom in up to 25,600 %, or 32 times the fitted size, whichever is further.
-
-2.1.54.0 2026-11-11
-- You can drag a photo around even when it's fitted to the window, and zoom and fit still centre a small image.
-
-2.1.53.0 2026-11-11
-- At 100 % and above, zoomed photos show their pixels as sharp squares.
-
-2.1.52.0 2026-11-11
-- The text editor's footer, tab menu and menu bar hover now match the explorer's, and selected text is white.
-- Text files show Looker's own icons, and icons in the thumbnail strip are centred.
-- Scrollbar thumbs in the text editor follow the pointer.
-
-2.1.51.0 2026-11-11
-- Clicking a text editor tab gives the editor the keyboard, and typing goes to the document in front.
-
-2.1.50.0 2026-11-11
-- The text editor and the video bar slide smoothly into place when a card closes.
-
-2.1.49.0 2026-11-11
-- Text editor tabs now use the explorer's tab strip, the editor keeps the same gap as the panels, and horizontal scrollbars are rounded.
-
-2.1.48.0 2026-11-11
-- The text editor has tabs, a File, Edit and View menu bar, font choices, spell check, printing and Markdown, and it reopens the documents you had open.
-- Screen readers can read the text editor, and its tabs work with middle-click and show tooltips.
-
-2.1.47.0 2026-11-11
-- The text editor has Notepad's essential features and handles very large files.
-
-2.1.46.0 2026-11-11
-- VTF distortion map textures (UV88 and UVWQ8888) now open.
-
-2.1.45.0 2026-11-11
-- .vmt files open in the text editor, and .vtf textures open as images.
-
-2.1.44.0 2026-11-11
-- Every file and folder name, breadcrumb and sidebar place shows a tooltip.
-
-2.1.43.0 2026-11-11
-- Text files open in a text editor.
-- Long names in the breadcrumb bar are shortened in the middle.
-
-2.1.42.0 2026-11-11
-- Source engine maps and materials open, along with more text files.
+2.1.68.0 2026-11-11
+- Text files open in a text editor with tabs, find and replace, font choices, spell check, printing and Markdown. It handles very large files, reopens the documents you had open, and works with screen readers.
+- Looker opens OpenEXR, Radiance HDR and SVGZ images, TS, FLV, OGV, M2V and VOB videos, and Source engine maps, materials and textures.
+- Every change you make to a folder's columns, sort, grouping and subfolders is kept for that folder, and the viewer steps through it in the same order.
 - The column menu is grouped into categories and adds photo, video and music columns.
-- Menus animate as they close.
-- The audio player's bar runs across the top, the video bar has a Stop button, and the waveform's position line keeps following the pointer when stopped.
+- You can zoom in up to 25,600%, and at 100% and above photos show their pixels as sharp squares. You can also drag a photo around when it's fitted to the window.
+- The mouse's Back and Forward buttons step through the files you've viewed, like pages in a browser.
+- 3D models sit on a wireframe floor.
+- The home page keeps your last 50 recent files.
+- Videos have their own checkerboard setting, off by default.
+- The video bar has a Stop button, and the audio player's bar runs across the top.
+- File and folder names, breadcrumbs and sidebar places show a tooltip, and long names in the breadcrumb bar are shortened in the middle.
+- Clicking the zoom figure in the status row switches between fit and 100%, and the status row offers Reveal in Explorer.
+- Panels, menus and dialogs share one softer shadow, and menus animate as they close.
+- The White accent colour has been removed.
+- Various bug fixes.
 
 2.1.41.0 2026-11-11
-- Dragging across the waveform scrubs through an audio file.
-- The explorer's drop-downs show Windows' own icons.
+- Audio files open with their cover, tags and a waveform or spectrogram, and play through the video bar. Drag across the waveform to scrub, and subtitles work with them too.
+- Rip DVD copies an unprotected disc to MKV with every track, or to MP4 with H.264 video and AAC sound.
+- The explorer has a Network section, and you can open the explorer and browse mode from the home page.
+- The right-click menu has a Loop toggle for videos and audio files, and stays open when you pick a track, Loop or subtitles.
+- The explorer's sidebar scrolls smoothly, and its drop-downs show Windows' own icons.
 - Fullscreen video has a black background.
-
-2.1.40.0 2026-11-11
-- Browse mode now works on the home page.
-
-2.1.39.0 2026-11-11
-- The right-click menu stays open when you pick a track, Loop or subtitles, and the panel toggles show ticks.
 - Fixed several problems with the mouse wheel.
 
-2.1.38.0 2026-11-11
-- The explorer's sidebar scrolls smoothly like the file list, and Network now sits under Places.
-- The play badge on video thumbnails is bigger.
-
-2.1.37.0 2026-11-11
-- Rip DVD copies an unprotected disc to MKV with every track, or to MP4 with H.264 video and AAC sound.
-
-2.1.36.0 2026-11-11
-- The explorer has a Network section, and you can open the explorer from the home page.
-
-2.1.35.0 2026-11-10
-- Subtitles now work with audio files.
-
-2.1.34.0 2026-11-10
-- The right-click menu has a Loop toggle for videos and audio files, and audio files no longer show an Audio track submenu.
-
-2.1.33.0 2026-11-10
-- Audio files open with their cover, tags and a waveform or spectrogram, and play through the video bar.
-
-2.1.31.0 2026-11-10
-- Turning browse mode off puts the explorer card back at its default width.
-- The accent colour behind selected rows is lighter.
-
-2.1.30.0 2026-11-10
-- Videos with more than one video track have a Video track submenu beside Audio track.
-
-2.1.29.0 2026-11-10
-- Resizing an explorer column now resizes every column to its right in proportion, straight away.
-
-2.1.28.0 2026-11-10
-- When the explorer's edge jumps between its two sticky widths, it finishes the jump on its own and then follows the pointer again.
-
-2.1.27.0 2026-11-10
-- The explorer's edge glides onward when a sticky width catches it.
-- The Bookmarks drop-down uses the sidebar's pin icon, and the bookmark button shows a pin with a plus.
-
-2.1.26.0 2026-11-10
-- Once you pull the explorer's edge past a sticky width, it lets go of the pointer and finishes snapping on its own.
-
-2.1.25.0 2026-11-10
-- The explorer's edge has two sticky widths, the card's widest and browse mode's default, and it always rests on one of them.
-
-2.1.24.0 2026-11-10
-- Every file is always listed in the explorer and the thumbnail strip, so the Unsupported files and Show files Looker can't open toggles are gone.
-
-2.1.23.0 2026-11-10
-- The explorer card has Bookmarks and Collections drop-downs, in the same order as browse mode's sidebar.
-- The faint guide line shown while dragging the explorer's edge has been removed.
-
-2.1.22.0 2026-11-10
-- A faint guide line fades in while you drag the explorer's edge near its sticky width.
-
-2.1.21.0 2026-11-10
-- The explorer card can't be made narrower than its default width of a quarter of the window, and dragging it down to that width resets it.
-
-2.1.20.0 2026-11-10
-- Browse mode opening and closing, the edge's glide and bounce, and the sidebar's slide are all slower, so the edge feels weightier.
-
-2.1.19.0 2026-11-10
-- In browse mode, the sticky width pulls the explorer's edge towards it as you narrow the card.
-
-2.1.18.0 2026-11-10
-- Dimensions is no longer one of the default columns, and Align times is on by default.
-- The browse button leans as you pull the edge against the sticky width.
-
-2.1.17.0 2026-11-10
-- Every message now appears at the top middle of the preview, and turning browse mode on or off shows one.
-
-2.1.16.0 2026-11-10
-- The explorer's tab strip takes the browse pane's colour, with the front tab in the card's colour.
-- The whole card moves with the edge as it pulls and bounces at the sticky width.
-
-2.1.15.0 2026-11-10
-- The window title shows the file's name followed by "Looker".
-- Crimson comes first among the accent colours, and Custom shows as an empty outline.
-- The explorer's Bookmarks and places button fades as the sidebar slides in.
-
-2.1.14.0 2026-11-10
-- The explorer's footer is always one line, with the filter box stretching from the left up to the counts.
-
-2.1.13.0 2026-11-10
-- Pulling the explorer's edge off the sticky width towards the card glides it to the pointer.
-
-2.1.12.0 2026-11-10
-- The explorer's edge stretches and snaps with a bounce again, and it catches on the card's widest width whenever it reaches it, in either direction.
-
-2.1.11.0 2026-11-10
-- The play triangle on the video file icon is now visually centred.
-
-2.1.10.0 2026-11-10
-- The explorer card's widest width is a smooth sticky point from either side, and browse mode switches on or off halfway past it.
-
-2.1.9.0 2026-11-10
-- Double-clicking an edge eases it back to its default width, for the explorer card, browse mode, its sidebar and the info card.
+2.1.32.0 2026-11-10
+- Each file type has its own red icon showing its extension, and its own entry in Windows' default apps.
+- Every file is listed in the explorer and the thumbnail strip, so the toggles for files Looker can't open are gone.
+- Dragging the explorer's edge sticks where the card turns into browse mode, and it stretches and snaps across with a bounce.
+- Double-clicking an edge eases it back to its default width.
+- The explorer card has Bookmarks and Collections drop-downs.
+- Menus can have submenus, and a video's audio and video tracks each have one.
+- Resizing an explorer column resizes every column to its right in proportion.
 - Cut-off cells and tab titles in the explorer show their full text in a tooltip.
-- Narrowing the explorer out of browse mode is sticky too.
-
-2.1.8.0 2026-11-10
-- Each file type now has its own red icon showing its extension, and its own entry in Windows' default apps.
-
-2.1.7.0 2026-11-10
-- When a tab opens or closes in a crowded explorer tab strip, the other tabs resize smoothly instead of snapping.
-
-2.1.6.0 2026-11-10
-- When you drag the explorer's edge, a click stops it bouncing, and a quick flick stops at the sticky width first.
-
-2.1.5.0 2026-11-10
-- The explorer's edge is stickier, and outside the sticky zone it stays under the pointer in browse mode too.
-
-2.1.4.0 2026-11-10
-- Near the sticky width the explorer's edge stretches like a rubber band, snaps across with a bounce and springs back when you let go, and it no longer flips back and forth.
-
-2.1.3.0 2026-11-10
-- Dragging the explorer's edge is sticky where the card turns into browse mode.
-
-2.1.2.0 2026-11-10
-- Menus can have submenus, and a video's Audio track is now one, shown even when there's only one track.
-- The explorer card opens at a quarter of the window's width by default.
+- The window title shows the file's name followed by "Looker".
+- Various bug fixes.
 
 2.1.1.0 2026-11-10
-- You can select files in the explorer by dragging a rectangle.
-- You can choose which audio track a video plays.
-- Dates show leading zeros by default.
-- Browse mode opens at half the window, and its sidebar has its own background colour.
-- The right-click menu has Copy and Reveal in Explorer, and offers Set as wallpaper for photos only.
-
-2.1.0.0 2026-11-10
-- Type a letter in the explorer to jump to the first file starting with it.
-- Looker's own keyboard shortcuts now use Ctrl.
-- Bookmarks and Collections can be dragged into any order.
-- Files are sorted newest first with Mixed grouping by default.
-- Columns resize against their neighbour.
-- The home screen is no longer tinted, and the default app banner sits above the recent files.
-
-2.0.26.0 2026-11-10
-- Accent colours and the Custom colour picker are new, with Crimson as the default.
-- Explorer rows stay clear of the scrollbar, and the Name column never shrinks out of sight.
-- Browse mode widens the explorer card by the sidebar's width and brings the sidebar with it.
-
-2.0.25.0 2026-11-10
-- The explorer shows Windows' own icons for files and folders.
-- The themes are now called Black, Dark, Paper and Light, and there's a new set of accent colours with Crimson.
-
-2.0.24.0 2026-11-10
-- The explorer's sidebar slides in from the left as browse mode widens the card, and slides back out.
-
-2.0.23.0 2026-11-10
-- Beside a card, the video bar stretches across the whole photo area.
-
-2.0.22.0 2026-11-10
-- The video bar lines up with the bottom of the cards.
-- The explorer's sidebar now comes with browse mode.
-- The solid bars option now applies to the status row only.
-
-2.0.21.0 2026-11-10
-- The explorer reopens as you left it, with the same folder, scroll position and browse mode.
-- The Sort button is hidden while the explorer is open.
-
-2.0.20.0 2026-11-10
-- Video messages fade in from slightly larger, stay up a little longer and use bigger text.
-- Solid bars use the theme's colour.
-
-2.0.19.0 2026-11-10
+- Looker plays videos, with sound, decoding on the graphics card. HDR videos play in HDR, and 4K at 60 frames a second plays smoothly.
+- The video bar has instant, frame-accurate scrubbing with previews, a timecode or exact frame numbers, a playback speed that keeps the sound, and a choice of audio track. Videos resume where you left off.
+- Double-click a video to go fullscreen.
 - Videos show their progress on the taskbar button and work with Windows' media controls.
-- The video times sit together after the seek bar, and right-clicking them opens their menu.
+- Video thumbnails show their length, and slideshows play videos through to the end.
+- 3D models have a view cube you can drag, and a pivot cross.
+- There's a new Paper theme and a new set of accent colours with a custom colour picker. Match Windows lets you pick a theme for light mode and one for dark mode.
+- The explorer reopens as you left it, with the same folder, scroll position and browse mode.
+- You can select files in the explorer by dragging a rectangle, and type a letter to jump to the first file starting with it.
+- Bookmarks and Collections can be dragged into any order, and the explorer shows Windows' own icons for files and folders.
+- Files are sorted newest first with Mixed grouping by default.
+- Looker's own keyboard shortcuts now use Ctrl.
+- The right-click menu has Copy and Reveal in Explorer.
+- The status row shows details about the file, and a new option makes it solid.
 - When zoomed in, you can pan a photo all the way to its middle.
-- Videos no longer show a histogram.
+- Various bug fixes.
 
-2.0.18.0 2026-11-10
-- There's a new Paper theme, and Match Windows lets you pick a theme for light mode and one for dark mode.
-- A new option makes the bars solid.
-- Scrollbars always stay the same width, and the Folders and files menu stays open while you change things.
-- The thumbnail strip lists files Looker can't open by default.
-
-2.0.17.0 2026-11-10
-- The video bar has a Frames mode that shows exact frame numbers.
-- The time display menu opens from the times themselves and is also in Settings.
-
-2.0.16.0 2026-11-10
-- The timecode now shows the nearest frame number, which fixes it in variable frame rate recordings.
-
-2.0.15.0 2026-11-10
-- Fixed frame stepping sometimes showing the same picture again in high frame rate videos.
-
-2.0.14.0 2026-11-10
-- Video messages appear at the top middle of the preview, and changing the speed from the menu shows one too.
-
-2.0.13.0 2026-11-10
-- The timecode pads frame numbers to the same number of digits, and the play flash is visually centred.
-
-2.0.12.0 2026-11-10
-- The seek bar fills all the way once a video ends, and the timecode has room for three-digit frame numbers.
-- The video bar's icons are larger, its Settings menu stays open, and messages stay up longer.
-- The play flash is larger with a white edge.
-
-2.0.11.0 2026-11-10
-- The video bar's speed and loop buttons are now one Settings button.
-
-2.0.10.0 2026-11-10
-- The video bar has rounded sliders and quieter buttons, frame steps show a message, and the play flash lasts longer.
-- Hover highlights in the explorer go away as soon as the pointer leaves.
-
-2.0.9.0 2026-11-10
-- The status row shows details about the file.
-- You can drag the 3D view cube, and the pivot cross shows while you hold the mouse button.
-- The video bar takes the cards' colour.
-
-2.0.8.0 2026-11-10
-- 3D models have a view cube and a pivot cross.
-- The video bar shows a timecode and stays on screen.
-
-2.0.7.0 2026-11-10
-- Scrubbing is instant again for videos decoded on the graphics card.
-- The seek bar is square, Space shows a play/pause flash, and the pointer hides during playback.
-
-2.0.6.0 2026-11-10
-- The video bar responds to every pointer move, and seek previews are smaller.
-
-2.0.5.0 2026-11-10
-- Hovering the seek bar highlights the part already played.
-- The play/pause flash is a rounded square with a rounded play icon.
-- Dragging moves the window only on videos.
-
-2.0.4.0 2026-11-10
-- Scrubbing is frame-accurate, and fullscreen video fills the screen with nothing else in view.
-- The video bar and explorer have small improvements.
-
-2.0.3.0 2026-11-10
-- Double-click a video to go fullscreen, and a flash shows when you play or pause.
-- The video sliders are plainer.
-
-2.0.2.0 2026-11-10
-- The video bar runs the full width, seeking is instant, and seek previews appear quickly.
-
-2.0.1.0 2026-11-10
-- Looker plays videos, with sound, decoding on the graphics card, seeking and keyboard controls.
-- A video bar has playback speed that keeps the sound, resumes where you left off, and comes with its own settings.
-- Video thumbnails show their length, slideshows play videos through to the end, and you can rename a video while it plays.
-- On narrow windows the video bar shrinks but keeps its seek bar.
-- HDR videos play in HDR, and 4K at 60 frames a second plays smoothly.
-
-1.3.12.0 2026-11-09
-- You can drag files from the explorer into other apps.
-- Selected rows keep their icons when several are selected.
-
-1.3.11.0 2026-11-09
-- Menu icons no longer jump after a menu opens.
-- The Open a file button now looks like Open a folder.
-- When several rows are selected in the explorer, they turn solid accent colour with ticks.
-
-1.3.10.0 2026-11-09
-- You can zoom out to a tenth of the fitted size and in to 32 times.
-
-1.3.9.0 2026-11-09
-- Dragging files shows a gliding drop box and a two-line card, and you can drop onto tabs.
-- The bookmark button toggles the bookmark on and off.
-- The column menu has date options to show the date, show the time and use a two-digit year.
-
-1.3.8.0 2026-11-09
-- The explorer has tabs.
-- Double-clicking a photo keeps you in browse mode.
-
-1.3.7.0 2026-11-09
-- Click a sidebar heading to fold its section away.
-
-1.3.6.0 2026-11-09
-- Sidebar headings and rows highlight when you hover over them, and a dragged section eases into place when you let go.
-
-1.3.5.0 2026-11-09
-- Scrollbars are brighter, especially while you drag them.
-- Sidebar sections can be reordered by dragging their headings, with History last by default.
-
-1.3.4.0 2026-11-09
-- Fixed a crash when opening a folder with Mixed grouping and sorting by size.
-
-1.3.3.0 2026-11-09
-- The Ember theme is darker, and each theme has its own checkerboard.
-- The explorer has a Folders and files menu, saved views, a history list and file counts.
-- Regular text uses a slightly heavier weight so it reads better on dark themes.
-- Menus, dialogs and tooltips are neutral grey.
-
-1.3.2.0 2026-11-09
-- The explorer has new columns you can drag and resize, and a popup for the breadcrumb bar.
-- Dragging the explorer's edge out takes you into browse mode.
-
-1.3.1.0 2026-11-09
+2.0.0.0 2026-11-09
 - Looker has a new look, keeping its red accent, with neutral grey controls, cards and text.
-- Buttons that are on fill with the accent colour, and the selected row in the explorer and Settings is accent tinted.
-- No text is smaller than 12 pixels.
-- A new file explorer has a sidebar, file operations and browse mode.
-- F2 keeps the rename box open, and the file list's menu has Undo and Redo.
-- 3D models now fill the whole view, under the floating bars and cards.
+- A new file explorer has a sidebar, tabs, file operations with undo and redo, and a browse mode that opens when you drag its edge out.
+- The explorer has columns you can drag and resize, a popup for the breadcrumb bar, saved views, a history list and file counts.
+- You can drag files from the explorer into other apps, and drop them onto folders and tabs.
+- Sidebar sections can be reordered by dragging their headings, and folded away with a click.
+- You can zoom out to a tenth of the fitted size and in to 32 times.
+- 3D models fill the whole view, under the floating bars and cards.
+- The Ember theme is darker, and each theme has its own checkerboard.
+- Text is slightly heavier and never smaller than 12 pixels, and scrollbars are brighter.
+- Various bug fixes.
 
 1.3.0.0 2026-10-17
 - 3D models open in a live view you can orbit, pan and zoom: OBJ, STL, PLY, 3MF and glTF/GLB. Left-drag orbits and right-drag pans.
@@ -2528,18 +445,12 @@
 - Fixed washed-out buttons under HDR, and normal photos and PDF pages no longer glow past white.
 
 1.1.2.0 2026-10-06
-- The thumbnail strip keeps the current photo in the middle and slides the others under it.
-- Page Up and Page Down go to the top or bottom of the explorer list, or to the first or last photo.
-- The photo fills the whole window, with the title bar, toolbar and status row floating on soft gradients.
-- The status row and info panel use figures that line up, and each property's value sits under its name.
-- In narrow windows, the toolbar and status row drop their least-needed parts.
-- Camera RAW files open even without the Raw Image Extension.
-
-1.1.1.0 2026-10-06
 - Looker has been rebuilt as a native Windows app, replacing the old version.
-- HEIC and AVIF photos, including animated AVIF, open without extra downloads.
+- HEIC and AVIF photos, including animated AVIF, open without extra downloads, and camera RAW files open even without the Raw Image Extension.
+- The photo fills the whole window, with the title bar, toolbar and status row floating on soft gradients.
+- The thumbnail strip keeps the current photo in the middle and slides the others under it.
 - The cards and thumbnail strip slide in and out.
+- Page Up and Page Down go to the top or bottom of the explorer list, or to the first or last photo.
+- In narrow windows, the toolbar and status row drop their least-needed parts.
 - A new setting turns off the checkerboard behind images.
-- Thumbnails in the strip float on the photo's background.
-- Buttons brighten when pressed, and the breadcrumb bar highlights on hover.
 - Looker closes instantly when you close the window.

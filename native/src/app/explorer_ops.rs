@@ -985,17 +985,6 @@ impl App {
         e
     }
 
-    /// A text tab's menu (right-click): the explorer tab's entries, for documents.
-    pub(super) fn text_tab_menu(&mut self, i: usize, x: f32, y: f32) {
-        let n = self.text.docs.len();
-        let e = vec![
-            item(Action::NewTab, 0xE710, "New tab", accel(Cmd::NewTab), true),
-            item(Action::CloseTab, 0xE711, "Close tab", accel(Cmd::CloseTab), true),
-            item(Action::CloseOtherTabs, 0xE711, "Close other tabs", None, n > 1),
-        ];
-        self.show_menu(MenuKind::TextTab(i), e, x, y);
-    }
-
     /// A column header's menu (right-click), as VEIL Transient's: move it, size it, close it, then every column
     /// by group, ticked while it shows.
     pub(super) fn column_menu(&mut self, idx: usize, x: f32, y: f32) {

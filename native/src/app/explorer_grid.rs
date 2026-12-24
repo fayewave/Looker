@@ -771,6 +771,7 @@ impl App {
         let bursting = self.draw_burst(g, burst, 5.0);
         g.pop_clip();
         crate::syncstatus::show(self.hwnd.0 as isize, self.explorer.pane_key(), synced);
+        self.sync_icons_drawn();
         if !lazy_wanted.is_empty() {
             self.want_meta(&lazy_wanted);
         }

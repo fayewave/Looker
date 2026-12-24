@@ -547,9 +547,6 @@ impl App {
                     if self.splitter_held() {
                         self.splitter_drag(x, y);
                     }
-                    if self.text.strip.drag.is_some() {
-                        self.strip_drag_move(tabstrip::StripKind::Text, x);
-                    }
                     if self.explorer.col_resize.is_some() {
                         self.col_edge_drag(x);
                     }
@@ -799,9 +796,6 @@ impl App {
                             | Hit::DefaultHintClose
                             | Hit::TextButton(_)
                             | Hit::TextFoot(_)
-                            | Hit::TextTab(_)
-                            | Hit::TextTabClose(_)
-                            | Hit::TextTabNew
                             | Hit::TabClose(_)
                             | Hit::TabNew
                             | Hit::TextMenuBar(_)
@@ -1023,11 +1017,10 @@ impl App {
                         Some(Hit::PageMapScroll) => self.page_map_scroll_press(y),
                         Some(Hit::TextHScroll) => self.text_scroll_press(x, y, true),
                         Some(Hit::TextField(i)) => self.text_field_press(i, x),
-                        Some(Hit::TextTab(i)) => self.text_tab_press(i as usize, x),
                         Some(h @ (Hit::SheetGrid | Hit::SheetColHeader | Hit::SheetRowHeader | Hit::SheetCorner | Hit::SheetVScroll | Hit::SheetHScroll)) => self.sheet_press(h, x, y),
                         _ => {}
                     }
-                    if !matches!(h, Some(Hit::TextView | Hit::TextScroll | Hit::TextHScroll | Hit::TextBar | Hit::TextField(_) | Hit::TextButton(_) | Hit::TextFoot(_) | Hit::TextTab(_) | Hit::TextTabClose(_) | Hit::TextTabNew | Hit::TextMenuBar(_) | Hit::MenuItem(_) | Hit::MenuSurface)) {
+                    if !matches!(h, Some(Hit::TextView | Hit::TextScroll | Hit::TextHScroll | Hit::TextBar | Hit::TextField(_) | Hit::TextButton(_) | Hit::TextFoot(_) | Hit::TextMenuBar(_) | Hit::MenuItem(_) | Hit::MenuSurface)) {
                         self.text_blur();
                     }
                     if !matches!(h, Some(Hit::SheetCard | Hit::SheetGrid | Hit::SheetColHeader | Hit::SheetRowHeader | Hit::SheetCorner | Hit::SheetVScroll | Hit::SheetHScroll | Hit::SheetTab(_) | Hit::SheetTabs | Hit::MenuItem(_) | Hit::MenuSurface)) {
@@ -1057,7 +1050,7 @@ impl App {
                     Some(LRESULT(0))
                 }
                 WM_LBUTTONUP => {
-                    let dropped = self.explorer_row_release() | self.header_release() | self.section_release() | self.side_row_release() | self.marquee_release() | self.tab_release() | self.text_tab_release();
+                    let dropped = self.explorer_row_release() | self.header_release() | self.section_release() | self.side_row_release() | self.marquee_release() | self.tab_release();
                     self.archive_release(dropped);
                     self.col_edge_release();
                     self.sidebar_grip_release();
@@ -1267,8 +1260,6 @@ impl App {
                             Some(Hit::DialogFieldClear) => self.field_clear(),
                             Some(Hit::TextButton(i)) => self.text_bar_button(i),
                         Some(Hit::TextFoot(i)) => self.text_foot_click(i),
-                        Some(Hit::TextTabClose(i)) => self.text_close_tab(i as usize),
-                        Some(Hit::TextTabNew) => self.text_new_tab(),
                         Some(Hit::TextMenuBar(k)) => self.text_menubar_click(k),
                         Some(h @ (Hit::VideoPlay | Hit::VideoStop | Hit::VideoMute | Hit::VideoSettings | Hit::VideoTime | Hit::VideoFullscreen)) => self.video_bar_click(h),
                             Some(Hit::ModelCube) if (x - self.press_at.0).abs() + (y - self.press_at.1).abs() <= 4.0 => self.view_cube_click(x, y),
@@ -1310,7 +1301,6 @@ impl App {
                         Some(Hit::ColHeader(i)) => self.col_close(i as usize),
                         // Middle-click: a tab closes; a folder opens in a new tab.
                         Some(Hit::Tab(i) | Hit::TabClose(i)) => self.close_tab(i as usize),
-                        Some(Hit::TextTab(i) | Hit::TextTabClose(i)) => self.text_close_tab(i as usize),
                         Some(Hit::ExplorerRow(i) | Hit::RowArrow(i)) => {
                             if let Some(r) = self.explorer.row(i).filter(|r| r.is_folder()).cloned() {
                                 let place = self.row_place(&r);
@@ -1459,10 +1449,6 @@ impl App {
                         Some(Hit::Tab(i) | Hit::TabClose(i)) => {
                             self.close_menu();
                             self.tab_menu(i as usize, x, y);
-                        }
-                        Some(Hit::TextTab(i) | Hit::TextTabClose(i)) => {
-                            self.close_menu();
-                            self.text_tab_menu(i as usize, x, y);
                         }
                         Some(Hit::Crumb(i)) => {
                             self.close_menu();

@@ -5500,11 +5500,11 @@ impl App {
     /// A press on a tab brings it to the front (VEIL Transient's); moving on drags it.
     pub(super) fn tab_press(&mut self, i: usize, x: f32, y: f32) {
         self.switch_tab(i);
-        self.strip_press(super::tabstrip::StripKind::Explorer, i, x, Some(y));
+        self.strip_press(i, x, y);
     }
 
     pub(super) fn tab_drag_move(&mut self, x: f32, y: f32) {
-        self.strip_drag_move_xy(super::tabstrip::StripKind::Explorer, x, y);
+        self.strip_drag_move_xy(x, y);
         self.tab_out_move(x, y);
     }
 
@@ -5525,7 +5525,7 @@ impl App {
         let target = self.tab_drop.target.take();
         let card = self.tab_drop.card.take();
         let in_own = self.explorer.strip.drag.as_ref().is_some_and(|d| d.in_band);
-        let Some((from, to)) = self.strip_release(super::tabstrip::StripKind::Explorer) else { return false };
+        let Some((from, to)) = self.strip_release() else { return false };
         if !in_own {
             match target {
                 Some(drop) => self.drop_tab(from, drop, card),
@@ -6709,7 +6709,7 @@ impl App {
             Hit::Tab(i) => match self.tab_place(i as usize) {
                 Some(Place::Folder(f)) => Some(f.to_string_lossy().into_owned()),
                 Some(p) => Some(p.name()),
-                None => self.strip_tip(super::tabstrip::StripKind::Explorer, i as usize),
+                None => self.strip_tip(i as usize),
             },
             // A crumb: that folder's own path (a drive's, This PC's name), cut off or not.
             // (Not over the popup a right-click on it opened.)
@@ -7137,7 +7137,7 @@ fn sort_key(r: &Row, c: ColKind, m: Option<&Meta>) -> SortKey {
         ColKind::Path => text(r.shown_parent().map(|p| p.to_string_lossy().into_owned())),
         ColKind::Modified => SortKey::Num(r.stamp as f64),
         ColKind::Created => SortKey::Num(r.created as f64),
-        ColKind::Status => crate::syncstatus::of(&r.path, r.cloud).filter(|s| *s != crate::syncstatus::Status::Loading).map_or(SortKey::None, |s| SortKey::Num(s as u8 as f64)),
+        ColKind::Status => crate::syncstatus::of(&r.path, r.cloud).map(|s| s.status).filter(|s| *s != crate::syncstatus::Status::Loading).map_or(SortKey::None, |s| SortKey::Num(s as u8 as f64)),
         ColKind::Taken => m.and_then(|m| m.taken).map_or(SortKey::None, |t| {
             SortKey::Num(((((t.year as u64 * 13 + t.month as u64) * 32 + t.day as u64) * 24 + t.hour as u64) * 60 + t.minute as u64) as f64 * 60.0 + t.second as f64)
         }),

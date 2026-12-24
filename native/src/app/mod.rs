@@ -549,10 +549,7 @@ enum Hit {
     TextField(u8),
     TextButton(u8),
     TextFoot(u8),
-    /// The text editor's tabs, their close buttons, New tab, and the menu bar's File, Edit and View.
-    TextTab(u16),
-    TextTabClose(u16),
-    TextTabNew,
+    /// The text editor's menu bar: File, Edit and View.
     TextMenuBar(u8),
     /// The 3D view's cube (which face: worked out from the point).
     ModelCube,

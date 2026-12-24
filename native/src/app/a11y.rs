@@ -516,7 +516,7 @@ impl App {
                 }
                 i
             }
-            Hit::TextButton(_) | Hit::TextFoot(_) | Hit::TextTabNew | Hit::TextTabClose(_) => named(self, "Button"),
+            Hit::TextButton(_) | Hit::TextFoot(_) => named(self, "Button"),
             Hit::ExplorerBack | Hit::ExplorerForward | Hit::ExplorerUp | Hit::ExplorerRefresh | Hit::ExplorerHistory | Hit::ExplorerLayout | Hit::ExplorerSort | Hit::ExplorerPreview | Hit::InspectorSide | Hit::ExplorerCommand(_) | Hit::TitleLogo | Hit::CrumbMore => named(self, "Button"),
             Hit::ExplorerSignIn => Info::button("Sign in"),
             Hit::SideSettings => Info::button("Settings").help(accel(Cmd::Settings).unwrap_or_default()),
@@ -700,7 +700,6 @@ impl App {
                 let name = Some(inside()).filter(|t| !t.is_empty()).or_else(|| tip(self).map(|t| t.0)).unwrap_or_default();
                 Info::item(UIA_TabItemControlTypeId, name, self.explorer.active_tab == i as usize)
             }
-            Hit::TextTab(i) => Info::item(UIA_TabItemControlTypeId, inside(), self.text.active == i as usize),
             Hit::TextMenuBar(_) => Info { focusable: true, ..Info::new(UIA_MenuItemControlTypeId, inside()) },
             Hit::SideRow(i) => Info::item(UIA_TreeItemControlTypeId, sidebar.get(i).cloned().unwrap_or_else(|| inside()), false),
             Hit::SideHeader(_) => Info::button(inside()),

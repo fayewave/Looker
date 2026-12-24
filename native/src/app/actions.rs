@@ -52,7 +52,7 @@ pub(super) enum DialogKind {
     /// A copy-protected disc in a drive and no libdvdcss added: Choose file… (Confirm) adds one, then reads it again.
     DvdNeedsCss(PathBuf),
     Notice,
-    /// Closing a text tab with unsaved edits: Save, Don't save, Cancel (the tab's id).
+    /// Closing a text document with unsaved edits: Save, Don't save, Cancel (its id).
     TextClose(u64),
     /// Closing the window with the info card's edits unsaved: Save, Don't save, Cancel.
     InfoClose,

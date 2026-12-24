@@ -239,15 +239,51 @@ pub(super) fn cell_text(r: &explorer::Row, c: ColKind, m: Option<&Meta>) -> Stri
 }
 
 /// A cloud folder's item: whether it's on this PC.
-pub(super) fn sync_status(r: &explorer::Row) -> Option<crate::syncstatus::Status> {
+pub(super) fn sync_status(r: &explorer::Row) -> Option<crate::syncstatus::Shown> {
     if r.shell.is_some() || !crate::syncstatus::synced(&r.path) { None } else { crate::syncstatus::of(&r.path, r.cloud) }
 }
 
 /// The room a status icon takes beside a name.
 pub(super) const SYNC_W: f32 = 18.0;
 
+thread_local! {
+    /// A loading ring, or one fading into its icon, was drawn since `sync_icons_drawn` last looked.
+    static RINGS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The loading ring's turn, and its fade into the icon that takes its place, in seconds.
+const RING_TURN: f32 = 1.8;
+const RING_FADE: f32 = 0.25;
+/// How strong the ring's bright half is, and the far side of the half that fades away.
+const RING_ALPHA: f32 = 0.45;
+const RING_DIM: f32 = 0.1;
+
+/// The grey ring of a status being read: half of it fades away, and that turns slowly.
+fn draw_sync_ring(g: &Gfx, r: D2D_RECT_F, opacity: f32) {
+    static CLOCK: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let turn = if crate::motion::enabled() { (CLOCK.get_or_init(Instant::now).elapsed().as_secs_f32() / RING_TURN).fract() } else { 0.0 };
+    let c = theme::t().placeholder;
+    g.text_half_faded(&[0xF820], &g.fonts.small_icons, r, (gfx::rgba(c, RING_ALPHA), gfx::rgba(c, RING_DIM)), turn, 6.0, opacity);
+    RINGS.with(|x| x.set(true));
+}
+
+/// A status's icon, or the ring it's fading in from.
+pub(super) fn draw_sync_status(g: &Gfx, r: D2D_RECT_F, s: crate::syncstatus::Shown, alpha: f32) {
+    if s.status == crate::syncstatus::Status::Loading {
+        return draw_sync_ring(g, r, alpha);
+    }
+    let k = match s.since {
+        Some(at) if crate::motion::enabled() => crate::motion::smooth(at.elapsed().as_secs_f32() / RING_FADE),
+        _ => 1.0,
+    };
+    if k < 1.0 {
+        draw_sync_ring(g, r, alpha * (1.0 - k));
+    }
+    draw_sync_icon(g, r, s.status, alpha * k);
+}
+
 /// A status's icon, in the middle of `r`: File Explorer's meanings (a cloud, a tick, a solid tick) in Looker's icons.
-pub(super) fn draw_sync_status(g: &Gfx, r: D2D_RECT_F, s: crate::syncstatus::Status, alpha: f32) {
+fn draw_sync_icon(g: &Gfx, r: D2D_RECT_F, s: crate::syncstatus::Status, alpha: f32) {
     use crate::syncstatus::Status;
     let t = theme::t();
     let (green, blue, red, amber) = if t.dark { (0x4CC38A, 0x6CB2FF, 0xFF6B6B, 0xF2C94C) } else { (0x1E8E5A, 0x1F6FD0, 0xC93636, 0xA87400) };
@@ -258,11 +294,7 @@ pub(super) fn draw_sync_status(g: &Gfx, r: D2D_RECT_F, s: crate::syncstatus::Sta
         Status::Online => (0xE753, blue),
         Status::Local => (0xE930, green),
         Status::Excluded => (0xF81E, t.placeholder),
-        // Dimmer than any status.
-        Status::Loading => {
-            g.text(&[0xF820], &g.fonts.small_icons, r, gfx::rgba(t.placeholder, alpha * 0.45), Align::Center);
-            return;
-        }
+        Status::Loading => return,
         Status::Kept => {
             let (cx, cy) = (g.snap((r.left + r.right) / 2.0), g.snap((r.top + r.bottom) / 2.0));
             g.fill_round(rect(cx - 6.5, cy - 6.5, 13.0, 13.0), 6.5, gfx::rgba(green, alpha));
@@ -705,6 +737,14 @@ impl App {
         2.0 * BAR_PAD + Self::inspector_button_w(g, body) + 2.0 + INSPECTOR_ARROW_W
     }
 
+    /// A view's status icons were drawn: the next frame comes while any ring turns or fades (on the folder sizes' timer,
+    /// not every vsync: a status can take seconds, and drawing flat out starves the other timers).
+    pub(super) fn sync_icons_drawn(&mut self) {
+        if RINGS.with(|x| x.take()) {
+            self.size_bars_drawn();
+        }
+    }
+
     /// A floating bar at the files' bottom right starts at `x`: this pane's toasts keep clear of it.
     fn toast_beside(&mut self, x: f32) {
         if let Some((_, right)) = &mut self.explorer.toast_room {
@@ -792,7 +832,7 @@ impl App {
             Some(Place::Search(..)) => TabIcon::Glyph(0xE721, t.icon),
         };
         let title = place.as_ref().map_or_else(|| explorer::COMPUTER_NAME.to_string(), Place::name);
-        TabSpec { id: self.explorer.tabs.get(k).map_or(0, |t| t.id), title, icon, dirty: false }
+        TabSpec { id: self.explorer.tabs.get(k).map_or(0, |t| t.id), title, icon }
     }
 
     /// A small borderless icon button of the breadcrumb row.
@@ -828,7 +868,7 @@ impl App {
     /// The tab strip along the top (tabstrip.rs, shared with the text editor). Returns the strip's bottom, and
     /// whether the tabs are still moving.
     fn draw_tabs(&mut self, g: &Gfx, main: D2D_RECT_F, inner: D2D_RECT_F) -> (f32, bool) {
-        use super::tabstrip::{StripKind, TabSpec};
+        use super::tabstrip::TabSpec;
         let t = theme::t();
         let n = self.explorer.tabs.len();
         let specs: Vec<TabSpec> = (0..n).map(|k| self.tab_spec(k)).collect();
@@ -845,7 +885,7 @@ impl App {
             g.pop_clip();
             crate::ui::hairline_h(g, gap.left, gap.bottom - g.px(), gap.right - gap.left, t.divider);
         }
-        self.draw_tab_strip(g, StripKind::Explorer, strip, inner, 9.0, &specs, front, focused, n > 1 || self.dual_on() || !self.view_only)
+        self.draw_tab_strip(g, strip, inner, 9.0, &specs, front, focused, n > 1 || self.dual_on() || !self.view_only)
     }
 
     /// The buttons above the list, and the crumbs: back, forward, up, refresh, history, then the crumbs along the top row;
@@ -1695,6 +1735,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         let bursting = self.draw_burst(g, burst, 4.0);
         g.pop_clip();
         crate::syncstatus::show(self.hwnd.0 as isize, self.explorer.pane_key(), synced);
+        self.sync_icons_drawn();
         if !lazy_wanted.is_empty() {
             self.want_meta(&lazy_wanted);
         }

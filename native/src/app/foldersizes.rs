@@ -289,7 +289,7 @@ impl App {
         }
     }
 
-    /// Bars were drawn this frame: the light keeps moving.
+    /// Bars (or a cloud status's ring, `sync_icons_drawn`) were drawn this frame: they keep moving.
     pub(super) fn size_bars_drawn(&mut self) {
         let now = Instant::now();
         self.size_fx.epoch.get_or_insert(now);

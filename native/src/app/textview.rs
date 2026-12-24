@@ -118,13 +118,17 @@ pub(super) enum TextAct {
     SaveAs,
     Encoding(u8),
     Eol(u8),
-    NewTab,
+    New,
+    /// From an untitled document to the viewer's file.
+    Back,
+    /// Another document with unsaved edits, by id.
+    Unsaved(u64),
     Open,
     Save,
     SaveAll,
     PageSetup,
     Print,
-    CloseTab,
+    Close,
     FindNext,
     FindPrev,
     ZoomIn,
@@ -191,8 +195,6 @@ pub(super) struct TextView {
     pub(super) id: u64,
     /// 0 for a file; n for "Untitled n", not saved anywhere yet.
     pub(super) untitled: u32,
-    /// The viewer's file, not edited or opened on purpose: the next text file the viewer shows takes its tab.
-    pub(super) preview: bool,
     font: FontSpec,
     /// Spelling mistakes by line, for `spell_version`.
     spell: HashMap<usize, Vec<crate::spell::Miss>>,
@@ -455,7 +457,6 @@ impl TextView {
             path,
             id,
             untitled: 0,
-            preview: true,
             font: font.clone(),
             spell: HashMap::new(),
             spell_version: u64::MAX,
@@ -520,19 +521,14 @@ impl TextView {
         d.error = None;
         d.read_only = false;
         d.untitled = n;
-        d.preview = false;
         d.encoding = Encoding::Utf8;
         d.eol = Eol::CrLf;
         d
     }
 
-    /// The tab's name: the file's, or "Untitled n".
+    /// The file's name, or "Untitled n".
     pub(super) fn title(&self) -> String {
-        if self.untitled > 0 {
-            if self.untitled == 1 { "Untitled".into() } else { format!("Untitled {}", self.untitled) }
-        } else {
-            self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-        }
+        super::texttabs::doc_title(&self.path, self.untitled)
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -928,7 +924,6 @@ impl TextView {
     /// After an edit: the line index, the counts and the laid-out lines follow its splices (`follow`), or are made
     /// again when next needed.
     fn changed(&mut self) {
-        self.preview = false;
         let followed = self.edit.take_splices().is_some_and(|s| self.follow(&s));
         if !followed {
             self.drop_layouts();
@@ -1282,7 +1277,7 @@ struct Rects {
 impl App {
     /// The text's lines and characters, for the status row and the info card (a text file has no pixels).
     pub(super) fn text_facts(&self) -> Option<(usize, usize)> {
-        // The viewer's file, whichever tab is in front.
+        // The viewer's file, even with an untitled document over it.
         let path = self.current_path()?;
         let tv = self.text.docs.iter().find(|d| d.path == path).filter(|_| self.text_shown())?;
         if let Some((_, lines, chars)) = tv.facts.get().filter(|f| f.0 == tv.version) {
@@ -1446,11 +1441,9 @@ impl App {
         ui::stroke(g, r.card, 9.0, rgb(t.divider));
         self.hits.add(Hit::TextView, D2D_RECT_F { left: r.card.left, right: r.track.left - 2.0, top: r.gutter.top - PAD / 2.0, bottom: r.foot.top });
         // Not dimmed without the keyboard (2026-11-15; it was from 2026-11-12): only the selection goes grey
-        // (below) and the front tab's outline goes out.
+        // (below).
         g.push_fade(1.0, 1.0, 0.0, 0.0);
-        if self.draw_text_rows(g, r.card) {
-            self.invalidate();
-        }
+        self.draw_text_rows(g, r.card);
         let spell_on = self.settings.text_spell;
 
         let Some(tv) = self.text.cur_mut() else {
@@ -2244,11 +2237,30 @@ impl App {
         self.invalidate();
     }
 
+    /// A menu item picked with Enter: the key's character isn't for the document it brought up.
+    fn text_skip_enter(&mut self) {
+        let down = unsafe { GetKeyState(VK_RETURN.0 as i32) < 0 };
+        if let Some(tv) = self.text.cur_mut().filter(|_| down) {
+            tv.swallow_enter = true;
+        }
+    }
+
     pub(super) fn text_action(&mut self, a: TextAct) {
         let hwnd = self.hwnd;
-        // The commands of the tabs, the menu bar and View, which aren't edits of the text.
+        // The commands of the menu bar, which aren't edits of the text.
         match a {
-            TextAct::NewTab => return self.text_new_tab(),
+            TextAct::New => {
+                self.text_new();
+                return self.text_skip_enter();
+            }
+            TextAct::Back => {
+                self.text_back();
+                return self.text_skip_enter();
+            }
+            TextAct::Unsaved(id) => {
+                self.text_open_unsaved(id);
+                return self.text_skip_enter();
+            }
             TextAct::Open => return self.text_open_dialog(),
             TextAct::Save => {
                 self.text_save();
@@ -2257,7 +2269,7 @@ impl App {
             TextAct::SaveAll => return self.text_save_all(),
             TextAct::PageSetup => return self.text_page_setup(),
             TextAct::Print => return self.text_print(),
-            TextAct::CloseTab => return self.text_close_tab(self.text.active),
+            TextAct::Close => return self.text_close(),
             TextAct::FindNext => return self.text_find(true),
             TextAct::FindPrev => return self.text_find(false),
             TextAct::ZoomIn => {
@@ -2562,9 +2574,12 @@ impl App {
         // The document is the copy from now on (the original keeps what it had on disk), as in Notepad.
         tv.path = to.clone();
         tv.untitled = 0;
-        tv.preview = false;
         match tv.save_to(&to) {
             Ok(()) => {
+                // Saved over a file that's open too: this is that file's document now.
+                let id = tv.id;
+                self.text.docs.retain(|d| d.id == id || d.path != to);
+                self.text.active = self.text.docs.iter().position(|d| d.id == id).unwrap_or(0);
                 self.show_toast(format!("Saved {name}"), true);
                 self.save_session(false);
                 if Some(&to) != self.current_path().map(Path::to_path_buf).as_ref() {
@@ -2642,7 +2657,6 @@ impl App {
         }
         let (caret, scroll, scroll_x, size, focus, bar) = (tv.edit.caret(), tv.scroll, tv.scroll_x, tv.size, tv.focus, tv.bar.take());
         let mut fresh = TextView::open(tv.path.clone(), tv.id, &tv.font.clone());
-        fresh.preview = tv.preview;
         let n = fresh.edit.units().len();
         fresh.edit.select(caret.min(n), caret.min(n));
         (fresh.scroll, fresh.scroll_x, fresh.size, fresh.focus, fresh.bar) = (scroll, scroll_x, size, focus, bar);
@@ -2708,19 +2722,13 @@ impl App {
         match vk {
             // (A key that types a character is the text's, whatever has it elsewhere.)
             _ if k.types() => {}
-            _ if k.is(Cmd::TextNew) || k.is(Cmd::NewTab) => return self.with_key(|a| a.text_new_tab()),
+            _ if k.is(Cmd::TextNew) => return self.with_key(|a| a.text_new()),
             _ if k.is(Cmd::OpenFile) => return self.with_key(|a| a.text_open_dialog()),
-            _ if k.is(Cmd::CloseTab) => return self.with_key(|a| a.text_close_tab(a.text.active)),
+            _ if k.is(Cmd::CloseTab) => return self.with_key(|a| a.text_close()),
             _ if k.is(Cmd::Print) => return self.with_key(|a| a.text_print()),
             _ if k.is(Cmd::SaveAll) => return self.with_key(|a| a.text_save_all()),
-            _ if k.is(Cmd::NextTab) || k.is(Cmd::PrevTab) => {
-                let n = self.text.docs.len();
-                if n > 1 {
-                    let i = if k.is(Cmd::PrevTab) { (self.text.active + n - 1) % n } else { (self.text.active + 1) % n };
-                    self.text_select_tab(i);
-                }
-                return true;
-            }
+            // The explorer's tabs, when it shows.
+            _ if k.is(Cmd::NewTab) || k.is(Cmd::NextTab) || k.is(Cmd::PrevTab) => return !self.explorer_shown(),
             _ if k.is(Cmd::Find) => return self.with_key(|a| a.text_open_bar(BarMode::Find)),
             _ if k.is(Cmd::Replace) => return self.with_key(|a| a.text_action(TextAct::Replace)),
             _ if k.is(Cmd::GoToLine) => return self.with_key(|a| a.text_open_bar(BarMode::GoTo)),
