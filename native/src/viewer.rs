@@ -956,7 +956,7 @@ impl Viewer {
                 crate::trace::perf(format!("tiled upload {w}x{h} failed"));
                 self.untiled.insert((s.key.path.clone(), s.key.stamp));
             } else {
-                self.failed.insert((s.key.path.clone(), s.key.stamp), "Couldn't upload the picture".into());
+                self.failed.insert((s.key.path.clone(), s.key.stamp), NOT_UPLOADED.into());
             }
             return Outcome::default();
         };
@@ -1064,6 +1064,12 @@ impl Viewer {
     /// Re-makes every bitmap on the new device (WARP to hardware). Entries that can't be are dropped and the
     /// current image is requested again.
     pub fn reupload(&mut self, gfx: &Gfx) {
+        // What couldn't go on the old device is tried again on this one.
+        self.failed.retain(|_, e| e != NOT_UPLOADED);
+        if self.error.as_deref() == Some(NOT_UPLOADED) {
+            self.error = None;
+        }
+        self.untiled.clear();
         for s in &mut self.staging {
             s.tiles = None;
             s.row = 0;
@@ -1073,7 +1079,12 @@ impl Viewer {
         if let Some(s) = &self.shown {
             entries.push(s.clone());
         }
+        let mut done: HashSet<*const Entry> = HashSet::new();
         for e in entries {
+            // The one on screen is in the cache too.
+            if !done.insert(Rc::as_ptr(&e)) {
+                continue;
+            }
             // Rendered pages belong to the old device; the next draw asks for them again.
             for slot in e.pages_resident.borrow_mut().iter_mut() {
                 *slot = None;
@@ -1082,7 +1093,11 @@ impl Viewer {
                 lost.push(e.key.clone());
                 continue;
             }
-            let Some(all) = e.pixels.borrow_mut().take() else { continue };
+            // Pixels are kept only while drawing on WARP: after the hardware device is lost, it's decoded again.
+            let Some(all) = e.pixels.borrow_mut().take() else {
+                lost.push(e.key.clone());
+                continue;
+            };
             let remade: Option<Vec<ID2D1Bitmap1>> = all.iter().map(|px| gfx.photo_bitmap(e.width, e.height, px, &e.colour).ok()).collect();
             match remade {
                 Some(bmps) => {
@@ -1119,6 +1134,9 @@ struct Staging {
     bands: u32,
     slowest: f64,
 }
+
+/// Why a photo isn't shown when the graphics device wouldn't take it.
+const NOT_UPLOADED: &str = "Couldn't upload the picture";
 
 /// Decodes bigger than this upload in bands.
 const STAGE_ABOVE: usize = 32 << 20;

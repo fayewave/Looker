@@ -27,6 +27,8 @@ const SPACING: f32 = 4.0;
 const SIDE: f32 = 8.0;
 const DEBOUNCE_MS: u128 = 120;
 const NEAR: usize = 2;
+/// How long a thumbnail the graphics device wouldn't take waits before it's tried again.
+const REFUSED_AGAIN: std::time::Duration = std::time::Duration::from_secs(30);
 const SCROLL_MS: f32 = 200.0;
 const FADE_W: f32 = 56.0;
 const THUMB_BUDGET: usize = 96 << 20;
@@ -54,6 +56,10 @@ pub(super) struct Thumbs {
     cache: Lru<FileKey, Rc<Thumb>>,
     pending: HashSet<thumbs::Job>,
     failed: HashSet<thumbs::Job>,
+    /// Decoded, but the graphics device wouldn't take them (its memory is full): in `failed` too until `REFUSED_AGAIN`
+    /// after the last one, so they aren't decoded over and over (2026-12-24: 3.4 cores, for ever).
+    refused: Vec<thumbs::Job>,
+    refused_at: Option<Instant>,
     /// When each waiting item first came on screen (the load debounce).
     seen: HashMap<FileKey, Instant>,
     wanted: Vec<(thumbs::Job, bool)>,
@@ -75,6 +81,8 @@ impl Thumbs {
             cache: Lru::new(THUMB_BUDGET),
             pending: HashSet::new(),
             failed: HashSet::new(),
+            refused: Vec::new(),
+            refused_at: None,
             seen: HashMap::new(),
             wanted: Vec::new(),
         }
@@ -96,9 +104,17 @@ impl Thumbs {
         }
     }
 
+    fn retry_refused(&mut self) {
+        for j in self.refused.drain(..) {
+            self.failed.remove(&j);
+        }
+        self.refused_at = None;
+    }
+
     /// Bitmaps die with their device (WARP to hardware): those made on WARP are uploaded again on `g`'s (they kept
     /// their pixels), anything else reloads.
     pub fn device_lost(&mut self, g: &Gfx) {
+        self.retry_refused();
         let keys: Vec<FileKey> = self.cache.keys().cloned().collect();
         for k in keys {
             let Some(t) = self.cache.remove(&k) else { continue };
@@ -479,7 +495,15 @@ impl App {
                 self.thumbs.failed.insert(done.job);
                 continue;
             };
-            let Ok(bmp) = g.bitmap(w, h, &px) else { continue };
+            let Ok(bmp) = g.bitmap(w, h, &px) else {
+                // On a lost device they're all asked for again once it's replaced (`App::gpu_lost`).
+                if !g.lost() {
+                    self.thumbs.failed.insert(done.job.clone());
+                    self.thumbs.refused.push(done.job);
+                    self.thumbs.refused_at = Some(Instant::now());
+                }
+                continue;
+            };
             let key = (done.job.path.clone(), done.job.stamp);
             let thumb = Thumb { size: done.job.size, width: w, height: h, bmp, pixels: g.is_warp().then_some(px) };
             self.thumbs.cache.insert(key, Rc::new(thumb), (w * h * 4) as usize);
@@ -490,6 +514,10 @@ impl App {
     /// After a frame: load what has been on screen long enough (or is right by the current image), drop
     /// queued loads for everything that left the screen, and wake again for the ones still waiting.
     pub(super) fn pump_thumbs(&mut self) {
+        if self.thumbs.refused_at.is_some_and(|t| t.elapsed() >= REFUSED_AGAIN) {
+            self.thumbs.retry_refused();
+            self.invalidate();
+        }
         let wanted = std::mem::take(&mut self.thumbs.wanted);
         if wanted.is_empty() && self.thumbs.pending.is_empty() {
             self.thumbs.seen.clear();

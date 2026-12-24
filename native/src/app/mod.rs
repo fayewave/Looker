@@ -157,6 +157,8 @@ const DEFAULT_H: f32 = 800.0;
 
 const WM_LISTED: u32 = WM_APP + 2;
 const WM_GPU_READY: u32 = WM_APP + 3;
+/// The graphics device was taken away (`gfx::LostWatch`).
+const WM_GPU_LOST: u32 = WM_APP + 61;
 /// A hand-over from another launch (boxed `instance::Launch`), posted to itself out of the sender's WM_COPYDATA.
 const WM_ACTIVATED: u32 = WM_APP + 52;
 const TIMER_UPGRADE: usize = 1;
@@ -186,8 +188,20 @@ const A11Y_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
 
 static APP_ICON: &[u8] = include_bytes!("../../assets/AppIcon.ico");
 
-/// The hardware device, built in the background after the first frame (see gfx.rs).
-static GPU_DEVICE: std::sync::Mutex<Option<gfx::Sendable<gfx::Device>>> = std::sync::Mutex::new(None);
+/// Hands `dev` to its window (`on_gpu_ready`).
+fn send_device(hwnd: isize, dev: gfx::Device) {
+    let p = Box::into_raw(Box::new(gfx::Sendable(dev)));
+    unsafe {
+        if PostMessageW(Some(HWND(hwnd as _)), WM_GPU_READY, WPARAM(0), LPARAM(p as isize)).is_err() {
+            drop(Box::from_raw(p));
+        }
+    }
+}
+
+/// How long to wait before replacing a graphics device lost for the `n`th time within a minute (0: the first).
+fn lost_wait(n: u32) -> std::time::Duration {
+    std::time::Duration::from_millis(if n == 0 { 100 } else { (500u64 << n.min(6)).min(30_000) })
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 enum Tool {
@@ -1090,6 +1104,12 @@ pub struct App {
     /// The palette's glass (made on first use), and whether that failed (it's a plain card then).
     lens: Option<crate::lens::Lens>,
     lens_failed: bool,
+    /// The graphics device is gone and another is on its way (`gpu_gone`); when it last went, and how many times
+    /// within a minute of each other.
+    gpu_recovering: bool,
+    gpu_lost_at: Option<std::time::Instant>,
+    gpu_losses: u32,
+    gpu_watch: Option<gfx::LostWatch>,
     /// The other window a tab dragged out of this one is over (app/tabmove.rs).
     tab_out_target: Option<isize>,
     /// A tab dragged here from another window: the pointer (client DIPs) and how far into the tab it holds it.
@@ -1919,10 +1939,7 @@ impl App {
             .name("gpu-init".into())
             .spawn(move || match gfx::create_device(false) {
                 Ok(dev) => {
-                    *GPU_DEVICE.lock().unwrap() = Some(gfx::Sendable(dev));
-                    unsafe {
-                        let _ = PostMessageW(Some(HWND(hwnd as _)), WM_GPU_READY, WPARAM(0), LPARAM(0));
-                    }
+                    send_device(hwnd, dev);
                 }
                 Err(e) => {
                     video::HW_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1932,14 +1949,73 @@ impl App {
             .ok();
     }
 
-    /// WARP to hardware: re-make every bitmap on the new device, draw a frame on its swap chain, then show it.
-    fn on_gpu_ready(&mut self) {
-        let Some(dev) = GPU_DEVICE.lock().unwrap().take() else { return };
+    /// Whether the graphics device is gone (Windows takes it away when the driver resets or updates, often because of a
+    /// game): the first to notice asks for another, and nothing draws until it's here (`on_gpu_ready`). Frames kept
+    /// failing before, with what they asked for decoded again each time.
+    fn gpu_gone(&mut self) -> bool {
+        if self.gpu_recovering {
+            return true;
+        }
+        if !self.gfx.as_ref().is_some_and(|g| g.lost()) {
+            return false;
+        }
+        self.replace_gpu();
+        true
+    }
+
+    /// Asks for a graphics device in place of this window's (`on_gpu_ready` gets it).
+    fn replace_gpu(&mut self) {
+        self.gpu_recovering = true;
+        // At once the first time; longer each time it's lost again within a minute.
+        if self.gpu_lost_at.is_none_or(|t| t.elapsed().as_secs() > 60) {
+            self.gpu_losses = 0;
+        }
+        self.gpu_lost_at = Some(std::time::Instant::now());
+        let wait = lost_wait(self.gpu_losses);
+        self.gpu_losses += 1;
+        crate::trace::mark(format!("graphics device lost; another in {} ms", wait.as_millis()));
+        let hwnd = self.hwnd.0 as isize;
+        let started = std::thread::Builder::new().name("gpu-recover".into()).spawn(move || {
+            std::thread::sleep(wait);
+            // The driver can take a while to come back (an update): after half a minute, Windows' software one.
+            for _ in 0..30 {
+                if !unsafe { IsWindow(Some(HWND(hwnd as _))).as_bool() } {
+                    return;
+                }
+                match gfx::create_device(false) {
+                    Ok(dev) => {
+                        video::HW_FAILED.store(false, std::sync::atomic::Ordering::Relaxed);
+                        send_device(hwnd, dev);
+                        return;
+                    }
+                    Err(e) => crate::trace::mark(format!("no graphics device yet: {e}")),
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+            if let Ok(dev) = gfx::create_device(true) {
+                video::HW_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+                send_device(hwnd, dev);
+            }
+        });
+        if started.is_err() {
+            self.gpu_recovering = false; // the next frame tries again
+        }
+    }
+
+    /// A device for this window: the hardware one its first frames on WARP waited for, or one in place of a lost one.
+    /// Every bitmap is made again on it, a frame drawn on its swap chain, then shown.
+    fn on_gpu_ready(&mut self, dev: gfx::Device) {
+        let lost = std::mem::take(&mut self.gpu_recovering);
+        let dev = if lost { multi::working_device(self.hwnd).unwrap_or(dev) } else { dev };
         let Some(g) = &mut self.gfx else { return };
-        if let Err(e) = g.switch_device(dev.0) {
+        if let Err(e) = if lost { g.recover(dev) } else { g.switch_device(dev) } {
             crate::trace::mark(format!("device switch failed: {e}"));
+            if lost {
+                self.replace_gpu();
+            }
             return;
         }
+        self.watch_gpu();
         if let Some(g) = &self.gfx {
             self.thumbs.device_lost(g);
         }
@@ -1951,15 +2027,43 @@ impl App {
         self.for_bands(|a| a.preview_device_lost());
         self.icon = None;
         self.icon_tint = u32::MAX;
+        if lost {
+            // Dropped here, not when next drawn: that goes by the device's address, which the new one can have.
+            if let Some(p) = &mut self.menu_popup {
+                p.device_lost();
+            }
+            self.menu_popup_failed = false;
+            if let Some(p) = &mut self.drag_ghost {
+                p.device_lost();
+            }
+            (self.lens, self.lens_failed) = (None, false);
+            self.wave_gpu = None;
+            self.wave_failed = false;
+            if self.wave.is_some() {
+                self.wave_give_up(None);
+            }
+            if let Some(p) = &mut self.page {
+                p.preview = None;
+                p.scenes = Default::default();
+            }
+        }
         self.render();
-        if let Some(g) = &mut self.gfx {
+        if !lost && let Some(g) = &mut self.gfx {
             let _ = g.commit_swap();
         }
-        crate::trace::mark("switched to the hardware device");
+        crate::trace::mark(if lost { "graphics device replaced" } else { "switched to the hardware device" });
         // A playback host made ready on this GPU in the background (once a folder with a video or sound shows), so
         // the first one played doesn't wait for one.
-        if let Some(g) = &self.gfx {
+        if let Some(g) = self.gfx.as_ref().filter(|g| !g.is_warp()) {
             crate::mediahost::warm(g.d3d());
+        }
+    }
+
+    /// Hears about this window's device going, even while it isn't drawing.
+    fn watch_gpu(&mut self) {
+        self.gpu_watch = None;
+        if let Some(g) = self.gfx.as_ref().filter(|g| !g.is_warp()) {
+            self.gpu_watch = gfx::LostWatch::new(g.d3d(), self.hwnd, WM_GPU_LOST);
         }
     }
 
@@ -1981,6 +2085,9 @@ impl App {
             a.device_lost();
         }
         self.text.device_lost();
+        self.page_map.device_lost();
+        self.last_drawn = None;
+        self.fade = None;
     }
 
     /// The window may be on another monitor, or this one's colour mode changed (HDR, Auto Color Management,
@@ -2357,6 +2464,10 @@ fn open_window(o: Opening) -> Option<*mut App> {
             palette_closing: None,
             lens: None,
             lens_failed: false,
+            gpu_recovering: false,
+            gpu_lost_at: None,
+            gpu_losses: 0,
+            gpu_watch: None,
             tab_out_target: None,
             tab_guest: None,
             drag_ghost: None,
@@ -2588,6 +2699,8 @@ fn open_window(o: Opening) -> Option<*mut App> {
         crate::trace::mark("window shown");
         if on_warp {
             app.start_gpu_device();
+        } else {
+            app.watch_gpu();
         }
         if first {
             SetTimer(Some(hwnd), TIMER_TRACE, 1500, None);
@@ -2642,5 +2755,17 @@ pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: 
         // that time waited 3 s for a window that never came (instance.rs).
         let _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), 0);
         std::process::exit(0);
+    }
+}
+
+#[cfg(test)]
+mod gpu_tests {
+    /// The first loss is answered at once; losses close together wait longer each time, half a minute at most.
+    #[test]
+    fn lost_waits_grow() {
+        let ms: Vec<u128> = (0..12).map(|n| super::lost_wait(n).as_millis()).collect();
+        assert_eq!(ms[0], 100);
+        assert!(ms.windows(2).all(|w| w[0] <= w[1]), "{ms:?}");
+        assert_eq!(*ms.last().unwrap(), 30_000);
     }
 }

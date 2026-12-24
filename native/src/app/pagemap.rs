@@ -50,6 +50,12 @@ pub(super) struct PageMap {
     grab: Option<f32>,
 }
 
+impl PageMap {
+    pub(super) fn device_lost(&mut self) {
+        self.bmps.clear();
+    }
+}
+
 /// Each page's picture: its top in the map and its height.
 fn rows(l: &Layout) -> Vec<(f32, f32)> {
     let mut y = RING;

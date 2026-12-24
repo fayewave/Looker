@@ -268,6 +268,7 @@ impl VideoView {
         self.still = None;
         self.preview = None; // its decoder is on the old device too
         self.subs.device_lost();
+        self.failed = false; // it may have been the device that failed
         if let Some(p) = self.player.take() {
             self.resume = Some((p.position(), p.playing()));
         }

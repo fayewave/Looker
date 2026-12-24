@@ -40,6 +40,13 @@ pub(super) struct MenuPopup {
     drawn: bool,
 }
 
+impl MenuPopup {
+    /// Its picture was on the device just lost: made again when next drawn.
+    pub(super) fn device_lost(&mut self) {
+        self.surface = None;
+    }
+}
+
 fn class() -> windows::core::PCWSTR {
     w!("LookerMenuPopup")
 }

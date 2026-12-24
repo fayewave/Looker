@@ -801,6 +801,10 @@ impl App {
         self.frame_asked.set(false);
         self.video_frame.set(false);
         crate::ui::set_caret_still(!self.active);
+        // On a device Windows has taken away nothing shows: no frame until it's replaced.
+        if self.gpu_gone() {
+            return;
+        }
         let Some(mut g) = self.gfx.take() else { return };
         // (Also drawn outside its own messages: `multi::show_one`.)
         theme::set(self.theme_now);

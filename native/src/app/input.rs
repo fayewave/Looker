@@ -2291,7 +2291,12 @@ impl App {
                     Some(LRESULT(0))
                 }
                 WM_GPU_READY => {
-                    self.on_gpu_ready();
+                    let dev = Box::from_raw(lp.0 as *mut gfx::Sendable<gfx::Device>);
+                    self.on_gpu_ready(dev.0);
+                    Some(LRESULT(0))
+                }
+                WM_GPU_LOST => {
+                    self.gpu_gone();
                     Some(LRESULT(0))
                 }
                 WM_LISTED => {

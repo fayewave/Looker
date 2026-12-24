@@ -21,6 +21,13 @@ pub(super) struct DragGhost {
     drawn: bool,
 }
 
+impl DragGhost {
+    /// Its picture was on the device just lost: made again when next drawn.
+    pub(super) fn device_lost(&mut self) {
+        self.surface = None;
+    }
+}
+
 unsafe extern "system" fn ghost_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),

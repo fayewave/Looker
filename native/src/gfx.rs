@@ -91,6 +91,60 @@ pub fn create_device(warp: bool) -> Result<Device> {
     }
 }
 
+/// Tells a window (`msg`) when Windows takes its graphics device away, so one that isn't drawing recovers too.
+pub struct LostWatch {
+    device: ID3D11Device4,
+    cookie: u32,
+    event: windows::Win32::Foundation::HANDLE,
+    wait: windows::Win32::Foundation::HANDLE,
+    /// The window and message, for the callback; freed once no callback can run.
+    to: *mut (isize, u32),
+}
+
+unsafe extern "system" fn device_gone(to: *mut core::ffi::c_void, _: bool) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    unsafe {
+        let (hwnd, msg) = *(to as *const (isize, u32));
+        let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(hwnd as _)), msg, WPARAM(0), LPARAM(0));
+    }
+}
+
+impl LostWatch {
+    pub fn new(dev: &ID3D11Device, hwnd: HWND, msg: u32) -> Option<LostWatch> {
+        use windows::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows::Win32::System::Threading::{CreateEventW, INFINITE, RegisterWaitForSingleObject, WT_EXECUTEONLYONCE};
+        unsafe {
+            let device: ID3D11Device4 = dev.cast().ok()?;
+            let event = CreateEventW(None, true, false, None).ok()?;
+            let to = Box::into_raw(Box::new((hwnd.0 as isize, msg)));
+            let mut wait = HANDLE::default();
+            if RegisterWaitForSingleObject(&mut wait, event, Some(device_gone), Some(to as *const _), INFINITE, WT_EXECUTEONLYONCE).is_err() {
+                drop(Box::from_raw(to));
+                let _ = CloseHandle(event);
+                return None;
+            }
+            let mut watch = LostWatch { device, cookie: 0, event, wait, to };
+            watch.cookie = watch.device.RegisterDeviceRemovedEvent(event).ok()?;
+            Some(watch)
+        }
+    }
+}
+
+impl Drop for LostWatch {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        unsafe {
+            if self.cookie != 0 {
+                self.device.UnregisterDeviceRemoved(self.cookie);
+            }
+            // Waits for a callback that's running (it only posts a message).
+            let _ = windows::Win32::System::Threading::UnregisterWaitEx(self.wait, Some(INVALID_HANDLE_VALUE));
+            let _ = CloseHandle(self.event);
+            drop(Box::from_raw(self.to));
+        }
+    }
+}
+
 /// DirectWrite with Inter registered from memory: device-independent.
 pub struct Text {
     pub dwrite: IDWriteFactory5,
@@ -342,11 +396,13 @@ struct FrostCopy {
 const ICONS_KEPT: usize = 64 << 20;
 
 pub struct Gfx {
+    hwnd: HWND,
     pub dev: Device,
     pub text: Text,
     swap: IDXGISwapChain1,
     comp: IDCompositionDevice,
-    _target: IDCompositionTarget,
+    /// None only while `recover` makes a new one (a window takes one at a time).
+    _target: Option<IDCompositionTarget>,
     visual: IDCompositionVisual,
     size: (u32, u32),
     target: Option<ID2D1Bitmap1>,
@@ -579,7 +635,7 @@ impl Gfx {
     /// (a window made with a device of its own spent ~90 ms on its first frame, compiling effects and
     /// caching glyphs again, while a row's burst stood still). None on WARP (that one's swapped out soon).
     pub fn share_device(&self) -> Option<(Device, Text)> {
-        if self.dev.warp {
+        if self.dev.warp || self.lost() {
             return None;
         }
         unsafe {
@@ -604,11 +660,12 @@ impl Gfx {
             let brush = dev.dc.CreateSolidColorBrush(&rgb(0xFFFFFF), None)?;
             let fonts = make_fonts(&text, ts())?;
             let mut g = Gfx {
+                hwnd,
                 dev,
                 text,
                 swap,
                 comp,
-                _target: target,
+                _target: Some(target),
                 visual,
                 size: (width, height),
                 target: None,
@@ -682,11 +739,44 @@ impl Gfx {
             self.shadows.borrow_mut().clear();
             self.gradients.borrow_mut().clear();
             self.tab_paths.borrow_mut().clear();
+            self.kept.borrow_mut().clear();
+            self.laid.borrow_mut().clear();
+            self.frost_failed.set(false);
             self.swap = swap;
             self.brush = brush;
             self.dev = dev;
             self.make_target()
         }
+    }
+
+    /// Windows took the graphics device away (a driver reset or update, a game that crashed the GPU): nothing draws on
+    /// it again, and nothing can be put on it.
+    pub fn lost(&self) -> bool {
+        unsafe { self.dev.d3d.GetDeviceRemovedReason().is_err() }
+    }
+
+    /// Moves drawing to `dev` after the device was lost. As `switch_device`, but what puts the frame on the window
+    /// (DirectComposition) was made on the lost device too, so it's made again.
+    pub fn recover(&mut self, dev: Device) -> Result<()> {
+        self.switch_device(dev)?;
+        unsafe {
+            // The old one goes first: a window can't have two.
+            if let Some(old) = self._target.take() {
+                let _ = old.SetRoot(None);
+                let _ = self.comp.Commit();
+            }
+            let dxgi: IDXGIDevice = self.dev.d3d.cast()?;
+            let comp: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
+            let target = comp.CreateTargetForHwnd(self.hwnd, true)?;
+            let visual = comp.CreateVisual()?;
+            visual.SetContent(&self.swap)?;
+            target.SetRoot(&visual)?;
+            comp.Commit()?;
+            self.comp = comp;
+            self._target = Some(target);
+            self.visual = visual;
+        }
+        Ok(())
     }
 
     /// Moves to another colour space (see colour.rs). Photo bitmaps made for the old one are wrong
@@ -751,7 +841,9 @@ impl Gfx {
             let old = self.visual.clone();
             let new = self.comp.CreateVisual()?;
             new.SetContent(&self.swap)?;
-            self._target.SetRoot(&new)?;
+            if let Some(t) = &self._target {
+                t.SetRoot(&new)?;
+            }
             new.AddVisual(&old, true, None)?;
             self.comp.Commit()?;
             for _ in 0..3 {

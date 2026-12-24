@@ -286,6 +286,16 @@ fn device_from(asker: HWND) -> super::GfxSource {
     }
 }
 
+/// Another window's hardware device, if one of them has a working one: a window whose device was lost shares it
+/// (each made one of its own otherwise).
+pub(super) fn working_device(me: HWND) -> Option<gfx::Device> {
+    let others: Vec<isize> = WINDOWS.lock().unwrap().iter().copied().filter(|&h| h != me.0 as isize).collect();
+    others.into_iter().find_map(|h| {
+        let app = unsafe { GetWindowLongPtrW(HWND(h as _), GWLP_USERDATA) as *mut App };
+        (!app.is_null()).then(|| unsafe { (*app).gfx.as_ref().and_then(|g| g.share_device()) }).flatten().map(|(dev, _)| dev)
+    })
+}
+
 /// The Looker View window a file goes to with `viewer_one_window` on: the one in front of the others, or the newest
 /// while none has shown yet.
 fn viewer_to_reuse() -> Option<HWND> {

@@ -544,7 +544,10 @@ thread_local! {
 /// A hardware D3D11 device (with video support, multithread-protected, as gfx.rs makes the window's) on the
 /// adapter `luid`.
 fn device_on(luid: LUID) -> Option<ID3D11Device> {
-    if let Some(d) = DEVICE.with(|d| d.borrow().as_ref().filter(|(l, _)| l.LowPart == luid.LowPart && l.HighPart == luid.HighPart).map(|(_, d)| d.clone())) {
+    if let Some(d) = DEVICE.with(|d| d.borrow().as_ref().filter(|(l, _)| l.LowPart == luid.LowPart && l.HighPart == luid.HighPart).map(|(_, d)| d.clone()))
+        // Not one Windows has taken away since (a driver reset).
+        && unsafe { d.GetDeviceRemovedReason() }.is_ok()
+    {
         return Some(d);
     }
     unsafe {

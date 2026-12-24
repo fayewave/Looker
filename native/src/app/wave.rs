@@ -177,7 +177,7 @@ impl App {
 
     /// The GPU pass failed (said once in the trace): no more waves in this window, and any change still asked for
     /// is made now.
-    fn wave_give_up(&mut self, e: Option<String>) -> bool {
+    pub(super) fn wave_give_up(&mut self, e: Option<String>) -> bool {
         if let Some(e) = e {
             crate::trace::mark(format!("wave failed: {e}"));
             self.wave_failed = true;
