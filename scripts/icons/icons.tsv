@@ -147,9 +147,9 @@ F80D	file-cog	l	Settings' File types
 F80E	arrow-down-a-z	l	Sort by name
 F80F	calendar-plus	l	Date created
 F810	shapes	l	Type
-F811	cloud-download	l	A file being downloaded from the cloud
+F811	tabler:cloud-download	l	A file being downloaded from the cloud
 F81D	glasses	l	The Inspector
-F81E	cloud-off	l	A cloud item the sync app leaves alone
+F81E	tabler:cloud-off	l	A cloud item the sync app leaves alone
 F81F	circle-alert	l	A cloud item with a sync problem
 svg	image	l	The welcome's
 svg	film	l
