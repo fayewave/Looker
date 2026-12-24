@@ -3165,6 +3165,12 @@ impl Gfx {
         self.push_posed(k, 1.0, 0.0, -DROP * (1.0 - k));
     }
 
+    /// A toast coming in by `k`: it fades in sliding up a little into place. Pair with `pop_fade`.
+    pub fn push_rise(&self, k: f32) {
+        const RISE: f32 = 12.0;
+        self.push_posed(k, 1.0, 0.0, RISE * (1.0 - k));
+    }
+
     fn push_posed(&self, opacity: f32, scale: f32, tx: f32, ty: f32) {
         let mut stack = self.fade_stack.borrow_mut();
         if opacity >= 1.0 && scale == 1.0 && tx == 0.0 && ty == 0.0 {

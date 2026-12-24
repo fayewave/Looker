@@ -1440,7 +1440,7 @@ impl TextField {
 
 // --- Toasts ------------------------------------------------------------------------------------------
 
-/// The OSD toast: a pill that fades in rising 16 px and growing from 97 %, holds, and fades out. Showing again
+/// The OSD toast: a pill that fades in sliding up a little, holds, and fades out where it is. Showing again
 /// while one is up replaces the text and restarts the hold from the current opacity, so a burst (wheel zoom)
 /// reads as one steady pill.
 pub struct Toast {
@@ -1449,8 +1449,6 @@ pub struct Toast {
     from: f32,
     hold_ms: f32,
     fade_out_ms: f32,
-    /// At the top middle of the area, dropping in, instead of bottom-right rising (the video's readouts).
-    top: bool,
     /// A player's readout (volume, speed, loop...): over the seek bar, not at the top of the window.
     pub seek: bool,
     /// About the Inspector: at its top middle, not the window's.
@@ -1480,14 +1478,12 @@ impl Toast {
         // Shown fully this long once faded in, then out over `TOAST_OUT_MS` (1.5 s, quick 0.5 s,
         // every fade out 0.3 s).
         let hold_ms = if quick { 500.0 } else { TOAST_HOLD_MS };
-        // Every toast at the top middle of the preview, as the video's are.
-        Toast { text, start: Instant::now(), from, hold_ms, fade_out_ms: TOAST_OUT_MS, top: true, seek: false, inspector: false, pane: None }
+        Toast { text, start: Instant::now(), from, hold_ms, fade_out_ms: TOAST_OUT_MS, seek: false, inspector: false, pane: None }
     }
 
     /// The same, shown fully for `hold_ms` at the top middle (the video's readouts: 2026-11-10, and up top).
     pub fn video(mut self, hold_ms: f32) -> Toast {
         self.hold_ms = hold_ms;
-        self.top = true;
         self.seek = true;
         self
     }
@@ -1512,7 +1508,7 @@ impl Toast {
 
     /// The video's come in quicker than the rest.
     fn fade_in_ms(&self) -> f32 {
-        if self.top { VIDEO_TOAST_IN_MS } else { EASE * 1000.0 }
+        if self.seek { VIDEO_TOAST_IN_MS } else { EASE * 1000.0 }
     }
 
     fn opacity(&self) -> f32 {
@@ -1530,7 +1526,8 @@ impl Toast {
         (g.measure(&wide(&self.text), &g.fonts.body_large) + 36.0).ceil()
     }
 
-    /// Centred on `cx` with its top at `top` (moved in where it would run past the window's sides, `across` wide), in larger text, fading in as it settles from a touch larger: no slide.
+    /// Centred on `cx` with its top at `top` (moved in where it would run past the window's sides, `across` wide), in larger text, fading in as it slides
+    /// up a little (2026-12-24; it settled from a touch larger).
     pub fn draw(&self, g: &Gfx, cx: f32, top: f32, across: f32, opacity: f32) {
         // Filled with the accent and set in its on-accent text, as an accent button.
         let t = theme::t();
@@ -1540,9 +1537,11 @@ impl Toast {
         let coming = self.start.elapsed().as_secs_f32() * 1000.0 < self.fade_in_ms();
         let left = (cx - w / 2.0).min(across - w - 8.0).max(8.0);
         let r = rect(g.snap(left), g.snap(top), w, h);
-        let scale = if coming { 1.0 + 0.08 * (1.0 - opacity) } else { 1.0 };
-        let (ox, oy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
-        g.push_fade(opacity, scale, ox, oy);
+        if coming {
+            g.push_rise(opacity);
+        } else {
+            g.push_fade(opacity, 1.0, 0.0, 0.0);
+        }
         shadow(g, r, R_SURFACE);
         // Continuous corners, as Apple's.
         g.fill_round(r, R_SURFACE, rgb(t.accent));

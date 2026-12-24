@@ -258,7 +258,11 @@ pub(super) fn draw_sync_status(g: &Gfx, r: D2D_RECT_F, s: crate::syncstatus::Sta
         Status::Online => (0xE753, blue),
         Status::Local => (0xE930, green),
         Status::Excluded => (0xF81E, t.placeholder),
-        Status::Loading => (0xF820, t.placeholder),
+        // Dimmer than any status.
+        Status::Loading => {
+            g.text(&[0xF820], &g.fonts.small_icons, r, gfx::rgba(t.placeholder, alpha * 0.45), Align::Center);
+            return;
+        }
         Status::Kept => {
             let (cx, cy) = (g.snap((r.left + r.right) / 2.0), g.snap((r.top + r.bottom) / 2.0));
             g.fill_round(rect(cx - 6.5, cy - 6.5, 13.0, 13.0), 6.5, gfx::rgba(green, alpha));
