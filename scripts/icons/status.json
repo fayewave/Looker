@@ -1,13 +1,6 @@
 {
-  "about": "The cloud status icons: Lucide's circle-check, circle-x and triangle-alert filled in, with the mark cut out of the shape, larger and bolder than Lucide's; and circle-check in lines with that mark a little smaller. solid: the shape (its edge the font's line), or none; ring: lines drawn round the mark, ring_line their weight; mark: the lines cut out of the shape, or drawn; line: the mark's weight. Weights are in Lucide's units.",
+  "about": "The cloud status icons: Lucide's circle-check, circle-x and triangle-alert filled in, with the mark cut out of the shape, larger and bolder than Lucide's. solid: the shape (its edge the font's line); mark: the lines cut out of it; line: the mark's weight in Lucide's units.",
   "icons": {
-    "circle-check-line": {
-      "solid": "",
-      "ring": "<circle cx=\"12\" cy=\"12\" r=\"9.8\"/>",
-      "ring_line": 2.6,
-      "mark": "<path d=\"m7.95 12.25 2.8 2.8 5.3-5.6\"/>",
-      "line": 3.0
-    },
     "circle-check": {
       "solid": "<circle cx=\"12\" cy=\"12\" r=\"10\"/>",
       "mark": "<path d=\"m7.4 12.3 3.2 3.2 6-6.4\"/>",
