@@ -33,16 +33,11 @@ fn whose(viewer: bool) -> &'static str {
     if viewer { "Viewer windows" } else { "Explorer windows" }
 }
 
-/// Theme `id` as a circle `d` wide: half the list's colour, half the accent.
+/// Theme `id` as a circle `d` wide: in its list's colour (half was its accent until 4.0.88.0).
 fn theme_dot(g: &Gfx, left: f32, mid: f32, d: f32, id: ThemeId) {
-    let own = id.theme();
     let c = rect(g.snap(left), g.snap(mid - d / 2.0), d, d);
-    let (cx, cy, r) = (c.left + d / 2.0, c.top + d / 2.0, d / 2.0);
-    g.fill_round(c, r, rgb(own.sidebar));
-    // The accent's half: the bottom right.
-    let half: Vec<(f32, f32)> = (0..=32).map(|k| (-45.0 + 180.0 * k as f32 / 32.0_f32).to_radians()).map(|a| (cx + r * a.cos(), cy + r * a.sin())).collect();
-    g.fill_polygon(&half, rgb(own.accent));
-    ui::stroke(g, c, r, crate::gfx::rgba(theme::raised().ink, 0.22));
+    g.fill_round(c, d / 2.0, rgb(id.theme().sidebar));
+    ui::stroke(g, c, d / 2.0, crate::gfx::rgba(theme::raised().ink, 0.22));
 }
 
 impl App {

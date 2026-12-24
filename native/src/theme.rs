@@ -28,7 +28,7 @@ pub enum ThemeId {
     Dark,
     Light,
     Paper,
-    ///  a neutral grey page, as a photo editor's, to judge photos against.
+    ///  neutral grey, shown as Grey.
     Darkroom,
     /// Deep navy, Looker's blue.
     Midnight,
@@ -394,16 +394,14 @@ pub const PAPER: Theme = Theme {
 };
 pub const PAPER_RAISED: Theme = Theme { divider: 0xDDD6C7, track: 0xD6CEBD, field: 0xECE6DA, ..PAPER };
 
-// Darkroom: a photo editor's neutral grey page, lighter than the cards around it, so a
-// photo's colours and exposure are judged against grey, not black. The page is never tinted (neither by the accent nor
-// by Acrylic's darkening: `tint_neutrals`, `glass_variant`); the accent is lightened to read on it (`derive`). A tad
-// brighter all through since 3.1.279.0 (2026-12-21; the page was 0x2B2B2B, where Blue read at 3:1 on it: 2.85 now,
-// as lightened further it would need black text on its buttons).
+// Darkroom, shown as Grey: neutral grey all through. Its page and checkerboard were lighter than the cards
+// until 4.0.88.0 (0x313131, as a photo editor's) and left out of Acrylic's darkening, so the viewer and the Inspector
+// stood out bright beside the explorer; now they're a step under the cards, as in the other themes.
 pub const DARKROOM: Theme = Theme {
     dark: true,
     ink: 0xFFFFFF,
     sidebar: 0x242424,
-    content: 0x313131,
+    content: 0x1B1B1B,
     stripe: 0x313131,
     divider: 0x3C3C3C,
     track: 0x464646,
@@ -423,7 +421,7 @@ pub const DARKROOM: Theme = Theme {
     field: 0x202020,
     button: 0x303030,
     selected: 0x502525,
-    checker: [0x2C2C2C, 0x313131],
+    checker: [0x171717, 0x1B1B1B],
     bar: 0x242424,
     pane: 0x1D1D1D,
 };
@@ -761,9 +759,9 @@ fn derive(base: &Theme, id: ThemeId, a: Accent, h: &Hue) -> Theme {
     let solid = |c: u32| if h.exact { c } else { soften(c) };
     if t.dark {
         (t.accent, t.signal, t.on_accent) = (solid(h.dark[0]), solid(h.dark[2]), h.dark[3]);
-        // On a page lighter than most dark themes' (Darkroom's, Slate's) the accent comes up until it reads at 3:1 on it,
-        // or as far as white text on it allows.
-        let least = (3.05 * (luminance(base.content) + 0.05) - 0.05).min(0.178);
+        // Where the page or the cards are lighter than most dark themes' (Darkroom's, Slate's) the accent comes up until it
+        // reads at 3:1 on them, or as far as white text on it allows.
+        let least = (3.05 * (luminance(base.content).max(luminance(base.sidebar)) + 0.05) - 0.05).min(0.178);
         if luminance(t.accent) < least {
             (t.accent, t.on_accent) = readable(relight(t.accent, least), true);
         }
@@ -872,12 +870,7 @@ fn build(a: Accent, h: &Hue) -> [[Theme; COUNT]; 4] {
             // A tinted theme has its own accent where the others have Blue, the only one Looker offers.
             let own = if a == Accent::Blue { id.own_hue() } else { None };
             let mut t = derive(&row[i], id, a, own.as_ref().unwrap_or(h));
-            // Darkroom's page stays the neutral grey it's for.
-            let page = t.content;
             tint_neutrals(&mut t);
-            if id == ThemeId::Darkroom {
-                t.content = page;
-            }
             t
         })
     });
@@ -1063,13 +1056,8 @@ pub fn dim(c: u32, k: f32) -> u32 {
 fn glass_variant(t: &Theme, id: ThemeId) -> Theme {
     let mut g = *t;
     if g.dark {
-        // Darkroom's page keeps its grey: darkened, it would be Black's.
-        let page = g.content;
         for c in [&mut g.content, &mut g.sidebar, &mut g.stripe, &mut g.pane, &mut g.bar] {
             *c = relight(*c, luminance(*c) * glass_darken(id));
-        }
-        if id == ThemeId::Darkroom {
-            g.content = page;
         }
     }
     g
@@ -1431,9 +1419,7 @@ mod tests {
                     // Crimson is Looker's red as the author picked it (white on F52524 is 4.06): held to that, the rest to 4.5.
                     let on_accent_min = if name == "Crimson" { 4.0 } else { 4.45 };
                     assert!(contrast(t.on_accent, t.accent) >= on_accent_min, "{at}: text on the accent {:.2}", contrast(t.on_accent, t.accent));
-                    // Darkroom's page is as light as the author wants it, the accent as light as white text on it allows.
-                    let on_page_min = if id == ThemeId::Darkroom { 2.8 } else { 3.0 };
-                    assert!(contrast(t.accent, t.content) >= on_page_min, "{at}: accent on the page {:.2}", contrast(t.accent, t.content));
+                    assert!(contrast(t.accent, t.content) >= 3.0, "{at}: accent on the page {:.2}", contrast(t.accent, t.content));
                 }
             }
         }
