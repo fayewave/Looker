@@ -663,7 +663,7 @@ impl App {
                 ui::row_line(g, shape, ui::CONTROL_R, at_cursor);
             }
             let faded = if r.hidden || self.explorer.is_cut(&r.path) { ui::FADED } else { 1.0 };
-            let ink = |c: u32| gfx::rgba(c, faded);
+            let ink = |c: u32| gfx::rgba(if selected && !renaming { ui::picked_ink(c) } else { c }, faded);
             let meta = explorer::with_norm(&r.path, |k| self.explorer.meta.get(k).cloned());
             if r.shell.is_none() && crate::syncstatus::synced(&r.path) {
                 synced.push(r.path.clone());

@@ -102,8 +102,6 @@ const BAR_MARGIN: f32 = 8.0;
 const BAR_H: f32 = FILTER_H + 2.0 * BAR_PAD;
 /// The Inspector's floating bar beside the counts': its button, and the arrow that picks its side.
 const INSPECTOR_ARROW_W: f32 = 18.0;
-/// The least the files' room is for its button to have its name.
-const INSPECTOR_NAMED: f32 = 340.0;
 /// The rows' blur under a bar floating over them, and how much of the pane's colour lies over it (0.45 until
 /// 2026-12-23: too see-through).
 const FROST_BLUR: f32 = 6.0;
@@ -727,15 +725,8 @@ impl App {
         }
     }
 
-    /// How wide the Inspector's button is in the files' room `body`: its icon, and its name where there's room.
-    fn inspector_button_w(g: &Gfx, body: D2D_RECT_F) -> f32 {
-        if body.right - body.left < INSPECTOR_NAMED { NAV } else { 28.0 + g.measure(&wide("Inspector"), &g.fonts.body).ceil() + 8.0 }
-    }
-
-    /// Its bar: the button and the arrow.
-    fn inspector_bar_w(g: &Gfx, body: D2D_RECT_F) -> f32 {
-        2.0 * BAR_PAD + Self::inspector_button_w(g, body) + 2.0 + INSPECTOR_ARROW_W
-    }
+    /// The Inspector's bar: its button (the icon alone) and the arrow.
+    const INSPECTOR_BAR_W: f32 = 2.0 * BAR_PAD + NAV + 2.0 + INSPECTOR_ARROW_W;
 
     /// A view's status icons were drawn: the next frame comes while any ring turns or fades (on the folder sizes' timer,
     /// not every vsync: a status can take seconds, and drawing flat out starves the other timers).
@@ -770,7 +761,7 @@ impl App {
     /// The Inspector's button, and the arrow that picks its side: a floating bar of their own at the files' bottom right,
     /// beside the counts' (`draw_footer`).
     fn draw_inspector_bar(&mut self, g: &Gfx, body: D2D_RECT_F) {
-        let (button_w, bar_w) = (Self::inspector_button_w(g, body), Self::inspector_bar_w(g, body));
+        let bar_w = Self::INSPECTOR_BAR_W;
         let bar = rect(body.right - BAR_MARGIN - bar_w, body.bottom - BAR_MARGIN - BAR_H, bar_w, BAR_H);
         if bar.left < body.left || bar.top < body.top {
             return;
@@ -781,16 +772,8 @@ impl App {
         // Lit while it shows for this pane.
         let shown = !self.preview_closed() && self.band_under_drawing_pane();
         let glyph = 0xF81D;
-        let r = rect(bar.left + BAR_PAD, y, button_w, NAV);
-        if button_w > NAV {
-            self.hits.add(Hit::ExplorerPreview, r);
-            let st = self.state(Hit::ExplorerPreview, true);
-            let fg = ui::bar_button(g, r, if shown { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
-            g.text(&[glyph], &g.fonts.body_icons, rect(r.left + 6.0, y, 18.0, NAV), fg, Align::Center);
-            g.text(&wide("Inspector"), &g.fonts.body, rect(r.left + 28.0, y, r.right - r.left - 28.0, NAV), fg, Align::Left);
-        } else {
-            self.nav_button(g, r, Hit::ExplorerPreview, glyph, true, shown);
-        }
+        let r = rect(bar.left + BAR_PAD, y, NAV, NAV);
+        self.nav_button(g, r, Hit::ExplorerPreview, glyph, true, shown);
         let r = rect(r.right + 2.0, y, INSPECTOR_ARROW_W, NAV);
         self.hits.add(Hit::InspectorSide, r);
         let st = self.state(Hit::InspectorSide, true);
@@ -1255,8 +1238,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
                 let last = parts.len() - 1;
                 let right = lerp(start(last), at(la)) + at(units.len()) - at(la);
                 let left = lerp(start(i), at(a));
-                let area_k = k * k * if t.dark { 0.75 } else { 0.35 };
-                g.fill_round(D2D_RECT_F { left, right, top: area.top + 3.0, bottom: area.bottom - 3.0 }, ui::SELECT_R, gfx::rgba(t.accent, area_k));
+                g.fill_round(D2D_RECT_F { left, right, top: area.top + 3.0, bottom: area.bottom - 3.0 }, ui::SELECT_R, gfx::rgba(theme::select_fill(t), k * k));
             }
         }
         // How far the first name in the path has gone: what isn't in it leaves along with it.
@@ -1397,9 +1379,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
                 Some((k, d)) => (k == c.kind).then_some(d),
                 None => (c.kind.shared_sort() == Some(sort.field)).then_some(sort.descending),
             };
-            let colour = rgb(if pressed {
-                t.on_accent
-            } else if hovered || c.dragged {
+            let colour = rgb(if pressed || hovered || c.dragged {
                 t.text
             } else if sorted.is_some() {
                 t.label
@@ -1596,7 +1576,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
                 ui::row_line(g, row, ui::R_SMALL, at_cursor);
             }
             let faded = if r.hidden || self.explorer.is_cut(&r.path) { ui::FADED } else { 1.0 };
-            let ink = |c: u32| gfx::rgba(c, faded);
+            let ink = |c: u32| gfx::rgba(if selected && !renaming { ui::picked_ink(c) } else { c }, faded);
             let RowLook { badge, is_audio, is_text, .. } = row_look(&r, icon_h);
             if r.kind == Kind::Image && !is_audio {
                 if !is_text {
@@ -1949,7 +1929,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         let widths: Vec<f32> = status.iter().map(|(glyph, text)| if glyph.is_some() { ICON_GAP } else { 0.0 } + g.measure_tabular(&wide(text), &g.fonts.body).ceil() + 1.0).collect();
         let total = widths.iter().sum::<f32>() + PART_GAP * widths.len().saturating_sub(1) as f32;
         // Beside the Inspector's button at the corner (an explorer window's).
-        let taken = if self.view_only { 0.0 } else { Self::inspector_bar_w(g, body) + BAR_MARGIN };
+        let taken = if self.view_only { 0.0 } else { Self::INSPECTOR_BAR_W + BAR_MARGIN };
         let (left, right) = (body.left + BAR_MARGIN, body.right - BAR_MARGIN - taken);
         let y = body.bottom - BAR_MARGIN - BAR_H;
         let l = (right - total - 2.0 * COUNT_PAD).max(left);

@@ -1025,6 +1025,30 @@ fn picked_of(t: &Theme, hover: u32) -> u32 {
     tone(y, (chroma(t.selected) * 1.8).min(chroma(t.accent)), oklch_hue(t.selected))
 }
 
+/// The least contrast of text on anything highlighted (WCAG AA): selected text, picked rows, a button that's on.
+const READS: f32 = 4.5;
+
+fn contrast_of(a: u32, b: u32) -> f32 {
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// Text in colour `c` on the fills `on`: as it is where it reads, else as far toward `to` as it takes.
+pub fn reading(c: u32, to: u32, on: &[u32]) -> u32 {
+    (0..=10).map(|i| mix_u32(c, to, i as f32 / 10.0)).find(|c| on.iter().all(|f| contrast_of(*c, *f) >= READS)).unwrap_or(to)
+}
+
+/// The fill behind selected text in a text box: the accent strong enough to see at a glance, but
+/// darker (lighter on the light themes) where the text wouldn't read on it (white on Orchid).
+pub fn select_fill(t: &Theme) -> u32 {
+    let c = mix_u32(t.popup, t.accent, if t.dark { 0.75 } else { 0.35 });
+    if contrast_of(c, t.text) >= READS {
+        return c;
+    }
+    let (text, least) = (luminance(t.text) + 0.05, READS + 0.1);
+    relight(c, if t.dark { text / least - 0.05 } else { text * least - 0.05 })
+}
+
 /// [`accent_tone`] against a given picked row's colour.
 fn toned(c: u32, selected: u32) -> u32 {
     let k = chroma(selected);
@@ -1449,6 +1473,35 @@ mod tests {
                 assert!(contrast(picked, t.sidebar) > contrast(hover, t.sidebar) * 1.02 && chroma(picked) > chroma(hover), "{} picked {picked:06X} hover {hover:06X}", id.name());
                 assert!(contrast(t.placeholder, picked) >= 3.15, "{} dates on {picked:06X}", id.name());
                 assert!(contrast(t.text, picked) >= 6.0, "{} name on {picked:06X}", id.name());
+            }
+        }
+    }
+
+    /// Text on what's highlighted reads in every theme: selected text, a picked row's dates, and what's on a button that's on.
+    #[test]
+    fn highlighted_text_reads() {
+        let all = themes(Accent::DEFAULT);
+        for (set, row) in all.iter().enumerate() {
+            for id in ThemeId::ALL {
+                let t = &row[id as usize];
+                let at = format!("{} set {set}", id.name());
+                let fill = select_fill(t);
+                assert!(contrast(t.text, fill) >= 4.45, "{at}: selected text {:.2}", contrast(t.text, fill));
+                assert!(contrast(fill, t.popup) >= 1.25, "{at}: the selection hardly shows {:.2}", contrast(fill, t.popup));
+                let ink = crate::ui::on_ink_u32(t);
+                for bg in [t.popup, t.sidebar, t.content] {
+                    let on = mix_u32(bg, t.accent, if t.dark { crate::ui::ON_DARK } else { crate::ui::ON_LIGHT });
+                    assert!(contrast(ink, on) >= 4.45, "{at}: on {on:06X} {:.2}", contrast(ink, on));
+                }
+                let hover = if t.dark { hover_mix(t, GLASS_DARKEN) } else { hover_mix(t, 1.0) };
+                let picked = picked_of(t, hover);
+                let fills = [picked, mix_u32(picked, t.accent, crate::ui::SELECTED_LIFT)];
+                for c in [t.placeholder, t.label] {
+                    let ink = reading(c, t.text, &fills);
+                    for f in fills {
+                        assert!(contrast(ink, f) >= 4.45, "{at}: dates on {f:06X} {:.2}", contrast(ink, f));
+                    }
+                }
             }
         }
     }

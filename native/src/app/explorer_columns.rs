@@ -802,7 +802,7 @@ impl App {
                 ui::row_line(g, row, ui::R_SMALL, at_cursor);
             }
             let faded = if r.hidden || self.explorer.is_cut(&r.path) { ui::FADED } else { 1.0 };
-            let ink = |c: u32| gfx::rgba(c, faded);
+            let ink = |c: u32| gfx::rgba(if selected && !renaming { ui::picked_ink(c) } else { c }, faded);
             let look = super::explorer_view::row_look(&r, icon_h);
             if r.kind == Kind::Image && !look.is_audio {
                 if !look.is_text {

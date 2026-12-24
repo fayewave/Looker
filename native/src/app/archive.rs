@@ -539,7 +539,7 @@ impl App {
             } else {
                 ui::row_line(g, row_r, ui::R_SMALL, at_cursor);
             }
-            let ink = |c: u32| rgb(c);
+            let ink = |c: u32| rgb(if selected { ui::picked_ink(c) } else { c });
             let fade: f32 = if e.encrypted { 0.45 } else { 1.0 };
             // The picture: its thumbnail, else Windows' icon for the type, a folder's.
             let ib = rect(list.left + 6.0, row_r.top + (rh - geo.icon.1) / 2.0, geo.icon.0, geo.icon.1);

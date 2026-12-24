@@ -1,4 +1,4 @@
-4.0.83.0 2026-12-24
+4.0.84.0 2026-12-24
 - Settings > Appearance has eight new themes, each with its own accent colour: Plum, Ultraviolet, Lagoon and Slate are dark, and Mist, Sage, Lilac and Blossom are light.
 - You can undo a delete with Ctrl+Z, which takes the files back out of the Recycle Bin.
 - The messages that pop up have a new look with an icon, and an Undo button after you delete, copy or move files.

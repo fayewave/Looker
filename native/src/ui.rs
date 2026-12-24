@@ -275,8 +275,8 @@ const TRACK_DARK: f32 = 0.30;
 const TRACK_LIGHT: f32 = 0.32;
 const TRACK_MIDNIGHT: f32 = 0.42;
 /// "On": the accent at this opacity (dark, light).
-const ON_DARK: f32 = 0.40;
-const ON_LIGHT: f32 = 0.20;
+pub const ON_DARK: f32 = 0.40;
+pub const ON_LIGHT: f32 = 0.20;
 /// A disabled control's content, and its fill as a share of the resting one.
 const DISABLED_TEXT: f32 = 0.4;
 const DISABLED_FILL: f32 = 0.6;
@@ -312,7 +312,12 @@ pub fn on_fill(t: &Theme) -> D2D1_COLOR_F {
 
 /// The text and icons on `on_fill`: the accent, lighter on the dark themes, deeper on the light ones.
 pub fn on_ink(t: &Theme) -> D2D1_COLOR_F {
-    if t.dark { mix(t.accent, 0xFFFFFF, 0.6) } else { mix(t.accent, 0x000000, 0.35) }
+    rgb(on_ink_u32(t))
+}
+
+pub fn on_ink_u32(t: &Theme) -> u32 {
+    let (k, to, on) = if t.dark { (0.6, 0xFFFFFF, ON_DARK) } else { (0.35, 0x000000, ON_LIGHT) };
+    theme::reading(theme::mix_u32(t.accent, to, k), to, &[t.popup, t.sidebar, t.content].map(|bg| theme::mix_u32(bg, t.accent, on)))
 }
 
 /// A text box's fill at rest, `hover` 0..1.
@@ -796,8 +801,15 @@ pub fn selected_fill(k: f32, hover: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r: c.r + (h.r - c.r) * l, g: c.g + (h.g - c.g) * l, b: c.b + (h.b - c.b) * l, a: 1.0 }
 }
 
+/// A colour of a row's text as it's drawn on a picked row: the dates and sizes come up until they read there, hovered or
+/// not, with the keyboard or without.
+pub fn picked_ink(c: u32) -> u32 {
+    let (t, picked, idle) = (theme::t(), theme::picked(), theme::unfocused_select());
+    theme::reading(c, t.text, &[picked, idle, theme::mix_u32(picked, t.accent, SELECTED_LIFT), theme::mix_u32(idle, t.accent, SELECTED_LIFT)])
+}
+
 /// How far a picked row under the pointer goes toward the accent.
-const SELECTED_LIFT: f32 = 0.12;
+pub const SELECTED_LIFT: f32 = 0.12;
 
 /// The wash over a pressed row, picked or not.
 pub fn pressed_fill() -> D2D1_COLOR_F {
@@ -1414,9 +1426,8 @@ impl TextField {
         if focused && a != b {
             let (xa, _, _) = g.caret_at(&layout, a);
             let (xb, _, _) = g.caret_at(&layout, b);
-            // The accent itself, see-through enough for the text over it (`accent_fill`, a dim wash,
-            // was hard to see), from just inside the box's edge to just inside the other.
-            g.fill_round(rect(x0 + xa, r.top + 3.0, xb - xa, r.bottom - r.top - 6.0), SELECT_R, rgba(t.accent, if t.dark { 0.75 } else { 0.35 }));
+            // From just inside the box's edge to just inside the other.
+            g.fill_round(rect(x0 + xa, r.top + 3.0, xb - xa, r.bottom - r.top - 6.0), SELECT_R, rgb(theme::select_fill(t)));
         }
         let caret = rect(g.snap(x0 + cx), r.top + 6.0, g.px().max(1.0), r.bottom - r.top - 12.0);
         // The launcher's streak (under the text) and fading caret; a selection shows no caret.
