@@ -203,7 +203,13 @@ impl App {
         let kind = if viewer { CHIPS_VIEWER } else { 0 };
         for (k, side) in sides.into_iter().enumerate() {
             let x = panel.left + PAD + k as f32 * (col + COL_GAP);
-            let (name, of) = if k == 0 { ("Dark", CHIPS_DARK) } else { ("Light", CHIPS_LIGHT) };
+            // Synced, a column picks the theme for that mode of Windows.
+            let (name, of) = match (k, follow) {
+                (0, false) => ("Dark", CHIPS_DARK),
+                (0, true) => ("When Windows is dark", CHIPS_DARK),
+                (_, false) => ("Light", CHIPS_LIGHT),
+                (_, true) => ("When Windows is light", CHIPS_LIGHT),
+            };
             g.text(&wide(name), &g.fonts.overline, rect(x + 8.0, panel.top + PAD, col - 16.0, head - 4.0), rgb(t.label), Align::Left);
             for (n, (i, id)) in side.into_iter().enumerate() {
                 let r = rect(x, panel.top + PAD + head + n as f32 * line, col, line);

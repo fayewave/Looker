@@ -59,6 +59,8 @@ const SEARCHED: [Section; 8] = Section::ALL;
 const SLIDESHOW_STEPS: [u32; 19] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30, 45, 60, 90, 120];
 const WHEEL_STEP: f32 = 160.0;
 const STORE: &str = "ms-windows-store://pdp/?productid=9NV130N4C2GZ";
+/// Support (2026-12-25; an email until 4.0.91.0): the public repo's Issues.
+const ISSUES: &str = "https://github.com/fayewave/Looker/issues";
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Setting {
@@ -193,7 +195,7 @@ pub(super) mod link {
     pub const WELCOME_NEXT: u8 = 15;
     /// Advanced: the welcome set for the next launch, Looker closes and opens again to show it.
     pub const WELCOME_RESTART: u8 = 19;
-    /// About: Support (an email to hello@veil.page) and VEIL's lockup (veil.page).
+    /// About: Support (`ISSUES`) and VEIL's lockup (veil.page).
     pub const SUPPORT: u8 = 17;
     pub const VEIL: u8 = 18;
     /// Video and audio: add or remove the user's libdvdcss (copy-protected DVDs, dvdcss.rs).
@@ -1382,7 +1384,7 @@ impl App {
             }
             link::WELCOME_RESTART => self.restart_looker(),
             link::SUPPORT => {
-                shell_open("mailto:hello@veil.page");
+                shell_open(ISSUES);
             }
             link::VEIL => {
                 shell_open("https://veil.page");
@@ -1938,8 +1940,9 @@ impl App {
             self.page_whats_new(g, rows, view, ABOUT_RELEASES, open);
         }
         rows.heading(g, "Help and links");
-        let r = rows.button_row(g, "Support", "Questions, problems or ideas: email hello@veil.page");
-        self.text_button(g, r, "Email", Hit::PageLink(link::SUPPORT), ui::Kind::Standard, open);
+        rows.keys("help contact feedback bug issues");
+        let r = rows.button_row(g, "Support", "Report a problem or suggest an idea on GitHub");
+        self.text_button(g, r, "Open GitHub", Hit::PageLink(link::SUPPORT), ui::Kind::Standard, open);
         let r = rows.button_row(g, "Microsoft Store", "Rate Looker, or install it on another PC");
         self.text_button(g, r, "Open Store", Hit::PageLink(link::STORE), ui::Kind::Standard, open);
         let r = rows.button_row(g, "Open-source licences", "");
@@ -1950,7 +1953,8 @@ impl App {
         rows.heading(g, "Memory and troubleshooting");
         rows.keys("cache ram");
         self.combo_row(g, rows, "Memory for photos", "Keeps photos you've opened ready, so going back is instant", Setting::Cache, open);
-        let r = rows.button_row(g, "Logs", "Helpful when reporting a problem. For support, email hello@veil.page");
+        rows.keys("problem report support bug");
+        let r = rows.button_row(g, "Logs", "");
         self.text_button(g, r, "Open folder", Hit::PageLink(link::LOGS), ui::Kind::Standard, open);
         // On the next launch (to test a first launch), as on a first one; once set, the button restarts Looker to show it now
         // (`link::WELCOME_RESTART`).
