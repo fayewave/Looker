@@ -150,6 +150,8 @@ pub(super) enum Action {
     DropHere(u8),
     /// The date columns' options: 0 the date, 1 the time, 2 a two-digit year.
     DateOption(u8),
+    /// The Name heading's "Cloud status icons": beside names, where there's no Status column.
+    CloudIcons,
     NewTab,
     CloseTab,
     CloseOtherTabs,
@@ -746,7 +748,7 @@ impl App {
             return;
         }
         // The column header menu's column and date ticks: it stays open, its submenu out (VEIL Transient's).
-        if let (Some((MenuKind::Columns(idx), _)), Action::ColToggle(_) | Action::DateOption(_)) = (&self.menu, action) {
+        if let (Some((MenuKind::Columns(idx), _)), Action::ColToggle(_) | Action::DateOption(_) | Action::CloudIcons) = (&self.menu, action) {
             let idx = *idx;
             self.run_explorer_action(action, MenuKind::Columns(idx));
             if let Some(entries) = self.column_entries(idx) {

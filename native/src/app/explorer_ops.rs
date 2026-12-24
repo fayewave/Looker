@@ -1018,6 +1018,12 @@ impl App {
             item(Action::ColRestore, 0xE7A7, "Restore default columns", None, true),
         ];
         e.push(Entry::Separator);
+        // Name's own: the icons at the end of it, greyed while the Status column has them.
+        if c == ColKind::Name && crate::syncstatus::any() {
+            let col = cols.iter().any(|(s, _)| *s == ColKind::Status);
+            e.push(Entry::Item(MenuItem { icon: None, tint: None, action: Action::CloudIcons, glyph: None, label: "Cloud status icons".into(), accel: None, check: Some(self.settings.cloud_icons && !col), enabled: !col, current: false }));
+            e.push(Entry::Separator);
+        }
         for (name, kinds) in ColKind::GROUPS {
             let mut sub = Vec::new();
             let mut any = false;
@@ -1191,6 +1197,11 @@ impl App {
             (Action::ColumnResetAll, _) => self.column_reset_all(),
             (Action::ColRestore, _) => self.col_restore(),
             (Action::ColToggle(k), _) => self.col_toggle(k),
+            (Action::CloudIcons, _) => {
+                self.settings.cloud_icons = !self.settings.cloud_icons;
+                settings::save(&self.settings);
+                self.invalidate();
+            }
             (Action::Undo, _) => self.explorer_undo(),
             (Action::Redo, _) => self.explorer_redo(),
             (Action::ToggleSubfolders, _) => self.toggle_subfolders(),

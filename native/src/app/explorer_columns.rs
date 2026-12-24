@@ -823,7 +823,7 @@ impl App {
             if r.shell.is_none() && crate::syncstatus::synced(&r.path) {
                 self.explorer.cols.synced.push(r.path.clone());
             }
-            if let Some(s) = super::explorer_view::sync_status(&r) {
+            if let Some(s) = super::explorer_view::sync_status(&r).filter(|_| self.settings.cloud_icons) {
                 let sr = rect(name_right - 14.0, row.top, 14.0, rh);
                 super::explorer_view::draw_sync_status(g, sr, s, faded);
                 if hovered && active {

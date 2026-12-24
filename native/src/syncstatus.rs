@@ -145,6 +145,11 @@ pub fn synced(p: &Path) -> bool {
     with_norm(p, |k| roots(|r| r.iter().any(|root| inside(k, root))))
 }
 
+/// Any app syncs a folder on this PC.
+pub fn any() -> bool {
+    roots(|r| !r.is_empty())
+}
+
 #[derive(Default)]
 struct Shared {
     /// None: asked, and it has none.

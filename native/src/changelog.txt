@@ -1,3 +1,6 @@
+4.0.61.0 2026-12-24
+- Right-click the Name heading to show or hide the cloud status icons beside file names.
+
 4.0.60.0 2026-12-24
 - Various bug fixes.
 

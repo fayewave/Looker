@@ -1625,7 +1625,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
                 }
                 let tx = x + step + icon_w + 14.0;
                 let mut name_right = x + w - 6.0;
-                if let Some(s) = status.filter(|_| !status_col) {
+                if let Some(s) = status.filter(|_| !status_col && self.settings.cloud_icons) {
                     let sr = rect(name_right - 14.0, row.top, 14.0, rh);
                     draw_sync_status(g, sr, s, faded);
                     if hovered {

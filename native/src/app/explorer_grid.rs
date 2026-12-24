@@ -668,7 +668,7 @@ impl App {
             if r.shell.is_none() && crate::syncstatus::synced(&r.path) {
                 synced.push(r.path.clone());
             }
-            let status = sync_status(&r);
+            let status = sync_status(&r).filter(|_| self.settings.cloud_icons);
             // Where the picture and the name go in this view.
             let (ib, name_r, more) = match layout {
                 Layout::Icons(s) => {
