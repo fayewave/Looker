@@ -52,10 +52,10 @@ impl App {
     pub(super) fn page_appearance(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
         const STEPPER: f32 = 144.0 + REVERT_ROOM;
         rows.heading(g, "Theme");
-        self.theme_row(g, rows, false, open);
-        self.theme_row(g, rows, true, open);
         rows.keys("theme dark mode light mode follow system match windows");
         self.switch_setting(g, rows, "Sync with Windows theme", "", Setting::ThemeFollow, self.settings.themes_follow(), open);
+        self.theme_row(g, rows, false, open);
+        self.theme_row(g, rows, true, open);
 
         rows.heading(g, "Size");
         rows.keys("font bigger smaller larger zoom scale");
