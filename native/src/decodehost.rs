@@ -382,7 +382,8 @@ fn run<T>(
             match answer.first() {
                 Some(1) => {
                     busy_touch(id);
-                    if !progress(&answer[1..]) {
+                    // (An empty one only says it's still going: `Beat`.)
+                    if answer.len() > 1 && !progress(&answer[1..]) {
                         if let Some(c) = &cancel {
                             c.set();
                         }
@@ -659,7 +660,11 @@ pub fn archive_add(path: &Path, files: &[PathBuf], dir: &str, progress: &mut dyn
         match run(Kind::Mta, wire::ARC_ADD, &fields, &mut on, true, |b, _| wire::read_added(b)) {
             Ok(r) => return r,
             Err(Fail::NoHost) => {}
-            Err(f) => return Err(failed(path, stamp, &f)),
+            Err(f) => {
+                // The half-written new one it left.
+                let _ = std::fs::remove_file(crate::imaging::archive::unfinished(path));
+                return Err(failed(path, stamp, &f));
+            }
         }
     }
     crate::imaging::archive::add(path, files, dir, progress)
@@ -991,6 +996,48 @@ fn send_progress(fields: impl FnOnce(&mut wire::W)) {
     let _ = wire::write_frame(&mut std::io::stdout().lock(), &w.0);
 }
 
+/// In a host, during an archive job: an empty progress frame every few seconds for as long as the file is being read, so
+/// the watchdog doesn't take a large archive for a hung one. libarchive says nothing while it reads past an entry, and a
+/// solid 7z or a .tar.bz2 has to be unpacked to do it; one that's truly stuck reads nothing.
+struct Beat {
+    stop: std::sync::mpsc::Sender<()>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Beat {
+    fn start() -> Beat {
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let read = || unsafe {
+            let mut c = windows::Win32::System::Threading::IO_COUNTERS::default();
+            let _ = windows::Win32::System::Threading::GetProcessIoCounters(GetCurrentProcess(), &mut c);
+            c.ReadTransferCount
+        };
+        let thread = std::thread::Builder::new()
+            .name("archive-beat".into())
+            .spawn(move || {
+                let mut last = read();
+                while stopped.recv_timeout(Duration::from_secs(4)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                    let now = read();
+                    if now != last {
+                        last = now;
+                        send_progress(|_| {});
+                    }
+                }
+            })
+            .ok();
+        Beat { stop, thread }
+    }
+}
+
+impl Drop for Beat {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 /// `looker.exe --decode-host mta|sta`: runs jobs from stdin until Looker closes it.
 pub fn host_main(sta: bool) {
     use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory2, IWICImagingFactory};
@@ -1040,7 +1087,9 @@ pub fn host_main(sta: bool) {
         }
         JOB_CANCEL.with(|c| c.set(cancel as isize));
         let mut w = wire::W(vec![0]);
+        let beat = matches!(kind, wire::LIST | wire::ARC_EXTRACT | wire::ARC_ADD | wire::ARC_THUMBS | wire::ARC_CAN_ADD).then(Beat::start);
         let ok = run_job(kind, &mut r, &mut w, wic.as_ref(), &mut shared);
+        drop(beat); // (its last frame goes before the answer)
         if cancel != 0 {
             unsafe {
                 let _ = CloseHandle(HANDLE(cancel as _));

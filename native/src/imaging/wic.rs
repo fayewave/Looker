@@ -23,9 +23,10 @@ pub(super) fn orientation_transform(o: u16) -> (WICBitmapTransformOptions, bool)
         2 => (WICBitmapTransformFlipHorizontal, false),
         3 => (WICBitmapTransformRotate180, false),
         4 => (WICBitmapTransformFlipVertical, false),
-        5 => (WICBitmapTransformOptions(WICBitmapTransformRotate90.0 | WICBitmapTransformFlipHorizontal.0), true),
+        // (Mirrored first, then turned.)
+        5 => (WICBitmapTransformOptions(WICBitmapTransformRotate270.0 | WICBitmapTransformFlipHorizontal.0), true),
         6 => (WICBitmapTransformRotate90, true),
-        7 => (WICBitmapTransformOptions(WICBitmapTransformRotate270.0 | WICBitmapTransformFlipHorizontal.0), true),
+        7 => (WICBitmapTransformOptions(WICBitmapTransformRotate90.0 | WICBitmapTransformFlipHorizontal.0), true),
         8 => (WICBitmapTransformRotate270, true),
         _ => (WICBitmapTransformRotate0, false),
     }

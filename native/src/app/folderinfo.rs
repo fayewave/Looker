@@ -47,7 +47,7 @@ pub(super) fn look_into(hwnd: HWND, path: &Path, created: FILETIME) -> Watching 
     let stop = Arc::new(AtomicBool::new(false));
     let raw = hwnd.0 as isize;
     let (f, s, p) = (facts.clone(), stop.clone(), path.to_path_buf());
-    crate::fileops::spawn(hwnd, false, move || {
+    crate::fileops::spawn_reading(hwnd, false, move || {
         use std::os::windows::fs::MetadataExt;
         let put = |change: &dyn Fn(&mut Facts)| change(&mut f.lock().unwrap_or_else(|e| e.into_inner()));
         if let Ok(dir) = std::fs::read_dir(&p) {
@@ -66,7 +66,7 @@ pub(super) fn look_into(hwnd: HWND, path: &Path, created: FILETIME) -> Watching 
         }
         if counting {
             // The counts so far show while the rest is read.
-            crate::fileops::spawn(HWND(raw as _), false, || crate::fileops::Done::FolderFacts);
+            crate::fileops::spawn_reading(HWND(raw as _), false, || crate::fileops::Done::FolderFacts);
             let all = foldersize::tally(&p, &s);
             put(&|f| {
                 f.all = all;
@@ -77,7 +77,7 @@ pub(super) fn look_into(hwnd: HWND, path: &Path, created: FILETIME) -> Watching 
     });
     if counting {
         // Drawn again when it's time to say it's counting, if it still is.
-        crate::fileops::spawn(hwnd, false, || {
+        crate::fileops::spawn_reading(hwnd, false, || {
             std::thread::sleep(PATIENCE);
             crate::fileops::Done::FolderFacts
         });

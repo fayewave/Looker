@@ -870,6 +870,7 @@ impl App {
         std::thread::Builder::new()
             .name("archive-add".into())
             .spawn(move || {
+                let _working = crate::fileops::Working::start();
                 let r = crate::decodehost::archive_add(&path, &paths, &d, &mut |written, name| {
                     if let Ok(mut st) = s.lock() {
                         st.written = written;
@@ -964,6 +965,7 @@ impl App {
         std::thread::Builder::new()
             .name("archive-extract".into())
             .spawn(move || {
+                let _working = crate::fileops::Working::start();
                 let r = crate::decodehost::archive_extract(&path, &d, &strip, pick.as_deref(), &mut |written, name| {
                     if let Ok(mut st) = s.lock() {
                         st.written = written;

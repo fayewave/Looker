@@ -45,7 +45,7 @@ impl App {
             return;
         }
         self.show_toast("Reading the DVD\u{2026}", false);
-        fileops::spawn(self.hwnd, false, move || {
+        fileops::spawn_reading(self.hwnd, false, move || {
             let result = dvd::open(&path).map_err(|e| e.to_string()).and_then(|mut d| {
                 dvd::prepare(&mut d, crate::dvdcss::library())?;
                 Ok(Box::new(d))

@@ -20,6 +20,7 @@
 
 use std::cell::Cell;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicIsize, Ordering};
 
 use super::*;
 use crate::explorer::Place;
@@ -29,6 +30,9 @@ pub(super) const WM_NEW_WINDOW: u32 = WM_APP + 45;
 /// Posted to the other windows after one saved the settings: take the shared ones.
 pub(super) const WM_SETTINGS_SYNC: u32 = WM_APP + 46;
 
+/// Posted to every window when a file's tags changed in one (tags.rs): lists showing them are drawn again.
+pub(crate) const WM_TAGS_CHANGED: u32 = WM_APP + 60;
+
 /// Every open Looker window, as integers.
 static WINDOWS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 /// The ones of them that are Looker View windows, oldest first.
@@ -37,6 +41,9 @@ static VIEWERS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 static RENAMERS: Mutex<Vec<(isize, isize)>> = Mutex::new(Vec::new());
 /// The settings as last saved, for the other windows to take.
 static SAVED: Mutex<Option<Settings>> = Mutex::new(None);
+
+/// The last window once closed, hidden while files are still being changed (`App::finish_first`); 0 for none.
+static LEAVING: AtomicIsize = AtomicIsize::new(0);
 
 thread_local! {
     /// The window whose message is being handled (it saved the settings itself, so it isn't sent them back).
@@ -282,7 +289,8 @@ fn device_from(asker: HWND) -> super::GfxSource {
 /// The Looker View window a file goes to with `viewer_one_window` on: the one in front of the others, or the newest
 /// while none has shown yet.
 fn viewer_to_reuse() -> Option<HWND> {
-    let viewers = VIEWERS.lock().unwrap().clone();
+    let mut viewers = VIEWERS.lock().unwrap().clone();
+    viewers.retain(|&h| h != LEAVING.load(Ordering::Relaxed));
     let mut h = unsafe { GetTopWindow(None) };
     while let Ok(w) = h {
         if viewers.contains(&(w.0 as isize)) && unsafe { IsWindowVisible(w).as_bool() } {
@@ -674,6 +682,35 @@ impl App {
             self.leave_inspector();
         }
         self.new_window_with(Some(place.unwrap_or(Place::Computer)), inspected);
+    }
+
+    /// The last window, closed while files are still being copied, moved or written: it hides now and goes when they're
+    /// done, as the process ends with it. False when it can go at once. (What only reads isn't waited for.)
+    pub(super) fn finish_first(&mut self) -> bool {
+        if count() != 1 || !crate::fileops::working() {
+            return false;
+        }
+        crate::trace::mark("closed: finishing file work first");
+        self.leaving = true;
+        LEAVING.store(self.hwnd.0 as isize, Ordering::Relaxed);
+        self.explorer.shell_windows.clear();
+        self.leave_video();
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+            SetTimer(Some(self.hwnd), super::TIMER_LEAVING, 100, None);
+        }
+        true
+    }
+
+    /// The hidden window looks whether the work is done, and goes.
+    pub(super) fn on_leaving_timer(&mut self) {
+        if crate::fileops::working() {
+            return;
+        }
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), super::TIMER_LEAVING);
+            let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
     }
 
     /// Another window saved the settings: the shared ones are taken, and what they change is put in use here.

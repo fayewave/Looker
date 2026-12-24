@@ -2202,7 +2202,7 @@ impl App {
             Place::Collection(c) => self.explorer.tags.in_collection(*c),
             _ => Vec::new(),
         };
-        self.explorer.tags_listed = self.explorer.tags.version;
+        self.explorer.tags_listed = self.explorer.tags.version();
         let open = if self.explorer.tree_on() && matches!(place, Place::Folder(_)) { self.explorer.open.clone() } else { HashSet::new() };
         let hwnd = self.hwnd.0 as isize;
         std::thread::Builder::new()
@@ -2464,7 +2464,7 @@ impl App {
 
     /// A collection on show lists again when the tags change.
     pub(super) fn explorer_tags_changed(&mut self) {
-        if matches!(self.explorer.place, Some(Place::Collection(_))) && self.explorer.tags_listed != self.explorer.tags.version {
+        if matches!(self.explorer.place, Some(Place::Collection(_))) && self.explorer.tags_listed != self.explorer.tags.version() {
             if let Some(p) = self.explorer.place.clone() {
                 self.explorer_list(p, true);
             }
@@ -2737,7 +2737,7 @@ impl App {
     pub(super) fn explorer_sign_in(&mut self) {
         let Some(share) = self.explorer.folder().as_deref().and_then(explorer::share_root) else { return };
         let owner = self.hwnd.0 as isize;
-        crate::fileops::spawn(self.hwnd, true, move || crate::fileops::Done::SignedIn(explorer::sign_in(owner, &share)));
+        crate::fileops::spawn_reading(self.hwnd, true, move || crate::fileops::Done::SignedIn(explorer::sign_in(owner, &share)));
     }
 
     pub(super) fn on_signed_in(&mut self, r: Result<bool, String>) {
@@ -2822,7 +2822,7 @@ impl App {
         let Some(dir) = self.explorer.device_open.as_ref().and_then(|(f, _)| f.parent().map(Path::to_path_buf)) else { return };
         let parsing = r.path.to_string_lossy().into_owned();
         let _ = std::thread::Builder::new().name("device-prefetch".into()).spawn(move || {
-            let _ = crate::shellplace::fetch(&parsing, &r.name, &dir);
+            let _ = crate::shellplace::fetch(&parsing, &r.name, &dir, r.stamp, r.size);
         });
     }
 
@@ -3144,12 +3144,13 @@ impl App {
                 h.finish()
             }));
             let name = r.name.clone();
+            let (stamp, size) = (r.stamp, r.size);
             let cached = dir.join(&name).exists();
             if !cached {
                 self.show_tab_toast(format!("Copying {name} from the device\u{2026}"), false);
             }
-            crate::fileops::spawn(self.hwnd, false, move || {
-                crate::fileops::Done::Fetched(crate::shellplace::fetch(&parsing, &name, &dir).map(|p| (PathBuf::from(parsing), p)))
+            crate::fileops::spawn_reading(self.hwnd, false, move || {
+                crate::fileops::Done::Fetched(crate::shellplace::fetch(&parsing, &name, &dir, stamp, size).map(|p| (PathBuf::from(parsing), p)))
             });
             self.invalidate();
             return;
@@ -4195,7 +4196,7 @@ impl App {
             use std::hash::{Hash, Hasher};
             let s = &self.settings;
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (self.explorer.side_gen, self.explorer.net_searching, self.explorer.tags.version).hash(&mut h);
+            (self.explorer.side_gen, self.explorer.net_searching, self.explorer.tags.version()).hash(&mut h);
             (&s.sidebar_order, &s.tag_orders, &s.sidebar_hidden, &s.sidebar_added, s.history_len).hash(&mut h);
             // Their bytes (a Path hashes component by component, a few times slower).
             for p in [&s.bookmarks, &s.visited] {
@@ -4368,7 +4369,7 @@ impl App {
     /// sleeping disk or a server can take seconds to say. Once per change to the tags, and again after F5 or a drive
     /// coming or going.
     fn read_tagged(&mut self) {
-        let version = self.explorer.tags.version;
+        let version = self.explorer.tags.version();
         if self.explorer.tagged_read == Some(version) {
             return;
         }
@@ -4378,7 +4379,7 @@ impl App {
             self.explorer.tagged_folders.clear();
             return;
         }
-        crate::fileops::spawn(self.hwnd, false, move || crate::fileops::Done::TaggedFolders(paths.into_iter().filter(|p| p.is_dir()).map(|p| explorer::norm(&p)).collect()));
+        crate::fileops::spawn_reading(self.hwnd, false, move || crate::fileops::Done::TaggedFolders(paths.into_iter().filter(|p| p.is_dir()).map(|p| explorer::norm(&p)).collect()));
     }
 
     pub(super) fn on_tagged_folders(&mut self, folders: HashSet<String>) {
@@ -5800,7 +5801,7 @@ impl App {
     /// The Bookmarks heading's import: Quick access is read on a thread of its own (the shell), then
     /// `on_quick_access` adds what's new.
     pub(super) fn import_quick_access(&mut self) {
-        crate::fileops::spawn(self.hwnd, true, || crate::fileops::Done::QuickAccess(crate::shellplace::quick_access_pins()));
+        crate::fileops::spawn_reading(self.hwnd, true, || crate::fileops::Done::QuickAccess(crate::shellplace::quick_access_pins()));
     }
 
     /// Quick access's pins added at the end of the bookmarks, once each; the sidebar's Places (Desktop, Downloads...)

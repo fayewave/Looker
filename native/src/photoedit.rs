@@ -434,7 +434,7 @@ fn err(e: windows::core::Error) -> String {
 }
 
 /// What's kept from the original's metadata (its orientation isn't: the pixels are upright now).
-const KEPT: [&str; 20] = [
+const KEPT: [&str; 36] = [
     "System.Photo.DateTaken",
     "System.Photo.CameraManufacturer",
     "System.Photo.CameraModel",
@@ -455,6 +455,23 @@ const KEPT: [&str; 20] = [
     "System.Author",
     "System.Copyright",
     "System.ApplicationName",
+    // Where it was taken, as the numbers in the file (Windows works out System.GPS.Latitude itself).
+    "System.GPS.LatitudeNumerator",
+    "System.GPS.LatitudeDenominator",
+    "System.GPS.LatitudeRef",
+    "System.GPS.LongitudeNumerator",
+    "System.GPS.LongitudeDenominator",
+    "System.GPS.LongitudeRef",
+    "System.GPS.AltitudeNumerator",
+    "System.GPS.AltitudeDenominator",
+    "System.GPS.AltitudeRef",
+    "System.GPS.ImgDirectionNumerator",
+    "System.GPS.ImgDirectionDenominator",
+    "System.GPS.ImgDirectionRef",
+    "System.GPS.SpeedNumerator",
+    "System.GPS.SpeedDenominator",
+    "System.GPS.SpeedRef",
+    "System.GPS.MapDatum",
 ];
 
 /// Decodes `path` at full size, applies `p`, and writes the result: to a copy beside it (`copy`), or over it,
@@ -510,11 +527,32 @@ pub fn save(path: &Path, p: &Params, copy: bool, owner: isize) -> Result<PathBuf
             if !recycled {
                 return Err("couldn't move the original to the Recycle Bin".into());
             }
-            std::fs::rename(&temp, &out).map_err(|e| e.to_string())
+            into_place(&temp, &out)
         }
     })();
     let _ = std::fs::remove_file(&temp);
     r.map(|()| out)
+}
+
+/// The edited photo to its name, waiting a moment for whatever holds it (Defender, a sync app). The original is in the
+/// Recycle Bin by now, so when it can't have the name it's kept under a free one, which the error says.
+fn into_place(temp: &Path, out: &Path) -> Result<(), String> {
+    let mut tries = 0;
+    let e = loop {
+        match std::fs::rename(temp, out) {
+            Ok(()) => return Ok(()),
+            Err(e) if tries < 40 && matches!(e.raw_os_error(), Some(5 | 32)) => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => break e,
+        }
+    };
+    let kept = crate::explorer::free_name(out.parent().unwrap_or(Path::new("")), &crate::explorer::folder_name(out));
+    match std::fs::rename(temp, &kept).or_else(|_| std::fs::copy(temp, &kept).map(|_| ())) {
+        Ok(()) => Err(format!("{e}. The edited photo is in {}", crate::explorer::folder_name(&kept))),
+        Err(_) => Err(e.to_string()),
+    }
 }
 
 /// Whether the file written to `path` can carry an ICC profile (`embed_icc`): JPEG and PNG.
@@ -673,7 +711,7 @@ pub(crate) fn encode(original: &Path, dst_path: &Path, encoder_id: windows::core
 }
 
 /// Carries the original's date taken, camera, exposure and words over, each as far as the new format takes it.
-fn copy_metadata(original: &Path, encoder: &BitmapEncoder) {
+pub(crate) fn copy_metadata(original: &Path, encoder: &BitmapEncoder) {
     let r = (|| -> Result<(), String> {
         let src = crate::fileops::open_stream(original, FileAccessMode::Read)?;
         let decoder = BitmapDecoder::CreateAsync(&src).and_then(|op| op.join()).map_err(err)?;
@@ -959,5 +997,47 @@ mod tests {
         }
         assert_eq!(kinds, ["IHDR", "iCCP", "IDAT", "IEND"]);
         assert!(embed_icc(b"GIF89a", &icc).is_none());
+    }
+
+    /// The original is in the Recycle Bin by now: the edited photo must get its name, or be kept under another.
+    #[test]
+    fn a_held_photo_is_never_lost() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("looker-edit-place-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (temp, out) = (dir.join(".a.jpg.looker.tmp"), dir.join("a.jpg"));
+        // A scanner holds the new file for a moment.
+        std::fs::write(&temp, b"edited").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&temp).unwrap();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(held);
+        });
+        let r = into_place(&temp, &out);
+        t.join().unwrap();
+        assert_eq!(r, Ok(()));
+        assert_eq!(std::fs::read(&out).unwrap(), b"edited");
+        // Something else has the name for good: the photo stays, and the error says where.
+        std::fs::write(&temp, b"edited again").unwrap();
+        let _held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&out).unwrap();
+        let e = into_place(&temp, &out).unwrap_err();
+        assert!(!temp.exists());
+        let kept = dir.join("a (2).jpg");
+        assert_eq!(std::fs::read(&kept).unwrap(), b"edited again");
+        assert!(e.contains("a (2).jpg"), "{e}");
+    }
+
+    #[test]
+    fn an_edited_photo_keeps_where_it_was_taken() {
+        let dir = std::env::temp_dir().join(format!("looker-edit-gps-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("p.jpg");
+        crate::fileops::tests::tagged_jpeg(&photo, 6);
+        let out = save(&photo, &Params { ev: 0.5, ..Params::default() }, true, 0).unwrap();
+        let (was, now) = (crate::metadata::read(&photo).unwrap(), crate::metadata::read(&out).unwrap());
+        assert!(was.latitude.is_some() && was.altitude.is_some());
+        let near = |a: Option<f64>, b: Option<f64>| (a.unwrap() - b.unwrap()).abs() < 1e-6;
+        assert!(near(now.latitude, was.latitude) && near(now.longitude, was.longitude), "{now:?}");
+        assert_eq!((now.altitude, now.taken, now.make), (was.altitude, was.taken, was.make));
     }
 }

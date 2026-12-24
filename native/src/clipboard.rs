@@ -158,6 +158,17 @@ pub fn set_shell_items(paths: &[std::path::PathBuf]) -> Option<u32> {
     }
 }
 
+/// Whether the ID list at `at` (items, each with its size in front, up to one of size 0) ends within `b`.
+fn whole_idlist(b: &[u8], mut at: usize) -> bool {
+    loop {
+        match b.get(at..).and_then(|r| r.get(..2)) {
+            Some(&[0, 0]) => return true,
+            Some(&[l, h]) if u16::from_le_bytes([l, h]) >= 2 => at += u16::from_le_bytes([l, h]) as usize,
+            _ => return false,
+        }
+    }
+}
+
 /// The items in a Shell IDList Array (`CIDA`: a folder's ID list, then each item's relative to it), each as the
 /// shell's name for it: a file's path, or a phone's item's parsing name.
 unsafe fn idlist_paths(mem: HGLOBAL) -> Vec<std::path::PathBuf> {
@@ -169,11 +180,17 @@ unsafe fn idlist_paths(mem: HGLOBAL) -> Vec<std::path::PathBuf> {
         if p.is_null() {
             return out;
         }
-        let n = (p as *const u32).read_unaligned() as usize;
-        let offset = |i: usize| (p.add(4 + 4 * i) as *const u32).read_unaligned() as usize;
-        let folder = p.add(offset(0)) as *const ITEMIDLIST;
-        for i in 1..=n.min(100_000) {
-            let item = p.add(offset(i)) as *const ITEMIDLIST;
+        // Another app wrote it: nothing it says is read past the end of what it gave.
+        let b = std::slice::from_raw_parts(p, GlobalSize(mem));
+        let word = |at: usize| b.get(at..at + 4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]) as usize);
+        let list = |i: usize| word(4 + 4 * i).filter(|&at| whole_idlist(b, at)).map(|at| p.add(at) as *const ITEMIDLIST);
+        let n = word(0).unwrap_or(0).min(100_000);
+        let Some(folder) = list(0) else {
+            let _ = GlobalUnlock(mem);
+            return out;
+        };
+        for i in 1..=n {
+            let Some(item) = list(i) else { continue };
             let full = ILCombine(Some(folder), Some(item));
             if full.is_null() {
                 continue;
@@ -341,5 +358,24 @@ mod tests {
         let d = hdrop(Path::new("C:\\a.jpg"));
         assert_eq!(u32::from_le_bytes(d[0..4].try_into().unwrap()), size_of::<DROPFILES>() as u32);
         assert!(d.ends_with(&[0, 0, 0, 0]));
+    }
+
+    /// Another app's clipboard data that says more than it holds isn't read past its end.
+    #[test]
+    fn bad_id_lists_are_left_out() {
+        use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc};
+        let mem = |b: &[u8]| unsafe {
+            let h = GlobalAlloc(GMEM_MOVEABLE, b.len()).unwrap();
+            std::ptr::copy_nonoverlapping(b.as_ptr(), GlobalLock(h) as *mut u8, b.len());
+            let _ = GlobalUnlock(h);
+            h
+        };
+        let words = |w: &[u32]| w.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+        unsafe {
+            assert!(idlist_paths(mem(&words(&[1, 0x4000_0000, 0x5000_0000]))).is_empty());
+            assert!(idlist_paths(mem(&words(&[50_000, 8, 8]))).is_empty());
+            // An item that runs past the end.
+            assert!(idlist_paths(mem(&words(&[1, 12, 14, 0xFFF0_0000]))).is_empty());
+        }
     }
 }

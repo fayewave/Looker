@@ -165,7 +165,7 @@ impl App {
         // A video: the picture on screen, full size, decoded again from the file at that time;
         // its first picture if that fails.
         if let Some((video, at)) = self.video_copy_spot() {
-            fileops::spawn(self.hwnd, false, move || {
+            fileops::spawn_reading(self.hwnd, false, move || {
                 let image = crate::imaging::video::Decoder::picture_at(&path, video, at)
                     .map_err(|e| crate::trace::mark(format!("video frame copy failed: {e}")))
                     .ok()
@@ -176,7 +176,7 @@ impl App {
             return;
         }
         let page = self.pdf_page_of_current();
-        fileops::spawn(self.hwnd, false, move || {
+        fileops::spawn_reading(self.hwnd, false, move || {
             let image = fileops::full_image(&path, page);
             Done::Copied { path, image }
         });

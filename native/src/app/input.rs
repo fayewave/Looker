@@ -1919,6 +1919,7 @@ impl App {
                 WM_TIMER => {
                     match wp.0 {
                         TIMER_UPGRADE => self.upgrade(),
+                        TIMER_LEAVING => self.on_leaving_timer(),
                         clean::TIMER_CLEAN => self.on_clean_timer(),
                         TIMER_CARET => self.blink_caret(),
                         TIMER_POLL => self.invalidate(),
@@ -2190,7 +2191,7 @@ impl App {
                     // 2: a new window opens, so the launch shouldn't bring this one forward (instance.rs). A file opens
                     // in a viewer window of its own; a folder too when this is a viewer window.
                     let window = matches!(launch, crate::instance::Launch::Explorer | crate::instance::Launch::File(_))
-                        || (self.view_only && matches!(launch, crate::instance::Launch::Folder(_)));
+                        || ((self.view_only || self.leaving) && matches!(launch, crate::instance::Launch::Folder(_)));
                     // Opened once the sender has its answer: inside its SendMessage every outgoing COM call fails
                     // (RPC_E_CANTCALLOUT_ININPUTSYNCCALL), so the folder went unregistered in the shell's window list
                     // and the next "Show in folder" there relaunched it and hung its caller 20 s (shellwindow.rs).
@@ -2212,6 +2213,10 @@ impl App {
                         SetTimer(Some(self.hwnd), explorer::TIMER_SHELL_AGAIN, 400, None);
                         SetTimer(Some(self.hwnd), explorer::TIMER_SHELL_AGAIN_2, 1500, None);
                     }
+                    Some(LRESULT(0))
+                }
+                multi::WM_TAGS_CHANGED => {
+                    self.explorer_tags_changed();
                     Some(LRESULT(0))
                 }
                 crate::doctext::WM_DOC_TEXT => {
@@ -2465,6 +2470,8 @@ impl App {
                     self.rename_window_closing();
                     None
                 }
+                // Closed already, and hidden until the file work is done.
+                WM_CLOSE if self.leaving => crate::fileops::working().then_some(LRESULT(0)),
                 WM_CLOSE => {
                     if self.ask_info_close() {
                         return Some(LRESULT(0));
@@ -2475,7 +2482,7 @@ impl App {
                     self.stop_extract_for_close();
                     self.stop_paste_for_close();
                     self.save_placement();
-                    None
+                    self.finish_first().then_some(LRESULT(0))
                 }
                 // Windows is shutting down or signing out: the process may end without another message, so the
                 // settings writer finishes now.

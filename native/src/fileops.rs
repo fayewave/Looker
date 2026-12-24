@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use windows::Foundation::{PropertyType, PropertyValue};
 use windows::Graphics::Imaging::{
-    BitmapAlphaMode, BitmapDecoder, BitmapEncoder, BitmapPixelFormat, BitmapPropertySet, BitmapRotation, BitmapTypedValue,
+    BitmapAlphaMode, BitmapDecoder, BitmapEncoder, BitmapFlip, BitmapPixelFormat, BitmapPropertySet, BitmapRotation, BitmapTypedValue,
 };
 use windows::Storage::FileAccessMode;
 use windows::Storage::Streams::FileRandomAccessStream;
@@ -98,9 +98,41 @@ pub enum Done {
     EditsPasted(crate::app::PasteResult),
 }
 
+static WORKING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Held while a thread changes files: Looker's process stays until all are gone (`App::finish_first`).
+pub struct Working(());
+
+impl Working {
+    pub fn start() -> Working {
+        WORKING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Working(())
+    }
+}
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        WORKING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Whether any thread is changing files.
+pub fn working() -> bool {
+    WORKING.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
+
 /// Runs `job` on a new thread with COM initialised and posts its result to `hwnd`. `sta` for shell work
-/// that may show UI (recycling a file that can't go to the Recycle Bin asks first).
+/// that may show UI (recycling a file that can't go to the Recycle Bin asks first). Looker doesn't end before it has.
 pub fn spawn(hwnd: HWND, sta: bool, job: impl FnOnce() -> Done + Send + 'static) {
+    start(hwnd, sta, Some(Working::start()), job);
+}
+
+/// `spawn` for a job that only reads: closing Looker doesn't wait for it.
+pub fn spawn_reading(hwnd: HWND, sta: bool, job: impl FnOnce() -> Done + Send + 'static) {
+    start(hwnd, sta, None, job);
+}
+
+fn start(hwnd: HWND, sta: bool, working: Option<Working>, job: impl FnOnce() -> Done + Send + 'static) {
     let hwnd = hwnd.0 as isize;
     std::thread::Builder::new()
         .name("file-op".into())
@@ -114,6 +146,7 @@ pub fn spawn(hwnd: HWND, sta: bool, job: impl FnOnce() -> Done + Send + 'static)
                     drop(Box::from_raw(ptr));
                 }
             }
+            drop(working);
         })
         .ok();
 }
@@ -748,8 +781,8 @@ fn encoder_for(path: &Path) -> Option<windows::core::GUID> {
 
 /// Rotates the file by `degrees` clockwise (a multiple of 90) for the encodable formats (JPEG, PNG, TIFF,
 /// BMP). An upright file (no EXIF orientation) is transcoded, which keeps all its metadata; an EXIF-oriented
-/// one has its orientation plus the turn baked into fresh pixels (the tag would otherwise compose with the
-/// turn). Writes a sibling temp file and swaps it in, then bumps the write time so the cache key changes.
+/// one has its orientation and the turn put into the pixels and its tag set upright (the tag would otherwise
+/// compose with the turn), the rest of its metadata kept too. Writes a sibling temp file and swaps it in, then bumps the write time so the cache key changes.
 pub fn rotate(path: &Path, degrees: i32) -> Result<(), String> {
     let delta = degrees.rem_euclid(360);
     if delta == 0 {
@@ -761,9 +794,11 @@ pub fn rotate(path: &Path, degrees: i32) -> Result<(), String> {
     let f = wic().ok_or("WIC unavailable")?;
     let orientation = imaging::wic::orientation(&f, path);
     let result = (|| {
+        let r = transcode_rotate(path, &temp, delta, orientation);
         if orientation == 1 {
-            transcode_rotate(path, &temp, delta)?;
-        } else {
+            r?;
+        } else if let Err(e) = r {
+            crate::trace::mark(format!("rotate: transcoding failed ({e}), writing the pixels anew"));
             bake_rotate(&f, path, &temp, encoder, delta)?;
         }
         replace_file(&temp, path)
@@ -791,14 +826,37 @@ pub(crate) fn open_stream(path: &Path, mode: FileAccessMode) -> Result<windows::
     FileRandomAccessStream::OpenAsync(&HSTRING::from(absolute.as_os_str()), mode).and_then(|op| op.join()).map_err(err)
 }
 
-fn transcode_rotate(path: &Path, temp: &Path, delta: i32) -> Result<(), String> {
+/// The file transcoded with the turn and what its EXIF `orientation` asks for in the pixels: all its metadata is copied,
+/// and an orientation other than upright is set to upright.
+fn transcode_rotate(path: &Path, temp: &Path, delta: i32, orientation: u16) -> Result<(), String> {
     std::fs::File::create(temp).map_err(|e| e.to_string())?;
     let src = open_stream(path, FileAccessMode::Read)?;
     let dst = open_stream(temp, FileAccessMode::ReadWrite)?;
     let decoder = BitmapDecoder::CreateAsync(&src).and_then(|op| op.join()).map_err(err)?;
     // Transcoding copies all metadata; the transform rotates the raster.
     let encoder = BitmapEncoder::CreateForTranscodingAsync(&dst, &decoder).and_then(|op| op.join()).map_err(err)?;
-    encoder.BitmapTransform().and_then(|t| t.SetRotation(rotation(delta))).map_err(err)?;
+    // Mirrored first, then turned (the transform's order).
+    let (mirrored, turn) = match orientation {
+        2 => (true, 0),
+        3 => (false, 180),
+        4 => (true, 180),
+        5 => (true, 270),
+        6 => (false, 90),
+        7 => (true, 90),
+        8 => (false, 270),
+        _ => (false, 0),
+    };
+    let t = encoder.BitmapTransform().map_err(err)?;
+    if mirrored {
+        t.SetFlip(BitmapFlip::Horizontal).map_err(err)?;
+    }
+    t.SetRotation(rotation((delta + turn) % 360)).map_err(err)?;
+    if orientation != 1 {
+        let set = BitmapPropertySet::new().map_err(err)?;
+        let upright = BitmapTypedValue::Create(&PropertyValue::CreateUInt16(1).map_err(err)?, PropertyType::UInt16).map_err(err)?;
+        set.Insert(&HSTRING::from("System.Photo.Orientation"), &upright).map_err(err)?;
+        encoder.BitmapProperties().map_err(err)?.SetPropertiesAsync(&set).and_then(|op| op.join()).map_err(err)?;
+    }
     encoder.FlushAsync().and_then(|op| op.join()).map_err(err)?;
     Ok(())
 }
@@ -821,6 +879,7 @@ fn bake_rotate(f: &IWICImagingFactory, path: &Path, temp: &Path, encoder_id: win
     encoder
         .SetPixelData(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Premultiplied, nw, nh, 96.0, 96.0, &pixels)
         .map_err(err)?;
+    crate::photoedit::copy_metadata(path, &encoder);
     encoder.FlushAsync().and_then(|op| op.join()).map_err(err)?;
     Ok(())
 }
@@ -1001,7 +1060,7 @@ pub fn set_wallpaper(path: &Path, page: usize) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     // 3 x 2 image, one byte per pixel tagged in channel 0: 1 2 3 / 4 5 6
@@ -1272,5 +1331,129 @@ mod tests {
         assert_eq!(again.pairs.len(), 2, "{:?}", again.failed);
         assert!(dest.join("a.txt").exists() && dest.join("F").join("x.txt").exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A 64 x 32 JPEG, a colour in each corner, with a camera, a date, a place and EXIF orientation `o`.
+    pub(crate) fn tagged_jpeg(path: &Path, o: u16) {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let (w, h) = (64u32, 32u32);
+        let mut px = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                px.extend_from_slice(match (x < w / 2, y < h / 2) {
+                    (true, true) => &[0, 0, 220, 255],
+                    (false, true) => &[0, 220, 0, 255],
+                    (true, false) => &[220, 0, 0, 255],
+                    (false, false) => &[230, 230, 230, 255],
+                });
+            }
+        }
+        std::fs::File::create(path).unwrap();
+        {
+            let dst = open_stream(path, FileAccessMode::ReadWrite).unwrap();
+            let e = BitmapEncoder::CreateAsync(BitmapEncoder::JpegEncoderId().unwrap(), &dst).unwrap().join().unwrap();
+            e.SetPixelData(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Ignore, w, h, 96.0, 96.0, &px).unwrap();
+            e.FlushAsync().unwrap().join().unwrap();
+        }
+        // The EXIF block: IFD0 at 8 (4 entries), EXIF at 62 (1), GPS at 80 (6), then the values.
+        let mut t: Vec<u8> = b"II*\0\x08\0\0\0".to_vec();
+        let entry = |t: &mut Vec<u8>, tag: u16, kind: u16, n: u32, v: [u8; 4]| {
+            t.extend(tag.to_le_bytes());
+            t.extend(kind.to_le_bytes());
+            t.extend(n.to_le_bytes());
+            t.extend(v);
+        };
+        let at = |v: u32| v.to_le_bytes();
+        t.extend(4u16.to_le_bytes());
+        entry(&mut t, 0x010F, 2, 6, at(158));
+        entry(&mut t, 0x0112, 3, 1, at(o as u32));
+        entry(&mut t, 0x8769, 4, 1, at(62));
+        entry(&mut t, 0x8825, 4, 1, at(80));
+        t.extend([0; 4]);
+        t.extend(1u16.to_le_bytes());
+        entry(&mut t, 0x9003, 2, 20, at(164));
+        t.extend([0; 4]);
+        t.extend(6u16.to_le_bytes());
+        entry(&mut t, 1, 2, 2, *b"N\0\0\0");
+        entry(&mut t, 2, 5, 3, at(184));
+        entry(&mut t, 3, 2, 2, *b"W\0\0\0");
+        entry(&mut t, 4, 5, 3, at(208));
+        entry(&mut t, 5, 1, 1, at(0));
+        entry(&mut t, 6, 5, 1, at(232));
+        t.extend([0; 4]);
+        assert_eq!(t.len(), 158);
+        t.extend(b"Apple\0");
+        t.extend(b"2024:05:06 07:08:09\0");
+        for (n, d) in [(51u32, 1u32), (30, 1), (252, 100), (0, 1), (7, 1), (2856, 100), (355, 10)] {
+            t.extend(n.to_le_bytes());
+            t.extend(d.to_le_bytes());
+        }
+        let mut file = std::fs::read(path).unwrap();
+        let mut seg = vec![0xFF, 0xE1];
+        seg.extend(((t.len() + 8) as u16).to_be_bytes());
+        seg.extend(b"Exif\0\0");
+        seg.extend(t);
+        file.splice(2..2, seg);
+        std::fs::write(path, file).unwrap();
+    }
+
+    /// Turning a photo with an EXIF orientation: every orientation turns the right way, and the camera, date and place
+    /// stay.
+    #[test]
+    fn turning_a_photo_keeps_its_details() {
+        // (Not `scratch`: its apartment never finishes WinRT's calls.)
+        let dir = std::env::temp_dir().join(format!("looker-turn-exif-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("p.jpg");
+        for o in 1..=8 {
+            for degrees in [90, 180, 270] {
+                tagged_jpeg(&photo, o);
+                let f = wic().unwrap();
+                assert_eq!(imaging::wic::orientation(&f, &photo), o);
+                let shown = |f: &IWICImagingFactory| imaging::wic::decode(f, imaging::wic::Source::File(&photo), 0, 0).unwrap();
+                let was = shown(&f);
+                let (want, w, h) = rotate_bgra(&was.frames[0].pixels, was.width, was.height, degrees);
+                let words = crate::metadata::read(&photo).unwrap();
+                rotate(&photo, degrees).unwrap();
+                let now = shown(&f);
+                assert_eq!((now.width, now.height), (w, h), "{o} {degrees}");
+                let far = want.iter().zip(&now.frames[0].pixels).filter(|(a, b)| a.abs_diff(**b) > 60).count();
+                assert!(far * 20 < want.len(), "orientation {o} turned {degrees}: {far} values differ");
+                let n = crate::metadata::read(&photo).expect("its EXIF is gone");
+                assert_eq!((n.latitude, n.longitude, n.altitude, n.taken, n.make), (words.latitude, words.longitude, words.altitude, words.taken, words.make), "orientation {o}");
+            }
+        }
+    }
+
+    /// Each EXIF orientation as the standard defines it: which stored corner (0 top left, 1 top right, 2 bottom left,
+    /// 3 bottom right) shows top left, top right, bottom left and bottom right.
+    #[test]
+    fn every_orientation_shows_the_right_way_up() {
+        let dir = std::env::temp_dir().join(format!("looker-orient-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("p.jpg");
+        let want = [[0, 1, 2, 3], [1, 0, 3, 2], [3, 2, 1, 0], [2, 3, 0, 1], [0, 2, 1, 3], [2, 0, 3, 1], [3, 1, 2, 0], [1, 3, 0, 2]];
+        let mut wrong = Vec::new();
+        for (i, want) in want.iter().enumerate() {
+            tagged_jpeg(&photo, i as u16 + 1);
+            let d = imaging::wic::decode(&wic().unwrap(), imaging::wic::Source::File(&photo), 0, 0).unwrap();
+            let (w, h) = (d.width as usize, d.height as usize);
+            let corner = |x: usize, y: usize| {
+                let p = &d.frames[0].pixels[(y * w + x) * 4..];
+                match (p[0] > 128, p[1] > 128, p[2] > 128) {
+                    (true, true, true) => 3,
+                    (false, false, true) => 0,
+                    (false, true, false) => 1,
+                    _ => 2,
+                }
+            };
+            let got = [corner(4, 4), corner(w - 5, 4), corner(4, h - 5), corner(w - 5, h - 5)];
+            if got != *want {
+                wrong.push((i + 1, got));
+            }
+        }
+        assert!(wrong.is_empty(), "wrong: {wrong:?}");
     }
 }

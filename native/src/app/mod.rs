@@ -160,6 +160,8 @@ const WM_GPU_READY: u32 = WM_APP + 3;
 /// A hand-over from another launch (boxed `instance::Launch`), posted to itself out of the sender's WM_COPYDATA.
 const WM_ACTIVATED: u32 = WM_APP + 52;
 const TIMER_UPGRADE: usize = 1;
+/// A closed window, hidden, looks whether the files being changed are done (multi.rs `finish_first`).
+const TIMER_LEAVING: usize = 58;
 const TIMER_TRACE: usize = 2;
 const TIMER_TOOLTIP: usize = 5;
 const TIMER_TOAST: usize = 6;
@@ -1075,6 +1077,8 @@ pub struct App {
     batch: Option<batchrename::BatchRename>,
     /// This is a batch rename window: the explorer window whose picked items it renames.
     rename_owner: Option<HWND>,
+    /// Closed, the last window, and hidden until the files being changed are done (multi.rs `finish_first`).
+    leaving: bool,
     /// An explorer window with a batch rename window: what its picked items were when last sent there.
     rename_sent: u64,
     /// A preset's row held in a preset page's sidebar, maybe being dragged to another place (`presets.rs`).
@@ -1653,7 +1657,7 @@ impl App {
         let path = match launch {
             crate::instance::Launch::File(p) => p,
             // A viewer window has no tabs to put it in: an explorer window of its own.
-            crate::instance::Launch::Folder(f) if self.view_only => return self.new_window(Some(crate::explorer::Place::Folder(f))),
+            crate::instance::Launch::Folder(f) if self.view_only || self.leaving => return self.new_window(Some(crate::explorer::Place::Folder(f))),
             crate::instance::Launch::Folder(f) => return self.open_as_explorer(Some(f), true),
             // Win+E, or Looker started again with nothing to open: a new window, as Explorer (multi.rs).
             crate::instance::Launch::Explorer => return self.new_window(Some(crate::explorer::Place::Computer)),
@@ -2346,6 +2350,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             extracting: None,
             batch: None,
             rename_owner,
+            leaving: false,
             rename_sent: 0,
             preset_drag: None,
             palette: None,

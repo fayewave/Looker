@@ -109,17 +109,17 @@ struct Shared {
 }
 
 /// Starts search `serial` for `query` under each of `roots`; batches go to `hwnd` as `WM_SEARCH`. Looker's own index
-/// answers at once when it's built (`index.rs`, started now if it isn't); the walk otherwise.
+/// answers at once when it's built (`index.rs`, started now if it isn't); the drives it doesn't cover are walked.
 pub fn start(hwnd: HWND, serial: u64, roots: Vec<PathBuf>, query: Query) {
     CURRENT.store(serial, Ordering::Relaxed);
     let hwnd_raw = hwnd.0 as isize;
     let _ = std::thread::Builder::new().name("search-start".into()).spawn(move || {
         crate::index::ensure_started();
-        let answer = crate::index::search(&roots, &query).map(|r| (r, Source::Index));
-        if let Some((rows, source)) = answer {
+        if let Some((rows, left)) = crate::index::search(&roots, &query) {
+            let found = rows.len();
+            let done = left.is_empty() || found >= CAP;
             if CURRENT.load(Ordering::Relaxed) == serial {
-                let capped = rows.len() >= CAP;
-                let b = Batch { serial, rows, scanned: 0, done: true, capped, source };
+                let b = Batch { serial, rows, scanned: 0, done, capped: found >= CAP, source: Source::Index };
                 let ptr = Box::into_raw(Box::new(b));
                 unsafe {
                     if PostMessageW(Some(HWND(hwnd_raw as _)), WM_SEARCH, WPARAM(0), LPARAM(ptr as isize)).is_err() {
@@ -127,20 +127,23 @@ pub fn start(hwnd: HWND, serial: u64, roots: Vec<PathBuf>, query: Query) {
                     }
                 }
             }
+            if !done {
+                walk_all(HWND(hwnd_raw as _), serial, left, query, found);
+            }
             return;
         }
-        walk_all(HWND(hwnd_raw as _), serial, roots, query);
+        walk_all(HWND(hwnd_raw as _), serial, roots, query, 0);
     });
 }
 
-/// The plain walk (no index yet).
-fn walk_all(hwnd: HWND, serial: u64, roots: Vec<PathBuf>, query: Query) {
+/// The plain walk (no index, or none yet), `found` matches being listed already.
+fn walk_all(hwnd: HWND, serial: u64, roots: Vec<PathBuf>, query: Query, found: usize) {
     let shared = Arc::new(Shared {
         queue: Mutex::new(roots.into_iter().collect()),
         wake: Condvar::new(),
         busy: AtomicUsize::new(0),
         found: Mutex::new(Vec::new()),
-        total: AtomicUsize::new(0),
+        total: AtomicUsize::new(found),
         scanned: AtomicU64::new(0),
         finished: AtomicBool::new(false),
     });

@@ -60,6 +60,8 @@ const DIRTY_SAVE: usize = 256;
 /// Past this many changed folders the drive is `stale` instead (caught up by the folders' dates, not read one by one
 /// as a search waits).
 const DIRTY_MAX: usize = 1024;
+/// Past this many changes during a drive's first walk it's `stale` instead.
+const PENDING_MAX: usize = 50_000;
 /// The change notifications' buffer per drive (64 KB overflowed on C:).
 const WATCH_BUFFER: usize = 256 * 1024;
 
@@ -101,6 +103,8 @@ pub struct Volume {
     stale: bool,
     /// A catch-up is reading it: not parked meanwhile.
     busy: bool,
+    /// Changes told of while it's walked the first time, put in once it has been (a folder may have been read already).
+    pending: Vec<(u32, String)>,
 }
 
 fn flags_of(md: &std::fs::Metadata) -> u16 {
@@ -124,6 +128,7 @@ impl Volume {
             dirty: HashSet::new(),
             stale: false,
             busy: false,
+            pending: Vec::new(),
             root,
         }
     }
@@ -742,10 +747,17 @@ fn park_when_idle(generation: usize) {
     }
 }
 
-/// Walks `vol`'s drive into a fresh volume on a few background-mode threads, swaps it in ready, and saves it.
+/// Walks `vol`'s drive into a fresh volume, swaps it in ready, and saves it.
 fn build(vol: &Arc<RwLock<Volume>>) {
-    let t = std::time::Instant::now();
     let root = vol.read().unwrap().root.clone();
+    let built = walk_drive(&root);
+    finish_build(vol, built);
+}
+
+/// The drive at `root`, walked on a few background-mode threads.
+fn walk_drive(root: &Path) -> Volume {
+    let t = std::time::Instant::now();
+    let root = root.to_path_buf();
     let mut start = Volume::new(root.clone());
     start.intern = Some(HashMap::new());
     if let Ok(md) = std::fs::metadata(&root) {
@@ -799,15 +811,26 @@ fn build(vol: &Arc<RwLock<Volume>>) {
             });
         }
     });
-    if vol.read().is_ok_and(|v| v.dead) {
-        return; // switched off meanwhile
-    }
     let mut built = fresh.into_inner().unwrap();
     built.shrink();
     built.ready = true;
     crate::trace::mark(format!("index {}: {} items, {} MB, {:.1} s", root.display(), built.len(), built.bytes() >> 20, t.elapsed().as_secs_f64()));
+    built
+}
+
+/// `built` takes `vol`'s place.
+fn finish_build(vol: &Arc<RwLock<Volume>>, built: Volume) {
+    if vol.read().is_ok_and(|v| v.dead) {
+        return; // switched off meanwhile
+    }
     save(&built);
-    *vol.write().unwrap() = built;
+    let mut v = vol.write().unwrap();
+    let (root, pending, stale) = (v.root.clone(), std::mem::take(&mut v.pending), v.stale);
+    *v = built;
+    if stale {
+        v.mark_stale(); // more changed meanwhile than was kept: the next search catches it up
+    }
+    take(&mut v, &root, pending, &mut None);
 }
 
 /// A folder's items: name, flags, modified date (folders), and whether to go into it (a folder, not a link).
@@ -937,9 +960,7 @@ fn watch(vol: &Arc<RwLock<Volume>>) {
             // in the background. Never walked here: this thread must keep reading (a walk on it missed minutes of
             // changes, so the buffer overflowed again and C: was walked over and over).
             let mut v = vol.write().unwrap();
-            if v.ready {
-                v.mark_stale();
-            }
+            v.mark_stale();
             renamed_from = None;
             continue;
         }
@@ -961,20 +982,31 @@ fn watch(vol: &Arc<RwLock<Volume>>) {
         if v.dead {
             break;
         }
-        if !v.ready {
-            continue; // the walk will see the result
-        }
-        for (action, rel) in changes {
-            v.note(&rel);
-            if v.parked {
-                renamed_from = None;
-            } else {
-                apply(&mut v, &root, action, &rel, &mut renamed_from);
-            }
-        }
+        take(&mut v, &root, changes, &mut renamed_from);
     }
     unsafe {
         let _ = CloseHandle(HANDLE(h.0));
+    }
+}
+
+/// Changes the drive told of, into `v`.
+fn take(v: &mut Volume, root: &Path, changes: Vec<(u32, String)>, renamed_from: &mut Option<u32>) {
+    if !v.ready {
+        if v.pending.len() + changes.len() > PENDING_MAX {
+            v.pending = Vec::new();
+            v.mark_stale();
+        } else if !v.stale {
+            v.pending.extend(changes);
+        }
+        return;
+    }
+    for (action, rel) in changes {
+        v.note(&rel);
+        if v.parked {
+            *renamed_from = None;
+        } else {
+            apply(v, root, action, &rel, renamed_from);
+        }
     }
 }
 
@@ -1075,33 +1107,34 @@ fn matches(q: &Query, name: &str, dir: bool) -> bool {
     q.exts.iter().any(|e| ext.eq_ignore_ascii_case(e))
 }
 
-/// The matches under `roots` (one folder, or every drive), with their sizes and dates read now; None when a drive
-/// asked for isn't indexed (yet), so the caller walks instead.
-pub fn search(roots: &[PathBuf], q: &Query) -> Option<Vec<Row>> {
+/// The matches under `roots` (one folder, or every drive), with their sizes and dates read now, and the roots that
+/// aren't indexed (a USB stick, a drive still being walked), which the caller walks. None when none is.
+pub fn search(roots: &[PathBuf], q: &Query) -> Option<(Vec<Row>, Vec<PathBuf>)> {
     touch();
     let vols = volumes().read().ok()?.clone();
     // Which drives, and where in each a folder search starts.
     let mut plan: Vec<(Arc<RwLock<Volume>>, u32)> = Vec::new();
-    if roots.len() == 1 {
-        let r = &roots[0];
-        let vol = vols.iter().find(|v| v.read().is_ok_and(|v| v.ready && crate::explorer::within(r, &v.root)))?.clone();
-        if !ensure_loaded(&vol, false) {
-            return None;
+    let mut left: Vec<PathBuf> = Vec::new();
+    for r in roots {
+        let found = (|| {
+            let vol = vols.iter().find(|v| v.read().is_ok_and(|v| v.ready && crate::explorer::within(r, &v.root)))?.clone();
+            if !ensure_loaded(&vol, false) {
+                return None;
+            }
+            let start = {
+                let v = vol.read().ok()?;
+                let rel = r.strip_prefix(&v.root).ok()?.to_string_lossy().into_owned();
+                v.find(&rel)?
+            };
+            Some((vol, start))
+        })();
+        match found {
+            Some(f) => plan.push(f),
+            None => left.push(r.clone()),
         }
-        let start = {
-            let v = vol.read().ok()?;
-            let rel = r.strip_prefix(&v.root).ok()?.to_string_lossy().into_owned();
-            v.find(&rel)?
-        };
-        plan.push((vol, start));
-    } else {
-        if vols.is_empty() || vols.iter().any(|v| !v.read().is_ok_and(|v| v.ready)) {
-            return None;
-        }
-        if !vols.iter().all(|v| ensure_loaded(v, false)) {
-            return None;
-        }
-        plan.extend(vols.iter().map(|v| (v.clone(), 0)));
+    }
+    if plan.is_empty() {
+        return None;
     }
     let mut paths: Vec<PathBuf> = Vec::new();
     for (vol, start) in plan {
@@ -1146,7 +1179,7 @@ pub fn search(roots: &[PathBuf], q: &Query) -> Option<Vec<Row>> {
             .collect();
         handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
     });
-    Some(rows)
+    Some((rows, left))
 }
 
 /// What the command palette's search of the whole computer found (`quick_find`).
@@ -1455,7 +1488,7 @@ mod tests {
         for (q, r) in [("explorer-plan", PathBuf::from(r"F:\Dev\looker")), ("readme", root.clone())] {
             let t = std::time::Instant::now();
             let rows = search(std::slice::from_ref(&r), &Query::parse(q)).expect("indexed");
-            println!("'{q}' under {}: {} rows in {:.1} ms", r.display(), rows.len(), t.elapsed().as_secs_f64() * 1000.0);
+            println!("'{q}' under {}: {} rows in {:.1} ms", r.display(), rows.0.len(), t.elapsed().as_secs_f64() * 1000.0);
         }
         let file = std::env::temp_dir().join("looker-times-the-index.lkix");
         let t = std::time::Instant::now();
@@ -1468,5 +1501,46 @@ mod tests {
         refresh(&loaded);
         println!("caught up in {:.1} s", t.elapsed().as_secs_f64());
         let _ = std::fs::remove_file(&file);
+    }
+
+    /// A change in a folder the first walk has read already: it's in the index all the same.
+    #[test]
+    fn changes_during_the_first_walk_are_kept() {
+        let root = std::env::temp_dir().join(format!("looker-index-during-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("a").join("old name.txt"), b"x").unwrap();
+        std::fs::write(root.join("a").join("deleted.txt"), b"x").unwrap();
+        let vol = Arc::new(RwLock::new(Volume::new(root.clone())));
+        let built = walk_drive(&root);
+        std::fs::write(root.join("a").join("added.txt"), b"x").unwrap();
+        std::fs::rename(root.join("a").join("old name.txt"), root.join("a").join("new name.txt")).unwrap();
+        std::fs::remove_file(root.join("a").join("deleted.txt")).unwrap();
+        let c = |a: windows::Win32::Storage::FileSystem::FILE_ACTION, p: &str| (a.0, p.to_string());
+        take(
+            &mut vol.write().unwrap(),
+            &root,
+            vec![c(FILE_ACTION_ADDED, "a\\added.txt"), c(FILE_ACTION_RENAMED_OLD_NAME, "a\\old name.txt"), c(FILE_ACTION_RENAMED_NEW_NAME, "a\\new name.txt"), c(FILE_ACTION_REMOVED, "a\\deleted.txt")],
+            &mut None,
+        );
+        finish_build(&vol, built);
+        assert_eq!(live_names(&vol.read().unwrap(), "txt"), ["added.txt", "new name.txt"]);
+    }
+
+    /// This PC with a drive the index doesn't cover (a USB stick): that one is searched too.
+    #[test]
+    fn drives_without_an_index_are_searched_too() {
+        let root = std::env::temp_dir().join(format!("looker-index-usb-{}", std::process::id()));
+        let (c, usb) = (root.join("c"), root.join("usb"));
+        for d in [&c, &usb] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("holiday snap.jpg"), b"x").unwrap();
+        }
+        let vol = Arc::new(RwLock::new(Volume::new(c.clone())));
+        build(&vol);
+        volumes().write().unwrap().push(vol);
+        let (rows, left) = search(&[c.clone(), usb.clone()], &Query::parse("holiday snap")).unwrap();
+        assert_eq!(rows.iter().map(|r| r.path.clone()).collect::<Vec<_>>(), [c.join("holiday snap.jpg")]);
+        assert_eq!(left, [usb.clone()]);
+        assert!(search(&[usb], &Query::parse("holiday snap")).is_none());
     }
 }

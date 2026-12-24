@@ -421,4 +421,17 @@ mod tests {
         }
         assert!(crashed(&crashing, crate::engine::stamp(&crashing)).is_none());
     }
+
+    /// An archive that takes longer than `HUNG` to read through isn't taken for a hung one: `LOOKER_DECODE_HOST_EXE`,
+    /// `LOOKER_CODECS`, `LOOKER_ARCHIVE` (a .tar.bz2 of ~1 GB that doesn't compress).
+    #[test]
+    #[ignore]
+    fn slow_archives_are_listed() {
+        assert!(active(), "set LOOKER_DECODE_HOST_EXE");
+        let p = PathBuf::from(std::env::var("LOOKER_ARCHIVE").expect("LOOKER_ARCHIVE"));
+        let t = std::time::Instant::now();
+        let l = list_archive(&p);
+        println!("{:?} in {:.1} s", l.as_ref().map(|l| l.len()), t.elapsed().as_secs_f64());
+        assert_eq!(l.unwrap().len(), 2);
+    }
 }

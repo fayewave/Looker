@@ -269,6 +269,83 @@ pub fn parse_ref(r: &str) -> Option<(u32, u32)> {
     (row >= 1 && c >= 1).then(|| (row - 1, c - 1))
 }
 
+/// A shared formula as it reads `dr` rows down and `dc` columns across from the cell it's stored in: its relative
+/// references move along (`$` ones, names, functions and text don't).
+fn moved_formula(f: &str, dr: i64, dc: i64) -> String {
+    if dr == 0 && dc == 0 {
+        return f.to_string();
+    }
+    let word = |c: char| c.is_alphanumeric() || matches!(c, '$' | '_' | '.' | '\\' | '?');
+    // "$AB" or "AB", moved. None when it isn't a column.
+    let col = |s: &str| -> Option<String> {
+        let name = s.strip_prefix('$').unwrap_or(s);
+        if !(1..=3).contains(&name.len()) || !name.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return None;
+        }
+        let c = parse_ref(&format!("{name}1"))?.1 as i64;
+        if c >= MAX_COLS as i64 {
+            return None;
+        }
+        if name.len() < s.len() {
+            return Some(s.to_string());
+        }
+        Some(if (0..MAX_COLS as i64).contains(&(c + dc)) { col_name((c + dc) as u32) } else { "#REF!".into() })
+    };
+    let row = |s: &str| -> Option<String> {
+        let digits = s.strip_prefix('$').unwrap_or(s);
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let r = digits.parse::<i64>().ok().filter(|r| (1..=MAX_ROWS as i64).contains(r))?;
+        if digits.len() < s.len() {
+            return Some(s.to_string());
+        }
+        Some(if (1..=MAX_ROWS as i64).contains(&(r + dr)) { (r + dr).to_string() } else { "#REF!".into() })
+    };
+    let cell = |s: &str| -> Option<String> {
+        let letters = s.char_indices().skip(1).find(|(_, c)| *c == '$' || c.is_ascii_digit()).map(|(i, _)| i)?;
+        let (c, r) = (col(&s[..letters])?, row(&s[letters..])?);
+        Some(if c == "#REF!" || r == "#REF!" { "#REF!".into() } else { c + &r })
+    };
+    let mut out = String::with_capacity(f.len() + 8);
+    let mut rest = f;
+    while let Some(c) = rest.chars().next() {
+        let n = match c {
+            // Text, and a sheet's name in quotes (a quote inside is written twice: two pieces, both kept).
+            '"' | '\'' => rest[1..].find(c).map_or(rest.len(), |i| i + 2),
+            // A table's column.
+            '[' => {
+                let mut depth = 0;
+                rest.char_indices()
+                    .find(|(_, c)| {
+                        depth += (*c == '[') as i32 - (*c == ']') as i32;
+                        depth == 0
+                    })
+                    .map_or(rest.len(), |(i, _)| i + 1)
+            }
+            c if word(c) => {
+                let n = rest.find(|c| !word(c)).unwrap_or(rest.len());
+                let (w, next) = (&rest[..n], rest[n..].chars().next());
+                let ranged = next == Some(':') || out.ends_with(':');
+                let moved = match next {
+                    Some('(' | '!' | '[') => None, // a function, a sheet, a table
+                    _ => cell(w).or_else(|| if ranged { col(w).or_else(|| row(w)) } else { None }),
+                };
+                match moved {
+                    Some(m) => out.push_str(&m),
+                    None => out.push_str(w),
+                }
+                rest = &rest[n..];
+                continue;
+            }
+            c => c.len_utf8(),
+        };
+        out.push_str(&rest[..n]);
+        rest = &rest[n..];
+    }
+    out
+}
+
 fn parse_range(s: &str) -> Option<Range> {
     let (a, b) = s.split_once(':').unwrap_or((s, s));
     let (r0, c0) = parse_ref(a)?;
@@ -547,7 +624,9 @@ fn read_sheet(s: &str, ctx: &SheetCtx, cells_left: &mut usize, sheet: &mut Sheet
     let mut cell: Option<(u32, u32, String)> = None;
     let (mut f, mut v, mut is) = (None::<String>, None::<String>, String::new());
     let mut text_into: u8 = 0; // 1 = <f>, 2 = <v>, 3 = <is><t>
-    let mut shared_formulas: HashMap<String, String> = HashMap::new();
+    // (Each shared formula, and the cell it's stored in.)
+    let mut shared_formulas: HashMap<String, (String, u32, u32)> = HashMap::new();
+    let mut at = (0u32, 0u32);
     let mut f_si: Option<String> = None;
     let finish = |sheet: &mut Sheet, row: &mut Option<Row>, last_col: &mut u32| {
         if let Some(r) = row.take() {
@@ -610,6 +689,7 @@ fn read_sheet(s: &str, ctx: &SheetCtx, cells_left: &mut usize, sheet: &mut Sheet
             Ev::Start { name: "c", attrs, empty } => {
                 let col = attr(attrs, "r").and_then(|r| parse_ref(&r)).map(|(_, c)| c).unwrap_or(next_col);
                 next_col = col + 1;
+                at = (row.as_ref().map_or(0, |r| r.row), col);
                 let style = attr(attrs, "s").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
                 let t = attr(attrs, "t").map(|t| t.into_owned()).unwrap_or_else(|| "n".into());
                 cell = Some((col, style, t));
@@ -631,13 +711,13 @@ fn read_sheet(s: &str, ctx: &SheetCtx, cells_left: &mut usize, sheet: &mut Sheet
                 if !empty {
                     text_into = 1;
                 } else if let Some(si) = &f_si {
-                    f = shared_formulas.get(si).cloned();
+                    f = shared_formulas.get(si).map(|(ff, r, c)| moved_formula(ff, at.0 as i64 - *r as i64, at.1 as i64 - *c as i64));
                 }
             }
             Ev::End("f") => {
                 text_into = 0;
                 if let (Some(si), Some(ff)) = (&f_si, &f) {
-                    shared_formulas.entry(si.clone()).or_insert_with(|| ff.clone());
+                    shared_formulas.entry(si.clone()).or_insert_with(|| (ff.clone(), at.0, at.1));
                 }
             }
             Ev::Start { name: "v", empty: false, .. } => text_into = 2,
@@ -894,6 +974,27 @@ pub(crate) mod tests {
         // accent1 (#4472C4) at tint 0.8: a pale blue.
         let fill = st.fill.unwrap();
         assert!(fill >> 16 > 0xC0 && fill & 0xFF > 0xE0, "{fill:06X}");
+    }
+
+    /// A formula filled down or across is stored once: each cell shows its own.
+    #[test]
+    fn shared_formulas_move_with_their_cells() {
+        let xml = format!(
+            r#"<worksheet {NS}><sheetData>
+            <row r="2"><c r="C2"><f t="shared" ref="C2:D4" si="0">A2*$B$1+SUM(A$1:A2)+LOG10(A2)+'My A1 sheet'!A2+Tax1!B2&amp;"A2"</f><v>1</v></c><c r="D2"><f t="shared" si="0"/><v>1</v></c></row>
+            <row r="3"><c r="C3"><f t="shared" si="0"/><v>1</v></c></row>
+            <row r="4"><c r="A4"><f t="shared" ref="A4:A9" si="1">B$2:B4+SUM(D:D)+SUM(4:$5)+Rate_A1+T1[A1]+B1.5</f><v>1</v></c></row>
+            <row r="5"><c r="B5"><f t="shared" si="1"/><v>1</v></c></row>
+            </sheetData></worksheet>"#
+        );
+        let ctx = SheetCtx { shared: &[], styles: &[], date1904: false };
+        let mut s = Sheet::default();
+        read_sheet(&xml, &ctx, &mut 1000, &mut s);
+        let f = |r: u32, c: u32| s.cell(r, c).unwrap().formula.clone().unwrap();
+        assert_eq!(f(1, 2), "A2*$B$1+SUM(A$1:A2)+LOG10(A2)+'My A1 sheet'!A2+Tax1!B2&\"A2\"");
+        assert_eq!(f(2, 2), "A3*$B$1+SUM(A$1:A3)+LOG10(A3)+'My A1 sheet'!A3+Tax1!B3&\"A2\"");
+        assert_eq!(f(1, 3), "B2*$B$1+SUM(B$1:B2)+LOG10(B2)+'My A1 sheet'!B2+Tax1!C2&\"A2\"");
+        assert_eq!(f(4, 1), "C$2:C5+SUM(E:E)+SUM(5:$5)+Rate_A1+T1[A1]+B1.5");
     }
 
     #[test]

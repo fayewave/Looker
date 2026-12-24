@@ -322,11 +322,39 @@ pub fn list(parsing: &str, error: &mut Option<String>) -> Vec<Row> {
     rows
 }
 
-/// A device's file copied into `dir` (a temporary folder) through the copy engine, so it can be opened. Its path.
-pub fn fetch(parsing: &str, name: &str, dir: &Path) -> Result<PathBuf, String> {
+/// Held while a device's file is copied to a path: a click on the photo being copied ahead waits for that copy.
+struct OneAtATime(PathBuf);
+
+static COPYING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+static COPIED: std::sync::Condvar = std::sync::Condvar::new();
+
+impl OneAtATime {
+    fn on(to: &Path) -> OneAtATime {
+        let mut busy = COPYING.lock().unwrap();
+        while busy.iter().any(|p| p == to) {
+            busy = COPIED.wait(busy).unwrap();
+        }
+        busy.push(to.to_path_buf());
+        OneAtATime(to.to_path_buf())
+    }
+}
+
+impl Drop for OneAtATime {
+    fn drop(&mut self) {
+        COPYING.lock().unwrap().retain(|p| *p != self.0);
+        COPIED.notify_all();
+    }
+}
+
+/// A device's file copied into `dir` (a temporary folder) through the copy engine, so it can be opened. Its path. A copy
+/// made before is used again while the device's file is as it was: the copy is given its date (`stamp`) once it's whole,
+/// so one that broke off part way doesn't pass either. (Not by size: an iPhone sends a HEIC as a JPEG.)
+pub fn fetch(parsing: &str, name: &str, dir: &Path, stamp: u64, size: u64) -> Result<PathBuf, String> {
+    use std::os::windows::fs::MetadataExt;
     com();
     let to = dir.join(name);
-    if std::fs::metadata(&to).is_ok() {
+    let _one = OneAtATime::on(&to);
+    if std::fs::metadata(&to).is_ok_and(|m| if stamp > 0 { m.last_write_time() == stamp } else { size > 0 && m.file_size() == size }) {
         return Ok(to);
     }
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -341,6 +369,13 @@ pub fn fetch(parsing: &str, name: &str, dir: &Path) -> Result<PathBuf, String> {
         }
     })();
     r.map_err(|e| why(&e))?;
+    // (FILETIME: 100 ns since 1601.)
+    if let Some(t) = stamp.checked_sub(116_444_736_000_000_000) {
+        let at = std::time::UNIX_EPOCH + std::time::Duration::new(t / 10_000_000, (t % 10_000_000) as u32 * 100);
+        if let Ok(f) = std::fs::File::options().write(true).open(&to) {
+            let _ = f.set_modified(at);
+        }
+    }
     if std::fs::metadata(&to).is_ok() { Ok(to) } else { Err("The device didn't send the file".into()) }
 }
 
@@ -427,5 +462,34 @@ mod tests {
         if !ours.is_empty() {
             delete_forever(&ours, 0).unwrap();
         }
+    }
+
+    /// A photo edited on the phone after it was opened here: the new one comes, not the copy from before; one not changed
+    /// isn't copied again. (Any shell name will do: a file's path here.)
+    #[test]
+    fn a_changed_phone_file_is_copied_again() {
+        com();
+        let dir = std::env::temp_dir().join(format!("looker-fetch-{}", std::process::id()));
+        let (phone, temp) = (dir.join("phone"), dir.join("temp"));
+        std::fs::create_dir_all(&phone).unwrap();
+        let src = phone.join("IMG_1.jpg");
+        let get = || {
+            let m = std::fs::metadata(&src).unwrap();
+            use std::os::windows::fs::MetadataExt;
+            fetch(&src.to_string_lossy(), "IMG_1.jpg", &temp, m.last_write_time(), m.file_size()).map(|p| std::fs::read(p).unwrap()).unwrap()
+        };
+        std::fs::write(&src, b"first").unwrap();
+        assert_eq!(get(), b"first");
+        std::fs::write(&src, b"edited on the phone").unwrap();
+        assert_eq!(get(), b"edited on the phone");
+        // As it was: the copy made before is used (this one is told apart by its bytes).
+        let copy = temp.join("IMG_1.jpg");
+        let at = std::fs::metadata(&copy).unwrap().modified().unwrap();
+        std::fs::write(&copy, b"the copy").unwrap();
+        std::fs::File::options().write(true).open(&copy).unwrap().set_modified(at).unwrap();
+        assert_eq!(get(), b"the copy");
+        // One that broke off part way (no date of the phone's yet) is made again.
+        std::fs::write(&copy, b"edi").unwrap();
+        assert_eq!(get(), b"edited on the phone");
     }
 }

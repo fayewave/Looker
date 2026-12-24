@@ -110,8 +110,41 @@ fn packbits(src: &[u8], out: &mut [u8]) {
     }
 }
 
+/// Whether the merged picture's first extra channel is its transparency, and not a saved selection or a spot colour: a
+/// negative layer count says so, or in 16 and 32 bits (whose layers are in a block of their own) an Mt16 or Mt32 block.
+/// With no layers at all, the channel's name does; a file without one isn't Photoshop's, and means transparency.
+fn psd_transparent(resources: &[u8], layers: &[u8], psb: bool) -> bool {
+    let info = if psb { be64(layers, 0).map(|n| n as usize) } else { be32(layers, 0).map(|n| n as usize) }.unwrap_or(0);
+    let head = if psb { 8 } else { 4 };
+    if info >= 2 {
+        return be16(layers, head).is_some_and(|n| (n as i16) < 0);
+    }
+    let after = layers.get(head..).unwrap_or(&[]);
+    let has = |key: &[u8]| after.windows(8).any(|w| (&w[..4] == b"8BIM" || &w[..4] == b"8B64") && &w[4..] == key);
+    if has(b"Mtrn") || has(b"Mt16") || has(b"Mt32") {
+        return true;
+    }
+    if has(b"Layr") || has(b"Lr16") || has(b"Lr32") {
+        return false;
+    }
+    // Resource 1006: the extra channels' names, one after another, each with its length before it.
+    let mut at = 0;
+    while resources.get(at..at + 4) == Some(b"8BIM") {
+        let (Some(id), Some(&n)) = (be16(resources, at + 4), resources.get(at + 6)) else { break };
+        let data = at + 6 + (n as usize + 2) / 2 * 2;
+        let Some(len) = be32(resources, data) else { break };
+        let len = len as usize;
+        if id == 1006 && len > 0 {
+            let name = resources.get(data + 5..data + 5 + resources.get(data + 4).copied().unwrap_or(0) as usize).unwrap_or(&[]);
+            return name == b"Transparency";
+        }
+        at = data + 4 + len.next_multiple_of(2);
+    }
+    true
+}
+
 /// The merged composite of a PSD (version 1) or PSB (version 2): bitmap, grayscale, indexed, RGB and CMYK at
-/// 1/8/16/32 bits, raw or RLE, with the first extra channel as transparency.
+/// 1/8/16/32 bits, raw or RLE, with the first extra channel as transparency when it is that (`psd_transparent`).
 pub fn psd(b: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let bad = || "not a PSD/PSB file".to_string();
     if b.len() < 26 || &b[..4] != b"8BPS" {
@@ -134,8 +167,12 @@ pub fn psd(b: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let cm_len = be32(b, o).ok_or_else(bad)? as usize;
     let palette = b.get(o + 4..o + 4 + cm_len).unwrap_or(&[]).to_vec();
     o += 4 + cm_len;
-    o += 4 + be32(b, o).ok_or_else(bad)? as usize; // image resources
+    let res_len = be32(b, o).ok_or_else(bad)? as usize;
+    let resources = b.get(o + 4..o + 4 + res_len).unwrap_or(&[]);
+    o += 4 + res_len;
+    let layers_at = o;
     o += if psb { 8 + be64(b, o).ok_or_else(bad)? as usize } else { 4 + be32(b, o).ok_or_else(bad)? as usize };
+    let transparent = psd_transparent(resources, b.get(layers_at + if psb { 8 } else { 4 }..o).unwrap_or(&[]), psb);
     let compression = be16(b, o).ok_or_else(bad)?;
     o += 2;
 
@@ -193,7 +230,7 @@ pub fn psd(b: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     if channels < color {
         return Err(bad());
     }
-    let has_alpha = channels > color;
+    let has_alpha = channels > color && transparent;
     let mut out = vec![0u8; w * h * 4];
     for i in 0..w * h {
         let s = |c: usize| sample(&planes[c], i);
@@ -280,5 +317,41 @@ mod tests {
         let (w, h, px) = psd(&b).unwrap();
         assert_eq!((w, h), (2, 1));
         assert_eq!(px, [1, 3, 5, 255, 2, 4, 6, 128]);
+    }
+
+    /// A 1 x 1 RGB document with a fourth channel of 0, its layer and mask section `layers` and resources `res`.
+    fn psd_with(layers: &[u8], res: &[u8]) -> Vec<u8> {
+        let mut b = b"8BPS".to_vec();
+        b.extend(1u16.to_be_bytes());
+        b.extend([0u8; 6]);
+        b.extend(4u16.to_be_bytes());
+        b.extend(1u32.to_be_bytes());
+        b.extend(1u32.to_be_bytes());
+        b.extend(8u16.to_be_bytes());
+        b.extend(3u16.to_be_bytes());
+        b.extend(0u32.to_be_bytes());
+        b.extend((res.len() as u32).to_be_bytes());
+        b.extend(res);
+        b.extend((layers.len() as u32).to_be_bytes());
+        b.extend(layers);
+        b.extend(0u16.to_be_bytes());
+        b.extend([10, 20, 30, 0]);
+        b
+    }
+
+    /// A saved selection (or a spot colour) is an extra channel too: only a merged picture that says it has transparency
+    /// (a negative layer count, Photoshop's mark) is see-through.
+    #[test]
+    fn psd_saved_selections_are_not_transparency() {
+        let alpha = |b: &[u8]| psd(b).unwrap().2[3];
+        let count = |n: i16| [&4u32.to_be_bytes()[..], &n.to_be_bytes(), &[0, 0]].concat();
+        assert_eq!(alpha(&psd_with(&count(1), &[])), 255);
+        assert_eq!(alpha(&psd_with(&count(-1), &[])), 0);
+        // Flattened, with the channel's name (resource 1006).
+        let named = |n: &str| [b"8BIM", &1006u16.to_be_bytes()[..], &[0, 0], &(n.len() as u32 + 1).to_be_bytes(), &[n.len() as u8], n.as_bytes()].concat();
+        assert_eq!(alpha(&psd_with(&[], &named("Alpha 1"))), 255);
+        assert_eq!(alpha(&psd_with(&[], &named("Transparency"))), 0);
+        // 16 bits: the layers are elsewhere, and a block says it.
+        assert_eq!(alpha(&psd_with(&[&[0u8; 8][..], b"8BIMMt16\0\0\0\0"].concat(), &[])), 0);
     }
 }
