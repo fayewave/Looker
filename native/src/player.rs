@@ -1578,15 +1578,16 @@ pub struct Preview {
 
 impl Preview {
     /// Opens `path` for pictures fitted into `box_w × box_h`, turned `rotation` degrees, decoded on `d3d11`'s GPU
-    /// where it can (null: the CPU; a 4K HEVC keyframe took ~150 ms there, on one thread).
-    pub fn open(path: &Path, rotation: i32, box_w: u32, box_h: u32, d3d11: crate::gfx::Sendable<*mut std::ffi::c_void>) -> Preview {
+    /// where it can (null: the CPU; a 4K HEVC keyframe took ~150 ms there, on one thread). `stream`: the video stream
+    /// playing (None: the file's best).
+    pub fn open(path: &Path, rotation: i32, box_w: u32, box_h: u32, d3d11: crate::gfx::Sendable<*mut std::ffi::c_void>, stream: Option<i32>) -> Preview {
         let shared = Arc::new(PreviewShared { state: Mutex::new(PreviewState::default()), wake: Condvar::new() });
         let (s, p) = (shared.clone(), path.to_path_buf());
         std::thread::Builder::new()
             .name("video-preview".into())
             .spawn(move || {
                 let d3d11 = d3d11;
-                preview_thread(&s, &p, rotation, box_w, box_h, d3d11.0)
+                preview_thread(&s, &p, rotation, box_w, box_h, d3d11.0, stream)
             })
             .ok();
         Preview { shared }
@@ -1624,9 +1625,9 @@ impl Drop for Preview {
     }
 }
 
-fn preview_thread(shared: &PreviewShared, path: &Path, rotation: i32, box_w: u32, box_h: u32, d3d11: *mut std::ffi::c_void) {
+fn preview_thread(shared: &PreviewShared, path: &Path, rotation: i32, box_w: u32, box_h: u32, d3d11: *mut std::ffi::c_void, stream: Option<i32>) {
     let lock = || shared.state.lock().unwrap_or_else(|e| e.into_inner());
-    let mut dec = match Decoder::open(path, d3d11, true) {
+    let mut dec = match Decoder::open_streams(path, d3d11, true, stream, None) {
         Ok((d, _)) => d,
         Err(e) => {
             crate::trace::mark(format!("video preview: {e}"));
@@ -2325,7 +2326,7 @@ mod tests {
             d
         });
         let raw = device.as_ref().map_or(std::ptr::null_mut(), |d| windows::core::Interface::as_raw(d));
-        let p = Preview::open(&path, 0, 192, 108, crate::gfx::Sendable(raw));
+        let p = Preview::open(&path, 0, 192, 108, crate::gfx::Sendable(raw), None);
         let mut worst = 0.0f64;
         for i in 0..12 {
             let at = dur * ((i * 7) % 12) / 12;
@@ -3008,5 +3009,26 @@ mod tests {
             println!("{to}: {t0} and {t1}, {diff:.2} apart");
             assert!((t0 - t1).abs() <= 40_000 && diff < 4.0, "{to}: {t0} and {t1}, {diff:.2} apart");
         }
+    }
+
+    /// The seek bar's pictures are of the video stream playing: `streams.mkv` has a red one, then a blue one.
+    #[test]
+    #[ignore]
+    fn preview_of_the_second_stream() {
+        let path = test_video("streams.mkv");
+        let colour = |stream: Option<i32>| {
+            let p = Preview::open(&path, 0, 192, 108, crate::gfx::Sendable(std::ptr::null_mut()), stream);
+            p.want(1_000_000);
+            for _ in 0..500 {
+                if let Some(s) = p.take() {
+                    return [s.bgra[0] > 128, s.bgra[2] > 128]; // blue, red
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("no preview");
+        };
+        assert_eq!(colour(None), [false, true]);
+        assert_eq!(colour(Some(0)), [false, true]);
+        assert_eq!(colour(Some(1)), [true, false]);
     }
 }

@@ -407,9 +407,12 @@ mod tests {
         let (la, _) = crate::imaging::video::LocalSubs::open_text(ass.as_bytes(), &scratch.join("film.ass"), 0.0).unwrap();
         while let Ok(crate::imaging::video::SubRead::Event(_)) = ra.next() {}
         while let Ok(crate::imaging::video::SubRead::Event(_)) = la.next() {}
-        let pic = |r: Result<Option<Option<crate::imaging::video::SubImage>>, String>| r.unwrap().flatten().map(|i| (i.x, i.y, i.w, i.h, i.bgra.len()));
-        let rp = pic(ra.render(2_000_000, 1280, 720, 1280, 720, 1.0));
-        let lp = pic(la.render(2_000_000, 1280, 720, 1280, 720, 1.0));
+        let pic = |r: Result<crate::imaging::video::SubDraw, String>| match r.unwrap() {
+            crate::imaging::video::SubDraw::Picture(i) => Some((i.x, i.y, i.w, i.h, i.bgra.len())),
+            _ => None,
+        };
+        let rp = pic(ra.render(2_000_000, 1280, 720, 1280, 720, 1.0, false));
+        let lp = pic(la.render(2_000_000, 1280, 720, 1280, 720, 1.0, false));
         assert!(rp.is_some() && rp == lp, "{rp:?} vs {lp:?}");
         println!("ASS picture {:?}", rp);
 

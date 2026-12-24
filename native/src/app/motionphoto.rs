@@ -88,6 +88,19 @@ impl App {
                 self.start_motion(true);
             }
         }
+        // Its video can't be played: the photo alone, without the pill. Or it's gone (something covered the photo):
+        // photo mode, where the pill plays it again.
+        if self.video.as_ref().is_some_and(|v| v.motion && v.failed) {
+            self.stop_motion();
+            self.motion_open = false;
+            self.motion_morph = (0.0, 0.0, None);
+            if let Some(m) = &mut self.motion {
+                m.video = None;
+            }
+        } else if self.motion_open && !self.motion_playing() {
+            self.motion_open = false;
+            self.motion_morph = (0.0, 0.0, None);
+        }
         // A held clip played through: the still again.
         let done = self.motion_held && self.video.as_ref().filter(|v| v.motion).and_then(|v| v.player.as_ref()).is_some_and(|p| p.info().is_some() && p.at_end());
         if done {

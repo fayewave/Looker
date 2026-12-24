@@ -21,7 +21,7 @@ use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::DirectWrite::*;
 
 use super::*;
-use crate::imaging::video::{SUB_ASS, SUB_BITMAP, Track as StreamTrack};
+use crate::imaging::video::{SUB_ASS, SUB_BITMAP, SubDraw, Track as StreamTrack};
 use crate::subs::{self, Choice, Sidecar, Source};
 use crate::substyle::{Backdrop, SubStyle};
 
@@ -48,6 +48,9 @@ pub(super) struct SubView {
     pub choice: Option<Choice>,
     track: Option<subs::Track>,
     pub sidecars: Vec<Sidecar>,
+    /// The folder being looked through for them, on a thread (it may be a slow share); and whether a remembered file
+    /// is still there.
+    finding: Option<std::sync::mpsc::Receiver<(Vec<Sidecar>, bool)>>,
     /// Subtitles show this much later (negative: earlier).
     pub delay_us: i64,
     /// The style picked for this video (the Subtitles menu's, by name); None (or a name gone): the default.
@@ -66,7 +69,7 @@ pub(super) struct SubView {
 
 impl Default for SubView {
     fn default() -> SubView {
-        SubView { choice: None, track: None, sidecars: Vec::new(), delay_us: 0, style: None, sprites: HashMap::new(), ass: None, pics: HashMap::new(), shown: Vec::new(), busy: false }
+        SubView { choice: None, track: None, sidecars: Vec::new(), finding: None, delay_us: 0, style: None, sprites: HashMap::new(), ass: None, pics: HashMap::new(), shown: Vec::new(), busy: false }
     }
 }
 
@@ -126,6 +129,12 @@ fn remembered(video: &Path) -> Option<(i64, Choice, Option<String>)> {
     with_memory(|l| l.iter().rev().find(|(p, ..)| crate::explorer::same_path(p, video)).map(|(_, d, c, st)| (*d, c.clone(), Some(st.clone()).filter(|st| !st.is_empty()))))
 }
 
+fn save_memory(l: &[Memo]) {
+    let Some(file) = memory_file() else { return };
+    let text: String = l.iter().map(|(p, d, c, st)| format!("{d}\t{}\t{st}\t{}\n", c.to_text(), p.display())).collect();
+    let _ = std::fs::write(file, text);
+}
+
 fn remember(video: &Path, delay: i64, choice: &Choice, style: Option<&str>) {
     let style = style.unwrap_or("").replace(['\t', '\n', '\r'], " ");
     with_memory(|l| {
@@ -134,9 +143,7 @@ fn remember(video: &Path, delay: i64, choice: &Choice, style: Option<&str>) {
         if l.len() > MEMORY_CAP {
             l.drain(..l.len() - MEMORY_CAP);
         }
-        let Some(file) = memory_file() else { return };
-        let text: String = l.iter().map(|(p, d, c, st)| format!("{d}\t{}\t{st}\t{}\n", c.to_text(), p.display())).collect();
-        let _ = std::fs::write(file, text);
+        save_memory(l);
     });
 }
 
@@ -154,24 +161,56 @@ impl App {
         D2D_RECT_F { left: a.left + r.x as f32, top: a.top + r.y as f32, right: a.left + (r.x + r.w) as f32, bottom: a.top + (r.y + r.h) as f32 }
     }
 
-    /// Once the player is open: the sidecars are looked for and the track picked (what was chosen for this file
-    /// before, else `subs::pick_default`).
+    /// Once the player is open: the sidecars are looked for, and when they're known the track is picked (what was
+    /// chosen for this file before, else `subs::pick_default`).
     fn pick_subtitles(&mut self) {
-        let ui = subs::ui_language();
         let Some(v) = self.video.as_mut() else { return };
         let Some(p) = v.player.as_ref().filter(|p| p.info().is_some()) else { return };
-        v.subs.sidecars = subs::find_sidecars(&v.path);
-        let streams: Vec<subs::StreamFacts> = p.sub_tracks().iter().map(|t| (t.stream, t.lang(), t.is_default != 0, t.flags & crate::imaging::video::TRACK_FORCED != 0)).collect();
-        let audio = p.audio_tracks().iter().find(|t| t.playing != 0).map(|t| t.lang()).unwrap_or_default();
-        let choice = match remembered(&v.path) {
-            Some((delay, c, style)) => {
+        let known = remembered(&v.path);
+        let Some(rx) = &v.subs.finding else {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let file = known.as_ref().and_then(|k| if let Choice::File(f) = &k.1 { Some(f.clone()) } else { None });
+            let path = v.path.clone();
+            let started = std::thread::Builder::new().name("subtitle files".into()).spawn(move || {
+                let _ = tx.send((subs::find_sidecars(&path), file.is_some_and(|f| f.is_file())));
+            });
+            v.subs.finding = started.is_ok().then_some(rx);
+            if let Some((delay, _, style)) = known {
                 v.subs.delay_us = delay;
                 v.subs.style = style;
+            }
+            if v.subs.finding.is_none() {
+                v.subs.choice = Some(Choice::Off);
+            }
+            return;
+        };
+        let (found, file_there) = match rx.try_recv() {
+            Ok(x) => x,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(_) => Default::default(),
+        };
+        v.subs.finding = None;
+        // Whatever was added by hand meanwhile stays.
+        let added = std::mem::replace(&mut v.subs.sidecars, found);
+        for s in added {
+            if !v.subs.sidecars.iter().any(|x| crate::explorer::same_path(&x.path, &s.path)) {
+                v.subs.sidecars.push(s);
+            }
+        }
+        if v.subs.choice.is_some() {
+            return; // picked by hand meanwhile
+        }
+        let ui = subs::ui_language();
+        let streams: Vec<subs::StreamFacts> = p.sub_tracks().iter().map(|t| (t.stream, t.lang(), t.is_default != 0, t.flags & crate::imaging::video::TRACK_FORCED != 0)).collect();
+        let audio = p.audio_tracks().iter().find(|t| t.playing != 0).map(|t| t.lang()).unwrap_or_default();
+        let changed = known.as_ref().map_or(v.subs.delay_us != 0 || v.subs.style.is_some(), |k| (k.0, &k.2) != (v.subs.delay_us, &v.subs.style));
+        let choice = match known {
+            Some((_, c, _)) => {
                 // A file chosen then gone, or a stream the file no longer has: the default instead.
                 let valid = match &c {
                     Choice::Off => true,
                     Choice::Stream(s) => streams.iter().any(|t| t.0 == *s),
-                    Choice::File(f) => f.is_file(),
+                    Choice::File(_) => file_there,
                 };
                 if valid { c } else { subs::pick_default(&streams, &v.subs.sidecars, &audio, &ui) }
             }
@@ -181,6 +220,10 @@ impl App {
             if !v.subs.sidecars.iter().any(|s| crate::explorer::same_path(&s.path, f)) {
                 v.subs.sidecars.push(sidecar_for(f));
             }
+        }
+        // The delay or the style was set while the files were looked for.
+        if changed {
+            remember(&v.path, v.subs.delay_us, &choice, v.subs.style.as_deref());
         }
         v.subs.choice = Some(choice);
     }
@@ -214,7 +257,7 @@ impl App {
             }
             return;
         }
-        if self.video.as_ref().is_some_and(|v| v.subs.choice.is_none() && v.player.as_ref().is_some_and(|p| p.info().is_some())) {
+        if self.video.as_ref().is_some_and(|v| (v.subs.choice.is_none() || v.subs.finding.is_some()) && v.player.as_ref().is_some_and(|p| p.info().is_some())) {
             self.pick_subtitles();
         }
         self.sync_subtitle_track();
@@ -224,14 +267,14 @@ impl App {
         let bar = self.video.as_ref().and_then(|v| v.bar_top);
         let Some(v) = self.video.as_mut() else { return };
         v.subs.shown.clear();
-        v.subs.busy = false;
+        v.subs.busy = v.subs.finding.is_some();
         let Some(p) = v.player.as_ref() else { return };
         let Some(info) = p.info() else { return };
         let (video_w, video_h) = (info.width.max(1) as u32, info.height.max(1) as u32);
         let t = p.position() - v.subs.delay_us;
         let Some(track) = v.subs.track.as_ref() else { return };
         track.set_time(t);
-        v.subs.busy = !track.settled(t);
+        v.subs.busy |= !track.settled(t);
         let Some(Ok(sinfo)) = track.info() else { return };
         let (dw, dh) = (dest.right - dest.left, dest.bottom - dest.top);
         if dw < 1.0 || dh < 1.0 {
@@ -243,21 +286,19 @@ impl App {
                 let scale = (ASS_MAX_PX / (dw * k).max(dh * k)).min(1.0);
                 let (fw, fh) = (((dw * k * scale).round() as u32).clamp(1, g.max_bitmap_size()), ((dh * k * scale).round() as u32).clamp(1, g.max_bitmap_size()));
                 let active = track.any_active(t);
-                if !active {
-                    v.subs.ass = None;
-                } else {
-                    let frame_changed = v.subs.ass.as_ref().is_none_or(|a| a.2 != (fw, fh));
-                    match track.render(t, fw, fh, video_w, video_h, percent as f64 / 100.0) {
-                        Some(Some(img)) => {
+                // (Between lines the last picture is kept, not shown: libass says "the same" when the next is like it.)
+                if active {
+                    match track.render(t, fw, fh, video_w, video_h, percent as f64 / 100.0, v.subs.ass.is_none()) {
+                        SubDraw::Picture(img) => {
                             let b = g.bitmap(img.w, img.h, &img.bgra).ok();
                             v.subs.ass = Some((b, (img.x, img.y, img.w, img.h), (fw, fh)));
                         }
-                        Some(None) => v.subs.ass = Some((None, (0, 0, 0, 0), (fw, fh))),
-                        None if frame_changed => v.subs.ass = None,
-                        None => {}
+                        SubDraw::Nothing => v.subs.ass = Some((None, (0, 0, 0, 0), (fw, fh))),
+                        SubDraw::Busy => v.subs.busy = true,
+                        SubDraw::Same => {}
                     }
                 }
-                if let Some((Some(b), (x, y, w, h), (fw, fh))) = &v.subs.ass {
+                if let Some((Some(b), (x, y, w, h), (fw, fh))) = v.subs.ass.as_ref().filter(|_| active) {
                     let (sx, sy) = (dw / *fw as f32, dh / *fh as f32);
                     let r = D2D_RECT_F { left: dest.left + *x as f32 * sx, top: dest.top + *y as f32 * sy, right: dest.left + (*x as f32 + *w as f32) * sx, bottom: dest.top + (*y as f32 + *h as f32) * sy };
                     v.subs.shown.push((b.clone(), r));
@@ -430,13 +471,23 @@ impl App {
         &self.settings.subtitle_styles[self.video_style_index()]
     }
 
-    /// A style renamed: the video showing keeps it.
+    /// A style renamed: every video in it keeps it, open or remembered.
     pub(super) fn video_style_renamed(&mut self, old: &str, new: &str) {
-        let Some(v) = self.video.as_mut().filter(|v| v.subs.style.as_deref() == Some(old)) else { return };
-        v.subs.style = Some(new.to_string());
-        if let Some(c) = &v.subs.choice {
-            remember(&v.path, v.subs.delay_us, c, v.subs.style.as_deref());
-        }
+        self.each_video(|v| {
+            if v.subs.style.as_deref() == Some(old) {
+                v.subs.style = Some(new.to_string());
+            }
+        });
+        with_memory(|l| {
+            let mut changed = false;
+            for m in l.iter_mut().filter(|m| m.3 == old) {
+                m.3 = new.to_string();
+                changed = true;
+            }
+            if changed {
+                save_memory(l);
+            }
+        });
     }
 
     /// Shows `choice` (the menu, V, a file added): remembered for this file.
@@ -485,8 +536,9 @@ impl App {
     pub(super) fn subtitle_delay(&mut self, step: i32) {
         let Some(v) = self.video.as_mut() else { return };
         v.subs.delay_us = if step == 0 { 0 } else { v.subs.delay_us + step as i64 * DELAY_STEP_US };
-        let choice = v.subs.choice.clone().unwrap_or(Choice::Off);
-        remember(&v.path, v.subs.delay_us, &choice, v.subs.style.as_deref());
+        if let Some(c) = &v.subs.choice {
+            remember(&v.path, v.subs.delay_us, c, v.subs.style.as_deref());
+        }
         let text = subs::delay_text(v.subs.delay_us);
         self.show_video_toast(text);
         self.invalidate();

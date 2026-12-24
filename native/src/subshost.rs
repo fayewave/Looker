@@ -4,7 +4,7 @@
 //! `RemoteSubs`, a session in a media host (decodehost.rs's `Session`, opened quietly: a crash ends the subtitles
 //! and is logged, but the video they belong to isn't set aside, it keeps playing). The reader thread's `next` and
 //! `seek` and the UI's `render` (libass's picture, ASS tracks) share the session one call at a time; the UI only
-//! *tries* for it, and while the reader's call is in the host it keeps the last picture (render's "unchanged"),
+//! *tries* for it, and while the reader's call is in the host it keeps the last picture and asks again (`Busy`),
 //! so a frame never waits on a read. Interrupts (a seek while `next` reads) are the session's event, turned into
 //! `lv_subs_interrupt` by a thread in the host (mediahost.rs's `Watcher`).
 
@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use crate::decodehost::{Session, wire};
-use crate::imaging::video::{LocalSubs, SubEvent, SubImage, SubInfo, SubRead, SubRect};
+use crate::imaging::video::{LocalSubs, SubDraw, SubEvent, SubImage, SubInfo, SubRead, SubRect};
 use crate::mediahost::{CLOSE, RemoteInterrupt, Watcher};
 
 pub const SESSION_SUBS: u8 = 20;
@@ -87,9 +87,8 @@ impl RemoteSubs {
         read_next(&mut r).ok_or_else(|| GARBLED.to_string())
     }
 
-    pub fn render(&self, us: i64, w: u32, h: u32, video_w: u32, video_h: u32, scale: f64) -> Result<Option<Option<SubImage>>, String> {
-        // The reader's call is in the host: the last picture stays for now.
-        let Ok(mut s) = self.s.try_lock() else { return Ok(None) };
+    pub fn render(&self, us: i64, w: u32, h: u32, video_w: u32, video_h: u32, scale: f64, afresh: bool) -> Result<SubDraw, String> {
+        let Ok(mut s) = self.s.try_lock() else { return Ok(SubDraw::Busy) };
         let mut f = wire::W::default();
         f.u8(RENDER);
         f.i64(us);
@@ -97,15 +96,16 @@ impl RemoteSubs {
             f.u32(v);
         }
         f.f64(scale);
+        f.u8(afresh as u8);
         let b = s.call(&f.0)?;
         drop(s);
         let mut r = wire::R(&b);
         r.status().ok_or(GARBLED)??;
         let read = (|| {
             Some(match r.u8()? {
-                0 => None,
-                1 => Some(None),
-                _ => Some(Some(SubImage { x: r.i32()?, y: r.i32()?, w: r.u32()?, h: r.u32()?, bgra: r.bytes()? })),
+                0 => SubDraw::Same,
+                1 => SubDraw::Nothing,
+                _ => SubDraw::Picture(SubImage { x: r.i32()?, y: r.i32()?, w: r.u32()?, h: r.u32()?, bgra: r.bytes()? }),
             })
         })();
         read.ok_or_else(|| GARBLED.to_string())
@@ -129,6 +129,7 @@ fn read_next(r: &mut wire::R) -> Option<SubRead> {
             SubRead::Event(SubEvent { start_us, end_us: (end >= 0).then_some(end), read_us, text, rects, canvas, read_order })
         }
         1 => SubRead::End,
+        3 => SubRead::None(Some(r.i64()?).filter(|&t| t != i64::MIN)),
         _ => SubRead::Interrupted,
     })
 }
@@ -214,6 +215,11 @@ pub fn serve(r: &mut wire::R, input: &mut impl std::io::Read, event: u64) {
                     w.u8(0);
                     w.u8(1);
                 }
+                Ok(SubRead::None(read)) => {
+                    w.u8(0);
+                    w.u8(3);
+                    w.i64(read.unwrap_or(i64::MIN));
+                }
                 Ok(SubRead::Interrupted) => {
                     w.u8(0);
                     w.u8(2);
@@ -234,17 +240,17 @@ pub fn serve(r: &mut wire::R, input: &mut impl std::io::Read, event: u64) {
                 }
             }
             Some(RENDER) => {
-                let (Some(us), Some(fw), Some(fh), Some(vw), Some(vh), Some(scale)) = (c.i64(), c.u32(), c.u32(), c.u32(), c.u32(), c.f64()) else { break };
-                match subs.render(us, fw, fh, vw, vh, scale) {
-                    Ok(None) => {
+                let (Some(us), Some(fw), Some(fh), Some(vw), Some(vh), Some(scale), Some(afresh)) = (c.i64(), c.u32(), c.u32(), c.u32(), c.u32(), c.f64(), c.u8()) else { break };
+                match subs.render(us, fw, fh, vw, vh, scale, afresh != 0) {
+                    Ok(SubDraw::Same | SubDraw::Busy) => {
                         w.u8(0);
                         w.u8(0);
                     }
-                    Ok(Some(None)) => {
+                    Ok(SubDraw::Nothing) => {
                         w.u8(0);
                         w.u8(1);
                     }
-                    Ok(Some(Some(img))) => {
+                    Ok(SubDraw::Picture(img)) => {
                         w.u8(0);
                         w.u8(2);
                         w.i32(img.x);

@@ -44,8 +44,9 @@ const MIN_REGION_SECS: f64 = 0.01;
 const RULER_STEPS: [f64; 19] = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0];
 const RULER_MIN_PX: f32 = 90.0;
 
+/// What `Settings::audio_spectrum` picks, for every preview and window alike.
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Mode {
+enum Mode {
     Wave,
     Spectrum,
 }
@@ -72,7 +73,6 @@ pub(super) struct AudioView {
     art_job: Option<ArtJob>,
     /// The player's cover bytes were looked at (taken, or there were none).
     art_asked: bool,
-    mode: Mode,
     /// The view: its first frame and how many frames across. None: the whole file.
     span: Option<(f64, f64)>,
     drag: Option<Drag>,
@@ -172,7 +172,6 @@ impl App {
                 art_px: None,
                 art_job: None,
                 art_asked: false,
-                mode: if self.settings.audio_spectrum { Mode::Spectrum } else { Mode::Wave },
                 span: None,
                 drag: None,
                 spec: None,
@@ -244,7 +243,7 @@ impl App {
         {
             let d = a.scan.data();
             let cols = d.columns();
-            if a.mode == Mode::Spectrum && graph && cols > 0 {
+            if self.settings.audio_spectrum && graph && cols > 0 {
                 let want_w = {
                     let est = if d.hop > 0 { ((d.total().max(0) as usize).saturating_sub(FFT) / d.hop + 2).max(cols) } else { cols };
                     est.min(max as usize).max(1)
@@ -478,7 +477,7 @@ impl App {
         // The row: the region (with a clear button) or the zoom. Waveform or Spectrogram is picked in the bar's
         // Settings menu (2026-12-15; it was a pair of buttons at this row's right).
         let (mode, region_drag) = match self.audio_view.as_ref() {
-            Some(a) => (a.mode, match a.drag {
+            Some(a) => (if self.settings.audio_spectrum { Mode::Spectrum } else { Mode::Wave }, match a.drag {
                 Some(Drag::Select { from, to }) => Some((from.min(to), from.max(to))),
                 _ => None,
             }),
@@ -891,7 +890,6 @@ impl App {
         let spectrum = i == 1;
         let off = self.settings.audio_graph && self.settings.audio_spectrum == spectrum;
         if let Some(a) = self.audio_view.as_mut() {
-            a.mode = if spectrum { Mode::Spectrum } else { Mode::Wave };
             a.drag = None;
         }
         self.settings.audio_graph = !off;

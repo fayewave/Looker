@@ -864,11 +864,13 @@ impl Decoder {
     /// Opens `path`; `d3d11` is the window's ID3D11Device (made with video support) to decode on its GPU, or
     /// null for the CPU. `keyframes` (the seek bar's previews): no sound, and only keyframes, each handed out as
     /// soon as it's decoded.
+    #[cfg(test)]
     pub fn open(path: &Path, d3d11: *mut c_void, keyframes: bool) -> Result<(Decoder, Info), String> {
         Decoder::open_audio(path, d3d11, keyframes, None)
     }
 
     /// open, playing the audio stream udio (a Track::stream), else the best one.
+    #[cfg(test)]
     pub fn open_audio(path: &Path, d3d11: *mut c_void, keyframes: bool, audio: Option<i32>) -> Result<(Decoder, Info), String> {
         Decoder::open_streams(path, d3d11, keyframes, None, audio)
     }
@@ -1288,6 +1290,8 @@ pub struct SubEvent {
 pub enum SubRead {
     Event(SubEvent),
     End,
+    /// No event for a while yet: the video has been read up to this moment (None: unknown). Call again for more.
+    None(Option<i64>),
     /// `SubsInterrupter::interrupt` stopped it.
     Interrupted,
 }
@@ -1299,6 +1303,17 @@ pub struct SubImage {
     pub w: u32,
     pub h: u32,
     pub bgra: Vec<u8>,
+}
+
+/// What `Subs::render` answers.
+pub enum SubDraw {
+    /// The last picture still holds.
+    Same,
+    /// The reader's call is in the decode host: ask again.
+    Busy,
+    /// Nothing shows.
+    Nothing,
+    Picture(SubImage),
 }
 
 /// An open subtitle stream: `next` from one thread (the reader), `render` from another (the UI). In a decode
@@ -1363,12 +1378,12 @@ impl Subs {
         }
     }
 
-    /// See `LocalSubs::render`. A remote one answers None (the last picture stays) while the reader's call is in
-    /// the host, so the UI never waits on it.
-    pub fn render(&self, us: i64, w: u32, h: u32, video_w: u32, video_h: u32, scale: f64) -> Result<Option<Option<SubImage>>, String> {
+    /// See `LocalSubs::render`. A remote one answers `Busy` while the reader's call is in the host, so the UI never
+    /// waits on it.
+    pub fn render(&self, us: i64, w: u32, h: u32, video_w: u32, video_h: u32, scale: f64, afresh: bool) -> Result<SubDraw, String> {
         match self {
-            Subs::Local(s) => s.render(us, w, h, video_w, video_h, scale),
-            Subs::Remote(s) => s.render(us, w, h, video_w, video_h, scale),
+            Subs::Local(s) => s.render(us, w, h, video_w, video_h, scale, afresh),
+            Subs::Remote(s) => s.render(us, w, h, video_w, video_h, scale, afresh),
         }
     }
 }
@@ -1444,6 +1459,9 @@ impl LocalSubs {
         if r < 0 {
             return Err(error(l, r));
         }
+        if r > 0 {
+            return Ok(SubRead::None((e.read_us != i64::MIN).then_some(e.read_us)));
+        }
         let text = if e.text.is_null() { String::new() } else { unsafe { std::ffi::CStr::from_ptr(e.text) }.to_string_lossy().into_owned() };
         let mut rects = Vec::new();
         if !e.rects.is_null() {
@@ -1471,27 +1489,27 @@ impl LocalSubs {
     }
 
     /// libass's picture of moment `us` in a `w × h` frame showing a video `video_w × video_h`, its text scaled by
-    /// `scale`. None when it's the same as the last call's; Some(None) when nothing shows.
-    pub fn render(&self, us: i64, w: u32, h: u32, video_w: u32, video_h: u32, scale: f64) -> Result<Option<Option<SubImage>>, String> {
+    /// `scale`. `Same` when it's the last call's, unless `afresh` (the caller hasn't got that one any more).
+    pub fn render(&self, us: i64, w: u32, h: u32, video_w: u32, video_h: u32, scale: f64, afresh: bool) -> Result<SubDraw, String> {
         let l = lib()?;
         let mut img: LvSubImage = unsafe { std::mem::zeroed() };
-        let mut changed: c_int = 0;
+        let mut changed: c_int = afresh as c_int;
         let r = unsafe { (l.subs_render)(self.0, us, w as c_int, h as c_int, video_w as c_int, video_h as c_int, scale, &mut changed, &mut img) };
         if r < 0 {
             return Err(error(l, r));
         }
         if changed == 0 {
-            return Ok(None);
+            return Ok(SubDraw::Same);
         }
         if img.bgra.is_null() || img.w <= 0 || img.h <= 0 {
-            return Ok(Some(None));
+            return Ok(SubDraw::Nothing);
         }
         let (iw, ih) = (img.w as usize, img.h as usize);
         let mut px = Vec::with_capacity(iw * ih * 4);
         for y in 0..ih {
             px.extend_from_slice(unsafe { std::slice::from_raw_parts(img.bgra.add(y * img.stride as usize), iw * 4) });
         }
-        Ok(Some(Some(SubImage { x: img.x, y: img.y, w: iw as u32, h: ih as u32, bgra: px })))
+        Ok(SubDraw::Picture(SubImage { x: img.x, y: img.y, w: iw as u32, h: ih as u32, bgra: px }))
     }
 }
 

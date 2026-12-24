@@ -1,4 +1,4 @@
-4.0.76.0 2026-12-24
+4.0.77.0 2026-12-24
 - If you close Looker while it is copying, moving or extracting files, its window closes and the work finishes in the background.
 - Turning a photo keeps its details, such as the date taken, camera and location. Edited photos keep their location too.
 - Searching This PC also searches USB drives.
@@ -11,6 +11,9 @@
 - If you unplug your headphones or switch to another sound output, videos and music carry on through the new one.
 - Videos whose sound goes on after the picture play to the end, and you can seek through that part.
 - Recordings that switch between stereo and surround sound partway through play without stopping.
+- Subtitles stored as pictures, as on Blu-rays and DVDs, no longer go missing after a quiet stretch or when you go back.
+- Subtitle files in older Russian, Asian, Spanish and Turkish encodings show the right letters more often.
+- Looker remembers where you were in a video when you close a window with two folders side by side.
 - Ripping a DVD with a few damaged spots finishes, and Looker tells you how many it had to leave out.
 - Various bug fixes.
 

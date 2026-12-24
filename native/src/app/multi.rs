@@ -704,6 +704,7 @@ impl App {
         self.leaving = true;
         LEAVING.store(self.hwnd.0 as isize, Ordering::Relaxed);
         self.explorer.shell_windows.clear();
+        self.keep_places();
         self.leave_video();
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
@@ -733,6 +734,14 @@ impl App {
         }
         if self.settings == old {
             return;
+        }
+        // A subtitle style renamed there: videos here in it keep it.
+        let names = |s: &Settings| s.subtitle_styles.iter().map(|st| st.name.clone()).collect::<Vec<_>>();
+        let (was, now) = (names(&old), names(&self.settings));
+        if was.len() == now.len() {
+            for (a, b) in was.iter().zip(&now).filter(|(a, _)| !now.contains(a)) {
+                self.video_style_renamed(a, b);
+            }
         }
         let new = &self.settings;
         let mica = old.backdrop != new.backdrop;

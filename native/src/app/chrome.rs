@@ -1023,7 +1023,7 @@ impl App {
                 // Its hover washes fading too (its own fades, swapped in).
                 // A playing video: frames only as its pictures are due (`video_frame_can_wait`).
                 other_playing |= a.video_playing_frames();
-                panels || a.clean_moving() || a.view.animating() || a.video_animating() || a.video_waiting() || a.audio_animating() || a.audio_waiting() || a.archive_waiting() || a.model_animating() || a.fade.is_some() || a.fades.moving || a.doc_find_animating() || a.sheet_animating()
+                panels || a.clean_moving() || a.view.animating() || a.video_animating() || a.video_waiting() || a.motion_animating() || a.motion_waiting() || a.audio_animating() || a.audio_waiting() || a.archive_waiting() || a.model_animating() || a.fade.is_some() || a.fades.moving || a.doc_find_animating() || a.sheet_animating()
             });
         // The other preview's top edge resizes it too, lit and with its cursor (over the band, whose hits fold into
         // `Hit::OtherPane`): a press there gives that pane the keys and goes on as a drag of its own grip.

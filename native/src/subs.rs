@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-use crate::imaging::video::{self, SubEvent, SubInfo, SubRead, SubRect, Subs, SubsInterrupter};
+use crate::imaging::video::{self, SubDraw, SubEvent, SubInfo, SubRead, SubRect, Subs, SubsInterrupter};
 
 /// Sidecar extensions, lower case. `.sub` is VobSub's pictures beside an `.idx` of the same name, else a text
 /// format (MicroDVD, SubViewer...).
@@ -47,6 +47,15 @@ pub fn decode_text(bytes: &[u8], lang: Option<&str>) -> String {
     }
     if let Ok(s) = std::str::from_utf8(bytes) {
         return s.to_string();
+    }
+    // UTF-8 with a damaged byte, or cut short: other encodings are hardly ever valid UTF-8 past ASCII.
+    let (mut good, mut bad) = (0usize, 0usize);
+    for c in bytes.utf8_chunks() {
+        good += c.valid().chars().filter(|c| !c.is_ascii()).count();
+        bad += !c.invalid().is_empty() as usize;
+    }
+    if good > bad * 4 {
+        return String::from_utf8_lossy(bytes).into_owned();
     }
     let cp = lang.and_then(code_page_for_language).unwrap_or_else(|| detect_code_page(bytes));
     decode_code_page(bytes, cp).unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
@@ -144,20 +153,28 @@ fn valid_in(bytes: &[u8], cp: u32) -> bool {
 /// with a few accented letters: the page under which bytes inside words read as letters (Central European 1250,
 /// Turkish 1254, Baltic 1257), with Western 1252 winning ties.
 pub fn detect_code_page(bytes: &[u8]) -> u32 {
-    let sample = &bytes[..bytes.len().min(64 * 1024)];
+    // Cut at a line's end, not in the middle of a character.
+    let mut sample = &bytes[..bytes.len().min(64 * 1024)];
+    if sample.len() < bytes.len() {
+        if let Some(n) = sample.iter().rposition(|&b| b == b'\n') {
+            sample = &sample[..n + 1];
+        }
+    }
     let high = sample.iter().filter(|&&b| b >= 0x80).count();
     let letters = sample.iter().filter(|b| b.is_ascii_alphabetic()).count();
     if high == 0 {
         return 1252;
     }
-    if high > letters {
-        // Mostly not ASCII: a non-Latin script.
+    // Mostly past ASCII: a non-Latin script. So is one with a lot of Latin about (a second language, ASS's tags), if
+    // its words are apart from the Latin ones.
+    let mostly = high > letters;
+    if mostly || [1251u32, 932, 936, 949, 950].iter().any(|&cp| (cp == 1251 || valid_in(sample, cp)) && decode_code_page(sample, cp).is_some_and(|s| words_apart(&s))) {
         let mut best = (0.0f64, 1251u32);
         for cp in [932u32, 936, 949, 950] {
             if !valid_in(sample, cp) {
                 continue;
             }
-            let Some(s) = decode_code_page(sample, cp) else { continue };
+            let Some(s) = decode_code_page(sample, cp).filter(|s| mostly || words_apart(s)) else { continue };
             let total = s.chars().filter(|c| !c.is_ascii()).count().max(1);
             let script = s.chars().filter(|&c| in_script(c, cp)).count();
             let score = script as f64 / total as f64;
@@ -193,7 +210,9 @@ pub fn detect_code_page(bytes: &[u8]) -> u32 {
             }
             let before = i > 0 && chars[i - 1].is_alphabetic();
             let after = i + 1 < chars.len() && chars[i + 1].is_alphabetic();
-            if (before || after) && c.is_alphabetic() {
+            // (Spanish's opening marks would be a z and a caron in 1250.)
+            let opening = matches!(c, '¿' | '¡') && !before && after;
+            if (before || after) && c.is_alphabetic() || opening {
                 score += 1;
             }
         }
@@ -201,7 +220,27 @@ pub fn detect_code_page(bytes: &[u8]) -> u32 {
             best = (score, cp);
         }
     }
+    // 1254 is 1252 with Turkish's letters in place of six Icelandic ones, so it can only tie. Icelandic has á, æ, í, ó
+    // and ú all through it; Turkish none.
+    let any = |set: &[u8]| sample.iter().filter(|b| set.contains(b)).count();
+    if best.1 == 1252 && any(&[0xD0, 0xDD, 0xDE, 0xF0, 0xFD, 0xFE]) > 1 && any(&[0xE1, 0xE6, 0xED, 0xF3, 0xFA]) == 0 {
+        return 1254;
+    }
     best.1
+}
+
+/// Whether most characters past ASCII are in words of two or more with no ASCII letter in them (accented Latin
+/// letters are among ASCII ones).
+fn words_apart(s: &str) -> bool {
+    let (mut apart, mut all) = (0usize, 0usize);
+    for w in s.split(|c: char| c.is_ascii() && !c.is_ascii_alphabetic()) {
+        let n = w.chars().filter(|c| !c.is_ascii()).count();
+        all += n;
+        if n > 1 && n == w.chars().count() {
+            apart += n;
+        }
+    }
+    apart * 10 > all * 6
 }
 
 /// Whether `c` is in the script code page `cp` is for (kana and kanji, hanzi, hangul).
@@ -656,15 +695,19 @@ impl Store {
         true
     }
 
-    /// When the event at `i` stops showing: its end, else the next event's start (later than its own), else (a
+    /// When the event at `i` stops showing: its end (a picture: or the next event's start, if sooner), else the next event's start (later than its own), else (a
     /// text event) a while after it starts, else never (yet).
     fn end_of(&self, i: usize) -> i64 {
         let e = &self.events[i];
-        if let Some(end) = e.end_us {
+        let text = e.rects.is_empty() && (e.styled.is_some() || e.ass);
+        if let (Some(end), true) = (e.end_us, text) {
             return end;
         }
         let next = self.events[i + 1..].iter().find(|n| n.start_us > e.start_us).map(|n| n.start_us);
-        let text = e.rects.is_empty() && (e.styled.is_some() || e.ass);
+        if let Some(end) = e.end_us {
+            // DVB's end is only a timeout: the next picture (or a clear) replaces this one before it.
+            return next.map_or(end, |n| n.min(end));
+        }
         match next {
             Some(n) if text => n.min(e.start_us + OPEN_TEXT_US),
             Some(n) => n,
@@ -685,24 +728,26 @@ impl Store {
         (0..n).rev().any(|i| t < self.end_of(i) && !self.events[i].is_empty())
     }
 
-    /// Drops pictures that ended before `from` or start after `to` (bitmap streams: their pixels add up). Text is
-    /// kept: it's small.
-    pub fn evict(&mut self, from: i64, to: i64) {
+    /// Drops pictures that ended before `from` (bitmap streams: their pixels add up), and says whether it did. Text
+    /// is kept: it's small. Nothing ahead goes: the reader has moved past it and wouldn't bring it back.
+    pub fn evict(&mut self, from: i64) -> bool {
         if self.events.iter().all(|e| e.rects.is_empty()) {
-            return;
+            return false;
         }
+        let had = self.events.len();
         let ends: Vec<i64> = (0..self.events.len()).map(|i| self.end_of(i)).collect();
         let mut i = 0;
         let keys = &mut self.keys;
         self.events.retain(|e| {
             let end = ends[i];
             i += 1;
-            let keep = e.rects.is_empty() || (end >= from && e.start_us <= to);
+            let keep = e.rects.is_empty() || end >= from;
             if !keep {
                 keys.retain(|k| k.0 != e.start_us);
             }
             keep
         });
+        self.events.len() < had
     }
 }
 
@@ -749,6 +794,16 @@ struct Shared {
     subs: Mutex<Option<Arc<Subs>>>,
 }
 
+impl ReaderState {
+    /// Lets go of the pictures well behind the playhead; going back there reads them again.
+    fn evict(&mut self) {
+        let from = self.want - BEHIND_US;
+        if self.store.evict(from) {
+            self.from = self.from.max(from);
+        }
+    }
+}
+
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, ReaderState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
@@ -785,7 +840,8 @@ impl Track {
     pub fn set_time(&self, us: i64) {
         let mut st = self.shared.lock();
         st.want = us;
-        let jumped = st.last_want.is_none_or(|l| us < l - 300_000 || us > l + JUMP_US);
+        // (Playing backwards never jumps, but comes to where reading began.)
+        let jumped = st.last_want.is_none_or(|l| us < l - 300_000 || us > l + JUMP_US) || (st.from > 0 && us < st.from);
         st.last_want = Some(us);
         if jumped {
             let covered = st.eof && us >= st.from || (us >= st.from && us <= st.to + JUMP_US);
@@ -824,9 +880,9 @@ impl Track {
     }
 
     /// libass's picture (ASS tracks): see `Subs::render`.
-    pub fn render(&self, us: i64, w: u32, h: u32, video_w: u32, video_h: u32, scale: f64) -> Option<Option<video::SubImage>> {
-        let subs = self.shared.subs.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
-        subs.render(us, w, h, video_w, video_h, scale).ok()?
+    pub fn render(&self, us: i64, w: u32, h: u32, video_w: u32, video_h: u32, scale: f64, afresh: bool) -> SubDraw {
+        let subs = self.shared.subs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        subs.and_then(|s| s.render(us, w, h, video_w, video_h, scale, afresh).ok()).unwrap_or(SubDraw::Same)
     }
 }
 
@@ -838,6 +894,17 @@ impl Drop for Track {
         }
         self.shared.wake.notify_all();
     }
+}
+
+/// The language a subtitle file's name gives: the tag after the video's name, or for a file named otherwise its last
+/// part ("x.ru.srt"). Words of a title aren't tags ("el", "it", "de").
+fn file_language(video: &Path, file: &Path) -> Option<String> {
+    let name = file.file_name()?.to_string_lossy().into_owned();
+    if let Some((lang, ..)) = video.file_stem().and_then(|s| sidecar_name(&s.to_string_lossy(), &name)) {
+        return Some(lang).filter(|l| !l.is_empty());
+    }
+    let stem = file.file_stem()?.to_string_lossy().to_lowercase();
+    language_tag(stem.rsplit_once('.')?.1).map(str::to_string)
 }
 
 /// Opens the source: a text file is read here and turned into UTF-8 (FFmpeg has no iconv in Looker's build).
@@ -854,9 +921,7 @@ fn open_source(video: &Path, source: &Source, zero_us: i64, fps: f64) -> Result<
             if bytes.starts_with(&[0, 0, 1, 0xBA]) {
                 return Subs::open(path, None, 0, fps).map(|(a, b)| (a, b, false));
             }
-            let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            let lang = stem.rsplit(['.', '_', '-', ' ']).find_map(language_tag);
-            let text = decode_text(&bytes, lang);
+            let text = decode_text(&bytes, file_language(video, path).as_deref());
             Subs::open_text(text.as_bytes(), path, fps).map(|(a, b)| (a, b, true))
         }
     }
@@ -881,6 +946,7 @@ fn reader(shared: Arc<Shared>, video: &Path, source: Source, zero_us: i64, fps: 
             return;
         }
     };
+    let mut errors = 0;
     loop {
         {
             let mut st = shared.lock();
@@ -892,17 +958,17 @@ fn reader(shared: Arc<Shared>, video: &Path, source: Source, zero_us: i64, fps: 
                     let covered = st.eof && t >= st.from || (t >= st.from && t <= st.to + JUMP_US);
                     if !whole && (st.interrupted || !covered) {
                         st.interrupted = false;
-                        drop(st);
                         let from = (t - PREROLL_US).max(0);
+                        // Set before the seek, so the playhead moving on meanwhile doesn't ask for another.
+                        let was = (st.from, st.to, st.eof);
+                        (st.from, st.to, st.eof) = (from, from, false);
+                        drop(st);
                         let ok = subs.seek(from).is_ok();
                         st = shared.lock();
-                        if ok {
-                            st.from = from;
-                            st.to = from;
-                            st.eof = false;
+                        if !ok {
+                            (_, st.to, st.eof) = was;
                         }
-                        let w = st.want;
-                        st.store.evict(w - BEHIND_US, w + AHEAD_US + PREROLL_US);
+                        st.evict();
                         continue;
                     }
                     st.interrupted = false;
@@ -919,9 +985,16 @@ fn reader(shared: Arc<Shared>, video: &Path, source: Source, zero_us: i64, fps: 
                 st.to = st.to.max(e.read_us);
                 st.store.insert(e);
                 if !whole {
-                    let w = st.want;
-                    st.store.evict(w - BEHIND_US, w + AHEAD_US + PREROLL_US);
+                    st.evict();
                 }
+                errors = 0;
+            }
+            Ok(SubRead::None(read)) => {
+                let mut st = shared.lock();
+                if let Some(t) = read {
+                    st.to = st.to.max(t);
+                }
+                errors = 0;
             }
             Ok(SubRead::End) => {
                 shared.lock().eof = true;
@@ -936,8 +1009,12 @@ fn reader(shared: Arc<Shared>, video: &Path, source: Source, zero_us: i64, fps: 
                 }
             }
             Err(e) => {
+                // A damaged stretch is read past; a stream that only fails (or whose host is gone) has ended.
                 crate::trace::mark(format!("subtitles: {e}"));
-                shared.lock().eof = true;
+                errors += 1;
+                if errors > 20 {
+                    shared.lock().eof = true;
+                }
             }
         }
     }
@@ -1189,8 +1266,9 @@ mod tests {
         st.insert(pic(5_000_000));
         st.insert(pic(60_000_000));
         // Far from the playhead, pictures go (and could be read again).
-        st.evict(40_000_000, 100_000_000);
+        assert!(st.evict(40_000_000));
         assert_eq!(st.len(), 3, "the clear stays (no pixels); the picture at 5 s shows until 60 s, so it stays");
+        assert!(!st.evict(40_000_000));
         assert!(st.insert(pic(1_000_000)), "an evicted picture can come back");
     }
 
@@ -1229,6 +1307,18 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(10), "nothing right at {t} µs: {:?}", a.iter().map(|e| e.styled.as_ref().map(|s| s.plain())).collect::<Vec<_>>());
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// libass's picture of `us`, asked for again while the reader has the host. None: the last one holds.
+    fn picture(t: &Track, us: i64, (w, h): (u32, u32), scale: f64, afresh: bool) -> Option<video::SubImage> {
+        for _ in 0..200 {
+            match t.render(us, w, h, w, h, scale, afresh) {
+                SubDraw::Picture(i) => return Some(i),
+                SubDraw::Busy => std::thread::sleep(Duration::from_millis(10)),
+                SubDraw::Same | SubDraw::Nothing => return None,
+            }
+        }
+        panic!("always busy");
     }
 
     fn texts(a: &[Event]) -> Vec<String> {
@@ -1275,20 +1365,21 @@ mod tests {
         wait_for(&ass, 3_000_000, |_| ass.any_active(3_000_000));
         let i = ass.info().unwrap().unwrap();
         assert_eq!((i.kind, i.fonts), (video::SUB_ASS, 1));
-        let img = ass.render(3_000_000, 1280, 720, 1280, 720, 1.0).expect("a new picture").expect("something shows");
+        let render = |us: i64, scale: f64| picture(&ass, us, (1280, 720), scale, false);
+        let img = render(3_000_000, 1.0).expect("a new picture");
         println!("ASS at 3 s: {}x{} at {},{}", img.w, img.h, img.x, img.y);
         assert!(img.w > 100 && img.h > 20);
         assert!(img.bgra.chunks(4).any(|p| p[3] == 255), "opaque ink");
-        assert!(ass.render(3_000_000, 1280, 720, 1280, 720, 1.0).is_none(), "the same moment again: unchanged");
-        let big = ass.render(3_000_000, 1280, 720, 1280, 720, 2.0).unwrap().unwrap();
+        assert!(render(3_000_000, 1.0).is_none(), "the same moment again: unchanged");
+        assert!(picture(&ass, 3_000_000, (1280, 720), 1.0, true).is_some(), "unless it's asked for afresh");
+        let big = render(3_000_000, 2.0).unwrap();
         let ink = |i: &video::SubImage| i.bgra.chunks(4).map(|p| p[3] as u64).sum::<u64>();
         assert!(ink(&big) > ink(&img) * 2, "twice the size: more ink");
         wait_for(&ass, 35_000_000, |_| ass.any_active(35_000_000));
-        let moving = ass.render(35_000_000, 1280, 720, 1280, 720, 1.0).unwrap().unwrap();
-        let later = ass.render(38_000_000, 1280, 720, 1280, 720, 1.0).unwrap().unwrap();
+        let moving = render(35_000_000, 1.0).unwrap();
+        let later = render(38_000_000, 1.0).unwrap();
         assert!(later.x > moving.x + 100, "\\move goes right: {} then {}", moving.x, later.x);
         assert!(!ass.any_active(20_000_000));
-        drop(ass);
 
         // PGS: pictures on a 1280 x 720 canvas, shown until the next display set.
         let pgs = Track::open(&mkv, Source::Stream(tracks[2].stream), zero, fps);
@@ -1331,5 +1422,221 @@ mod tests {
         let a = wait_for(&tr, 104_000_000, |a| !a.is_empty());
         println!("VobSub at 1:44: {} rects on {:?}", a[0].rects.len(), a[0].canvas);
         assert!(!a[0].rects.is_empty());
+    }
+
+    fn long_track(stream: i32) -> Track {
+        let dir = PathBuf::from(std::env::var_os("LOOKER_SUBS_LONG").expect("set LOOKER_SUBS_LONG"));
+        Track::open(&dir.join("long.mkv"), Source::Stream(stream), 0, 10.0)
+    }
+
+    /// The playhead going from `a` to `b` seconds, as it does while a video plays (much faster).
+    fn play(t: &Track, a: i64, b: i64) {
+        let n = (b - a).abs() * 10;
+        for i in 0..=n {
+            t.set_time(a * 1_000_000 + (b - a).signum() * i * 100_000);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn settle(t: &Track, us: i64) {
+        let start = std::time::Instant::now();
+        while !t.settled(us) {
+            t.set_time(us);
+            assert!(start.elapsed() < Duration::from_secs(10), "never settled");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Pictures a long way after the one before; and again once the playhead has gone back.
+    #[test]
+    #[ignore]
+    fn pictures_after_a_quiet_stretch() {
+        let t = long_track(1);
+        settle(&t, 0);
+        play(&t, 0, 69);
+        assert_eq!(wait_for(&t, 69_000_000, |a| !a.is_empty()).len(), 1);
+        play(&t, 69, 159);
+        assert_eq!(wait_for(&t, 159_000_000, |a| !a.is_empty()).len(), 1);
+    }
+
+    #[test]
+    #[ignore]
+    fn pictures_after_going_back() {
+        let t = long_track(1);
+        wait_for(&t, 1_000_000, |a| !a.is_empty());
+        play(&t, 1, 162);
+        wait_for(&t, 1_000_000, |a| !a.is_empty());
+    }
+
+    /// A jump past a picture whose clear hasn't been read: it doesn't show there.
+    #[test]
+    #[ignore]
+    fn no_old_picture_after_a_jump() {
+        let t = long_track(1);
+        t.set_time(127_000_000);
+        wait_for(&t, 127_000_000, |_| t.shared.lock().to >= 156_500_000);
+        std::thread::sleep(Duration::from_millis(200));
+        t.set_time(250_000_000);
+        settle(&t, 250_000_000);
+        assert!(t.active(250_000_000).is_empty());
+    }
+
+    /// Backwards past where reading began.
+    #[test]
+    #[ignore]
+    fn pictures_backwards() {
+        let t = long_track(1);
+        t.set_time(185_000_000);
+        settle(&t, 185_000_000);
+        play(&t, 185, 160);
+        wait_for(&t, 160_000_000, |a| !a.is_empty());
+    }
+
+    /// A track with minutes between its lines isn't read to the next one, however far that is.
+    #[test]
+    #[ignore]
+    fn sparse_tracks_are_read_in_steps() {
+        let t = long_track(2);
+        wait_for(&t, 6_000_000, |a| !a.is_empty());
+        std::thread::sleep(Duration::from_millis(1500));
+        let to = t.shared.lock().to;
+        assert!(to < 90_000_000, "read to {to} with the playhead at 6 s");
+        play(&t, 6, 391);
+        wait_for(&t, 391_000_000, |a| !a.is_empty());
+    }
+
+    /// The bytes of old subtitle files: a two-byte character across the 64 KB looked at; Chinese with English under it;
+    /// a file with ASS's Latin tags; one damaged byte in UTF-8.
+    #[test]
+    fn harder_encodings() {
+        let gbk = |s: &str| {
+            use windows::Win32::Globalization::WideCharToMultiByte;
+            let w: Vec<u16> = s.encode_utf16().collect();
+            let mut b = vec![0u8; w.len() * 3];
+            let n = unsafe { WideCharToMultiByte(936, 0, &w, Some(&mut b), None, None) };
+            b.truncate(n as usize);
+            b
+        };
+        let line = "你好吗我们今天去哪里吃饭\r\n";
+        for pad in 0..2 {
+            let long = "a".repeat(pad) + &line.repeat(4000);
+            assert!(decode_text(&gbk(&long), None) == long, "over 64 KB, {pad}");
+        }
+        let both = "1\r\n00:00:01,000 --> 00:00:02,000\r\n你好吗我们今天去\r\nHow are you today, where are we going to eat then\r\n\r\n".repeat(20);
+        assert!(decode_text(&gbk(&both), None) == both, "with English");
+        let ass = "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\\\fad(200,200)}你好吗我们\r\n".repeat(20);
+        assert!(decode_text(&gbk(&ass), None) == ass, "ASS");
+        let latin = |s: &str| s.chars().map(|c| c as u8).collect::<Vec<u8>>();
+        let fr = "Déjà vu, ça été très élevé, où êtes-vous né ? Noël, naïf, la créée\r\n".repeat(5);
+        assert_eq!(decode_text(&latin(&fr), None), fr);
+        let mut utf8 = "Élève très occupé à l’école\r\n".repeat(10).into_bytes();
+        utf8.truncate(utf8.len() - 2);
+        let whole = String::from_utf8(utf8.clone()).unwrap();
+        let mut bad = utf8.clone();
+        bad.insert(40, 0xFF);
+        assert!(decode_text(&bad, None).contains("Élève très occupé"));
+        let mut cut = utf8;
+        cut.push(0xC3);
+        assert!(decode_text(&cut, None).starts_with(&whole));
+    }
+
+    /// "el" in a film's name isn't Greek.
+    #[test]
+    #[ignore]
+    fn a_films_name_is_not_a_language() {
+        let dir = PathBuf::from(std::env::var_os("LOOKER_SUBS_LONG").expect("set LOOKER_SUBS_LONG"));
+        let t = Track::open(&dir.join("el hoyo.mkv"), Source::File(dir.join("el hoyo.srt")), 0, 0.0);
+        assert_eq!(texts(&wait_for(&t, 2_000_000, |a| !a.is_empty())), ["Mañana será otro día"]);
+    }
+
+    /// A bitmap event with an end of its own (DVB's timeout) still goes when the next comes.
+    #[test]
+    fn the_next_picture_ends_one() {
+        let mut s = Store::new(false);
+        let mut a = pic(1_000_000);
+        a.end_us = Some(20_000_000);
+        s.insert(a);
+        s.insert(pic(4_000_000));
+        assert_eq!(s.active(3_000_000).len(), 1);
+        assert_eq!(s.active(5_000_000).len(), 1);
+    }
+
+    /// ASS as the window asks for it: the same line after a gap, and paused right after a jump (it asks until
+    /// nothing is busy).
+    #[test]
+    #[ignore]
+    fn ass_lines_come_back() {
+        let t = long_track(3);
+        wait_for(&t, 3_000_000, |a| !a.is_empty());
+        assert!(picture(&t, 3_000_000, (640, 360), 1.0, false).is_some());
+        assert!(!t.any_active(6_000_000)); // the gap: the window doesn't ask
+        assert!(picture(&t, 3_000_000, (640, 360), 1.0, false).is_none(), "the same line again: its picture holds");
+        let mut missed = Vec::new();
+        for i in 1..=20 {
+            let us = (3 + 6 * ((i * 23) % 60)) * 1_000_000;
+            let mut got = false;
+            let start = std::time::Instant::now();
+            while start.elapsed() < Duration::from_secs(5) {
+                t.set_time(us);
+                let mut busy = !t.settled(us);
+                if t.any_active(us) {
+                    match t.render(us, 640, 360, 640, 360, 1.0, false) {
+                        SubDraw::Picture(_) => got = true,
+                        SubDraw::Busy => busy = true,
+                        _ => {}
+                    }
+                }
+                if !busy {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            if !got {
+                missed.push(us / 1_000_000);
+            }
+        }
+        assert!(missed.is_empty(), "nothing at {missed:?}");
+    }
+
+    fn ts_track(name: &str) -> Track {
+        let dir = PathBuf::from(std::env::var_os("LOOKER_SUBS_LONG").expect("set LOOKER_SUBS_LONG"));
+        let (dec, _) = video::Decoder::open(&dir.join(name), std::ptr::null_mut(), false).expect("opens");
+        Track::open(&dir.join(name), Source::Stream(dec.sub_tracks()[0].stream), dec.start_us(), 10.0)
+    }
+
+    /// The same jump in a Blu-ray stream, which has no index to read the clear again by.
+    #[test]
+    #[ignore]
+    fn no_old_picture_after_a_jump_in_a_stream() {
+        let t = ts_track("pgs.m2ts");
+        t.set_time(127_000_000);
+        wait_for(&t, 127_000_000, |_| t.shared.lock().to >= 155_000_000);
+        std::thread::sleep(Duration::from_millis(500));
+        t.set_time(250_000_000);
+        settle(&t, 250_000_000);
+        assert!(t.active(250_000_000).is_empty());
+    }
+
+    /// DVB: every picture says it lasts 30 s, and a clear (or the next) ends it sooner.
+    #[test]
+    #[ignore]
+    fn dvb_clears() {
+        let t = ts_track("dvb3.ts");
+        wait_for(&t, 3_000_000, |a| a.len() == 1);
+        settle(&t, 12_000_000);
+        assert!(t.active(12_000_000).is_empty());
+    }
+
+    /// Two languages in one file, and Latin ones that mustn't be taken for another script.
+    #[test]
+    fn mixed_languages() {
+        let ru = "Привет, как дела?\r\nHello, how are you today my friend\r\nХорошо, спасибо\r\nI am fine, thank you very much\r\n".repeat(5);
+        assert!(decode_text(&decode_code_page_rev(&ru, 1251), None) == ru);
+        let ja = "こんにちは、元気ですか\r\nHello there, how are you doing today my good friend\r\n".repeat(5);
+        assert!(decode_text(&decode_code_page_rev(&ja, 932), None) == ja);
+        for (s, cp) in [("Où ça ? À côté, là-bas. Çà et là, éé !", 1252), ("Příliš žluťoučký kůň úpěl ďábelské ódy, Štěpán šel", 1250), ("Größe, Öl, Übung, süß, Äpfel", 1252), ("¿Qué? ¡Sí! Él está aquí, ñoño", 1252), ("Şöyle güçlü bir öğün, İğdır'da çığ var, ışık söndü", 1254), ("Það er gott að sjá þig, við ætlum í bæinn", 1252)] {
+            let b = decode_code_page_rev(s, cp);
+            assert_eq!(detect_code_page(&b), cp, "{s}");
+        }
     }
 }

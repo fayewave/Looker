@@ -81,9 +81,13 @@ pub(super) struct VideoView {
     conv: Option<Converter>,
     bitmap: Option<ID2D1Bitmap1>,
     /// It couldn't be opened: the still stays.
-    failed: bool,
-    /// Where to reopen after a device change: the time, and whether it was playing.
-    resume: Option<(i64, bool)>,
+    pub(super) failed: bool,
+    /// How to open again after a device change or another track picked: where it was, playing, how fast.
+    resume: Option<Resume>,
+    /// The speed to go back to once it has opened again (negative: backwards).
+    speed: Option<f64>,
+    /// The volume and mute its player was last told.
+    volume: (f32, bool),
     /// The audio stream picked from the context menu (a `Track::stream`), None: the file's best.
     audio_track: Option<i32>,
     /// The video stream picked from the context menu, None: the file's best.
@@ -112,6 +116,14 @@ pub(super) struct VideoView {
     pub(super) motion: bool,
 }
 
+/// Where a player that's opened again goes on from.
+struct Resume {
+    at: i64,
+    play: bool,
+    /// Negative: backwards.
+    speed: f64,
+}
+
 impl VideoView {
     /// A view of `path` playing a motion photo's video: held (no loop, it ends) or in video mode (`open`: as any
     /// short video, it loops by the setting).
@@ -123,7 +135,9 @@ impl VideoView {
             conv: None,
             bitmap: None,
             failed: false,
-            resume: Some((0, true)),
+            resume: Some(Resume { at: 0, play: true, speed: 1.0 }),
+            speed: None,
+            volume: (0.0, false),
             audio_track: None,
             video_track: None,
             auto_loop: if open { None } else { Some(false) },
@@ -269,9 +283,45 @@ impl VideoView {
         self.preview = None; // its decoder is on the old device too
         self.subs.device_lost();
         self.failed = false; // it may have been the device that failed
+        self.reopen();
+    }
+
+    /// Lets the player go, to be opened again (another track, output or device) where it was, as fast as it was.
+    fn reopen(&mut self) {
+        let at = self.position();
         if let Some(p) = self.player.take() {
-            self.resume = Some((p.position(), p.playing()));
+            // One let go before it had opened keeps what it was to go on with.
+            let speed = self.speed.take().unwrap_or(if p.reverse() { -p.speed() } else { p.speed() });
+            self.resume = Some(Resume { at, play: p.playing(), speed });
         }
+    }
+
+    /// A long video's place is kept (`resume.txt`), under `path` (its own, or where it's being moved to).
+    pub(super) fn keep_place(&self, path: &Path) {
+        if self.motion {
+            return;
+        }
+        let Some(p) = self.player.as_ref().filter(|p| p.info().is_some()) else { return };
+        let dur = p.duration();
+        if dur < settings::RESUME_MIN_SECS as i64 * 1_000_000 {
+            return;
+        }
+        let at = self.position();
+        let keep = at > RESUME_MARGIN_US && at < dur - RESUME_MARGIN_US;
+        with_resume(|l| {
+            let had = l.iter().any(|(q, _)| *q == path);
+            if !keep && !had {
+                return;
+            }
+            l.retain(|(q, _)| *q != path);
+            if keep {
+                l.push((path.to_path_buf(), at));
+                if l.len() > RESUME_CAP {
+                    l.drain(..l.len() - RESUME_CAP);
+                }
+            }
+            save_resume(l);
+        });
     }
 
     /// The time the bar shows: where the seek bar is held, else the picture on screen.
@@ -441,6 +491,18 @@ fn save_resume(list: &[(PathBuf, i64)]) {
     let _ = std::fs::write(file, text);
 }
 
+/// `from` (a file, or a folder with files in the list) is now `to`; whether anything changed.
+fn resume_moved(list: &mut [(PathBuf, i64)], from: &Path, to: &Path) -> bool {
+    let mut moved = false;
+    for (p, _) in list {
+        if let Some(n) = crate::explorer::rebase(p, from, to) {
+            *p = n;
+            moved = true;
+        }
+    }
+    moved
+}
+
 fn resume_point(path: &Path) -> Option<i64> {
     with_resume(|l| l.iter().find(|(p, _)| p == path).map(|&(_, us)| us))
 }
@@ -476,6 +538,8 @@ impl App {
             bitmap: None,
             failed: false,
             resume: None,
+            speed: None,
+            volume: (0.0, false),
             audio_track: None,
             video_track: None,
             auto_loop: None,
@@ -493,22 +557,55 @@ impl App {
         });
     }
 
-    /// A file was renamed or moved: the open video keeps playing under its new path (the decoder holds a handle,
-    /// not a name), and a resume point follows it.
+    /// A file or folder was renamed: an open video keeps playing under its new path (the decoder holds a handle,
+    /// not a name), and resume points follow.
     pub(super) fn video_renamed(&mut self, from: &Path, to: &Path) {
-        if let Some(v) = self.video.as_mut().filter(|v| crate::explorer::same_path(&v.path, from)) {
-            v.path = to.to_path_buf();
-        }
-        with_resume(|l| {
-            let mut moved = false;
-            for (p, _) in l.iter_mut().filter(|(p, _)| crate::explorer::same_path(p, from)) {
-                *p = to.to_path_buf();
-                moved = true;
+        self.each_video(|v| {
+            if let Some(n) = crate::explorer::rebase(&v.path, from, to) {
+                v.path = n;
             }
-            if moved {
+        });
+        with_resume(|l| {
+            if resume_moved(l, from, to) {
                 save_resume(l);
             }
         });
+    }
+
+    /// A file or folder was moved to another folder: resume points follow, and an open video's place is kept for
+    /// where it went (the preview goes on to another file).
+    pub(super) fn video_moved_to(&mut self, from: &Path, to: &Path) {
+        with_resume(|l| {
+            if resume_moved(l, from, to) {
+                save_resume(l);
+            }
+        });
+        if self.settings.video_resume {
+            self.each_video(|v| {
+                if let Some(n) = crate::explorer::rebase(&v.path, from, to) {
+                    v.keep_place(&n);
+                }
+            });
+        }
+    }
+
+    /// Every video this window has open: the preview's with the keys, and the other panes'.
+    pub(super) fn each_video(&mut self, mut f: impl FnMut(&mut VideoView)) {
+        if let Some(v) = self.video.as_mut() {
+            f(v);
+        }
+        for b in self.dual.iter_mut().flat_map(|d| &mut d.bands) {
+            if let Some(v) = b.preview.video_mut() {
+                f(v);
+            }
+        }
+    }
+
+    /// The window is going: long videos in every pane remember where they were.
+    pub(super) fn keep_places(&mut self) {
+        if self.settings.video_resume {
+            self.each_video(|v| v.keep_place(&v.path));
+        }
     }
 
     /// The video going away (another file, the window closing): a long one remembers where it was left.
@@ -526,27 +623,9 @@ impl App {
                 s.convert_max_ms
             ));
         }
-        let Some(p) = v.player.as_ref().filter(|p| p.info().is_some()) else { return };
-        let dur = p.duration();
-        if !self.settings.video_resume || dur < settings::RESUME_MIN_SECS as i64 * 1_000_000 {
-            return;
+        if self.settings.video_resume {
+            v.keep_place(&v.path);
         }
-        let at = v.position();
-        let keep = at > RESUME_MARGIN_US && at < dur - RESUME_MARGIN_US;
-        with_resume(|l| {
-            let had = l.iter().any(|(q, _)| *q == v.path);
-            if !keep && !had {
-                return;
-            }
-            l.retain(|(q, _)| *q != v.path);
-            if keep {
-                l.push((v.path.clone(), at));
-                if l.len() > RESUME_CAP {
-                    l.drain(..l.len() - RESUME_CAP);
-                }
-            }
-            save_resume(l);
-        });
     }
 
     /// For Copy: the video stream showing (None: the file's best) and the time of the picture on screen, while a
@@ -639,12 +718,17 @@ impl App {
         let (loop_secs, resume_on) = (self.settings.video_loop_secs, self.settings.video_resume);
         let mut toast = None;
         let vouched = self.host_vouches();
+        // One that can't play has no end for the slideshow to wait for.
+        if slideshow && self.slideshow.video_wait && self.video.as_ref().is_some_and(|v| v.failed) {
+            self.video_ended_in_slideshow();
+        }
         let Some(v) = self.video.as_mut().filter(|v| !v.failed) else { return };
         if v.player.is_none() {
             // The player's decoder is a decode host's session (mediahost.rs), so it opens at once; only a file that
             // already crashed one is refused.
             if vouched == Some(false) {
                 v.failed = true;
+                self.invalidate();
                 return;
             }
             // The first ~200 ms after launch draw on WARP: wait for the hardware device to decode on its GPU.
@@ -653,7 +737,10 @@ impl App {
             }
             let dev = if g.is_warp() { std::ptr::null_mut() } else { g.d3d().as_raw() };
             let (at, play) = match v.resume.take() {
-                Some(r) => r,
+                Some(r) => {
+                    v.speed = (r.speed != 1.0).then_some(r.speed);
+                    (r.at, r.play && r.speed > 0.0)
+                }
                 None => match resume_point(&v.path).filter(|_| resume_on) {
                     Some(at) => {
                         toast = Some(format!("Resuming at {}", clock_text(at, at >= 3_600_000_000)));
@@ -671,15 +758,24 @@ impl App {
                 p.seek(at, true);
             }
             v.player = Some(p);
+            v.volume = (volume, muted);
         }
         let p = v.player.as_mut().unwrap();
+        // Set from another pane or window.
+        if v.volume != (volume, muted) {
+            v.volume = (volume, muted);
+            p.set_volume(volume, muted);
+        }
         // Its decoder crashed in its decode host (mediahost.rs): the player goes, and the viewer says so (the file is
         // set aside: draw_cant_display).
         if p.crashed() {
             v.failed = true;
             v.player = None;
-            self.viewer.shown = None;
-            self.viewer.error = Some(crate::decodehost::CRASHED.into());
+            // (A Live Photo's is only the video: its photo stays, `sync_motion`.)
+            if !v.motion {
+                self.viewer.shown = None;
+                self.viewer.error = Some(crate::decodehost::CRASHED.into());
+            }
             self.invalidate();
             return;
         }
@@ -687,6 +783,7 @@ impl App {
             None => {}
             Some(Err(_)) => {
                 v.failed = true; // the still stays
+                self.invalidate();
                 return;
             }
             Some(Ok(())) => {
@@ -699,7 +796,22 @@ impl App {
                 }
                 if p.no_picture() {
                     v.failed = true; // it opened, but nothing in it can be shown
+                    self.invalidate();
                     return;
+                }
+                // Opened again: as fast as it was, or backwards (once there's a picture to go back from).
+                match v.speed {
+                    Some(s) if s > 0.0 => {
+                        p.set_speed(s);
+                        v.speed = None;
+                    }
+                    Some(s) => {
+                        p.play_reverse(-s);
+                        if p.reverse() {
+                            v.speed = None;
+                        }
+                    }
+                    None => {}
                 }
             }
         }
@@ -764,6 +876,7 @@ impl App {
                 Err(e) => {
                     crate::trace::mark(format!("video: {e}"));
                     v.failed = true;
+                    self.invalidate();
                     return;
                 }
             }
@@ -1014,7 +1127,6 @@ impl App {
         let jump = if k.is(Cmd::JumpBack) { Some(-JUMP_US) } else { k.is(Cmd::JumpForward).then_some(JUMP_US) };
         if k.is(Cmd::Mute) {
             self.toggle_mute();
-            self.show_video_toast(if self.video_muted() { "Muted" } else { "Sound on" });
         } else if k.is(Cmd::VolumeUp) || k.is(Cmd::VolumeDown) {
             // The arrows go through the file list while there is one.
             if explorer && matches!(VIRTUAL_KEY(k.vk), VK_UP | VK_DOWN) && !k.ctrl && !k.alt {
@@ -1238,8 +1350,7 @@ impl App {
     pub(super) fn video_stop(&mut self) {
         if let Some(p) = self.player() {
             p.set_playing(false);
-            let start = p.start_us();
-            p.seek(start, true);
+            p.seek(0, true); // the player's clock starts at 0, whatever the file's does
             self.video_moved = Instant::now();
             self.invalidate();
         }
@@ -1456,7 +1567,7 @@ impl App {
             let rotation = v.player.as_ref().and_then(|p| p.info()).map_or(0, |i| i.rotation);
             let s = g.dpi / 96.0;
             let dev = if g.is_warp() { std::ptr::null_mut() } else { g.d3d().as_raw() };
-            v.preview = Some(Preview::open(&v.path, rotation, (PREVIEW_W * s) as u32, (PREVIEW_H * s) as u32, gfx::Sendable(dev)));
+            v.preview = Some(Preview::open(&v.path, rotation, (PREVIEW_W * s) as u32, (PREVIEW_H * s) as u32, gfx::Sendable(dev), v.video_track));
         }
         // A wish a pixel's worth of time apart at most: only the newest is decoded.
         if let Some(p) = &v.preview {
@@ -1571,11 +1682,8 @@ impl App {
         if already {
             return;
         }
-        let at = v.position();
-        let playing = p.playing();
         v.audio_track = Some(stream);
-        v.resume = Some((at, playing));
-        v.player = None;
+        v.reopen();
         if let Some(l) = label {
             self.show_video_toast(l);
         }
@@ -1597,14 +1705,14 @@ impl App {
         if p.video_tracks().iter().any(|t| t.stream == stream && t.playing != 0) {
             return;
         }
-        let at = v.position();
-        let playing = p.playing();
         if v.audio_track.is_none() {
             v.audio_track = p.audio_tracks().iter().find(|t| t.playing != 0).map(|t| t.stream);
         }
         v.video_track = Some(stream);
-        v.resume = Some((at, playing));
-        v.player = None;
+        v.reopen();
+        // The seek bar's pictures are of the other one.
+        v.preview = None;
+        v.still = None;
         if let Some(l) = label {
             self.show_video_toast(l);
         }
@@ -1712,9 +1820,8 @@ impl App {
         settings::save(&self.settings);
         let on = self.settings.video_passthrough;
         if let Some(v) = self.video.as_mut() {
-            if let Some(p) = v.player.as_ref().filter(|p| !p.is_audio()) {
-                v.resume = Some((v.position(), p.playing()));
-                v.player = None;
+            if v.player.as_ref().is_some_and(|p| !p.is_audio()) {
+                v.reopen();
             }
         }
         self.show_video_toast(if on { "Passthrough on" } else { "Passthrough off" });
@@ -2061,5 +2168,43 @@ mod wheel_tests {
         acc = 0.0;
         assert_eq!(wheel_percent(&mut acc, 60.0, 1), 0.0);
         assert_eq!(wheel_percent(&mut acc, -120.0, 1), -1.0);
+    }
+
+    #[test]
+    fn resume_points_follow_folders() {
+        use crate::app::video::resume_moved;
+        use std::path::{Path, PathBuf};
+        let list = |a: &str, b: &str| vec![(PathBuf::from(a), 5), (PathBuf::from(b), 6)];
+        let mut l = list(r"C:\films\one.mkv", r"C:\films 2\two.mkv");
+        assert!(resume_moved(&mut l, Path::new(r"C:\Films"), Path::new(r"D:\seen")));
+        assert_eq!(l, list(r"D:\seen\one.mkv", r"C:\films 2\two.mkv"));
+        assert!(resume_moved(&mut l, Path::new(r"D:\seen\one.mkv"), Path::new(r"D:\seen\1.mkv")));
+        assert_eq!(l, list(r"D:\seen\1.mkv", r"C:\films 2\two.mkv"));
+        assert!(!resume_moved(&mut l, Path::new(r"D:\s"), Path::new(r"D:\t")));
+    }
+
+    /// Another track picked (or the device lost) while playing at 2x, and before the new player has opened too.
+    #[test]
+    #[ignore]
+    fn opening_again_keeps_the_speed() {
+        use crate::app::video::*;
+        let dir = std::path::PathBuf::from(std::env::var_os("LOOKER_TEST_VIDEOS").expect("set LOOKER_TEST_VIDEOS"));
+        let mut v = VideoView::for_motion(dir.join("streams.mkv"), true);
+        let open = |v: &VideoView| {
+            let mut p = Player::open(&v.path, gfx::Sendable(std::ptr::null_mut()), true, 0.0, true);
+            while p.poll_open().is_none() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Some(Engine::Video(p))
+        };
+        v.player = open(&v);
+        v.player.as_mut().unwrap().set_speed(2.0);
+        v.reopen();
+        let r = v.resume.take().unwrap();
+        assert!(v.player.is_none() && r.play && r.speed == 2.0);
+        v.player = open(&v);
+        v.speed = Some(r.speed);
+        v.reopen();
+        assert_eq!(v.resume.take().unwrap().speed, 2.0);
     }
 }

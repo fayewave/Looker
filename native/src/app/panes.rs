@@ -1193,7 +1193,12 @@ impl App {
                     taken.push(c);
                     d.bands.push(b);
                 }
-                _ => {}
+                // Closed with a long video in its preview: that remembers where it was.
+                _ => {
+                    if let Some(v) = b.preview.video_mut().filter(|_| self.settings.video_resume) {
+                        v.keep_place(&v.path);
+                    }
+                }
             }
         }
         for c in d.columns() {

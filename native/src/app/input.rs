@@ -2493,13 +2493,15 @@ impl App {
                 // settings writer finishes now.
                 WM_ENDSESSION => {
                     if wp.0 != 0 {
+                        self.keep_places();
                         crate::settings::flush();
                     }
                     None
                 }
                 WM_DESTROY => {
                     self.explorer.shell_windows.clear(); // out of the shell's list of folder windows
-                    self.leave_video(); // remembers where a long one was; stops the sound now, and traces its counts
+                    self.keep_places();
+                    self.leave_video(); // stops the sound now, and traces its counts
                     crate::shell_icons::forget(self.hwnd);
                     crate::foldersize::forget_window(self.hwnd.0 as isize);
                     let _ = windows::Win32::System::Ole::RevokeDragDrop(self.hwnd);

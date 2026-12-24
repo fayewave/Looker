@@ -61,6 +61,10 @@ pub(super) struct Preview {
 }
 
 impl Preview {
+    pub(super) fn video_mut(&mut self) -> Option<&mut video::VideoView> {
+        self.video.as_mut()
+    }
+
     /// Its video can skip the coming vsync (`VideoView::can_wait`).
     pub(super) fn video_can_wait(&self, at: Instant) -> bool {
         self.video.as_ref().is_none_or(|v| v.can_wait(at))

@@ -3655,6 +3655,8 @@ typedef struct LvSubs
     int64_t mem_size, mem_pos;
     volatile LONG interrupt;
     int si;
+    int clock;            // the stream whose packets say how far reading has got (sound, else the picture), or -1
+    long long read_at;    // that, on the player's clock; LLONG_MIN before the first
     int kind;
     int clears; // teletext, ARIB: an empty text event ends the caption showing (it's handed out, not skipped)
     long long zero_us;
@@ -3813,6 +3815,18 @@ static int subs_setup(LvSubs *s, int stream, LvSubInfo *info)
         return AVERROR_STREAM_NOT_FOUND;
     AVStream *st = fmt->streams[s->si];
     st->discard = AVDISCARD_DEFAULT;
+    s->read_at = LLONG_MIN;
+    s->clock = -1;
+    for (unsigned i = 0; i < fmt->nb_streams; i++)
+    {
+        enum AVMediaType t = fmt->streams[i]->codecpar->codec_type;
+        if (t == AVMEDIA_TYPE_AUDIO || (t == AVMEDIA_TYPE_VIDEO && s->clock < 0 && !(fmt->streams[i]->disposition & AV_DISPOSITION_ATTACHED_PIC)))
+            s->clock = (int)i;
+        if (t == AVMEDIA_TYPE_AUDIO)
+            break;
+    }
+    if (s->clock >= 0)
+        fmt->streams[s->clock]->discard = AVDISCARD_DEFAULT;
     int kind = sub_kind(st->codecpar->codec_id);
     s->kind = kind == LV_TRACK_ASS ? LV_SUB_ASS : kind == LV_TRACK_BITMAP ? LV_SUB_BITMAP : LV_SUB_TEXT;
     if ((s->pkt = av_packet_alloc()) == NULL)
@@ -4001,11 +4015,18 @@ EXPORT int lv_subs_seek(LvSubs *s, long long us)
     int64_t ts = us + s->zero_us;
     if (ts < 0)
         ts = 0;
+    // By the subtitles' own packets (FFmpeg picks the stream that isn't skipped): the one before `us` is what shows
+    // there, or the clear that ended it.
+    if (s->clock >= 0)
+        s->fmt->streams[s->clock]->discard = AVDISCARD_ALL;
     int r = avformat_seek_file(s->fmt, -1, INT64_MIN, ts, ts, 0);
     if (r < 0)
         r = av_seek_frame(s->fmt, -1, ts, AVSEEK_FLAG_BACKWARD);
+    if (s->clock >= 0)
+        s->fmt->streams[s->clock]->discard = AVDISCARD_DEFAULT;
     if (r < 0)
         return r;
+    s->read_at = LLONG_MIN;
     if (s->dec)
         avcodec_flush_buffers(s->dec);
     return 0;
@@ -4100,9 +4121,16 @@ static int add_rect(LvSubs *s, const AVSubtitleRect *r)
 
 // The next event: 0 with `out` filled (valid until the next call), AVERROR_EOF at the end, AVERROR_EXIT after
 // lv_subs_interrupt. Packets that make no event (a decoder still collecting, an empty text) are read past.
+// LV_SUBS_NONE: no event in the next SUBS_STEP_US of the video (or a quarter of a second's reading), which has been
+// read up to `read_us` (LLONG_MIN: unknown); call again for more. A track with an hour between its lines would
+// otherwise have the whole file read for one.
+#define LV_SUBS_NONE 1
+#define SUBS_STEP_US 5000000
 EXPORT int lv_subs_next(LvSubs *s, LvSubEvent *out)
 {
     memset(out, 0, sizeof *out);
+    long long from = s->read_at;
+    ULONGLONG began = GetTickCount64();
     for (;;)
     {
         subs_clear_event(s);
@@ -4112,7 +4140,23 @@ EXPORT int lv_subs_next(LvSubs *s, LvSubEvent *out)
         AVPacket *pkt = s->pkt;
         if (pkt->stream_index != s->si)
         {
+            int64_t ct = pkt->dts != AV_NOPTS_VALUE ? pkt->dts : pkt->pts;
+            if (pkt->stream_index == s->clock && ct != AV_NOPTS_VALUE)
+            {
+                long long now = av_rescale_q(ct, s->fmt->streams[s->clock]->time_base, AV_TIME_BASE_Q) - s->zero_us;
+                // A minute's jump is a damaged time, not how far reading has got.
+                if (s->read_at == LLONG_MIN || (now > s->read_at && now < s->read_at + 60000000))
+                    s->read_at = now;
+                if (from == LLONG_MIN)
+                    from = s->read_at;
+            }
             av_packet_unref(pkt);
+            if ((s->read_at != LLONG_MIN && s->read_at - from >= SUBS_STEP_US) || GetTickCount64() - began > 250)
+            {
+                // The subtitles may lie a little after the sound of their moment.
+                out->read_us = s->read_at == LLONG_MIN ? LLONG_MIN : s->read_at - 2000000;
+                return LV_SUBS_NONE;
+            }
             continue;
         }
         AVStream *st = s->fmt->streams[s->si];
@@ -4185,11 +4229,13 @@ EXPORT int lv_subs_next(LvSubs *s, LvSubEvent *out)
 
 // libass's picture of moment `us` in a frame `w` x `h` pixels showing a video stored `video_w` x `video_h`, its
 // text scaled by `scale`: the part with ink, composited into one premultiplied BGRA image (`out`, valid until the
-// next call). `*changed`: 0 when it's the same as the last call's (and `out` is that image again). UI thread.
+// next call). `*changed`: 0 when it's the same as the last call's (and `out` is that image again); called with it 1, the
+// image counts as changed whatever it is (Looker has lost its copy). UI thread.
 EXPORT int lv_subs_render(LvSubs *s, long long us, int w, int h, int video_w, int video_h, double scale, int *changed,
                           LvSubImage *out)
 {
     memset(out, 0, sizeof *out);
+    int again = *changed;
     *changed = 1;
     if (s->kind != LV_SUB_ASS || w <= 0 || h <= 0)
         return AVERROR(EINVAL);
@@ -4203,7 +4249,7 @@ EXPORT int lv_subs_render(LvSubs *s, long long us, int w, int h, int video_w, in
     ASS_Image *img = ass_render_frame(s->renderer, s->track, us / 1000, &ch);
     if (ch == 0 && s->last_w == w && s->last_h == h && s->last_scale == scale)
     {
-        *changed = 0;
+        *changed = again != 0;
         *out = s->last;
         LeaveCriticalSection(&s->lock);
         return 0;

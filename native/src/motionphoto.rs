@@ -34,7 +34,8 @@ pub fn find(path: &Path) -> Option<Source> {
     if let Some(s) = embedded(path) {
         return Some(s);
     }
-    live_pair(path).map(Source::Pair)
+    // (Looking at the photo isn't a reason to download its video: the check that it plays would.)
+    live_pair(path).filter(|v| !crate::folder::online_only(v)).map(Source::Pair)
 }
 
 /// A Live Photo's video: a `.mov` with the photo's name in the same folder.
@@ -270,5 +271,24 @@ mod tests {
         std::fs::write(&plain, [0xFF, 0xD8, 0xFF, 0xD9]).unwrap();
         assert!(find(&plain).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Live Photo whose video is online-only (OneDrive) isn't downloaded by looking at the photo.
+    #[test]
+    fn an_online_only_video_is_left_alone() {
+        use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_OFFLINE, SetFileAttributesW};
+        let dir = std::env::temp_dir().join(format!("looker-motion-online-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (photo, video) = (dir.join("IMG_1.HEIC"), dir.join("IMG_1.MOV"));
+        std::fs::write(&photo, b"photo").unwrap();
+        std::fs::write(&video, b"video").unwrap();
+        assert!(find(&photo).is_some());
+        let name = windows::core::HSTRING::from(video.as_os_str());
+        unsafe { SetFileAttributesW(&name, FILE_ATTRIBUTE_OFFLINE).unwrap() };
+        assert!(crate::folder::online_only(&video));
+        let found = find(&photo).is_some();
+        unsafe { SetFileAttributesW(&name, FILE_ATTRIBUTE_NORMAL).unwrap() };
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!found);
     }
 }

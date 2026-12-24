@@ -55,6 +55,22 @@ impl App {
     }
 
     pub(super) fn on_dvd_opened(&mut self, path: PathBuf, r: Result<Box<Disc>, String>) {
+        if self.leaving {
+            return;
+        }
+        // Another disc's rip was started meanwhile.
+        if self.ripping.is_some() {
+            self.show_toast("A DVD is already being ripped", false);
+            return;
+        }
+        // Another dialog is open (a name being typed, a question): this one waits for it.
+        if self.dialog.is_some() {
+            fileops::spawn_reading(self.hwnd, false, move || {
+                std::thread::sleep(Duration::from_millis(300));
+                Done::DvdOpened { path, result: r }
+            });
+            return;
+        }
         let disc = match r {
             Ok(d) => *d,
             Err(e) if e == dvd::PROTECTED => {

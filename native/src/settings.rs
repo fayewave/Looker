@@ -512,6 +512,9 @@ impl Settings {
     pub fn adopt_shared(&mut self, from: &Settings) {
         let mut next = from.clone();
         next.window_fields_from(self);
+        // The styles card's row is the window's own; the list may have changed.
+        let picked = &self.sub_style().name;
+        next.subtitle_style = next.subtitle_styles.iter().position(|s| s.name == *picked).unwrap_or(self.subtitle_style).min(next.subtitle_styles.len() - 1);
         *self = next;
     }
 
@@ -2238,5 +2241,22 @@ accent_custom=123456
         for (old, new) in [(100, 100), (80, 100), (160, 200), (40, 50)] {
             assert_eq!(parse(&format!("scroll_mouse={old}\n")).scroll_mouse, new, "{old}");
         }
+    }
+
+    /// Another window saving settings doesn't change which subtitle style the styles card here is on, even when the list
+    /// changed under it.
+    #[test]
+    fn a_sync_keeps_the_picked_subtitle_style() {
+        let mut mine = Settings { subtitle_style: 2, ..Settings::default() };
+        let mut theirs = Settings { accent: crate::theme::Accent::Lime, ..Settings::default() };
+        let name = mine.subtitle_styles[2].name.clone();
+        mine.adopt_shared(&theirs);
+        assert_eq!(mine.sub_style().name, name);
+        theirs.subtitle_styles.remove(0);
+        mine.adopt_shared(&theirs);
+        assert_eq!(mine.sub_style().name, name);
+        theirs.subtitle_styles.truncate(1);
+        mine.adopt_shared(&theirs);
+        assert_eq!(mine.subtitle_style, 0);
     }
 }
