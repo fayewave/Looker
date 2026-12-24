@@ -140,14 +140,18 @@ impl App {
         self.invalidate();
     }
 
-    pub(super) fn on_ripped(&mut self, out: PathBuf, result: Result<(), String>) {
+    pub(super) fn on_ripped(&mut self, out: PathBuf, result: Result<u32, String>) {
         self.ripping = None;
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_RIP);
         }
         self.invalidate();
         match result {
-            Ok(()) => self.show_toast(format!("Ripped to Videos\\{}", file_name(&out)), false),
+            Ok(0) => self.show_toast(format!("Ripped to Videos\\{}", file_name(&out)), false),
+            Ok(n) => self.notice(
+                "The DVD has damaged spots",
+                format!("It was ripped to Videos\\{}, but {} on the disc couldn't be read, so the video may skip there.", file_name(&out), if n == 1 { "one spot".into() } else { format!("{n} spots") }),
+            ),
             Err(e) if e == "Cancelled" => self.show_toast("Rip cancelled", false),
             Err(e) => self.notice("Couldn't rip the DVD", e),
         }

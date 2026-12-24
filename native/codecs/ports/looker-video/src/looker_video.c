@@ -423,7 +423,7 @@ static const AVCodec *decoder_for(const AVCodecParameters *p)
 
 // ---- one still frame ------------------------------------------------------------------------------------------
 
-static int sws_space(enum AVColorSpace s, int height)
+static int sws_space(enum AVColorSpace s, int width, int height)
 {
     switch (s)
     {
@@ -440,7 +440,7 @@ static int sws_space(enum AVColorSpace s, int height)
     case AVCOL_SPC_BT2020_CL:
         return SWS_CS_BT2020;
     default:
-        return height >= 720 ? SWS_CS_ITU709 : SWS_CS_ITU601; // what players assume for untagged video
+        return width >= 1280 || height >= 720 ? SWS_CS_ITU709 : SWS_CS_ITU601; // what players assume for untagged video
     }
 }
 
@@ -680,7 +680,7 @@ static int fit_rgba(const AVFrame *frame, AVRational sar, int rot, int box_w, in
     // HDR without a matrix tag is BT.2020's.
     enum AVColorSpace space =
         hdr && frame->colorspace == AVCOL_SPC_UNSPECIFIED ? AVCOL_SPC_BT2020_NCL : frame->colorspace;
-    const int *coeffs = sws_getCoefficients(sws_space(space, fh));
+    const int *coeffs = sws_getCoefficients(sws_space(space, fw, fh));
     // Fails (harmlessly) for RGB sources.
     sws_setColorspaceDetails(sws, coeffs, is_full_range(frame), sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16, 1 << 16);
     unsigned char *rgba = malloc((size_t)sw * sh * 4);
@@ -882,7 +882,28 @@ typedef struct MixIn
     long long start;  // where buf[0] sits on the clock, in 48 kHz frames from the video's start
     long long next;   // where the next decoded frame goes (start + len while anything is buffered)
     int begun, done;  // has decoded something since the open or seek; drained
+    int errs;         // damaged blocks in a row
 } MixIn;
+
+// Damaged blocks in a row after which a stream counts as over.
+#define MAX_ERRS 200
+
+// Lets a resampler go when `f` isn't what it was made for: sound can change its channels, rate or format midway (a
+// broadcast between stereo and 5.1, joined files). It's then made again.
+static void swr_fit(SwrContext **swr, const AVFrame *f)
+{
+    if (*swr == NULL)
+        return;
+    AVChannelLayout ch = {0};
+    int64_t rate = 0;
+    enum AVSampleFormat fmt = AV_SAMPLE_FMT_NONE;
+    int same = av_opt_get_chlayout(*swr, "in_chlayout", 0, &ch) >= 0 && av_opt_get_int(*swr, "in_sample_rate", 0, &rate) >= 0 &&
+               av_opt_get_sample_fmt(*swr, "in_sample_fmt", 0, &fmt) >= 0 && rate == f->sample_rate && fmt == f->format &&
+               ch.nb_channels == f->ch_layout.nb_channels && av_channel_layout_compare(&ch, &f->ch_layout) == 0;
+    av_channel_layout_uninit(&ch);
+    if (!same)
+        swr_free(swr);
+}
 
 typedef struct LvPlayer
 {
@@ -897,6 +918,8 @@ typedef struct LvPlayer
     long long skip_until_us; // an exact seek drops what comes before its target
     int demux_eof, v_done, a_done;
     long long next_vpts; // for pictures without a timestamp
+    long long next_apts; // and for sound without one (the later blocks of a packet that holds several)
+    int v_errs, a_errs;  // damaged blocks in a row
     float *abuf;
     int abuf_cap;
     AVFrame *held;        // an exact seek's best picture so far (at or before the target)
@@ -1365,6 +1388,7 @@ static void mix_convert(MixIn *m, AVFrame *f)
 
 static void mix_add(LvPlayer *p, MixIn *m, AVFrame *f)
 {
+    swr_fit(&m->swr, f);
     if (m->swr == NULL)
     {
         AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
@@ -1428,10 +1452,13 @@ static int mix_take(LvPlayer *p, LvFrame *out)
             int r = avcodec_receive_frame(m->dec, f);
             if (r == 0)
             {
+                m->errs = 0;
                 mix_add(p, m, f);
                 continue;
             }
             av_frame_free(&f);
+            if (r != AVERROR(EAGAIN) && r != AVERROR_EOF && ++m->errs < MAX_ERRS)
+                continue; // a damaged block: on to the next
             if (r != AVERROR(EAGAIN))
             {
                 m->done = 1; // the end, or a broken stream (the others play on)
@@ -2140,6 +2167,7 @@ static int video_out(LvPlayer *p, AVFrame *f, LvFrame *out)
                 p->demux_eof = p->v_done = 0;
                 p->a_done = p->adec || p->n_mix ? 0 : 1;
                 p->seek_first = 1;
+                p->audio_skip = 1;
             }
             return 0;
         }
@@ -2249,7 +2277,7 @@ static int video_out(LvPlayer *p, AVFrame *f, LvFrame *out)
         av_frame_free(&f);
         return 0;
     }
-    sws_setColorspaceDetails(p->sws, sws_getCoefficients(sws_space(f->colorspace, f->height)), is_full_range(f),
+    sws_setColorspaceDetails(p->sws, sws_getCoefficients(sws_space(f->colorspace, f->width, f->height)), is_full_range(f),
                              sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16, 1 << 16);
     sws_scale(p->sws, (const uint8_t *const *)f->data, f->linesize, 0, f->height, rgba->data, rgba->linesize);
     av_frame_free(&f);
@@ -2267,14 +2295,16 @@ static int video_out(LvPlayer *p, AVFrame *f, LvFrame *out)
 static int audio_out(LvPlayer *p, AVFrame *f, LvFrame *out)
 {
     int64_t ts = f->best_effort_timestamp != AV_NOPTS_VALUE ? f->best_effort_timestamp : f->pts;
-    long long pts = ts != AV_NOPTS_VALUE ? to_us(p, p->ai, ts) : 0;
+    long long pts = ts != AV_NOPTS_VALUE ? to_us(p, p->ai, ts) : p->next_apts;
     long long dur = f->sample_rate > 0 ? (long long)f->nb_samples * 1000000 / f->sample_rate : 0;
+    p->next_apts = pts + dur;
     if (p->audio_skip && pts + dur <= p->seek_target)
     {
         av_frame_free(&f);
         return 0;
     }
     p->audio_skip = 0;
+    swr_fit(&p->swr, f);
     if (p->swr == NULL)
     {
         AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
@@ -2379,6 +2409,9 @@ EXPORT int lv_next(LvPlayer *p, LvFrame *out)
                 }
                 else
                 {
+                    // The filter goes by this one, and some containers give no presentation times (AVI).
+                    if (f->best_effort_timestamp != AV_NOPTS_VALUE)
+                        f->pts = f->best_effort_timestamp;
                     av_buffersrc_add_frame(p->deint_src, f); // takes the picture
                     av_frame_free(&f);
                     continue;
@@ -2394,6 +2427,7 @@ EXPORT int lv_next(LvPlayer *p, LvFrame *out)
             }
             if (r == 0)
             {
+                p->v_errs = 0;
                 if (video_out(p, f, out))
                     return 0;
                 continue;
@@ -2412,7 +2446,12 @@ EXPORT int lv_next(LvPlayer *p, LvFrame *out)
                 }
             }
             else if (r != AVERROR(EAGAIN))
-                return r;
+            {
+                // A damaged picture: on to the next. (On the GPU it can be the device that's gone.)
+                if (p->hw || ++p->v_errs >= MAX_ERRS)
+                    return r;
+                continue;
+            }
         }
         if (p->a_done == 0 && p->n_mix)
         {
@@ -2438,11 +2477,14 @@ EXPORT int lv_next(LvPlayer *p, LvFrame *out)
             int r = avcodec_receive_frame(p->adec, f);
             if (r == 0)
             {
+                p->a_errs = 0;
                 if (audio_out(p, f, out))
                     return 0;
                 continue;
             }
             av_frame_free(&f);
+            if (r != AVERROR(EAGAIN) && r != AVERROR_EOF && ++p->a_errs < MAX_ERRS)
+                continue; // a damaged block: on to the next
             if (r != AVERROR(EAGAIN))
                 p->a_done = 1; // the end, or a broken audio stream (which shouldn't stop the picture)
         }
@@ -2527,7 +2569,7 @@ EXPORT int lv_seek(LvPlayer *p, long long us, int exact)
     deint_reset(p);
     p->demux_eof = p->v_done = 0;
     p->a_done = p->adec || p->n_mix ? 0 : 1;
-    p->next_vpts = us;
+    p->next_vpts = p->next_apts = us;
     p->skip_until_us = exact ? us : INT64_MIN;
     av_frame_free(&p->held);
     av_frame_free(&p->pending);
@@ -2680,7 +2722,8 @@ EXPORT int lv_tempo_process(LvTempo *t, const float *in, int n, const float **ou
 }
 
 // A CPU picture from lv_next (not a texture) as straight RGBA fitted into box_w x box_h and turned `rotation`
-// degrees, in a buffer freed by looker_video_free: the seek bar's previews.
+// degrees, in a buffer freed by looker_video_free: the seek bar's previews, and a copied frame. (Accurate rounding also
+// keeps swscale off a fast path that leaves the last columns of a width that isn't a multiple of 8 unwritten.)
 EXPORT int lv_frame_rgba(const LvFrame *f, int rotation, int box_w, int box_h, int *w, int *h, unsigned char **rgba)
 {
     *rgba = NULL;
@@ -2688,7 +2731,7 @@ EXPORT int lv_frame_rgba(const LvFrame *f, int rotation, int box_w, int box_h, i
     const AVFrame *a = f ? (const AVFrame *)f->opaque : NULL;
     if (a == NULL || f->layout == LV_TEXTURE)
         return AVERROR(EINVAL);
-    return fit_rgba(a, a->sample_aspect_ratio, rotation, box_w, box_h, SWS_BILINEAR, a->color_trc, a->color_primaries,
+    return fit_rgba(a, a->sample_aspect_ratio, rotation, box_w, box_h, SWS_BILINEAR | SWS_ACCURATE_RND, a->color_trc, a->color_primaries,
                     w, h, rgba);
 }
 
@@ -2726,11 +2769,14 @@ EXPORT int lv_next_audio(LvPlayer *p, LvFrame *out)
             r = avcodec_receive_frame(p->adec, f);
             if (r == 0)
             {
+                p->a_errs = 0;
                 if (audio_out(p, f, out))
                     return 0;
                 continue;
             }
             av_frame_free(&f);
+            if (r != AVERROR(EAGAIN) && r != AVERROR_EOF && ++p->a_errs < MAX_ERRS)
+                continue; // a damaged block: on to the next
         }
         if (r != AVERROR(EAGAIN))
         {
@@ -2837,6 +2883,7 @@ typedef struct LaReader
     long long pos;  // the frame the next block starts at
     long long want; // after a seek: what comes before this frame is dropped (-1: nothing)
     int eof;
+    int errs; // damaged blocks in a row
     volatile LONG interrupt;
 } LaReader;
 
@@ -3208,10 +3255,19 @@ static int midi_seek(LaReader *r, long long frame)
         return 0;
     }
     fluid_synth_all_sounds_off(m->synth, -1);
-    if (fluid_player_get_status(m->player) != FLUID_PLAYER_PLAYING)
+    if (fluid_player_get_total_ticks(m->player) <= 0)
+    {
+        // It loads its file when first played, and refuses every seek before that.
+        float l[64], rr[64];
         fluid_player_play(m->player);
+        fluid_synth_write_float(m->synth, 64, l, 0, 1, rr, 0, 1);
+        fluid_synth_all_sounds_off(m->synth, -1);
+    }
+    // Stopped first: a playing one refuses a seek while the last is still to be done.
+    fluid_player_stop(m->player);
     if (fluid_player_seek(m->player, (int)tick) != FLUID_OK)
         return AVERROR(EINVAL);
+    fluid_player_play(m->player);
     r->pos = frame;
     return 0;
 }
@@ -3318,7 +3374,7 @@ EXPORT int la_open(const wchar_t *path, int stream, LaInfo *info, LaReader **out
     if (st->duration > 0)
         info->frames = av_rescale_q(st->duration, st->time_base, (AVRational){1, r->rate});
     else
-        info->frames = info->duration_us * r->rate / 1000000;
+        info->frames = av_rescale(info->duration_us, r->rate, 1000000); // (a header can claim any length)
     info->bit_rate = p->bit_rate > 0 ? p->bit_rate : fmt->bit_rate;
     const AVCodecDescriptor *cd = avcodec_descriptor_get(p->codec_id);
     info->lossless = r->lossless = cd && (cd->props & AV_CODEC_PROP_LOSSLESS) && !(cd->props & AV_CODEC_PROP_LOSSY);
@@ -3421,6 +3477,7 @@ static int la_convert(LaReader *r, AVFrame *f, const float **samples, int *frame
         if (ts != AV_NOPTS_VALUE)
             r->pos = av_rescale_q(ts - r->start, st->time_base, (AVRational){1, r->rate});
     }
+    swr_fit(&r->swr, f);
     if (r->swr == NULL)
     {
         AVChannelLayout out_layout;
@@ -3478,6 +3535,7 @@ EXPORT int la_read(LaReader *r, const float **samples, int *frames, long long *p
         int e = avcodec_receive_frame(r->dec, r->frame);
         if (e == 0)
         {
+            r->errs = 0;
             int got = la_convert(r, r->frame, samples, frames, pos);
             av_frame_unref(r->frame);
             if (got < 0)
@@ -3489,7 +3547,11 @@ EXPORT int la_read(LaReader *r, const float **samples, int *frames, long long *p
         if (e == AVERROR_EOF)
             return AVERROR_EOF;
         if (e != AVERROR(EAGAIN))
-            return e;
+        {
+            if (++r->errs >= MAX_ERRS)
+                return e;
+            continue; // a damaged block: on to the next
+        }
         if (r->eof)
             return AVERROR_EOF;
         e = av_read_frame(r->in.fmt, r->pkt);
@@ -3878,6 +3940,9 @@ EXPORT int lv_subs_open(const wchar_t *path, int stream, long long zero_us, doub
         s->file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
                               FILE_ATTRIBUTE_NORMAL, NULL);
         r = s->file == INVALID_HANDLE_VALUE ? AVERROR(ENOENT) : subs_open_io(s, name, fps);
+        // A program stream (VOB, MPG) has no streams until it's read.
+        if (r >= 0 && (unsigned)stream >= s->fmt->nb_streams)
+            r = avformat_find_stream_info(s->fmt, NULL);
     }
     else
     {

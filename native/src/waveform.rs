@@ -251,6 +251,18 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
     }
 }
 
+/// BS.1770's weight for each channel: the surrounds count for more, the LFE not at all.
+fn weights(layout: &str, ch: usize) -> Vec<f64> {
+    crate::imaging::audio::speakers(layout, ch)
+        .iter()
+        .map(|s| match *s {
+            "LFE" | "LFE2" => 0.0,
+            "BL" | "BR" | "SL" | "SR" | "BC" => 1.41,
+            _ => 1.0,
+        })
+        .collect()
+}
+
 fn scan(path: &Path, stream: Option<i32>, data: &Mutex<Data>, quit: &AtomicBool) -> Result<(), String> {
     let mut r = Reader::open(path, stream)?;
     let f = r.facts.clone();
@@ -262,7 +274,9 @@ fn scan(path: &Path, stream: Option<i32>, data: &Mutex<Data>, quit: &AtomicBool)
     let guess = if estimate > 0 { estimate as usize } else { rate * 600 };
     let hop = (guess / COLUMNS).max(FFT / 4).next_multiple_of(64);
     // Samples to keep: those read since the last publish (moved into the data then), while the file fits.
-    let mut keeping = estimate as usize * ch * 4 <= KEEP_BYTES;
+    // (Checked: a header can claim any length.)
+    let whole = usize::try_from(estimate).ok().and_then(|e| e.checked_mul(ch * 4)).filter(|&b| b <= KEEP_BYTES);
+    let mut keeping = whole.is_some();
     let mut kept = 0usize;
     let mut pending: Vec<f32> = Vec::new();
     {
@@ -288,7 +302,7 @@ fn scan(path: &Path, stream: Option<i32>, data: &Mutex<Data>, quit: &AtomicBool)
     let (mut re, mut im) = (vec![0f32; FFT], vec![0f32; FFT]);
     let mut next_col_end = FFT; // the frame count at which the next column is due
     // Loudness.
-    let weights: Vec<f64> = (0..ch).map(|c| if ch > 4 && c == 3 { 0.0 } else if ch > 4 && c >= 4 { 1.41 } else { 1.0 }).collect();
+    let weights = weights(&f.layout(), ch);
     let mut filters: Vec<(Biquad, Biquad)> = (0..ch).map(|_| k_weighting(rate as f64)).collect();
     let sub_len = rate / 10;
     let mut sub_e = 0f64;
@@ -306,7 +320,7 @@ fn scan(path: &Path, stream: Option<i32>, data: &Mutex<Data>, quit: &AtomicBool)
         d.spec.append(cols);
         d.frames = frames;
         if keeping {
-            let s = d.samples.get_or_insert_with(|| Vec::with_capacity(estimate.max(0) as usize * ch + 4096));
+            let s = d.samples.get_or_insert_with(|| Vec::with_capacity(whole.unwrap_or(0) / 4 + 4096));
             s.append(pending);
         } else {
             d.samples = None;
@@ -445,5 +459,31 @@ mod tests {
         }
         let l = integrated(&subs).unwrap();
         assert!((l - -3.01).abs() < 0.1, "{l}");
+    }
+
+    #[test]
+    fn weights_follow_the_layout() {
+        assert_eq!(weights("5.0", 5), [1.0, 1.0, 1.0, 1.41, 1.41]);
+        assert_eq!(weights("quad", 4), [1.0, 1.0, 1.41, 1.41]);
+        assert_eq!(weights("5.1(side)", 6), [1.0, 1.0, 1.0, 0.0, 1.41, 1.41]);
+        assert_eq!(weights("2.1", 3), [1.0, 1.0, 0.0]);
+        assert_eq!(weights("12 channels", 12).len(), 12);
+    }
+
+    /// Files whose headers claim lengths that don't fit in memory, or in a number of bytes.
+    #[test]
+    #[ignore]
+    fn scans_files_of_any_claimed_length() {
+        let dir = std::path::PathBuf::from(std::env::var("LOOKER_TEST_VIDEOS").expect("set LOOKER_TEST_VIDEOS"));
+        for name in ["long.flac", "wrap0.mka", "wrap1.mka", "wrap2.mka"] {
+            let s = Scan::start(&dir.join(name), None);
+            let t = std::time::Instant::now();
+            while !s.data().done && s.data().error.is_none() && t.elapsed().as_secs() < 20 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let d = s.data();
+            println!("{name}: {} frames of {}, {:?}", d.frames, d.estimate, d.error);
+            assert!(d.done && d.frames > 40_000, "{name}: {} frames of {}, {:?}", d.frames, d.estimate, d.error);
+        }
     }
 }

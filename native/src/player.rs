@@ -327,6 +327,19 @@ impl State {
         self.sound_end().is_some_and(|e| e > t + TAIL_US)
     }
 
+    /// Queues a block of sound. One from an exact seek's target, with later ones queued already, means the decoder landed
+    /// past the target and started again from further back: what it repeats goes. (A loop is a seek of its own.)
+    fn queue_sound(&mut self, pts: i64, samples: Vec<f32>) {
+        if self.exact_to.is_some_and(|t| pts < t + 1_000_000) {
+            while self.audio.back().is_some_and(|c| c.pts >= pts) {
+                let c = self.audio.pop_back().unwrap();
+                self.audio_frames -= (c.samples.len() - c.read) / self.fpf;
+            }
+        }
+        self.audio_frames += samples.len() / self.fpf;
+        self.audio.push_back(Chunk { pts, samples, read: 0 });
+    }
+
     fn far_ahead(&self) -> bool {
         self.audio_frames >= FAR_AUDIO / AUDIO_RATE as usize * self.rate as usize
     }
@@ -1304,8 +1317,7 @@ fn decode_thread(shared: Arc<Shared>, path: &Path, d3d11: *mut std::ffi::c_void,
                         continue;
                     }
                     st.audio_ended = false; // it had a long hole
-                    st.audio_frames += samples.len() / st.fpf;
-                    st.audio.push_back(Chunk { pts, samples, read: 0 });
+                    st.queue_sound(pts, samples);
                 }
             }
             Ok(Item::End) => st.end = true,
@@ -1373,8 +1385,7 @@ fn exact_on_gpu(dec: &mut Decoder, shared: &Shared, us: i64, epoch: u32, dec_pos
                 let mut st = shared.lock();
                 let end = pts + (samples.len() / st.fpf) as i64 * 1_000_000 / st.rate as i64;
                 if end > us && !st.audio_dead && !samples.is_empty() && st.epoch == epoch {
-                    st.audio_frames += samples.len() / st.fpf;
-                    st.audio.push_back(Chunk { pts, samples, read: 0 });
+                    st.queue_sound(pts, samples);
                 }
                 // Only sound for a long way past it: there's no later picture to wait for.
                 if st.epoch == epoch && st.far_ahead() && (best.is_some() || st.seen) {
@@ -2870,5 +2881,132 @@ mod tests {
         assert!((2_700_000..3_300_000).contains(&p.position()), "at {}", p.position());
         let st = p.shared.lock();
         assert!(!st.audio_dead && st.audio_clock.is_some(), "with sound again");
+    }
+
+    /// Every block of a file's sound (its time, its samples), and how many pictures came with it.
+    fn sound_of(name: &str, audio: Option<i32>) -> (Vec<(i64, Vec<f32>)>, usize) {
+        let (mut d, _) = Decoder::open_audio(&test_video(name), std::ptr::null_mut(), false, audio).expect("opens");
+        let (mut blocks, mut pictures) = (Vec::new(), 0);
+        loop {
+            match d.next().unwrap_or_else(|e| panic!("{name}: {e}")) {
+                Item::Audio(t, s) => blocks.push((t, s)),
+                Item::Picture(_) => pictures += 1,
+                Item::End | Item::Interrupted => return (blocks, pictures),
+            }
+        }
+    }
+
+    /// Sound that goes from 5.1 (the centre only) to stereo halfway, or the other way.
+    #[test]
+    #[ignore]
+    fn sound_changes_its_channels() {
+        for name in ["down.mkv", "up.mkv"] {
+            for audio in [None, Some(crate::imaging::video::ALL_AUDIO)] {
+                let (blocks, _) = sound_of(name, audio);
+                let rms = |a: i64, b: i64| {
+                    let s: Vec<f32> = blocks.iter().filter(|(t, _)| (a..b).contains(t)).flat_map(|(_, s)| s.iter().copied()).collect();
+                    (s.iter().map(|v| v * v).sum::<f32>() / s.len().max(1) as f32).sqrt()
+                };
+                let frames: usize = blocks.iter().map(|(_, s)| s.len() / 2).sum();
+                println!("{name} {audio:?}: {frames} frames, {:.3} then {:.3}", rms(1_000_000, 4_000_000), rms(6_000_000, 9_000_000));
+                assert!((475_000..485_000).contains(&frames), "{name}: {frames} frames");
+                assert!(rms(1_000_000, 4_000_000) > 0.05 && rms(6_000_000, 9_000_000) > 0.05, "{name} {audio:?}: half of it is silent");
+            }
+        }
+    }
+
+    /// Packets that hold two blocks of sound, with one time between them: the second follows on from the first.
+    #[test]
+    #[ignore]
+    fn blocks_without_a_time_follow_on() {
+        let (blocks, _) = sound_of("packed.mkv", None);
+        let times: Vec<i64> = blocks.iter().map(|b| b.0).collect();
+        assert!(times.len() > 100 && times.windows(2).all(|w| (30_000..34_000).contains(&(w[1] - w[0]))), "{:?}", &times[..8]);
+    }
+
+    /// Damaged packets are left out; what's after them plays.
+    #[test]
+    #[ignore]
+    fn plays_past_damage() {
+        let mut bad = Vec::new();
+        for c in ["aac", "ac3", "libmp3lame"] {
+            for n in 1..=3 {
+                let name = format!("bad-{c}-{n}.mkv");
+                let end = sound_of(&name, None).0.last().map_or(0, |b| b.0);
+                if end < 9_800_000 {
+                    bad.push(format!("{name}: sound ends at {end}"));
+                }
+            }
+        }
+        for (name, least) in [("bad-vp9.webm", 230), ("bad-end.mkv", 140)] {
+            let mut d = Decoder::open(&test_video(name), std::ptr::null_mut(), false).unwrap().0;
+            let mut n = 0;
+            loop {
+                match d.next() {
+                    Ok(Item::Picture(_)) => n += 1,
+                    Ok(Item::Audio(..)) => {}
+                    Ok(_) => break,
+                    Err(e) => {
+                        bad.push(format!("{name}: {e} after {n} pictures"));
+                        break;
+                    }
+                }
+            }
+            if n < least {
+                bad.push(format!("{name}: {n} pictures"));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    /// Exact seeks in a transport stream: the sound queued starts at the target and never goes back.
+    #[test]
+    #[ignore]
+    fn seeks_in_a_stream_keep_the_sound_in_order() {
+        let mut bad = Vec::new();
+        let mut p = opened("seek.ts", false);
+        for i in 0..24 {
+            if i == 12 {
+                p = opened("seek250.ts", false);
+            }
+            let to = 2_300_000 + i % 12 * 2_870_000;
+            p.seek(to, true);
+            play_for(&mut p, 0.25);
+            let st = p.shared.lock();
+            let t: Vec<i64> = st.audio.iter().map(|c| c.pts).collect();
+            if t.windows(2).any(|w| w[1] <= w[0]) || t.first().is_none_or(|&f| f < to - 60_000 || f > to + 60_000) {
+                bad.push((to, t.first().copied(), t.windows(2).find(|w| w[1] <= w[0]).map(|w| (w[0], w[1]))));
+            }
+        }
+        assert!(bad.is_empty(), "{} of 24: {:?}", bad.len(), &bad[..bad.len().min(4)]);
+    }
+
+    /// After a seek, an interlaced AVI's pictures (no presentation times in it) are the ones their times say.
+    #[test]
+    #[ignore]
+    fn interlaced_seeks_show_the_right_picture() {
+        let at = |d: &mut Decoder, us: i64| {
+            loop {
+                match d.next().unwrap() {
+                    Item::Picture(p) if p.pts_us + 15_000 >= us => {
+                        // (Its luma: a picture from a host has no frame to convert here.)
+                        let row = |y: usize| unsafe { std::slice::from_raw_parts((p.data[0] as *const u8).offset(y as isize * p.linesize[0] as isize), p.width as usize) };
+                        return (p.pts_us, (0..p.height as usize).flat_map(|y| row(y).to_vec()).collect::<Vec<u8>>());
+                    }
+                    Item::Picture(_) | Item::Audio(..) => {}
+                    _ => panic!("ended before {us}"),
+                }
+            }
+        };
+        let open = || Decoder::open(&test_video("inter2.avi"), std::ptr::null_mut(), false).unwrap().0;
+        for to in [5_300_000i64, 9_100_000, 13_700_000] {
+            let (t0, a) = at(&mut open(), to);
+            let mut d = open();
+            d.seek(to, true).unwrap();
+            let (t1, b) = at(&mut d, to);
+            let diff = a.iter().zip(&b).map(|(x, y)| x.abs_diff(*y) as f64).sum::<f64>() / a.len() as f64;
+            println!("{to}: {t0} and {t1}, {diff:.2} apart");
+            assert!((t0 - t1).abs() <= 40_000 && diff < 4.0, "{to}: {t0} and {t1}, {diff:.2} apart");
+        }
     }
 }

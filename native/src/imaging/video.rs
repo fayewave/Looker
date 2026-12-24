@@ -1781,4 +1781,63 @@ mod tests {
         p.release();
         assert_eq!(std::sync::Arc::strong_count(&held), 1);
     }
+
+    fn test_video(name: &str) -> std::path::PathBuf {
+        std::path::PathBuf::from(std::env::var("LOOKER_TEST_VIDEOS").expect("set LOOKER_TEST_VIDEOS")).join(name)
+    }
+
+    /// A copied frame has every column, whatever its width.
+    #[test]
+    #[ignore]
+    fn a_copied_frame_is_whole() {
+        for _ in 0..3 {
+            let (w, h, px) = Decoder::picture_at(&test_video("w854.mp4"), None, 400_000).unwrap();
+            assert_eq!((w, h), (854, 480));
+            let clear = px.chunks_exact(4).enumerate().filter(|(_, p)| p[3] != 255).map(|(i, _)| i % 854).min();
+            assert_eq!(clear, None, "unwritten from this column");
+        }
+    }
+
+    /// A subtitle track inside an MPEG program stream, whose streams only show once it's read.
+    #[test]
+    #[ignore]
+    fn subtitles_in_a_vob() {
+        let p = test_video("subs.vob");
+        let (d, _) = Decoder::open(&p, std::ptr::null_mut(), false).unwrap();
+        let track = d.sub_tracks().first().expect("a subtitle track").stream;
+        let (s, info) = Subs::open(&p, Some(track), d.start_us(), 25.0).unwrap();
+        println!("{} {}x{}", info.stream, info.canvas_w, info.canvas_h);
+        let mut starts = Vec::new();
+        while let SubRead::Event(e) = s.next().unwrap() {
+            if !e.rects.is_empty() {
+                starts.push(e.start_us);
+            }
+        }
+        assert!(starts.len() == 2 && (starts[1] - starts[0] - 3_000_000).abs() < 100_000, "{starts:?}");
+    }
+
+    /// A DVD title whose AC-3 goes from 5.1 to stereo halfway rips to MP4 whole.
+    #[test]
+    #[ignore]
+    fn rips_sound_that_changes() {
+        let out = std::env::temp_dir().join("looker-rip-test.mp4");
+        let spec = RipSpec { out: &out, mp4: true, audio: vec![(0x80, "eng".into())], subs: Vec::new(), sub_header: String::new(), chapters_us: vec![0], duration_us: 10_000_000, dar: (4, 3) };
+        let mut f = std::fs::File::open(test_video("rip.vob")).unwrap();
+        rip(&spec, &mut f, &std::sync::atomic::AtomicI32::new(0)).unwrap();
+        let (mut d, _) = Decoder::open(&out, std::ptr::null_mut(), false).unwrap();
+        let (mut end, mut last) = (0, 0.0f32);
+        loop {
+            match d.next().unwrap() {
+                Item::Audio(t, s) => {
+                    end = t;
+                    if (6_000_000..9_000_000).contains(&t) {
+                        last = last.max(s.iter().fold(0.0, |m, v| m.max(v.abs())));
+                    }
+                }
+                Item::End | Item::Interrupted => break,
+                _ => {}
+            }
+        }
+        assert!(end > 9_700_000 && last > 0.1, "sound to {end}, {last} loud after the change");
+    }
 }

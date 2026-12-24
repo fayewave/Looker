@@ -20,6 +20,7 @@
 #include <libavutil/avstring.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/opt.h>
+#include <libswresample/swresample.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -77,6 +78,11 @@ typedef struct Out
     AVCodecContext *dec;  // else: decoded,
     AVFilterGraph *graph; // filtered,
     AVFilterContext *src, *sink;
+    // Sound: what the graph was made for. A track that changes midway (5.1 to stereo) is converted to it.
+    AVChannelLayout in_layout;
+    enum AVSampleFormat in_fmt;
+    int in_rate;
+    SwrContext *conv;
     AVCodecContext *enc;  // and encoded
     long long next_us;    // when the next packet is due (discontinuity check), AV_NOPTS_VALUE before the first
     long long last_dts;   // the last written, in the output time base (kept strictly rising)
@@ -384,6 +390,11 @@ static int add_audio(Rip *r, AVStream *in, const char *lang)
     e = build_graph(o, args, chain);
     if (e < 0)
         return e;
+    e = av_channel_layout_copy(&o->in_layout, &o->dec->ch_layout);
+    if (e < 0)
+        return e;
+    o->in_fmt = o->dec->sample_fmt;
+    o->in_rate = o->dec->sample_rate;
     o->enc = avcodec_alloc_context3(c);
     if (!o->enc)
         return AVERROR(ENOMEM);
@@ -580,6 +591,44 @@ static int drain_filter(Rip *r, Out *o, int flush)
     }
 }
 
+// `f` as the track's graph takes it.
+static int fit_sound(Out *o, AVFrame *f)
+{
+    if (f->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC)
+        av_channel_layout_default(&f->ch_layout, f->ch_layout.nb_channels);
+    if (f->format == o->in_fmt && f->sample_rate == o->in_rate && av_channel_layout_compare(&f->ch_layout, &o->in_layout) == 0)
+        return 0;
+    AVFrame *c = av_frame_alloc();
+    if (!c)
+        return AVERROR(ENOMEM);
+    c->format = o->in_fmt;
+    c->sample_rate = o->in_rate;
+    int e = av_channel_layout_copy(&c->ch_layout, &o->in_layout);
+    if (e >= 0)
+    {
+        e = o->conv ? swr_convert_frame(o->conv, c, f) : AVERROR_INPUT_CHANGED;
+        if (e < 0)
+        {
+            // None yet, or it was for another change.
+            swr_free(&o->conv);
+            o->conv = swr_alloc();
+            e = o->conv ? swr_config_frame(o->conv, c, f) : AVERROR(ENOMEM);
+            if (e >= 0)
+                e = swr_init(o->conv);
+            if (e >= 0)
+                e = swr_convert_frame(o->conv, c, f);
+        }
+    }
+    if (e >= 0)
+    {
+        c->pts = f->pts;
+        av_frame_unref(f);
+        av_frame_move_ref(f, c);
+    }
+    av_frame_free(&c);
+    return e;
+}
+
 static int drain_decoder(Rip *r, Out *o)
 {
     for (;;)
@@ -590,6 +639,11 @@ static int drain_decoder(Rip *r, Out *o)
         if (e < 0)
             return 0; // a broken picture: carry on with the next
         r->frame->pts = r->frame->best_effort_timestamp;
+        if (o->kind == KIND_AUDIO && fit_sound(o, r->frame) < 0)
+        {
+            av_frame_unref(r->frame); // nothing to be done with it
+            continue;
+        }
         e = av_buffersrc_add_frame_flags(o->src, r->frame, AV_BUFFERSRC_FLAG_KEEP_REF);
         av_frame_unref(r->frame);
         if (e < 0)
@@ -740,8 +794,11 @@ EXPORT int lv_rip(const LvRipJob *job)
     }
     if (e >= 0)
         e = run(r);
-    for (int i = 0; i < r->nouts; i++)
+    // (All of them: one whose setup failed isn't counted.)
+    for (int i = 0; i < 64; i++)
     {
+        swr_free(&r->outs[i].conv);
+        av_channel_layout_uninit(&r->outs[i].in_layout);
         avcodec_free_context(&r->outs[i].dec);
         avcodec_free_context(&r->outs[i].enc);
         avfilter_graph_free(&r->outs[i].graph);

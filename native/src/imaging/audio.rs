@@ -72,6 +72,51 @@ pub fn codec_name(codec: &str) -> String {
 }
 
 /// "Stereo", "Mono", "5.1", or "6 channels".
+/// Each channel's speaker in a file's layout as FFmpeg names it ("5.0(side)", "3 channels (FL+FR+LFE)"), else the
+/// usual one for `n` channels.
+pub fn speakers(layout: &str, n: usize) -> Vec<&'static str> {
+    const NAMES: [&str; 19] = ["FL", "FR", "FC", "LFE", "BL", "BR", "FLC", "FRC", "BC", "SL", "SR", "TC", "TFL", "TFC", "TFR", "TBL", "TBC", "TBR", "LFE2"];
+    let list: &str = match layout {
+        "mono" => "FC",
+        "stereo" => "FL+FR",
+        "2.1" => "FL+FR+LFE",
+        "3.0" => "FL+FR+FC",
+        "3.0(back)" => "FL+FR+BC",
+        "3.1" => "FL+FR+FC+LFE",
+        "4.0" => "FL+FR+FC+BC",
+        "quad" => "FL+FR+BL+BR",
+        "quad(side)" => "FL+FR+SL+SR",
+        "4.1" => "FL+FR+FC+LFE+BC",
+        "5.0" => "FL+FR+FC+BL+BR",
+        "5.0(side)" => "FL+FR+FC+SL+SR",
+        "5.1" => "FL+FR+FC+LFE+BL+BR",
+        "5.1(side)" => "FL+FR+FC+LFE+SL+SR",
+        "6.0" => "FL+FR+FC+BC+SL+SR",
+        "6.0(front)" => "FL+FR+FLC+FRC+SL+SR",
+        "hexagonal" => "FL+FR+FC+BL+BR+BC",
+        "6.1" => "FL+FR+FC+LFE+BC+SL+SR",
+        "6.1(back)" => "FL+FR+FC+LFE+BL+BR+BC",
+        "6.1(front)" => "FL+FR+LFE+FLC+FRC+SL+SR",
+        "7.0" => "FL+FR+FC+BL+BR+SL+SR",
+        "7.0(front)" => "FL+FR+FC+FLC+FRC+SL+SR",
+        "7.1" => "FL+FR+FC+LFE+BL+BR+SL+SR",
+        "7.1(wide)" => "FL+FR+FC+LFE+BL+BR+FLC+FRC",
+        "7.1(wide-side)" => "FL+FR+FC+LFE+FLC+FRC+SL+SR",
+        "octagonal" => "FL+FR+FC+BL+BR+BC+SL+SR",
+        l => l.split_once('(').map_or("", |(_, l)| l.trim_end_matches(')')),
+    };
+    let named: Vec<&'static str> = list.split('+').map(|s| NAMES.iter().copied().find(|n| *n == s).unwrap_or("")).collect();
+    if named.len() == n && named.iter().any(|s| !s.is_empty()) {
+        return named;
+    }
+    match n {
+        1 => vec!["FC"],
+        2 => vec!["FL", "FR"],
+        3 | 4 | 5 | 6 | 7 | 8 => speakers(["2.1", "4.0", "5.0", "5.1", "6.1", "7.1"][n - 3], n),
+        _ => vec![""; n],
+    }
+}
+
 pub fn channels_text(channels: i32, layout: &str) -> String {
     match (channels, layout) {
         (1, _) => "Mono".into(),
@@ -465,6 +510,52 @@ mod tests {
         r.seek(r.facts.rate as i64 * 10).unwrap();
         if let Block::Samples(pos, _) = r.read().unwrap() {
             assert_eq!(pos, r.facts.rate as i64 * 10, "exact seek");
+        }
+    }
+
+    fn test_file(name: &str) -> std::path::PathBuf {
+        std::path::PathBuf::from(std::env::var("LOOKER_TEST_VIDEOS").expect("set LOOKER_TEST_VIDEOS")).join(name)
+    }
+
+    /// Joined MP3s, the second mono: read to the end, in the first one's shape.
+    #[test]
+    #[ignore]
+    fn reads_past_a_channel_change() {
+        let mut r = Reader::open(&test_file("j.mp3"), None).unwrap();
+        let ch = r.facts.channels as usize;
+        let (mut frames, mut late) = (0usize, 0.0f32);
+        while let Block::Samples(_, s) = r.read().unwrap() {
+            frames += s.len() / ch;
+            if frames > 4 * 44100 {
+                late = late.max(s.iter().fold(0.0, |m, v| m.max(v.abs())));
+            }
+        }
+        assert!(frames > 44100 * 59 / 10 && late > 0.05, "{frames} frames, {late}");
+    }
+
+    /// MIDI: back to the start from the very end.
+    #[test]
+    #[ignore]
+    fn midi_seeks_back_from_its_end() {
+        let mut r = Reader::open(&test_file("n.mid"), None).unwrap();
+        let (rate, total) = (r.facts.rate as i64, r.facts.frames);
+        for from in [total - rate, total - rate * 5 / 2, total] {
+            r.seek(from).unwrap();
+            r.seek(rate * 2).unwrap_or_else(|e| panic!("back from {from}: {e}"));
+            let mut loud = 0.0f32;
+            let (mut n, mut first) = (0i64, None);
+            while n < rate {
+                match r.read().unwrap() {
+                    Block::Samples(at, s) => {
+                        first.get_or_insert(at);
+                        n += s.len() as i64 / 2;
+                        loud = loud.max(s.iter().fold(0.0, |m, v| m.max(v.abs())));
+                    }
+                    _ => break,
+                }
+            }
+            println!("from {from} of {total}: {first:?}, {n} frames, {loud} loud");
+            assert!(first == Some(rate * 2) && n >= rate && loud > 0.005, "back from {from}: {first:?}, {n} frames, {loud} loud");
         }
     }
 }

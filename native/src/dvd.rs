@@ -574,6 +574,10 @@ impl Vobs {
 
     fn read(&mut self, mut lsn: u64, buf: &mut [u8]) -> io::Result<()> {
         debug_assert!(buf.len() % SECTOR == 0);
+        #[cfg(test)]
+        if tests::BAD.with_borrow(|b| b.iter().any(|&s| (lsn..lsn + (buf.len() / SECTOR) as u64).contains(&s))) {
+            return Err(io::Error::from_raw_os_error(23)); // ERROR_CRC
+        }
         let mut done = 0;
         while done < buf.len() {
             let mut base = 0u64;
@@ -620,7 +624,18 @@ pub struct TitleReader {
     buf: Vec<u8>,
     at: usize,
     pub read_bytes: u64,
+    /// Ripping: what can't be read is left out (as nothing) rather than ending it.
+    tolerant: bool,
+    /// Reads left to do in small pieces after a bad one, how many bad pieces have come in a row, and all of them.
+    careful: u32,
+    bad_run: u32,
+    pub skipped: u32,
 }
+
+/// The piece read (and left out) at a time around a damaged spot: a disc's error correction block, 32 KB.
+const PIECE: u64 = 16;
+/// This many of them in a row, and the disc is gone or beyond reading: 8 MB, about 10 seconds of film.
+const MAX_BAD: u32 = 256;
 
 impl TitleReader {
     pub fn new(disc: &Disc, t: &Title) -> io::Result<TitleReader> {
@@ -636,6 +651,10 @@ impl TitleReader {
             buf: Vec::new(),
             at: 0,
             read_bytes: 0,
+            tolerant: false,
+            careful: 0,
+            bad_run: 0,
+            skipped: 0,
         })
     }
 
@@ -661,7 +680,10 @@ impl TitleReader {
             }
             // An interleaved unit: its NAV pack says where it ends and where this angle's next one starts.
             let mut nav = vec![0u8; SECTOR];
-            self.vobs.read(s, &mut nav)?;
+            match self.vobs.read(s, &mut nav) {
+                Err(e) if !self.tolerant || e.kind() == io::ErrorKind::UnexpectedEof => return Err(e),
+                _ => {}
+            }
             match dsi(&nav) {
                 Some(d) if d.ilvu => {
                     let end = (s + d.ilvu_ea as u64).min(last);
@@ -694,10 +716,35 @@ impl TitleReader {
                 None => return Ok(false),
             }
         }
-        let n = (self.run_end - self.pos + 1).min(256) as usize;
-        self.buf.resize(n * SECTOR, 0);
-        self.vobs.read(self.pos, &mut self.buf)?;
-        self.pos += n as u64;
+        let left = self.run_end - self.pos + 1;
+        let mut n = left.min(if self.careful > 0 { PIECE } else { 256 });
+        self.buf.resize(n as usize * SECTOR, 0);
+        let mut r = self.vobs.read(self.pos, &mut self.buf);
+        if self.tolerant && r.as_ref().is_err_and(|e| e.kind() != io::ErrorKind::UnexpectedEof) {
+            if self.careful == 0 {
+                n = left.min(PIECE);
+                self.buf.resize(n as usize * SECTOR, 0);
+                r = self.vobs.read(self.pos, &mut self.buf);
+            }
+            self.careful = 256 / PIECE as u32;
+            if let Err(e) = r {
+                self.bad_run += 1;
+                if self.bad_run >= MAX_BAD {
+                    return Err(e);
+                }
+                crate::trace::mark(format!("dvd: sectors {} to {} left out: {e}", self.pos, self.pos + n - 1));
+                self.skipped += 1;
+                self.buf.fill(0);
+                r = Ok(());
+            } else {
+                self.bad_run = 0;
+            }
+        } else if r.is_ok() {
+            self.careful = self.careful.saturating_sub(1);
+            self.bad_run = 0;
+        }
+        r?;
+        self.pos += n;
         self.at = 0;
         Ok(true)
     }
@@ -757,7 +804,8 @@ pub fn scrambled(disc: &Disc, t: &Title) -> io::Result<bool> {
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Err(e),
         // Read through libdvdcss: its own error says more.
         Err(e) if disc.css.is_some() => return Err(e),
-        Err(_) => return Ok(true),
+        Err(_) if disc.drive().is_some() => return Ok(true),
+        Err(e) => return Err(e),
     };
     Ok(data.chunks_exact(SECTOR).any(|s| {
         s[..4] == [0, 0, 1, 0xBA] && s[0x0E..0x11] == [0, 0, 1] && matches!(s[0x11], 0xBD | 0xC0..=0xEF) && s[0x14] & 0x30 != 0
@@ -791,9 +839,10 @@ pub fn prepare(disc: &mut Disc, lib: Option<std::sync::Arc<crate::dvdcss::Librar
 }
 
 /// Rips title `t` to `out` (MP4: H.264 + AAC; else Matroska with every stream copied). Blocks. `done` counts the
-/// title's bytes read, against `t.bytes()`; `cancel` set non-zero stops it. A failed or cancelled rip leaves no
+/// title's bytes read, against `t.bytes()`; `cancel` set non-zero stops it. Ok is how many spots couldn't be read and were
+/// left out. A failed or cancelled rip leaves no
 /// file behind.
-pub fn rip(disc: &Disc, t: &Title, out: &Path, mp4: bool, cancel: &std::sync::atomic::AtomicI32, done: &std::sync::atomic::AtomicU64) -> Result<(), String> {
+pub fn rip(disc: &Disc, t: &Title, out: &Path, mp4: bool, cancel: &std::sync::atomic::AtomicI32, done: &std::sync::atomic::AtomicU64) -> Result<u32, String> {
     if scrambled(disc, t).map_err(|e| e.to_string())? {
         return Err(if disc.css.is_some() { NOT_DECRYPTED } else { PROTECTED }.into());
     }
@@ -819,11 +868,12 @@ pub fn rip(disc: &Disc, t: &Title, out: &Path, mp4: bool, cancel: &std::sync::at
         }
     }
     let mut reader = Counted { r: TitleReader::new(disc, t).map_err(|e| e.to_string())?, done };
+    reader.r.tolerant = true;
     let r = crate::imaging::video::rip(&spec, &mut reader, cancel);
     if r.is_err() {
         let _ = std::fs::remove_file(out);
     }
-    r
+    r.map(|_| reader.r.skipped)
 }
 
 /// The file name a rip of `t` gets by default: the disc's name, "(Title 3)" after it for any but the longest.
@@ -847,6 +897,11 @@ pub fn unique_path(folder: &Path, base: &str, ext: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Sectors of the title's VOBs that can't be read.
+        pub static BAD: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
 
     #[test]
     fn bcd_times() {
@@ -926,5 +981,36 @@ mod tests {
             println!("{} -> {r:?} in {:?}, read {} of {}", out.display(), t0.elapsed(), done.into_inner(), t.bytes());
             assert!(r.is_ok());
         }
+    }
+
+    /// `LOOKER_DVD=<VIDEO_TS folder>`: spots that can't be read are left out, and the rest is ripped. Nothing but them:
+    /// an error. In a folder it's a read error, not copy protection.
+    #[test]
+    #[ignore]
+    fn rips_past_unreadable_spots() {
+        let p = std::env::var("LOOKER_DVD").expect("LOOKER_DVD");
+        let d = open(Path::new(&p)).unwrap();
+        let t = d.titles.iter().max_by_key(|t| t.duration_ms).unwrap();
+        let mid = t.cells[t.cells.len() / 2].first as u64 + 700;
+        BAD.set(vec![mid, mid + 1, mid + 900]);
+        assert!(!scrambled(&d, t).unwrap());
+        for mp4 in [false, true] {
+            let out = unique_path(&std::env::temp_dir(), "looker-damaged-test", if mp4 { "mp4" } else { "mkv" });
+            let done = std::sync::atomic::AtomicU64::new(0);
+            let r = rip(&d, t, &out, mp4, &std::sync::atomic::AtomicI32::new(0), &done);
+            println!("{} -> {r:?}, read {} of {}", out.display(), done.into_inner(), t.bytes());
+            assert!((1..=3).contains(&r.unwrap()));
+            let info = crate::imaging::video::Decoder::open(&out, std::ptr::null_mut(), false).unwrap().1;
+            assert!((info.duration_us / 1000 - t.duration_ms as i64).abs() < 1500, "{} of {} ms", info.duration_us / 1000, t.duration_ms);
+            let _ = std::fs::remove_file(&out);
+        }
+        let first = t.cells[0].first as u64;
+        BAD.set((first..first + 1_000_000).collect());
+        let e = scrambled(&d, t);
+        assert!(e.is_err(), "{e:?}");
+        let out = unique_path(&std::env::temp_dir(), "looker-damaged-test", "mkv");
+        let r = rip(&d, t, &out, false, &std::sync::atomic::AtomicI32::new(0), &std::sync::atomic::AtomicU64::new(0));
+        assert!(r.is_err() && !out.exists(), "{r:?}");
+        BAD.set(Vec::new());
     }
 }

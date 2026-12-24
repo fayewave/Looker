@@ -67,7 +67,7 @@ pub enum Done {
     FolderFacts,
     /// Rip DVD: the disc read (or why it can't be ripped), and a finished rip.
     DvdOpened { path: PathBuf, result: Result<Box<crate::dvd::Disc>, String> },
-    Ripped { out: PathBuf, result: Result<(), String> },
+    Ripped { out: PathBuf, result: Result<u32, String> },
     /// Archives extracted from the explorer's menu (app/extract.rs).
     Extracted(crate::app::ExtractResult),
     /// Rename with several picked (app/batchrename.rs), and its undo: the renames done and those that failed.

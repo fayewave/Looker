@@ -27,7 +27,7 @@ cbuffer C : register(b0) {
     float4 r0, r1, r2;  // rgb = (r0, r1, r2) . (y, u, v, 1)
     float4 rot0, rot1;  // source uv = (rot0, rot1) . (u, v, 1): the turn to upright
     float4 opts;        // x: 0 three planes, 1 Y + interleaved UV, 2 RGBA; y: alpha plane; z: linear output at this white (0 = encoded); w: sample scale
-    float4 crop;        // xy: the picture's share of the texture
+    float4 crop;        // xy: the picture's share of the texture; zw: half a chroma sample (past the edge is padding)
     float4 g0, g1, g2;  // linear light in the stream's primaries to Rec. 709's
     float4 hdr;         // x: transfer 0 SDR, 1 PQ, 2 HLG; y: the headroom to roll off into (in SDR whites); z: the knee; w: 1 = through linear light even into 8 bits
 }
@@ -72,8 +72,9 @@ float4 ps(VO i) : SV_Target {
     if (opts.x > 1.5) {
         c = tY.Sample(smp, src);
     } else {
-        float y = tY.Sample(smp, src).r * opts.w;
-        float2 uv = opts.x > 0.5 ? tU.Sample(smp, src).rg * opts.w : float2(tU.Sample(smp, src).r, tV.Sample(smp, src).r) * opts.w;
+        float2 cs = min(src, crop.xy - crop.zw);
+        float y = tY.Sample(smp, min(src, crop.xy - crop.zw * 0.5)).r * opts.w;
+        float2 uv = opts.x > 0.5 ? tU.Sample(smp, cs).rg * opts.w : float2(tU.Sample(smp, cs).r, tV.Sample(smp, cs).r) * opts.w;
         float4 yuv = float4(y, uv, 1);
         c.rgb = saturate(float3(dot(r0, yuv), dot(r1, yuv), dot(r2, yuv)));
         c.a = opts.y > 0.5 ? saturate(tA.Sample(smp, src).r * opts.w) : 1;
@@ -114,14 +115,14 @@ fn bytecode() -> Result<&'static (Vec<u8>, Vec<u8>), String> {
 
 /// The YUV to RGB rows (`r0..r2` in the shader) for FFmpeg's AVCOL_SPC `matrix`, with `full` range, for samples
 /// of `depth` bits read as 0..1.
-pub fn yuv_rows(matrix: i32, full: bool, depth: u32, height: u32) -> [[f32; 4]; 3] {
+pub fn yuv_rows(matrix: i32, full: bool, depth: u32, width: u32, height: u32) -> [[f32; 4]; 3] {
     let (kr, kb) = match matrix {
         1 => (0.2126, 0.0722),        // BT.709
         5 | 6 => (0.299, 0.114),      // BT.470BG, SMPTE 170M (601)
         7 => (0.212, 0.087),          // SMPTE 240M
         4 => (0.30, 0.11),            // FCC
         9 | 10 => (0.2627, 0.0593),   // BT.2020
-        _ if height >= 720 => (0.2126, 0.0722),
+        _ if width >= 1280 || height >= 720 => (0.2126, 0.0722),
         _ => (0.299, 0.114),
     };
     let kg = 1.0 - kr - kb;
@@ -581,11 +582,11 @@ impl Converter {
         let h = f.height.max(1) as u32;
         let deep = f.bit_depth > 8;
         let (mode, alpha, nviews) = layout_of(f);
-        let mut crop = [1.0f32, 1.0];
+        let mut crop = [1.0f32, 1.0, 0.0, 0.0];
         let views: Vec<Option<ID3D11ShaderResourceView>> = if f.layout == TEXTURE {
             self.copy_texture(f)?;
             let c = self.copy.as_ref().unwrap();
-            crop = [f.width.max(1) as f32 / c.w as f32, h as f32 / c.h as f32];
+            crop = [f.width.max(1) as f32 / c.w as f32, h as f32 / c.h as f32, 1.0 / c.w as f32, 1.0 / c.h as f32];
             vec![Some(c.y.clone()), Some(c.uv.clone())]
         } else if let Some(u) = uploaded {
             u.planes.iter().take(nviews).map(|p| Some(p.srv.clone())).collect()
@@ -605,7 +606,7 @@ impl Converter {
         let depth = f.bit_depth.clamp(8, 16) as u32;
         // HDR with no matrix tag is BT.2020's.
         let matrix = if hdr_video && f.matrix == 2 { 9 } else { f.matrix };
-        let rows = yuv_rows(matrix, f.full_range != 0, depth, h);
+        let rows = yuv_rows(matrix, f.full_range != 0, depth, f.width.max(0) as u32, h);
         // A 16-bit word holds code << shift: read as 0..1 that is code * 2^shift / 65535.
         let scale = if deep { 65535.0 / (((1u32 << depth) - 1) as f32 * (1u32 << f.shift.max(0)) as f32) } else { 1.0 };
         let (rot0, rot1) = turn(rotation);
@@ -619,7 +620,7 @@ impl Converter {
         cb[12..16].copy_from_slice(&rot0);
         cb[16..20].copy_from_slice(&rot1);
         cb[20..24].copy_from_slice(&[mode, alpha, look.white.unwrap_or(0.0), scale]);
-        cb[24..28].copy_from_slice(&[crop[0], crop[1], 0.0, 0.0]);
+        cb[24..28].copy_from_slice(&crop);
         for (i, row) in g.iter().enumerate() {
             cb[28 + i * 4..31 + i * 4].copy_from_slice(row);
         }
@@ -665,7 +666,7 @@ mod tests {
 
     #[test]
     fn limited_range_white_black_and_red() {
-        let r = yuv_rows(1, false, 8, 1080);
+        let r = yuv_rows(1, false, 8, 1920, 1080);
         assert!(close(apply(&r, 235.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0), [1.0, 1.0, 1.0]));
         assert!(close(apply(&r, 16.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0), [0.0, 0.0, 0.0]));
         // BT.709 red: Y 63, Cb 102, Cr 240.
@@ -675,10 +676,10 @@ mod tests {
 
     #[test]
     fn ten_bit_and_full_range() {
-        let r = yuv_rows(9, false, 10, 2160);
+        let r = yuv_rows(9, false, 10, 3840, 2160);
         assert!(close(apply(&r, 940.0 / 1023.0, 512.0 / 1023.0, 512.0 / 1023.0), [1.0, 1.0, 1.0]));
         assert!(close(apply(&r, 64.0 / 1023.0, 512.0 / 1023.0, 512.0 / 1023.0), [0.0, 0.0, 0.0]));
-        let f = yuv_rows(5, true, 8, 480);
+        let f = yuv_rows(5, true, 8, 640, 480);
         assert!(close(apply(&f, 1.0, 128.0 / 255.0, 128.0 / 255.0), [1.0, 1.0, 1.0]));
         assert!(close(apply(&f, 0.0, 128.0 / 255.0, 128.0 / 255.0), [0.0, 0.0, 0.0]));
     }
@@ -875,5 +876,78 @@ mod gpu_tests {
         let px = read_half(&dev, &conv.out.as_ref().unwrap().texture);
         println!("scRGB {px:?}");
         assert!(px[..3].iter().all(|v| (v - 1.0).abs() < 0.04), "{px:?}");
+    }
+
+    /// A decoder's texture is taller and wider than its picture: what's in the rest never shows.
+    #[test]
+    fn padding_stays_out_of_the_picture() {
+        let dev = warp();
+        let (w, h, tw, th) = (32usize, 18usize, 64usize, 64usize);
+        let mut px = vec![0u8; tw * th * 3 / 2];
+        for y in 0..h {
+            px[y * tw..y * tw + w].fill(128);
+        }
+        for y in 0..h / 2 {
+            px[(th + y) * tw..(th + y) * tw + w].fill(128);
+        }
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: tw as u32,
+            Height: th as u32,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_NV12,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let init = D3D11_SUBRESOURCE_DATA { pSysMem: px.as_ptr() as _, SysMemPitch: tw as u32, SysMemSlicePitch: 0 };
+        let mut t = None;
+        unsafe { dev.CreateTexture2D(&desc, Some(&init), Some(&mut t)) }.unwrap();
+        let t = t.unwrap();
+        let mut f: LvFrame = unsafe { std::mem::zeroed() };
+        f.kind = crate::imaging::video::VIDEO;
+        f.layout = TEXTURE;
+        f.width = w as i32;
+        f.height = h as i32;
+        f.bit_depth = 8;
+        f.nplanes = 2;
+        f.chroma_w_shift = 1;
+        f.chroma_h_shift = 1;
+        f.matrix = 1;
+        f.texture = t.as_raw();
+        for (ow, oh) in [(w, h), (w * 2, h * 2)] {
+            let mut conv = Converter::new(&dev).unwrap();
+            conv.convert(&f, None, 0, ow as u32, oh as u32, &SDR).unwrap();
+            let out = read_all(&dev, &conv.out.as_ref().unwrap().texture);
+            let first = out[0];
+            assert!(out.iter().all(|p| p.iter().zip(&first).all(|(a, b)| a.abs_diff(*b) <= 1)), "{first:?}, last row {:?}, last column {:?}", out[(oh - 1) * ow], out[ow - 1]);
+        }
+    }
+
+    fn read_all(dev: &ID3D11Device, tex: &ID3D11Texture2D) -> Vec<[u8; 4]> {
+        unsafe {
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            tex.GetDesc(&mut desc);
+            let (w, h) = (desc.Width as usize, desc.Height as usize);
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.BindFlags = 0;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            let mut st = None;
+            dev.CreateTexture2D(&desc, None, Some(&mut st)).unwrap();
+            let st = st.unwrap();
+            let ctx = dev.GetImmediateContext().unwrap();
+            ctx.CopyResource(&st, tex);
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            ctx.Map(&st, 0, D3D11_MAP_READ, 0, Some(&mut m)).unwrap();
+            let mut out = Vec::new();
+            for y in 0..h {
+                let row = std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), w * 4);
+                out.extend(row.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]));
+            }
+            ctx.Unmap(&st, 0);
+            out
+        }
     }
 }

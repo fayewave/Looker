@@ -45,6 +45,8 @@ struct State {
     queued: usize,
     epoch: u32,
     seek: Option<i64>,
+    /// Where the decoder goes on from with what's queued kept (Loop turned on after it had read to the end).
+    rewind: Option<i64>,
     /// The decoder reached the end of the file (not looping).
     end: bool,
     quit: bool,
@@ -96,6 +98,7 @@ impl State {
     fn clear(&mut self) {
         self.chunks.clear();
         self.queued = 0;
+        self.rewind = None;
         self.end = false;
         self.finished = false;
         self.reset = true;
@@ -132,6 +135,8 @@ pub struct AudioPlayer {
     region: Option<(i64, i64)>,
     /// Frames in the file, once the scan has counted them (more exact than the header's duration).
     total: Option<i64>,
+    /// Where to go once it's open, in microseconds: the file's rate isn't known before.
+    pending: Option<i64>,
     opened: OpenSlot,
 }
 
@@ -144,6 +149,7 @@ impl AudioPlayer {
                 queued: 0,
                 epoch: 0,
                 seek: None,
+                rewind: None,
                 end: false,
                 quit: false,
                 playing: play,
@@ -164,7 +170,7 @@ impl AudioPlayer {
         let opened: OpenSlot = Arc::new(Mutex::new(None));
         let (s, p, o) = (shared.clone(), path.to_path_buf(), opened.clone());
         std::thread::Builder::new().name("audio-decode".into()).spawn(move || decode_thread(s, &p, stream, o)).ok();
-        AudioPlayer { shared, info: None, facts: None, tags: Tags::default(), cover: None, looping: false, region: None, total: None, opened }
+        AudioPlayer { shared, info: None, facts: None, tags: Tags::default(), cover: None, looping: false, region: None, total: None, pending: None, opened }
     }
 
     /// The facts once the file is open (`Err` when it couldn't be); starts the sound then.
@@ -178,8 +184,11 @@ impl AudioPlayer {
             self.info = Some(Info::audio_only(f.duration_us, f.channels, f.rate, f.bit_rate, &f.codec()));
             let (rate, channels) = (f.rate as u32, if f.channels == 1 { 1 } else { 2 });
             let s = self.shared.clone();
-            std::thread::Builder::new().name("audio-render".into()).spawn(move || render_thread(s, rate, channels)).ok();
             self.facts = Some(o.facts);
+            if let Some(us) = self.pending.take() {
+                self.seek(us, true);
+            }
+            std::thread::Builder::new().name("audio-render".into()).spawn(move || render_thread(s, rate, channels)).ok();
             self.tags = o.tags;
             self.cover = o.cover;
             self.apply_loop();
@@ -236,6 +245,9 @@ impl AudioPlayer {
 
     /// The time being heard now.
     pub fn position(&self) -> i64 {
+        if let Some(us) = self.pending {
+            return us;
+        }
         (self.position_frame() as f64 * 1e6 / self.rate()) as i64
     }
 
@@ -244,6 +256,10 @@ impl AudioPlayer {
     }
 
     pub fn seek(&mut self, us: i64, _exact: bool) {
+        if self.facts.is_none() {
+            self.pending = Some(us.max(0));
+            return;
+        }
         let f = (us.max(0) as f64 * self.rate() / 1e6).round() as i64;
         self.seek_frame(f);
     }
@@ -306,7 +322,30 @@ impl AudioPlayer {
 
     fn apply_loop(&mut self) {
         let l = self.region.or(self.looping.then_some((0, i64::MAX)));
-        self.shared.lock().looping = l;
+        let mut st = self.shared.lock();
+        let was = std::mem::replace(&mut st.looping, l);
+        if let (Some((a, _)), true, false) = (l, st.end, st.finished) {
+            // It has all been read: round again after what's queued.
+            st.end = false;
+            st.rewind = Some(a);
+        } else if was.is_some() && l.is_none() {
+            // What's queued may have gone round already: it ends before that.
+            st.rewind = None;
+            let mut last = st.segments.back().map_or(i64::MIN, |s| s.1 + s.2 - 1);
+            let turn = st.chunks.iter().position(|c| {
+                let back = c.pos < last;
+                last = c.pos;
+                back
+            });
+            if let Some(i) = turn {
+                let ch = self.facts.as_ref().map_or(2, |f| if f.channels == 1 { 1 } else { 2 });
+                let gone: usize = st.chunks.drain(i..).map(|c| c.samples.len() / ch - c.read).sum();
+                st.queued -= gone;
+                st.end = true;
+                st.epoch = st.epoch.wrapping_add(1); // (a block being read now is past it too)
+            }
+        }
+        drop(st);
         self.shared.wake.notify_all();
     }
 
@@ -327,31 +366,48 @@ impl Drop for AudioPlayer {
     }
 }
 
-/// Folds `channels`-channel frames to stereo (FFmpeg's default orders: L R C LFE then surrounds), or copies mono
-/// and stereo.
-fn to_output(s: &[f32], channels: usize) -> Vec<f32> {
+/// How much of each channel goes left and right when a file's layout is folded to stereo (the LFE is left out, as
+/// downmixes do).
+fn fold(layout: &str, channels: usize) -> Vec<(f32, f32)> {
+    const C: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    let mut g: Vec<(f32, f32)> = crate::imaging::audio::speakers(layout, channels)
+        .iter()
+        .enumerate()
+        .map(|(i, s)| match *s {
+            "FL" => (1.0, 0.0),
+            "FR" => (0.0, 1.0),
+            "FC" => (C, C),
+            "BC" | "TC" | "TFC" | "TBC" => (0.5, 0.5),
+            "FLC" | "BL" | "SL" | "TFL" | "TBL" => (C, 0.0),
+            "FRC" | "BR" | "SR" | "TFR" | "TBR" => (0.0, C),
+            "LFE" | "LFE2" => (0.0, 0.0),
+            // Not known: side by side.
+            _ if i % 2 == 0 => (C, 0.0),
+            _ => (0.0, C),
+        })
+        .collect();
+    let full = g.iter().map(|g| g.0).sum::<f32>().max(g.iter().map(|g| g.1).sum()).max(1.0);
+    for v in &mut g {
+        *v = (v.0 / full, v.1 / full);
+    }
+    g
+}
+
+/// Folds frames to stereo by `gains` (one per channel), or copies mono and stereo.
+fn to_output(s: &[f32], gains: &[(f32, f32)]) -> Vec<f32> {
+    let channels = gains.len();
     if channels <= 2 {
         return s.to_vec();
     }
-    const C: f32 = std::f32::consts::FRAC_1_SQRT_2;
     let mut out = Vec::with_capacity(s.len() / channels * 2);
     for f in s.chunks_exact(channels) {
-        let (mut l, mut r) = (f[0], f[1]);
-        if channels >= 3 {
-            l += C * f[2];
-            r += C * f[2];
+        let (mut l, mut r) = (0.0, 0.0);
+        for (v, g) in f.iter().zip(gains) {
+            l += v * g.0;
+            r += v * g.1;
         }
-        // f[3] is the LFE (left out, as downmixes do); then surround pairs, left then right.
-        for (i, v) in f.iter().enumerate().skip(4) {
-            if i % 2 == 0 {
-                l += C * v;
-            } else {
-                r += C * v;
-            }
-        }
-        let k = 1.0 / (1.0 + C + C * ((channels.saturating_sub(4)) as f32 / 2.0));
-        out.push(l * k);
-        out.push(r * k);
+        out.push(l);
+        out.push(r);
     }
     out
 }
@@ -377,6 +433,10 @@ fn decode_thread(shared: Arc<Shared>, path: &Path, stream: Option<i32>, opened: 
     }
     *shared.interrupt.lock().unwrap_or_else(|e| e.into_inner()) = Some(r.interrupter());
     let ch = facts.channels.max(1) as usize;
+    let gains = fold(&facts.layout(), ch);
+    // The frame the next block should start at, and whether anything has come since the loop last went round.
+    let mut next = 0i64;
+    let mut gave = false;
     let ahead = (facts.rate.max(1) as f64 * AHEAD_SECS) as usize;
     loop {
         let (seek, epoch, looping) = {
@@ -386,14 +446,16 @@ fn decode_thread(shared: Arc<Shared>, path: &Path, stream: Option<i32>, opened: 
                     *shared.interrupt.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     return;
                 }
-                if st.seek.is_some() || (!st.end && st.queued < ahead) {
+                if st.seek.is_some() || st.rewind.is_some() || (!st.end && st.queued < ahead) {
                     break;
                 }
                 st = shared.wake.wait_timeout(st, Duration::from_millis(100)).map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
             }
-            (st.seek.take(), st.epoch, st.looping)
+            let rewind = st.rewind.take();
+            (st.seek.take().or(rewind), st.epoch, st.looping)
         };
         if let Some(f) = seek {
+            next = f;
             if let Err(e) = r.seek(f) {
                 crate::trace::mark(format!("audio: seek: {e}"));
             }
@@ -414,20 +476,23 @@ fn decode_thread(shared: Arc<Shared>, path: &Path, stream: Option<i32>, opened: 
                         wrap = Some(a);
                     }
                 }
-                let samples = if take > from { to_output(&s[from * ch..take * ch], ch) } else { Vec::new() };
+                let samples = if take > from { to_output(&s[from * ch..take * ch], &gains) } else { Vec::new() };
                 let mut st = shared.lock();
                 if st.seek.is_some() || st.epoch != epoch {
                     continue;
                 }
+                next = pos + n as i64;
                 if !samples.is_empty() {
+                    gave = true;
                     st.queued += take - from;
                     st.chunks.push_back(Chunk { pos: pos + from as i64, samples, read: 0 });
                 }
                 wrap
             }
             Ok(Block::End) => match looping {
-                Some((a, _)) => Some(a),
-                None => {
+                Some((a, _)) if gave => Some(a),
+                // (Or it loops, but there's nothing in it.)
+                _ => {
                     let mut st = shared.lock();
                     if st.epoch == epoch && st.seek.is_none() {
                         st.end = true;
@@ -439,9 +504,8 @@ fn decode_thread(shared: Arc<Shared>, path: &Path, stream: Option<i32>, opened: 
                 // For a seek (taken at the top); else it came too late: read on.
                 let st = shared.lock();
                 if st.seek.is_none() && !st.quit {
-                    let at = st.chunks.back().map(|c| c.pos + (c.samples.len() / if ch == 1 { 1 } else { 2 }) as i64);
                     drop(st);
-                    let _ = r.seek(at.unwrap_or(0));
+                    let _ = r.seek(next);
                 }
                 None
             }
@@ -456,6 +520,8 @@ fn decode_thread(shared: Arc<Shared>, path: &Path, stream: Option<i32>, opened: 
         if let Some(a) = back_to {
             // Seamless: the next block read is the loop's start, queued straight after.
             if shared.lock().seek.is_none() {
+                next = a;
+                gave = false;
                 if let Err(e) = r.seek(a) {
                     crate::trace::mark(format!("audio: loop: {e}"));
                 }
@@ -482,16 +548,20 @@ impl Drop for AudioPriority {
     }
 }
 
-/// Whether `e` means the output device went (unplugged, switched off, its service restarting, none at all): another may
-/// be there now, or later.
+/// Whether `e` means the output device went (unplugged, switched off, its service restarting, none at all) or another
+/// app has it to itself: it, or another, may be there later.
 pub(crate) fn device_gone(e: &windows::core::Error) -> bool {
     use windows::Win32::Media::Audio::*;
-    [AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_RESOURCES_INVALIDATED, AUDCLNT_E_SERVICE_NOT_RUNNING, AUDCLNT_E_ENDPOINT_CREATE_FAILED, windows::Win32::Foundation::ERROR_NOT_FOUND.to_hresult()].contains(&e.code())
+    [AUDCLNT_E_DEVICE_IN_USE, AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED, AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_RESOURCES_INVALIDATED, AUDCLNT_E_SERVICE_NOT_RUNNING, AUDCLNT_E_ENDPOINT_CREATE_FAILED, windows::Win32::Foundation::ERROR_NOT_FOUND.to_hresult()].contains(&e.code())
 }
 
 /// A test takes the output device away (once).
 #[cfg(test)]
 pub(crate) static LOSE_DEVICE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Another app has the output to itself, for a test.
+#[cfg(test)]
+pub(crate) static DEVICE_IN_USE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The default output device, and whether it still is: Windows leaves a stream on the device it was opened on when
 /// another is chosen (or plugged in).
@@ -506,6 +576,10 @@ impl Output {
         use windows::Win32::Media::Audio::*;
         use windows::Win32::System::Com::*;
         unsafe {
+            #[cfg(test)]
+            if DEVICE_IN_USE.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(AUDCLNT_E_DEVICE_IN_USE.into());
+            }
             let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
             let device = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
             let id = device_id(&device).unwrap_or_default();
@@ -552,8 +626,9 @@ fn render_thread(shared: Arc<Shared>, rate: u32, channels: u16) {
         fails += 1;
         let gone = device_gone(&e);
         let mut st = shared.lock();
-        if gone && st.playing {
-            // The device went (or another was chosen): on from what was being heard, on what's the default now.
+        if st.playing || st.written > 0 {
+            // The device went (or another was chosen): on from what was being heard, on what's the default now. (Paused
+            // in that moment too: what was written went with it.)
             let at = st.position(Instant::now(), rate as f64);
             st.clear();
             st.epoch = st.epoch.wrapping_add(1);
@@ -565,10 +640,7 @@ fn render_thread(shared: Arc<Shared>, rate: u32, channels: u16) {
             st.error = Some(format!("No sound: {}", e.message()));
             st.playing = false;
         }
-        if !gone {
-            return;
-        }
-        // Tried again in a moment, once it's to play.
+        // Tried again in a moment, once it's to play (Play pressed again, when it was stopped here).
         let since = Instant::now();
         while since.elapsed() < Duration::from_millis(400) || !st.playing {
             if st.quit {
@@ -643,7 +715,7 @@ unsafe fn run(shared: &Shared, rate: u32, channels: u16) -> windows::core::Resul
         let mut started = false;
         loop {
             WaitForSingleObject(*event, 20);
-            if started {
+            if started || shared.lock().playing {
                 output.check()?;
             }
             let mut st = shared.lock();
@@ -713,8 +785,8 @@ unsafe fn run(shared: &Shared, rate: u32, channels: u16) -> windows::core::Resul
                     client.Start()?;
                     started = true;
                 }
-            } else if queued == 0 && st.queued == 0 && st.end && started {
-                // Played to the end: it stops there.
+            } else if queued == 0 && st.queued == 0 && st.end {
+                // Played to the end (or sent there): it stops there.
                 let now = Instant::now();
                 let at = st.position(now, rate as f64);
                 st.playing = false;
@@ -768,10 +840,10 @@ mod tests {
     #[test]
     fn folds_surround_to_stereo() {
         let s = [1.0f32, 0.0, 0.0, 0.0, 0.0, 0.0];
-        let o = to_output(&s, 6);
+        let o = to_output(&s, &fold("5.1", 6));
         assert_eq!(o.len(), 2);
         assert!(o[0] > 0.0 && o[1] == 0.0);
-        assert_eq!(to_output(&[0.5, -0.5], 2), vec![0.5, -0.5]);
+        assert_eq!(to_output(&[0.5, -0.5], &fold("stereo", 2)), vec![0.5, -0.5]);
     }
 
     #[test]
@@ -781,6 +853,7 @@ mod tests {
             queued: 0,
             epoch: 0,
             seek: None,
+            rewind: None,
             end: false,
             quit: false,
             playing: false,
@@ -824,5 +897,149 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1500));
         let after = pl.position();
         assert!(pl.playing() && after > before + 700_000 && after < before + 1_600_000, "{before} then {after}");
+    }
+
+    fn test_file(name: &str) -> std::path::PathBuf {
+        std::path::PathBuf::from(std::env::var("LOOKER_TEST_VIDEOS").expect("set LOOKER_TEST_VIDEOS")).join(name)
+    }
+
+    fn wait_open(pl: &mut AudioPlayer) {
+        while pl.poll_open().is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn opened(name: &str, play: bool) -> AudioPlayer {
+        let mut pl = AudioPlayer::open(&test_file(name), None, play, 0.0, true);
+        wait_open(&mut pl);
+        pl
+    }
+
+    fn ms(n: u64) {
+        std::thread::sleep(Duration::from_millis(n));
+    }
+
+    /// Resuming (a seek before the file is open) goes to that time, whatever the file's rate.
+    #[test]
+    #[ignore]
+    fn resumes_at_the_time_asked_for() {
+        let mut pl = AudioPlayer::open(&test_file("s44.wav"), None, false, 0.0, true);
+        pl.seek(100_000_000, true);
+        assert_eq!(pl.position(), 100_000_000);
+        wait_open(&mut pl);
+        ms(300);
+        assert!((pl.position() - 100_000_000).abs() < 1000, "at {}", pl.position());
+        pl.set_playing(true);
+        ms(700);
+        assert!((100_100_000..101_000_000).contains(&pl.position()), "at {}", pl.position());
+    }
+
+    /// A seek to the very end ends it, and Play then starts it again.
+    #[test]
+    #[ignore]
+    fn ends_after_a_seek_to_the_end() {
+        let mut pl = opened("tone.wav", true);
+        ms(300);
+        pl.seek_frame(pl.total_frames());
+        ms(700);
+        assert!(pl.at_end() && !pl.playing());
+        pl.set_playing(true);
+        ms(500);
+        assert!(pl.playing() && (50_000..700_000).contains(&pl.position()), "at {}", pl.position());
+    }
+
+    /// An interrupt that lands after its seek was taken doesn't send the file back to its start.
+    #[test]
+    #[ignore]
+    fn a_late_interrupt_keeps_the_place() {
+        let mut pl = opened("s44.wav", true);
+        for i in 0..60 {
+            pl.seek(100_000_000, true);
+            while pl.shared.lock().seek.is_some() {
+                std::hint::spin_loop();
+            }
+            if i % 2 == 1 {
+                std::thread::sleep(Duration::from_micros(i * 10));
+            }
+            pl.shared.interrupt.lock().unwrap().as_ref().unwrap().interrupt();
+            ms(40);
+            assert!((99_900_000..101_000_000).contains(&pl.position()), "at {}", pl.position());
+        }
+    }
+
+    /// Another app holds the output: it's silent meanwhile, and plays once it can.
+    #[test]
+    #[ignore]
+    fn plays_once_the_output_is_free() {
+        DEVICE_IN_USE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut pl = opened("tone.wav", true);
+        ms(1000);
+        DEVICE_IN_USE.store(false, std::sync::atomic::Ordering::Relaxed);
+        pl.set_playing(true);
+        ms(1500);
+        assert!(pl.playing() && pl.position() > 500_000, "at {}", pl.position());
+    }
+
+    /// Loop turned on when all of it has been read already; and off again.
+    #[test]
+    #[ignore]
+    fn loop_turned_on_near_the_end() {
+        let mut pl = opened("short.wav", true);
+        ms(250);
+        pl.set_looping(true);
+        ms(1500);
+        assert!(pl.playing(), "it stopped at its end");
+        pl.set_looping(false);
+        ms(1100);
+        assert!(pl.at_end() && !pl.playing(), "went round once more");
+    }
+
+    /// Paused in the moment the device goes: the playhead stays, and goes on from there.
+    #[test]
+    #[ignore]
+    fn paused_as_the_device_goes() {
+        let mut pl = opened("s44.wav", true);
+        pl.seek(50_000_000, true);
+        ms(1500);
+        LOSE_DEVICE.store(true, std::sync::atomic::Ordering::Relaxed);
+        pl.set_playing(false);
+        ms(700);
+        let at = pl.position();
+        assert!((51_000_000..51_700_000).contains(&at), "at {at}");
+        pl.set_playing(true);
+        ms(900);
+        assert!((at + 300_000..at + 1_100_000).contains(&pl.position()), "{at} then {}", pl.position());
+    }
+
+    /// The surrounds go to their own sides, and the centre to both, whatever the layout.
+    #[test]
+    fn folds_each_layout_by_its_channels() {
+        let side = |layout: &str, n: usize, c: usize| {
+            let mut f = vec![0.0f32; n];
+            f[c] = 1.0;
+            let o = to_output(&f, &fold(layout, n));
+            (o[0] > 0.0, o[1] > 0.0)
+        };
+        const L: (bool, bool) = (true, false);
+        const R: (bool, bool) = (false, true);
+        const BOTH: (bool, bool) = (true, true);
+        const NONE: (bool, bool) = (false, false);
+        for (layout, want) in [
+            ("5.0", vec![L, R, BOTH, L, R]),
+            ("5.0(side)", vec![L, R, BOTH, L, R]),
+            ("quad", vec![L, R, L, R]),
+            ("4.0", vec![L, R, BOTH, BOTH]),
+            ("2.1", vec![L, R, NONE]),
+            ("3.0", vec![L, R, BOTH]),
+            ("5.1", vec![L, R, BOTH, NONE, L, R]),
+            ("6.1", vec![L, R, BOTH, NONE, BOTH, L, R]),
+            ("7.0", vec![L, R, BOTH, L, R, L, R]),
+            ("7.1", vec![L, R, BOTH, NONE, L, R, L, R]),
+            ("3 channels (FL+FR+LFE)", vec![L, R, NONE]),
+        ] {
+            for (c, w) in want.iter().enumerate() {
+                assert_eq!(side(layout, want.len(), c), *w, "{layout}, channel {c}");
+            }
+        }
     }
 }

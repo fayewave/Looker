@@ -510,7 +510,14 @@ impl App {
         // The ruler.
         self.hits.add(Hit::AudioWave, D2D_RECT_F { top: l.ruler.top, ..l.lanes });
         let px_per_sec = lw as f64 * rate / span.max(1.0);
-        let step = RULER_STEPS.iter().copied().find(|s| s * px_per_sec >= RULER_MIN_PX as f64).unwrap_or(3600.0);
+        let step = RULER_STEPS.iter().copied().find(|s| s * px_per_sec >= RULER_MIN_PX as f64).unwrap_or_else(|| {
+            // Longer than any of them (a header can claim any length).
+            let mut s = 3600.0;
+            while s * px_per_sec < RULER_MIN_PX as f64 && s < 1e15 {
+                s *= 2.0;
+            }
+            s
+        });
         let first = (start / rate / step).floor() as i64;
         let last = ((start + span) / rate / step).ceil() as i64;
         g.push_clip(D2D_RECT_F { left: l.ruler.left - 1.0, right: l.ruler.right + 1.0, ..l.ruler });

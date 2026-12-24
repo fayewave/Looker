@@ -768,7 +768,7 @@ pub fn serve_video(r: &mut wire::R, input: &mut impl std::io::Read, event: u64) 
     // Pictures cross as shared textures; a device that can't share both of the decoder's formats decodes on the CPU.
     let dev = (has_luid != 0).then(|| device_on(LUID { LowPart: low, HighPart: high })).flatten().filter(can_share);
     let raw = dev.as_ref().map_or(std::ptr::null_mut(), |d| d.as_raw());
-    let opened = Decoder::open_here(&path, raw, flags | crate::imaging::video::COPIED, (video >= 0).then_some(video), (audio >= 0).then_some(audio));
+    let opened = Decoder::open_here(&path, raw, flags | crate::imaging::video::COPIED, (video >= 0).then_some(video), (audio != -1).then_some(audio)); // (-2: ALL_AUDIO)
     let mut w = wire::answer();
     let mut dec = match opened {
         Ok((d, info)) => {

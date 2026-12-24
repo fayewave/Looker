@@ -1,4 +1,4 @@
-4.0.75.0 2026-12-24
+4.0.76.0 2026-12-24
 - If you close Looker while it is copying, moving or extracting files, its window closes and the work finishes in the background.
 - Turning a photo keeps its details, such as the date taken, camera and location. Edited photos keep their location too.
 - Searching This PC also searches USB drives.
@@ -10,6 +10,8 @@
 - Hovering over a video's seek bar shows the picture at that point again, not only the time.
 - If you unplug your headphones or switch to another sound output, videos and music carry on through the new one.
 - Videos whose sound goes on after the picture play to the end, and you can seek through that part.
+- Recordings that switch between stereo and surround sound partway through play without stopping.
+- Ripping a DVD with a few damaged spots finishes, and Looker tells you how many it had to leave out.
 - Various bug fixes.
 
 4.0.71.0 2026-12-24
