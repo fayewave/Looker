@@ -471,6 +471,8 @@ pub struct Gfx {
     shadows: std::cell::RefCell<std::collections::HashMap<(u32, u32, u32, u32), (ID2D1Bitmap1, u32)>>,
     /// Gradient stop collections by their stops (GAMMA_2_2, CLAMP; `gradient`): made again every frame before.
     gradients: std::cell::RefCell<std::collections::HashMap<Vec<u32>, ID2D1GradientStopCollection>>,
+    /// The corners of thin outlines (`outline_round`), by what they're worked out from.
+    line_corners: std::cell::RefCell<std::collections::HashMap<LineCorners, (ID2D1Bitmap1, u32)>>,
     /// Tab shapes by their box, corners, flare and outline (`tab_path`): each tab's were made again every frame.
     tab_paths: std::cell::RefCell<std::collections::HashMap<[u32; 8], ID2D1PathGeometry>>,
     /// While a screen reader listens: every text drawn this frame and its box, which name what the hits are
@@ -701,6 +703,7 @@ impl Gfx {
                 icon_bytes: Default::default(),
                 shadows: Default::default(),
                 gradients: Default::default(),
+                line_corners: Default::default(),
                 tab_paths: Default::default(),
                 texts: Default::default(),
             };
@@ -740,6 +743,7 @@ impl Gfx {
             self.icon_bytes.set(0);
             self.shadows.borrow_mut().clear();
             self.gradients.borrow_mut().clear();
+            self.line_corners.borrow_mut().clear();
             self.tab_paths.borrow_mut().clear();
             self.kept.borrow_mut().clear();
             self.laid.borrow_mut().clear();
@@ -2390,42 +2394,10 @@ impl Gfx {
         }
     }
 
-    /// The colour to draw an antialiased shape in `color` a second time over itself, so its edges look as if they
-    /// were blended in linear light (corners and curves looked slightly jagged everywhere).
-    /// Direct2D blends a partly covered edge pixel in sRGB values: a light line half over a dark ground comes out
-    /// at a quarter of its light, so on a curve, where the line is split across pixels, it thins and brightens
-    /// in steps, while straight edges on whole pixels stay crisp. Drawn twice, coverage k becomes 1 - (1 - k)^2,
-    /// close to linear light's k^(1/2.2) through the middle of the ramp (0.75 for 0.73 at a half, 0.44 for 0.53
-    /// at a quarter); whole pixels don't change. Only for opaque colours lighter than a dark theme's page (a second
-    /// pass of a translucent colour would thicken its inside; a dark shape on a light ground needs the opposite,
-    /// which drawing again can't give), fading in over the last few per cent of opacity so a hover's fade doesn't
-    /// pop at the end.
-    fn edge_pass(&self, color: D2D1_COLOR_F) -> Option<D2D1_COLOR_F> {
-        if color.a <= 0.95 {
-            return None;
-        }
-        // Never while drawing replaces what's under it (`fill_copy`, `copy_blend`): the second pass doesn't pile
-        // on the first, it replaces it at its own, lower opacity. Under HDR the glass surfaces' opacity (0.976)
-        // crossed the threshold and every light one (a selected row) came out half see-through.
-        if unsafe { self.dev.dc.GetPrimitiveBlend() } == D2D1_PRIMITIVE_BLEND_COPY {
-            return None;
-        }
-        let t = crate::theme::t();
-        let luma = |c: D2D1_COLOR_F| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
-        if !t.dark || luma(color) < luma(rgb(t.content)) + 0.04 {
-            return None;
-        }
-        Some(D2D1_COLOR_F { a: color.a * ((color.a - 0.95) / 0.05).min(1.0), ..color })
-    }
-
-    /// Paints with the shared brush in `color`, then again for [`Gfx::edge_pass`] when it applies.
+    /// Paints with the shared brush in `color`.
     fn paint(&self, color: D2D1_COLOR_F, draw: impl Fn(&ID2D1SolidColorBrush)) {
         unsafe { self.brush.SetColor(&color) };
         draw(&self.brush);
-        if let Some(c) = self.edge_pass(color) {
-            unsafe { self.brush.SetColor(&c) };
-            draw(&self.brush);
-        }
     }
 
     /// A gradient stop collection for `stops` (gamma 2.2, clamped), kept by its stops: they come from a theme's
@@ -2470,7 +2442,7 @@ impl Gfx {
         self.paint(color, |b| shape.fill(&self.dev.dc, b));
     }
 
-    /// A circle, drawn once: `fill_round`'s second pass over the edges (`edge_pass`) squares off one this small.
+    /// A circle.
     pub fn fill_circle(&self, x: f32, y: f32, radius: f32, color: D2D1_COLOR_F) {
         let e = D2D1_ELLIPSE { point: windows_numerics::Vector2 { X: x, Y: y }, radiusX: radius, radiusY: radius };
         unsafe {
@@ -2492,8 +2464,96 @@ impl Gfx {
         let h = width / 2.0;
         let r = D2D_RECT_F { left: r.left + h, top: r.top + h, right: r.right - h, bottom: r.bottom - h };
         let rad = (radius - h).max(0.0);
-        let shape = self.shape(r, rad);
-        self.paint(color, |b| shape.stroke(&self.dev.dc, b, width));
+        if self.line_round(r, rad, color, width).is_none() {
+            let shape = self.shape(r, rad);
+            self.paint(color, |b| shape.stroke(&self.dev.dc, b, width));
+        }
+    }
+
+    /// `outline_round`'s line (`r` and `radius` its middle's) with its edges blended in linear light. Direct2D blends a
+    /// partly covered pixel in sRGB values, where a light line half over a dark ground keeps a quarter of its light, so a
+    /// thin line steps and thins round its corners; it takes no sRGB target to blend properly in. So the corners' pixels
+    /// are worked out here, once (`corner_pixels`), and drawn as a mask, the straights as rectangles. None, and nothing
+    /// drawn, where the pixels wouldn't line up: an edge off the pixel grid, a scaled or turned transform, a shape with no
+    /// room between its corners, or a blend that replaces what's under it.
+    fn line_round(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F, width: f32) -> Option<()> {
+        let dc = &self.dev.dc;
+        let mut m = windows_numerics::Matrix3x2::identity();
+        unsafe { dc.GetTransform(&mut m) };
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        if radius <= 0.0 || width <= 0.0 || !near(m.M11, 1.0) || !near(m.M22, 1.0) || !near(m.M12, 0.0) || !near(m.M21, 0.0) || unsafe { dc.GetPrimitiveBlend() } != D2D1_PRIMITIVE_BLEND_SOURCE_OVER {
+            return None;
+        }
+        let (s, h) = (self.dpi / 96.0, width / 2.0);
+        // The outside edge, in pixels.
+        let edge = |v: f32, by: f32| {
+            let at = (v + by) * s;
+            ((at - at.round()).abs() < 0.02).then(|| at.round())
+        };
+        let (l, t) = (edge(r.left - h, m.M31)?, edge(r.top - h, m.M32)?);
+        let (rt, b) = (edge(r.right + h, m.M31)?, edge(r.bottom + h, m.M32)?);
+        let (rad, k) = crate::squircle::fit(&r, radius);
+        let ground = luma(rgb(crate::theme::t().content));
+        // A see-through line only goes that far from the ground.
+        let line = ground + (luma(color) - ground) * color.a;
+        let level = |v: f32| (v.clamp(0.0, 1.0) * 32.0).round() as u32;
+        let key = LineCorners { radius: (rad * s * 64.0).round() as u32, even: (k * 64.0).round() as u32, width: (width * s * 64.0).round() as u32, line: level(line), ground: level(ground) };
+        let (mask, n) = self.line_corner_mask(key)?;
+        let (nf, w) = (n as f32, width * s);
+        if nf * 2.0 > (rt - l).min(b - t) {
+            return None;
+        }
+        // Pixels back to DIPs under the transform.
+        let place = |x0: f32, y0: f32, x1: f32, y1: f32| D2D_RECT_F { left: x0 / s - m.M31, top: y0 / s - m.M32, right: x1 / s - m.M31, bottom: y1 / s - m.M32 };
+        unsafe {
+            let aa = dc.GetAntialiasMode();
+            dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+            for i in 0..w.ceil() as u32 {
+                let i = i as f32;
+                let share = key.share((w - i).min(1.0));
+                self.brush.SetColor(&D2D1_COLOR_F { a: color.a * share, ..color });
+                dc.FillRectangle(&place(l + nf, t + i, rt - nf, t + i + 1.0), &self.brush);
+                dc.FillRectangle(&place(l + nf, b - i - 1.0, rt - nf, b - i), &self.brush);
+                dc.FillRectangle(&place(l + i, t + nf, l + i + 1.0, b - nf), &self.brush);
+                dc.FillRectangle(&place(rt - i - 1.0, t + nf, rt - i, b - nf), &self.brush);
+            }
+            self.brush.SetColor(&color);
+            for (x, y, sx, sy) in [(l, t, 0.0, 0.0), (rt - nf, t, nf, 0.0), (l, b - nf, 0.0, nf), (rt - nf, b - nf, nf, nf)] {
+                let from = D2D_RECT_F { left: sx, top: sy, right: sx + nf, bottom: sy + nf };
+                let _ = dc.FillOpacityMask(&mask, &self.brush, Some(&place(x, y, x + nf, y + nf)), Some(&from));
+            }
+            dc.SetAntialiasMode(aa);
+        }
+        Some(())
+    }
+
+    /// The four corners `key` describes, as one mask, and the side of each in pixels.
+    fn line_corner_mask(&self, key: LineCorners) -> Option<(ID2D1Bitmap1, u32)> {
+        if let Some(c) = self.line_corners.borrow().get(&key) {
+            return Some(c.clone());
+        }
+        let (px, n) = key.corner_pixels();
+        let side = n as usize * 2;
+        let mut all = vec![0u8; side * side];
+        for (i, a) in all.iter_mut().enumerate() {
+            let (x, y) = (i % side, i / side);
+            *a = px[y.min(side - 1 - y) * n as usize + x.min(side - 1 - x)];
+        }
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+            colorContext: std::mem::ManuallyDrop::new(None),
+        };
+        let size = D2D_SIZE_U { width: n * 2, height: n * 2 };
+        let bmp = unsafe { self.dev.dc.CreateBitmap(size, Some(all.as_ptr() as _), n * 2, &props).ok()? };
+        let mut cache = self.line_corners.borrow_mut();
+        if cache.len() >= 512 {
+            cache.clear();
+        }
+        cache.insert(key, (bmp.clone(), n));
+        Some((bmp, n))
     }
 
     /// `outline_round` going from `top` to `rest` within the corners' height (a lit top edge).
@@ -3138,8 +3198,6 @@ impl Gfx {
         }
     }
 
-    /// One pass only (no [`Gfx::edge_pass`]): the waveform's envelopes are thousands of points, tessellated per
-    /// draw, and their look was tuned as they are.
     pub fn fill_polygon(&self, points: &[(f32, f32)], color: D2D1_COLOR_F) {
         if let Some(geo) = self.path(points, true) {
             unsafe {
@@ -4154,6 +4212,31 @@ mod tests {
         assert_eq!(r.right - r.left, 6000.0);
     }
 
+    /// A light line's corner gives off the light its cover should, a dark one's keeps its cover; both meet the straights
+    /// whole and are the same down as across.
+    #[test]
+    fn line_corners_are_even() {
+        for (line, ground) in [(24, 3), (6, 30)] {
+            let key = LineCorners { radius: 352, even: 64, width: 64, line, ground };
+            let (px, n) = key.corner_pixels();
+            let (px, n) = (&px, n as usize);
+            assert_eq!(n, 9);
+            assert!(px[n - 1] > 250 && px[2 * n - 1] < 5, "{px:?}");
+            for i in 0..n * n {
+                assert!(px[i].abs_diff(px[(i % n) * n + i / n]) <= 6, "{i}: {px:?}");
+            }
+            let lin = |v: f32| colour::srgb_to_linear(v);
+            let (l, g) = (line as f32 / 32.0, ground as f32 / 32.0);
+            let half = g + (l - g) * key.share(0.5);
+            if l > g {
+                assert!((lin(half) - (lin(l) + lin(g)) / 2.0).abs() < 1e-3);
+            } else {
+                assert_eq!(key.share(0.5), 0.5);
+            }
+            assert_eq!((key.share(0.0), key.share(1.0)), (0.0, 1.0));
+        }
+    }
+
     /// What a frame's worth of rounded shapes costs each way Direct2D can draw them.
     /// `cargo test --profile fast rounded_speed -- --ignored --nocapture`
     #[test]
@@ -4322,6 +4405,80 @@ mod tests {
         println!("P3 red {:?}, darker P3 red {:?}", p[0], p[1]);
         assert!(p[0][0] > 2.0 && p[0][1] < 0.0 && p[0][2] < 0.0);
         assert!(p[0][0] - p[1][0] > 0.1);
+    }
+}
+
+/// How light a colour is, in sRGB values.
+fn luma(c: D2D1_COLOR_F) -> f32 {
+    0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+}
+
+/// What a thin outline's corners are worked out from (`Gfx::line_round`): its middle's radius and its width in 64ths of
+/// a pixel, how continuous the corner is in 64ths, and how light the line and its ground are in 32nds.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct LineCorners {
+    radius: u32,
+    even: u32,
+    width: u32,
+    line: u32,
+    ground: u32,
+}
+
+impl LineCorners {
+    /// How far from the ground's sRGB value to the line's a pixel `cover` covered goes, for the light it should give off.
+    /// A line darker than its ground keeps its plain cover: it looks even so, and thin round the corners in linear light.
+    fn share(&self, cover: f32) -> f32 {
+        let (l, g) = (self.line as f32 / 32.0, self.ground as f32 / 32.0);
+        if self.line <= self.ground || cover <= 0.0 || cover >= 1.0 {
+            return cover.clamp(0.0, 1.0);
+        }
+        let (a, b) = (colour::srgb_to_linear(g), colour::srgb_to_linear(l));
+        let v = a + (b - a) * cover;
+        let v = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        ((v - g) / (l - g)).clamp(0.0, 1.0)
+    }
+
+    /// The top left corner's pixels (alpha) and how many a side: past them the line is straight.
+    fn corner_pixels(&self) -> (Vec<u8>, u32) {
+        const SUB: usize = 8;
+        let (h, curve) = (self.width as f32 / 128.0, crate::squircle::corner(self.radius as f32 / 64.0, self.even as f32 / 64.0));
+        let n = (curve[0].0 + h).ceil().max(1.0) as usize;
+        // The line's middle, from the top edge round to the left one.
+        let far = n as f32 + 2.0;
+        let mut line = vec![(far, h)];
+        for c in [0, 3, 6] {
+            for i in 0..=16 {
+                let (u, v) = (i as f32 / 16.0, 1.0 - i as f32 / 16.0);
+                let f = [v * v * v, 3.0 * v * v * u, 3.0 * v * u * u, u * u * u];
+                line.push((0..4).fold((h, h), |p, j| (p.0 + f[j] * curve[c + j].0, p.1 + f[j] * curve[c + j].1)));
+            }
+        }
+        line.push((h, far));
+        let distance = |x: f32, y: f32| {
+            line.windows(2).fold(f32::MAX, |least, s| {
+                let (dx, dy) = (s[1].0 - s[0].0, s[1].1 - s[0].1);
+                let along = (((x - s[0].0) * dx + (y - s[0].1) * dy) / (dx * dx + dy * dy).max(1e-9)).clamp(0.0, 1.0);
+                least.min((x - s[0].0 - along * dx).hypot(y - s[0].1 - along * dy))
+            })
+        };
+        let mut px = Vec::with_capacity(n * n);
+        for y in 0..n {
+            for x in 0..n {
+                let (x, y) = (x as f32, y as f32);
+                let middle = distance(x + 0.5, y + 0.5);
+                // (Half a pixel's diagonal: whole in or whole out.)
+                let cover = if middle > h + 0.71 {
+                    0.0
+                } else if middle + 0.71 < h {
+                    1.0
+                } else {
+                    let at = |i: usize| (i as f32 + 0.5) / SUB as f32;
+                    (0..SUB * SUB).filter(|i| distance(x + at(i % SUB), y + at(i / SUB)) <= h).count() as f32 / (SUB * SUB) as f32
+                };
+                px.push((self.share(cover) * 255.0).round() as u8);
+            }
+        }
+        (px, n as u32)
     }
 }
 
