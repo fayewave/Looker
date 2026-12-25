@@ -257,7 +257,7 @@ impl App {
         // Edit for what edit mode takes, not there otherwise, as Rotate.
         if self.can_edit() {
             e.push(item(Action::Edit, 0xE70F, "Edit", accel(Cmd::Edit), true));
-            if self.has_edit_clipboard() {
+            if super::batchedit::copied().is_some() {
                 e.push(item(Action::PasteEdits(false), 0xE77F, "Paste edits", None, true));
             }
             if let Some(p) = self.target_path() {
@@ -875,8 +875,10 @@ impl App {
                 }
             }
             Action::PasteEdits(_) => {
-                self.begin_edit();
-                self.edit_paste();
+                // (From an explorer window's preview, in a Looker View window.)
+                if let (true, Some(p)) = (self.can_edit(), self.current_path().map(Path::to_path_buf)) {
+                    self.edit_file(p, true);
+                }
             }
             Action::Reveal => self.reveal(),
             Action::OpenWith(i) => {

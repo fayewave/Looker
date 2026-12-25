@@ -18,7 +18,7 @@ pub(super) struct Preview {
     view: View,
     text: texttabs::TextDocs,
     edit: Option<edit::Edit>,
-    edit_pending: Option<(PathBuf, std::time::Instant)>,
+    edit_pending: Option<super::edit::EditPending>,
     turns: u8,
     saving_rotation: bool,
     rotation_saved: bool,

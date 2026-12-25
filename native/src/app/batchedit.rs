@@ -11,6 +11,22 @@ use super::*;
 use crate::fileops::Done;
 use crate::photoedit::{self, Params};
 
+/// Copy edits' tone and colour (also the last edit saved), for Paste edits. One for every window: it's copied in a
+/// Looker View window and pasted in an explorer one.
+static COPIED: std::sync::Mutex<Option<Params>> = std::sync::Mutex::new(None);
+
+/// The edit to paste, if one was copied or saved.
+pub(super) fn copied() -> Option<Params> {
+    *COPIED.lock().unwrap()
+}
+
+/// Keeps `p`'s tone and colour to paste, in every window.
+pub(super) fn set_copied(p: &Params) {
+    *COPIED.lock().unwrap() = Some(p.tone_only());
+    // Another photo being edited has its Paste button come on.
+    multi::redraw_viewers();
+}
+
 /// What a paste did: the files written (each photo and its new file), and those that failed and why.
 pub struct PasteResult {
     pub written: Vec<(PathBuf, PathBuf)>,
@@ -25,14 +41,9 @@ pub(super) fn pasteable(paths: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 impl App {
-    /// Whether there's an edit to paste.
-    pub(super) fn has_edit_clipboard(&self) -> bool {
-        self.edit_clipboard.is_some()
-    }
-
     /// The explorer's Paste edits: the edit copied onto each photo, saved over it or (`copy`) as a copy.
     pub(super) fn paste_edits(&mut self, paths: Vec<PathBuf>, copy: bool) {
-        let Some(tone) = self.edit_clipboard else { return };
+        let Some(tone) = copied() else { return };
         let photos = pasteable(&paths);
         if self.pasting.is_some() || photos.is_empty() {
             return;

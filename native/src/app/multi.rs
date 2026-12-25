@@ -82,6 +82,15 @@ pub(super) fn paint_others(hwnd: HWND) {
     PASSING.with(|p| p.set(false));
 }
 
+/// Every Looker View window draws again.
+pub(super) fn redraw_viewers() {
+    for h in VIEWERS.lock().unwrap().clone() {
+        unsafe {
+            let _ = InvalidateRect(Some(HWND(h as _)), None, false);
+        }
+    }
+}
+
 pub(super) fn add(hwnd: HWND, view_only: bool) {
     WINDOWS.lock().unwrap().push(hwnd.0 as isize);
     if view_only {
@@ -233,8 +242,8 @@ pub(super) struct NewWindow {
 pub(super) enum After {
     #[default]
     Nothing,
-    /// Edit mode on its file, once it's decoded (`edit_when_up`).
-    Edit,
+    /// Edit mode on its file, once it's decoded (`edit_when_up`); `paste`: with the copied edit pasted.
+    Edit { paste: bool },
     /// The folder's photos (`open_folder`).
     OpenFolder(PathBuf),
     /// The Inspector a tab moved to it had open.
@@ -406,7 +415,7 @@ pub(super) fn open(req: Box<NewWindow>, asker: HWND) -> bool {
         unsafe {
             match after {
                 After::Nothing => {}
-                After::Edit => (*a).edit_pending = edit_file.map(|f| (f, std::time::Instant::now())),
+                After::Edit { paste } => (*a).edit_pending = edit_file.map(|file| super::edit::EditPending { file, asked: std::time::Instant::now(), paste }),
                 After::OpenFolder(f) => (*a).open_folder(f),
                 After::Inspect(i) => (*a).inspect_again(i, false),
             }
@@ -617,7 +626,7 @@ impl App {
         self.make_way();
         match (after, file) {
             (After::OpenFolder(f), _) => self.open_folder(f.clone()),
-            (After::Edit, Some(f)) => self.edit_file(f.to_path_buf()),
+            (After::Edit { paste }, Some(f)) => self.edit_file(f.to_path_buf(), *paste),
             (_, Some(f)) => self.open_file(f.to_path_buf()),
             _ => return false,
         }
@@ -652,10 +661,11 @@ impl App {
         self.ask_window(req);
     }
 
-    /// Edit from an explorer window: `file` opens in a Looker View window, in edit mode once it's up.
-    pub(super) fn edit_in_viewer_window(&mut self, file: PathBuf) {
+    /// Edit from an explorer window: `file` opens in a Looker View window, in edit mode once it's up (`paste`: with
+    /// the copied edit pasted).
+    pub(super) fn edit_in_viewer_window(&mut self, file: PathBuf, paste: bool) {
         let mut req = self.viewer_window_request(file);
-        req.after = After::Edit;
+        req.after = After::Edit { paste };
         self.ask_window(req);
     }
 

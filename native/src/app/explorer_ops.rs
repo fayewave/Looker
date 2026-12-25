@@ -707,7 +707,7 @@ impl App {
             e.push(Entry::Separator);
         }
         // Paste edits (round 3): the edit copied or last saved, onto every photo picked.
-        if self.has_edit_clipboard() {
+        if super::batchedit::copied().is_some() {
             let photos = super::batchedit::pasteable(&paths).len();
             if photos > 0 {
                 let free = self.pasting.is_none();
@@ -1192,7 +1192,7 @@ impl App {
             }
             (Action::Edit, MenuKind::Rows(_)) => {
                 if let Some(p) = first {
-                    self.edit_file(p);
+                    self.edit_file(p, false);
                 }
             }
             (Action::RipDvd, _) => {

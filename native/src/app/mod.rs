@@ -1074,11 +1074,9 @@ pub struct App {
     /// Edit mode, while it's up.
     edit: Option<edit::Edit>,
     /// The explorer's Edit on a file not yet up: edit mode starts once it's decoded (`edit_when_up`).
-    edit_pending: Option<(PathBuf, std::time::Instant)>,
+    edit_pending: Option<edit::EditPending>,
     /// The file a Looker View window's title names (`file_title`).
     title_path: PathBuf,
-    /// Copy edits' tone and colour (also the last edit saved), for Paste edits.
-    edit_clipboard: Option<crate::photoedit::Params>,
     /// Edits being pasted onto photos and saved (app/batchedit.rs).
     pasting: Option<extract::Extracting>,
     a11y_hits: Vec<(i32, Hit)>,
@@ -2469,7 +2467,6 @@ fn open_window(o: Opening) -> Option<*mut App> {
             edit: None,
             edit_pending: None,
             title_path: PathBuf::new(),
-            edit_clipboard: None,
             pasting: None,
             a11y_hits: Vec::new(),
             tooltip: None,

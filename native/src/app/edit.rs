@@ -539,6 +539,13 @@ pub(super) fn ev_text(ev: f32) -> String {
     if ev.abs() < 0.05 { "0.0".into() } else { format!("{ev:+.1}") }
 }
 
+/// An Edit asked for on a file not up yet, and when; `paste`: with the copied edit pasted.
+pub struct EditPending {
+    pub file: PathBuf,
+    pub asked: Instant,
+    pub paste: bool,
+}
+
 impl App {
     /// Whether the photo showing can be edited: a still picture Looker decoded (not a page, video, model, text,
     /// archive or animation), not covered, not being saved.
@@ -558,7 +565,7 @@ impl App {
         // Edit mode is the viewer's: from an explorer window the photo opens in a Looker View window, editing.
         if !self.view_only {
             if let Some(p) = self.current_path().map(Path::to_path_buf) {
-                self.edit_in_viewer_window(p);
+                self.edit_in_viewer_window(p, false);
             }
             return;
         }
@@ -613,16 +620,19 @@ impl App {
     }
 
     /// The explorer's Edit: the file opens in the viewer and edit mode follows once it's decoded (`edit_when_up`).
-    pub(super) fn edit_file(&mut self, path: PathBuf) {
+    pub(super) fn edit_file(&mut self, path: PathBuf, paste: bool) {
         if !self.view_only {
-            self.edit_in_viewer_window(path);
+            self.edit_in_viewer_window(path, paste);
             return;
         }
         if self.current_path().is_some_and(|p| crate::explorer::same_path(p, &path)) && self.can_edit() {
             self.begin_edit();
+            if paste {
+                self.edit_paste();
+            }
             return;
         }
-        self.edit_pending = Some((path.clone(), Instant::now()));
+        self.edit_pending = Some(EditPending { file: path.clone(), asked: Instant::now(), paste });
         self.open_file(path);
         self.invalidate();
     }
@@ -630,7 +640,7 @@ impl App {
     /// Each frame: an Edit asked for before its photo was up starts once it is (or is dropped, when another
     /// file is showing or this one can't be edited).
     pub(super) fn edit_when_up(&mut self) {
-        let Some((want, asked)) = &self.edit_pending else { return };
+        let Some(EditPending { file: want, asked, paste }) = &self.edit_pending else { return };
         if !self.current_path().is_some_and(|cur| crate::explorer::same_path(cur, want)) {
             // Not there yet (a folder still being listed), or left for another file: given a few seconds.
             if asked.elapsed().as_secs() >= 5 {
@@ -645,9 +655,13 @@ impl App {
         if self.viewer.current_entry().is_none() {
             return; // still decoding
         }
+        let paste = *paste;
         self.edit_pending = None;
         if self.can_edit() {
             self.begin_edit();
+            if paste {
+                self.edit_paste();
+            }
         }
     }
 
@@ -739,7 +753,7 @@ impl App {
         let (path, p) = (e.path.clone(), e.p);
         // What's saved can be pasted onto other photos (round 3).
         if !p.neutral() {
-            self.edit_clipboard = Some(p.tone_only());
+            super::batchedit::set_copied(&p);
         }
         let owner = self.hwnd.0 as isize;
         self.show_toast(if copy { "Saving a copy\u{2026}" } else { "Saving\u{2026}" }, false);
@@ -929,7 +943,7 @@ impl App {
         let top = panel.top + PAD;
         g.text(&ui::wide("Edit"), &g.fonts.title, rect(x, top, w, 26.0), rgb(t.text), Align::Left);
         let ib = 30.0;
-        let can_paste = self.edit_clipboard.is_some_and(|c| p.with_tone(&c) != p);
+        let can_paste = super::batchedit::copied().is_some_and(|c| p.with_tone(&c) != p);
         let heads = [
             (Hit::EditBefore, 0xE7B3u16, !saving, before),
             (Hit::EditRedo, 0xE7A6, !saving && can_redo, false),
@@ -1267,14 +1281,14 @@ impl App {
         if e.p.neutral() {
             return;
         }
-        self.edit_clipboard = Some(e.p.tone_only());
+        super::batchedit::set_copied(&e.p);
         self.show_toast("Edits copied", false);
         self.invalidate();
     }
 
     /// Paste edits: the tone and colour copied, over this photo's (its crop and turns kept). Undo takes it back.
     pub(super) fn edit_paste(&mut self) {
-        let Some(clip) = self.edit_clipboard else { return };
+        let Some(clip) = super::batchedit::copied() else { return };
         if let Some(e) = &mut self.edit {
             if e.saving {
                 return;
