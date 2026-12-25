@@ -9,10 +9,11 @@
 //! itself (it only reads the user's own files, nothing to parse: no decode host) in the same window, then picked
 //! with its name ready to type, as Explorer's "Compress to" does.
 //!
-//! Convert to shares the state here, but shows a pill at the window's bottom left (rip.rs's, stacked above a rip's).
+//! Convert to, DVD rips (rip.rs) and Paste edits (batchedit.rs) share the state here (`Extracting`) and the window. A
+//! pill at the explorer window's bottom left stands in for a window that couldn't be made (`draw_job_pills`).
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::*;
@@ -21,15 +22,30 @@ use crate::imaging::archive as arc;
 use crate::ui::{Entry, MenuItem};
 use super::menus::Action;
 
-pub(super) const TIMER_EXTRACT: usize = 15;
+/// Draws the pills' progress.
+pub(super) const TIMER_JOB_PILLS: usize = 15;
 
+/// Which of an explorer window's jobs it is: one of each at a time.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Slot {
+    Rip,
+    /// Zipping, unzipping and Convert to.
+    Files,
+    Paste,
+}
+
+/// A job under way, shared by its thread and the windows: how far it is, Pause and Cancel.
 #[derive(Clone)]
 pub(super) struct Extracting {
-    /// "Extracting", "Compressing" or "Converting".
-    pub(super) verb: &'static str,
-    /// The archive being read ("photos.zip", "photos.zip (2 of 3)"), or written.
+    pub(super) slot: Slot,
+    /// "Extracting", "Compressing", "Converting to AVIF"...
+    pub(super) verb: String,
+    /// What's counted, when it isn't bytes: "pictures".
+    pub(super) items: Option<&'static str>,
+    /// The file being read ("photos.zip", "photos.zip (2 of 3)"), or written.
     label: Arc<Mutex<String>>,
-    cancel: Arc<AtomicBool>,
+    /// Not 0: stop. (The rip's C code reads it as an int.)
+    cancel: Arc<AtomicI32>,
     pause: Arc<AtomicBool>,
     done: Arc<AtomicU64>,
     total: Arc<AtomicU64>,
@@ -38,11 +54,14 @@ pub(super) struct Extracting {
 }
 
 impl Extracting {
-    fn new(verb: &'static str, label: String, total: u64) -> Extracting {
+    /// `total` in bytes, or in `items`; 0 until it's known.
+    pub(super) fn new(slot: Slot, verb: impl Into<String>, label: String, total: u64, items: Option<&'static str>) -> Extracting {
         Extracting {
-            verb,
+            slot,
+            verb: verb.into(),
+            items,
             label: Arc::new(Mutex::new(label)),
-            cancel: Arc::new(AtomicBool::new(false)),
+            cancel: Arc::new(AtomicI32::new(0)),
             pause: Arc::new(AtomicBool::new(false)),
             done: Arc::new(AtomicU64::new(0)),
             total: Arc::new(AtomicU64::new(total)),
@@ -52,24 +71,36 @@ impl Extracting {
 
     /// How far it is, 0 to 1.
     pub(super) fn frac(&self) -> f64 {
-        let total = self.total.load(Ordering::Relaxed);
-        if total == 0 { 0.0 } else { (self.done.load(Ordering::Relaxed) as f64 / total as f64).clamp(0.0, 1.0) }
+        let (done, total) = self.amounts();
+        if total == 0 { 0.0 } else { (done as f64 / total as f64).clamp(0.0, 1.0) }
     }
 
     pub(super) fn percent(&self) -> u32 {
         (self.frac() * 100.0).floor() as u32
     }
 
+    /// One picture: nothing to say about how far it is, or to pause.
+    pub(super) fn single(&self) -> bool {
+        self.items.is_some() && self.amounts().1 == 1
+    }
+
     pub(super) fn label(&self) -> String {
         self.label.lock().map(|l| l.clone()).unwrap_or_default()
     }
 
+    /// The file it's at now.
+    pub(super) fn set_label(&self, name: String) {
+        if let Ok(mut l) = self.label.lock() {
+            *l = name;
+        }
+    }
+
     pub(super) fn stop(&self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel.store(1, Ordering::Relaxed);
     }
 
     pub(super) fn stopping(&self) -> bool {
-        self.cancel.load(Ordering::Relaxed)
+        self.cancel.load(Ordering::Relaxed) != 0
     }
 
     pub(super) fn paused(&self) -> bool {
@@ -80,18 +111,37 @@ impl Extracting {
         self.pause.store(on, Ordering::Relaxed);
     }
 
-    /// The bytes done, and in all (0 until that's known).
-    pub(super) fn bytes(&self) -> (u64, u64) {
+    /// What's done, and in all (0 until that's known): bytes, or `items`.
+    pub(super) fn amounts(&self) -> (u64, u64) {
         (self.done.load(Ordering::Relaxed), self.total.load(Ordering::Relaxed))
+    }
+
+    pub(super) fn set_done(&self, n: u64) {
+        self.done.store(n, Ordering::Relaxed);
+    }
+
+    /// The atomics the rip's reader and C code use themselves: Cancel, and the bytes done.
+    pub(super) fn raw(&self) -> (&AtomicI32, &AtomicU64) {
+        (&self.cancel, &self.done)
+    }
+
+    /// Holds the work's thread while it's paused; whether to go on after (false: stopped).
+    pub(super) fn go_on(&self) -> bool {
+        while self.paused() && !self.stopping() {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        !self.stopping()
     }
 }
 
-/// Holds the work's thread while it's paused; whether to go on after (false: stopped).
-fn go_on(cancel: &AtomicBool, pause: &AtomicBool) -> bool {
-    while pause.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
-        std::thread::sleep(std::time::Duration::from_millis(50));
+/// The files that failed and why, a line each, for the work's window.
+fn failures(failed: &[(PathBuf, String)]) -> String {
+    const MOST: usize = 5;
+    let mut out: Vec<String> = failed.iter().take(MOST).map(|(p, e)| format!("{}: {e}", file_name(p))).collect();
+    if failed.len() > MOST {
+        out.push(format!("and {} more", failed.len() - MOST));
     }
-    !cancel.load(Ordering::Relaxed)
+    out.join("\n")
 }
 
 /// What a finished extraction did: the folders written into, files, encrypted left out, failed; or why not.
@@ -128,6 +178,14 @@ pub(super) fn problem(done: &Done) -> Option<(&'static str, String)> {
             Err(e) => Some(("Couldn't extract", e.clone())),
         },
         Done::Compressed { dest, result: Err(e) } if e != "cancelled" => Some(("Couldn't compress", format!("{}: {e}", file_name(dest)))),
+        Done::Converted { written, failed, cancelled: false, .. } if !failed.is_empty() => {
+            Some((if written.is_empty() { "Couldn't convert" } else { "Some pictures weren't converted" }, failures(failed)))
+        }
+        Done::EditsPasted(r) if !r.cancelled && !r.failed.is_empty() => {
+            Some((if r.written.is_empty() { "Couldn't paste the edits" } else { "Some photos weren't edited" }, failures(&r.failed)))
+        }
+        Done::Ripped { out, result: Ok(n) } if *n > 0 => Some(("The DVD has damaged spots", super::rip::damaged(out, *n))),
+        Done::Ripped { result: Err(e), .. } if e != "Cancelled" => Some(("Couldn't rip the DVD", e.clone())),
         _ => None,
     }
 }
@@ -196,20 +254,18 @@ impl App {
             }
             out
         };
-        let ex = Extracting::new("Extracting", jobs.first().map(|(a, _)| file_name(a)).unwrap_or_default(), 0);
-        let (label, cancel, pause, done, total) = (ex.label.clone(), ex.cancel.clone(), ex.pause.clone(), ex.done.clone(), ex.total.clone());
+        let ex = Extracting::new(Slot::Files, "Extracting", jobs.first().map(|(a, _)| file_name(a)).unwrap_or_default(), 0, None);
+        let w = ex.clone();
         let run = move || {
             let n = jobs.len();
             let dests: Vec<PathBuf> = jobs.iter().map(|(_, d)| d.clone()).collect();
             // Listed first: the total for the bar, and whether each is all in one folder of its own name.
             let mut lists = Vec::new();
             for (a, _) in &jobs {
-                if let Ok(mut l) = label.lock() {
-                    *l = file_name(a);
-                }
+                w.set_label(file_name(a));
                 match crate::decodehost::list_archive(a) {
                     Ok(list) => {
-                        total.fetch_add(list.iter().filter(|e| !e.dir).map(|e| e.size.max(0) as u64).sum(), Ordering::Relaxed);
+                        w.total.fetch_add(list.iter().filter(|e| !e.dir).map(|e| e.size.max(0) as u64).sum(), Ordering::Relaxed);
                         lists.push(list);
                     }
                     Err(e) => return Done::Extracted(ExtractResult { dests, result: Err(format!("{}: {e}", file_name(a))) }),
@@ -218,13 +274,11 @@ impl App {
             let (mut files, mut enc, mut failed) = (0, 0, 0);
             let mut base = 0u64;
             for (i, ((a, d), list)) in jobs.iter().zip(&lists).enumerate() {
-                if let Ok(mut l) = label.lock() {
-                    *l = if n > 1 { format!("{} ({} of {n})", file_name(a), i + 1) } else { file_name(a) };
-                }
+                w.set_label(if n > 1 { format!("{} ({} of {n})", file_name(a), i + 1) } else { file_name(a) });
                 let strip = own_folder(list, &archive::base_name(a));
                 let r = crate::decodehost::archive_extract(a, d, &strip, None, &mut |written, _| {
-                    done.store(base + written, Ordering::Relaxed);
-                    go_on(&cancel, &pause)
+                    w.set_done(base + written);
+                    w.go_on()
                 });
                 base += list.iter().filter(|e| !e.dir).map(|e| e.size.max(0) as u64).sum::<u64>();
                 match r {
@@ -235,7 +289,7 @@ impl App {
                     }
                     Err(e) => return Done::Extracted(ExtractResult { dests, result: Err(format!("{}: {e}", file_name(a))) }),
                 }
-                if cancel.load(Ordering::Relaxed) {
+                if w.stopping() {
                     return Done::Extracted(ExtractResult { dests, result: Err("cancelled".into()) });
                 }
             }
@@ -245,7 +299,7 @@ impl App {
     }
 
     pub(super) fn on_extracted(&mut self, r: ExtractResult) {
-        let own_window = self.extract_over();
+        let own_window = self.job_over(Slot::Files);
         match &r.result {
             Ok((_, enc, failed)) if own_window && enc + failed > 0 => {}
             Ok((files, enc, failed)) => self.show_tab_toast(r.says(*files, *enc, *failed), false),
@@ -270,28 +324,39 @@ impl App {
         };
         let base = if base.trim().is_empty() { "Archive".to_string() } else { base };
         let dest = compress_target(&dir, &base, kind.ext());
-        let ex = Extracting::new("Compressing", file_name(&dest), 0);
-        let (cancel, pause, done, total) = (ex.cancel.clone(), ex.pause.clone(), ex.done.clone(), ex.total.clone());
+        let ex = Extracting::new(Slot::Files, "Compressing", file_name(&dest), 0, None);
+        let w = ex.clone();
         let run = move || {
-            let r = arc::create(&dest, &paths, kind, &mut |t| total.store(t, Ordering::Relaxed), &mut |n, _| {
-                done.store(n, Ordering::Relaxed);
-                go_on(&cancel, &pause)
+            let r = arc::create(&dest, &paths, kind, &mut |t| w.total.store(t, Ordering::Relaxed), &mut |n, _| {
+                w.set_done(n);
+                w.go_on()
             });
             Done::Compressed { dest, result: r }
         };
         self.start_in_window(ex, Box::new(run));
     }
 
-    /// The work is over: whether its own window says what went wrong (else a toast here does).
-    fn extract_over(&mut self) -> bool {
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_EXTRACT);
+    pub(super) fn job_slot(&mut self, slot: Slot) -> &mut Option<Extracting> {
+        match slot {
+            Slot::Rip => &mut self.ripping,
+            Slot::Files => &mut self.extracting,
+            Slot::Paste => &mut self.pasting,
         }
-        self.extracting.take().is_some_and(|x| x.windowed)
+    }
+
+    /// The work is over: whether its own window says what went wrong (else a toast or a message here does).
+    pub(super) fn job_over(&mut self, slot: Slot) -> bool {
+        let windowed = self.job_slot(slot).take().is_some_and(|x| x.windowed);
+        if [&self.ripping, &self.extracting, &self.pasting].into_iter().flatten().all(|x| x.windowed) {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_JOB_PILLS);
+            }
+        }
+        windowed
     }
 
     pub(super) fn on_compressed(&mut self, dest: PathBuf, result: Result<usize, String>) {
-        let own_window = self.extract_over();
+        let own_window = self.job_over(Slot::Files);
         match result {
             Ok(n) => {
                 self.show_tab_toast(format!("Compressed {n} file{} into \u{201c}{}\u{201d}", if n == 1 { "" } else { "s" }, file_name(&dest)), false);
@@ -336,23 +401,24 @@ impl App {
         Some(Entry::Sub(Some(0xEE71), "Convert to".into(), rows))
     }
 
-    /// Convert to: each picture written again as `t` beside itself, on a file-op thread under the pill.
+    /// Convert to: each picture written again as `t` beside itself, on a file-op thread.
     pub(super) fn convert_files(&mut self, paths: Vec<PathBuf>, t: crate::convert::Target) {
         let paths: Vec<PathBuf> = paths.into_iter().filter(|p| crate::convert::Target::of_path(p) != Some(t)).collect();
         if self.extracting.is_some() || paths.is_empty() {
             return;
         }
-        let ex = Extracting::new("Converting", format!("to {}", t.label()), paths.len() as u64);
-        let (cancel, done) = (ex.cancel.clone(), ex.done.clone());
-        fileops::spawn(self.hwnd, false, move || {
+        let ex = Extracting::new(Slot::Files, format!("Converting to {}", t.label()), file_name(&paths[0]), paths.len() as u64, Some("pictures"));
+        let w = ex.clone();
+        let run = move || {
             let mut written = Vec::new();
             let mut failed = Vec::new();
             let mut cancelled = false;
             for (i, p) in paths.iter().enumerate() {
-                if cancel.load(Ordering::Relaxed) {
+                if !w.go_on() {
                     cancelled = true;
                     break;
                 }
+                w.set_label(file_name(p));
                 match crate::convert::convert(p, t) {
                     Ok(out) => written.push(out),
                     Err(e) => {
@@ -360,19 +426,15 @@ impl App {
                         failed.push((p.clone(), e));
                     }
                 }
-                done.store(i as u64 + 1, Ordering::Relaxed);
+                w.set_done(i as u64 + 1);
             }
             Done::Converted { target: t, written, failed, cancelled }
-        });
-        self.extracting = Some(ex);
-        unsafe {
-            SetTimer(Some(self.hwnd), TIMER_EXTRACT, 250, None);
-        }
-        self.invalidate();
+        };
+        self.start_in_window(ex, Box::new(run));
     }
 
     pub(super) fn on_converted(&mut self, target: crate::convert::Target, written: Vec<PathBuf>, failed: Vec<(PathBuf, String)>, cancelled: bool) {
-        self.extract_over();
+        let said = self.job_over(Slot::Files) && !failed.is_empty() && !cancelled;
         let n = written.len();
         let msg = match (n, failed.len()) {
             (1, 0) => format!("Saved \u{201c}{}\u{201d}", file_name(&written[0])),
@@ -382,7 +444,9 @@ impl App {
             (n, f) => format!("Converted {n} pictures to {}, {f} couldn't be read", target.label()),
         };
         let msg = if cancelled { format!("Converting stopped. {msg}") } else { msg };
-        self.show_tab_toast(msg, false);
+        if !said {
+            self.show_tab_toast(msg, false);
+        }
         // One picture written into the folder showing: picked once it's listed.
         if let [one] = written.as_slice() {
             if self.explorer.folder().is_some_and(|f| one.parent().is_some_and(|p| crate::explorer::same_path(p, &f))) {
@@ -395,27 +459,32 @@ impl App {
         self.invalidate();
     }
 
-    pub(super) fn cancel_extract(&mut self) {
-        if let Some(x) = &self.extracting {
+    /// A pill's Cancel.
+    pub(super) fn cancel_job(&mut self, slot: Slot) {
+        if let Some(x) = self.job_slot(slot) {
             x.stop();
-            self.invalidate();
+        }
+        self.invalidate();
+    }
+
+    /// The window is closing: work under a pill stops (what's half written stays, as a cancel leaves it). Work with a
+    /// window of its own goes on.
+    pub(super) fn stop_jobs_for_close(&mut self) {
+        for x in [&self.ripping, &self.extracting, &self.pasting].into_iter().flatten().filter(|x| !x.windowed) {
+            x.stop();
         }
     }
 
-    /// The window is closing: stop (what's half written stays, as a cancel leaves it). Work with a window of its own
-    /// goes on.
-    pub(super) fn stop_extract_for_close(&mut self) {
-        if let Some(x) = self.extracting.as_ref().filter(|x| !x.windowed) {
-            x.stop();
+    /// The pills of work whose window couldn't be made, one above the other.
+    pub(super) fn draw_job_pills(&mut self, g: &Gfx) {
+        let mut bottom = self.size_dip().1 - status_h() - 12.0;
+        for (slot, pill, cancel) in [(Slot::Rip, Hit::RipPill, Hit::RipCancel), (Slot::Files, Hit::ExtractPill, Hit::ExtractCancel), (Slot::Paste, Hit::PastePill, Hit::PasteCancel)] {
+            let Some(x) = self.job_slot(slot).as_ref().filter(|x| !x.windowed) else { continue };
+            let (frac, stopping) = (x.frac(), x.stopping());
+            let text = if stopping { "Stopping\u{2026}".to_string() } else { format!("{} \u{00B7} {} \u{00B7} {}%", x.verb, x.label(), x.percent()) };
+            self.draw_progress_pill(g, bottom, &text, frac, pill, cancel, stopping);
+            bottom -= super::rip::PILL_H + 8.0;
         }
-    }
-
-    pub(super) fn draw_extract(&mut self, g: &Gfx) {
-        let Some(x) = self.extracting.as_ref().filter(|x| !x.windowed) else { return };
-        let (frac, stopping) = (x.frac(), x.stopping());
-        let text = if stopping { "Stopping\u{2026}".to_string() } else { format!("{} {} \u{00B7} {}%", x.verb, x.label(), x.percent()) };
-        let bottom = self.pill_stack_bottom();
-        self.draw_progress_pill(g, bottom, &text, frac, Hit::ExtractPill, Hit::ExtractCancel, stopping);
     }
 }
 
@@ -430,12 +499,12 @@ mod tests {
     /// Paused work waits, and a cancel ends the wait.
     #[test]
     fn pause_waits() {
-        let ex = Extracting::new("Compressing", "a.zip".into(), 0);
-        assert!(go_on(&ex.cancel, &ex.pause));
+        let ex = Extracting::new(Slot::Files, "Compressing", "a.zip".into(), 0, None);
+        assert!(ex.go_on());
         for stop in [false, true] {
             ex.set_paused(true);
-            let (cancel, pause) = (ex.cancel.clone(), ex.pause.clone());
-            let t = std::thread::spawn(move || go_on(&cancel, &pause));
+            let w = ex.clone();
+            let t = std::thread::spawn(move || w.go_on());
             std::thread::sleep(std::time::Duration::from_millis(150));
             assert!(!t.is_finished());
             if stop { ex.stop() } else { ex.set_paused(false) }
@@ -454,5 +523,20 @@ mod tests {
         assert_eq!((title, says.as_str()), ("Some files weren't extracted", "Extracted 1 file to \u{201c}photos\u{201d}, 2 encrypted left out, 1 couldn't be written."));
         assert_eq!(problem(&extracted(Err("a.zip: damaged".into()))), Some(("Couldn't extract", "a.zip: damaged".into())));
         assert_eq!(problem(&Done::Compressed { dest: "C:\\a\\b.zip".into(), result: Err("disk full".into()) }), Some(("Couldn't compress", "b.zip: disk full".into())));
+        let converted = |good: usize, bad: usize, cancelled| Done::Converted {
+            target: crate::convert::Target::MAIN[0],
+            written: vec!["C:\\a\\x.png".into(); good],
+            failed: vec![("C:\\a\\y.jpg".into(), "damaged".into()); bad],
+            cancelled,
+        };
+        assert_eq!(problem(&converted(2, 0, false)), None);
+        assert_eq!(problem(&converted(2, 1, true)), None);
+        assert_eq!(problem(&converted(0, 1, false)), Some(("Couldn't convert", "y.jpg: damaged".into())));
+        assert!(problem(&converted(1, 7, false)).unwrap().1.ends_with("y.jpg: damaged\nand 2 more"));
+        let ripped = |result| Done::Ripped { out: "C:\\v\\film.mkv".into(), result };
+        assert_eq!(problem(&ripped(Ok(0))), None);
+        assert_eq!(problem(&ripped(Err("Cancelled".into()))), None);
+        assert_eq!(problem(&ripped(Err("disk full".into()))), Some(("Couldn't rip the DVD", "disk full".into())));
+        assert!(problem(&ripped(Ok(2))).unwrap().1.contains("2 spots"));
     }
 }

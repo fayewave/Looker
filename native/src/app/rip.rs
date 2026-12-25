@@ -2,12 +2,10 @@
 //! holding VIDEO_TS offers it. The disc is read on a file-op thread (`dvd::open`, then `dvd::prepare`: a
 //! copy-protected disc in a drive is decrypted through a libdvdcss the user added, `dvdcss.rs`; with none added a
 //! dialog offers to choose the file, then reads the disc again), then a dialog picks the title, the format (MKV with every track copied,
-//! or MP4 with H.264 + AAC) and the file name; the rip runs on its own thread into the Videos folder while a pill
-//! at the bottom left shows its progress, with Cancel.
+//! or MP4 with H.264 + AAC) and the file name; the rip runs on its own thread into the Videos folder while a
+//! window of its own shows its progress (app/jobwindow.rs).
 
-use std::sync::Arc;
-use std::time::{Duration, Instant};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::time::Duration;
 
 use super::*;
 use crate::dvd::{self, Disc};
@@ -15,8 +13,8 @@ use crate::fileops::{self, Done};
 use crate::textedit::TextEdit;
 use crate::ui::{Choices, Dialog, DialogButton, Focus, TextField};
 use super::actions::{Choice, DialogKind};
+use super::extract::{Extracting, Slot};
 
-pub(super) const TIMER_RIP: usize = 13;
 /// The dialog lists at most this many titles: the longest ones, in disc order (menus' loops under 10 s left out).
 const MAX_TITLES: usize = 6;
 
@@ -24,15 +22,6 @@ pub(super) struct RipSetup {
     disc: Disc,
     /// The titles offered, as indices into `disc.titles`.
     titles: Vec<usize>,
-}
-
-pub(super) struct Ripping {
-    name: String,
-    cancel: Arc<AtomicI32>,
-    done: Arc<AtomicU64>,
-    finished: Arc<AtomicBool>,
-    total: u64,
-    started: Instant,
 }
 
 pub(super) const PILL_H: f32 = 44.0;
@@ -134,59 +123,29 @@ impl App {
         let clean: String = name.trim().chars().map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '_' } else { c }).collect();
         let base = if clean.trim_matches(['.', ' ']).is_empty() { dvd::default_name(&setup.disc, &setup.disc.titles[ti]) } else { clean };
         let out = dvd::unique_path(&folder, &base, if mp4 { "mp4" } else { "mkv" });
-        let ripping = Ripping {
-            name: file_name(&out),
-            cancel: Arc::new(AtomicI32::new(0)),
-            done: Arc::new(AtomicU64::new(0)),
-            finished: Arc::new(AtomicBool::new(false)),
-            total: setup.disc.titles[ti].bytes().max(1),
-            started: Instant::now(),
-        };
-        let (cancel, done, finished) = (ripping.cancel.clone(), ripping.done.clone(), ripping.finished.clone());
+        let ex = Extracting::new(Slot::Rip, "Ripping", file_name(&out), setup.disc.titles[ti].bytes().max(1), None);
+        let w = ex.clone();
         let disc = setup.disc;
-        fileops::spawn(self.hwnd, false, move || {
-            let r = dvd::rip(&disc, &disc.titles[ti], &out, mp4, &cancel, &done);
-            finished.store(true, Ordering::Release);
+        let run = move || {
+            let (cancel, done) = w.raw();
+            let wait = || {
+                w.go_on();
+            };
+            let r = dvd::rip(&disc, &disc.titles[ti], &out, mp4, cancel, done, &wait);
             Done::Ripped { out, result: r }
-        });
-        self.ripping = Some(ripping);
-        unsafe {
-            SetTimer(Some(self.hwnd), TIMER_RIP, 500, None);
-        }
-        self.invalidate();
+        };
+        self.start_in_window(ex, Box::new(run));
     }
 
     pub(super) fn on_ripped(&mut self, out: PathBuf, result: Result<u32, String>) {
-        self.ripping = None;
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_RIP);
-        }
+        let own_window = self.job_over(Slot::Rip);
         self.invalidate();
         match result {
             Ok(0) => self.show_toast(format!("Ripped to Videos\\{}", file_name(&out)), false),
-            Ok(n) => self.notice(
-                "The DVD has damaged spots",
-                format!("It was ripped to Videos\\{}, but {} on the disc couldn't be read, so the video may skip there.", file_name(&out), if n == 1 { "one spot".into() } else { format!("{n} spots") }),
-            ),
             Err(e) if e == "Cancelled" => self.show_toast("Rip cancelled", false),
+            _ if own_window => {}
+            Ok(n) => self.notice("The DVD has damaged spots", damaged(&out, n)),
             Err(e) => self.notice("Couldn't rip the DVD", e),
-        }
-    }
-
-    pub(super) fn cancel_rip(&mut self) {
-        if let Some(r) = &self.ripping {
-            r.cancel.store(1, Ordering::Relaxed);
-            self.invalidate();
-        }
-    }
-
-    /// The window is closing: stop the rip and give it a moment to remove its unfinished file.
-    pub(super) fn stop_rip_for_close(&mut self) {
-        let Some(r) = &self.ripping else { return };
-        r.cancel.store(1, Ordering::Relaxed);
-        let t = Instant::now();
-        while !r.finished.load(Ordering::Acquire) && t.elapsed() < Duration::from_secs(3) {
-            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
@@ -229,28 +188,7 @@ impl App {
         self.open_dialog_ui(DialogKind::Notice, d);
     }
 
-    /// The rip's pill at the bottom left: what is ripping, how far, the time left, a bar and Cancel.
-    pub(super) fn draw_rip(&mut self, g: &Gfx) {
-        let Some(r) = &self.ripping else { return };
-        let frac = (r.done.load(Ordering::Relaxed) as f64 / r.total as f64).clamp(0.0, 1.0);
-        let stopping = r.cancel.load(Ordering::Relaxed) != 0;
-        let text = if stopping {
-            "Stopping the rip\u{2026}".to_string()
-        } else {
-            let secs = r.started.elapsed().as_secs_f64();
-            let left = if secs > 3.0 && frac > 0.01 { secs * (1.0 - frac) / frac } else { -1.0 };
-            let eta = match left {
-                l if l < 0.0 => String::new(),
-                l if l < 60.0 => " \u{00B7} under a minute left".into(),
-                l => format!(" \u{00B7} about {} min left", (l / 60.0).round() as u64),
-            };
-            format!("Ripping {} \u{00B7} {}%{eta}", r.name, (frac * 100.0).floor() as u32)
-        };
-        let (_, h) = self.size_dip();
-        self.draw_progress_pill(g, h - status_h() - 12.0, &text, frac, Hit::RipPill, Hit::RipCancel, stopping);
-    }
-
-    /// A pill at the bottom left whose bottom is at `bottom` (a rip's, an extraction's): the text, a bar along its
+    /// A pill at the bottom left whose bottom is at `bottom` (`draw_job_pills`): the text, a bar along its
     /// foot and Cancel.
     pub(super) fn draw_progress_pill(&mut self, g: &Gfx, bottom: f32, text: &str, frac: f64, pill_hit: Hit, cancel: Hit, stopping: bool) {
         let raised = theme::raised();
@@ -274,12 +212,12 @@ impl App {
         let fg = ui::button_frame(g, b, ui::Kind::Standard, &st);
         ui::label(g, "Cancel", &g.fonts.body, b, fg, Align::Center);
     }
+}
 
-    /// Where a pill above a rip's sits (an extraction's): above the rip's, or in its place (above the status row).
-    pub(super) fn pill_stack_bottom(&self) -> f32 {
-        let (_, h) = self.size_dip();
-        h - status_h() - 12.0 - if self.ripping.is_some() { PILL_H + 8.0 } else { 0.0 }
-    }
+/// What's said of a rip of a disc with `n` unreadable places.
+pub(super) fn damaged(out: &Path, n: u32) -> String {
+    let spots = if n == 1 { "one spot".into() } else { format!("{n} spots") };
+    format!("It was ripped to Videos\\{}, but {spots} on the disc couldn't be read, so the video may skip there.", file_name(out))
 }
 
 fn videos_folder() -> Option<PathBuf> {

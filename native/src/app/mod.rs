@@ -1080,7 +1080,7 @@ pub struct App {
     /// Copy edits' tone and colour (also the last edit saved), for Paste edits.
     edit_clipboard: Option<crate::photoedit::Params>,
     /// Edits being pasted onto photos and saved (app/batchedit.rs).
-    pasting: Option<batchedit::Pasting>,
+    pasting: Option<extract::Extracting>,
     a11y_hits: Vec<(i32, Hit)>,
     /// The hit whose tooltip is showing (after `ui::TOOLTIP_DELAY_MS` of hovering it).
     tooltip: Option<Hit>,
@@ -1093,7 +1093,7 @@ pub struct App {
     title_logo: D2D_RECT_F,
     toast: Option<ui::Toast>,
     /// The DVD being ripped (app/rip.rs).
-    ripping: Option<rip::Ripping>,
+    ripping: Option<extract::Extracting>,
     /// Archives being extracted from the explorer's menu (app/extract.rs).
     extracting: Option<extract::Extracting>,
     /// A batch rename window's page (app/batchrename.rs): always there in one, never in any other window.

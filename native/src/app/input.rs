@@ -1279,9 +1279,9 @@ impl App {
                             Some(Hit::BatchToggle(i)) => self.batch_toggle(i),
                             Some(Hit::BatchButton(i)) => self.batch_button(i),
                             Some(Hit::DialogChoice(i, j)) => self.dialog_pick(i, j),
-                            Some(Hit::RipCancel) => self.cancel_rip(),
-                            Some(Hit::ExtractCancel) => self.cancel_extract(),
-                            Some(Hit::PasteCancel) => self.cancel_paste(),
+                            Some(Hit::RipCancel) => self.cancel_job(extract::Slot::Rip),
+                            Some(Hit::ExtractCancel) => self.cancel_job(extract::Slot::Files),
+                            Some(Hit::PasteCancel) => self.cancel_job(extract::Slot::Paste),
                             Some(Hit::DialogFieldClear) => self.field_clear(),
                             Some(Hit::TextButton(i)) => self.text_bar_button(i),
                         Some(Hit::TextFoot(i)) => self.text_foot_click(i),
@@ -1986,7 +1986,7 @@ impl App {
                             let _ = KillTimer(Some(self.hwnd), TIMER_TOAST);
                             self.invalidate();
                         }
-                        rip::TIMER_RIP | extract::TIMER_EXTRACT | batchedit::TIMER_PASTE => self.invalidate(),
+                        extract::TIMER_JOB_PILLS => self.invalidate(),
                         TIMER_TOOLTIP => {
                             let _ = KillTimer(Some(self.hwnd), TIMER_TOOLTIP);
                             if self.menu.is_none() && self.pressed.is_none() {
@@ -2510,9 +2510,7 @@ impl App {
                     }
                     multi::close_renamer_of(self.hwnd);
                     self.close_text(); // unsaved edits are saved, as when moving to another file
-                    self.stop_rip_for_close();
-                    self.stop_extract_for_close();
-                    self.stop_paste_for_close();
+                    self.stop_jobs_for_close();
                     self.save_placement();
                     self.finish_first().then_some(LRESULT(0))
                 }

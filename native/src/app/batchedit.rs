@@ -1,24 +1,15 @@
 //! Paste edits onto photos (round 3): the tone and colour copied in edit mode (or the last edit
 //! saved) put onto each photo picked in the explorer and saved, over it (the original to the Recycle Bin first, as
-//! edit mode's Save) or as a copy beside it. It runs on a file-op thread, one photo after another, while a pill at
-//! the bottom left (extract.rs's) shows how far, with Cancel. The viewer's Paste edits opens edit mode instead,
+//! edit mode's Save) or as a copy beside it. It runs on a file-op thread, one photo after another, while a
+//! window of its own shows how far (app/jobwindow.rs). The viewer's Paste edits opens edit mode instead,
 //! with the edit pasted, to be looked at before saving (`edit::App::edit_paste`).
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
 
+use super::extract::{Extracting, Slot};
 use super::*;
-use crate::fileops::{self, Done};
+use crate::fileops::Done;
 use crate::photoedit::{self, Params};
-
-pub(super) const TIMER_PASTE: usize = 17;
-
-pub(super) struct Pasting {
-    cancel: Arc<AtomicBool>,
-    done: Arc<AtomicUsize>,
-    total: usize,
-}
 
 /// What a paste did: the files written (each photo and its new file), and those that failed and why.
 pub struct PasteResult {
@@ -49,15 +40,18 @@ impl App {
         // Over the original only where it can be written back; anything else gets a copy.
         let p = Params { crop: [0.0; 4], ..tone.tone_only() };
         let owner = self.hwnd.0 as isize;
-        let pasting = Pasting { cancel: Arc::new(AtomicBool::new(false)), done: Arc::new(AtomicUsize::new(0)), total: photos.len() };
-        let (cancel, done) = (pasting.cancel.clone(), pasting.done.clone());
-        fileops::spawn(self.hwnd, false, move || {
+        let ex = Extracting::new(Slot::Paste, "Pasting edits", file_name(&photos[0]), photos.len() as u64, Some("photos"));
+        let w = ex.clone();
+        let run = move || {
             let mut r = PasteResult { written: Vec::new(), failed: Vec::new(), copy, cancelled: false };
-            for path in photos {
-                if cancel.load(Ordering::Relaxed) {
+            for (i, path) in photos.into_iter().enumerate() {
+                if !w.go_on() {
                     r.cancelled = true;
                     break;
                 }
+                w.set_label(file_name(&path));
+                // (The explorer window can be closed meanwhile.)
+                let owner = if multi::is_open(HWND(owner as _)) { owner } else { 0 };
                 let as_copy = copy || !photoedit::writable(&path);
                 match photoedit::save(&path, &p, as_copy, owner) {
                     Ok(out) => r.written.push((path, out)),
@@ -66,22 +60,15 @@ impl App {
                         r.failed.push((path, e));
                     }
                 }
-                done.fetch_add(1, Ordering::Relaxed);
+                w.set_done(i as u64 + 1);
             }
             Done::EditsPasted(r)
-        });
-        self.pasting = Some(pasting);
-        unsafe {
-            SetTimer(Some(self.hwnd), TIMER_PASTE, 250, None);
-        }
-        self.invalidate();
+        };
+        self.start_in_window(ex, Box::new(run));
     }
 
     pub(super) fn on_edits_pasted(&mut self, r: PasteResult) {
-        self.pasting = None;
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_PASTE);
-        }
+        let said = self.job_over(Slot::Paste) && !r.failed.is_empty() && !r.cancelled;
         // The photo showing, if one was written over, shows its new pixels.
         let current = self.current_path().map(Path::to_path_buf);
         for (path, out) in &r.written {
@@ -107,32 +94,9 @@ impl App {
         if r.cancelled {
             msg.push_str(" (stopped)");
         }
-        self.show_toast(msg, false);
+        if !said {
+            self.show_toast(msg, false);
+        }
         self.invalidate();
-    }
-
-    pub(super) fn cancel_paste(&mut self) {
-        if let Some(p) = &self.pasting {
-            p.cancel.store(true, Ordering::Relaxed);
-            self.invalidate();
-        }
-    }
-
-    /// The window is closing: stop after the photo being saved.
-    pub(super) fn stop_paste_for_close(&mut self) {
-        if let Some(p) = &self.pasting {
-            p.cancel.store(true, Ordering::Relaxed);
-        }
-    }
-
-    pub(super) fn draw_paste(&mut self, g: &Gfx) {
-        let Some(p) = &self.pasting else { return };
-        let done = p.done.load(Ordering::Relaxed);
-        let frac = (done as f64 / p.total.max(1) as f64).clamp(0.0, 1.0);
-        let stopping = p.cancel.load(Ordering::Relaxed);
-        let text = if stopping { "Stopping\u{2026}".to_string() } else { format!("Pasting edits \u{00B7} {} of {}", (done + 1).min(p.total), p.total) };
-        // Above an extraction's pill when there is one.
-        let bottom = self.pill_stack_bottom() - if self.extracting.as_ref().is_some_and(|x| !x.windowed) { super::rip::PILL_H + 8.0 } else { 0.0 };
-        self.draw_progress_pill(g, bottom, &text, frac, Hit::PastePill, Hit::PasteCancel, stopping);
     }
 }

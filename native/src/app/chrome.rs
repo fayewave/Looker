@@ -2102,9 +2102,7 @@ impl App {
                 ui::ToastPhase::Done => self.toast = None,
             }
         }
-        self.draw_rip(g);
-        self.draw_extract(g);
-        self.draw_paste(g);
+        self.draw_job_pills(g);
         // A submenu row under the pointer opens its menu beside it; another row of the menu closes it.
         let hovered = match self.hover {
             Some(Hit::MenuItem(i)) => Some(i),

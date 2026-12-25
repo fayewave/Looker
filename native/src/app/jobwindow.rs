@@ -1,4 +1,5 @@
-//! Zipping and unzipping from the explorer (app/extract.rs) in a window of its own: what is being written, how far,
+//! The explorer's longer file work in a window of its own: zipping, unzipping and Convert to (app/extract.rs), DVD rips
+//! (app/rip.rs) and Paste edits (app/batchedit.rs). It shows what is being written, how far,
 //! a graph of the speed (`Flow`), the time left, Pause and Cancel. It was a pill inside the explorer window, which had
 //! to stay open and in view.
 //!
@@ -69,6 +70,8 @@ impl Average {
 
 /// The work's speed: the graph's points (across: how far the work is; up: bytes a second) and what's said about it.
 struct Flow {
+    /// What's counted, when it isn't bytes: these are done one at a time, so the speed goes by when each one was.
+    items: Option<&'static str>,
     last: Option<(Instant, u64)>,
     /// Seconds worked, without the pauses.
     worked: f64,
@@ -84,12 +87,15 @@ struct Flow {
 }
 
 impl Flow {
-    fn new() -> Flow {
+    /// `bursts`: it comes in bursts (a disc read ahead of the encoder), so the averages are longer.
+    fn new(items: Option<&'static str>, bursts: bool) -> Flow {
+        let (short, long) = if items.is_some() || bursts { (2.0, 10.0) } else { (0.5, 4.0) };
         Flow {
+            items,
             last: None,
             worked: 0.0,
-            speed: Average::new(0.5),
-            steady: Average::new(4.0),
+            speed: Average::new(short),
+            steady: Average::new(long),
             points: Vec::new(),
             top: 0.0,
             said: None,
@@ -105,12 +111,37 @@ impl Flow {
             self.said = None;
             return;
         }
-        let Some((then, before)) = self.last.replace((now, done)) else { return };
-        let secs = now.saturating_duration_since(then).as_secs_f64();
-        if secs <= 0.0 {
-            self.last = Some((then, before));
+        let Some((then, before)) = self.last else {
+            self.last = Some((now, done));
             return;
+        };
+        let secs = now.saturating_duration_since(then).as_secs_f64();
+        if secs > 0.0 && (self.items.is_none() || done != before) {
+            self.last = Some((now, done));
+            self.measure(secs, before, done, total);
         }
+        if self.said.is_none_or(|t| now.saturating_duration_since(t).as_millis() >= WORDS_MS) {
+            self.said = Some(now);
+            let steady = self.steady.get();
+            self.speed_says = match self.items {
+                None if self.speed.get() < 1.0 => String::new(),
+                None => format!("{}/s", super::explorer::space_text(self.speed.get() as u64)),
+                Some(_) if steady <= 0.0 => String::new(),
+                Some(what) => match self.speed.get() {
+                    v if v >= 1.0 => format!("{v:.1} {what}/s"),
+                    v => format!("{:.0} {what}/min", v * 60.0),
+                },
+            };
+            let since = self.last.map_or(0.0, |(t, _)| now.saturating_duration_since(t).as_secs_f64());
+            self.left_says = if self.worked < 1.0 || steady <= 0.0 {
+                "Calculating time left\u{2026}".into()
+            } else {
+                time_left(total.saturating_sub(done) as f64 / steady - since)
+            };
+        }
+    }
+
+    fn measure(&mut self, secs: f64, before: u64, done: u64, total: u64) {
         self.worked += secs;
         let v = done.saturating_sub(before) as f64 / secs;
         self.speed.add(v, secs);
@@ -121,22 +152,12 @@ impl Flow {
         }
         let peak = self.points.iter().map(|p| p.1).fold(y, f32::max);
         self.top = if self.top <= 0.0 { peak } else { self.top + (peak - self.top) * (1.0 - (-secs as f32 / 0.15).exp()) };
-        if self.said.is_none_or(|t| now.saturating_duration_since(t).as_millis() >= WORDS_MS) {
-            self.said = Some(now);
-            self.speed_says = format!("{}/s", super::explorer::space_text(self.speed.get() as u64));
-            let steady = self.steady.get();
-            self.left_says = if self.worked < 1.0 || steady < 1.0 {
-                "Calculating time left\u{2026}".into()
-            } else {
-                time_left(total.saturating_sub(done) as f64 / steady)
-            };
-        }
     }
 
     /// The graph's line inside `r`, up to `frac` across, below the speed written at its top.
     fn line(&self, r: D2D_RECT_F, frac: f32) -> Vec<(f32, f32)> {
         let (w, h) = (r.right - r.left, r.bottom - r.top);
-        let at = |x: f32, y: f32| (r.left + w * x, r.bottom - h * (y / self.top.max(1.0)).clamp(0.0, 1.0));
+        let at = |x: f32, y: f32| (r.left + w * x, r.bottom - h * (y / self.top.max(1e-6)).clamp(0.0, 1.0));
         let Some(first) = self.points.first() else { return Vec::new() };
         let mut out = vec![at(0.0, first.1)];
         out.extend(self.points.iter().filter(|p| p.0 > 0.0 && p.0 < frac).map(|p| at(p.0, p.1)));
@@ -185,15 +206,18 @@ pub(super) struct JobWindow {
     track: Option<(i32, i32)>,
     /// The caption last set (the taskbar's).
     caption: String,
+    /// What was done when it was last drawn by the tick: paused, it's drawn again only for more.
+    drawn: u64,
 }
 
 impl JobWindow {
     fn new(origin: HWND, ex: Extracting) -> JobWindow {
-        JobWindow { origin, ex, flow: Flow::new(), shown: None, finished: false, result: None, problem: None, track: None, caption: String::new() }
+        let flow = Flow::new(ex.items, ex.slot == extract::Slot::Rip);
+        JobWindow { origin, ex, flow, shown: None, finished: false, result: None, problem: None, track: None, caption: String::new(), drawn: 0 }
     }
 
-    fn title(&self) -> &'static str {
-        self.problem.as_ref().map_or(self.ex.verb, |(t, _)| t)
+    fn title(&self) -> &str {
+        self.problem.as_ref().map_or(self.ex.verb.as_str(), |(t, _)| t)
     }
 }
 
@@ -202,16 +226,18 @@ fn line_h() -> f32 {
     (20.0 * gfx::ts()).round()
 }
 
-/// The window's content height, with the title row: `message` is the problem's text height, once there is one.
-fn content_h(message: Option<f32>) -> f32 {
+/// The window's content height, with the title row: `message` is the problem's text height, once there is one; `single`
+/// work has no graph.
+fn content_h(message: Option<f32>, single: bool) -> f32 {
     let body = match message {
         Some(m) => m.max(line_h()) + 20.0 + BUTTON_H,
+        None if single => name_h() + 14.0 + foot_h(),
         None => name_h() + 10.0 + GRAPH_H + 14.0 + foot_h(),
     };
     TITLE_H + 8.0 + body + 16.0
 }
 
-/// The archive's name and the percentage, at the text size set.
+/// The file's name and the percentage, at the text size set.
 fn name_h() -> f32 {
     (22.0 * gfx::ts()).round()
 }
@@ -222,8 +248,8 @@ fn foot_h() -> f32 {
 }
 
 /// A window's size before it's made, in pixels at `scale` (made exact once it has a frame: `fit_job_window`).
-pub(super) fn first_size(scale: f32) -> (i32, i32) {
-    ((WIDTH * scale) as i32, (content_h(None) * scale) as i32)
+pub(super) fn first_size(ex: &Extracting, scale: f32) -> (i32, i32) {
+    ((WIDTH * scale) as i32, (content_h(None, ex.single()) * scale) as i32)
 }
 
 impl App {
@@ -231,17 +257,19 @@ impl App {
     pub(super) fn start_in_window(&mut self, ex: Extracting, run: Box<dyn FnOnce() -> Done + Send>) {
         let mut mine = ex.clone();
         mine.windowed = true;
-        self.extracting = Some(mine);
+        let slot = mine.slot;
+        *self.job_slot(slot) = Some(mine);
         self.open_job_window(JobRequest { ex, run });
         self.invalidate();
     }
 
     /// The window couldn't be made: the work goes on under a pill in this one.
     pub(super) fn job_in_pill(&mut self, req: JobRequest) {
-        self.extracting = Some(req.ex);
+        let slot = req.ex.slot;
+        *self.job_slot(slot) = Some(req.ex);
         fileops::spawn(self.hwnd, false, req.run);
         unsafe {
-            SetTimer(Some(self.hwnd), extract::TIMER_EXTRACT, 250, None);
+            SetTimer(Some(self.hwnd), extract::TIMER_JOB_PILLS, 250, None);
         }
         self.invalidate();
     }
@@ -254,6 +282,10 @@ impl App {
     /// The window is made (hidden): the work starts.
     pub(super) fn begin_job(&mut self, run: Box<dyn FnOnce() -> Done + Send>) {
         self.fit_job_window();
+        if let Some(j) = &mut self.job {
+            // What's done before the first tick counts too.
+            j.flow.step(Instant::now(), 0, j.ex.amounts().1, false);
+        }
         fileops::spawn(self.hwnd, false, run);
         unsafe {
             SetTimer(Some(self.hwnd), TIMER_JOB_SHOW, SHOW_AFTER_MS, None);
@@ -268,7 +300,8 @@ impl App {
             let g = self.gfx.as_ref()?;
             Some(g.measure_height(&wide(m), &g.fonts.body_wrap, WIDTH - 2.0 * MARGIN).ceil())
         });
-        let (cw, ch) = ((WIDTH * scale).round() as i32, (content_h(message) * scale).round() as i32);
+        let single = self.job.as_ref().is_some_and(|j| j.ex.single());
+        let (cw, ch) = ((WIDTH * scale).round() as i32, (content_h(message, single) * scale).round() as i32);
         unsafe {
             let (mut w, mut c) = (RECT::default(), RECT::default());
             if IsIconic(self.hwnd).as_bool() || GetWindowRect(self.hwnd, &mut w).is_err() || GetClientRect(self.hwnd, &mut c).is_err() {
@@ -320,8 +353,15 @@ impl App {
         let Some(j) = &mut self.job else { return };
         let caption = match &j.problem {
             Some((t, _)) => format!("{t} - Looker"),
-            None if j.ex.paused() && !j.ex.stopping() => format!("Paused at {}% - {} {}", j.ex.percent(), j.ex.verb, j.ex.label()),
-            None => format!("{}% - {} {}", j.ex.percent(), j.ex.verb, j.ex.label()),
+            None => {
+                // (Pictures go by too fast to name each one.)
+                let what = if j.ex.items.is_some() { format!("{} - Looker", j.ex.verb) } else { format!("{} {}", j.ex.verb, j.ex.label()) };
+                match j.ex.percent() {
+                    _ if j.ex.single() => what,
+                    p if j.ex.paused() && !j.ex.stopping() => format!("Paused at {p}% - {what}"),
+                    p => format!("{p}% - {what}"),
+                }
+            }
         };
         if caption != j.caption {
             unsafe {
@@ -400,7 +440,7 @@ impl App {
     }
 
     fn job_pause(&mut self) {
-        let Some(j) = self.job.as_mut().filter(|j| !j.finished && !j.ex.stopping()) else { return };
+        let Some(j) = self.job.as_mut().filter(|j| !j.finished && !j.ex.stopping() && !j.ex.single()) else { return };
         j.ex.set_paused(!j.ex.paused());
         self.job_caption();
         self.invalidate();
@@ -422,11 +462,13 @@ impl App {
             WM_TIMER if wp.0 == TIMER_JOB_TICK => {
                 // (The interface or text size may have been changed in another window.)
                 self.fit_job_window();
+                let mut more = false;
                 if let Some(j) = &mut self.job {
-                    let (done, total) = j.ex.bytes();
+                    let (done, total) = j.ex.amounts();
+                    more = std::mem::replace(&mut j.drawn, done) != done;
                     j.flow.step(Instant::now(), done, total, j.ex.paused());
                 }
-                if self.job.as_ref().is_some_and(|j| j.shown.is_some()) && (!self.job_paused() || self.a11y_recording()) {
+                if self.job.as_ref().is_some_and(|j| j.shown.is_some()) && (!self.job_paused() || more || self.a11y_recording()) {
                     self.job_caption();
                     self.invalidate();
                 }
@@ -559,9 +601,10 @@ impl App {
             self.gfx = Some(g);
             return;
         };
-        let (title, label, percent, frac, stopping, over) = (j.title(), j.ex.label(), j.ex.percent(), j.ex.frac() as f32, j.ex.stopping(), j.finished);
+        let (title, label, percent, frac, stopping, over) = (j.title().to_string(), j.ex.label(), j.ex.percent(), j.ex.frac() as f32, j.ex.stopping(), j.finished);
         let paused = j.ex.paused() && !stopping && !over;
-        let (done, total) = j.ex.bytes();
+        let (done, total) = j.ex.amounts();
+        let (items, single) = (j.ex.items, j.ex.single());
         let problem = j.problem.as_ref().map(|(_, m)| m.clone());
         crate::motion::ensure_read();
         self.hits.clear();
@@ -583,7 +626,7 @@ impl App {
         if let Some(icon) = &self.icon {
             g.draw_bitmap(icon, rect(g.snap(cx - s / 2.0), g.snap(cy - s / 2.0), s, s), 1.0);
         }
-        self.draw_title_text(&g, title, t.text, t.placeholder, 1.0);
+        self.draw_title_text(&g, &title, t.text, t.placeholder, 1.0);
         self.draw_captions(&g, t.text, t.placeholder, t.ink);
 
         let (w, h) = self.size_dip();
@@ -596,14 +639,16 @@ impl App {
             ui::label(&g, m, &g.fonts.body_wrap, rect(x, top, inner, (foot - 12.0 - top).max(0.0)), rgb(t.text), Align::Left);
         } else {
             let row = rect(x, top, inner, name_h());
-            let pct = wide(&format!("{percent}%"));
-            let pw = g.measure_tabular(&wide("100%"), &g.fonts.body_large).ceil() + 2.0;
+            let pct = wide(&if single { String::new() } else { format!("{percent}%") });
+            let pw = if single { 0.0 } else { g.measure_tabular(&wide("100%"), &g.fonts.body_large).ceil() + 2.0 };
             ui::label(&g, &label, &g.fonts.body_large, D2D_RECT_F { right: row.right - pw - 12.0, ..row }, rgb(t.text), Align::Left);
             g.text_tabular(&pct, &g.fonts.body_large, D2D_RECT_F { left: row.right - pw, ..row }, rgb(t.text), Align::Right);
-            let panel = rect(x, g.snap(row.bottom + 10.0), inner, GRAPH_H);
+            let panel = rect(x, g.snap(row.bottom + 10.0), inner, if single { 0.0 } else { GRAPH_H });
             self.hits.add(Hit::ExtractPill, D2D_RECT_F { top: row.top, ..panel });
-            g.fill_round(panel, 8.0, ui::field_fill(t, 0.0));
-            if let Some(j) = self.job.as_ref().filter(|_| frac > 0.0) {
+            if !single {
+                g.fill_round(panel, 8.0, ui::field_fill(t, 0.0));
+            }
+            if let Some(j) = self.job.as_ref().filter(|_| frac > 0.0 && !single) {
                 let line = j.flow.line(D2D_RECT_F { top: panel.top + 12.0 + line_h(), ..panel }, frac);
                 let ink = if paused || stopping { t.label } else { t.accent };
                 if line.len() > 1 {
@@ -611,13 +656,11 @@ impl App {
                         let mut area = line.clone();
                         area.push((panel.left + inner * frac, panel.bottom));
                         area.push((panel.left, panel.bottom));
-                        // What's done is tinted to the panel's top, with a line where the work is.
+                        // What's done is tinted to the panel's top.
                         let at = panel.left + inner * frac;
                         g.fill(D2D_RECT_F { right: at, ..panel }, rgba(ink, 0.10));
                         g.fill_polygon(&area, rgba(ink, 0.22));
                         g.polyline(&line, rgb(ink), 1.5);
-                        let mark = g.snap(at - 1.5).max(panel.left);
-                        g.fill(rect(mark, panel.top, 1.5, GRAPH_H), rgb(ink));
                     });
                 }
             }
@@ -632,24 +675,32 @@ impl App {
                 "Paused"
             } else if total == 0 && !over {
                 "Preparing\u{2026}"
+            } else if single && !over {
+                "Working\u{2026}"
             } else if !running {
                 "Finishing\u{2026}"
             } else {
                 &flow.1
             };
+            let first = if single { D2D_RECT_F { bottom: foot + foot_h(), ..first } } else { first };
             g.text_tabular(&wide(says), &g.fonts.body, first, rgb(t.text), Align::Left);
-            if total > 0 {
-                let size = format!("{} of {}", super::explorer::space_text(done.min(total)), super::explorer::space_text(total));
+            if total > 0 && !single {
+                let size = match items {
+                    Some(what) => format!("{done} of {total} {what}"),
+                    None => format!("{} of {}", super::explorer::space_text(done.min(total)), super::explorer::space_text(total)),
+                };
                 g.text_tabular(&wide(&size), &g.fonts.body, second, rgb(t.label), Align::Left);
             }
-            if running {
+            if running && !single {
                 g.text_tabular(&wide(&flow.0), &g.fonts.body, rect(x + 12.0, panel.top + 6.0, inner - 24.0, line_h()), rgb(t.text), Align::Left);
             }
-            let p = rect(g.snap(right), b.top, BUTTON_H, BUTTON_H);
-            self.hits.add(Hit::JobPause, p);
-            let st = self.state(Hit::JobPause, live);
-            let fg = ui::button_frame(&g, p, ui::Kind::Standard, &st);
-            g.text(&[if paused { 0xE768 } else { 0xE769 }], &g.fonts.body_icons, p, if live { fg } else { rgb(t.placeholder) }, Align::Center);
+            if !single {
+                let p = rect(g.snap(right), b.top, BUTTON_H, BUTTON_H);
+                self.hits.add(Hit::JobPause, p);
+                let st = self.state(Hit::JobPause, live);
+                let fg = ui::button_frame(&g, p, ui::Kind::Standard, &st);
+                g.text(&[if paused { 0xE768 } else { 0xE769 }], &g.fonts.body_icons, p, if live { fg } else { rgb(t.placeholder) }, Align::Center);
+            }
         }
         self.hits.add(Hit::ExtractCancel, b);
         let st = self.state(Hit::ExtractCancel, live);
@@ -693,7 +744,7 @@ mod tests {
     /// A steady speed reads as that from the start, a pause doesn't count, and long work keeps few points.
     #[test]
     fn flow_measures_speed() {
-        let (mut f, mut now, mb) = (Flow::new(), Instant::now(), 1u64 << 20);
+        let (mut f, mut now, mb) = (Flow::new(None, false), Instant::now(), 1u64 << 20);
         let total = 1000 * mb;
         for i in 0..=5000 {
             if i == 2500 {
@@ -712,5 +763,17 @@ mod tests {
         let line = f.line(r, 0.5);
         assert_eq!((line[0].0, line.last().unwrap().0), (10.0, 60.0));
         assert!(line.windows(2).all(|w| w[0].0 <= w[1].0) && line.iter().all(|p| p.1 >= 0.0 && p.1 < 50.0));
+    }
+
+    /// Pictures, done one at a time: the speed goes by the time each took, not by the frames in between.
+    #[test]
+    fn flow_counts_pictures() {
+        let (mut f, start) = (Flow::new(Some("pictures"), false), Instant::now());
+        for i in 0..=400u64 {
+            f.step(start + Duration::from_millis(i * 30), i * 30 / 2500, 40, false);
+        }
+        assert!((f.speed.get() - 0.4).abs() < 0.01, "{}", f.speed.get());
+        assert_eq!((f.speed_says.as_str(), f.left_says.as_str()), ("24 pictures/min", "About 1 minute left"));
+        assert_eq!(f.points.len(), 4);
     }
 }

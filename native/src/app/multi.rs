@@ -39,7 +39,7 @@ static WINDOWS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 static VIEWERS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 /// The batch rename windows and the explorer window each belongs to (app/batchrename.rs).
 static RENAMERS: Mutex<Vec<(isize, isize)>> = Mutex::new(Vec::new());
-/// The zip and unzip windows (app/jobwindow.rs).
+/// The progress windows of file work (app/jobwindow.rs).
 static JOBS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 /// The settings as last saved, for the other windows to take.
 static SAVED: Mutex<Option<Settings>> = Mutex::new(None);
@@ -224,7 +224,7 @@ pub(super) struct NewWindow {
     after: After,
     /// A batch rename window for the explorer window that asked, with the items picked there.
     rename: Option<(HWND, Vec<crate::renamer::Item>)>,
-    /// A zip or unzip's own window (app/jobwindow.rs).
+    /// File work's progress window (app/jobwindow.rs).
     job: Option<super::jobwindow::JobRequest>,
 }
 
@@ -443,7 +443,7 @@ pub(super) fn open(req: Box<NewWindow>, asker: HWND) -> bool {
     false
 }
 
-/// A zip or unzip's window, made hidden: the work starts with it, or under a pill in `asker` if it can't be made.
+/// File work's progress window, made hidden: the work starts with it, or under a pill in `asker` if it can't be made.
 fn open_job(settings: Settings, placement: Placement, job: super::jobwindow::JobRequest, asker: HWND) {
     // (It decodes nothing: one worker.)
     let opening = super::Opening {
@@ -704,7 +704,7 @@ impl App {
     /// right.
     pub(super) fn open_job_window(&mut self, job: super::jobwindow::JobRequest) {
         let base = self.cascade();
-        let (w, h) = super::jobwindow::first_size(base.dpi as f32 / 96.0 * self.settings.ui_scale);
+        let (w, h) = super::jobwindow::first_size(&job.ex, base.dpi as f32 / 96.0 * self.settings.ui_scale);
         let mut r = RECT::default();
         unsafe {
             let _ = GetWindowRect(self.hwnd, &mut r);

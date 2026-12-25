@@ -842,7 +842,7 @@ pub fn prepare(disc: &mut Disc, lib: Option<std::sync::Arc<crate::dvdcss::Librar
 /// title's bytes read, against `t.bytes()`; `cancel` set non-zero stops it. Ok is how many spots couldn't be read and were
 /// left out. A failed or cancelled rip leaves no
 /// file behind.
-pub fn rip(disc: &Disc, t: &Title, out: &Path, mp4: bool, cancel: &std::sync::atomic::AtomicI32, done: &std::sync::atomic::AtomicU64) -> Result<u32, String> {
+pub fn rip(disc: &Disc, t: &Title, out: &Path, mp4: bool, cancel: &std::sync::atomic::AtomicI32, done: &std::sync::atomic::AtomicU64, wait: &dyn Fn()) -> Result<u32, String> {
     if scrambled(disc, t).map_err(|e| e.to_string())? {
         return Err(if disc.css.is_some() { NOT_DECRYPTED } else { PROTECTED }.into());
     }
@@ -859,15 +859,17 @@ pub fn rip(disc: &Disc, t: &Title, out: &Path, mp4: bool, cancel: &std::sync::at
     struct Counted<'a> {
         r: TitleReader,
         done: &'a std::sync::atomic::AtomicU64,
+        wait: &'a dyn Fn(),
     }
     impl Read for Counted<'_> {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            (self.wait)();
             let n = self.r.read(buf)?;
             self.done.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
             Ok(n)
         }
     }
-    let mut reader = Counted { r: TitleReader::new(disc, t).map_err(|e| e.to_string())?, done };
+    let mut reader = Counted { r: TitleReader::new(disc, t).map_err(|e| e.to_string())?, done, wait };
     reader.r.tolerant = true;
     let r = crate::imaging::video::rip(&spec, &mut reader, cancel);
     if r.is_err() {
@@ -958,7 +960,7 @@ mod tests {
         }
         let t = css.titles.iter().max_by_key(|t| t.duration_ms).unwrap();
         let out = unique_path(&std::env::temp_dir(), "looker-css-test", "mkv");
-        let r = rip(&css, t, &out, false, &std::sync::atomic::AtomicI32::new(0), &std::sync::atomic::AtomicU64::new(0));
+        let r = rip(&css, t, &out, false, &std::sync::atomic::AtomicI32::new(0), &std::sync::atomic::AtomicU64::new(0), &|| {});
         println!("{} -> {r:?}", out.display());
         assert!(r.is_ok());
         let _ = std::fs::remove_file(&out);
@@ -977,7 +979,7 @@ mod tests {
             let cancel = std::sync::atomic::AtomicI32::new(0);
             let done = std::sync::atomic::AtomicU64::new(0);
             let t0 = std::time::Instant::now();
-            let r = rip(&d, t, &out, mp4, &cancel, &done);
+            let r = rip(&d, t, &out, mp4, &cancel, &done, &|| {});
             println!("{} -> {r:?} in {:?}, read {} of {}", out.display(), t0.elapsed(), done.into_inner(), t.bytes());
             assert!(r.is_ok());
         }
@@ -997,7 +999,7 @@ mod tests {
         for mp4 in [false, true] {
             let out = unique_path(&std::env::temp_dir(), "looker-damaged-test", if mp4 { "mp4" } else { "mkv" });
             let done = std::sync::atomic::AtomicU64::new(0);
-            let r = rip(&d, t, &out, mp4, &std::sync::atomic::AtomicI32::new(0), &done);
+            let r = rip(&d, t, &out, mp4, &std::sync::atomic::AtomicI32::new(0), &done, &|| {});
             println!("{} -> {r:?}, read {} of {}", out.display(), done.into_inner(), t.bytes());
             assert!((1..=3).contains(&r.unwrap()));
             let info = crate::imaging::video::Decoder::open(&out, std::ptr::null_mut(), false).unwrap().1;
@@ -1009,7 +1011,7 @@ mod tests {
         let e = scrambled(&d, t);
         assert!(e.is_err(), "{e:?}");
         let out = unique_path(&std::env::temp_dir(), "looker-damaged-test", "mkv");
-        let r = rip(&d, t, &out, false, &std::sync::atomic::AtomicI32::new(0), &std::sync::atomic::AtomicU64::new(0));
+        let r = rip(&d, t, &out, false, &std::sync::atomic::AtomicI32::new(0), &std::sync::atomic::AtomicU64::new(0), &|| {});
         assert!(r.is_err() && !out.exists(), "{r:?}");
         BAD.set(Vec::new());
     }

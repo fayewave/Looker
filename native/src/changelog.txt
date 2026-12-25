@@ -1,9 +1,9 @@
-4.0.97.0 2026-12-25
+4.0.98.0 2026-12-25
 - Settings > Appearance has nine new themes. Plum, Ultraviolet, Lagoon and Slate are dark, and Mist, Sage, Lilac, Blossom and Silver are light. All but Silver have their own accent colour.
 - In the Grey theme, the viewer and the Inspector are darker, to match the file list.
 - Settings has a cleaner look, and the themes are in a list that stays open while you try them. Match Windows is now called Sync with Windows theme.
 - Support in Settings > About opens Looker's Issues page on GitHub.
-- Compressing and extracting files show their progress in a separate window, with a graph of the speed, the time left and a Pause button. You can minimise it, and it carries on if you close the window you started from.
+- Compressing, extracting and converting files, ripping a DVD and pasting edits onto photos show their progress in a separate window, with a graph of the speed, the time left and a Pause button. You can minimise it, and it carries on if you close the window you started from.
 - You can undo a delete with Ctrl+Z, which takes the files back out of the Recycle Bin.
 - The messages that pop up have a new look with an icon, and an Undo button after you delete, copy or move files.
 - iPhone photos show their extra HDR brightness on an HDR screen, as HDR photos from Android phones already did.
