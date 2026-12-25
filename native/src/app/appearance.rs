@@ -33,20 +33,10 @@ fn whose(viewer: bool) -> &'static str {
     if viewer { "Viewer windows" } else { "Explorer windows" }
 }
 
-/// Theme `id` as a circle `d` wide in its colour (`ThemeId::swatch`), the black and the white one
-/// ringed. The same in every theme: ringed by how near the popup's colour was, circles gained and lost it as themes were tried.
+/// Theme `id` as a circle `d` wide in its colour (`ThemeId::swatch`). No ring on any.
 fn theme_dot(g: &Gfx, left: f32, mid: f32, d: f32, id: ThemeId) {
-    const RING: f32 = 1.5;
-    const RING_COLOUR: u32 = 0x8A8A8A;
-    let (x, y, r) = (g.snap(left) + d / 2.0, g.snap(mid - d / 2.0) + d / 2.0, d / 2.0);
-    let c = id.swatch();
-    if matches!(id, ThemeId::Black | ThemeId::Light) {
-        // The ring is a disc behind, solid: a see-through line over the circle's soft edge came out uneven.
-        g.fill_circle(x, y, r, rgb(RING_COLOUR));
-        g.fill_circle(x, y, r - RING, rgb(c));
-    } else {
-        g.fill_circle(x, y, r, rgb(c));
-    }
+    let r = d / 2.0;
+    g.fill_circle(g.snap(left) + r, g.snap(mid - r) + r, r, rgb(id.swatch()));
 }
 
 impl App {
