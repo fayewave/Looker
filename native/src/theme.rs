@@ -1081,7 +1081,7 @@ fn picked_of(t: &Theme, hover: u32) -> u32 {
 /// The least contrast of text on anything highlighted (WCAG AA): selected text, picked rows, a button that's on.
 const READS: f32 = 4.5;
 
-pub fn contrast_of(a: u32, b: u32) -> f32 {
+fn contrast_of(a: u32, b: u32) -> f32 {
     let (x, y) = (luminance(a), luminance(b));
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
