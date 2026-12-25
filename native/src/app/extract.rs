@@ -30,6 +30,7 @@ pub(super) struct Extracting {
     /// The archive being read ("photos.zip", "photos.zip (2 of 3)"), or written.
     label: Arc<Mutex<String>>,
     cancel: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
     done: Arc<AtomicU64>,
     total: Arc<AtomicU64>,
     /// It has a window of its own (app/jobwindow.rs): no pill in this one.
@@ -42,6 +43,7 @@ impl Extracting {
             verb,
             label: Arc::new(Mutex::new(label)),
             cancel: Arc::new(AtomicBool::new(false)),
+            pause: Arc::new(AtomicBool::new(false)),
             done: Arc::new(AtomicU64::new(0)),
             total: Arc::new(AtomicU64::new(total)),
             windowed: false,
@@ -69,6 +71,27 @@ impl Extracting {
     pub(super) fn stopping(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
+
+    pub(super) fn paused(&self) -> bool {
+        self.pause.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn set_paused(&self, on: bool) {
+        self.pause.store(on, Ordering::Relaxed);
+    }
+
+    /// The bytes done, and in all (0 until that's known).
+    pub(super) fn bytes(&self) -> (u64, u64) {
+        (self.done.load(Ordering::Relaxed), self.total.load(Ordering::Relaxed))
+    }
+}
+
+/// Holds the work's thread while it's paused; whether to go on after (false: stopped).
+fn go_on(cancel: &AtomicBool, pause: &AtomicBool) -> bool {
+    while pause.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    !cancel.load(Ordering::Relaxed)
 }
 
 /// What a finished extraction did: the folders written into, files, encrypted left out, failed; or why not.
@@ -174,7 +197,7 @@ impl App {
             out
         };
         let ex = Extracting::new("Extracting", jobs.first().map(|(a, _)| file_name(a)).unwrap_or_default(), 0);
-        let (label, cancel, done, total) = (ex.label.clone(), ex.cancel.clone(), ex.done.clone(), ex.total.clone());
+        let (label, cancel, pause, done, total) = (ex.label.clone(), ex.cancel.clone(), ex.pause.clone(), ex.done.clone(), ex.total.clone());
         let run = move || {
             let n = jobs.len();
             let dests: Vec<PathBuf> = jobs.iter().map(|(_, d)| d.clone()).collect();
@@ -201,7 +224,7 @@ impl App {
                 let strip = own_folder(list, &archive::base_name(a));
                 let r = crate::decodehost::archive_extract(a, d, &strip, None, &mut |written, _| {
                     done.store(base + written, Ordering::Relaxed);
-                    !cancel.load(Ordering::Relaxed)
+                    go_on(&cancel, &pause)
                 });
                 base += list.iter().filter(|e| !e.dir).map(|e| e.size.max(0) as u64).sum::<u64>();
                 match r {
@@ -248,11 +271,11 @@ impl App {
         let base = if base.trim().is_empty() { "Archive".to_string() } else { base };
         let dest = compress_target(&dir, &base, kind.ext());
         let ex = Extracting::new("Compressing", file_name(&dest), 0);
-        let (cancel, done, total) = (ex.cancel.clone(), ex.done.clone(), ex.total.clone());
+        let (cancel, pause, done, total) = (ex.cancel.clone(), ex.pause.clone(), ex.done.clone(), ex.total.clone());
         let run = move || {
             let r = arc::create(&dest, &paths, kind, &mut |t| total.store(t, Ordering::Relaxed), &mut |n, _| {
                 done.store(n, Ordering::Relaxed);
-                !cancel.load(Ordering::Relaxed)
+                go_on(&cancel, &pause)
             });
             Done::Compressed { dest, result: r }
         };
@@ -402,6 +425,22 @@ mod tests {
 
     fn extracted(result: Result<(usize, usize, usize), String>) -> Done {
         Done::Extracted(ExtractResult { dests: vec![PathBuf::from("C:\\a\\photos")], result })
+    }
+
+    /// Paused work waits, and a cancel ends the wait.
+    #[test]
+    fn pause_waits() {
+        let ex = Extracting::new("Compressing", "a.zip".into(), 0);
+        assert!(go_on(&ex.cancel, &ex.pause));
+        for stop in [false, true] {
+            ex.set_paused(true);
+            let (cancel, pause) = (ex.cancel.clone(), ex.pause.clone());
+            let t = std::thread::spawn(move || go_on(&cancel, &pause));
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            assert!(!t.is_finished());
+            if stop { ex.stop() } else { ex.set_paused(false) }
+            assert_eq!(t.join().unwrap(), !stop);
+        }
     }
 
     /// The work's window stays open for what failed or was left out, and closes for the rest.

@@ -788,6 +788,7 @@ impl App {
                 }
                 i
             }
+            Hit::JobPause => Info::button(if self.job_paused() { "Resume" } else { "Pause" }),
             Hit::RipPill | Hit::ExtractPill | Hit::PastePill => Info { invoke: false, ..Info::new(UIA_ProgressBarControlTypeId, inside()) },
         })
     }

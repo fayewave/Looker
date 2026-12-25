@@ -41,7 +41,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, PAGE_READWRITE, UnmapViewOfFile};
-use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcess, SetEvent, TerminateProcess, WaitForSingleObject};
+use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcess, INFINITE, ResetEvent, SetEvent, TerminateProcess, WaitForSingleObject};
 use windows::core::PCWSTR;
 
 use crate::colour::{Output, Space};
@@ -223,6 +223,12 @@ impl Cancel {
             let _ = SetEvent(HANDLE(self.event as _));
         }
     }
+
+    fn reset(&self) {
+        unsafe {
+            let _ = ResetEvent(HANDLE(self.event as _));
+        }
+    }
 }
 
 impl Drop for Cancel {
@@ -367,7 +373,18 @@ fn run<T>(
     for _ in 0..2 {
         let Some(mut host) = checkout(set) else { return Err(Fail::NoHost) };
         let cancel = if cancellable { Cancel::new(&host.child) } else { None };
-        let frame = request(req, cancel.as_ref().map_or(0, |c| c.remote), fields);
+        // Set while an extraction may go on. Its host would write on for as long as the pipe takes its progress
+        // (hundreds of MB), so it waits for this after each frame.
+        let go = if req == wire::ARC_EXTRACT { Cancel::new(&host.child) } else { None };
+        if let Some(g) = &go {
+            g.set();
+        }
+        let frame = request(req, cancel.as_ref().map_or(0, |c| c.remote), &|w| {
+            fields(w);
+            if req == wire::ARC_EXTRACT {
+                w.u64(go.as_ref().map_or(0, |g| g.remote));
+            }
+        });
         if wire::write_frame(&mut host.stdin, &frame).is_err() {
             discard(set, host);
             continue;
@@ -383,9 +400,19 @@ fn run<T>(
                 Some(1) => {
                     busy_touch(id);
                     // (An empty one only says it's still going: `Beat`.)
-                    if answer.len() > 1 && !progress(&answer[1..]) {
-                        if let Some(c) = &cancel {
+                    if answer.len() > 1 {
+                        // (It can take its time over it, as paused work does: the host, waiting to be read, isn't hung.)
+                        busy_hold(id, true);
+                        if let Some(g) = &go {
+                            g.reset();
+                        }
+                        let go_on = progress(&answer[1..]);
+                        busy_hold(id, false);
+                        if let Some(c) = cancel.as_ref().filter(|_| !go_on) {
                             c.set();
+                        }
+                        if let Some(g) = &go {
+                            g.set();
                         }
                     }
                 }
@@ -898,6 +925,8 @@ struct Busy {
     id: u64,
     process: isize,
     heard: Instant,
+    /// Looker isn't reading from it just now: silence means nothing.
+    held: bool,
     killed: bool,
 }
 
@@ -906,13 +935,21 @@ static BUSY: Mutex<Vec<Busy>> = Mutex::new(Vec::new());
 fn busy_start(child: &Child) -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    BUSY.lock().unwrap().push(Busy { id, process: child.as_raw_handle() as isize, heard: Instant::now(), killed: false });
+    BUSY.lock().unwrap().push(Busy { id, process: child.as_raw_handle() as isize, heard: Instant::now(), held: false, killed: false });
     id
 }
 
 /// It said something (a progress frame): the hang clock starts again.
 fn busy_touch(id: u64) {
     if let Some(b) = BUSY.lock().unwrap().iter_mut().find(|b| b.id == id) {
+        b.heard = Instant::now();
+    }
+}
+
+/// Stops the hang clock, or starts it again.
+fn busy_hold(id: u64, held: bool) {
+    if let Some(b) = BUSY.lock().unwrap().iter_mut().find(|b| b.id == id) {
+        b.held = held;
         b.heard = Instant::now();
     }
 }
@@ -929,7 +966,7 @@ fn busy_end(id: u64) -> bool {
 fn watchdog() {
     loop {
         std::thread::sleep(Duration::from_millis(500));
-        for b in BUSY.lock().unwrap().iter_mut().filter(|b| !b.killed && b.heard.elapsed() > HUNG) {
+        for b in BUSY.lock().unwrap().iter_mut().filter(|b| !b.killed && !b.held && b.heard.elapsed() > HUNG) {
             b.killed = true;
             unsafe {
                 let _ = TerminateProcess(HANDLE(b.process as _), 1);
@@ -1162,11 +1199,15 @@ fn run_job(kind: u8, r: &mut wire::R, w: &mut wire::W, wic: Option<&windows::Win
             } else {
                 None
             };
+            let Some(go) = r.u64() else { return false };
             let mut progress = |n: u64, name: &str| {
                 send_progress(|p| {
                     p.u64(n);
                     p.str(name);
                 });
+                if go != 0 {
+                    unsafe { WaitForSingleObject(HANDLE(go as _), INFINITE) };
+                }
                 !cancelled()
             };
             let all = |_: &Entry| true;
@@ -1174,6 +1215,11 @@ fn run_job(kind: u8, r: &mut wire::R, w: &mut wire::W, wic: Option<&windows::Win
                 Some(p) => crate::imaging::archive::extract(&path, &dest, &strip, &|e: &Entry| picked(p, e), &mut progress),
                 None => crate::imaging::archive::extract(&path, &dest, &strip, &all, &mut progress),
             };
+            if go != 0 {
+                unsafe {
+                    let _ = CloseHandle(HANDLE(go as _));
+                }
+            }
             w.extracted(&res);
         }
         wire::ARC_ADD => {

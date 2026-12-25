@@ -628,6 +628,8 @@ enum Hit {
     /// An extraction's (app/extract.rs).
     ExtractPill,
     ExtractCancel,
+    /// Pause and Resume in its window (app/jobwindow.rs).
+    JobPause,
     /// Edits being pasted onto photos (app/batchedit.rs).
     PastePill,
     PasteCancel,

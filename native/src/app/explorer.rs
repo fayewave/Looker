@@ -7021,7 +7021,7 @@ impl App {
 /// under it; rows not in `order` follow in their own order; hints (not places) stay last.
 /// A section's heading as the toast names it.
 /// A drive's size for its tooltip, as Explorer words it: "412 GB", "8.5 GB", "1.82 TB" (three figures at most).
-fn space_text(b: u64) -> String {
+pub(super) fn space_text(b: u64) -> String {
     const UNITS: [&str; 5] = ["bytes", "KB", "MB", "GB", "TB"];
     let mut v = b as f64;
     let mut u = 0;
