@@ -157,6 +157,8 @@ impl App {
         let (w, _) = self.size_dip();
         let i = match c {
             Caption::Close => 1.0,
+            // (A zip or unzip's window has one size: no maximize button.)
+            Caption::Min if self.job.is_some() => 2.0,
             Caption::Max => 2.0,
             Caption::Min => 3.0,
         };
@@ -820,6 +822,11 @@ impl App {
             self.render_rename(g);
             return;
         }
+        // A zip or unzip's window too (app/jobwindow.rs).
+        if self.job.is_some() {
+            self.render_job(g);
+            return;
+        }
         crate::motion::ensure_read();
         self.advance_panes();
         self.step_auto_sides();
@@ -1290,6 +1297,9 @@ impl App {
             (Caption::Max, if self.maximized { 0xE923 } else { 0xE922 }),
             (Caption::Close, 0xE8BB),
         ] {
+            if c == Caption::Max && self.job.is_some() {
+                continue;
+            }
             let r = self.caption_rect(c);
             let k = self.fades.hover(Hit::Caption(c), self.cap_hover == Some(c));
             let pressed = self.cap_pressed == Some(c) && self.cap_hover == Some(c);

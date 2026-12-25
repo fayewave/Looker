@@ -345,6 +345,12 @@ impl App {
             if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) {
                 keys::eat_char(false);
             }
+            // A zip or unzip's window (jobwindow.rs).
+            if self.job.is_some() {
+                if let Some(r) = self.job_message(msg, wp, lp) {
+                    return Some(r);
+                }
+            }
             // A keybind being set in Settings takes the next key, whatever it is (keybinds.rs).
             if let Some(r) = self.keybind_message(msg, wp, lp) {
                 return Some(r);
@@ -2494,8 +2500,10 @@ impl App {
                     self.rename_window_closing();
                     None
                 }
+                // A zip or unzip's window, its work over (`job_message`).
+                WM_CLOSE if self.job.is_some() => None,
                 // Closed already, and hidden until the file work is done.
-                WM_CLOSE if self.leaving => crate::fileops::working().then_some(LRESULT(0)),
+                WM_CLOSE if self.leaving => multi::work_left().then_some(LRESULT(0)),
                 WM_CLOSE => {
                     if self.ask_info_close() {
                         return Some(LRESULT(0));

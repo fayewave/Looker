@@ -322,6 +322,9 @@ impl App {
 
     /// The hit the keyboard is on.
     fn a11y_focus(&self) -> Option<Hit> {
+        if self.job.is_some() {
+            return Some(Hit::ExtractCancel);
+        }
         if let Some(e) = &self.edit {
             if self.dialog.is_none() && self.menu.is_none() {
                 return Some(e.focus.unwrap_or(Hit::Viewport));

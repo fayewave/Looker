@@ -132,7 +132,7 @@ impl App {
         let stopping = p.cancel.load(Ordering::Relaxed);
         let text = if stopping { "Stopping\u{2026}".to_string() } else { format!("Pasting edits \u{00B7} {} of {}", (done + 1).min(p.total), p.total) };
         // Above an extraction's pill when there is one.
-        let bottom = self.pill_stack_bottom() - if self.extracting.is_some() { super::rip::PILL_H + 8.0 } else { 0.0 };
+        let bottom = self.pill_stack_bottom() - if self.extracting.as_ref().is_some_and(|x| !x.windowed) { super::rip::PILL_H + 8.0 } else { 0.0 };
         self.draw_progress_pill(g, bottom, &text, frac, Hit::PastePill, Hit::PasteCancel, stopping);
     }
 }

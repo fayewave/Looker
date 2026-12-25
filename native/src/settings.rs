@@ -1697,6 +1697,10 @@ pub fn from_legacy(get: impl Fn(&str) -> Option<Legacy>) -> Settings {
 }
 
 pub fn save(s: &Settings) {
+    // A zip or unzip's window has nothing of its own to save.
+    if crate::app::multi::saving_from_job() {
+        return;
+    }
     let t0 = std::time::Instant::now();
     // Each kind of window writes only its own placement and panels (`ViewerSide`).
     let last = last_saved();
