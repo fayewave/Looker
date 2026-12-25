@@ -611,8 +611,13 @@ impl App {
                         let mut area = line.clone();
                         area.push((panel.left + inner * frac, panel.bottom));
                         area.push((panel.left, panel.bottom));
+                        // What's done is tinted to the panel's top, with a line where the work is.
+                        let at = panel.left + inner * frac;
+                        g.fill(D2D_RECT_F { right: at, ..panel }, rgba(ink, 0.10));
                         g.fill_polygon(&area, rgba(ink, 0.22));
                         g.polyline(&line, rgb(ink), 1.5);
+                        let mark = g.snap(at - 1.5).max(panel.left);
+                        g.fill(rect(mark, panel.top, 1.5, GRAPH_H), rgb(ink));
                     });
                 }
             }
