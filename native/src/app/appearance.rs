@@ -39,7 +39,7 @@ fn theme_dot(g: &Gfx, left: f32, mid: f32, d: f32, id: ThemeId) {
     let t = theme::raised();
     let (x, y, r) = (g.snap(left) + d / 2.0, g.snap(mid - d / 2.0) + d / 2.0, d / 2.0);
     let c = id.swatch();
-    if theme::contrast_of(c, t.popup) < 1.4 {
+    if theme::contrast_of(c, t.popup) < 1.3 {
         // The ring is a disc behind, solid: a see-through line over the circle's soft edge came out uneven.
         g.fill_circle(x, y, r, rgb(theme::mix_u32(t.popup, t.ink, 0.4)));
         g.fill_circle(x, y, r - RING, rgb(c));
@@ -108,7 +108,7 @@ impl App {
         let picked = self.themes_picked(viewer);
         let names: Vec<f32> = picked.iter().map(|id| g.measure(&wide(id.label()), &g.fonts.body).ceil() + 1.0).collect();
         let w = 10.0 + names.iter().map(|n| DOT + NAME_GAP + n).sum::<f32>() + PICK_GAP * (names.len() - 1) as f32 + 28.0;
-        rows.keys("theme dark light midnight grey gray darkroom paper plum ultraviolet lagoon slate mist sage lilac blossom purple violet blue teal green pink colours colors");
+        rows.keys("theme dark light midnight grey gray silver darkroom paper plum ultraviolet lagoon slate mist sage lilac blossom purple violet blue teal green pink colours colors");
         // A search has no group's name beside it.
         let label = if rows.searching() { format!("{}' theme", whose(viewer)) } else { whose(viewer).to_string() };
         let r = rows.row_room(g, &label, "", w + REVERT_ROOM + 12.0, 0.0);

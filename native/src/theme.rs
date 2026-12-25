@@ -41,23 +41,27 @@ pub enum ThemeId {
     Sage,
     Lilac,
     Blossom,
+    /// Light grey, Darkroom's light partner.
+    Silver,
 }
 
 /// How many themes there are (the tables' width).
-const COUNT: usize = 14;
+const COUNT: usize = 15;
 
 impl ThemeId {
     /// Every theme, in `ThemeId` order.
     pub const ALL: [ThemeId; COUNT] = [
         ThemeId::Black, ThemeId::Dark, ThemeId::Light, ThemeId::Paper, ThemeId::Darkroom, ThemeId::Midnight,
         ThemeId::Plum, ThemeId::Ultraviolet, ThemeId::Lagoon, ThemeId::Slate, ThemeId::Mist, ThemeId::Sage, ThemeId::Lilac, ThemeId::Blossom,
+        ThemeId::Silver,
     ];
     /// The ones Settings offers, the dark ones first (at most 16: `Hit::ThemeChip` keeps the place in 4 bits): no Dark grey since
     /// 2026-11-17 (Black is the dark theme). Dark stays in `ALL` and the tables, which its place indexes; a
-    /// setting of it reads as Black (`parse`).
-    pub const PICKER: [ThemeId; 13] = [
-        ThemeId::Black, ThemeId::Midnight, ThemeId::Darkroom, ThemeId::Plum, ThemeId::Ultraviolet, ThemeId::Lagoon, ThemeId::Slate,
-        ThemeId::Paper, ThemeId::Light, ThemeId::Mist, ThemeId::Sage, ThemeId::Lilac, ThemeId::Blossom,
+    /// setting of it reads as Black (`parse`). The light ones are in their dark partners' order, so each pair shares a row of
+    /// the list; Midnight and Paper are the two with no match.
+    pub const PICKER: [ThemeId; 14] = [
+        ThemeId::Black, ThemeId::Darkroom, ThemeId::Slate, ThemeId::Lagoon, ThemeId::Ultraviolet, ThemeId::Plum, ThemeId::Midnight,
+        ThemeId::Light, ThemeId::Silver, ThemeId::Mist, ThemeId::Sage, ThemeId::Lilac, ThemeId::Blossom, ThemeId::Paper,
     ];
 
     pub fn name(self) -> &'static str {
@@ -76,6 +80,7 @@ impl ThemeId {
             ThemeId::Sage => "Sage",
             ThemeId::Lilac => "Lilac",
             ThemeId::Blossom => "Blossom",
+            ThemeId::Silver => "Silver",
         }
     }
 
@@ -132,6 +137,7 @@ impl ThemeId {
             ThemeId::Sage => 0x9CCB93,
             ThemeId::Lilac => 0xC3A2F0,
             ThemeId::Blossom => 0xF59ABB,
+            ThemeId::Silver => 0xA6A6A6,
         }
     }
 
@@ -732,6 +738,37 @@ pub const BLOSSOM: Theme = Theme {
 };
 pub const BLOSSOM_RAISED: Theme = Theme { divider: 0xE5D1D8, track: 0xDBC8CE, field: 0xF0E8EB, ..BLOSSOM };
 
+/// Light grey all through: Grey's light partner, well under Light's near white.
+pub const SILVER: Theme = Theme {
+    dark: false,
+    ink: 0x000000,
+    sidebar: 0xDADADA,
+    content: 0xE2E2E2,
+    stripe: 0xCFCFCF,
+    divider: 0xC2C2C2,
+    track: 0xBABABA,
+    text: 0x1C1C1C,
+    label: 0x484848,
+    placeholder: 0x565656,
+    icon: 0x505050,
+    accent: 0xD21E1E,
+    on_accent: 0xFFFFFF,
+    accent_fill: 0xE3B5B5,
+    hover_fill: 0xCBCBCB,
+    row_select: 0xC2C2C2,
+    warn: 0x9A4F00,
+    signal: 0xD21E1E,
+    close_hover: 0xC42B1C,
+    popup: 0xEFEFEF,
+    field: 0xEDEDED,
+    button: 0xD3D3D3,
+    selected: 0xE3B5B5,
+    checker: [0xD9D9D9, 0xDEDEDE],
+    bar: 0xDADADA,
+    pane: 0xE6E6E6,
+};
+pub const SILVER_RAISED: Theme = Theme { divider: 0xCFCFCF, track: 0xC3C3C3, field: 0xE1E1E1, button: 0xDCDCDC, ..SILVER };
+
 
 // --- Accents (VEIL's screenshot app's, worked out Looker's way) -------------------------------------------------------------
 
@@ -878,10 +915,10 @@ fn custom_themes(c: u32) -> &'static [[Theme; COUNT]; 4] {
 /// Every theme, plain, raised and over Acrylic (`glass_variant`), in `ThemeId` order, in `h`.
 fn build(a: Accent, h: &Hue) -> [[Theme; COUNT]; 4] {
     let bases = [
-        [BLACK, DARK, LIGHT, PAPER, DARKROOM, MIDNIGHT, PLUM, ULTRAVIOLET, LAGOON, SLATE, MIST, SAGE, LILAC, BLOSSOM],
+        [BLACK, DARK, LIGHT, PAPER, DARKROOM, MIDNIGHT, PLUM, ULTRAVIOLET, LAGOON, SLATE, MIST, SAGE, LILAC, BLOSSOM, SILVER],
         [
             BLACK_RAISED, DARK_RAISED, LIGHT_RAISED, PAPER_RAISED, DARKROOM_RAISED, MIDNIGHT_RAISED,
-            PLUM_RAISED, ULTRAVIOLET_RAISED, LAGOON_RAISED, SLATE_RAISED, MIST_RAISED, SAGE_RAISED, LILAC_RAISED, BLOSSOM_RAISED,
+            PLUM_RAISED, ULTRAVIOLET_RAISED, LAGOON_RAISED, SLATE_RAISED, MIST_RAISED, SAGE_RAISED, LILAC_RAISED, BLOSSOM_RAISED, SILVER_RAISED,
         ],
     ];
     let [plain, raised]: [[Theme; COUNT]; 2] = bases.map(|row| {
@@ -890,7 +927,10 @@ fn build(a: Accent, h: &Hue) -> [[Theme; COUNT]; 4] {
             // A tinted theme has its own accent where the others have Blue, the only one Looker offers.
             let own = if a == Accent::Blue { id.own_hue() } else { None };
             let mut t = derive(&row[i], id, a, own.as_ref().unwrap_or(h));
-            tint_neutrals(&mut t);
+            // Silver stays neutral: as light as it is, the lean to Blue read as lavender.
+            if id != ThemeId::Silver {
+                tint_neutrals(&mut t);
+            }
             t
         })
     });

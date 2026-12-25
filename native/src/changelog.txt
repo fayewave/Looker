@@ -1,5 +1,5 @@
-4.0.91.0 2026-12-25
-- Settings > Appearance has eight new themes, each with its own accent colour: Plum, Ultraviolet, Lagoon and Slate are dark, and Mist, Sage, Lilac and Blossom are light.
+4.0.92.0 2026-12-25
+- Settings > Appearance has nine new themes. Plum, Ultraviolet, Lagoon and Slate are dark, and Mist, Sage, Lilac, Blossom and Silver are light. All but Silver have their own accent colour.
 - In the Grey theme, the viewer and the Inspector are darker, to match the file list.
 - Settings has a cleaner look, and the themes are in a list that stays open while you try them. Match Windows is now called Sync with Windows theme.
 - Support in Settings > About opens Looker's Issues page on GitHub.
