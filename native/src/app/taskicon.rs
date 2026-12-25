@@ -1,5 +1,5 @@
 //! An explorer window's icon follows the place showing, as File Explorer's does on the taskbar and in Alt+Tab:
-//!  a folder's or drive's own icon (Downloads' arrow, a cloud folder's logo), This PC's, the
+//! a folder's or drive's own icon (Downloads' arrow, a cloud folder's logo), This PC's, the
 //! Recycle Bin's; anywhere else (a collection, a search) and in Looker View windows, Looker's own. The pixels come
 //! from `shell_icons` (looked up in the icon host, so other apps' icon handlers never load in Looker), made into
 //! icons here once both sizes are in.

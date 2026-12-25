@@ -535,7 +535,7 @@ impl App {
     }
 }
 
-/// The preview's two photos (2026-11-22, their own: a valley under a stormy sky, surf on a rocky coast), 16:9,
+/// The preview's two photos (2026-11-22: a valley under a stormy sky, surf on a rocky coast), 16:9,
 /// decoded once on a thread when the page first opens; drawn by the page from bitmaps it keeps (`Scenes`).
 static SCENE_PIXELS: OnceLock<std::sync::Mutex<[Option<crate::imaging::Decoded>; 2]>> = OnceLock::new();
 

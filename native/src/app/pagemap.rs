@@ -175,7 +175,7 @@ impl App {
             let own = self.page_map.bmps.get(&i).cloned();
             match own.clone().or_else(|| e.page_bitmap(i)).or_else(|| self.viewer.page_stand_in(&e.key.path, e.key.stamp, i)) {
                 // Photo-layer bitmaps (linear FP16 under scRGB) on the UI layer: brought down to SDR white first,
-                // or the pages glare (2026-12-18, on their HDR monitor).
+                // or the pages glare (2026-12-18, on an HDR monitor).
                 Some(b) => g.draw_photo_ui(&b, tr, true),
                 None => g.fill(tr, rgb(0xFFFFFF)),
             }

@@ -1,4 +1,4 @@
-//! Subtitles over the video . subs.rs finds the tracks (the video's own streams, sidecar files
+//! Subtitles over the video. subs.rs finds the tracks (the video's own streams, sidecar files
 //! beside it) and reads the one chosen on a thread of its own; this draws what shows at the picture on screen,
 //! minus the delay, in the UI layer (8-bit, SDR white under HDR), placed and scaled with the video's rect on
 //! screen (zoom, pan, fit):

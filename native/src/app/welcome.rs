@@ -1,4 +1,5 @@
-//! The welcome: full-window pages over everything, shown once. the author designed the pages on 2026-12-22 : one of their three photos behind each page, crossfading and slowly settling, under a dark
+//! The welcome: full-window pages over everything, shown once (2026-12-22):
+//! one of three photos behind each page, crossfading and slowly settling, under a dark
 //! scrim; Looker's Black theme in its Blue accent whatever the theme is; the pages slide up and fade, their parts
 //! rising in one after another on the ease-out curve. The Looker windows on them are drawn (welcomemock.rs). It fills
 //! the Looker window, not the screen, with Windows' buttons and a draggable title row of its own
@@ -44,7 +45,7 @@ pub(crate) const AGAIN: u8 = 4;
 const NEW_PANES: u8 = 8;
 
 /// A new user's first explorer window has two panes side by side, This PC on the left and Pictures on the right.
-///  Never over tabs someone already has. True when it set them.
+/// Never over tabs someone already has. True when it set them.
 pub(crate) fn first_panes(s: &mut Settings) -> bool {
     if !panes_due(s) {
         return false;

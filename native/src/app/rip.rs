@@ -1,4 +1,4 @@
-//! Rip DVD , VLC's Convert/Save for a disc: the explorer's menu on a DVD drive or a folder
+//! Rip DVD, VLC's Convert/Save for a disc: the explorer's menu on a DVD drive or a folder
 //! holding VIDEO_TS offers it. The disc is read on a file-op thread (`dvd::open`, then `dvd::prepare`: a
 //! copy-protected disc in a drive is decrypted through a libdvdcss the user added, `dvdcss.rs`; with none added a
 //! dialog offers to choose the file, then reads the disc again), then a dialog picks the title, the format (MKV with every track copied,

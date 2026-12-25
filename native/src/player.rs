@@ -2714,7 +2714,7 @@ mod tests {
         assert!(prev > 300_000 && prev < 700_000, "forwards at {prev}");
     }
 
-    /// The files the tests below play (LOOKER_TEST_VIDEOS=<folder>), made with ffmpeg: see notes/code-review.md.
+    /// The files the tests below play (LOOKER_TEST_VIDEOS=<folder>), made with ffmpeg.
     fn test_video(name: &str) -> std::path::PathBuf {
         std::path::PathBuf::from(std::env::var("LOOKER_TEST_VIDEOS").expect("set LOOKER_TEST_VIDEOS")).join(name)
     }

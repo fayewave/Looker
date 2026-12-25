@@ -2,6 +2,7 @@
 name = "looker-shell"
 version = "1.0.0"
 edition = "2024"
+license = "GPL-3.0-only"
 description = "\"Open in Looker\" in File Explorer's right-click menu"
 
 # On its own: Looker's crate doesn't build it (scripts/NativeLayout.ps1 does).

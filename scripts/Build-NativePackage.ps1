@@ -9,7 +9,7 @@
     then either wraps it as .msixupload for the Store (which signs it) or signs it with signtool for sideloading
     (-Thumbprint from New-SigningCert.ps1, or -PfxPath/-PfxPassword; install with Install-Package.ps1), or with
     Azure Trusted Signing (-TrustedSigning metadata.json, plus -Publisher: the certificate's subject), which every
-    PC trusts: the GitHub release (Publish-GitHubRelease.ps1).
+    PC trusts: the GitHub release.
 
 .EXAMPLE
     pwsh scripts/Build-NativePackage.ps1 -Store
@@ -58,7 +58,7 @@ $msix = Join-Path $packageDir "Looker_${version}_$Platform.msix"
 # under artifacts/symbols to read crash dumps with, and sent to the Store inside the .msixupload (below).
 $symbols = @()
 if (-not $Fast) {
-    $built = Join-Path $env:LOCALAPPDATA 'Looker\native-target\release'
+    $built = Join-Path $(if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'native\target' }) 'release'
     $symbols = 'looker.pdb', 'looker_folder.pdb' | ForEach-Object { Join-Path $built $_ }
     foreach ($pdb in $symbols) { if (-not (Test-Path $pdb)) { throw "$pdb missing: the release build made no PDB." } }
     $keep = Join-Path $OutDir "symbols\$version"

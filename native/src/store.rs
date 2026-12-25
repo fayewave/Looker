@@ -93,7 +93,7 @@ pub fn check_updates(hwnd: HWND) {
 
 /// The Store's publisher: every other one is the GitHub release (signed with Trusted Signing).
 const STORE_PUBLISHER: &str = "CN=75645224-1CB5-47AA-A845-256EA45E9908";
-/// Where the GitHub release's `.appinstaller` always is (Publish-GitHubRelease.ps1).
+/// Where the GitHub release's `.appinstaller` always is.
 const GITHUB_APPINSTALLER: &str = "https://github.com/fayewave/Looker/releases/latest/download/Looker.appinstaller";
 
 /// The GitHub release: the `.appinstaller` it updates from, when this copy is one (asked once: WinRT calls).

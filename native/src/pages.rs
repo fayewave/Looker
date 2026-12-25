@@ -1,5 +1,5 @@
 //! Multi-page documents (PDF, Word, PowerPoint), the C# `PdfLayout` / `PdfPageSet` pair: the pages laid out as one column, top
-//! to bottom (side by side until 2026-11-30, the author: scroll down through a document as in a PDF reader), and a thread
+//! to bottom (side by side until 2026-11-30: scroll down through a document as in a PDF reader), and a thread
 //! that renders the pages the viewport draws, one at a time.
 //!
 //! The strip is the "image" the zoom works on and one page is its focus (see `View::set_focus`). Only pages

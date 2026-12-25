@@ -7,7 +7,7 @@
 //! picture of where the pointer is above it, from a second decoder: `player::Preview`), volume, and a Settings menu of speed and loop.
 //! It fades once the pointer has been still for a moment while the video plays, and stays while it's paused.
 //!
-//! Keys (agreed with the author): Space, or a click on the video, plays/pauses (a click flashes a
+//! Keys: Space, or a click on the video, plays/pauses (a click flashes a
 //! play or pause in the middle); a double-click undoes the click and resets the zoom when zoomed or panned, else
 //! goes in or out of fullscreen; K pauses; L plays, then 2x, 4x; J slows back down, then plays
 //! backwards (2x, 4x again; L slows that, then plays forwards); `,` / `.` step a picture; Shift+Left/Right jump 5 s (Left/Right alone go to the previous/next file); M mutes; Up/Down (when the explorer isn't shown) and
@@ -236,7 +236,7 @@ pub(super) fn wait_vblank(hwnd: HWND) -> bool {
 /// When the frame being drawn now reaches the screen (the next vblank of the monitor the window is on), the
 /// refresh period there, and where the vblank's timing came from. The period is that monitor's; the phase is the
 /// swap chain's last vblank, else DWM's when DWM runs at this monitor's rate (DWM's timing is the primary
-/// monitor's: the author's is 360 Hz, the second one 165 Hz).
+/// monitor's: one can be 360 Hz, the next 165 Hz).
 fn next_vblank(g: &Gfx, hwnd: HWND) -> (Instant, Duration, &'static str) {
     use windows::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
     use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};

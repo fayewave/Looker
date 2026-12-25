@@ -3,7 +3,7 @@
 // brand/mockups/file-icons-kinds.html (picked 2026-11-10). scripts/New-FileIcons.ps1 renders every extension at
 // every target size through render.html and writes the manifest's file type associations.
 
-// Looker's blue, theme::BLUE (2026-11-16, their "vibrant blue & white" logo concept a step lighter: #0006F0
+// Looker's blue, theme::BLUE (2026-11-16, the "vibrant blue & white" logo concept a step lighter: #0006F0
 // was hard to read on dark backgrounds), with white ink. Sky
 // (#A5C3E8, navy ink) for a day before; Looker's red before that (#F52524, #B81716, #8C100F, #FF6B5E).
 const ACCENT = "#2B44FF", DARK = "#1F33C4", DEEP = "#172694", LIGHT = "#7486FF", INK = "#fff", SHINE = "#A9B5FF";

@@ -21,7 +21,7 @@
 
     vcpkg itself lives in %LOCALAPPDATA%\Looker\vcpkg (cloned and bootstrapped on first run). NativeLayout.ps1
     copies the result into the package's codecs\ folder; this script also copies it next to the dev build
-    (native-target\release\codecs) so unpackaged runs find it. The first build takes a while (~30-60 min).
+    (native\target\release\codecs) so unpackaged runs find it. The first build takes a while (~30-60 min).
 
 .EXAMPLE
     pwsh scripts/Build-Codecs.ps1
@@ -60,8 +60,8 @@ if ($LASTEXITCODE -ne 0) { throw "vcpkg install libavif failed ($LASTEXITCODE)" 
 & (Join-Path $Vcpkg 'vcpkg.exe') remove "looker-video:$triplet" "ffmpeg:$triplet" "libass:$triplet" --x-install-root $installRoot --overlay-ports (Join-Path $codecs 'ports') --overlay-triplets (Join-Path $codecs 'triplets') | Out-Null
 # FreeType and HarfBuzz named with [core]: classic mode would otherwise build their default features (zlib, PNG,
 # brotli, bzip2 beside FreeType) whatever libass asks for.
-# HarfBuzz first, with its build folders where they really are: through a junction (%LOCALAPPDATA%\Looker is one, to
-# F:) meson sees its sources on F: and its build folder on C:, and HarfBuzz's gen-harfbuzzcc.py fails ("path is on
+# HarfBuzz first, with its build folders where they really are: if %LOCALAPPDATA%\Looker is a junction to another
+# drive, meson sees its sources on one drive and its build folder on the other, and HarfBuzz's gen-harfbuzzcc.py fails ("path is on
 # mount 'C:', start on mount 'F:"). FFmpeg's configure can't take the real path's space, so only HarfBuzz goes there.
 function Get-RealPath([string]$path) {
     $full = [IO.Path]::GetFullPath($path)
@@ -157,7 +157,7 @@ foreach ($port in 'libheif', 'libde265', 'dav1d', 'libavif', 'ffmpeg', 'libass',
     if (Test-Path $c) { Copy-Item $c (Join-Path $OutDir "licenses\$port.txt") }
 }
 # MIDI's instruments: GeneralUser GS (S. Christian Collins; free to ship in software, LICENSE.txt), pinned to a
-# commit and checked, kept outside Dropbox (32 MB) and downloaded once.
+# commit and checked (32 MB), downloaded once.
 $sfDir = Join-Path $env:LOCALAPPDATA 'Looker\soundfont'
 $sfRef = '684543d5e5efaef08d02be50dcda8d552478fa60'
 $sfFiles = @{
@@ -181,7 +181,7 @@ foreach ($port in 'libraw', 'lcms', 'jasper', 'zlib') {
 # PDFium (PDF text, for selecting and copying), prebuilt and pinned: Get-Pdfium.ps1.
 & (Join-Path $PSScriptRoot 'Get-Pdfium.ps1') -OutDir $OutDir | Out-Null
 
-$dev = Join-Path $env:LOCALAPPDATA 'Looker\native-target\release\codecs'
+$dev = Join-Path $(if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'native\target' }) 'release\codecs'
 if (Test-Path (Split-Path $dev)) {
     if (Test-Path $dev) { Remove-Item $dev -Recurse -Force }
     Copy-Item $OutDir $dev -Recurse

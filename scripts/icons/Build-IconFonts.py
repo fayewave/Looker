@@ -10,7 +10,7 @@ the line, both in DIPs).
         [--from <lucide-react folder>] [--check] [--sheet out.png]
 
 --from copies the drawings icons.tsv names out of the lucide-react package into lucide.json first (needed for a name
-not used before; node_modules\\lucide-react has it). --check compares every glyph
+not used before; npm's lucide-react has it). --check compares every glyph
 with another renderer's drawing of the SVG; --sheet draws every icon at every size.
 """
 import argparse
@@ -37,7 +37,7 @@ HERE = Path(__file__).resolve().parent
 NATIVE = HERE.parent.parent / "native"
 OUT = NATIVE / "assets" / "Fonts"
 STORE = HERE / "lucide.json"
-# The few from Tabler (tabler.io/icons, MIT) that the author picked over Lucide's: "tabler:<name>" in icons.tsv. The same
+# The few from Tabler (tabler.io/icons, MIT) picked over Lucide's: "tabler:<name>" in icons.tsv. The same
 # 24-unit box and lines, so they're drawn alike.
 TABLER = HERE / "tabler.json"
 # The cloud status icons, solid with their mark cut out: "status:<name>" in icons.tsv.

@@ -458,7 +458,7 @@ pub struct Settings {
     /// How much room rows of text have round them, everywhere (Settings > Appearance, SPACINGS; `gfx::row`).
     pub spacing: f32,
     /// A single click on a photo fades the UI out and another brings it back (clean view). On by default since
-    /// 2026-12-15 (the author; off before).
+    /// 2026-12-15 (off before).
     pub click_hides_ui: bool,
     /// The same for the Inspector's own controls, in an explorer window (off).
     pub click_hides_inspector: bool,
@@ -705,7 +705,7 @@ impl StartAt {
 
 /// What Windows draws behind the window where Looker's frame is see-through (Settings > Appearance).
 /// Acrylic is glass: a blur of whatever is behind the window (other windows, a live wallpaper). Mica was offered
-/// too until 3.0.27.0 (the author removed it): it only tints from Windows' own desktop wallpaper, never what's behind,
+/// too until 3.0.27.0: it only tints from Windows' own desktop wallpaper, never what's behind,
 /// so with a live wallpaper app drawing the desktop it was a flat grey. A saved `mica` reads as Acrylic.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Backdrop {
@@ -902,7 +902,7 @@ impl Settings {
                 changed = true;
             }
         }
-        // `places:F:\Code`: the path after the section's name; its section's order has it too.
+        // `places:F:\Work`: the path after the section's name; its section's order has it too.
         for a in &mut self.sidebar_added {
             if let Some((sec, path)) = a.split_once(':') {
                 if let Some(n) = crate::explorer::rebase(std::path::Path::new(path), from, to) {
@@ -1811,8 +1811,8 @@ mod tests {
 
     #[test]
     fn added_folders_follow_a_rename() {
-        let mut s = Settings { sidebar_added: vec![r"places:F:\Code".into(), r"cloud:F:\Other".into()], places_order: vec![r"C:\Users\me\Desktop".into(), r"F:\Code".into()], ..Settings::default() };
-        assert!(s.folder_moved(std::path::Path::new(r"F:\Code"), std::path::Path::new(r"F:\Projects")));
+        let mut s = Settings { sidebar_added: vec![r"places:F:\Work".into(), r"cloud:F:\Other".into()], places_order: vec![r"C:\Users\me\Desktop".into(), r"F:\Work".into()], ..Settings::default() };
+        assert!(s.folder_moved(std::path::Path::new(r"F:\Work"), std::path::Path::new(r"F:\Projects")));
         assert_eq!(s.sidebar_added, [r"places:F:\Projects", r"cloud:F:\Other"]);
         assert_eq!(s.places_order, [r"C:\Users\me\Desktop", r"F:\Projects"]);
     }
@@ -1821,10 +1821,10 @@ mod tests {
     #[test]
     fn imports_quick_access_pins() {
         let mut s = Settings::default();
-        s.bookmarks = vec![PathBuf::from(r"F:\Code")];
-        let pins: Vec<PathBuf> = [r"C:\Users\me\Downloads", r"f:\code", r"\\nas", "::recyclebin", r"E:\Games"].iter().map(PathBuf::from).collect();
+        s.bookmarks = vec![PathBuf::from(r"F:\Work")];
+        let pins: Vec<PathBuf> = [r"C:\Users\me\Downloads", r"f:\work", r"\\nas", "::recyclebin", r"E:\Games"].iter().map(PathBuf::from).collect();
         assert_eq!(s.import_bookmarks(&pins, &[PathBuf::from(r"C:\Users\me\Downloads")]), 3);
-        let want: Vec<PathBuf> = [r"F:\Code", r"\\nas", "::recyclebin", r"E:\Games"].iter().map(PathBuf::from).collect();
+        let want: Vec<PathBuf> = [r"F:\Work", r"\\nas", "::recyclebin", r"E:\Games"].iter().map(PathBuf::from).collect();
         assert_eq!(s.bookmarks, want);
         assert_eq!(s.import_bookmarks(&pins, &[]), 1, "only Downloads is left");
         assert_eq!(s.import_bookmarks(&pins, &[]), 0);
@@ -2078,7 +2078,7 @@ accent_custom=123456
             storage_order: vec![r"D:\".into(), "::pc".into()],
             network_order: Vec::new(),
             sidebar_hidden: vec![r"places:C:\Users\me\Desktop".into(), "storage:::pc".into()],
-            sidebar_added: vec![r"places:F:\Code".into()],
+            sidebar_added: vec![r"places:F:\Work".into()],
             tabs: vec![r"C:\Users\me\Pictures".into(), "::favourites".into()],
             tab_active: 1,
             tab_layouts: vec![crate::explorer::Layout::Columns, crate::explorer::Layout::List],

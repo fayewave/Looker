@@ -44,7 +44,8 @@ function Assert-NoUserName([string]$Dir) {
 
 function New-NativeLayout([string]$Root, [string]$OutDir, [int]$Revision = -1, [switch]$RequireCodecs, [string]$Publisher, [string]$CargoProfile = 'release') {
     $native = Join-Path $Root 'native'
-    $exe = Join-Path $env:LOCALAPPDATA "Looker\native-target\$CargoProfile\looker.exe"
+    $target = $(if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Root 'native\target' })
+    $exe = Join-Path $target "$CargoProfile\looker.exe"
 
     # This machine's build paths rewritten in the exe (the user folder holds the Windows user name).
     & (Join-Path $PSScriptRoot 'Update-PathRemap.ps1')
@@ -72,7 +73,7 @@ function New-NativeLayout([string]$Root, [string]$OutDir, [int]$Revision = -1, [
     $helper = Join-Path (Split-Path $exe) 'looker-folder.exe'
     if (-not (Test-Path $helper)) { throw "looker-folder.exe missing: run cargo build --profile $CargoProfile" }
     Copy-Item $helper (Join-Path $OutDir 'looker-folder.exe')
-    Copy-Item (Join-Path $env:LOCALAPPDATA 'Looker\native-target\release\looker_shell.dll') (Join-Path $OutDir 'looker-shell.dll')
+    Copy-Item (Join-Path $target 'release\looker_shell.dll') (Join-Path $OutDir 'looker-shell.dll')
     Copy-Item (Join-Path $Root 'native\assets\*.png') (Join-Path $OutDir 'Assets')
     # Per-extension file type icons (scripts/New-FileIcons.ps1).
     Copy-Item (Join-Path $Root 'native\assets\FileIcons') (Join-Path $OutDir 'Assets\FileIcons') -Recurse
@@ -81,6 +82,7 @@ function New-NativeLayout([string]$Root, [string]$OutDir, [int]$Revision = -1, [
     $codecs = Join-Path $env:LOCALAPPDATA 'Looker\codecs'
     if (Test-Path (Join-Path $codecs 'heif.dll')) {
         Copy-Item $codecs (Join-Path $OutDir 'codecs') -Recurse
+        Copy-Item (Join-Path $Root 'LICENSE') (Join-Path $OutDir 'codecs\licenses\Looker.txt')
         Copy-Item (Join-Path $Root 'native\assets\Fonts\Inter-LICENSE.txt') (Join-Path $OutDir 'codecs\licenses\Inter.txt')
         # The icons (LookerIcons*.ttf, built into the exe) are Lucide's (ISC and MIT).
         Copy-Item (Join-Path $Root 'native\assets\Fonts\Lucide-LICENSE.txt') (Join-Path $OutDir 'codecs\licenses\Lucide.txt')

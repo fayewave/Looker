@@ -4,7 +4,7 @@
 //!
 //! The page carries the theme's tint (Dark's and Light's, turned to the accent's hue). Every other grey (the
 //! cards, popups and menus, controls, rows, dividers, text, icons) was neutral until 2026-11-16; since then all of
-//! them lean a hair to the accent (`tint_neutrals`, the author: "theres a lot of grey still around"), each as light as
+//! them lean a hair to the accent (`tint_neutrals`), each as light as
 //! it was. Only the checkerboard stays neutral. Paper is warm all through, as VEIL's screenshot app's.
 //!
 //! Each theme comes in any of VEIL's screenshot app's accents (Orchid, Lime, Crimson, or Custom: any colour
@@ -28,7 +28,7 @@ pub enum ThemeId {
     Dark,
     Light,
     Paper,
-    ///  neutral grey, shown as Grey.
+    /// neutral grey, shown as Grey.
     Darkroom,
     /// Deep navy, Looker's blue.
     Midnight,
@@ -150,7 +150,7 @@ impl ThemeId {
     }
 
     /// A theme by name, old ones too: Ember, Garnet and Blush (until 2026-11-10), Dark grey (`dark_grey`) from before
-    /// them, and Ambient (3.1.72.0 only: the author dropped it the same day).
+    /// them, and Ambient (3.1.72.0 only: dropped the same day).
     pub fn parse(s: &str) -> Option<ThemeId> {
         let old = [("ember", ThemeId::Black), ("garnet", ThemeId::Dark), ("blush", ThemeId::Light), ("dark_grey", ThemeId::Dark), ("ambient", ThemeId::Black)];
         let t = ThemeId::ALL.into_iter().map(|t| (t.name(), t)).chain(old).find(|(n, _)| n.eq_ignore_ascii_case(s)).map(|(_, t)| t);
@@ -182,13 +182,13 @@ pub enum Accent {
     Sky,
     Crimson,
     White,
-    /// Looker's blue (`BLUE`, 2026-11-16, from their logo concept): the mark's and wordmark's colour too.
+    /// Looker's blue (`BLUE`, 2026-11-16, from the logo concept): the mark's and wordmark's colour too.
     Blue,
     /// Any colour, picked in Settings (`set_custom`).
     Custom,
 }
 
-/// Looker's blue as the author picked it (the "vibrant blue & white" logo concept, 2026-11-16, then a step lighter: the
+/// Looker's blue as picked (the "vibrant blue & white" logo concept, 2026-11-16, then a step lighter: the
 /// concept's #0006F0 was hard to read on the dark pages): the mark's plate and the wordmark, and Blue's accent in
 /// the light themes; the dark themes lighten it further to read on their pages.
 pub const BLUE: u32 = 0x2B44FF;
@@ -1124,7 +1124,7 @@ fn glass_variant(t: &Theme, id: ThemeId) -> Theme {
 }
 
 /// Acrylic's dark backdrop as it shows through the surfaces (sRGB), worked back from captures of the active window
-/// over the author's black wallpaper (2026-11-17: the list's 7 and its stripes' 12 out of the glass colours at 90 %).
+/// over a black wallpaper (2026-11-17: the list's 7 and its stripes' 12 out of the glass colours at 90 %).
 const ACRYLIC_DARK: u32 = 0x262630;
 
 /// `t` for a window with the backdrop on while it's inactive: Windows shows a flat colour then, so Looker draws
@@ -1476,7 +1476,7 @@ mod tests {
                     for (bg, what) in [(t.accent_fill, "selection"), (t.selected, "picked")] {
                         assert!(contrast(t.text, bg) >= 4.45, "{at}: text on the {what} {:.2}", contrast(t.text, bg));
                     }
-                    // Crimson is Looker's red as the author picked it (white on F52524 is 4.06): held to that, the rest to 4.5.
+                    // Crimson is Looker's red as picked (white on F52524 is 4.06): held to that, the rest to 4.5.
                     let on_accent_min = if name == "Crimson" { 4.0 } else { 4.45 };
                     assert!(contrast(t.on_accent, t.accent) >= on_accent_min, "{at}: text on the accent {:.2}", contrast(t.on_accent, t.accent));
                     assert!(contrast(t.accent, t.content) >= 3.0, "{at}: accent on the page {:.2}", contrast(t.accent, t.content));

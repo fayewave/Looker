@@ -5,7 +5,7 @@ pack. Title 1: one PGC, four cells, three chapters. Title 2: its own PGC, the se
 720x576 interlaced, AC-3 5.1 English (0x80), LPCM stereo French (0xA0), one subpicture stream (0x20, declared
 only). NAV packs get PCI/DSI filled in (lbn, vobu_ea, s/e ptm, next vobu, vob/cell ids) as dvdauthor would.
 
-usage: python scripts/make_test_dvd.py <out dir>   (needs ffmpeg on PATH;)
+usage: python scripts/make_test_dvd.py <out dir>   (needs ffmpeg on PATH)
 """
 import os, struct, subprocess, sys
 

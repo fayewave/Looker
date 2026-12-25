@@ -39,7 +39,7 @@ $maps = [ordered]@{}
 $maps[$env:USERPROFILE] = 'user'
 foreach ($p in Real $cargoHome) { $maps[$p] = 'cargo' }
 foreach ($p in Real $rustupHome) { $maps[$p] = 'rustup' }
-foreach ($p in Real (Join-Path $env:LOCALAPPDATA 'Looker\native-target')) { $maps[$p] = 'target' }
+foreach ($p in Real $(if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'native\target' })) { $maps[$p] = 'target' }
 $maps[$root] = 'looker'
 
 $flags = foreach ($k in $maps.Keys) {

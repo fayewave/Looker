@@ -1,4 +1,4 @@
-//! The command palette (Alt+Space since 3.1.109.0, Ctrl+Shift+P too, or Looker's menu; 3.1.105.0, EXPLORER-PLAN step
+//! The command palette (Alt+Space since 3.1.109.0, Ctrl+Shift+P too, or Looker's menu; 3.1.105.0, step
 //! 4): a card of glass (`crate::lens`) near the window's top with a box to type in and every command that can run now, best match first
 //! (`crate::palette::score`).
 //!

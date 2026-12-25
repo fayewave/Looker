@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
     Builds the native Looker (native/, Rust) and registers it as the dev-mode package under the Store identity,
-    replacing whatever Looker layout is registered now (the C# app's Debug or Publish-Dev layout).
+    replacing the Looker that's installed now.
 
 .DESCRIPTION
-      1. cargo build --release (target dir is %LOCALAPPDATA%\Looker\native-target, outside Dropbox);
+      1. cargo build --release (target dir is native\target, or CARGO_TARGET_DIR);
       2. lays the package out (NativeLayout.ps1): Looker.exe, the logo PNGs from native/assets,
          native/Package.appxmanifest with a unique revision stamped in (registering the same version from another
          folder is a silent no-op) and resources.pri. The layout alternates between
@@ -18,7 +18,7 @@
 
     Afterwards Looker runs from the Start menu, "Open with", `Looker photo.jpg` (the alias) or
     shell:AppsFolder\fayewave.Looker-PhotoViewer_tp8spdf6gttjc!App. For a Store or sideload package use
-    Build-NativePackage.ps1. (The retired C# app, with its own Publish-Dev.ps1, is at the csharp-final tag.)
+    Build-NativePackage.ps1.
 
 .EXAMPLE
     pwsh scripts/Publish-Native.ps1

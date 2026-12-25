@@ -1,6 +1,6 @@
 // Looker's entry points into FFmpeg (built into looker_video.dll by the looker-video overlay port, beside the
 // FFmpeg DLLs). Looker loads this one DLL with LoadLibraryExW and calls only what's here, so Rust never binds
-// FFmpeg's structs (their layouts change between versions)..
+// FFmpeg's structs (their layouts change between versions).
 //
 // Files are read through a custom AVIO over a CreateFileW handle shared for read, write and delete: Looker can
 // rename, move or recycle a video while it is open.

@@ -1,7 +1,7 @@
 //! Video through FFmpeg (bundled, `codecs\`: the FFmpeg DLLs and `looker_video.dll`, scripts/Build-Codecs.ps1).
 //! Looker calls only `looker_video.dll`, its own small C API over FFmpeg (native/codecs/ports/looker-video), so
 //! FFmpeg's struct layouts never reach Rust. Loaded the first time a video needs it: no startup cost otherwise.
-//! For now a video shows its first picture as a still (N6a in); playback comes next.
+//! For now a video shows its first picture as a still; playback comes next.
 
 use std::ffi::{c_char, c_int, c_void};
 use std::path::Path;

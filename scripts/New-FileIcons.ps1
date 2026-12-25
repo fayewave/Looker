@@ -44,7 +44,7 @@ $missing = $iconExts | Where-Object { $_ -notin $rendered }
 $extra = $rendered | Where-Object { $_ -notin $iconExts }
 if ($missing -or $extra) { throw "icons.js KIND_OF doesn't match format::EXTENSIONS. Missing: $missing. Extra: $extra." }
 
-# Empty the folder rather than delete it: Dropbox holds the folder itself open.
+# Empty the folder rather than delete it: a sync app can hold the folder itself open.
 New-Item -ItemType Directory $outDir -Force | Out-Null
 Get-ChildItem $outDir -File | Remove-Item -Force
 foreach ($e in $iconExts) {

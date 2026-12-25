@@ -935,7 +935,7 @@ mod tests {
     }
 
     /// LOOKER_ARCHIVE=<file>: lists it, reads its first image, and extracts it all into %TEMP%.
-    /// `LOOKER_CODECS=...\native-target\release\codecs LOOKER_ARCHIVE=x.zip cargo test --release -- --ignored --nocapture lists_and_extracts`
+    /// `LOOKER_CODECS=%LOCALAPPDATA%\Looker\codecs LOOKER_ARCHIVE=x.zip cargo test --release -- --ignored --nocapture lists_and_extracts`
     #[test]
     #[ignore]
     fn lists_and_extracts() {

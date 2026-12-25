@@ -14,7 +14,7 @@
     folder are CC0 files from raw.pixls.us, one per extension Looker added in Sept 2026).
 
 .EXAMPLE
-    pwsh scripts/New-TestImages.ps1 -OutDir F:\tmp\looker-test-photos
+    pwsh scripts/New-TestImages.ps1 -OutDir C:\Temp\looker-test-photos
 #>
 [CmdletBinding()]
 param(

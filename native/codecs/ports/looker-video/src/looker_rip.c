@@ -1,4 +1,4 @@
-// DVD ripping : Looker reads a title off a DVD's VOB files itself (src/dvd.rs: the IFOs, the
+// DVD ripping: Looker reads a title off a DVD's VOB files itself (src/dvd.rs: the IFOs, the
 // title's cells in play order, angle 1 of an interleaved block) and hands this file the bytes as one MPEG program
 // stream through a read callback. Out goes Matroska (every stream copied; DVD LPCM, which Matroska can't hold,
 // rewrapped losslessly as PCM; VobSub subtitles with the disc's palette) or MP4 (H.264 through Windows' Media

@@ -790,11 +790,11 @@ if(VCPKG_LIBRARY_LINKAGE STREQUAL "static")
     set(OPTIONS "${OPTIONS} --pkg-config-flags=--static")
 endif()
 
-# Looker: only what the viewer plays . LGPL: never --enable-gpl / --enable-nonfree. Everything
+# Looker: only what the viewer plays. LGPL: never --enable-gpl / --enable-nonfree. Everything
 # off, then the containers, codecs and GPU decoders a photo-and-footage viewer meets. External libraries (dav1d)
 # and the D3D11VA support above are not components, so --disable-everything leaves them alone.
-# Audio files (the waveform view): mp3, flac, ogg, wav, w64, aiff, aac (ADTS), caf, wavpack, ape. Subtitles
-# : the text formats a sidecar file comes in (MicroDVD, SubViewer, SAMI, MPL2, VPlayer, RealText,
+# Audio files (the waveform view): mp3, flac, ogg, wav, w64, aiff, aac (ADTS), caf, wavpack, ape. Subtitles:
+# the text formats a sidecar file comes in (MicroDVD, SubViewer, SAMI, MPL2, VPlayer, RealText,
 # PJS beside SRT, ASS/SSA and WebVTT) and VobSub's .idx/.sub pair.
 # Older web video: FLV (Sorenson H.263 and VP6 beside H.264) and Ogg Theora (.ogv).
 # mpegvideo: the program stream demuxer probes video streams (DVD VOBs, .mpg) through it; without it MPEG-2 video
@@ -848,7 +848,7 @@ set(LOOKER_PARSERS h264 hevc vp8 vp9 av1 mpeg4video mpegvideo vc1 mjpeg dnxhd aa
     vvc sbc)
 set(LOOKER_HWACCELS h264 hevc vp9 av1 mpeg2 vc1 wmv3)
 set(LOOKER_FILTERS abuffer abuffersink aformat aresample atempo anull)
-# DVD ripping : Matroska and MP4 out, H.264 through Windows' Media Foundation
+# DVD ripping (looker_rip.c): Matroska and MP4 out, H.264 through Windows' Media Foundation
 # encoder (h264_mf, LGPL; never x264), AAC, PCM for DVD LPCM in Matroska, bwdif to deinterlace.
 # spdif: audio passthrough wraps AC-3/E-AC-3/DTS/TrueHD in IEC 61937 for a receiver (looker_video.c lp_*).
 set(LOOKER_MUXERS matroska mp4 spdif)

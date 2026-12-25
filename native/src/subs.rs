@@ -1,4 +1,4 @@
-//! Subtitles : which there are for a video (its own streams, and sidecar files beside it), a
+//! Subtitles: which there are for a video (its own streams, and sidecar files beside it), a
 //! reader thread per track that keeps the events around the playhead, and the parts that are plain logic: the
 //! text's character encoding, sidecar names, ASS override tags, and which events show at a moment.
 //!

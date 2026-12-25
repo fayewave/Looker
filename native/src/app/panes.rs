@@ -1,4 +1,4 @@
-//! Split panes (2026-11-16; up to twelve, any pane split again, since 2026-11-17: the author wanted four quadrants): the
+//! Split panes (2026-11-16; up to twelve, any pane split again, since 2026-11-17, for four quadrants): the
 //! explorer's list side holds a tree of panes, each a whole explorer of its own (its tabs, path, list in any
 //! layout), split side by side or one over the other. As VEIL Transient's docking, a tab is dragged to put
 //! it there: along its strip it slides as before; over another pane's strip the tabs there open a gap with an
@@ -13,7 +13,7 @@
 //! hits fold into one `Hit::OtherPane(i)` (its hover is `Dual::hover`, looked up in its own hits as last drawn).
 //!
 //! Each pane has a preview of its own (app/previews.rs), its band cut out of the pane's own bottom.
-//!  `App`'s own fields are the pane with the keys'; the others' wait in `Dual::bands`, keyed by their
+//! `App`'s own fields are the pane with the keys'; the others' wait in `Dual::bands`, keyed by their
 //! pane's key, and swap in with it. (The code still says "column" for whose preview a pane shows: `col_of` is the
 //! pane itself, but for a Looker View window's panes, which all show the window's one photo.)
 //!

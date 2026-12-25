@@ -312,13 +312,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// How fast a whole drive walks: `LOOKER_SEARCH_ROOT` (default F:\) for `LOOKER_SEARCH_FOR` (default
-    /// "explorer-plan"). Run: `cargo test --release -- --ignored --nocapture times_a_drive`.
+    /// How fast a whole drive walks: `LOOKER_SEARCH_ROOT` (default C:\) for `LOOKER_SEARCH_FOR` (default
+    /// "readme"). Run: `cargo test --release -- --ignored --nocapture times_a_drive`.
     #[test]
     #[ignore]
     fn times_a_drive() {
-        let root = std::env::var_os("LOOKER_SEARCH_ROOT").map_or(PathBuf::from("F:\\"), PathBuf::from);
-        let what = std::env::var("LOOKER_SEARCH_FOR").unwrap_or_else(|_| "explorer-plan".into());
+        let root = std::env::var_os("LOOKER_SEARCH_ROOT").map_or(PathBuf::from("C:\\"), PathBuf::from);
+        let what = std::env::var("LOOKER_SEARCH_FOR").unwrap_or_else(|_| "readme".into());
         let s = Shared {
             queue: Mutex::new([root.clone()].into_iter().collect()),
             wake: Condvar::new(),

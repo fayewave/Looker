@@ -128,7 +128,7 @@ pub fn perf(what: impl AsRef<str>) {
     }
 }
 
-/// A row's burst watched (it stood still on their screen as its Looker View window opened, never in
+/// A row's burst watched (it stood still on one PC as its Looker View window opened, never in
 /// a test): for `WATCH_SECS` after a burst starts every `perf` line is kept, plus every frame and every message over
 /// a few ms, then written over `%TEMP%\looker-burst.log` (the last burst's). Nothing is kept otherwise.
 static WATCH: Mutex<Option<(std::time::Instant, Vec<String>)>> = Mutex::new(None);

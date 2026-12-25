@@ -88,7 +88,7 @@ impl App {
 
     /// A single click on the photo (not a pan): toggles once the double-click time has passed without a second.
     pub(super) fn clean_click(&mut self) {
-        // Only with Settings > Viewer's switch on (on by default since 2026-12-15, the author; off before).
+        // Only with Settings > Viewer's switch on (on by default since 2026-12-15; off before).
         if !self.click_hides() || !self.clean_possible() {
             return;
         }

@@ -1,5 +1,5 @@
 //! Windows' own icons for folders, drives and This PC (the solid, coloured ones File Explorer shows), as
-//! VEIL Transient's Browser tab draws them (`veil-waveform/src/icons.rs`): fetched on one background STA thread
+//! VEIL Transient's Browser tab draws them: fetched on one background STA thread
 //! from the shell's system image lists and kept as premultiplied BGRA pixels; the explorer card draws them
 //! through `Gfx::draw_icon`, which makes each a GPU bitmap once.
 //!
@@ -184,7 +184,7 @@ thread_local! {
 }
 
 /// How opaque to draw an icon that's ready: it fades in the first time it's drawn, as it arrives, instead of popping in.
-///  At another size, in another window or scrolled back to, it's there at once. A menu's ready-made
+/// At another size, in another window or scrolled back to, it's there at once. A menu's ready-made
 /// ones never wait, so they don't fade.
 pub fn fade(kind: &Kind) -> f32 {
     if matches!(kind, Kind::Given(_)) || !crate::motion::enabled() {

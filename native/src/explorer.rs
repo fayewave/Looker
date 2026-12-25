@@ -135,7 +135,7 @@ pub fn is_bin_target(p: &Path) -> bool {
 }
 
 /// What a place is bookmarked as (`Settings::bookmarks`): a folder's path, or `BIN_TARGET` for the Recycle Bin.
-///  Nothing else can be bookmarked.
+/// Nothing else can be bookmarked.
 pub fn bookmark_key(p: &Place) -> Option<PathBuf> {
     match p {
         Place::Folder(f) => Some(f.clone()),

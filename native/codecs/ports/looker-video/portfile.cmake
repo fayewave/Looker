@@ -1,5 +1,5 @@
 # looker_video.dll: Looker's own entry points into FFmpeg (src/looker_video.c), linked against the FFmpeg DLLs of
-# the overlay ffmpeg port. Built from a copy in the buildtree (the port lives in Dropbox, under a path with spaces).
+# the overlay ffmpeg port. Built from a copy in the buildtree (the repo's path can have spaces).
 set(VCPKG_POLICY_EMPTY_INCLUDE_FOLDER enabled)
 set(SOURCE_PATH "${CURRENT_BUILDTREES_DIR}/src/looker-video")
 file(REMOVE_RECURSE "${SOURCE_PATH}")

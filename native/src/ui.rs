@@ -663,7 +663,7 @@ pub fn modal_face(g: &Gfx, r: D2D_RECT_F, fill: u32, edge: u32) {
 
 /// The keyboard focus: a 1.5 DIP ring in the signal colour just outside the control.
 pub fn focus_ring(g: &Gfx, r: D2D_RECT_F, radius: f32) {
-    // 1.5 DIPs, 2 out (was 2 and 3: the author found it large and thick).
+    // 1.5 DIPs, 2 out (was 2 and 3: large and thick).
     g.outline_round(grow(r, 2.0), radius + 2.0, rgb(theme::t().signal), 1.5);
 }
 
@@ -1325,7 +1325,7 @@ pub fn caret_fx(key: usize, x: f32, y: f32) -> (Option<f32>, f32) {
 
 /// A streak is still shrinking (the window keeps drawing frames until it's gone). Only while its caret is being drawn:
 /// a box closed mid-streak (a name typed, then Enter at once) never shrinks it, and every window drew flat out from
-/// then on, until another box had the keys (found 2026-12-07, hours into the author's session).
+/// then on, until another box had the keys (found 2026-12-07, hours into a session).
 pub fn caret_trail_moving() -> bool {
     CARET_FX.with(|c| c.borrow().as_ref().is_some_and(|f| f.head - f.tail >= 0.5 && f.last.elapsed().as_secs_f32() < CARET_AWAY))
 }
@@ -1456,7 +1456,7 @@ impl TextField {
 
 // --- Toasts ------------------------------------------------------------------------------------------
 
-/// The OSD toast (2026-12-24, their pick of four mockups; it was an accent pill): a frosted pill with an icon for what
+/// The OSD toast (2026-12-24; it was an accent pill): a frosted pill with an icon for what
 /// happened, and an Undo button where it can be undone. It rises into place with a slight settle, its icon popping in
 /// just after, holds, and sinks away. Showing another while one is up eases the pill to the new width and slides the new
 /// text in, and restarts the hold. A player's readouts (volume, speed...) only fade in, and change in place.

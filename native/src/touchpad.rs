@@ -1,5 +1,5 @@
 //! Whether a wheel message comes from a touchpad or a mouse, for Settings > General's two scroll speeds.
-//!  Windows says so for a precision touchpad's messages; where it doesn't, a turn that isn't whole notches is
+//! Windows says so for a precision touchpad's messages; where it doesn't, a turn that isn't whole notches is
 //! a touchpad's, but only on a PC that has one: a free-spinning mouse wheel sends parts of a notch too.
 
 use std::sync::Mutex;

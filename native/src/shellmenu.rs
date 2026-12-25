@@ -1132,7 +1132,7 @@ mod tests {
     #[ignore]
     fn menus_survive_the_host() {
         if std::env::var_os("LOOKER_SHELL_HOST_EXE").is_none() {
-            let exe = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join(r"Looker\native-target\release\looker.exe");
+            let exe = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("looker.exe");
             unsafe { std::env::set_var("LOOKER_SHELL_HOST_EXE", exe) };
         }
         let (tx, rx) = std::sync::mpsc::channel();

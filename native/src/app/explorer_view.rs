@@ -824,7 +824,7 @@ impl App {
         let st = self.state(id, enabled);
         let fg = ui::bar_button(g, r, if on { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
         // The breadcrumb row's look one size: Lucide's refresh fills its box more than its arrows do, so
-        // at one font size it's a quarter larger (at 14, 13.4 DIPs across against 10.7). A step up from 16 and 12 (the author, later that
+        // at one font size it's a quarter larger (at 14, 13.4 DIPs across against 10.7). A step up from 16 and 12 (later that
         // day: "a tad larger").
         let font = match glyph {
             0xE72A | 0xE72B | 0xE74A => &g.fonts.large_icons,
@@ -2399,7 +2399,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
             let bottom = top + b.3;
             // Its entries (a top-level row and its open tree beneath it), each at its eased place in the section;
             // a bookmark or collection being dragged follows the pointer and the others make room,
-            //  as the sections do.
+            // as the sections do.
             let mut groups: Vec<(usize, usize, f32, String)> = Vec::new(); // first item, end, height, key
             let mut head_h = 0.0;
             for i in b.1..b.2 {

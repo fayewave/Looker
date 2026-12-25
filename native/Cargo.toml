@@ -2,6 +2,8 @@
 name = "looker"
 version = "3.1.197"
 edition = "2024"
+license = "GPL-3.0-only"
+repository = "https://github.com/fayewave/Looker"
 description = "Looker, a fast photo viewer for Windows (native rebuild)"
 
 [dependencies]
@@ -118,7 +120,7 @@ strip = "none"
 [profile.dev.package."*"]
 opt-level = 3
 
-# Day-to-day builds (the author's installs between Store releases): no whole-program LTO, parallel codegen and
+# Day-to-day builds (installs between releases): no whole-program LTO, parallel codegen and
 # incremental, so a small change rebuilds in seconds instead of ~2 minutes. Store packages keep `release`.
 [profile.fast]
 inherits = "release"

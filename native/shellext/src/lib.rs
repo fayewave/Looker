@@ -1,5 +1,5 @@
 //! "Open in Looker" in File Explorer's right-click menu, for files, folders and drives, among the other apps' rows.
-//!  The package's manifest names this DLL's class (`windows.fileExplorerContextMenus`), and Windows
+//! The package's manifest names this DLL's class (`windows.fileExplorerContextMenus`), and Windows
 //! loads it in a `dllhost.exe` of its own, never in File Explorer.
 //!
 //! It always opens Looker: the folder handler's verb (`src/folderhandler.rs`) hands a folder opened from inside a File

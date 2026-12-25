@@ -13,8 +13,8 @@
 //! name used many times (`index.js`, `README.md`) is stored once, and each folder's first item and modified date.
 //! Sizes and dates of files aren't kept: a search reads them for its matches only.
 //!
-//! Held in memory only around searches (3.0.90.0, the author: as little RAM as possible): `PARK_AFTER` after the last
-//! search a drive's items are let go ("parked": ~180 MB for the author's four drives), leaving the saved file and the
+//! Held in memory only around searches (3.0.90.0: as little RAM as possible): `PARK_AFTER` after the last
+//! search a drive's items are let go ("parked": ~180 MB for four drives), leaving the saved file and the
 //! folders changes were seen in since it was written (`dirty`). The next search loads the file again (~25 ms a
 //! drive) and reads those folders again. Parked, the watcher only notes folders.
 //! A drive whose file may be behind (`stale`: changes made while Looker was closed, too many notes, or the
@@ -859,7 +859,7 @@ fn refresh(vol: &Arc<RwLock<Volume>>) {
     if let Ok(mut v) = vol.write() {
         v.stale = false;
     }
-    // Ids and dates only: a path per folder (700,000 of them on the author's drives) held at once cost ~80 MB.
+    // Ids and dates only: a path per folder (700,000 of them on one PC's drives) held at once cost ~80 MB.
     let (root, dirs) = {
         let v = vol.read().unwrap();
         let dirs: Vec<(u32, u64)> = v.mtimes.iter().filter(|(id, _)| v.shown_live(*id)).copied().collect();
@@ -1469,12 +1469,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Indexes one real drive (`LOOKER_INDEX_ROOT`, default F:\), times searches, saving, loading and catching up.
+    /// Indexes one real drive (`LOOKER_INDEX_ROOT`, default C:\), times searches, saving, loading and catching up.
     /// Run: `cargo test --release -- --ignored --nocapture times_the_index`.
     #[test]
     #[ignore]
     fn times_the_index() {
-        let root = std::env::var_os("LOOKER_INDEX_ROOT").map_or(PathBuf::from("F:\\"), PathBuf::from);
+        let root = std::env::var_os("LOOKER_INDEX_ROOT").map_or(PathBuf::from("C:\\"), PathBuf::from);
         let vol = Arc::new(RwLock::new(Volume::new(root.clone())));
         let t = std::time::Instant::now();
         build(&vol);
@@ -1485,7 +1485,7 @@ mod tests {
             println!("  entries {} MB, names {} MB, first {} MB, dates {} MB", v.entries.capacity() * 16 >> 20, v.names.capacity() >> 20, v.first.capacity() * 9 >> 20, v.mtimes.capacity() * 16 >> 20);
         }
         volumes().write().unwrap().push(vol.clone());
-        for (q, r) in [("explorer-plan", PathBuf::from(r"F:\Dev\looker")), ("readme", root.clone())] {
+        for (q, r) in [("changelog", PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")), ("readme", root.clone())] {
             let t = std::time::Instant::now();
             let rows = search(std::slice::from_ref(&r), &Query::parse(q)).expect("indexed");
             println!("'{q}' under {}: {} rows in {:.1} ms", r.display(), rows.0.len(), t.elapsed().as_secs_f64() * 1000.0);

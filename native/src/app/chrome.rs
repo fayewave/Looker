@@ -1352,7 +1352,7 @@ impl App {
     }
 
     /// An arrow key in a Looker View window presses its toolbar button (Previous/Next) as a click would.
-    ///  Key repeats keep it down.
+    /// Key repeats keep it down.
     pub(super) fn press_tool_by_key(&mut self, tool: Tool) {
         if !self.view_only || !self.chrome() || !self.tool_enabled(tool) {
             return;

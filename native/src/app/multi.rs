@@ -57,7 +57,7 @@ thread_local! {
 
 /// After `hwnd` drew: every other window with something to draw draws now. Windows hands WM_PAINT to the window on
 /// top first, so while one animated (a Looker View window opening over the explorer) the others never got a frame:
-/// the explorer's row burst stood still for ~250 ms, then vanished (the author's recording, 2026-11-22). Each window's
+/// the explorer's row burst stood still for ~250 ms, then vanished (seen in a recording, 2026-11-22). Each window's
 /// `Present` waits for a vsync, so windows animating together share the refresh rate.
 pub(super) fn paint_others(hwnd: HWND) {
     // (`LOOKER_NO_PAINT_TURNS`: off, for checking the starving it fixes.)
@@ -214,7 +214,7 @@ pub(super) enum After {
 pub(super) const WM_SHOW_PREPARED: u32 = WM_APP + 51;
 
 /// A Looker View window made hidden the moment its row is double-clicked, before the row's burst draws its first
-/// frame, and shown `VIEWER_OPEN_MS` later (2026-11-22, their 120 fps recording: the burst stood still for ~40 ms
+/// frame, and shown `VIEWER_OPEN_MS` later (2026-11-22, a 120 fps recording: the burst stood still for ~40 ms
 /// when the window was made mid-burst, all windows sharing the UI thread). The file, the window once made, and
 /// whether it's due to show (it shows as soon as it's made, if it isn't yet).
 struct Prepared {

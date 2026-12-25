@@ -583,7 +583,7 @@ pub fn link_target(path: &Path) -> Option<PathBuf> {
 
 /// Whether a double-click on `path` opens it in Looker: its type's default app is Looker (the packaged one's app
 /// id, or an app named Looker), or it has none (Looker shows it; Windows would only ask). Any other default app
-/// opens it instead, as in File Explorer (their .wav files open in VEIL Transient, not Looker View).
+/// opens it instead, as in File Explorer (a .wav set to open in VEIL Transient, not Looker View).
 pub fn opens_in_looker(path: &Path) -> bool {
     use windows::Win32::UI::Shell::{ASSOCF_INIT_IGNOREUNKNOWN, ASSOCF_NOTRUNCATE, ASSOCSTR, ASSOCSTR_APPID, ASSOCSTR_EXECUTABLE, ASSOCSTR_FRIENDLYAPPNAME, AssocQueryStringW};
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else { return true };
@@ -603,7 +603,7 @@ pub fn opens_in_looker(path: &Path) -> bool {
     let is = |s: &Option<String>, f: &dyn Fn(&str) -> bool| s.as_deref().is_some_and(|s| f(&s.to_ascii_lowercase()));
     is(&app_id, &|s| s.contains("fayewave.looker"))
         || is(&name, &|s| s == "looker")
-        || is(&exe, &|s| s.ends_with("\\looker.exe") && (s.contains("windowsapps") || s.contains("native-target")))
+        || is(&exe, &|s| s.ends_with("\\looker.exe") && (s.contains("windowsapps") || s.contains("native-target") || s.contains("\\target\\")))
 }
 
 /// Free Looker handed a folder or Win+E by Windows (Pro paused, or a renewal pending, while "Open folders in Looker"

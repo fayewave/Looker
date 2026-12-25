@@ -1,4 +1,4 @@
-//! DVD-Video discs and VIDEO_TS folders, for "Rip DVD" . Reads the IFOs the way libdvdread
+//! DVD-Video discs and VIDEO_TS folders, for "Rip DVD". Reads the IFOs the way libdvdread
 //! does (the titles from VIDEO_TS.IFO's title table, each title's program chains, cells, chapters, audio and
 //! subpicture streams from its VTS_nn_0.IFO) and plays a title's cells off its VOB files as one MPEG program
 //! stream for `imaging::video::rip`. Angle blocks take angle 1, and interleaved cells are walked unit by unit

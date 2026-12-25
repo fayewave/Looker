@@ -1,5 +1,5 @@
 //! The files shown, in order, for the mouse's Back and Forward buttons: a browser's history, of files.
-//!  Showing a file drops the Forward entries; going back or forward moves along without recording.
+//! Showing a file drops the Forward entries; going back or forward moves along without recording.
 
 use std::path::{Path, PathBuf};
 

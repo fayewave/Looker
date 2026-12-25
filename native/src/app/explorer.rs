@@ -668,7 +668,7 @@ pub(super) struct SectionDrag {
 }
 
 /// A rectangle dragged over the list to select the rows it crosses, as VEIL Transient's and Windows' details view:
-///  from where it was pressed (in the list's own coordinates, so it scrolls with it) to the
+/// from where it was pressed (in the list's own coordinates, so it scrolls with it) to the
 /// pointer; with Ctrl the rows it crosses join the selection there was.
 pub(super) struct Marquee {
     /// The press, x in DIPs and y down the list's content (scroll included).

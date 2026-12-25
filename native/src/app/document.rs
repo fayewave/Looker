@@ -222,7 +222,7 @@ impl App {
     }
 
     /// A click on the toolbar's page count: it becomes a box to type a page number in, the current one selected.
-    ///  Enter goes there, Escape or a press anywhere else leaves it.
+    /// Enter goes there, Escape or a press anywhere else leaves it.
     pub(super) fn begin_page_entry(&mut self) {
         if self.page_entry.is_some() || self.page_count() < 2 {
             return;

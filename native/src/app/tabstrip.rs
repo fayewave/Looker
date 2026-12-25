@@ -12,7 +12,7 @@ use super::*;
 use crate::motion::{Spring, TAB_SPRING};
 use crate::shell_icons;
 
-/// The tab strip's height (its tabs 4 less: 31 since 3.0.57.0, the author "a tad taller"; it was 32, the title bar's).
+/// The tab strip's height (its tabs 4 less: 31 since 3.0.57.0; it was 32, the title bar's).
 pub(super) const STRIP_H: f32 = 35.0;
 /// A tab's top corners (were 7), and the flares at its foot (were 4).
 const TAB_R: f32 = 9.0;

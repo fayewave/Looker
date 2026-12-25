@@ -25,7 +25,7 @@ use crate::colour::{self, Space};
 /// cut set the type looser and heavier at Looker's small sizes.
 static INTER_MEDIUM: &[u8] = include_bytes!("../assets/Fonts/Inter_24pt-Medium.ttf");
 static INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/Fonts/Inter_24pt-SemiBold.ttf");
-/// Looker's icons: Lucide's (lucide.dev; 2026-12-13; Windows' Segoe Fluent Icons before),
+/// Looker's icons: Lucide's (lucide.dev; 2026-12-13, Windows' Segoe Fluent Icons before),
 /// one font per size they're drawn at, in DIPs, so the line keeps its weight (`scripts/icons/Build-IconFonts.py`,
 /// what each code point is in `icons.tsv`).
 static ICON_FONTS: [(u32, &[u8]); 6] = [
@@ -836,7 +836,7 @@ impl Gfx {
     /// without a frame of nothing between: the new chain goes in a visual *under* the old one, Windows composes a
     /// few frames so it has taken the new chain's frame, and only then does the old one go. Pointing the visual
     /// straight at the new chain sometimes left one composed frame with no content, the window just its backdrop:
-    /// a bright flash on the HDR monitor as Looker opened (the WARP-to-hardware switch; the author's 120 fps recording,
+    /// a bright flash on the HDR monitor as Looker opened (the WARP-to-hardware switch; a 120 fps recording,
     /// 2026-11-21).
     pub fn commit_swap(&mut self) -> Result<()> {
         unsafe {
@@ -2877,7 +2877,7 @@ impl Gfx {
         self.paint(color, |b| unsafe { self.dev.dc.DrawGeometry(&geo, b, w, None) });
     }
 
-    /// The tab in front's accent (it stopped short of the flares; they wanted it round the corner
+    /// The tab in front's accent (it stopped short of the flares; it now goes round the corner
     /// into the card): `color` over the top, easing down the sides to `mid` of its strength where the flares start,
     /// then round each flare and `tail` DIPs out along the bottom, fading to nothing, by the strip's end (`room` off) at
     /// the latest: the first tab's was cut off lit at the sidebar.

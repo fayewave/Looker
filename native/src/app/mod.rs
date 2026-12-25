@@ -114,7 +114,7 @@ use crate::view::View;
 /// The standard Windows 11 caption height (the C# app's compact TitleBar), caption buttons 46 × 32.
 const TITLE_H: f32 = 32.0;
 /// The toolbar's room above the photo, under the title bar's row: the cards' margin and its buttons. Over the
-/// photo's column, inside the preview (3.0.1.0 had it in the title bar's row; they wanted it back
+/// photo's column, inside the preview (3.0.1.0 had it in the title bar's row; it moved back
 /// here). The file's name under the buttons (2.1.180.0-3.0.36.0) is gone: the list shows it.
 const TOOLBAR_H: f32 = TOOLBAR_GAP + BUTTON_H;
 /// From the title bar's row to the toolbar's buttons: the cards' margin.
@@ -251,7 +251,7 @@ pub const TITLE_ICON_BUTTON: f32 = 28.0;
 /// Ink between the title bar's mark and the wordmark beside it, in DIPs (6 was a touch close),
 /// clear of the icon button's hover box.
 pub const TITLE_WORDMARK_GAP: f32 = 8.0;
-/// The title wordmark sits this far above its cap height's centring on the mark: none. At 100 % (the author's 1440p) that
+/// The title wordmark sits this far above its cap height's centring on the mark: none. At 100 % (a 1440p monitor) that
 /// centring is 9.55 px down; snapped, it drew at 10 and read low ("sliiightly upwards", 2026-11-17), raised a pixel
 /// it drew at 9 and read high (2026-11-18). Placed to the quarter pixel since (the raster carries the fraction): 9.5.
 pub const TITLE_WORDMARK_RAISE: f32 = 0.0;
@@ -1860,7 +1860,7 @@ impl App {
                 self.fullscreen = Some(wp);
                 SetWindowLongPtrW(self.hwnd, GWL_STYLE, (WS_POPUP | WS_VISIBLE).0 as isize);
                 let r = mi.rcMonitor;
-                // A test run's window stays at the bottom, never covering the screen in front of the author.
+                // A test run's window stays at the bottom, never covering the screen in use.
                 let (z, quiet) = if multi::test_run() { (HWND_BOTTOM, SWP_NOACTIVATE) } else { (HWND_TOP, SET_WINDOW_POS_FLAGS(0)) };
                 let _ = SetWindowPos(self.hwnd, Some(z), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | quiet);
                 self.apply_mica();

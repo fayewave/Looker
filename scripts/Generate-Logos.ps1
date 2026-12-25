@@ -150,7 +150,7 @@ if ($LightFill) {
 
 # The plate (v3's mark only: -Plate ''): the mark's largest figure (its rounded square, without the eye cut-outs),
 # filled black under the mark so the eyes are black wherever the icon shows, not whatever is behind it.
-#  Pulled in a hair so no black fringe shows round the plate's anti-aliased edge.
+# Pulled in a hair so no black fringe shows round the plate's anti-aliased edge.
 $platePath = $null
 if ($Plate) {
     $plateArea = 0.0

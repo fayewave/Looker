@@ -8,7 +8,7 @@
 //! one comes in white and settles to the column's grey, never growing.
 //!
 //! A folder with no size yet has a bar where the figure goes, with the same light sweeping across it;
-//!  its first size fades in as the bar fades out. The bar waits `BAR_DELAY`, so folders added up at once
+//! its first size fades in as the bar fades out. The bar waits `BAR_DELAY`, so folders added up at once
 //! (most are) never flash one.
 
 use std::collections::HashMap;
