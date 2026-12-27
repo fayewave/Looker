@@ -153,8 +153,8 @@ pub(super) enum Section {
 impl Section {
     /// The sidebar's sections (the settings redesign, 2026-12-15: Advanced went into General, What's New into
     /// About).
-    /// Explorer second, its search index under it, then Viewer.
-    pub const ALL: [Section; 9] = [Section::General, Section::Explorer, Section::Index, Section::Viewer, Section::FileTypes, Section::Appearance, Section::Video, Section::Keybinds, Section::About];
+    /// Explorer second, Viewer, then the search index.
+    pub const ALL: [Section; 9] = [Section::General, Section::Explorer, Section::Viewer, Section::Index, Section::FileTypes, Section::Appearance, Section::Video, Section::Keybinds, Section::About];
 
     fn label(self) -> &'static str {
         match self {
