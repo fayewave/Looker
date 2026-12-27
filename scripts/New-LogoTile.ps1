@@ -15,7 +15,7 @@ param(
     # The mark's width as a share of the tile's.
     [double]$Mark = 0.70,
     # The corner radius as a share of the tile's side.
-    [double]$Radius = 32 / 300
+    [double]$Radius = 42 / 300
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
