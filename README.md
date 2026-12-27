@@ -9,7 +9,6 @@
 <a href="https://apps.microsoft.com/detail/9NV130N4C2GZ?mode=direct"><picture><source media="(prefers-color-scheme: dark)" srcset="https://get.microsoft.com/images/en-us%20light.svg"><img src="https://get.microsoft.com/images/en-us%20dark.svg" width="180" alt="Get it from Microsoft"></picture></a>
 
 [![Latest release](https://img.shields.io/github/v/release/fayewave/Looker?label=release&color=2E47F5)](https://github.com/fayewave/Looker/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/fayewave/Looker/total?label=downloads&color=2ea44f)](https://github.com/fayewave/Looker/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2011%20(x64)-0078D4)](#-download)
 [![License](https://img.shields.io/badge/license-GPL--3.0-A42E2B?logo=gnu&logoColor=white)](LICENSE)
 
@@ -23,20 +22,7 @@
 
 Looker is a file explorer and a file viewer in one free app. Browse your folders in tabs and side-by-side panes, then double-click a photo, video or PDF to open it in its own window. It's written in Rust and draws its own interface with Direct2D.
 
-## ⚡ Comparison with File Explorer
-
-| | Looker | File Explorer |
-| --- | --- | --- |
-| Opening a folder of 100,000 files | 0.12 s | 0.54 s |
-| Search | File names on every drive you index, as you type | Quick only in the folders Windows has indexed |
-| Folders side by side | Up to twelve panes in one window | One folder at a time in each window |
-| Folder sizes | In the Size column | In each folder's Properties |
-| Batch rename | Find and replace, numbers and dates, with a preview | One name with a number after it |
-| Opening photos, video and documents | In Looker | In other apps |
-
-Times are medians of six rounds on the same PC, from opening the folder until its files are on screen, with the folder already in Windows' cache.
-
-## ✨ Features
+## Features
 
 <table>
 <tr>
@@ -75,13 +61,13 @@ Times are medians of six rounds on the same PC, from opening the folder until it
 </tr>
 </table>
 
-## 📦 Download
+## Download
 
 Get Looker from the [Microsoft Store](https://apps.microsoft.com/detail/9NV130N4C2GZ?mode=direct), or open `Looker.appinstaller` from the [latest release](https://github.com/fayewave/Looker/releases/latest). Both kinds of install update themselves when a new version comes out. You need Windows 11 on an x64 PC.
 
 To use Looker in place of File Explorer, turn on **Open folders in Looker** in Settings > Explorer. Folders, drives and <kbd>Win</kbd>+<kbd>E</kbd> then open in Looker until you turn it off.
 
-## 📄 Formats
+## Formats
 
 <details>
 <summary>All 336 file types</summary>
@@ -101,7 +87,7 @@ To use Looker in place of File Explorer, turn on **Open folders in Looker** in S
 
 </details>
 
-## 🔑 Keyboard shortcuts
+## Keyboard shortcuts
 
 You can change most of these in Settings > Keybinds.
 
@@ -130,7 +116,7 @@ You can change most of these in Settings > Keybinds.
 | Info panel / thumbnails | <kbd>Ctrl</kbd>+<kbd>I</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> |
 | Edit / rotate | <kbd>E</kbd> / <kbd>Ctrl</kbd>+<kbd>R</kbd> |
 
-## 🔧 Build from source
+## Build from source
 
 You need Windows 11, [Rust](https://rustup.rs) with the MSVC toolchain, Visual Studio's C++ build tools, the Windows
 SDK, PowerShell 7 and Git. Turn on Developer Mode in Windows to install your own build.
@@ -150,11 +136,11 @@ Windows' own extensions for HEIC, AVIF and camera RAW.
 
 The code is in `native/src`.
 
-## 💬 Feedback
+## Feedback
 
 Report a bug or suggest a feature in [Issues](https://github.com/fayewave/Looker/issues).
 
-## 🙏 Acknowledgements
+## Acknowledgements
 
 Looker is built on these open source projects, among others:
 
@@ -170,7 +156,7 @@ Looker is built on these open source projects, among others:
 
 Settings > About lists the rest.
 
-## ⚖️ Licence
+## Licence
 
 Looker's code is under the [GNU General Public License, version 3](LICENSE). The Looker and VEIL names and logos aren't
 covered by it, so give a modified version its own name and icon if you share it. The fonts, icons and libraries Looker
