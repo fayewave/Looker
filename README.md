@@ -9,10 +9,10 @@
 <a href="https://apps.microsoft.com/detail/9NV130N4C2GZ?mode=direct"><picture><source media="(prefers-color-scheme: dark)" srcset="https://get.microsoft.com/images/en-us%20light.svg"><img src="https://get.microsoft.com/images/en-us%20dark.svg" width="180" alt="Get it from Microsoft"></picture></a>
 
 [![Latest release](https://img.shields.io/github/v/release/fayewave/Looker?label=release&color=2E47F5)](https://github.com/fayewave/Looker/releases/latest)
-[![Platform](https://img.shields.io/badge/platform-Windows%2011%20(x64)-0078D4)](#-download)
+[![Platform](https://img.shields.io/badge/platform-Windows%2011%20(x64)-0078D4)](#download)
 [![License](https://img.shields.io/badge/license-GPL--3.0-A42E2B?logo=gnu&logoColor=white)](LICENSE)
 
-[Features](#-features) · [Comparison](#-comparison-with-file-explorer) · [Download](#-download) · [Shortcuts](#-keyboard-shortcuts) · [Build](#-build-from-source)
+[Features](#features) · [Download](#download) · [Shortcuts](#keyboard-shortcuts) · [Build](#build-from-source)
 
 </div>
 
@@ -38,7 +38,7 @@ Looker is a file explorer and a file viewer in one free app. Browse your folders
 <td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="brand/screenshots/readme/video-dark.webp"><img src="brand/screenshots/readme/video-light.webp" width="390" alt="A 4K video playing with a subtitle and the playback controls"></picture><br><b>Video and audio</b>: play 4K and HDR video with subtitles, jump between chapters and step through a frame at a time. Audio shows its cover art beside a waveform or spectrogram.</td>
 </tr>
 <tr>
-<td colspan="2" valign="top"><img src="brand/screenshots/readme/file-types.webp" width="806" alt="Icons of 42 file types Looker opens, from JPG, CR3 and PSD to MP4, FLAC, PDF, DOCX, ZIP and STL"><br><b>336 file types</b>: photos, camera RAW, video, audio, documents, archives and 3D models all open in Looker (<a href="#-formats">full list</a>).</td>
+<td colspan="2" valign="top"><img src="brand/screenshots/readme/file-types.webp" width="806" alt="Icons of 42 file types Looker opens, from JPG, CR3 and PSD to MP4, FLAC, PDF, DOCX, ZIP and STL"><br><b>336 file types</b>: photos, camera RAW, video, audio, documents, archives and 3D models all open in Looker (<a href="#formats">full list</a>).</td>
 </tr>
 </table>
 
@@ -89,6 +89,9 @@ To use Looker in place of File Explorer, turn on **Open folders in Looker** in S
 
 ## Keyboard shortcuts
 
+<details>
+<summary>Shortcuts for the file explorer and the viewer</summary>
+
 You can change most of these in Settings > Keybinds.
 
 **File explorer**
@@ -116,7 +119,12 @@ You can change most of these in Settings > Keybinds.
 | Info panel / thumbnails | <kbd>Ctrl</kbd>+<kbd>I</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> |
 | Edit / rotate | <kbd>E</kbd> / <kbd>Ctrl</kbd>+<kbd>R</kbd> |
 
+</details>
+
 ## Build from source
+
+<details>
+<summary>What you need and the commands to run</summary>
 
 You need Windows 11, [Rust](https://rustup.rs) with the MSVC toolchain, Visual Studio's C++ build tools, the Windows
 SDK, PowerShell 7 and Git. Turn on Developer Mode in Windows to install your own build.
@@ -135,6 +143,8 @@ have installed. Looker also runs without the codecs, but then it can't play vide
 Windows' own extensions for HEIC, AVIF and camera RAW.
 
 The code is in `native/src`.
+
+</details>
 
 ## Feedback
 
