@@ -90,7 +90,7 @@ To use Looker in place of File Explorer, turn on **Open folders in Looker** in S
 ## Keyboard shortcuts
 
 <details>
-<summary>Shortcuts for the file explorer and the viewer</summary>
+<summary>Open</summary>
 
 You can change most of these in Settings > Keybinds.
 
@@ -124,7 +124,7 @@ You can change most of these in Settings > Keybinds.
 ## Build from source
 
 <details>
-<summary>What you need and the commands to run</summary>
+<summary>Open</summary>
 
 You need Windows 11, [Rust](https://rustup.rs) with the MSVC toolchain, Visual Studio's C++ build tools, the Windows
 SDK, PowerShell 7 and Git. Turn on Developer Mode in Windows to install your own build.
