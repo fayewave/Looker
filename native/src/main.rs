@@ -76,6 +76,8 @@ mod syncstatus;
 mod touchpad;
 mod trace;
 mod trail;
+mod quiet;
+mod usn;
 mod udf;
 mod ui;
 mod view;

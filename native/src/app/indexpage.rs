@@ -312,7 +312,9 @@ impl App {
             DriveState::Indexing(p) => (format!("Indexing, {}%", (p * 100.0) as u32), Some(p)),
             DriveState::Checking(p) => (format!("Checking for changes, {}%", (p * 100.0) as u32), Some(p)),
             DriveState::Ready => ("Up to date".to_string(), None),
-            DriveState::Behind => ("Updates when you search".to_string(), None),
+            DriveState::Behind if d.kind == DriveKind::Network => ("Updates when you search".to_string(), None),
+            // By itself, a minute after Looker starts or once the PC isn't being used; or as a search asks.
+            DriveState::Behind => ("Update pending".to_string(), None),
             DriveState::Offline => ("Not connected".to_string(), None),
         };
         if on {

@@ -1289,6 +1289,7 @@ mod tests {
     fn a_held_photo_is_never_lost() {
         use std::os::windows::fs::OpenOptionsExt;
         let dir = std::env::temp_dir().join(format!("looker-edit-place-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); // an earlier run's, with the same process id
         std::fs::create_dir_all(&dir).unwrap();
         let (temp, out) = (dir.join(".a.jpg.looker.tmp"), dir.join("a.jpg"));
         // A scanner holds the new file for a moment.

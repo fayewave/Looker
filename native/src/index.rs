@@ -18,9 +18,12 @@
 //! folders changes were seen in since it was written (`dirty`). The next search loads the file again (~25 ms a
 //! drive) and reads those folders again. Parked, the watcher only notes folders.
 //! A drive whose file may be behind (`stale`: changes made while Looker was closed, too many notes, or the
-//! watcher's buffer overflowing) is caught up from the folders' dates (`refresh`) in the background when a search
-//! next loads it; the search answers from what's loaded meanwhile. Nothing is caught up at startup any more: that
-//! stat-ed every folder on every drive (C: alone 467,000, ~100 s) on each launch. An overflow used to walk the
+//! watcher's buffer overflowing) is caught up from Windows' own log of changes (`usn.rs`, `follow`): the folders it names
+//! since the file and notes were right (`as_of`, saved beside the file in a `.usn`) are noted, a minute after Looker
+//! starts or as a search asks, before it answers. When too many changed for that, or the log doesn't go back that far (or
+//! the drive has none), `refresh` reads the folders themselves: in the background when a search asks (which answers from
+//! what's loaded meanwhile), or gently once the PC isn't being used (`keep_up`). Checking every folder's date at each
+//! start took too long (C: alone 467,000, ~100 s). An overflow used to walk the
 //! whole drive again on the watcher's own thread, which then missed changes for minutes and overflowed again: C:
 //! was walked over and over (40-180 s each, two copies of it in memory meanwhile).
 
@@ -75,6 +78,17 @@ const PENDING_MAX: usize = 50_000;
 const WATCH_BUFFER: usize = 256 * 1024;
 /// The most a network drive takes.
 const REMOTE_BUFFER: usize = 64 * 1024;
+/// How long after the index starts it's caught up by itself, how often that's looked at, and how often a drive with changes
+/// has its place in Windows' log moved on, in looks.
+const KEEP_UP_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+const KEEP_UP_TICK: std::time::Duration = std::time::Duration::from_secs(15);
+const FOLLOW_TICKS: usize = 20;
+/// A gentle catch-up starts when the PC hasn't been used for `QUIET_START`, waits while it's used (`QUIET_GO`), gives up after
+/// `GIVE_UP` of that (its items are in memory), and is tried again after `TRY_AGAIN`.
+const QUIET_START: std::time::Duration = std::time::Duration::from_secs(60);
+const QUIET_GO: std::time::Duration = std::time::Duration::from_secs(10);
+const GIVE_UP: std::time::Duration = std::time::Duration::from_secs(120);
+const TRY_AGAIN: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 /// How long until a network drive that isn't answering is tried again.
 const RETRY: std::time::Duration = std::time::Duration::from_secs(30);
 /// Changes made on the server itself may never be told of: a search this long after the last catch-up starts another.
@@ -128,6 +142,14 @@ pub struct Volume {
     offline: bool,
     /// A network drive's last catch-up (or its walk).
     checked: Option<std::time::Instant>,
+    /// Where Windows' log of the drive was when the saved file was right, and when the file and `dirty` together were (the
+    /// items too, when they're loaded). None: not known, or it has no log.
+    base: Option<crate::usn::Mark>,
+    as_of: Option<crate::usn::Mark>,
+    /// Told of changes since `as_of` last moved on.
+    heard: bool,
+    /// When a gentle catch-up was last tried.
+    tried: Option<std::time::Instant>,
 }
 
 /// What a drive's walk or catch-up is doing, for whoever shows it.
@@ -227,6 +249,10 @@ impl Volume {
             remote: false,
             offline: false,
             checked: None,
+            base: None,
+            as_of: None,
+            heard: false,
+            tried: None,
             root,
         }
     }
@@ -245,8 +271,38 @@ impl Volume {
             v.stale = true;
             v.count = n;
             v.entries = Vec::new();
+            v.read_notes();
         }
         v
+    }
+
+    /// `base`, `as_of` and `dirty` as last written beside the file. An older set is right for a newer file too: it only has
+    /// more read again.
+    fn read_notes(&mut self) {
+        let Some(text) = self.file.as_deref().and_then(|f| std::fs::read_to_string(notes_file(f)).ok()) else { return };
+        let mut lines = text.lines();
+        let mut mark = || {
+            let (journal, at) = lines.next()?.split_once(' ')?;
+            Some(crate::usn::Mark { journal: journal.parse().ok()?, at: at.parse().ok()? })
+        };
+        if let (Some(base), Some(as_of)) = (mark(), mark()) {
+            (self.base, self.as_of) = (Some(base), Some(as_of));
+            self.dirty = lines.map(Into::into).collect();
+        }
+    }
+
+    fn write_notes(&self) {
+        let (Some(f), Some(base), Some(as_of)) = (self.file.as_deref(), self.base, self.as_of) else { return };
+        if self.dead || self.stale {
+            return;
+        }
+        let mut text = format!("{} {}\n{} {}\n", base.journal, base.at, as_of.journal, as_of.at);
+        for d in &self.dirty {
+            text.push_str(d);
+            text.push('\n');
+        }
+        let (to, new) = (notes_file(f), f.with_extension("usn-new"));
+        let _ = std::fs::write(&new, text).and_then(|_| std::fs::rename(&new, to));
     }
 
     fn name(&self, i: u32) -> &str {
@@ -405,15 +461,17 @@ impl Volume {
 
     /// Notes a change at `rel` (a path relative to the root): its folder is read again after a load.
     fn note(&mut self, rel: &str) {
+        self.note_folder(split(rel).0);
+    }
+
+    /// Notes folder `dir` itself, to be read again.
+    fn note_folder(&mut self, dir: &str) {
         if self.stale {
             return;
         }
         if self.dirty.len() >= DIRTY_MAX {
             self.mark_stale();
-            return;
-        }
-        let (dir, _) = split(rel);
-        if !self.dirty.contains(dir) {
+        } else if !self.dirty.contains(dir) {
             self.dirty.insert(dir.into());
         }
     }
@@ -422,6 +480,7 @@ impl Volume {
     fn mark_stale(&mut self) {
         self.stale = true;
         self.dirty = HashSet::new();
+        self.as_of = self.base;
     }
 
     /// Lets go of the items: the saved file holds them (written first when many changes piled up since, or
@@ -495,6 +554,8 @@ impl Volume {
             return false;
         }
         self.dirty = HashSet::new();
+        self.base = self.as_of;
+        self.write_notes();
         true
     }
 
@@ -700,6 +761,9 @@ fn idle() -> bool {
 /// when it isn't ready, or its file wouldn't load: then it's walked again (started here, once) and searches walk
 /// meanwhile.
 fn ensure_loaded(vol: &Arc<RwLock<Volume>>, busy: bool) -> bool {
+    if !busy && vol.read().is_ok_and(|v| v.stale) {
+        follow(vol);
+    }
     let Ok(mut v) = vol.write() else { return false };
     if v.dead || !v.ready || v.offline {
         return false;
@@ -719,11 +783,92 @@ fn ensure_loaded(vol: &Arc<RwLock<Volume>>, busy: bool) -> bool {
         }
         v.busy = true; // refresh's own `ensure_loaded` keeps it so; parking waits for it
         let vol = vol.clone();
-        if std::thread::Builder::new().name("index-catch-up".into()).spawn(move || refresh(&vol)).is_err() {
+        if std::thread::Builder::new().name("index-catch-up".into()).spawn(move || refresh(&vol, false)).is_err() {
             v.busy = false;
         }
     }
     true
+}
+
+/// Notes the folders Windows' log says changed in parked `vol` since its notes were right: it isn't behind any more, with
+/// nothing loaded. False when it can't: not parked, no log that goes back that far, or too many for a search to read.
+fn follow(vol: &Arc<RwLock<Volume>>) -> bool {
+    let Some((root, as_of)) = vol.read().ok().filter(|v| v.parked && v.ready && !v.dead && !v.remote && !v.busy).and_then(|v| Some((v.root.clone(), v.as_of?))) else { return false };
+    let t = std::time::Instant::now();
+    let Some((dirs, now)) = crate::usn::changed(&root, as_of) else { return false };
+    let Ok(mut v) = vol.write() else { return false };
+    // (Notes made meanwhile stay: one too many does no harm.)
+    if !v.parked || v.dead || v.busy || v.as_of != Some(as_of) || v.dirty.len() + dirs.len() > DIRTY_MAX {
+        return false;
+    }
+    crate::trace::mark(format!("index {} followed: {} folders, {:.0} ms", root.display(), dirs.len(), t.elapsed().as_secs_f64() * 1000.0));
+    v.dirty.extend(dirs.into_iter().map(Into::into));
+    v.as_of = Some(now);
+    v.stale = false;
+    v.heard = false;
+    v.write_notes();
+    true
+}
+
+/// Catches the drives up by themselves: from Windows' log, or, for what that can't do, gently while the PC isn't used. Runs
+/// until the index is switched off.
+fn keep_up(generation: usize) {
+    background();
+    let started = std::time::Instant::now();
+    let test = std::env::var_os("LOOKER_TEST_QUIET").is_some();
+    let mut looks = 0usize;
+    loop {
+        std::thread::sleep(if test { KEEP_UP_TICK / 15 } else { KEEP_UP_TICK });
+        if !ENABLED.load(Ordering::Relaxed) || GENERATION.load(Ordering::Relaxed) != generation {
+            return;
+        }
+        if started.elapsed() < if test { KEEP_UP_AFTER / 10 } else { KEEP_UP_AFTER } {
+            continue;
+        }
+        looks += 1;
+        for vol in volumes().read().map(|v| v.clone()).unwrap_or_default() {
+            let Some((stale, heard, tried)) = vol.read().ok().filter(|v| v.ready && !v.dead && !v.remote && !v.busy).map(|v| (v.stale, v.heard, v.tried)) else { continue };
+            // (A drive with no changes is left asleep.)
+            if !stale && !(heard && looks.is_multiple_of(FOLLOW_TICKS)) || follow(&vol) || !stale {
+                continue;
+            }
+            if tried.is_some_and(|t| t.elapsed() < TRY_AGAIN) || !crate::quiet::quiet(QUIET_START) {
+                continue;
+            }
+            {
+                let Ok(mut v) = vol.write() else { continue };
+                if v.busy || v.dead {
+                    continue;
+                }
+                v.busy = true; // as a search's
+                v.tried = Some(std::time::Instant::now());
+            }
+            refresh(&vol, true);
+            if idle() {
+                let _ = vol.write().map(|mut v| v.park());
+            }
+        }
+    }
+}
+
+/// For a gentle catch-up: waits while the PC is used, unless a search wants the index. False to give up.
+fn give_way(work: &Work) -> bool {
+    let t = std::time::Instant::now();
+    while idle() && !crate::quiet::quiet(QUIET_GO) {
+        if t.elapsed() > GIVE_UP || work.stop.wait(std::time::Duration::from_secs(1)) {
+            return false;
+        }
+    }
+    !work.stop.is_set()
+}
+
+/// For a gentle catch-up: a break as long as the work since `from` took, so it keeps the drive and the processor busy half the
+/// time at most. None once a search wants the index.
+fn rest(work: &Work, from: &mut std::time::Instant) {
+    if idle() {
+        work.stop.wait(from.elapsed().min(std::time::Duration::from_millis(500)));
+    }
+    *from = std::time::Instant::now();
 }
 
 /// Clears `busy` when a catch-up ends, however it ends.
@@ -780,6 +925,16 @@ fn file_for(root: &Path, id: &str) -> Option<PathBuf> {
 fn old_file(file: &Path) -> PathBuf {
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     file.with_file_name(format!("{}.lkix", name.split('-').next().unwrap_or_default()))
+}
+
+/// Where `file`'s `base`, `as_of` and `dirty` are written.
+fn notes_file(file: &Path) -> PathBuf {
+    file.with_extension("usn")
+}
+
+fn remove_saved(file: &Path) {
+    let _ = std::fs::remove_file(file);
+    let _ = std::fs::remove_file(notes_file(file));
 }
 
 fn save(v: &Volume) -> bool {
@@ -987,7 +1142,7 @@ fn sync() {
     for d in drives.iter().filter(|d| !wanted.iter().any(|w| w.0.root == d.root)) {
         if let Some(f) = file_for(&d.root, &d.id) {
             let _ = std::fs::remove_file(old_file(&f));
-            let _ = std::fs::remove_file(f);
+            remove_saved(&f);
         }
     }
     for vol in added {
@@ -1005,7 +1160,7 @@ fn retire(vol: &Arc<RwLock<Volume>>, delete: bool) {
         let file = v.file.take();
         *v = Volume { dead: true, work: v.work.clone(), ..Volume::new(v.root.clone()) };
         if let Some(f) = file.filter(|_| delete) {
-            let _ = std::fs::remove_file(f);
+            remove_saved(&f);
         }
     }
 }
@@ -1061,6 +1216,7 @@ pub fn ensure_started() {
     let generation = GENERATION.load(Ordering::Relaxed);
     let _ = std::thread::Builder::new().name("index-park".into()).spawn(move || {
         sync();
+        let _ = std::thread::Builder::new().name("index-keep-up".into()).spawn(move || keep_up(generation));
         park_when_idle(generation);
     });
 }
@@ -1091,7 +1247,9 @@ fn build(vol: &Arc<RwLock<Volume>>) {
         (v.root.clone(), v.work.clone(), v.remote)
     };
     work.begin(WALKING);
+    let mark = if remote { None } else { crate::usn::mark(&root) };
     let mut built = walk_drive(&root, &work);
+    (built.base, built.as_of) = (mark, mark);
     if remote && !work.stop.is_set() && std::fs::metadata(&root).is_err() {
         // It went partway: walked again once it's back (`watch`).
         if let Ok(mut v) = vol.write() {
@@ -1145,7 +1303,8 @@ fn walk_drive(root: &Path, work: &Work) -> Volume {
                     if read.is_none() {
                         let mut v = fresh.lock().unwrap();
                         v.set_mtime(id, 0);
-                        v.stale = true;
+                        let inside = dir.strip_prefix(&root).unwrap_or(&dir).to_string_lossy().into_owned();
+                        v.note_folder(&inside);
                     }
                     let items = read.unwrap_or_default();
                     let mut subdirs = Vec::new();
@@ -1194,7 +1353,7 @@ fn finish_build(vol: &Arc<RwLock<Volume>>, built: Volume) {
     if v.dead {
         // Switched off as it was saved.
         if let Some(f) = &built.file {
-            let _ = std::fs::remove_file(f);
+            remove_saved(f);
         }
         return;
     }
@@ -1204,6 +1363,7 @@ fn finish_build(vol: &Arc<RwLock<Volume>>, built: Volume) {
         v.mark_stale(); // more changed meanwhile than was kept: the next search catches it up
     }
     take(&mut v, &root, pending, &mut None);
+    v.write_notes();
 }
 
 /// A folder's items: name, flags, modified date (folders), and whether to go into it (a folder, not a link). None when
@@ -1228,8 +1388,9 @@ fn read_folder(dir: &Path) -> Option<Vec<(String, u16, u64, bool)>> {
 
 /// Brings a loaded volume up to date: every folder whose modified date differs from the saved one is read again (its
 /// new items added, folders among them walked whole; the ones gone marked), a folder gone is marked. Saved after if
-/// anything changed. A network drive that isn't stale has only the folders it told of read.
-fn refresh(vol: &Arc<RwLock<Volume>>) {
+/// anything changed. A network drive that isn't stale has only the folders it told of read, and one whose changes Windows'
+/// log has, those. A `gentle` one looks at a folder at a time and waits while the PC is used.
+fn refresh(vol: &Arc<RwLock<Volume>>, gentle: bool) {
     let t = std::time::Instant::now();
     let _busy = Busy(vol);
     if !ensure_loaded(vol, true) {
@@ -1238,6 +1399,13 @@ fn refresh(vol: &Arc<RwLock<Volume>>) {
     // Whatever goes stale from here (an overflow) needs another catch-up.
     let mut told: Option<Vec<Box<str>>> = None;
     let mut remote = false;
+    let mut mark = None;
+    if let Some((root, as_of)) = vol.read().ok().filter(|v| !v.remote).map(|v| (v.root.clone(), v.as_of)) {
+        match as_of.and_then(|m| crate::usn::changed(&root, m)) {
+            Some((dirs, now)) => (told, mark) = (Some(dirs.into_iter().map(Into::into).collect()), Some(now)),
+            None => mark = crate::usn::mark(&root),
+        }
+    }
     if let Ok(mut v) = vol.write() {
         remote = v.remote;
         if remote {
@@ -1258,8 +1426,9 @@ fn refresh(vol: &Arc<RwLock<Volume>>) {
     work.begin(CATCHING_UP);
     let (looked, all) = (&AtomicUsize::new(0), dirs.len().max(1));
     // The folders' dates now, on a few background threads; paths made a batch at a time.
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 6);
+    let threads = if gentle { 1 } else { std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 6) };
     let chunk = dirs.len().div_ceil(threads).max(1);
+    let gave_up = &AtomicBool::new(false);
     let changed: Vec<(u32, Option<u64>)> = std::thread::scope(|s| {
         let hs: Vec<_> = dirs
             .chunks(chunk)
@@ -1268,7 +1437,15 @@ fn refresh(vol: &Arc<RwLock<Volume>>) {
                 s.spawn(move || {
                     background();
                     let mut out = Vec::new();
-                    for batch in part.chunks(1024) {
+                    let mut from = std::time::Instant::now();
+                    for batch in part.chunks(if gentle { 256 } else { 1024 }) {
+                        if gentle {
+                            rest(work, &mut from);
+                        }
+                        if gentle && !give_way(work) {
+                            gave_up.store(true, Ordering::Relaxed);
+                            break;
+                        }
                         let paths: Vec<PathBuf> = match vol.read() {
                             Ok(v) if !v.dead && !v.parked && !v.work.stop.is_set() => batch.iter().map(|&(id, _)| v.path(id)).collect(),
                             _ => break,
@@ -1295,16 +1472,27 @@ fn refresh(vol: &Arc<RwLock<Volume>>) {
     }
     // A network drive that went meanwhile looks like one with everything deleted.
     let there = || !remote || std::fs::metadata(&root).is_ok();
-    if !there() {
+    if !there() || gave_up.load(Ordering::Relaxed) {
         let _ = vol.write().map(|mut v| v.mark_stale());
         return;
     }
     let n = changed.len();
     let mut missed = false;
+    let mut unread: Vec<PathBuf> = Vec::new();
+    let mut done = 0usize;
+    let mut from = std::time::Instant::now();
     let mut todo: VecDeque<(u32, Option<u64>)> = changed.into();
     while let Some((id, now)) = todo.pop_front() {
         if work.stop.is_set() {
             return;
+        }
+        done += 1;
+        if gentle && done.is_multiple_of(64) {
+            rest(&work, &mut from);
+            if !give_way(&work) {
+                let _ = vol.write().map(|mut v| v.mark_stale());
+                return;
+            }
         }
         let path = vol.read().unwrap().path(id);
         let items = if now.is_some() { read_folder(&path) } else { Some(Vec::new()) };
@@ -1324,6 +1512,7 @@ fn refresh(vol: &Arc<RwLock<Volume>>) {
             (Some(_), None) => {
                 v.set_mtime(id, 0);
                 missed = true;
+                unread.push(path);
             }
         }
     }
@@ -1342,9 +1531,23 @@ fn refresh(vol: &Arc<RwLock<Volume>>) {
             v.dirty = late;
             v.checked = Some(std::time::Instant::now());
         }
-    } else if n > 0 || !v.dirty.is_empty() {
-        v.save_clean();
+        return;
     }
+    if v.stale {
+        return; // more than it could be told of, meanwhile
+    }
+    v.as_of = mark;
+    if n == 0 && v.dirty.is_empty() {
+        v.base = mark;
+    } else if !v.save_clean() && v.file.is_some() {
+        v.mark_stale();
+        return;
+    }
+    for p in unread {
+        let inside = p.strip_prefix(&root).unwrap_or(&p).to_string_lossy().into_owned();
+        v.note_folder(&inside);
+    }
+    v.write_notes();
 }
 
 impl Volume {
@@ -1545,6 +1748,7 @@ unsafe extern "system" fn on_eject(_: HCMNOTIFICATION, context: *const core::ffi
 
 /// Changes the drive told of, into `v`.
 fn take(v: &mut Volume, root: &Path, changes: Vec<(u32, String)>, renamed_from: &mut Option<u32>) {
+    v.heard = true;
     if !v.ready {
         if v.pending.len() + changes.len() > PENDING_MAX {
             v.pending = Vec::new();
@@ -1606,7 +1810,12 @@ fn apply(v: &mut Volume, root: &Path, action: u32, rel: &str, renamed_from: &mut
                 let old = v.entries[i as usize].parent;
                 v.set_mtime(old, 0);
                 v.set_mtime(parent, 0);
-                v.rename(i, parent, name);
+                // Moved during the first walk, it can have been seen in both places.
+                if v.child(parent, name).is_some_and(|c| c != i) {
+                    v.mark_gone(i);
+                } else {
+                    v.rename(i, parent, name);
+                }
             } else {
                 apply(v, root, FILE_ACTION_ADDED.0, rel, renamed_from);
             }
@@ -2154,18 +2363,67 @@ mod tests {
         std::fs::write(root.join("a").join("new").join("deep").join("added.txt"), b"x").unwrap();
         take(&mut vol.write().unwrap(), &root, vec![(FILE_ACTION_ADDED.0, "a\\new".into()), (FILE_ACTION_REMOVED.0, "a\\gone.txt".into())], &mut None);
         assert_eq!(live_names(&vol.read().unwrap(), "txt"), ["gone.txt"]);
-        refresh(&vol);
+        refresh(&vol, false);
         assert_eq!(live_names(&vol.read().unwrap(), "txt"), ["added.txt"]);
         assert!(vol.read().unwrap().dirty.is_empty() && !vol.read().unwrap().stale);
 
         let away = root.with_extension("away");
         std::fs::rename(&root, &away).unwrap();
         vol.write().unwrap().mark_stale();
-        refresh(&vol);
+        refresh(&vol, false);
         assert!(vol.read().unwrap().stale);
         assert_eq!(live_names(&vol.read().unwrap(), "txt"), ["added.txt"]);
         watch_once(&vol);
         assert!(vol.read().unwrap().offline && !ensure_loaded(&vol, false));
+    }
+
+    /// Changed while Looker was closed: Windows' log names the folders, the parked drive notes them without loading, and
+    /// they're in when it's next loaded. The place in the log and the notes outlive a restart.
+    #[test]
+    fn follows_the_log_after_a_restart() {
+        let root = std::env::temp_dir().join(format!("looker-index-follow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a").join("b")).unwrap();
+        std::fs::write(root.join("a").join("gone.txt"), b"x").unwrap();
+        let file = std::env::temp_dir().join(format!("looker-index-follow-{}.lkix", std::process::id()));
+        remove_saved(&file);
+        if crate::usn::mark(&root).is_none() {
+            return; // not NTFS
+        }
+        let start = || Arc::new(RwLock::new(Volume::saved_or_new(root.clone(), Some(file.clone()))));
+        let vol = start();
+        build(&vol);
+        std::fs::remove_file(root.join("a").join("gone.txt")).unwrap();
+        std::fs::create_dir_all(root.join("a").join("b").join("new")).unwrap();
+        std::fs::write(root.join("a").join("b").join("new").join("added.txt"), b"x").unwrap();
+        let vol = start();
+        assert!(vol.read().unwrap().stale && follow(&vol));
+        {
+            let v = vol.read().unwrap();
+            assert!(v.parked && !v.stale && v.dirty.contains("a") && v.dirty.contains(r"a\b"));
+        }
+        // Closed again before anything read them.
+        std::fs::write(root.join("later.txt"), b"x").unwrap();
+        let vol = start();
+        assert!(ensure_loaded(&vol, false) && !vol.read().unwrap().stale);
+        assert_eq!(live_names(&vol.read().unwrap(), "txt"), ["added.txt", "later.txt"]);
+        // An overflow forgets the notes: back to where the file was right.
+        std::fs::remove_file(root.join("later.txt")).unwrap();
+        vol.write().unwrap().mark_stale();
+        refresh(&vol, true);
+        assert_eq!(live_names(&vol.read().unwrap(), "txt"), ["added.txt"]);
+        // A log that's been made afresh is no use: the folders' dates are.
+        std::fs::write(root.join("last.txt"), b"x").unwrap();
+        {
+            let mut v = vol.write().unwrap();
+            v.base = Some(crate::usn::Mark { journal: 1, at: 0 });
+            v.mark_stale();
+        }
+        assert!(!follow(&vol));
+        refresh(&vol, false);
+        let v = vol.read().unwrap();
+        assert_eq!(live_names(&v, "txt"), ["added.txt", "last.txt"]);
+        assert!(!v.stale && v.base == v.as_of && v.base.is_some_and(|b| b.journal != 1));
     }
 
     #[test]
@@ -2347,7 +2605,7 @@ mod tests {
         std::fs::create_dir_all(root.join("c").join("d")).unwrap();
         std::fs::write(root.join("c").join("d").join("deep photo.gif"), b"x").unwrap();
         let loaded = Arc::new(RwLock::new(Volume::load(&file, &root).expect("loads")));
-        refresh(&loaded);
+        refresh(&loaded, false);
         let v = loaded.read().unwrap();
         assert_eq!(live_names(&v, "photo"), ["Holiday photo.jpg", "deep photo.gif", "later photo.jpg"]);
         assert!(Volume::load(&file, Path::new(r"Q:\")).is_none(), "another drive's file isn't taken");
@@ -2423,7 +2681,7 @@ mod tests {
         let loaded = Arc::new(RwLock::new(Volume::load(&file, &root).unwrap()));
         println!("loaded in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
         let t = std::time::Instant::now();
-        refresh(&loaded);
+        refresh(&loaded, false);
         println!("caught up in {:.1} s", t.elapsed().as_secs_f64());
         let _ = std::fs::remove_file(&file);
     }
@@ -2432,6 +2690,7 @@ mod tests {
     #[test]
     fn changes_during_the_first_walk_are_kept() {
         let root = std::env::temp_dir().join(format!("looker-index-during-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root); // an earlier run's, with the same process id
         std::fs::create_dir_all(root.join("a")).unwrap();
         std::fs::write(root.join("a").join("old name.txt"), b"x").unwrap();
         std::fs::write(root.join("a").join("deleted.txt"), b"x").unwrap();
@@ -2449,6 +2708,13 @@ mod tests {
         );
         finish_build(&vol, built);
         assert_eq!(live_names(&vol.read().unwrap(), "txt"), ["added.txt", "new name.txt"]);
+        // Moved between two folders, the first read before and the second after: once, not twice.
+        let mut v = vol.write().unwrap();
+        let (a, top) = (v.find("a").unwrap(), v.find("").unwrap());
+        assert!(v.child(a, "added.txt").is_some());
+        v.add(top, "added.txt", 0);
+        take(&mut v, &root, vec![c(FILE_ACTION_RENAMED_OLD_NAME, "a\\added.txt"), c(FILE_ACTION_RENAMED_NEW_NAME, "added.txt")], &mut None);
+        assert_eq!(live_names(&v, "txt"), ["added.txt", "new name.txt"]);
     }
 
     /// This PC with a drive the index doesn't cover (a USB stick): that one is searched too.
