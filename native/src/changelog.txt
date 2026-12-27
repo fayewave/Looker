@@ -1,5 +1,6 @@
-4.0.111.0 2026-12-27
+4.0.112.0 2026-12-27
 - Drag a tab onto the line between two panes to open it in a new pane there. The panes in that row all become the same size.
+- Drop a tab anywhere in another pane to move it there. The drop points you see while dragging are smaller and simpler.
 - Various bug fixes.
 
 4.0.108.0 2026-12-27
