@@ -2030,6 +2030,12 @@ pub fn recycle_roots() -> Vec<PathBuf> {
         .collect()
 }
 
+/// The share drive `root` ("Z:\") is; None for any other drive. Asks the mapping, not the server.
+pub fn share_of(root: &Path) -> Option<String> {
+    let letter = root.to_string_lossy().chars().next()?;
+    (unsafe { GetDriveTypeW(&HSTRING::from(root.as_os_str())) } == DRIVE_REMOTE).then(|| mapped_to(letter)).flatten()
+}
+
 /// The share a drive letter is mapped to (`\\server\share`).
 fn mapped_to(letter: char) -> Option<String> {
     use windows::Win32::NetworkManagement::WNet::WNetGetConnectionW;

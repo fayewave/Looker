@@ -106,10 +106,10 @@ pub(super) enum Setting {
     /// Explorer's switches: Folder sizes, Windows' right-click items, spring-loaded folders,
     /// Enter searching every folder inside, Space previewing the file under the pointer.
     FolderSizes,
-    /// Under Folder sizes: the kinds of drive they're for (`foldersize::Drives`).
-    SizesSsd,
-    SizesHdd,
-    SizesNetwork,
+    /// The kinds of drive indexed by default (`index::Kinds`).
+    IndexSsd,
+    IndexHdd,
+    IndexNetwork,
     /// Alternating row colours.
     Stripes,
     SidebarStripes,
@@ -507,7 +507,7 @@ pub(super) struct Find {
 }
 
 /// How far in a row's text sits when it belongs to the switch above it.
-pub(super) const SUB_INSET: f32 = 20.0;
+const SUB_INSET: f32 = 20.0;
 
 /// Where a row that doesn't match a search is put: far above anything shown.
 const LIMBO: f32 = -1.0e6;
@@ -631,6 +631,25 @@ impl Rows {
             g.text(&wide(hint), &g.fonts.caption_wrap, rect(r.left, top + line, tw, hint_h), rgb(t.label), Align::Left);
         }
         r
+    }
+
+    /// A line or two about the group whose heading is `head`: under its name, or over its rows in a narrow pane.
+    pub(super) fn about(&mut self, g: &Gfx, head: Head, text: &str) {
+        if self.searching() {
+            return;
+        }
+        let w = head.r.right - head.r.left;
+        let h = g.measure_height(&wide(text), &g.fonts.caption_wrap, w).ceil();
+        let r = if head.beside {
+            let r = rect(head.r.left, head.r.bottom - 6.0, w, h);
+            self.floor = self.floor.max(r.bottom + 8.0);
+            r
+        } else {
+            let r = rect(head.r.left, self.y, w, h);
+            self.y = r.bottom + 4.0;
+            r
+        };
+        g.text(&wide(text), &g.fonts.caption_wrap, r, rgb(theme::raised().label), Align::Left);
     }
 
     /// A row `h` tall that its page draws itself, lit under the pointer like the others.
@@ -1237,18 +1256,9 @@ impl App {
                 self.toggle_folder_sizes();
                 return;
             }
-            Setting::SizesSsd | Setting::SizesHdd | Setting::SizesNetwork => {
-                let d = &mut s.folder_size_drives;
-                let on = match which {
-                    Setting::SizesSsd => &mut d.ssd,
-                    Setting::SizesHdd => &mut d.hdd,
-                    _ => &mut d.network,
-                };
-                *on = !*on;
-                settings::save(&self.settings);
-                self.folder_sizes_changed();
-                return;
-            }
+            Setting::IndexSsd => s.index_kinds.ssd = !s.index_kinds.ssd,
+            Setting::IndexHdd => s.index_kinds.hdd = !s.index_kinds.hdd,
+            Setting::IndexNetwork => s.index_kinds.network = !s.index_kinds.network,
             Setting::Stripes => s.explorer_stripes = !s.explorer_stripes,
             Setting::SidebarStripes => s.sidebar_stripes = !s.sidebar_stripes,
             Setting::ShellItems => s.shell_menu_items = !s.shell_menu_items,

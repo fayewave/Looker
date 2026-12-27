@@ -2303,11 +2303,12 @@ impl App {
         if let Place::Search(root, q) = &l.place {
             let roots: Vec<PathBuf> = match &**root {
                 Place::Folder(f) => vec![f.clone()],
-                // This PC: every local drive (a mapped network drive is searched from inside it: walking a share is slow).
+                // This PC: every local drive, and the network drives that are indexed (the others are searched from inside
+                // them: walking a share is slow).
                 _ => {
                     let drives = explorer::drives_labelled(false);
                     let remote = explorer::network_drives_of(&drives);
-                    drives.into_iter().filter(|d| !remote.iter().any(|r| r.path == d.path)).map(|d| d.path).collect()
+                    drives.into_iter().filter(|d| !remote.iter().any(|r| r.path == d.path) || crate::index::holds(&d.path)).map(|d| d.path).collect()
                 }
             };
             e.search = Some(SearchState { scanned: 0, done: false, capped: false, source: crate::search::Source::Walk });

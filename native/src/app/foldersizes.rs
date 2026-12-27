@@ -163,7 +163,7 @@ impl App {
         self.folder_sizes_changed();
     }
 
-    /// Folder sizes, or the drives they're for, changed (here or in another window): every pane starts over. This
+    /// Folder sizes changed (here or in another window): every pane starts over. This
     /// one asks now, the others as they're next drawn (`Blank::Unasked`); sizes already known show at once.
     pub(super) fn folder_sizes_changed(&mut self) {
         crate::foldersize::forget_window(self.hwnd.0 as isize);

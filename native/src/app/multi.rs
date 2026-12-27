@@ -842,7 +842,7 @@ impl App {
         let new = &self.settings;
         let mica = old.backdrop != new.backdrop;
         let v = self.view_only;
-        let sizes = (old.explorer_folder_sizes, old.folder_size_drives) != (new.explorer_folder_sizes, new.folder_size_drives);
+        let sizes = old.explorer_folder_sizes != new.explorer_folder_sizes;
         let (theme, colours, hidden, cache) = (
             old.window_theme(v) != new.window_theme(v),
             (old.window_theme(v), old.accent, old.accent_custom) != (new.window_theme(v), new.accent, new.accent_custom),

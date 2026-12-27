@@ -6,7 +6,7 @@
 use std::time::{Instant, SystemTime};
 
 use super::model::thousands;
-use super::page::{Rows, SUB_INSET, Setting, row_ink};
+use super::page::{Rows, Setting, row_ink};
 use super::*;
 use crate::gfx::tsr;
 use crate::index::{self, DriveKind, DriveState, DriveStat, KINDS, Overview, Tally};
@@ -65,7 +65,7 @@ struct Summary {
 }
 
 fn summary(there: &[DriveStat]) -> Summary {
-    let drives: Vec<&DriveStat> = there.iter().filter(|d| d.state != DriveState::Off).collect();
+    let drives: Vec<&DriveStat> = there.iter().filter(|d| !matches!(d.state, DriveState::Off | DriveState::Offline)).collect();
     let n = drives.len();
     let weigh = |part: &dyn Fn(&DriveStat) -> Option<f32>| {
         let (mut done, mut all) = (0.0f64, 0.0f64);
@@ -81,7 +81,7 @@ fn summary(there: &[DriveStat]) -> Summary {
         return Summary { part: 0.0, working: true, line: "Looking for drives".into() };
     }
     if n == 0 {
-        return Summary { part: 0.0, working: false, line: "No drives are turned on".into() };
+        return Summary { part: 0.0, working: false, line: if there.iter().any(|d| d.state == DriveState::Offline) { "No drives are connected" } else { "No drives are turned on" }.into() };
     }
     let unbuilt = drives.iter().filter(|d| matches!(d.state, DriveState::Waiting | DriveState::Indexing(_))).count();
     if unbuilt > 0 {
@@ -167,7 +167,13 @@ impl App {
                 self.index_drive(g, rows, d, open);
             }
         }
-        self.folder_sizes_group(g, rows, open);
+        if on {
+            self.default_drives(g, rows, open);
+        }
+        rows.heading(g, "Folder sizes");
+        rows.keys("size column");
+        let hint = "Calculate the size of folders in the file list. Large folders on hard drives and network drives can take a few minutes.";
+        self.switch_setting(g, rows, "Show folder sizes", hint, Setting::FolderSizes, self.settings.explorer_folder_sizes, open);
         if whole && on {
             let mut kinds = [0; KINDS.len()];
             for d in &o.drives {
@@ -182,33 +188,24 @@ impl App {
         }
     }
 
-    /// The Size column's folder sizes, and the kinds of drive they're for. HDDs is also what hard drives' own switches
-    /// (under Drives) start at.
-    fn folder_sizes_group(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
-        rows.heading(g, "Folder sizes");
-        let on = self.settings.explorer_folder_sizes;
-        rows.keys("size column");
-        self.switch_setting(g, rows, "Show folder sizes", "Calculate the size of folders in the file list", Setting::FolderSizes, on, open);
-        if !on {
-            return;
-        }
-        let d = self.settings.folder_size_drives;
-        let hdds = if self.settings.search_index { "Also turns indexing on or off for hard drives, except ones you've changed under Drives" } else { "" };
-        for (label, hint, keys, which, on) in [
-            ("SSDs", "", "folder sizes solid state drives usb sticks memory cards", Setting::SizesSsd, d.ssd),
-            ("HDDs", hdds, "folder sizes hard drives disks", Setting::SizesHdd, d.hdd),
-            ("Network drives", "", "folder sizes nas shared", Setting::SizesNetwork, d.network),
+    /// The kinds of drive that are indexed unless one's own switch (under Drives) says otherwise.
+    fn default_drives(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
+        let head = rows.heading(g, "Default indexed drives");
+        rows.about(g, head, "Drives you've turned on or off yourself aren't affected");
+        let d = self.settings.index_kinds;
+        for (label, keys, which, on) in [
+            ("SSDs", "default indexed drives solid state", Setting::IndexSsd, d.ssd),
+            ("HDDs", "default indexed drives hard disks", Setting::IndexHdd, d.hdd),
+            ("Network drives", "default indexed nas shared", Setting::IndexNetwork, d.network),
         ] {
             rows.keys(keys);
-            rows.inset = SUB_INSET;
-            self.switch_setting(g, rows, label, hint, which, on, open);
-            rows.inset = 0.0;
+            self.switch_setting(g, rows, label, "", which, on, open);
         }
     }
 
     /// Whether drive `d` is switched on. (Its `state` follows a moment after the switch.)
     fn drive_on(&self, d: &DriveStat) -> bool {
-        index::indexed(&d.id, d.kind, self.settings.folder_size_drives.hdd, &self.settings.index_drives)
+        index::indexed(&d.id, d.kind, self.settings.index_kinds, &self.settings.index_drives)
     }
 
     /// A drive's switch, by its letter: that drive is indexed or not from now on, whatever its kind's default is.
@@ -219,7 +216,7 @@ impl App {
         let s = &mut self.settings;
         s.index_drives.retain(|c| c.0 != d.id);
         // Back at its kind's default, it follows that again.
-        if on != index::indexed_by_default(d.kind, s.folder_size_drives.hdd) {
+        if on != s.index_kinds.has(d.kind) {
             s.index_drives.push((d.id.clone(), on));
         }
         crate::settings::save(&self.settings);
@@ -293,6 +290,7 @@ impl App {
             DriveKind::Ssd => "SSD",
             DriveKind::Hdd => "HDD",
             DriveKind::Removable => "Removable",
+            DriveKind::Network => "Network",
         };
         let at = name.left + g.measure(&wide(&d.name), &g.fonts.body).ceil() + 8.0;
         if at + g.measure(&wide(kind), &g.fonts.caption) < name.right {
@@ -303,6 +301,7 @@ impl App {
         let counts = match state {
             _ if !on => "Not indexed".to_string(),
             DriveState::Waiting => "Not indexed yet".to_string(),
+            DriveState::Offline if d.disk == 0 => "Not indexed yet".to_string(),
             _ if d.tally == Tally::default() => "Counting files".to_string(),
             _ => format!("{} files in {} folders", thousands(d.tally.files), thousands(d.tally.folders)),
         };
@@ -314,11 +313,13 @@ impl App {
             DriveState::Checking(p) => (format!("Checking for changes, {}%", (p * 100.0) as u32), Some(p)),
             DriveState::Ready => ("Up to date".to_string(), None),
             DriveState::Behind => ("Updates when you search".to_string(), None),
+            DriveState::Offline => ("Not connected".to_string(), None),
         };
         if on {
             g.text_tabular(&wide(&says), &g.fonts.body, right(top), row_ink(t), Align::Right);
             match part {
                 Some(p) => bar(g, rect(r.left + w - 140.0, g.snap(top + line + (line - 4.0) / 2.0), 140.0, 4.0), p),
+                None if d.disk == 0 => {}
                 None => g.text_tabular(&wide(&format_bytes(d.disk)), &g.fonts.caption, right(top + line), rgb(t.label), Align::Right),
             }
         }

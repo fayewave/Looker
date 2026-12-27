@@ -39,8 +39,7 @@ impl Drop for Watching {
     }
 }
 
-/// Starts reading what's in `path`. Everything under it is counted only on the kinds of drive folder sizes are for
-/// (Settings > Search index), and never a whole drive.
+/// Starts reading what's in `path`. Everything under it is counted, but never a disc or a whole drive.
 pub(super) fn look_into(hwnd: HWND, path: &Path, created: FILETIME) -> Watching {
     let counting = path.parent().is_some() && foldersize::walks(path);
     let facts = Arc::new(Mutex::new(Facts { created, counts: counting, counting, ..Facts::default() }));
