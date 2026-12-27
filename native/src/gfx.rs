@@ -318,6 +318,8 @@ pub struct Fonts {
     pub page_title: IDWriteTextFormat,
     /// A Settings section's title (20).
     pub section_title: IDWriteTextFormat,
+    /// 30 px semibold: the Search index page's count.
+    pub figure: IDWriteTextFormat,
     /// 14 px medium, one line: the video's toasts.
     pub body_large: IDWriteTextFormat,
     /// 16 px regular, one line: the command palette's search (larger than other boxes).
@@ -3568,6 +3570,7 @@ fn make_fonts(core: &Text, scale: f32) -> Result<Fonts> {
         let overline = inter(12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
         let page_title = inter(14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
         let section_title = inter(20.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+        let figure = inter(30.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
         let body_large = inter(14.0, DWRITE_FONT_WEIGHT_MEDIUM)?;
         let search = inter(16.0, DWRITE_FONT_WEIGHT_NORMAL)?;
         let subtitle_wrap = inter(14.0, DWRITE_FONT_WEIGHT_MEDIUM)?;
@@ -3606,7 +3609,7 @@ fn make_fonts(core: &Text, scale: f32) -> Result<Fonts> {
         };
         let tabular = dw.CreateTypography()?;
         tabular.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 })?;
-        Ok(Fonts { caption, body, body_wrap, title_wrap, title, caption_wrap, overline, page_title, section_title, body_large, search, icons: icon(16.0)?, caption_icons: icon(10.0)?, window_buttons, small_icons: icon(12.0)?, body_icons: icon(14.0)?, large_icons: icon(18.0)?, hero_icons: icon(96.0)?, subtitle_wrap, heading_wrap, tabular, _ellipsis: ellipsis })
+        Ok(Fonts { caption, body, body_wrap, title_wrap, title, caption_wrap, overline, page_title, section_title, figure, body_large, search, icons: icon(16.0)?, caption_icons: icon(10.0)?, window_buttons, small_icons: icon(12.0)?, body_icons: icon(14.0)?, large_icons: icon(18.0)?, hero_icons: icon(96.0)?, subtitle_wrap, heading_wrap, tabular, _ellipsis: ellipsis })
     }
 }
 

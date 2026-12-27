@@ -33,6 +33,7 @@ mod explorer_view;
 mod explorer_grid;
 mod explorer_groups;
 mod explorer_tree;
+mod indexpage;
 mod info;
 mod info_edit;
 mod info_many;

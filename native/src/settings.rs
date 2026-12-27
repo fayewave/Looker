@@ -330,7 +330,7 @@ pub struct Settings {
     /// Which welcomes have shown (app/welcome.rs: 1 the viewer's, 2 the explorer's). A file without the line is from
     /// before the welcome, so from someone who had the viewer.
     pub welcome_seen: u8,
-    /// Settings > Explorer > Search index (`index.rs`).
+    /// Settings > Search index (`index.rs`).
     pub search_index: bool,
     /// The default view's row height, in rows (1-4).
     pub explorer_height: u8,

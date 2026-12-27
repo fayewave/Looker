@@ -86,7 +86,7 @@ impl ModelView {
 }
 
 /// 12345 -> "12,345".
-fn thousands(v: usize) -> String {
+pub(super) fn thousands(v: usize) -> String {
     let s = v.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {

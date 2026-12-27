@@ -105,6 +105,40 @@ pub struct Volume {
     busy: bool,
     /// Changes told of while it's walked the first time, put in once it has been (a folder may have been read already).
     pending: Vec<(u32, String)>,
+    /// How far a walk or a catch-up of it has got (Settings > Search index).
+    work: Arc<Work>,
+}
+
+/// What a drive's walk or catch-up is doing, for whoever shows it.
+#[derive(Default)]
+struct Work {
+    /// 0 nothing, 1 walking the drive, 2 catching up.
+    doing: AtomicUsize,
+    /// How much of a catch-up is done, in millionths.
+    done: AtomicUsize,
+    /// Found so far, while walking.
+    files: AtomicUsize,
+    folders: AtomicUsize,
+    /// Bytes held by the walk, which its drive's `Volume` only gets at the end.
+    bytes: AtomicUsize,
+}
+
+const WALKING: usize = 1;
+const CATCHING_UP: usize = 2;
+const WHOLE: f64 = 1_000_000.0;
+
+impl Work {
+    fn begin(&self, what: usize) {
+        for n in [&self.done, &self.files, &self.folders, &self.bytes] {
+            n.store(0, Ordering::Relaxed);
+        }
+        self.doing.store(what, Ordering::Relaxed);
+    }
+
+    fn end(&self) {
+        self.bytes.store(0, Ordering::Relaxed);
+        self.doing.store(0, Ordering::Relaxed);
+    }
 }
 
 fn flags_of(md: &std::fs::Metadata) -> u16 {
@@ -129,6 +163,7 @@ impl Volume {
             stale: false,
             busy: false,
             pending: Vec::new(),
+            work: Arc::default(),
             root,
         }
     }
@@ -558,7 +593,7 @@ fn read_header(r: &mut impl Read, root: &Path) -> Option<(usize, usize)> {
 /// Every indexed drive.
 static VOLUMES: OnceLock<RwLock<Vec<Arc<RwLock<Volume>>>>> = OnceLock::new();
 static STARTED: AtomicBool = AtomicBool::new(false);
-/// Settings > Explorer > Search index.
+/// Settings > Search index.
 static ENABLED: AtomicBool = AtomicBool::new(true);
 /// Bumped when the index is switched off: that run's parker stops.
 static GENERATION: AtomicUsize = AtomicUsize::new(0);
@@ -609,6 +644,7 @@ struct Busy<'a>(&'a Arc<RwLock<Volume>>);
 impl Drop for Busy<'_> {
     fn drop(&mut self) {
         if let Ok(mut v) = self.0.write() {
+            v.work.end();
             v.busy = false;
         }
     }
@@ -633,11 +669,6 @@ pub fn set_enabled(on: bool) {
         }
         STARTED.store(false, Ordering::Relaxed);
     }
-}
-
-/// Bytes the index holds now.
-pub fn bytes() -> usize {
-    volumes().read().map(|v| v.iter().map(|v| v.read().map_or(0, |v| v.bytes())).sum()).unwrap_or(0)
 }
 
 fn volumes() -> &'static RwLock<Vec<Arc<RwLock<Volume>>>> {
@@ -720,7 +751,7 @@ pub fn ensure_started() {
                     let _ = vol.write().map(|mut v| v.park());
                 }
             }
-            if !ENABLED.load(Ordering::Relaxed) {
+            if !ENABLED.load(Ordering::Relaxed) || GENERATION.load(Ordering::Relaxed) != generation {
                 return;
             }
         }
@@ -749,13 +780,18 @@ fn park_when_idle(generation: usize) {
 
 /// Walks `vol`'s drive into a fresh volume, swaps it in ready, and saves it.
 fn build(vol: &Arc<RwLock<Volume>>) {
-    let root = vol.read().unwrap().root.clone();
-    let built = walk_drive(&root);
+    let (root, work) = {
+        let v = vol.read().unwrap();
+        (v.root.clone(), v.work.clone())
+    };
+    work.begin(WALKING);
+    let built = walk_drive(&root, &work);
     finish_build(vol, built);
+    work.end();
 }
 
-/// The drive at `root`, walked on a few background-mode threads.
-fn walk_drive(root: &Path) -> Volume {
+/// The drive at `root`, walked on a few background-mode threads. Stops short when the index is switched off.
+fn walk_drive(root: &Path, work: &Work) -> Volume {
     let t = std::time::Instant::now();
     let root = root.to_path_buf();
     let mut start = Volume::new(root.clone());
@@ -765,6 +801,7 @@ fn walk_drive(root: &Path) -> Volume {
     }
     let fresh = Mutex::new(start);
     let queue: Mutex<VecDeque<(u32, PathBuf)>> = Mutex::new([(0u32, root.clone())].into_iter().collect());
+    let generation = GENERATION.load(Ordering::Relaxed);
     let wake = Condvar::new();
     let busy = AtomicUsize::new(0);
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 6);
@@ -773,6 +810,9 @@ fn walk_drive(root: &Path) -> Volume {
             s.spawn(|| {
                 background();
                 loop {
+                    if GENERATION.load(Ordering::Relaxed) != generation {
+                        return;
+                    }
                     let (id, dir) = {
                         let mut q = queue.lock().unwrap();
                         loop {
@@ -789,6 +829,9 @@ fn walk_drive(root: &Path) -> Volume {
                     };
                     let items = read_folder(&dir);
                     let mut subdirs = Vec::new();
+                    let folders = items.iter().filter(|i| i.1 & DIR != 0).count();
+                    work.folders.fetch_add(folders, Ordering::Relaxed);
+                    work.files.fetch_add(items.len() - folders, Ordering::Relaxed);
                     {
                         let mut v = fresh.lock().unwrap();
                         for (name, flags, mtime, walk) in items {
@@ -800,6 +843,9 @@ fn walk_drive(root: &Path) -> Volume {
                                 subdirs.push((child, dir.join(&name)));
                             }
                         }
+                        // The names already seen are held twice while it's walked.
+                        let names = v.intern.as_ref().map_or(0, |m| m.capacity() * size_of::<(Box<str>, u32)>()) + v.names.len();
+                        work.bytes.store(v.bytes() + names, Ordering::Relaxed);
                     }
                     {
                         let mut q = queue.lock().unwrap();
@@ -825,8 +871,9 @@ fn finish_build(vol: &Arc<RwLock<Volume>>, built: Volume) {
     }
     save(&built);
     let mut v = vol.write().unwrap();
-    let (root, pending, stale) = (v.root.clone(), std::mem::take(&mut v.pending), v.stale);
+    let (root, pending, stale, work) = (v.root.clone(), std::mem::take(&mut v.pending), v.stale, v.work.clone());
     *v = built;
+    v.work = work;
     if stale {
         v.mark_stale(); // more changed meanwhile than was kept: the next search catches it up
     }
@@ -860,11 +907,13 @@ fn refresh(vol: &Arc<RwLock<Volume>>) {
         v.stale = false;
     }
     // Ids and dates only: a path per folder (700,000 of them on one PC's drives) held at once cost ~80 MB.
-    let (root, dirs) = {
+    let (root, dirs, work) = {
         let v = vol.read().unwrap();
         let dirs: Vec<(u32, u64)> = v.mtimes.iter().filter(|(id, _)| v.shown_live(*id)).copied().collect();
-        (v.root.clone(), dirs)
+        (v.root.clone(), dirs, v.work.clone())
     };
+    work.begin(CATCHING_UP);
+    let (looked, all) = (&AtomicUsize::new(0), dirs.len().max(1));
     // The folders' dates now, on a few background threads; paths made a batch at a time.
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 6);
     let chunk = dirs.len().div_ceil(threads).max(1);
@@ -872,6 +921,7 @@ fn refresh(vol: &Arc<RwLock<Volume>>) {
         let hs: Vec<_> = dirs
             .chunks(chunk)
             .map(|part| {
+                let work = &work;
                 s.spawn(move || {
                     background();
                     let mut out = Vec::new();
@@ -887,6 +937,8 @@ fn refresh(vol: &Arc<RwLock<Volume>>) {
                                 Err(_) => out.push((id, None)),
                             }
                         }
+                        let n = looked.fetch_add(batch.len(), Ordering::Relaxed) + batch.len();
+                        work.done.store((n as f64 / all as f64 * WHOLE) as usize, Ordering::Relaxed);
                     }
                     out
                 })
@@ -1333,9 +1385,284 @@ pub fn progress() -> (usize, usize, usize) {
     (ready, vols.len(), items)
 }
 
+// --- What Settings > Search index shows ---------------------------------------------------------------------------
+
+/// The kinds of file counted, in the order they're shown.
+pub const KINDS: [&str; 7] = ["Pictures", "Videos", "Audio", "Documents", "Text and code", "Archives", "Other"];
+
+/// What's in a drive's saved index.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Tally {
+    pub files: usize,
+    pub folders: usize,
+    pub kinds: [usize; KINDS.len()],
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum DriveState {
+    /// Its first walk hasn't started: the drives go one at a time.
+    Waiting,
+    /// Walked for the first time, how far (0..1).
+    Indexing(f32),
+    /// Its folders' dates being checked for changes, how far (0..1).
+    Checking(f32),
+    Ready,
+    /// Ready, but it may lack changes made while Looker was closed: the next search checks.
+    Behind,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct DriveStat {
+    pub root: PathBuf,
+    /// "Local Disk (C:)".
+    pub name: String,
+    pub state: DriveState,
+    /// Counted from the saved index, or while it's first walked, what has been found so far (no kinds then).
+    pub tally: Tally,
+    /// The saved file's size and when it was written.
+    pub disk: u64,
+    pub saved: Option<std::time::SystemTime>,
+    pub memory: usize,
+    /// Roughly how many items it holds, known before it's walked (`records`).
+    pub expected: usize,
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct Overview {
+    pub drives: Vec<DriveStat>,
+    /// Goes up each time the drives' figures change; 0 before the first look.
+    pub version: u64,
+}
+
+static OVERVIEW: Mutex<Option<Overview>> = Mutex::new(None);
+static LOOKING: AtomicBool = AtomicBool::new(false);
+type Tallies = HashMap<PathBuf, (std::time::SystemTime, Tally)>;
+/// Each drive's counts, and the date of the saved file they're from.
+static TALLIES: Mutex<Option<Tallies>> = Mutex::new(None);
+
+/// The figures as last looked at (`look_again`).
+pub fn overview() -> Overview {
+    OVERVIEW.lock().ok().and_then(|o| o.clone()).unwrap_or_default()
+}
+
+/// Looks at the drives again on a thread (a drive being loaded or saved holds its lock a while), and repaints `hwnd` if
+/// what it shows (`seen`, an `Overview::version`) has changed.
+pub fn look_again(hwnd: windows::Win32::Foundation::HWND, seen: u64) {
+    if LOOKING.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let hwnd = hwnd.0 as isize;
+    let look = move || {
+        let repaint = || unsafe {
+            if overview().version != seen {
+                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(windows::Win32::Foundation::HWND(hwnd as _)), None, false);
+            }
+        };
+        // At once, then again with each drive counted (a second or so for millions of files).
+        let uncounted = gather();
+        repaint();
+        for (root, file, date) in uncounted {
+            let tally = Volume::load(&file, &root).map(|v| v.tally()).unwrap_or_default();
+            if let Ok(mut t) = TALLIES.lock() {
+                t.get_or_insert_default().insert(root, (date, tally));
+            }
+            gather();
+            repaint();
+        }
+        LOOKING.store(false, Ordering::Relaxed);
+    };
+    if std::thread::Builder::new().name("index-stats".into()).spawn(look).is_err() {
+        LOOKING.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Every drive's figures into `OVERVIEW`. Returns the drives whose saved file hasn't been counted since it was written.
+fn gather() -> Vec<(PathBuf, PathBuf, std::time::SystemTime)> {
+    let before = overview();
+    let vols = volumes().read().map(|v| v.clone()).unwrap_or_default();
+    let mut uncounted = Vec::new();
+    let mut drives = Vec::new();
+    for vol in vols {
+        let Ok(v) = vol.read() else { continue };
+        let known = before.drives.iter().find(|d| d.root == v.root);
+        let expected = known.map_or_else(|| records(&v.root), |d| d.expected);
+        let found = Tally { files: v.work.files.load(Ordering::Relaxed), folders: v.work.folders.load(Ordering::Relaxed), ..Default::default() };
+        let state = match v.work.doing.load(Ordering::Relaxed) {
+            WALKING => DriveState::Indexing(walked(found.files + found.folders, expected)),
+            CATCHING_UP => DriveState::Checking((v.work.done.load(Ordering::Relaxed) as f64 / WHOLE).min(1.0) as f32),
+            _ if !v.ready => DriveState::Waiting,
+            _ if v.stale => DriveState::Behind,
+            _ => DriveState::Ready,
+        };
+        let (root, file, memory, ready) = (v.root.clone(), v.file.clone(), v.bytes() + v.work.bytes.load(Ordering::Relaxed), v.ready);
+        let name = known.map_or_else(|| volume_name(&v.root), |d| d.name.clone());
+        drop(v);
+        let md = file.as_deref().filter(|_| ready).and_then(|f| std::fs::metadata(f).ok());
+        let saved = md.as_ref().and_then(|m| m.modified().ok());
+        let mut tally = found;
+        if ready {
+            let known = TALLIES.lock().ok().and_then(|t| t.as_ref()?.get(&root).copied());
+            // The counts of an older file stand until the new one's are in.
+            tally = known.map_or(found, |k| k.1);
+            if let (Some(date), Some(f)) = (saved, file)
+                && known.is_none_or(|k| k.0 != date)
+            {
+                uncounted.push((root.clone(), f, date));
+            }
+        }
+        drives.push(DriveStat { root, name, state, tally, disk: md.map_or(0, |m| m.len()), saved, memory, expected });
+    }
+    if let Ok(mut o) = OVERVIEW.lock()
+        && (before.version == 0 || before.drives != drives)
+    {
+        *o = Some(Overview { drives, version: before.version + 1 });
+    }
+    uncounted
+}
+
+/// Roughly how many items a drive holds: its file table's records, which Windows tells anyone who asks through the root
+/// folder (the volume itself wants an administrator). Some are free or Windows' own: drives measured had 62-90 % as many
+/// items. A guess for a drive that isn't NTFS.
+fn records(root: &Path) -> usize {
+    use windows::Win32::System::IO::DeviceIoControl;
+    use windows::Win32::System::Ioctl::{FSCTL_GET_NTFS_VOLUME_DATA, NTFS_VOLUME_DATA_BUFFER};
+    const GUESS: usize = 1_000_000;
+    unsafe {
+        let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+        let Ok(h) = CreateFileW(&HSTRING::from(root.as_os_str()), 0, share, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, None) else { return GUESS };
+        let mut d = NTFS_VOLUME_DATA_BUFFER::default();
+        let mut got = 0u32;
+        let ok = DeviceIoControl(h, FSCTL_GET_NTFS_VOLUME_DATA, None, 0, Some(&mut d as *mut _ as *mut _), size_of::<NTFS_VOLUME_DATA_BUFFER>() as u32, Some(&mut got), None);
+        let _ = CloseHandle(h);
+        if ok.is_err() || d.BytesPerFileRecordSegment == 0 {
+            return GUESS;
+        }
+        ((d.MftValidDataLength as u64 / d.BytesPerFileRecordSegment as u64) as usize).max(1)
+    }
+}
+
+/// How far a walk that has found `n` items is (0..1), for a drive with `records`. Even up to 80 %, then slower and
+/// slower short of the end, since the drive may hold more than reckoned.
+fn walked(n: usize, records: usize) -> f32 {
+    let x = n as f64 / (records.max(1) as f64 * 0.85);
+    let v = if x < 0.8 { x } else { 0.8 + 0.19 * (1.0 - (-(x - 0.8) / 0.19).exp()) };
+    v as f32
+}
+
+/// "Games (D:)", or "Local Disk (D:)" for a drive with no name.
+fn volume_name(root: &Path) -> String {
+    let mut label = [0u16; 261];
+    let ok = unsafe { windows::Win32::Storage::FileSystem::GetVolumeInformationW(&HSTRING::from(root.as_os_str()), Some(&mut label), None, None, None, None).is_ok() };
+    let label = if ok { String::from_utf16_lossy(&label[..label.iter().position(|&c| c == 0).unwrap_or(0)]) } else { String::new() };
+    let root = root.to_string_lossy();
+    format!("{} ({})", if label.is_empty() { "Local Disk" } else { &label }, root.trim_end_matches('\\'))
+}
+
+/// A file's place in `KINDS`, by its extension.
+fn kind_of(ext: &str) -> usize {
+    use crate::filetypes::Kind;
+    match Kind::of(ext) {
+        Some(Kind::Images | Kind::Raw) => 0,
+        Some(Kind::Videos) => 1,
+        Some(Kind::Audio) => 2,
+        Some(Kind::Pdf | Kind::Office) => 3,
+        Some(Kind::Text) => 4,
+        Some(Kind::Archives) => 5,
+        Some(Kind::Models) | None => 6,
+    }
+}
+
+impl Volume {
+    /// Its live items counted (the drive itself isn't one).
+    fn tally(&self) -> Tally {
+        let mut t = Tally::default();
+        // Whether each item and every folder above it are still there: 0 not known yet, 1 yes, 2 no.
+        let mut live = vec![0u8; self.entries.len()];
+        live[0] = 1;
+        let mut kinds: HashMap<&str, usize> = HashMap::new();
+        let mut chain = Vec::new();
+        for i in 1..self.entries.len() {
+            let mut at = i;
+            while live[at] == 0 {
+                if self.entries[at].flags & GONE != 0 {
+                    live[at] = 2;
+                    break;
+                }
+                chain.push(at);
+                live[at] = 2; // a loop in a damaged file ends here
+                at = self.entries[at].parent as usize;
+            }
+            let is = live[at];
+            for c in chain.drain(..) {
+                live[c] = is;
+            }
+            if is != 1 {
+                continue;
+            }
+            if self.entries[i].flags & DIR != 0 {
+                t.folders += 1;
+                continue;
+            }
+            t.files += 1;
+            let ext = self.name(i as u32).rsplit_once('.').map_or("", |(_, e)| e);
+            t.kinds[*kinds.entry(ext).or_insert_with(|| kind_of(ext))] += 1;
+        }
+        t
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_what_is_there() {
+        let mut v = Volume::new(PathBuf::from("Q:\\"));
+        let a = v.add(0, "a", DIR);
+        let b = v.add(a, "b", DIR);
+        v.add(b, "photo.JPG", 0);
+        v.add(b, "clip.mp4", 0);
+        let gone = v.add(0, "gone", DIR);
+        let inner = v.add(gone, "inner", DIR);
+        v.add(inner, "song.mp3", 0);
+        v.add(0, "readme", 0);
+        v.mark_gone(gone);
+        let t = v.tally();
+        assert_eq!((t.files, t.folders), (3, 2));
+        assert_eq!(t.kinds, [1, 1, 0, 0, 0, 0, 1]);
+    }
+
+    #[test]
+    fn walk_progress_never_reaches_the_end() {
+        let at: Vec<f32> = (0..=40).map(|k| walked(k * 100, 1000)).collect();
+        assert!(at.windows(2).all(|w| w[0] <= w[1]));
+        assert!((walked(425, 1000) - 0.5).abs() < 0.001);
+        assert!(at[0] == 0.0 && at[40] < 1.0);
+    }
+
+    /// How evenly the first walk's progress climbs: each tenth of the time, and what it said then.
+    /// Run: `cargo test --profile fast -- --ignored --nocapture walk_progress`.
+    #[test]
+    #[ignore]
+    fn walk_progress() {
+        let root = std::env::var_os("LOOKER_INDEX_ROOT").map_or(PathBuf::from("C:\\"), PathBuf::from);
+        let (work, all) = (Work::default(), records(&root));
+        let mut seen = Vec::new();
+        std::thread::scope(|s| {
+            let h = s.spawn(|| walk_drive(&root, &work).len());
+            while !h.is_finished() {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                let n = work.files.load(Ordering::Relaxed) + work.folders.load(Ordering::Relaxed);
+                seen.push(((walked(n, all) * 100.0) as usize, n));
+            }
+        });
+        assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0));
+        println!("{}: {:.1} s", root.display(), seen.len() as f32 * 0.05);
+        for k in 1..=10 {
+            let (pc, n) = seen[(seen.len() * k / 10).saturating_sub(1)];
+            println!("  {k}0 % of the time: {pc} %, {n} items");
+        }
+    }
 
     fn live_names(v: &Volume, q: &str) -> Vec<String> {
         let q = Query::parse(q);
@@ -1511,7 +1838,7 @@ mod tests {
         std::fs::write(root.join("a").join("old name.txt"), b"x").unwrap();
         std::fs::write(root.join("a").join("deleted.txt"), b"x").unwrap();
         let vol = Arc::new(RwLock::new(Volume::new(root.clone())));
-        let built = walk_drive(&root);
+        let built = walk_drive(&root, &Work::default());
         std::fs::write(root.join("a").join("added.txt"), b"x").unwrap();
         std::fs::rename(root.join("a").join("old name.txt"), root.join("a").join("new name.txt")).unwrap();
         std::fs::remove_file(root.join("a").join("deleted.txt")).unwrap();

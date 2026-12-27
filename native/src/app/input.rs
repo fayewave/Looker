@@ -1946,6 +1946,7 @@ impl App {
                         clean::TIMER_CLEAN => self.on_clean_timer(),
                         TIMER_CARET => self.blink_caret(),
                         TIMER_POLL => self.invalidate(),
+                        indexpage::TIMER_INDEX => self.on_index_timer(),
                         TIMER_A11Y => {
                             let _ = KillTimer(Some(self.hwnd), TIMER_A11Y);
                             self.invalidate();

@@ -1,6 +1,6 @@
 //! The Settings card, as VEIL's screenshot app has it: a card in the middle of the window over the viewer, which
 //! dims behind it as the card fades in and grows from 96 %. A sidebar of sections at the left (General, Appearance,
-//! Viewer, Video and audio, Explorer, and About: the settings redesign);
+//! Viewer, Video and audio, Explorer, Search index, and About: the settings redesign);
 //! the picked section's title, then its rows in groups under headings, each row plain on the card: a
 //! label with a hint under it (wrapped, never cut short) and its control at the right (no boxes round
 //! the groups, no lines between the rows). A new section shows at once (no fade since 2026-12-15);
@@ -53,7 +53,7 @@ const NAV_TOP: f32 = 108.0;
 /// How many releases About shows: the latest.
 const ABOUT_RELEASES: usize = 1;
 /// The sections a search looks through, in the sidebar's order.
-const SEARCHED: [Section; 8] = Section::ALL;
+const SEARCHED: [Section; 9] = Section::ALL;
 /// The slideshow stepper's values, in seconds (a stepper, a drop-down before). A value set
 /// otherwise steps to its neighbours here.
 const SLIDESHOW_STEPS: [u32; 19] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30, 45, 60, 90, 120];
@@ -137,6 +137,8 @@ pub(super) enum Section {
     General,
     /// The explorer's own settings.
     Explorer,
+    /// The search index, its figures and what searches do (indexpage.rs).
+    Index,
     Viewer,
     /// What each type of file opens with from Looker (filetypes_page.rs).
     FileTypes,
@@ -151,13 +153,14 @@ pub(super) enum Section {
 impl Section {
     /// The sidebar's sections (the settings redesign, 2026-12-15: Advanced went into General, What's New into
     /// About).
-    /// Explorer second, Viewer under it.
-    pub const ALL: [Section; 8] = [Section::General, Section::Explorer, Section::Viewer, Section::FileTypes, Section::Appearance, Section::Video, Section::Keybinds, Section::About];
+    /// Explorer second, its search index under it, then Viewer.
+    pub const ALL: [Section; 9] = [Section::General, Section::Explorer, Section::Index, Section::Viewer, Section::FileTypes, Section::Appearance, Section::Video, Section::Keybinds, Section::About];
 
     fn label(self) -> &'static str {
         match self {
             Section::General => "General",
             Section::Explorer => "Explorer",
+            Section::Index => "Search index",
             Section::Viewer => "Viewer",
             Section::FileTypes => "Default apps",
             Section::Video => "Video and audio",
@@ -171,6 +174,7 @@ impl Section {
         match self {
             Section::General => 0xE713,
             Section::Explorer => 0xE8B7,
+            Section::Index => 0xEC50,
             Section::Viewer => 0xE890,
             Section::FileTypes => 0xF80D,
             Section::Video => 0xE714,
@@ -271,6 +275,11 @@ pub(super) struct Page {
     /// Keybinds: the command (and which of its two) waiting for a key, and why the last key tried for one was no good.
     pub(super) recording: Option<(Cmd, u8)>,
     pub(super) key_note: Option<(Cmd, String)>,
+    /// Search index: its bar (-1 before the first figures), the figures drawn (`index::Overview::version`), and whether
+    /// `TIMER_INDEX` runs.
+    pub(super) index_bar: Ease<1>,
+    pub(super) index_seen: u64,
+    pub(super) index_watched: bool,
 }
 
 /// What's New's layout: each release's list height and its changes' wrapped heights, measured once for a width,
@@ -336,6 +345,9 @@ impl Page {
             card_ts: gfx::ts(),
             apps: Vec::new(),
             types_warmed: false,
+            index_bar: Ease::at([-1.0]).over(super::indexpage::BAR_EASE),
+            index_seen: 0,
+            index_watched: false,
         }
     }
 
@@ -351,6 +363,11 @@ impl Page {
     /// Keybinds' box (or File types') shows and filters its rows (no search through every section is on).
     pub(super) fn keys_filtering(&self) -> bool {
         self.mode == Mode::Settings && matches!(self.section, Section::Keybinds | Section::FileTypes) && !self.searching()
+    }
+
+    /// Search index shows, with its figures.
+    pub(super) fn on_index(&self) -> bool {
+        self.mode == Mode::Settings && self.section == Section::Index && !self.searching()
     }
 
     pub(super) fn on_file_types(&self) -> bool {
@@ -457,8 +474,8 @@ pub(super) struct Rows {
     pub(super) y: f32,
     /// The pane's left edge and width. The rows (`x`, `w`) sit right of a column of the groups' names, `names` wide
     /// (0 in a narrow pane: a name is over its rows).
-    left: f32,
-    full: f32,
+    pub(super) left: f32,
+    pub(super) full: f32,
     names: f32,
     /// The least the next group's top can be: a link under a group's name needs the room.
     floor: f32,
@@ -870,6 +887,7 @@ impl App {
         match sec {
             Section::General => self.page_general(g, rows, open),
             Section::Explorer => self.page_explorer(g, rows, open),
+            Section::Index => self.page_index(g, rows, open),
             Section::Viewer => self.page_viewer(g, rows, open),
             Section::Video => self.page_video(g, rows, open),
             Section::Appearance => self.page_appearance(g, rows, open),
@@ -1205,7 +1223,7 @@ impl App {
             Setting::SearchIndex => {
                 s.search_index = !s.search_index;
                 crate::index::set_enabled(s.search_index);
-                if s.search_index && self.explorer_shown() {
+                if s.search_index {
                     crate::index::ensure_started();
                 }
             }
@@ -1455,6 +1473,7 @@ impl App {
             return false;
         }
         moving |= p.step_scroll();
+        moving |= p.on_index() && p.index_bar.moving(now);
         moving |= p.kind_folds.iter().any(|e| e.moving(now)) || p.note_folds.values().any(|f| f.open.moving(now));
         let (open, card_ts) = (p.open, p.card_ts);
         let (w, h) = self.size_dip();
@@ -1809,15 +1828,6 @@ impl App {
         let on = self.settings.space_previews;
         rows.keys("preview pane quick look");
         self.switch_setting(g, rows, "Space opens the Inspector", "", Setting::SpacePreview, on, open);
-        rows.heading(g, "Search");
-        // What it holds now, once it holds anything.
-        let mb = crate::index::bytes() >> 20;
-        let held = if mb > 0 { format!(" Now {mb} MB in memory.") } else { String::new() };
-        let desc = format!("Looker indexes your drives in the background, so searches are instant.{held}");
-        let on = self.settings.search_index;
-        self.switch_setting(g, rows, "Search index", &desc, Setting::SearchIndex, on, open);
-        let on = self.settings.enter_searches;
-        self.switch_setting(g, rows, "Enter searches every folder inside", "Type in the filter and press Enter to find files anywhere under the folder you're in", Setting::EnterSearch, on, open);
         rows.heading(g, "Right-click menus");
         let on = self.settings.shell_menu_items;
         self.switch_setting(g, rows, "Windows' items in right-click menus", "Other apps' menu items (7-Zip, your editors, cloud apps) at the end of Looker's own menus", Setting::ShellItems, on, open);
