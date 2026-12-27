@@ -690,6 +690,7 @@ impl App {
                 let row = self.explorer.row(i)?;
                 Info::button(format!("{} {}", if self.explorer.is_open(&row.path) { "Collapse" } else { "Expand" }, row.name))
             }
+            Hit::RowSize(i) => Info::button(format!("Refresh size of {}", self.explorer.row(i)?.name)).help(inside()),
             Hit::GroupHead(k) => {
                 let s = self.explorer.sections.get(k)?;
                 Info::button(format!("{} {}", if s.shut { "Expand" } else { "Collapse" }, s.label))

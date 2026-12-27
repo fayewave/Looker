@@ -803,7 +803,7 @@ impl App {
         let folder = |r: &crate::explorer::Row| r.is_folder().then(|| r.path.clone());
         let inner = self.other_pane_hit(x, y);
         let found = match inner {
-            Some(Hit::ExplorerRow(vi) | Hit::RowArrow(vi)) => match ex.row(vi).and_then(folder) {
+            Some(Hit::ExplorerRow(vi) | Hit::RowArrow(vi) | Hit::RowSize(vi)) => match ex.row(vi).and_then(folder) {
                 Some(f) => Some((f, Hit::ExplorerRow(vi))),
                 // A file in a folder open in that list: the folder.
                 None => match ex.tree_drop(vi) {

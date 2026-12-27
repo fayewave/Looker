@@ -7,11 +7,14 @@
 //! size that comes back different pops: the old figure fades out over a white flash as the new
 //! one comes in white and settles to the column's grey, never growing.
 //!
+//! A click on a folder's size (`Hit::RowSize`) has it added up again at once, and its figure pops when that's done even if it
+//! came back the same.
+//!
 //! A folder with no size yet has a bar where the figure goes, with the same light sweeping across it;
 //! its first size fades in as the bar fades out. The bar waits `BAR_DELAY`, so folders added up at once
 //! (most are) never flash one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
@@ -67,6 +70,8 @@ pub(super) struct SizeFx {
     pops: HashMap<String, Pop>,
     /// The folders each pane (`pane_key`) asked for that had no size then, and since when.
     waiting: HashMap<u64, HashMap<String, Instant>>,
+    /// The folders whose size was clicked, until it's in.
+    clicked: HashSet<String>,
     /// When a bar was last drawn.
     bar_drawn: Option<Instant>,
     epoch: Option<Instant>,
@@ -182,6 +187,22 @@ impl App {
             self.resort_if_by_size();
         }
         self.invalidate();
+    }
+
+    /// Row `vi`'s size was clicked: its folder is added up again now.
+    pub(super) fn recount_row(&mut self, vi: usize) {
+        self.explorer.focused = true;
+        self.explorer_commit_fields();
+        let Some(path) = self.explorer.row(vi).filter(|r| r.is_folder()).map(|r| r.path.clone()) else { return };
+        if crate::foldersize::recount(self.size_owner(), &path) {
+            self.size_fx.clicked.insert(crate::foldersize::key_of(&path));
+        }
+        self.invalidate();
+    }
+
+    /// How wide the clickable part of a folder's Size cell is, from its right edge: a usual figure.
+    pub(super) fn size_figure_width(g: &Gfx) -> f32 {
+        g.measure_tabular(&wide(BAR_FIGURE), &g.fonts.body) + 10.0
     }
 
     /// Brings the shine up to date with what's being walked (each list frame, and `TIMER_SIZE_SHINE`): folders
@@ -323,14 +344,15 @@ impl App {
                 let flash = (e / 0.08).min(1.0) * (1.0 - e).powi(2) * 0.16;
                 g.fill_round(rect(cx - tw / 2.0 - 7.0, cy - 10.0, tw + 14.0, 20.0), 10.0, gfx::rgba(t.text, flash));
             }
-            // The old figure fades out, quickly, so the two hardly overlap...
-            let out = crate::motion::ease_out(e / 0.28);
+            // The old figure fades out, quickly, so the two hardly overlap (the same one, clicked, stays)...
+            let same = format_bytes(old) == text;
+            let out = if same { 1.0 } else { crate::motion::ease_out(e / 0.28) };
             if out < 1.0 {
                 g.text_tabular(&wide(&format_bytes(old)), font, cr, D2D1_COLOR_F { a: bright.a * (1.0 - out).powi(2), ..bright }, Align::Right);
             }
             // ...as the new one comes in at full white (the text's colour) and settles into the column's grey. Same
             // size throughout (no growing).
-            let shown = crate::motion::ease_out((e - 0.1).max(0.0) / 0.3);
+            let shown = if same { 1.0 } else { crate::motion::ease_out((e - 0.1).max(0.0) / 0.3) };
             let colour = mix(bright, base, crate::motion::ease_out((e - 0.25).max(0.0) / 0.75));
             g.text_tabular(&w, font, cr, D2D1_COLOR_F { a: colour.a * shown, ..colour }, Align::Right);
             return e < 1.0;
@@ -359,6 +381,7 @@ impl App {
         self.size_fx.shine.clear();
         self.size_fx.pops.clear();
         self.size_fx.waiting.clear();
+        self.size_fx.clicked.clear();
         for r in self.explorer.rows.iter_mut() {
             r.dir_size = None;
         }
@@ -377,16 +400,18 @@ impl App {
         if got.is_empty() || !self.settings.explorer_folder_sizes {
             return;
         }
+        let arrived: Vec<String> = got.iter().map(|(p, _)| crate::foldersize::key_of(p)).collect();
         let sizes: std::collections::HashMap<String, u64> = got.into_iter().filter(|(p, _)| crate::foldersize::walks(p)).map(|(p, n)| (crate::explorer::norm(&p), n)).collect();
         // Sizes that change what the cell says pop (a first one fades in).
         let now = Instant::now();
         let animate = crate::motion::enabled();
         let mut pops: Vec<(String, Option<u64>)> = Vec::new();
+        let clicked = &self.size_fx.clicked;
         let mut apply = |rows: &mut [Row]| {
             let mut any = false;
             for r in rows.iter_mut().filter(|r| r.is_folder()) {
                 if let Some(&n) = sizes.get(&crate::explorer::norm(&r.path)) {
-                    if animate && r.dir_size.is_none_or(|o| format_bytes(o) != format_bytes(n)) {
+                    if animate && (r.dir_size.is_none_or(|o| format_bytes(o) != format_bytes(n)) || clicked.contains(&crate::foldersize::key_of(&r.path))) {
                         pops.push((crate::foldersize::key_of(&r.path), r.dir_size));
                     }
                     any |= r.dir_size != Some(n);
@@ -403,6 +428,9 @@ impl App {
                     parked_resort.push(i);
                 }
             }
+        }
+        for k in &arrived {
+            self.size_fx.clicked.remove(k);
         }
         for (k, old) in pops {
             let since = self.size_fx.waiting.values().filter_map(|w| w.get(&k)).min();

@@ -1766,7 +1766,7 @@ impl App {
     /// open, it closes, unless the pointer is over another file, which it shows instead.
     pub(super) fn preview_space(&mut self) {
         let hovered = match self.hover {
-            Some(Hit::ExplorerRow(vi) | Hit::RowArrow(vi)) => Some(vi),
+            Some(Hit::ExplorerRow(vi) | Hit::RowArrow(vi) | Hit::RowSize(vi)) => Some(vi),
             _ => None,
         };
         let hovered_path = hovered.and_then(|vi| self.explorer.row(vi)).map(|r| r.path.clone());
@@ -6374,11 +6374,11 @@ impl App {
         // another app, or rows dragged into a folder that sprang open).
         if self.explorer.row_drag.as_ref().is_some_and(|d| d.target.is_none() && d.archive.is_none()) {
             let over = self.hit(x, y);
-            let over_list = matches!(over, Some(Hit::ExplorerList | Hit::ExplorerCard | Hit::ExplorerRow(_) | Hit::RowArrow(_) | Hit::GroupHead(_)));
+            let over_list = matches!(over, Some(Hit::ExplorerList | Hit::ExplorerCard | Hit::ExplorerRow(_) | Hit::RowArrow(_) | Hit::RowSize(_) | Hit::GroupHead(_)));
             // Over what's in a folder open in the list: that folder (without this, letting go of a file on its own row
             // moved it out to the folder showing).
             let inner = match over {
-                Some(Hit::ExplorerRow(vi) | Hit::RowArrow(vi)) => self.explorer.tree_drop(vi),
+                Some(Hit::ExplorerRow(vi) | Hit::RowArrow(vi) | Hit::RowSize(vi)) => self.explorer.tree_drop(vi),
                 _ => super::explorer_tree::TreeDrop::List,
             };
             let (dest, area) = match inner {
@@ -6530,7 +6530,7 @@ impl App {
         // A tab's close button is the tab, a folder's arrow its row.
         let hit = match hit {
             Hit::TabClose(i) => Hit::Tab(i),
-            Hit::RowArrow(vi) => Hit::ExplorerRow(vi),
+            Hit::RowArrow(vi) | Hit::RowSize(vi) => Hit::ExplorerRow(vi),
             Hit::SideChevron(i) => Hit::SideRow(i),
             h => h,
         };
@@ -6836,6 +6836,7 @@ impl App {
                     | Hit::ExplorerList
                     | Hit::ExplorerRow(_)
                     | Hit::RowArrow(_)
+                    | Hit::RowSize(_)
                     | Hit::GroupHead(_)
                     | Hit::ExplorerSignIn
                     | Hit::ExplorerBack

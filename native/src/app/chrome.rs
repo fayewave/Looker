@@ -552,6 +552,7 @@ impl App {
             Hit::Tool(Tool::Settings) => "Settings",
             Hit::Tool(Tool::Rotate) => "Rotate right",
             Hit::Tool(Tool::Edit) => "Edit: crop, straighten, light and colour",
+            Hit::RowSize(_) => "Refresh size",
             Hit::EditUndo => "Undo",
             Hit::EditRedo => "Redo",
             Hit::EditBefore => "Hold to see the photo before",

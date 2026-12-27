@@ -1325,6 +1325,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         }
         let size_fx = self.size_fx_on();
         let sizes_wanted = self.wants_folder_sizes();
+        let figure_w = if sizes_wanted { Self::size_figure_width(g) } else { 0.0 };
         let (mut size_bars, mut sizes_unasked) = (false, false);
         let mut popping = false;
 
@@ -1545,7 +1546,8 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
             // Row states (the controls audit): picked, the accent tint (one or several alike);
             // hovered, a neutral lift; pressed, a wash over either; the keyboard's cursor outlined.
             let on_arrow = self.hover == Some(Hit::RowArrow(vi));
-            let hovered = (on_arrow || self.hover == Some(Hit::ExplorerRow(vi))) && target.is_none();
+            let on_size = self.hover == Some(Hit::RowSize(vi));
+            let hovered = (on_arrow || on_size || self.hover == Some(Hit::ExplorerRow(vi))) && target.is_none();
             let hover = self.fades.hover(Hit::ExplorerRow(vi), hovered);
             let lit = hovered && self.pressed == Some(Hit::ExplorerRow(vi)) && !self.explorer.row_drag.as_ref().is_some_and(|d| d.active);
             if self.launching(&r.path) {
@@ -1623,12 +1625,20 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
                             Blank::Nothing => {}
                         }
                     }
+                    let mut colour = ink(t.placeholder);
+                    if sizes_wanted && c.kind == ColKind::Size && r.is_folder() && r.shell.is_none() && r.dir_size.is_some() && vi != usize::MAX && !c.dragged && visible.bottom > visible.top {
+                        // A click on the figure adds it up again.
+                        self.hits.add(Hit::RowSize(vi), D2D_RECT_F { left: (x + w - 10.0 - figure_w).max(x), top: visible.top, right: x + w, bottom: visible.bottom });
+                        if on_size && hovered {
+                            colour = ink(t.text);
+                        }
+                    }
                     if !text.is_empty() {
                         if size_fx && c.kind == ColKind::Size && r.is_folder() {
                             // Being added up again (a shine), or a new size in (a pop).
-                            popping |= self.draw_folder_size(g, &r, &text, cr, ink(t.placeholder), lit);
+                            popping |= self.draw_folder_size(g, &r, &text, cr, colour, lit);
                         } else {
-                            g.text_tabular(&wide(&text), &g.fonts.body, cr, ink(t.placeholder), if right { Align::Right } else { Align::Left });
+                            g.text_tabular(&wide(&text), &g.fonts.body, cr, colour, if right { Align::Right } else { Align::Left });
                         }
                         // Cut off, in the row under the pointer: its full text for a tooltip.
                         if hovered && g.measure_tabular(&wide(&text), &g.fonts.body) > cr.right - cr.left + 0.5 {

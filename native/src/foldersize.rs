@@ -15,6 +15,9 @@
 //! and walks it again once the changes settle (`QUIET`, or `MAX_WAIT` into a steady stream), never sooner after
 //! its last walk than `MIN_GAP` or `GAP_FACTOR` times that walk's length: a folder that takes 20 s to walk and
 //! never stops changing (C:\Windows) is walked again every few minutes, not over and over.
+//!
+//! A click on a size (`recount`, 4.0.107.0) walks its folder at once: on a thread of its own, at normal priority, not behind
+//! what's queued.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::windows::ffi::OsStrExt;
@@ -95,8 +98,8 @@ struct Watch {
 struct State {
     queue: VecDeque<Job>,
     cache: HashMap<String, Size>,
-    /// Walks under way: who asked, the folder's key, and its stop flag.
-    running: Vec<(Owner, String, Arc<AtomicBool>)>,
+    /// Walks under way: who asked, the folder's key, its stop flag, and whether it was clicked (`recount`).
+    running: Vec<(Owner, String, Arc<AtomicBool>, bool)>,
     workers: usize,
     /// Finished sizes per window, not yet taken, and whether a message is on its way.
     ready: HashMap<isize, (Vec<(PathBuf, u64)>, bool)>,
@@ -174,7 +177,7 @@ pub fn request(owner: Owner, folders: Vec<PathBuf>) {
         s.queue.retain(|j| j.owner != owner);
         let folders: Vec<PathBuf> = folders.into_iter().filter(|f| walked(s, f)).collect();
         let wanted: HashSet<String> = folders.iter().map(|f| key(f)).collect();
-        for (o, k, stop) in &s.running {
+        for (o, k, stop, _) in &s.running {
             if *o == owner && !wanted.contains(k) {
                 stop.store(true, Ordering::Relaxed);
             }
@@ -184,7 +187,7 @@ pub fn request(owner: Owner, folders: Vec<PathBuf>) {
             let k = key(&f);
             let fresh = s.cache.get(&k).is_some_and(|c| !c.stale && c.at.elapsed() < FRESH);
             // (Not one told to stop: gone from the folder and back before it noticed, nothing would walk it.)
-            let walking = s.running.iter().any(|(o, rk, stop)| *o == owner && *rk == k && !stop.load(Ordering::Relaxed));
+            let walking = s.running.iter().any(|(o, rk, stop, _)| *o == owner && *rk == k && !stop.load(Ordering::Relaxed));
             if fresh || walking {
                 continue;
             }
@@ -256,6 +259,41 @@ pub fn refresh_under(folder: &Path) {
     });
 }
 
+/// `folder`'s size was clicked in `owner`: it's walked again now, whatever is queued, and a slower walk of it already under way
+/// stops. False when it isn't somewhere that's walked, or a click is seeing to it already.
+pub fn recount(owner: Owner, folder: &Path) -> bool {
+    let k = key(folder);
+    let stop = Arc::new(AtomicBool::new(false));
+    let start = with(|s| {
+        if !walked(s, folder) {
+            return false;
+        }
+        let mine = |o: &Owner, rk: &String| o.hwnd == owner.hwnd && *rk == k;
+        if s.running.iter().any(|(o, rk, st, clicked)| *clicked && mine(o, rk) && !st.load(Ordering::Relaxed)) {
+            return false;
+        }
+        for (_, _, st, _) in s.running.iter().filter(|r| mine(&r.0, &r.1)) {
+            st.store(true, Ordering::Relaxed);
+        }
+        s.queue.retain(|j| !mine(&j.owner, &j.key));
+        s.dirty.remove(&k);
+        if let Some(c) = s.cache.get_mut(&k) {
+            c.stale = true; // until it's done
+        }
+        s.running.push((owner, k.clone(), stop.clone(), true));
+        true
+    });
+    if !start {
+        return false;
+    }
+    let (job, st) = (Job { owner, path: folder.to_path_buf(), key: k }, stop.clone());
+    let ok = std::thread::Builder::new().name("folder-size-now".into()).spawn(move || run(job, st)).is_ok();
+    if !ok {
+        with(|s| s.running.retain(|r| !Arc::ptr_eq(&r.2, &stop)));
+    }
+    ok
+}
+
 /// The folders with a size shown that are being added up again for `hwnd`, or queued to be (by `key_of`): the
 /// Size column shines on them.
 pub fn busy(hwnd: isize) -> HashSet<String> {
@@ -291,7 +329,7 @@ pub fn forget_window(hwnd: isize) {
     with(|s| {
         s.queue.retain(|j| j.owner.hwnd != hwnd);
         s.ready.remove(&hwnd);
-        for (o, _, stop) in &s.running {
+        for (o, _, stop, _) in &s.running {
             if o.hwnd == hwnd {
                 stop.store(true, Ordering::Relaxed);
             }
@@ -353,7 +391,7 @@ fn schedule(s: &mut State) {
         .dirty
         .iter()
         .filter(|(k, d)| {
-            let running = s.running.iter().any(|(_, rk, _)| rk == *k);
+            let running = s.running.iter().any(|(_, rk, ..)| rk == *k);
             due(now, d.first, d.last, s.cache.get(*k).map(|c| (c.at, c.took)), running)
         })
         .map(|(k, _)| k.clone())
@@ -379,7 +417,7 @@ fn worker() {
                 let s = g.get_or_insert_with(State::default);
                 if let Some(j) = s.queue.pop_front() {
                     let stop = Arc::new(AtomicBool::new(false));
-                    s.running.push((j.owner, j.key.clone(), stop.clone()));
+                    s.running.push((j.owner, j.key.clone(), stop.clone(), false));
                     break Some((j, stop));
                 }
                 let now = Instant::now();
@@ -391,30 +429,35 @@ fn worker() {
             }
         };
         let Some((job, stop)) = job else { return };
-        let started = Instant::now();
-        let size = walk(&job.path, &stop);
-        let hwnd = job.owner.hwnd;
-        let post = with(|s| {
-            s.running.retain(|(o, k, st)| !(*o == job.owner && *k == job.key && Arc::ptr_eq(st, &stop)));
-            let Some(n) = size else { return false };
-            // A change seen while it walked: still stale (walked again once due).
-            let stale = s.dirty.contains_key(&job.key);
-            s.cache.insert(job.key.clone(), Size { bytes: n, at: Instant::now(), took: started.elapsed(), stale });
-            let r = s.ready.entry(hwnd).or_default();
-            r.0.push((job.path.clone(), n));
-            !std::mem::replace(&mut r.1, true)
-        });
-        if post {
-            // A short wait so a run of small folders arrives as one batch.
-            std::thread::sleep(Duration::from_millis(60));
-            with(|s| {
-                if let Some(r) = s.ready.get_mut(&hwnd) {
-                    r.1 = false;
-                }
-            });
-            unsafe {
-                let _ = PostMessageW(Some(HWND(hwnd as _)), WM_FOLDER_SIZES, WPARAM(0), LPARAM(0));
+        run(job, stop);
+    }
+}
+
+/// Walks `job`'s folder, keeps its size, and tells the window.
+fn run(job: Job, stop: Arc<AtomicBool>) {
+    let started = Instant::now();
+    let size = walk(&job.path, &stop);
+    let hwnd = job.owner.hwnd;
+    let post = with(|s| {
+        s.running.retain(|(o, k, st, _)| !(*o == job.owner && *k == job.key && Arc::ptr_eq(st, &stop)));
+        let Some(n) = size else { return false };
+        // A change seen while it walked: still stale (walked again once due).
+        let stale = s.dirty.contains_key(&job.key);
+        s.cache.insert(job.key.clone(), Size { bytes: n, at: Instant::now(), took: started.elapsed(), stale });
+        let r = s.ready.entry(hwnd).or_default();
+        r.0.push((job.path.clone(), n));
+        !std::mem::replace(&mut r.1, true)
+    });
+    if post {
+        // A short wait so a run of small folders arrives as one batch.
+        std::thread::sleep(Duration::from_millis(60));
+        with(|s| {
+            if let Some(r) = s.ready.get_mut(&hwnd) {
+                r.1 = false;
             }
+        });
+        unsafe {
+            let _ = PostMessageW(Some(HWND(hwnd as _)), WM_FOLDER_SIZES, WPARAM(0), LPARAM(0));
         }
     }
 }
@@ -674,6 +717,37 @@ mod tests {
         let mut buf = vec![0u64; got.div_ceil(8)];
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf.as_mut_ptr() as *mut u8, got) };
         assert_eq!(changed_names(&buf, got), vec!["a".to_string(), "b".to_string()]);
+    }
+
+    /// A clicked size is walked again though it's fresh, and nothing told of the change; a click too many does nothing.
+    #[test]
+    fn a_clicked_size_is_counted_again() {
+        let dir = std::env::temp_dir().join(format!("looker-foldersize-click-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::write(dir.join("a").join("one.bin"), vec![0u8; 100]).unwrap();
+        let owner = Owner { hwnd: 0, pane: 0xC1_1C_4D };
+        let k = key(&dir);
+        with(|s| s.cache.insert(k.clone(), Size { bytes: 7, at: Instant::now(), took: Duration::from_secs(60), stale: false }));
+        assert!(recount(owner, &dir));
+        let until = Instant::now() + Duration::from_secs(10);
+        while cached(&dir) != Some(100) || with(|s| s.running.iter().any(|r| r.1 == k)) {
+            assert!(Instant::now() < until, "stayed {:?}", cached(&dir));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(with(|s| !s.cache[&k].stale));
+        // One under way from a click: left to it. One the listing asked for: stopped, and this one instead.
+        let (slow, clicked) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        with(|s| s.running.push((owner, k.clone(), clicked.clone(), true)));
+        assert!(!recount(owner, &dir) && !clicked.load(Ordering::Relaxed));
+        with(|s| {
+            s.running.retain(|r| r.1 != k);
+            s.running.push((owner, k.clone(), slow.clone(), false));
+        });
+        assert!(recount(owner, &dir) && slow.load(Ordering::Relaxed));
+        assert!(!recount(owner, Path::new("shell:Downloads")));
+        with(|s| s.running.retain(|r| !Arc::ptr_eq(&r.2, &slow)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// End to end: a folder's size known, a file written deep inside it, and the size follows by itself.

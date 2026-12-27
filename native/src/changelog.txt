@@ -1,9 +1,10 @@
-4.0.106.0 2026-12-27
+4.0.107.0 2026-12-27
 - Settings has a Search index page. It shows how many files and folders are indexed on each drive and what types they are, and how far indexing has got. The Folder sizes setting is on this page too.
 - You can choose which drives are indexed for search, including USB and network drives. SSDs are indexed by default. Hard drives and network drives are too if you turn them on under Default indexed drives.
 - Searching This PC includes the network drives you've indexed.
 - The search index updates itself in the background after Looker opens, so files added or renamed while it was closed usually show up in your first search.
 - Folder sizes has one switch for every drive, so sizes also show on hard drives and network drives.
+- Click a folder's size in the Size column to calculate it again.
 - Various bug fixes.
 
 4.0.101.0 2026-12-25

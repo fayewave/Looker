@@ -332,7 +332,7 @@ impl App {
             _ => (1.0, 1.0),
         };
         let under = pos.and_then(|(x, y)| match self.hits.at(x, y) {
-            Some(Hit::ExplorerRow(vi) | Hit::RowArrow(vi)) => Some((vi, x, y)),
+            Some(Hit::ExplorerRow(vi) | Hit::RowArrow(vi) | Hit::RowSize(vi)) => Some((vi, x, y)),
             _ => None,
         });
         let under_path = under.and_then(|(vi, ..)| self.explorer.row(vi)).map(|r| r.path.clone());
