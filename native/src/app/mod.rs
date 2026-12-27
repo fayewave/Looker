@@ -321,6 +321,10 @@ enum Hit {
     SettingCard(u16),
     Combo(page::Setting),
     Toggle(page::Setting),
+    /// Settings > Search index: a drive's switch by its letter, and the ids its slide and press animate under.
+    IndexDrive(u8),
+    IndexDriveAnim(u8),
+    IndexDrivePress(u8),
     /// The button beside a changed setting that puts it back (revert.rs), and its fade in (a fade's key, never a hit).
     Revert(revert::Revert),
     RevertShow(revert::Revert),

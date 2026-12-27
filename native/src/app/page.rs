@@ -507,7 +507,7 @@ pub(super) struct Find {
 }
 
 /// How far in a row's text sits when it belongs to the switch above it.
-const SUB_INSET: f32 = 20.0;
+pub(super) const SUB_INSET: f32 = 20.0;
 
 /// Where a row that doesn't match a search is put: far above anything shown.
 const LIMBO: f32 = -1.0e6;
@@ -633,16 +633,21 @@ impl Rows {
         r
     }
 
+    /// A row `h` tall that its page draws itself, lit under the pointer like the others.
+    pub(super) fn card(&mut self, g: &Gfx, h: f32) -> D2D_RECT_F {
+        let lit = self.lit.get(self.cards.len()).copied().unwrap_or(0.0);
+        let card = self.band(g, h, lit);
+        self.cards.push(card);
+        card
+    }
+
     /// A row whose label its page draws itself (it's still found by it).
     pub(super) fn bare_row(&mut self, g: &Gfx, label: &str) -> D2D_RECT_F {
         let h = crate::gfx::tsr(ROW_H);
         if !self.admit(g, label, "") {
             return self.limbo(h);
         }
-        let lit = self.lit.get(self.cards.len()).copied().unwrap_or(0.0);
-        let card = self.band(g, h, lit);
-        self.cards.push(card);
-        card
+        self.card(g, h)
     }
 
     /// The next group: a line across the pane, then the place for its name, beside its first row (over it in a narrow
@@ -1221,11 +1226,12 @@ impl App {
                 return;
             }
             Setting::SearchIndex => {
-                s.search_index = !s.search_index;
-                crate::index::set_enabled(s.search_index);
                 if s.search_index {
-                    crate::index::ensure_started();
+                    self.ask_index_off();
+                } else {
+                    self.set_search_index(true);
                 }
+                return;
             }
             Setting::FolderSizes => {
                 self.toggle_folder_sizes();
@@ -1807,21 +1813,9 @@ impl App {
         let on = self.settings.taskbar_folder_icon;
         self.switch_setting(g, rows, "Folder icon on the taskbar", "", Setting::TaskbarIcon, on, open);
         rows.heading(g, "File list");
-        let on = self.settings.explorer_folder_sizes;
-        self.switch_setting(g, rows, "Folder sizes", "Calculate the size of folders", Setting::FolderSizes, on, open);
-        if on {
-            let d = self.settings.folder_size_drives;
-            for (label, keys, which, on) in [
-                ("SSDs", "folder sizes solid state drives usb sticks memory cards", Setting::SizesSsd, d.ssd),
-                ("HDDs", "folder sizes hard drives disks", Setting::SizesHdd, d.hdd),
-                ("Network drives", "folder sizes nas shared", Setting::SizesNetwork, d.network),
-            ] {
-                rows.keys(keys);
-                rows.inset = SUB_INSET;
-                self.switch_setting(g, rows, label, "", which, on, open);
-                rows.inset = 0.0;
-            }
-        }
+        let on = self.settings.enter_searches;
+        rows.keys("filter search subfolders");
+        self.switch_setting(g, rows, "Enter searches every folder inside", "Type in the filter and press Enter to find files anywhere under the folder you're in", Setting::EnterSearch, on, open);
         let on = self.settings.spring_folders;
         self.switch_setting(g, rows, "Spring-loaded folders", "Hold a drag over a folder and it opens, so you can drop deeper inside", Setting::Spring, on, open);
         // Explorer's since 3.1.238.0 (2026-12-16; it was Viewer's).
@@ -2421,14 +2415,18 @@ impl App {
 
     /// The same with no revert button. Returns the switch's own rect.
     pub(super) fn switch_only(&mut self, g: &Gfx, r: D2D_RECT_F, which: Setting, on: bool, open: bool) -> D2D_RECT_F {
-        let id = Hit::Toggle(which);
+        self.switch_by(g, r, [Hit::Toggle(which), Hit::ToggleAnim(which), Hit::TogglePress(which)], on, open)
+    }
+
+    /// A switch by its hit, the id its slide animates under, and its press's.
+    pub(super) fn switch_by(&mut self, g: &Gfx, r: D2D_RECT_F, [id, anim, pressed]: [Hit; 3], on: bool, open: bool) -> D2D_RECT_F {
         if open {
             self.hits.add(id, r);
         }
         self.a11y_mark(id, super::a11y::Mark::Toggle(on));
         let st = self.state(id, open);
-        let k = self.fades.get(Hit::ToggleAnim(which), on);
-        let press = self.fades.get(Hit::TogglePress(which), st.pressed);
+        let k = self.fades.get(anim, on);
+        let press = self.fades.get(pressed, st.pressed);
         let knob = right_part(r, ui::SWITCH_W, ui::SWITCH_H);
         ui::toggle_switch(g, knob, k, &st, press);
         knob

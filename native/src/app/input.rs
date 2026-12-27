@@ -784,6 +784,7 @@ impl App {
                             | Hit::PageClose
                             | Hit::Combo(_)
                             | Hit::Toggle(_)
+                            | Hit::IndexDrive(_)
                             | Hit::ThemeChip(_)
                             | Hit::ThemeBox(_)
                             | Hit::PageLink(_)
@@ -1256,6 +1257,7 @@ impl App {
                             Some(Hit::ThemeBox(i)) => self.open_theme_list(i == 1),
                             Some(Hit::Combo(s)) => self.open_combo(s),
                             Some(Hit::Toggle(s)) => self.toggle_setting(s),
+                            Some(Hit::IndexDrive(l)) => self.toggle_index_drive(l),
                             Some(Hit::Revert(w)) => self.revert(w),
                             Some(Hit::PageLink(i)) => self.page_link(i),
                             Some(h @ (Hit::KeyBox(..) | Hit::KeyOff(..) | Hit::KeyReset(_))) => self.keybind_click(h),

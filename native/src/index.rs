@@ -31,16 +31,25 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Devices::DeviceAndDriverInstallation::{
+    CM_NOTIFY_ACTION, CM_NOTIFY_ACTION_DEVICECUSTOMEVENT, CM_NOTIFY_ACTION_DEVICEQUERYREMOVE, CM_NOTIFY_EVENT_DATA, CM_NOTIFY_FILTER, CM_NOTIFY_FILTER_0,
+    CM_NOTIFY_FILTER_0_1, CM_NOTIFY_FILTER_TYPE_DEVICEHANDLE, CM_Register_Notification, CM_Unregister_Notification, CR_SUCCESS, HCMNOTIFICATION,
+};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ACTION_ADDED, FILE_ACTION_REMOVED, FILE_ACTION_RENAMED_NEW_NAME, FILE_ACTION_RENAMED_OLD_NAME, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     GetDriveTypeW, OPEN_EXISTING, ReadDirectoryChangesW,
 };
-use windows::core::HSTRING;
+use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects, WaitForSingleObject};
+use windows::core::{HSTRING, PCWSTR};
 
 use crate::explorer::Row;
 use crate::search::{CAP, Query};
+
+/// Windows' word to a drive's open folders that it's about to be locked (to eject it, format it or check it).
+const GUID_IO_VOLUME_LOCK: windows::core::GUID = windows::core::GUID::from_u128(0x50708874_c9af_11d1_8fef_00a0c9a06d32);
 
 const DIR: u16 = 1;
 const HIDDEN: u16 = 2;
@@ -90,7 +99,7 @@ pub struct Volume {
     ready: bool,
     /// The index was switched off: its watcher stops at the next change.
     dead: bool,
-    /// Where it's saved (`index\C.lkix`); None for a folder that isn't a drive's root (tests' scratch trees).
+    /// Where it's saved (`file_for`); None for a folder that isn't a drive's root (tests' scratch trees).
     file: Option<PathBuf>,
     /// Its items are let go (the saved file plus `dirty` hold them); a search loads them again (`unpark`).
     parked: bool,
@@ -121,6 +130,40 @@ struct Work {
     folders: AtomicUsize,
     /// Bytes held by the walk, which its drive's `Volume` only gets at the end.
     bytes: AtomicUsize,
+    /// Set once its `Volume` is finished with (switched off, unplugged, about to be ejected): walks and the watcher stop.
+    stop: Stop,
+}
+
+/// A flag to set once, and to wait on.
+struct Stop(HANDLE);
+
+unsafe impl Send for Stop {}
+unsafe impl Sync for Stop {}
+
+impl Default for Stop {
+    fn default() -> Stop {
+        Stop(unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.unwrap_or_default())
+    }
+}
+
+impl Stop {
+    fn set(&self) {
+        unsafe {
+            let _ = SetEvent(self.0);
+        }
+    }
+
+    fn is_set(&self) -> bool {
+        unsafe { WaitForSingleObject(self.0, 0) == WAIT_OBJECT_0 }
+    }
+}
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
 }
 
 const WALKING: usize = 1;
@@ -156,7 +199,7 @@ impl Volume {
             intern: None,
             ready: false,
             dead: false,
-            file: file_for(&root),
+            file: None,
             parked: false,
             count: 0,
             dirty: HashSet::new(),
@@ -166,6 +209,24 @@ impl Volume {
             work: Arc::default(),
             root,
         }
+    }
+
+    /// A drive's, saved in `file`. With a saved index it's ready (searchable: a search loads it, and catches it up) at once,
+    /// parked and stale (changed while Looker was closed); else it waits to be walked.
+    fn saved_or_new(root: PathBuf, file: Option<PathBuf>) -> Volume {
+        let mut v = Volume { file, ..Volume::new(root) };
+        let Some(f) = v.file.clone() else { return v };
+        if !f.exists() {
+            let _ = std::fs::rename(old_file(&f), &f);
+        }
+        if let Some(n) = Volume::saved_count(&f, &v.root) {
+            v.ready = true;
+            v.parked = true;
+            v.stale = true;
+            v.count = n;
+            v.entries = Vec::new();
+        }
+        v
     }
 
     fn name(&self, i: u32) -> &str {
@@ -619,11 +680,9 @@ fn ensure_loaded(vol: &Arc<RwLock<Volume>>, busy: bool) -> bool {
     }
     if !v.unpark() {
         crate::trace::mark(format!("index {}: saved file won't load, walking again", v.root.display()));
-        let root = v.root.clone();
-        *v = Volume::new(root);
+        *v = Volume { file: v.file.clone(), work: v.work.clone(), ..Volume::new(v.root.clone()) };
         drop(v);
-        let vol = vol.clone();
-        let _ = std::thread::Builder::new().name("index-walk".into()).spawn(move || build(&vol));
+        build_waiting();
         return false;
     }
     if busy {
@@ -656,13 +715,15 @@ pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
     if !on {
         GENERATION.fetch_add(1, Ordering::Relaxed);
-        let vols: Vec<_> = volumes().write().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default();
+        let vols: Vec<_> = volumes()
+            .write()
+            .map(|mut v| {
+                *known() = Vec::new();
+                std::mem::take(&mut *v)
+            })
+            .unwrap_or_default();
         for v in vols {
-            if let Ok(mut v) = v.write() {
-                let root = v.root.clone();
-                *v = Volume::new(root);
-                v.dead = true;
-            }
+            retire(&v, false);
         }
         if let Some(dir) = index_dir() {
             let _ = std::fs::remove_dir_all(dir);
@@ -679,14 +740,17 @@ fn index_dir() -> Option<PathBuf> {
     crate::settings::data_dir().map(|d| d.join("index"))
 }
 
-/// Where a drive's index is saved: `index\C.lkix`. None for a folder that isn't a drive's root (a test's scratch
-/// tree once wrote over the real C.lkix this way).
-fn file_for(root: &Path) -> Option<PathBuf> {
-    if root.parent().is_some() {
-        return None;
-    }
+/// Where a drive's index is saved: `index\C-1A2B3C4D.lkix`, by letter and the volume's serial number, so another drive
+/// that gets the letter has its own.
+fn file_for(root: &Path, id: &str) -> Option<PathBuf> {
     let letter = root.to_string_lossy().chars().next().filter(|c| c.is_ascii_alphabetic())?;
-    Some(index_dir()?.join(format!("{}.lkix", letter.to_ascii_uppercase())))
+    Some(index_dir()?.join(format!("{}-{id}.lkix", letter.to_ascii_uppercase())))
+}
+
+/// Where `file` was until 4.0.103.0, by the drive's letter alone: `index\C.lkix`.
+fn old_file(file: &Path) -> PathBuf {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    file.with_file_name(format!("{}.lkix", name.split('-').next().unwrap_or_default()))
 }
 
 fn save(v: &Volume) -> bool {
@@ -704,57 +768,227 @@ fn background() {
     }
 }
 
-/// The local fixed drives (not removable, optical or network ones).
-fn local_drives() -> Vec<PathBuf> {
-    crate::explorer::drives_labelled(false)
-        .into_iter()
-        .map(|d| d.path)
-        .filter(|p| unsafe { GetDriveTypeW(&HSTRING::from(p.as_os_str())) } == 3) // DRIVE_FIXED
-        .collect()
+/// What a drive is, for whether it's indexed unless the user says otherwise.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DriveKind {
+    Ssd,
+    Hdd,
+    /// USB sticks and memory cards.
+    Removable,
 }
 
-/// Starts the index (once per run): each local drive loaded from its saved file and brought up to date, or walked,
+/// A drive the index could hold. Network drives and discs aren't.
+#[derive(Clone, PartialEq, Debug)]
+struct Drive {
+    root: PathBuf,
+    /// The volume's serial number: what the user's choice for it is kept by, since its letter can change.
+    id: String,
+    /// "Games (D:)", or "Local Disk (D:)" for a drive with no name.
+    name: String,
+    kind: DriveKind,
+    /// Roughly how many items it holds (`records`).
+    expected: usize,
+}
+
+/// Which drives are indexed (Settings > Search index).
+#[derive(Clone, PartialEq, Debug)]
+struct Choices {
+    /// Hard drives are, unless one is switched off (HDDs, under Folder sizes).
+    hdd: bool,
+    /// Drives switched on or off by themselves, by `Drive::id`.
+    drives: Vec<(String, bool)>,
+}
+
+static CHOICES: Mutex<Choices> = Mutex::new(Choices { hdd: false, drives: Vec::new() });
+/// The drives there are now, by letter, whether they're indexed or not (`sync`).
+static KNOWN: Mutex<Vec<Drive>> = Mutex::new(Vec::new());
+
+fn known() -> std::sync::MutexGuard<'static, Vec<Drive>> {
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether a drive of `kind` is indexed when the user hasn't said.
+pub fn indexed_by_default(kind: DriveKind, hdd: bool) -> bool {
+    match kind {
+        DriveKind::Ssd => true,
+        DriveKind::Hdd => hdd,
+        DriveKind::Removable => false,
+    }
+}
+
+/// Whether drive `id` is indexed: as the user set it, else by its kind.
+pub fn indexed(id: &str, kind: DriveKind, hdd: bool, chosen: &[(String, bool)]) -> bool {
+    chosen.iter().find(|c| c.0 == id).map_or_else(|| indexed_by_default(kind, hdd), |c| c.1)
+}
+
+/// The drives to index (settings loaded or saved). The index follows at once if it's running.
+pub fn set_drives(hdd: bool, drives: &[(String, bool)]) {
+    let changed = CHOICES.lock().is_ok_and(|mut c| {
+        let new = Choices { hdd, drives: drives.to_vec() };
+        let changed = *c != new;
+        *c = new;
+        changed
+    });
+    if changed {
+        drives_changed();
+    }
+}
+
+/// A drive came or went, or which are indexed changed: the index follows, on a thread.
+pub fn drives_changed() {
+    if STARTED.load(Ordering::Relaxed) {
+        let _ = std::thread::Builder::new().name("index-drives".into()).spawn(sync);
+    }
+}
+
+/// The drives there are: fixed and removable ones with something in them. `before` saves asking about the same ones again.
+fn find_drives(before: &[Drive]) -> Vec<Drive> {
+    let mut out = Vec::new();
+    for root in crate::explorer::drives_labelled(false).into_iter().map(|d| d.path) {
+        let wide = HSTRING::from(root.as_os_str());
+        let removable = match unsafe { GetDriveTypeW(&wide) } {
+            2 => true,  // DRIVE_REMOVABLE
+            3 => false, // DRIVE_FIXED
+            _ => continue,
+        };
+        let (mut label, mut serial) = ([0u16; 261], 0u32);
+        if unsafe { windows::Win32::Storage::FileSystem::GetVolumeInformationW(&wide, Some(&mut label), Some(&mut serial), None, None, None) }.is_err() {
+            continue; // an empty card reader, a locked drive
+        }
+        let label = String::from_utf16_lossy(&label[..label.iter().position(|&c| c == 0).unwrap_or(0)]);
+        let text = root.to_string_lossy();
+        let letter = text.trim_end_matches('\\');
+        let name = format!("{} ({letter})", if !label.is_empty() { &label } else if removable { "Removable Disk" } else { "Local Disk" });
+        let id = format!("{serial:08X}");
+        let (kind, expected) = match before.iter().find(|d| d.root == root && d.id == id) {
+            Some(d) => (d.kind, d.expected),
+            None => {
+                let kind = if removable {
+                    DriveKind::Removable
+                } else if std::env::var("LOOKER_TEST_HDD").map_or_else(|_| crate::foldersize::spins(letter), |hdds| hdds.contains(&letter[..1])) {
+                    DriveKind::Hdd
+                } else {
+                    DriveKind::Ssd
+                };
+                (kind, records(&root))
+            }
+        };
+        out.push(Drive { root, id, name, kind, expected });
+    }
+    out
+}
+
+/// Brings the index in line with the drives there are and the user's choice of them: drives to index are added (from
+/// their saved file, or walked), the others let go. A drive switched off loses its saved file; one unplugged keeps it, and is
+/// caught up when it's back.
+fn sync() {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let generation = GENERATION.load(Ordering::Relaxed);
+    let before = known().clone();
+    let drives = find_drives(&before);
+    let choices = CHOICES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let wanted: Vec<(&Drive, Option<PathBuf>)> =
+        drives.iter().filter(|d| indexed(&d.id, d.kind, choices.hdd, &choices.drives)).map(|d| (d, file_for(&d.root, &d.id))).collect();
+    // Looked at without holding the list: a drive being saved holds its own lock a while.
+    let held: Vec<(Arc<RwLock<Volume>>, PathBuf, Option<PathBuf>, bool)> = volumes()
+        .read()
+        .map(|v| v.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|vol| {
+            let (root, file, stopped) = vol.read().ok().map(|v| (v.root.clone(), v.file.clone(), v.work.stop.is_set()))?;
+            Some((vol, root, file, stopped))
+        })
+        .collect();
+    let (keep, gone): (Vec<_>, Vec<_>) = held.into_iter().partition(|(_, root, file, stopped)| !stopped && wanted.iter().any(|(d, f)| d.root == *root && f == file));
+    let added: Vec<Arc<RwLock<Volume>>> = wanted
+        .iter()
+        .filter(|(d, _)| !keep.iter().any(|k| k.1 == d.root))
+        .map(|(d, file)| Arc::new(RwLock::new(Volume::saved_or_new(d.root.clone(), file.clone()))))
+        .collect();
+    {
+        let mut vols = volumes().write().unwrap();
+        if !ENABLED.load(Ordering::Relaxed) || GENERATION.load(Ordering::Relaxed) != generation {
+            return; // switched off meanwhile
+        }
+        vols.retain(|v| !gone.iter().any(|g| Arc::ptr_eq(&g.0, v)));
+        vols.extend(added.iter().cloned());
+        *known() = drives.clone();
+    }
+    for (vol, root, file, _) in &gone {
+        let off = drives.iter().any(|d| d.root == *root && file_for(&d.root, &d.id) == *file) && !wanted.iter().any(|w| w.1 == *file);
+        retire(vol, off);
+    }
+    // Switched off while it wasn't plugged in, or before its file was looked for.
+    for d in drives.iter().filter(|d| !wanted.iter().any(|w| w.0.root == d.root)) {
+        if let Some(f) = file_for(&d.root, &d.id) {
+            let _ = std::fs::remove_file(old_file(&f));
+            let _ = std::fs::remove_file(f);
+        }
+    }
+    for vol in added {
+        let _ = std::thread::Builder::new().name("index-watch".into()).spawn(move || watch(&vol));
+    }
+    build_waiting();
+}
+
+/// `vol` is finished with: its threads stop and its items go, and with `delete` its saved file.
+fn retire(vol: &Arc<RwLock<Volume>>, delete: bool) {
+    if let Ok(v) = vol.read() {
+        v.work.stop.set();
+    }
+    if let Ok(mut v) = vol.write() {
+        let file = v.file.take();
+        *v = Volume { dead: true, work: v.work.clone(), ..Volume::new(v.root.clone()) };
+        if let Some(f) = file.filter(|_| delete) {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}
+
+/// Walks the drives waiting for their first walk, one at a time, on one thread for them all.
+fn build_waiting() {
+    static BUILDING: Mutex<bool> = Mutex::new(false);
+    let mut building = BUILDING.lock().unwrap();
+    if *building {
+        return;
+    }
+    let next = || {
+        let vols = volumes().read().map(|v| v.clone()).unwrap_or_default();
+        vols.into_iter().find(|v| v.read().is_ok_and(|v| !v.ready && !v.dead && !v.work.stop.is_set()))
+    };
+    let walk = move || {
+        background();
+        loop {
+            // Looked for under the lock, so a drive added as this ends isn't missed.
+            let vol = {
+                let mut building = BUILDING.lock().unwrap();
+                let Some(vol) = next() else {
+                    *building = false;
+                    return;
+                };
+                vol
+            };
+            build(&vol);
+            // One drive in memory at a time while walking (unless a search wants it).
+            if idle() {
+                let _ = vol.write().map(|mut v| v.park());
+            }
+        }
+    };
+    *building = std::thread::Builder::new().name("index".into()).spawn(walk).is_ok();
+}
+
+/// Starts the index (once per run): each drive to index is loaded from its saved file and brought up to date, or walked,
 /// and watched for changes from before either begins.
 pub fn ensure_started() {
     if !ENABLED.load(Ordering::Relaxed) || std::env::var_os("LOOKER_NO_INDEX").is_some() || STARTED.swap(true, Ordering::Relaxed) {
         return;
     }
     let generation = GENERATION.load(Ordering::Relaxed);
-    let _ = std::thread::Builder::new().name("index".into()).spawn(move || {
-        background();
-        let roots = local_drives();
-        // Drives with a saved index are ready (searchable: a search loads one, and catches it up) at once, parked
-        // and stale (changed while Looker was closed); the others walked.
-        let vols: Vec<(Arc<RwLock<Volume>>, bool)> = roots
-            .into_iter()
-            .map(|root| {
-                let mut v = Volume::new(root);
-                let saved = v.file.as_deref().and_then(|f| Volume::saved_count(f, &v.root));
-                if let Some(n) = saved {
-                    v.ready = true;
-                    v.parked = true;
-                    v.stale = true;
-                    v.count = n;
-                    v.entries = Vec::new();
-                }
-                (Arc::new(RwLock::new(v)), saved.is_some())
-            })
-            .collect();
-        volumes().write().unwrap().extend(vols.iter().map(|(v, _)| v.clone()));
-        for (vol, saved) in vols {
-            let w = vol.clone();
-            let _ = std::thread::Builder::new().name("index-watch".into()).spawn(move || watch(&w));
-            if !saved {
-                build(&vol);
-                // One drive in memory at a time while walking (unless a search wants it).
-                if idle() {
-                    let _ = vol.write().map(|mut v| v.park());
-                }
-            }
-            if !ENABLED.load(Ordering::Relaxed) || GENERATION.load(Ordering::Relaxed) != generation {
-                return;
-            }
-        }
+    let _ = std::thread::Builder::new().name("index-park".into()).spawn(move || {
+        sync();
         park_when_idle(generation);
     });
 }
@@ -785,12 +1019,13 @@ fn build(vol: &Arc<RwLock<Volume>>) {
         (v.root.clone(), v.work.clone())
     };
     work.begin(WALKING);
-    let built = walk_drive(&root, &work);
+    let mut built = walk_drive(&root, &work);
+    built.file = vol.read().unwrap().file.clone();
     finish_build(vol, built);
     work.end();
 }
 
-/// The drive at `root`, walked on a few background-mode threads. Stops short when the index is switched off.
+/// The drive at `root`, walked on a few background-mode threads. Stops short when `work` is told to.
 fn walk_drive(root: &Path, work: &Work) -> Volume {
     let t = std::time::Instant::now();
     let root = root.to_path_buf();
@@ -801,7 +1036,6 @@ fn walk_drive(root: &Path, work: &Work) -> Volume {
     }
     let fresh = Mutex::new(start);
     let queue: Mutex<VecDeque<(u32, PathBuf)>> = Mutex::new([(0u32, root.clone())].into_iter().collect());
-    let generation = GENERATION.load(Ordering::Relaxed);
     let wake = Condvar::new();
     let busy = AtomicUsize::new(0);
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 6);
@@ -810,7 +1044,7 @@ fn walk_drive(root: &Path, work: &Work) -> Volume {
             s.spawn(|| {
                 background();
                 loop {
-                    if GENERATION.load(Ordering::Relaxed) != generation {
+                    if work.stop.is_set() {
                         return;
                     }
                     let (id, dir) = {
@@ -871,6 +1105,13 @@ fn finish_build(vol: &Arc<RwLock<Volume>>, built: Volume) {
     }
     save(&built);
     let mut v = vol.write().unwrap();
+    if v.dead {
+        // Switched off as it was saved.
+        if let Some(f) = &built.file {
+            let _ = std::fs::remove_file(f);
+        }
+        return;
+    }
     let (root, pending, stale, work) = (v.root.clone(), std::mem::take(&mut v.pending), v.stale, v.work.clone());
     *v = built;
     v.work = work;
@@ -927,7 +1168,7 @@ fn refresh(vol: &Arc<RwLock<Volume>>) {
                     let mut out = Vec::new();
                     for batch in part.chunks(1024) {
                         let paths: Vec<PathBuf> = match vol.read() {
-                            Ok(v) if !v.dead && !v.parked => batch.iter().map(|&(id, _)| v.path(id)).collect(),
+                            Ok(v) if !v.dead && !v.parked && !v.work.stop.is_set() => batch.iter().map(|&(id, _)| v.path(id)).collect(),
                             _ => break,
                         };
                         for (&(id, saved), p) in batch.iter().zip(&paths) {
@@ -946,6 +1187,9 @@ fn refresh(vol: &Arc<RwLock<Volume>>) {
             .collect();
         hs.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
     });
+    if work.stop.is_set() {
+        return;
+    }
     let n = changed.len();
     for (id, now) in changed {
         let path = vol.read().unwrap().path(id);
@@ -961,7 +1205,7 @@ fn refresh(vol: &Arc<RwLock<Volume>>) {
     }
     crate::trace::mark(format!("index {} refreshed: {} of {} folders changed, {:.1} s", root.display(), n, dirs.len(), t.elapsed().as_secs_f64()));
     let mut v = vol.write().unwrap();
-    if n > 0 || !v.dirty.is_empty() {
+    if !v.dead && (n > 0 || !v.dirty.is_empty()) {
         v.save_clean();
     }
 }
@@ -981,10 +1225,14 @@ impl Volume {
     }
 }
 
-/// Keeps `vol` current from its drive's change notifications; an overflowed buffer re-walks it.
+/// Keeps `vol` current from its drive's change notifications, until it's told to stop or the drive goes. An overflowed
+/// buffer marks it stale.
 fn watch(vol: &Arc<RwLock<Volume>>) {
     background();
-    let root = vol.read().unwrap().root.clone();
+    let (root, work) = {
+        let v = vol.read().unwrap();
+        (v.root.clone(), v.work.clone())
+    };
     let h = unsafe {
         CreateFileW(
             &HSTRING::from(root.as_os_str()),
@@ -992,20 +1240,39 @@ fn watch(vol: &Arc<RwLock<Volume>>) {
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             None,
             OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
             None,
         )
     };
     let Ok(h) = h else { return };
+    let Ok(ev) = (unsafe { CreateEventW(None, true, false, PCWSTR::null()) }) else {
+        unsafe {
+            let _ = CloseHandle(h);
+        }
+        return;
+    };
+    let eject = Eject::new(h, work.clone());
+    let mut ov = Box::new(OVERLAPPED { hEvent: ev, ..Default::default() });
     let mut buf = vec![0u64; WATCH_BUFFER / 8];
     let mut renamed_from: Option<u32> = None;
     loop {
         let mut got = 0u32;
         let ok = unsafe {
-            ReadDirectoryChangesW(h, buf.as_mut_ptr() as *mut _, (buf.len() * 8) as u32, true, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME, Some(&mut got), None, None)
+            ReadDirectoryChangesW(h, buf.as_mut_ptr() as *mut _, (buf.len() * 8) as u32, true, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME, None, Some(&mut *ov), None)
         };
         if ok.is_err() {
             break;
+        }
+        let stopped = unsafe { WaitForMultipleObjects(&[work.stop.0, ev], false, INFINITE) } == WAIT_OBJECT_0;
+        if stopped {
+            unsafe {
+                let _ = CancelIoEx(h, Some(&*ov));
+                let _ = GetOverlappedResult(h, &*ov, &mut got, true);
+            }
+            break;
+        }
+        if unsafe { GetOverlappedResult(h, &*ov, &mut got, false) }.is_err() {
+            break; // the drive went
         }
         if got == 0 {
             // Too much at once: the buffer overflowed. Stale: the next search catches it up from the folders' dates
@@ -1037,8 +1304,72 @@ fn watch(vol: &Arc<RwLock<Volume>>) {
         take(&mut v, &root, changes, &mut renamed_from);
     }
     unsafe {
-        let _ = CloseHandle(HANDLE(h.0));
+        let _ = CloseHandle(h);
+        let _ = CloseHandle(ev);
     }
+    if let Some(e) = eject {
+        e.released();
+    }
+}
+
+/// Lets a drive be ejected: Windows won't while anything has a folder of it open, as `watch` does. Windows asks before it
+/// ejects (or locks) a drive, and the drive's `Volume` is stopped then, before the answer. If the drive is still there a
+/// little later, it's taken up again.
+struct Eject {
+    asked: Box<Asked>,
+    registration: HCMNOTIFICATION,
+}
+
+struct Asked {
+    work: Arc<Work>,
+    /// Set once the folder is closed.
+    closed: Stop,
+}
+
+/// How long the drive is left alone after it asked.
+const EJECT_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
+
+impl Eject {
+    fn new(h: HANDLE, work: Arc<Work>) -> Option<Eject> {
+        let asked = Box::new(Asked { work, closed: Stop::default() });
+        let filter = CM_NOTIFY_FILTER {
+            cbSize: size_of::<CM_NOTIFY_FILTER>() as u32,
+            FilterType: CM_NOTIFY_FILTER_TYPE_DEVICEHANDLE,
+            u: CM_NOTIFY_FILTER_0 { DeviceHandle: CM_NOTIFY_FILTER_0_1 { hTarget: h } },
+            ..Default::default()
+        };
+        let mut registration = HCMNOTIFICATION::default();
+        let r = unsafe { CM_Register_Notification(&filter, Some(&*asked as *const Asked as *const _), Some(on_eject), &mut registration) };
+        if r != CR_SUCCESS {
+            crate::trace::mark(format!("index: a drive's eject isn't told of ({})", r.0));
+            return None;
+        }
+        Some(Eject { asked, registration })
+    }
+
+    /// The folder is closed: Windows gets its answer, and `Asked` goes once nothing is using it.
+    fn released(self) {
+        self.asked.closed.set();
+        unsafe {
+            let _ = CM_Unregister_Notification(self.registration); // waits for `on_eject` to end
+        }
+    }
+}
+
+unsafe extern "system" fn on_eject(_: HCMNOTIFICATION, context: *const core::ffi::c_void, action: CM_NOTIFY_ACTION, data: *const CM_NOTIFY_EVENT_DATA, _: u32) -> u32 {
+    let asked = unsafe { &*(context as *const Asked) };
+    let locks = action == CM_NOTIFY_ACTION_DEVICECUSTOMEVENT && !data.is_null() && unsafe { (*data).u.DeviceHandle.EventGuid } == GUID_IO_VOLUME_LOCK;
+    if action == CM_NOTIFY_ACTION_DEVICEQUERYREMOVE || locks {
+        asked.work.stop.set();
+        unsafe {
+            WaitForSingleObject(asked.closed.0, 2000);
+        }
+        let _ = std::thread::Builder::new().name("index-drives".into()).spawn(|| {
+            std::thread::sleep(EJECT_WAIT);
+            drives_changed();
+        });
+    }
+    0
 }
 
 /// Changes the drive told of, into `v`.
@@ -1409,6 +1740,8 @@ pub enum DriveState {
     Ready,
     /// Ready, but it may lack changes made while Looker was closed: the next search checks.
     Behind,
+    /// Not indexed: switched off, or its kind isn't unless it's switched on.
+    Off,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -1416,6 +1749,8 @@ pub struct DriveStat {
     pub root: PathBuf,
     /// "Local Disk (C:)".
     pub name: String,
+    pub id: String,
+    pub kind: DriveKind,
     pub state: DriveState,
     /// Counted from the saved index, or while it's first walked, what has been found so far (no kinds then).
     pub tally: Tally,
@@ -1479,13 +1814,19 @@ pub fn look_again(hwnd: windows::Win32::Foundation::HWND, seen: u64) {
 /// Every drive's figures into `OVERVIEW`. Returns the drives whose saved file hasn't been counted since it was written.
 fn gather() -> Vec<(PathBuf, PathBuf, std::time::SystemTime)> {
     let before = overview();
-    let vols = volumes().read().map(|v| v.clone()).unwrap_or_default();
+    let vols: HashMap<PathBuf, Arc<RwLock<Volume>>> =
+        volumes().read().map(|v| v.clone()).unwrap_or_default().into_iter().filter_map(|vol| vol.read().ok().map(|v| v.root.clone()).map(|r| (r, vol))).collect();
     let mut uncounted = Vec::new();
     let mut drives = Vec::new();
-    for vol in vols {
-        let Ok(v) = vol.read() else { continue };
-        let known = before.drives.iter().find(|d| d.root == v.root);
-        let expected = known.map_or_else(|| records(&v.root), |d| d.expected);
+    let there = known().clone();
+    for Drive { root, id, name, kind, expected } in there {
+        let v = match vols.get(&root).map(|v| v.read()) {
+            Some(Ok(v)) => v,
+            _ => {
+                drives.push(DriveStat { root, name, id, kind, state: DriveState::Off, tally: Tally::default(), disk: 0, saved: None, memory: 0, expected });
+                continue;
+            }
+        };
         let found = Tally { files: v.work.files.load(Ordering::Relaxed), folders: v.work.folders.load(Ordering::Relaxed), ..Default::default() };
         let state = match v.work.doing.load(Ordering::Relaxed) {
             WALKING => DriveState::Indexing(walked(found.files + found.folders, expected)),
@@ -1494,8 +1835,7 @@ fn gather() -> Vec<(PathBuf, PathBuf, std::time::SystemTime)> {
             _ if v.stale => DriveState::Behind,
             _ => DriveState::Ready,
         };
-        let (root, file, memory, ready) = (v.root.clone(), v.file.clone(), v.bytes() + v.work.bytes.load(Ordering::Relaxed), v.ready);
-        let name = known.map_or_else(|| volume_name(&v.root), |d| d.name.clone());
+        let (file, memory, ready) = (v.file.clone(), v.bytes() + v.work.bytes.load(Ordering::Relaxed), v.ready);
         drop(v);
         let md = file.as_deref().filter(|_| ready).and_then(|f| std::fs::metadata(f).ok());
         let saved = md.as_ref().and_then(|m| m.modified().ok());
@@ -1510,7 +1850,7 @@ fn gather() -> Vec<(PathBuf, PathBuf, std::time::SystemTime)> {
                 uncounted.push((root.clone(), f, date));
             }
         }
-        drives.push(DriveStat { root, name, state, tally, disk: md.map_or(0, |m| m.len()), saved, memory, expected });
+        drives.push(DriveStat { root, name, id, kind, state, tally, disk: md.map_or(0, |m| m.len()), saved, memory, expected });
     }
     if let Ok(mut o) = OVERVIEW.lock()
         && (before.version == 0 || before.drives != drives)
@@ -1547,15 +1887,6 @@ fn walked(n: usize, records: usize) -> f32 {
     let x = n as f64 / (records.max(1) as f64 * 0.85);
     let v = if x < 0.8 { x } else { 0.8 + 0.19 * (1.0 - (-(x - 0.8) / 0.19).exp()) };
     v as f32
-}
-
-/// "Games (D:)", or "Local Disk (D:)" for a drive with no name.
-fn volume_name(root: &Path) -> String {
-    let mut label = [0u16; 261];
-    let ok = unsafe { windows::Win32::Storage::FileSystem::GetVolumeInformationW(&HSTRING::from(root.as_os_str()), Some(&mut label), None, None, None, None).is_ok() };
-    let label = if ok { String::from_utf16_lossy(&label[..label.iter().position(|&c| c == 0).unwrap_or(0)]) } else { String::new() };
-    let root = root.to_string_lossy();
-    format!("{} ({})", if label.is_empty() { "Local Disk" } else { &label }, root.trim_end_matches('\\'))
 }
 
 /// A file's place in `KINDS`, by its extension.
@@ -1614,6 +1945,56 @@ impl Volume {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drives_go_by_kind_unless_set() {
+        use DriveKind::*;
+        let set = [("AA".to_string(), true), ("BB".to_string(), false)];
+        // A hard drive switched on by itself is indexed with HDDs off, and one switched off isn't with HDDs on.
+        assert_eq!([Ssd, Hdd, Removable].map(|k| indexed("CC", k, false, &set)), [true, false, false]);
+        assert_eq!([Ssd, Hdd, Removable].map(|k| indexed("CC", k, true, &set)), [true, true, false]);
+        assert!(indexed("AA", Hdd, false, &set) && indexed("AA", Removable, false, &set));
+        assert!(!indexed("BB", Hdd, true, &set) && !indexed("BB", Ssd, true, &set));
+    }
+
+    /// The watcher hears of changes, can be told of an eject, and lets go of its folder when it's stopped.
+    #[test]
+    fn watches_until_stopped() {
+        let root = std::env::temp_dir().join(format!("looker-index-watch-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let vol = Arc::new(RwLock::new(Volume::new(root.clone())));
+        build(&vol);
+        let w = vol.clone();
+        let h = std::thread::spawn(move || watch(&w));
+        let heard = (0..100).any(|i| {
+            std::fs::write(root.join(format!("new {i}.txt")), b"x").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            !live_names(&vol.read().unwrap(), "new").is_empty()
+        });
+        assert!(heard);
+        let stop = vol.read().unwrap().work.clone();
+        stop.stop.set();
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn retired_drives_let_go_of_everything() {
+        let root = std::env::temp_dir().join(format!("looker-index-retire-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.txt"), b"x").unwrap();
+        let file = std::env::temp_dir().join(format!("looker-index-retire-{}.lkix", std::process::id()));
+        for delete in [false, true] {
+            let vol = Arc::new(RwLock::new(Volume { file: Some(file.clone()), ..Volume::new(root.clone()) }));
+            build(&vol);
+            assert!(file.exists());
+            retire(&vol, delete);
+            assert_eq!(file.exists(), !delete);
+            // A walk that ends after it changes nothing.
+            build(&vol);
+            assert!(vol.read().unwrap().dead && !vol.read().unwrap().ready);
+            assert_eq!(file.exists(), !delete);
+        }
+    }
 
     #[test]
     fn counts_what_is_there() {

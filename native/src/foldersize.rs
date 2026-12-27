@@ -2,7 +2,7 @@
 //! background thread (low CPU and I/O priority) and its files' sizes added up, everything inside included, hidden
 //! and system files too (what the folder takes); junctions and symbolic links aren't followed (cloud folders are
 //! reparse points too, and are walked: only names and sizes are read, nothing downloads). Which kinds of drive are
-//! walked is the user's (`Drives`, Settings > Explorer): only SSDs start on, since a big folder on the others can
+//! walked is the user's (`Drives`, Settings > Search index): only SSDs start on, since a big folder on the others can
 //! take minutes.
 //!
 //! Results are kept for a while (`FRESH`), so going back to a folder shows them at once, and handed to the window
@@ -53,7 +53,7 @@ const MAX_PARENTS: usize = 8;
 const TICK_MS: u32 = 200;
 const WATCH_BUFFER: usize = 64 * 1024;
 
-/// The kinds of drive folders are added up on (Settings > Explorer, under Folder sizes).
+/// The kinds of drive folders are added up on (Settings > Search index, under Folder sizes).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Drives {
     /// SSDs, USB sticks and memory cards.
@@ -188,7 +188,7 @@ fn drive_kind(root: &str) -> Option<Kind> {
 }
 
 /// Whether fixed drive `root` is a spinning one: it has a seek penalty, or, when it doesn't say, takes no TRIM.
-fn spins(root: &str) -> bool {
+pub fn spins(root: &str) -> bool {
     // No access asked for: enough for these queries, and needs no administrator.
     let h = unsafe { CreateFileW(&HSTRING::from(format!(r"\\.\{root}")), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) };
     let Ok(h) = h else { return true };

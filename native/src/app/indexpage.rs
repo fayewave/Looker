@@ -6,10 +6,10 @@
 use std::time::{Instant, SystemTime};
 
 use super::model::thousands;
-use super::page::{Rows, Setting, row_ink};
+use super::page::{Rows, SUB_INSET, Setting, row_ink};
 use super::*;
 use crate::gfx::tsr;
-use crate::index::{self, DriveState, DriveStat, KINDS, Overview, Tally};
+use crate::index::{self, DriveKind, DriveState, DriveStat, KINDS, Overview, Tally};
 use crate::theme;
 
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
@@ -64,11 +64,12 @@ struct Summary {
     line: String,
 }
 
-fn summary(drives: &[DriveStat]) -> Summary {
+fn summary(there: &[DriveStat]) -> Summary {
+    let drives: Vec<&DriveStat> = there.iter().filter(|d| d.state != DriveState::Off).collect();
     let n = drives.len();
     let weigh = |part: &dyn Fn(&DriveStat) -> Option<f32>| {
         let (mut done, mut all) = (0.0f64, 0.0f64);
-        for d in drives {
+        for d in &drives {
             if let Some(p) = part(d) {
                 done += p as f64 * d.expected as f64;
                 all += d.expected as f64;
@@ -76,8 +77,11 @@ fn summary(drives: &[DriveStat]) -> Summary {
         }
         if all > 0.0 { (done / all) as f32 } else { 0.0 }
     };
-    if n == 0 {
+    if there.is_empty() {
         return Summary { part: 0.0, working: true, line: "Looking for drives".into() };
+    }
+    if n == 0 {
+        return Summary { part: 0.0, working: false, line: "No drives are turned on".into() };
     }
     let unbuilt = drives.iter().filter(|d| matches!(d.state, DriveState::Waiting | DriveState::Indexing(_))).count();
     if unbuilt > 0 {
@@ -99,7 +103,13 @@ fn summary(drives: &[DriveStat]) -> Summary {
         let part = weigh(&|d| if let DriveState::Checking(p) = d.state { Some(p) } else { None });
         return Summary { part, working: true, line: "Checking for files that changed while Looker was closed".into() };
     }
-    Summary { part: 1.0, working: false, line: if n == 1 { "Your drive is indexed".into() } else { format!("All {n} drives are indexed") } }
+    let line = match (n, there.len()) {
+        (1, 1) => "Your drive is indexed".into(),
+        (1, all) => format!("1 of {all} drives is indexed"),
+        (_, all) if n == all => format!("All {n} drives are indexed"),
+        (_, all) => format!("{n} of {all} drives are indexed"),
+    };
+    Summary { part: 1.0, working: false, line }
 }
 
 /// A progress bar, `part` full.
@@ -148,16 +158,17 @@ impl App {
             self.index_overview(g, rows, &o, on);
         }
         rows.heading(g, "Search");
-        rows.keys("index drives instant fast background");
+        rows.keys("index drives instant fast background hdd ssd usb");
         let hint = "Keep a list of the file names on your drives, so searches are instant. Looker builds it in the background at low priority.";
         self.switch_setting(g, rows, "Search index", hint, Setting::SearchIndex, on, open);
-        let deep = self.settings.enter_searches;
-        self.switch_setting(g, rows, "Enter searches every folder inside", "Type in the filter and press Enter to find files anywhere under the folder you're in", Setting::EnterSearch, deep, open);
         if whole && on && !o.drives.is_empty() {
             rows.heading(g, "Drives");
             for d in &o.drives {
-                index_drive(g, rows, d);
+                self.index_drive(g, rows, d, open);
             }
+        }
+        self.folder_sizes_group(g, rows, open);
+        if whole && on {
             let mut kinds = [0; KINDS.len()];
             for d in &o.drives {
                 for (k, n) in kinds.iter_mut().zip(d.tally.kinds) {
@@ -169,6 +180,67 @@ impl App {
                 index_types(g, rows, &kinds);
             }
         }
+    }
+
+    /// The Size column's folder sizes, and the kinds of drive they're for. HDDs is also what hard drives' own switches
+    /// (under Drives) start at.
+    fn folder_sizes_group(&mut self, g: &Gfx, rows: &mut Rows, open: bool) {
+        rows.heading(g, "Folder sizes");
+        let on = self.settings.explorer_folder_sizes;
+        rows.keys("size column");
+        self.switch_setting(g, rows, "Show folder sizes", "Calculate the size of folders in the file list", Setting::FolderSizes, on, open);
+        if !on {
+            return;
+        }
+        let d = self.settings.folder_size_drives;
+        let hdds = if self.settings.search_index { "Also turns indexing on or off for hard drives, except ones you've changed under Drives" } else { "" };
+        for (label, hint, keys, which, on) in [
+            ("SSDs", "", "folder sizes solid state drives usb sticks memory cards", Setting::SizesSsd, d.ssd),
+            ("HDDs", hdds, "folder sizes hard drives disks", Setting::SizesHdd, d.hdd),
+            ("Network drives", "", "folder sizes nas shared", Setting::SizesNetwork, d.network),
+        ] {
+            rows.keys(keys);
+            rows.inset = SUB_INSET;
+            self.switch_setting(g, rows, label, hint, which, on, open);
+            rows.inset = 0.0;
+        }
+    }
+
+    /// Whether drive `d` is switched on. (Its `state` follows a moment after the switch.)
+    fn drive_on(&self, d: &DriveStat) -> bool {
+        index::indexed(&d.id, d.kind, self.settings.folder_size_drives.hdd, &self.settings.index_drives)
+    }
+
+    /// A drive's switch, by its letter: that drive is indexed or not from now on, whatever its kind's default is.
+    pub(super) fn toggle_index_drive(&mut self, letter: u8) {
+        let o = index::overview();
+        let Some(d) = o.drives.iter().find(|d| drive_letter(d) == letter) else { return };
+        let on = !self.drive_on(d);
+        let s = &mut self.settings;
+        s.index_drives.retain(|c| c.0 != d.id);
+        // Back at its kind's default, it follows that again.
+        if on != index::indexed_by_default(d.kind, s.folder_size_drives.hdd) {
+            s.index_drives.push((d.id.clone(), on));
+        }
+        crate::settings::save(&self.settings);
+        self.invalidate();
+    }
+
+    /// Asks before the index is turned off.
+    pub(super) fn ask_index_off(&mut self) {
+        let body = "Looker will delete its list of the files on your drives, and searches will take longer. If you turn the index on again, every drive has to be indexed from the start.";
+        let buttons = vec![ui::DialogButton::serious("Turn off", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
+        self.open_dialog_ui(actions::DialogKind::IndexOff, ui::Dialog::new("Turn off the search index?".into(), body.into(), buttons, 1, true));
+    }
+
+    pub(super) fn set_search_index(&mut self, on: bool) {
+        self.settings.search_index = on;
+        index::set_enabled(on);
+        if on {
+            index::ensure_started();
+        }
+        crate::settings::save(&self.settings);
+        self.invalidate();
     }
 
     /// Keeps the figures coming while the page shows. The index starts here too, when no explorer window has started it.
@@ -200,6 +272,58 @@ impl App {
                 let _ = KillTimer(Some(self.hwnd), TIMER_INDEX);
             }
         }
+    }
+
+    /// One drive: its name, kind and counts, how it's doing over the size of its index (a bar while it's read), and its switch.
+    fn index_drive(&mut self, g: &Gfx, rows: &mut Rows, d: &DriveStat, open: bool) {
+        let t = theme::raised();
+        let on = self.drive_on(d);
+        let h = g.snap(tsr(46.0));
+        let r = rows.card(g, h);
+        let line = tsr(18.0);
+        let top = r.top + ((h - line * 2.0) / 2.0).round();
+        let w = r.right - r.left - ui::SWITCH_W - 20.0;
+        let icon = 28.0;
+        g.text(&[0xEDA2], &g.fonts.icons, rect(r.left - 2.0, r.top, 20.0, h), rgb(t.icon), Align::Center);
+        let left = |y: f32| rect(r.left + icon, y, w * 0.6 - icon, line);
+        let right = |y: f32| rect(r.left + w * 0.6, y, w * 0.4, line);
+        let name = left(top);
+        g.text(&wide(&d.name), &g.fonts.body, name, row_ink(t), Align::Left);
+        let kind = match d.kind {
+            DriveKind::Ssd => "SSD",
+            DriveKind::Hdd => "HDD",
+            DriveKind::Removable => "Removable",
+        };
+        let at = name.left + g.measure(&wide(&d.name), &g.fonts.body).ceil() + 8.0;
+        if at + g.measure(&wide(kind), &g.fonts.caption) < name.right {
+            g.text(&wide(kind), &g.fonts.caption, D2D_RECT_F { left: at, ..name }, rgb(t.label), Align::Left);
+        }
+        // Just switched on: its state is still to come.
+        let state = if on && d.state == DriveState::Off { DriveState::Waiting } else { d.state };
+        let counts = match state {
+            _ if !on => "Not indexed".to_string(),
+            DriveState::Waiting => "Not indexed yet".to_string(),
+            _ if d.tally == Tally::default() => "Counting files".to_string(),
+            _ => format!("{} files in {} folders", thousands(d.tally.files), thousands(d.tally.folders)),
+        };
+        g.text_tabular(&wide(&counts), &g.fonts.caption, left(top + line), rgb(t.label), Align::Left);
+        let (says, part) = match state {
+            DriveState::Off => (String::new(), None),
+            DriveState::Waiting => ("Waiting".to_string(), Some(0.0)),
+            DriveState::Indexing(p) => (format!("Indexing, {}%", (p * 100.0) as u32), Some(p)),
+            DriveState::Checking(p) => (format!("Checking for changes, {}%", (p * 100.0) as u32), Some(p)),
+            DriveState::Ready => ("Up to date".to_string(), None),
+            DriveState::Behind => ("Updates when you search".to_string(), None),
+        };
+        if on {
+            g.text_tabular(&wide(&says), &g.fonts.body, right(top), row_ink(t), Align::Right);
+            match part {
+                Some(p) => bar(g, rect(r.left + w - 140.0, g.snap(top + line + (line - 4.0) / 2.0), 140.0, 4.0), p),
+                None => g.text_tabular(&wide(&format_bytes(d.disk)), &g.fonts.caption, right(top + line), rgb(t.label), Align::Right),
+            }
+        }
+        let l = drive_letter(d);
+        self.switch_by(g, r, [Hit::IndexDrive(l), Hit::IndexDriveAnim(l), Hit::IndexDrivePress(l)], on, open);
     }
 
     /// The top of the page: how many items, the bar, and four figures under it. As tall with the index off, so the switch
@@ -283,37 +407,9 @@ impl App {
     }
 }
 
-/// One drive: its name and counts, and at the right how it's doing over the size of its index (a bar while it's read).
-fn index_drive(g: &Gfx, rows: &mut Rows, d: &DriveStat) {
-    let t = theme::raised();
-    let h = g.snap(tsr(46.0));
-    let r = rows.band(g, h, 0.0);
-    let line = tsr(18.0);
-    let top = r.top + ((h - line * 2.0) / 2.0).round();
-    let w = r.right - r.left;
-    let icon = 28.0;
-    g.text(&[0xEDA2], &g.fonts.icons, rect(r.left - 2.0, r.top, 20.0, h), rgb(t.icon), Align::Center);
-    let left = |y: f32| rect(r.left + icon, y, w * 0.56 - icon, line);
-    let right = |y: f32| rect(r.left + w * 0.56, y, w * 0.44, line);
-    g.text(&wide(&d.name), &g.fonts.body, left(top), row_ink(t), Align::Left);
-    let counts = match d.state {
-        DriveState::Waiting => "Not indexed yet".to_string(),
-        _ if d.tally == Tally::default() => "Counting files".to_string(),
-        _ => format!("{} files in {} folders", thousands(d.tally.files), thousands(d.tally.folders)),
-    };
-    g.text_tabular(&wide(&counts), &g.fonts.caption, left(top + line), rgb(t.label), Align::Left);
-    let (state, part) = match d.state {
-        DriveState::Waiting => ("Waiting".to_string(), Some(0.0)),
-        DriveState::Indexing(p) => (format!("Indexing, {}%", (p * 100.0) as u32), Some(p)),
-        DriveState::Checking(p) => (format!("Checking for changes, {}%", (p * 100.0) as u32), Some(p)),
-        DriveState::Ready => ("Up to date".to_string(), None),
-        DriveState::Behind => ("Updates when you search".to_string(), None),
-    };
-    g.text_tabular(&wide(&state), &g.fonts.body, right(top), row_ink(t), Align::Right);
-    match part {
-        Some(p) => bar(g, rect(r.right - 140.0, g.snap(top + line + (line - 4.0) / 2.0), 140.0, 4.0), p),
-        None => g.text_tabular(&wide(&format_bytes(d.disk)), &g.fonts.caption, right(top + line), rgb(t.label), Align::Right),
-    }
+/// A drive's letter, as its switch's hit has it.
+fn drive_letter(d: &DriveStat) -> u8 {
+    d.root.to_string_lossy().bytes().next().unwrap_or(0)
 }
 
 /// The files by type: a bar in parts, and what each part is under it, in two columns.
@@ -349,7 +445,7 @@ mod tests {
     use super::*;
 
     fn drive(state: DriveState, expected: usize) -> DriveStat {
-        DriveStat { root: PathBuf::from("C:\\"), name: "Windows (C:)".into(), state, tally: Tally::default(), disk: 0, saved: None, memory: 0, expected }
+        DriveStat { root: PathBuf::from("C:\\"), name: "Windows (C:)".into(), id: "1A2B3C4D".into(), kind: DriveKind::Ssd, state, tally: Tally::default(), disk: 0, saved: None, memory: 0, expected }
     }
 
     #[test]
@@ -362,6 +458,13 @@ mod tests {
         assert!(s.working && (s.part - 0.25).abs() < 0.001);
         let s = summary(&[drive(DriveState::Behind, 1), drive(DriveState::Ready, 1)]);
         assert!(!s.working && s.part == 1.0);
+        // Drives switched off don't count, but are told of.
+        let s = summary(&[drive(DriveState::Off, 900), drive(DriveState::Ready, 1), drive(DriveState::Indexing(0.5), 1)]);
+        assert!((s.part - 0.75).abs() < 0.001);
+        assert_eq!(s.line, "Indexing Windows (C:), 1 of 2 drives finished");
+        assert_eq!(summary(&[drive(DriveState::Off, 9), drive(DriveState::Ready, 1)]).line, "1 of 2 drives is indexed");
+        let s = summary(&[drive(DriveState::Off, 9)]);
+        assert!(!s.working && s.part == 0.0);
     }
 
     #[test]

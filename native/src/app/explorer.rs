@@ -4463,6 +4463,7 @@ impl App {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_DEVICES);
         }
+        crate::index::drives_changed();
         if self.explorer.places.is_none() {
             return; // never read in this window: the next read is fresh anyway
         }

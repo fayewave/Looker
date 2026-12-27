@@ -25,7 +25,7 @@ impl DialogKind {
     /// A press outside the card closes it, as its Cancel (2026-11-24: every
     /// delete's).
     pub(super) fn light_dismiss(&self) -> bool {
-        matches!(self, DialogKind::Delete(_) | DialogKind::DeleteMany(_) | DialogKind::DeleteForever(_) | DialogKind::EmptyBin | DialogKind::ClearHistory | DialogKind::ClearRecents)
+        matches!(self, DialogKind::Delete(_) | DialogKind::DeleteMany(_) | DialogKind::DeleteForever(_) | DialogKind::EmptyBin | DialogKind::ClearHistory | DialogKind::ClearRecents | DialogKind::IndexOff)
     }
 }
 
@@ -39,6 +39,8 @@ pub(super) enum DialogKind {
     /// The whole history (Settings, the sidebar's History heading), and Home's recent files alone.
     ClearHistory,
     ClearRecents,
+    /// Settings' Search index turned off (it deletes the index).
+    IndexOff,
     Rename(PathBuf),
     Reset,
     /// The keys this command is to have, some of them another's; every keybind back to its default (keybinds.rs).
@@ -708,6 +710,7 @@ impl App {
             DialogKind::EmptyBin => self.bin_op("empty", crate::shellplace::empty),
             DialogKind::ClearHistory => self.clear_history(),
             DialogKind::ClearRecents => self.clear_recents(),
+            DialogKind::IndexOff => self.set_search_index(false),
             DialogKind::Delete(path) => self.recycle_now(path),
         }
     }

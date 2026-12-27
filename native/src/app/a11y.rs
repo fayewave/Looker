@@ -395,6 +395,8 @@ impl App {
             | Hit::ToggleAnim(_)
             | Hit::RevertShow(_)
             | Hit::TogglePress(_)
+            | Hit::IndexDriveAnim(_)
+            | Hit::IndexDrivePress(_)
             | Hit::PickerOutside
             | Hit::PickerCard
             | Hit::MenuSurface
@@ -603,7 +605,7 @@ impl App {
             }
             Hit::ModelCube => Info::button("View cube").help("Click a face to look from that side"),
             Hit::PageNav(i) => Info::item(UIA_TabItemControlTypeId, inside(), self.page_section_shown() == Some(i as usize)),
-            Hit::Toggle(_) => {
+            Hit::Toggle(_) | Hit::IndexDrive(_) => {
                 let mut i = Info::new(UIA_CheckBoxControlTypeId, String::new());
                 let mut words = texts.iter().filter(|(t, s)| !s.trim().is_empty() && centre_in(r, t)).map(|(_, s)| s.trim().to_string());
                 i.name = words.next().unwrap_or_default();

@@ -156,7 +156,7 @@ impl App {
         filled
     }
 
-    /// Folder sizes on or off (the view menu's, Settings > Explorer's).
+    /// Folder sizes on or off (the view menu's, Settings > Search index's).
     pub(super) fn toggle_folder_sizes(&mut self) {
         self.settings.explorer_folder_sizes = !self.settings.explorer_folder_sizes;
         crate::settings::save(&self.settings);
