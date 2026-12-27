@@ -37,13 +37,13 @@ const PANE_MIN_W: f32 = 260.0;
 const PANE_MIN_H: f32 = 170.0;
 /// The most panes the list side splits into (twelve).
 pub(super) const MAX_PANES: usize = 12;
-/// The drop tiles: their size, and how far in from the pane's edges they sit.
+/// The drop tiles: their size, and the gap between them and the empty place in the middle they sit round.
 const TILE: f32 = 56.0;
-const EDGE_T: f32 = 14.0;
+const TILE_GAP: f32 = 6.0;
 /// The room round a tile on the line between two panes.
 const LINE_GAP: f32 = 12.0;
-/// How far past its edges a tile still takes the tab.
-const TILE_SLOP: f32 = 6.0;
+/// How far past its edges a tile still takes the tab (they meet).
+const TILE_SLOP: f32 = TILE_GAP / 2.0;
 /// How long a tab let go of takes to come up in its place.
 const LAND_SECS: f32 = 0.16;
 /// A Looker View window's panes all show its one photo: one column.
@@ -2038,26 +2038,23 @@ impl App {
         let lone = self.explorer.tabs.len() == 1 && !guest;
         let room = self.pane_count() < MAX_PANES || (lone && !live && self.dual_on());
         let sides = room && (!live || !lone || !self.dual_on());
-        // Each side's tile as far in from that edge of the pane (its top: under the tabs; 2026-12-23, it sat under
-        // the command bar); smaller when the pane is too small for them to leave its middle clear.
-        // On its lines with other panes, a tile for a new pane there; that side's own tile sits further in.
+        // The four sides' tiles together round the middle of the pane, smaller when it's too small for them. On its lines
+        // with other panes, a tile of its own for a new pane there.
         let mut lines: Vec<(Side, Drop)> = self.dual.as_ref().map_or(Vec::new(), |d| d.tree.lines_of(pane)).into_iter().map(|(side, before, after)| (side, Drop::Between { before, after })).collect();
         lines.retain(|&(_, at)| self.pane_count() < MAX_PANES || (lone && !self.copies(at)));
         let on = |side: Side| lines.iter().any(|l| l.0 == side);
-        let inset = |side: Side| match side {
-            Side::Left | Side::Right if on(side) => TILE / 2.0 + LINE_GAP,
-            Side::Bottom if on(side) => TILE + LINE_GAP * 2.0,
-            _ => EDGE_T,
-        };
-        // From the middle to each edge: half a tile's width clear, a gap, the side's tile (and the line's, which shrinks too).
+        // From the middle to each edge: half the empty place, a gap, the side's tile, and past it the line's.
         let fits = |side: Side| {
             let half = if side.across() { r_w(&b) } else { r_h(&b) } / 2.0;
-            let need = TILE * 1.5 + 12.0;
-            if on(side) { half / (need + inset(side)) } else { (half - EDGE_T) / need }
+            let line = match side {
+                _ if !on(side) => 0.0,
+                Side::Left | Side::Right => TILE / 2.0,
+                Side::Top | Side::Bottom => TILE + LINE_GAP,
+            };
+            half / (TILE * 1.5 + TILE_GAP + LINE_GAP + line)
         };
         let s = [Side::Left, Side::Right, Side::Top, Side::Bottom].into_iter().map(fits).fold(1.0, f32::min).max(0.45);
         let t = TILE * s;
-        let edge = |side: Side| inset(side) * if on(side) { s } else { s.max(0.6) };
         let (cx, cy) = ((b.left + b.right) / 2.0, (b.top + b.bottom) / 2.0);
         for &(side, at) in &lines {
             // Beside a pane it lies across the line; under one, just above it, clear of the tabs below.
@@ -2070,10 +2067,10 @@ impl App {
             tiles.push((Tile::Between(side), r, at));
         }
         if sides {
-            tiles.push((Tile::Side(Side::Top), rect(cx - t / 2.0, b.top + edge(Side::Top), t, t), Drop::Split { pane, side: Side::Top }));
-            tiles.push((Tile::Side(Side::Bottom), rect(cx - t / 2.0, b.bottom - edge(Side::Bottom) - t, t, t), Drop::Split { pane, side: Side::Bottom }));
-            tiles.push((Tile::Side(Side::Left), rect(b.left + edge(Side::Left), cy - t / 2.0, t, t), Drop::Split { pane, side: Side::Left }));
-            tiles.push((Tile::Side(Side::Right), rect(b.right - edge(Side::Right) - t, cy - t / 2.0, t, t), Drop::Split { pane, side: Side::Right }));
+            let out = t + TILE_GAP * s;
+            for (side, x, y) in [(Side::Top, 0.0, -out), (Side::Bottom, 0.0, out), (Side::Left, -out, 0.0), (Side::Right, out, 0.0)] {
+                tiles.push((Tile::Side(side), rect(cx + x - t / 2.0, cy + y - t / 2.0, t, t), Drop::Split { pane, side }));
+            }
         }
         tiles
     }
