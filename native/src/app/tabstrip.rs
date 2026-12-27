@@ -43,6 +43,8 @@ pub(super) struct TabDrag {
     pub y: f32,
     /// The pointer is over its own strip (worked out as the strip draws): it slides there; elsewhere it floats.
     pub in_band: bool,
+    /// Over a drop tile that lies across a line between panes (app/panes.rs): that has it, not the strip under it.
+    pub on_tile: bool,
 }
 
 /// The slot open for a tab coming from another pane (its id in `TabStrip::items`).
@@ -278,7 +280,7 @@ impl App {
         let band = |x: f32, y: f32| x >= strip.left && x < strip.right && y >= strip.top - 4.0 && y < strip.bottom + 8.0;
         if let Some(d) = st.drag.as_mut() {
             let was = d.in_band;
-            d.in_band = d.active && band(d.x, d.y);
+            d.in_band = d.active && !d.on_tile && band(d.x, d.y);
             if was != d.in_band {
                 st.anim_until = now + ANIM;
             }
@@ -545,7 +547,7 @@ impl App {
     pub(super) fn strip_press(&mut self, i: usize, x: f32, y: f32) {
         let r = self.hits.rect_of(Hit::Tab(i as u8));
         let left = r.map_or(x, |r| r.left);
-        self.explorer.strip.drag = Some(TabDrag { idx: i, start_x: x, x, grab: x - left, active: false, insert: i, start_y: y, y, in_band: true });
+        self.explorer.strip.drag = Some(TabDrag { idx: i, start_x: x, x, grab: x - left, active: false, insert: i, start_y: y, y, in_band: true, on_tile: false });
     }
 
     /// The explorer's tab dragged anywhere (app/panes.rs): up or down off the strip too.

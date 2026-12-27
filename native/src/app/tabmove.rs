@@ -279,7 +279,7 @@ impl App {
         }
         self.tab_guest = None;
         match self.tab_drop.target.take() {
-            Some(Drop::Split { pane, side }) => self.split_new(pane, side, place),
+            Some(at @ (Drop::Split { .. } | Drop::Between { .. })) => self.split_new(at, place),
             drop => {
                 let slot = match drop {
                     Some(Drop::Strip { pane, slot }) => {

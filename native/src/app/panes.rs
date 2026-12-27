@@ -3,7 +3,8 @@
 //! layout), split side by side or one over the other. As VEIL Transient's docking, a tab is dragged to put
 //! it there: along its strip it slides as before; over another pane's strip the tabs there open a gap with an
 //! outlined ghost that glides to where it will land; over any pane, drop tiles pop in (left, right, top, bottom to
-//! split that pane; the centre to join it), the place it would take is tinted, the tint gliding from one target to
+//! split that pane; the centre to join it; on the line between two panes, a new one there, those in the row all made the
+//! same size), the place it would take is tinted, the tint gliding from one target to
 //! the next, and the tab floats under the pointer.
 //!
 //! The pane with the keys *is* `App::explorer` (every explorer function works on it unchanged); the others wait in
@@ -42,6 +43,8 @@ pub(super) const MAX_PANES: usize = 12;
 const TILE: f32 = 88.0;
 const TILE_S: f32 = 68.0;
 const EDGE_T: f32 = 14.0;
+/// The room round a tile on the line between two panes.
+const LINE_GAP: f32 = 10.0;
 /// How long a tab let go of takes to come up in its place.
 const LAND_SECS: f32 = 0.16;
 /// A Looker View window's panes all show its one photo: one column.
@@ -74,6 +77,8 @@ pub(super) enum Drop {
     Strip { pane: u64, slot: usize },
     /// A new pane on this side of that one.
     Split { pane: u64, side: Side },
+    /// A new pane on the line between these two (a pane from either side of it), as big as the others in that row.
+    Between { before: u64, after: u64 },
     /// Onto that pane (its strip's end).
     Join { pane: u64 },
 }
@@ -83,6 +88,8 @@ pub(super) enum Drop {
 enum Tile {
     Side(Side),
     Centre,
+    /// On the line at this edge of the pane.
+    Between(Side),
 }
 
 /// Where the panes are: a pane, or a split of two parts.
@@ -114,6 +121,53 @@ impl Split {
     /// The part that stays while the other folds away.
     fn kept(&self) -> &Node {
         if self.slide_first { &self.b } else { &self.a }
+    }
+
+    fn kept_mut(&mut self) -> &mut Node {
+        if self.slide_first { &mut self.b } else { &mut self.a }
+    }
+
+    /// The first part's share becomes `share`, easing from the split as it shows.
+    fn ease_to(&mut self, share: f32) {
+        let total = if self.across { r_w(&self.room) } else { r_h(&self.room) } - 1.0;
+        let first = if self.across { self.line.left - self.room.left } else { self.line.top - self.room.top };
+        // (Not drawn yet, or still sliding open: its line isn't at its share.)
+        let at_rest = total > 0.0 && !self.open.moving(Instant::now());
+        self.settle = at_rest.then(|| crate::motion::Settle::over((first / total).clamp(0.0, 1.0), 0.4));
+        self.share = share;
+    }
+}
+
+/// The line between two panes, and the row (or stack) of parts it's in.
+struct Between {
+    /// The row's room.
+    room: D2D_RECT_F,
+    /// Side by side; else one over the other.
+    across: bool,
+    /// The row's parts before the line and after it: a pane, or None for several one over the other.
+    before: Vec<Option<u64>>,
+    after: Vec<Option<u64>>,
+}
+
+impl Between {
+    /// Pane `k` is right beside the line, on its own there.
+    fn beside(&self, k: u64) -> bool {
+        self.before.last() == Some(&Some(k)) || self.after.first() == Some(&Some(k))
+    }
+
+    /// The room a new pane on the line ends up with. `leaving`: a pane that goes as it comes.
+    fn place(&self, leaving: Option<u64>) -> D2D_RECT_F {
+        let staying = |v: &[Option<u64>]| v.iter().filter(|c| c.is_none() || **c != leaving).count() as f32;
+        let (i, n) = (staying(&self.before), staying(&self.before) + staying(&self.after) + 1.0);
+        let r = self.room;
+        let each = |len: f32| (len - (n - 1.0)) / n;
+        if self.across {
+            let w = each(r_w(&r));
+            rect(r.left + i * (w + 1.0), r.top, w, r_h(&r))
+        } else {
+            let h = each(r_h(&r));
+            rect(r.left, r.top + i * (h + 1.0), r_w(&r), h)
+        }
     }
 }
 
@@ -153,6 +207,165 @@ impl Node {
             }
             Node::Leaf(_) => false,
             Node::Split(s) => s.a.split_leaf(target, new, side) || s.b.split_leaf(target, new, side),
+        }
+    }
+
+    fn holds(&self, k: u64) -> bool {
+        match self {
+            Node::Leaf(x) => *x == k,
+            Node::Split(s) => s.a.holds(k) || s.b.holds(k),
+        }
+    }
+
+    /// The parts of the row (`across`) or stack this is, in order: a pane, or None for one split the other way.
+    fn cells(&self, across: bool, out: &mut Vec<Option<u64>>) {
+        match self {
+            Node::Leaf(k) => out.push(Some(*k)),
+            Node::Split(s) if s.closing => s.kept().cells(across, out),
+            Node::Split(s) if s.across == across => {
+                s.a.cells(across, out);
+                s.b.cells(across, out);
+            }
+            Node::Split(_) => out.push(None),
+        }
+    }
+
+    /// The line between panes `before` and `after`.
+    fn between(&self, before: u64, after: u64) -> Option<Between> {
+        let mut at = self;
+        let mut row: Option<(&Split, Vec<Option<u64>>)> = None;
+        loop {
+            let Node::Split(s) = at else { return None };
+            if s.closing {
+                at = s.kept();
+                continue;
+            }
+            if row.as_ref().is_none_or(|(top, _)| top.across != s.across) {
+                row = Some((s, Vec::new()));
+            }
+            let (top, passed) = row.as_mut()?;
+            if s.a.holds(before) && s.a.holds(after) {
+                at = &s.a;
+                continue;
+            }
+            if s.a.holds(before) && !s.b.holds(after) {
+                return None;
+            }
+            s.a.cells(s.across, passed);
+            if s.a.holds(before) {
+                let (room, across) = (top.room, top.across);
+                let mut all = Vec::new();
+                top.a.cells(across, &mut all);
+                top.b.cells(across, &mut all);
+                let (_, before) = row?;
+                let after = all.split_off(before.len());
+                return Some(Between { room, across, before, after });
+            }
+            at = &s.b;
+        }
+    }
+
+    /// Pane `new` on the line between `before` and `after`, sliding out from it. (`even` sizes it.)
+    fn split_between(&mut self, before: u64, after: u64, new: u64) -> bool {
+        let Node::Split(s) = self else { return false };
+        if !(s.a.holds(before) && s.b.holds(after)) {
+            return s.a.split_between(before, after, new) || s.b.split_between(before, after, new);
+        }
+        let mut open = Spring::at(0.0, PANE_SPRING);
+        open.set(1.0, Instant::now());
+        let b = std::mem::replace(&mut s.b, Node::Leaf(new));
+        s.b = Node::Split(Box::new(Split {
+            across: s.across,
+            share: 0.5,
+            settle: None,
+            open,
+            slide_first: true,
+            closing: false,
+            a: Node::Leaf(new),
+            b,
+            line: D2D_RECT_F::default(),
+            room: D2D_RECT_F::default(),
+        }));
+        true
+    }
+
+    /// The pane's edges that are a line between it and others: the edge, and a pane from each side of the line. (Its top
+    /// isn't told: the tabs are there, and the pane above has the same line at its bottom.)
+    fn lines_of(&self, k: u64) -> Vec<(Side, u64, u64)> {
+        fn first(n: &Node) -> Option<u64> {
+            let mut v = Vec::new();
+            n.live_leaves(&mut v);
+            v.first().copied()
+        }
+        let mut out: Vec<(Side, u64, u64)> = Vec::new();
+        let mut at = self;
+        while let Node::Split(s) = at {
+            if s.closing {
+                at = s.kept();
+                continue;
+            }
+            let in_a = s.a.holds(k);
+            let (part, other) = if in_a { (&s.a, &s.b) } else { (&s.b, &s.a) };
+            let side = match (s.across, in_a) {
+                (true, true) => Some(Side::Right),
+                (true, false) => Some(Side::Left),
+                (false, true) => Some(Side::Bottom),
+                (false, false) => None,
+            };
+            if let (Some(side), Some(o)) = (side, first(other)) {
+                // The innermost line on a side is the one at the pane's edge.
+                out.retain(|l| l.0 != side);
+                out.push(if in_a { (side, k, o) } else { (side, o, k) });
+            }
+            at = part;
+        }
+        out
+    }
+
+    /// The row (or stack) pane `k` is a part of.
+    fn row_mut(&mut self, k: u64, across: bool) -> Option<&mut Node> {
+        fn part(n: &Node, k: u64, across: bool) -> bool {
+            match n {
+                Node::Leaf(x) => *x == k,
+                Node::Split(s) => s.across == across && (part(&s.a, k, across) || part(&s.b, k, across)),
+            }
+        }
+        if part(self, k, across) {
+            return Some(self);
+        }
+        let Node::Split(s) = self else { return None };
+        if s.a.holds(k) { s.a.row_mut(k, across) } else { s.b.row_mut(k, across) }
+    }
+
+    /// The first part's share that gives every part of the row the same size.
+    fn even_share(s: &Split) -> f32 {
+        let count = |n: &Node| {
+            let mut v = Vec::new();
+            n.cells(s.across, &mut v);
+            v.len() as f32
+        };
+        let (a, b) = (count(&s.a), count(&s.b));
+        a / (a + b)
+    }
+
+    fn is_even(&self, across: bool) -> bool {
+        match self {
+            Node::Split(s) if s.closing => s.kept().is_even(across),
+            Node::Split(s) if s.across == across => (s.share - Self::even_share(s)).abs() < 0.005 && s.a.is_even(across) && s.b.is_even(across),
+            _ => true,
+        }
+    }
+
+    /// Every part of this row made the same size.
+    fn even(&mut self, across: bool) {
+        let Node::Split(s) = self else { return };
+        if s.closing {
+            return s.kept_mut().even(across);
+        }
+        if s.across == across {
+            s.ease_to(Self::even_share(s));
+            s.a.even(across);
+            s.b.even(across);
         }
     }
 
@@ -1065,7 +1278,11 @@ impl App {
     /// band's top, by pane).
     pub(super) fn draw_panes(&mut self, g: &Gfx, main: D2D_RECT_F, frame_inner: D2D_RECT_F, cuts: &[(u64, f32)]) -> bool {
         // The pane with the keys has no tab coming in (it may have been a parked pane last frame), but from another window.
-        self.explorer.strip.incoming = self.tab_guest;
+        self.explorer.strip.incoming = self.tab_guest.filter(|t| !self.on_line_tile((t.0, t.1)));
+        let on_tile = self.explorer.strip.drag.as_ref().is_some_and(|d| d.active && self.on_line_tile((d.x, d.y)));
+        if let Some(d) = self.explorer.strip.drag.as_mut() {
+            d.on_tile = on_tile;
+        }
         self.aim_landing();
         let cut = |k: u64| cuts.iter().find(|(p, _)| *p == k).map_or(f32::INFINITY, |(_, t)| t - 1.0);
         let now = self.tab_drop.clock.unwrap_or_else(Instant::now);
@@ -1263,16 +1480,33 @@ impl App {
     /// pane's only tab split from itself is copied instead (the menu's Split with one tab). The new pane gets the
     /// keys; a pane its only tab left folds away.
     pub(super) fn split_with(&mut self, target: u64, from: usize, side: Side) {
+        if target == self.explorer.pane_key() || self.dual.as_ref().is_some_and(|d| d.has(target)) {
+            self.split_to(from, Drop::Split { pane: target, side });
+        }
+    }
+
+    /// A pane's only tab dropped at `at` stays, and a copy of it goes there: split from itself, or put on a line right
+    /// beside its own pane (moved there, the pane would only fold away beside it).
+    fn copies(&self, at: Drop) -> bool {
+        let live = self.explorer.pane_key();
+        self.explorer.tabs.len() == 1
+            && match at {
+                Drop::Split { pane, .. } => pane == live,
+                Drop::Between { before, after } => self.dual.as_ref().and_then(|d| d.tree.between(before, after)).is_some_and(|b| b.beside(live)),
+                _ => false,
+            }
+    }
+
+    /// Tab `from` of the pane with the keys becomes a pane of its own at `at` (a side of a pane, or a line).
+    fn split_to(&mut self, from: usize, at: Drop) {
         let live = self.explorer.pane_key();
         let lone = self.explorer.tabs.len() == 1;
+        let copied = self.copies(at);
         // (A pane's only tab leaving it doesn't add a pane: that one folds away.)
-        if (self.pane_count() >= MAX_PANES && !(lone && target != live)) || from >= self.explorer.tabs.len() {
+        if (self.pane_count() >= MAX_PANES && (!lone || copied)) || from >= self.explorer.tabs.len() {
             return;
         }
-        if target != live && !self.dual.as_ref().is_some_and(|d| d.has(target)) {
-            return;
-        }
-        let emptied = lone && target != live;
+        let emptied = lone && !copied;
         if emptied {
             self.picture_pane(live, true);
         }
@@ -1286,7 +1520,7 @@ impl App {
                 self.leave_inspector();
             }
             t
-        } else if target == live {
+        } else if copied {
             TabState { place: self.tab_place(from), layout: self.explorer.look.layout, ..TabState::default() }
         } else {
             // The tab in front takes its state (place, history, selection) with it.
@@ -1295,7 +1529,7 @@ impl App {
             self.explorer.active_tab = 0;
             self.explorer.tabs.remove(0)
         };
-        self.add_pane(target, side, t);
+        self.add_pane(at, t);
         // Its Inspector goes with it: the same one when the pane it left goes, else another of the same file.
         let whole = inspected.is_some() && emptied;
         if whole
@@ -1308,6 +1542,8 @@ impl App {
         }
         if emptied {
             self.fold_pane(live);
+            // (The row without the pane that left.)
+            self.even_row(at);
         }
         self.unpark_tab(0);
         if let Some(i) = inspected {
@@ -1317,24 +1553,41 @@ impl App {
         self.save_tabs();
     }
 
-    /// A new pane with tab `t` on `side` of pane `target`, sliding in, with the keys.
-    fn add_pane(&mut self, target: u64, side: Side, t: TabState) {
+    /// The panes in the row (or stack) of the one with the keys, just made on a line, all take the same size.
+    fn even_row(&mut self, at: Drop) {
+        let key = self.explorer.pane_key();
+        if matches!(at, Drop::Between { .. })
+            && let Some(d) = self.dual.as_mut()
+            && let Some(across) = d.tree.parent(key).map(|(s, _)| s.across)
+            && let Some(row) = d.tree.row_mut(key, across)
+        {
+            row.even(across);
+        }
+    }
+
+    /// A new pane with tab `t` at `at`, sliding in, with the keys.
+    fn add_pane(&mut self, at: Drop, t: TabState) {
         let key = NEXT_KEY.fetch_add(1, Ordering::Relaxed);
         let mut other = Box::new(Explorer::new_pane(key));
         other.tabs = vec![TabState { id: 0, ..t }];
         other.set_next_tab_id(1);
         self.ensure_dual();
         self.change_tree(|d| {
-            d.tree.split_leaf(target, key, side);
+            match at {
+                Drop::Split { pane, side } => d.tree.split_leaf(pane, key, side),
+                Drop::Between { before, after } => d.tree.split_between(before, after, key),
+                Drop::Join { .. } | Drop::Strip { .. } => false,
+            };
             d.parked.push(Parked::new(other));
         });
         self.focus_key(key);
+        self.even_row(at);
     }
 
-    /// A tab from another window, at `place`, in a new pane on `side` of pane `target`.
-    pub(super) fn split_new(&mut self, target: u64, side: Side, place: crate::explorer::Place) {
+    /// A tab from another window, at `place`, in a new pane at `at` (a side of a pane, or a line).
+    pub(super) fn split_new(&mut self, at: Drop, place: crate::explorer::Place) {
         self.load_tabs();
-        self.add_pane(target, side, TabState { place: Some(place), layout: self.settings.explorer_layout, ..TabState::default() });
+        self.add_pane(at, TabState { place: Some(place), layout: self.settings.explorer_layout, ..TabState::default() });
         self.unpark_tab(0);
         self.settle_rooms();
         self.save_tabs();
@@ -1434,7 +1687,15 @@ impl App {
         // of is the pane above it's now.)
         self.finish_fold_beside(key);
         self.change_tree(|d| {
+            // A row of the same size stays one.
+            let across = d.tree.parent(key).map(|(s, _)| s.across);
+            let even = across.filter(|&a| d.tree.row_mut(key, a).is_some_and(|row| row.is_even(a)));
             d.tree.fold_leaf(key, Instant::now());
+            if let Some(a) = even
+                && let Some(row) = d.tree.row_mut(key, a)
+            {
+                row.even(a);
+            }
         });
         self.settle_rooms();
         self.invalidate();
@@ -1597,12 +1858,7 @@ impl App {
     pub(super) fn splitter_reset(&mut self, idx: u8) {
         let Some(d) = self.dual.as_mut() else { return };
         let Some(s) = d.tree.nth_split(&mut (idx as usize)) else { return };
-        // It eases from the split as it shows to the middle.
-        let total = if s.across { r_w(&s.room) } else { r_h(&s.room) } - 1.0;
-        let first = if s.across { s.line.left - s.room.left } else { s.line.top - s.room.top };
-        let shown = if total > 0.0 { (first / total).clamp(0.0, 1.0) } else { s.share };
-        s.settle = Some(crate::motion::Settle::over(shown, 0.4));
-        s.share = 0.5;
+        s.ease_to(0.5);
         self.save_tabs();
         self.invalidate();
     }
@@ -1617,7 +1873,20 @@ impl App {
     /// Each frame the panes draw: the other panes' strips are told where the dragged tab is (so their tabs can open
     /// a gap for it).
     pub(super) fn tab_drag_pointer(&self) -> Option<(f32, f32, f32)> {
-        self.explorer.strip.drag.as_ref().filter(|d| d.active).map(|d| (d.x, d.y, d.grab)).or(self.tab_guest)
+        self.explorer.strip.drag.as_ref().filter(|d| d.active).map(|d| (d.x, d.y, d.grab)).or(self.tab_guest).filter(|p| !self.on_line_tile((p.0, p.1)))
+    }
+
+    /// Over a tile on a line that's showing: it may lie over the tabs of the pane across the line, which leave the dragged
+    /// tab to it.
+    fn on_line_tile(&self, m: (f32, f32)) -> bool {
+        self.tab_drop.tiles_for.is_some_and(|k| self.line_tile_at(k, m))
+    }
+
+    fn line_tile_at(&self, pane: u64, m: (f32, f32)) -> bool {
+        self.pane_rects()
+            .into_iter()
+            .find(|(k, _)| *k == pane)
+            .is_some_and(|(k, r)| self.tiles_of(k, D2D_RECT_F { top: r.top + STRIP_H, ..r }).iter().any(|(t, r, _)| matches!(t, Tile::Between(_)) && contains(r, m.0, m.1)))
     }
 
     /// Each pane's rect as last drawn (one pane: the list side), its Inspector's with it: a tab dropped there splits or
@@ -1649,11 +1918,17 @@ impl App {
 
     /// The drop tiles of the pane under the pointer, if any: (that pane and its body, its tiles).
     fn drop_tiles(&self, m: (f32, f32)) -> (Option<(u64, D2D_RECT_F)>, Vec<(Tile, D2D_RECT_F, Drop)>) {
+        // The pane under the pointer, below its strip. Over a tile on one of its lines the pointer may be past the line: still
+        // that pane.
+        let kept = self.tab_drop.tiles_for.filter(|&k| self.line_tile_at(k, m));
+        let under = self.pane_rects().into_iter().map(|(k, r)| (k, D2D_RECT_F { top: r.top + STRIP_H, ..r })).find(|(k, b)| kept.map_or(contains(b, m.0, m.1), |p| p == *k));
+        let Some((pane, body)) = under else { return (None, Vec::new()) };
+        (Some((pane, body)), self.tiles_of(pane, body))
+    }
+
+    /// The drop tiles of `pane`, its body `b`.
+    fn tiles_of(&self, pane: u64, b: D2D_RECT_F) -> Vec<(Tile, D2D_RECT_F, Drop)> {
         let mut tiles = Vec::new();
-        // The pane under the pointer, below its strip.
-        let under = self.pane_rects().into_iter().map(|(k, r)| (k, D2D_RECT_F { top: r.top + STRIP_H, ..r })).find(|(_, b)| contains(b, m.0, m.1));
-        let Some((pane, body)) = under else { return (None, tiles) };
-        let b = body;
         // (A tab from another window comes from none of these panes.)
         let guest = self.tab_guest.is_some();
         let live = pane == self.explorer.pane_key() && !guest;
@@ -1668,20 +1943,46 @@ impl App {
         // Each side's tile as far in from that edge of the pane (its top: under the tabs; 2026-12-23, it sat under
         // the command bar), the centre's in the middle; smaller when the pane is too small for them to stay clear of
         // each other.
-        let s = ((r_h(&b) - EDGE_T * 2.0) / (TILE + TILE_S * 2.0 + 24.0)).min((r_w(&b) - EDGE_T * 2.0) / (TILE + TILE_S * 2.0 + 24.0)).clamp(0.45, 1.0);
-        let (t, ts, edge) = (TILE * s, TILE_S * s, EDGE_T * s.max(0.6));
+        // On its lines with other panes, a tile for a new pane there; that side's own tile sits further in.
+        let mut lines: Vec<(Side, Drop)> = self.dual.as_ref().map_or(Vec::new(), |d| d.tree.lines_of(pane)).into_iter().map(|(side, before, after)| (side, Drop::Between { before, after })).collect();
+        lines.retain(|&(_, at)| self.pane_count() < MAX_PANES || (lone && !self.copies(at)));
+        let on = |side: Side| lines.iter().any(|l| l.0 == side);
+        let inset = |side: Side| match side {
+            Side::Left | Side::Right if on(side) => TILE / 2.0 + LINE_GAP,
+            Side::Bottom if on(side) => TILE + LINE_GAP * 2.0,
+            _ => EDGE_T,
+        };
+        // From the middle to each edge: half the centre's tile, a gap, the side's tile (and the line's, which shrinks too).
+        let fits = |side: Side| {
+            let half = if side.across() { r_w(&b) } else { r_h(&b) } / 2.0;
+            let need = TILE / 2.0 + TILE_S + 12.0;
+            if on(side) { half / (need + inset(side)) } else { (half - EDGE_T) / need }
+        };
+        let s = [Side::Left, Side::Right, Side::Top, Side::Bottom].into_iter().map(fits).fold(1.0, f32::min).max(0.45);
+        let (t, ts) = (TILE * s, TILE_S * s);
+        let edge = |side: Side| inset(side) * if on(side) { s } else { s.max(0.6) };
         let (cx, cy) = ((b.left + b.right) / 2.0, (b.top + b.bottom) / 2.0);
+        for &(side, at) in &lines {
+            // Beside a pane it lies across the line; under one, just above it, clear of the tabs below.
+            let r = match side {
+                Side::Left => rect(b.left - 0.5 - t / 2.0, cy - t / 2.0, t, t),
+                Side::Right => rect(b.right + 0.5 - t / 2.0, cy - t / 2.0, t, t),
+                Side::Bottom => rect(cx - t / 2.0, b.bottom - LINE_GAP * s - t, t, t),
+                Side::Top => continue,
+            };
+            tiles.push((Tile::Between(side), r, at));
+        }
         if sides {
-            tiles.push((Tile::Side(Side::Top), rect(cx - t / 2.0, b.top + edge, t, ts), Drop::Split { pane, side: Side::Top }));
-            tiles.push((Tile::Side(Side::Bottom), rect(cx - t / 2.0, b.bottom - edge - ts, t, ts), Drop::Split { pane, side: Side::Bottom }));
-            tiles.push((Tile::Side(Side::Left), rect(b.left + edge, cy - t / 2.0, ts, t), Drop::Split { pane, side: Side::Left }));
-            tiles.push((Tile::Side(Side::Right), rect(b.right - edge - ts, cy - t / 2.0, ts, t), Drop::Split { pane, side: Side::Right }));
+            tiles.push((Tile::Side(Side::Top), rect(cx - t / 2.0, b.top + edge(Side::Top), t, ts), Drop::Split { pane, side: Side::Top }));
+            tiles.push((Tile::Side(Side::Bottom), rect(cx - t / 2.0, b.bottom - edge(Side::Bottom) - ts, t, ts), Drop::Split { pane, side: Side::Bottom }));
+            tiles.push((Tile::Side(Side::Left), rect(b.left + edge(Side::Left), cy - t / 2.0, ts, t), Drop::Split { pane, side: Side::Left }));
+            tiles.push((Tile::Side(Side::Right), rect(b.right - edge(Side::Right) - ts, cy - t / 2.0, ts, t), Drop::Split { pane, side: Side::Right }));
         }
         if !live {
             // Another pane: into it.
             tiles.push((Tile::Centre, rect(cx - t / 2.0, cy - t / 2.0, t, t), Drop::Join { pane }));
         }
-        (Some((pane, body)), tiles)
+        tiles
     }
 
     /// The dragged tab's targets, the tinted place, and the tab itself under the pointer (over everything in the
@@ -1718,7 +2019,7 @@ impl App {
         };
         self.tab_drop.target = target;
         if idx.is_none() {
-            super::tabmove::guest_splits(matches!(target, Some(Drop::Split { .. })));
+            super::tabmove::guest_splits(matches!(target, Some(Drop::Split { .. } | Drop::Between { .. })));
         }
         let mut moving = true;
 
@@ -1737,6 +2038,10 @@ impl App {
         };
         let tint = match target {
             Some(Drop::Split { pane, side }) => pane_rect(pane).map(|r| (half(r, side), 1.0)),
+            Some(at @ Drop::Between { before, after }) => {
+                let leaving = (idx.is_some() && self.explorer.tabs.len() == 1 && !self.copies(at)).then_some(live);
+                self.dual.as_ref().and_then(|d| d.tree.between(before, after)).map(|b| (b.place(leaving), 1.0))
+            }
             Some(Drop::Join { pane }) => pane_rect(pane).map(|r| (r, 1.0)),
             Some(Drop::Strip { .. }) => None,
             None => under.filter(|_| !tiles.is_empty()).and_then(|(k, b)| pane_rect(k).or(Some(D2D_RECT_F { top: b.top - STRIP_H, ..b }))).map(|r| (r, 0.35)),
@@ -1912,10 +2217,10 @@ impl App {
         let spec = self.tab_spec(from);
         let was = self.explorer.pane_key();
         let to_strip = matches!(drop, Drop::Strip { .. });
-        let copied = matches!(drop, Drop::Split { pane, .. } if pane == self.explorer.pane_key()) && self.explorer.tabs.len() == 1;
+        let copied = self.copies(drop);
         let panes = self.pane_count();
         match drop {
-            Drop::Split { pane, side } => self.split_with(pane, from, side),
+            Drop::Split { .. } | Drop::Between { .. } => self.split_to(from, drop),
             Drop::Join { pane } => self.move_to_pane(pane, from, None),
             Drop::Strip { pane, slot } => self.move_to_pane(pane, from, Some(slot)),
         }
@@ -1985,8 +2290,8 @@ fn draw_tint(g: &Gfx, v: [f32; 4], shade: f32) {
 }
 
 /// A drop tile: a raised card holding a small picture of the pane after the drop: the part the tab would take in the
-/// accent, with a chevron pointing its way (the centre's: the whole pane, a tab on its strip), the part that stays a
-/// faint outline. On it, the card's edge takes the accent and the part fills in.
+/// accent, with a chevron pointing its way (the centre's: the whole pane, a tab on its strip; a line's: a plus, between two
+/// others), the parts that stay faint outlines. On it, the card's edge takes the accent and the part fills in.
 fn drop_tile(g: &Gfx, r: D2D_RECT_F, kind: Tile, hot: f32) {
     let t = theme::raised();
     let a = theme::t();
@@ -2002,21 +2307,27 @@ fn drop_tile(g: &Gfx, r: D2D_RECT_F, kind: Tile, hot: f32) {
     let p = 8.0 * s;
     let inner = D2D_RECT_F { left: r.left + p, top: r.top + p, right: r.right - p, bottom: r.bottom - p };
     let gap = 4.0 * s;
-    let (mine, other) = match kind {
-        Tile::Centre => (inner, None),
+    let (mine, others) = match kind {
+        Tile::Centre => (inner, [None, None]),
+        Tile::Between(side) => {
+            let across = side.across();
+            let each = ((if across { r_w(&inner) } else { r_h(&inner) }) - gap * 2.0) / 3.0;
+            let nth = |i: f32| if across { rect(inner.left + i * (each + gap), inner.top, each, r_h(&inner)) } else { rect(inner.left, inner.top + i * (each + gap), r_w(&inner), each) };
+            (nth(1.0), [Some(nth(0.0)), Some(nth(2.0))])
+        }
         Tile::Side(side) if side.across() => {
             let w = (r_w(&inner) - gap) / 2.0;
             let (x, y) = (D2D_RECT_F { right: inner.left + w, ..inner }, D2D_RECT_F { left: inner.left + w + gap, ..inner });
-            if side == Side::Left { (x, Some(y)) } else { (y, Some(x)) }
+            if side == Side::Left { (x, [Some(y), None]) } else { (y, [Some(x), None]) }
         }
         Tile::Side(side) => {
             let h = (r_h(&inner) - gap) / 2.0;
             let (x, y) = (D2D_RECT_F { bottom: inner.top + h, ..inner }, D2D_RECT_F { top: inner.top + h + gap, ..inner });
-            if side == Side::Top { (x, Some(y)) } else { (y, Some(x)) }
+            if side == Side::Top { (x, [Some(y), None]) } else { (y, [Some(x), None]) }
         }
     };
     let small = 4.0 * s.max(0.7);
-    if let Some(o) = other {
+    for o in others.into_iter().flatten() {
         g.fill_round(o, small, gfx::rgba(t.ink, 0.12));
         g.outline_round(o, small, gfx::rgba(t.ink, 0.45), 1.0);
     }
@@ -2024,6 +2335,7 @@ fn drop_tile(g: &Gfx, r: D2D_RECT_F, kind: Tile, hot: f32) {
     g.outline_round(mine, small, rgb(a.accent), 1.0);
     let glyph = match kind {
         Tile::Centre => 0xE8A0, // a tab
+        Tile::Between(_) => 0xE710,
         Tile::Side(Side::Left) => 0xE76B,
         Tile::Side(Side::Right) => 0xE76C,
         Tile::Side(Side::Top) => 0xE70E,
@@ -2060,6 +2372,95 @@ mod tests {
             assert!(tree.fold_leaf(second, now));
             assert_eq!(live(&tree), [1]);
         }
+    }
+
+    fn shares(n: &Node, out: &mut Vec<f32>) {
+        if let Node::Split(s) = n {
+            out.push(s.share);
+            shares(&s.a, out);
+            shares(&s.b, out);
+        }
+    }
+
+    fn widths(tree: &mut Node, w: f32) -> Vec<(u64, f32)> {
+        let mut lays = Vec::new();
+        lay_out(tree, rect(0.0, 0.0, w, 1000.0), &|_| f32::INFINITY, None, &mut 0, &mut lays, &mut Vec::new(), &mut Vec::new());
+        lays.iter().map(|l| (l.key, r_w(&l.shown))).collect()
+    }
+
+    fn put_between(tree: &mut Node, before: u64, after: u64, new: u64) {
+        assert!(tree.split_between(before, after, new));
+        let across = tree.parent(new).unwrap().0.across;
+        tree.row_mut(new, across).unwrap().even(across);
+    }
+
+    /// Panes put on the lines of a row, whichever line, are all as wide as the others.
+    #[test]
+    fn panes_put_between_others_share_the_row() {
+        let mut tree = Node::Leaf(1);
+        tree.split_leaf(1, 2, Side::Right);
+        put_between(&mut tree, 1, 2, 3);
+        assert_eq!(live(&tree), [1, 3, 2]);
+        assert_eq!(widths(&mut tree, 1202.0), [(1, 400.0), (3, 400.0), (2, 400.0)]);
+        put_between(&mut tree, 1, 3, 4);
+        put_between(&mut tree, 3, 2, 5);
+        assert_eq!(live(&tree), [1, 4, 3, 5, 2]);
+        assert!(widths(&mut tree, 2004.0).iter().all(|w| (w.1 - 400.0).abs() <= 1.0));
+    }
+
+    /// Beside panes one over the other, the row counts them as one, and their own split keeps its share.
+    #[test]
+    fn a_stack_is_one_part_of_the_row() {
+        let mut tree = Node::Leaf(1);
+        tree.split_leaf(1, 2, Side::Right);
+        tree.split_leaf(2, 3, Side::Bottom);
+        tree.nth_split(&mut 1).unwrap().share = 0.3;
+        // From the lower pane of the stack: the same line.
+        assert_eq!(tree.lines_of(3), [(Side::Left, 1, 3)]);
+        assert_eq!(tree.lines_of(2), [(Side::Left, 1, 2), (Side::Bottom, 2, 3)]);
+        assert_eq!(tree.lines_of(1), [(Side::Right, 1, 2)]);
+        let b = tree.between(1, 3).unwrap();
+        assert!(b.across && b.beside(1) && !b.beside(3) && !b.beside(2));
+        assert_eq!((b.before, b.after), (vec![Some(1)], vec![None]));
+        put_between(&mut tree, 1, 3, 4);
+        assert_eq!(live(&tree), [1, 4, 2, 3]);
+        let mut v = Vec::new();
+        shares(&tree, &mut v);
+        assert_eq!(v, [1.0 / 3.0, 0.5, 0.3]);
+        // And on the line inside the stack.
+        put_between(&mut tree, 2, 3, 5);
+        assert_eq!(live(&tree), [1, 4, 2, 5, 3]);
+        assert_eq!(tree.between(1, 4).unwrap().after, [Some(4), None]);
+        assert!(tree.between(4, 1).is_none());
+    }
+
+    /// The place shown for a drop is the one the pane gets, also when a pane of the row goes as it comes.
+    #[test]
+    fn the_place_on_a_line_is_where_the_pane_ends_up() {
+        let mut tree = Node::Leaf(1);
+        tree.split_leaf(1, 2, Side::Right);
+        put_between(&mut tree, 1, 2, 3);
+        let room = rect(0.0, 0.0, 1202.0, 1000.0);
+        lay_out(&mut tree, room, &|_| f32::INFINITY, Some(Instant::now()), &mut 0, &mut Vec::new(), &mut Vec::new(), &mut Vec::new());
+        let b = tree.between(1, 3).unwrap();
+        let at = b.place(Some(2));
+        assert_eq!((at.left, at.right), (401.0, 801.0));
+        assert_eq!(b.place(None).left.round(), 301.0);
+    }
+
+    /// One pane of an even row closed, the others are even again; a row sized by hand is left alone.
+    #[test]
+    fn an_even_row_is_told_from_one_sized_by_hand() {
+        let mut tree = Node::Leaf(1);
+        tree.split_leaf(1, 2, Side::Right);
+        put_between(&mut tree, 1, 2, 3);
+        assert!(tree.row_mut(3, true).unwrap().is_even(true));
+        tree.fold_leaf(3, Instant::now());
+        tree.row_mut(3, true).unwrap().even(true);
+        assert!(tree.remove_leaf(3));
+        assert_eq!(widths(&mut tree, 1201.0), [(1, 600.0), (2, 600.0)]);
+        tree.nth_split(&mut 0).unwrap().share = 0.6;
+        assert!(!tree.row_mut(1, true).unwrap().is_even(true));
     }
 
     /// A drop counts from its first frame, and a slow frame takes no more of it than a 30th of a second.
