@@ -801,7 +801,7 @@ impl App {
         LEAVING.store(self.hwnd.0 as isize, Ordering::Relaxed);
         self.explorer.shell_windows.clear();
         self.keep_places();
-        self.leave_video();
+        self.close_video();
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
             SetTimer(Some(self.hwnd), super::TIMER_LEAVING, 100, None);

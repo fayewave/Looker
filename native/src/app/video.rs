@@ -116,6 +116,8 @@ pub(super) struct VideoView {
     pub(super) bar_top: Option<(f32, f32)>,
     /// A motion photo's video (app/motionphoto.rs): it plays over the still, with no bar, keys, loop or resume point.
     pub(super) motion: bool,
+    /// Stopped, and not played since: out of Windows' media controls.
+    stopped: bool,
 }
 
 /// Where a player that's opened again goes on from.
@@ -155,6 +157,7 @@ impl VideoView {
             subs: Default::default(),
             bar_top: None,
             motion: true,
+            stopped: false,
         }
     }
 }
@@ -558,6 +561,7 @@ impl App {
             subs: Default::default(),
             bar_top: None,
             motion: false,
+            stopped: false,
         });
     }
 
@@ -1357,6 +1361,9 @@ impl App {
             p.set_playing(false);
             p.seek(0, true); // the player's clock starts at 0, whatever the file's does
             self.video_moved = Instant::now();
+            if let Some(v) = self.video.as_mut() {
+                v.stopped = true;
+            }
             self.invalidate();
         }
     }
@@ -1724,9 +1731,13 @@ impl App {
         self.invalidate();
     }
 
-    /// Each frame: the video playing (or nothing) for the taskbar's progress and Windows' media controls.
+    /// Each frame: the video playing (or nothing, once it's stopped) for the taskbar's progress and Windows' media controls.
     pub(super) fn update_media(&mut self) {
-        let now = if self.video_shown() {
+        let playing = self.player_ref().is_some_and(|p| p.playing());
+        if let Some(v) = self.video.as_mut().filter(|_| playing) {
+            v.stopped = false;
+        }
+        let now = if self.video_shown() && self.video.as_ref().is_some_and(|v| !v.stopped) {
             self.player_ref().map(|p| crate::media::Playing {
                 title: self.current_path().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
                 playing: p.playing(),
@@ -1739,12 +1750,20 @@ impl App {
         self.media.update(self.hwnd, now.as_ref());
     }
 
+    /// The window is closing: its video goes, from Windows' media controls too (they'd keep it, still playing, for as long
+    /// as another window keeps the process going).
+    pub(super) fn close_video(&mut self) {
+        self.leave_video();
+        self.media.update(self.hwnd, None);
+    }
+
     /// A media control pressed (the keyboard's play/pause key, the media flyout): `button` is media.rs's.
     pub(super) fn media_button(&mut self, button: usize) {
         let Some(playing) = self.player_ref().map(|p| p.playing()) else { return };
         let want = match button {
             crate::media::BUTTON_PLAY => true,
-            crate::media::BUTTON_PAUSE | crate::media::BUTTON_STOP => false,
+            crate::media::BUTTON_PAUSE => false,
+            crate::media::BUTTON_STOP => return self.video_stop(),
             _ => return,
         };
         if want != playing {
