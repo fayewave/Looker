@@ -103,18 +103,58 @@ struct Split {
     across: bool,
     /// The first part's share of the room.
     share: f32,
-    /// The share easing back to half (its line double-clicked): from the share as it showed.
-    settle: Option<crate::motion::Settle>,
+    /// The line on its way to where its share puts it: back to half (double-clicked), or the row made even.
+    settle: Option<Glide>,
     /// 0..1: a new pane sliding in, or (`closing`) an emptied one folding away. Either is always a pane.
     open: Spring,
     /// Which part slides: the first.
     slide_first: bool,
     closing: bool,
+    /// The sliding pane has others on both sides: it comes out of the line it's put on, and goes back into one, both ways.
+    centred: bool,
+    /// Each part's size, as last laid out (at the end of any slide).
+    full: [f32; 2],
     a: Node,
     b: Node,
     /// Last laid out: the line between the parts, and the room they share.
     line: D2D_RECT_F,
     room: D2D_RECT_F,
+}
+
+/// A split's line moving to its place.
+struct Glide {
+    /// Where it was.
+    from: f32,
+    /// How far it has come, 0 to 1.
+    by: By,
+}
+
+enum By {
+    Time(crate::motion::Settle),
+    /// At the pace of the pane sliding in or out beside it, so its two edges set off, and get there, together.
+    Slide(Spring),
+}
+
+impl By {
+    fn slide(now: Instant) -> By {
+        let mut k = Spring::at(0.0, PANE_SPRING);
+        k.set(1.0, now);
+        By::Slide(k)
+    }
+
+    fn value(&self, now: Instant) -> f32 {
+        match self {
+            By::Time(t) => t.value(1.0),
+            By::Slide(k) => k.value(now),
+        }
+    }
+
+    fn moving(&self, now: Instant) -> bool {
+        match self {
+            By::Time(t) => t.moving(),
+            By::Slide(k) => k.moving(now),
+        }
+    }
 }
 
 impl Split {
@@ -127,13 +167,11 @@ impl Split {
         if self.slide_first { &mut self.b } else { &mut self.a }
     }
 
-    /// The first part's share becomes `share`, easing from the split as it shows.
-    fn ease_to(&mut self, share: f32) {
-        let total = if self.across { r_w(&self.room) } else { r_h(&self.room) } - 1.0;
-        let first = if self.across { self.line.left - self.room.left } else { self.line.top - self.room.top };
+    /// The first part's share becomes `share`, the line easing from where it shows.
+    fn ease_to(&mut self, share: f32, by: By, now: Instant) {
         // (Not drawn yet, or still sliding open: its line isn't at its share.)
-        let at_rest = total > 0.0 && !self.open.moving(Instant::now());
-        self.settle = at_rest.then(|| crate::motion::Settle::over((first / total).clamp(0.0, 1.0), 0.4));
+        let at_rest = r_w(&self.room) > 0.0 && !self.open.moving(now);
+        self.settle = at_rest.then(|| Glide { from: if self.across { self.line.left } else { self.line.top }, by });
         self.share = share;
     }
 }
@@ -200,6 +238,8 @@ impl Node {
                     closing: false,
                     a,
                     b,
+                    full: [0.0; 2],
+                    centred: false,
                     line: D2D_RECT_F::default(),
                     room: D2D_RECT_F::default(),
                 }));
@@ -266,13 +306,13 @@ impl Node {
     }
 
     /// Pane `new` on the line between `before` and `after`, sliding out from it. (`even` sizes it.)
-    fn split_between(&mut self, before: u64, after: u64, new: u64) -> bool {
+    fn split_between(&mut self, before: u64, after: u64, new: u64, now: Instant) -> bool {
         let Node::Split(s) = self else { return false };
         if !(s.a.holds(before) && s.b.holds(after)) {
-            return s.a.split_between(before, after, new) || s.b.split_between(before, after, new);
+            return s.a.split_between(before, after, new, now) || s.b.split_between(before, after, new, now);
         }
         let mut open = Spring::at(0.0, PANE_SPRING);
-        open.set(1.0, Instant::now());
+        open.set(1.0, now);
         let b = std::mem::replace(&mut s.b, Node::Leaf(new));
         s.b = Node::Split(Box::new(Split {
             across: s.across,
@@ -283,6 +323,8 @@ impl Node {
             closing: false,
             a: Node::Leaf(new),
             b,
+            full: [0.0; 2],
+            centred: true,
             line: D2D_RECT_F::default(),
             room: D2D_RECT_F::default(),
         }));
@@ -356,16 +398,16 @@ impl Node {
         }
     }
 
-    /// Every part of this row made the same size.
-    fn even(&mut self, across: bool) {
+    /// Every part of this row made the same size, at the pace of a pane that sets off sliding at `now`.
+    fn even(&mut self, across: bool, now: Instant) {
         let Node::Split(s) = self else { return };
         if s.closing {
-            return s.kept_mut().even(across);
+            return s.kept_mut().even(across, now);
         }
         if s.across == across {
-            s.ease_to(Self::even_share(s));
-            s.a.even(across);
-            s.b.even(across);
+            s.ease_to(Self::even_share(s), By::slide(now), now);
+            s.a.even(across, now);
+            s.b.even(across, now);
         }
     }
 
@@ -420,7 +462,28 @@ impl Node {
         s.open = Spring::at(from, PANE_SPRING);
         s.open.set(0.0, now);
         s.closing = true;
+        s.centred = false;
         true
+    }
+
+    /// Pane `k` starts to fold away. A row of panes all the same size stays one: the others share its room, and one from
+    /// among them closes up from both sides.
+    fn fold_even(&mut self, k: u64, now: Instant) {
+        let Some(across) = self.parent(k).map(|(s, _)| s.across) else { return };
+        let mut row = Vec::new();
+        if let Some(n) = self.row_mut(k, across).filter(|n| n.is_even(across)) {
+            n.cells(across, &mut row);
+        }
+        self.fold_leaf(k, now);
+        let Some(at) = row.iter().position(|c| *c == Some(k)) else { return };
+        if let Some(n) = self.row_mut(k, across) {
+            n.even(across, now);
+        }
+        if at > 0 && at + 1 < row.len()
+            && let Some((s, _)) = self.parent_mut(k)
+        {
+            s.centred = true;
+        }
     }
 
     /// Pane `k` taken out: its split gives way to its other part.
@@ -471,7 +534,7 @@ impl Node {
     /// Anything sliding or settling (a settled share's ease is dropped).
     fn animating(&mut self, now: Instant) -> bool {
         let Node::Split(s) = self else { return false };
-        let m = s.open.moving(now) | s.settle.take_if(|x| !x.moving()).is_some() | s.settle.is_some();
+        let m = s.open.moving(now) | s.settle.take_if(|x| !x.by.moving(now)).is_some() | s.settle.is_some();
         m | s.a.animating(now) | s.b.animating(now)
     }
 
@@ -479,6 +542,9 @@ impl Node {
     fn step(&mut self, now: Instant) {
         if let Node::Split(s) = self {
             s.open.step(now);
+            if let Some(Glide { by: By::Slide(k), .. }) = s.settle.as_mut() {
+                k.step(now);
+            }
             s.a.step(now);
             s.b.step(now);
         }
@@ -530,6 +596,8 @@ impl Node {
                         closing: false,
                         a,
                         b,
+                        full: [0.0; 2],
+                        centred: false,
                         line: D2D_RECT_F::default(),
                         room: D2D_RECT_F::default(),
                     })))
@@ -572,6 +640,22 @@ struct Fold {
 /// for where everything ends up.
 #[allow(clippy::too_many_arguments)]
 fn lay_out(node: &mut Node, r: D2D_RECT_F, cut: &dyn Fn(u64) -> f32, now: Option<Instant>, idx: &mut usize, lays: &mut Vec<Lay>, lines: &mut Vec<Line>, folds: &mut Vec<Fold>) {
+    lay_in(node, Room { r, exact: r, end: r }, cut, now, idx, lays, lines, folds)
+}
+
+/// A part of the window being laid out.
+#[derive(Clone, Copy)]
+struct Room {
+    /// Where it is, in whole pixels.
+    r: D2D_RECT_F,
+    /// The same before rounding: an edge worked out from a rounded one jitters by a pixel as it slows down.
+    exact: D2D_RECT_F,
+    /// Where it ends up.
+    end: D2D_RECT_F,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lay_in(node: &mut Node, Room { r, exact, end }: Room, cut: &dyn Fn(u64) -> f32, now: Option<Instant>, idx: &mut usize, lays: &mut Vec<Lay>, lines: &mut Vec<Line>, folds: &mut Vec<Fold>) {
     let cut_r = |k: u64, r: D2D_RECT_F| D2D_RECT_F { bottom: cut(k).min(r.bottom).max(r.top), ..r };
     match node {
         Node::Leaf(k) => {
@@ -582,45 +666,67 @@ fn lay_out(node: &mut Node, r: D2D_RECT_F, cut: &dyn Fn(u64) -> f32, now: Option
             let me = *idx;
             *idx += 1;
             let across = s.across;
-            let total = if across { r_w(&r) } else { r_h(&r) } - 1.0;
+            let along = |r: &D2D_RECT_F| if across { (r.left, r_w(r) - 1.0) } else { (r.top, r_h(r) - 1.0) };
+            let ((start, total), (exact_start, exact_total), (end_start, end_total)) = (along(&r), along(&exact), along(&end));
             let min = if across { PANE_MIN_W } else { PANE_MIN_H };
-            let target = match s.settle {
-                Some(st) if st.moving() && now.is_some() => st.value(s.share),
-                _ => s.share,
-            };
-            let share = if total > 2.0 * min { target.clamp(min / total, 1.0 - min / total) } else { 0.5 };
+            let first_of = |total: f32| (total * if total > 2.0 * min { s.share.clamp(min / total, 1.0 - min / total) } else { 0.5 }).round();
+            let end_first = first_of(end_total);
             let k = now.map_or(s.open.target(), |n| s.open.value(n)).clamp(0.0, 1.0);
-            let full_first = (total * share).round();
-            let full_second = total - full_first;
-            let first = if s.slide_first { (full_first * k).round() } else { total - (full_second * k).round() };
-            let start = if across { r.left } else { r.top };
-            let mk = |a: f32, b: f32| if across { D2D_RECT_F { left: a, right: b, ..r } } else { D2D_RECT_F { top: a, bottom: b, ..r } };
+            let sliding = k < 1.0 || s.closing;
+            // The sliding pane's full size: what it ends up with, or folding away, what it had. (Of the room as it is this
+            // frame, that changed under it, and its edge ran ahead or behind.)
+            let slider = !s.slide_first as usize;
+            let full = if s.closing && s.full[slider] > 0.0 { s.full[slider] } else { [end_first, end_total - end_first][slider] };
+            let exact_first = if sliding {
+                if s.slide_first { full * k } else { exact_total - full * k }
+            } else if let (Some(glide), Some(n)) = (s.settle.as_ref(), now) {
+                let to = end_start + end_first;
+                glide.from + (to - glide.from) * glide.by.value(n) - exact_start
+            } else {
+                first_of(total) + start - exact_start
+            };
+            let first = (exact_start + exact_first - start).round().clamp(0.0, total.max(0.0));
+            let mk_in = |r: D2D_RECT_F, a: f32, b: f32| if across { D2D_RECT_F { left: a, right: b, ..r } } else { D2D_RECT_F { top: a, bottom: b, ..r } };
+            let mk = |a: f32, b: f32| mk_in(r, a, b);
             let shown = [mk(start, start + first), mk(start + first + 1.0, start + total + 1.0)];
-            // The sliding pane at its full size, its inner edge on the line.
-            let full = [mk(start + first - full_first, start + first), mk(start + first + 1.0, start + first + 1.0 + full_second)];
+            let ends = if s.closing { [end, end] } else { [mk_in(end, end_start, end_start + end_first), mk_in(end, end_start + end_first + 1.0, end_start + end_total + 1.0)] };
+            let exacts = [mk_in(exact, exact_start, exact_start + exact_first), mk_in(exact, exact_start + exact_first + 1.0, exact_start + exact_total + 1.0)];
+            // The sliding pane at its full size, its inner edge on the line; between two others, its middle in the middle
+            // of the part showing, so it's uncovered from there out.
+            let whole = if s.centred {
+                let (from, len) = along(&shown[slider]);
+                let from = (from + (len + 1.0 - full) / 2.0).round();
+                mk(from, from + full)
+            } else if s.slide_first {
+                mk(start + first - full, start + first)
+            } else {
+                mk(start + first + 1.0, start + first + 1.0 + full)
+            };
             let line = mk(start + first, start + first + 1.0);
             if now.is_some() {
                 s.line = line;
                 s.room = r;
+                if !s.closing {
+                    s.full = [end_first, end_total - end_first];
+                }
             }
             lines.push(Line { idx: me, r: line, across, closing: s.closing });
-            let sliding = k < 1.0 || s.closing;
-            let (slide_first, closing) = (s.slide_first, s.closing);
+            let closing = s.closing;
             for (i, child) in [&mut s.a, &mut s.b].into_iter().enumerate() {
-                if sliding && (i == 0) == slide_first {
+                if sliding && i == slider {
                     if closing {
                         // Emptied, folding away: the picture of it as it was.
                         if let Node::Leaf(key) = child {
-                            folds.push(Fold { key: *key, at: full[i], shown: shown[i], fade: k });
+                            folds.push(Fold { key: *key, at: whole, shown: shown[i], fade: k });
                         }
                         continue;
                     }
                     if let Node::Leaf(key) = child {
-                        lays.push(Lay { key: *key, lay: cut_r(*key, full[i]), shown: cut_r(*key, shown[i]) });
+                        lays.push(Lay { key: *key, lay: cut_r(*key, whole), shown: cut_r(*key, shown[i]) });
                         continue;
                     }
                 }
-                lay_out(child, shown[i], cut, now, idx, lays, lines, folds);
+                lay_in(child, Room { r: shown[i], exact: exacts[i], end: ends[i] }, cut, now, idx, lays, lines, folds);
             }
         }
     }
@@ -1529,7 +1635,9 @@ impl App {
             self.explorer.active_tab = 0;
             self.explorer.tabs.remove(0)
         };
-        self.add_pane(at, t);
+        // (All of it sets off at once.)
+        let now = Instant::now();
+        self.add_pane(at, t, now);
         // Its Inspector goes with it: the same one when the pane it left goes, else another of the same file.
         let whole = inspected.is_some() && emptied;
         if whole
@@ -1541,9 +1649,9 @@ impl App {
             self.dual = Some(d);
         }
         if emptied {
-            self.fold_pane(live);
+            self.fold_pane(live, now);
             // (The row without the pane that left.)
-            self.even_row(at);
+            self.even_row(at, now);
         }
         self.unpark_tab(0);
         if let Some(i) = inspected {
@@ -1554,19 +1662,19 @@ impl App {
     }
 
     /// The panes in the row (or stack) of the one with the keys, just made on a line, all take the same size.
-    fn even_row(&mut self, at: Drop) {
+    fn even_row(&mut self, at: Drop, now: Instant) {
         let key = self.explorer.pane_key();
         if matches!(at, Drop::Between { .. })
             && let Some(d) = self.dual.as_mut()
             && let Some(across) = d.tree.parent(key).map(|(s, _)| s.across)
             && let Some(row) = d.tree.row_mut(key, across)
         {
-            row.even(across);
+            row.even(across, now);
         }
     }
 
     /// A new pane with tab `t` at `at`, sliding in, with the keys.
-    fn add_pane(&mut self, at: Drop, t: TabState) {
+    fn add_pane(&mut self, at: Drop, t: TabState, now: Instant) {
         let key = NEXT_KEY.fetch_add(1, Ordering::Relaxed);
         let mut other = Box::new(Explorer::new_pane(key));
         other.tabs = vec![TabState { id: 0, ..t }];
@@ -1575,19 +1683,19 @@ impl App {
         self.change_tree(|d| {
             match at {
                 Drop::Split { pane, side } => d.tree.split_leaf(pane, key, side),
-                Drop::Between { before, after } => d.tree.split_between(before, after, key),
+                Drop::Between { before, after } => d.tree.split_between(before, after, key, now),
                 Drop::Join { .. } | Drop::Strip { .. } => false,
             };
             d.parked.push(Parked::new(other));
         });
         self.focus_key(key);
-        self.even_row(at);
+        self.even_row(at, now);
     }
 
     /// A tab from another window, at `place`, in a new pane at `at` (a side of a pane, or a line).
     pub(super) fn split_new(&mut self, at: Drop, place: crate::explorer::Place) {
         self.load_tabs();
-        self.add_pane(at, TabState { place: Some(place), layout: self.settings.explorer_layout, ..TabState::default() });
+        self.add_pane(at, TabState { place: Some(place), layout: self.settings.explorer_layout, ..TabState::default() }, Instant::now());
         self.unpark_tab(0);
         self.settle_rooms();
         self.save_tabs();
@@ -1623,7 +1731,7 @@ impl App {
         };
         self.focus_key(key);
         if alone {
-            self.fold_pane(old);
+            self.fold_pane(old, Instant::now());
         }
         self.park_tab();
         let id = self.explorer.take_tab_id();
@@ -1664,7 +1772,7 @@ impl App {
         crate::syncstatus::show(self.hwnd.0 as isize, me, Vec::new());
         self.explorer.tabs.clear();
         self.focus_key(heir);
-        self.fold_pane(me);
+        self.fold_pane(me, Instant::now());
         self.save_tabs();
     }
 
@@ -1682,20 +1790,12 @@ impl App {
     }
 
     /// Pane `key` (parked, empty now) folds away, the pane beside it sliding over its room.
-    fn fold_pane(&mut self, key: u64) {
+    fn fold_pane(&mut self, key: u64, now: Instant) {
         // (Through `change_tree`: a pane folding away is out of the columns at once, so a column it was the bottom
         // of is the pane above it's now.)
         self.finish_fold_beside(key);
         self.change_tree(|d| {
-            // A row of the same size stays one.
-            let across = d.tree.parent(key).map(|(s, _)| s.across);
-            let even = across.filter(|&a| d.tree.row_mut(key, a).is_some_and(|row| row.is_even(a)));
-            d.tree.fold_leaf(key, Instant::now());
-            if let Some(a) = even
-                && let Some(row) = d.tree.row_mut(key, a)
-            {
-                row.even(a);
-            }
+            d.tree.fold_even(key, now);
         });
         self.settle_rooms();
         self.invalidate();
@@ -1858,7 +1958,7 @@ impl App {
     pub(super) fn splitter_reset(&mut self, idx: u8) {
         let Some(d) = self.dual.as_mut() else { return };
         let Some(s) = d.tree.nth_split(&mut (idx as usize)) else { return };
-        s.ease_to(0.5);
+        s.ease_to(0.5, By::Time(crate::motion::Settle::over(0.0, 0.4)), Instant::now());
         self.save_tabs();
         self.invalidate();
     }
@@ -2389,9 +2489,10 @@ mod tests {
     }
 
     fn put_between(tree: &mut Node, before: u64, after: u64, new: u64) {
-        assert!(tree.split_between(before, after, new));
+        let now = Instant::now();
+        assert!(tree.split_between(before, after, new, now));
         let across = tree.parent(new).unwrap().0.across;
-        tree.row_mut(new, across).unwrap().even(across);
+        tree.row_mut(new, across).unwrap().even(across, now);
     }
 
     /// Panes put on the lines of a row, whichever line, are all as wide as the others.
@@ -2455,12 +2556,82 @@ mod tests {
         tree.split_leaf(1, 2, Side::Right);
         put_between(&mut tree, 1, 2, 3);
         assert!(tree.row_mut(3, true).unwrap().is_even(true));
-        tree.fold_leaf(3, Instant::now());
-        tree.row_mut(3, true).unwrap().even(true);
+        tree.fold_even(3, Instant::now());
         assert!(tree.remove_leaf(3));
         assert_eq!(widths(&mut tree, 1201.0), [(1, 600.0), (2, 600.0)]);
         tree.nth_split(&mut 0).unwrap().share = 0.6;
         assert!(!tree.row_mut(1, true).unwrap().is_even(true));
+    }
+
+    /// Each pane's edges as they show at `now` (one folding away too), left to right.
+    fn edges(tree: &mut Node, w: f32, now: Instant) -> Vec<(u64, f32, f32)> {
+        let (mut lays, mut folds) = (Vec::new(), Vec::new());
+        lay_out(tree, rect(0.0, 0.0, w, 1000.0), &|_| f32::INFINITY, Some(now), &mut 0, &mut lays, &mut Vec::new(), &mut folds);
+        let mut v: Vec<_> = lays.iter().map(|l| (l.key, l.shown.left, l.shown.right)).chain(folds.iter().map(|f| (f.key, f.shown.left, f.shown.right))).collect();
+        v.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)));
+        v
+    }
+
+    /// A pane put between two opens out from the line, as far to the left as to the right all the way, and closes back to
+    /// the same place.
+    #[test]
+    fn a_pane_between_two_opens_and_closes_about_its_line() {
+        let ms = std::time::Duration::from_millis;
+        let mut tree = Node::Leaf(1);
+        tree.split_leaf(1, 2, Side::Right);
+        let rest = Instant::now() + ms(5000);
+        assert_eq!(edges(&mut tree, 1201.0, rest), [(1, 0.0, 600.0), (2, 601.0, 1201.0)]);
+        let mut widest = 0.0;
+        for closing in [false, true] {
+            let t0 = rest + ms(if closing { 10000 } else { 0 });
+            if closing {
+                edges(&mut tree, 1201.0, t0);
+                tree.fold_even(3, t0);
+            } else {
+                assert!(tree.split_between(1, 2, 3, t0));
+                tree.row_mut(3, true).unwrap().even(true, t0);
+            }
+            let mut was: Option<(f32, f32)> = None;
+            for t in (0..700).step_by(5) {
+                let v = edges(&mut tree, 1201.0, t0 + ms(t));
+                let (_, left, right) = *v.iter().find(|e| e.0 == 3).unwrap();
+                assert!((600.5 - left - (right - 600.5)).abs() <= 2.5, "closing {closing}, {t} ms: {left} to {right}");
+                // Never a pixel back the way it came.
+                if let Some((l, r)) = was {
+                    assert!(if closing { left >= l && right <= r } else { left <= l && right >= r }, "closing {closing}, {t} ms: {l} to {r}, then {left} to {right}");
+                }
+                was = Some((left, right));
+                widest = f32::max(widest, right - left);
+            }
+        }
+        assert!((widest - 400.0).abs() <= 1.0);
+    }
+
+    /// In a longer row every edge sets off at once, straight for its place.
+    #[test]
+    fn a_rows_edges_move_together() {
+        let ms = std::time::Duration::from_millis;
+        let mut tree = Node::Leaf(1);
+        tree.split_leaf(1, 2, Side::Right);
+        put_between(&mut tree, 1, 2, 3);
+        let t0 = Instant::now() + ms(5000);
+        // (At rest: 1, 3, 2.)
+        let from = edges(&mut tree, 1203.0, t0);
+        assert!(tree.split_between(3, 2, 4, t0));
+        tree.row_mut(4, true).unwrap().even(true, t0);
+        let to = edges(&mut tree, 1203.0, t0 + ms(3000));
+        let line = from[1].2;
+        let at = |v: &[(u64, f32, f32)], k: u64| v.iter().find(|e| e.0 == k).map(|e| (e.1, e.2));
+        for t in (0..700).step_by(20) {
+            let mut k = Spring::at(0.0, PANE_SPRING);
+            k.set(1.0, t0);
+            let k = k.value(t0 + ms(t));
+            for (key, l, r) in edges(&mut tree, 1203.0, t0 + ms(t)) {
+                let (l0, r0) = at(&from, key).unwrap_or((line + 1.0, line));
+                let (l1, r1) = at(&to, key).unwrap();
+                assert!((l - (l0 + (l1 - l0) * k)).abs() <= 2.5 && (r - (r0 + (r1 - r0) * k)).abs() <= 2.5, "pane {key} at {t} ms: {l} to {r}");
+            }
+        }
     }
 
     /// A drop counts from its first frame, and a slow frame takes no more of it than a 30th of a second.
