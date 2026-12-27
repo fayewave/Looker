@@ -186,6 +186,30 @@ impl Node {
         s.a.parent(k).or_else(|| s.b.parent(k))
     }
 
+    /// The pane folding away beside pane `k`, into its room.
+    fn folding_beside(&self, k: u64) -> Option<u64> {
+        let (s, first) = self.parent(k)?;
+        if !s.closing || s.slide_first == first {
+            return None;
+        }
+        match if first { &s.b } else { &s.a } {
+            Node::Leaf(gone) => Some(*gone),
+            Node::Split(_) => None,
+        }
+    }
+
+    /// Pane `k` starts to fold away. True if it does.
+    fn fold_leaf(&mut self, k: u64, now: Instant) -> bool {
+        let Some((s, first)) = self.parent_mut(k) else { return false };
+        // It folds from however far it had slid in (all the way, unless it was still sliding in).
+        let from = if s.slide_first == first && !s.closing { s.open.value(now) } else { 1.0 };
+        s.slide_first = first;
+        s.open = Spring::at(from, PANE_SPRING);
+        s.open.set(0.0, now);
+        s.closing = true;
+        true
+    }
+
     /// Pane `k` taken out: its split gives way to its other part.
     fn remove_leaf(&mut self, k: u64) -> bool {
         let Node::Split(s) = self else { return false };
@@ -1372,6 +1396,7 @@ impl App {
             return;
         }
         let me = self.explorer.pane_key();
+        self.finish_fold_beside(me);
         let heir = self.dual.as_ref().and_then(|d| {
             let (s, first) = d.tree.parent(me)?;
             let mut v = Vec::new();
@@ -1390,19 +1415,26 @@ impl App {
         self.save_tabs();
     }
 
+    /// A pane still folding away beside pane `key` goes at once, before `key` folds too: a split folds one part only, so
+    /// the emptied pane came back, with no tab.
+    fn finish_fold_beside(&mut self, key: u64) {
+        let Some(gone) = self.dual.as_ref().and_then(|d| d.tree.folding_beside(key)) else { return };
+        self.change_tree(|d| {
+            d.tree.remove_leaf(gone);
+            d.parked.retain(|p| p.ex.pane_key() != gone);
+            // (It goes by where its pane is in `parked`.)
+            d.hover = None;
+        });
+        self.tab_drop.pictures.retain(|p| p.0 != gone);
+    }
+
     /// Pane `key` (parked, empty now) folds away, the pane beside it sliding over its room.
     fn fold_pane(&mut self, key: u64) {
         // (Through `change_tree`: a pane folding away is out of the columns at once, so a column it was the bottom
         // of is the pane above it's now.)
+        self.finish_fold_beside(key);
         self.change_tree(|d| {
-            let now = Instant::now();
-            let Some((s, first)) = d.tree.parent_mut(key) else { return };
-            // It folds from however far it had slid in (all the way, unless it was still sliding in).
-            let from = if s.slide_first == first && !s.closing { s.open.value(now) } else { 1.0 };
-            s.slide_first = first;
-            s.open = Spring::at(from, PANE_SPRING);
-            s.open.set(0.0, now);
-            s.closing = true;
+            d.tree.fold_leaf(key, Instant::now());
         });
         self.settle_rooms();
         self.invalidate();
@@ -2003,6 +2035,32 @@ fn drop_tile(g: &Gfx, r: D2D_RECT_F, kind: Tile, hot: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn live(n: &Node) -> Vec<u64> {
+        let mut v = Vec::new();
+        n.live_leaves(&mut v);
+        v
+    }
+
+    /// Two panes beside each other closed in quick succession both go, whichever is first.
+    #[test]
+    fn a_pane_folding_away_stays_gone_when_its_neighbour_closes() {
+        for (first, second) in [(2, 3), (3, 2)] {
+            let mut tree = Node::Leaf(1);
+            assert!(tree.split_leaf(1, 2, Side::Bottom));
+            assert!(tree.split_leaf(2, 3, Side::Right));
+            let now = Instant::now();
+            assert!(tree.fold_leaf(first, now));
+            assert_eq!(live(&tree), [1, second]);
+            assert_eq!(tree.folding_beside(second), Some(first));
+            assert_eq!(tree.folding_beside(first), None);
+            assert_eq!(tree.folding_beside(1), None);
+            // As `finish_fold_beside`, then `fold_pane`.
+            assert!(tree.remove_leaf(first));
+            assert!(tree.fold_leaf(second, now));
+            assert_eq!(live(&tree), [1]);
+        }
+    }
 
     /// A drop counts from its first frame, and a slow frame takes no more of it than a 30th of a second.
     #[test]
