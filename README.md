@@ -2,7 +2,7 @@
 
 <img src="brand/slices/looker_icon.png" width="112" height="112" alt="Looker logo">
 
-# Looker
+<picture><source media="(prefers-color-scheme: dark)" srcset="brand/slices/looker_wordmark_white.svg"><img src="brand/slices/looker_wordmark_black.svg" width="220" alt="Looker"></picture>
 
 **A fast file explorer and file viewer for Windows 11**
 
