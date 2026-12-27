@@ -2390,6 +2390,8 @@ impl App {
                     } else {
                         // SDR content brightness has no message of its own.
                         self.check_colour();
+                        // The Recycle Bin may have been emptied elsewhere meanwhile.
+                        crate::shell_icons::bin_changed();
                         // The caret fades again (it held still while away, and its timer stopped).
                         crate::ui::caret_wake();
                     }

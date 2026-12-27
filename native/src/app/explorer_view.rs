@@ -209,7 +209,7 @@ pub(super) fn place_icon(p: &Place) -> Option<shell_icons::Kind> {
         Place::Folder(f) => Some(shell_icons::Kind::Path(f.clone())),
         Place::Computer => Some(shell_icons::Kind::Computer),
         Place::Collection(_) => None,
-        Place::RecycleBin => Some(shell_icons::Kind::Shell(crate::shellplace::RECYCLE_BIN_PARSING.into())),
+        Place::RecycleBin => Some(shell_icons::bin_kind()),
         Place::Shell(chain) if chain.len() == 1 => Some(shell_icons::Kind::Shell(chain[0].0.clone())),
         Place::Shell(_) => Some(shell_icons::Kind::Folder),
         Place::Search(..) => None,
@@ -810,7 +810,7 @@ impl App {
             Some(Place::Collection(explorer::Collection::Colour(c))) => TabIcon::Dot(explorer::COLOURS[*c as usize].1),
             Some(Place::Computer) | None => TabIcon::Shell(shell_icons::Kind::Computer, 0xE7F8, t.icon),
             Some(Place::Folder(f)) => TabIcon::Shell(shell_icons::Kind::Path(f.clone()), 0xE8D5, FOLDER_TINT),
-            Some(Place::RecycleBin) => TabIcon::Shell(shell_icons::Kind::Shell(crate::shellplace::RECYCLE_BIN_PARSING.into()), 0xE74D, t.icon),
+            Some(Place::RecycleBin) => TabIcon::Shell(shell_icons::bin_kind(), 0xE74D, t.icon),
             Some(p @ Place::Shell(_)) => TabIcon::Shell(place_icon(p).unwrap_or(shell_icons::Kind::Folder), 0xE8EA, t.icon),
             Some(Place::Search(..)) => TabIcon::Glyph(0xE721, t.icon),
         };

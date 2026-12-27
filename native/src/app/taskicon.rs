@@ -15,6 +15,8 @@ pub(super) struct TaskIcon {
     shown: Option<Kind>,
     big: Option<HICON>,
     small: Option<HICON>,
+    /// The Recycle Bin's pixels it was made from: they change as the bin fills and empties.
+    bin: Option<[std::sync::Arc<shell_icons::Icon>; 2]>,
 }
 
 impl Drop for TaskIcon {
@@ -32,7 +34,7 @@ fn kind_of(place: Option<&Place>) -> Option<Kind> {
     match place? {
         Place::Folder(f) => Some(Kind::Path(f.clone())),
         Place::Computer => Some(Kind::Computer),
-        Place::RecycleBin => Some(Kind::Shell(crate::shellplace::RECYCLE_BIN_PARSING.into())),
+        Place::RecycleBin => Some(shell_icons::bin_kind()),
         // A phone or camera: the device's own (its folders' parsing names don't parse alone).
         Place::Shell(chain) => chain.first().map(|(p, _)| Kind::Shell(p.clone())),
         Place::Collection(_) | Place::Search(..) => None,
@@ -43,7 +45,7 @@ impl App {
     /// Called as the title is: the window's icon to the place's, once its pixels are in (each arrival redraws).
     pub(super) fn sync_task_icon(&mut self) {
         let want = if self.view_only || !self.settings.taskbar_folder_icon { None } else { kind_of(self.explorer.place.as_ref()) };
-        if want == self.task_icon.shown {
+        if want == self.task_icon.shown && (want != Some(shell_icons::bin_kind()) || self.bin_icon_kept()) {
             return;
         }
         let Some(kind) = want else {
@@ -55,13 +57,25 @@ impl App {
         match (big, small) {
             (Lookup::Ready(b), Lookup::Ready(s)) => {
                 let (hb, hs) = unsafe { (hicon(&b), hicon(&s)) };
+                let bin = (kind == shell_icons::bin_kind()).then_some([b, s]);
                 self.set_task_icons(Some(kind), hb, hs);
+                self.task_icon.bin = bin;
             }
             // Windows has none: Looker's own.
             (Lookup::Missing, _) | (_, Lookup::Missing) => self.set_task_icons(Some(kind), None, None),
             // On its way (WM_SHELL_ICONS redraws, and this comes again).
             _ => {}
         }
+    }
+
+    /// Whether the window's Recycle Bin icon is still the one Windows has for it.
+    fn bin_icon_kept(&self) -> bool {
+        let Some(was) = &self.task_icon.bin else { return true };
+        let px = unsafe { [GetSystemMetricsForDpi(SM_CXICON, self.dpi) as u32, GetSystemMetricsForDpi(SM_CXSMICON, self.dpi) as u32] };
+        was.iter().zip(px).all(|(was, px)| match shell_icons::get(&shell_icons::bin_kind(), px) {
+            Lookup::Ready(now) => std::sync::Arc::ptr_eq(&now, was),
+            _ => true,
+        })
     }
 
     fn set_task_icons(&mut self, kind: Option<Kind>, big: Option<HICON>, small: Option<HICON>) {
@@ -72,7 +86,7 @@ impl App {
             SendMessageW(self.hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(lp(small)));
         }
         // The old ones go once the window has the new.
-        let old = std::mem::replace(&mut self.task_icon, TaskIcon { shown: kind, big, small });
+        let old = std::mem::replace(&mut self.task_icon, TaskIcon { shown: kind, big, small, bin: None });
         drop(old);
     }
 }

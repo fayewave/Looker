@@ -1,3 +1,6 @@
+4.0.109.0 2026-12-27
+- Various bug fixes.
+
 4.0.108.0 2026-12-27
 - Settings has a Search index page. It shows how many files and folders are indexed on each drive and what types they are, and how far indexing has got. The Folder sizes setting is on this page too.
 - You can choose which drives are indexed for search, including USB and network drives. SSDs are indexed by default. Hard drives and network drives are too if you turn them on under Default indexed drives.

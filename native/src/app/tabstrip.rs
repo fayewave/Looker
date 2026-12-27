@@ -21,8 +21,8 @@ const TAB_R: f32 = 9.0;
 /// this strong at the top, gone `WASH_BELOW` DIPs under the strip.
 pub(super) const WASH: f32 = 0.20;
 pub(super) const WASH_BELOW: f32 = 72.0;
-/// A tab's widest (they narrow to fit the strip): 240 since 4.0.50.0 (wider where there's room; was 180).
-const TAB_W: f32 = 240.0;
+/// A tab's widest (they narrow to fit the strip): 220 since 4.0.109.0 (was 240, and 180 before 4.0.50.0).
+const TAB_W: f32 = 220.0;
 /// How far the pointer moves from the press, either way, before a press on a tab becomes a drag of it
 /// (4 started the drag at the slightest nudge; a tab is pressed far more often than it's moved).
 const DRAG_START: f32 = 10.0;
@@ -241,11 +241,11 @@ impl App {
         out
     }
 
-    /// How much of the front tab's accent wash shows (0..1, eased): only on the pane with the keys, two showing,
-    /// and only while the window is active.
+    /// How much of the front tab's accent wash shows (0..1): only on the pane with the keys, two showing, and only while
+    /// the window is active. There at once, easing out.
     pub(super) fn tab_wash(&mut self) -> f32 {
         let on = !self.drawing_other && self.active;
-        self.fades.get(Hit::Tab(u8::MAX - 1), on)
+        self.fades.instant_in(Hit::Tab(u8::MAX - 1), on)
     }
 
     fn draw_tab_strip_with(&mut self, g: &Gfx, st: &mut TabStrip, strip: D2D_RECT_F, inner: D2D_RECT_F, radius: f32, tabs: &[TabSpec], front: usize, focused: bool, closable: bool) -> (f32, bool) {
@@ -257,7 +257,8 @@ impl App {
         let tab_h = strip.bottom - strip.top - 4.0;
         let n = tabs.len();
         let now = Instant::now();
-        let lit = self.fades.get(Hit::Tab(u8::MAX), focused);
+        // There at once, as the wash (the selection's `Tab(u8::MAX)` eases both ways).
+        let lit = self.fades.instant_in(Hit::Tab(u8::MAX - 2), focused);
         // The strip behind the tabs is the browse pane's colour, inactive tabs on it; the tab in front keeps the
         // card's, joining what's below. Inside the card's rounded corners.
         // With Mica, only the explorer's strip is see-through (the editor's card stays solid).

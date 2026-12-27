@@ -807,6 +807,8 @@ impl App {
     // --- Results ------------------------------------------------------------------------------------
 
     pub(super) fn on_file_op(&mut self, done: Done) {
+        // Any of them may have filled or emptied the Recycle Bin (an edit's original goes there too).
+        crate::shell_icons::bin_changed();
         match done {
             Done::Rotated { path, ok } => self.on_rotated(path, ok),
             Done::MetaWritten { results } => self.on_meta_written(results),

@@ -2404,6 +2404,9 @@ impl App {
     pub(super) fn explorer_changed(&mut self) {
         self.settle_changes();
         let Some(p) = self.explorer.place.clone() else { return };
+        if p == Place::RecycleBin {
+            crate::shell_icons::bin_changed();
+        }
         if let Place::Folder(f) = &p {
             let n = explorer::norm(f);
             self.explorer.children.retain(|k, _| k.split_once(':').is_none_or(|(_, rest)| rest != n));

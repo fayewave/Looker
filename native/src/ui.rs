@@ -207,6 +207,15 @@ impl<T: Copy + Eq + Hash> Fades<T> {
         e.value(now)[0]
     }
 
+    /// On at once, easing out once it isn't (whatever `instant_out` says).
+    pub fn instant_in(&mut self, id: T, on: bool) -> f32 {
+        if on {
+            self.map.insert(id, Ease::at([1.0]));
+            return 1.0;
+        }
+        self.get(id, false)
+    }
+
     /// A hover highlight: on at once, fading back out once it isn't.
     pub fn hover(&mut self, id: T, on: bool) -> f32 {
         if on || self.instant_out {

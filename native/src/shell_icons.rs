@@ -9,9 +9,10 @@
 //! looked up by their real path, for their own icons. Each lookup asks for the system image list index, and
 //! an index is extracted once per list: a thousand folders are one icon.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -21,13 +22,15 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_FLAGS_AND_ATTRIBUTES};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree};
+use windows::Win32::System::Registry::{HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
 use windows::Win32::UI::Shell::{
     FOLDERID_ComputerFolder, KF_FLAG_DEFAULT, SHFILEINFOW, SHGFI_FLAGS, SHGFI_PIDL, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW,
-    SHGetImageList, SHGetKnownFolderIDList, SHParseDisplayName, SHIL_EXTRALARGE, SHIL_JUMBO, SHIL_LARGE, SHIL_SMALL, Shell_GetCachedImageIndexW,
+    SHGetImageList, SHGetKnownFolderIDList, SHParseDisplayName, SHIL_EXTRALARGE, SHIL_JUMBO, SHIL_LARGE, SHIL_SMALL, SHQUERYRBINFO, SHQueryRecycleBinW,
+    Shell_GetCachedImageIndexW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO, PostMessageW, WM_APP};
-use windows::core::PCWSTR;
+use windows::core::{HSTRING, PCWSTR};
 
 /// Posted to the window when icons arrive: draw again.
 pub const WM_SHELL_ICONS: u32 = WM_APP + 24;
@@ -90,6 +93,9 @@ struct State {
     tick: u64,
     /// The one the worker is fetching (asked again meanwhile, it isn't queued twice).
     fetching: Option<Key>,
+    /// Ready, but changed since (the Recycle Bin filled or emptied): fetched again when next asked for, the old one
+    /// drawn until it arrives.
+    stale: HashSet<Key>,
     started: bool,
 }
 
@@ -157,24 +163,114 @@ pub fn get(kind: &Kind, px: u32) -> Lookup {
     let tick = st.tick;
     if let Some((found, used)) = st.done.get_mut(&key) {
         *used = tick;
-        return match found {
+        let found = match found {
             Some(i) => Lookup::Ready(i.clone()),
             None => Lookup::Missing,
         };
+        // (One being fetched already may have been read before the change: again once it's in.)
+        if st.stale.contains(&key) && st.fetching.as_ref() != Some(&key) {
+            st.stale.remove(&key);
+            st.enqueue(sh, key);
+        }
+        return found;
     }
     if st.fetching.as_ref() == Some(&key) {
         return Lookup::Pending;
     }
-    if st.queue.insert(key, (tick, Instant::now())).is_none() {
-        if !st.started {
-            st.started = true;
-            if std::thread::Builder::new().name("shell-icons".into()).spawn(worker).is_err() {
-                st.started = false;
-            }
-        }
-        sh.cv.notify_one();
-    }
+    st.enqueue(sh, key);
     Lookup::Pending
+}
+
+impl State {
+    fn enqueue(&mut self, sh: &Shared, key: Key) {
+        if self.queue.insert(key, (self.tick, Instant::now())).is_none() {
+            if !self.started {
+                self.started = true;
+                if std::thread::Builder::new().name("shell-icons".into()).spawn(worker).is_err() {
+                    self.started = false;
+                }
+            }
+            sh.cv.notify_one();
+        }
+    }
+}
+
+/// Every window draws again: icons arrived, or are to be asked for again.
+fn wake(sh: &Shared) {
+    for h in sh.hwnds.lock().unwrap().clone() {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(h as _)), WM_SHELL_ICONS, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+// --- The Recycle Bin's icon, empty or full --------------------------------------------------------------
+
+const BIN_UNKNOWN: u8 = 0;
+const BIN_EMPTY: u8 = 1;
+const BIN_FULL: u8 = 2;
+/// Whether the bin had anything in it when last counted.
+static BIN: AtomicU8 = AtomicU8::new(BIN_UNKNOWN);
+/// Held while counting, so the last count to finish is the newest.
+static BIN_COUNT: Mutex<()> = Mutex::new(());
+
+pub fn bin_kind() -> Kind {
+    Kind::Shell(crate::shellplace::RECYCLE_BIN_PARSING.into())
+}
+
+/// Something may have been recycled, restored or emptied: counts the bin off this thread, and has its icon fetched
+/// again if it went from empty to full or back.
+pub fn bin_changed() {
+    // Not drawn yet: its first fetch counts for itself.
+    if BIN.load(Ordering::Relaxed) == BIN_UNKNOWN {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("bin-count".into()).spawn(|| {
+        let _one = BIN_COUNT.lock().unwrap();
+        let Some(now) = count_bin() else { return };
+        if BIN.swap(now, Ordering::Relaxed) == now {
+            return;
+        }
+        let Some(sh) = SHARED.get() else { return };
+        {
+            let mut st = sh.state.lock().unwrap();
+            let bin = bin_kind();
+            let mut stale: Vec<Key> = st.done.keys().filter(|k| k.0 == bin).cloned().collect();
+            stale.extend(st.fetching.clone().filter(|k| k.0 == bin));
+            st.stale.extend(stale);
+        }
+        wake(sh);
+    });
+}
+
+fn count_bin() -> Option<u8> {
+    let mut info = SHQUERYRBINFO { cbSize: size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
+    unsafe { SHQueryRecycleBinW(PCWSTR::null(), &mut info) }.ok()?;
+    Some(if info.i64NumItems > 0 { BIN_FULL } else { BIN_EMPTY })
+}
+
+/// The bin's icon as it is now. The shell's own answer follows a registry value that Windows can leave at "full" after
+/// the bin was emptied, so this goes by the count, and takes the drawing set for that (a theme can change them).
+fn bin_icon() -> Option<Kind> {
+    if BIN.load(Ordering::Relaxed) == BIN_UNKNOWN {
+        let _one = BIN_COUNT.lock().unwrap();
+        BIN.store(count_bin()?, Ordering::Relaxed);
+    }
+    let value = if BIN.load(Ordering::Relaxed) == BIN_FULL { "full" } else { "empty" };
+    let clsid = crate::shellplace::RECYCLE_BIN_PARSING.trim_start_matches(':');
+    let place = reg_text(HKEY_CURRENT_USER, &format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\CLSID\{clsid}\DefaultIcon"), value)
+        .or_else(|| reg_text(HKEY_CLASSES_ROOT, &format!(r"CLSID\{clsid}\DefaultIcon"), value))?;
+    let (file, index) = place.rsplit_once(',')?;
+    Some(Kind::Location(file.trim().trim_matches('"').into(), index.trim().parse().ok()?))
+}
+
+/// A registry text, its %variables% filled in.
+fn reg_text(root: HKEY, key: &str, value: &str) -> Option<String> {
+    let mut buf = [0u16; 1024];
+    let mut size = size_of_val(&buf) as u32;
+    unsafe { RegGetValueW(root, &HSTRING::from(key), &HSTRING::from(value), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as _), Some(&mut size)) }.ok().ok()?;
+    let text = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0)?]);
+    (!text.is_empty()).then_some(text)
 }
 
 thread_local! {
@@ -286,7 +382,9 @@ fn worker() {
             st.tick += 1;
             let tick = st.tick;
             st.done_bytes += icon.as_ref().map_or(0, |i| i.bgra.len());
-            st.done.insert(key, (icon, tick));
+            if let Some((Some(old), _)) = st.done.insert(key, (icon, tick)) {
+                st.done_bytes -= old.bgra.len();
+            }
             if st.done_bytes > DONE_KEPT {
                 // The longest unasked go, down to three quarters.
                 let mut ages: Vec<(u64, Key, usize)> = st.done.iter().map(|(k, v)| (v.1, k.clone(), v.0.as_ref().map_or(0, |i| i.bgra.len()))).collect();
@@ -302,11 +400,7 @@ fn worker() {
                 st.done_bytes = left;
             }
         }
-        for h in sh.hwnds.lock().unwrap().clone() {
-            unsafe {
-                let _ = PostMessageW(Some(HWND(h as _)), WM_SHELL_ICONS, WPARAM(0), LPARAM(0));
-            }
-        }
+        wake(sh);
     }
 }
 
@@ -322,6 +416,7 @@ fn fetch(kind: &Kind, px: u32) -> Option<Icon> {
             .and_then(|k| ask(&k))
             .or_else(|| a.icon.as_ref().and_then(&ask))
             .or_else(|| ask(&Kind::Extension(a.ext.clone()))),
+        _ if *kind == bin_kind() => bin_icon().and_then(|k| ask(&k)).or_else(|| ask(kind)),
         _ => ask(kind),
     }
 }
@@ -536,11 +631,33 @@ pub fn tinted(icon: &Icon, tint: u32) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    /// Windows sets the lists up on first use, and two threads at it at once both come away without.
+    static LISTS_ONE: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn the_bin_has_a_drawing_for_empty_and_full() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        let _turn = LISTS_ONE.lock().unwrap_or_else(|e| e.into_inner());
+        // The image lists loaded first, as `fetch_here` does: without them no index is found.
+        let _lists = Lists::open();
+        let _one = BIN_COUNT.lock().unwrap();
+        let at = |state| {
+            BIN.store(state, Ordering::Relaxed);
+            let kind = bin_icon().expect("the bin's icon");
+            icon_index(&kind).unwrap_or_else(|| panic!("no index for {kind:?}"))
+        };
+        assert_ne!(at(BIN_EMPTY), at(BIN_FULL));
+        BIN.store(BIN_UNKNOWN, Ordering::Relaxed);
+    }
+
     #[test]
     fn folder_drive_and_computer_icons_come_back() {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
+        let _turn = LISTS_ONE.lock().unwrap_or_else(|e| e.into_inner());
         let lists = Lists::open();
         assert!(!lists.0.is_empty(), "no image lists");
         let small = lists.pick(1).unwrap();
