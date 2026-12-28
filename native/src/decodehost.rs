@@ -11,7 +11,7 @@
 //! archive view's listing, thumbnails, extraction and adding files (app/archive.rs, app/extract.rs), the info
 //! card's and the explorer's metadata (metadata.rs, the explorer's columns), video and audio probes, an audio
 //! file's cover, a motion photo's video (vetted before its player opens it), playback and subtitles (sessions:
-//! mediahost.rs, subshost.rs), the full-size pictures user actions work from and the 3D viewer's mesh (jobs.rs).
+//! mediahost.rs, subshost.rs), an open Word document's or presentation's pages (officehost.rs), the full-size pictures user actions work from and the 3D viewer's mesh (jobs.rs).
 //!
 //! Looker's side keeps three sets of hosts (`Set`): MTA ones for decodes, archives and metadata, STA ones for
 //! thumbnails (shell thumbnail providers expect an apartment), and one STA host for icons (so icons never wait
@@ -24,7 +24,7 @@
 //! go after `IDLE_KEEP`, keeping one per set. Hosts sit in a job object that kills them when Looker goes, and dies
 //! on their unhandled exceptions without Windows' error reporting.
 //!
-//! Since 3.1.104.0 nothing that reads a file's contents is left in Looker (`App::host_vouches` still keeps a file
+//! What still reads a file's contents in Looker: Windows' own PDF renderer (pages.rs, print.rs). (`App::host_vouches` still keeps a file
 //! that crashed a host from opening again).
 //!
 //! Should hosts fail to start (three in a row), everything runs in Looker as before (`active` is false). Unit
@@ -78,7 +78,8 @@ enum Kind {
     Sta,
     /// Single-threaded apartment, one host: Windows' icons.
     Icons,
-    /// Multithreaded apartment: playback's sessions (mediahost.rs), one host each for as long as it plays.
+    /// Multithreaded apartment: playback's sessions (mediahost.rs) and open documents (officehost.rs), one host each for
+    /// as long as it's open.
     Media,
 }
 
@@ -1106,10 +1107,12 @@ pub fn host_main(sta: bool) {
         if kind == wire::RELEASE {
             continue; // (the section went above)
         }
-        // Playback's sessions (mediahost.rs) answer call by call until closed.
-        if kind == crate::mediahost::SESSION_VIDEO || kind == crate::mediahost::SESSION_AUDIO || kind == crate::mediahost::SESSION_WARM || kind == crate::subshost::SESSION_SUBS {
+        // Playback's sessions (mediahost.rs) and an open document's (officehost.rs) answer call by call until closed.
+        if kind == crate::mediahost::SESSION_VIDEO || kind == crate::mediahost::SESSION_AUDIO || kind == crate::mediahost::SESSION_WARM || kind == crate::subshost::SESSION_SUBS || kind == crate::officehost::SESSION_OFFICE {
             if kind == crate::subshost::SESSION_SUBS {
                 crate::subshost::serve(&mut r, &mut input, cancel);
+            } else if kind == crate::officehost::SESSION_OFFICE {
+                crate::officehost::serve(&mut r, &mut input);
             } else if kind == crate::mediahost::SESSION_VIDEO {
                 crate::mediahost::serve_video(&mut r, &mut input, cancel);
             } else if kind == crate::mediahost::SESSION_AUDIO {
@@ -1284,7 +1287,12 @@ fn test_hooks(path: &Path) {
     }
 }
 
-/// `share`, for mediahost.rs.
+/// `unshare`, for officehost.rs: one run of `len` bytes.
+pub(crate) fn unshare_pub(child: &Child, handle: u64, len: usize) -> Option<Vec<u8>> {
+    unshare(child, handle, &[len])?.pop()
+}
+
+/// `share`, for mediahost.rs and officehost.rs.
 pub(crate) fn share_pub(chunks: &[&[u8]]) -> Option<HANDLE> {
     share(chunks)
 }

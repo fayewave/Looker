@@ -576,6 +576,19 @@ impl Viewer {
         self.failed.retain(|(p, _), _| p != path);
     }
 
+    /// The file crashed its decode host after its first picture was up (a document's later page): it's "Can't display" from
+    /// now on, its decodes dropped. Whether it's the current one.
+    pub fn set_aside(&mut self, path: &Path, stamp: u64, why: &str) -> bool {
+        self.forget(path);
+        self.failed.insert((path.to_path_buf(), stamp), why.to_string());
+        let current = self.current.as_ref().is_some_and(|(p, s)| p == path && *s == stamp);
+        if current {
+            self.shown = None;
+            self.error = Some(why.to_string());
+        }
+        current
+    }
+
     /// A file was renamed: its decodes move to the new name, so the pixels on screen stay put and nothing is
     /// decoded again, and the folder re-sorts with the current image still current.
     pub fn renamed(&mut self, from: &Path, to: &Path) {

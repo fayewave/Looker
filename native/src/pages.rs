@@ -173,14 +173,14 @@ impl Drop for Renderer {
 /// A document the page thread has open.
 enum Doc {
     Pdf(windows::Data::Pdf::PdfDocument),
-    /// A Word document or a presentation, laid out by Looker.
-    Office(crate::imaging::OfficeDoc),
+    /// A Word document or a presentation, open in a decode host.
+    Office(crate::officehost::Document),
 }
 
 impl Doc {
     fn open(path: &std::path::Path) -> Option<Doc> {
-        match crate::imaging::OfficeDoc::open(path) {
-            Some(d) => d.ok().map(Doc::Office),
+        match crate::officehost::Document::open(path) {
+            Some(d) => d.map_err(|e| crate::trace::mark(format!("document didn't open: {e}"))).ok().map(Doc::Office),
             None => crate::imaging::pdf::open(path).ok().map(Doc::Pdf),
         }
     }
@@ -218,7 +218,7 @@ fn worker(s: &Shared) {
         if open.as_ref().is_none_or(|(f, _)| *f != file) {
             open = Doc::open(&req.key.path).map(|d| (file, d));
         }
-        let result = match (&factory, &open) {
+        let result = match (&factory, &mut open) {
             (Some(f), Some((_, Doc::Pdf(doc)))) => crate::imaging::pdf::render(f, doc, req.page as u32, req.w, req.h),
             (Some(f), Some((_, Doc::Office(doc)))) => doc.render(f, req.page, req.w, req.h),
             (None, _) => Err("WIC is unavailable".into()),

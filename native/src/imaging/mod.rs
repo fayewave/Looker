@@ -4,6 +4,7 @@
 //! written to the trace so a fallback is never silent (the C# router's swallowed exceptions cost days).
 
 mod animated;
+pub mod drawing;
 pub mod avif;
 mod fallback;
 mod gainmap;
@@ -649,14 +650,19 @@ mod tests {
     }
 }
 
-/// A Word document or a PowerPoint presentation: pages Looker lays out and draws itself (the page thread,
-/// printing and copy image open either through this).
+/// A Word document or a PowerPoint presentation: pages Looker lays out and draws itself. (The page thread and printing
+/// open one through `crate::officehost`, in a decode host.)
 pub enum OfficeDoc {
     Word(docx::WordDoc),
     Slides(pptx::Presentation),
 }
 
 impl OfficeDoc {
+    /// Whether the file is one of these.
+    pub fn is(path: &Path) -> bool {
+        matches!(crate::format::sniff_file(path), Format::Docx | Format::Slides)
+    }
+
     /// The file as one of these, by what it is (None: neither).
     pub fn open(path: &Path) -> Option<Result<OfficeDoc, String>> {
         match crate::format::sniff_file(path) {

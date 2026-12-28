@@ -19,6 +19,7 @@ mod decode;
 mod decodehost;
 mod doctext;
 mod mediahost;
+mod officehost;
 mod subshost;
 mod describe;
 mod drivespace;

@@ -86,7 +86,15 @@ impl App {
     pub(super) fn on_pages_rendered(&mut self) {
         let Some(g) = self.gfx.as_ref() else { return };
         let mut redraw = false;
+        let mut crashed = None;
         for r in self.renderer.take() {
+            // Its decode host crashed or hung on it: the viewer says so, rather than leave blank sheets that look like the
+            // document's own.
+            if let Err(e) = &r.result {
+                if crate::decodehost::is_crash(e) {
+                    crashed = Some((r.key.clone(), e.clone()));
+                }
+            }
             if r.thumb {
                 match &r.result {
                     Ok(px) => {
@@ -114,6 +122,9 @@ impl App {
                     self.page_failed.insert((r.key, r.page));
                 }
             }
+        }
+        if let Some((key, why)) = crashed {
+            redraw |= self.viewer.set_aside(&key.path, key.stamp, &why);
         }
         if redraw {
             self.invalidate();
