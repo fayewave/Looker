@@ -1,11 +1,11 @@
-4.0.124.0 2026-12-29
+4.0.125.0 2026-12-29
 - Videos have new playback controls: a seek bar the full width of the picture, with a slim row of buttons under it. They sit on the picture, so a video fills the window. They fade out while it plays and come back when you move the pointer over it.
 - Loop, playback speed and subtitles have their own buttons beside the video settings. Videos with chapters also have Previous chapter and Next chapter buttons, and show the name of the chapter that's playing.
 - The seek bar and the volume slider get thicker when you point at them, and their handle grows while you drag it. The preview over a video's seek bar is larger.
 - Music and other sound files have the same controls.
 - Looker's taskbar icon is black when Windows is in light mode and white when it's in dark mode. You can also keep it white or black with Taskbar icon in Settings > Appearance.
 - PowerPoint slides show many more shapes, such as braces, curved arrows and speech bubbles. Charts have a second axis, axis titles and readable dates when there are a lot of them.
-- Word documents show the header rows and stripes of table styles, and pictures that were cropped or turned. A table row longer than a page carries on to the next one.
+- Word documents show the header rows and stripes of table styles, and pictures that were cropped or turned. A table row longer than a page carries on to the next one, and hanging indents and tab stops are where Word puts them.
 - Excel rows are tall enough for large or wrapped text, and colour set on a whole row or column shows in its empty cells.
 - Various bug fixes.
 
