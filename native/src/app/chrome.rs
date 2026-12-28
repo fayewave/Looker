@@ -1797,6 +1797,7 @@ impl App {
         if doc.is_none() {
             self.want_pages(Vec::new());
         }
+        self.renderer.show(doc.as_ref().filter(|d| d.page_count() > 1).map(|d| (d.key.path.as_path(), d.key.stamp)));
         // A file Looker can't open covers the photo: the photo isn't drawn at all (it would show around the
         // cover, behind the floating bars).
         let model = self.draw_model(g) || self.draw_audio_photo(g) || self.text_shown() || self.sheet_shown() || self.archive_shown();

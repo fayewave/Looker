@@ -28,6 +28,9 @@ const RENDER: u8 = 1;
 const DRAWING: u8 = 2;
 /// Looker has copied the last answer: its section can go.
 const TAKEN: u8 = 3;
+/// Draw something, so the next page doesn't wait for the renderer to start (a PDF's first page in a new process takes
+/// ~190 ms, the ones after it ~10).
+const WARM: u8 = 4;
 
 /// What a page printed as a picture is drawn at.
 const PICTURE_DPI: f64 = 300.0;
@@ -43,6 +46,30 @@ pub struct Document {
 enum At {
     Here(PagedDoc),
     Host(Session),
+}
+
+/// A document in a session of its own with its renderer going, made on another thread than the one that uses it.
+pub struct Ready {
+    session: Session,
+    sizes: Vec<(f32, f32)>,
+}
+
+impl Ready {
+    /// None: it couldn't be, or no host can be had.
+    pub fn open(path: &Path) -> Option<Ready> {
+        let (mut session, answer) = Session::open(SESSION_DOCUMENT, path, &|_| {}).ok()?;
+        let mut r = wire::R(&answer);
+        r.status()?.ok()?;
+        let sizes = read_sizes(&mut r)?;
+        session.call(&[WARM]).ok()?;
+        Some(Ready { session, sizes })
+    }
+}
+
+impl From<Ready> for Document {
+    fn from(r: Ready) -> Document {
+        Document { sizes: r.sizes, at: At::Host(r.session), fonts: Default::default() }
+    }
 }
 
 impl Document {
@@ -126,6 +153,15 @@ fn crashes(path: &Path) -> bool {
     std::env::var("LOOKER_TEST_CRASH_PAGES").is_ok_and(|v| !v.is_empty() && name.contains(&v.to_lowercase()))
 }
 
+/// One page of a document, opened for it (decodehost's `PDF_PAGE`).
+pub fn one_page(path: &Path, index: usize, w: u32, h: u32) -> Result<Vec<u8>, String> {
+    if crashes(path) {
+        unsafe { std::ptr::write_volatile(std::ptr::null_mut::<u8>(), 1) };
+    }
+    let f: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER) }.map_err(|e| e.message().to_string())?;
+    PagedDoc::open(path)?.render(&f, index, w, h)
+}
+
 /// A page as a picture of it, as sharp as printing needs.
 fn as_picture(r: &Recorder, doc: &PagedDoc, f: &IWICImagingFactory, index: usize, base: &Matrix3x2) -> Result<Vec<u8>, String> {
     let size = *doc.page_sizes().get(index).ok_or("no such page")?;
@@ -186,7 +222,7 @@ pub fn serve(r: &mut wire::R, input: &mut impl std::io::Read) {
             break;
         }
         let Ok((doc, f)) = &opened else { break };
-        if crash && kind != Some(TAKEN) {
+        if crash && !matches!(kind, Some(TAKEN | WARM)) {
             unsafe { std::ptr::write_volatile(std::ptr::null_mut::<u8>(), 1) };
         }
         let made = match kind {
@@ -207,6 +243,14 @@ pub fn serve(r: &mut wire::R, input: &mut impl std::io::Read) {
                     }),
                     None => Err("no device to record the page on".into()),
                 }
+            }
+            Some(WARM) => {
+                // The first page, small: it has been drawn before, so it's no page that could fail early.
+                let _ = doc.render(f, 0, 64, 64);
+                let mut w = wire::answer();
+                w.u8(0);
+                send(w);
+                continue;
             }
             Some(TAKEN) => {
                 let mut w = wire::answer();
@@ -411,6 +455,61 @@ mod tests {
         assert!(matches!(Document::open(&bad), Err(e) if e == crate::decodehost::CRASHED), "it's set aside");
         drop(held);
         assert!(Document::open(first).is_ok(), "others still open");
+    }
+
+    /// A page from the host that drew the PDF's first is the page a session gives, and there's none before that:
+    /// `LOOKER_DECODE_HOST_EXE=<looker.exe> LOOKER_DOCX=<a.pdf>|<b.pdf> cargo test -- --ignored --nocapture a_page_from_the_first_pages_host`.
+    #[test]
+    #[ignore]
+    fn a_page_from_the_first_pages_host() {
+        use crate::decodehost::{decode, pdf_page};
+        let f = wic();
+        let files = std::env::var("LOOKER_DOCX").expect("LOOKER_DOCX");
+        let out = crate::colour::Output { space: crate::colour::Space::Srgb, generation: 0 };
+        for (n, file) in files.split('|').map(Path::new).enumerate() {
+            assert!(n > 0 || pdf_page(file, 1, 600, 800).is_none(), "no host has drawn a PDF yet");
+            decode(file, crate::engine::stamp(file), 1000, 1000, false, &out).expect("a host").unwrap();
+            let mut session = Document::open(file).unwrap();
+            assert!(matches!(session.at, At::Host(_)));
+            for page in 1..session.page_sizes().len().min(6) {
+                let t = std::time::Instant::now();
+                let px = pdf_page(file, page, 600, 800).expect("the first page's host is free").unwrap();
+                println!("{} page {}: {:.1?}", file.display(), page + 1, t.elapsed());
+                let theirs = session.render(&f, page, 600, 800).unwrap();
+                assert!(px.iter().zip(&theirs).all(|(a, b)| a.abs_diff(*b) <= 60), "page {}", page + 1);
+            }
+            assert!(pdf_page(file, 9999, 600, 800).unwrap().is_err(), "a page it doesn't have");
+        }
+    }
+
+    /// How long page 2 takes in a host that has just started, as it is and once warmed:
+    /// `LOOKER_DECODE_HOST_EXE=<looker.exe> LOOKER_DOCX=<a.pdf>|<b.docx> cargo test -- --ignored --nocapture page_two_in_a_new_host`.
+    #[test]
+    #[ignore]
+    fn page_two_in_a_new_host() {
+        let f = wic();
+        let files = std::env::var("LOOKER_DOCX").expect("LOOKER_DOCX");
+        // (Each held to the end, so the next starts a host of its own: there can be 32.)
+        let mut held = Vec::new();
+        for file in files.split('|').map(Path::new) {
+            for warm in [false, true] {
+                let mut times = Vec::new();
+                for _ in 0..5 {
+                    let t = std::time::Instant::now();
+                    let mut d = if warm { Ready::open(file).unwrap().into() } else { Document::open(file).unwrap() };
+                    let ready = t.elapsed();
+                    let s = d.page_sizes()[1];
+                    let t = std::time::Instant::now();
+                    d.render(&f, 1, (s.0 * 1.5) as u32, (s.1 * 1.5) as u32).unwrap();
+                    times.push((t.elapsed(), ready));
+                    held.push(d);
+                }
+                times.sort();
+                assert!(held.iter().all(|d| matches!(d.at, At::Host(_))), "in hosts");
+                let (m, min) = (times[times.len() / 2], times[0]);
+                println!("{} warm {warm}: page 2 in {:.1?} (at least {:.1?}); ready in {:.1?}", file.file_name().unwrap().to_string_lossy(), m.0, min.0, m.1);
+            }
+        }
     }
 
     fn dc_for(f: &IWICImagingFactory) -> ID2D1DeviceContext {

@@ -51,7 +51,7 @@ use crate::imaging::{Colour, Decoded, Frame};
 use crate::metadata::{Exif, ExifTime};
 
 mod jobs;
-pub use jobs::{full_image, full_image_own_space, load_mesh, page_text, workbook};
+pub use jobs::{full_image, full_image_own_space, load_mesh, page_text, pdf_page, workbook};
 
 /// How long a job may go without a word (an answer or progress) before its host is taken for hung and killed.
 /// Generous: a huge PSD, a RAW or a video on a slow network share can take seconds.
@@ -88,6 +88,19 @@ struct Host {
     stdin: ChildStdin,
     stdout: ChildStdout,
     idle_since: Instant,
+    /// It has drawn a PDF: Windows' renderer takes ~200 ms to start in a process, then ~10 a page.
+    pdf: bool,
+}
+
+/// Which host a job would rather have.
+#[derive(Clone, Copy, PartialEq)]
+enum Pick {
+    /// Any, though not one that has drawn a PDF while there's another.
+    Any,
+    /// One that has drawn a PDF, else any.
+    Pdf,
+    /// One that has drawn a PDF and is free, or none.
+    PdfNow,
 }
 
 struct Hosts {
@@ -274,7 +287,9 @@ impl Session {
         }
         let set = set(Kind::Media);
         for _ in 0..2 {
-            let Some(mut host) = checkout(set) else { return Err(None) };
+            let pdf = req == crate::dochost::SESSION_DOCUMENT && crate::format::of_path(path) == Format::Pdf;
+            let Some(mut host) = checkout(set, if pdf { Pick::Pdf } else { Pick::Any }) else { return Err(None) };
+            host.pdf |= pdf;
             let cancel = Cancel::new(&host.child).map(std::sync::Arc::new);
             let frame = request(req, cancel.as_ref().map_or(0, |c| c.remote), &|w| {
                 w.path(path);
@@ -367,12 +382,14 @@ fn run<T>(
     fields: &dyn Fn(&mut wire::W),
     progress: &mut dyn FnMut(&[u8]) -> bool,
     cancellable: bool,
+    pick: Pick,
     read: impl FnOnce(&[u8], &Child) -> Option<T>,
 ) -> Result<T, Fail> {
     let set = set(kind);
     // A host found dead when written to (it went while idle) is replaced once; that's not this file's doing.
     for _ in 0..2 {
-        let Some(mut host) = checkout(set) else { return Err(Fail::NoHost) };
+        let Some(mut host) = checkout(set, pick) else { return Err(Fail::NoHost) };
+        host.pdf |= pick != Pick::Any;
         let cancel = if cancellable { Cancel::new(&host.child) } else { None };
         // Set while an extraction may go on. Its host would write on for as long as the pipe takes its progress
         // (hundreds of MB), so it waits for this after each frame.
@@ -449,7 +466,7 @@ fn run<T>(
 
 /// `run` for a job without progress.
 fn ask<T>(kind: Kind, req: u8, fields: &dyn Fn(&mut wire::W), read: impl FnOnce(&[u8], &Child) -> Option<T>) -> Result<T, Fail> {
-    run(kind, req, fields, &mut |_| true, false, read)
+    run(kind, req, fields, &mut |_| true, false, Pick::Any, read)
 }
 
 /// The decode pool's job in a host: None when no host can be had (decode in Looker), else what the host made, or
@@ -469,7 +486,8 @@ pub fn decode(path: &Path, stamp: u64, box_w: u32, box_h: u32, still: bool, out:
         w.space(&out.space);
         w.u32(out.generation);
     };
-    match ask(Kind::Mta, wire::DECODE, &fields, wire::read_decoded) {
+    let pick = if crate::format::of_path(path) == Format::Pdf { Pick::Pdf } else { Pick::Any };
+    match run(Kind::Mta, wire::DECODE, &fields, &mut |_| true, false, pick, wire::read_decoded) {
         Ok(r) => Some(r),
         Err(Fail::NoHost) => None,
         Err(f) => Some(Err(failed(path, stamp, &f))),
@@ -589,7 +607,7 @@ pub fn archive_thumbs(path: &Path, want: &[String], max: i64, size: u32, got: &m
                 _ => false,
             }
         };
-        match run(Kind::Mta, wire::ARC_THUMBS, &fields, &mut progress, true, |b, _| wire::read_unit(b)) {
+        match run(Kind::Mta, wire::ARC_THUMBS, &fields, &mut progress, true, Pick::Any, |b, _| wire::read_unit(b)) {
             Ok(_) => return,
             Err(Fail::NoHost) => {}
             Err(f) => {
@@ -649,7 +667,7 @@ pub fn archive_extract(path: &Path, dest: &Path, strip: &str, pick: Option<&[Str
                 _ => true,
             }
         };
-        match run(Kind::Mta, wire::ARC_EXTRACT, &fields, &mut on, true, |b, _| wire::read_extracted(b)) {
+        match run(Kind::Mta, wire::ARC_EXTRACT, &fields, &mut on, true, Pick::Any, |b, _| wire::read_extracted(b)) {
             Ok(r) => return r,
             Err(Fail::NoHost) => {}
             Err(f) => return Err(failed(path, stamp, &f)),
@@ -685,7 +703,7 @@ pub fn archive_add(path: &Path, files: &[PathBuf], dir: &str, progress: &mut dyn
                 _ => true,
             }
         };
-        match run(Kind::Mta, wire::ARC_ADD, &fields, &mut on, true, |b, _| wire::read_added(b)) {
+        match run(Kind::Mta, wire::ARC_ADD, &fields, &mut on, true, Pick::Any, |b, _| wire::read_added(b)) {
             Ok(r) => return r,
             Err(Fail::NoHost) => {}
             Err(f) => {
@@ -810,7 +828,24 @@ pub fn set_urgent(on: bool) {
     URGENT.with(|u| u.set(on));
 }
 
-fn checkout(set: &'static Set) -> Option<Host> {
+/// Whether a PDF opened in a session now would have a host that has drawn one before.
+pub(crate) fn pdf_session_free() -> bool {
+    set(Kind::Media).hosts.lock().unwrap().idle.iter().any(|h| h.pdf)
+}
+
+/// A host that has just drawn a PDF is left for the PDF's next page this long, when another can be started (~4 ms) for a
+/// job that needs no PDF: reading the file's details got there first, and page 2 waited for a new renderer.
+const FOR_NEXT_PAGE: Duration = Duration::from_secs(2);
+
+/// Which of the idle hosts (by whether each has drawn a PDF, the newest last) goes to a job. `keep`: not one that has
+/// drawn a PDF, to a job that needs none.
+fn choose(idle: &[bool], pick: Pick, keep: bool) -> Option<usize> {
+    let wanted = idle.iter().rposition(|&pdf| pdf == (pick != Pick::Any));
+    let only = pick == Pick::PdfNow || (pick == Pick::Any && keep);
+    if only { wanted } else { wanted.or(idle.len().checked_sub(1)) }
+}
+
+fn checkout(set: &'static Set, pick: Pick) -> Option<Host> {
     let urgent = URGENT.with(|u| u.get());
     let mut h = set.hosts.lock().unwrap();
     loop {
@@ -819,13 +854,15 @@ fn checkout(set: &'static Set) -> Option<Host> {
             h = set.freed.wait(h).unwrap();
             continue;
         }
-        while let Some(mut host) = h.idle.pop() {
+        let keep = h.alive < set.max && !OFF.load(Ordering::Relaxed) && h.idle.iter().any(|x| x.pdf && x.idle_since.elapsed() < FOR_NEXT_PAGE);
+        while let Some(i) = choose(&h.idle.iter().map(|x| x.pdf).collect::<Vec<_>>(), pick, keep) {
+            let mut host = h.idle.remove(i);
             if host.child.try_wait().is_ok_and(|s| s.is_none()) {
                 return Some(host);
             }
             h.alive -= 1;
         }
-        if OFF.load(Ordering::Relaxed) {
+        if OFF.load(Ordering::Relaxed) || pick == Pick::PdfNow {
             return None;
         }
         if h.alive < set.max {
@@ -903,7 +940,7 @@ fn spawn(kind: Kind) -> Option<Host> {
     WATCHDOG.call_once(|| {
         let _ = std::thread::Builder::new().name("decode-watchdog".into()).spawn(watchdog);
     });
-    Some(Host { child, stdin, stdout, idle_since: Instant::now() })
+    Some(Host { child, stdin, stdout, idle_since: Instant::now(), pdf: false })
 }
 
 /// The job object hosts go in: they die with Looker, and on an unhandled exception at once (no error report to
@@ -1254,7 +1291,7 @@ fn run_job(kind: u8, r: &mut wire::R, w: &mut wire::W, wic: Option<&windows::Win
             let (Some(k), Some(px)) = (r.icon_kind(), r.u32()) else { return false };
             w.icon(&crate::shell_icons::fetch_here(&k, px));
         }
-        jobs::FULL | jobs::FULL_OWN | jobs::MESH | jobs::PAGE_TEXT | jobs::WORKBOOK => return jobs::serve(kind, &path, r, w, shared),
+        jobs::FULL | jobs::FULL_OWN | jobs::MESH | jobs::PAGE_TEXT | jobs::PDF_PAGE | jobs::WORKBOOK => return jobs::serve(kind, &path, r, w, shared),
         wire::COVER => {
             let Some(bytes) = r.bytes() else { return false };
             let res = cover_here(&bytes);
@@ -2170,6 +2207,23 @@ mod tests {
             assert_eq!(*f as usize, i, "{f:?}");
         }
         assert_eq!(Format::Archive as usize, 35);
+    }
+
+    /// PDFs go to a host that has drawn one, and everything else leaves it free for them.
+    #[test]
+    fn pdfs_go_where_the_renderer_is_running() {
+        assert_eq!(choose(&[true, false, true, false], Pick::Pdf, false), Some(2));
+        assert_eq!(choose(&[true, false, true, false], Pick::Any, false), Some(3));
+        assert_eq!(choose(&[false, true], Pick::Any, false), Some(0));
+        assert_eq!(choose(&[true], Pick::Any, false), Some(0));
+        assert_eq!(choose(&[false, false], Pick::Pdf, false), Some(1));
+        assert_eq!(choose(&[false, false], Pick::PdfNow, false), None);
+        assert_eq!(choose(&[], Pick::Pdf, false), None);
+        // Just drawn: another is started instead, though not for a PDF.
+        assert_eq!(choose(&[true], Pick::Any, true), None);
+        assert_eq!(choose(&[true, false], Pick::Any, true), Some(1));
+        assert_eq!(choose(&[true], Pick::PdfNow, true), Some(0));
+        assert_eq!(choose(&[false], Pick::Pdf, true), Some(0));
     }
 
     #[test]

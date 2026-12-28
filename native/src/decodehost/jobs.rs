@@ -24,6 +24,40 @@ pub const MESH: u8 = 19;
 pub const PAGE_TEXT: u8 = 21;
 /// An Excel workbook for the spreadsheet view.
 pub const WORKBOOK: u8 = 23;
+/// A PDF's page on its own, from the host that drew its first.
+pub const PDF_PAGE: u8 = 25;
+
+/// Page `page` of a PDF at exactly `w × h`, premultiplied BGRA, if a host that has drawn a PDF is free (the one that drew
+/// this one's first page): opening it there again is far quicker than starting a session's host. None: there's none.
+pub fn pdf_page(path: &Path, page: usize, w: u32, h: u32) -> Option<Result<Vec<u8>, String>> {
+    if !active() {
+        return None;
+    }
+    let stamp = crate::engine::stamp(path);
+    if let Some(why) = crashed(path, stamp) {
+        return Some(Err(why.to_string()));
+    }
+    let fields = |out: &mut wire::W| {
+        out.path(path);
+        out.u32(page as u32);
+        out.u32(w);
+        out.u32(h);
+    };
+    let read = |b: &[u8], child: &Child| {
+        let mut r = wire::R(b);
+        if let Err(e) = r.status()? {
+            return Some(Err(e));
+        }
+        let (len, handle) = (r.u64()? as usize, r.u64()?);
+        (len == w as usize * h as usize * 4).then_some(())?;
+        Some(Ok(unshare(child, handle, &[len])?.pop()?))
+    };
+    match run(Kind::Mta, PDF_PAGE, &fields, &mut |_| true, false, Pick::PdfNow, read) {
+        Ok(r) => Some(r),
+        Err(Fail::NoHost) => None,
+        Err(f) => Some(Err(failed(path, stamp, &f))),
+    }
+}
 
 /// `imaging::page_text` in a host: None when no host can be had (read it in Looker), Some(None) when it couldn't.
 pub fn page_text(path: &Path, page: usize) -> Option<Option<crate::doctext::PageText>> {
@@ -185,6 +219,20 @@ pub fn serve(kind: u8, path: &Path, r: &mut wire::R, w: &mut wire::W, shared: &m
                     w.u8(1);
                     w.str(&e);
                 }
+            }
+        }
+        PDF_PAGE => {
+            let (Some(page), Some(pw), Some(ph)) = (r.u32(), r.u32(), r.u32()) else { return false };
+            let px = crate::dochost::one_page(path, page as usize, pw, ph);
+            w.trace_pub();
+            match &px {
+                Ok(px) => {
+                    w.u8(0);
+                    w.u64(px.len() as u64);
+                    *shared = share(&[px]);
+                    w.u64(shared.map_or(0, |h| h.0 as u64));
+                }
+                Err(e) => w.err_pub(e),
             }
         }
         MESH => {
