@@ -45,7 +45,7 @@ const HEAD_W: f32 = 3.0;
 const HEAD_OUT: f32 = 4.0;
 /// The gap cut in the seek line where a chapter starts.
 const CHAPTER_GAP: f32 = 3.0;
-const VOLUME_W: f32 = 70.0;
+const VOLUME_W: f32 = 110.0;
 /// Between two buttons of the row, and the least between its left and right halves.
 const BTN_GAP: f32 = 2.0;
 const HALVES_GAP: f32 = 12.0;
